@@ -100,6 +100,10 @@ export interface DashboardFormAttemptInspection {
   readonly hasExistingSavedAnswer: boolean;
   readonly answerMeaningKey: AnswerMeaningKey | null;
   readonly supportsOneOffAnswer: boolean;
+  readonly canMarkReady: boolean;
+  readonly canReturnToOpenings: boolean;
+  readonly canRestartForm: boolean;
+  readonly formAttemptStatus: string | null;
 }
 
 export interface DashboardFormAttemptCoordinator {

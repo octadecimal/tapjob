@@ -508,6 +508,12 @@ function NeedsYouCard({
                   Review &amp; complete simulation
                 </Link>
               </Button>
+            ) : item.canRestartForm === true ? (
+              <Button asChild variant="primary" size="sm">
+                <Link to="/applications/$recordId/review" params={{ recordId: item.recordId }}>
+                  Restart in Form Review
+                </Link>
+              </Button>
             ) : item.whereToContinue === 'here' ? (
               <Button asChild variant="primary" size="sm">
                 <Link to="/applications/$recordId/review" params={{ recordId: item.recordId }}>
@@ -517,7 +523,8 @@ function NeedsYouCard({
             ) : null}
             {item.status === 'needs_you' &&
             item.questionPrompt === null &&
-            item.whereToContinue === 'chatgpt' ? (
+            item.whereToContinue === 'chatgpt' &&
+            item.canMarkReady !== false ? (
               <Button
                 type="button"
                 variant="outline"
@@ -531,18 +538,26 @@ function NeedsYouCard({
                 Mark ready to continue
               </Button>
             ) : null}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              pending={draft.pendingResolution === 'return_to_openings'}
-              disabled={mutationsDisabled}
-              onClick={() => {
-                void submitResolution('return_to_openings');
-              }}
-            >
-              Return to Openings
-            </Button>
+            {item.canReturnToOpenings !== false ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                pending={draft.pendingResolution === 'return_to_openings'}
+                disabled={mutationsDisabled}
+                onClick={() => {
+                  void submitResolution('return_to_openings');
+                }}
+              >
+                Return to Openings
+              </Button>
+            ) : (
+              <Button asChild variant="outline" size="sm">
+                <Link to="/openings" search={{ filter: 'all' }}>
+                  Back to Openings
+                </Link>
+              </Button>
+            )}
             <Button asChild variant="text" size="sm">
               <Link to="/applications/$recordId" params={{ recordId: item.recordId }}>
                 See details

@@ -26,6 +26,7 @@ import {
   type VerifyFormReceiptInput,
 } from '@tapjob/shared';
 import type { Response } from 'express';
+import { ZodError } from 'zod';
 import { CurrentParticipant, WebSessionGuard } from '../identity/index.js';
 import { FormAttemptService } from './form-attempt.service.js';
 import { FormAttemptError } from './forms.types.js';
@@ -44,12 +45,21 @@ function mapFormErrorToHttp(error: unknown): never {
       error.httpStatus,
     );
   }
+  if (error instanceof ZodError) {
+    throw new HttpException(
+      {
+        code: 'VALIDATION_ERROR',
+        message: error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; '),
+      },
+      400,
+    );
+  }
   throw new HttpException(
     {
-      code: 'VALIDATION_ERROR',
+      code: 'INTERNAL_ERROR',
       message: error instanceof Error ? error.message : 'Unexpected form request error.',
     },
-    400,
+    500,
   );
 }
 

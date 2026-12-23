@@ -66,6 +66,8 @@ function pauseHeadline(reason: FormPauseReason | null): string {
       return 'Paused — controlled receiver unavailable';
     case 'unknown_outcome':
       return 'Paused — outcome unknown until inspected';
+    case 'unresolved_unknown_outcome':
+      return 'Outcome unresolved after receiver reset';
     case 'verification_mismatch':
       return 'Paused — received form did not match';
     case 'forged_receipt':
@@ -788,7 +790,13 @@ export function FormReviewPage({
                 >
                   Cancel and return to Openings
                 </Button>
-              ) : null}
+              ) : (
+                <Button asChild variant="outline" size="sm">
+                  <Link to="/openings" search={{ filter: 'all' }}>
+                    Back to Openings
+                  </Link>
+                </Button>
+              )}
             </div>
           </Panel>
         ) : null}
@@ -1063,6 +1071,36 @@ export function FormReviewPage({
                   ) : null}
                 </div>
               </form>
+            ) : attempt.status === 'paused' &&
+              attempt.pauseReason === 'unresolved_unknown_outcome' ? (
+              <div className="grid gap-3" data-testid="form-unresolved-outcome-panel">
+                <Inset className="grid gap-1">
+                  <p className="tapjob-label text-foreground">
+                    Outcome could not be verified — duplicate completion blocked
+                  </p>
+                  <p className="tapjob-supporting">
+                    Tapjob recorded your approval intent before the controlled receiver lost its
+                    in-memory attempt state. Because neither completion nor non-completion can be
+                    confirmed, Tapjob does not claim success or failure and keeps this attempt
+                    closed to further completion.
+                  </p>
+                </Inset>
+                <div className="flex flex-wrap gap-2">
+                  <Button asChild variant="primary" size="sm">
+                    <Link to="/openings" search={{ filter: 'all' }}>
+                      Back to Openings
+                    </Link>
+                  </Button>
+                  <Button asChild variant="outline" size="sm">
+                    <Link to="/needs-you">Back to Needs You</Link>
+                  </Button>
+                  <Button asChild variant="text" size="sm">
+                    <Link to="/applications/$recordId" params={{ recordId: data.recordId }}>
+                      See application details
+                    </Link>
+                  </Button>
+                </div>
+              </div>
             ) : (
               <>
                 <Inset className="grid gap-2.5">
@@ -1102,6 +1140,16 @@ export function FormReviewPage({
                     >
                       <RefreshCw className="h-4 w-4" aria-hidden="true" />
                       <span>Inspect latest status</span>
+                    </Button>
+                    <Button asChild variant="outline" size="sm">
+                      <Link to="/openings" search={{ filter: 'all' }}>
+                        Back to Openings
+                      </Link>
+                    </Button>
+                    <Button asChild variant="text" size="sm">
+                      <Link to="/applications/$recordId" params={{ recordId: data.recordId }}>
+                        See details
+                      </Link>
                     </Button>
                   </div>
                 ) : (

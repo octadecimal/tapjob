@@ -62,6 +62,7 @@ export const FORM_PAUSE_REASONS = [
   'browser_unavailable',
   'receiver_unavailable',
   'unknown_outcome',
+  'unresolved_unknown_outcome',
   'verification_mismatch',
   'forged_receipt',
   'attempt_expired',
@@ -366,6 +367,9 @@ export function buildFormHandoffPrompt(params: {
   if (params.pauseReason === 'pdf_unavailable' || params.pauseReason === 'pdf_transfer_unverified') {
     const fileNote = params.resumeFilename ?? 'my original synthetic PDF resume';
     return `Continue my Tapjob practice form for ${params.title} at ${params.employer} (attempt ${params.attemptId}). I am attaching ${fileNote} directly in this chat. Do not submit or complete simulation from chat.`;
+  }
+  if (params.pauseReason === 'unresolved_unknown_outcome') {
+    return `My Tapjob practice form for ${params.title} at ${params.employer} (record ${params.recordId}) has an unresolved simulation outcome after a controlled receiver reset. Do not start a duplicate submission.`;
   }
   if (params.pauseReason === 'unknown_outcome') {
     return `Check the latest status of my Tapjob practice form for ${params.title} at ${params.employer} (record ${params.recordId}) before taking any retry action.`;

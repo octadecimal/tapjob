@@ -213,6 +213,8 @@ function controlledPauseMessage(
       return 'Paused because the controlled receiver was temporarily unreachable. Resume once the receiver is reachable.';
     case 'unknown_outcome':
       return 'Paused with an unknown outcome while confirming with the controlled receiver. Inspect latest status before taking any other action.';
+    case 'unresolved_unknown_outcome':
+      return 'The controlled receiver no longer has a record of this attempt (for example, after a receiver restart). Tapjob cannot confirm whether simulation completed or not, so this attempt stays closed to further completion to prevent a duplicate simulation.';
     case 'verification_mismatch':
       return 'Paused because the controlled receiver evidence did not match expected fields or PDF bytes. Start a fresh attempt.';
     case 'forged_receipt':
@@ -570,12 +572,17 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
     return this.ephemeralBuffers.has(attemptId);
   }
 
-  /** Proactively clears any expired in-memory buffers (including pre-receiver pauses). */
+  /** Proactively clears any expired in-memory buffers (including pre-receiver pauses),
+   *  while protecting any attempt that holds a durable completion intent awaiting reconciliation. */
   public purgeExpiredEphemeralBuffers(): number {
     const nowMs = this.clock.now().getTime();
     let purged = 0;
     for (const [attemptId, buffer] of [...this.ephemeralBuffers.entries()]) {
       if (nowMs >= buffer.expiresAtMs) {
+        const stored = this.store.findById(buffer.participantId, attemptId);
+        if (stored?.completionIntent !== null && stored !== null) {
+          continue;
+        }
         this.purgeEphemeralBuffer(attemptId);
         purged += 1;
       }
@@ -615,6 +622,13 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
         'INVALID_STATE',
         409,
         `Cannot attach a one-off answer to attempt in status ${row.status}.`,
+      );
+    }
+    if (this.isBlockedByCompletionIntentOrUnknownOutcome(row)) {
+      throw new FormAttemptError(
+        'INVALID_STATE',
+        409,
+        'Cannot modify an attempt with a pending or unresolved completion outcome. Inspect latest status first.',
       );
     }
     if (this.isRowExpired(row)) {
@@ -1085,7 +1099,7 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
       if (row.participantId !== participant.participantId) {
         throw new FormAttemptError('FORBIDDEN', 403, 'You may only access your own original PDF.');
       }
-      if (row.status !== 'awaiting_submission' || row.attemptRef === null) {
+      if (row.status !== 'awaiting_submission' || row.attemptRef === null || row.completionIntent !== null) {
         throw new FormAttemptError(
           row.status === 'expired'
             ? 'ATTEMPT_EXPIRED'
@@ -1127,6 +1141,7 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
       if (
         freshRow?.status !== 'awaiting_submission' ||
         freshRow.attemptRef !== row.attemptRef ||
+        freshRow.completionIntent !== null ||
         freshRow.pinnedResumeId === null ||
         freshRow.pinnedResumeSha256 === null ||
         activeForRecord?.id !== freshRow.id ||
@@ -1272,6 +1287,13 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
     try {
       this.purgeExpiredEphemeralBuffers();
       const input = pauseFormAttemptInputSchema.parse(rawInput);
+      if (input.reason === 'unresolved_unknown_outcome') {
+        throw new FormAttemptError(
+          'VALIDATION_ERROR',
+          400,
+          'Unresolved outcome state is controlled by Tapjob reconciliation and cannot be set manually.',
+        );
+      }
       const opKey = parseOperationKey(input.operationKey);
       const safePrompt = sanitizePauseQuestionPrompt(input.reason, input.questionPrompt);
       const safeMessage = controlledPauseMessage(input.reason, safePrompt);
@@ -1327,11 +1349,11 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
             `Cannot pause form attempt in status ${row.status}.`,
           );
         }
-        if (row.pauseReason === 'unknown_outcome' && row.completionIntent !== null) {
+        if (this.isBlockedByCompletionIntentOrUnknownOutcome(row)) {
           throw new FormAttemptError(
             'INVALID_STATE',
             409,
-            'Attempt has a pending completion outcome. Inspect status before modifying it.',
+            'Attempt has a pending or unresolved completion outcome. Inspect status before modifying it.',
           );
         }
 
@@ -1503,18 +1525,18 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
           'This attempt expired. Start an explicit fresh restart instead.',
         );
       }
+      if (this.isBlockedByCompletionIntentOrUnknownOutcome(row)) {
+        throw new FormAttemptError(
+          'INVALID_STATE',
+          409,
+          'Cannot resume while submission outcome is pending or unresolved. Inspect latest status first.',
+        );
+      }
       if (row.status !== 'paused') {
         throw new FormAttemptError(
           'INVALID_STATE',
           409,
           `Only a paused form attempt can be resumed (current status: ${row.status}).`,
-        );
-      }
-      if (row.pauseReason === 'unknown_outcome') {
-        throw new FormAttemptError(
-          'INVALID_STATE',
-          409,
-          'Cannot resume while submission outcome is unknown. Inspect latest status first.',
         );
       }
       if (row.pauseReason === null || !RECOVERABLE_PAUSE_REASONS.has(row.pauseReason)) {
@@ -1691,6 +1713,13 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
           const freshRow = this.assertOwnedActiveAttemptInTx(participant.participantId, row, [
             'paused',
           ]);
+          if (this.isBlockedByCompletionIntentOrUnknownOutcome(freshRow)) {
+            throw new FormAttemptError(
+              'INVALID_STATE',
+              409,
+              'Attempt has a pending or unresolved completion outcome. Inspect latest status first.',
+            );
+          }
           const freshRecord = this.records.getRecordById(participant.participantId, row.recordId);
           if (freshRecord?.revision !== input.expectedRecordRevision) {
             throw new FormAttemptError(
@@ -1838,6 +1867,13 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
           const freshRow = this.assertOwnedActiveAttemptInTx(participant.participantId, row, [
             'paused',
           ]);
+          if (this.isBlockedByCompletionIntentOrUnknownOutcome(freshRow)) {
+            throw new FormAttemptError(
+              'INVALID_STATE',
+              409,
+              'Attempt has a pending or unresolved completion outcome. Inspect latest status first.',
+            );
+          }
           const freshRecord = this.records.getRecordById(participant.participantId, row.recordId);
           if (freshRecord?.revision !== input.expectedRecordRevision) {
             throw new FormAttemptError(
@@ -1984,12 +2020,32 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
       if (
         row.status === 'cancelled' ||
         row.status === 'completed_simulated' ||
-        row.status === 'invalidated'
+        row.status === 'invalidated' ||
+        row.status === 'review_ready'
       ) {
         throw new FormAttemptError(
           'INVALID_STATE',
           409,
           `Cannot verify a receipt for an attempt in status ${row.status}.`,
+        );
+      }
+      if (this.isBlockedByCompletionIntentOrUnknownOutcome(row)) {
+        throw new FormAttemptError(
+          'INVALID_STATE',
+          409,
+          'This attempt has a pending or unresolved completion outcome. Inspect latest status before taking any other action.',
+        );
+      }
+      if (
+        row.status === 'paused' &&
+        (row.pauseReason === null ||
+          (!RECOVERABLE_PAUSE_REASONS.has(row.pauseReason) &&
+            row.pauseReason !== 'forged_receipt'))
+      ) {
+        throw new FormAttemptError(
+          'INVALID_STATE',
+          409,
+          `Cannot verify a receipt for a non-recoverable paused attempt (${String(row.pauseReason)}). Start a fresh attempt instead.`,
         );
       }
       if (row.attemptRef === null || row.attemptRef !== input.attemptRef) {
@@ -2157,6 +2213,13 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
             'awaiting_submission',
             'paused',
           ]);
+          if (this.isBlockedByCompletionIntentOrUnknownOutcome(freshRow)) {
+            throw new FormAttemptError(
+              'INVALID_STATE',
+              409,
+              'Attempt has a pending or unresolved completion outcome. Inspect latest status first.',
+            );
+          }
           const currentRecord = this.records.getRecordById(
             participant.participantId,
             freshRow.recordId,
@@ -2218,6 +2281,13 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
           'awaiting_submission',
           'paused',
         ]);
+        if (this.isBlockedByCompletionIntentOrUnknownOutcome(freshRow)) {
+          throw new FormAttemptError(
+            'INVALID_STATE',
+            409,
+            'Attempt has a pending or unresolved completion outcome. Inspect latest status first.',
+          );
+        }
 
         const currentRecord = this.records.getRecordById(
           participant.participantId,
@@ -2359,6 +2429,13 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
           'ATTEMPT_SUPERSEDED',
           410,
           'This attempt was superseded by a newer attempt.',
+        );
+      }
+      if (this.isBlockedByCompletionIntentOrUnknownOutcome(row)) {
+        throw new FormAttemptError(
+          'INVALID_STATE',
+          409,
+          'A completion request for this attempt is already pending or unresolved. Inspect latest status before retrying.',
         );
       }
       if (
@@ -2504,6 +2581,13 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
         const freshRow = this.assertOwnedActiveAttemptInTx(participant.participantId, row, [
           'review_ready',
         ]);
+        if (this.isBlockedByCompletionIntentOrUnknownOutcome(freshRow)) {
+          throw new FormAttemptError(
+            'INVALID_STATE',
+            409,
+            'A completion request for this attempt is already pending or unresolved. Inspect latest status first.',
+          );
+        }
         if (freshRow.reviewContentHash !== input.contentHash) {
           throw new FormAttemptError(
             'CONTENT_MISMATCH',
@@ -2555,9 +2639,24 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
         }
         if (err instanceof ReceiverClientError && err.receiverCode === 'ATTEMPT_COMPLETED') {
           // Receiver already completed this exact attempt after we persisted completionIntent -> reconcile!
+        } else if (err instanceof ReceiverClientError && err.receiverCode === 'ATTEMPT_NOT_FOUND') {
+          // Receiver lost volatile attempt state (e.g. receiver restarted) after completionIntent was persisted.
+          // Preserve uncertainty honestly without re-enabling duplicate completion.
+          this.markUnresolvedUnknownOutcomeInTx(participant.participantId, row);
+          throw new FormAttemptError(
+            'INVALID_STATE',
+            409,
+            controlledPauseMessage('unresolved_unknown_outcome'),
+          );
+        } else if (
+          err instanceof ReceiverClientError &&
+          (err.receiverCode === 'ATTEMPT_CANCELLED' || err.receiverCode === 'ATTEMPT_SUPERSEDED')
+        ) {
+          // Controlled receiver confirmed terminal non-completion -> resolve cleanly without permanent lock.
+          this.resolveConfirmedNoCompletionInTx(participant.participantId, row, err.receiverCode);
+          throw err;
         } else {
-          // Deterministic refusal from receiver: clear completionIntent and handle state transition.
-          this.clearCompletionIntentInTx(participant.participantId, row);
+          // Deterministic refusal from receiver confirming completion did not occur.
           if (
             err instanceof ReceiverClientError &&
             (err.receiverCode === 'POSTING_CHANGED' || err.receiverCode === 'POSTING_CLOSED')
@@ -2566,9 +2665,14 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
               participant.participantId,
               row,
               err.receiverCode === 'POSTING_CLOSED' ? 'closed' : 'changed',
+              { allowClearCompletionIntent: true },
             );
           } else if (err instanceof ReceiverClientError && err.receiverCode === 'ATTEMPT_EXPIRED') {
-            await this.markAttemptExpired(participant.participantId, row);
+            await this.markAttemptExpired(participant.participantId, row, {
+              allowClearCompletionIntent: true,
+            });
+          } else {
+            this.clearCompletionIntentInTx(participant.participantId, row);
           }
           throw err;
         }
@@ -2671,14 +2775,11 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
           'This attempt was already superseded by a newer attempt.',
         );
       }
-      if (
-        previousRow.pauseReason === 'unknown_outcome' ||
-        previousRow.completionIntent !== null
-      ) {
+      if (this.isBlockedByCompletionIntentOrUnknownOutcome(previousRow)) {
         throw new FormAttemptError(
           'INVALID_STATE',
           409,
-          'Cannot restart while the previous submission has an unknown outcome. Inspect latest status first.',
+          'Cannot restart while the previous submission has a pending or unresolved outcome. Inspect latest status first.',
         );
       }
 
@@ -2817,6 +2918,38 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
         readonly expectedPdfByteLength: number;
       } | null = null;
 
+      // Recheck latest attempt & record revision AFTER network await and BEFORE any destructive receiver call!
+      const preReceiverPrev = this.store.findById(participant.participantId, previousRow.id);
+      const preReceiverActive = this.store.findActiveByRecord(
+        participant.participantId,
+        previousRow.recordId,
+      );
+      const preReceiverRecord = this.records.getRecordById(
+        participant.participantId,
+        previousRow.recordId,
+      );
+      if (
+        preReceiverPrev === null ||
+        preReceiverPrev.status === 'superseded' ||
+        preReceiverPrev.status === 'completed_simulated' ||
+        this.isBlockedByCompletionIntentOrUnknownOutcome(preReceiverPrev) ||
+        preReceiverPrev.attemptRef !== previousRow.attemptRef ||
+        (preReceiverActive !== null && preReceiverActive.id !== preReceiverPrev.id)
+      ) {
+        throw new FormAttemptError(
+          'INVALID_STATE',
+          409,
+          'Previous attempt changed concurrently and can no longer be restarted.',
+        );
+      }
+      if (preReceiverRecord?.revision !== input.expectedRecordRevision) {
+        throw new FormAttemptError(
+          'STALE_REVISION',
+          409,
+          `Expected record revision ${String(input.expectedRecordRevision)}, found ${String(preReceiverRecord?.revision ?? 'none')}.`,
+        );
+      }
+
       if (prepared.pauseReason !== null) {
         if (previousRow.attemptRef !== null) {
           await this.bestEffortSupersedeOrCancelReceiverAttempt(previousRow.attemptRef);
@@ -2875,8 +3008,7 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
             freshPrev === null ||
             freshPrev.status === 'superseded' ||
             freshPrev.status === 'completed_simulated' ||
-            freshPrev.pauseReason === 'unknown_outcome' ||
-            freshPrev.completionIntent !== null ||
+            this.isBlockedByCompletionIntentOrUnknownOutcome(freshPrev) ||
             freshPrev.attemptRef !== previousRow.attemptRef
           ) {
             throw new FormAttemptError(
@@ -3100,34 +3232,32 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
           `Cannot cancel an attempt in terminal status ${row.status}.`,
         );
       }
-      if (row.pauseReason === 'unknown_outcome' || row.completionIntent !== null) {
+      if (this.isBlockedByCompletionIntentOrUnknownOutcome(row)) {
         throw new FormAttemptError(
           'INVALID_STATE',
           409,
-          'Cannot cancel while submission outcome is unknown. Inspect latest status first.',
+          'Cannot cancel while submission outcome is pending or unresolved. Inspect latest status first.',
         );
       }
 
-      if (row.attemptRef !== null) {
-        await this.bestEffortCancelReceiverAttempt(row.attemptRef);
-      }
-
-      options?.assertFreshGrant?.();
-      this.assertActiveAccount(participant.participantId);
-
+      // Check revision and commit cancellation atomically in SQLite BEFORE any destructive receiver call!
+      // This guarantees stale revisions or concurrent completion intents NEVER cancel a live receiver attempt.
       const nowIso = this.nowIso();
-      const view = this.store.runInTransaction((): FormAttemptView => {
+      const { view, attemptRefToCancel } = this.store.runInTransaction((): {
+        readonly view: FormAttemptView;
+        readonly attemptRefToCancel: string | null;
+      } => {
         options?.assertFreshGrant?.();
         const freshRow = this.assertOwnedActiveAttemptInTx(
           participant.participantId,
           row,
           ACTIVE_ATTEMPT_STATUSES,
         );
-        if (freshRow.pauseReason === 'unknown_outcome' || freshRow.completionIntent !== null) {
+        if (this.isBlockedByCompletionIntentOrUnknownOutcome(freshRow)) {
           throw new FormAttemptError(
             'INVALID_STATE',
             409,
-            'Cannot cancel while submission outcome is unknown. Inspect latest status first.',
+            'Cannot cancel while submission outcome is pending or unresolved. Inspect latest status first.',
           );
         }
 
@@ -3195,11 +3325,14 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
           response: sanitizeViewForReplay(built),
           createdAt: nowIso,
         });
-        return built;
+        return { view: built, attemptRefToCancel: freshRow.attemptRef };
       });
 
       this.purgeEphemeralBuffer(row.id);
       this.store.runPostCommitWalHygiene();
+      if (attemptRefToCancel !== null) {
+        await this.bestEffortCancelReceiverAttempt(attemptRefToCancel);
+      }
 
       return formAttemptMutationResponseSchema.parse({
         attempt: view,
@@ -3214,27 +3347,125 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
     participant: AuthenticatedParticipant,
     record: ApplicationRecord,
   ): DashboardFormAttemptInspection | null {
-    const activeRow = this.store.findActiveByRecord(participant.participantId, record.id);
-    if (activeRow === null) {
+    // Distinguish records WITHOUT any form history (return null -> legacy Needs You)
+    // from records WITH an active, expired, or finished latest form attempt!
+    const latestRow = this.store.findLatestByRecord(participant.participantId, record.id);
+    if (latestRow === null) {
       return null;
     }
+
     const prompt = buildFormHandoffPrompt({
       title: record.title,
       employer: record.employer,
       recordId: record.id,
-      attemptId: activeRow.id,
-      attemptRef: activeRow.attemptRef,
+      attemptId: latestRow.id,
+      attemptRef: latestRow.attemptRef,
       formUrl:
-        activeRow.attemptRef !== null
-          ? `${activeRow.destinationUrl}?attempt=${encodeURIComponent(activeRow.attemptRef)}`
+        latestRow.attemptRef !== null
+          ? `${latestRow.destinationUrl}?attempt=${encodeURIComponent(latestRow.attemptRef)}`
           : null,
-      pdfMode: activeRow.pdfTransferMode,
-      resumeFilename: activeRow.pinnedResumeFilename,
-      pauseReason: activeRow.pauseReason,
-      missingQuestionPrompt: activeRow.missingQuestionPrompt,
+      pdfMode: latestRow.pdfTransferMode,
+      resumeFilename: latestRow.pinnedResumeFilename,
+      pauseReason: latestRow.pauseReason,
+      missingQuestionPrompt: latestRow.missingQuestionPrompt,
     });
 
-    if (activeRow.status === 'review_ready') {
+    // 1. Protect any durable completionIntent or unknown/unresolved outcome regardless of row status!
+    if (this.isBlockedByCompletionIntentOrUnknownOutcome(latestRow)) {
+      const isUnresolved = latestRow.pauseReason === 'unresolved_unknown_outcome';
+      const detail = controlledPauseMessage(
+        isUnresolved ? 'unresolved_unknown_outcome' : 'unknown_outcome',
+      );
+      return {
+        canResolveInline: false,
+        inlineUnavailableReason: detail,
+        questionPrompt: null,
+        handoffPrompt: isUnresolved ? null : prompt,
+        whereToContinue: 'here',
+        detail,
+        answerRevision: null,
+        hasExistingSavedAnswer: false,
+        answerMeaningKey: null,
+        supportsOneOffAnswer: false,
+        canMarkReady: false,
+        canReturnToOpenings: false,
+        canRestartForm: false,
+        formAttemptStatus: latestRow.status,
+      };
+    }
+
+    // 2. Completed simulation (guard against any stale record/view mismatch).
+    if (latestRow.status === 'completed_simulated') {
+      return {
+        canResolveInline: false,
+        inlineUnavailableReason: null,
+        questionPrompt: null,
+        handoffPrompt: null,
+        whereToContinue: 'here',
+        detail:
+          'Simulation was already completed for this form attempt. Open Form Review to inspect the recorded receipt.',
+        answerRevision: null,
+        hasExistingSavedAnswer: false,
+        answerMeaningKey: null,
+        supportsOneOffAnswer: false,
+        canMarkReady: false,
+        canReturnToOpenings: false,
+        canRestartForm: false,
+        formAttemptStatus: latestRow.status,
+      };
+    }
+
+    // 3. Expired attempt (either already marked expired or active attempt whose TTL passed).
+    if (
+      latestRow.status === 'expired' ||
+      (ACTIVE_ATTEMPT_STATUSES.includes(latestRow.status) && this.isRowExpired(latestRow))
+    ) {
+      return {
+        canResolveInline: false,
+        inlineUnavailableReason: null,
+        questionPrompt: null,
+        handoffPrompt: prompt,
+        whereToContinue: 'here',
+        detail: controlledPauseMessage('attempt_expired'),
+        answerRevision: null,
+        hasExistingSavedAnswer: false,
+        answerMeaningKey: null,
+        supportsOneOffAnswer: false,
+        canMarkReady: false,
+        canReturnToOpenings: true,
+        canRestartForm: true,
+        formAttemptStatus: 'expired',
+      };
+    }
+
+    // 4. Other finished/terminal non-completed attempts (cancelled / invalidated / superseded).
+    if (
+      latestRow.status === 'cancelled' ||
+      latestRow.status === 'invalidated' ||
+      latestRow.status === 'superseded'
+    ) {
+      return {
+        canResolveInline: false,
+        inlineUnavailableReason: null,
+        questionPrompt: null,
+        handoffPrompt: prompt,
+        whereToContinue: 'here',
+        detail:
+          latestRow.pauseMessage ??
+          'The previous form attempt ended and cannot be resumed in place. Start a fresh attempt from Form Review or return this opening to Openings.',
+        answerRevision: null,
+        hasExistingSavedAnswer: false,
+        answerMeaningKey: null,
+        supportsOneOffAnswer: false,
+        canMarkReady: false,
+        canReturnToOpenings: true,
+        canRestartForm: true,
+        formAttemptStatus: latestRow.status,
+      };
+    }
+
+    // 5. Ready for exact web review before explicit simulation.
+    if (latestRow.status === 'review_ready') {
       return {
         canResolveInline: false,
         inlineUnavailableReason: null,
@@ -3247,46 +3478,63 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
         hasExistingSavedAnswer: false,
         answerMeaningKey: null,
         supportsOneOffAnswer: false,
+        canMarkReady: false,
+        canReturnToOpenings: true,
+        canRestartForm: false,
+        formAttemptStatus: latestRow.status,
       };
     }
 
-    if (activeRow.pauseReason === 'unknown_outcome') {
-      return {
-        canResolveInline: false,
-        inlineUnavailableReason: controlledPauseMessage('unknown_outcome'),
-        questionPrompt: null,
-        handoffPrompt: prompt,
-        whereToContinue: 'here',
-        detail: controlledPauseMessage('unknown_outcome'),
-        answerRevision: null,
-        hasExistingSavedAnswer: false,
-        answerMeaningKey: null,
-        supportsOneOffAnswer: false,
-      };
-    }
+    const hasLiveBuffer = this.ephemeralBuffers.has(latestRow.id);
 
+    // 6. Active paused attempt waiting for a known ordinary answer (requires live volatile buffer).
     if (
-      activeRow.status === 'paused' &&
-      activeRow.pauseReason === 'missing_ordinary_answer' &&
-      activeRow.missingQuestionPrompt !== null
+      latestRow.status === 'paused' &&
+      latestRow.pauseReason === 'missing_ordinary_answer' &&
+      latestRow.missingQuestionPrompt !== null
     ) {
-      if (!KNOWN_ORDINARY_PROMPTS.has(activeRow.missingQuestionPrompt)) {
+      if (!hasLiveBuffer) {
         return {
           canResolveInline: false,
           inlineUnavailableReason:
-            'This question cannot be answered inline. Open Form Review to restart or cancel.',
-          questionPrompt: activeRow.missingQuestionPrompt,
+            'Temporary form inputs were cleared after a server restart. Open Form Review to start a fresh attempt.',
+          questionPrompt: null,
           handoffPrompt: prompt,
-          whereToContinue: 'chatgpt',
-          detail: activeRow.pauseMessage ?? controlledPauseMessage('missing_ordinary_answer'),
+          whereToContinue: 'here',
+          detail:
+            'Temporary form inputs were cleared after a server restart. Start a fresh attempt from Form Review or return this opening to Openings.',
           answerRevision: null,
           hasExistingSavedAnswer: false,
           answerMeaningKey: null,
           supportsOneOffAnswer: false,
+          canMarkReady: false,
+          canReturnToOpenings: true,
+          canRestartForm: true,
+          formAttemptStatus: latestRow.status,
         };
       }
 
-      if (activeRow.missingQuestionPrompt === SATURDAY_QUESTION) {
+      if (!KNOWN_ORDINARY_PROMPTS.has(latestRow.missingQuestionPrompt)) {
+        return {
+          canResolveInline: false,
+          inlineUnavailableReason:
+            'This question cannot be answered inline. Open Form Review to restart or cancel.',
+          questionPrompt: latestRow.missingQuestionPrompt,
+          handoffPrompt: prompt,
+          whereToContinue: 'here',
+          detail: latestRow.pauseMessage ?? controlledPauseMessage('missing_ordinary_answer'),
+          answerRevision: null,
+          hasExistingSavedAnswer: false,
+          answerMeaningKey: null,
+          supportsOneOffAnswer: false,
+          canMarkReady: false,
+          canReturnToOpenings: true,
+          canRestartForm: true,
+          formAttemptStatus: latestRow.status,
+        };
+      }
+
+      if (latestRow.missingQuestionPrompt === SATURDAY_QUESTION) {
         const resolved = this.answers.resolveAnswerForQuestion(participant.participantId, {
           question: SATURDAY_QUESTION,
         });
@@ -3304,12 +3552,16 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
           handoffPrompt: prompt,
           whereToContinue: 'here',
           detail:
-            activeRow.pauseMessage ??
+            latestRow.pauseMessage ??
             controlledPauseMessage('missing_ordinary_answer', SATURDAY_QUESTION),
           answerRevision,
           hasExistingSavedAnswer,
           answerMeaningKey: 'saturday_availability',
           supportsOneOffAnswer: true,
+          canMarkReady: false,
+          canReturnToOpenings: true,
+          canRestartForm: false,
+          formAttemptStatus: latestRow.status,
         };
       }
 
@@ -3317,24 +3569,30 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
       return {
         canResolveInline: true,
         inlineUnavailableReason: null,
-        questionPrompt: activeRow.missingQuestionPrompt,
+        questionPrompt: latestRow.missingQuestionPrompt,
         handoffPrompt: prompt,
         whereToContinue: 'here',
         detail:
-          activeRow.pauseMessage ??
-          controlledPauseMessage('missing_ordinary_answer', activeRow.missingQuestionPrompt),
+          latestRow.pauseMessage ??
+          controlledPauseMessage('missing_ordinary_answer', latestRow.missingQuestionPrompt),
         answerRevision: null,
         hasExistingSavedAnswer: false,
         answerMeaningKey: null,
         supportsOneOffAnswer: true,
+        canMarkReady: false,
+        canReturnToOpenings: true,
+        canRestartForm: false,
+        formAttemptStatus: latestRow.status,
       };
     }
 
+    // 7. Other paused / active form attempts.
     const recoverable =
-      activeRow.status === 'paused' &&
-      activeRow.pauseReason !== null &&
-      RECOVERABLE_PAUSE_REASONS.has(activeRow.pauseReason) &&
-      !this.isRowExpired(activeRow);
+      latestRow.status === 'paused' &&
+      latestRow.pauseReason !== null &&
+      RECOVERABLE_PAUSE_REASONS.has(latestRow.pauseReason) &&
+      !this.isRowExpired(latestRow) &&
+      hasLiveBuffer;
 
     return {
       canResolveInline: false,
@@ -3342,11 +3600,15 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
       questionPrompt: null,
       handoffPrompt: prompt,
       whereToContinue: recoverable ? 'chatgpt' : 'here',
-      detail: activeRow.pauseMessage ?? 'Paused and waiting for you to continue.',
+      detail: latestRow.pauseMessage ?? 'Paused and waiting for you to continue.',
       answerRevision: null,
       hasExistingSavedAnswer: false,
       answerMeaningKey: null,
       supportsOneOffAnswer: false,
+      canMarkReady: recoverable,
+      canReturnToOpenings: true,
+      canRestartForm: !recoverable,
+      formAttemptStatus: latestRow.status,
     };
   }
 
@@ -3355,12 +3617,65 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
     recordId: RecordId,
     input: ResolveNeedsYouInput,
   ): Promise<RecordMutationResult | null> {
-    const activeRow = this.store.findActiveByRecord(participant.participantId, recordId);
-    if (activeRow === null) {
+    // Distinguish records WITHOUT any form history (return null -> legacy DashboardService)
+    // from records WITH an active, expired, or finished latest form attempt!
+    const latestRow = this.store.findLatestByRecord(participant.participantId, recordId);
+    if (latestRow === null) {
       return null;
     }
 
     try {
+      if (this.isBlockedByCompletionIntentOrUnknownOutcome(latestRow)) {
+        throw new RecordStoreError(
+          'INVALID_TRANSITION',
+          'This application has a pending or unresolved simulation outcome. Open Form Review to inspect latest status.',
+        );
+      }
+
+      if (latestRow.status === 'completed_simulated') {
+        throw new RecordStoreError(
+          'INVALID_TRANSITION',
+          'This simulation is already completed and cannot be changed from Needs You.',
+        );
+      }
+
+      const activeButExpired =
+        ACTIVE_ATTEMPT_STATUSES.includes(latestRow.status) && this.isRowExpired(latestRow);
+      if (activeButExpired) {
+        await this.markAttemptExpired(participant.participantId, latestRow);
+      }
+
+      if (
+        activeButExpired ||
+        latestRow.status === 'expired' ||
+        latestRow.status === 'cancelled' ||
+        latestRow.status === 'invalidated' ||
+        latestRow.status === 'superseded'
+      ) {
+        if (input.resolution === 'return_to_openings') {
+          this.assertActiveAccount(participant.participantId);
+          return this.records.transitionRecord({
+            participantId: participant.participantId,
+            recordId,
+            expectedRevision: input.expectedRevision,
+            eventType: 'attempt_cancelled',
+            toStatus: 'ready',
+            operationKey: input.operationKey,
+            occurredAt: this.nowIso(),
+            metadata: {
+              attemptId: latestRow.id,
+              resolution: 'return_to_openings',
+              reason: 'returned_after_finished_attempt',
+            },
+          });
+        }
+        throw new RecordStoreError(
+          'INVALID_TRANSITION',
+          'The previous form attempt expired or ended and cannot be moved to In progress. Start a fresh attempt from Form Review or return this opening to Openings.',
+        );
+      }
+
+      const activeRow = latestRow;
       if (input.resolution === 'return_to_openings') {
         const result = await this.cancelAttempt(participant, activeRow.id, {
           expectedRecordRevision: input.expectedRevision,
@@ -3442,10 +3757,10 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
     if (activeRow === null) {
       return null;
     }
-    if (activeRow.pauseReason === 'unknown_outcome' || activeRow.completionIntent !== null) {
+    if (this.isBlockedByCompletionIntentOrUnknownOutcome(activeRow)) {
       throw new OpeningsError(
         'INVALID_TRANSITION',
-        'Cannot dismiss an opening while its form submission has an unknown outcome. Inspect status first.',
+        'Cannot dismiss an opening while its form submission has a pending or unresolved outcome. Inspect status first.',
         409,
       );
     }
@@ -3467,6 +3782,15 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
         void this.bestEffortCancelReceiverAttempt(activeRow.attemptRef);
       }
     };
+  }
+
+  private isBlockedByCompletionIntentOrUnknownOutcome(row: StoredFormAttemptRow): boolean {
+    return (
+      row.completionIntent !== null ||
+      (row.status === 'paused' &&
+        (row.pauseReason === 'unknown_outcome' ||
+          row.pauseReason === 'unresolved_unknown_outcome'))
+    );
   }
 
   private nowIso(): string {
@@ -4001,8 +4325,9 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
 
       let simulatedRecord = currentRecord;
       if (currentRecord.status !== 'simulated') {
-        if (currentRecord.status === 'needs_you') {
-          // Reconciling a persisted web approval that paused in unknown_outcome after receiver completed.
+        if (currentRecord.status === 'needs_you' || currentRecord.status === 'filling') {
+          // Reconciling a persisted web approval whose record transitioned concurrently (e.g.
+          // paused in unknown_outcome or invalidated by a racing saved-answer edit) after receiver completed.
           currentRecord = this.records.transitionRecord({
             participantId: participant.participantId,
             recordId: currentRecord.id,
@@ -4050,16 +4375,29 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
       }
 
       // Increment usage count ONLY for persisted saved answers (never one-off answers).
+      // If a saved answer was concurrently edited or deleted after receiver completion, do not
+      // block finalizing the already-completed simulation.
       const answerPins = buildPinnedAnswerList(freshRow.pinnedAnswerRevisions);
       for (const pin of answerPins) {
-        this.scopedAnswers.recordUsageForCompletedSimulation(
-          { participant, grantedScopes: ['answers:write'] },
-          {
-            meaningKey: pin.meaningKey,
-            expectedRevision: pin.revision,
-            operationKey: deriveChildOperationKey(intent.operationKey, `ans_use_${pin.meaningKey}`),
-          },
-        );
+        try {
+          this.scopedAnswers.recordUsageForCompletedSimulation(
+            { participant, grantedScopes: ['answers:write'] },
+            {
+              meaningKey: pin.meaningKey,
+              expectedRevision: pin.revision,
+              operationKey: deriveChildOperationKey(intent.operationKey, `ans_use_${pin.meaningKey}`),
+            },
+          );
+        } catch (usageErr) {
+          if (
+            !(
+              usageErr instanceof AnswerStoreError &&
+              (usageErr.code === 'STALE_REVISION' || usageErr.code === 'NOT_FOUND')
+            )
+          ) {
+            throw usageErr;
+          }
+        }
       }
 
       const completedRow = this.store.updateAttempt({
@@ -4108,6 +4446,184 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
         });
       }
     });
+  }
+
+  /**
+   * Resolves an attempt when the controlled receiver explicitly confirms terminal
+   * cancellation or supersession (confirming NO simulation completed), clearing any
+   * pending completionIntent so the participant is not permanently locked.
+   */
+  private resolveConfirmedNoCompletionInTx(
+    participantId: ParticipantId,
+    row: StoredFormAttemptRow,
+    receiverCode: 'ATTEMPT_CANCELLED' | 'ATTEMPT_SUPERSEDED',
+  ): void {
+    const nowIso = this.nowIso();
+    const nextStatus: FormAttemptLifecycleStatus =
+      receiverCode === 'ATTEMPT_CANCELLED' ? 'cancelled' : 'invalidated';
+    const message =
+      receiverCode === 'ATTEMPT_CANCELLED'
+        ? 'The controlled receiver confirmed this attempt was cancelled before simulation completed. Start a fresh attempt or return this opening to Openings.'
+        : 'The controlled receiver confirmed this attempt was superseded before simulation completed. Start a fresh attempt or return this opening to Openings.';
+
+    const transitioned = this.store.runInTransaction((): boolean => {
+      const freshRow = this.store.findById(participantId, row.id);
+      if (
+        freshRow === null ||
+        !ACTIVE_ATTEMPT_STATUSES.includes(freshRow.status) ||
+        freshRow.attemptRef !== row.attemptRef
+      ) {
+        return false;
+      }
+      const activeForRecord = this.store.findActiveByRecord(participantId, freshRow.recordId);
+      if (activeForRecord?.id !== freshRow.id) {
+        return false;
+      }
+
+      const currentRecord = this.records.getRecordById(participantId, freshRow.recordId);
+      if (currentRecord?.status === 'ready_for_review') {
+        this.records.transitionRecord({
+          participantId,
+          recordId: currentRecord.id,
+          expectedRevision: currentRecord.revision,
+          eventType: 'review_invalidated',
+          toStatus: 'needs_you',
+          operationKey: parseOperationKey(
+            `rcvr_${nextStatus}_${freshRow.id}_${String(currentRecord.revision)}`.slice(0, 120),
+          ),
+          occurredAt: nowIso,
+          metadata: {
+            attemptId: freshRow.id,
+            reason: receiverCode.toLowerCase(),
+            detail: message,
+            whereToContinue: 'here',
+          },
+        });
+      } else if (currentRecord?.status === 'filling') {
+        this.records.transitionRecord({
+          participantId,
+          recordId: currentRecord.id,
+          expectedRevision: currentRecord.revision,
+          eventType: 'attempt_paused',
+          toStatus: 'needs_you',
+          operationKey: parseOperationKey(
+            `rcvr_fil_${nextStatus}_${freshRow.id}_${String(currentRecord.revision)}`.slice(0, 120),
+          ),
+          occurredAt: nowIso,
+          metadata: {
+            attemptId: freshRow.id,
+            pauseReason: receiverCode.toLowerCase(),
+            detail: message,
+            whereToContinue: 'here',
+          },
+        });
+      }
+
+      this.store.updateAttempt({
+        participantId,
+        attemptId: freshRow.id,
+        status: nextStatus,
+        pauseReason: null,
+        pauseMessage: message,
+        missingQuestionPrompt: null,
+        reviewContentHash: null,
+        completionIntent: null,
+        updatedAt: nowIso,
+      });
+      return true;
+    });
+
+    if (transitioned) {
+      this.purgeEphemeralBuffer(row.id);
+      this.store.runPostCommitWalHygiene();
+    }
+  }
+
+  /**
+   * Deterministically records an unresolved unknown outcome when the controlled receiver
+   * returns ATTEMPT_NOT_FOUND (e.g. after a receiver restart) for a durable completionIntent.
+   * Preserves uncertainty honestly, keeps completionIntent intact so duplicate completion/restart
+   * cannot be re-enabled, and leaves safe navigation available.
+   */
+  private markUnresolvedUnknownOutcomeInTx(
+    participantId: ParticipantId,
+    row: StoredFormAttemptRow,
+  ): void {
+    const nowIso = this.nowIso();
+    const message = controlledPauseMessage('unresolved_unknown_outcome');
+
+    const transitioned = this.store.runInTransaction((): boolean => {
+      const freshRow = this.store.findById(participantId, row.id);
+      if (
+        freshRow === null ||
+        !ACTIVE_ATTEMPT_STATUSES.includes(freshRow.status) ||
+        freshRow.attemptRef !== row.attemptRef ||
+        freshRow.completionIntent === null
+      ) {
+        return false;
+      }
+      const activeForRecord = this.store.findActiveByRecord(participantId, freshRow.recordId);
+      if (activeForRecord?.id !== freshRow.id) {
+        return false;
+      }
+
+      const currentRecord = this.records.getRecordById(participantId, freshRow.recordId);
+      if (currentRecord?.status === 'ready_for_review') {
+        this.records.transitionRecord({
+          participantId,
+          recordId: currentRecord.id,
+          expectedRevision: currentRecord.revision,
+          eventType: 'review_invalidated',
+          toStatus: 'needs_you',
+          operationKey: parseOperationKey(
+            `unres_${freshRow.id}_${String(currentRecord.revision)}`.slice(0, 120),
+          ),
+          occurredAt: nowIso,
+          metadata: {
+            attemptId: freshRow.id,
+            reason: 'unresolved_unknown_outcome',
+            detail: message,
+            whereToContinue: 'here',
+          },
+        });
+      } else if (currentRecord?.status === 'filling') {
+        this.records.transitionRecord({
+          participantId,
+          recordId: currentRecord.id,
+          expectedRevision: currentRecord.revision,
+          eventType: 'attempt_paused',
+          toStatus: 'needs_you',
+          operationKey: parseOperationKey(
+            `unres_fil_${freshRow.id}_${String(currentRecord.revision)}`.slice(0, 120),
+          ),
+          occurredAt: nowIso,
+          metadata: {
+            attemptId: freshRow.id,
+            pauseReason: 'unresolved_unknown_outcome',
+            detail: message,
+            whereToContinue: 'here',
+          },
+        });
+      }
+
+      this.store.updateAttempt({
+        participantId,
+        attemptId: freshRow.id,
+        status: 'paused',
+        pauseReason: 'unresolved_unknown_outcome',
+        pauseMessage: message,
+        missingQuestionPrompt: null,
+        reviewContentHash: null,
+        // Deliberately preserve completionIntent so duplicate completion/restart remains blocked.
+        updatedAt: nowIso,
+      });
+      return true;
+    });
+
+    if (transitioned) {
+      this.purgeEphemeralBuffer(row.id);
+      this.store.runPostCommitWalHygiene();
+    }
   }
 
   private transitionRecordToFillingForRestart(
@@ -4214,58 +4730,46 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
     let activeRow = row;
     let activeRecord = record;
 
-    // 1. Reconcile unknown_outcome with persisted completionIntent FIRST (even before checking TTL,
-    //    because the receiver may have already completed before expiry!).
+    // 0. Deterministic unresolved unknown outcome (e.g. receiver restarted after completionIntent):
+    //    never expire, never overwrite, never re-enable duplicate completion.
+    if (activeRow.status === 'paused' && activeRow.pauseReason === 'unresolved_unknown_outcome') {
+      return { row: activeRow, view: this.buildAttemptView(activeRow, activeRecord, null) };
+    }
+
+    // 1. Reconcile ANY active attempt with a durable completionIntent FIRST — regardless of
+    //    whether status is 'review_ready' (e.g. API crash/restart or local finalize+pause failure)
+    //    or 'paused' ('unknown_outcome') — and BEFORE expiry/snapshot/pin checks that could destroy evidence!
     if (
-      activeRow.status === 'paused' &&
-      activeRow.pauseReason === 'unknown_outcome' &&
+      ACTIVE_ATTEMPT_STATUSES.includes(activeRow.status) &&
       activeRow.completionIntent !== null &&
-      activeRow.attemptRef !== null &&
-      this.receiver.isConfigured
+      activeRow.attemptRef !== null
     ) {
+      if (!this.receiver.isConfigured) {
+        return { row: activeRow, view: this.buildAttemptView(activeRow, activeRecord, null) };
+      }
+
       const pendingIntent = activeRow.completionIntent;
       try {
         const fetched = await this.receiver.getEvidence(activeRow.attemptRef);
         this.assertActiveAccount(participant.participantId);
-        // Receiver confirmed the attempt is STILL submitted/pending (completion did NOT run there!).
-        const pinCheck = this.verifyPinnedProfileAndAnswers(participant, activeRow);
-        const localCheck = this.verifyLocalExpectedFields(activeRow, fetched.receivedFields);
+
+        // Receiver confirmed attempt is STILL submitted/pending (completion did NOT execute there!).
+        if (this.isRowExpired(activeRow)) {
+          await this.markAttemptExpired(participant.participantId, activeRow, {
+            allowClearCompletionIntent: true,
+          });
+          activeRow = this.store.findById(participant.participantId, activeRow.id) ?? activeRow;
+          activeRecord =
+            this.records.getRecordById(participant.participantId, activeRow.recordId) ??
+            activeRecord;
+          return { row: activeRow, view: this.buildAttemptView(activeRow, activeRecord, null) };
+        }
         if (!fetched.postingStillCurrent) {
-          this.clearCompletionIntentInTx(participant.participantId, activeRow);
           await this.invalidateAttemptForPostingChange(
             participant.participantId,
             activeRow,
             fetched.postingState,
-          );
-          activeRow = this.store.findById(participant.participantId, activeRow.id) ?? activeRow;
-          activeRecord =
-            this.records.getRecordById(participant.participantId, activeRow.recordId) ??
-            activeRecord;
-          return { row: activeRow, view: this.buildAttemptView(activeRow, activeRecord, null) };
-        }
-        if (!pinCheck.valid) {
-          this.clearCompletionIntentInTx(participant.participantId, activeRow);
-          await this.invalidateReviewAndPurge(
-            participant.participantId,
-            activeRow,
-            pinCheck.reason,
-            controlledPauseMessage(pinCheck.reason),
-          );
-          activeRow = this.store.findById(participant.participantId, activeRow.id) ?? activeRow;
-          activeRecord =
-            this.records.getRecordById(participant.participantId, activeRow.recordId) ??
-            activeRecord;
-          return { row: activeRow, view: this.buildAttemptView(activeRow, activeRecord, null) };
-        }
-        if (!this.doesLiveEvidenceMatchRow(activeRow, fetched) || !localCheck.ok) {
-          this.clearCompletionIntentInTx(participant.participantId, activeRow);
-          await this.invalidateReviewAndPurge(
-            participant.participantId,
-            activeRow,
-            'verification_mismatch',
-            localCheck.lostEphemeral
-              ? 'Exact local field verification could not be completed after a server restart. Start a fresh attempt.'
-              : controlledPauseMessage('verification_mismatch'),
+            { allowClearCompletionIntent: true },
           );
           activeRow = this.store.findById(participant.participantId, activeRow.id) ?? activeRow;
           activeRecord =
@@ -4274,13 +4778,104 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
           return { row: activeRow, view: this.buildAttemptView(activeRow, activeRecord, null) };
         }
 
-        // Confirmed still pending and valid -> restore review_ready and clear completionIntent!
+        const pinCheck = this.verifyPinnedProfileAndAnswers(participant, activeRow);
+        if (!pinCheck.valid) {
+          await this.invalidateReviewAndPurge(
+            participant.participantId,
+            activeRow,
+            pinCheck.reason,
+            controlledPauseMessage(pinCheck.reason),
+            { allowClearCompletionIntent: true },
+          );
+          activeRow = this.store.findById(participant.participantId, activeRow.id) ?? activeRow;
+          activeRecord =
+            this.records.getRecordById(participant.participantId, activeRow.recordId) ??
+            activeRecord;
+          return { row: activeRow, view: this.buildAttemptView(activeRow, activeRecord, null) };
+        }
+
+        const localCheck = this.verifyLocalExpectedFields(activeRow, fetched.receivedFields);
+        if (!this.doesLiveEvidenceMatchRow(activeRow, fetched) || !localCheck.ok) {
+          await this.invalidateReviewAndPurge(
+            participant.participantId,
+            activeRow,
+            'verification_mismatch',
+            localCheck.lostEphemeral
+              ? 'Exact local field verification could not be completed after a server restart. Start a fresh attempt.'
+              : controlledPauseMessage('verification_mismatch'),
+            { allowClearCompletionIntent: true },
+          );
+          activeRow = this.store.findById(participant.participantId, activeRow.id) ?? activeRow;
+          activeRecord =
+            this.records.getRecordById(participant.participantId, activeRow.recordId) ??
+            activeRecord;
+          return { row: activeRow, view: this.buildAttemptView(activeRow, activeRecord, null) };
+        }
+
+        // Confirmed still pending and valid -> recheck pins/expiry INSIDE the SQLite transaction
+        // (protects against concurrent local answer/profile mutation racing the network await!).
         const restoredIso = this.nowIso();
         const freshToken = generateOpaqueReviewToken();
-        this.store.runInTransaction(() => {
-          const freshRow = this.assertOwnedActiveAttemptInTx(participant.participantId, activeRow, [
-            'paused',
-          ]);
+        const txOutcome = this.store.runInTransaction((): 'restored' | 'invalidated' | 'noop' => {
+          const freshRow = this.store.findById(participant.participantId, activeRow.id);
+          if (
+            freshRow === null ||
+            (freshRow.status !== 'paused' && freshRow.status !== 'review_ready') ||
+            freshRow.attemptRef !== activeRow.attemptRef ||
+            freshRow.completionIntent === null
+          ) {
+            return 'noop';
+          }
+          const activeForRecord = this.store.findActiveByRecord(
+            participant.participantId,
+            freshRow.recordId,
+          );
+          if (activeForRecord?.id !== freshRow.id) {
+            return 'noop';
+          }
+
+          const inTxPinCheck = this.verifyPinnedProfileAndAnswers(participant, freshRow);
+          if (!inTxPinCheck.valid || this.isRowExpired(freshRow)) {
+            const reason: FormPauseReason = !inTxPinCheck.valid
+              ? inTxPinCheck.reason
+              : 'attempt_expired';
+            const message = controlledPauseMessage(reason);
+            const currentRec = this.records.getRecordById(
+              participant.participantId,
+              freshRow.recordId,
+            );
+            if (currentRec?.status === 'ready_for_review') {
+              this.records.transitionRecord({
+                participantId: participant.participantId,
+                recordId: currentRec.id,
+                expectedRevision: currentRec.revision,
+                eventType: 'review_invalidated',
+                toStatus: 'needs_you',
+                operationKey: parseOperationKey(
+                  `rest_inv_${freshRow.id}_${String(currentRec.revision)}`.slice(0, 120),
+                ),
+                occurredAt: restoredIso,
+                metadata: {
+                  attemptId: freshRow.id,
+                  reason,
+                  detail: message,
+                  whereToContinue: 'here',
+                },
+              });
+            }
+            this.store.updateAttempt({
+              participantId: participant.participantId,
+              attemptId: freshRow.id,
+              status: reason === 'attempt_expired' ? 'expired' : 'paused',
+              pauseReason: reason,
+              pauseMessage: message,
+              reviewContentHash: null,
+              completionIntent: null,
+              updatedAt: restoredIso,
+            });
+            return 'invalidated';
+          }
+
           const currentRec = this.records.getRecordById(
             participant.participantId,
             freshRow.recordId,
@@ -4318,12 +4913,25 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
             completionIntent: null,
             updatedAt: restoredIso,
           });
+          return 'restored';
         });
+
+        if (txOutcome === 'invalidated') {
+          this.purgeEphemeralBuffer(activeRow.id);
+          await this.bestEffortCancelReceiverAttempt(activeRow.attemptRef);
+        }
 
         activeRow = this.store.findById(participant.participantId, activeRow.id) ?? activeRow;
         activeRecord =
           this.records.getRecordById(participant.participantId, activeRow.recordId) ?? activeRecord;
-        return { row: activeRow, view: this.buildAttemptView(activeRow, activeRecord, fetched) };
+        return {
+          row: activeRow,
+          view: this.buildAttemptView(
+            activeRow,
+            activeRecord,
+            txOutcome === 'restored' ? fetched : null,
+          ),
+        };
       } catch (err) {
         if (err instanceof ReceiverClientError && err.receiverCode === 'ATTEMPT_COMPLETED') {
           this.assertActiveAccount(participant.participantId);
@@ -4337,15 +4945,78 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
           return { row: activeRow, view: finalizedView };
         }
         if (err instanceof ReceiverClientError && err.receiverCode === 'ATTEMPT_EXPIRED') {
-          this.clearCompletionIntentInTx(participant.participantId, activeRow);
-          await this.markAttemptExpired(participant.participantId, activeRow);
+          this.assertActiveAccount(participant.participantId);
+          await this.markAttemptExpired(participant.participantId, activeRow, {
+            allowClearCompletionIntent: true,
+          });
           activeRow = this.store.findById(participant.participantId, activeRow.id) ?? activeRow;
           activeRecord =
             this.records.getRecordById(participant.participantId, activeRow.recordId) ??
             activeRecord;
           return { row: activeRow, view: this.buildAttemptView(activeRow, activeRecord, null) };
         }
-        // Transport failure or ambiguous response: KEEP paused in unknown_outcome with completionIntent intact!
+        if (
+          err instanceof ReceiverClientError &&
+          (err.receiverCode === 'ATTEMPT_CANCELLED' || err.receiverCode === 'ATTEMPT_SUPERSEDED')
+        ) {
+          this.assertActiveAccount(participant.participantId);
+          // Controlled receiver confirmed terminal non-completion -> resolve without permanent lock!
+          this.resolveConfirmedNoCompletionInTx(
+            participant.participantId,
+            activeRow,
+            err.receiverCode,
+          );
+          activeRow = this.store.findById(participant.participantId, activeRow.id) ?? activeRow;
+          activeRecord =
+            this.records.getRecordById(participant.participantId, activeRow.recordId) ??
+            activeRecord;
+          return { row: activeRow, view: this.buildAttemptView(activeRow, activeRecord, null) };
+        }
+        if (err instanceof ReceiverClientError && err.receiverCode === 'ATTEMPT_NOT_SUBMITTED') {
+          this.assertActiveAccount(participant.participantId);
+          // Controlled receiver confirms form was never even submitted -> no completion occurred.
+          await this.invalidateReviewAndPurge(
+            participant.participantId,
+            activeRow,
+            'verification_mismatch',
+            controlledPauseMessage('verification_mismatch'),
+            { allowClearCompletionIntent: true },
+          );
+          activeRow = this.store.findById(participant.participantId, activeRow.id) ?? activeRow;
+          activeRecord =
+            this.records.getRecordById(participant.participantId, activeRow.recordId) ??
+            activeRecord;
+          return { row: activeRow, view: this.buildAttemptView(activeRow, activeRecord, null) };
+        }
+        if (err instanceof ReceiverClientError && err.receiverCode === 'ATTEMPT_NOT_FOUND') {
+          this.assertActiveAccount(participant.participantId);
+          // Receiver restarted and lost volatile state after completionIntent was persisted ->
+          // honest deterministic unresolved state preserving uncertainty without allowing duplicate completion.
+          this.markUnresolvedUnknownOutcomeInTx(participant.participantId, activeRow);
+          activeRow = this.store.findById(participant.participantId, activeRow.id) ?? activeRow;
+          activeRecord =
+            this.records.getRecordById(participant.participantId, activeRow.recordId) ??
+            activeRecord;
+          return { row: activeRow, view: this.buildAttemptView(activeRow, activeRecord, null) };
+        }
+        // Transport failure or ambiguous response: align to paused/unknown_outcome with completionIntent intact!
+        if (activeRow.status !== 'paused' || activeRow.pauseReason !== 'unknown_outcome') {
+          try {
+            this.pauseAttemptForReason(
+              participant.participantId,
+              activeRow,
+              'unknown_outcome',
+              controlledPauseMessage('unknown_outcome'),
+              { preserveCompletionIntent: true },
+            );
+            activeRow = this.store.findById(participant.participantId, activeRow.id) ?? activeRow;
+            activeRecord =
+              this.records.getRecordById(participant.participantId, activeRow.recordId) ??
+              activeRecord;
+          } catch {
+            // Preserve persisted completionIntent even if secondary pause alignment fails.
+          }
+        }
         return { row: activeRow, view: this.buildAttemptView(activeRow, activeRecord, null) };
       }
     }
@@ -4469,12 +5140,45 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
             activeRecord;
           return { row: activeRow, view: this.buildAttemptView(activeRow, activeRecord, null) };
         }
+        if (
+          err instanceof ReceiverClientError &&
+          (err.receiverCode === 'ATTEMPT_CANCELLED' || err.receiverCode === 'ATTEMPT_SUPERSEDED')
+        ) {
+          this.resolveConfirmedNoCompletionInTx(
+            participant.participantId,
+            activeRow,
+            err.receiverCode,
+          );
+          activeRow = this.store.findById(participant.participantId, activeRow.id) ?? activeRow;
+          activeRecord =
+            this.records.getRecordById(participant.participantId, activeRow.recordId) ??
+            activeRecord;
+          return { row: activeRow, view: this.buildAttemptView(activeRow, activeRecord, null) };
+        }
+        if (err instanceof ReceiverClientError && err.receiverCode === 'ATTEMPT_NOT_FOUND') {
+          // No completionIntent was ever issued, so missing attempt on receiver confirms no completion.
+          await this.invalidateReviewAndPurge(
+            participant.participantId,
+            activeRow,
+            'verification_mismatch',
+            'Controlled receiver no longer has this uncompleted attempt. Start a fresh attempt.',
+          );
+          activeRow = this.store.findById(participant.participantId, activeRow.id) ?? activeRow;
+          activeRecord =
+            this.records.getRecordById(participant.participantId, activeRow.recordId) ??
+            activeRecord;
+          return { row: activeRow, view: this.buildAttemptView(activeRow, activeRecord, null) };
+        }
         return { row: activeRow, view: this.buildAttemptView(activeRow, activeRecord, null) };
       }
     }
 
-    // 2. Check expiry for active attempts.
-    if (ACTIVE_ATTEMPT_STATUSES.includes(activeRow.status) && this.isRowExpired(activeRow)) {
+    // 2. Check expiry for active attempts (only when NO completionIntent exists).
+    if (
+      ACTIVE_ATTEMPT_STATUSES.includes(activeRow.status) &&
+      activeRow.completionIntent === null &&
+      this.isRowExpired(activeRow)
+    ) {
       await this.markAttemptExpired(participant.participantId, activeRow);
       activeRow = this.store.findById(participant.participantId, activeRow.id) ?? activeRow;
       activeRecord =
@@ -4649,9 +5353,7 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
           }
         : null;
 
-    const isUnknownOutcome =
-      (row.status === 'paused' && row.pauseReason === 'unknown_outcome') ||
-      row.completionIntent !== null;
+    const isUnknownOutcome = this.isBlockedByCompletionIntentOrUnknownOutcome(row);
     const isExpired = this.isRowExpired(row);
     const hasLiveBuffer = this.ephemeralBuffers.has(row.id);
 
@@ -4753,23 +5455,29 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
         continue;
       }
 
-      this.purgeEphemeralBuffer(row.id);
+      // NEVER destroy a durable completionIntent or unknown/unresolved outcome when a saved answer
+      // is edited/deleted concurrently! Reconciliation will finalize if receiver completed, or
+      // invalidate if receiver confirmed pending.
+      if (this.isBlockedByCompletionIntentOrUnknownOutcome(row)) {
+        continue;
+      }
 
       if (row.status === 'review_ready' || row.status === 'awaiting_submission') {
-        this.store.runInTransaction(() => {
+        const attemptRefToCancel = this.store.runInTransaction((): string | null => {
           const freshRow = this.store.findById(event.participantId, row.id);
           if (
             freshRow === null ||
+            this.isBlockedByCompletionIntentOrUnknownOutcome(freshRow) ||
             (freshRow.status !== 'review_ready' && freshRow.status !== 'awaiting_submission')
           ) {
-            return;
+            return null;
           }
           const activeForRecord = this.store.findActiveByRecord(
             event.participantId,
             freshRow.recordId,
           );
           if (activeForRecord?.id !== freshRow.id) {
-            return;
+            return null;
           }
           const currentRecord = this.records.getRecordById(event.participantId, freshRow.recordId);
           if (currentRecord?.status === 'filling') {
@@ -4820,11 +5528,17 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
             completionIntent: null,
             updatedAt: nowIso,
           });
+          return freshRow.attemptRef;
         });
-      }
 
-      if (row.attemptRef !== null && this.receiver.isConfigured) {
-        void this.bestEffortCancelReceiverAttempt(row.attemptRef);
+        if (attemptRefToCancel !== null) {
+          this.purgeEphemeralBuffer(row.id);
+          if (this.receiver.isConfigured) {
+            void this.bestEffortCancelReceiverAttempt(attemptRefToCancel);
+          }
+        }
+      } else {
+        this.purgeEphemeralBuffer(row.id);
       }
     }
 
@@ -4836,24 +5550,25 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
   private async markAttemptExpired(
     participantId: ParticipantId,
     row: StoredFormAttemptRow,
+    options?: { readonly allowClearCompletionIntent?: boolean },
   ): Promise<void> {
-    this.purgeEphemeralBuffer(row.id);
-    if (row.attemptRef !== null) {
-      await this.bestEffortCancelReceiverAttempt(row.attemptRef);
-    }
     const nowIso = this.nowIso();
-    this.store.runInTransaction(() => {
+    const transitioned = this.store.runInTransaction((): {
+      readonly ok: boolean;
+      readonly attemptRef: string | null;
+    } => {
       const freshRow = this.store.findById(participantId, row.id);
       if (
         freshRow === null ||
         !ACTIVE_ATTEMPT_STATUSES.includes(freshRow.status) ||
-        freshRow.attemptRef !== row.attemptRef
+        freshRow.attemptRef !== row.attemptRef ||
+        (freshRow.completionIntent !== null && options?.allowClearCompletionIntent !== true)
       ) {
-        return;
+        return { ok: false, attemptRef: null };
       }
       const activeForRecord = this.store.findActiveByRecord(participantId, freshRow.recordId);
       if (activeForRecord?.id !== freshRow.id) {
-        return;
+        return { ok: false, attemptRef: null };
       }
 
       const currentRecord = this.records.getRecordById(participantId, freshRow.recordId);
@@ -4903,35 +5618,44 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
         completionIntent: null,
         updatedAt: nowIso,
       });
+      return { ok: true, attemptRef: freshRow.attemptRef };
     });
+
+    if (transitioned.ok) {
+      this.purgeEphemeralBuffer(row.id);
+      if (transitioned.attemptRef !== null) {
+        await this.bestEffortCancelReceiverAttempt(transitioned.attemptRef);
+      }
+    }
   }
 
   private async invalidateAttemptForPostingChange(
     participantId: ParticipantId,
     row: StoredFormAttemptRow,
     postingState: string,
+    options?: { readonly allowClearCompletionIntent?: boolean },
   ): Promise<void> {
-    this.purgeEphemeralBuffer(row.id);
-    if (row.attemptRef !== null) {
-      await this.bestEffortCancelReceiverAttempt(row.attemptRef);
-    }
     const nowIso = this.nowIso();
     const reason: FormPauseReason =
       postingState === 'closed' ? 'posting_closed' : 'posting_changed';
     const message = controlledPauseMessage(reason);
 
-    this.store.runInTransaction(() => {
+    const transitioned = this.store.runInTransaction((): {
+      readonly ok: boolean;
+      readonly attemptRef: string | null;
+    } => {
       const freshRow = this.store.findById(participantId, row.id);
       if (
         freshRow === null ||
         !ACTIVE_ATTEMPT_STATUSES.includes(freshRow.status) ||
-        freshRow.attemptRef !== row.attemptRef
+        freshRow.attemptRef !== row.attemptRef ||
+        (freshRow.completionIntent !== null && options?.allowClearCompletionIntent !== true)
       ) {
-        return;
+        return { ok: false, attemptRef: null };
       }
       const activeForRecord = this.store.findActiveByRecord(participantId, freshRow.recordId);
       if (activeForRecord?.id !== freshRow.id) {
-        return;
+        return { ok: false, attemptRef: null };
       }
 
       const currentRecord = this.records.getRecordById(participantId, freshRow.recordId);
@@ -4969,7 +5693,15 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
         completionIntent: null,
         updatedAt: nowIso,
       });
+      return { ok: true, attemptRef: freshRow.attemptRef };
     });
+
+    if (transitioned.ok) {
+      this.purgeEphemeralBuffer(row.id);
+      if (transitioned.attemptRef !== null) {
+        await this.bestEffortCancelReceiverAttempt(transitioned.attemptRef);
+      }
+    }
   }
 
   private async invalidateReviewAndPurge(
@@ -4977,24 +5709,25 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
     row: StoredFormAttemptRow,
     reason: FormPauseReason,
     message: string,
+    options?: { readonly allowClearCompletionIntent?: boolean },
   ): Promise<void> {
-    this.purgeEphemeralBuffer(row.id);
-    if (row.attemptRef !== null) {
-      await this.bestEffortCancelReceiverAttempt(row.attemptRef);
-    }
     const nowIso = this.nowIso();
-    this.store.runInTransaction(() => {
+    const transitioned = this.store.runInTransaction((): {
+      readonly ok: boolean;
+      readonly attemptRef: string | null;
+    } => {
       const freshRow = this.store.findById(participantId, row.id);
       if (
         freshRow === null ||
         !ACTIVE_ATTEMPT_STATUSES.includes(freshRow.status) ||
-        freshRow.attemptRef !== row.attemptRef
+        freshRow.attemptRef !== row.attemptRef ||
+        (freshRow.completionIntent !== null && options?.allowClearCompletionIntent !== true)
       ) {
-        return;
+        return { ok: false, attemptRef: null };
       }
       const activeForRecord = this.store.findActiveByRecord(participantId, freshRow.recordId);
       if (activeForRecord?.id !== freshRow.id) {
-        return;
+        return { ok: false, attemptRef: null };
       }
 
       const currentRecord = this.records.getRecordById(participantId, freshRow.recordId);
@@ -5046,7 +5779,15 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
         completionIntent: null,
         updatedAt: nowIso,
       });
+      return { ok: true, attemptRef: freshRow.attemptRef };
     });
+
+    if (transitioned.ok) {
+      this.purgeEphemeralBuffer(row.id);
+      if (transitioned.attemptRef !== null) {
+        await this.bestEffortCancelReceiverAttempt(transitioned.attemptRef);
+      }
+    }
   }
 
   private pauseAttemptForReason(
@@ -5062,7 +5803,8 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
       if (
         freshRow === null ||
         !ACTIVE_ATTEMPT_STATUSES.includes(freshRow.status) ||
-        freshRow.attemptRef !== row.attemptRef
+        freshRow.attemptRef !== row.attemptRef ||
+        (freshRow.completionIntent !== null && options?.preserveCompletionIntent !== true)
       ) {
         return;
       }
