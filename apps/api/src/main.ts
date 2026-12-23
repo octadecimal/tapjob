@@ -1,12 +1,22 @@
 import 'reflect-metadata';
 import { existsSync } from 'node:fs';
 import { createApp } from './app.js';
+import { isLoopbackHostname } from './identity/index.js';
 
 async function bootstrap(): Promise<void> {
   const host = process.env.HOST ?? '127.0.0.1';
   const port = Number(process.env.PORT ?? process.env.API_PORT ?? '3001');
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`Invalid port value: ${String(port)}`);
+  }
+
+  if (
+    process.env.TAPJOB_AUTH_PROVIDER?.trim().toLowerCase() === 'fake' &&
+    !isLoopbackHostname(host)
+  ) {
+    throw new Error(
+      `Fake authentication provider may only bind to loopback hosts (127.0.0.1, localhost, ::1); got HOST="${host}".`,
+    );
   }
 
   const app = await createApp();

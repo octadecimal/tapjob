@@ -1,6 +1,8 @@
 import { type DynamicModule, Inject, Module, type OnModuleInit } from '@nestjs/common';
 import { DATABASE_CONNECTION, type DatabaseConnection } from '../database/index.js';
+import { IdentityService, resolveIdentityOptionsFromEnv } from '../identity/index.js';
 import { RecordsModule, RecordsService } from '../records/index.js';
+import { DASHBOARD_MODULE_OPTIONS, DashboardAuthGuard } from './dashboard-auth.guard.js';
 import { DashboardController } from './dashboard.controller.js';
 import { DashboardService } from './dashboard.service.js';
 import {
@@ -17,8 +19,6 @@ import {
 } from './participant-context.js';
 import { seedSyntheticFixtureRecords } from './synthetic-fixtures.js';
 
-const DASHBOARD_MODULE_OPTIONS = Symbol('DASHBOARD_MODULE_OPTIONS');
-
 export interface DashboardModuleOptions {
   readonly syntheticFixture?: SyntheticFixtureOptions;
   readonly answerHandler?: NeedsYouAnswerHandler;
@@ -28,6 +28,7 @@ export interface DashboardModuleOptions {
 export class DashboardModule implements OnModuleInit {
   public constructor(
     private readonly records: RecordsService,
+    private readonly identityService: IdentityService,
     @Inject(DATABASE_CONNECTION)
     private readonly connection: DatabaseConnection,
     @Inject(DASHBOARD_MODULE_OPTIONS)
@@ -43,6 +44,7 @@ export class DashboardModule implements OnModuleInit {
       controllers: [DashboardController],
       providers: [
         DashboardService,
+        DashboardAuthGuard,
         {
           provide: DASHBOARD_MODULE_OPTIONS,
           useValue: options,
@@ -62,7 +64,12 @@ export class DashboardModule implements OnModuleInit {
           useValue: options.answerHandler ?? null,
         },
       ],
-      exports: [DashboardService, PARTICIPANT_CONTEXT_RESOLVER, NEEDS_YOU_ANSWER_HANDLER],
+      exports: [
+        DashboardService,
+        DashboardAuthGuard,
+        PARTICIPANT_CONTEXT_RESOLVER,
+        NEEDS_YOU_ANSWER_HANDLER,
+      ],
     };
   }
 
@@ -82,6 +89,26 @@ export class DashboardModule implements OnModuleInit {
       });
       if (existing.length === 0) {
         seedSyntheticFixtureRecords(this.records, DEFAULT_FIXTURE_PARTICIPANT_ID);
+      }
+    }
+
+    // Optional non-production demo seeding for the bootstrapped fake-auth operator
+    // on a disposable SQLite DB. Keeps WebSessionGuard 100% enforced with zero fallback.
+    if (
+      process.env.NODE_ENV !== 'production' &&
+      process.env.TAPJOB_SEED_OPERATOR_DEMO === 'populated' &&
+      this.identityService.providerMode === 'fake' &&
+      isDisposableFixtureDbPath(this.connection.path)
+    ) {
+      const envOptions = resolveIdentityOptionsFromEnv(process.env);
+      if (envOptions.operatorBootstrap !== undefined) {
+        const operator = this.identityService.bootstrapOperator(envOptions.operatorBootstrap);
+        const existing = this.records.listRecords(operator.participantId, {
+          includeDismissed: true,
+        });
+        if (existing.length === 0) {
+          seedSyntheticFixtureRecords(this.records, operator.participantId);
+        }
       }
     }
   }

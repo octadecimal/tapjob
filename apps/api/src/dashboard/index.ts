@@ -1,3 +1,4 @@
+export { DASHBOARD_MODULE_OPTIONS, DashboardAuthGuard } from './dashboard-auth.guard.js';
 export { DashboardController } from './dashboard.controller.js';
 export { DashboardModule, type DashboardModuleOptions } from './dashboard.module.js';
 export { DashboardService } from './dashboard.service.js';

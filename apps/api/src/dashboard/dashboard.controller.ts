@@ -5,12 +5,12 @@ import {
   Controller,
   Get,
   HttpCode,
-  Inject,
   NotFoundException,
   Param,
   Post,
   Query,
-  Req,
+  Res,
+  UseGuards,
 } from '@nestjs/common';
 import {
   applicationsFilterSchema,
@@ -21,17 +21,16 @@ import {
   recordIdSchema,
   type ApplicationDetailResponse,
   type ApplicationsListResponse,
+  type AuthenticatedParticipant,
   type DashboardOverviewResponse,
   type ResolveNeedsYouInput,
   type ResolveNeedsYouResponse,
 } from '@tapjob/shared';
-import type { Request } from 'express';
+import type { Response } from 'express';
+import { CurrentParticipant } from '../identity/index.js';
 import { RecordStoreError } from '../records/index.js';
+import { DashboardAuthGuard } from './dashboard-auth.guard.js';
 import { DashboardService } from './dashboard.service.js';
-import {
-  PARTICIPANT_CONTEXT_RESOLVER,
-  type ParticipantContextResolver,
-} from './participant-context.js';
 
 function mapRecordError(error: unknown): never {
   if (error instanceof RecordStoreError) {
@@ -52,25 +51,26 @@ function mapRecordError(error: unknown): never {
 }
 
 @Controller('dashboard')
+@UseGuards(DashboardAuthGuard)
 export class DashboardController {
-  public constructor(
-    private readonly dashboardService: DashboardService,
-    @Inject(PARTICIPANT_CONTEXT_RESOLVER)
-    private readonly participantResolver: ParticipantContextResolver,
-  ) {}
+  public constructor(private readonly dashboardService: DashboardService) {}
 
   @Get()
-  public getOverview(@Req() req: Request): DashboardOverviewResponse {
-    const participant = this.participantResolver.resolve(req);
+  public getOverview(
+    @CurrentParticipant() participant: AuthenticatedParticipant,
+    @Res({ passthrough: true }) res: Response,
+  ): DashboardOverviewResponse {
+    res.setHeader('Cache-Control', 'no-store');
     return parseDashboardOverviewResponse(this.dashboardService.getOverview(participant));
   }
 
   @Get('applications')
   public listApplications(
-    @Req() req: Request,
+    @CurrentParticipant() participant: AuthenticatedParticipant,
+    @Res({ passthrough: true }) res: Response,
     @Query('group') rawGroup?: string,
   ): ApplicationsListResponse {
-    const participant = this.participantResolver.resolve(req);
+    res.setHeader('Cache-Control', 'no-store');
     const { group } = applicationsFilterSchema.parse({ group: rawGroup });
     return parseApplicationsListResponse(
       this.dashboardService.listApplications(participant, group),
@@ -79,9 +79,11 @@ export class DashboardController {
 
   @Get('applications/:recordId')
   public getApplicationDetail(
-    @Req() req: Request,
+    @CurrentParticipant() participant: AuthenticatedParticipant,
     @Param('recordId') rawRecordId: string,
+    @Res({ passthrough: true }) res: Response,
   ): ApplicationDetailResponse {
+    res.setHeader('Cache-Control', 'no-store');
     const parsedId = recordIdSchema.safeParse(rawRecordId);
     if (!parsedId.success) {
       throw new BadRequestException({
@@ -89,7 +91,6 @@ export class DashboardController {
         message: 'Invalid application reference',
       });
     }
-    const participant = this.participantResolver.resolve(req);
     try {
       return parseApplicationDetailResponse(
         this.dashboardService.getApplicationDetail(participant, parsedId.data),
@@ -102,10 +103,12 @@ export class DashboardController {
   @Post('needs-you/:recordId/resolve')
   @HttpCode(200)
   public resolveNeedsYou(
-    @Req() req: Request,
+    @CurrentParticipant() participant: AuthenticatedParticipant,
     @Param('recordId') rawRecordId: string,
     @Body() body: ResolveNeedsYouInput,
+    @Res({ passthrough: true }) res: Response,
   ): ResolveNeedsYouResponse {
+    res.setHeader('Cache-Control', 'no-store');
     const parsedId = recordIdSchema.safeParse(rawRecordId);
     if (!parsedId.success) {
       throw new BadRequestException({
@@ -113,7 +116,6 @@ export class DashboardController {
         message: 'Invalid application reference',
       });
     }
-    const participant = this.participantResolver.resolve(req);
     try {
       const result = this.dashboardService.resolveNeedsYou(participant, parsedId.data, body);
       return parseResolveNeedsYouResponse({

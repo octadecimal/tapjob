@@ -9,8 +9,9 @@ import {
 } from './navigation.js';
 
 describe('navigation contracts and secret sanitization', () => {
-  it('accepts valid internal return paths and preserves safe filter params', () => {
+  it('accepts valid internal return paths including /admin and preserves safe filter params', () => {
     expect(sanitizeReturnPath('/')).toBe('/');
+    expect(sanitizeReturnPath('/admin')).toBe('/admin');
     expect(sanitizeReturnPath('/needs-you')).toBe('/needs-you');
     expect(sanitizeReturnPath('/applications?group=needs_you')).toBe(
       '/applications?group=needs_you',
@@ -20,13 +21,14 @@ describe('navigation contracts and secret sanitization', () => {
     expect(sanitizeReturnPath('/profile')).toBe('/profile');
   });
 
-  it('rejects external URLs, protocol-relative URLs, invite paths, and unsafe paths', () => {
+  it('rejects external URLs, protocol-relative URLs, /signin, invite paths, and unsafe paths', () => {
     expect(sanitizeReturnPath('https://evil.example/phish')).toBe('/');
     expect(sanitizeReturnPath('http://evil.example')).toBe('/');
     expect(sanitizeReturnPath('//evil.example/applications')).toBe('/');
     expect(sanitizeReturnPath('/\\evil.example')).toBe('/');
     expect(sanitizeReturnPath('javascript:alert(1)')).toBe('/');
     expect(sanitizeReturnPath('data:text/html,hi')).toBe('/');
+    expect(sanitizeReturnPath('/signin?returnTo=/admin')).toBe('/');
     expect(sanitizeReturnPath('/sign-in?returnTo=/home')).toBe('/');
     expect(sanitizeReturnPath('/invite/one-time-secret-token')).toBe('/');
     expect(sanitizeReturnPath('/invitations/one-time-secret-token')).toBe('/');

@@ -17,7 +17,197 @@ import {
   seedSyntheticFixtureRecords,
   type NeedsYouAnswerSubmission,
 } from '../src/dashboard/index.js';
+import { CSRF_HEADER_NAME } from '../src/identity/index.js';
 import { RecordsService } from '../src/records/index.js';
+
+async function signInWithFakeGoogle(
+  baseUrl: string,
+  identity: { readonly sub: string; readonly email: string; readonly name: string; readonly inviteToken?: string },
+): Promise<{
+  readonly agent: ReturnType<typeof request.agent>;
+  readonly origin: string;
+  readonly csrfToken: string;
+  readonly participantId: ReturnType<typeof parseParticipantId>;
+}> {
+  const origin = new URL(baseUrl).origin;
+  const agent = request.agent(baseUrl);
+  const startRes = await agent
+    .post('/api/auth/google/start')
+    .set('Origin', origin)
+    .set('x-tapjob-requested-with', 'fetch')
+    .send({
+      returnTo: '/',
+      ...(identity.inviteToken !== undefined ? { inviteToken: identity.inviteToken } : {}),
+    })
+    .expect(200);
+
+  const authUrl = new URL((startRes.body as { authorizationUrl: string }).authorizationUrl, origin);
+  const state = authUrl.searchParams.get('state') ?? '';
+
+  const completeRes = await agent
+    .post('/api/auth/fake-google/complete')
+    .set('Origin', origin)
+    .set('X-Tapjob-Requested-With', 'fetch')
+    .send({
+      state,
+      action: 'approve',
+      googleSub: identity.sub,
+      email: identity.email,
+      displayName: identity.name,
+    })
+    .expect(200);
+
+  const parsedCb = new URL((completeRes.body as { callbackUrl: string }).callbackUrl, origin);
+  await agent.get(`${parsedCb.pathname}${parsedCb.search}`).redirects(0).expect(303);
+
+  const sessionRes = await agent.get('/api/auth/session').expect(200);
+  const body = sessionRes.body as {
+    authenticated: true;
+    csrfToken: string;
+    participant: { participantId: string };
+  };
+  return {
+    agent,
+    origin,
+    csrfToken: body.csrfToken,
+    participantId: parseParticipantId(body.participant.participantId),
+  };
+}
+
+describe('Dashboard API with real Slice 3 WebSessionGuard, CSRF, no-store, and owner isolation', () => {
+  it('enforces real verified sessions, no-store headers, CSRF on writes, and strict owner isolation without fixture fallback', async () => {
+    const app = await createApp({
+      dbPath: ':memory:',
+      quiet: true,
+      identity: {
+        providerMode: 'fake',
+        operatorBootstrap: {
+          googleSub: 'fake-sub-op-dash',
+          email: 'dana.dash@example.com',
+          displayName: 'Dana Whitfield',
+        },
+      },
+    });
+    await app.listen(0, '127.0.0.1');
+    const baseUrl = await app.getUrl();
+
+    try {
+      const records = app.get(RecordsService);
+
+      // 1. Unauthenticated requests fail closed with 401
+      await request(baseUrl).get('/api/dashboard').expect(401);
+
+      // 2. Operator signs in via real Slice 3 flow (no dashboard fixture fallback)
+      const operator = await signInWithFakeGoogle(baseUrl, {
+        sub: 'fake-sub-op-dash',
+        email: 'dana.dash@example.com',
+        name: 'Dana Whitfield',
+      });
+
+      // Seed one paused ChatGPT record owned by operator
+      const lead = records.saveLead({
+        participantId: operator.participantId,
+        postingId: parsePostingId('post_real_session_1'),
+        postingVersion: 'v1',
+        title: 'Grocery Clerk',
+        employer: 'Riverbend Community Co-op',
+        status: 'ready',
+        source: 'controlled-fixture',
+        operationKey: parseOperationKey('op_rs_save'),
+      });
+      const filling = records.transitionRecord({
+        participantId: operator.participantId,
+        recordId: lead.record.id,
+        expectedRevision: 1,
+        eventType: 'attempt_started',
+        toStatus: 'filling',
+        operationKey: parseOperationKey('op_rs_start'),
+      });
+      const paused = records.transitionRecord({
+        participantId: operator.participantId,
+        recordId: lead.record.id,
+        expectedRevision: filling.record.revision,
+        eventType: 'attempt_paused',
+        toStatus: 'needs_you',
+        operationKey: parseOperationKey('op_rs_pause'),
+        metadata: { whereToContinue: 'chatgpt', detail: 'Sign in on employer site.' },
+      });
+
+      // Reads succeed with verified session and Cache-Control: no-store
+      const overviewRes = await operator.agent.get('/api/dashboard').expect(200);
+      expect(overviewRes.headers['cache-control']).toBe('no-store');
+      const overview = parseDashboardOverviewResponse(overviewRes.body);
+      expect(overview.participant.id).toBe(operator.participantId);
+      expect(overview.needsYou).toHaveLength(1);
+
+      const detailRes = await operator.agent
+        .get(`/api/dashboard/applications/${lead.record.id}`)
+        .expect(200);
+      expect(detailRes.headers['cache-control']).toBe('no-store');
+
+      // Missing CSRF token on write is denied with 403 Forbidden
+      await operator.agent
+        .post(`/api/dashboard/needs-you/${lead.record.id}/resolve`)
+        .set('Origin', operator.origin)
+        .send({
+          expectedRevision: paused.record.revision,
+          operationKey: 'op_rs_no_csrf',
+          resolution: 'continue_in_chatgpt',
+        })
+        .expect(403);
+
+      // Invite and sign in a second participant via HTTP admin API to prove owner isolation
+      const inviteRes = await operator.agent
+        .post('/api/admin/invitations')
+        .set('Origin', operator.origin)
+        .set(CSRF_HEADER_NAME, operator.csrfToken)
+        .send({ label: 'Second User' })
+        .expect(201);
+      const inviteBody = inviteRes.body as { invitePath: string };
+      const inviteToken = inviteBody.invitePath.replace('/invite/', '');
+      const secondUser = await signInWithFakeGoogle(baseUrl, {
+        sub: 'fake-sub-second-user',
+        email: 'second.user@example.com',
+        name: 'Second User',
+        inviteToken,
+      });
+
+      const secondOverviewRes = await secondUser.agent.get('/api/dashboard').expect(200);
+      expect(parseDashboardOverviewResponse(secondOverviewRes.body).counts.total).toBe(0);
+
+      // Second user cannot read or mutate operator's record (404)
+      await secondUser.agent
+        .get(`/api/dashboard/applications/${lead.record.id}`)
+        .expect(404);
+      await secondUser.agent
+        .post(`/api/dashboard/needs-you/${lead.record.id}/resolve`)
+        .set('Origin', secondUser.origin)
+        .set(CSRF_HEADER_NAME, secondUser.csrfToken)
+        .send({
+          expectedRevision: paused.record.revision,
+          operationKey: 'op_rs_cross_owner',
+          resolution: 'continue_in_chatgpt',
+        })
+        .expect(404);
+
+      // Valid CSRF header on operator's write succeeds with no-store
+      const resolveRes = await operator.agent
+        .post(`/api/dashboard/needs-you/${lead.record.id}/resolve`)
+        .set('Origin', operator.origin)
+        .set(CSRF_HEADER_NAME, operator.csrfToken)
+        .send({
+          expectedRevision: paused.record.revision,
+          operationKey: 'op_rs_with_csrf',
+          resolution: 'continue_in_chatgpt',
+        })
+        .expect(200);
+      expect(resolveRes.headers['cache-control']).toBe('no-store');
+      expect(parseResolveNeedsYouResponse(resolveRes.body).record.status).toBe('filling');
+    } finally {
+      await app.close();
+    }
+  });
+});
 
 describe('Dashboard API fail-closed defaults and fixture guards', () => {
   it('denies all private dashboard reads and mutations by default without a session', async () => {

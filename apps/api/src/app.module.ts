@@ -6,10 +6,12 @@ import {
 } from './dashboard/index.js';
 import { DatabaseModule } from './database/index.js';
 import { HealthModule } from './health/index.js';
+import { IdentityModule, type IdentityModuleOptions } from './identity/index.js';
 import { RecordsModule } from './records/index.js';
 
 export interface AppModuleOptions {
   readonly dbPath?: string;
+  readonly identity?: IdentityModuleOptions;
   readonly syntheticFixture?: SyntheticFixtureOptions;
   readonly answerHandler?: NeedsYouAnswerHandler;
 }
@@ -23,6 +25,7 @@ export class AppModule {
         DatabaseModule.forRoot(options?.dbPath),
         HealthModule,
         RecordsModule,
+        IdentityModule.forRoot(options?.identity),
         DashboardModule.forRoot({
           ...(options?.syntheticFixture !== undefined
             ? { syntheticFixture: options.syntheticFixture }

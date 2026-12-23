@@ -3,11 +3,11 @@ import {
   applicationsFilterSchema,
   openingsFilterSchema,
   recordIdSchema,
-  signInSearchSchema,
 } from '@tapjob/shared';
 import { AppShell } from './components/shell/app-shell';
 import { Button } from './components/ui/button';
 import { Panel } from './components/ui/panel';
+import { createIdentityRoutes, RequireAuth } from './features/identity';
 import { ApplicationsWorkspace } from './routes/applications-page';
 import { FoundationPage } from './routes/foundation-page';
 import { HomePage } from './routes/home-page';
@@ -15,7 +15,6 @@ import { NeedsYouPage } from './routes/needs-you-page';
 import { OpeningsPage } from './routes/openings-page';
 import { ProfilePage } from './routes/profile-page';
 import { RootLayout } from './routes/root-layout';
-import { SignInPage } from './routes/sign-in-page';
 
 export const rootRoute = createRootRoute({
   component: RootLayout,
@@ -24,13 +23,25 @@ export const rootRoute = createRootRoute({
 export const homeRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/',
-  component: HomePage,
+  component: function HomeRouteComponent() {
+    return (
+      <RequireAuth>
+        <HomePage />
+      </RequireAuth>
+    );
+  },
 });
 
 export const needsYouRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/needs-you',
-  component: NeedsYouPage,
+  component: function NeedsYouRouteComponent() {
+    return (
+      <RequireAuth>
+        <NeedsYouPage />
+      </RequireAuth>
+    );
+  },
 });
 
 export const applicationsRoute = createRoute({
@@ -39,7 +50,11 @@ export const applicationsRoute = createRoute({
   validateSearch: (search: Record<string, unknown>) => applicationsFilterSchema.parse(search),
   component: function ApplicationsRouteComponent() {
     const { group } = applicationsRoute.useSearch();
-    return <ApplicationsWorkspace group={group} />;
+    return (
+      <RequireAuth>
+        <ApplicationsWorkspace group={group} />
+      </RequireAuth>
+    );
   },
 });
 
@@ -51,26 +66,32 @@ export const applicationDetailRoute = createRoute({
     const parsed = recordIdSchema.safeParse(recordId);
     if (!parsed.success) {
       return (
-        <AppShell activeSection="applications">
-          <Panel role="alert" className="grid gap-3">
-            <h1 tabIndex={-1} className="tapjob-page-title focus:outline-none">
-              Application Not Found
-            </h1>
-            <p className="tapjob-supporting">
-              That application reference is not valid. Check Your Applications to open an item.
-            </p>
-            <div>
-              <Button asChild variant="primary" className="sm:w-auto">
-                <Link to="/applications" search={{ group: 'all' }}>
-                  Back to Applications
-                </Link>
-              </Button>
-            </div>
-          </Panel>
-        </AppShell>
+        <RequireAuth>
+          <AppShell activeSection="applications">
+            <Panel role="alert" className="grid gap-3">
+              <h1 tabIndex={-1} className="tapjob-page-title focus:outline-none">
+                Application Not Found
+              </h1>
+              <p className="tapjob-supporting">
+                That application reference is not valid. Check Your Applications to open an item.
+              </p>
+              <div>
+                <Button asChild variant="primary" className="sm:w-auto">
+                  <Link to="/applications" search={{ group: 'all' }}>
+                    Back to Applications
+                  </Link>
+                </Button>
+              </div>
+            </Panel>
+          </AppShell>
+        </RequireAuth>
       );
     }
-    return <ApplicationsWorkspace group="all" selectedRecordId={parsed.data} />;
+    return (
+      <RequireAuth>
+        <ApplicationsWorkspace group="all" selectedRecordId={parsed.data} />
+      </RequireAuth>
+    );
   },
 });
 
@@ -80,23 +101,23 @@ export const openingsRoute = createRoute({
   validateSearch: (search: Record<string, unknown>) => openingsFilterSchema.parse(search),
   component: function OpeningsRouteComponent() {
     const { filter } = openingsRoute.useSearch();
-    return <OpeningsPage filter={filter} />;
+    return (
+      <RequireAuth>
+        <OpeningsPage filter={filter} />
+      </RequireAuth>
+    );
   },
 });
 
 export const profileRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/profile',
-  component: ProfilePage,
-});
-
-export const signInRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/sign-in',
-  validateSearch: (search: Record<string, unknown>) => signInSearchSchema.parse(search),
-  component: function SignInRouteComponent() {
-    const { returnTo } = signInRoute.useSearch();
-    return <SignInPage returnTo={returnTo} />;
+  component: function ProfileRouteComponent() {
+    return (
+      <RequireAuth>
+        <ProfilePage />
+      </RequireAuth>
+    );
   },
 });
 
@@ -105,12 +126,14 @@ export const statusRoute = createRoute({
   path: '/status',
   component: function StatusRouteComponent() {
     return (
-      <AppShell activeSection="profile">
+      <div className="mx-auto w-full max-w-[40rem] px-4 pt-5 pb-10">
         <FoundationPage />
-      </AppShell>
+      </div>
     );
   },
 });
+
+const identityRoutes = createIdentityRoutes(rootRoute);
 
 const routeTree = rootRoute.addChildren([
   homeRoute,
@@ -119,8 +142,8 @@ const routeTree = rootRoute.addChildren([
   applicationDetailRoute,
   openingsRoute,
   profileRoute,
-  signInRoute,
   statusRoute,
+  ...identityRoutes,
 ]);
 
 export const router = createRouter({

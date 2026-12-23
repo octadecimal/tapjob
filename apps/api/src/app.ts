@@ -4,13 +4,15 @@ import { join, resolve } from 'node:path';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { NestFactory } from '@nestjs/core';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { AppModule } from './app.module.js';
+import { AppModule, type AppModuleOptions } from './app.module.js';
 import type { NeedsYouAnswerHandler, SyntheticFixtureOptions } from './dashboard/index.js';
+import type { IdentityModuleOptions } from './identity/index.js';
 
 export interface CreateAppOptions {
   readonly dbPath?: string;
   readonly webDistDir?: string;
   readonly quiet?: boolean;
+  readonly identity?: IdentityModuleOptions;
   readonly syntheticFixture?: SyntheticFixtureOptions;
   readonly answerHandler?: NeedsYouAnswerHandler;
 }
@@ -27,13 +29,15 @@ function resolveDefaultWebDistDir(): string | undefined {
 }
 
 export async function createApp(options?: CreateAppOptions): Promise<NestExpressApplication> {
-  const moduleDef = AppModule.forRoot({
+  const appModuleOptions: AppModuleOptions = {
     ...(options?.dbPath !== undefined ? { dbPath: options.dbPath } : {}),
+    ...(options?.identity !== undefined ? { identity: options.identity } : {}),
     ...(options?.syntheticFixture !== undefined
       ? { syntheticFixture: options.syntheticFixture }
       : {}),
     ...(options?.answerHandler !== undefined ? { answerHandler: options.answerHandler } : {}),
-  });
+  };
+  const moduleDef = AppModule.forRoot(appModuleOptions);
   const app = await NestFactory.create<NestExpressApplication>(moduleDef);
   if (options?.quiet) {
     app.useLogger(false);

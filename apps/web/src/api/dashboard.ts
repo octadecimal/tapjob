@@ -11,6 +11,7 @@ import {
   type ResolveNeedsYouInput,
   type ResolveNeedsYouResponse,
 } from '@tapjob/shared';
+import { getSessionCsrfToken } from '../features/identity/auth-store';
 
 export class DashboardApiError extends Error {
   public readonly status: number;
@@ -48,6 +49,7 @@ export async function fetchDashboardOverview(
 ): Promise<DashboardOverviewResponse> {
   const response = await fetch('/api/dashboard', {
     method: 'GET',
+    credentials: 'same-origin',
     headers: { Accept: 'application/json' },
     ...(signal !== undefined ? { signal } : {}),
   });
@@ -65,6 +67,7 @@ export async function fetchApplicationsList(
   const query = group === 'all' ? '' : `?group=${encodeURIComponent(group)}`;
   const response = await fetch(`/api/dashboard/applications${query}`, {
     method: 'GET',
+    credentials: 'same-origin',
     headers: { Accept: 'application/json' },
     ...(signal !== undefined ? { signal } : {}),
   });
@@ -81,6 +84,7 @@ export async function fetchApplicationDetail(
 ): Promise<ApplicationDetailResponse> {
   const response = await fetch(`/api/dashboard/applications/${encodeURIComponent(recordId)}`, {
     method: 'GET',
+    credentials: 'same-origin',
     headers: { Accept: 'application/json' },
     ...(signal !== undefined ? { signal } : {}),
   });
@@ -94,15 +98,23 @@ export async function fetchApplicationDetail(
 export async function resolveNeedsYouItem(
   recordId: RecordId,
   input: ResolveNeedsYouInput,
+  explicitCsrfToken?: string | null,
 ): Promise<ResolveNeedsYouResponse> {
+  const csrfToken = explicitCsrfToken ?? getSessionCsrfToken();
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+  };
+  if (csrfToken !== null && csrfToken.length > 0) {
+    headers['x-tapjob-csrf'] = csrfToken;
+  }
+
   const response = await fetch(
     `/api/dashboard/needs-you/${encodeURIComponent(recordId)}/resolve`,
     {
       method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-      },
+      credentials: 'same-origin',
+      headers,
       body: JSON.stringify(input),
     },
   );

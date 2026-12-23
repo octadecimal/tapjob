@@ -124,54 +124,34 @@ Rules:
 
 ### Slice 2: Controlled posting and independent form
 
-- **Status:** in progress
+- **Status:** merged in #6
 - **Depends on:** Slice 1
 - **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
+Added the isolated `@tapjob/receiver` package (`apps/receiver`) serving a synthetic controlled posting (`northgate-receiving-clerk`) and independent mock form with `open`, `closed`, and `changed` states, monotonic internal `postingRevision` and non-reusable `postingVersion`, strict ordinary-field and synthetic PDF validation (up to exact 2 MiB limit) with retry draft retention, exact trimmed-string field and SHA-256 + byte-length PDF comparison, and unit, integration, and Playwright browser tests. Separated the public form listener from a loopback-only Bearer-authenticated `/channel/*` control and evidence listener (authenticating before JSON parsing), held received fields and uploads strictly in memory during review, zeroed and discarded parser and retained buffers on copy, error, completion, cancellation, supersession, expiry, or shutdown, and included zero outbound delivery paths.
 
-**Outcome** A test fixture can show what a browser actually delivered without
-access to participant records (Decisions 12, 14, 26).
+Rules:
 
-Provide a fictional posting and isolated mock form that run under the test
-runner or as a local process for the duration of a rehearsal.
-Provide open, closed and changed states. Accept only the trial's ordinary
-fields and synthetic PDF. Bind a review receipt to a short-lived, single-use
-attempt reference, received values and byte comparison against the original
-fixture. Only Tapjob can retrieve evidence from the receiver through a
-separate authenticated channel. Keep received fields and upload in memory
-for review and discard them on completion, cancellation or expiry. Provide
-no outbound delivery path.
-
-**Verify** A browser upload passes. Changed fields, missing files,
-different bytes with the same filename, a closed opening and receipt reuse
-on another attempt fail. Reject expired or superseded references. Confirm
-review sends nothing and expired data cannot be read back.
+- Keep the controlled posting and independent mock form isolated in `@tapjob/receiver` (`apps/receiver`) with zero access to Tapjob's database and zero outbound delivery paths; Slices 7, 9, and 11 interact with it over HTTP (`/postings` and the authenticated `/channel/*` listener) or via its exported runtime (`startReceiverServers`).
+- Never mount `/channel/*` control or evidence routes on the public form listener or expose the private channel port (`RECEIVER_CHANNEL_PORT`) over a Tailnet or public relay; bind the private channel to loopback only and authenticate with `Authorization: Bearer <token>` before JSON parsing (never query parameters).
+- Enforce one posting-currency rule (`state === 'open'` and matching monotonic `postingRevision` + non-reusable `postingVersion`) across attempt issue, form availability, submit, evidence, verify, and completion; bind required `expectedFields` (compared via exact trimmed string equality across all 6 allowlisted ordinary fields) and expected PDF SHA-256 + byte length at attempt issue and reject overrides on `/verify`.
+- Require `{ receiptId }` on `/complete` and revalidate posting currency, active attempt, bound receipt, exact ordinary fields, and exact PDF bytes immediately before marking simulated completion and discarding memory; `/cancel` and `/supersede` return truthful terminal states with same-state replay, and `supersedesAttemptRef` validates prior references while permitting genuine restarts after expiry or cancellation.
 
 ### Slice 3: Invitation and returning sign-in
 
-- **Status:** in progress
+- **Status:** merged in #7
 - **Depends on:** Slice 1
 - **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
+Added the NestJS identity module (`apps/api/src/identity`), provider-partitioned SQLite migration `003_identity_accounts_invitations_sessions`, defensive migration version/name validation, shared identity contracts and post-normalization `sanitizeReturnTarget`, and composable React invitation, returning sign-in, and operator account/invitation screens (`apps/web/src/features/identity`). Google sign-in uses `openid-client` v6 requesting only `openid email profile` (accepting Google's `userinfo.email`/`userinfo.profile` callback aliases while rejecting all other scopes) over HTTPS with PKCE S256, `state`, `nonce`, `iss`/`aud`/`exp` and `email_verified` verification, retryable discovery, `HttpOnly; SameSite=Lax` sessions, synchronizer CSRF and same-origin checks, short-lived server-held invitation resume handles across refresh/cancel/retry, atomic `BEGIN IMMEDIATE` invitation redemption, authoritative single-operator bootstrap, and a loopback-only fake provider for tests and local synthetic previews.
 
-Mockup: [Invitation and sign-in](mockups/iteration-1/3.html#invite)
+Rules:
 
-**Outcome** The identity module supplies a verified participant to the shared
-service contract (Decisions 2–5).
-
-Bootstrap the operator from an identity configured outside the web app.
-Require a verified session on private web routes. Provide operator-only
-account and invitation controls. Bind redemption to successful identity-only
-Google sign-in and consume the invitation atomically. Identify
-returning users by stable Google identity. Protect the session and callback
-against cross-site requests and invalidate the session on sign-out.
-
-**Verify** Use a fake provider to test cancellation, forged callbacks, racing
-redemptions, reuse and return without an invite. Deny public signup and role
-escalation. Neither a second identity nor an operator can read another
-participant's search data.
+- Only `IdentityModule` (`apps/api/src/identity`) writes `accounts`, `invitations`, `web_sessions`, `oauth_transactions`, and `invite_resumes`. Private web routes must use `WebSessionGuard` and `@CurrentParticipant()` (plus `OperatorGuard` for operator-only administration) and never trust client-supplied participant IDs.
+- Slice 6 must verify existing active accounts through `IdentityService.getActiveAccountByParticipantId` or an active `WebSessionGuard` session before issuing MCP grants; disabling an account or demoting an operator revokes active sessions and invalidates unredeemed invitations from that issuer immediately.
+- Google OAuth must request only `openid email profile`, accept only Google's `userinfo.email`/`userinfo.profile` aliases on return, require an explicit trusted `TAPJOB_PUBLIC_ORIGIN` (HTTPS outside loopback) with non-contradictory `Secure` cookie config, and never trust arbitrary `Host` or proxy headers. `FakeGoogleIdentityProvider` requires explicit opt-in (`TAPJOB_AUTH_PROVIDER=fake` + `TAPJOB_ALLOW_FAKE_AUTH=true` or explicit test `providerMode: 'fake'`), refuses any real Google credential field, binds/accepts loopback only, partitions records by `auth_provider` (symmetrically failing closed before any writes if a database contains records from the other auth provider), and is never shared across Tailnet.
+- Slice 4 composes identity screens and route pieces from `apps/web/src/features/identity` (`createIdentityRoutes`, `useAuthSession`, `RequireAuth`, `getSessionCsrfToken`) using the canonical `IDENTITY_ROUTE_PATHS` (`/signin`, `/invite`, `/admin`) and `sanitizeReturnTarget` from `@tapjob/shared`.
+- The SQLite migration runner requires contiguous 1-based migration definitions and verifies persisted `schema_migrations` rows are an exact name-matched prefix before any writes so gaps or cross-slice version collisions fail closed instead of silently skipping; identity stays at version 3 and downstream slices renumber to higher versions as they integrate.
 
 ### Slice 4: Home, Needs You and application history
 
@@ -183,7 +163,7 @@ Added the typed TanStack Router shell, Home dashboard, Needs You resolution flow
 
 Rules:
 
-- All web dashboard reads and Needs You transitions go through `RecordsService` and fail closed by default (`FailClosedParticipantResolver` -> 401) until Slice 3 wires verified sessions + CSRF via `PARTICIPANT_CONTEXT_RESOLVER`. Synthetic fixture identity and seeding require explicit non-production opt-in against a disposable SQLite path (`:memory:` or temp dir) and never run when `NODE_ENV=production`.
+- All web dashboard reads and Needs You transitions go through `RecordsService`, enforce Slice 3's `WebSessionGuard` (HttpOnly session cookie, same-origin + `X-Tapjob-CSRF` on mutations), and return `Cache-Control: no-store`. Private web routes wrap in `RequireAuth` and share the single canonical `/signin` route from `createIdentityRoutes`. Opt-in non-production synthetic fixture mode is restricted to disposable SQLite paths and never runs in production.
 - Needs You resolution enforces step-matching at the service (replay-safe) and keeps paused questions open without discarding answers until Slice 8 binds `NEEDS_YOU_ANSWER_HANDLER`.
 - Use `@tapjob/shared` navigation helpers (`sanitizeReturnPath`, `isSensitiveParamName`, `isInviteConsumptionPath`, `hasSensitiveFragment`, `sanitizeUrlForLogging`, and filter schemas) for all shareable URL filters, return paths, and history cleanup so external redirects, fragments, nested return links, and invitation/OAuth secrets never survive in history or logs (deferring invite-path clearing until Slice 3 calls `clearConsumedAuthSecrets`).
 - Keep global element base styles inside `@layer base` in `apps/web/src/styles/tokens.css` so Tailwind v4 utility colors (`text-primary-foreground`, etc.) override default link colors, keep explicit simulation labels visible on simulated records and timelines, and keep record-level overdue check visibility even when other records are fresh.
