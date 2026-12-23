@@ -1,26 +1,14 @@
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { defineConfig } from '@playwright/test';
+import { prepareE2eDatabase } from './e2e/disposable-db';
 
 const port = Number(process.env.PLAYWRIGHT_PORT ?? '4173');
 const baseURL = `http://127.0.0.1:${String(port)}`;
-
-const callerDbPath = process.env.TAPJOB_E2E_DB_PATH?.trim();
-let ownedDbDir: string | undefined;
-if (callerDbPath === undefined || callerDbPath.length === 0) {
-  ownedDbDir = process.env.TAPJOB_E2E_OWNED_DB_DIR?.trim();
-  if (ownedDbDir === undefined || ownedDbDir.length === 0) {
-    ownedDbDir = mkdtempSync(join(tmpdir(), 'tapjob-e2e-'));
-    process.env.TAPJOB_E2E_OWNED_DB_DIR = ownedDbDir;
-  }
-}
-
-const dbPath =
-  ownedDbDir !== undefined ? join(ownedDbDir, 'e2e.sqlite') : (callerDbPath ?? '');
+const preparedDb = prepareE2eDatabase();
 
 export default defineConfig({
   testDir: './e2e',
+  testMatch: '**/*.spec.ts',
   globalTeardown: './e2e/global-teardown.ts',
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
@@ -54,11 +42,9 @@ export default defineConfig({
     env: {
       HOST: '127.0.0.1',
       PORT: String(port),
-      TAPJOB_DB_PATH: dbPath,
+      TAPJOB_DB_PATH: preparedDb.dbPath,
       TAPJOB_WEB_DIST_DIR: resolve('apps/web/dist'),
-      ...(ownedDbDir !== undefined
-        ? { TAPJOB_STOP_FILE: join(ownedDbDir, 'stop.signal') }
-        : {}),
+      ...(preparedDb.stopFile !== undefined ? { TAPJOB_STOP_FILE: preparedDb.stopFile } : {}),
     },
   },
 });

@@ -957,6 +957,76 @@ describe('SQLite RecordStore public interface', () => {
         '2026-12-22T20:00:00.050Z',
         '2026-12-22T20:00:00.000Z',
       ]);
+
+      // Timezone offsets that push normalized UTC year outside 4-digit range (0000..9999)
+      // must fail with VALIDATION_ERROR and leave records/events untouched.
+      const revisionBeforeOverflow = store.getRecordById(alice, saved.record.id)?.revision;
+      const eventCountBeforeOverflow = store.listEvents(alice, saved.record.id).length;
+
+      expectRecordStoreError(
+        () =>
+          store.saveLead({
+            participantId: alice,
+            postingId: parsePostingId('post_ts_upper_bound'),
+            postingVersion: 'v1',
+            title: 'Upper Bound Role',
+            employer: 'Boundary Corp',
+            status: 'check_first',
+            source: 'controlled_catalog',
+            operationKey: parseOperationKey('op_ts_upper_bound'),
+            lastCheckedAt: '9999-12-31T23:30:00-08:00',
+          }),
+        'VALIDATION_ERROR',
+      );
+      expect(store.getRecordByPosting(alice, parsePostingId('post_ts_upper_bound'))).toBeNull();
+
+      expectRecordStoreError(
+        () =>
+          store.saveLead({
+            participantId: alice,
+            postingId: parsePostingId('post_ts_lower_bound'),
+            postingVersion: 'v1',
+            title: 'Lower Bound Role',
+            employer: 'Boundary Corp',
+            status: 'check_first',
+            source: 'controlled_catalog',
+            operationKey: parseOperationKey('op_ts_lower_bound'),
+            lastCheckedAt: '0000-01-01T00:00:00+08:00',
+          }),
+        'VALIDATION_ERROR',
+      );
+      expect(store.getRecordByPosting(alice, parsePostingId('post_ts_lower_bound'))).toBeNull();
+
+      expectRecordStoreError(
+        () =>
+          store.transitionRecord({
+            participantId: alice,
+            recordId: saved.record.id,
+            expectedRevision: revisionBeforeOverflow ?? 1,
+            eventType: 'lead_rechecked',
+            toStatus: 'ready',
+            operationKey: parseOperationKey('op_ts_tr_upper'),
+            occurredAt: '9999-12-31T23:30:00-08:00',
+          }),
+        'VALIDATION_ERROR',
+      );
+
+      expectRecordStoreError(
+        () =>
+          store.transitionRecord({
+            participantId: alice,
+            recordId: saved.record.id,
+            expectedRevision: revisionBeforeOverflow ?? 1,
+            eventType: 'lead_rechecked',
+            toStatus: 'ready',
+            operationKey: parseOperationKey('op_ts_tr_lower'),
+            occurredAt: '0000-01-01T00:00:00+08:00',
+          }),
+        'VALIDATION_ERROR',
+      );
+
+      expect(store.getRecordById(alice, saved.record.id)?.revision).toBe(revisionBeforeOverflow);
+      expect(store.listEvents(alice, saved.record.id)).toHaveLength(eventCountBeforeOverflow);
     } finally {
       conn.close();
     }

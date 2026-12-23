@@ -71,17 +71,28 @@ export function canUpdatePostingFacts(eventType: TransitionEventType): boolean {
   return eventType === 'lead_verified' || eventType === 'lead_rechecked';
 }
 
-export const isoTimestampInputSchema = z.iso
-  .datetime({ offset: true })
-  .transform((value) => normalizeIsoTimestamp(value));
+export const canonicalUtcTimestampSchema = z.iso.datetime();
 
 export function normalizeIsoTimestamp(value: string): string {
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) {
     throw new Error(`Invalid ISO timestamp: ${value}`);
   }
-  return parsed.toISOString();
+  const normalized = parsed.toISOString();
+  const checked = canonicalUtcTimestampSchema.safeParse(normalized);
+  if (!checked.success) {
+    throw new Error(`Normalized UTC timestamp is outside four-digit year range: ${normalized}`);
+  }
+  return checked.data;
 }
+
+export const isoTimestampInputSchema = z.iso
+  .datetime({ offset: true })
+  .transform((value) => {
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? '' : parsed.toISOString();
+  })
+  .pipe(canonicalUtcTimestampSchema);
 
 export const RECORD_ERROR_CODES = [
   'NOT_FOUND',
@@ -167,9 +178,9 @@ export const applicationRecordSchema = z.object({
   isSimulated: z.boolean(),
   fitSummary: z.string().trim().max(1000).nullable(),
   source: z.string().trim().min(1).max(128),
-  lastCheckedAt: z.iso.datetime(),
-  createdAt: z.iso.datetime(),
-  updatedAt: z.iso.datetime(),
+  lastCheckedAt: canonicalUtcTimestampSchema,
+  createdAt: canonicalUtcTimestampSchema,
+  updatedAt: canonicalUtcTimestampSchema,
 });
 
 export type ApplicationRecord = z.infer<typeof applicationRecordSchema>;
@@ -185,7 +196,7 @@ export const applicationRecordEventSchema = z.object({
   operationKey: operationKeySchema,
   dedupeKey: z.string().trim().min(1).max(160).nullable(),
   metadata: recordMetadataSchema,
-  occurredAt: z.iso.datetime(),
+  occurredAt: canonicalUtcTimestampSchema,
 });
 
 export type ApplicationRecordEvent = z.infer<typeof applicationRecordEventSchema>;

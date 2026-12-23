@@ -62,5 +62,7 @@ describe('@tapjob/shared contracts', () => {
 
     expect(normalizeIsoTimestamp('2026-12-22T12:00:00-08:00')).toBe('2026-12-22T20:00:00.000Z');
     expect(normalizeIsoTimestamp('2026-12-22T20:00:00.5Z')).toBe('2026-12-22T20:00:00.500Z');
+    expect(() => normalizeIsoTimestamp('9999-12-31T23:30:00-08:00')).toThrow();
+    expect(() => normalizeIsoTimestamp('0000-01-01T00:00:00+08:00')).toThrow();
   });
 });

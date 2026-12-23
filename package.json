@@ -12,7 +12,7 @@
     "build": "pnpm -r --stream build",
     "typecheck": "pnpm -r --stream typecheck && tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
-    "test": "pnpm -r --stream test",
+    "test": "pnpm -r --stream test && vitest run",
     "test:e2e": "playwright test",
     "dev:api": "pnpm --filter @tapjob/api dev",
     "dev:web": "pnpm --filter @tapjob/web dev",
