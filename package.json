@@ -8,7 +8,7 @@
     "pnpm": "12.x"
   },
   "scripts": {
-    "upshot": "npx --yes github:octadecimal/upshot#a90813fbc290fe7e5437f54270f331b39f430fdf",
+    "upshot": "npx --yes github:octadecimal/upshot#f0b00294a800ccd58d5906e6664e5f95c3aef538",
     "build": "pnpm -r --stream build",
     "typecheck": "pnpm -r --stream typecheck && tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
