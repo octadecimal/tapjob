@@ -1,7 +1,13 @@
 import { parseOperationKey } from '@tapjob/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { refreshAuthSession, resetAuthSessionForTest } from '../../identity';
 import {
+  getSessionCsrfToken,
+  getSessionGeneration,
+  refreshAuthSession,
+  resetAuthSessionForTest,
+} from '../../identity';
+import {
+  configureProfileBackgroundRefresh,
   configureProfileRequestAuth,
   configureProfileUnauthorizedHandler,
   deleteResumePdf,
@@ -41,6 +47,7 @@ describe('profile same-origin API client', () => {
   afterEach(() => {
     configureProfileRequestAuth(null);
     configureProfileUnauthorizedHandler(null);
+    configureProfileBackgroundRefresh(null);
     resetAuthSessionForTest();
     vi.restoreAllMocks();
   });
@@ -316,5 +323,147 @@ describe('profile same-origin API client', () => {
         'X-Tapjob-Expected-Revision': '2',
       },
     });
+  });
+
+  it('refreshes rotated CSRF token in background on 403 without auto-retrying and uses the fresh token on explicit retry', async () => {
+    const globalFetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            authenticated: true,
+            providerMode: 'fake',
+            participant: {
+              participantId: 'part_synthetic_renee',
+              role: 'participant',
+              authSource: 'web_session',
+              subjectId: 'sub_renee',
+              displayName: 'Renee Calloway',
+            },
+            email: 'renee.calloway@example.com',
+            inviterDisplayName: 'Dana Whitfield',
+            csrfToken: 'csrf_old_token_1',
+            sessionExpiresAt: '2026-12-30T00:00:00.000Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            authenticated: true,
+            providerMode: 'fake',
+            participant: {
+              participantId: 'part_synthetic_renee',
+              role: 'participant',
+              authSource: 'web_session',
+              subjectId: 'sub_renee',
+              displayName: 'Renee Calloway',
+            },
+            email: 'renee.calloway@example.com',
+            inviterDisplayName: 'Dana Whitfield',
+            csrfToken: 'csrf_rotated_token_2',
+            sessionExpiresAt: '2026-12-30T00:00:00.000Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+
+    await refreshAuthSession();
+    expect(getSessionCsrfToken()).toBe('csrf_old_token_1');
+
+    const stepFetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            statusCode: 403,
+            message: 'Invalid or missing CSRF token.',
+            error: 'Forbidden',
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ...SAMPLE_RESPONSE, replayed: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+
+    const payload = {
+      step: 'name' as const,
+      firstName: 'Renee',
+      operationKey: parseOperationKey('op_csrf_rotate_1'),
+      expectedRevision: 0,
+      mode: 'setup' as const,
+    };
+
+    await expect(saveProfileStep(payload, stepFetchMock)).rejects.toMatchObject({
+      code: 'CSRF_REFRESHED',
+      status: 403,
+      retryable: true,
+      message: 'Your security token was refreshed. Review your changes and try again.',
+    });
+
+    // Must NOT auto-retry the write; background refresh updated token in store.
+    expect(stepFetchMock).toHaveBeenCalledTimes(1);
+    expect(globalFetchSpy).toHaveBeenCalledTimes(2);
+    expect(getSessionCsrfToken()).toBe('csrf_rotated_token_2');
+
+    // Explicit user retry sends the rotated CSRF token.
+    await saveProfileStep(payload, stepFetchMock);
+    expect(stepFetchMock).toHaveBeenCalledTimes(2);
+    expect(stepFetchMock).toHaveBeenNthCalledWith(
+      2,
+      '/api/profile/steps/name',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'x-tapjob-csrf': 'csrf_rotated_token_2',
+        }) as Record<string, string>,
+      }),
+    );
+  });
+
+  it('passes startGeneration to unauthorized handler on 401 and when background refresh reveals expired session', async () => {
+    const startGen = getSessionGeneration();
+    const onUnauthorized = vi.fn();
+    configureProfileUnauthorizedHandler(onUnauthorized);
+    configureProfileBackgroundRefresh(() =>
+      Promise.resolve({
+        ok: true,
+        authenticated: false,
+        tokenChanged: false,
+      }),
+    );
+
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          statusCode: 403,
+          message: 'Invalid or missing CSRF token.',
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    await expect(
+      saveProfileStep(
+        {
+          step: 'name',
+          firstName: 'Renee',
+          operationKey: parseOperationKey('op_expired_during_csrf'),
+          expectedRevision: 0,
+          mode: 'setup',
+        },
+        fetchMock,
+      ),
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      status: 401,
+      retryable: false,
+    });
+
+    expect(onUnauthorized).toHaveBeenCalledWith(startGen);
   });
 });

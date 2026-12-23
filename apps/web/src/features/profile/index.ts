@@ -1,4 +1,5 @@
 export {
+  configureProfileBackgroundRefresh,
   configureProfileRequestAuth,
   configureProfileUnauthorizedHandler,
   createOperationKey,
@@ -8,6 +9,7 @@ export {
   resolveResumeUploadContentType,
   saveProfileStep,
   uploadResumePdf,
+  type ProfileBackgroundRefreshProvider,
   type ProfileRequestAuthProvider,
   type ProfileUnauthorizedHandler,
 } from './api/profile-api';

@@ -75,8 +75,19 @@ const ALLOWED_INTERNAL_PREFIXES = [
   '/applications',
   '/openings',
   '/profile',
+  '/start',
   '/status',
 ] as const;
+
+const ALLOWED_START_PATHS = new Set<string>([
+  '/start',
+  '/start/name',
+  '/start/resume',
+  '/start/experience',
+  '/start/roles',
+  '/start/location',
+  '/start/musts',
+]);
 
 export function isSensitiveParamName(name: string): boolean {
   const lower = name.trim().toLowerCase();
@@ -126,8 +137,11 @@ function isAllowedInternalPathname(pathname: string): boolean {
   if (pathname === '/') {
     return true;
   }
+  if (pathname === '/start' || pathname.startsWith('/start/')) {
+    return ALLOWED_START_PATHS.has(pathname);
+  }
   for (const prefix of ALLOWED_INTERNAL_PREFIXES) {
-    if (prefix === '/') {
+    if (prefix === '/' || prefix === '/start') {
       continue;
     }
     if (pathname === prefix || pathname.startsWith(`${prefix}/`)) {
@@ -241,6 +255,14 @@ export function sanitizeReturnPath(raw: unknown, fallback = '/'): string {
       cleaned.delete('filter');
     } else {
       cleaned.set('filter', normalized.filter);
+    }
+  }
+
+  if (parsed.pathname.startsWith('/start/') && cleaned.has('mode')) {
+    if (cleaned.get('mode') === 'edit') {
+      cleaned.set('mode', 'edit');
+    } else {
+      cleaned.delete('mode');
     }
   }
 

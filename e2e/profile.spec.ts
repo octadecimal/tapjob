@@ -91,7 +91,7 @@ test.describe('Editable profile wizard and original PDF (real WebSessionGuard + 
     const viewport = testInfo.project.use.viewport ?? { width: 1280, height: 800 };
     const suffix = `${testInfo.project.name.replace(/[^a-z0-9]/g, '')}-${randomBytes(4).toString('hex')}`;
 
-    // 1. Unauthenticated /profile shows Sign In Required and /api/profile fails closed with 401
+    // 1. Unauthenticated /profile and /start/location fail closed and preserve canonical returnTo
     const anonCtx = await browser.newContext({
       ...(baseURL !== undefined ? { baseURL } : {}),
       viewport,
@@ -104,6 +104,13 @@ test.describe('Editable profile wizard and original PDF (real WebSessionGuard + 
       await expect(
         anonPage.getByRole('heading', { level: 1, name: 'Sign In Required' }),
       ).toBeVisible();
+
+      await anonPage.goto('/start/location');
+      await expect(
+        anonPage.getByRole('heading', { level: 1, name: 'Sign In Required' }),
+      ).toBeVisible();
+      await anonPage.getByRole('button', { name: 'Go to sign in' }).click();
+      await expect(anonPage).toHaveURL(/\/signin\?returnTo=%2Fstart%2Flocation$/);
     } finally {
       await anonCtx.close();
     }
@@ -139,9 +146,10 @@ test.describe('Editable profile wizard and original PDF (real WebSessionGuard + 
       });
       expect(missingCsrfRes.status()).toBe(403);
 
-      // Step 1: /start redirects to /start/name
+      // Step 1: /start redirects to /start/name in focused wizard chrome (outside main tab bar)
       await page.goto('/start');
       await expect(page).toHaveURL(/\/start\/name$/);
+      await expect(page.getByRole('navigation', { name: 'Main' })).toHaveCount(0);
       await expect(page.locator('h1')).toHaveCount(1);
       await expect(
         page.getByRole('heading', { level: 1, name: 'What should we call you?' }),
@@ -244,6 +252,16 @@ test.describe('Editable profile wizard and original PDF (real WebSessionGuard + 
       await expect(page.getByRole('status')).toContainText('Profile saved.');
       expect(mustsPutCount).toBe(2);
 
+      // Verify Profile renders inside AppShell with active nav + Account controls (non-operator)
+      const mainNav = page.getByRole('navigation', { name: 'Main' });
+      await expect(mainNav).toBeVisible();
+      await expect(mainNav.getByRole('link', { name: 'Profile' })).toHaveAttribute(
+        'aria-current',
+        'page',
+      );
+      await expect(page.getByRole('link', { name: 'Service Status' })).toBeVisible();
+      await expect(page.getByRole('link', { name: 'Accounts and Invitations' })).toHaveCount(0);
+
       // Verify Profile summary and that ordinary /api/profile excludes PDF bytes & sends no-store
       await expect(page.getByTestId('profile-summary-name')).toHaveText('Renee');
       await expect(page.getByTestId('profile-summary-resume')).toContainText(
@@ -293,9 +311,9 @@ test.describe('Editable profile wizard and original PDF (real WebSessionGuard + 
       await expect(page).toHaveURL(/\/profile$/);
       await expect(page.getByTestId('profile-summary-resume')).toHaveText('Not added yet');
 
-      // Sign out -> clears cached profile state and blocks /profile & /api/profile
-      await page.goto('/signin');
+      // Sign out directly from Profile -> clears cached profile state and blocks /profile & /api/profile
       await page.getByRole('button', { name: 'Sign out' }).click();
+      await expect(page).toHaveURL(/\/signin$/);
       await expect(page.getByRole('heading', { level: 1, name: 'Welcome back' })).toBeVisible();
       const postSignOutApi = await page.request.get('/api/profile');
       expect(postSignOutApi.status()).toBe(401);
@@ -520,25 +538,89 @@ test.describe('Editable profile wizard and original PDF (real WebSessionGuard + 
         'Spokane, WA · In person · Not moving',
       );
 
-      // 3. 403 FORBIDDEN on edit surfaces NestJS error accurately with NO retry button
+      // 3. Rotated CSRF 403 refreshes token in background without dropping draft or auto-writing
       await page.getByRole('link', { name: 'Edit Name' }).click();
       await expect(page).toHaveURL(/\/start\/name\?mode=edit$/);
+
+      const observedCsrfTokens: (string | undefined)[] = [];
       await page.route('**/api/profile/steps/name', async (route) => {
+        observedCsrfTokens.push(route.request().headers()['x-tapjob-csrf']);
+        if (observedCsrfTokens.length === 1) {
+          await route.fulfill({
+            status: 403,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              statusCode: 403,
+              message: 'Invalid or missing CSRF token.',
+              error: 'Forbidden',
+            }),
+          });
+          return;
+        }
         await route.fulfill({
           status: 403,
           contentType: 'application/json',
           body: JSON.stringify({
             statusCode: 403,
-            message: 'Invalid or missing CSRF token.',
+            message: 'Cross-site requests are not allowed.',
             error: 'Forbidden',
           }),
         });
       });
-      await page.getByLabel('First name').fill('Renee Updated');
+
+      await page.route('**/api/auth/session', async (route) => {
+        const res = await route.fetch();
+        const json = (await res.json()) as Record<string, unknown>;
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ...json,
+            csrfToken: 'rotated_profile_csrf_e2e_token_999',
+          }),
+        });
+      });
+
+      await page.getByLabel('First name').fill('Renee Rotated');
       await page.getByRole('button', { name: 'Save' }).click();
-      await expect(page.getByRole('alert')).toContainText('Invalid or missing CSRF token.');
+      await expect(page.getByRole('alert')).toContainText('Your security token was refreshed.');
+      await expect(page.getByLabel('First name')).toHaveValue('Renee Rotated');
+      // Must NOT auto-write after background CSRF refresh
+      expect(observedCsrfTokens).toHaveLength(1);
+
+      // Explicit retry sends the rotated CSRF token; persistent non-CSRF 403 shows NO retry button
+      await page.getByRole('button', { name: 'Try again' }).click();
+      expect(observedCsrfTokens).toHaveLength(2);
+      expect(observedCsrfTokens[1]).toBe('rotated_profile_csrf_e2e_token_999');
+      await expect(page.getByRole('alert')).toContainText('Cross-site requests are not allowed.');
       await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
-      await expect(page.getByLabel('First name')).toHaveValue('Renee Updated');
+      await expect(page.getByLabel('First name')).toHaveValue('Renee Rotated');
+
+      await page.unroute('**/api/auth/session');
+      await page.unroute('**/api/profile/steps/name');
+
+      // 4. Revoked/expired session 401 on /api/profile clears cached profile and preserves returnTo
+      await page.goto('/profile');
+      await expect(page.getByTestId('profile-summary-name')).toHaveText('Renee');
+
+      await page.route('**/api/profile', async (route) => {
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            statusCode: 401,
+            message: 'Your session is no longer valid.',
+          }),
+        });
+      });
+
+      await page.goto('/applications?group=all');
+      await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Profile' }).click();
+      await expect(page.getByRole('heading', { level: 1, name: 'Sign In Required' })).toBeVisible();
+      await expect(page.getByTestId('profile-summary-name')).toHaveCount(0);
+      await page.getByRole('button', { name: 'Go to sign in' }).click();
+      await expect(page).toHaveURL(/\/signin\?returnTo=%2Fprofile$/);
+      await page.unroute('**/api/profile');
     } finally {
       await context.close();
     }

@@ -300,19 +300,21 @@ function LoadedWizardStep({
   const navigateAfterSave = useCallback(
     async (savedStep: ProfileWizardStep, updatedProfile: ParticipantProfile) => {
       if (mode === 'edit') {
-        showToast('Saved.');
+        showToast('Saved.', 3000, { preserveNextNavigation: true });
         await navigate({ to: PROFILE_PATHS.profile });
         return;
       }
 
       if (updatedProfile.currentStep === 'complete') {
-        showToast('Profile saved.');
+        showToast('Profile saved.', 3000, { preserveNextNavigation: true });
         await navigate({ to: PROFILE_PATHS.profile });
         return;
       }
 
       if (savedStep === 'musts') {
-        showToast('Must-haves saved. Finish the remaining setup steps.');
+        showToast('Must-haves saved. Finish the remaining setup steps.', 3000, {
+          preserveNextNavigation: true,
+        });
         await navigate({ to: resolveCurrentStepPath(updatedProfile.currentStep) });
         return;
       }
@@ -683,7 +685,7 @@ function LoadedWizardStep({
         failedOpRef.current = null;
         setFailedActionKind(null);
         setPendingUploadFile(null);
-        showToast('Résumé saved.');
+        showToast('Résumé saved.', 3000, { preserveNextNavigation: true });
         if (mode === 'edit' || result.profile.currentStep === 'complete') {
           await navigate({ to: PROFILE_PATHS.profile });
         } else {
@@ -742,7 +744,7 @@ function LoadedWizardStep({
       failedOpRef.current = null;
       setFailedActionKind(null);
       setConfirmRemoveResume(false);
-      showToast('Résumé removed.');
+      showToast('Résumé removed.', 3000, { preserveNextNavigation: true });
       await navigate({ to: PROFILE_PATHS.profile });
     } catch (error: unknown) {
       if (error instanceof ProfileApiError) {

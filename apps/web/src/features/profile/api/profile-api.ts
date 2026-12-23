@@ -10,13 +10,19 @@ import {
   type ProfileResponse,
   type SaveProfileStepInput,
 } from '@tapjob/shared';
-import { getSessionCsrfToken } from '../../identity';
+import {
+  getSessionCsrfToken,
+  getSessionGeneration,
+  refreshSessionInBackground,
+  type BackgroundSessionRefreshResult,
+} from '../../identity';
 
 export type ProfileRequestAuthProvider = (
   method: 'GET' | 'PUT' | 'POST' | 'DELETE',
 ) => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
 
-export type ProfileUnauthorizedHandler = () => void;
+export type ProfileUnauthorizedHandler = (expectedGeneration: number) => void;
+export type ProfileBackgroundRefreshProvider = () => Promise<BackgroundSessionRefreshResult>;
 
 const defaultSessionAuthProvider: ProfileRequestAuthProvider = (method) => {
   const headers: Record<string, string> = {
@@ -33,6 +39,7 @@ const defaultSessionAuthProvider: ProfileRequestAuthProvider = (method) => {
 
 let configuredAuthProvider: ProfileRequestAuthProvider | null = null;
 let configuredUnauthorizedHandler: ProfileUnauthorizedHandler | null = null;
+let configuredBackgroundRefreshProvider: ProfileBackgroundRefreshProvider | null = null;
 
 /**
  * Injectable client seam for tests or custom auth adapters; by default binds
@@ -48,6 +55,12 @@ export function configureProfileUnauthorizedHandler(
   configuredUnauthorizedHandler = handler;
 }
 
+export function configureProfileBackgroundRefresh(
+  provider: ProfileBackgroundRefreshProvider | null,
+): void {
+  configuredBackgroundRefreshProvider = provider;
+}
+
 async function resolveAuthHeaders(
   method: 'GET' | 'PUT' | 'POST' | 'DELETE',
 ): Promise<Readonly<Record<string, string>>> {
@@ -55,14 +68,19 @@ async function resolveAuthHeaders(
   return await provider(method);
 }
 
+async function resolveBackgroundRefresh(): Promise<BackgroundSessionRefreshResult> {
+  const provider = configuredBackgroundRefreshProvider ?? refreshSessionInBackground;
+  return await provider();
+}
+
 export class ProfileApiError extends Error {
-  public readonly code: ProfileErrorCode | 'NETWORK_ERROR' | 'UNKNOWN_ERROR';
+  public readonly code: ProfileErrorCode | 'CSRF_REFRESHED' | 'NETWORK_ERROR' | 'UNKNOWN_ERROR';
   public readonly status: number;
   public readonly fieldErrors?: Readonly<Record<string, string>>;
   public readonly retryable: boolean;
 
   public constructor(options: {
-    readonly code: ProfileErrorCode | 'NETWORK_ERROR' | 'UNKNOWN_ERROR';
+    readonly code: ProfileErrorCode | 'CSRF_REFRESHED' | 'NETWORK_ERROR' | 'UNKNOWN_ERROR';
     readonly status: number;
     readonly message: string;
     readonly fieldErrors?: Readonly<Record<string, string>>;
@@ -109,50 +127,105 @@ function extractNestMessage(raw: unknown): string | undefined {
   return undefined;
 }
 
-async function parseErrorResponse(response: Response): Promise<ProfileApiError> {
+function isCsrfRejectionMessage(message: string | undefined): boolean {
+  return message?.toLowerCase().includes('csrf') ?? false;
+}
+
+async function parseErrorResponse(
+  response: Response,
+  options: {
+    readonly method: 'GET' | 'PUT' | 'POST' | 'DELETE';
+    readonly startGeneration: number;
+  },
+): Promise<ProfileApiError> {
   const status = response.status;
   // 401/403/4xx client & permission errors are never automatically retryable.
   const retryable = status >= 500 || status === 408 || status === 429;
   let nestMessage: string | undefined;
+  let structuredError:
+    | {
+        readonly code: ProfileErrorCode;
+        readonly message: string;
+        readonly fieldErrors?: Readonly<Record<string, string>>;
+      }
+    | undefined;
+
   try {
     const raw: unknown = await response.json();
     const parsed = apiProfileErrorSchema.safeParse(raw);
     if (parsed.success) {
-      if (status === 401) {
-        configuredUnauthorizedHandler?.();
-      }
-      return new ProfileApiError({
+      structuredError = {
         code: parsed.data.code,
-        status,
         message: parsed.data.message,
         ...(parsed.data.fieldErrors !== undefined ? { fieldErrors: parsed.data.fieldErrors } : {}),
-        retryable,
-      });
+      };
+    } else {
+      nestMessage = extractNestMessage(raw);
     }
-    nestMessage = extractNestMessage(raw);
   } catch {
     // Fall through to generic status message.
   }
 
   if (status === 401) {
-    configuredUnauthorizedHandler?.();
+    configuredUnauthorizedHandler?.(options.startGeneration);
     return new ProfileApiError({
       code: 'UNAUTHORIZED',
       status,
-      message: nestMessage ?? 'Sign in to view or edit your profile.',
+      message: structuredError?.message ?? nestMessage ?? 'Sign in to view or edit your profile.',
       retryable: false,
     });
   }
+
   if (status === 403) {
+    const errorMessage = structuredError?.message ?? nestMessage;
+    if (options.method !== 'GET' && isCsrfRejectionMessage(errorMessage)) {
+      const refreshed = await resolveBackgroundRefresh();
+      if (refreshed.ok && refreshed.authenticated && refreshed.tokenChanged) {
+        // Background refresh succeeded without transitioning auth store to 'loading'
+        // (preserving mounted form drafts) and without auto-retrying the mutation.
+        return new ProfileApiError({
+          code: 'CSRF_REFRESHED',
+          status: 403,
+          message: 'Your security token was refreshed. Review your changes and try again.',
+          retryable: true,
+        });
+      }
+      if (refreshed.ok && !refreshed.authenticated) {
+        configuredUnauthorizedHandler?.(options.startGeneration);
+        return new ProfileApiError({
+          code: 'UNAUTHORIZED',
+          status: 401,
+          message: 'Your session expired. Please sign in again.',
+          retryable: false,
+        });
+      }
+    }
+
     return new ProfileApiError({
-      code: 'FORBIDDEN',
+      code: structuredError?.code ?? 'FORBIDDEN',
       status,
       message:
-        nestMessage ??
+        errorMessage ??
         'You do not have permission to make this change, or your session check failed. Refresh the page and sign in again.',
+      ...(structuredError?.fieldErrors !== undefined
+        ? { fieldErrors: structuredError.fieldErrors }
+        : {}),
       retryable: false,
     });
   }
+
+  if (structuredError !== undefined) {
+    return new ProfileApiError({
+      code: structuredError.code,
+      status,
+      message: structuredError.message,
+      ...(structuredError.fieldErrors !== undefined
+        ? { fieldErrors: structuredError.fieldErrors }
+        : {}),
+      retryable,
+    });
+  }
+
   if (status === 413) {
     return new ProfileApiError({
       code: 'PDF_TOO_LARGE',
@@ -192,6 +265,7 @@ async function performFetch(
 }
 
 export async function fetchProfile(fetchImpl: typeof fetch = fetch): Promise<ProfileResponse> {
+  const startGeneration = getSessionGeneration();
   const authHeaders = await resolveAuthHeaders('GET');
   const response = await performFetch(
     '/api/profile',
@@ -207,7 +281,7 @@ export async function fetchProfile(fetchImpl: typeof fetch = fetch): Promise<Pro
   );
 
   if (!response.ok) {
-    throw await parseErrorResponse(response);
+    throw await parseErrorResponse(response, { method: 'GET', startGeneration });
   }
 
   const raw: unknown = await response.json();
@@ -218,6 +292,7 @@ export async function saveProfileStep(
   input: SaveProfileStepInput,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ProfileMutationResponse> {
+  const startGeneration = getSessionGeneration();
   const authHeaders = await resolveAuthHeaders('PUT');
   const response = await performFetch(
     `/api/profile/steps/${encodeURIComponent(input.step)}`,
@@ -234,7 +309,7 @@ export async function saveProfileStep(
   );
 
   if (!response.ok) {
-    throw await parseErrorResponse(response);
+    throw await parseErrorResponse(response, { method: 'PUT', startGeneration });
   }
 
   const raw: unknown = await response.json();
@@ -250,6 +325,7 @@ export async function uploadResumePdf(
   },
   fetchImpl: typeof fetch = fetch,
 ): Promise<ProfileMutationResponse> {
+  const startGeneration = getSessionGeneration();
   const authHeaders = await resolveAuthHeaders('POST');
   const headers: Record<string, string> = {
     ...authHeaders,
@@ -274,7 +350,7 @@ export async function uploadResumePdf(
   );
 
   if (!response.ok) {
-    throw await parseErrorResponse(response);
+    throw await parseErrorResponse(response, { method: 'POST', startGeneration });
   }
 
   const raw: unknown = await response.json();
@@ -288,6 +364,7 @@ export async function deleteResumePdf(
   },
   fetchImpl: typeof fetch = fetch,
 ): Promise<ProfileMutationResponse> {
+  const startGeneration = getSessionGeneration();
   const authHeaders = await resolveAuthHeaders('DELETE');
   const headers: Record<string, string> = {
     ...authHeaders,
@@ -308,7 +385,7 @@ export async function deleteResumePdf(
   );
 
   if (!response.ok) {
-    throw await parseErrorResponse(response);
+    throw await parseErrorResponse(response, { method: 'DELETE', startGeneration });
   }
 
   const raw: unknown = await response.json();

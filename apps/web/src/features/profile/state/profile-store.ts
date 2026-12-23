@@ -1,7 +1,7 @@
 import { hookstate, none, useHookstate } from '@hookstate/core';
 import type { ProfileResponse } from '@tapjob/shared';
 import { useCallback, useEffect } from 'react';
-import { refreshAuthSession, useAuthSession } from '../../identity';
+import { invalidateStaleSession, useAuthSession } from '../../identity';
 import {
   configureProfileUnauthorizedHandler,
   fetchProfile,
@@ -45,10 +45,10 @@ export function resetCachedProfileResponse(): void {
   });
 }
 
-// Clear cached profile data and refresh auth state immediately if any profile request gets 401.
-configureProfileUnauthorizedHandler(() => {
+// Clear cached profile data and invalidate the stale session immediately if any profile request gets 401.
+configureProfileUnauthorizedHandler((expectedGeneration) => {
   resetCachedProfileResponse();
-  void refreshAuthSession();
+  invalidateStaleSession(expectedGeneration);
 });
 
 export async function loadProfileFromServer(force = false): Promise<ProfileResponse> {
