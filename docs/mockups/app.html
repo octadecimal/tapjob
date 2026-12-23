@@ -385,7 +385,7 @@ const EMAIL = {
 const MODES = {
   self: ['I’ll send each one myself', 'ChatGPT fills in the form. You look it over and press Submit on the employer’s site.', 'I’ll submit each one myself.'],
   ask: ['Ask me before each one is sent', 'ChatGPT fills in the form and shows you what it says. Nothing is sent until you say yes.', 'Ask me before each one is sent.'],
-  batch: ['Send these for me', 'ChatGPT fills in and sends only these jobs. It stops and asks you if anything is unclear.', 'Send them for me and stop if anything is unclear.']
+  batch: ['Send these for me', 'ChatGPT shows you what goes out once, then sends only these jobs. It stops and asks you if anything is unclear.', 'Send them for me and stop if anything is unclear.']
 };
 
 const SENT0 = [['Name', ME.full], ['Email', ME.email], ['Phone', ME.phone], ['Résumé', ME.resume], ['Saturdays', 'Yes']];
@@ -563,7 +563,7 @@ V['apply/pick'] = () => {
   const ready = queue().filter(isReady), inn = ready.filter(([id]) => !S.skip.has(id)), n = inn.length, nCheck = queue().length - ready.length;
   const out = [...ready.filter(([id]) => S.skip.has(id)).map(([id, j]) => [id, j, 'Not now. It stays in Openings and comes back in your next batch.']), ...[...S.batchDismissed].filter(id => S.dismissed[id]).map(id => [id, JOBS[id], 'Dismissed. Tapjob won’t show it again unless you put it back.'])];
   return shell('openings', `<a class="backlink" href="#openings">${I('back')} Openings</a>
-  <header class="page-head"><h1 tabindex="-1">Review Jobs to Apply To</h1><p class="sub">${n ? plural(n, 'Your 1 ready job is included.', 'All # of your ready jobs are included.') + ' Take out any you don’t want this time.' : 'Every ready job has been taken out.'}</p></header>
+  <header class="page-head"><h1 tabindex="-1">Review Jobs to Apply To</h1><p class="sub">${!n ? 'Every ready job has been taken out.' : (n < ready.length + out.length - ready.filter(([id]) => S.skip.has(id)).length ? `${n} of ${ready.length + out.length - ready.filter(([id]) => S.skip.has(id)).length} ready jobs are included.` : plural(n, 'Your 1 ready job is included.', 'All # of your ready jobs are included.')) + ' Take out any you don’t want this time.'}</p></header>
   ${n ? `<ul class="panel flush divide">${inn.map(([id, j]) => `<li class="pickrow"><span class="row-main"><span class="row-title">${j.t}</span><span>${j.e}</span><span class="sub">${j.pay} · ${j.sched}</span></span><span class="btn-row"><button class="btn small" data-act="not-now" data-id="${id}">Not now<span class="vh">: ${j.t}, ${j.e}</span></button><button class="btn small" data-act="batch-dismiss" data-id="${id}">Dismiss job<span class="vh">: ${j.t}, ${j.e}</span></button></span></li>`).join('')}</ul>` : `<div class="panel stack-s"><p><b>No jobs left in this batch</b></p><p class="sub">${out.length ? 'Put one back below, or go back to Openings.' : 'New ready jobs show up here after the next search.'}</p><a class="btn small" href="#openings">Back to Openings</a></div>`}
   ${out.length ? `<h2 class="section-title">Left Out</h2><ul class="panel flush divide">${out.map(([id, j, why]) => `<li class="pickrow"><span class="row-main"><span class="row-title">${j.t}</span><span>${j.e}</span><span class="sub">${why}</span></span><span class="btn-row"><button class="btn small" data-act="undo-out" data-id="${id}">Undo<span class="vh">: put ${j.t}, ${j.e} back</span></button></span></li>`).join('')}</ul>` : ''}
   <p class="sub">${nCheck ? plural(nCheck, '1 job that needs a check first is not included. ', '# jobs that need a check first are not included. ') : ''}Jobs found later are never added. Nothing is sent until you choose how to apply and approve it.</p>
@@ -594,13 +594,14 @@ const startRun = (ids, mode) => {
   ids.forEach((id, i) => { const j = JOBS[id], what = `<b>${j.t}</b> at ${j.e}`;
     if (mode === 'ask') turns.push({ job: id, kind: 'approve', a: `<p>I filled in ${what}. I have not sent it. This is exactly what it says:</p>${review}<p class="approve">${I('target')} Send this application?</p>`, reply: 'Submit application', alt: 'Change something', done: `<p>Sent ${what}. Their site showed a confirmation page, and it’s marked Applied in Tapjob.</p>` });
     else if (mode === 'self') turns.push({ job: id, kind: 'submit', a: `<p>I filled in ${what} with this:</p>${review}<p>I have not sent it and I won’t. Open the form, look it over and press Submit yourself.</p><p><a href="#chat/apply" data-act="chat-mock">Open the filled-in form</a></p>`, reply: 'I submitted it', done: `<p>Thanks. ${what} is marked Applied in Tapjob.</p>` });
+    else if (i === 0) turns.push({ job: id, kind: 'approve', a: `<p>I filled in ${plural(n, 'the form', 'all # forms')}. I have not sent anything. Each one says this:</p>${review}<ul>${ids.map(x => `<li><b>${JOBS[x].t}</b> at ${JOBS[x].e}</li>`).join('')}</ul><p class="approve">${I('target')} ${plural(n, 'Send this application?', 'Send these # applications?')}</p>`, reply: plural(n, 'Send it', 'Send all #'), alt: 'Change something', done: `<p><b>Sent:</b> ${what}. Confirmation page saved.</p>` });
     else { const lift = S.answers.lift;
       if (i === 1 && (!lift || lift.ask)) turns.push({ job: id, kind: 'question', a: `<p><b>Stopped:</b> ${what} asks “${LIFT}” ${lift ? `You asked me to check this one each time. Is <b>${esc(lift.a)}</b> still right?` : 'I don’t have your answer, so I did not guess. What should I put?'}</p>`, reply: lift ? `Yes, still ${lift.a}` : 'Yes, I can', extra: ['Lifting', lift ? lift.a : 'Yes, I can'], effect: () => { if (!lift) S.answers.lift = { q: LIFT, a: 'Yes, I can', confirmed: 'today', used: 0, ask: false }; }, done: `<p>${lift ? 'Thanks.' : 'Saved your answer.'} <b>Sent:</b> ${what}. Confirmation page saved.</p>` });
       else turns.push({ job: id, auto: true, extra: i === 1 ? ['Lifting', lift.a] : null, done: `<p><b>Sent:</b> ${what}. Confirmation page saved.</p>` }); }
   });
   ids.forEach(id => { S.apps[id] = { t: JOBS[id].t, e: JOBS[id].e, status: 'progress', line: 'ChatGPT will fill in this form next.', checked: 'just now', timeline: [['briefcase', 'Saved to Openings', 'Dec 22'], ['pencil', 'You asked ChatGPT to apply', 'Today']] }; });
   S.run = { ids, mode, vals, turns, pos: 0, log: [['u', requestText(n, mode, S.single)]], resume: S.p.resume,
-    buf: `<p>${plural(n, 'The opening is', 'All # openings are')} still open. I checked just now.</p>${mode === 'batch' ? `<p>You told me to send ${plural(n, 'this job', 'these # jobs')} without asking again. Nothing else is included.</p>` : ''}` };
+    buf: `<p>${plural(n, 'The opening is', 'All # openings are')} still open. I checked just now.</p>${mode === 'batch' ? `<p>You asked me to send ${plural(n, 'this job', 'these # jobs')} after one OK from you. Nothing else is included.</p>` : ''}` };
   S.lastMode = mode; S.single = null; S.skip = new Set(); S.batchDismissed = new Set(); S.mode = null; settle();
 };
 const markApplied = t => { const r = S.run, a = S.apps[t.job];
@@ -728,6 +729,7 @@ function render() {
   const raw = location.hash.slice(1) || 'invite', ok = guard(raw);
   if (ok !== raw) { location.replace('#' + ok); return; }
   const [head, id] = raw.split('/');
+  if (head === 'job' && !shownJobs().some(([j]) => j === id)) S.filter = 'all';
   if (!raw.startsWith('start/')) S.edit = false;
   if (raw !== 'apply/how') S.modeError = false;
   const needsChat = ['home', 'openings', 'job', 'dismissed', 'apply', 'attention', 'applications', 'application'].includes(head);
@@ -737,7 +739,9 @@ function render() {
   if (window.parent !== window) window.parent.postMessage({ type: 'tapjob-route', route: raw, surface: SURFACE(raw) }, '*');
 }
 let lastRoute = null;
-window.addEventListener('hashchange', () => { S.confirmDelete = false; render(); if (location.hash !== lastRoute) { window.scrollTo(0, 0); document.querySelector('h1')?.focus({ preventScroll: true }); } lastRoute = location.hash; });
+const hideToast = () => document.getElementById('toast').classList.remove('on');
+window.addEventListener('scroll', hideToast, { passive: true });
+window.addEventListener('hashchange', () => { hideToast(); S.confirmDelete = false; render(); if (location.hash !== lastRoute) { window.scrollTo(0, 0); document.querySelector('h1')?.focus({ preventScroll: true }); } lastRoute = location.hash; });
 window.addEventListener('message', e => { if (e.data && e.data.type === 'tapjob-theme') { if (e.data.theme === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = e.data.theme; } });
 
 const ACT = {
@@ -749,10 +753,10 @@ const ACT = {
   filter: el => { S.filter = el.dataset.k; const id = location.hash.slice(5); if (location.hash.startsWith('#job/') && !shownJobs().some(([j]) => j === id)) go('openings'); else render(); },
   dismiss: el => { const id = el.dataset.id; S.dismissed[id] = 'You dismissed it today'; if (S.single === id) S.single = null; go('openings'); toast('Moved to Dismissed.'); },
   restore: el => { delete S.dismissed[el.dataset.id]; S.batchDismissed.delete(el.dataset.id); render(); toast('Put back in Openings.'); },
-  'new-apply': () => { S.single = null; },
-  'not-now': el => { S.skip.add(el.dataset.id); render(); },
-  'batch-dismiss': el => { S.dismissed[el.dataset.id] = 'You dismissed it today'; S.batchDismissed.add(el.dataset.id); render(); },
-  'undo-out': el => { const id = el.dataset.id; if (S.skip.has(id)) S.skip.delete(id); else { delete S.dismissed[id]; S.batchDismissed.delete(id); } render(); },
+  'new-apply': () => { if (S.single) S.mode = null; S.single = null; },
+  'not-now': el => { S.skip.add(el.dataset.id); S.mode = null; render(); },
+  'batch-dismiss': el => { S.dismissed[el.dataset.id] = 'You dismissed it today'; S.batchDismissed.add(el.dataset.id); S.mode = null; render(); },
+  'undo-out': el => { const id = el.dataset.id; if (S.skip.has(id)) S.skip.delete(id); else { delete S.dismissed[id]; S.batchDismissed.delete(id); } S.mode = null; render(); },
   'apply-one': el => { S.single = el.dataset.id; S.mode = null; },
   mode: el => { S.mode = el.value; S.modeError = false; },
   'mode-next': (el, ev) => { if (!S.mode) { ev.preventDefault(); S.modeError = true; render(); } },
