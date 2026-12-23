@@ -110,7 +110,10 @@ results. Keep all connected services out of CI.
 
 ### Slice 1: Runnable foundation
 
-- **Status:** proposed
+- **Status:** in progress
+- **Merge:** on green
+
+Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
 **Outcome** A clean checkout can run and test the client and API together
 with a disposable database (Decisions 22–24, 27).
@@ -136,8 +139,11 @@ change, rejection of stale or conflicting writes and isolation by owner.
 
 ### Slice 2: Controlled posting and independent form
 
-- **Status:** proposed
+- **Status:** in progress
 - **Depends on:** Slice 1
+- **Merge:** on green
+
+Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
 **Outcome** A test fixture can show what a browser actually delivered without
 access to participant records (Decisions 12, 14, 26).
@@ -159,8 +165,11 @@ review sends nothing and expired data cannot be read back.
 
 ### Slice 3: Invitation and returning sign-in
 
-- **Status:** proposed
+- **Status:** in progress
 - **Depends on:** Slice 1
+- **Merge:** on green
+
+Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
 Mockup: [Invitation and sign-in](mockups/iteration-1/3.html#invite)
 
@@ -181,8 +190,11 @@ participant's search data.
 
 ### Slice 4: Home, Needs You and application history
 
-- **Status:** proposed
+- **Status:** in progress
 - **Depends on:** Slice 1
+- **Merge:** on green
+
+Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
 Mockup: [Dashboard, Needs You and Your Applications](mockups/iteration-1/4.html#home)
 
@@ -210,8 +222,11 @@ returns. Reject external redirects and check that no secrets survive.
 
 ### Slice 5: Editable profile and original PDF
 
-- **Status:** proposed
+- **Status:** in progress
 - **Depends on:** Slice 1
+- **Merge:** on green
+
+Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
 Mockup: [Setup and Profile](mockups/iteration-1/5.html#start/name)
 
@@ -230,8 +245,11 @@ draft and permits explicit retry. Double taps cause one change.
 
 ### Slice 6: Private ChatGPT connection
 
-- **Status:** proposed
+- **Status:** in progress
 - **Depends on:** Slice 3
+- **Merge:** on green
+
+Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
 Mockup: [Connect ChatGPT and setup summary](mockups/iteration-1/6.html#start/connect)
 
@@ -252,8 +270,11 @@ rules. Record actual client compatibility and renewal only in the approved trial
 
 ### Slice 7: Save openings and review the ready set
 
-- **Status:** proposed
+- **Status:** in progress
 - **Depends on:** Slice 1
+- **Merge:** on green
+
+Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
 Mockup: [Openings, details, dismissal and review](mockups/iteration-1/7.html#openings)
 
@@ -285,8 +306,11 @@ override a failed check.
 
 ### Slice 8: Saved Answers
 
-- **Status:** proposed
+- **Status:** in progress
 - **Depends on:** Slice 1
+- **Merge:** on green
+
+Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
 Mockup: [Saved Answers and editing](mockups/iteration-1/8.html#answers)
 
@@ -305,8 +329,11 @@ fields. Leave the illustrated “Ask each time” switch as an optional proposal
 
 ### Slice 9: Fill and explicitly simulate one form
 
-- **Status:** proposed
+- **Status:** in progress
 - **Depends on:** Slice 2, Slice 5, Slice 6, Slice 7, Slice 8
+- **Merge:** on green
+
+Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
 Mockup: [Paused form and ChatGPT handoff](mockups/iteration-1/9.html#attention)
 
@@ -348,8 +375,11 @@ contacts an employer.
 
 ### Slice 10: Track a synthetic receipt
 
-- **Status:** proposed
+- **Status:** in progress
 - **Depends on:** Slice 6
+- **Merge:** on green
+
+Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
 **Outcome** One structured update through MCP appears once in the correct
 application history (Decisions 5, 15, 26).
@@ -373,8 +403,11 @@ Simulate downtime and a lost acknowledgement. Read back before retrying.
 
 ### Slice 11: Rehearse the complete journey
 
-- **Status:** proposed
+- **Status:** in progress
 - **Depends on:** Slice 4, Slice 9, Slice 10
+- **Merge:** on green
+
+Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
 **Outcome** A repeatable CI journey exercises every service and screen in
 one production build with simulated external clients (Decision 26).
