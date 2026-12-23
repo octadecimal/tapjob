@@ -103,9 +103,15 @@ export interface StoredOAuthTransaction {
   readonly expiresAt: string;
 }
 
+export type AccountDisabledInTxHook = (
+  participantId: ParticipantId,
+  disabledAtIso: string,
+) => void;
+
 export interface IdentityPublicInterface {
   verifyWebSession(rawToken: string): VerifiedWebSession | null;
   getActiveAccountByParticipantId(participantId: ParticipantId): AuthenticatedParticipant | null;
+  registerAccountDisabledHook(hook: AccountDisabledInTxHook): () => void;
   revokeSession(sessionId: SessionId): void;
   revokeAllSessionsForParticipant(participantId: ParticipantId): void;
   bootstrapOperator(config: OperatorBootstrapConfig): AuthenticatedParticipant;

@@ -4,6 +4,7 @@ import { AppShell } from './components/shell/app-shell';
 import { Button } from './components/ui/button';
 import { Panel } from './components/ui/panel';
 import { createAnswersRoutes } from './features/answers';
+import { createConnectionRoutes } from './features/connection';
 import { createIdentityRoutes, RequireAuth } from './features/identity';
 import { createOpeningsRoutes } from './features/openings';
 import { createProfileRoutes } from './features/profile';
@@ -108,6 +109,7 @@ const identityRoutes = createIdentityRoutes(rootRoute);
 const profileRoutes = createProfileRoutes(rootRoute);
 const answersRoutes = createAnswersRoutes(rootRoute);
 const openingsRoutes = createOpeningsRoutes(rootRoute);
+const connectionRoutes = createConnectionRoutes(rootRoute);
 
 const routeTree = rootRoute.addChildren([
   homeRoute,
@@ -119,6 +121,7 @@ const routeTree = rootRoute.addChildren([
   ...profileRoutes,
   ...answersRoutes,
   ...openingsRoutes,
+  ...connectionRoutes,
 ]);
 
 export const router = createRouter({

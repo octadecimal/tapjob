@@ -40,6 +40,7 @@ export {
 } from './identity.service.js';
 export {
   IdentityError,
+  type AccountDisabledInTxHook,
   type CreatedInvitationResult,
   type CreatedSessionResult,
   type GoogleOidcConfig,

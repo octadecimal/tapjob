@@ -25,6 +25,7 @@ import {
 } from './google-identity-provider.js';
 import { hashSecretToken, SqliteIdentityStore } from './identity-store.js';
 import {
+  type AccountDisabledInTxHook,
   type CreatedInvitationResult,
   type CreatedSessionResult,
   IdentityError,
@@ -596,6 +597,10 @@ export class IdentityService implements IdentityPublicInterface, OnModuleInit {
     participantId: ParticipantId,
   ): AuthenticatedParticipant | null {
     return this.store.getActiveAccountByParticipantId(participantId);
+  }
+
+  public registerAccountDisabledHook(hook: AccountDisabledInTxHook): () => void {
+    return this.store.registerAccountDisabledHook(hook);
   }
 
   public revokeSession(sessionId: SessionId): void {

@@ -22,6 +22,7 @@ import {
 import { z, ZodError } from 'zod';
 import type { SqliteDatabase } from '../database/index.js';
 import {
+  type AccountDisabledInTxHook,
   type CreatedInvitationResult,
   type CreatedSessionResult,
   IdentityError,
@@ -218,6 +219,7 @@ export class SqliteIdentityStore implements IdentityPublicInterface {
   private readonly sessionTtlSeconds: number;
   private readonly oauthTxTtlSeconds: number;
   private readonly inviteResumeTtlSeconds: number;
+  private readonly accountDisabledHooks = new Set<AccountDisabledInTxHook>();
 
   public constructor(
     private readonly db: SqliteDatabase,
@@ -833,6 +835,13 @@ export class SqliteIdentityStore implements IdentityPublicInterface {
     return mapAccountToParticipant(accountRowSchema.parse(row), 'web_session');
   }
 
+  public registerAccountDisabledHook(hook: AccountDisabledInTxHook): () => void {
+    this.accountDisabledHooks.add(hook);
+    return () => {
+      this.accountDisabledHooks.delete(hook);
+    };
+  }
+
   public revokeSession(sessionId: SessionId): void {
     const nowIso = new Date().toISOString();
     this.db
@@ -1081,6 +1090,9 @@ export class SqliteIdentityStore implements IdentityPublicInterface {
              WHERE participant_id = ? AND auth_provider = ? AND revoked_at IS NULL`,
           )
           .run(nowIso, participantId, this.providerMode);
+        for (const hook of this.accountDisabledHooks) {
+          hook(participantId, nowIso);
+        }
       }
 
       const refreshed = this.db
