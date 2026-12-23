@@ -150,28 +150,18 @@ review sends nothing and expired data cannot be read back.
 
 ### Slice 3: Invitation and returning sign-in
 
-- **Status:** in progress
+- **Status:** merged in #7
 - **Depends on:** Slice 1
 - **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
+Added the NestJS identity module (`apps/api/src/identity`), SQLite migration `003_identity_accounts_invitations_sessions`, shared identity contracts and `sanitizeReturnTarget`, and composable React invitation, returning sign-in, and operator account/invitation screens (`apps/web/src/features/identity`). Google sign-in uses `openid-client` restricted to identity-only scopes (`openid`, `email`, `profile`) with PKCE S256, `state`, `nonce`, verified-email enforcement, `HttpOnly; SameSite=Lax` sessions, synchronizer CSRF and same-origin checks, atomic `BEGIN IMMEDIATE` invitation redemption, and a test/local-preview fake provider.
 
-Mockup: [Invitation and sign-in](mockups/iteration-1/3.html#invite)
+Rules:
 
-**Outcome** The identity module supplies a verified participant to the shared
-service contract (Decisions 2–5).
-
-Bootstrap the operator from an identity configured outside the web app.
-Require a verified session on private web routes. Provide operator-only
-account and invitation controls. Bind redemption to successful identity-only
-Google sign-in and consume the invitation atomically. Identify
-returning users by stable Google identity. Protect the session and callback
-against cross-site requests and invalidate the session on sign-out.
-
-**Verify** Use a fake provider to test cancellation, forged callbacks, racing
-redemptions, reuse and return without an invite. Deny public signup and role
-escalation. Neither a second identity nor an operator can read another
-participant's search data.
+- Only `IdentityModule` (`apps/api/src/identity`) writes `accounts`, `invitations`, `web_sessions`, and `oauth_transactions`. Private web routes must use `WebSessionGuard` and `@CurrentParticipant()` (plus `OperatorGuard` for operator-only administration) and never trust client-supplied participant IDs.
+- Slice 6 must verify existing active accounts through `IdentityService.getActiveAccountByParticipantId` or an active `WebSessionGuard` session before issuing MCP grants; disabling an account revokes all active web sessions immediately.
+- Google OAuth must remain identity-only (`openid`, `email`, `profile`) with no Drive or Gmail scopes. `FakeGoogleIdentityProvider` is gated to automated tests or explicit local synthetic previews (`TAPJOB_ALLOW_FAKE_AUTH=true`) and must never run with real Google credentials or be shared across Tailnet.
+- Slice 4 composes identity screens and route pieces from `apps/web/src/features/identity` (`createIdentityRoutes`, `useAuthSession`, `RequireAuth`, `getSessionCsrfToken`) and validates post-sign-in destinations with `sanitizeReturnTarget` from `@tapjob/shared`.
 
 ### Slice 4: Home, Needs You and application history
 

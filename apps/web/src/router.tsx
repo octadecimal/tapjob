@@ -1,4 +1,5 @@
 import { createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
+import { createIdentityRoutes } from './features/identity';
 import { FoundationPage } from './routes/foundation-page';
 import { RootLayout } from './routes/root-layout';
 
@@ -12,7 +13,9 @@ export const indexRoute = createRoute({
   component: FoundationPage,
 });
 
-const routeTree = rootRoute.addChildren([indexRoute]);
+const identityRoutes = createIdentityRoutes(rootRoute);
+
+const routeTree = rootRoute.addChildren([indexRoute, ...identityRoutes]);
 
 export const router = createRouter({
   routeTree,
