@@ -117,6 +117,10 @@ describe('shared MCP and private OAuth contracts', () => {
 
   it('builds a secret-free copyable prompt and validates connection status with manualConfig and refresh_needed', () => {
     const prompt = buildCopyableConnectPrompt();
+    expect(prompt).toMatch(/show me the alert/i);
+    expect(prompt).toMatch(/not yet saved/i);
+    expect(prompt).toMatch(/keep the email/i);
+    expect(prompt).toMatch(/retry/i);
     expect(prompt.length).toBeGreaterThan(20);
     expect(prompt).not.toMatch(/SAMPLE-|secret|token|bearer|code\s*[:=]/i);
 

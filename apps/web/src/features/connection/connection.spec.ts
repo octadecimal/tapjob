@@ -16,6 +16,10 @@ describe('connection feature route and prompt invariants', () => {
 
   it('keeps the copyable prompt completely free of setup codes and secrets', () => {
     const prompt = buildCopyableConnectPrompt();
+    expect(prompt).toMatch(/show me the alert/i);
+    expect(prompt).toMatch(/not yet saved/i);
+    expect(prompt).toMatch(/keep the email/i);
+    expect(prompt).toMatch(/retry/i);
     expect(prompt).not.toMatch(/SAMPLE-|secret|token|bearer|password/i);
   });
 });

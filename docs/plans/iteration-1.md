@@ -280,31 +280,17 @@ contacts an employer.
 
 ### Slice 10: Track a synthetic receipt
 
-- **Status:** in progress
+- **Status:** merged in #12
 - **Depends on:** Slice 6
 - **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
+Added the NestJS `tracking` module (`apps/api/src/tracking`), which registers `tapjob_get_receipts` and `tapjob_record_receipt` on Slice 6's authenticated MCP endpoint, shared receipt contracts (`packages/shared/src/receipts.ts`), outage and read-back instructions in the tool descriptions and copyable connect prompt, and `tapjob:records:write` in the recommended manual-setup scopes. Recorded receipts appear in the existing application timeline. Verified locally with SDK-client, SQLite and Playwright tests on synthetic fixtures; no external ChatGPT or Gmail behavior is established.
 
-**Outcome** One structured update through MCP appears once in the correct
-application history (Decisions 5, 15, 26).
+Rules:
 
-**Changes for members** A tracked receipt appears in the existing timeline.
-
-Register tracking and readback on the authenticated endpoint. Test against
-a synthetic completed record from Slice 1's storage module. Use the
-record module's stable ID as the application reference, visible to its owner
-in application detail and fresh tool reads. It grants no access and is
-independent of short-lived form references. Accept the application reference,
-receipt kind and event time. For this one-receipt trial, deduplicate by
-owner, record and kind. Require a unique match to a simulated completion. Never
-ingest message bodies, credentials or Gmail tokens. Include outage instructions
-in the prompt before lookup so ChatGPT can still show the alert and flag it
-as unsaved. Preserve the source for explicit retry after recovery.
-
-**Verify** Test duplicates, delay, wrong owner, ambiguous match, out-of-order
-events and instructions in email. A mail update cannot create a completion.
-Simulate downtime and a lost acknowledgement. Read back before retrying.
+- The application reference is the stable `RecordsService` record ID, shown in application detail and account-state reads; it grants no access, and every lookup is owner-scoped with the same `NOT_FOUND` for a foreign or unknown reference.
+- `tapjob_record_receipt` accepts only `applicationReference`, `receiptKind` (`application_received`, `confirmation_email`, `interview_invitation`) and `eventTime` (ISO with a time zone), requires `tapjob:records:write` and a current guidance read, re-checks the grant and account before writing, and appends `receipt_recorded` only to a `simulated` record.
+- Keep one receipt per owner, record and kind: a repeat returns `already_tracked` with the original event and writes nothing. Read back with `tapjob_get_receipts` before retrying an uncertain write.
 
 ### Slice 11: Rehearse the complete journey
 
