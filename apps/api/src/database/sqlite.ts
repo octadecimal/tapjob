@@ -3,6 +3,8 @@ import { dirname } from 'node:path';
 import Database from 'better-sqlite3';
 import { z } from 'zod';
 
+export type SqliteDatabase = Database.Database;
+
 export interface SqliteMigration {
   readonly version: number;
   readonly name: string;
@@ -99,6 +101,75 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
 
         CREATE INDEX idx_record_events_owner_occurred
           ON application_record_events(participant_id, occurred_at DESC, revision DESC);
+      `);
+    },
+  },
+  {
+    version: 3,
+    name: '003_identity_accounts_invitations_sessions',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE accounts (
+          participant_id TEXT PRIMARY KEY,
+          google_sub TEXT NOT NULL UNIQUE,
+          email TEXT NOT NULL,
+          display_name TEXT NOT NULL,
+          role TEXT NOT NULL CHECK (role IN ('participant', 'operator')),
+          status TEXT NOT NULL CHECK (status IN ('active', 'disabled')),
+          invited_by_participant_id TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          last_sign_in_at TEXT,
+          FOREIGN KEY (invited_by_participant_id) REFERENCES accounts(participant_id) ON DELETE RESTRICT
+        );
+
+        CREATE TABLE invitations (
+          id TEXT PRIMARY KEY,
+          token_hash TEXT NOT NULL UNIQUE,
+          label TEXT,
+          created_by_participant_id TEXT NOT NULL,
+          redeemed_by_participant_id TEXT,
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          redeemed_at TEXT,
+          revoked_at TEXT,
+          FOREIGN KEY (created_by_participant_id) REFERENCES accounts(participant_id) ON DELETE RESTRICT,
+          FOREIGN KEY (redeemed_by_participant_id) REFERENCES accounts(participant_id) ON DELETE RESTRICT
+        );
+
+        CREATE TABLE web_sessions (
+          id TEXT PRIMARY KEY,
+          token_hash TEXT NOT NULL UNIQUE,
+          csrf_token TEXT NOT NULL,
+          participant_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          last_seen_at TEXT NOT NULL,
+          revoked_at TEXT,
+          FOREIGN KEY (participant_id) REFERENCES accounts(participant_id) ON DELETE RESTRICT
+        );
+
+        CREATE TABLE oauth_transactions (
+          state_hash TEXT PRIMARY KEY,
+          tx_cookie_hash TEXT NOT NULL,
+          nonce TEXT NOT NULL,
+          code_verifier TEXT NOT NULL,
+          flow TEXT NOT NULL CHECK (flow IN ('signin', 'redeem')),
+          invitation_token_hash TEXT,
+          return_to TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          consumed_at TEXT
+        );
+
+        CREATE INDEX idx_invitations_created_by
+          ON invitations(created_by_participant_id, created_at DESC);
+
+        CREATE INDEX idx_web_sessions_participant
+          ON web_sessions(participant_id, revoked_at, expires_at);
+
+        CREATE INDEX idx_oauth_transactions_expires
+          ON oauth_transactions(expires_at);
       `);
     },
   },

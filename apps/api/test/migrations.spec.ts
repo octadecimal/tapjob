@@ -145,6 +145,13 @@ describe('SQLite transactional versioned migrations', () => {
       });
 
       expect(listColumns(rawDb, 'application_record_events')).toContain('dedupe_key');
+      const tables = listSchemaObjects(rawDb)
+        .filter((obj) => obj.type === 'table')
+        .map((obj) => obj.name);
+      expect(tables).toContain('accounts');
+      expect(tables).toContain('invitations');
+      expect(tables).toContain('web_sessions');
+      expect(tables).toContain('oauth_transactions');
     } finally {
       rawDb.close();
     }

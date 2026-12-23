@@ -4,12 +4,14 @@ import { join, resolve } from 'node:path';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { NestFactory } from '@nestjs/core';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { AppModule } from './app.module.js';
+import { AppModule, type AppModuleOptions } from './app.module.js';
+import type { IdentityModuleOptions } from './identity/index.js';
 
 export interface CreateAppOptions {
   readonly dbPath?: string;
   readonly webDistDir?: string;
   readonly quiet?: boolean;
+  readonly identity?: IdentityModuleOptions;
 }
 
 function resolveDefaultWebDistDir(): string | undefined {
@@ -24,9 +26,11 @@ function resolveDefaultWebDistDir(): string | undefined {
 }
 
 export async function createApp(options?: CreateAppOptions): Promise<NestExpressApplication> {
-  const moduleDef = AppModule.forRoot(
-    options?.dbPath !== undefined ? { dbPath: options.dbPath } : undefined,
-  );
+  const appModuleOptions: AppModuleOptions = {
+    ...(options?.dbPath !== undefined ? { dbPath: options.dbPath } : {}),
+    ...(options?.identity !== undefined ? { identity: options.identity } : {}),
+  };
+  const moduleDef = AppModule.forRoot(appModuleOptions);
   const app = await NestFactory.create<NestExpressApplication>(moduleDef);
   if (options?.quiet) {
     app.useLogger(false);

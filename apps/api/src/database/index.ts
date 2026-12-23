@@ -11,5 +11,6 @@ export {
   SQLITE_MIGRATIONS,
   type DatabaseConnection,
   type MigrationRunOptions,
+  type SqliteDatabase,
   type SqliteMigration,
 } from './sqlite.js';
