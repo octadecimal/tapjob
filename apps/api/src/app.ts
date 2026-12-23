@@ -1,0 +1,58 @@
+import 'reflect-metadata';
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import type { INestApplication } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import { AppModule } from './app.module.js';
+
+export interface CreateAppOptions {
+  readonly dbPath?: string;
+  readonly webDistDir?: string;
+  readonly quiet?: boolean;
+}
+
+function resolveDefaultWebDistDir(): string | undefined {
+  const configured = process.env.TAPJOB_WEB_DIST_DIR;
+  if (configured !== undefined && configured.trim().length > 0) {
+    const resolved = resolve(configured);
+    return existsSync(join(resolved, 'index.html')) ? resolved : undefined;
+  }
+
+  const candidate = resolve(import.meta.dirname, '../../web/dist');
+  return existsSync(join(candidate, 'index.html')) ? candidate : undefined;
+}
+
+export async function createApp(options?: CreateAppOptions): Promise<INestApplication> {
+  const moduleDef = AppModule.forRoot(
+    options?.dbPath !== undefined ? { dbPath: options.dbPath } : undefined,
+  );
+  const app = await NestFactory.create<NestExpressApplication>(moduleDef);
+  if (options?.quiet) {
+    app.useLogger(false);
+  }
+
+  app.setGlobalPrefix('api');
+  app.enableShutdownHooks();
+
+  const webDistDir = options?.webDistDir ?? resolveDefaultWebDistDir();
+  if (webDistDir !== undefined && existsSync(join(webDistDir, 'index.html'))) {
+    const indexHtmlPath = join(webDistDir, 'index.html');
+    const expressApp = app.getHttpAdapter().getInstance();
+    expressApp.use(express.static(webDistDir, { index: false }));
+    expressApp.use((req: Request, res: Response, next: NextFunction) => {
+      if (
+        (req.method !== 'GET' && req.method !== 'HEAD') ||
+        req.path === '/api' ||
+        req.path.startsWith('/api/')
+      ) {
+        next();
+        return;
+      }
+      res.sendFile(indexHtmlPath);
+    });
+  }
+
+  return app;
+}

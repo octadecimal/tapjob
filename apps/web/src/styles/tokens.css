@@ -1,0 +1,184 @@
+@import "tailwindcss";
+
+/*
+ * Design tokens from docs/ui-style-guide.md and the approved visual reference.
+ * Feature styles must use these role tokens rather than literal colors.
+ */
+:root {
+  color-scheme: light dark;
+  --background: #F6F3FF;
+  --card: #FFFFFF;
+  --muted: #ECE8F9;
+  --foreground: #1B1533;
+  --muted-foreground: #645F78;
+  --primary: #8B6CFF;
+  --primary-foreground: #1B1533;
+  --link: #5B3FD6;
+  --border: #DCD6EE;
+  --border-strong: #8E87A6;
+  --success: #1F7A3A;
+  --go: #2E9E4F;
+  --warning: #8A5A00;
+  --destructive: #C2334D;
+  --ring: #5B3FD6;
+  --shadow-floating: 0 8px 28px rgb(27 21 51 / 0.14);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --background: #1B1533;
+    --card: #251E42;
+    --muted: #2E2650;
+    --foreground: #F6F3FF;
+    --muted-foreground: #A9A3BD;
+    --primary: #8B6CFF;
+    --primary-foreground: #1B1533;
+    --link: #B3A1FF;
+    --border: #322A52;
+    --border-strong: #7A7296;
+    --success: #5FD083;
+    --go: #2E9E4F;
+    --warning: #F2C063;
+    --destructive: #FF8096;
+    --ring: #B3A1FF;
+    --shadow-floating: 0 8px 28px rgb(0 0 0 / 0.45);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --background: #1B1533;
+  --card: #251E42;
+  --muted: #2E2650;
+  --foreground: #F6F3FF;
+  --muted-foreground: #A9A3BD;
+  --primary: #8B6CFF;
+  --primary-foreground: #1B1533;
+  --link: #B3A1FF;
+  --border: #322A52;
+  --border-strong: #7A7296;
+  --success: #5FD083;
+  --go: #2E9E4F;
+  --warning: #F2C063;
+  --destructive: #FF8096;
+  --ring: #B3A1FF;
+  --shadow-floating: 0 8px 28px rgb(0 0 0 / 0.45);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-card: var(--card);
+  --color-muted: var(--muted);
+  --color-foreground: var(--foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-link: var(--link);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-success: var(--success);
+  --color-go: var(--go);
+  --color-warning: var(--warning);
+  --color-destructive: var(--destructive);
+  --color-ring: var(--ring);
+
+  --radius-control: 12px;
+  --radius-panel: 16px;
+  --radius-inset: 10px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 1rem;
+  line-height: 1.5;
+  font-weight: 400;
+}
+
+a {
+  color: var(--link);
+}
+
+:focus-visible {
+  outline: 3px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.tapjob-page-title {
+  font-size: 1.5rem;
+  line-height: 1.2;
+  font-weight: 700;
+}
+
+.tapjob-section-title {
+  font-size: 1.125rem;
+  line-height: 1.3;
+  font-weight: 700;
+}
+
+.tapjob-item-title {
+  font-size: 1rem;
+  line-height: 1.35;
+  font-weight: 600;
+}
+
+.tapjob-label {
+  font-size: 0.875rem;
+  line-height: 1.4;
+  font-weight: 600;
+}
+
+.tapjob-supporting {
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+}
+
+.tapjob-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.tapjob-brand-dark {
+  display: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .tapjob-brand-light {
+    display: none;
+  }
+  :root:not([data-theme="light"]) .tapjob-brand-dark {
+    display: block;
+  }
+}
+
+:root[data-theme="dark"] .tapjob-brand-light {
+  display: none;
+}
+
+:root[data-theme="dark"] .tapjob-brand-dark {
+  display: block;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tapjob-interactive {
+    transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
+  }
+  .tapjob-toast {
+    transition: opacity 180ms ease, transform 180ms ease;
+  }
+}
