@@ -98,7 +98,7 @@ function ConsentScreenContent() {
 
   return (
     <main
-      className="mx-auto w-full max-w-[40rem] px-4 pt-5"
+      className="mx-auto w-full max-w-[40rem] pt-5"
       style={{ paddingBottom: 'calc(40px + env(safe-area-inset-bottom))' }}
     >
       <IdentityEntryShell
