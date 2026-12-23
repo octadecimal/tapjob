@@ -139,28 +139,19 @@ Rules:
 
 ### Slice 3: Invitation and returning sign-in
 
-- **Status:** in progress
+- **Status:** merged in #7
 - **Depends on:** Slice 1
 - **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
+Added the NestJS identity module (`apps/api/src/identity`), provider-partitioned SQLite migration `003_identity_accounts_invitations_sessions`, defensive migration version/name validation, shared identity contracts and post-normalization `sanitizeReturnTarget`, and composable React invitation, returning sign-in, and operator account/invitation screens (`apps/web/src/features/identity`). Google sign-in uses `openid-client` v6 requesting only `openid email profile` (accepting Google's `userinfo.email`/`userinfo.profile` callback aliases while rejecting all other scopes) over HTTPS with PKCE S256, `state`, `nonce`, `iss`/`aud`/`exp` and `email_verified` verification, retryable discovery, `HttpOnly; SameSite=Lax` sessions, synchronizer CSRF and same-origin checks, short-lived server-held invitation resume handles across refresh/cancel/retry, atomic `BEGIN IMMEDIATE` invitation redemption, authoritative single-operator bootstrap, and a loopback-only fake provider for tests and local synthetic previews.
 
-Mockup: [Invitation and sign-in](mockups/iteration-1/3.html#invite)
+Rules:
 
-**Outcome** The identity module supplies a verified participant to the shared
-service contract (Decisions 2–5).
-
-Bootstrap the operator from an identity configured outside the web app.
-Require a verified session on private web routes. Provide operator-only
-account and invitation controls. Bind redemption to successful identity-only
-Google sign-in and consume the invitation atomically. Identify
-returning users by stable Google identity. Protect the session and callback
-against cross-site requests and invalidate the session on sign-out.
-
-**Verify** Use a fake provider to test cancellation, forged callbacks, racing
-redemptions, reuse and return without an invite. Deny public signup and role
-escalation. Neither a second identity nor an operator can read another
-participant's search data.
+- Only `IdentityModule` (`apps/api/src/identity`) writes `accounts`, `invitations`, `web_sessions`, `oauth_transactions`, and `invite_resumes`. Private web routes must use `WebSessionGuard` and `@CurrentParticipant()` (plus `OperatorGuard` for operator-only administration) and never trust client-supplied participant IDs.
+- Slice 6 must verify existing active accounts through `IdentityService.getActiveAccountByParticipantId` or an active `WebSessionGuard` session before issuing MCP grants; disabling an account or demoting an operator revokes active sessions and invalidates unredeemed invitations from that issuer immediately.
+- Google OAuth must request only `openid email profile`, accept only Google's `userinfo.email`/`userinfo.profile` aliases on return, require an explicit trusted `TAPJOB_PUBLIC_ORIGIN` (HTTPS outside loopback) with non-contradictory `Secure` cookie config, and never trust arbitrary `Host` or proxy headers. `FakeGoogleIdentityProvider` requires explicit opt-in (`TAPJOB_AUTH_PROVIDER=fake` + `TAPJOB_ALLOW_FAKE_AUTH=true` or explicit test `providerMode: 'fake'`), refuses any real Google credential field, binds/accepts loopback only, partitions records by `auth_provider` (symmetrically failing closed before any writes if a database contains records from the other auth provider), and is never shared across Tailnet.
+- Slice 4 composes identity screens and route pieces from `apps/web/src/features/identity` (`createIdentityRoutes`, `useAuthSession`, `RequireAuth`, `getSessionCsrfToken`) using the canonical `IDENTITY_ROUTE_PATHS` (`/signin`, `/invite`, `/admin`) and `sanitizeReturnTarget` from `@tapjob/shared`.
+- The SQLite migration runner requires contiguous 1-based migration definitions and verifies persisted `schema_migrations` rows are an exact name-matched prefix before any writes so gaps or cross-slice version collisions fail closed instead of silently skipping; identity stays at version 3 and downstream slices renumber to higher versions as they integrate.
 
 ### Slice 4: Home, Needs You and application history
 
