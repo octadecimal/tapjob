@@ -5,6 +5,7 @@ import { Button } from './components/ui/button';
 import { Panel } from './components/ui/panel';
 import { createAnswersRoutes } from './features/answers';
 import { createConnectionRoutes } from './features/connection';
+import { createFormsRoutes } from './features/forms';
 import { createIdentityRoutes, RequireAuth } from './features/identity';
 import { createOpeningsRoutes } from './features/openings';
 import { createProfileRoutes } from './features/profile';
@@ -110,6 +111,7 @@ const profileRoutes = createProfileRoutes(rootRoute);
 const answersRoutes = createAnswersRoutes(rootRoute);
 const openingsRoutes = createOpeningsRoutes(rootRoute);
 const connectionRoutes = createConnectionRoutes(rootRoute);
+const formsRoutes = createFormsRoutes(rootRoute);
 
 const routeTree = rootRoute.addChildren([
   homeRoute,
@@ -122,6 +124,7 @@ const routeTree = rootRoute.addChildren([
   ...answersRoutes,
   ...openingsRoutes,
   ...connectionRoutes,
+  ...formsRoutes,
 ]);
 
 export const router = createRouter({

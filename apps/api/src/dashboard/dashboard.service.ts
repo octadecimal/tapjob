@@ -21,6 +21,7 @@ import {
 import { RecordStoreError, RecordsService } from '../records/index.js';
 import {
   NEEDS_YOU_ANSWER_HANDLER,
+  type DashboardFormAttemptCoordinator,
   type NeedsYouAnswerHandler,
 } from './participant-context.js';
 
@@ -218,12 +219,25 @@ function summarizeCheckFreshness(
 
 @Injectable()
 export class DashboardService {
+  private formAttemptCoordinator: DashboardFormAttemptCoordinator | null = null;
+
   public constructor(
     private readonly records: RecordsService,
     @Optional()
     @Inject(NEEDS_YOU_ANSWER_HANDLER)
     private readonly answerHandler: NeedsYouAnswerHandler | null = null,
   ) {}
+
+  public registerFormAttemptCoordinator(
+    coordinator: DashboardFormAttemptCoordinator,
+  ): () => void {
+    this.formAttemptCoordinator = coordinator;
+    return () => {
+      if (this.formAttemptCoordinator === coordinator) {
+        this.formAttemptCoordinator = null;
+      }
+    };
+  }
 
   public getOverview(participant: AuthenticatedParticipant): DashboardOverviewResponse {
     const now = new Date();
@@ -241,6 +255,43 @@ export class DashboardService {
     const needsYou: NeedsYouItem[] = needsYouRecords.map((rec) => {
       const events = this.records.listEvents(participant.participantId, rec.id);
       const latestEvent = events[events.length - 1];
+      const formInspection =
+        this.formAttemptCoordinator?.inspectNeedsYouRecord(participant, rec) ?? null;
+
+      if (formInspection !== null) {
+        const headline =
+          rec.status === 'ready_for_review'
+            ? `${rec.title}: ready for your review`
+            : formInspection.questionPrompt !== null
+              ? `${rec.employer}: a question for you`
+              : `${rec.employer}: needs you to continue`;
+        return {
+          recordId: rec.id,
+          revision: rec.revision,
+          title: rec.title,
+          employer: rec.employer,
+          status: rec.status === 'ready_for_review' ? 'ready_for_review' : 'needs_you',
+          headline,
+          detail: formInspection.detail,
+          whereToContinue: formInspection.whereToContinue,
+          canResolveInline: formInspection.canResolveInline,
+          inlineUnavailableReason: formInspection.inlineUnavailableReason,
+          questionPrompt: formInspection.questionPrompt,
+          handoffPrompt: formInspection.handoffPrompt,
+          answerRevision: formInspection.answerRevision,
+          hasExistingSavedAnswer: formInspection.hasExistingSavedAnswer,
+          answerMeaningKey: formInspection.answerMeaningKey,
+          supportsOneOffAnswer: formInspection.supportsOneOffAnswer,
+          canMarkReady: formInspection.canMarkReady,
+          canReturnToOpenings: formInspection.canReturnToOpenings,
+          canRestartForm: formInspection.canRestartForm,
+          formAttemptStatus: formInspection.formAttemptStatus,
+          isSimulated: rec.isSimulated,
+          lastCheckedAt: rec.lastCheckedAt,
+          isStale: isStaleTimestamp(rec.lastCheckedAt, nowMs),
+        };
+      }
+
       const questionPrompt = readStringMeta(latestEvent, 'questionPrompt');
       const hasAnswerHandler = this.answerHandler !== null;
       const inspection =
@@ -441,17 +492,27 @@ export class DashboardService {
     };
   }
 
-  public resolveNeedsYou(
+  public async resolveNeedsYou(
     participant: AuthenticatedParticipant,
     recordId: RecordId,
     rawInput: ResolveNeedsYouInput,
-  ): RecordMutationResult {
+  ): Promise<RecordMutationResult> {
     const parsed = resolveNeedsYouInputSchema.safeParse(rawInput);
     if (!parsed.success) {
       throw new RecordStoreError('VALIDATION_ERROR', parsed.error.message);
     }
 
     const input = parsed.data;
+    if (this.formAttemptCoordinator !== null) {
+      const delegated = await this.formAttemptCoordinator.resolveNeedsYouRecord(
+        participant,
+        recordId,
+        input,
+      );
+      if (delegated !== null) {
+        return delegated;
+      }
+    }
     const isCancel = input.resolution === 'return_to_openings';
     const transitionPayload = {
       participantId: participant.participantId,

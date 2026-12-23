@@ -236,11 +236,34 @@ export function ApplicationDetailPane({ recordId, headingLevel }: ApplicationDet
               </p>
             </Inset>
 
-            {detail.record.status === 'needs_you' ||
-            detail.record.status === 'ready_for_review' ? (
-              <div>
+            {detail.record.status === 'ready_for_review' ? (
+              <div className="flex flex-wrap gap-2">
+                <Button asChild variant="primary" className="sm:w-auto">
+                  <Link to="/applications/$recordId/review" params={{ recordId: detail.record.id }}>
+                    Review before simulation
+                  </Link>
+                </Button>
+                <Button asChild variant="outline" size="sm">
+                  <Link to="/needs-you">See Needs You</Link>
+                </Button>
+              </div>
+            ) : detail.record.status === 'needs_you' ? (
+              <div className="flex flex-wrap gap-2">
                 <Button asChild variant="primary" className="sm:w-auto">
                   <Link to="/needs-you">See what’s needed</Link>
+                </Button>
+                <Button asChild variant="outline" size="sm">
+                  <Link to="/applications/$recordId/review" params={{ recordId: detail.record.id }}>
+                    Open form handoff
+                  </Link>
+                </Button>
+              </div>
+            ) : detail.record.status === 'filling' ? (
+              <div>
+                <Button asChild variant="outline" size="sm">
+                  <Link to="/applications/$recordId/review" params={{ recordId: detail.record.id }}>
+                    Open form handoff
+                  </Link>
                 </Button>
               </div>
             ) : null}

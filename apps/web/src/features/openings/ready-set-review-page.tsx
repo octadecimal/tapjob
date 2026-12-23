@@ -255,6 +255,18 @@ export function ReadySetReviewPage({ snapshotId }: ReadySetReviewPageProps) {
                         </span>
                       </Button>
                     </div>
+                  ) : snapshot.status === 'reviewed' ? (
+                    <div>
+                      <Button asChild variant="outline" size="sm">
+                        <Link
+                          to="/applications/$recordId/review"
+                          params={{ recordId: item.recordId }}
+                          search={{ snapshotId: snapshot.id, snapshotVersion: snapshot.version }}
+                        >
+                          Open form handoff
+                        </Link>
+                      </Button>
+                    </div>
                   ) : null}
                 </li>
               ))}

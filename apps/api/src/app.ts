@@ -7,6 +7,7 @@ import { NestFactory } from '@nestjs/core';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { AppModule, type AppModuleOptions } from './app.module.js';
 import type { NeedsYouAnswerHandler, SyntheticFixtureOptions } from './dashboard/index.js';
+import type { FormsModuleOptions } from './forms/index.js';
 import type { IdentityModuleOptions } from './identity/index.js';
 import type { McpModuleOptions } from './mcp/index.js';
 
@@ -18,6 +19,7 @@ export interface CreateAppOptions {
   readonly syntheticFixture?: SyntheticFixtureOptions;
   readonly answerHandler?: NeedsYouAnswerHandler | null;
   readonly mcp?: McpModuleOptions;
+  readonly forms?: FormsModuleOptions;
 }
 
 function resolveDefaultWebDistDir(): string | undefined {
@@ -40,6 +42,7 @@ export async function createApp(options?: CreateAppOptions): Promise<NestExpress
       : {}),
     ...(options?.answerHandler !== undefined ? { answerHandler: options.answerHandler } : {}),
     ...(options?.mcp !== undefined ? { mcp: options.mcp } : {}),
+    ...(options?.forms !== undefined ? { forms: options.forms } : {}),
   };
   const moduleDef = AppModule.forRoot(appModuleOptions);
   const app = await NestFactory.create<NestExpressApplication>(moduleDef);

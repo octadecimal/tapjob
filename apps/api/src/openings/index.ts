@@ -12,7 +12,11 @@ export {
 } from './fixtures.js';
 export { OpeningsController } from './openings.controller.js';
 export { OpeningsModule } from './openings.module.js';
-export { OpeningsService, type OpeningsPublicInterface } from './openings.service.js';
+export {
+  OpeningsService,
+  type OpeningsDismissHook,
+  type OpeningsPublicInterface,
+} from './openings.service.js';
 export {
   DEFAULT_FRESHNESS_WINDOW_MS,
   OPENINGS_CATALOG_PROVIDER,

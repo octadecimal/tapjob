@@ -76,13 +76,13 @@ describe('SQLite transactional versioned migrations', () => {
   });
 
   it('installs a fresh database cleanly and is idempotent on rerun', () => {
-    expect(SQLITE_MIGRATIONS.length).toBe(7);
+    expect(SQLITE_MIGRATIONS.length).toBe(8);
 
     const dbPath = createTempDbPath();
     const conn = openSqliteDatabase(dbPath);
     try {
       const latestVersion = SQLITE_MIGRATIONS[SQLITE_MIGRATIONS.length - 1]?.version ?? 0;
-      expect(latestVersion).toBe(7);
+      expect(latestVersion).toBe(8);
       expect(conn.getSchemaVersion()).toBe(latestVersion);
       expect(conn.checkHealth()).toEqual({ ok: true, schemaVersion: latestVersion });
 
@@ -94,18 +94,18 @@ describe('SQLite transactional versioned migrations', () => {
     }
   });
 
-  it('upgrades from populated v6 to v7 while preserving identity, profile, answers, openings, and records', () => {
+  it('upgrades from populated v7 to v8 while preserving identity, profile, answers, openings, mcp, and records', () => {
     const dbPath = createTempDbPath();
     const rawDb = new Database(dbPath);
     try {
       const prevVersion = SQLITE_MIGRATIONS[SQLITE_MIGRATIONS.length - 2]?.version;
-      expect(prevVersion).toBe(6);
+      expect(prevVersion).toBe(7);
       if (prevVersion === undefined) {
         throw new Error('Expected at least two migrations');
       }
 
       const applied = runSqliteMigrations(rawDb, { targetVersion: prevVersion });
-      expect(applied).toBe(6);
+      expect(applied).toBe(7);
 
       // Populate records (v1/v2)
       rawDb
@@ -249,11 +249,49 @@ describe('SQLite transactional versioned migrations', () => {
           '2026-12-22T20:16:00.000Z',
         );
 
-      // Apply v7 migration
+      // Populate MCP private connection (v7)
+      rawDb
+        .prepare(
+          `INSERT INTO mcp_oauth_clients (
+            auth_provider, client_id, client_name, client_secret_hash,
+            redirect_uris_json, allowed_scopes_json, allow_loopback_any_port,
+            is_active, created_at, updated_at
+          ) VALUES ('fake', 'client_upgrade_1', 'Upgrade Client', NULL, '["http://127.0.0.1/cb"]', '["tapjob:account:read"]', 1, 1, ?, ?)`,
+        )
+        .run('2026-12-22T20:17:00.000Z', '2026-12-22T20:17:00.000Z');
+
+      rawDb
+        .prepare(
+          `INSERT INTO mcp_grants (
+            id, auth_provider, participant_id, client_id, resource, scopes_json,
+            access_token_hash, access_expires_at, refresh_token_hash, refresh_expires_at,
+            guidance_read_version, last_used_at, last_readback_at, created_at, revoked_at, revocation_reason
+          ) VALUES ('grant_upgrade_1', 'fake', 'part_upgrade_1', 'client_upgrade_1', 'http://127.0.0.1:3001/mcp', '["tapjob:account:read"]', 'hash_access_1', '2026-12-23T20:17:00.000Z', NULL, NULL, 1, NULL, '2026-12-22T20:18:00.000Z', ?, NULL, NULL)`,
+        )
+        .run('2026-12-22T20:17:00.000Z');
+
+      // Apply v8 migration
       const latestVersion = runSqliteMigrations(rawDb);
       const expectedLatest = SQLITE_MIGRATIONS[SQLITE_MIGRATIONS.length - 1]?.version ?? 0;
       expect(latestVersion).toBe(expectedLatest);
-      expect(expectedLatest).toBe(7);
+      expect(expectedLatest).toBe(8);
+
+      const preservedGrant = rawDb
+        .prepare(`SELECT id, participant_id, guidance_read_version FROM mcp_grants WHERE id = ?`)
+        .get('grant_upgrade_1');
+      expect(
+        z
+          .object({
+            id: z.string(),
+            participant_id: z.string(),
+            guidance_read_version: z.number(),
+          })
+          .parse(preservedGrant),
+      ).toEqual({
+        id: 'grant_upgrade_1',
+        participant_id: 'part_upgrade_1',
+        guidance_read_version: 1,
+      });
 
       // Verify ALL v1-v6 data survived intact
       const preservedAccount = rawDb
@@ -366,6 +404,54 @@ describe('SQLite transactional versioned migrations', () => {
       expect(tables).toContain('mcp_consumed_refresh_tokens');
       expect(tables).toContain('mcp_connection_preferences');
       expect(tables).toContain('mcp_runtime_guidance');
+      expect(tables).toContain('form_attempts');
+      expect(tables).toContain('form_attempt_idempotency');
+      const formAttemptCols = listColumns(rawDb, 'form_attempts');
+      expect(formAttemptCols).toContain('completion_intent_op_key');
+      expect(formAttemptCols).toContain('completion_intent_record_rev');
+      expect(formAttemptCols).toContain('completion_intent_content_hash');
+      expect(formAttemptCols).toContain('completion_intent_at');
+
+      // Enforce partial unique index: at most one active attempt per (participant_id, record_id)
+      rawDb
+        .prepare(
+          `INSERT INTO form_attempts (
+            id, participant_id, record_id, snapshot_id, snapshot_version,
+            posting_id, posting_version, posting_revision, destination_url,
+            status, pdf_transfer_mode, pinned_profile_revision,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, 1, ?, 'v1', 1, 'http://127.0.0.1:4100/jobs/post_1/apply', 'awaiting_submission', 'manual_chat_attachment', 3, ?, ?)`,
+        )
+        .run(
+          'fatt_active_1',
+          'part_upgrade_1',
+          'rec_upgrade_1',
+          'snap_upgrade_1',
+          'post_1',
+          '2026-12-22T20:20:00.000Z',
+          '2026-12-22T20:20:00.000Z',
+        );
+
+      expect(() =>
+        rawDb
+          .prepare(
+            `INSERT INTO form_attempts (
+              id, participant_id, record_id, snapshot_id, snapshot_version,
+              posting_id, posting_version, posting_revision, destination_url,
+              status, pdf_transfer_mode, pinned_profile_revision,
+              created_at, updated_at
+            ) VALUES (?, ?, ?, ?, 1, ?, 'v1', 1, 'http://127.0.0.1:4100/jobs/post_1/apply', 'paused', 'manual_chat_attachment', 3, ?, ?)`,
+          )
+          .run(
+            'fatt_active_2',
+            'part_upgrade_1',
+            'rec_upgrade_1',
+            'snap_upgrade_1',
+            'post_1',
+            '2026-12-22T20:21:00.000Z',
+            '2026-12-22T20:21:00.000Z',
+          ),
+      ).toThrow(/UNIQUE constraint failed/i);
     } finally {
       rawDb.close();
     }
@@ -405,7 +491,7 @@ describe('SQLite transactional versioned migrations', () => {
         }),
       ).toThrow(/contiguous 1-based/i);
 
-      // Stored migration name collisions at v3..v7 fail closed instead of silently skipping
+      // Stored migration name collisions at v3..v8 fail closed instead of silently skipping
       runSqliteMigrations(rawDb);
       const collisions: readonly [number, string, string][] = [
         [3, '003_conflicting_slice_migration', '003_identity_accounts_invitations_sessions'],
@@ -413,6 +499,7 @@ describe('SQLite transactional versioned migrations', () => {
         [5, '005_conflicting_answers_migration', '005_saved_answers'],
         [6, '006_conflicting_openings_migration', '006_openings_and_ready_set_snapshots'],
         [7, '007_conflicting_mcp_migration', '007_mcp_private_connection'],
+        [8, '008_conflicting_forms_migration', '008_form_attempts'],
       ];
       for (const [version, badName, realName] of collisions) {
         rawDb.prepare(`UPDATE schema_migrations SET name = ? WHERE version = ?`).run(badName, version);
@@ -432,7 +519,7 @@ describe('SQLite transactional versioned migrations', () => {
   });
 
   it('rolls back both schema changes and version update on failure for every migration', () => {
-    expect(SQLITE_MIGRATIONS.length).toBe(7);
+    expect(SQLITE_MIGRATIONS.length).toBe(8);
     for (const migration of SQLITE_MIGRATIONS) {
       const dbPath = createTempDbPath();
       const rawDb = new Database(dbPath);

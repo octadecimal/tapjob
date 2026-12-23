@@ -835,6 +835,25 @@ export class SqliteIdentityStore implements IdentityPublicInterface {
     return mapAccountToParticipant(accountRowSchema.parse(row), 'web_session');
   }
 
+  public getActiveAccountContactByParticipantId(
+    participantId: ParticipantId,
+  ): { readonly email: string; readonly displayName: string } | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM accounts
+         WHERE participant_id = ? AND auth_provider = ? AND status = 'active'`,
+      )
+      .get(participantId, this.providerMode);
+    if (row === undefined) {
+      return null;
+    }
+    const parsed = accountRowSchema.parse(row);
+    return {
+      email: parsed.email,
+      displayName: parsed.display_name,
+    };
+  }
+
   public registerAccountDisabledHook(hook: AccountDisabledInTxHook): () => void {
     this.accountDisabledHooks.add(hook);
     return () => {

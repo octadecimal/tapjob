@@ -280,6 +280,7 @@ describe('Tapjob Slice 10: synthetic receipt tracking over MCP', () => {
           'tapjob:guidance:read',
           'tapjob:account:read',
           'tapjob:records:write',
+          'tapjob:forms:prepare',
         ],
       },
     });
