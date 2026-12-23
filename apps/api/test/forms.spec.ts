@@ -1410,7 +1410,17 @@ describe('Tapjob Slice 9: Controlled form attempt, MCP handoff, PDF release, and
           }
           return await inner.completeAttempt(ref, rcpt);
         },
-        cancelAttempt: (ref) => inner.cancelAttempt(ref),
+        cancelAttempt: async (ref) => {
+          if (evidenceUnavailable) {
+            throw new ReceiverClientError(
+              'RECEIVER_UNAVAILABLE',
+              503,
+              'Simulated receiver outage during inspection settlement',
+              { isTransportFailure: true },
+            );
+          }
+          return await inner.cancelAttempt(ref);
+        },
         supersedeAttempt: (ref) => inner.supersedeAttempt(ref),
       }),
     });
@@ -1565,29 +1575,76 @@ describe('Tapjob Slice 9: Controlled form attempt, MCP handoff, PDF release, and
       })
       .expect(409);
 
-    // Receiver comes back -> Inspect confirms receiver is STILL submitted (not completed) -> restores review_ready!
+    // Receiver comes back -> Inspect atomically settles via receiver.cancelAttempt so no delayed
+    // completion can ever succeed after non-completion is concluded -> resolves cleanly to cancelled (canRestart: true)!
     evidenceUnavailable = false;
-    const restoredReview = (
+    const settledCancelled = (
       await renee.agent.get(`/api/forms/records/${recordId}`).expect(200)
     ).body as RecordFormStatusResponse;
-    expect(restoredReview.attempt?.status).toBe('review_ready');
-    expect(restoredReview.recordStatus).toBe('ready_for_review');
-    expect(restoredReview.attempt?.canCompleteSimulation).toBe(true);
-    expect(restoredReview.attempt?.review?.receivedFields?.fullName).toBe('Renee Five');
+    expect(settledCancelled.attempt?.status).toBe('cancelled');
+    expect(settledCancelled.recordStatus).toBe('needs_you');
+    expect(settledCancelled.attempt?.canCompleteSimulation).toBe(false);
+    expect(settledCancelled.attempt?.canRestart).toBe(true);
+
+    // Prove any delayed completeAttempt against the receiver is atomically rejected with ATTEMPT_CANCELLED!
+    expect(() =>
+      receiver.store.completeAttempt(attempt2.attemptRef ?? '', { receiptId: sub2.receiptId }),
+    ).toThrow(/cancelled/i);
+
+    // Explicitly restart fresh attempt 2b, submit/verify, and test 3B (actual receiver completion with lost HTTP response)!
+    const restart2b = (
+      await renee.agent
+        .post(`/api/forms/attempts/${attempt2.attemptId}/restart`)
+        .set(headers)
+        .send({
+          expectedRecordRevision: settledCancelled.recordRevision,
+          operationKey: 'op_restart_2b_after_settle',
+          phone: '(509) 555-0142',
+          workAuthorization: 'Yes',
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+    const sub2b = await submitMultipartToReceiver({
+      publicUrl: receiver.publicUrl,
+      postingId: 'northgate-receiving-clerk',
+      attemptRef: restart2b.attempt.attemptRef ?? '',
+      fields: {
+        fullName: 'Renee Five',
+        email: 'renee5@example.com',
+        phone: '(509) 555-0142',
+        location: 'Spokane, WA',
+        workAuthorization: 'Yes',
+        saturdayAvailability: 'Yes',
+      },
+      pdfBytes: SYNTHETIC_RESUME_PDF_BYTES,
+      pdfFilename: SYNTHETIC_RESUME_FILENAME,
+    });
+    expect(sub2b.status).toBe(201);
+    const verify2b = (
+      await renee.agent
+        .post(`/api/forms/attempts/${restart2b.attempt.attemptId}/verify-receipt`)
+        .set(headers)
+        .send({
+          attemptRef: restart2b.attempt.attemptRef,
+          receiptId: sub2b.receiptId,
+          operationKey: 'op_verify_2b',
+        })
+        .expect(200)
+    ).body as { attempt: FormAttemptView };
 
     // 3B. ACTUAL successful receiver completion whose HTTP response is lost!
     completeMode = 'drop_response_after_success';
     await renee.agent
-      .post(`/api/forms/attempts/${attempt2.attemptId}/complete-simulation`)
+      .post(`/api/forms/attempts/${restart2b.attempt.attemptId}/complete-simulation`)
       .set(headers)
       .send({
-        expectedRecordRevision: restoredReview.recordRevision,
-        contentHash: restoredReview.attempt?.review?.contentHash,
+        expectedRecordRevision: verify2b.attempt.recordRevision,
+        contentHash: verify2b.attempt.review?.contentHash,
         operationKey: 'op_lost_resp_after_success',
       })
       .expect(503);
 
-    // Inspect reconciles the already-completed receiver attempt ONCE into completed_simulated!
+    // Inspect atomically checks receiver (cancelAttempt -> 410 ATTEMPT_COMPLETED) and reconciles ONCE into completed_simulated!
     const reconciled = (
       await renee.agent.get(`/api/forms/records/${recordId}`).expect(200)
     ).body as RecordFormStatusResponse;
@@ -2164,7 +2221,17 @@ describe('Tapjob Slice 9: Controlled form attempt, MCP handoff, PDF release, and
         },
         verifyReceipt: (ref, rcpt) => inner.verifyReceipt(ref, rcpt),
         completeAttempt: (ref, rcpt) => inner.completeAttempt(ref, rcpt),
-        cancelAttempt: (ref) => inner.cancelAttempt(ref),
+        cancelAttempt: async (ref) => {
+          if (evidenceUnavailable) {
+            throw new ReceiverClientError(
+              'RECEIVER_UNAVAILABLE',
+              503,
+              'Simulated receiver outage during inspection settlement',
+              { isTransportFailure: true },
+            );
+          }
+          return await inner.cancelAttempt(ref);
+        },
         supersedeAttempt: (ref) => inner.supersedeAttempt(ref),
       }),
     });
@@ -2957,12 +3024,12 @@ describe('Tapjob Slice 9: Controlled form attempt, MCP handoff, PDF release, and
       })
       .expect(200);
 
-    // Inspect sees receiver is still pending, detects pinned answer drifted -> invalidates instead of restoring review_ready!
+    // Inspect atomically settles via receiver.cancelAttempt -> resolves cleanly to cancelled
+    // without ever restoring a stale review or allowing a delayed completion to succeed!
     const morganInspect = (
       await morgan.agent.get(`/api/forms/records/${morganPrep.recordId}`).expect(200)
     ).body as RecordFormStatusResponse;
-    expect(morganInspect.attempt?.status).toBe('paused');
-    expect(morganInspect.attempt?.pauseReason).toBe('answer_changed');
+    expect(morganInspect.attempt?.status).toBe('cancelled');
     expect(morganInspect.attempt?.canCompleteSimulation).toBe(false);
     expect(morganInspect.attempt?.canRestart).toBe(true);
   });
@@ -3533,5 +3600,366 @@ describe('Tapjob Slice 9: Controlled form attempt, MCP handoff, PDF release, and
         .expect(200)
     ).body as { attempt: FormAttemptView };
     expect(completedAfterStaleCancel.attempt.status).toBe('completed_simulated');
+  });
+
+  it('prevents overlapping Inspect from clearing an in-flight completion, rejects stale Inspect against a newer intent, preserves uncertainty on malformed/5xx responses, and fails closed on unknown_outcome without usable intent', async () => {
+    let holdCompleteAttempt = false;
+    const completeGate: { release: (() => void) | null } = { release: null };
+    let completeEntered: (() => void) | null = null;
+    const completeEnteredPromise = new Promise<void>((resolve) => {
+      completeEntered = resolve;
+    });
+
+    let holdCancelAttempt = false;
+    const cancelGate: { release: (() => void) | null } = { release: null };
+    let cancelEntered: (() => void) | null = null;
+    const cancelEnteredPromise = new Promise<void>((resolve) => {
+      cancelEntered = resolve;
+    });
+
+    let simulateMalformedComplete = false;
+    let receiverCancelCallsDuringInFlight = 0;
+
+    const stack = await bootStack({
+      wrapReceiver: (inner) => ({
+        isConfigured: inner.isConfigured,
+        getPublicOrigin: () => inner.getPublicOrigin(),
+        getPosting: (postingId) => inner.getPosting(postingId),
+        createAttempt: (input) => inner.createAttempt(input),
+        getEvidence: (attemptRef) => inner.getEvidence(attemptRef),
+        verifyReceipt: (attemptRef, receiptId) => inner.verifyReceipt(attemptRef, receiptId),
+        completeAttempt: async (attemptRef, receiptId) => {
+          if (simulateMalformedComplete) {
+            simulateMalformedComplete = false;
+            throw new ReceiverClientError(
+              'RECEIVER_UNAVAILABLE',
+              502,
+              'Controlled receiver returned a malformed response payload.',
+              { isTransportFailure: true },
+            );
+          }
+          if (holdCompleteAttempt) {
+            holdCompleteAttempt = false;
+            completeEntered?.();
+            await new Promise<void>((resolve) => {
+              completeGate.release = resolve;
+            });
+          }
+          return await inner.completeAttempt(attemptRef, receiptId);
+        },
+        cancelAttempt: async (attemptRef) => {
+          if (completeGate.release !== null) {
+            receiverCancelCallsDuringInFlight += 1;
+          }
+          if (holdCancelAttempt) {
+            holdCancelAttempt = false;
+            cancelEntered?.();
+            await new Promise<void>((resolve) => {
+              cancelGate.release = resolve;
+            });
+          }
+          return await inner.cancelAttempt(attemptRef);
+        },
+        supersedeAttempt: (attemptRef) => inner.supersedeAttempt(attemptRef),
+      }),
+    });
+
+    // --- 1. Overlapping Inspect during an in-flight completeSimulation ---
+    const devon = await createParticipantViaInvite(stack.app, stack.origin, stack.operator, {
+      googleSub: 'fake-sub-devon-inflight',
+      email: 'devon.inflight@example.com',
+      displayName: 'Devon InFlight',
+    });
+    await completeParticipantProfile(devon, stack.origin, {
+      firstName: 'Devon',
+      uploadResumeBytes: SYNTHETIC_RESUME_PDF_BYTES,
+    });
+    const devonPrep = await prepareReviewedNorthgateOpening({
+      app: stack.app,
+      origin: stack.origin,
+      session: devon,
+    });
+    const devonHeaders = {
+      origin: stack.origin,
+      [CSRF_HEADER_NAME]: devon.csrfToken,
+      [REQUESTED_WITH_HEADER_NAME]: 'fetch',
+    };
+
+    const devonStart = (
+      await devon.agent
+        .post(`/api/forms/records/${devonPrep.recordId}/start`)
+        .set(devonHeaders)
+        .send({
+          snapshotId: devonPrep.snapshotId,
+          snapshotVersion: devonPrep.snapshotVersion,
+          operationKey: 'op_devon_start',
+          phone: '(509) 555-0181',
+          workAuthorization: 'Yes',
+          saturdayAvailability: 'Yes',
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+
+    const devonSub = await submitMultipartToReceiver({
+      publicUrl: stack.receiver.publicUrl,
+      postingId: 'northgate-receiving-clerk',
+      attemptRef: devonStart.attempt.attemptRef ?? '',
+      fields: {
+        fullName: 'Devon InFlight',
+        email: 'devon.inflight@example.com',
+        phone: '(509) 555-0181',
+        location: 'Spokane, WA',
+        workAuthorization: 'Yes',
+        saturdayAvailability: 'Yes',
+      },
+      pdfBytes: SYNTHETIC_RESUME_PDF_BYTES,
+      pdfFilename: SYNTHETIC_RESUME_FILENAME,
+    });
+    expect(devonSub.status).toBe(201);
+
+    const devonVerified = (
+      await devon.agent
+        .post(`/api/forms/attempts/${devonStart.attempt.attemptId}/verify-receipt`)
+        .set(devonHeaders)
+        .send({
+          attemptRef: devonStart.attempt.attemptRef,
+          receiptId: devonSub.receiptId,
+          operationKey: 'op_devon_verify',
+        })
+        .expect(200)
+    ).body as { attempt: FormAttemptView };
+
+    // Start completeSimulation and hold it mid-await inside receiver.completeAttempt!
+    // Use .then(...) so supertest actually fires the HTTP request immediately before awaiting the gate.
+    holdCompleteAttempt = true;
+    const completePromise = devon.agent
+      .post(`/api/forms/attempts/${devonStart.attempt.attemptId}/complete-simulation`)
+      .set(devonHeaders)
+      .send({
+        expectedRecordRevision: devonVerified.attempt.recordRevision,
+        contentHash: devonVerified.attempt.review?.contentHash,
+        operationKey: 'op_devon_complete_inflight',
+      })
+      .then((res) => res);
+
+    await completeEnteredPromise;
+
+    // While completion is in flight, run overlapping Inspect (both record and attempt endpoints)!
+    const overlappingInspect = (
+      await devon.agent.get(`/api/forms/records/${devonPrep.recordId}`).expect(200)
+    ).body as RecordFormStatusResponse;
+    expect(overlappingInspect.attempt?.canCompleteSimulation).toBe(false);
+    expect(overlappingInspect.attempt?.canCancel).toBe(false);
+    expect(overlappingInspect.attempt?.canRestart).toBe(false);
+    expect(overlappingInspect.attempt?.canResume).toBe(false);
+    expect(receiverCancelCallsDuringInFlight).toBe(0);
+
+    // Durable completionIntent MUST still be intact in SQLite!
+    const rawConn = stack.app.get<DatabaseConnection>(DATABASE_CONNECTION);
+    const intentRow = rawConn.db
+      .prepare('SELECT completion_intent_op_key FROM form_attempts WHERE id = ?')
+      .get(devonStart.attempt.attemptId) as { completion_intent_op_key: string | null };
+    expect(intentRow.completion_intent_op_key).toBe('op_devon_complete_inflight');
+
+    // Release the receiver completion -> completeSimulation finishes and finalizes ONCE!
+    const doReleaseComplete = completeGate.release;
+    completeGate.release = null;
+    doReleaseComplete?.();
+
+    const completeRes = await completePromise;
+    expect(completeRes.status).toBe(200);
+    const completedBody = completeRes.body as { attempt: FormAttemptView };
+    expect(completedBody.attempt.status).toBe('completed_simulated');
+    expect(completedBody.attempt.recordStatus).toBe('simulated');
+
+    // --- 2. Stale Inspect vs newer completionIntent (exact intent identity comparison) + malformed response preserves uncertainty ---
+    const casey = await createParticipantViaInvite(stack.app, stack.origin, stack.operator, {
+      googleSub: 'fake-sub-casey-stale-inspect',
+      email: 'casey.stale@example.com',
+      displayName: 'Casey Stale',
+    });
+    await completeParticipantProfile(casey, stack.origin, {
+      firstName: 'Casey',
+      uploadResumeBytes: SYNTHETIC_RESUME_PDF_BYTES,
+    });
+    const caseyPrep = await prepareReviewedNorthgateOpening({
+      app: stack.app,
+      origin: stack.origin,
+      session: casey,
+    });
+    const caseyHeaders = {
+      origin: stack.origin,
+      [CSRF_HEADER_NAME]: casey.csrfToken,
+      [REQUESTED_WITH_HEADER_NAME]: 'fetch',
+    };
+    const caseyStart = (
+      await casey.agent
+        .post(`/api/forms/records/${caseyPrep.recordId}/start`)
+        .set(caseyHeaders)
+        .send({
+          snapshotId: caseyPrep.snapshotId,
+          snapshotVersion: caseyPrep.snapshotVersion,
+          operationKey: 'op_casey_start',
+          phone: '(509) 555-0182',
+          workAuthorization: 'Yes',
+          saturdayAvailability: 'Yes',
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+    const caseySub = await submitMultipartToReceiver({
+      publicUrl: stack.receiver.publicUrl,
+      postingId: 'northgate-receiving-clerk',
+      attemptRef: caseyStart.attempt.attemptRef ?? '',
+      fields: {
+        fullName: 'Casey Stale',
+        email: 'casey.stale@example.com',
+        phone: '(509) 555-0182',
+        location: 'Spokane, WA',
+        workAuthorization: 'Yes',
+        saturdayAvailability: 'Yes',
+      },
+      pdfBytes: SYNTHETIC_RESUME_PDF_BYTES,
+      pdfFilename: SYNTHETIC_RESUME_FILENAME,
+    });
+    const caseyVerified = (
+      await casey.agent
+        .post(`/api/forms/attempts/${caseyStart.attempt.attemptId}/verify-receipt`)
+        .set(caseyHeaders)
+        .send({
+          attemptRef: caseyStart.attempt.attemptRef,
+          receiptId: caseySub.receiptId,
+          operationKey: 'op_casey_verify',
+        })
+        .expect(200)
+    ).body as { attempt: FormAttemptView };
+
+    // Malformed 502 response during completeSimulation MUST preserve uncertainty + completionIntent!
+    simulateMalformedComplete = true;
+    await casey.agent
+      .post(`/api/forms/attempts/${caseyStart.attempt.attemptId}/complete-simulation`)
+      .set(caseyHeaders)
+      .send({
+        expectedRecordRevision: caseyVerified.attempt.recordRevision,
+        contentHash: caseyVerified.attempt.review?.contentHash,
+        operationKey: 'op_casey_intent_1',
+      })
+      .expect(503);
+
+    const caseyAfterMalformed = rawConn.db
+      .prepare('SELECT status, pause_reason, completion_intent_op_key FROM form_attempts WHERE id = ?')
+      .get(caseyStart.attempt.attemptId) as {
+      status: string;
+      pause_reason: string | null;
+      completion_intent_op_key: string | null;
+    };
+    expect(caseyAfterMalformed.status).toBe('paused');
+    expect(caseyAfterMalformed.pause_reason).toBe('unknown_outcome');
+    expect(caseyAfterMalformed.completion_intent_op_key).toBe('op_casey_intent_1');
+
+    // Start Inspect #1 on intent_1 and hold it mid-await inside receiver.cancelAttempt!
+    holdCancelAttempt = true;
+    const staleInspectPromise = casey.agent
+      .get(`/api/forms/records/${caseyPrep.recordId}`)
+      .then((res) => res);
+    await cancelEnteredPromise;
+
+    // Simulate a newer completionIntent (op_casey_intent_2) replacing intent_1 before stale Inspect #1 enters its SQLite tx!
+    rawConn.db
+      .prepare(
+        'UPDATE form_attempts SET completion_intent_op_key = ?, completion_intent_at = ? WHERE id = ?',
+      )
+      .run('op_casey_intent_2', new Date(Date.now() + 1000).toISOString(), caseyStart.attempt.attemptId);
+
+    // Release stale Inspect #1 -> exact intent identity comparison MUST refuse to erase op_casey_intent_2!
+    const doReleaseCancel = cancelGate.release;
+    cancelGate.release = null;
+    doReleaseCancel?.();
+    const staleInspectRes = await staleInspectPromise;
+    expect(staleInspectRes.status).toBe(200);
+
+    const caseyIntentStillNew = rawConn.db
+      .prepare('SELECT status, pause_reason, completion_intent_op_key FROM form_attempts WHERE id = ?')
+      .get(caseyStart.attempt.attemptId) as {
+      status: string;
+      pause_reason: string | null;
+      completion_intent_op_key: string | null;
+    };
+    expect(caseyIntentStillNew.status).toBe('paused');
+    expect(caseyIntentStillNew.pause_reason).toBe('unknown_outcome');
+    expect(caseyIntentStillNew.completion_intent_op_key).toBe('op_casey_intent_2');
+
+    // --- 3. Fail closed when an unknown_outcome has NO usable completionIntent ---
+    const blair = await createParticipantViaInvite(stack.app, stack.origin, stack.operator, {
+      googleSub: 'fake-sub-blair-nointent',
+      email: 'blair.nointent@example.com',
+      displayName: 'Blair NoIntent',
+    });
+    await completeParticipantProfile(blair, stack.origin, {
+      firstName: 'Blair',
+      uploadResumeBytes: SYNTHETIC_RESUME_PDF_BYTES,
+    });
+    const blairPrep = await prepareReviewedNorthgateOpening({
+      app: stack.app,
+      origin: stack.origin,
+      session: blair,
+    });
+    const blairHeaders = {
+      origin: stack.origin,
+      [CSRF_HEADER_NAME]: blair.csrfToken,
+      [REQUESTED_WITH_HEADER_NAME]: 'fetch',
+    };
+    const blairStart = (
+      await blair.agent
+        .post(`/api/forms/records/${blairPrep.recordId}/start`)
+        .set(blairHeaders)
+        .send({
+          snapshotId: blairPrep.snapshotId,
+          snapshotVersion: blairPrep.snapshotVersion,
+          operationKey: 'op_blair_start',
+          phone: '(509) 555-0183',
+          workAuthorization: 'Yes',
+          saturdayAvailability: 'Yes',
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+
+    // Explicitly pause with unknown_outcome (no completionIntent exists).
+    await blair.agent
+      .post(`/api/forms/attempts/${blairStart.attempt.attemptId}/pause`)
+      .set(blairHeaders)
+      .send({
+        reason: 'unknown_outcome',
+        operationKey: 'op_blair_pause_unknown',
+      })
+      .expect(200);
+
+    // Inspect MUST fail closed to unresolved_unknown_outcome without inferring non-completion!
+    const blairInspect = (
+      await blair.agent.get(`/api/forms/records/${blairPrep.recordId}`).expect(200)
+    ).body as RecordFormStatusResponse;
+    expect(blairInspect.attempt?.status).toBe('paused');
+    expect(blairInspect.attempt?.pauseReason).toBe('unresolved_unknown_outcome');
+    expect(blairInspect.attempt?.canCompleteSimulation).toBe(false);
+    expect(blairInspect.attempt?.canRestart).toBe(false);
+    expect(blairInspect.attempt?.canCancel).toBe(false);
+    expect(blairInspect.attempt?.canResume).toBe(false);
+    expect(blairInspect.recordStatus).toBe('needs_you');
+
+    // Restart and Needs You mutations remain blocked while safe navigation stays available.
+    await blair.agent
+      .post(`/api/forms/attempts/${blairStart.attempt.attemptId}/restart`)
+      .set(blairHeaders)
+      .send({
+        expectedRecordRevision: blairInspect.recordRevision,
+        operationKey: 'op_blair_restart_blocked',
+      })
+      .expect(409);
+
+    const blairOverview = (await blair.agent.get('/api/dashboard').expect(200))
+      .body as DashboardOverviewResponse;
+    const blairNy = blairOverview.needsYou.find((item) => item.recordId === blairPrep.recordId);
+    expect(blairNy?.canMarkReady).toBe(false);
+    expect(blairNy?.canReturnToOpenings).toBe(false);
+    expect(blairNy?.canRestartForm).toBe(false);
   });
 });

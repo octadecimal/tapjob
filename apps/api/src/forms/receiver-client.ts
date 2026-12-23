@@ -188,7 +188,7 @@ export class HttpControlledReceiverClient implements ControlledReceiverPort {
       return null;
     }
     const raw = await this.parseJsonOrThrow(response);
-    return receiverControlledPostingSchema.parse(raw);
+    return this.parseReceiverPayload(receiverControlledPostingSchema, raw);
   }
 
   public async createAttempt(input: ReceiverCreateAttemptInput): Promise<ReceiverAttemptHandle> {
@@ -199,7 +199,7 @@ export class HttpControlledReceiverClient implements ControlledReceiverPort {
       body: JSON.stringify(input),
     });
     const raw = await this.parseJsonOrThrow(response);
-    return receiverAttemptHandleSchema.parse(raw);
+    return this.parseReceiverPayload(receiverAttemptHandleSchema, raw);
   }
 
   public async getEvidence(attemptRef: string): Promise<ReceiverAttemptEvidence> {
@@ -209,7 +209,7 @@ export class HttpControlledReceiverClient implements ControlledReceiverPort {
       headers: this.channelHeaders(false),
     });
     const raw = await this.parseJsonOrThrow(response);
-    return receiverAttemptEvidenceSchema.parse(raw);
+    return this.parseReceiverPayload(receiverAttemptEvidenceSchema, raw);
   }
 
   public async verifyReceipt(
@@ -223,7 +223,7 @@ export class HttpControlledReceiverClient implements ControlledReceiverPort {
       body: JSON.stringify({ receiptId }),
     });
     const raw = await this.parseJsonOrThrow(response);
-    return receiverVerifyReceiptResultSchema.parse(raw);
+    return this.parseReceiverPayload(receiverVerifyReceiptResultSchema, raw);
   }
 
   public async completeAttempt(
@@ -237,7 +237,7 @@ export class HttpControlledReceiverClient implements ControlledReceiverPort {
       body: JSON.stringify({ receiptId }),
     });
     const raw = await this.parseJsonOrThrow(response);
-    return receiverCompleteAttemptResultSchema.parse(raw);
+    return this.parseReceiverPayload(receiverCompleteAttemptResultSchema, raw);
   }
 
   public async cancelAttempt(attemptRef: string): Promise<ReceiverAttemptLifecycleResult> {
@@ -247,7 +247,7 @@ export class HttpControlledReceiverClient implements ControlledReceiverPort {
       headers: this.channelHeaders(false),
     });
     const raw = await this.parseJsonOrThrow(response);
-    return receiverAttemptLifecycleResultSchema.parse(raw);
+    return this.parseReceiverPayload(receiverAttemptLifecycleResultSchema, raw);
   }
 
   public async supersedeAttempt(attemptRef: string): Promise<ReceiverAttemptLifecycleResult> {
@@ -257,7 +257,20 @@ export class HttpControlledReceiverClient implements ControlledReceiverPort {
       headers: this.channelHeaders(false),
     });
     const raw = await this.parseJsonOrThrow(response);
-    return receiverAttemptLifecycleResultSchema.parse(raw);
+    return this.parseReceiverPayload(receiverAttemptLifecycleResultSchema, raw);
+  }
+
+  private parseReceiverPayload<T>(schema: z.ZodType<T>, raw: unknown): T {
+    const parsed = schema.safeParse(raw);
+    if (!parsed.success) {
+      throw new ReceiverClientError(
+        'RECEIVER_UNAVAILABLE',
+        502,
+        'Controlled receiver returned a malformed response payload.',
+        { isTransportFailure: true },
+      );
+    }
+    return parsed.data;
   }
 
   private channelHeaders(hasJsonBody: boolean): Record<string, string> {
@@ -286,15 +299,17 @@ export class HttpControlledReceiverClient implements ControlledReceiverPort {
   }
 
   private async parseJsonOrThrow(response: Response): Promise<unknown> {
+    const isServerError = response.status >= 500;
     let parsed: unknown;
     try {
       parsed = await response.json();
     } catch {
       if (!response.ok) {
         throw new ReceiverClientError(
-          'RECEIVER_ERROR',
+          isServerError ? 'RECEIVER_UNAVAILABLE' : 'RECEIVER_ERROR',
           response.status,
           `Controlled receiver returned HTTP ${String(response.status)}.`,
+          { isTransportFailure: isServerError },
         );
       }
       throw new ReceiverClientError(
@@ -307,7 +322,12 @@ export class HttpControlledReceiverClient implements ControlledReceiverPort {
 
     if (!response.ok) {
       const errorBody = receiverErrorBodySchema.safeParse(parsed);
-      const code = errorBody.success && errorBody.data.code !== undefined ? errorBody.data.code : 'RECEIVER_ERROR';
+      const code =
+        isServerError
+          ? 'RECEIVER_UNAVAILABLE'
+          : errorBody.success && errorBody.data.code !== undefined
+            ? errorBody.data.code
+            : 'RECEIVER_ERROR';
       const message =
         errorBody.success && errorBody.data.message !== undefined
           ? errorBody.data.message
@@ -317,6 +337,7 @@ export class HttpControlledReceiverClient implements ControlledReceiverPort {
           ? errorBody.data.failureReasons
           : undefined;
       throw new ReceiverClientError(code, response.status, message, {
+        ...(isServerError ? { isTransportFailure: true } : {}),
         ...(failureReasons !== undefined ? { failureReasons } : {}),
       });
     }
