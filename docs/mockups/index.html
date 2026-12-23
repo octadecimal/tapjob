@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Tapjob mockups</title>
+<link rel="icon" href="../brand/favicon.svg" type="image/svg+xml">
+<style>
+/* Review frame around the mockup. This page is not part of the product. */
+:root { color-scheme: light dark; --bg: #EFEFF2; --fg: #1C1C22; --dim: #5C5C68; --line: #CFCFD8; --panel: #FFFFFF; --focus: #3A3AD0; }
+@media (prefers-color-scheme: dark) { :root { --bg: #131316; --fg: #EDEDF2; --dim: #A5A5B2; --line: #33333C; --panel: #1D1D22; --focus: #A9A9FF; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 400 .9375rem/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+h1 { font-size: 1.125rem; margin: 0; }
+h2 { font-size: .75rem; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 18px 0 6px; }
+p { margin: 0; }
+.wrap { display: grid; grid-template-columns: 19rem minmax(0, 1fr); min-height: 100vh; }
+aside { padding: 20px 16px; border-right: 1px solid var(--line); background: var(--panel); }
+aside p { color: var(--dim); font-size: .8125rem; margin-top: 6px; }
+ul { list-style: none; margin: 0; padding: 0; }
+li a { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; padding: 6px 10px; border-radius: 8px; color: inherit; text-decoration: none; }
+li a:hover, li a[aria-current="true"] { background: var(--bg); }
+li a[aria-current="true"] { font-weight: 600; }
+.tag { font-size: .6875rem; font-weight: 600; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
+.tag.gpt { border-style: dashed; }
+main { padding: 16px 24px 32px; display: grid; gap: 14px; align-content: start; justify-items: center; }
+.bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; width: 100%; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--panel); }
+.seg button { min-height: 40px; padding: 0 14px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--fg); color: var(--panel); font-weight: 600; }
+.surface { font-weight: 600; }
+.surface span { color: var(--dim); font-weight: 400; }
+.stage { width: 100%; display: grid; justify-items: center; }
+.device { border: 1px solid var(--line); background: var(--panel); overflow: hidden; }
+.device.phone { width: 390px; height: 800px; border-radius: 36px; border-width: 8px; border-color: var(--fg); }
+.device.desktop { width: 1280px; height: 800px; border-radius: 10px; transform-origin: top left; }
+.device iframe { width: 100%; height: 100%; border: 0; display: block; }
+.scaler { width: 100%; overflow: hidden; }
+.note { color: var(--dim); font-size: .8125rem; max-width: 44rem; text-align: center; }
+@media (max-width: 860px) {
+  .wrap { grid-template-columns: 1fr; }
+  aside { border-right: 0; }
+  main { display: none; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <aside>
+    <h1>Tapjob mockups</h1>
+    <p>Draft for design review. Sample people, employers and jobs are made up. Nothing is saved or sent.</p>
+    <nav aria-label="Screens" id="list"></nav>
+    <p><a href="app.html#invite" id="open">Open the mockup by itself</a>, for a phone or a full window.</p>
+  </aside>
+  <main>
+    <div class="bar">
+      <div class="surface" id="surface" aria-live="polite"></div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap">
+        <div class="seg" role="group" aria-label="Size"><button data-size="phone" aria-pressed="true">Phone</button><button data-size="desktop" aria-pressed="false">Desktop</button></div>
+        <div class="seg" role="group" aria-label="Theme"><button data-theme="auto" aria-pressed="true">Auto</button><button data-theme="light" aria-pressed="false">Light</button><button data-theme="dark" aria-pressed="false">Dark</button></div>
+        <div class="seg"><button id="reset">Start over</button></div>
+      </div>
+    </div>
+    <div class="stage"><div class="scaler" id="scaler"><div class="device phone" id="device" style="margin:0 auto"><iframe id="frame" title="Tapjob mockup" src="app.html#invite"></iframe></div></div></div>
+    <p class="note">The mockup is clickable. Use the screens inside it, or jump with the list. Screens marked ChatGPT show steps that happen in the ChatGPT app, drawn plainly so they are not mistaken for Tapjob.</p>
+  </main>
+</div>
+<script>
+(() => {
+const GROUPS = [
+  ['Getting Started', [['invite', 'Invitation'], ['start/name', 'Name and email'], ['start/resume', 'Résumé (optional)'], ['start/experience', 'Experience without a résumé'], ['start/roles', 'Jobs that fit'], ['start/location', 'Where you can work'], ['start/musts', 'Must-haves (optional)'], ['start/connect', 'Connect ChatGPT'], ['chat/setup', 'Connecting'], ['start/done', 'All set']]],
+  ['Finding Jobs', [['openings', 'Openings'], ['job/larkspur', 'Job details, ready'], ['job/pine', 'Job details, check first'], ['dismissed', 'Dismissed'], ['chat/search', 'Searching']]],
+  ['Applying', [['apply/pick', 'Choose jobs'], ['apply/how', 'How to apply'], ['apply/handoff', 'Continue in ChatGPT'], ['chat/apply', 'Review and send'], ['attention', 'Needs You']]],
+  ['Keeping Track', [['applications', 'Your Applications'], ['application/greenleaf', 'Application details'], ['chat/email', 'Checking email']]],
+  ['Answers and Profile', [['answers', 'Saved Answers'], ['answer/start', 'Edit answer, Ask each time'], ['profile', 'Profile'], ['email', 'Help with employer email']]]
+];
+const frame = document.getElementById('frame'), device = document.getElementById('device'), scaler = document.getElementById('scaler');
+const wide = () => matchMedia('(min-width: 861px)').matches;
+document.getElementById('list').innerHTML = GROUPS.map(([g, items]) => `<h2>${g}</h2><ul>${items.map(([r, w]) =>
+  `<li><a href="app.html#${r}" data-route="${r}">${w}<span class="tag ${r.startsWith('chat/') ? 'gpt' : ''}">${r.startsWith('chat/') ? 'ChatGPT' : 'Tapjob web'}</span></a></li>`).join('')}</ul>`).join('');
+const mark = (route, surface) => {
+  document.querySelectorAll('[data-route]').forEach(a => a.setAttribute('aria-current', a.dataset.route === route));
+  document.getElementById('surface').innerHTML = surface === 'chatgpt' ? 'In ChatGPT <span>· an illustration of the chat, not a Tapjob screen</span>' : 'Tapjob web <span>· tapjob.app in the phone’s browser</span>';
+  document.getElementById('open').href = 'app.html#' + route;
+};
+document.getElementById('list').addEventListener('click', e => { const a = e.target.closest('[data-route]'); if (!a || !wide()) return; e.preventDefault(); frame.contentWindow.location.replace('app.html#' + a.dataset.route); mark(a.dataset.route, a.dataset.route.startsWith('chat/') ? 'chatgpt' : 'tapjob'); });
+addEventListener('message', e => { if (e.data && e.data.type === 'tapjob-route') { mark(e.data.route, e.data.surface); frame.contentWindow.postMessage({ type: 'tapjob-theme', theme }, '*'); } });
+let theme = 'auto';
+const fit = () => { if (device.classList.contains('desktop')) { const s = Math.min(1, scaler.clientWidth / 1282); device.style.transform = `scale(${s})`; scaler.style.height = 802 * s + 'px'; device.style.margin = '0'; } else { device.style.transform = ''; scaler.style.height = ''; device.style.margin = '0 auto'; } };
+document.querySelectorAll('[data-size]').forEach(b => b.addEventListener('click', () => { device.className = 'device ' + b.dataset.size; document.querySelectorAll('[data-size]').forEach(x => x.setAttribute('aria-pressed', x === b)); fit(); }));
+document.querySelectorAll('[data-theme]').forEach(b => b.addEventListener('click', () => { theme = b.dataset.theme; document.querySelectorAll('[data-theme]').forEach(x => x.setAttribute('aria-pressed', x === b)); frame.contentWindow.postMessage({ type: 'tapjob-theme', theme }, '*'); }));
+document.getElementById('reset').addEventListener('click', () => { frame.src = 'app.html#invite'; frame.contentWindow.location.reload(); });
+addEventListener('resize', fit);
+mark('invite', 'tapjob');
+})();
+</script>
+</body>
+</html>
