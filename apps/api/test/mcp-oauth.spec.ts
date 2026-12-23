@@ -753,7 +753,8 @@ describe('Tapjob Slice 6: Private OAuth 2.1 + Remote MCP Connection', () => {
       await mcpNarrowB.close();
     }
 
-    // 12. Downstream Slice 9/10 tool registry seam enforces active scoped grants, fresh verification, and input/output schemas
+    // 12. Downstream Slice 9/10 tool registry seam enforces active scoped grants, fresh verification, strict input schemas, and output schemas
+    let seamHandlerCalls = 0;
     toolRegistry.registerTool({
       name: 'tapjob_test_seam_write',
       title: 'Test Seam Write Tool',
@@ -766,15 +767,18 @@ describe('Tapjob Slice 6: Private OAuth 2.1 + Remote MCP Connection', () => {
         authSource: z.literal('mcp_grant'),
         verifiedAt: z.iso.datetime(),
       }),
-      handler: (input, context) => ({
-        summaryText: 'Recorded',
-        data: {
-          note: input.note,
-          participantId: context.participant.participantId,
-          authSource: context.participant.authSource,
-          verifiedAt: context.verifiedAt,
-        },
-      }),
+      handler: (input, context) => {
+        seamHandlerCalls += 1;
+        return {
+          summaryText: 'Recorded',
+          data: {
+            note: input.note,
+            participantId: context.participant.participantId,
+            authSource: context.participant.authSource,
+            verifiedAt: context.verifiedAt,
+          },
+        };
+      },
     });
 
     const mcpCheckSeam = await createSyntheticMcpClient(
@@ -788,11 +792,12 @@ describe('Tapjob Slice 6: Private OAuth 2.1 + Remote MCP Connection', () => {
       });
       expect(deniedWrite.isError).toBe(true);
       expect(parseToolJson(deniedWrite).code).toBe('INSUFFICIENT_SCOPE');
+      expect(seamHandlerCalls).toBe(0);
     } finally {
       await mcpCheckSeam.close();
     }
 
-    // Grant with tapjob:records:write succeeds through validated input/output contract & fresh verification
+    // Grant with tapjob:records:write verifies advertised additionalProperties:false, strict unknown-arg rejection before handler, empty-arg tools, and validated output
     const writeTokensA = await authorizeAndExchangeTokens({
       app,
       origin,
@@ -801,11 +806,59 @@ describe('Tapjob Slice 6: Private OAuth 2.1 + Remote MCP Connection', () => {
     });
     const mcpWriteA = await createSyntheticMcpClient(`${origin}/mcp`, writeTokensA.accessToken);
     try {
+      const advertisedTools = await mcpWriteA.client.listTools();
+      const advertisedSeamTool = advertisedTools.tools.find(
+        (tool) => tool.name === 'tapjob_test_seam_write',
+      );
+      const advertisedGuidanceTool = advertisedTools.tools.find(
+        (tool) => tool.name === 'tapjob_get_guidance',
+      );
+      expect(advertisedSeamTool?.inputSchema.additionalProperties).toBe(false);
+      expect(advertisedGuidanceTool?.inputSchema.additionalProperties).toBe(false);
+
+      const toolTextContentSchema = z.object({
+        content: z.array(z.object({ text: z.string() })).min(1),
+      });
+
+      // Unknown arguments fail at the SDK boundary with an input validation error and never invoke the tool handler
+      const unknownArgWrite = await mcpWriteA.client.callTool({
+        name: 'tapjob_test_seam_write',
+        arguments: { note: 'seam-verified', unexpectedFlag: true },
+      });
+      expect(unknownArgWrite.isError).toBe(true);
+      const unknownArgWriteText = toolTextContentSchema.parse(unknownArgWrite).content[0]?.text ?? '';
+      expect(unknownArgWriteText).toContain('Unrecognized key');
+      expect(unknownArgWriteText).toContain('unexpectedFlag');
+      expect(seamHandlerCalls).toBe(0);
+
+      // Unknown arguments also fail on empty-argument tools, while empty {} and omitted arguments still succeed
+      const unknownArgGuidance = await mcpWriteA.client.callTool({
+        name: 'tapjob_get_guidance',
+        arguments: { unexpectedKey: 'nope' },
+      });
+      expect(unknownArgGuidance.isError).toBe(true);
+      const unknownArgGuidanceText =
+        toolTextContentSchema.parse(unknownArgGuidance).content[0]?.text ?? '';
+      expect(unknownArgGuidanceText).toContain('Unrecognized key');
+      expect(unknownArgGuidanceText).toContain('unexpectedKey');
+
+      const emptyObjGuidance = await mcpWriteA.client.callTool({
+        name: 'tapjob_get_guidance',
+        arguments: {},
+      });
+      expect(emptyObjGuidance.isError).not.toBe(true);
+
+      const omittedArgGuidance = await mcpWriteA.client.callTool({
+        name: 'tapjob_get_guidance',
+      });
+      expect(omittedArgGuidance.isError).not.toBe(true);
+
       const okWrite = await mcpWriteA.client.callTool({
         name: 'tapjob_test_seam_write',
         arguments: { note: 'seam-verified' },
       });
       expect(okWrite.isError).not.toBe(true);
+      expect(seamHandlerCalls).toBe(1);
       expect(parseToolJson(okWrite)).toMatchObject({
         note: 'seam-verified',
         participantId: sessionA.participantId,
@@ -1241,5 +1294,35 @@ describe('Tapjob Slice 6: Private OAuth 2.1 + Remote MCP Connection', () => {
     } finally {
       await client2.close();
     }
+
+    await app.close();
+    app = undefined;
+
+    // Boot 3 against the EXACT SAME SQLite file with an OLDER codeRevision 1 -> must NOT overwrite newer persisted v2!
+    app = await createApp({
+      dbPath,
+      quiet: true,
+      identity: {
+        providerMode: 'fake',
+        operatorBootstrap: {
+          googleSub: 'fake-op-g',
+          email: 'dana@example.com',
+          displayName: 'Dana Whitfield',
+        },
+      },
+      mcp: {
+        guidanceDefaults: {
+          codeRevision: 1,
+          summary: 'Stale older code-defined guidance revision 1.',
+          instructions: ['Stale rule v1 that must never overwrite v2.'],
+          outageGuidance: 'Stale outage rule v1.',
+        },
+      },
+    });
+    await app.listen(0, '127.0.0.1');
+
+    const guidance3 = app.get(McpGuidanceService).getCurrentGuidance();
+    expect(guidance3.version).toBe(2);
+    expect(guidance3.summary).toBe('Code-defined guidance revision 2 (upgraded automatically).');
   });
 });

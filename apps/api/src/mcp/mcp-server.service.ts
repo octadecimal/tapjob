@@ -332,7 +332,7 @@ export class McpServerService implements OnModuleInit {
         {
           title: tool.title,
           description: `${tool.description} (Required scopes: ${tool.requiredScopes.join(', ')})`,
-          inputSchema: tool.inputShape,
+          inputSchema: tool.inputSchema,
           ...(tool.annotations !== undefined ? { annotations: tool.annotations } : {}),
         },
         async (args) => {

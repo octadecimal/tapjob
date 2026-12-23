@@ -1162,6 +1162,7 @@ export class SqliteMcpStore {
       const codeRevisionAdvanced = defaults.codeRevision > parsed.code_revision;
       const codeDefaultContentChanged =
         parsed.source_kind === 'code_default' &&
+        defaults.codeRevision === parsed.code_revision &&
         (parsed.summary !== defaults.summary ||
           parsed.instructions_json !== defaultInstructionsJson ||
           parsed.outage_guidance !== defaults.outageGuidance);
@@ -1197,6 +1198,7 @@ export class SqliteMcpStore {
       const codeRevisionAdvanced = defaults.codeRevision > current.code_revision;
       const codeDefaultContentChanged =
         current.source_kind === 'code_default' &&
+        defaults.codeRevision === current.code_revision &&
         (current.summary !== defaults.summary ||
           current.instructions_json !== defaultInstructionsJson ||
           current.outage_guidance !== defaults.outageGuidance);
