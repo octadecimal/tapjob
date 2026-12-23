@@ -373,6 +373,8 @@ export const readySetSnapshotSchema = z.object({
 export type ReadySetSnapshot = z.infer<typeof readySetSnapshotSchema>;
 
 export const OPENINGS_ERROR_CODES = [
+  'UNAUTHORIZED',
+  'INVALID_TRANSITION',
   'UNKNOWN_POSTING',
   'UNKNOWN_DESTINATION',
   'NOT_FOUND',

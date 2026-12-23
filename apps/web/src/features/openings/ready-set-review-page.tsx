@@ -146,7 +146,7 @@ export function ReadySetReviewPage({ snapshotId }: ReadySetReviewPageProps) {
               : `${pluralize(snapshot.includedCount, 'Your 1 ready job is included.', 'All # of your ready jobs are included.')} Take out any you don't want this time.`;
 
   return (
-    <div className="mx-auto grid max-w-[40rem] gap-4">
+    <div className="mx-auto grid w-full max-w-[40rem] min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
       <Link
         to="/openings"
         search={{ filter: 'all' }}
@@ -156,7 +156,7 @@ export function ReadySetReviewPage({ snapshotId }: ReadySetReviewPageProps) {
         <span>Openings</span>
       </Link>
 
-      <header className="grid gap-1">
+      <header className="grid min-w-0 gap-1">
         <h1 tabIndex={-1} className="tapjob-page-title focus:outline-none">
           {snapshot?.status === 'reviewed' ? 'Reviewed Ready Set' : 'Review Jobs to Apply To'}
         </h1>
@@ -341,27 +341,31 @@ export function ReadySetReviewPage({ snapshotId }: ReadySetReviewPageProps) {
           </p>
 
           {snapshot.status === 'reviewed' && snapshot.handoffPrompt !== null ? (
-            <Panel className="grid gap-3">
-              <div className="flex items-center gap-2 text-success">
+            <Panel className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3">
+              <div className="flex min-w-0 items-center gap-2 text-success">
                 <ShieldCheck className="h-5 w-5 shrink-0" aria-hidden="true" />
-                <h2 className="tapjob-section-title text-foreground">Handoff Bound to Selection</h2>
+                <h2 className="tapjob-section-title min-w-0 [overflow-wrap:anywhere] text-foreground">
+                  Handoff Bound to Selection
+                </h2>
               </div>
-              <dl className="grid gap-1.5 text-[0.875rem]">
-                <div className="flex flex-wrap justify-between gap-2">
+              <dl className="grid min-w-0 gap-1.5 text-[0.875rem]">
+                <div className="flex min-w-0 flex-wrap justify-between gap-2">
                   <dt className="text-muted-foreground">Snapshot</dt>
-                  <dd className="tapjob-tabular font-semibold">
+                  <dd className="tapjob-tabular min-w-0 [overflow-wrap:anywhere] font-semibold">
                     {snapshot.id} (v{snapshot.version})
                   </dd>
                 </div>
-                <div className="flex flex-wrap justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap justify-between gap-2">
                   <dt className="text-muted-foreground">Selection fingerprint</dt>
-                  <dd className="tapjob-tabular font-mono text-[0.75rem]">
+                  <dd className="tapjob-tabular min-w-0 [overflow-wrap:anywhere] font-mono text-[0.75rem]">
                     {snapshot.selectionHash.slice(0, 16)}
                   </dd>
                 </div>
-                <div className="flex flex-wrap justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap justify-between gap-2">
                   <dt className="text-muted-foreground">Simulation authorization</dt>
-                  <dd className="font-semibold">Not authorized by selection</dd>
+                  <dd className="min-w-0 [overflow-wrap:anywhere] font-semibold">
+                    Not authorized by selection
+                  </dd>
                 </div>
               </dl>
               <CopyPromptBox

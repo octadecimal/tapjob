@@ -1,3 +1,5 @@
+import { tmpdir } from 'node:os';
+import { resolve, sep } from 'node:path';
 import type {
   AuthenticatedParticipant,
   ControlledCatalogPosting,
@@ -54,4 +56,44 @@ export class OpeningsError extends Error {
       this.details = details;
     }
   }
+}
+
+export class FailClosedOpeningsIdentityResolver implements OpeningsIdentityPort {
+  public resolveParticipant(): AuthenticatedParticipant {
+    throw new OpeningsError(
+      'UNAUTHORIZED',
+      'A verified participant session is required to access openings.',
+      401,
+    );
+  }
+}
+
+export function isDisposableDatabasePath(dbPath: string): boolean {
+  const trimmed = dbPath.trim();
+  if (trimmed === ':memory:') {
+    return true;
+  }
+  const normalizedTarget = resolve(trimmed);
+  const normalizedTmpRoot = resolve(tmpdir());
+  const tmpPrefix = normalizedTmpRoot.endsWith(sep)
+    ? normalizedTmpRoot
+    : `${normalizedTmpRoot}${sep}`;
+
+  if (process.platform === 'win32') {
+    return normalizedTarget.toLowerCase().startsWith(tmpPrefix.toLowerCase());
+  }
+  return normalizedTarget.startsWith(tmpPrefix);
+}
+
+export function isSyntheticFixtureModeAllowed(
+  dbPath: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (env.NODE_ENV === 'production') {
+    return false;
+  }
+  if (env.TAPJOB_SYNTHETIC_FIXTURE_MODE !== 'enabled') {
+    return false;
+  }
+  return isDisposableDatabasePath(dbPath);
 }

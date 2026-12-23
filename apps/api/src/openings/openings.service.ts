@@ -64,6 +64,7 @@ import {
   evaluateOpeningAgainstProfile,
   matchesEffectiveRoles,
   type OpeningEvaluationResult,
+  type RoleMatchSource,
 } from './rule-evaluator.js';
 
 export interface OpeningsPublicInterface {
@@ -184,11 +185,19 @@ const snapshotItemRowSchema = z.object({
   position: z.number().int().nonnegative(),
 });
 
-const snapshotIdempotencyRowSchema = z.object({
+const idempotencyRowSchema = z.object({
   operation_kind: z.string(),
   payload_hash: z.string(),
   response_json: z.string(),
 });
+
+type OpeningsOperationKind =
+  | 'recheck_opening'
+  | 'dismiss_opening'
+  | 'restore_opening'
+  | 'create_snapshot'
+  | 'update_snapshot_item'
+  | 'finalize_snapshot';
 
 function compareCodeUnits(a: string, b: string): number {
   if (a < b) {
@@ -225,7 +234,10 @@ function generateId(prefix: 'srch' | 'snap'): string {
   return `${prefix}_${randomBytes(10).toString('hex')}`;
 }
 
-function deriveChildOperationKey(baseKey: string, suffix: string): ReturnType<typeof parseOperationKey> {
+function deriveChildOperationKey(
+  baseKey: string,
+  suffix: string,
+): ReturnType<typeof parseOperationKey> {
   const digest = createHash('sha256').update(`${baseKey}:${suffix}`).digest('hex').slice(0, 24);
   return parseOperationKey(`op_${digest}`);
 }
@@ -270,6 +282,42 @@ function buildBoundHandoffPrompt(
   return `Fill the Tapjob practice forms for my reviewed batch snapshot ${snapshotId} (v${String(version)}) covering exactly ${noun}. Do not add later discoveries or complete any simulation without my explicit approval on Tapjob.`;
 }
 
+function mapRecordStoreError(error: unknown): never {
+  if (error instanceof OpeningsError) {
+    throw error;
+  }
+  if (error instanceof RecordStoreError) {
+    switch (error.code) {
+      case 'NOT_FOUND':
+        throw new OpeningsError('NOT_FOUND', error.message, 404);
+      case 'INVALID_TRANSITION':
+        throw new OpeningsError('INVALID_TRANSITION', error.message, 409);
+      case 'IDEMPOTENCY_CONFLICT':
+        throw new OpeningsError('IDEMPOTENCY_CONFLICT', error.message, 409);
+      case 'STALE_REVISION':
+      case 'DUPLICATE_POSTING':
+      case 'DUPLICATE_EVENT_DEDUPE_KEY':
+        throw new OpeningsError('SNAPSHOT_STALE', error.message, 409);
+      case 'VALIDATION_ERROR':
+        throw new OpeningsError('VALIDATION_ERROR', error.message, 400);
+    }
+  }
+  if (error instanceof ZodError) {
+    throw new OpeningsError('VALIDATION_ERROR', error.message, 400);
+  }
+  throw error;
+}
+
+function resolveRecheckRoles(profile: MatchingProfileSnapshot): {
+  readonly roles: readonly string[];
+  readonly roleSource: RoleMatchSource;
+} {
+  if (profile.desiredRoles.length > 0) {
+    return { roles: profile.desiredRoles, roleSource: 'desired' };
+  }
+  return { roles: [], roleSource: 'none' };
+}
+
 @Injectable()
 export class OpeningsService implements OpeningsPublicInterface {
   private readonly db: DatabaseConnection['db'];
@@ -298,60 +346,300 @@ export class OpeningsService implements OpeningsPublicInterface {
     input: SearchOpeningsInput,
   ): SearchOpeningsResult {
     const validated = this.parseInput(searchOpeningsInputSchema, input);
-    const profile = this.requireLatestProfile(participant.participantId);
-    const now = this.clock.now();
-    const nowIso = now.toISOString();
 
+    // Payload hash is derived strictly from the stable request payload (not mutable time or profile state)
+    // so idempotent replays always return the original response before reading mutable state.
     const payloadHash = sha256Hex({
       participantId: participant.participantId,
-      profileVersion: profile.profileVersion,
       inferredRoles: validated.inferredRoles,
       candidatePostingIds: validated.candidatePostingIds,
       candidateUrls: validated.candidateUrls,
       allowStaleDiscovery: validated.allowStaleDiscovery ?? true,
     });
 
-    const existingRun = this.findSearchRun(
-      participant.participantId,
-      validated.operationKey,
-      payloadHash,
-    );
-    if (existingRun !== null) {
-      return existingRun;
-    }
+    return this.runImmediateTransaction((): SearchOpeningsResult => {
+      const existingRun = this.findSearchRun(
+        participant.participantId,
+        validated.operationKey,
+        payloadHash,
+      );
+      if (existingRun !== null) {
+        return existingRun;
+      }
 
-    // Strictly validate any caller-proposed posting IDs or destination URLs against the controlled catalog.
-    const candidatePostings = this.resolveCandidatePostings(
-      validated.candidatePostingIds,
-      validated.candidateUrls,
-    );
+      const profile = this.requireLatestProfile(participant.participantId);
+      const now = this.clock.now();
+      const nowIso = now.toISOString();
 
-    const hasExplicitDesiredRoles = profile.desiredRoles.length > 0;
-    const suppliedInferredRoles = (validated.inferredRoles ?? [])
-      .map((r) => r.trim())
-      .filter((r) => r.length > 0);
-    const effectiveRoles = hasExplicitDesiredRoles ? profile.desiredRoles : suppliedInferredRoles;
+      const candidatePostings = this.resolveCandidatePostings(
+        validated.candidatePostingIds,
+        validated.candidateUrls,
+      );
 
-    if (effectiveRoles.length === 0) {
+      const hasExplicitDesiredRoles = profile.desiredRoles.length > 0;
+      const suppliedInferredRoles = (validated.inferredRoles ?? [])
+        .map((r) => r.trim())
+        .filter((r) => r.length > 0);
+      const effectiveRoles = hasExplicitDesiredRoles ? profile.desiredRoles : suppliedInferredRoles;
+      const roleSource: RoleMatchSource = hasExplicitDesiredRoles
+        ? 'desired'
+        : suppliedInferredRoles.length > 0
+          ? 'inferred'
+          : 'none';
+
+      if (effectiveRoles.length === 0) {
+        const searchId = generateId('srch');
+        const result = searchOpeningsResultSchema.parse({
+          searchId,
+          searchedAt: nowIso,
+          profileVersion: profile.profileVersion,
+          roleInferenceRequired: true,
+          roleInferencePrompt: buildRoleInferencePrompt(profile),
+          effectiveRoles: [],
+          saved: [],
+          counts: {
+            ready: 0,
+            checkFirst: 0,
+            excludedMismatch: 0,
+            skippedDismissed: 0,
+            skippedAlreadyActive: 0,
+          },
+          excludedMismatches: [],
+          authorizesApplication: false,
+        });
+        this.recordSearchRun(
+          searchId,
+          participant.participantId,
+          validated.operationKey,
+          payloadHash,
+          profile.profileVersion,
+          nowIso,
+          result,
+        );
+        return result;
+      }
+
+      const allowStaleDiscovery = validated.allowStaleDiscovery ?? true;
+      const savedItems: OpeningItem[] = [];
+      const excludedMismatches: ExcludedMismatch[] = [];
+      let readyCount = 0;
+      let checkFirstCount = 0;
+      let skippedDismissed = 0;
+      let skippedAlreadyActive = 0;
+
+      for (const rawPosting of candidatePostings) {
+        const posting = controlledCatalogPostingSchema.parse(rawPosting);
+        if (!matchesEffectiveRoles(posting, effectiveRoles)) {
+          continue;
+        }
+
+        const evaluation = evaluateOpeningAgainstProfile(
+          posting,
+          profile,
+          effectiveRoles,
+          now,
+          this.freshnessWindowMs,
+          roleSource,
+        );
+
+        const existingRecord = this.records.getRecordByPosting(
+          participant.participantId,
+          posting.postingId,
+        );
+
+        if (existingRecord !== null) {
+          if (existingRecord.status === 'dismissed') {
+            skippedDismissed += 1;
+            continue;
+          }
+          if (existingRecord.status !== 'ready' && existingRecord.status !== 'check_first') {
+            skippedAlreadyActive += 1;
+            continue;
+          }
+
+          const nextStatus: 'ready' | 'check_first' =
+            evaluation.eligibility === 'ready' ? 'ready' : 'check_first';
+          const effectiveCheckFirstReasons =
+            evaluation.eligibility === 'mismatch'
+              ? [...evaluation.mismatchReasons, ...evaluation.checkFirstReasons]
+              : [...evaluation.checkFirstReasons];
+
+          // Compare stable semantic evidence so harmless repeat searches do not bump
+          // unchanged committed record revisions or invalidate pending draft snapshots.
+          if (
+            this.isSemanticEvaluationUnchanged(
+              existingRecord,
+              posting,
+              profile,
+              evaluation,
+              nextStatus,
+              effectiveCheckFirstReasons,
+              now,
+            )
+          ) {
+            if (evaluation.eligibility === 'mismatch') {
+              excludedMismatches.push({
+                postingId: posting.postingId,
+                title: posting.title,
+                employer: posting.employer,
+                reasons: [...evaluation.mismatchReasons],
+              });
+            } else {
+              skippedAlreadyActive += 1;
+              const existingItem = this.buildOpeningItem(existingRecord, profile, now);
+              savedItems.push(existingItem);
+              if (existingItem.status === 'ready') {
+                readyCount += 1;
+              } else {
+                checkFirstCount += 1;
+              }
+            }
+            continue;
+          }
+
+          const eventType =
+            existingRecord.status === 'check_first' && nextStatus === 'ready'
+              ? 'lead_verified'
+              : 'lead_rechecked';
+
+          const mutated = this.records.transitionRecord({
+            participantId: participant.participantId,
+            recordId: existingRecord.id,
+            expectedRevision: existingRecord.revision,
+            eventType,
+            toStatus: nextStatus,
+            operationKey: deriveChildOperationKey(
+              validated.operationKey,
+              `recheck:${posting.postingId}:${posting.postingVersion}`,
+            ),
+            postingVersion: posting.postingVersion,
+            title: posting.title,
+            employer: posting.employer,
+            fitSummary: evaluation.fitSummary,
+            lastCheckedAt: nowIso,
+            metadata: {
+              source: posting.source,
+              profileVersion: profile.profileVersion,
+              freshness: evaluation.freshness,
+              eligibility: evaluation.eligibility,
+            },
+          });
+
+          this.upsertEvaluationRow({
+            record: mutated.record,
+            posting,
+            profile,
+            evaluation,
+            checkFirstReasons: effectiveCheckFirstReasons,
+            dismissedAt: null,
+            dismissedReason: null,
+            checkedAt: nowIso,
+          });
+
+          const item = this.buildOpeningItem(mutated.record, profile, now);
+          if (evaluation.eligibility === 'mismatch') {
+            excludedMismatches.push({
+              postingId: posting.postingId,
+              title: posting.title,
+              employer: posting.employer,
+              reasons: [...evaluation.mismatchReasons],
+            });
+          } else {
+            savedItems.push(item);
+            if (item.status === 'ready') {
+              readyCount += 1;
+            } else {
+              checkFirstCount += 1;
+            }
+          }
+          continue;
+        }
+
+        if (evaluation.eligibility === 'mismatch') {
+          excludedMismatches.push({
+            postingId: posting.postingId,
+            title: posting.title,
+            employer: posting.employer,
+            reasons: [...evaluation.mismatchReasons],
+          });
+          continue;
+        }
+
+        if (!evaluation.isFresh && !allowStaleDiscovery) {
+          excludedMismatches.push({
+            postingId: posting.postingId,
+            title: posting.title,
+            employer: posting.employer,
+            reasons: ['Stale posting skipped because allowStaleDiscovery is false.'],
+          });
+          continue;
+        }
+
+        const initialStatus: 'ready' | 'check_first' =
+          evaluation.eligibility === 'ready' ? 'ready' : 'check_first';
+
+        const created = this.records.saveLead({
+          participantId: participant.participantId,
+          postingId: posting.postingId,
+          postingVersion: posting.postingVersion,
+          title: posting.title,
+          employer: posting.employer,
+          status: initialStatus,
+          source: posting.source,
+          operationKey: deriveChildOperationKey(
+            validated.operationKey,
+            `save:${posting.postingId}:${posting.postingVersion}`,
+          ),
+          fitSummary: evaluation.fitSummary,
+          lastCheckedAt: nowIso,
+          metadata: {
+            source: posting.source,
+            profileVersion: profile.profileVersion,
+            freshness: evaluation.freshness,
+            postingState: posting.state,
+          },
+        });
+
+        this.upsertEvaluationRow({
+          record: created.record,
+          posting,
+          profile,
+          evaluation,
+          checkFirstReasons: [...evaluation.checkFirstReasons],
+          dismissedAt: null,
+          dismissedReason: null,
+          checkedAt: nowIso,
+        });
+
+        const item = this.buildOpeningItem(created.record, profile, now);
+        savedItems.push(item);
+        if (item.status === 'ready') {
+          readyCount += 1;
+        } else {
+          checkFirstCount += 1;
+        }
+      }
+
       const searchId = generateId('srch');
-      const result: SearchOpeningsResult = searchOpeningsResultSchema.parse({
+      const result = searchOpeningsResultSchema.parse({
         searchId,
         searchedAt: nowIso,
         profileVersion: profile.profileVersion,
-        roleInferenceRequired: true,
-        roleInferencePrompt: buildRoleInferencePrompt(profile),
-        effectiveRoles: [],
-        saved: [],
+        roleInferenceRequired: false,
+        roleInferencePrompt: null,
+        effectiveRoles,
+        saved: savedItems,
         counts: {
-          ready: 0,
-          checkFirst: 0,
-          excludedMismatch: 0,
-          skippedDismissed: 0,
-          skippedAlreadyActive: 0,
+          ready: readyCount,
+          checkFirst: checkFirstCount,
+          excludedMismatch: excludedMismatches.length,
+          skippedDismissed,
+          skippedAlreadyActive,
         },
-        excludedMismatches: [],
+        excludedMismatches,
         authorizesApplication: false,
       });
+
       this.recordSearchRun(
         searchId,
         participant.participantId,
@@ -361,207 +649,9 @@ export class OpeningsService implements OpeningsPublicInterface {
         nowIso,
         result,
       );
+
       return result;
-    }
-
-    const allowStaleDiscovery = validated.allowStaleDiscovery ?? true;
-    const savedItems: OpeningItem[] = [];
-    const excludedMismatches: ExcludedMismatch[] = [];
-    let readyCount = 0;
-    let checkFirstCount = 0;
-    let skippedDismissed = 0;
-    let skippedAlreadyActive = 0;
-
-    for (const rawPosting of candidatePostings) {
-      const posting = controlledCatalogPostingSchema.parse(rawPosting);
-      if (!matchesEffectiveRoles(posting, effectiveRoles)) {
-        continue;
-      }
-
-      const evaluation = evaluateOpeningAgainstProfile(
-        posting,
-        profile,
-        effectiveRoles,
-        now,
-        this.freshnessWindowMs,
-      );
-
-      const existingRecord = this.records.getRecordByPosting(
-        participant.participantId,
-        posting.postingId,
-      );
-
-      if (existingRecord !== null) {
-        if (existingRecord.status === 'dismissed') {
-          skippedDismissed += 1;
-          continue;
-        }
-        if (existingRecord.status !== 'ready' && existingRecord.status !== 'check_first') {
-          skippedAlreadyActive += 1;
-          continue;
-        }
-
-        const nextStatus: 'ready' | 'check_first' =
-          evaluation.eligibility === 'ready' ? 'ready' : 'check_first';
-        const effectiveCheckFirstReasons =
-          evaluation.eligibility === 'mismatch'
-            ? [...evaluation.mismatchReasons, ...evaluation.checkFirstReasons]
-            : [...evaluation.checkFirstReasons];
-
-        const eventType =
-          existingRecord.status === 'check_first' && nextStatus === 'ready'
-            ? 'lead_verified'
-            : 'lead_rechecked';
-
-        const mutated = this.records.transitionRecord({
-          participantId: participant.participantId,
-          recordId: existingRecord.id,
-          expectedRevision: existingRecord.revision,
-          eventType,
-          toStatus: nextStatus,
-          operationKey: deriveChildOperationKey(
-            validated.operationKey,
-            `recheck:${posting.postingId}:${posting.postingVersion}`,
-          ),
-          postingVersion: posting.postingVersion,
-          title: posting.title,
-          employer: posting.employer,
-          fitSummary: evaluation.fitSummary,
-          lastCheckedAt: nowIso,
-          metadata: {
-            source: posting.source,
-            profileVersion: profile.profileVersion,
-            freshness: evaluation.freshness,
-            eligibility: evaluation.eligibility,
-          },
-        });
-
-        this.upsertEvaluationRow({
-          record: mutated.record,
-          posting,
-          profile,
-          evaluation,
-          checkFirstReasons: effectiveCheckFirstReasons,
-          dismissedAt: null,
-          dismissedReason: null,
-          checkedAt: nowIso,
-        });
-
-        if (evaluation.eligibility === 'mismatch') {
-          excludedMismatches.push({
-            postingId: posting.postingId,
-            title: posting.title,
-            employer: posting.employer,
-            reasons: [...evaluation.mismatchReasons],
-          });
-        } else {
-          const item = this.buildOpeningItem(mutated.record, profile);
-          savedItems.push(item);
-          if (item.status === 'ready') {
-            readyCount += 1;
-          } else {
-            checkFirstCount += 1;
-          }
-        }
-        continue;
-      }
-
-      if (evaluation.eligibility === 'mismatch') {
-        excludedMismatches.push({
-          postingId: posting.postingId,
-          title: posting.title,
-          employer: posting.employer,
-          reasons: [...evaluation.mismatchReasons],
-        });
-        continue;
-      }
-
-      if (!evaluation.isFresh && !allowStaleDiscovery) {
-        excludedMismatches.push({
-          postingId: posting.postingId,
-          title: posting.title,
-          employer: posting.employer,
-          reasons: ['Stale posting skipped because allowStaleDiscovery is false.'],
-        });
-        continue;
-      }
-
-      const initialStatus: 'ready' | 'check_first' =
-        evaluation.eligibility === 'ready' ? 'ready' : 'check_first';
-
-      const created = this.records.saveLead({
-        participantId: participant.participantId,
-        postingId: posting.postingId,
-        postingVersion: posting.postingVersion,
-        title: posting.title,
-        employer: posting.employer,
-        status: initialStatus,
-        source: posting.source,
-        operationKey: deriveChildOperationKey(
-          validated.operationKey,
-          `save:${posting.postingId}:${posting.postingVersion}`,
-        ),
-        fitSummary: evaluation.fitSummary,
-        lastCheckedAt: nowIso,
-        metadata: {
-          source: posting.source,
-          profileVersion: profile.profileVersion,
-          freshness: evaluation.freshness,
-          postingState: posting.state,
-        },
-      });
-
-      this.upsertEvaluationRow({
-        record: created.record,
-        posting,
-        profile,
-        evaluation,
-        checkFirstReasons: [...evaluation.checkFirstReasons],
-        dismissedAt: null,
-        dismissedReason: null,
-        checkedAt: nowIso,
-      });
-
-      const item = this.buildOpeningItem(created.record, profile);
-      savedItems.push(item);
-      if (item.status === 'ready') {
-        readyCount += 1;
-      } else {
-        checkFirstCount += 1;
-      }
-    }
-
-    const searchId = generateId('srch');
-    const result = searchOpeningsResultSchema.parse({
-      searchId,
-      searchedAt: nowIso,
-      profileVersion: profile.profileVersion,
-      roleInferenceRequired: false,
-      roleInferencePrompt: null,
-      effectiveRoles,
-      saved: savedItems,
-      counts: {
-        ready: readyCount,
-        checkFirst: checkFirstCount,
-        excludedMismatch: excludedMismatches.length,
-        skippedDismissed,
-        skippedAlreadyActive,
-      },
-      excludedMismatches,
-      authorizesApplication: false,
     });
-
-    this.recordSearchRun(
-      searchId,
-      participant.participantId,
-      validated.operationKey,
-      payloadHash,
-      profile.profileVersion,
-      nowIso,
-      result,
-    );
-
-    return result;
   }
 
   public listOpenings(
@@ -569,6 +659,7 @@ export class OpeningsService implements OpeningsPublicInterface {
     filter: OpeningsFilter = 'all',
   ): OpeningListResponse {
     const profile = this.requireLatestProfile(participant.participantId);
+    const now = this.clock.now();
     const activeRecords = this.records.listRecords(participant.participantId, {
       statuses: ['ready', 'check_first'],
     });
@@ -577,7 +668,7 @@ export class OpeningsService implements OpeningsPublicInterface {
     });
 
     const allItems = activeRecords
-      .map((record) => this.buildOpeningItem(record, profile))
+      .map((record) => this.buildOpeningItem(record, profile, now))
       .sort((a, b) => {
         if (a.status !== b.status) {
           return a.status === 'ready' ? -1 : 1;
@@ -622,24 +713,28 @@ export class OpeningsService implements OpeningsPublicInterface {
 
   public listDismissedOpenings(participant: AuthenticatedParticipant): DismissedOpeningsResponse {
     const profile = this.requireLatestProfile(participant.participantId);
+    const now = this.clock.now();
     const dismissedRecords = this.records.listRecords(participant.participantId, {
       statuses: ['dismissed'],
     });
 
-    const items = dismissedRecords.map((record) => this.buildOpeningItem(record, profile));
+    const items = dismissedRecords.map((record) => this.buildOpeningItem(record, profile, now));
     return dismissedOpeningsResponseSchema.parse({ dismissed: items });
   }
 
   public getOpeningDetail(participant: AuthenticatedParticipant, recordId: RecordId): OpeningItem {
     const profile = this.requireLatestProfile(participant.participantId);
+    const now = this.clock.now();
     const record = this.records.getRecordById(participant.participantId, recordId);
     if (
       record === null ||
-      (record.status !== 'ready' && record.status !== 'check_first' && record.status !== 'dismissed')
+      (record.status !== 'ready' &&
+        record.status !== 'check_first' &&
+        record.status !== 'dismissed')
     ) {
       throw new OpeningsError('NOT_FOUND', `Opening ${recordId} was not found`, 404);
     }
-    return this.buildOpeningItem(record, profile);
+    return this.buildOpeningItem(record, profile, now);
   }
 
   public recheckOpening(
@@ -648,86 +743,117 @@ export class OpeningsService implements OpeningsPublicInterface {
     input: OpeningMutationInput,
   ): OpeningItem {
     const validated = this.parseInput(openingMutationInputSchema, input);
-    const profile = this.requireLatestProfile(participant.participantId);
-    const record = this.records.getRecordById(participant.participantId, recordId);
-    if (record === null || (record.status !== 'ready' && record.status !== 'check_first')) {
-      throw new OpeningsError('NOT_FOUND', `Active opening ${recordId} was not found`, 404);
-    }
-
-    const posting = this.catalog.getPostingById(record.postingId);
-    const now = this.clock.now();
-    const nowIso = now.toISOString();
-
-    if (posting === null) {
-      const mutated = this.records.transitionRecord({
-        participantId: participant.participantId,
-        recordId: record.id,
-        expectedRevision: record.revision,
-        eventType: 'lead_rechecked',
-        toStatus: 'check_first',
-        operationKey: validated.operationKey,
-        lastCheckedAt: nowIso,
-        metadata: { reason: 'posting_removed_from_controlled_catalog' },
-      });
-      this.markEvaluationUnavailable(mutated.record, profile, nowIso, [
-        'This posting is no longer available in the controlled catalog.',
-      ]);
-      return this.buildOpeningItem(mutated.record, profile);
-    }
-
-    const effectiveRoles = profile.desiredRoles.length > 0 ? profile.desiredRoles : [posting.title];
-    const evaluation = evaluateOpeningAgainstProfile(
-      posting,
-      profile,
-      effectiveRoles,
-      now,
-      this.freshnessWindowMs,
-    );
-
-    const nextStatus: 'ready' | 'check_first' =
-      evaluation.eligibility === 'ready' ? 'ready' : 'check_first';
-    const eventType =
-      record.status === 'check_first' && nextStatus === 'ready'
-        ? 'lead_verified'
-        : 'lead_rechecked';
-
-    const mutated = this.records.transitionRecord({
+    const payloadHash = sha256Hex({
       participantId: participant.participantId,
-      recordId: record.id,
-      expectedRevision: record.revision,
-      eventType,
-      toStatus: nextStatus,
-      operationKey: validated.operationKey,
-      postingVersion: posting.postingVersion,
-      title: posting.title,
-      employer: posting.employer,
-      fitSummary: evaluation.fitSummary,
-      lastCheckedAt: nowIso,
-      metadata: {
-        source: posting.source,
-        profileVersion: profile.profileVersion,
-        freshness: evaluation.freshness,
-        eligibility: evaluation.eligibility,
-      },
+      recordId,
     });
 
-    const combinedCheckFirstReasons =
-      evaluation.eligibility === 'mismatch'
-        ? [...evaluation.mismatchReasons, ...evaluation.checkFirstReasons]
-        : [...evaluation.checkFirstReasons];
+    return this.runImmediateTransaction((): OpeningItem => {
+      const replayed = this.findOperationIdempotency(
+        participant.participantId,
+        validated.operationKey,
+        'recheck_opening',
+        payloadHash,
+        openingItemSchema,
+      );
+      if (replayed !== null) {
+        return replayed;
+      }
 
-    this.upsertEvaluationRow({
-      record: mutated.record,
-      posting,
-      profile,
-      evaluation,
-      checkFirstReasons: combinedCheckFirstReasons,
-      dismissedAt: null,
-      dismissedReason: null,
-      checkedAt: nowIso,
+      const profile = this.requireLatestProfile(participant.participantId);
+      const record = this.records.getRecordById(participant.participantId, recordId);
+      if (record === null || (record.status !== 'ready' && record.status !== 'check_first')) {
+        throw new OpeningsError('NOT_FOUND', `Active opening ${recordId} was not found`, 404);
+      }
+
+      const posting = this.catalog.getPostingById(record.postingId);
+      const now = this.clock.now();
+      const nowIso = now.toISOString();
+
+      let item: OpeningItem;
+      if (posting === null) {
+        const mutated = this.records.transitionRecord({
+          participantId: participant.participantId,
+          recordId: record.id,
+          expectedRevision: record.revision,
+          eventType: 'lead_rechecked',
+          toStatus: 'check_first',
+          operationKey: deriveChildOperationKey(validated.operationKey, `recheck-missing:${record.id}`),
+          lastCheckedAt: nowIso,
+          metadata: { reason: 'posting_removed_from_controlled_catalog' },
+        });
+        this.markEvaluationUnavailable(mutated.record, profile, nowIso, [
+          'This posting is no longer available in the controlled catalog.',
+        ]);
+        item = this.buildOpeningItem(mutated.record, profile, now);
+      } else {
+        const { roles, roleSource } = resolveRecheckRoles(profile);
+        const evaluation = evaluateOpeningAgainstProfile(
+          posting,
+          profile,
+          roles,
+          now,
+          this.freshnessWindowMs,
+          roleSource,
+        );
+
+        const nextStatus: 'ready' | 'check_first' =
+          evaluation.eligibility === 'ready' ? 'ready' : 'check_first';
+        const eventType =
+          record.status === 'check_first' && nextStatus === 'ready'
+            ? 'lead_verified'
+            : 'lead_rechecked';
+
+        const mutated = this.records.transitionRecord({
+          participantId: participant.participantId,
+          recordId: record.id,
+          expectedRevision: record.revision,
+          eventType,
+          toStatus: nextStatus,
+          operationKey: deriveChildOperationKey(validated.operationKey, `recheck:${record.id}`),
+          postingVersion: posting.postingVersion,
+          title: posting.title,
+          employer: posting.employer,
+          fitSummary: evaluation.fitSummary,
+          lastCheckedAt: nowIso,
+          metadata: {
+            source: posting.source,
+            profileVersion: profile.profileVersion,
+            freshness: evaluation.freshness,
+            eligibility: evaluation.eligibility,
+          },
+        });
+
+        const combinedCheckFirstReasons =
+          evaluation.eligibility === 'mismatch'
+            ? [...evaluation.mismatchReasons, ...evaluation.checkFirstReasons]
+            : [...evaluation.checkFirstReasons];
+
+        this.upsertEvaluationRow({
+          record: mutated.record,
+          posting,
+          profile,
+          evaluation,
+          checkFirstReasons: combinedCheckFirstReasons,
+          dismissedAt: null,
+          dismissedReason: null,
+          checkedAt: nowIso,
+        });
+
+        item = this.buildOpeningItem(mutated.record, profile, now);
+      }
+
+      this.storeOperationIdempotency(
+        participant.participantId,
+        validated.operationKey,
+        'recheck_opening',
+        payloadHash,
+        recordId,
+        item,
+        nowIso,
+      );
+      return item;
     });
-
-    return this.buildOpeningItem(mutated.record, profile);
   }
 
   public dismissOpening(
@@ -736,47 +862,78 @@ export class OpeningsService implements OpeningsPublicInterface {
     input: OpeningMutationInput,
   ): OpeningItem {
     const validated = this.parseInput(openingMutationInputSchema, input);
-    const profile = this.requireLatestProfile(participant.participantId);
-    const record = this.records.getRecordById(participant.participantId, recordId);
-    if (record === null) {
-      throw new OpeningsError('NOT_FOUND', `Opening ${recordId} was not found`, 404);
-    }
-
-    const nowIso = this.clock.now().toISOString();
     const reason = validated.reason ?? 'Dismissed from Openings';
+    const payloadHash = sha256Hex({
+      participantId: participant.participantId,
+      recordId,
+      reason,
+    });
 
-    let mutatedRecord = record;
-    if (record.status !== 'dismissed') {
-      try {
-        const mutated = this.records.transitionRecord({
-          participantId: participant.participantId,
-          recordId: record.id,
-          expectedRevision: record.revision,
-          eventType: 'lead_dismissed',
-          toStatus: 'dismissed',
-          operationKey: validated.operationKey,
-          metadata: { reason },
-        });
-        mutatedRecord = mutated.record;
-      } catch (error) {
-        if (error instanceof RecordStoreError) {
-          throw new OpeningsError('VALIDATION_ERROR', error.message, 409);
-        }
-        throw error;
+    return this.runImmediateTransaction((): OpeningItem => {
+      const replayed = this.findOperationIdempotency(
+        participant.participantId,
+        validated.operationKey,
+        'dismiss_opening',
+        payloadHash,
+        openingItemSchema,
+      );
+      if (replayed !== null) {
+        return replayed;
       }
-    }
 
-    this.db
-      .prepare(
-        `UPDATE opening_evaluations
-         SET dismissed_at = COALESCE(dismissed_at, ?),
-             dismissed_reason = ?,
-             updated_at = ?
-         WHERE record_id = ? AND participant_id = ?`,
-      )
-      .run(nowIso, reason, nowIso, mutatedRecord.id, participant.participantId);
+      const profile = this.requireLatestProfile(participant.participantId);
+      const record = this.records.getRecordById(participant.participantId, recordId);
+      if (record === null) {
+        throw new OpeningsError('NOT_FOUND', `Opening ${recordId} was not found`, 404);
+      }
 
-    return this.buildOpeningItem(mutatedRecord, profile);
+      if (
+        record.status !== 'ready' &&
+        record.status !== 'check_first' &&
+        record.status !== 'needs_you'
+      ) {
+        throw new OpeningsError(
+          'INVALID_TRANSITION',
+          `Cannot dismiss opening ${recordId} while its status is ${record.status}.`,
+          409,
+        );
+      }
+
+      const now = this.clock.now();
+      const nowIso = now.toISOString();
+
+      const mutated = this.records.transitionRecord({
+        participantId: participant.participantId,
+        recordId: record.id,
+        expectedRevision: record.revision,
+        eventType: 'lead_dismissed',
+        toStatus: 'dismissed',
+        operationKey: deriveChildOperationKey(validated.operationKey, `dismiss:${record.id}`),
+        metadata: { reason },
+      });
+
+      this.db
+        .prepare(
+          `UPDATE opening_evaluations
+           SET dismissed_at = COALESCE(dismissed_at, ?),
+               dismissed_reason = ?,
+               updated_at = ?
+           WHERE record_id = ? AND participant_id = ?`,
+        )
+        .run(nowIso, reason, nowIso, mutated.record.id, participant.participantId);
+
+      const item = this.buildOpeningItem(mutated.record, profile, now);
+      this.storeOperationIdempotency(
+        participant.participantId,
+        validated.operationKey,
+        'dismiss_opening',
+        payloadHash,
+        recordId,
+        item,
+        nowIso,
+      );
+      return item;
+    });
   }
 
   public restoreOpening(
@@ -785,48 +942,83 @@ export class OpeningsService implements OpeningsPublicInterface {
     input: OpeningMutationInput,
   ): OpeningItem {
     const validated = this.parseInput(openingMutationInputSchema, input);
-    const profile = this.requireLatestProfile(participant.participantId);
-    const record = this.records.getRecordById(participant.participantId, recordId);
-    if (record === null) {
-      throw new OpeningsError('NOT_FOUND', `Opening ${recordId} was not found`, 404);
-    }
+    const payloadHash = sha256Hex({
+      participantId: participant.participantId,
+      recordId,
+    });
 
-    const nowIso = this.clock.now().toISOString();
-    let mutatedRecord = record;
-    if (record.status === 'dismissed') {
+    return this.runImmediateTransaction((): OpeningItem => {
+      const replayed = this.findOperationIdempotency(
+        participant.participantId,
+        validated.operationKey,
+        'restore_opening',
+        payloadHash,
+        openingItemSchema,
+      );
+      if (replayed !== null) {
+        return replayed;
+      }
+
+      const profile = this.requireLatestProfile(participant.participantId);
+      const record = this.records.getRecordById(participant.participantId, recordId);
+      if (record === null) {
+        throw new OpeningsError('NOT_FOUND', `Opening ${recordId} was not found`, 404);
+      }
+
+      // Restore strictly operates on dismissed openings only.
+      if (record.status !== 'dismissed') {
+        throw new OpeningsError(
+          'INVALID_TRANSITION',
+          `Only dismissed openings can be restored (current status: ${record.status}).`,
+          409,
+        );
+      }
+
+      const now = this.clock.now();
+      const nowIso = now.toISOString();
+
       const mutated = this.records.transitionRecord({
         participantId: participant.participantId,
         recordId: record.id,
         expectedRevision: record.revision,
         eventType: 'lead_restored',
         toStatus: 'check_first',
-        operationKey: validated.operationKey,
+        operationKey: deriveChildOperationKey(validated.operationKey, `restore:${record.id}`),
         metadata: { restored: true },
       });
-      mutatedRecord = mutated.record;
-    }
 
-    this.db
-      .prepare(
-        `UPDATE opening_evaluations
-         SET dismissed_at = NULL,
-             dismissed_reason = NULL,
-             is_verified_opening = 0,
-             freshness = 'stale',
-             check_first_reasons_json = ?,
-             updated_at = ?
-         WHERE record_id = ? AND participant_id = ?`,
-      )
-      .run(
-        JSON.stringify([
-          'Restored from Dismissed. Run a fresh check against the current fixture and profile before applying.',
-        ]),
-        nowIso,
-        mutatedRecord.id,
+      this.db
+        .prepare(
+          `UPDATE opening_evaluations
+           SET dismissed_at = NULL,
+               dismissed_reason = NULL,
+               is_verified_opening = 0,
+               freshness = 'stale',
+               check_first_reasons_json = ?,
+               updated_at = ?
+           WHERE record_id = ? AND participant_id = ?`,
+        )
+        .run(
+          JSON.stringify([
+            'Restored from Dismissed. Run a fresh check against the current fixture and profile before applying.',
+          ]),
+          nowIso,
+          mutated.record.id,
+          participant.participantId,
+        );
+
+      const item = this.buildOpeningItem(mutated.record, profile, now);
+      this.storeOperationIdempotency(
         participant.participantId,
+        validated.operationKey,
+        'restore_opening',
+        payloadHash,
+        recordId,
+        item,
+        nowIso,
       );
-
-    return this.buildOpeningItem(mutatedRecord, profile);
+      return item;
+    });
   }
 
   public createReadySetSnapshot(
@@ -834,125 +1026,118 @@ export class OpeningsService implements OpeningsPublicInterface {
     input: CreateReadySetSnapshotInput,
   ): ReadySetSnapshot {
     const validated = this.parseInput(createReadySetSnapshotInputSchema, input);
-    const profile = this.requireLatestProfile(participant.participantId);
     const payloadHash = sha256Hex({
       participantId: participant.participantId,
       scope: validated.scope,
       recordId: validated.recordId,
     });
 
-    const replayed = this.findSnapshotIdempotency(
-      participant.participantId,
-      validated.operationKey,
-      'create_snapshot',
-      payloadHash,
-    );
-    if (replayed !== null) {
-      return replayed;
-    }
-
-    const now = this.clock.now();
-    const nowIso = now.toISOString();
-
-    interface SnapshotDraftEntry {
-      readonly record: ApplicationRecord;
-      readonly paySummary: string;
-      readonly location: string;
-      readonly schedule: string;
-      readonly disposition: SnapshotItemDisposition;
-      readonly reason: string;
-      readonly checkedAt: string;
-    }
-
-    const entries: SnapshotDraftEntry[] = [];
-
-    if (validated.scope === 'single') {
-      const targetRecordId = validated.recordId;
-      if (targetRecordId === undefined) {
-        throw new OpeningsError('VALIDATION_ERROR', 'Single-job snapshot requires recordId', 400);
-      }
-
-      const existing = this.records.getRecordById(participant.participantId, targetRecordId);
-      if (existing === null) {
-        throw new OpeningsError('NOT_FOUND', `Opening ${targetRecordId} was not found`, 404);
-      }
-      if (existing.status !== 'ready' && existing.status !== 'check_first') {
-        throw new OpeningsError(
-          'NOT_READY_FOR_SINGLE_SCOPE',
-          `Opening ${existing.title} is currently ${existing.status} and cannot be added to a ready-set snapshot.`,
-          409,
-        );
-      }
-
-      const rechecked = this.recheckRecordForSnapshot(
-        participant.participantId,
-        existing,
-        profile,
-        now,
-        deriveChildOperationKey(validated.operationKey, `single-recheck:${existing.id}`),
-      );
-
-      if (rechecked.disposition === 'excluded_mismatch' || rechecked.disposition === 'excluded_closed') {
-        throw new OpeningsError('HARD_RULE_MISMATCH', rechecked.reason, 422, {
-          recordId: existing.id,
-          disposition: rechecked.disposition,
-        });
-      }
-
-      if (rechecked.disposition !== 'included') {
-        throw new OpeningsError('NOT_READY_FOR_SINGLE_SCOPE', rechecked.reason, 422, {
-          recordId: existing.id,
-          disposition: rechecked.disposition,
-        });
-      }
-
-      entries.push(rechecked);
-    } else {
-      const candidates = this.records
-        .listRecords(participant.participantId, { statuses: ['ready', 'check_first'] })
-        .sort((a, b) => compareCodeUnits(a.postingId, b.postingId));
-
-      for (const candidate of candidates) {
-        if (candidate.status === 'ready') {
-          const rechecked = this.recheckRecordForSnapshot(
-            participant.participantId,
-            candidate,
-            profile,
-            now,
-            deriveChildOperationKey(validated.operationKey, `batch-recheck:${candidate.id}`),
-          );
-          entries.push(rechecked);
-        } else {
-          const evalItem = this.buildOpeningItem(candidate, profile);
-          const reason =
-            evalItem.checkFirstReasons[0] ??
-            'Needs a check first before it can be included in a ready-set snapshot.';
-          entries.push({
-            record: candidate,
-            paySummary: evalItem.paySummary,
-            location: evalItem.location,
-            schedule: evalItem.schedule,
-            disposition: 'excluded_check_first',
-            reason,
-            checkedAt: evalItem.checkedAt,
-          });
-        }
-      }
-    }
-
-    const snapshotId = parseSnapshotId(generateId('snap'));
-
-    const runTx = this.db.transaction((): ReadySetSnapshot => {
-      // Re-verify idempotency inside the IMMEDIATE transaction for concurrency safety.
-      const insideReplay = this.findSnapshotIdempotency(
+    return this.runImmediateTransaction((): ReadySetSnapshot => {
+      const replayed = this.findOperationIdempotency(
         participant.participantId,
         validated.operationKey,
         'create_snapshot',
         payloadHash,
+        readySetSnapshotSchema,
       );
-      if (insideReplay !== null) {
-        return insideReplay;
+      if (replayed !== null) {
+        return replayed;
       }
+
+      const profile = this.requireLatestProfile(participant.participantId);
+      const now = this.clock.now();
+      const nowIso = now.toISOString();
+
+      interface SnapshotDraftEntry {
+        readonly record: ApplicationRecord;
+        readonly paySummary: string;
+        readonly location: string;
+        readonly schedule: string;
+        readonly disposition: SnapshotItemDisposition;
+        readonly reason: string;
+        readonly checkedAt: string;
+      }
+
+      const entries: SnapshotDraftEntry[] = [];
+
+      if (validated.scope === 'single') {
+        const targetRecordId = validated.recordId;
+        if (targetRecordId === undefined) {
+          throw new OpeningsError('VALIDATION_ERROR', 'Single-job snapshot requires recordId', 400);
+        }
+
+        const existing = this.records.getRecordById(participant.participantId, targetRecordId);
+        if (existing === null) {
+          throw new OpeningsError('NOT_FOUND', `Opening ${targetRecordId} was not found`, 404);
+        }
+        if (existing.status !== 'ready' && existing.status !== 'check_first') {
+          throw new OpeningsError(
+            'NOT_READY_FOR_SINGLE_SCOPE',
+            `Opening ${existing.title} is currently ${existing.status} and cannot be added to a ready-set snapshot.`,
+            409,
+          );
+        }
+
+        const rechecked = this.recheckRecordForSnapshot(
+          participant.participantId,
+          existing,
+          profile,
+          now,
+          deriveChildOperationKey(validated.operationKey, `single-recheck:${existing.id}`),
+        );
+
+        if (
+          rechecked.disposition === 'excluded_mismatch' ||
+          rechecked.disposition === 'excluded_closed'
+        ) {
+          throw new OpeningsError('HARD_RULE_MISMATCH', rechecked.reason, 422, {
+            recordId: existing.id,
+            disposition: rechecked.disposition,
+          });
+        }
+
+        if (rechecked.disposition !== 'included') {
+          throw new OpeningsError('NOT_READY_FOR_SINGLE_SCOPE', rechecked.reason, 422, {
+            recordId: existing.id,
+            disposition: rechecked.disposition,
+          });
+        }
+
+        entries.push(rechecked);
+      } else {
+        const candidates = this.records
+          .listRecords(participant.participantId, { statuses: ['ready', 'check_first'] })
+          .sort((a, b) => compareCodeUnits(a.postingId, b.postingId));
+
+        for (const candidate of candidates) {
+          if (candidate.status === 'ready') {
+            const rechecked = this.recheckRecordForSnapshot(
+              participant.participantId,
+              candidate,
+              profile,
+              now,
+              deriveChildOperationKey(validated.operationKey, `batch-recheck:${candidate.id}`),
+            );
+            entries.push(rechecked);
+          } else {
+            const evalItem = this.buildOpeningItem(candidate, profile, now);
+            const reason =
+              evalItem.checkFirstReasons[0] ??
+              'Needs a check first before it can be included in a ready-set snapshot.';
+            entries.push({
+              record: candidate,
+              paySummary: evalItem.paySummary,
+              location: evalItem.location,
+              schedule: evalItem.schedule,
+              disposition: 'excluded_check_first',
+              reason,
+              checkedAt: evalItem.checkedAt,
+            });
+          }
+        }
+      }
+
+      const snapshotId = parseSnapshotId(generateId('snap'));
 
       const includedForHash = entries
         .filter((entry) => entry.disposition === 'included')
@@ -1021,7 +1206,7 @@ export class OpeningsService implements OpeningsPublicInterface {
       });
 
       const snapshot = this.loadSnapshotInternal(participant.participantId, snapshotId);
-      this.storeSnapshotIdempotency(
+      this.storeOperationIdempotency(
         participant.participantId,
         validated.operationKey,
         'create_snapshot',
@@ -1032,8 +1217,6 @@ export class OpeningsService implements OpeningsPublicInterface {
       );
       return snapshot;
     });
-
-    return runTx.immediate();
   }
 
   public getReadySetSnapshot(
@@ -1049,7 +1232,6 @@ export class OpeningsService implements OpeningsPublicInterface {
     input: UpdateSnapshotItemInput,
   ): ReadySetSnapshot {
     const validated = this.parseInput(updateSnapshotItemInputSchema, input);
-    const profile = this.requireLatestProfile(participant.participantId);
     const payloadHash = sha256Hex({
       participantId: participant.participantId,
       snapshotId,
@@ -1058,156 +1240,218 @@ export class OpeningsService implements OpeningsPublicInterface {
       action: validated.action,
     });
 
-    const replayed = this.findSnapshotIdempotency(
-      participant.participantId,
-      validated.operationKey,
-      'update_snapshot_item',
-      payloadHash,
-    );
-    if (replayed !== null) {
-      return replayed;
-    }
-
-    const currentSnapshot = this.loadSnapshotInternal(participant.participantId, snapshotId);
-    if (currentSnapshot.status !== 'draft') {
-      throw new OpeningsError(
-        'SNAPSHOT_ALREADY_REVIEWED',
-        `Snapshot ${snapshotId} is ${currentSnapshot.status} and can no longer be edited.`,
-        409,
-      );
-    }
-    if (currentSnapshot.version !== validated.expectedVersion) {
-      throw new OpeningsError(
-        'STALE_SNAPSHOT_VERSION',
-        `Expected snapshot version ${String(validated.expectedVersion)}, found ${String(currentSnapshot.version)}`,
-        409,
-      );
-    }
-
-    const targetItem = [
-      ...currentSnapshot.included,
-      ...currentSnapshot.leftOut,
-      ...currentSnapshot.excluded,
-    ].find((item) => item.recordId === validated.recordId);
-
-    if (targetItem === undefined) {
-      throw new OpeningsError(
-        'NOT_FOUND',
-        `Opening ${validated.recordId} is not part of snapshot ${snapshotId}`,
-        404,
-      );
-    }
-
-    const now = this.clock.now();
-    const nowIso = now.toISOString();
-
-    let nextDisposition: SnapshotItemDisposition;
-    let nextReason: string;
-    let nextRecordRevision = targetItem.recordRevision;
-    let nextPostingVersion = targetItem.postingVersion;
-    let nextCheckedAt = targetItem.checkedAt;
-
-    if (validated.action === 'not_now') {
-      if (targetItem.disposition !== 'included') {
-        throw new OpeningsError(
-          'VALIDATION_ERROR',
-          'Only an included ready job can be marked Not now.',
-          400,
-        );
-      }
-      nextDisposition = 'not_now';
-      nextReason = 'Not now. It stays in Openings and comes back in your next batch.';
-    } else if (validated.action === 'dismiss_job') {
-      if (targetItem.disposition !== 'included' && targetItem.disposition !== 'not_now') {
-        throw new OpeningsError(
-          'VALIDATION_ERROR',
-          'Only an included or skipped job in this review can be dismissed here.',
-          400,
-        );
-      }
-      const dismissedItem = this.dismissOpening(participant, validated.recordId, {
-        operationKey: deriveChildOperationKey(
-          validated.operationKey,
-          `dismiss:${snapshotId}:${validated.recordId}`,
-        ),
-        reason: 'Dismissed during ready-set review',
-      });
-      nextDisposition = 'dismissed';
-      nextReason = "Dismissed. Tapjob won't show it again unless you put it back.";
-      nextRecordRevision = dismissedItem.recordRevision;
-    } else {
-      // Undo
-      if (targetItem.disposition !== 'not_now' && targetItem.disposition !== 'dismissed') {
-        throw new OpeningsError(
-          'VALIDATION_ERROR',
-          'Only a job marked Not now or Dismissed during this review can be undone.',
-          400,
-        );
-      }
-
-      if (targetItem.disposition === 'dismissed') {
-        this.restoreOpening(participant, validated.recordId, {
-          operationKey: deriveChildOperationKey(
-            validated.operationKey,
-            `restore:${snapshotId}:${validated.recordId}`,
-          ),
-        });
-      }
-
-      const currentRecord = this.records.getRecordById(
-        participant.participantId,
-        validated.recordId,
-      );
-      if (currentRecord === null) {
-        throw new OpeningsError('NOT_FOUND', `Opening ${validated.recordId} was not found`, 404);
-      }
-
-      // Only a fresh check of the current fixture and latest profile can make a job ready again!
-      const rechecked = this.recheckRecordForSnapshot(
-        participant.participantId,
-        currentRecord,
-        profile,
-        now,
-        deriveChildOperationKey(validated.operationKey, `undo-recheck:${snapshotId}:${validated.recordId}`),
-      );
-      nextDisposition = rechecked.disposition;
-      nextReason = rechecked.reason;
-      nextRecordRevision = rechecked.record.revision;
-      nextPostingVersion = rechecked.record.postingVersion;
-      nextCheckedAt = rechecked.checkedAt;
-    }
-
-    const runTx = this.db.transaction((): ReadySetSnapshot => {
-      const insideReplay = this.findSnapshotIdempotency(
+    return this.runImmediateTransaction((): ReadySetSnapshot => {
+      const replayed = this.findOperationIdempotency(
         participant.participantId,
         validated.operationKey,
         'update_snapshot_item',
         payloadHash,
+        readySetSnapshotSchema,
       );
-      if (insideReplay !== null) {
-        return insideReplay;
+      if (replayed !== null) {
+        return replayed;
       }
 
-      const row = this.db
-        .prepare(`SELECT * FROM ready_set_snapshots WHERE id = ? AND participant_id = ?`)
-        .get(snapshotId, participant.participantId);
-      if (row === undefined) {
-        throw new OpeningsError('NOT_FOUND', `Snapshot ${snapshotId} was not found`, 404);
-      }
-      const parsedRow = snapshotRowSchema.parse(row);
-      if (parsedRow.status !== 'draft') {
+      const profile = this.requireLatestProfile(participant.participantId);
+      const currentSnapshot = this.loadSnapshotInternal(participant.participantId, snapshotId);
+      if (currentSnapshot.status !== 'draft') {
         throw new OpeningsError(
           'SNAPSHOT_ALREADY_REVIEWED',
-          `Snapshot ${snapshotId} is ${parsedRow.status} and can no longer be edited.`,
+          `Snapshot ${snapshotId} is ${currentSnapshot.status} and can no longer be edited.`,
           409,
         );
       }
-      if (parsedRow.version !== validated.expectedVersion) {
+      if (currentSnapshot.version !== validated.expectedVersion) {
         throw new OpeningsError(
           'STALE_SNAPSHOT_VERSION',
-          `Expected snapshot version ${String(validated.expectedVersion)}, found ${String(parsedRow.version)}`,
+          `Expected snapshot version ${String(validated.expectedVersion)}, found ${String(currentSnapshot.version)}`,
           409,
         );
+      }
+
+      const targetItem = [
+        ...currentSnapshot.included,
+        ...currentSnapshot.leftOut,
+        ...currentSnapshot.excluded,
+      ].find((item) => item.recordId === validated.recordId);
+
+      if (targetItem === undefined) {
+        throw new OpeningsError(
+          'NOT_FOUND',
+          `Opening ${validated.recordId} is not part of snapshot ${snapshotId}`,
+          404,
+        );
+      }
+
+      const now = this.clock.now();
+      const nowIso = now.toISOString();
+
+      let nextDisposition: SnapshotItemDisposition;
+      let nextReason: string;
+      let nextRecordRevision = targetItem.recordRevision;
+      let nextPostingVersion = targetItem.postingVersion;
+      let nextTitle = targetItem.title;
+      let nextEmployer = targetItem.employer;
+      let nextPaySummary = targetItem.paySummary;
+      let nextLocation = targetItem.location;
+      let nextSchedule = targetItem.schedule;
+      let nextCheckedAt = targetItem.checkedAt;
+
+      if (validated.action === 'not_now') {
+        if (targetItem.disposition !== 'included') {
+          throw new OpeningsError(
+            'VALIDATION_ERROR',
+            'Only an included ready job can be marked Not now.',
+            400,
+          );
+        }
+        nextDisposition = 'not_now';
+        nextReason = 'Not now. It stays in Openings and comes back in your next batch.';
+      } else if (validated.action === 'dismiss_job') {
+        if (targetItem.disposition !== 'included' && targetItem.disposition !== 'not_now') {
+          throw new OpeningsError(
+            'VALIDATION_ERROR',
+            'Only an included or skipped job in this review can be dismissed here.',
+            400,
+          );
+        }
+        const record = this.records.getRecordById(participant.participantId, validated.recordId);
+        if (record === null) {
+          throw new OpeningsError('NOT_FOUND', `Opening ${validated.recordId} was not found`, 404);
+        }
+        if (
+          record.status !== 'ready' &&
+          record.status !== 'check_first' &&
+          record.status !== 'needs_you'
+        ) {
+          throw new OpeningsError(
+            'INVALID_TRANSITION',
+            `Cannot dismiss opening ${validated.recordId} while its status is ${record.status}.`,
+            409,
+          );
+        }
+
+        const dismissed = this.records.transitionRecord({
+          participantId: participant.participantId,
+          recordId: record.id,
+          expectedRevision: record.revision,
+          eventType: 'lead_dismissed',
+          toStatus: 'dismissed',
+          operationKey: deriveChildOperationKey(
+            validated.operationKey,
+            `snap-dismiss:${snapshotId}:${validated.recordId}`,
+          ),
+          metadata: { reason: 'Dismissed during ready-set review' },
+        });
+        this.db
+          .prepare(
+            `UPDATE opening_evaluations
+             SET dismissed_at = COALESCE(dismissed_at, ?),
+                 dismissed_reason = ?,
+                 updated_at = ?
+             WHERE record_id = ? AND participant_id = ?`,
+          )
+          .run(
+            nowIso,
+            'Dismissed during ready-set review',
+            nowIso,
+            dismissed.record.id,
+            participant.participantId,
+          );
+
+        nextDisposition = 'dismissed';
+        nextReason = "Dismissed. Tapjob won't show it again unless you put it back.";
+        nextRecordRevision = dismissed.record.revision;
+      } else {
+        // Undo
+        if (targetItem.disposition !== 'not_now' && targetItem.disposition !== 'dismissed') {
+          throw new OpeningsError(
+            'VALIDATION_ERROR',
+            'Only a job marked Not now or Dismissed during this review can be undone.',
+            400,
+          );
+        }
+
+        let currentRecord = this.records.getRecordById(
+          participant.participantId,
+          validated.recordId,
+        );
+        if (currentRecord === null) {
+          throw new OpeningsError('NOT_FOUND', `Opening ${validated.recordId} was not found`, 404);
+        }
+
+        if (targetItem.disposition === 'dismissed') {
+          if (currentRecord.status !== 'dismissed') {
+            throw new OpeningsError(
+              'INVALID_TRANSITION',
+              `Cannot undo dismissal because opening ${validated.recordId} is currently ${currentRecord.status}.`,
+              409,
+            );
+          }
+          const restored = this.records.transitionRecord({
+            participantId: participant.participantId,
+            recordId: currentRecord.id,
+            expectedRevision: currentRecord.revision,
+            eventType: 'lead_restored',
+            toStatus: 'check_first',
+            operationKey: deriveChildOperationKey(
+              validated.operationKey,
+              `snap-restore:${snapshotId}:${validated.recordId}`,
+            ),
+            metadata: { restored: true },
+          });
+          this.db
+            .prepare(
+              `UPDATE opening_evaluations
+               SET dismissed_at = NULL,
+                   dismissed_reason = NULL,
+                   is_verified_opening = 0,
+                   freshness = 'stale',
+                   updated_at = ?
+               WHERE record_id = ? AND participant_id = ?`,
+            )
+            .run(nowIso, restored.record.id, participant.participantId);
+          currentRecord = restored.record;
+        }
+
+        // Fresh check of current fixture and latest profile before restoring to included.
+        const rechecked = this.recheckRecordForSnapshot(
+          participant.participantId,
+          currentRecord,
+          profile,
+          now,
+          deriveChildOperationKey(
+            validated.operationKey,
+            `undo-recheck:${snapshotId}:${validated.recordId}`,
+          ),
+        );
+
+        nextRecordRevision = rechecked.record.revision;
+        nextPostingVersion = rechecked.record.postingVersion;
+        nextTitle = rechecked.record.title;
+        nextEmployer = rechecked.record.employer;
+        nextPaySummary = rechecked.paySummary;
+        nextLocation = rechecked.location;
+        nextSchedule = rechecked.schedule;
+        nextCheckedAt = rechecked.checkedAt;
+
+        const factsChanged =
+          nextPostingVersion !== targetItem.postingVersion ||
+          nextTitle !== targetItem.title ||
+          nextEmployer !== targetItem.employer ||
+          nextPaySummary !== targetItem.paySummary ||
+          nextLocation !== targetItem.location ||
+          nextSchedule !== targetItem.schedule;
+
+        if (rechecked.disposition === 'included' && factsChanged) {
+          // Do not keep old displayed facts with a new version; update displayed facts
+          // consistently and exclude so the participant starts a fresh review of changed facts.
+          nextDisposition = 'excluded_check_first';
+          nextReason = `Posting details changed since this snapshot was created (updated to ${nextPostingVersion}). Start a fresh review to inspect the updated opening.`;
+        } else {
+          nextDisposition = rechecked.disposition;
+          nextReason = rechecked.reason;
+        }
       }
 
       this.db
@@ -1217,6 +1461,11 @@ export class OpeningsService implements OpeningsPublicInterface {
                reason = ?,
                record_revision = ?,
                posting_version = ?,
+               title = ?,
+               employer = ?,
+               pay_summary = ?,
+               location = ?,
+               schedule = ?,
                checked_at = ?
            WHERE snapshot_id = ? AND participant_id = ? AND record_id = ?`,
         )
@@ -1225,13 +1474,18 @@ export class OpeningsService implements OpeningsPublicInterface {
           nextReason,
           nextRecordRevision,
           nextPostingVersion,
+          nextTitle,
+          nextEmployer,
+          nextPaySummary,
+          nextLocation,
+          nextSchedule,
           nextCheckedAt,
           snapshotId,
           participant.participantId,
           validated.recordId,
         );
 
-      const nextVersion = parsedRow.version + 1;
+      const nextVersion = currentSnapshot.version + 1;
       const allItemRows = this.db
         .prepare(
           `SELECT * FROM ready_set_snapshot_items
@@ -1252,9 +1506,9 @@ export class OpeningsService implements OpeningsPublicInterface {
 
       const nextSelectionHash = computeSelectionHash({
         snapshotId,
-        scope: parsedRow.scope,
+        scope: currentSnapshot.scope,
         version: nextVersion,
-        profileVersion: parsedRow.profile_version,
+        profileVersion: currentSnapshot.profileVersion,
         included: includedForHash,
       });
 
@@ -1272,7 +1526,7 @@ export class OpeningsService implements OpeningsPublicInterface {
           nowIso,
           snapshotId,
           participant.participantId,
-          parsedRow.version,
+          currentSnapshot.version,
         );
 
       if (updateRes.changes !== 1) {
@@ -1284,7 +1538,7 @@ export class OpeningsService implements OpeningsPublicInterface {
       }
 
       const updated = this.loadSnapshotInternal(participant.participantId, snapshotId);
-      this.storeSnapshotIdempotency(
+      this.storeOperationIdempotency(
         participant.participantId,
         validated.operationKey,
         'update_snapshot_item',
@@ -1295,8 +1549,6 @@ export class OpeningsService implements OpeningsPublicInterface {
       );
       return updated;
     });
-
-    return runTx.immediate();
   }
 
   public finalizeReadySetSnapshot(
@@ -1305,150 +1557,99 @@ export class OpeningsService implements OpeningsPublicInterface {
     input: FinalizeReadySetSnapshotInput,
   ): ReadySetSnapshot {
     const validated = this.parseInput(finalizeReadySetSnapshotInputSchema, input);
-    const profile = this.requireLatestProfile(participant.participantId);
     const payloadHash = sha256Hex({
       participantId: participant.participantId,
       snapshotId,
       expectedVersion: validated.expectedVersion,
     });
 
-    const replayed = this.findSnapshotIdempotency(
-      participant.participantId,
-      validated.operationKey,
-      'finalize_snapshot',
-      payloadHash,
-    );
-    if (replayed !== null) {
-      return replayed;
-    }
-
-    const currentSnapshot = this.loadSnapshotInternal(participant.participantId, snapshotId);
-    if (currentSnapshot.status !== 'draft') {
-      throw new OpeningsError(
-        'SNAPSHOT_ALREADY_REVIEWED',
-        `Snapshot ${snapshotId} is already ${currentSnapshot.status}.`,
-        409,
-      );
-    }
-    if (currentSnapshot.version !== validated.expectedVersion) {
-      throw new OpeningsError(
-        'STALE_SNAPSHOT_VERSION',
-        `Expected snapshot version ${String(validated.expectedVersion)}, found ${String(currentSnapshot.version)}`,
-        409,
-      );
-    }
-    if (currentSnapshot.includedCount === 0) {
-      throw new OpeningsError(
-        'EMPTY_SELECTION',
-        'Cannot finalize an empty ready-set snapshot. Include at least one ready job.',
-        422,
-      );
-    }
-
-    if (currentSnapshot.profileVersion !== profile.profileVersion) {
-      throw new OpeningsError(
-        'SNAPSHOT_STALE',
-        'Your profile preferences changed after this snapshot was created. Start a fresh review to recheck openings.',
-        409,
-      );
-    }
-
-    const now = this.clock.now();
-    const nowIso = now.toISOString();
-
-    // Freshness and committed-record verification immediately before locking the reviewed snapshot.
-    for (const item of currentSnapshot.included) {
-      const committed = this.records.getRecordById(participant.participantId, item.recordId);
-      if (committed?.status !== 'ready' || committed.revision !== item.recordRevision) {
-        throw new OpeningsError(
-          'SNAPSHOT_STALE',
-          `${item.title} at ${item.employer} changed after this snapshot was created. Start a fresh review.`,
-          409,
-          { recordId: item.recordId },
-        );
-      }
-
-      const posting = this.catalog.getPostingById(item.postingId);
-      if (posting?.postingVersion !== item.postingVersion) {
-        throw new OpeningsError(
-          'SNAPSHOT_STALE',
-          `${item.title} at ${item.employer} changed in the controlled catalog. Start a fresh review.`,
-          409,
-          { recordId: item.recordId },
-        );
-      }
-
-      const effectiveRoles =
-        profile.desiredRoles.length > 0 ? profile.desiredRoles : [posting.title];
-      const evaluation = evaluateOpeningAgainstProfile(
-        posting,
-        profile,
-        effectiveRoles,
-        now,
-        this.freshnessWindowMs,
-      );
-
-      if (evaluation.eligibility !== 'ready') {
-        throw new OpeningsError(
-          'SNAPSHOT_STALE',
-          `${item.title} at ${item.employer} no longer passes a fresh check (${evaluation.mismatchReasons[0] ?? evaluation.checkFirstReasons[0] ?? 'not ready'}). Start a fresh review.`,
-          409,
-          { recordId: item.recordId },
-        );
-      }
-    }
-
-    const runTx = this.db.transaction((): ReadySetSnapshot => {
-      const insideReplay = this.findSnapshotIdempotency(
+    return this.runImmediateTransaction((): ReadySetSnapshot => {
+      const replayed = this.findOperationIdempotency(
         participant.participantId,
         validated.operationKey,
         'finalize_snapshot',
         payloadHash,
+        readySetSnapshotSchema,
       );
-      if (insideReplay !== null) {
-        return insideReplay;
+      if (replayed !== null) {
+        return replayed;
       }
 
-      const row = this.db
-        .prepare(`SELECT * FROM ready_set_snapshots WHERE id = ? AND participant_id = ?`)
-        .get(snapshotId, participant.participantId);
-      if (row === undefined) {
-        throw new OpeningsError('NOT_FOUND', `Snapshot ${snapshotId} was not found`, 404);
-      }
-      const parsedRow = snapshotRowSchema.parse(row);
-      if (parsedRow.status !== 'draft') {
+      const profile = this.requireLatestProfile(participant.participantId);
+      const currentSnapshot = this.loadSnapshotInternal(participant.participantId, snapshotId);
+      if (currentSnapshot.status !== 'draft') {
         throw new OpeningsError(
           'SNAPSHOT_ALREADY_REVIEWED',
-          `Snapshot ${snapshotId} is already ${parsedRow.status}.`,
+          `Snapshot ${snapshotId} is already ${currentSnapshot.status}.`,
           409,
         );
       }
-      if (parsedRow.version !== validated.expectedVersion) {
+      if (currentSnapshot.version !== validated.expectedVersion) {
         throw new OpeningsError(
           'STALE_SNAPSHOT_VERSION',
-          `Expected snapshot version ${String(validated.expectedVersion)}, found ${String(parsedRow.version)}`,
+          `Expected snapshot version ${String(validated.expectedVersion)}, found ${String(currentSnapshot.version)}`,
           409,
+        );
+      }
+      if (currentSnapshot.includedCount === 0) {
+        throw new OpeningsError(
+          'EMPTY_SELECTION',
+          'Cannot finalize an empty ready-set snapshot. Include at least one ready job.',
+          422,
         );
       }
 
-      const nextVersion = parsedRow.version + 1;
+      const now = this.clock.now();
+      const nowIso = now.toISOString();
+
+      // Revalidate stable semantic evidence & freshness, then bind the actual current
+      // committed record revision transactionally inside this IMMEDIATE transaction.
+      const boundRevisions = this.validateIncludedItemsAgainstCurrentState(
+        participant.participantId,
+        currentSnapshot,
+        profile,
+        now,
+      );
+
+      for (const [recordId, currentRevision] of boundRevisions) {
+        this.db
+          .prepare(
+            `UPDATE ready_set_snapshot_items
+             SET record_revision = ?
+             WHERE snapshot_id = ? AND participant_id = ? AND record_id = ?`,
+          )
+          .run(currentRevision, snapshotId, participant.participantId, recordId);
+      }
+
+      // Supersede any older finalized reviews for this participant so only the latest
+      // confirmed handoff remains active.
+      this.db
+        .prepare(
+          `UPDATE ready_set_snapshots
+           SET status = 'superseded',
+               updated_at = ?
+           WHERE participant_id = ? AND status = 'reviewed' AND id != ?`,
+        )
+        .run(nowIso, participant.participantId, snapshotId);
+
+      const nextVersion = currentSnapshot.version + 1;
       const selectionHash = computeSelectionHash({
         snapshotId,
-        scope: parsedRow.scope,
+        scope: currentSnapshot.scope,
         version: nextVersion,
-        profileVersion: parsedRow.profile_version,
+        profileVersion: currentSnapshot.profileVersion,
         included: currentSnapshot.included.map((item) => ({
           recordId: item.recordId,
           postingId: item.postingId,
           postingVersion: item.postingVersion,
-          recordRevision: item.recordRevision,
+          recordRevision: boundRevisions.get(item.recordId) ?? item.recordRevision,
         })),
       });
 
       const handoffPrompt = buildBoundHandoffPrompt(
         snapshotId,
         nextVersion,
-        parsedRow.scope,
+        currentSnapshot.scope,
         currentSnapshot.included,
       );
 
@@ -1471,7 +1672,7 @@ export class OpeningsService implements OpeningsPublicInterface {
           nowIso,
           snapshotId,
           participant.participantId,
-          parsedRow.version,
+          currentSnapshot.version,
         );
 
       if (updateRes.changes !== 1) {
@@ -1483,7 +1684,7 @@ export class OpeningsService implements OpeningsPublicInterface {
       }
 
       const finalized = this.loadSnapshotInternal(participant.participantId, snapshotId);
-      this.storeSnapshotIdempotency(
+      this.storeOperationIdempotency(
         participant.participantId,
         validated.operationKey,
         'finalize_snapshot',
@@ -1494,8 +1695,6 @@ export class OpeningsService implements OpeningsPublicInterface {
       );
       return finalized;
     });
-
-    return runTx.immediate();
   }
 
   public getReviewedSnapshotForHandoff(
@@ -1507,7 +1706,7 @@ export class OpeningsService implements OpeningsPublicInterface {
     if (snapshot.status !== 'reviewed') {
       throw new OpeningsError(
         'SNAPSHOT_STALE',
-        `Snapshot ${snapshotId} has not been finalized for handoff.`,
+        `Snapshot ${snapshotId} is ${snapshot.status} and cannot be used for handoff.`,
         409,
       );
     }
@@ -1525,7 +1724,217 @@ export class OpeningsService implements OpeningsPublicInterface {
         422,
       );
     }
+
+    const expectedHash = computeSelectionHash({
+      snapshotId: snapshot.id,
+      scope: snapshot.scope,
+      version: snapshot.version,
+      profileVersion: snapshot.profileVersion,
+      included: snapshot.included.map((item) => ({
+        recordId: item.recordId,
+        postingId: item.postingId,
+        postingVersion: item.postingVersion,
+        recordRevision: item.recordRevision,
+      })),
+    });
+    if (expectedHash !== snapshot.selectionHash) {
+      throw new OpeningsError(
+        'SNAPSHOT_STALE',
+        `Snapshot ${snapshotId} selection fingerprint no longer matches its stored items.`,
+        409,
+      );
+    }
+
+    // Revalidate against current owner profile, posting facts/version/status,
+    // committed record status, and authoritative stored evidence.
+    const profile = this.requireLatestProfile(participant.participantId);
+    const now = this.clock.now();
+    this.validateIncludedItemsAgainstCurrentState(
+      participant.participantId,
+      snapshot,
+      profile,
+      now,
+    );
+
     return snapshot;
+  }
+
+  private validateIncludedItemsAgainstCurrentState(
+    participantId: ParticipantId,
+    snapshot: ReadySetSnapshot,
+    profile: MatchingProfileSnapshot,
+    now: Date,
+  ): Map<RecordId, number> {
+    if (snapshot.profileVersion !== profile.profileVersion) {
+      throw new OpeningsError(
+        'SNAPSHOT_STALE',
+        'Your profile preferences changed after this snapshot was created. Start a fresh review to recheck openings.',
+        409,
+      );
+    }
+
+    const boundRevisions = new Map<RecordId, number>();
+    const { roles, roleSource } = resolveRecheckRoles(profile);
+
+    for (const item of snapshot.included) {
+      const committed = this.records.getRecordById(participantId, item.recordId);
+      if (committed?.status !== 'ready') {
+        throw new OpeningsError(
+          'SNAPSHOT_STALE',
+          `${item.title} at ${item.employer} is no longer ready. Start a fresh review.`,
+          409,
+          { recordId: item.recordId },
+        );
+      }
+
+      if (committed.postingVersion !== item.postingVersion) {
+        throw new OpeningsError(
+          'SNAPSHOT_STALE',
+          `${item.title} at ${item.employer} updated to ${committed.postingVersion}. Start a fresh review.`,
+          409,
+          { recordId: item.recordId },
+        );
+      }
+
+      const posting = this.catalog.getPostingById(item.postingId);
+      if (
+        posting?.postingVersion !== item.postingVersion ||
+        posting.state !== 'open' ||
+        posting.title !== item.title ||
+        posting.employer !== item.employer ||
+        posting.paySummary !== item.paySummary ||
+        posting.location !== item.location ||
+        posting.facts.schedule !== item.schedule
+      ) {
+        throw new OpeningsError(
+          'SNAPSHOT_STALE',
+          `${item.title} at ${item.employer} changed in the controlled catalog. Start a fresh review.`,
+          409,
+          { recordId: item.recordId },
+        );
+      }
+
+      const evaluation = evaluateOpeningAgainstProfile(
+        posting,
+        profile,
+        roles,
+        now,
+        this.freshnessWindowMs,
+        roleSource,
+      );
+
+      if (evaluation.eligibility !== 'ready' || !evaluation.isFresh) {
+        throw new OpeningsError(
+          'SNAPSHOT_STALE',
+          `${item.title} at ${item.employer} no longer passes a fresh check (${evaluation.mismatchReasons[0] ?? evaluation.checkFirstReasons[0] ?? 'not ready'}). Start a fresh review.`,
+          409,
+          { recordId: item.recordId },
+        );
+      }
+
+      // Check authoritative stored opening_evaluations row as well.
+      const storedEval = this.buildOpeningItem(committed, profile, now);
+      if (
+        storedEval.postingVersion !== item.postingVersion ||
+        storedEval.profileVersionChecked !== profile.profileVersion ||
+        !storedEval.isVerifiedOpening ||
+        storedEval.freshness !== 'fresh' ||
+        storedEval.checkFirstReasons.length > 0
+      ) {
+        throw new OpeningsError(
+          'SNAPSHOT_STALE',
+          `${item.title} at ${item.employer} lacks fresh authoritative evidence. Start a fresh review.`,
+          409,
+          { recordId: item.recordId },
+        );
+      }
+
+      boundRevisions.set(item.recordId, committed.revision);
+    }
+
+    return boundRevisions;
+  }
+
+  private runImmediateTransaction<T>(fn: () => T): T {
+    try {
+      const tx = this.db.transaction(fn);
+      return this.db.inTransaction ? tx() : tx.immediate();
+    } catch (error) {
+      mapRecordStoreError(error);
+    }
+  }
+
+  private isSemanticEvaluationUnchanged(
+    existingRecord: ApplicationRecord,
+    posting: ControlledCatalogPosting,
+    profile: MatchingProfileSnapshot,
+    evaluation: OpeningEvaluationResult,
+    nextStatus: 'ready' | 'check_first',
+    effectiveCheckFirstReasons: readonly string[],
+    now: Date,
+  ): boolean {
+    if (
+      existingRecord.status !== nextStatus ||
+      existingRecord.postingVersion !== posting.postingVersion ||
+      existingRecord.title !== posting.title ||
+      existingRecord.employer !== posting.employer ||
+      (existingRecord.fitSummary ?? '') !== evaluation.fitSummary
+    ) {
+      return false;
+    }
+
+    const rawEval = this.db
+      .prepare(`SELECT * FROM opening_evaluations WHERE record_id = ? AND participant_id = ?`)
+      .get(existingRecord.id, existingRecord.participantId);
+    if (rawEval === undefined) {
+      return false;
+    }
+
+    const parsedEval = evaluationRowSchema.parse(rawEval);
+    const storedAgeMs = now.getTime() - Date.parse(parsedEval.checked_at);
+    const storedStillFresh =
+      !Number.isNaN(storedAgeMs) && storedAgeMs <= this.freshnessWindowMs && storedAgeMs >= -60_000;
+
+    if (
+      parsedEval.posting_version !== posting.postingVersion ||
+      parsedEval.profile_version !== profile.profileVersion ||
+      parsedEval.posting_state !== posting.state ||
+      parsedEval.pay_summary !== posting.paySummary ||
+      parsedEval.location !== posting.location ||
+      parsedEval.schedule !== posting.facts.schedule ||
+      parsedEval.freshness !== evaluation.freshness ||
+      (parsedEval.is_verified_opening === 1) !== evaluation.isVerifiedOpening ||
+      (evaluation.isFresh && !storedStillFresh)
+    ) {
+      return false;
+    }
+
+    const storedChecks = z
+      .array(openingRuleCheckSchema)
+      .parse(JSON.parse(parsedEval.rule_checks_json))
+      .map((c) => ({
+        ruleText: c.ruleText,
+        ruleKind: c.ruleKind,
+        label: c.label,
+        verdict: c.verdict,
+        detail: c.detail,
+      }));
+    const nextChecks = evaluation.ruleChecks.map((c) => ({
+      ruleText: c.ruleText,
+      ruleKind: c.ruleKind,
+      label: c.label,
+      verdict: c.verdict,
+      detail: c.detail,
+    }));
+
+    const storedReasons = z
+      .array(z.string())
+      .parse(JSON.parse(parsedEval.check_first_reasons_json));
+
+    return (
+      JSON.stringify(storedChecks) === JSON.stringify(nextChecks) &&
+      JSON.stringify(storedReasons) === JSON.stringify(effectiveCheckFirstReasons)
+    );
   }
 
   private resolveCandidatePostings(
@@ -1596,7 +2005,7 @@ export class OpeningsService implements OpeningsPublicInterface {
   } {
     const nowIso = now.toISOString();
     const posting = this.catalog.getPostingById(record.postingId);
-    const existingItem = this.buildOpeningItem(record, profile);
+    const existingItem = this.buildOpeningItem(record, profile, now);
 
     if (posting === null) {
       const demoted =
@@ -1626,97 +2035,116 @@ export class OpeningsService implements OpeningsPublicInterface {
       };
     }
 
-    const effectiveRoles = profile.desiredRoles.length > 0 ? profile.desiredRoles : [posting.title];
+    const { roles, roleSource } = resolveRecheckRoles(profile);
     const evaluation = evaluateOpeningAgainstProfile(
       posting,
       profile,
-      effectiveRoles,
+      roles,
       now,
       this.freshnessWindowMs,
+      roleSource,
     );
 
     const nextStatus: 'ready' | 'check_first' =
       evaluation.eligibility === 'ready' ? 'ready' : 'check_first';
-    const eventType =
-      record.status === 'check_first' && nextStatus === 'ready'
-        ? 'lead_verified'
-        : 'lead_rechecked';
-
-    const mutated = this.records.transitionRecord({
-      participantId,
-      recordId: record.id,
-      expectedRevision: record.revision,
-      eventType,
-      toStatus: nextStatus,
-      operationKey,
-      postingVersion: posting.postingVersion,
-      title: posting.title,
-      employer: posting.employer,
-      fitSummary: evaluation.fitSummary,
-      lastCheckedAt: nowIso,
-      metadata: {
-        source: posting.source,
-        profileVersion: profile.profileVersion,
-        freshness: evaluation.freshness,
-        eligibility: evaluation.eligibility,
-      },
-    });
-
     const combinedCheckFirstReasons =
       evaluation.eligibility === 'mismatch'
         ? [...evaluation.mismatchReasons, ...evaluation.checkFirstReasons]
         : [...evaluation.checkFirstReasons];
 
-    this.upsertEvaluationRow({
-      record: mutated.record,
-      posting,
-      profile,
-      evaluation,
-      checkFirstReasons: combinedCheckFirstReasons,
-      dismissedAt: null,
-      dismissedReason: null,
-      checkedAt: nowIso,
-    });
+    let activeRecord = record;
+    let checkedAt = existingItem.checkedAt;
+
+    if (
+      !this.isSemanticEvaluationUnchanged(
+        record,
+        posting,
+        profile,
+        evaluation,
+        nextStatus,
+        combinedCheckFirstReasons,
+        now,
+      )
+    ) {
+      const eventType =
+        record.status === 'check_first' && nextStatus === 'ready'
+          ? 'lead_verified'
+          : 'lead_rechecked';
+
+      const mutated = this.records.transitionRecord({
+        participantId,
+        recordId: record.id,
+        expectedRevision: record.revision,
+        eventType,
+        toStatus: nextStatus,
+        operationKey,
+        postingVersion: posting.postingVersion,
+        title: posting.title,
+        employer: posting.employer,
+        fitSummary: evaluation.fitSummary,
+        lastCheckedAt: nowIso,
+        metadata: {
+          source: posting.source,
+          profileVersion: profile.profileVersion,
+          freshness: evaluation.freshness,
+          eligibility: evaluation.eligibility,
+        },
+      });
+
+      this.upsertEvaluationRow({
+        record: mutated.record,
+        posting,
+        profile,
+        evaluation,
+        checkFirstReasons: combinedCheckFirstReasons,
+        dismissedAt: null,
+        dismissedReason: null,
+        checkedAt: nowIso,
+      });
+
+      activeRecord = mutated.record;
+      checkedAt = nowIso;
+    }
 
     if (evaluation.eligibility === 'ready') {
       return {
-        record: mutated.record,
+        record: activeRecord,
         paySummary: posting.paySummary,
         location: posting.location,
         schedule: posting.facts.schedule,
         disposition: 'included',
         reason: 'Freshly verified against your latest profile and controlled catalog.',
-        checkedAt: nowIso,
+        checkedAt,
       };
     }
 
     if (posting.state === 'closed') {
       return {
-        record: mutated.record,
+        record: activeRecord,
         paySummary: posting.paySummary,
         location: posting.location,
         schedule: posting.facts.schedule,
         disposition: 'excluded_closed',
         reason: evaluation.mismatchReasons[0] ?? 'Posting is closed.',
-        checkedAt: nowIso,
+        checkedAt,
       };
     }
 
     if (evaluation.eligibility === 'mismatch') {
       return {
-        record: mutated.record,
+        record: activeRecord,
         paySummary: posting.paySummary,
         location: posting.location,
         schedule: posting.facts.schedule,
         disposition: 'excluded_mismatch',
         reason: evaluation.mismatchReasons[0] ?? 'Does not match your current must-haves.',
-        checkedAt: nowIso,
+        checkedAt,
       };
     }
 
     if (!evaluation.isFresh) {
       return {
-        record: mutated.record,
+        record: activeRecord,
         paySummary: posting.paySummary,
         location: posting.location,
         schedule: posting.facts.schedule,
@@ -1724,18 +2152,18 @@ export class OpeningsService implements OpeningsPublicInterface {
         reason:
           evaluation.checkFirstReasons[0] ??
           'Posting evidence is stale and needs a fresh check.',
-        checkedAt: nowIso,
+        checkedAt,
       };
     }
 
     return {
-      record: mutated.record,
+      record: activeRecord,
       paySummary: posting.paySummary,
       location: posting.location,
       schedule: posting.facts.schedule,
       disposition: 'excluded_check_first',
       reason: evaluation.checkFirstReasons[0] ?? 'Needs a check first before applying.',
-      checkedAt: nowIso,
+      checkedAt,
     };
   }
 
@@ -1749,6 +2177,9 @@ export class OpeningsService implements OpeningsPublicInterface {
     readonly dismissedReason: string | null;
     readonly checkedAt: string;
   }): void {
+    // Validate rule checks and resulting OpeningItem shape BEFORE writing to SQLite.
+    const validatedChecks = z.array(openingRuleCheckSchema).parse(params.evaluation.ruleChecks);
+
     this.db
       .prepare(
         `INSERT INTO opening_evaluations (
@@ -1796,7 +2227,7 @@ export class OpeningsService implements OpeningsPublicInterface {
         params.posting.facts.schedule,
         params.evaluation.fitSummary,
         JSON.stringify(params.evaluation.fitReasons),
-        JSON.stringify(params.evaluation.ruleChecks),
+        JSON.stringify(validatedChecks),
         JSON.stringify(params.checkFirstReasons),
         params.dismissedAt,
         params.dismissedReason,
@@ -1836,6 +2267,7 @@ export class OpeningsService implements OpeningsPublicInterface {
   private buildOpeningItem(
     record: ApplicationRecord,
     profile: MatchingProfileSnapshot,
+    now: Date,
   ): OpeningItem {
     const rawEval = this.db
       .prepare(`SELECT * FROM opening_evaluations WHERE record_id = ? AND participant_id = ?`)
@@ -1883,10 +2315,32 @@ export class OpeningsService implements OpeningsPublicInterface {
 
     const parsedEval = evaluationRowSchema.parse(rawEval);
     const fitReasons = z.array(z.string()).parse(JSON.parse(parsedEval.fit_reasons_json));
-    const ruleChecks = z.array(openingRuleCheckSchema).parse(JSON.parse(parsedEval.rule_checks_json));
+    const ruleChecks = z
+      .array(openingRuleCheckSchema)
+      .parse(JSON.parse(parsedEval.rule_checks_json));
     const checkFirstReasons = z
       .array(z.string())
       .parse(JSON.parse(parsedEval.check_first_reasons_json));
+
+    // Dynamically re-evaluate freshness against current clock so aged persisted records
+    // never report fresh solely because no write happened after restart.
+    const checkedMs = Date.parse(parsedEval.checked_at);
+    const ageMs = Number.isNaN(checkedMs) ? Number.POSITIVE_INFINITY : now.getTime() - checkedMs;
+    const stillFresh =
+      parsedEval.freshness === 'fresh' &&
+      ageMs <= this.freshnessWindowMs &&
+      ageMs >= -60_000;
+    const effectiveFreshness = stillFresh ? 'fresh' : 'stale';
+    const effectiveVerified =
+      stillFresh && parsedEval.is_verified_opening === 1 && parsedEval.posting_state === 'open';
+
+    const effectiveCheckFirstReasons =
+      !stillFresh && parsedEval.freshness === 'fresh'
+        ? [
+            ...checkFirstReasons,
+            'Posting check is now stale. Run a fresh check before applying.',
+          ]
+        : checkFirstReasons;
 
     return openingItemSchema.parse({
       recordId: record.id,
@@ -1904,15 +2358,15 @@ export class OpeningsService implements OpeningsPublicInterface {
       siteDisplay: parsedEval.site_display,
       destinationUrl: parsedEval.destination_url,
       postingState: parsedEval.posting_state,
-      freshness: parsedEval.freshness,
-      isVerifiedOpening: parsedEval.is_verified_opening === 1,
+      freshness: effectiveFreshness,
+      isVerifiedOpening: effectiveVerified,
       checkedAt: parsedEval.checked_at,
       profileVersionChecked: parsedEval.profile_version,
       profileOutdated: parsedEval.profile_version !== profile.profileVersion,
       fitSummary: parsedEval.fit_summary,
       fitReasons,
       ruleChecks,
-      checkFirstReasons,
+      checkFirstReasons: effectiveCheckFirstReasons,
       dismissedAt: parsedEval.dismissed_at,
       dismissedReason: parsedEval.dismissed_reason,
     });
@@ -2055,12 +2509,13 @@ export class OpeningsService implements OpeningsPublicInterface {
       );
   }
 
-  private findSnapshotIdempotency(
+  private findOperationIdempotency<TSchema extends z.ZodType>(
     participantId: ParticipantId,
     operationKey: string,
-    expectedKind: 'create_snapshot' | 'update_snapshot_item' | 'finalize_snapshot',
+    expectedKind: OpeningsOperationKind,
     expectedHash: string,
-  ): ReadySetSnapshot | null {
+    schema: TSchema,
+  ): z.output<TSchema> | null {
     const row = this.db
       .prepare(
         `SELECT operation_kind, payload_hash, response_json
@@ -2071,25 +2526,25 @@ export class OpeningsService implements OpeningsPublicInterface {
     if (row === undefined) {
       return null;
     }
-    const parsed = snapshotIdempotencyRowSchema.parse(row);
+    const parsed = idempotencyRowSchema.parse(row);
     if (parsed.operation_kind !== expectedKind || parsed.payload_hash !== expectedHash) {
       throw new OpeningsError(
         'IDEMPOTENCY_CONFLICT',
-        `Snapshot operation key ${operationKey} was already used with a different payload.`,
+        `Operation key ${operationKey} was already used with a different payload.`,
         409,
       );
     }
     const stored: unknown = JSON.parse(parsed.response_json);
-    return readySetSnapshotSchema.parse(stored);
+    return schema.parse(stored);
   }
 
-  private storeSnapshotIdempotency(
+  private storeOperationIdempotency(
     participantId: ParticipantId,
     operationKey: string,
-    operationKind: 'create_snapshot' | 'update_snapshot_item' | 'finalize_snapshot',
+    operationKind: OpeningsOperationKind,
     payloadHash: string,
-    snapshotId: SnapshotId,
-    snapshot: ReadySetSnapshot,
+    entityId: string,
+    response: unknown,
     createdAt: string,
   ): void {
     this.db
@@ -2104,8 +2559,8 @@ export class OpeningsService implements OpeningsPublicInterface {
         operationKey,
         operationKind,
         payloadHash,
-        snapshotId,
-        JSON.stringify(snapshot),
+        entityId,
+        JSON.stringify(response),
         createdAt,
       );
   }

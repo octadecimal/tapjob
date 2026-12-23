@@ -178,6 +178,66 @@ describe('Openings server-side hard-rule and freshness evaluator', () => {
     expect(closedResult.eligibility).toBe('mismatch');
   });
 
+  it('keeps compound pay rules, unrelated dollars, annual salaries, and day-shifts-only unrecognized in check_first', () => {
+    const edgeRules = [
+      'At least $19 an hour and free parking',
+      'No $25 union dues',
+      '$200 sign-on bonus',
+      'At least $45,000 a year',
+      '$50000/yr minimum',
+      '$180 per day',
+      'Day shifts only',
+      'Daytime only',
+      'No Sundays or Saturdays',
+    ];
+
+    for (const rule of edgeRules) {
+      const profile = {
+        ...baseProfile,
+        profileVersion: 'prof_edge',
+        mustHaves: [rule],
+      };
+      const result = evaluateOpeningAgainstProfile(
+        getPosting('northgate-receiving-clerk'),
+        profile,
+        profile.desiredRoles,
+        now,
+        DEFAULT_FRESHNESS_WINDOW_MS,
+      );
+      expect(result.eligibility).toBe('check_first');
+      const check = result.ruleChecks.find((c) => c.ruleText === rule);
+      expect(check?.verdict).toBe('unrecognized_rule');
+    }
+  });
+
+  it('clamps maximum-length 240-char must-have display labels and avoids fabricating role inference from job titles', () => {
+    const longRule = 'Must have wheelchair-accessible entrance and indoor break room near Spokane transit '.repeat(3).trim().slice(0, 240);
+    expect(longRule.length).toBe(240);
+
+    const blankDesiredProfile = {
+      ...baseProfile,
+      profileVersion: 'prof_long',
+      desiredRoles: [],
+      mustHaves: ['At least $19 an hour', longRule],
+    };
+
+    const result = evaluateOpeningAgainstProfile(
+      getPosting('northgate-receiving-clerk'),
+      blankDesiredProfile,
+      [],
+      now,
+      DEFAULT_FRESHNESS_WINDOW_MS,
+      'none',
+    );
+
+    expect(result.eligibility).toBe('check_first');
+    const longCheck = result.ruleChecks.find((c) => c.ruleText === longRule);
+    expect(longCheck).toBeDefined();
+    expect(longCheck?.label.length).toBeLessThanOrEqual(120);
+    expect(result.fitSummary).not.toContain('inferred');
+    expect(result.fitSummary).not.toContain('Receiving Clerk');
+  });
+
   it('builds a role inference prompt from work experience when desiredRoles are blank', () => {
     const blankRolesProfile = { ...baseProfile, desiredRoles: [] };
     const prompt = buildRoleInferencePrompt(blankRolesProfile);

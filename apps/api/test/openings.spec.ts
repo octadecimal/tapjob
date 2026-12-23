@@ -17,6 +17,7 @@ import {
 } from '@tapjob/shared';
 import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
+import { createApp } from '../src/app.js';
 import { DatabaseModule, openSqliteDatabase, type DatabaseConnection } from '../src/database/index.js';
 import {
   createDefaultControlledCatalogPostings,
@@ -27,6 +28,7 @@ import {
   FixedFixtureIdentityResolver,
   InMemoryControlledCatalog,
   InMemoryProfileReader,
+  isSyntheticFixtureModeAllowed,
   OPENINGS_CATALOG_PROVIDER,
   OPENINGS_CLOCK,
   OPENINGS_FRESHNESS_WINDOW_MS,
@@ -669,5 +671,307 @@ describe('Openings service and transactional ready-set snapshots (SQLite integra
     expect(() =>
       openingsService.getReadySetSnapshot(participantB, snapParsed.id),
     ).toThrow(OpeningsError);
+  });
+
+  it('fails closed on HTTP routes by default and restricts synthetic fixture identity to explicit non-production disposable DBs', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tapjob-openings-failclosed-'));
+    tempDirs.push(dir);
+    const disposableDbPath = join(dir, 'disposable.sqlite');
+
+    // Pure policy checks
+    expect(isSyntheticFixtureModeAllowed(disposableDbPath, {})).toBe(false);
+    expect(
+      isSyntheticFixtureModeAllowed(disposableDbPath, {
+        TAPJOB_SYNTHETIC_FIXTURE_MODE: 'enabled',
+        NODE_ENV: 'production',
+      }),
+    ).toBe(false);
+    expect(
+      isSyntheticFixtureModeAllowed('C:\\persistent-tapjob-data\\prod.sqlite', {
+        TAPJOB_SYNTHETIC_FIXTURE_MODE: 'enabled',
+        NODE_ENV: 'development',
+      }),
+    ).toBe(false);
+    expect(
+      isSyntheticFixtureModeAllowed(disposableDbPath, {
+        TAPJOB_SYNTHETIC_FIXTURE_MODE: 'enabled',
+        NODE_ENV: 'development',
+      }),
+    ).toBe(true);
+    expect(
+      isSyntheticFixtureModeAllowed(':memory:', {
+        TAPJOB_SYNTHETIC_FIXTURE_MODE: 'enabled',
+      }),
+    ).toBe(true);
+
+    const prevMode = process.env.TAPJOB_SYNTHETIC_FIXTURE_MODE;
+    delete process.env.TAPJOB_SYNTHETIC_FIXTURE_MODE;
+    try {
+      httpApp = await createApp({ dbPath: disposableDbPath, quiet: true });
+      await httpApp.init();
+      const server = httpApp.getHttpServer();
+
+      const listRes = await request(server).get('/api/openings').expect(401);
+      expect(openingsApiErrorPayloadSchema.parse(listRes.body).code).toBe('UNAUTHORIZED');
+
+      const searchRes = await request(server)
+        .post('/api/openings/search')
+        .send({ operationKey: 'op_unauth_search' })
+        .expect(401);
+      expect(openingsApiErrorPayloadSchema.parse(searchRes.body).code).toBe('UNAUTHORIZED');
+
+      const snapRes = await request(server)
+        .post('/api/openings/snapshots')
+        .send({ scope: 'batch', operationKey: 'op_unauth_snap' })
+        .expect(401);
+      expect(openingsApiErrorPayloadSchema.parse(snapRes.body).code).toBe('UNAUTHORIZED');
+    } finally {
+      if (prevMode !== undefined) {
+        process.env.TAPJOB_SYNTHETIC_FIXTURE_MODE = prevMode;
+      }
+    }
+  });
+
+  it('keeps harmless repeat searches from invalidating unchanged draft snapshots, revalidates reviewed handoffs, supersedes older reviews, and prevents stale facts on undo', () => {
+    const { service, catalog, profileReader, clock } = createHarness('2026-12-22T20:00:00.000Z');
+    service.searchAndSaveOpenings(participantA, {
+      operationKey: parseOperationKey('op_rev_seed'),
+    });
+
+    const draft1 = service.createReadySetSnapshot(participantA, {
+      scope: 'batch',
+      operationKey: parseOperationKey('op_rev_draft_1'),
+    });
+    expect(draft1.includedCount).toBe(4);
+    const targetItem = draft1.included.find(
+      (i) => i.postingId === parsePostingId('larkspur-stock-associate'),
+    );
+    if (targetItem === undefined) {
+      throw new Error('Expected larkspur item');
+    }
+
+    // Harmless repeat search with a later discovery neither joins draft1 nor invalidates draft1!
+    catalog.upsertPosting({
+      postingId: parsePostingId('harmless-later-find'),
+      postingVersion: 'v1',
+      state: 'open',
+      title: 'Stock Clerk',
+      employer: 'Maple Market',
+      location: 'Spokane, WA',
+      paySummary: '$20 an hour',
+      description: 'Daytime stock clerk.',
+      roleTags: ['stock associate'],
+      siteDisplay: 'maplemarket.example/jobs',
+      formPath: '/jobs/harmless-later-find/apply',
+      destinationUrl: 'https://maplemarket.example/jobs/harmless-later-find/apply',
+      source: 'controlled_catalog',
+      facts: {
+        hourlyPayMin: 20,
+        hourlyPayMax: 20,
+        workplaceType: 'in_person',
+        schedule: 'Mon to Fri, days',
+        overnightShifts: false,
+        sundayShifts: false,
+        relocationRequired: false,
+      },
+      updatedAt: '2026-12-22T20:00:00.000Z',
+      lastVerifiedAt: '2026-12-22T20:00:00.000Z',
+      syntheticOnly: true,
+    });
+    service.searchAndSaveOpenings(participantA, {
+      operationKey: parseOperationKey('op_harmless_repeat_search'),
+    });
+
+    // Even an explicit incidental recheck that bumps record.revision on an unchanged ready posting
+    // allows finalizing draft1 and transactionally binds the actual current revision!
+    const recheckedTarget = service.recheckOpening(participantA, targetItem.recordId, {
+      operationKey: parseOperationKey('op_incidental_recheck'),
+    });
+    expect(recheckedTarget.recordRevision).toBeGreaterThan(targetItem.recordRevision);
+
+    const finalized1 = service.finalizeReadySetSnapshot(participantA, draft1.id, {
+      expectedVersion: draft1.version,
+      operationKey: parseOperationKey('op_fin_after_harmless'),
+    });
+    expect(finalized1.status).toBe('reviewed');
+    expect(finalized1.includedCount).toBe(4);
+    expect(
+      finalized1.included.find((i) => i.recordId === targetItem.recordId)?.recordRevision,
+    ).toBe(recheckedTarget.recordRevision);
+
+    // Reviewed handoff passes while valid, then rejects when superseded by a newer reviewed snapshot
+    expect(service.getReviewedSnapshotForHandoff(participantA, finalized1.id, finalized1.version).id).toBe(
+      finalized1.id,
+    );
+
+    const draft2 = service.createReadySetSnapshot(participantA, {
+      scope: 'batch',
+      operationKey: parseOperationKey('op_rev_draft_2'),
+    });
+
+    // Mark Larkspur Not now, mutate Larkspur's pay & version in catalog, then Undo ->
+    // Undo MUST update displayed facts consistently and exclude (requiring fresh review), never keeping stale pay with v2!
+    const larkspurInDraft2 = draft2.included.find(
+      (i) => i.postingId === parsePostingId('larkspur-stock-associate'),
+    );
+    if (larkspurInDraft2 === undefined) {
+      throw new Error('Expected larkspur in draft2');
+    }
+    const afterNotNow = service.updateReadySetSnapshotItem(participantA, draft2.id, {
+      expectedVersion: draft2.version,
+      recordId: larkspurInDraft2.recordId,
+      action: 'not_now',
+      operationKey: parseOperationKey('op_draft2_not_now'),
+    });
+
+    const larkspurCatalog = catalog.getPostingById(parsePostingId('larkspur-stock-associate'));
+    if (larkspurCatalog === null) {
+      throw new Error('Expected larkspur catalog entry');
+    }
+    catalog.upsertPosting({
+      ...larkspurCatalog,
+      postingVersion: 'v2',
+      paySummary: '$22.50 an hour',
+      facts: { ...larkspurCatalog.facts, hourlyPayMin: 22.5, hourlyPayMax: 22.5 },
+    });
+
+    const afterUndoChanged = service.updateReadySetSnapshotItem(participantA, draft2.id, {
+      expectedVersion: afterNotNow.version,
+      recordId: larkspurInDraft2.recordId,
+      action: 'undo',
+      operationKey: parseOperationKey('op_draft2_undo_changed'),
+    });
+    const excludedLarkspur = afterUndoChanged.excluded.find(
+      (i) => i.recordId === larkspurInDraft2.recordId,
+    );
+    expect(excludedLarkspur).toBeDefined();
+    expect(excludedLarkspur?.postingVersion).toBe('v2');
+    expect(excludedLarkspur?.paySummary).toBe('$22.50 an hour');
+    expect(afterUndoChanged.included.some((i) => i.recordId === larkspurInDraft2.recordId)).toBe(
+      false,
+    );
+
+    // Finalizing draft2 supersedes finalized1
+    const finalized2 = service.finalizeReadySetSnapshot(participantA, draft2.id, {
+      expectedVersion: afterUndoChanged.version,
+      operationKey: parseOperationKey('op_fin_draft_2'),
+    });
+    expect(finalized2.status).toBe('reviewed');
+    expect(service.getReadySetSnapshot(participantA, finalized1.id).status).toBe('superseded');
+    expect(() =>
+      service.getReviewedSnapshotForHandoff(participantA, finalized1.id, finalized1.version),
+    ).toThrow(OpeningsError);
+
+    // Revalidation of finalized2 rejects when owner profile changes or evidence goes stale
+    profileReader.setProfile({
+      ...createDefaultFixtureProfile(participantA.participantId),
+      profileVersion: 'prof_v_drifted',
+    });
+    expect(() =>
+      service.getReviewedSnapshotForHandoff(participantA, finalized2.id, finalized2.version),
+    ).toThrow(OpeningsError);
+
+    profileReader.setProfile(createDefaultFixtureProfile(participantA.participantId));
+    clock.setNow('2026-12-24T12:00:00.000Z'); // > 24h stale
+    expect(() =>
+      service.getReviewedSnapshotForHandoff(participantA, finalized2.id, finalized2.version),
+    ).toThrow(OpeningsError);
+  });
+
+  it('enforces restore-only-dismissed, pre-mutation replay, 240-char must-haves, all-or-nothing rollback, and independent SQLite connection reads', () => {
+    const { connection, records, service, profileReader, catalog, clock, dbPath } = createHarness(
+      '2026-12-22T20:00:00.000Z',
+    );
+
+    // Max-length 240-char must-have validates before commit and reads back cleanly
+    const maxLenRule = 'Must have indoor climate-controlled workspace within walking distance of bus stop '.repeat(3).trim().slice(0, 240);
+    profileReader.setProfile({
+      ...createDefaultFixtureProfile(participantA.participantId),
+      profileVersion: 'prof_240',
+      mustHaves: ['At least $19 an hour', maxLenRule],
+    });
+    const maxLenSearch = service.searchAndSaveOpenings(participantA, {
+      operationKey: parseOperationKey('op_maxlen_search'),
+    });
+    expect(maxLenSearch.saved.length).toBeGreaterThan(0);
+    expect(service.listOpenings(participantA).openings[0]?.ruleChecks[1]?.label.length).toBeLessThanOrEqual(
+      120,
+    );
+
+    // Replay returns exact original result even after profile & time mutate
+    profileReader.setProfile(createDefaultFixtureProfile(participantA.participantId));
+    clock.setNow('2026-12-23T01:00:00.000Z');
+    const replayedSearch = service.searchAndSaveOpenings(participantA, {
+      operationKey: parseOperationKey('op_maxlen_search'),
+    });
+    expect(replayedSearch.searchId).toBe(maxLenSearch.searchId);
+    expect(replayedSearch.profileVersion).toBe('prof_240');
+
+    // Recheck one opening to ready, then verify restoring a non-dismissed opening fails with INVALID_TRANSITION
+    const active = service.listOpenings(participantA).openings[0];
+    if (active === undefined) {
+      throw new Error('Expected an active opening');
+    }
+    const readyOpening = service.recheckOpening(participantA, active.recordId, {
+      operationKey: parseOperationKey('op_make_ready_for_restore_check'),
+    });
+    expect(readyOpening.status).toBe('ready');
+
+    try {
+      service.restoreOpening(participantA, readyOpening.recordId, {
+        operationKey: parseOperationKey('op_invalid_restore_ready'),
+      });
+      expect.unreachable('Expected INVALID_TRANSITION');
+    } catch (error) {
+      expect(error).toBeInstanceOf(OpeningsError);
+      expect((error as OpeningsError).code).toBe('INVALID_TRANSITION');
+    }
+    // Non-dismissed opening evaluation was untouched
+    expect(service.getOpeningDetail(participantA, readyOpening.recordId).isVerifiedOpening).toBe(
+      true,
+    );
+
+    // All-or-nothing rollback: force a SQLite failure in opening_evaluations AFTER RecordsService writes
+    connection.db.exec(`
+      CREATE TRIGGER fail_eval_update
+      BEFORE UPDATE ON opening_evaluations
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated evaluation write failure');
+      END;
+    `);
+    const revBeforeFail = records.getRecordById(
+      participantA.participantId,
+      readyOpening.recordId,
+    )?.revision;
+    expect(() =>
+      service.dismissOpening(participantA, readyOpening.recordId, {
+        operationKey: parseOperationKey('op_dismiss_rollback_test'),
+      }),
+    ).toThrow(/simulated evaluation write failure/);
+    connection.db.exec(`DROP TRIGGER fail_eval_update;`);
+
+    // RecordsService transition was rolled back atomically along with opening_evaluations!
+    const recordAfterRollback = records.getRecordById(
+      participantA.participantId,
+      readyOpening.recordId,
+    );
+    expect(recordAfterRollback?.status).toBe('ready');
+    expect(recordAfterRollback?.revision).toBe(revBeforeFail);
+
+    // Independent SQLite connection sees committed state and truthfully flags staleness when clock ages > 24h
+    const conn2 = openSqliteDatabase(dbPath);
+    openConnections.push(conn2);
+    const agedClock = new ControllableClock('2026-12-25T10:00:00.000Z');
+    const service2 = new OpeningsService(
+      conn2,
+      new RecordsService(conn2),
+      profileReader,
+      catalog,
+      agedClock,
+      DEFAULT_FRESHNESS_WINDOW_MS,
+    );
+    const agedRead = service2.getOpeningDetail(participantA, readyOpening.recordId);
+    expect(agedRead.freshness).toBe('stale');
+    expect(agedRead.isVerifiedOpening).toBe(false);
   });
 });

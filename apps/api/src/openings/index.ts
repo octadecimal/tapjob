@@ -14,6 +14,9 @@ export { OpeningsModule } from './openings.module.js';
 export { OpeningsService, type OpeningsPublicInterface } from './openings.service.js';
 export {
   DEFAULT_FRESHNESS_WINDOW_MS,
+  FailClosedOpeningsIdentityResolver,
+  isDisposableDatabasePath,
+  isSyntheticFixtureModeAllowed,
   OPENINGS_CATALOG_PROVIDER,
   OPENINGS_CLOCK,
   OPENINGS_FRESHNESS_WINDOW_MS,
@@ -28,8 +31,13 @@ export {
 export {
   buildFitReasons,
   buildRoleInferencePrompt,
+  clampRuleLabel,
   evaluateOpeningAgainstProfile,
+  isNoOvernightRule,
+  isNoSundaysRule,
   matchesEffectiveRoles,
+  parseMinimumHourlyPay,
   type OpeningEligibility,
   type OpeningEvaluationResult,
+  type RoleMatchSource,
 } from './rule-evaluator.js';

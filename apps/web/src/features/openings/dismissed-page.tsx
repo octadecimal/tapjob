@@ -75,7 +75,7 @@ export function DismissedOpeningsPage() {
   };
 
   return (
-    <div className="mx-auto grid max-w-[40rem] gap-4">
+    <div className="mx-auto grid w-full max-w-[40rem] min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
       <Link
         to="/openings"
         search={{ filter: 'all' }}

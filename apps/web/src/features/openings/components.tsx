@@ -115,7 +115,7 @@ export function OpeningDetailCard({
     opening.status === 'ready' && opening.isVerifiedOpening && !opening.profileOutdated;
 
   return (
-    <div className="grid gap-4">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
       {onBack !== undefined ? (
         <button
           type="button"
@@ -144,23 +144,23 @@ export function OpeningDetailCard({
         </div>
       </header>
 
-      <Panel aria-label="Opening facts">
-        <dl className="grid gap-2.5">
+      <Panel aria-label="Opening facts" className="min-w-0">
+        <dl className="grid min-w-0 gap-2.5">
           <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-2">
             <dt className="tapjob-supporting">Pay</dt>
-            <dd className="break-words">{opening.paySummary}</dd>
+            <dd className="[overflow-wrap:anywhere]">{opening.paySummary}</dd>
           </div>
           <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-2">
             <dt className="tapjob-supporting">Where</dt>
-            <dd className="break-words">{opening.location}</dd>
+            <dd className="[overflow-wrap:anywhere]">{opening.location}</dd>
           </div>
           <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-2">
             <dt className="tapjob-supporting">Hours</dt>
-            <dd className="break-words">{opening.schedule}</dd>
+            <dd className="[overflow-wrap:anywhere]">{opening.schedule}</dd>
           </div>
           <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-2">
             <dt className="tapjob-supporting">Why it fits</dt>
-            <dd className="break-words">{opening.fitSummary}</dd>
+            <dd className="[overflow-wrap:anywhere]">{opening.fitSummary}</dd>
           </div>
         </dl>
       </Panel>
@@ -313,9 +313,9 @@ export function CopyPromptBox({
   readonly onCopy: (text: string) => void;
 }) {
   return (
-    <Inset className="grid gap-2.5">
+    <Inset className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2.5">
       <span className="text-[0.75rem] font-semibold text-muted-foreground">{label}</span>
-      <blockquote className="m-0 break-words font-semibold text-foreground">
+      <blockquote className="m-0 min-w-0 [overflow-wrap:anywhere] font-semibold text-foreground">
         &ldquo;{text}&rdquo;
       </blockquote>
       <div>

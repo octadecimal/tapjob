@@ -205,7 +205,7 @@ export function OpeningsWorkspace({ filter, selectedRecordId }: OpeningsWorkspac
   const hasDetailFocus = selectedRecordId !== undefined;
 
   return (
-    <div className="grid gap-4">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
       <nav
         aria-label="Openings sections"
         className={`flex-wrap items-center gap-3 text-[0.875rem] font-semibold ${
@@ -232,10 +232,10 @@ export function OpeningsWorkspace({ filter, selectedRecordId }: OpeningsWorkspac
         </Link>
       </nav>
 
-      <div className="grid gap-8 xl:grid-cols-[minmax(20rem,26rem)_minmax(0,1fr)] xl:items-start">
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-8 xl:grid-cols-[minmax(20rem,26rem)_minmax(0,1fr)] xl:items-start">
         <section
           aria-label="Openings list"
-          className={`grid content-start gap-4 ${hasDetailFocus ? 'hidden xl:grid' : 'grid'}`}
+          className={`grid min-w-0 content-start gap-4 ${hasDetailFocus ? 'hidden xl:grid' : 'grid'}`}
         >
           <header className="grid gap-1">
             {hasDetailFocus ? (

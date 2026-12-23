@@ -1,12 +1,14 @@
-import type {
-  ControlledCatalogPosting,
-  FreshnessStatus,
-  MatchingProfileSnapshot,
-  OpeningRuleCheck,
-  OpeningWorkplaceType,
+import {
+  openingRuleCheckSchema,
+  type ControlledCatalogPosting,
+  type FreshnessStatus,
+  type MatchingProfileSnapshot,
+  type OpeningRuleCheck,
+  type OpeningWorkplaceType,
 } from '@tapjob/shared';
 
 export type OpeningEligibility = 'ready' | 'check_first' | 'mismatch';
+export type RoleMatchSource = 'desired' | 'inferred' | 'none';
 
 export interface OpeningEvaluationResult {
   readonly freshness: FreshnessStatus;
@@ -26,44 +28,65 @@ const WORKPLACE_LABELS: Record<OpeningWorkplaceType, string> = {
   remote: 'Work from home',
 };
 
+const MAX_RULE_LABEL_LENGTH = 120;
+
+export function clampRuleLabel(ruleText: string): string {
+  const trimmed = ruleText.trim();
+  if (trimmed.length <= MAX_RULE_LABEL_LENGTH) {
+    return trimmed;
+  }
+  return `${trimmed.slice(0, MAX_RULE_LABEL_LENGTH - 3).trimEnd()}...`;
+}
+
 function formatDollars(amount: number): string {
   return Number.isInteger(amount) ? `$${String(amount)}` : `$${amount.toFixed(2)}`;
 }
 
-function parseMinimumHourlyPay(ruleText: string): number | null {
-  const normalized = ruleText.trim().toLowerCase();
-  const hasPayIntent =
-    /(at least|min(?:imum)?|>=|or more|starting at|pay|hour|\/hr|per hour|\$)/i.test(normalized);
-  if (!hasPayIntent) {
-    return null;
+/**
+ * Matches ONLY whole-string simple minimum hourly pay rules.
+ * Compound rules, unrelated dollar amounts, annual salaries, and daily/weekly rates
+ * deliberately return null so they remain unrecognized (check_first).
+ */
+export function parseMinimumHourlyPay(ruleText: string): number | null {
+  const normalized = ruleText.trim().replace(/\s+/g, ' ').toLowerCase();
+
+  const patterns: readonly RegExp[] = [
+    /^(?:at least|min(?:imum)?(?: pay(?: of)?)?|>=|pay(?: of)?(?: at least| >=)?)\s*\$\s*(\d+(?:\.\d{1,2})?)\s*(?:(?:an|per) hour|\/\s*h(?:ou)?r|hr)(?: minimum)?\.?$/,
+    /^\$\s*(\d+(?:\.\d{1,2})?)\s*(?:(?:an|per) hour|\/\s*h(?:ou)?r|hr)\s*(?:minimum|min|or more|\+)\.?$/,
+  ];
+
+  for (const pattern of patterns) {
+    const match = pattern.exec(normalized);
+    if (match?.[1] !== undefined) {
+      const parsed = Number(match[1]);
+      if (Number.isFinite(parsed) && parsed > 0 && parsed <= 1000) {
+        return parsed;
+      }
+    }
   }
-  const match = /\$\s*(\d+(?:\.\d{1,2})?)(?:\s*(?:an|per|\/)\s*h(?:ou)?r|\s*hr|\b)/i.exec(
-    normalized,
-  );
-  if (match?.[1] === undefined) {
-    return null;
-  }
-  const parsed = Number(match[1]);
-  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 1000) {
-    return null;
-  }
-  return parsed;
+
+  return null;
 }
 
-function isNoOvernightRule(ruleText: string): boolean {
-  const normalized = ruleText.trim().toLowerCase();
+/**
+ * Matches ONLY explicit whole-string no-overnight / no-night-shift / no-graveyard rules.
+ * Rules like "Day shifts only" also exclude evening/swing shifts and stay unrecognized (check_first).
+ */
+export function isNoOvernightRule(ruleText: string): boolean {
+  const normalized = ruleText.trim().replace(/\s+/g, ' ').toLowerCase();
+  return /^no (?:overnight|night|graveyard)(?: shifts?)?\.?$/.test(normalized);
+}
+
+export function isNoSundaysRule(ruleText: string): boolean {
+  const normalized = ruleText.trim().replace(/\s+/g, ' ').toLowerCase();
   return (
-    /^no\s+(?:overnight|night|graveyard)(?:\s+shifts?)?\.?$/.test(normalized) ||
-    /^(?:day|daytime)\s+shifts?\s+only\.?$/.test(normalized)
+    /^no sundays?(?: shifts?)?\.?$/.test(normalized) ||
+    /^(?:sundays? off|off (?:on )?sundays?)\.?$/.test(normalized)
   );
 }
 
-function isNoSundaysRule(ruleText: string): boolean {
-  const normalized = ruleText.trim().toLowerCase();
-  return (
-    /^no\s+sundays?(?:\s+shifts?)?\.?$/.test(normalized) ||
-    /^(?:sundays?\s+off|off\s+(?:on\s+)?sundays?)\.?$/.test(normalized)
-  );
+function buildValidatedRuleCheck(candidate: OpeningRuleCheck): OpeningRuleCheck {
+  return openingRuleCheckSchema.parse(candidate);
 }
 
 function evaluateMustHaveRule(
@@ -75,7 +98,7 @@ function evaluateMustHaveRule(
   if (minPay !== null) {
     const { hourlyPayMin, hourlyPayMax } = posting.facts;
     if (hourlyPayMin === null && hourlyPayMax === null) {
-      return {
+      return buildValidatedRuleCheck({
         ruleText,
         ruleKind: 'min_hourly_pay',
         label: 'Pay',
@@ -83,14 +106,14 @@ function evaluateMustHaveRule(
         detail: `The posting doesn't list pay. You asked for at least ${formatDollars(minPay)} an hour.`,
         evidenceSource: posting.source,
         checkedAt: checkedAtIso,
-      };
+      });
     }
 
     const effectiveMax = hourlyPayMax ?? hourlyPayMin ?? 0;
     const effectiveMin = hourlyPayMin ?? hourlyPayMax ?? 0;
 
     if (effectiveMax < minPay) {
-      return {
+      return buildValidatedRuleCheck({
         ruleText,
         ruleKind: 'min_hourly_pay',
         label: 'Pay',
@@ -98,11 +121,11 @@ function evaluateMustHaveRule(
         detail: `${posting.paySummary} is below your ${formatDollars(minPay)} an hour must-have.`,
         evidenceSource: posting.source,
         checkedAt: checkedAtIso,
-      };
+      });
     }
 
     if (effectiveMin < minPay) {
-      return {
+      return buildValidatedRuleCheck({
         ruleText,
         ruleKind: 'min_hourly_pay',
         label: 'Pay',
@@ -110,10 +133,10 @@ function evaluateMustHaveRule(
         detail: `${posting.paySummary} starts below ${formatDollars(minPay)} an hour. Confirm pay before applying.`,
         evidenceSource: posting.source,
         checkedAt: checkedAtIso,
-      };
+      });
     }
 
-    return {
+    return buildValidatedRuleCheck({
       ruleText,
       ruleKind: 'min_hourly_pay',
       label: 'Pay',
@@ -121,89 +144,89 @@ function evaluateMustHaveRule(
       detail: `${posting.paySummary}. You asked for at least ${formatDollars(minPay)}.`,
       evidenceSource: posting.source,
       checkedAt: checkedAtIso,
-    };
+    });
   }
 
   if (isNoOvernightRule(ruleText)) {
     const overnight = posting.facts.overnightShifts;
     if (overnight === null) {
-      return {
+      return buildValidatedRuleCheck({
         ruleText,
         ruleKind: 'no_overnight_shifts',
-        label: ruleText,
+        label: 'No overnight shifts',
         verdict: 'missing_evidence',
         detail: "The posting doesn't confirm shift hours. Check before applying.",
         evidenceSource: posting.source,
         checkedAt: checkedAtIso,
-      };
+      });
     }
     if (overnight) {
-      return {
+      return buildValidatedRuleCheck({
         ruleText,
         ruleKind: 'no_overnight_shifts',
-        label: ruleText,
+        label: 'No overnight shifts',
         verdict: 'mismatch',
         detail: `The posting includes overnight shifts (${posting.facts.schedule}).`,
         evidenceSource: posting.source,
         checkedAt: checkedAtIso,
-      };
+      });
     }
-    return {
+    return buildValidatedRuleCheck({
       ruleText,
       ruleKind: 'no_overnight_shifts',
-      label: ruleText,
+      label: 'No overnight shifts',
       verdict: 'confirmed',
-      detail: `Daytime schedule (${posting.facts.schedule}).`,
+      detail: `No overnight shifts (${posting.facts.schedule}).`,
       evidenceSource: posting.source,
       checkedAt: checkedAtIso,
-    };
+    });
   }
 
   if (isNoSundaysRule(ruleText)) {
     const sundays = posting.facts.sundayShifts;
     if (sundays === null) {
-      return {
+      return buildValidatedRuleCheck({
         ruleText,
         ruleKind: 'no_sundays',
-        label: ruleText,
+        label: 'No Sundays',
         verdict: 'missing_evidence',
         detail: "The posting doesn't say which days. Ask before you apply, or check the posting.",
         evidenceSource: posting.source,
         checkedAt: checkedAtIso,
-      };
+      });
     }
     if (sundays) {
-      return {
+      return buildValidatedRuleCheck({
         ruleText,
         ruleKind: 'no_sundays',
-        label: ruleText,
+        label: 'No Sundays',
         verdict: 'mismatch',
         detail: 'The posting requires Sunday shifts.',
         evidenceSource: posting.source,
         checkedAt: checkedAtIso,
-      };
+      });
     }
-    return {
+    return buildValidatedRuleCheck({
       ruleText,
       ruleKind: 'no_sundays',
-      label: ruleText,
+      label: 'No Sundays',
       verdict: 'confirmed',
       detail: 'No Sunday shifts required.',
       evidenceSource: posting.source,
       checkedAt: checkedAtIso,
-    };
+    });
   }
 
-  return {
+  return buildValidatedRuleCheck({
     ruleText,
     ruleKind: 'unrecognized',
-    label: ruleText,
+    label: clampRuleLabel(ruleText),
     verdict: 'unrecognized_rule',
     detail:
       "Tapjob can't verify this free-text must-have automatically from structured posting facts. Check the posting yourself before applying.",
     evidenceSource: posting.source,
     checkedAt: checkedAtIso,
-  };
+  });
 }
 
 function evaluateProfileConstraints(
@@ -216,49 +239,57 @@ function evaluateProfileConstraints(
   if (profile.workplaceTypes.length > 0) {
     const allowedLabels = profile.workplaceTypes.map((t) => WORKPLACE_LABELS[t]).join(', ');
     if (posting.facts.workplaceType === null) {
-      checks.push({
-        ruleText: `Workplace: ${allowedLabels}`,
-        ruleKind: 'workplace_type',
-        label: 'Workplace',
-        verdict: 'missing_evidence',
-        detail: "The posting doesn't confirm whether work is in person, hybrid, or remote.",
-        evidenceSource: posting.source,
-        checkedAt: checkedAtIso,
-      });
+      checks.push(
+        buildValidatedRuleCheck({
+          ruleText: `Workplace: ${allowedLabels}`,
+          ruleKind: 'workplace_type',
+          label: 'Workplace',
+          verdict: 'missing_evidence',
+          detail: "The posting doesn't confirm whether work is in person, hybrid, or remote.",
+          evidenceSource: posting.source,
+          checkedAt: checkedAtIso,
+        }),
+      );
     } else if (!profile.workplaceTypes.includes(posting.facts.workplaceType)) {
-      checks.push({
-        ruleText: `Workplace: ${allowedLabels}`,
-        ruleKind: 'workplace_type',
-        label: 'Workplace',
-        verdict: 'mismatch',
-        detail: `The posting is ${WORKPLACE_LABELS[posting.facts.workplaceType].toLowerCase()}, outside your workplace preference (${allowedLabels}).`,
-        evidenceSource: posting.source,
-        checkedAt: checkedAtIso,
-      });
+      checks.push(
+        buildValidatedRuleCheck({
+          ruleText: `Workplace: ${allowedLabels}`,
+          ruleKind: 'workplace_type',
+          label: 'Workplace',
+          verdict: 'mismatch',
+          detail: `The posting is ${WORKPLACE_LABELS[posting.facts.workplaceType].toLowerCase()}, outside your workplace preference (${allowedLabels}).`,
+          evidenceSource: posting.source,
+          checkedAt: checkedAtIso,
+        }),
+      );
     }
   }
 
   if (profile.relocation === 'no') {
     if (posting.facts.relocationRequired === true) {
-      checks.push({
-        ruleText: 'No relocation',
-        ruleKind: 'location_relocation',
-        label: 'Location',
-        verdict: 'mismatch',
-        detail: `Requires relocation to ${posting.location}. You chose not to relocate.`,
-        evidenceSource: posting.source,
-        checkedAt: checkedAtIso,
-      });
+      checks.push(
+        buildValidatedRuleCheck({
+          ruleText: 'No relocation',
+          ruleKind: 'location_relocation',
+          label: 'Location',
+          verdict: 'mismatch',
+          detail: `Requires relocation to ${posting.location}. You chose not to relocate.`,
+          evidenceSource: posting.source,
+          checkedAt: checkedAtIso,
+        }),
+      );
     } else if (posting.facts.relocationRequired === null) {
-      checks.push({
-        ruleText: 'No relocation',
-        ruleKind: 'location_relocation',
-        label: 'Location',
-        verdict: 'missing_evidence',
-        detail: "The posting doesn't confirm whether relocation is required.",
-        evidenceSource: posting.source,
-        checkedAt: checkedAtIso,
-      });
+      checks.push(
+        buildValidatedRuleCheck({
+          ruleText: 'No relocation',
+          ruleKind: 'location_relocation',
+          label: 'Location',
+          verdict: 'missing_evidence',
+          detail: "The posting doesn't confirm whether relocation is required.",
+          evidenceSource: posting.source,
+          checkedAt: checkedAtIso,
+        }),
+      );
     }
   }
 
@@ -269,30 +300,35 @@ export function buildFitReasons(
   posting: ControlledCatalogPosting,
   profile: MatchingProfileSnapshot,
   effectiveRoles: readonly string[],
+  roleSource: RoleMatchSource = profile.desiredRoles.length > 0 ? 'desired' : 'none',
 ): { readonly fitSummary: string; readonly fitReasons: readonly string[] } {
   const reasons: string[] = [];
   const lowerTitle = posting.title.toLowerCase();
   const lowerTags = posting.roleTags.map((t) => t.toLowerCase());
 
-  const matchedRoles = effectiveRoles.filter((role) => {
-    const token = role.trim().toLowerCase();
-    if (token.length === 0) {
-      return false;
-    }
-    return (
-      lowerTitle.includes(token) ||
-      lowerTags.some((tag) => tag.includes(token) || token.includes(tag))
-    );
-  });
+  if (roleSource !== 'none' && effectiveRoles.length > 0) {
+    const matchedRoles = effectiveRoles.filter((role) => {
+      const token = role.trim().toLowerCase();
+      if (token.length === 0) {
+        return false;
+      }
+      return (
+        lowerTitle.includes(token) ||
+        lowerTags.some((tag) => tag.includes(token) || token.includes(tag))
+      );
+    });
 
-  if (matchedRoles.length > 0) {
-    const primaryMatch = matchedRoles[0] ?? posting.title;
-    if (profile.desiredRoles.length > 0) {
-      reasons.push(`Matches "${primaryMatch}" from your preferred roles.`);
-    } else {
-      reasons.push(`Matches "${primaryMatch}" inferred from your work experience.`);
+    if (matchedRoles.length > 0) {
+      const primaryMatch = matchedRoles[0] ?? posting.title;
+      if (roleSource === 'desired') {
+        reasons.push(`Matches "${primaryMatch}" from your preferred roles.`);
+      } else {
+        reasons.push(`Matches "${primaryMatch}" inferred by ChatGPT from your experience.`);
+      }
     }
-  } else if (profile.workExperience.trim().length > 0) {
+  }
+
+  if (reasons.length === 0 && profile.workExperience.trim().length > 0) {
     reasons.push('Close to the work history in your profile.');
   }
 
@@ -355,6 +391,7 @@ export function evaluateOpeningAgainstProfile(
   effectiveRoles: readonly string[],
   now: Date,
   maxFreshnessWindowMs: number,
+  roleSource: RoleMatchSource = profile.desiredRoles.length > 0 ? 'desired' : 'none',
 ): OpeningEvaluationResult {
   const checkedAtIso = now.toISOString();
   const verifiedMs = Date.parse(posting.lastVerifiedAt);
@@ -393,7 +430,7 @@ export function evaluateOpeningAgainstProfile(
     }
   }
 
-  const { fitSummary, fitReasons } = buildFitReasons(posting, profile, effectiveRoles);
+  const { fitSummary, fitReasons } = buildFitReasons(posting, profile, effectiveRoles, roleSource);
 
   let eligibility: OpeningEligibility;
   if (mismatchReasons.length > 0) {
