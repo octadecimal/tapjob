@@ -888,7 +888,7 @@ export class McpOAuthService implements McpPublicInterface, OnModuleInit, OnModu
         clientId: DEFAULT_CHATGPT_CLIENT.clientId,
         authMethod: 'oauth2_pkce_s256',
         clientSecretRequired: false,
-        recommendedScopes: [...MCP_DEFAULT_SCOPES],
+        recommendedScopes: [...MCP_DEFAULT_SCOPES, 'tapjob:records:write'],
         registeredRedirectUris: [...this.chatgptRedirectUris],
         externalCompatibilityNote: EXTERNAL_COMPATIBILITY_NOTE,
       },

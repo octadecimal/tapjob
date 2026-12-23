@@ -12,6 +12,7 @@ import { McpModule, type McpModuleOptions } from './mcp/index.js';
 import { OpeningsModule } from './openings/index.js';
 import { ProfileModule } from './profile/index.js';
 import { RecordsModule } from './records/index.js';
+import { TrackingModule } from './tracking/index.js';
 
 export interface AppModuleOptions {
   readonly dbPath?: string;
@@ -46,6 +47,7 @@ export class AppModule {
         ProfileModule,
         OpeningsModule,
         McpModule.forRoot(options?.mcp),
+        TrackingModule,
       ],
     };
   }
