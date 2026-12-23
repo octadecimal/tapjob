@@ -5,7 +5,7 @@
  * Feature styles must use these role tokens rather than literal colors.
  */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --background: #F6F3FF;
   --card: #FFFFFF;
   --muted: #ECE8F9;
@@ -22,27 +22,6 @@
   --destructive: #C2334D;
   --ring: #5B3FD6;
   --shadow-floating: 0 8px 28px rgb(27 21 51 / 0.14);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --background: #1B1533;
-    --card: #251E42;
-    --muted: #2E2650;
-    --foreground: #F6F3FF;
-    --muted-foreground: #A9A3BD;
-    --primary: #8B6CFF;
-    --primary-foreground: #1B1533;
-    --link: #B3A1FF;
-    --border: #322A52;
-    --border-strong: #7A7296;
-    --success: #5FD083;
-    --go: #2E9E4F;
-    --warning: #F2C063;
-    --destructive: #FF8096;
-    --ring: #B3A1FF;
-    --shadow-floating: 0 8px 28px rgb(0 0 0 / 0.45);
-  }
 }
 
 :root[data-theme="dark"] {
@@ -63,10 +42,6 @@
   --destructive: #FF8096;
   --ring: #B3A1FF;
   --shadow-floating: 0 8px 28px rgb(0 0 0 / 0.45);
-}
-
-:root[data-theme="light"] {
-  color-scheme: light;
 }
 
 @theme inline {
@@ -159,15 +134,6 @@
   display: none;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .tapjob-brand-light {
-    display: none;
-  }
-  :root:not([data-theme="light"]) .tapjob-brand-dark {
-    display: block;
-  }
-}
-
 :root[data-theme="dark"] .tapjob-brand-light {
   display: none;
 }
@@ -210,6 +176,10 @@
 }
 
 .tapjob-nav-brand {
+  display: none;
+}
+
+.tapjob-nav-theme {
   display: none;
 }
 
@@ -396,8 +366,8 @@
 
   .tapjob-nav {
     position: sticky;
-    top: 0;
     inset: auto;
+    top: 0;
     height: 100dvh;
     flex-direction: column;
     gap: 4px;
@@ -409,6 +379,13 @@
   .tapjob-nav-brand {
     display: block;
     padding: 4px 12px 20px;
+  }
+
+  .tapjob-nav-theme {
+    display: block;
+    margin-top: auto;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
   }
 
   .tapjob-nav-link {

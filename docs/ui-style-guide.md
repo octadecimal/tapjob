@@ -57,8 +57,8 @@ Use tokens by role. Do not write literal colors in feature styles.
   3.7:1, below the 4.5:1 that body text needs. Ink on Violet is 4.7:1.
 - Violet text on a light surface uses `link`, not `primary`. Violet on Paper
   is 3.4:1.
-- Follow the device's light or dark setting. Do not branch on the mode in a
-  feature style; use the tokens.
+- Default to light mode and let the person switch between light and dark mode.
+  Do not branch on the mode in a feature style; use the tokens.
 - Never show status with color alone. Pair it with a word or an icon.
 - The pairs in the table were calculated to meet 4.5:1 for text and 3:1 for
   control boundaries. They have not been checked on a device. Check again

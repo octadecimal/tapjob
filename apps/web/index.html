@@ -3,7 +3,18 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="color-scheme" content="light dark" />
+    <meta name="color-scheme" content="light" />
+    <script>
+      (function () {
+        try {
+          // Key matches THEME_STORAGE_KEY in src/state/theme-store.ts
+          var theme = localStorage.getItem('tapjob.theme') === 'dark' ? 'dark' : 'light';
+          document.documentElement.setAttribute('data-theme', theme);
+          var meta = document.querySelector('meta[name="color-scheme"]');
+          if (meta) meta.setAttribute('content', theme);
+        } catch {}
+      })();
+    </script>
     <title>Tapjob</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   </head>

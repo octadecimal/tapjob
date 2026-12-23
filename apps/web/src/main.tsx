@@ -3,6 +3,9 @@ import { RouterProvider } from '@tanstack/react-router';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { router } from './router';
+import { initializeTheme } from './state/theme-store';
+
+initializeTheme();
 
 const rootElement = document.getElementById('root');
 if (rootElement === null) {

@@ -59,7 +59,9 @@ test.describe('Tapjob runnable foundation smoke', () => {
 
     const colors = await page.evaluate(() => {
       const bodyBg = getComputedStyle(document.body).backgroundColor;
-      const btn = document.querySelector('button');
+      const btn = Array.from(document.querySelectorAll('button')).find((el) =>
+        el.textContent.includes('Check connection again'),
+      );
       const btnStyle = btn ? getComputedStyle(btn) : null;
       return {
         bodyBg,
@@ -71,10 +73,41 @@ test.describe('Tapjob runnable foundation smoke', () => {
     expect(colors.btnBg).toBe('rgb(139, 108, 255)');
     expect(colors.btnColor).toBe('rgb(27, 21, 51)');
 
-    // Dark theme canvas follows prefers-color-scheme: dark
+    // Page defaults to light mode even when OS/browser prefers dark
     await page.emulateMedia({ colorScheme: 'dark' });
+    const defaultWithOsDarkBg = await page.evaluate(
+      () => getComputedStyle(document.body).backgroundColor,
+    );
+    expect(defaultWithOsDarkBg).toBe('rgb(246, 243, 255)');
+
+    // Toggle to dark mode and verify persistence across reload
+    const themeToggle = page.getByTestId('theme-toggle');
+    await expect(themeToggle).toHaveAttribute('aria-label', 'Switch to dark mode');
+    await themeToggle.click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(themeToggle).toHaveAttribute('aria-label', 'Switch to light mode');
     const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     expect(darkBg).toBe('rgb(27, 21, 51)');
+
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    const persistedDarkBg = await page.evaluate(
+      () => getComputedStyle(document.body).backgroundColor,
+    );
+    expect(persistedDarkBg).toBe('rgb(27, 21, 51)');
+
+    // Toggle back to light mode and verify persistence across reload
+    await page.getByTestId('theme-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    const lightAgainBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    expect(lightAgainBg).toBe('rgb(246, 243, 255)');
+
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    const persistedLightBg = await page.evaluate(
+      () => getComputedStyle(document.body).backgroundColor,
+    );
+    expect(persistedLightBg).toBe('rgb(246, 243, 255)');
 
     // Recheck button hits same-origin /api/health and displays confirmation toast
     const recheckPromise = page.waitForResponse(

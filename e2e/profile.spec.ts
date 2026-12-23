@@ -311,21 +311,40 @@ test.describe('Editable profile wizard and original PDF (real WebSessionGuard + 
       await expect(page).toHaveURL(/\/profile$/);
       await expect(page.getByTestId('profile-summary-resume')).toHaveText('Not added yet');
 
+      // Verify Profile Appearance selector switches light and dark modes with zero overflow
+      const lightOption = page.getByTestId('theme-option-light');
+      const darkOption = page.getByTestId('theme-option-dark');
+      await expect(lightOption).toHaveAttribute('aria-pressed', 'true');
+      await expect(darkOption).toHaveAttribute('aria-pressed', 'false');
+      await darkOption.click();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+      await expect(darkOption).toHaveAttribute('aria-pressed', 'true');
+      expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(
+        'rgb(27, 21, 51)',
+      );
+      await assertNoHorizontalOverflow(page);
+      await lightOption.click();
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+      expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(
+        'rgb(246, 243, 255)',
+      );
+
       // Sign out directly from Profile -> clears cached profile state and blocks /profile & /api/profile
       await page.getByRole('button', { name: 'Sign out' }).click();
       await expect(page).toHaveURL(/\/signin$/);
       await expect(page.getByRole('heading', { level: 1, name: 'Welcome back' })).toBeVisible();
+      // Check dark theme toggle on sign-in screen renders cleanly without unexpected console/page errors
+      await page.getByTestId('theme-toggle').click();
+      const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+      expect(darkBg).toBe('rgb(27, 21, 51)');
+      await page.getByTestId('theme-toggle').click();
+
       const postSignOutApi = await page.request.get('/api/profile');
       expect(postSignOutApi.status()).toBe(401);
       await page.goto('/profile');
       await expect(
         page.getByRole('heading', { level: 1, name: 'Sign In Required' }),
       ).toBeVisible();
-
-      // Check dark theme renders cleanly without unexpected console/page errors
-      await page.emulateMedia({ colorScheme: 'dark' });
-      const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-      expect(darkBg).toBe('rgb(27, 21, 51)');
 
       const unexpectedConsoleErrors = consoleErrors.filter(
         (msg) => !msg.includes('status of 503'),
