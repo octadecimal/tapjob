@@ -534,6 +534,112 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
       `);
     },
   },
+  {
+    version: 8,
+    name: '008_form_attempts',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE form_attempts (
+          id TEXT PRIMARY KEY,
+          participant_id TEXT NOT NULL,
+          record_id TEXT NOT NULL,
+          snapshot_id TEXT NOT NULL,
+          snapshot_version INTEGER NOT NULL CHECK (snapshot_version >= 1),
+          posting_id TEXT NOT NULL,
+          posting_version TEXT NOT NULL,
+          posting_revision INTEGER NOT NULL CHECK (posting_revision >= 1),
+          destination_url TEXT NOT NULL,
+          attempt_ref TEXT UNIQUE,
+          receipt_id TEXT UNIQUE,
+          status TEXT NOT NULL CHECK (
+            status IN (
+              'preparing',
+              'awaiting_submission',
+              'paused',
+              'review_ready',
+              'completed_simulated',
+              'cancelled',
+              'superseded',
+              'expired',
+              'invalidated'
+            )
+          ),
+          pause_reason TEXT,
+          pause_message TEXT,
+          missing_question_prompt TEXT,
+          pdf_transfer_mode TEXT NOT NULL CHECK (
+            pdf_transfer_mode IN (
+              'restricted_original_transfer',
+              'manual_chat_attachment',
+              'unavailable'
+            )
+          ),
+          pinned_profile_revision INTEGER NOT NULL CHECK (pinned_profile_revision >= 1),
+          pinned_resume_id TEXT,
+          pinned_resume_sha256 TEXT,
+          pinned_resume_byte_length INTEGER CHECK (
+            pinned_resume_byte_length IS NULL OR pinned_resume_byte_length > 0
+          ),
+          pinned_resume_filename TEXT,
+          pinned_answer_revisions_json TEXT NOT NULL DEFAULT '{}',
+          used_one_off_fields_json TEXT NOT NULL DEFAULT '[]',
+          review_content_hash TEXT,
+          fields_matched INTEGER CHECK (fields_matched IS NULL OR fields_matched IN (0, 1)),
+          mismatched_fields_json TEXT NOT NULL DEFAULT '[]',
+          pdf_bytes_matched INTEGER CHECK (pdf_bytes_matched IS NULL OR pdf_bytes_matched IN (0, 1)),
+          pdf_filename_matched INTEGER CHECK (pdf_filename_matched IS NULL OR pdf_filename_matched IN (0, 1)),
+          received_pdf_sha256 TEXT,
+          received_pdf_byte_length INTEGER CHECK (
+            received_pdf_byte_length IS NULL OR received_pdf_byte_length > 0
+          ),
+          supersedes_attempt_id TEXT,
+          expires_at TEXT,
+          verified_at TEXT,
+          completed_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY (record_id) REFERENCES application_records(id) ON DELETE RESTRICT,
+          FOREIGN KEY (snapshot_id) REFERENCES ready_set_snapshots(id) ON DELETE RESTRICT,
+          FOREIGN KEY (supersedes_attempt_id) REFERENCES form_attempts(id) ON DELETE RESTRICT
+        );
+
+        CREATE INDEX idx_form_attempts_owner_record
+          ON form_attempts(participant_id, record_id, created_at DESC);
+
+        CREATE INDEX idx_form_attempts_owner_status
+          ON form_attempts(participant_id, status, updated_at DESC);
+
+        CREATE UNIQUE INDEX idx_form_attempts_one_active_per_record
+          ON form_attempts(participant_id, record_id)
+          WHERE status IN ('preparing', 'awaiting_submission', 'paused', 'review_ready');
+
+        CREATE TABLE form_attempt_idempotency (
+          participant_id TEXT NOT NULL,
+          operation_key TEXT NOT NULL,
+          operation_kind TEXT NOT NULL CHECK (
+            operation_kind IN (
+              'start',
+              'submit_verify',
+              'pause',
+              'resume',
+              'restart',
+              'cancel',
+              'complete_simulation'
+            )
+          ),
+          payload_hash TEXT NOT NULL,
+          attempt_id TEXT NOT NULL,
+          record_id TEXT NOT NULL,
+          response_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (participant_id, operation_key)
+        );
+
+        CREATE INDEX idx_form_attempt_idempotency_owner_record
+          ON form_attempt_idempotency(participant_id, record_id);
+      `);
+    },
+  },
 ] as const;
 
 function validateMigrationDefinitions(migrations: readonly SqliteMigration[]): void {

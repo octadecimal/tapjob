@@ -6,6 +6,7 @@ import {
   type SyntheticFixtureOptions,
 } from './dashboard/index.js';
 import { DatabaseModule } from './database/index.js';
+import { FormsModule, type FormsModuleOptions } from './forms/index.js';
 import { HealthModule } from './health/index.js';
 import { IdentityModule, type IdentityModuleOptions } from './identity/index.js';
 import { McpModule, type McpModuleOptions } from './mcp/index.js';
@@ -20,6 +21,7 @@ export interface AppModuleOptions {
   readonly syntheticFixture?: SyntheticFixtureOptions;
   readonly answerHandler?: NeedsYouAnswerHandler | null;
   readonly mcp?: McpModuleOptions;
+  readonly forms?: FormsModuleOptions;
 }
 
 @Module({})
@@ -48,6 +50,7 @@ export class AppModule {
         OpeningsModule,
         McpModule.forRoot(options?.mcp),
         TrackingModule,
+        FormsModule.forRoot(options?.forms),
       ],
     };
   }

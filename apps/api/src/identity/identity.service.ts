@@ -599,6 +599,12 @@ export class IdentityService implements IdentityPublicInterface, OnModuleInit {
     return this.store.getActiveAccountByParticipantId(participantId);
   }
 
+  public getActiveAccountContactByParticipantId(
+    participantId: ParticipantId,
+  ): { readonly email: string; readonly displayName: string } | null {
+    return this.store.getActiveAccountContactByParticipantId(participantId);
+  }
+
   public registerAccountDisabledHook(hook: AccountDisabledInTxHook): () => void {
     return this.store.registerAccountDisabledHook(hook);
   }
