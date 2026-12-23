@@ -5,6 +5,10 @@ import { prepareE2eDatabase } from './e2e/disposable-db';
 const port = Number(process.env.PLAYWRIGHT_PORT ?? '4173');
 const baseURL = `http://127.0.0.1:${String(port)}`;
 const preparedDb = prepareE2eDatabase();
+const appDir = process.env.E2E_APP_DIR ? resolve(process.env.E2E_APP_DIR) : undefined;
+const apiCwd = appDir ? resolve(appDir, 'api') : undefined;
+const apiCommand = appDir ? 'node dist/main.js' : 'node apps/api/dist/main.js';
+const webDistDir = appDir ? resolve(appDir, 'web/dist') : resolve('apps/web/dist');
 
 export default defineConfig({
   testDir: './e2e',
@@ -35,7 +39,8 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: 'node apps/api/dist/main.js',
+    command: apiCommand,
+    ...(apiCwd !== undefined ? { cwd: apiCwd } : {}),
     url: `${baseURL}/api/health`,
     reuseExistingServer: false,
     timeout: 30_000,
@@ -43,7 +48,7 @@ export default defineConfig({
       HOST: '127.0.0.1',
       PORT: String(port),
       TAPJOB_DB_PATH: preparedDb.dbPath,
-      TAPJOB_WEB_DIST_DIR: resolve('apps/web/dist'),
+      TAPJOB_WEB_DIST_DIR: webDistDir,
       TAPJOB_AUTH_PROVIDER: 'fake',
       TAPJOB_ALLOW_FAKE_AUTH: 'true',
       TAPJOB_OPERATOR_GOOGLE_SUB: 'fake-sub-operator-dana',
