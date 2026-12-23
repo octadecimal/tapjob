@@ -234,49 +234,19 @@ Rules:
 
 ### Slice 9: Fill and explicitly simulate one form
 
-- **Status:** in progress
+- **Status:** merged in #13
 - **Depends on:** Slice 2, Slice 5, Slice 6, Slice 7, Slice 8
 - **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
+Added the controlled form-attempt lifecycle (`apps/api/src/forms`, SQLite migration v8, `packages/shared/src/forms.ts`), owner-scoped profile/openings/answer/form MCP tools on Slice 6's authenticated endpoint, and the signed-in web review and explicit simulation workflow (`/applications/$recordId/review`). Verified locally with migration, API/MCP SDK, controlled synthetic receiver, and phone/desktop Playwright tests; no external employer, ChatGPT, or live submission behavior is established.
 
-Mockup: [Paused form and ChatGPT handoff](mockups/iteration-1/9.html#attention)
+Rules:
 
-**Outcome** One reviewed opening can reach a verified simulated completion
-using the participant's current information (Decisions 12–14, 25, 26).
-
-**Changes for members** Review can continue in ChatGPT. A blocked step
-shows what is missing. Completion is explicitly labeled as a simulation.
-
-Own the form attempt and handoff. Register the profile, search, review,
-answer and form handlers on Slice 6's authenticated endpoint. Use Slice 3's
-session for the web review. Replace fixture readers with the owner's saved
-profile and answers. Recheck the selected posting and hard rules against
-the receiver immediately before releasing data. Restrict any PDF transfer
-to the owner's selected original and current attempt. Stop on an unexpected
-destination, question, stale input or unavailable browser.
-
-Offer a copyable prompt. If no PDF is saved or restricted transfer cannot
-be verified, ask for the original fixture as a direct chat attachment.
-Pause if it is unavailable. On interruption, let the participant resume
-a valid review. After expiry or a known failure, explicitly restart only
-after invalidating the old reference and rechecking the posting. Keep an
-unknown outcome paused until inspected.
-
-Check the receiver's fields and byte result directly against expected inputs.
-Show the exact review in the signed-in web session. Require a separate
-“Complete simulation” action there bound to the attempt and content.
-Invalidate approval on change. No MCP tool can supply consent. Compare
-one-off answers in memory. Clear the server and receiver copies on completion,
-deletion, cancellation or expiry. Retain only match results and references
-in the record, including replay data.
-
-**Verify** Read and write via a scoped grant. Deny missing grants, wrong
-owners, stale PDF access and tool-based approval. Test refusal, changed
-posting, mismatch, unavailable upload, forged receipt, double action, lost
-response and restart after expiry. Reject the old reference after restart.
-Check both stores and logs for opted-out or deleted values. No action
-contacts an employer.
+- SQLite migration v8 (`008_form_attempts`) owns `form_attempts` (with one active attempt per record via `idx_form_attempts_one_active_per_record`) and metadata-only `form_attempt_idempotency`; raw one-off opt-out answers and raw PDF bytes never enter SQLite, replay rows, events, MCP outputs, or logs, and volatile one-off buffers plus receiver copies are purged on completion, cancellation, deletion, restart, or expiry.
+- Form handoffs talk only to the configured loopback-authenticated controlled synthetic receiver (`@tapjob/receiver`, `redirect: 'error'`), re-checking the reviewed snapshot, live posting revision/destination, hard rules, active account, current guidance, and fresh scoped grant after every `await` before committing or releasing data; restart explicitly invalidates the previous attempt reference, and unknown outcomes stay paused until inspected.
+- Restricted PDF handoff serves only the owner's pinned original PDF for the current unexpired attempt without transforming bytes, enforces the receiver's 2 MiB limit, and directs the participant to attach the original fixture in chat (or pauses) when unavailable or unverified.
+- Explicit simulation completion (`POST /api/forms/attempts/:attemptId/complete-simulation`) is strictly web-session-only (`authSource === 'web_session'`, CSRF + same-origin), bound to `expectedRecordRevision` and `contentHash`, and invalidated on profile, answer, posting, or receipt drift; no MCP tool can supply consent or complete simulation.
+- Slice 9 registers its MCP tools additively alongside Slice 10's receipt tools, keeps `MCP_DEFAULT_SCOPES` read-only, preserves pre-lookup outage guidance across receipt tools, and appends `tapjob:forms:prepare` to manual-setup `recommendedScopes`.
 
 ### Slice 10: Track a synthetic receipt
 
