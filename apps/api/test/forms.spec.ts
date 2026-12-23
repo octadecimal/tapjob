@@ -7,6 +7,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import {
   FORM_RECEIVER_MAX_PDF_BYTES,
+  MCP_DEFAULT_SCOPES,
   parseFormAttemptId,
   parseOperationKey,
   parseParticipantId,
@@ -545,6 +546,19 @@ describe('Tapjob Slice 9: Controlled form attempt, MCP handoff, PDF release, and
       uploadResumeBytes: SYNTHETIC_RESUME_PDF_BYTES,
       uploadResumeFilename: SYNTHETIC_RESUME_FILENAME,
     });
+
+    const connectionRes = await renee.agent.get('/api/mcp/connection').expect(200);
+    expect(connectionRes.body).toMatchObject({
+      manualConfig: {
+        recommendedScopes: [
+          'tapjob:guidance:read',
+          'tapjob:account:read',
+          'tapjob:records:write',
+          'tapjob:forms:prepare',
+        ],
+      },
+    });
+    expect(MCP_DEFAULT_SCOPES).toEqual(['tapjob:guidance:read', 'tapjob:account:read']);
 
     const { accessToken } = await mintMcpAccessToken({
       app,

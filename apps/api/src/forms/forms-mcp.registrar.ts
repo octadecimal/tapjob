@@ -740,7 +740,7 @@ export class FormsMcpRegistrar implements OnModuleInit {
         name: 'tapjob_verify_form_receipt',
         title: 'Verify Controlled Form Receipt',
         description:
-          'Independently checks the controlled receiver’s exact fields and PDF byte digest against expected inputs and moves the application to web review. Never approves or completes simulation.',
+          'Independently checks the controlled receiver’s exact fields and PDF byte digest against expected inputs and moves the application to web review. Never approves or completes simulation. If Tapjob cannot be reached, tell the participant the verification is not yet saved in Tapjob and keep the receipt ID for explicit retry.',
         requiredScopes: formWriteScopes,
         requireCurrentGuidanceRead: true,
         inputShape: {

@@ -680,23 +680,7 @@ export function FormReviewPage({
                   · Hash {attempt.review.contentHash.slice(0, 12)}
                 </span>
               </div>
-            </Panel>
-
-            <div className="tapjob-actionbar">
-              <Button
-                type="button"
-                variant="primary"
-                className="lg:w-auto lg:min-w-[14rem] lg:justify-self-start"
-                pending={busyAction === 'complete'}
-                disabled={busyAction !== null || !attempt.canCompleteSimulation}
-                data-testid="complete-simulation-button"
-                onClick={() => {
-                  void handleCompleteSimulation(attempt);
-                }}
-              >
-                Complete simulation
-              </Button>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-2 pt-1">
                 <Button
                   type="button"
                   variant="outline"
@@ -722,6 +706,22 @@ export function FormReviewPage({
                   Cancel and return to Openings
                 </Button>
               </div>
+            </Panel>
+
+            <div className="tapjob-actionbar">
+              <Button
+                type="button"
+                variant="primary"
+                className="lg:w-auto lg:min-w-[14rem] lg:justify-self-start"
+                pending={busyAction === 'complete'}
+                disabled={busyAction !== null || !attempt.canCompleteSimulation}
+                data-testid="complete-simulation-button"
+                onClick={() => {
+                  void handleCompleteSimulation(attempt);
+                }}
+              >
+                Complete simulation
+              </Button>
             </div>
           </>
         ) : null}
