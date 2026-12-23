@@ -111,7 +111,7 @@ results. Keep all connected services out of CI.
 ### Slice 1: Runnable foundation
 
 - **Status:** in progress
-- **Merge:** after testing
+- **Merge:** on green
 
 Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
@@ -141,7 +141,7 @@ change, rejection of stale or conflicting writes and isolation by owner.
 
 - **Status:** in progress
 - **Depends on:** Slice 1
-- **Merge:** after testing
+- **Merge:** on green
 
 Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
@@ -167,7 +167,7 @@ review sends nothing and expired data cannot be read back.
 
 - **Status:** in progress
 - **Depends on:** Slice 1
-- **Merge:** after testing
+- **Merge:** on green
 
 Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
@@ -192,7 +192,7 @@ participant's search data.
 
 - **Status:** in progress
 - **Depends on:** Slice 1
-- **Merge:** after testing
+- **Merge:** on green
 
 Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
@@ -224,7 +224,7 @@ returns. Reject external redirects and check that no secrets survive.
 
 - **Status:** in progress
 - **Depends on:** Slice 1
-- **Merge:** after testing
+- **Merge:** on green
 
 Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
@@ -247,7 +247,7 @@ draft and permits explicit retry. Double taps cause one change.
 
 - **Status:** in progress
 - **Depends on:** Slice 3
-- **Merge:** after testing
+- **Merge:** on green
 
 Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
@@ -272,7 +272,7 @@ rules. Record actual client compatibility and renewal only in the approved trial
 
 - **Status:** in progress
 - **Depends on:** Slice 1
-- **Merge:** after testing
+- **Merge:** on green
 
 Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
@@ -308,7 +308,7 @@ override a failed check.
 
 - **Status:** in progress
 - **Depends on:** Slice 1
-- **Merge:** after testing
+- **Merge:** on green
 
 Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
@@ -331,7 +331,7 @@ fields. Leave the illustrated “Ask each time” switch as an optional proposal
 
 - **Status:** in progress
 - **Depends on:** Slice 2, Slice 5, Slice 6, Slice 7, Slice 8
-- **Merge:** after testing
+- **Merge:** on green
 
 Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
@@ -377,7 +377,7 @@ contacts an employer.
 
 - **Status:** in progress
 - **Depends on:** Slice 6
-- **Merge:** after testing
+- **Merge:** on green
 
 Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
@@ -405,7 +405,7 @@ Simulate downtime and a lost acknowledgement. Read back before retrying.
 
 - **Status:** in progress
 - **Depends on:** Slice 4, Slice 9, Slice 10
-- **Merge:** after testing
+- **Merge:** on green
 
 Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
 
