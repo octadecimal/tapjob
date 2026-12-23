@@ -74,7 +74,7 @@ export function useFocusPageHeading(): void {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
 
   useEffect(() => {
-    dismissToast();
+    dismissToast({ navigation: true });
     if (typeof document === 'undefined') {
       return;
     }

@@ -19,6 +19,11 @@ describe('navigation contracts and secret sanitization', () => {
     expect(sanitizeReturnPath('/applications/rec_abc123')).toBe('/applications/rec_abc123');
     expect(sanitizeReturnPath('/openings?filter=ready')).toBe('/openings?filter=ready');
     expect(sanitizeReturnPath('/profile')).toBe('/profile');
+    expect(sanitizeReturnPath('/start')).toBe('/start');
+    expect(sanitizeReturnPath('/start/location')).toBe('/start/location');
+    expect(sanitizeReturnPath('/start/roles?mode=edit')).toBe('/start/roles?mode=edit');
+    expect(sanitizeReturnPath('/start/roles?mode=invalid')).toBe('/start/roles');
+    expect(sanitizeReturnPath('/start/location?token=secret&next=/admin')).toBe('/start/location');
   });
 
   it('rejects external URLs, protocol-relative URLs, /signin, invite paths, and unsafe paths', () => {
@@ -32,6 +37,7 @@ describe('navigation contracts and secret sanitization', () => {
     expect(sanitizeReturnPath('/sign-in?returnTo=/home')).toBe('/');
     expect(sanitizeReturnPath('/invite/one-time-secret-token')).toBe('/');
     expect(sanitizeReturnPath('/invitations/one-time-secret-token')).toBe('/');
+    expect(sanitizeReturnPath('/start/unknown-step')).toBe('/');
     expect(sanitizeReturnPath('/unknown-external-path')).toBe('/');
     expect(sanitizeReturnPath(null)).toBe('/');
     expect(sanitizeReturnPath(undefined)).toBe('/');

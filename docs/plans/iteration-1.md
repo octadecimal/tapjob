@@ -170,26 +170,19 @@ Rules:
 
 ### Slice 5: Editable profile and original PDF
 
-- **Status:** in progress
+- **Status:** merged in #5
 - **Depends on:** Slice 1
 - **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
+Added shared profile contracts (`packages/shared/src/profile.ts`), canonical `/start` return-path sanitization (`packages/shared/src/navigation.ts`), SQLite migration `004_participant_profiles_and_resumes`, the `profile` NestJS module (`apps/api/src/profile`) protected by Slice 3's `WebSessionGuard`/CSRF with separate private PDF blob storage, pinned original PDF reads, and `no-store` caching, and `RequireAuth`-guarded TanStack Router profile screens (`apps/web/src/features/profile`) integrated inside Slice 4's authenticated `AppShell` on `/profile` (with account/operator/retry-sign-out controls) and focused wizard chrome on `/start/*`, with draft preservation, stale-retry/obsolete-skip invalidation, background CSRF token refresh without auto-writing, generation-guarded `401` cache clearing, and double-tap idempotency.
 
-Mockup: [Setup and Profile](mockups/iteration-1/5.html#start/name)
+Rules:
 
-**Outcome** Participants can resume setup and edit each saved step from
-Profile (Decisions 9, 10, 14).
-
-Own the profile service, wizard and private PDF storage. Cover name, résumé
-benefits, skipped upload, work history, optional roles, workplace choices,
-relocation and must-haves in the participant's words. Preserve the exact PDF.
-Provide a scoped profile reader for matching and form use. Test it against
-a fixture caller. Keep the PDF separate from ordinary profile reads.
-
-**Verify** Complete both paths, refresh mid-setup, edit and reopen. Reject
-invalid or oversized files and cross-user access. A failed save retains the
-draft and permits explicit retry. Double taps cause one change.
+- Only the `profile` module (`apps/api/src/profile`) writes `participant_profiles`, `participant_resume_metadata`, `participant_resume_blobs`, and `profile_operation_idempotency`; downstream slices (7 and 9) must use `ProfileService` (`readScopedProfile` and `readPinnedOriginalResumePdf`) rather than querying profile tables directly. `profile_operation_idempotency` retains metadata-only `ParticipantProfile` JSON responses for replay protection and must never store raw PDF bytes.
+- Keep private original PDF bytes in `participant_resume_blobs` separate from ordinary profile reads (`GET /api/profile` and `readScopedProfile` return metadata only and never raw bytes); `readPinnedOriginalResumePdf` enforces strict participant ownership (denying operators and other participants) and requires pinned `expectedResumeId` and `expectedSha256` with integrity re-verification. Slice 5 does not store or validate form attempts; Slice 9 must verify a current, unexpired, owner-bound attempt matching `(participantId, expectedResumeId, expectedSha256)` before calling `readPinnedOriginalResumePdf` to release bytes.
+- Profile routes require `WebSessionGuard` (verified HttpOnly session plus same-origin and `x-tapjob-csrf` verification on mutations) and emit `Cache-Control: no-store`; the client binds mutating requests to the identity store's active CSRF token, refreshes rotated CSRF tokens in the background without auto-writing or dropping drafts, invalidates stale sessions and clears cached profile data on `401` / sign-out / owner switch, and surfaces persistent `403` without retry.
+- Setup completion requires `firstName`, `location`, `workplaceModes`, and `relocation` plus explicit answer/skip decisions for `resume`/`experience`, `roles`, and `musts`; `readScopedProfile` reports truthful `roleInferenceMode` across explicit roles, written experience, résumé-only, both, or insufficient context.
+- Slice 4's `AppShell` hosts `/profile` (replacing the temporary placeholder while preserving operator/status links and inline retry sign-out), while `/start` and `/start/*` remain focused outside the tab bar under `RequireAuth` and canonical `/signin` `returnTo` sanitization.
 
 ### Slice 6: Private ChatGPT connection
 

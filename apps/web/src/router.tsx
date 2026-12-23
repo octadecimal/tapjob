@@ -8,12 +8,12 @@ import { AppShell } from './components/shell/app-shell';
 import { Button } from './components/ui/button';
 import { Panel } from './components/ui/panel';
 import { createIdentityRoutes, RequireAuth } from './features/identity';
+import { createProfileRoutes } from './features/profile';
 import { ApplicationsWorkspace } from './routes/applications-page';
 import { FoundationPage } from './routes/foundation-page';
 import { HomePage } from './routes/home-page';
 import { NeedsYouPage } from './routes/needs-you-page';
 import { OpeningsPage } from './routes/openings-page';
-import { ProfilePage } from './routes/profile-page';
 import { RootLayout } from './routes/root-layout';
 
 export const rootRoute = createRootRoute({
@@ -109,18 +109,6 @@ export const openingsRoute = createRoute({
   },
 });
 
-export const profileRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/profile',
-  component: function ProfileRouteComponent() {
-    return (
-      <RequireAuth>
-        <ProfilePage />
-      </RequireAuth>
-    );
-  },
-});
-
 export const statusRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/status',
@@ -134,6 +122,7 @@ export const statusRoute = createRoute({
 });
 
 const identityRoutes = createIdentityRoutes(rootRoute);
+const profileRoutes = createProfileRoutes(rootRoute);
 
 const routeTree = rootRoute.addChildren([
   homeRoute,
@@ -141,9 +130,9 @@ const routeTree = rootRoute.addChildren([
   applicationsRoute,
   applicationDetailRoute,
   openingsRoute,
-  profileRoute,
   statusRoute,
   ...identityRoutes,
+  ...profileRoutes,
 ]);
 
 export const router = createRouter({

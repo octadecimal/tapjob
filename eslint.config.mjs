@@ -109,6 +109,7 @@ export default tseslint.config(
     ignores: [
       'apps/api/src/database/**/*.ts',
       'apps/api/src/records/**/*.ts',
+      'apps/api/src/profile/**/*.ts',
     ],
     rules: {
       'no-restricted-imports': [
