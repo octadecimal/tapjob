@@ -9,7 +9,7 @@ import { DATABASE_CONNECTION, type DatabaseConnection } from '../database/index.
 import {
   type DeleteResumePdfInput,
   type OriginalResumePdf,
-  type OriginalResumeReadScope,
+  type PinnedOriginalResumeReadScope,
   type ProfileMutationResult,
   type ProfilePublicInterface,
   type ProfileReadScope,
@@ -61,7 +61,7 @@ export class ProfileService implements ProfilePublicInterface {
     return this.store.readScopedProfile(scope);
   }
 
-  public readOriginalResumePdf(scope: OriginalResumeReadScope): OriginalResumePdf | null {
-    return this.store.readOriginalResumePdf(scope);
+  public readPinnedOriginalResumePdf(scope: PinnedOriginalResumeReadScope): OriginalResumePdf {
+    return this.store.readPinnedOriginalResumePdf(scope);
   }
 }

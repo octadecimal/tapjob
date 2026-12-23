@@ -1,6 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import { MAX_RESUME_PDF_BYTES, profileResponseSchema } from '@tapjob/shared';
+import {
+  MAX_RESUME_PDF_BYTES,
+  profileResponseSchema,
+  saveProfileStepInputSchema,
+  type NormalizedSaveProfileStepInput,
+} from '@tapjob/shared';
 
 function buildMinimalPdfBuffer(label: string): Buffer {
   const header = Buffer.from('%PDF-1.7\n%\xE2\xE3\xCF\xD3\n', 'latin1');
@@ -271,5 +276,145 @@ test.describe('Editable profile wizard and original PDF', () => {
       const reneeData = profileResponseSchema.parse(await reneeRes.json());
       expect(reneeData.profile.firstName).toBe('');
       expect(reneeData.profile.experienceSummary).toBe('');
+  });
+
+  test('never saves stale draft or obsolete skip on retry, blocks out-of-order completion, and surfaces 403 without retry', async ({
+    page,
+  }, testInfo) => {
+    const runId = `${testInfo.project.name.replace(/[^a-z0-9]/g, '')}-${randomBytes(4).toString('hex')}`;
+    const fixture = `renee:reg-${runId}`;
+    await page.setExtraHTTPHeaders({ 'x-tapjob-test-fixture': fixture });
+
+    // Direct/out-of-order jump to /start/musts must NOT mark setup complete
+    await page.goto('/start/musts');
+    await page.getByLabel('Your must-haves').fill('No Sundays');
+    await page.getByRole('button', { name: 'Finish setup' }).click();
+    await expect(page).toHaveURL(/\/start\/name$/);
+
+    const midProfile = profileResponseSchema.parse(
+      await (
+        await page.request.get('/api/profile', {
+          headers: { 'x-tapjob-test-fixture': fixture },
+        })
+      ).json(),
+    ).profile;
+    expect(midProfile.setupCompletedAt).toBeNull();
+    expect(midProfile.currentStep).toBe('name');
+    expect(midProfile.mustHaves).toEqual(['No Sundays']);
+
+    // Complete name and skip resume to reach roles
+    await page.getByLabel('First name').fill('Renee');
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page).toHaveURL(/\/start\/resume$/);
+    await page.getByRole('button', { name: 'Skip for now' }).click();
+    await expect(page).toHaveURL(/\/start\/roles$/);
+
+    // 1. Fail Skip -> edit input -> obsolete skip retry disappears and typed value saves
+    let rolesAttempts = 0;
+    const rolesPayloads: NormalizedSaveProfileStepInput[] = [];
+    await page.route('**/api/profile/steps/roles', async (route) => {
+      rolesAttempts += 1;
+      const body = saveProfileStepInputSchema.parse(route.request().postDataJSON());
+      rolesPayloads.push(body);
+      if (rolesAttempts === 1) {
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({ code: 'UNKNOWN_ERROR', message: 'Temporary outage' }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.getByRole('button', { name: 'Skip for now' }).click();
+    await expect(page.getByRole('alert')).toBeVisible();
+    await page.getByLabel('Jobs you’d like').fill('Receiving clerk');
+    // Editing clears the obsolete skip error banner
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page).toHaveURL(/\/start\/location$/);
+    expect(rolesPayloads).toHaveLength(2);
+    const firstRoles = rolesPayloads[0];
+    const secondRoles = rolesPayloads[1];
+    expect(firstRoles?.step).toBe('roles');
+    expect(secondRoles?.step).toBe('roles');
+    if (firstRoles?.step === 'roles' && secondRoles?.step === 'roles') {
+      expect(firstRoles.skipped).toBe(true);
+      expect(secondRoles.desiredRoles).toBe('Receiving clerk');
+      expect(secondRoles.skipped).toBe(false);
+      expect(secondRoles.operationKey).not.toBe(firstRoles.operationKey);
+    }
+
+    // 2. On location: fail submit of draft A -> edit to draft B -> click Try again -> sends draft B with new opKey
+    let locAttempts = 0;
+    const locPayloads: NormalizedSaveProfileStepInput[] = [];
+    await page.route('**/api/profile/steps/location', async (route) => {
+      locAttempts += 1;
+      const body = saveProfileStepInputSchema.parse(route.request().postDataJSON());
+      locPayloads.push(body);
+      if (locAttempts === 1 || locAttempts === 2) {
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({ code: 'UNKNOWN_ERROR', message: 'Temporary outage' }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.getByLabel('City or ZIP code').fill('Old City, WA');
+    await page.getByLabel('In person').check();
+    await page.getByLabel('No', { exact: true }).check();
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByRole('alert')).toBeVisible();
+
+    // Unchanged retry reuses exact same operationKey
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await expect(page.getByRole('alert')).toBeVisible();
+    const loc0 = locPayloads[0];
+    const loc1 = locPayloads[1];
+    expect(loc0?.step).toBe('location');
+    expect(loc1?.step).toBe('location');
+    if (loc0?.step === 'location' && loc1?.step === 'location') {
+      expect(loc1.location).toBe('Old City, WA');
+      expect(loc1.operationKey).toBe(loc0.operationKey);
+    }
+
+    // Edit draft to New City, WA -> click Try again -> sends New City, WA with brand-new operationKey!
+    await page.getByLabel('City or ZIP code').fill('Spokane, WA');
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await expect(page).toHaveURL(/\/profile$/);
+    const loc2 = locPayloads[2];
+    expect(loc2?.step).toBe('location');
+    if (loc1?.step === 'location' && loc2?.step === 'location') {
+      expect(loc2.location).toBe('Spokane, WA');
+      expect(loc2.operationKey).not.toBe(loc1.operationKey);
+    }
+    await expect(page.getByTestId('profile-summary-location')).toHaveText(
+      'Spokane, WA · In person · Not moving',
+    );
+
+    // 3. 403 FORBIDDEN on edit surfaces error accurately with NO retry button
+    await page.getByRole('link', { name: 'Edit Name' }).click();
+    await expect(page).toHaveURL(/\/start\/name\?mode=edit$/);
+    await page.route('**/api/profile/steps/name', async (route) => {
+      await route.fulfill({
+        status: 403,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          code: 'FORBIDDEN',
+          message: 'CSRF token missing or invalid for this session.',
+        }),
+      });
+    });
+    await page.getByLabel('First name').fill('Renee Updated');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByRole('alert')).toContainText(
+      'CSRF token missing or invalid for this session.',
+    );
+    await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+    await expect(page.getByLabel('First name')).toHaveValue('Renee Updated');
   });
 });

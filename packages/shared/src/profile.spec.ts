@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  deriveRoleInferenceMode,
+  getNextMissingSetupStep,
+  isProfileSetupComplete,
   MAX_RESUME_PDF_BYTES,
   parseMustHavesText,
   participantProfileSchema,
@@ -145,5 +148,73 @@ describe('shared profile contracts', () => {
         uploadedAt: '2026-12-22T20:00:00.000Z',
       }),
     ).toThrow();
+  });
+
+  it('derives truthful roleInferenceMode and required setup completion steps', () => {
+    expect(
+      deriveRoleInferenceMode({
+        desiredRoles: 'Cashier',
+        experienceSummary: '',
+        hasResume: false,
+      }),
+    ).toBe('explicit_roles');
+    expect(
+      deriveRoleInferenceMode({
+        desiredRoles: '',
+        experienceSummary: 'Stocked shelves for 3 years.',
+        hasResume: false,
+      }),
+    ).toBe('infer_from_experience');
+    expect(
+      deriveRoleInferenceMode({
+        desiredRoles: '',
+        experienceSummary: '',
+        hasResume: true,
+      }),
+    ).toBe('infer_from_resume');
+    expect(
+      deriveRoleInferenceMode({
+        desiredRoles: '',
+        experienceSummary: 'Stocked shelves for 3 years.',
+        hasResume: true,
+      }),
+    ).toBe('infer_from_resume_and_experience');
+    expect(
+      deriveRoleInferenceMode({
+        desiredRoles: '',
+        experienceSummary: '',
+        hasResume: false,
+      }),
+    ).toBe('insufficient_profile_context');
+
+    // Out-of-order musts without name/location is NOT complete
+    expect(
+      getNextMissingSetupStep({
+        firstName: '',
+        experienceSummary: '',
+        desiredRoles: '',
+        location: '',
+        workplaceModes: [],
+        relocation: null,
+        mustHaves: ['No Sundays'],
+        resume: null,
+        completedSteps: ['musts'],
+      }),
+    ).toBe('name');
+
+    // Required name + location plus explicitly skipped optional steps IS complete
+    const completeWithSkips = {
+      firstName: 'Renee',
+      experienceSummary: '',
+      desiredRoles: '',
+      location: 'Spokane, WA',
+      workplaceModes: ['in_person'] as const,
+      relocation: 'no' as const,
+      mustHaves: [],
+      resume: null,
+      completedSteps: ['name', 'resume', 'roles', 'location', 'musts'] as const,
+    };
+    expect(getNextMissingSetupStep({ ...completeWithSkips, workplaceModes: ['in_person'], completedSteps: ['name', 'resume', 'roles', 'location', 'musts'] })).toBe('complete');
+    expect(isProfileSetupComplete({ ...completeWithSkips, workplaceModes: ['in_person'], completedSteps: ['name', 'resume', 'roles', 'location', 'musts'] })).toBe(true);
   });
 });

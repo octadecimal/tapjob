@@ -1,10 +1,13 @@
 export {
+  configureProfileRequestAuth,
   createOperationKey,
   deleteResumePdf,
   fetchProfile,
   ProfileApiError,
+  resolveResumeUploadContentType,
   saveProfileStep,
   uploadResumePdf,
+  type ProfileRequestAuthProvider,
 } from './api/profile-api';
 export { ProfilePage } from './components/profile-page';
 export { ProfileStartRedirect } from './components/profile-start-redirect';

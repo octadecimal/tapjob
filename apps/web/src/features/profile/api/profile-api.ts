@@ -3,12 +3,36 @@ import {
   operationKeySchema,
   profileMutationResponseSchema,
   profileResponseSchema,
+  validateResumeFileName,
   type OperationKey,
   type ProfileErrorCode,
   type ProfileMutationResponse,
   type ProfileResponse,
   type SaveProfileStepInput,
 } from '@tapjob/shared';
+
+export type ProfileRequestAuthProvider = (
+  method: 'GET' | 'PUT' | 'POST' | 'DELETE',
+) => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
+
+let configuredAuthProvider: ProfileRequestAuthProvider | null = null;
+
+/**
+ * Injectable client seam for Slice 3/4 session and CSRF headers.
+ * Leaves normal requests with `credentials: 'same-origin'` and no default token forgery.
+ */
+export function configureProfileRequestAuth(provider: ProfileRequestAuthProvider | null): void {
+  configuredAuthProvider = provider;
+}
+
+async function resolveAuthHeaders(
+  method: 'GET' | 'PUT' | 'POST' | 'DELETE',
+): Promise<Readonly<Record<string, string>>> {
+  if (configuredAuthProvider === null) {
+    return {};
+  }
+  return await configuredAuthProvider(method);
+}
 
 export class ProfileApiError extends Error {
   public readonly code: ProfileErrorCode | 'NETWORK_ERROR' | 'UNKNOWN_ERROR';
@@ -42,8 +66,17 @@ export function createOperationKey(prefix: string): OperationKey {
   return operationKeySchema.parse(`${prefix}_${randomPart}`);
 }
 
+export function resolveResumeUploadContentType(file: Pick<File, 'name' | 'type'>): string {
+  const trimmedType = file.type.trim();
+  if (trimmedType.length > 0) {
+    return trimmedType;
+  }
+  return validateResumeFileName(file.name).ok ? 'application/pdf' : 'application/octet-stream';
+}
+
 async function parseErrorResponse(response: Response): Promise<ProfileApiError> {
   const status = response.status;
+  // 401/403/4xx client & permission errors are never automatically retryable.
   const retryable = status >= 500 || status === 408 || status === 429;
   try {
     const raw: unknown = await response.json();
@@ -69,6 +102,15 @@ async function parseErrorResponse(response: Response): Promise<ProfileApiError> 
       retryable: false,
     });
   }
+  if (status === 403) {
+    return new ProfileApiError({
+      code: 'FORBIDDEN',
+      status,
+      message:
+        'You do not have permission to make this change, or your session check failed. Refresh the page and sign in again.',
+      retryable: false,
+    });
+  }
   if (status === 413) {
     return new ProfileApiError({
       code: 'PDF_TOO_LARGE',
@@ -82,7 +124,7 @@ async function parseErrorResponse(response: Response): Promise<ProfileApiError> 
     code: 'UNKNOWN_ERROR',
     status,
     message: 'Something went wrong while saving. Your text is still here — try again.',
-    retryable: true,
+    retryable,
   });
 }
 
@@ -92,23 +134,32 @@ async function performFetch(
   fetchImpl: typeof fetch,
 ): Promise<Response> {
   try {
-    return await fetchImpl(input, init);
+    return await fetchImpl(input, {
+      credentials: 'same-origin',
+      ...init,
+    });
   } catch {
     throw new ProfileApiError({
       code: 'NETWORK_ERROR',
       status: 0,
-      message: 'Could not reach Tapjob. Your changes are still here — check your connection and try again.',
+      message:
+        'Could not reach Tapjob. Your changes are still here — check your connection and try again.',
       retryable: true,
     });
   }
 }
 
 export async function fetchProfile(fetchImpl: typeof fetch = fetch): Promise<ProfileResponse> {
+  const authHeaders = await resolveAuthHeaders('GET');
   const response = await performFetch(
     '/api/profile',
     {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+      headers: {
+        ...authHeaders,
+        Accept: 'application/json',
+      },
     },
     fetchImpl,
   );
@@ -125,11 +176,13 @@ export async function saveProfileStep(
   input: SaveProfileStepInput,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ProfileMutationResponse> {
+  const authHeaders = await resolveAuthHeaders('PUT');
   const response = await performFetch(
     `/api/profile/steps/${encodeURIComponent(input.step)}`,
     {
       method: 'PUT',
       headers: {
+        ...authHeaders,
         Accept: 'application/json',
         'Content-Type': 'application/json',
       },
@@ -155,9 +208,11 @@ export async function uploadResumePdf(
   },
   fetchImpl: typeof fetch = fetch,
 ): Promise<ProfileMutationResponse> {
+  const authHeaders = await resolveAuthHeaders('POST');
   const headers: Record<string, string> = {
+    ...authHeaders,
     Accept: 'application/json',
-    'Content-Type': input.file.type || 'application/octet-stream',
+    'Content-Type': resolveResumeUploadContentType(input.file),
     'X-Tapjob-Filename': encodeURIComponent(input.file.name),
     'X-Tapjob-Operation-Key': input.operationKey,
     'X-Tapjob-Mode': input.mode ?? 'setup',
@@ -191,7 +246,9 @@ export async function deleteResumePdf(
   },
   fetchImpl: typeof fetch = fetch,
 ): Promise<ProfileMutationResponse> {
+  const authHeaders = await resolveAuthHeaders('DELETE');
   const headers: Record<string, string> = {
+    ...authHeaders,
     Accept: 'application/json',
     'X-Tapjob-Operation-Key': input.operationKey,
   };

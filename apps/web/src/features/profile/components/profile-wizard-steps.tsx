@@ -1,4 +1,4 @@
-import { Link, useNavigate } from '@tanstack/react-router';
+import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import {
   formatByteSize,
   MAX_RESUME_PDF_BYTES,
@@ -11,6 +11,7 @@ import {
   type OperationKey,
   type ParticipantProfile,
   type ProfileAccountSummary,
+  type ProfileCurrentStep,
   type ProfileWizardStep,
   type RelocationPreference,
   type SaveProfileStepInput,
@@ -25,7 +26,6 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useSearch } from '@tanstack/react-router';
 import { Button } from '../../../components/ui/button';
 import { Inset, Panel } from '../../../components/ui/panel';
 import { showToast } from '../../../state/ui-store';
@@ -46,6 +46,13 @@ const TEXTAREA_CLASSES =
   'w-full min-h-[7rem] resize-y rounded-[12px] border-[1.5px] border-border-strong bg-card px-3 py-3 text-[1rem] leading-[1.4] font-normal text-foreground';
 const PICK_LABEL_CLASSES =
   'tapjob-interactive inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full border-[1.5px] border-border-strong bg-card px-3.5 text-[0.875rem] font-semibold text-foreground has-[input:checked]:border-link has-[input:checked]:shadow-[inset_0_0_0_1px_var(--link)] has-[input:focus-visible]:outline-[3px] has-[input:focus-visible]:outline-ring has-[input:focus-visible]:outline-offset-2';
+
+type FailedActionKind = 'submit' | 'skip' | 'keep' | 'upload' | 'delete';
+
+interface FailedOperationRecord {
+  readonly fingerprint: string;
+  readonly operationKey: OperationKey;
+}
 
 function getPreviousSetupRoute(step: ProfileWizardStep): ProfilePath {
   switch (step) {
@@ -80,7 +87,32 @@ function getNextSetupRoute(step: ProfileWizardStep): ProfilePath {
   }
 }
 
-function InlineFieldError({ id, message }: { readonly id: string; readonly message: string | undefined }) {
+function resolveCurrentStepPath(step: ProfileCurrentStep): ProfilePath {
+  switch (step) {
+    case 'name':
+      return PROFILE_PATHS.startName;
+    case 'resume':
+      return PROFILE_PATHS.startResume;
+    case 'experience':
+      return PROFILE_PATHS.startExperience;
+    case 'roles':
+      return PROFILE_PATHS.startRoles;
+    case 'location':
+      return PROFILE_PATHS.startLocation;
+    case 'musts':
+      return PROFILE_PATHS.startMusts;
+    case 'complete':
+      return PROFILE_PATHS.profile;
+  }
+}
+
+function InlineFieldError({
+  id,
+  message,
+}: {
+  readonly id: string;
+  readonly message: string | undefined;
+}) {
   if (message === undefined) {
     return null;
   }
@@ -232,62 +264,70 @@ function LoadedWizardStep({
   const [pending, setPending] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Readonly<Record<string, string>>>({});
   const [saveError, setSaveError] = useState<ProfileApiError | null>(null);
+  const [failedActionKind, setFailedActionKind] = useState<FailedActionKind | null>(null);
   const [pendingUploadFile, setPendingUploadFile] = useState<File | null>(null);
   const [confirmRemoveResume, setConfirmRemoveResume] = useState(false);
 
-  type RetryDescriptor =
-    | {
-        readonly kind: 'step';
-        readonly actionKind: string;
-        readonly buildPayload: (opKey: OperationKey) => SaveProfileStepInput;
-      }
-    | { readonly kind: 'upload'; readonly file: File }
-    | { readonly kind: 'delete' };
-
-  // Guard against double-taps and preserve the same operationKey when retrying an unchanged draft.
+  // Guard against double-taps and reuse an operationKey ONLY if the exact action + payload are unchanged.
   const inFlightRef = useRef(false);
-  const pendingOpKeyRef = useRef<OperationKey | null>(null);
-  const pendingActionKindRef = useRef<string | null>(null);
-  const lastRetryRef = useRef<RetryDescriptor | null>(null);
+  const failedOpRef = useRef<FailedOperationRecord | null>(null);
 
   useEffect(() => {
     headingRef.current?.focus({ preventScroll: true });
   }, [step]);
 
-  const invalidatePendingOpKey = useCallback(() => {
-    pendingOpKeyRef.current = null;
-    pendingActionKindRef.current = null;
+  const markDraftEdited = useCallback(() => {
+    // Editing invalidates any prior operationKey and drops obsolete skip retries so
+    // retries never submit a stale draft or an obsolete skip.
+    failedOpRef.current = null;
+    setFailedActionKind((prev) => {
+      if (prev === 'skip') {
+        setSaveError(null);
+        return null;
+      }
+      return prev;
+    });
   }, []);
 
-  const getOrCreateOpKey = useCallback((actionKind: string): OperationKey => {
-    if (pendingOpKeyRef.current !== null && pendingActionKindRef.current === actionKind) {
-      return pendingOpKeyRef.current;
+  const resolveOperationKey = useCallback((prefix: string, fingerprint: string): OperationKey => {
+    const existing = failedOpRef.current;
+    if (existing?.fingerprint === fingerprint) {
+      return existing.operationKey;
     }
-    const created = createOperationKey(`op_${actionKind}`);
-    pendingOpKeyRef.current = created;
-    pendingActionKindRef.current = actionKind;
-    return created;
+    return createOperationKey(prefix);
   }, []);
 
   const navigateAfterSave = useCallback(
-    async (savedStep: ProfileWizardStep) => {
+    async (savedStep: ProfileWizardStep, updatedProfile: ParticipantProfile) => {
       if (mode === 'edit') {
         showToast('Saved.');
         await navigate({ to: PROFILE_PATHS.profile });
         return;
       }
 
-      const nextPath = getNextSetupRoute(savedStep);
-      if (nextPath === PROFILE_PATHS.profile) {
+      if (updatedProfile.currentStep === 'complete') {
         showToast('Profile saved.');
+        await navigate({ to: PROFILE_PATHS.profile });
+        return;
       }
-      await navigate({ to: nextPath });
+
+      if (savedStep === 'musts') {
+        showToast('Must-haves saved. Finish the remaining setup steps.');
+        await navigate({ to: resolveCurrentStepPath(updatedProfile.currentStep) });
+        return;
+      }
+
+      await navigate({ to: getNextSetupRoute(savedStep) });
     },
     [mode, navigate],
   );
 
-  const runStepMutation = useCallback(
-    async (actionKind: string, buildPayload: (opKey: OperationKey) => SaveProfileStepInput) => {
+  const executeStepMutation = useCallback(
+    async (
+      actionKind: 'submit' | 'skip' | 'keep',
+      fingerprint: string,
+      buildPayload: (operationKey: OperationKey) => SaveProfileStepInput,
+    ) => {
       if (inFlightRef.current) {
         return;
       }
@@ -296,27 +336,39 @@ function LoadedWizardStep({
       setSaveError(null);
       setFieldErrors({});
 
-      const opKey = getOrCreateOpKey(actionKind);
-      lastRetryRef.current = { kind: 'step', actionKind, buildPayload };
+      const operationKey = resolveOperationKey(`op_${step}_${actionKind}`, fingerprint);
 
       try {
-        const result = await saveProfileStep(buildPayload(opKey));
+        const result = await saveProfileStep(buildPayload(operationKey));
         onSaved({ profile: result.profile, account: result.account });
-        invalidatePendingOpKey();
-        await navigateAfterSave(step);
+        failedOpRef.current = null;
+        setFailedActionKind(null);
+        await navigateAfterSave(step, result.profile);
       } catch (error: unknown) {
         if (error instanceof ProfileApiError) {
           if (error.fieldErrors !== undefined && Object.keys(error.fieldErrors).length > 0) {
+            failedOpRef.current = null;
+            setFailedActionKind(null);
             setFieldErrors(error.fieldErrors);
           } else {
+            if (error.retryable) {
+              failedOpRef.current = { fingerprint, operationKey };
+              setFailedActionKind(actionKind);
+            } else {
+              failedOpRef.current = null;
+              setFailedActionKind(null);
+            }
             setSaveError(error);
           }
         } else {
+          failedOpRef.current = { fingerprint, operationKey };
+          setFailedActionKind(actionKind);
           setSaveError(
             new ProfileApiError({
               code: 'UNKNOWN_ERROR',
               status: 0,
-              message: 'Something went wrong while saving. Your changes are still here — try again.',
+              message:
+                'Something went wrong while saving. Your changes are still here — try again.',
               retryable: true,
             }),
           );
@@ -326,189 +378,24 @@ function LoadedWizardStep({
         setPending(false);
       }
     },
-    [getOrCreateOpKey, invalidatePendingOpKey, navigateAfterSave, onSaved, step],
+    [navigateAfterSave, onSaved, resolveOperationKey, step],
   );
 
-  const runUploadMutation = useCallback(
-    async (file: File) => {
-      if (inFlightRef.current) {
-        return;
-      }
-
-      // Immediate client-side feedback before network transfer.
-      const nameCheck = validateResumeFileName(file.name);
-      if (!nameCheck.ok) {
-        setSaveError(
-          new ProfileApiError({
-            code: 'INVALID_PDF',
-            status: 400,
-            message: nameCheck.message,
-            retryable: false,
-          }),
-        );
-        return;
-      }
-      if (file.type !== '' && file.type.toLowerCase() !== 'application/pdf') {
-        setSaveError(
-          new ProfileApiError({
-            code: 'INVALID_PDF',
-            status: 400,
-            message: 'Choose a PDF file (.pdf). Other file types are not accepted.',
-            retryable: false,
-          }),
-        );
-        return;
-      }
-      if (file.size === 0) {
-        setSaveError(
-          new ProfileApiError({
-            code: 'INVALID_PDF',
-            status: 400,
-            message: 'This file is empty. Choose a valid PDF résumé.',
-            retryable: false,
-          }),
-        );
-        return;
-      }
-      if (file.size > MAX_RESUME_PDF_BYTES) {
-        setSaveError(
-          new ProfileApiError({
-            code: 'PDF_TOO_LARGE',
-            status: 413,
-            message: 'This PDF is too large. Choose a file that is 5 MB or smaller.',
-            retryable: false,
-          }),
-        );
-        return;
-      }
-
-      inFlightRef.current = true;
-      setPending(true);
-      setSaveError(null);
-      setPendingUploadFile(file);
-
-      const actionKind = `upload_${file.name.replace(/[^A-Za-z0-9]/g, '').slice(0, 12) || 'pdf'}`;
-      const opKey = getOrCreateOpKey(actionKind);
-      lastRetryRef.current = { kind: 'upload', file };
-
-      try {
-        const result = await uploadResumePdf({
-          file,
-          operationKey: opKey,
-          expectedRevision: profile.revision,
-          mode,
-        });
-        onSaved({ profile: result.profile, account: result.account });
-        invalidatePendingOpKey();
-        setPendingUploadFile(null);
-        showToast('Résumé saved.');
-        if (mode === 'edit') {
-          await navigate({ to: PROFILE_PATHS.profile });
-        } else {
-          await navigate({ to: PROFILE_PATHS.startRoles });
-        }
-      } catch (error: unknown) {
-        if (error instanceof ProfileApiError) {
-          setSaveError(error);
-        } else {
-          setSaveError(
-            new ProfileApiError({
-              code: 'UNKNOWN_ERROR',
-              status: 0,
-              message: 'Could not upload your résumé. Try again.',
-              retryable: true,
-            }),
-          );
-        }
-      } finally {
-        inFlightRef.current = false;
-        setPending(false);
-      }
-    },
-    [getOrCreateOpKey, invalidatePendingOpKey, mode, navigate, onSaved, profile.revision],
-  );
-
-  const runDeleteResumeMutation = useCallback(async () => {
-    if (inFlightRef.current) {
-      return;
-    }
-    inFlightRef.current = true;
-    setPending(true);
-    setSaveError(null);
-
-    const opKey = getOrCreateOpKey('delete_resume');
-    lastRetryRef.current = { kind: 'delete' };
-
-    try {
-      const result = await deleteResumePdf({
-        operationKey: opKey,
-        expectedRevision: profile.revision,
-      });
-      onSaved({ profile: result.profile, account: result.account });
-      invalidatePendingOpKey();
-      setConfirmRemoveResume(false);
-      showToast('Résumé removed.');
-      await navigate({ to: PROFILE_PATHS.profile });
-    } catch (error: unknown) {
-      if (error instanceof ProfileApiError) {
-        setSaveError(error);
-      } else {
-        setSaveError(
-          new ProfileApiError({
-            code: 'UNKNOWN_ERROR',
-            status: 0,
-            message: 'Could not remove your résumé. Try again.',
-            retryable: true,
-          }),
-        );
-      }
-    } finally {
-      inFlightRef.current = false;
-      setPending(false);
-    }
-  }, [getOrCreateOpKey, invalidatePendingOpKey, navigate, onSaved, profile.revision]);
-
-  const handleRetry = useCallback(() => {
-    const retry = lastRetryRef.current;
-    if (retry === null) {
-      return;
-    }
-    if (retry.kind === 'step') {
-      void runStepMutation(retry.actionKind, retry.buildPayload);
-    } else if (retry.kind === 'upload') {
-      void runUploadMutation(retry.file);
-    } else {
-      void runDeleteResumeMutation();
-    }
-  }, [runDeleteResumeMutation, runStepMutation, runUploadMutation]);
-
-  const handleReloadAfterConflict = useCallback(() => {
-    invalidatePendingOpKey();
-    setSaveError(null);
-    void onReload();
-  }, [invalidatePendingOpKey, onReload]);
-
-  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
-    const selected = event.target.files?.[0];
-    // Reset input value so selecting the same file again after fixing or retrying fires onChange.
-    event.target.value = '';
-    if (selected === undefined) {
-      return;
-    }
-    invalidatePendingOpKey();
-    void runUploadMutation(selected);
-  };
-
-  const handleSubmit = (event: SyntheticEvent<HTMLFormElement>) => {
-    event.preventDefault();
-
+  const submitCurrentFormDraft = useCallback(() => {
     if (step === 'name') {
       const trimmed = firstName.trim();
       if (trimmed.length === 0) {
         setFieldErrors({ firstName: 'Enter your first name.' });
         return;
       }
-      void runStepMutation('step_name', (operationKey) => ({
+      const fingerprint = JSON.stringify({
+        action: 'submit',
+        step: 'name',
+        firstName: trimmed,
+        expectedRevision: profile.revision,
+        mode,
+      });
+      void executeStepMutation('submit', fingerprint, (operationKey) => ({
         step: 'name',
         firstName: trimmed,
         operationKey,
@@ -524,7 +411,14 @@ function LoadedWizardStep({
         setFieldErrors({ experienceSummary: 'Tell us a little about your work.' });
         return;
       }
-      void runStepMutation('step_experience', (operationKey) => ({
+      const fingerprint = JSON.stringify({
+        action: 'submit',
+        step: 'experience',
+        experienceSummary: trimmed,
+        expectedRevision: profile.revision,
+        mode,
+      });
+      void executeStepMutation('submit', fingerprint, (operationKey) => ({
         step: 'experience',
         experienceSummary: trimmed,
         operationKey,
@@ -536,10 +430,19 @@ function LoadedWizardStep({
 
     if (step === 'roles') {
       const trimmed = desiredRoles.trim();
-      void runStepMutation('step_roles', (operationKey) => ({
+      const skipped = trimmed.length === 0;
+      const fingerprint = JSON.stringify({
+        action: 'submit',
         step: 'roles',
         desiredRoles: trimmed,
-        skipped: trimmed.length === 0,
+        skipped,
+        expectedRevision: profile.revision,
+        mode,
+      });
+      void executeStepMutation('submit', fingerprint, (operationKey) => ({
+        step: 'roles',
+        desiredRoles: trimmed,
+        skipped,
         operationKey,
         expectedRevision: profile.revision,
         mode,
@@ -564,10 +467,20 @@ function LoadedWizardStep({
         return;
       }
       const selectedRelocation = relocation;
-      void runStepMutation('step_location', (operationKey) => ({
+      const normalizedWorkplaces = [...workplaceModes];
+      const fingerprint = JSON.stringify({
+        action: 'submit',
         step: 'location',
         location: trimmedLocation,
-        workplaceModes,
+        workplaceModes: normalizedWorkplaces,
+        relocation: selectedRelocation,
+        expectedRevision: profile.revision,
+        mode,
+      });
+      void executeStepMutation('submit', fingerprint, (operationKey) => ({
+        step: 'location',
+        location: trimmedLocation,
+        workplaceModes: normalizedWorkplaces,
         relocation: selectedRelocation,
         operationKey,
         expectedRevision: profile.revision,
@@ -578,22 +491,346 @@ function LoadedWizardStep({
 
     if (step === 'musts') {
       const mustHaves = parseMustHavesText(mustHavesText);
-      void runStepMutation('step_musts', (operationKey) => ({
+      const skipped = mustHaves.length === 0;
+      const fingerprint = JSON.stringify({
+        action: 'submit',
         step: 'musts',
         mustHaves,
-        skipped: mustHaves.length === 0,
+        skipped,
+        expectedRevision: profile.revision,
+        mode,
+      });
+      void executeStepMutation('submit', fingerprint, (operationKey) => ({
+        step: 'musts',
+        mustHaves,
+        skipped,
         operationKey,
         expectedRevision: profile.revision,
         mode,
       }));
     }
+  }, [
+    desiredRoles,
+    executeStepMutation,
+    experienceSummary,
+    firstName,
+    location,
+    mode,
+    mustHavesText,
+    profile.revision,
+    relocation,
+    step,
+    workplaceModes,
+  ]);
+
+  const executeSkipAction = useCallback(() => {
+    if (step === 'resume') {
+      const fingerprint = JSON.stringify({
+        action: 'skip',
+        step: 'resume',
+        expectedRevision: profile.revision,
+        mode,
+      });
+      void executeStepMutation('skip', fingerprint, (operationKey) => ({
+        step: 'resume',
+        action: 'skip',
+        operationKey,
+        expectedRevision: profile.revision,
+        mode,
+      }));
+      return;
+    }
+
+    if (step === 'roles') {
+      const fingerprint = JSON.stringify({
+        action: 'skip',
+        step: 'roles',
+        desiredRoles: '',
+        skipped: true,
+        expectedRevision: profile.revision,
+        mode,
+      });
+      void executeStepMutation('skip', fingerprint, (operationKey) => ({
+        step: 'roles',
+        desiredRoles: '',
+        skipped: true,
+        operationKey,
+        expectedRevision: profile.revision,
+        mode,
+      }));
+      return;
+    }
+
+    if (step === 'musts') {
+      const fingerprint = JSON.stringify({
+        action: 'skip',
+        step: 'musts',
+        mustHaves: [],
+        skipped: true,
+        expectedRevision: profile.revision,
+        mode,
+      });
+      void executeStepMutation('skip', fingerprint, (operationKey) => ({
+        step: 'musts',
+        mustHaves: [],
+        skipped: true,
+        operationKey,
+        expectedRevision: profile.revision,
+        mode,
+      }));
+    }
+  }, [executeStepMutation, mode, profile.revision, step]);
+
+  const executeKeepResumeAction = useCallback(() => {
+    const fingerprint = JSON.stringify({
+      action: 'keep',
+      step: 'resume',
+      expectedRevision: profile.revision,
+      mode,
+    });
+    void executeStepMutation('keep', fingerprint, (operationKey) => ({
+      step: 'resume',
+      action: 'keep',
+      operationKey,
+      expectedRevision: profile.revision,
+      mode,
+    }));
+  }, [executeStepMutation, mode, profile.revision]);
+
+  const runUploadMutation = useCallback(
+    async (file: File) => {
+      if (inFlightRef.current) {
+        return;
+      }
+
+      const nameCheck = validateResumeFileName(file.name);
+      if (!nameCheck.ok) {
+        failedOpRef.current = null;
+        setFailedActionKind(null);
+        setSaveError(
+          new ProfileApiError({
+            code: 'INVALID_PDF',
+            status: 400,
+            message: nameCheck.message,
+            retryable: false,
+          }),
+        );
+        return;
+      }
+      if (file.type !== '' && file.type.toLowerCase() !== 'application/pdf') {
+        failedOpRef.current = null;
+        setFailedActionKind(null);
+        setSaveError(
+          new ProfileApiError({
+            code: 'INVALID_PDF',
+            status: 400,
+            message: 'Choose a PDF file (.pdf). Other file types are not accepted.',
+            retryable: false,
+          }),
+        );
+        return;
+      }
+      if (file.size === 0) {
+        failedOpRef.current = null;
+        setFailedActionKind(null);
+        setSaveError(
+          new ProfileApiError({
+            code: 'INVALID_PDF',
+            status: 400,
+            message: 'This file is empty. Choose a valid PDF résumé.',
+            retryable: false,
+          }),
+        );
+        return;
+      }
+      if (file.size > MAX_RESUME_PDF_BYTES) {
+        failedOpRef.current = null;
+        setFailedActionKind(null);
+        setSaveError(
+          new ProfileApiError({
+            code: 'PDF_TOO_LARGE',
+            status: 413,
+            message: 'This PDF is too large. Choose a file that is 5 MB or smaller.',
+            retryable: false,
+          }),
+        );
+        return;
+      }
+
+      inFlightRef.current = true;
+      setPending(true);
+      setSaveError(null);
+      setPendingUploadFile(file);
+
+      const fingerprint = JSON.stringify({
+        action: 'upload',
+        name: file.name,
+        size: file.size,
+        lastModified: file.lastModified,
+        expectedRevision: profile.revision,
+        mode,
+      });
+      const operationKey = resolveOperationKey('op_resume_upload', fingerprint);
+
+      try {
+        const result = await uploadResumePdf({
+          file,
+          operationKey,
+          expectedRevision: profile.revision,
+          mode,
+        });
+        onSaved({ profile: result.profile, account: result.account });
+        failedOpRef.current = null;
+        setFailedActionKind(null);
+        setPendingUploadFile(null);
+        showToast('Résumé saved.');
+        if (mode === 'edit' || result.profile.currentStep === 'complete') {
+          await navigate({ to: PROFILE_PATHS.profile });
+        } else {
+          await navigate({ to: PROFILE_PATHS.startRoles });
+        }
+      } catch (error: unknown) {
+        if (error instanceof ProfileApiError) {
+          if (error.retryable) {
+            failedOpRef.current = { fingerprint, operationKey };
+            setFailedActionKind('upload');
+          } else {
+            failedOpRef.current = null;
+            setFailedActionKind(null);
+          }
+          setSaveError(error);
+        } else {
+          failedOpRef.current = { fingerprint, operationKey };
+          setFailedActionKind('upload');
+          setSaveError(
+            new ProfileApiError({
+              code: 'UNKNOWN_ERROR',
+              status: 0,
+              message: 'Could not upload your résumé. Try again.',
+              retryable: true,
+            }),
+          );
+        }
+      } finally {
+        inFlightRef.current = false;
+        setPending(false);
+      }
+    },
+    [mode, navigate, onSaved, profile.revision, resolveOperationKey],
+  );
+
+  const runDeleteResumeMutation = useCallback(async () => {
+    if (inFlightRef.current) {
+      return;
+    }
+    inFlightRef.current = true;
+    setPending(true);
+    setSaveError(null);
+
+    const fingerprint = JSON.stringify({
+      action: 'delete',
+      expectedRevision: profile.revision,
+    });
+    const operationKey = resolveOperationKey('op_resume_delete', fingerprint);
+
+    try {
+      const result = await deleteResumePdf({
+        operationKey,
+        expectedRevision: profile.revision,
+      });
+      onSaved({ profile: result.profile, account: result.account });
+      failedOpRef.current = null;
+      setFailedActionKind(null);
+      setConfirmRemoveResume(false);
+      showToast('Résumé removed.');
+      await navigate({ to: PROFILE_PATHS.profile });
+    } catch (error: unknown) {
+      if (error instanceof ProfileApiError) {
+        if (error.retryable) {
+          failedOpRef.current = { fingerprint, operationKey };
+          setFailedActionKind('delete');
+        } else {
+          failedOpRef.current = null;
+          setFailedActionKind(null);
+        }
+        setSaveError(error);
+      } else {
+        failedOpRef.current = { fingerprint, operationKey };
+        setFailedActionKind('delete');
+        setSaveError(
+          new ProfileApiError({
+            code: 'UNKNOWN_ERROR',
+            status: 0,
+            message: 'Could not remove your résumé. Try again.',
+            retryable: true,
+          }),
+        );
+      }
+    } finally {
+      inFlightRef.current = false;
+      setPending(false);
+    }
+  }, [navigate, onSaved, profile.revision, resolveOperationKey]);
+
+  const handleRetry = useCallback(() => {
+    if (failedActionKind === 'submit') {
+      // Recomputes from current React state and allocates a new operationKey if edited.
+      submitCurrentFormDraft();
+      return;
+    }
+    if (failedActionKind === 'skip') {
+      executeSkipAction();
+      return;
+    }
+    if (failedActionKind === 'keep') {
+      executeKeepResumeAction();
+      return;
+    }
+    if (failedActionKind === 'upload' && pendingUploadFile !== null) {
+      void runUploadMutation(pendingUploadFile);
+      return;
+    }
+    if (failedActionKind === 'delete') {
+      void runDeleteResumeMutation();
+    }
+  }, [
+    executeKeepResumeAction,
+    executeSkipAction,
+    failedActionKind,
+    pendingUploadFile,
+    runDeleteResumeMutation,
+    runUploadMutation,
+    submitCurrentFormDraft,
+  ]);
+
+  const handleReloadAfterConflict = useCallback(() => {
+    failedOpRef.current = null;
+    setFailedActionKind(null);
+    setSaveError(null);
+    void onReload();
+  }, [onReload]);
+
+  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const selected = event.target.files?.[0];
+    event.target.value = '';
+    if (selected === undefined) {
+      return;
+    }
+    failedOpRef.current = null;
+    setFailedActionKind(null);
+    void runUploadMutation(selected);
+  };
+
+  const handleSubmit = (event: SyntheticEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    submitCurrentFormDraft();
   };
 
   const backTo: ProfilePath = mode === 'edit' ? PROFILE_PATHS.profile : getPreviousSetupRoute(step);
   const formId = `profile-step-form-${step}`;
 
   const toggleWorkplace = (value: WorkplaceMode) => {
-    invalidatePendingOpKey();
+    markDraftEdited();
     setFieldErrors((prev) => {
       if (prev.workplaceModes === undefined) {
         return prev;
@@ -631,15 +868,7 @@ function LoadedWizardStep({
                   type="button"
                   variant="primary"
                   pending={pending}
-                  onClick={() => {
-                    void runStepMutation('step_resume_keep', (operationKey) => ({
-                      step: 'resume',
-                      action: 'keep',
-                      operationKey,
-                      expectedRevision: profile.revision,
-                      mode,
-                    }));
-                  }}
+                  onClick={executeKeepResumeAction}
                 >
                   Continue
                 </Button>
@@ -680,13 +909,7 @@ function LoadedWizardStep({
                         void navigate({ to: PROFILE_PATHS.profile });
                         return;
                       }
-                      void runStepMutation('step_resume_skip', (operationKey) => ({
-                        step: 'resume',
-                        action: 'skip',
-                        operationKey,
-                        expectedRevision: profile.revision,
-                        mode,
-                      }));
+                      executeSkipAction();
                     }}
                   >
                     {mode === 'edit' ? 'Not now' : 'Skip for now'}
@@ -698,7 +921,11 @@ function LoadedWizardStep({
         }
       >
         <div className="grid gap-2">
-          <h1 ref={headingRef} tabIndex={-1} className="tapjob-page-title !outline-none focus:!outline-none focus-visible:!outline-none">
+          <h1
+            ref={headingRef}
+            tabIndex={-1}
+            className="tapjob-page-title !outline-none focus:!outline-none focus-visible:!outline-none"
+          >
             {mode === 'edit' ? 'Your résumé' : 'Add your résumé'}{' '}
             <span className="font-normal text-muted-foreground">(optional)</span>
           </h1>
@@ -723,8 +950,8 @@ function LoadedWizardStep({
         <p className="inline-flex items-center gap-1.5 text-[0.75rem] font-semibold text-muted-foreground">
           <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span data-testid="resume-status-text">
-            {profile.resume !== null
-              ? `Added: ${profile.resume.fileName} (${formatByteSize(profile.resume.byteSize)})`
+            {savedResume !== null
+              ? `Added: ${savedResume.fileName} (${formatByteSize(savedResume.byteSize)})`
               : pendingUploadFile !== null
                 ? `Selected: ${pendingUploadFile.name} (not saved yet)`
                 : 'PDF file, up to 5 MB, from your phone or email'}
@@ -755,8 +982,8 @@ function LoadedWizardStep({
             <Panel className="grid gap-3">
               <p className="font-semibold">Remove this résumé?</p>
               <p className="tapjob-supporting">
-                Your saved PDF ({savedResume.fileName}) will be removed from Tapjob. You can
-                upload another PDF any time.
+                Your saved PDF ({savedResume.fileName}) will be removed from Tapjob. You can upload
+                another PDF any time.
               </p>
               <div className="flex flex-wrap gap-2">
                 <Button
@@ -803,8 +1030,7 @@ function LoadedWizardStep({
     );
   }
 
-  const primaryLabel =
-    mode === 'edit' ? 'Save' : step === 'musts' ? 'Finish setup' : 'Continue';
+  const primaryLabel = mode === 'edit' ? 'Save' : step === 'musts' ? 'Finish setup' : 'Continue';
 
   const skipAction =
     step === 'roles' ? (
@@ -812,17 +1038,7 @@ function LoadedWizardStep({
         type="button"
         variant="text"
         disabled={pending}
-        onClick={() => {
-          invalidatePendingOpKey();
-          void runStepMutation('step_roles_skip', (operationKey) => ({
-            step: 'roles',
-            desiredRoles: '',
-            skipped: true,
-            operationKey,
-            expectedRevision: profile.revision,
-            mode,
-          }));
-        }}
+        onClick={executeSkipAction}
       >
         {mode === 'edit' ? 'Match my experience' : 'Skip for now'}
       </Button>
@@ -831,17 +1047,7 @@ function LoadedWizardStep({
         type="button"
         variant="text"
         disabled={pending}
-        onClick={() => {
-          invalidatePendingOpKey();
-          void runStepMutation('step_musts_skip', (operationKey) => ({
-            step: 'musts',
-            mustHaves: [],
-            skipped: true,
-            operationKey,
-            expectedRevision: profile.revision,
-            mode,
-          }));
-        }}
+        onClick={executeSkipAction}
       >
         {mode === 'edit' ? 'I have no must-haves' : 'Skip for now'}
       </Button>
@@ -864,7 +1070,11 @@ function LoadedWizardStep({
       <form id={formId} onSubmit={handleSubmit} noValidate className="grid gap-5">
         {step === 'name' ? (
           <>
-            <h1 ref={headingRef} tabIndex={-1} className="tapjob-page-title !outline-none focus:!outline-none focus-visible:!outline-none">
+            <h1
+              ref={headingRef}
+              tabIndex={-1}
+              className="tapjob-page-title !outline-none focus:!outline-none focus-visible:!outline-none"
+            >
               What should we call you?
             </h1>
             <div className="grid gap-1.5">
@@ -883,7 +1093,7 @@ function LoadedWizardStep({
                 }
                 onChange={(event) => {
                   setFirstName(event.target.value);
-                  invalidatePendingOpKey();
+                  markDraftEdited();
                   if (fieldErrors.firstName !== undefined) {
                     setFieldErrors({});
                   }
@@ -903,7 +1113,11 @@ function LoadedWizardStep({
         {step === 'experience' ? (
           <>
             <div className="grid gap-2">
-              <h1 ref={headingRef} tabIndex={-1} className="tapjob-page-title !outline-none focus:!outline-none focus-visible:!outline-none">
+              <h1
+                ref={headingRef}
+                tabIndex={-1}
+                className="tapjob-page-title !outline-none focus:!outline-none focus-visible:!outline-none"
+              >
                 Tell us about your work
               </h1>
               <p>A few sentences is enough. Tapjob uses this to pick jobs for you.</p>
@@ -924,7 +1138,7 @@ function LoadedWizardStep({
                 }
                 onChange={(event) => {
                   setExperienceSummary(event.target.value);
-                  invalidatePendingOpKey();
+                  markDraftEdited();
                   if (fieldErrors.experienceSummary !== undefined) {
                     setFieldErrors({});
                   }
@@ -944,7 +1158,11 @@ function LoadedWizardStep({
         {step === 'roles' ? (
           <>
             <div className="grid gap-2">
-              <h1 ref={headingRef} tabIndex={-1} className="tapjob-page-title !outline-none focus:!outline-none focus-visible:!outline-none">
+              <h1
+                ref={headingRef}
+                tabIndex={-1}
+                className="tapjob-page-title !outline-none focus:!outline-none focus-visible:!outline-none"
+              >
                 What kind of work do you want?{' '}
                 <span className="font-normal text-muted-foreground">(optional)</span>
               </h1>
@@ -963,7 +1181,7 @@ function LoadedWizardStep({
                 aria-describedby="profile-roles-help"
                 onChange={(event) => {
                   setDesiredRoles(event.target.value);
-                  invalidatePendingOpKey();
+                  markDraftEdited();
                   if (fieldErrors.desiredRoles !== undefined) {
                     setFieldErrors({});
                   }
@@ -979,7 +1197,11 @@ function LoadedWizardStep({
 
         {step === 'location' ? (
           <>
-            <h1 ref={headingRef} tabIndex={-1} className="tapjob-page-title !outline-none focus:!outline-none focus-visible:!outline-none">
+            <h1
+              ref={headingRef}
+              tabIndex={-1}
+              className="tapjob-page-title !outline-none focus:!outline-none focus-visible:!outline-none"
+            >
               Where can you work?
             </h1>
             <div className="grid gap-1.5">
@@ -998,7 +1220,7 @@ function LoadedWizardStep({
                 }
                 onChange={(event) => {
                   setLocation(event.target.value);
-                  invalidatePendingOpKey();
+                  markDraftEdited();
                   if (fieldErrors.location !== undefined) {
                     const { location: _ignored, ...rest } = fieldErrors;
                     setFieldErrors(rest);
@@ -1045,7 +1267,7 @@ function LoadedWizardStep({
                       checked={relocation === option}
                       onChange={() => {
                         setRelocation(option);
-                        invalidatePendingOpKey();
+                        markDraftEdited();
                         if (fieldErrors.relocation !== undefined) {
                           const { relocation: _ignored, ...rest } = fieldErrors;
                           setFieldErrors(rest);
@@ -1065,7 +1287,11 @@ function LoadedWizardStep({
         {step === 'musts' ? (
           <>
             <div className="grid gap-2">
-              <h1 ref={headingRef} tabIndex={-1} className="tapjob-page-title !outline-none focus:!outline-none focus-visible:!outline-none">
+              <h1
+                ref={headingRef}
+                tabIndex={-1}
+                className="tapjob-page-title !outline-none focus:!outline-none focus-visible:!outline-none"
+              >
                 Anything a job must have?{' '}
                 <span className="font-normal text-muted-foreground">(optional)</span>
               </h1>
@@ -1086,7 +1312,7 @@ function LoadedWizardStep({
                 aria-describedby="profile-musts-help"
                 onChange={(event) => {
                   setMustHavesText(event.target.value);
-                  invalidatePendingOpKey();
+                  markDraftEdited();
                   if (fieldErrors.mustHaves !== undefined) {
                     setFieldErrors({});
                   }

@@ -2,6 +2,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   HttpException,
   HttpStatus,
@@ -106,53 +107,55 @@ function decodeHeaderFilename(raw: string | undefined): string {
 }
 
 function readBoundedRawBody(req: Request, maxBytes: number): Promise<Buffer> {
-  const declaredLength = req.header('content-length');
-  if (declaredLength !== undefined && /^\d+$/.test(declaredLength.trim())) {
-    const parsedLength = Number(declaredLength.trim());
-    if (parsedLength > maxBytes) {
-      return new Promise((_, reject) => {
-        let drained = 0;
-        req.on('data', (chunk: Buffer) => {
-          drained += chunk.byteLength;
-          if (drained > HARD_STREAM_ABORT_BYTES) {
-            req.destroy();
-          }
-        });
-        req.on('end', () => {
-          reject(
-            new ProfileStoreError(
-              'PDF_TOO_LARGE',
-              'This PDF is too large. Choose a file that is 5 MB or smaller.',
-            ),
-          );
-        });
-        req.on('error', () => {
-          reject(
-            new ProfileStoreError(
-              'PDF_TOO_LARGE',
-              'This PDF is too large. Choose a file that is 5 MB or smaller.',
-            ),
-          );
-        });
-        req.resume();
-      });
-    }
-  }
-
   return new Promise((resolve, reject) => {
+    let settled = false;
     const chunks: Buffer[] = [];
     let totalBytes = 0;
     let tooLarge = false;
 
-    req.on('data', (chunk: Buffer | string) => {
+    const declaredLength = req.header('content-length');
+    if (declaredLength !== undefined && /^\d+$/.test(declaredLength.trim())) {
+      const parsedLength = Number(declaredLength.trim());
+      if (parsedLength > maxBytes) {
+        tooLarge = true;
+      }
+    }
+
+    const cleanup = () => {
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('close', onClose);
+      req.off('aborted', onAborted);
+      req.off('error', onError);
+    };
+
+    const settleReject = (error: ProfileStoreError) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+
+    const settleResolve = (buf: Buffer) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve(buf);
+    };
+
+    const onData = (chunk: Buffer | string) => {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       totalBytes += buf.byteLength;
-      if (totalBytes > maxBytes) {
+      if (tooLarge || totalBytes > maxBytes) {
         tooLarge = true;
         chunks.length = 0;
         if (totalBytes > HARD_STREAM_ABORT_BYTES) {
           req.destroy();
-          reject(
+          settleReject(
             new ProfileStoreError(
               'PDF_TOO_LARGE',
               'This PDF is too large. Choose a file that is 5 MB or smaller.',
@@ -161,14 +164,12 @@ function readBoundedRawBody(req: Request, maxBytes: number): Promise<Buffer> {
         }
         return;
       }
-      if (!tooLarge) {
-        chunks.push(buf);
-      }
-    });
+      chunks.push(buf);
+    };
 
-    req.on('end', () => {
+    const onEnd = () => {
       if (tooLarge) {
-        reject(
+        settleReject(
           new ProfileStoreError(
             'PDF_TOO_LARGE',
             'This PDF is too large. Choose a file that is 5 MB or smaller.',
@@ -176,16 +177,45 @@ function readBoundedRawBody(req: Request, maxBytes: number): Promise<Buffer> {
         );
         return;
       }
-      resolve(Buffer.concat(chunks, totalBytes));
-    });
+      settleResolve(Buffer.concat(chunks, totalBytes));
+    };
 
-    req.on('aborted', () => {
-      reject(new ProfileStoreError('INVALID_PDF', 'The upload was interrupted. Try again.'));
-    });
+    const onAborted = () => {
+      settleReject(new ProfileStoreError('INVALID_PDF', 'The upload was interrupted. Try again.'));
+    };
 
-    req.on('error', () => {
-      reject(new ProfileStoreError('INVALID_PDF', 'Could not read the uploaded file. Try again.'));
-    });
+    const onClose = () => {
+      if (!req.complete) {
+        settleReject(
+          new ProfileStoreError('INVALID_PDF', 'The upload was interrupted. Try again.'),
+        );
+      }
+    };
+
+    const onError = () => {
+      if (tooLarge) {
+        settleReject(
+          new ProfileStoreError(
+            'PDF_TOO_LARGE',
+            'This PDF is too large. Choose a file that is 5 MB or smaller.',
+          ),
+        );
+        return;
+      }
+      settleReject(
+        new ProfileStoreError('INVALID_PDF', 'Could not read the uploaded file. Try again.'),
+      );
+    };
+
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('close', onClose);
+    req.on('aborted', onAborted);
+    req.on('error', onError);
+
+    if (tooLarge) {
+      req.resume();
+    }
   });
 }
 
@@ -198,16 +228,30 @@ export class ProfileController {
   ) {}
 
   private requireActor(req: Request): ProfileRequestActor {
-    const actor = this.identityResolver.resolve(req);
-    if (actor === null) {
+    const resolution = this.identityResolver.resolve(req);
+    if (resolution.status === 'unauthenticated') {
       throwProfileHttpError(
-        new ProfileStoreError('UNAUTHORIZED', 'Sign in to view or edit your profile.'),
+        new ProfileStoreError(
+          'UNAUTHORIZED',
+          resolution.message ?? 'Sign in to view or edit your profile.',
+        ),
       );
     }
-    return actor;
+    if (resolution.status === 'forbidden') {
+      throwProfileHttpError(
+        new ProfileStoreError(
+          'FORBIDDEN',
+          resolution.message ??
+            'You do not have permission to make this change, or your session check failed.',
+        ),
+      );
+    }
+    return resolution.actor;
   }
 
   @Get()
+  @Header('Cache-Control', 'no-store')
+  @Header('Pragma', 'no-cache')
   public getProfile(@Req() req: Request): ProfileResponse {
     try {
       const actor = this.requireActor(req);
@@ -223,6 +267,8 @@ export class ProfileController {
 
   @Put('steps/:step')
   @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
+  @Header('Pragma', 'no-cache')
   public saveStep(
     @Req() req: Request,
     @Param('step') rawStep: string,
@@ -270,6 +316,8 @@ export class ProfileController {
 
   @Post('resume')
   @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
+  @Header('Pragma', 'no-cache')
   public async uploadResume(@Req() req: Request): Promise<ProfileMutationResponse> {
     try {
       const actor = this.requireActor(req);
@@ -323,6 +371,8 @@ export class ProfileController {
 
   @Delete('resume')
   @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
+  @Header('Pragma', 'no-cache')
   public deleteResume(@Req() req: Request): ProfileMutationResponse {
     try {
       const actor = this.requireActor(req);

@@ -253,8 +253,97 @@ export const saveProfileStepInputSchema = z.discriminatedUnion('step', [
 export type SaveProfileStepInput = z.input<typeof saveProfileStepInputSchema>;
 export type NormalizedSaveProfileStepInput = z.output<typeof saveProfileStepInputSchema>;
 
-export const ROLE_INFERENCE_MODES = ['explicit_roles', 'infer_from_experience'] as const;
+export const ROLE_INFERENCE_MODES = [
+  'explicit_roles',
+  'infer_from_experience',
+  'infer_from_resume',
+  'infer_from_resume_and_experience',
+  'insufficient_profile_context',
+] as const;
 export type RoleInferenceMode = (typeof ROLE_INFERENCE_MODES)[number];
+
+export function deriveRoleInferenceMode(input: {
+  readonly desiredRoles: string;
+  readonly experienceSummary: string;
+  readonly hasResume: boolean;
+}): RoleInferenceMode {
+  if (input.desiredRoles.trim().length > 0) {
+    return 'explicit_roles';
+  }
+  const hasExperience = input.experienceSummary.trim().length > 0;
+  if (input.hasResume && hasExperience) {
+    return 'infer_from_resume_and_experience';
+  }
+  if (input.hasResume) {
+    return 'infer_from_resume';
+  }
+  if (hasExperience) {
+    return 'infer_from_experience';
+  }
+  return 'insufficient_profile_context';
+}
+
+export function getNextMissingSetupStep(
+  profile: Pick<
+    ParticipantProfile,
+    | 'firstName'
+    | 'experienceSummary'
+    | 'desiredRoles'
+    | 'location'
+    | 'workplaceModes'
+    | 'relocation'
+    | 'mustHaves'
+    | 'resume'
+    | 'completedSteps'
+  >,
+): ProfileCurrentStep {
+  if (profile.firstName.trim().length === 0) {
+    return 'name';
+  }
+  const hasResumeOrExperienceDecision =
+    profile.resume !== null ||
+    profile.experienceSummary.trim().length > 0 ||
+    profile.completedSteps.includes('resume') ||
+    profile.completedSteps.includes('experience');
+  if (!hasResumeOrExperienceDecision) {
+    return 'resume';
+  }
+  const hasRolesDecision =
+    profile.desiredRoles.trim().length > 0 || profile.completedSteps.includes('roles');
+  if (!hasRolesDecision) {
+    return 'roles';
+  }
+  const hasValidLocation =
+    profile.location.trim().length > 0 &&
+    profile.workplaceModes.length > 0 &&
+    profile.relocation !== null;
+  if (!hasValidLocation) {
+    return 'location';
+  }
+  const hasMustsDecision =
+    profile.mustHaves.length > 0 || profile.completedSteps.includes('musts');
+  if (!hasMustsDecision) {
+    return 'musts';
+  }
+  return 'complete';
+}
+
+export function isProfileSetupComplete(
+  profile: Pick<
+    ParticipantProfile,
+    | 'firstName'
+    | 'experienceSummary'
+    | 'desiredRoles'
+    | 'location'
+    | 'workplaceModes'
+    | 'relocation'
+    | 'mustHaves'
+    | 'resume'
+    | 'completedSteps'
+  >,
+): boolean {
+  return getNextMissingSetupStep(profile) === 'complete';
+}
 
 export const scopedProfileSnapshotSchema = z
   .object({

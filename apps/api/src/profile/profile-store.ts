@@ -1,10 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto';
 import {
+  deriveRoleInferenceMode,
+  getNextMissingSetupStep,
   operationKeySchema,
   participantProfileSchema,
   profileCurrentStepSchema,
   profileWizardStepSchema,
   relocationPreferenceSchema,
+  resumeIdSchema,
   resumeMetadataSchema,
   saveProfileStepInputSchema,
   scopedProfileSnapshotSchema,
@@ -14,7 +17,6 @@ import {
   type OperationKey,
   type ParticipantId,
   type ParticipantProfile,
-  type ProfileCurrentStep,
   type ProfileErrorCode,
   type ProfileWizardStep,
   type ResumeId,
@@ -69,13 +71,20 @@ export interface ProfileReadScope {
   readonly purpose: 'job_matching' | 'form_preparation';
 }
 
-export interface OriginalResumeReadScope {
+/**
+ * Restricted server-side scope for reading original PDF bytes.
+ *
+ * Slice 5 does NOT store or validate form attempts. Before calling
+ * `readPinnedOriginalResumePdf` to release original PDF bytes, Slice 9 MUST
+ * validate a current, unexpired, owner-bound form attempt whose selected resume
+ * ID and SHA-256 digest match `expectedResumeId` and `expectedSha256`.
+ */
+export interface PinnedOriginalResumeReadScope {
   readonly actor: AuthenticatedParticipant;
   readonly targetParticipantId: ParticipantId;
-  readonly purpose: 'form_attempt_attachment';
-  readonly attemptReference: string;
-  readonly expectedResumeId?: ResumeId;
-  readonly expectedSha256?: string;
+  readonly purpose: 'verified_form_attempt_attachment';
+  readonly expectedResumeId: ResumeId;
+  readonly expectedSha256: string;
 }
 
 export interface OriginalResumePdf {
@@ -90,8 +99,10 @@ export interface ProfilePublicInterface {
   uploadResumePdf(participantId: ParticipantId, input: UploadResumePdfInput): ProfileMutationResult;
   deleteResumePdf(participantId: ParticipantId, input: DeleteResumePdfInput): ProfileMutationResult;
   readScopedProfile(scope: ProfileReadScope): ScopedProfileSnapshot | null;
-  readOriginalResumePdf(scope: OriginalResumeReadScope): OriginalResumePdf | null;
+  readPinnedOriginalResumePdf(scope: PinnedOriginalResumeReadScope): OriginalResumePdf;
 }
+
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
 
 const profileRowSchema = z.object({
   participant_id: z.string(),
@@ -136,25 +147,6 @@ const idempotencyRowSchema = z.object({
   payload_hash: z.string(),
   response_json: z.string(),
 });
-
-const STEP_RANK: Readonly<Record<ProfileCurrentStep, number>> = {
-  name: 0,
-  resume: 1,
-  experience: 1,
-  roles: 2,
-  location: 3,
-  musts: 4,
-  complete: 5,
-};
-
-const NEXT_SETUP_STEP: Readonly<Record<ProfileWizardStep, ProfileCurrentStep>> = {
-  name: 'resume',
-  resume: 'roles',
-  experience: 'roles',
-  roles: 'location',
-  location: 'musts',
-  musts: 'complete',
-};
 
 function compareCodeUnits(a: string, b: string): number {
   if (a < b) {
@@ -241,18 +233,6 @@ function addCompletedStep(
     return [...existing];
   }
   return [...existing, step];
-}
-
-function computeNextCurrentStep(
-  existingCurrentStep: ProfileCurrentStep,
-  savedStep: ProfileWizardStep,
-  mode: 'setup' | 'edit',
-): ProfileCurrentStep {
-  if (mode === 'edit') {
-    return existingCurrentStep;
-  }
-  const candidate = NEXT_SETUP_STEP[savedStep];
-  return STEP_RANK[candidate] > STEP_RANK[existingCurrentStep] ? candidate : existingCurrentStep;
 }
 
 function extractFieldErrors(error: ZodError): Record<string, string> {
@@ -409,12 +389,22 @@ export class SqliteProfileStore implements ProfilePublicInterface {
           break;
       }
 
-      const nextCurrentStep = computeNextCurrentStep(
-        base.currentStep,
-        validated.step,
-        validated.mode,
-      );
       const nextCompletedSteps = addCompletedStep(base.completedSteps, validated.step);
+      const computedStep = getNextMissingSetupStep({
+        firstName,
+        experienceSummary,
+        desiredRoles,
+        location,
+        workplaceModes,
+        relocation,
+        mustHaves,
+        resume: base.resume,
+        completedSteps: nextCompletedSteps,
+      });
+
+      const alreadyCompleted = base.setupCompletedAt !== null;
+      const nextCurrentStep =
+        validated.mode === 'edit' && alreadyCompleted ? 'complete' : computedStep;
       const nextSetupCompletedAt =
         base.setupCompletedAt ?? (nextCurrentStep === 'complete' ? now : null);
       const nextRevision = currentRevision + 1;
@@ -564,10 +554,34 @@ export class SqliteProfileStore implements ProfilePublicInterface {
 
       const now = new Date().toISOString();
       const base = existing ?? this.getProfileOrDefault(participantId);
-      const nextCurrentStep = computeNextCurrentStep(base.currentStep, 'resume', mode);
-      const nextCompletedSteps = addCompletedStep(base.completedSteps, 'resume');
-      const nextRevision = currentRevision + 1;
       const resumeId = generateResumeId();
+      const nextCompletedSteps = addCompletedStep(base.completedSteps, 'resume');
+      const nextResumeMetadata: ResumeMetadata = resumeMetadataSchema.parse({
+        id: resumeId,
+        fileName: pdf.fileName,
+        contentType: pdf.contentType,
+        byteSize: pdf.byteSize,
+        sha256: pdf.sha256,
+        uploadedAt: now,
+      });
+
+      const computedStep = getNextMissingSetupStep({
+        firstName: base.firstName,
+        experienceSummary: base.experienceSummary,
+        desiredRoles: base.desiredRoles,
+        location: base.location,
+        workplaceModes: base.workplaceModes,
+        relocation: base.relocation,
+        mustHaves: base.mustHaves,
+        resume: nextResumeMetadata,
+        completedSteps: nextCompletedSteps,
+      });
+
+      const nextCurrentStep =
+        mode === 'edit' && base.setupCompletedAt !== null ? 'complete' : computedStep;
+      const nextSetupCompletedAt =
+        base.setupCompletedAt ?? (nextCurrentStep === 'complete' ? now : null);
+      const nextRevision = currentRevision + 1;
 
       if (existing === null) {
         this.db
@@ -577,12 +591,13 @@ export class SqliteProfileStore implements ProfilePublicInterface {
               location, workplace_modes_json, relocation, must_haves_json,
               current_step, completed_steps_json, setup_completed_at,
               revision, created_at, updated_at
-            ) VALUES (?, '', '', '', '', '[]', NULL, '[]', ?, ?, NULL, ?, ?, ?)`,
+            ) VALUES (?, '', '', '', '', '[]', NULL, '[]', ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             participantId,
             nextCurrentStep,
             JSON.stringify(nextCompletedSteps),
+            nextSetupCompletedAt,
             nextRevision,
             now,
             now,
@@ -593,6 +608,7 @@ export class SqliteProfileStore implements ProfilePublicInterface {
             `UPDATE participant_profiles
              SET current_step = ?,
                  completed_steps_json = ?,
+                 setup_completed_at = ?,
                  revision = ?,
                  updated_at = ?
              WHERE participant_id = ? AND revision = ?`,
@@ -600,6 +616,7 @@ export class SqliteProfileStore implements ProfilePublicInterface {
           .run(
             nextCurrentStep,
             JSON.stringify(nextCompletedSteps),
+            nextSetupCompletedAt,
             nextRevision,
             now,
             participantId,
@@ -711,6 +728,8 @@ export class SqliteProfileStore implements ProfilePublicInterface {
         .prepare(`DELETE FROM participant_resume_metadata WHERE participant_id = ?`)
         .run(participantId);
 
+      // Removing a résumé on a complete profile keeps setupCompletedAt intact because
+      // the résumé step was already explicitly decided.
       const updateResult = this.db
         .prepare(
           `UPDATE participant_profiles
@@ -755,32 +774,44 @@ export class SqliteProfileStore implements ProfilePublicInterface {
       return null;
     }
 
+    const hasResume = profile.resume !== null;
     return scopedProfileSnapshotSchema.parse({
       participantId: profile.participantId,
       revision: profile.revision,
       firstName: profile.firstName,
       experienceSummary: profile.experienceSummary,
       desiredRoles: profile.desiredRoles,
-      roleInferenceMode:
-        profile.desiredRoles.trim().length > 0 ? 'explicit_roles' : 'infer_from_experience',
+      roleInferenceMode: deriveRoleInferenceMode({
+        desiredRoles: profile.desiredRoles,
+        experienceSummary: profile.experienceSummary,
+        hasResume,
+      }),
       location: profile.location,
       workplaceModes: profile.workplaceModes,
       relocation: profile.relocation,
       mustHaves: profile.mustHaves,
-      hasResume: profile.resume !== null,
+      hasResume,
       resume: profile.resume,
       setupCompleted: profile.setupCompletedAt !== null,
       updatedAt: profile.updatedAt,
     });
   }
 
-  public readOriginalResumePdf(scope: OriginalResumeReadScope): OriginalResumePdf | null {
+  public readPinnedOriginalResumePdf(scope: PinnedOriginalResumeReadScope): OriginalResumePdf {
     assertOwnerAccess(scope.actor, scope.targetParticipantId);
 
-    if (scope.attemptReference.trim().length === 0) {
+    const parsedResumeId = resumeIdSchema.safeParse(scope.expectedResumeId);
+    if (!parsedResumeId.success) {
       throw new ProfileStoreError(
         'VALIDATION_ERROR',
-        'A valid attempt reference is required to read the original PDF.',
+        'A valid selected resume ID is required to read original PDF bytes.',
+      );
+    }
+
+    if (!SHA256_HEX_PATTERN.test(scope.expectedSha256)) {
+      throw new ProfileStoreError(
+        'VALIDATION_ERROR',
+        'A valid 64-character lowercase SHA-256 digest is required to read original PDF bytes.',
       );
     }
 
@@ -796,13 +827,10 @@ export class SqliteProfileStore implements ProfilePublicInterface {
       .get(scope.targetParticipantId);
 
     if (row === undefined) {
-      if (scope.expectedResumeId !== undefined || scope.expectedSha256 !== undefined) {
-        throw new ProfileStoreError(
-          'RESUME_VERSION_MISMATCH',
-          'The selected résumé is no longer stored.',
-        );
-      }
-      return null;
+      throw new ProfileStoreError(
+        'RESUME_VERSION_MISMATCH',
+        'The selected résumé is no longer stored.',
+      );
     }
 
     const parsed = resumeBlobRowSchema.parse(row);
@@ -815,17 +843,17 @@ export class SqliteProfileStore implements ProfilePublicInterface {
       uploadedAt: parsed.uploaded_at,
     });
 
-    if (scope.expectedResumeId !== undefined && metadata.id !== scope.expectedResumeId) {
+    if (metadata.id !== parsedResumeId.data) {
       throw new ProfileStoreError(
         'RESUME_VERSION_MISMATCH',
-        'The stored résumé changed since this attempt started.',
+        'The stored résumé changed since this selection was pinned.',
       );
     }
 
-    if (scope.expectedSha256 !== undefined && metadata.sha256 !== scope.expectedSha256) {
+    if (metadata.sha256 !== scope.expectedSha256) {
       throw new ProfileStoreError(
         'RESUME_VERSION_MISMATCH',
-        'The stored résumé digest does not match the expected original.',
+        'The stored résumé digest does not match the pinned original.',
       );
     }
 
@@ -883,6 +911,7 @@ export class SqliteProfileStore implements ProfilePublicInterface {
     profile: ParticipantProfile,
     createdAt: string,
   ): void {
+    // Replays store metadata-only ParticipantProfile JSON (never raw PDF bytes).
     this.db
       .prepare(
         `INSERT INTO profile_operation_idempotency (

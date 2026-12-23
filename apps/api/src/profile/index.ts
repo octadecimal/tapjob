@@ -3,16 +3,17 @@ export { ProfileService } from './profile.service.js';
 export {
   createDefaultProfileIdentityResolver,
   PROFILE_IDENTITY_RESOLVER,
-  type ProfileHeaderReader,
+  type ProfileIdentityResolution,
   type ProfileIdentityResolver,
   type ProfileRequestActor,
+  type ProfileRequestContext,
 } from './profile-auth.js';
 export {
   ProfileStoreError,
   SqliteProfileStore,
   type DeleteResumePdfInput,
   type OriginalResumePdf,
-  type OriginalResumeReadScope,
+  type PinnedOriginalResumeReadScope,
   type ProfileMutationResult,
   type ProfilePublicInterface,
   type ProfileReadScope,

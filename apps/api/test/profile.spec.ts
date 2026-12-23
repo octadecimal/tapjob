@@ -19,9 +19,10 @@ import {
   createDefaultProfileIdentityResolver,
   ProfileService,
   ProfileStoreError,
-  type ProfileHeaderReader,
+  type ProfileIdentityResolution,
   type ProfileIdentityResolver,
   type ProfileRequestActor,
+  type ProfileRequestContext,
 } from '../src/profile/index.js';
 
 function buildMinimalValidPdf(marker: string): Buffer {
@@ -67,14 +68,31 @@ const FIXTURE_ACTORS: Readonly<Record<string, ProfileRequestActor>> = {
   },
 };
 
-function createTestFixtureResolver(): ProfileIdentityResolver {
+function createTestFixtureResolver(options?: {
+  readonly requireCsrfToken?: string;
+}): ProfileIdentityResolver {
   return {
-    resolve(req: ProfileHeaderReader): ProfileRequestActor | null {
+    resolve(req: ProfileRequestContext): ProfileIdentityResolution {
       const header = req.header('x-test-actor');
       if (header === undefined) {
-        return null;
+        return { status: 'unauthenticated' };
       }
-      return FIXTURE_ACTORS[header] ?? null;
+      const actor = FIXTURE_ACTORS[header];
+      if (actor === undefined) {
+        return { status: 'unauthenticated' };
+      }
+      if (
+        options?.requireCsrfToken !== undefined &&
+        req.method !== 'GET' &&
+        req.method !== 'HEAD' &&
+        req.header('x-csrf-token') !== options.requireCsrfToken
+      ) {
+        return {
+          status: 'forbidden',
+          message: 'CSRF token missing or invalid for this session.',
+        };
+      }
+      return { status: 'authenticated', actor };
     },
   };
 }
@@ -99,7 +117,7 @@ describe('Profile service, HTTP boundary, private original PDF storage, and scop
     }
   });
 
-  it('fails closed with 401 when no verified session resolver is provided', async () => {
+  it('fails closed with 401 by default and enforces injectable CSRF/session 403 without mutating state', async () => {
     app = await createApp({ dbPath: createTempDbPath(), quiet: true });
     await app.init();
 
@@ -112,9 +130,53 @@ describe('Profile service, HTTP boundary, private original PDF storage, and scop
       .set('x-participant-id', 'part_renee')
       .set('x-test-actor', 'renee')
       .expect(401);
+
+    await app.close();
+
+    // Injectable verified session + CSRF seam rejects mutating requests without valid CSRF token
+    app = await createApp({
+      dbPath: createTempDbPath(),
+      quiet: true,
+      profileIdentityResolver: createTestFixtureResolver({ requireCsrfToken: 'csrf_valid_123' }),
+    });
+    await app.init();
+
+    const server = app.getHttpServer();
+    const getRes = await request(server)
+      .get('/api/profile')
+      .set('x-test-actor', 'renee')
+      .expect(200);
+    expect(getRes.headers['cache-control']).toBe('no-store');
+
+    const forbiddenPut = await request(server)
+      .put('/api/profile/steps/name')
+      .set('x-test-actor', 'renee')
+      .send({ step: 'name', firstName: 'Blocked', operationKey: 'op_csrf_fail' })
+      .expect(403);
+    expect(forbiddenPut.body).toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'CSRF token missing or invalid for this session.',
+    });
+
+    // Confirm no DB write happened on 403
+    const afterForbidden = await request(server)
+      .get('/api/profile')
+      .set('x-test-actor', 'renee')
+      .expect(200);
+    expect(profileResponseSchema.parse(afterForbidden.body).profile.revision).toBe(0);
+
+    // Valid CSRF token succeeds and sets Cache-Control: no-store
+    const allowedPut = await request(server)
+      .put('/api/profile/steps/name')
+      .set('x-test-actor', 'renee')
+      .set('x-csrf-token', 'csrf_valid_123')
+      .send({ step: 'name', firstName: 'Renee', operationKey: 'op_csrf_ok' })
+      .expect(200);
+    expect(allowedPut.headers['cache-control']).toBe('no-store');
+    expect(profileMutationResponseSchema.parse(allowedPut.body).profile.firstName).toBe('Renee');
   });
 
-  it('persists setup steps, preserves exact original PDF bytes separately from ordinary reads, and enforces idempotency', async () => {
+  it('persists setup steps, preserves exact original PDF bytes separately, and enforces pinned reader + idempotency', async () => {
     const dbPath = createTempDbPath();
     app = await createApp({
       dbPath,
@@ -130,6 +192,7 @@ describe('Profile service, HTTP boundary, private original PDF storage, and scop
       .get('/api/profile')
       .set('x-test-actor', 'renee')
       .expect(200);
+    expect(initialRes.headers['cache-control']).toBe('no-store');
     const initial = profileResponseSchema.parse(initialRes.body);
     expect(initial.profile.revision).toBe(0);
     expect(initial.profile.currentStep).toBe('name');
@@ -200,6 +263,7 @@ describe('Profile service, HTTP boundary, private original PDF storage, and scop
       .set('X-Tapjob-Mode', 'setup')
       .send(originalPdf)
       .expect(200);
+    expect(uploadRes1.headers['cache-control']).toBe('no-store');
     const upload1 = profileMutationResponseSchema.parse(uploadRes1.body);
     expect(upload1.replayed).toBe(false);
     expect(upload1.profile.revision).toBe(2);
@@ -230,7 +294,7 @@ describe('Profile service, HTTP boundary, private original PDF storage, and scop
     expect(upload2.profile.revision).toBe(2);
     expect(upload2.profile.resume?.id).toBe(upload1.profile.resume?.id);
 
-    // 4. Complete remaining setup steps: roles (skipped -> infer from experience), location, musts
+    // 4. Complete remaining setup steps: roles (skipped -> infer_from_resume), location, musts
     await request(server)
       .put('/api/profile/steps/roles')
       .set('x-test-actor', 'renee')
@@ -274,7 +338,7 @@ describe('Profile service, HTTP boundary, private original PDF storage, and scop
     expect(completed.profile.setupCompletedAt).not.toBeNull();
     expect(completed.profile.revision).toBe(5);
 
-    // 5. Verify ScopedProfileReader (for Slices 7/9) and private OriginalResumePdfReader (for Slice 9)
+    // 5. Verify ScopedProfileReader (for Slices 7/9) and pinned original PDF reader (for Slice 9)
     const profileService = app.get(ProfileService);
     const reneeActor = FIXTURE_ACTORS.renee;
     const alexActor = FIXTURE_ACTORS.alex;
@@ -291,7 +355,7 @@ describe('Profile service, HTTP boundary, private original PDF storage, and scop
     expect(matchingSnapshot).not.toBeNull();
     const parsedSnapshot = scopedProfileSnapshotSchema.parse(matchingSnapshot);
     expect(parsedSnapshot.revision).toBe(5);
-    expect(parsedSnapshot.roleInferenceMode).toBe('infer_from_experience');
+    expect(parsedSnapshot.roleInferenceMode).toBe('infer_from_resume');
     expect(parsedSnapshot.hasResume).toBe(true);
     expect(parsedSnapshot.mustHaves).toEqual([
       'At least $19 an hour',
@@ -317,50 +381,71 @@ describe('Profile service, HTTP boundary, private original PDF storage, and scop
       }),
     ).toThrow(ProfileStoreError);
 
-    // Private original PDF reader returns exact byte-for-byte original for owner + attempt
+    // Pinned original PDF reader returns exact byte-for-byte original for owner + resumeId + sha256
     const resumeId = upload1.profile.resume?.id;
     expect(resumeId).toBeDefined();
     if (resumeId === undefined) {
       throw new Error('Expected uploaded resume ID');
     }
-    const privatePdf = profileService.readOriginalResumePdf({
+    const privatePdf = profileService.readPinnedOriginalResumePdf({
       actor: reneeActor,
       targetParticipantId: reneeActor.participantId,
-      purpose: 'form_attempt_attachment',
-      attemptReference: 'att_001',
+      purpose: 'verified_form_attempt_attachment',
       expectedResumeId: resumeId,
+      expectedSha256: expectedHash,
     });
-    expect(privatePdf).not.toBeNull();
-    expect(privatePdf?.bytes.equals(originalPdf)).toBe(true);
-    expect(privatePdf?.metadata.sha256).toBe(expectedHash);
+    expect(privatePdf.bytes.equals(originalPdf)).toBe(true);
+    expect(privatePdf.metadata.sha256).toBe(expectedHash);
 
     // Cross-user & operator PDF access strictly denied!
     expect(() =>
-      profileService.readOriginalResumePdf({
+      profileService.readPinnedOriginalResumePdf({
         actor: alexActor,
         targetParticipantId: reneeActor.participantId,
-        purpose: 'form_attempt_attachment',
-        attemptReference: 'att_002',
+        purpose: 'verified_form_attempt_attachment',
+        expectedResumeId: resumeId,
+        expectedSha256: expectedHash,
       }),
     ).toThrow(ProfileStoreError);
 
     expect(() =>
-      profileService.readOriginalResumePdf({
+      profileService.readPinnedOriginalResumePdf({
         actor: operatorActor,
         targetParticipantId: reneeActor.participantId,
-        purpose: 'form_attempt_attachment',
-        attemptReference: 'att_003',
+        purpose: 'verified_form_attempt_attachment',
+        expectedResumeId: resumeId,
+        expectedSha256: expectedHash,
       }),
     ).toThrow(ProfileStoreError);
 
-    // Stale expectedResumeId is rejected
+    // Stale expectedResumeId or mismatched/invalid digest is rejected
     expect(() =>
-      profileService.readOriginalResumePdf({
+      profileService.readPinnedOriginalResumePdf({
         actor: reneeActor,
         targetParticipantId: reneeActor.participantId,
-        purpose: 'form_attempt_attachment',
-        attemptReference: 'att_004',
+        purpose: 'verified_form_attempt_attachment',
         expectedResumeId: parseResumeId('res_stale_000000000000'),
+        expectedSha256: expectedHash,
+      }),
+    ).toThrow(ProfileStoreError);
+
+    expect(() =>
+      profileService.readPinnedOriginalResumePdf({
+        actor: reneeActor,
+        targetParticipantId: reneeActor.participantId,
+        purpose: 'verified_form_attempt_attachment',
+        expectedResumeId: resumeId,
+        expectedSha256: '0'.repeat(64),
+      }),
+    ).toThrow(ProfileStoreError);
+
+    expect(() =>
+      profileService.readPinnedOriginalResumePdf({
+        actor: reneeActor,
+        targetParticipantId: reneeActor.participantId,
+        purpose: 'verified_form_attempt_attachment',
+        expectedResumeId: resumeId,
+        expectedSha256: 'not-a-sha256',
       }),
     ).toThrow(ProfileStoreError);
 
@@ -393,14 +478,158 @@ describe('Profile service, HTTP boundary, private original PDF storage, and scop
     expect(reopened.profile.resume?.sha256).toBe(expectedHash);
 
     const reopenedService = app.get(ProfileService);
-    const reopenedPdf = reopenedService.readOriginalResumePdf({
+    const reopenedPdf = reopenedService.readPinnedOriginalResumePdf({
       actor: reneeActor,
       targetParticipantId: reneeActor.participantId,
-      purpose: 'form_attempt_attachment',
-      attemptReference: 'att_after_restart',
+      purpose: 'verified_form_attempt_attachment',
       expectedResumeId: resumeId,
+      expectedSha256: expectedHash,
     });
-    expect(reopenedPdf?.bytes.equals(originalPdf)).toBe(true);
+    expect(reopenedPdf.bytes.equals(originalPdf)).toBe(true);
+  });
+
+  it('never marks setup finished on direct/out-of-order final step and reports truthful roleInferenceMode', async () => {
+    app = await createApp({
+      dbPath: createTempDbPath(),
+      quiet: true,
+      profileIdentityResolver: createTestFixtureResolver(),
+    });
+    await app.init();
+
+    const server = app.getHttpServer();
+    const profileService = app.get(ProfileService);
+    const reneeActor = FIXTURE_ACTORS.renee;
+    if (reneeActor === undefined) {
+      throw new Error('Missing renee actor');
+    }
+
+    // Direct jump to final step (musts) without name, resume/experience, roles, or location
+    const outOfOrder = await request(server)
+      .put('/api/profile/steps/musts')
+      .set('x-test-actor', 'renee')
+      .send({
+        step: 'musts',
+        mustHaves: ['No Sundays'],
+        operationKey: 'op_ooo_musts',
+        mode: 'setup',
+      })
+      .expect(200);
+    const oooProfile = profileMutationResponseSchema.parse(outOfOrder.body).profile;
+    expect(oooProfile.setupCompletedAt).toBeNull();
+    expect(oooProfile.currentStep).toBe('name');
+    expect(oooProfile.mustHaves).toEqual(['No Sundays']);
+
+    // Scoped reader truthfully reports insufficient_profile_context when no roles, experience, or resume exist
+    expect(
+      profileService.readScopedProfile({
+        actor: reneeActor,
+        targetParticipantId: reneeActor.participantId,
+        purpose: 'job_matching',
+      })?.roleInferenceMode,
+    ).toBe('insufficient_profile_context');
+
+    // Fill name -> next missing step is resume
+    const stepName = await request(server)
+      .put('/api/profile/steps/name')
+      .set('x-test-actor', 'renee')
+      .send({
+        step: 'name',
+        firstName: 'Renee',
+        operationKey: 'op_ooo_name',
+        expectedRevision: 1,
+        mode: 'setup',
+      })
+      .expect(200);
+    expect(profileMutationResponseSchema.parse(stepName.body).profile.currentStep).toBe('resume');
+    expect(profileMutationResponseSchema.parse(stepName.body).profile.setupCompletedAt).toBeNull();
+
+    // Skip resume -> next missing step is roles (still insufficient_profile_context)
+    const stepSkipResume = await request(server)
+      .put('/api/profile/steps/resume')
+      .set('x-test-actor', 'renee')
+      .send({
+        step: 'resume',
+        action: 'skip',
+        operationKey: 'op_ooo_resume',
+        expectedRevision: 2,
+        mode: 'setup',
+      })
+      .expect(200);
+    expect(profileMutationResponseSchema.parse(stepSkipResume.body).profile.currentStep).toBe('roles');
+
+    // Skip roles -> next missing step is location
+    const stepSkipRoles = await request(server)
+      .put('/api/profile/steps/roles')
+      .set('x-test-actor', 'renee')
+      .send({
+        step: 'roles',
+        desiredRoles: '',
+        skipped: true,
+        operationKey: 'op_ooo_roles',
+        expectedRevision: 3,
+        mode: 'setup',
+      })
+      .expect(200);
+    expect(profileMutationResponseSchema.parse(stepSkipRoles.body).profile.currentStep).toBe(
+      'location',
+    );
+
+    // Fill location -> since musts was ALREADY saved earlier, setup NOW completes!
+    const stepLocation = await request(server)
+      .put('/api/profile/steps/location')
+      .set('x-test-actor', 'renee')
+      .send({
+        step: 'location',
+        location: 'Spokane, WA',
+        workplaceModes: ['remote'],
+        relocation: 'no',
+        operationKey: 'op_ooo_location',
+        expectedRevision: 4,
+        mode: 'setup',
+      })
+      .expect(200);
+    const doneProfile = profileMutationResponseSchema.parse(stepLocation.body).profile;
+    expect(doneProfile.currentStep).toBe('complete');
+    expect(doneProfile.setupCompletedAt).not.toBeNull();
+
+    // Adding written experience moves inference to infer_from_experience
+    await request(server)
+      .put('/api/profile/steps/experience')
+      .set('x-test-actor', 'renee')
+      .send({
+        step: 'experience',
+        experienceSummary: 'Cashier and inventory clerk for four years.',
+        operationKey: 'op_ooo_exp',
+        expectedRevision: 5,
+        mode: 'edit',
+      })
+      .expect(200);
+    expect(
+      profileService.readScopedProfile({
+        actor: reneeActor,
+        targetParticipantId: reneeActor.participantId,
+        purpose: 'job_matching',
+      })?.roleInferenceMode,
+    ).toBe('infer_from_experience');
+
+    // Uploading a PDF alongside written experience moves inference to infer_from_resume_and_experience
+    await request(server)
+      .post('/api/profile/resume')
+      .set('x-test-actor', 'renee')
+      .set('Content-Type', 'application/pdf')
+      .set('X-Tapjob-Filename', encodeURIComponent('renee.pdf'))
+      .set('X-Tapjob-Operation-Key', 'op_ooo_pdf')
+      .set('X-Tapjob-Expected-Revision', '6')
+      .set('X-Tapjob-Mode', 'edit')
+      .send(buildMinimalValidPdf('Combined resume'))
+      .expect(200);
+    const combinedSnap = profileService.readScopedProfile({
+      actor: reneeActor,
+      targetParticipantId: reneeActor.participantId,
+      purpose: 'job_matching',
+    });
+    expect(combinedSnap?.roleInferenceMode).toBe('infer_from_resume_and_experience');
+    expect(combinedSnap?.setupCompleted).toBe(true);
   });
 
   it('rejects invalid, non-PDF, spoofed, empty, and oversized resume uploads without losing existing state', async () => {
@@ -571,14 +800,6 @@ describe('Profile service, HTTP boundary, private original PDF storage, and scop
     expect(snap?.roleInferenceMode).toBe('explicit_roles');
     expect(snap?.hasResume).toBe(false);
     expect(snap?.resume).toBeNull();
-    expect(
-      profileService.readOriginalResumePdf({
-        actor: reneeActor,
-        targetParticipantId: reneeActor.participantId,
-        purpose: 'form_attempt_attachment',
-        attemptReference: 'att_no_pdf',
-      }),
-    ).toBeNull();
 
     // Edit must-haves from Profile keeps currentStep = 'complete'
     const editRes = await request(server)
@@ -596,9 +817,9 @@ describe('Profile service, HTTP boundary, private original PDF storage, and scop
     expect(edited.profile.currentStep).toBe('complete');
     expect(edited.profile.mustHaves).toEqual(['Day shift only']);
 
-    // Upload a PDF later, then delete it and confirm bytes are gone
+    // Upload a PDF later, then delete it and confirm pinned bytes read fails closed
     const pdf = buildMinimalValidPdf('Later upload');
-    await request(server)
+    const upRes = await request(server)
       .post('/api/profile/resume')
       .set('x-test-actor', 'renee')
       .set('Content-Type', 'application/pdf')
@@ -608,6 +829,10 @@ describe('Profile service, HTTP boundary, private original PDF storage, and scop
       .set('X-Tapjob-Mode', 'edit')
       .send(pdf)
       .expect(200);
+    const uploadedMeta = profileMutationResponseSchema.parse(upRes.body).profile.resume;
+    if (uploadedMeta === null) {
+      throw new Error('Expected uploaded resume metadata');
+    }
 
     const delRes = await request(server)
       .delete('/api/profile/resume')
@@ -615,18 +840,22 @@ describe('Profile service, HTTP boundary, private original PDF storage, and scop
       .set('X-Tapjob-Operation-Key', 'op_p2_delete')
       .set('X-Tapjob-Expected-Revision', '7')
       .expect(200);
-    expect(profileMutationResponseSchema.parse(delRes.body).profile.resume).toBeNull();
+    expect(delRes.headers['cache-control']).toBe('no-store');
+    const afterDelete = profileMutationResponseSchema.parse(delRes.body).profile;
+    expect(afterDelete.resume).toBeNull();
+    expect(afterDelete.setupCompletedAt).not.toBeNull();
+    expect(afterDelete.currentStep).toBe('complete');
 
-    expect(
-      profileService.readOriginalResumePdf({
+    expect(() =>
+      profileService.readPinnedOriginalResumePdf({
         actor: reneeActor,
         targetParticipantId: reneeActor.participantId,
-        purpose: 'form_attempt_attachment',
-        attemptReference: 'att_after_delete',
+        purpose: 'verified_form_attempt_attachment',
+        expectedResumeId: uploadedMeta.id,
+        expectedSha256: uploadedMeta.sha256,
       }),
-    ).toBeNull();
+    ).toThrow(ProfileStoreError);
 
-    // Explicitly verify idempotency key parser compatibility
     expect(parseOperationKey('op_p2_delete')).toBe('op_p2_delete');
   });
 
@@ -657,7 +886,6 @@ describe('Profile service, HTTP boundary, private original PDF storage, and scop
       .send(pdfV1)
       .expect(200);
     const v1Resume = profileMutationResponseSchema.parse(resV1.body).profile.resume;
-    expect(v1Resume).not.toBeNull();
     if (v1Resume === null) {
       throw new Error('Expected v1 resume');
     }
@@ -673,65 +901,87 @@ describe('Profile service, HTTP boundary, private original PDF storage, and scop
       .send(pdfV2)
       .expect(200);
     const v2Resume = profileMutationResponseSchema.parse(resV2.body).profile.resume;
-    expect(v2Resume).not.toBeNull();
     if (v2Resume === null) {
       throw new Error('Expected v2 resume');
     }
 
     // Old attempt pinned to v1 resume ID or v1 sha256 fails closed
     expect(() =>
-      profileService.readOriginalResumePdf({
+      profileService.readPinnedOriginalResumePdf({
         actor: reneeActor,
         targetParticipantId: reneeActor.participantId,
-        purpose: 'form_attempt_attachment',
-        attemptReference: 'att_old',
+        purpose: 'verified_form_attempt_attachment',
         expectedResumeId: v1Resume.id,
+        expectedSha256: v1Resume.sha256,
       }),
     ).toThrow(ProfileStoreError);
 
     expect(() =>
-      profileService.readOriginalResumePdf({
+      profileService.readPinnedOriginalResumePdf({
         actor: reneeActor,
         targetParticipantId: reneeActor.participantId,
-        purpose: 'form_attempt_attachment',
-        attemptReference: 'att_old_hash',
+        purpose: 'verified_form_attempt_attachment',
+        expectedResumeId: v2Resume.id,
         expectedSha256: v1Resume.sha256,
       }),
     ).toThrow(ProfileStoreError);
 
     // Current attempt pinned to v2 succeeds with exact v2 bytes
-    const currentPdf = profileService.readOriginalResumePdf({
+    const currentPdf = profileService.readPinnedOriginalResumePdf({
       actor: reneeActor,
       targetParticipantId: reneeActor.participantId,
-      purpose: 'form_attempt_attachment',
-      attemptReference: 'att_current',
+      purpose: 'verified_form_attempt_attachment',
       expectedResumeId: v2Resume.id,
       expectedSha256: v2Resume.sha256,
     });
-    expect(currentPdf?.bytes.equals(pdfV2)).toBe(true);
+    expect(currentPdf.bytes.equals(pdfV2)).toBe(true);
 
     // Default identity resolver fails closed in production even if fixture env var is set
-    const fakeReq: ProfileHeaderReader = { header: () => 'alex' };
+    const fakeReq: ProfileRequestContext = {
+      method: 'PUT',
+      path: '/api/profile/steps/name',
+      header: () => 'alex',
+    };
     const prodResolver = createDefaultProfileIdentityResolver({
       NODE_ENV: 'production',
       TAPJOB_TEST_FIXTURE_IDENTITY: 'test-suite',
     });
-    expect(prodResolver.resolve(fakeReq)).toBeNull();
+    expect(prodResolver.resolve(fakeReq)).toEqual({ status: 'unauthenticated' });
 
     // Synthetic preview resolver ignores headers and stays locked to single synthetic participant
     const previewResolver = createDefaultProfileIdentityResolver({
       NODE_ENV: 'development',
       TAPJOB_TEST_FIXTURE_IDENTITY: 'synthetic-preview',
     });
-    expect(previewResolver.resolve(fakeReq)?.participantId).toBe('part_synthetic_renee');
+    const previewRes = previewResolver.resolve(fakeReq);
+    expect(previewRes.status).toBe('authenticated');
+    if (previewRes.status === 'authenticated') {
+      expect(previewRes.actor.participantId).toBe('part_synthetic_renee');
+    }
 
-    // Test suite resolver supports closed allowlist and anonymous
+    // Test suite resolver supports closed allowlist, anonymous, and forbidden
     const suiteResolver = createDefaultProfileIdentityResolver({
       NODE_ENV: 'test',
       TAPJOB_TEST_FIXTURE_IDENTITY: 'test-suite',
     });
-    expect(suiteResolver.resolve(fakeReq)?.participantId).toBe('part_synthetic_alex');
-    expect(suiteResolver.resolve({ header: () => 'anonymous' })).toBeNull();
-    expect(suiteResolver.resolve({ header: () => 'arbitrary_spoofed_id' })).toBeNull();
+    const suiteAlex = suiteResolver.resolve(fakeReq);
+    expect(suiteAlex.status).toBe('authenticated');
+    if (suiteAlex.status === 'authenticated') {
+      expect(suiteAlex.actor.participantId).toBe('part_synthetic_alex');
+    }
+    expect(
+      suiteResolver.resolve({ method: 'GET', path: '/api/profile', header: () => 'anonymous' }),
+    ).toEqual({ status: 'unauthenticated' });
+    expect(
+      suiteResolver.resolve({ method: 'PUT', path: '/api/profile/steps/name', header: () => 'forbidden' })
+        .status,
+    ).toBe('forbidden');
+    expect(
+      suiteResolver.resolve({
+        method: 'GET',
+        path: '/api/profile',
+        header: () => 'arbitrary_spoofed_id',
+      }),
+    ).toEqual({ status: 'unauthenticated' });
   });
 });
