@@ -1,23 +1,30 @@
 import { Link } from '@tanstack/react-router';
 import { IDENTITY_ROUTE_PATHS } from '@tapjob/shared';
+import { AlertCircle } from 'lucide-react';
 import { useState } from 'react';
 import { AppShell } from '../components/shell/app-shell';
 import { Button } from '../components/ui/button';
-import { Panel } from '../components/ui/panel';
+import { Inset, Panel } from '../components/ui/panel';
 import { useAuthSession } from '../features/identity';
 
 export function ProfilePage() {
   const auth = useAuthSession(true);
   const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
 
   const handleSignOut = async () => {
     if (signingOut) {
       return;
     }
     setSigningOut(true);
+    setSignOutError(null);
     try {
       await auth.signOut();
       window.location.assign(IDENTITY_ROUTE_PATHS.signIn);
+    } catch (error) {
+      setSignOutError(
+        error instanceof Error ? error.message : 'Could not sign out right now. Please try again.',
+      );
     } finally {
       setSigningOut(false);
     }
@@ -43,6 +50,14 @@ export function ProfilePage() {
         <p className="tapjob-supporting">
           Editable profile steps and saved answers compose into this route.
         </p>
+
+        {signOutError !== null ? (
+          <Inset role="alert" className="flex items-start gap-2" data-testid="profile-signout-error">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
+            <p className="tapjob-supporting text-destructive">{signOutError}</p>
+          </Inset>
+        ) : null}
+
         <div className="flex flex-wrap gap-2">
           <Button asChild variant="primary" className="sm:w-auto">
             <Link to="/">Back to Home</Link>
@@ -64,7 +79,7 @@ export function ProfilePage() {
               void handleSignOut();
             }}
           >
-            Sign out
+            {signOutError !== null ? 'Retry sign out' : 'Sign out'}
           </Button>
         </div>
       </Panel>

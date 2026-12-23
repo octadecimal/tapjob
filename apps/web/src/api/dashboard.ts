@@ -11,7 +11,13 @@ import {
   type ResolveNeedsYouInput,
   type ResolveNeedsYouResponse,
 } from '@tapjob/shared';
-import { getSessionCsrfToken } from '../features/identity/auth-store';
+import {
+  getSessionCsrfToken,
+  getSessionGeneration,
+  invalidateStaleSession,
+  refreshSessionInBackground,
+} from '../features/identity';
+import { setNeedsYouBadgeCount } from '../state/dashboard-store';
 
 export class DashboardApiError extends Error {
   public readonly status: number;
@@ -44,9 +50,20 @@ async function readApiError(response: Response, fallback: string): Promise<Dashb
   return new DashboardApiError(message, response.status, code);
 }
 
+function handleUnauthorizedResponse(startGeneration: number): void {
+  if (invalidateStaleSession(startGeneration)) {
+    setNeedsYouBadgeCount(0);
+  }
+}
+
+function isCsrfError(error: DashboardApiError): boolean {
+  return error.status === 403 && /csrf/i.test(error.message);
+}
+
 export async function fetchDashboardOverview(
   signal?: AbortSignal,
 ): Promise<DashboardOverviewResponse> {
+  const startGeneration = getSessionGeneration();
   const response = await fetch('/api/dashboard', {
     method: 'GET',
     credentials: 'same-origin',
@@ -54,6 +71,9 @@ export async function fetchDashboardOverview(
     ...(signal !== undefined ? { signal } : {}),
   });
   if (!response.ok) {
+    if (response.status === 401) {
+      handleUnauthorizedResponse(startGeneration);
+    }
     throw await readApiError(response, 'Could not load your dashboard');
   }
   const payload: unknown = await response.json();
@@ -64,6 +84,7 @@ export async function fetchApplicationsList(
   group: ApplicationGroup = 'all',
   signal?: AbortSignal,
 ): Promise<ApplicationsListResponse> {
+  const startGeneration = getSessionGeneration();
   const query = group === 'all' ? '' : `?group=${encodeURIComponent(group)}`;
   const response = await fetch(`/api/dashboard/applications${query}`, {
     method: 'GET',
@@ -72,6 +93,9 @@ export async function fetchApplicationsList(
     ...(signal !== undefined ? { signal } : {}),
   });
   if (!response.ok) {
+    if (response.status === 401) {
+      handleUnauthorizedResponse(startGeneration);
+    }
     throw await readApiError(response, 'Could not load your applications');
   }
   const payload: unknown = await response.json();
@@ -82,6 +106,7 @@ export async function fetchApplicationDetail(
   recordId: RecordId,
   signal?: AbortSignal,
 ): Promise<ApplicationDetailResponse> {
+  const startGeneration = getSessionGeneration();
   const response = await fetch(`/api/dashboard/applications/${encodeURIComponent(recordId)}`, {
     method: 'GET',
     credentials: 'same-origin',
@@ -89,6 +114,9 @@ export async function fetchApplicationDetail(
     ...(signal !== undefined ? { signal } : {}),
   });
   if (!response.ok) {
+    if (response.status === 401) {
+      handleUnauthorizedResponse(startGeneration);
+    }
     throw await readApiError(response, 'Could not load application details');
   }
   const payload: unknown = await response.json();
@@ -100,6 +128,7 @@ export async function resolveNeedsYouItem(
   input: ResolveNeedsYouInput,
   explicitCsrfToken?: string | null,
 ): Promise<ResolveNeedsYouResponse> {
+  const startGeneration = getSessionGeneration();
   const csrfToken = explicitCsrfToken ?? getSessionCsrfToken();
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -119,7 +148,37 @@ export async function resolveNeedsYouItem(
     },
   );
   if (!response.ok) {
-    throw await readApiError(response, 'Could not save your update');
+    if (response.status === 401) {
+      handleUnauthorizedResponse(startGeneration);
+      throw await readApiError(response, 'Your session expired. Please sign in again');
+    }
+
+    const apiError = await readApiError(response, 'Could not save your update');
+    if (isCsrfError(apiError)) {
+      const refreshed = await refreshSessionInBackground();
+      if (refreshed.ok && refreshed.authenticated && refreshed.tokenChanged) {
+        throw new DashboardApiError(
+          'Your security token was refreshed. Review your update and try again.',
+          403,
+          'CSRF_REFRESHED',
+        );
+      }
+      if (refreshed.ok && !refreshed.authenticated) {
+        setNeedsYouBadgeCount(0);
+        throw new DashboardApiError(
+          'Your session expired. Please sign in again.',
+          401,
+          'UNAUTHENTICATED',
+        );
+      }
+      throw new DashboardApiError(apiError.message, 403, 'FORBIDDEN_PERSISTENT');
+    }
+
+    if (apiError.status === 403) {
+      throw new DashboardApiError(apiError.message, 403, 'FORBIDDEN_PERSISTENT');
+    }
+
+    throw apiError;
   }
   const payload: unknown = await response.json();
   return parseResolveNeedsYouResponse(payload);

@@ -12,11 +12,15 @@ export {
 } from './api';
 export {
   getSessionCsrfToken,
+  getSessionGeneration,
+  invalidateStaleSession,
   refreshAuthSession,
+  refreshSessionInBackground,
   resetAuthSessionForTest,
   signOutCurrentSession,
   useAuthSession,
   type AuthSessionStoreState,
+  type BackgroundSessionRefreshResult,
   type UseAuthSessionResult,
 } from './auth-store';
 export { InviteScreen, type InviteScreenProps } from './invite-screen';

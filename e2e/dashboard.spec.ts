@@ -396,6 +396,118 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history (real Sli
     );
   });
 
+  test('handles Profile sign-out failure with inline Retry sign out before navigating', async ({
+    page,
+  }) => {
+    await signInAsOperator(page, '/profile');
+    await expect(page.getByRole('heading', { level: 1, name: 'Profile' })).toBeVisible();
+
+    let signOutCalls = 0;
+    await page.route('**/api/auth/sign-out', async (route) => {
+      signOutCalls += 1;
+      if (signOutCalls === 1) {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ message: 'Sign-out service temporarily unavailable.' }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await expect(page.getByTestId('profile-signout-error')).toContainText(
+      'Sign-out service temporarily unavailable.',
+    );
+    await expect(page).toHaveURL(/\/profile/);
+    const retryBtn = page.getByRole('button', { name: 'Retry sign out' });
+    await expect(retryBtn).toBeVisible();
+
+    await retryBtn.click();
+    await expect(page).toHaveURL(/\/signin/);
+  });
+
+  test('invalidates stale session on dashboard 401 with returnTo and refreshes rotated CSRF on 403 without auto-retrying mutation', async ({
+    page,
+  }) => {
+    await signInAsOperator(page, '/needs-you');
+    await expect(page.getByRole('heading', { level: 1, name: 'Needs You' })).toBeVisible();
+
+    const targetCard = page
+      .locator('[data-testid^="needs-you-card-"]')
+      .filter({ hasText: 'Kettle River Beverage' });
+    await expect(targetCard).toBeVisible();
+
+    // 1. Rotated CSRF token on write -> background refresh without unmounting screen or auto-retrying POST
+    const observedCsrfHeaders: (string | undefined)[] = [];
+    await page.route('**/api/dashboard/needs-you/*/resolve', async (route) => {
+      observedCsrfHeaders.push(route.request().headers()['x-tapjob-csrf']);
+      if (observedCsrfHeaders.length === 1) {
+        await route.fulfill({
+          status: 403,
+          contentType: 'application/json',
+          body: JSON.stringify({ message: 'Invalid or missing CSRF token.' }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 409,
+        contentType: 'application/json',
+        body: JSON.stringify({ code: 'STALE_REVISION', message: 'Expected revision 3, found 4' }),
+      });
+    });
+
+    await page.route('**/api/auth/session', async (route) => {
+      const response = await route.fetch();
+      const json = (await response.json()) as Record<string, unknown>;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ...json,
+          csrfToken: 'rotated_csrf_token_for_e2e_test_123456',
+        }),
+      });
+    });
+
+    const returnBtn = targetCard.getByRole('button', { name: 'Return to Openings' });
+    await returnBtn.click();
+
+    await expect(targetCard.locator('[data-testid^="needs-you-card-error-"]')).toContainText(
+      'Your security token was refreshed',
+    );
+    // Must NOT have auto-retried the mutation
+    expect(observedCsrfHeaders).toHaveLength(1);
+
+    // Explicit user retry sends the refreshed CSRF token
+    await returnBtn.click();
+    expect(observedCsrfHeaders).toHaveLength(2);
+    expect(observedCsrfHeaders[1]).toBe('rotated_csrf_token_for_e2e_test_123456');
+
+    await page.unroute('**/api/auth/session');
+    await page.unroute('**/api/dashboard/needs-you/*/resolve');
+
+    // 2. Expired/revoked session (401 after load) clears private UI and shows Sign In Required with validated returnTo
+    await page.goto('/applications?group=simulated');
+    await expect(page.getByTestId('applications-list')).toBeVisible();
+
+    await page.route('**/api/dashboard/applications*', async (route) => {
+      await route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({ message: 'Your session is no longer valid.' }),
+      });
+    });
+
+    await page.getByRole('link', { name: 'Closed', exact: true }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Sign In Required' })).toBeVisible();
+    await expect(page.getByTestId('applications-list')).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Go to sign in' }).click();
+    await expect(page).toHaveURL(/\/signin\?returnTo=%2Fapplications%3Fgroup%3Dclosed/);
+  });
+
   test('keeps paused question open without fake save and resolves available Needs You actions with real CSRF without erasing history', async ({
     page,
   }, testInfo) => {

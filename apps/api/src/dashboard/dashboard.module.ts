@@ -100,7 +100,7 @@ export class DashboardModule implements OnModuleInit {
       this.identityService.providerMode === 'fake' &&
       isDisposableFixtureDbPath(this.connection.path)
     ) {
-      const envOptions = resolveIdentityOptionsFromEnv(process.env);
+      const envOptions = resolveIdentityOptionsFromEnv();
       if (envOptions.operatorBootstrap !== undefined) {
         const operator = this.identityService.bootstrapOperator(envOptions.operatorBootstrap);
         const existing = this.records.listRecords(operator.participantId, {

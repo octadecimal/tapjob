@@ -159,7 +159,7 @@ Rules:
 - **Depends on:** Slice 1
 - **Merge:** on green
 
-Added the typed TanStack Router shell, Home dashboard, Needs You resolution flow, Your Applications split list/detail timeline, and owner-scoped `/api/dashboard` endpoints backed by `RecordsService` and synthetic fixture identity. Verified empty, populated, stale, load-error/retry, filter normalization, deep-link/Back, redirect validation, secret stripping, and light/dark 320px/1280px UI fidelity with unit, SQLite/Supertest, and Playwright tests.
+Added the typed TanStack Router shell, Home dashboard, Needs You resolution flow, Your Applications split list/detail timeline, and owner-scoped `/api/dashboard` endpoints backed by `RecordsService` and integrated with Slice 3's `WebSessionGuard`, CSRF protection, canonical `/signin`, and `RequireAuth`. Verified empty, populated, stale, load-error/retry, session expiry, CSRF rotation, filter normalization, deep-link/Back, redirect validation, secret stripping, and light/dark 320px/1280px UI fidelity with unit, SQLite/Supertest, and Playwright tests.
 
 Rules:
 

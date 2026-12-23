@@ -1,6 +1,14 @@
 import { parseOperationKey, parseRecordId } from '@tapjob/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  getSessionCsrfToken,
+  getSessionGeneration,
+  invalidateStaleSession,
+  refreshAuthSession,
+  resetAuthSessionForTest,
+} from '../features/identity';
+import {
+  DashboardApiError,
   fetchApplicationDetail,
   fetchApplicationsList,
   fetchDashboardOverview,
@@ -10,6 +18,7 @@ import {
 describe('dashboard web API client', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    resetAuthSessionForTest();
   });
 
   it('calls relative /api/dashboard and validates response shape', async () => {
@@ -149,5 +158,100 @@ describe('dashboard web API client', () => {
       expect.objectContaining({ method: 'POST' }),
     );
     expect(result.record.status).toBe('filling');
+  });
+
+  it('does not invalidate a newer session when an older 401 response arrives late', async () => {
+    const oldGeneration = getSessionGeneration();
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          authenticated: true,
+          providerMode: 'fake',
+          participant: {
+            participantId: 'part_1',
+            role: 'participant',
+            authSource: 'web_session',
+            subjectId: 'sub_1',
+            displayName: 'Renee',
+          },
+          email: 'renee@example.com',
+          inviterDisplayName: 'Dana',
+          csrfToken: 'csrf_token_new_1234567890',
+          sessionExpiresAt: '2026-12-24T00:00:00.000Z',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    await refreshAuthSession();
+
+    expect(invalidateStaleSession(oldGeneration)).toBe(false);
+    expect(getSessionCsrfToken()).toBe('csrf_token_new_1234567890');
+  });
+
+  it('distinguishes recoverable rotated-CSRF 403 from persistent 403 without auto-retrying mutation', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            authenticated: true,
+            providerMode: 'fake',
+            participant: {
+              participantId: 'part_1',
+              role: 'participant',
+              authSource: 'web_session',
+              subjectId: 'sub_1',
+              displayName: 'Renee',
+            },
+            email: 'renee@example.com',
+            inviterDisplayName: 'Dana',
+            csrfToken: 'csrf_old_token_1234567890',
+            sessionExpiresAt: '2026-12-24T00:00:00.000Z',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ message: 'Invalid or missing CSRF token.' }), {
+          status: 403,
+          headers: { 'content-type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            authenticated: true,
+            providerMode: 'fake',
+            participant: {
+              participantId: 'part_1',
+              role: 'participant',
+              authSource: 'web_session',
+              subjectId: 'sub_1',
+              displayName: 'Renee',
+            },
+            email: 'renee@example.com',
+            inviterDisplayName: 'Dana',
+            csrfToken: 'csrf_rotated_token_9876543210',
+            sessionExpiresAt: '2026-12-24T00:00:00.000Z',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+
+    await refreshAuthSession();
+
+    let caught: unknown;
+    try {
+      await resolveNeedsYouItem(parseRecordId('rec_1'), {
+        expectedRevision: 3,
+        operationKey: parseOperationKey('op_csrf_1'),
+        resolution: 'return_to_openings',
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(DashboardApiError);
+    expect((caught as DashboardApiError).code).toBe('CSRF_REFRESHED');
+    expect(getSessionCsrfToken()).toBe('csrf_rotated_token_9876543210');
   });
 });

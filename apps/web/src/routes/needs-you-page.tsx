@@ -168,6 +168,27 @@ function NeedsYouCard({
         });
       }
     } catch (error) {
+      if (error instanceof DashboardApiError && error.status === 401) {
+        return;
+      }
+      if (error instanceof DashboardApiError && error.status === 403) {
+        if (error.code === 'CSRF_REFRESHED') {
+          setDraft((prev) => ({
+            ...prev,
+            readbackBlocked: false,
+            submitError:
+              'Your security token was refreshed. Your draft is still here — review and try again.',
+          }));
+          return;
+        }
+        setDraft((prev) => ({
+          ...prev,
+          readbackBlocked: false,
+          submitError: `This action was blocked (${error.message}). Refreshing your security token did not clear it.`,
+        }));
+        return;
+      }
+
       const isConflict = error instanceof DashboardApiError && error.status === 409;
       const baseMessage =
         error instanceof Error ? error.message : 'Could not confirm whether your update saved.';
