@@ -485,6 +485,13 @@ function NeedsYouCard({
           ) : null}
 
           <div className="flex flex-wrap gap-2">
+            {item.status === 'ready_for_review' ? (
+              <Button asChild variant="primary" size="sm">
+                <Link to="/applications/$recordId/review" params={{ recordId: item.recordId }}>
+                  Review &amp; complete simulation
+                </Link>
+              </Button>
+            ) : null}
             {item.status === 'needs_you' && item.questionPrompt === null ? (
               <Button
                 type="button"

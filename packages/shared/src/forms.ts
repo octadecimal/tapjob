@@ -337,6 +337,12 @@ export const formAttemptMutationResponseSchema = z.object({
 });
 export type FormAttemptMutationResponse = z.infer<typeof formAttemptMutationResponseSchema>;
 
+export const formsApiErrorPayloadSchema = z.object({
+  code: z.string().optional(),
+  message: z.string().optional(),
+});
+export type FormsApiErrorPayload = z.infer<typeof formsApiErrorPayloadSchema>;
+
 export function parseFormAttemptId(value: unknown): FormAttemptId {
   return formAttemptIdSchema.parse(value);
 }
