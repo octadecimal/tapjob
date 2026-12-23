@@ -71,6 +71,7 @@ const INVITE_PATH_SEGMENT_PATTERN = /^(\/(?:invite|invitations?)\/)([^/?#]+)(.*)
 const ALLOWED_INTERNAL_PREFIXES = [
   '/',
   '/admin',
+  '/answers',
   '/needs-you',
   '/applications',
   '/openings',

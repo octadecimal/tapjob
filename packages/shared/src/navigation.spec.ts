@@ -19,6 +19,13 @@ describe('navigation contracts and secret sanitization', () => {
     expect(sanitizeReturnPath('/applications/rec_abc123')).toBe('/applications/rec_abc123');
     expect(sanitizeReturnPath('/openings?filter=ready')).toBe('/openings?filter=ready');
     expect(sanitizeReturnPath('/profile')).toBe('/profile');
+    expect(sanitizeReturnPath('/answers')).toBe('/answers');
+    expect(sanitizeReturnPath('/answers/saturday_availability')).toBe(
+      '/answers/saturday_availability',
+    );
+    expect(sanitizeReturnPath('/answers/saturday_availability?token=secret&next=/admin')).toBe(
+      '/answers/saturday_availability',
+    );
     expect(sanitizeReturnPath('/start')).toBe('/start');
     expect(sanitizeReturnPath('/start/location')).toBe('/start/location');
     expect(sanitizeReturnPath('/start/roles?mode=edit')).toBe('/start/roles?mode=edit');

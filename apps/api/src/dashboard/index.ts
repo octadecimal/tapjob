@@ -15,6 +15,8 @@ export {
   type NeedsYouAnswerHandler,
   type NeedsYouAnswerResult,
   type NeedsYouAnswerSubmission,
+  type NeedsYouQuestionInspection,
+  type NeedsYouTransactionalAnswerResolution,
   type ParticipantContextResolver,
   type SyntheticFixtureOptions,
 } from './participant-context.js';

@@ -150,9 +150,36 @@ describe('SQLite transactional versioned migrations', () => {
           '2026-12-22T20:00:00.000Z',
         );
 
+      rawDb
+        .prepare(
+          `INSERT INTO participant_profiles (
+            participant_id, first_name, experience_summary, desired_roles,
+            location, workplace_modes_json, relocation, must_haves_json,
+            current_step, completed_steps_json, setup_completed_at,
+            revision, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          'part_upgrade_1',
+          'Renee',
+          'Stocking and receiving',
+          'Warehouse associate',
+          'Spokane, WA',
+          '["in_person"]',
+          'no',
+          '["No Sundays"]',
+          'done',
+          '["name","resume","experience","roles","location","musts"]',
+          '2026-12-22T20:10:00.000Z',
+          3,
+          '2026-12-22T20:00:00.000Z',
+          '2026-12-22T20:10:00.000Z',
+        );
+
       const latestVersion = runSqliteMigrations(rawDb);
       const expectedLatest = SQLITE_MIGRATIONS[SQLITE_MIGRATIONS.length - 1]?.version ?? 0;
       expect(latestVersion).toBe(expectedLatest);
+      expect(expectedLatest).toBe(5);
 
       const preservedAccount = rawDb
         .prepare(`SELECT participant_id, email FROM accounts WHERE participant_id = ?`)
@@ -162,6 +189,17 @@ describe('SQLite transactional versioned migrations', () => {
       ).toEqual({
         participant_id: 'part_upgrade_1',
         email: 'renee.upgrade@example.com',
+      });
+
+      const preservedProfile = rawDb
+        .prepare(`SELECT participant_id, first_name, revision FROM participant_profiles WHERE participant_id = ?`)
+        .get('part_upgrade_1');
+      expect(
+        z.object({ participant_id: z.string(), first_name: z.string(), revision: z.number() }).parse(preservedProfile),
+      ).toEqual({
+        participant_id: 'part_upgrade_1',
+        first_name: 'Renee',
+        revision: 3,
       });
 
       const preservedRow = rawDb
@@ -186,6 +224,8 @@ describe('SQLite transactional versioned migrations', () => {
       expect(tables).toContain('participant_resume_metadata');
       expect(tables).toContain('participant_resume_blobs');
       expect(tables).toContain('profile_operation_idempotency');
+      expect(tables).toContain('saved_answers');
+      expect(tables).toContain('saved_answer_idempotency');
     } finally {
       rawDb.close();
     }
@@ -241,11 +281,20 @@ describe('SQLite transactional versioned migrations', () => {
         .run('004_conflicting_profile_migration');
       expect(() => runSqliteMigrations(rawDb)).toThrow(/collision|mismatch/i);
 
-      // Restore v4 name, then create a gap in persisted history (v1, v3, v4 recorded, v2 missing):
-      // runner must fail closed before writing rather than silently skipping v2.
+      // Restore v4 name, then verify v5 collision also fails closed
       rawDb
         .prepare(`UPDATE schema_migrations SET name = ? WHERE version = 4`)
         .run('004_participant_profiles_and_resumes');
+      rawDb
+        .prepare(`UPDATE schema_migrations SET name = ? WHERE version = 5`)
+        .run('005_conflicting_answers_migration');
+      expect(() => runSqliteMigrations(rawDb)).toThrow(/collision|mismatch/i);
+
+      // Restore v5 name, then create a gap in persisted history (v1, v3, v4, v5 recorded, v2 missing):
+      // runner must fail closed before writing rather than silently skipping v2.
+      rawDb
+        .prepare(`UPDATE schema_migrations SET name = ? WHERE version = 5`)
+        .run('005_saved_answers');
       rawDb.prepare(`DELETE FROM schema_migrations WHERE version = 2`).run();
       const versionsBeforeGapCheck = getRecordedVersions(rawDb);
       expect(() => runSqliteMigrations(rawDb)).toThrow(/history gap|mismatch/i);

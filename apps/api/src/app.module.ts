@@ -1,4 +1,5 @@
 import { type DynamicModule, Module } from '@nestjs/common';
+import { AnswersModule, DashboardAnswerAdapter } from './answers/index.js';
 import {
   DashboardModule,
   type NeedsYouAnswerHandler,
@@ -14,7 +15,7 @@ export interface AppModuleOptions {
   readonly dbPath?: string;
   readonly identity?: IdentityModuleOptions;
   readonly syntheticFixture?: SyntheticFixtureOptions;
-  readonly answerHandler?: NeedsYouAnswerHandler;
+  readonly answerHandler?: NeedsYouAnswerHandler | null;
 }
 
 @Module({})
@@ -27,13 +28,17 @@ export class AppModule {
         HealthModule,
         RecordsModule,
         IdentityModule.forRoot(options?.identity),
+        AnswersModule,
         DashboardModule.forRoot({
           ...(options?.syntheticFixture !== undefined
             ? { syntheticFixture: options.syntheticFixture }
             : {}),
           ...(options?.answerHandler !== undefined
             ? { answerHandler: options.answerHandler }
-            : {}),
+            : {
+                answerHandlerClass: DashboardAnswerAdapter,
+                extraImports: [AnswersModule],
+              }),
         }),
         ProfileModule,
       ],

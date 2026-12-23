@@ -300,7 +300,7 @@ export class SqliteRecordStore implements RecordsPublicInterface {
       return { record, event, replayed: false };
     });
 
-    return runTx.immediate();
+    return this.db.inTransaction ? runTx() : runTx.immediate();
   }
 
   public transitionRecord(input: TransitionRecordInput): RecordMutationResult {
@@ -498,7 +498,7 @@ export class SqliteRecordStore implements RecordsPublicInterface {
       return { record, event, replayed: false };
     });
 
-    return runTx.immediate();
+    return this.db.inTransaction ? runTx() : runTx.immediate();
   }
 
   public getRecordById(participantId: ParticipantId, recordId: RecordId): ApplicationRecord | null {

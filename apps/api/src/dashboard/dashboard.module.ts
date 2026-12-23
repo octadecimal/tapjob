@@ -1,4 +1,11 @@
-import { type DynamicModule, Inject, Module, type OnModuleInit } from '@nestjs/common';
+import {
+  type DynamicModule,
+  Inject,
+  Module,
+  type OnModuleInit,
+  type Provider,
+  type Type,
+} from '@nestjs/common';
 import { DATABASE_CONNECTION, type DatabaseConnection } from '../database/index.js';
 import { IdentityService, resolveIdentityOptionsFromEnv } from '../identity/index.js';
 import { RecordsModule, RecordsService } from '../records/index.js';
@@ -21,7 +28,9 @@ import { seedSyntheticFixtureRecords } from './synthetic-fixtures.js';
 
 export interface DashboardModuleOptions {
   readonly syntheticFixture?: SyntheticFixtureOptions;
-  readonly answerHandler?: NeedsYouAnswerHandler;
+  readonly answerHandler?: NeedsYouAnswerHandler | null;
+  readonly answerHandlerClass?: Type<NeedsYouAnswerHandler>;
+  readonly extraImports?: NonNullable<DynamicModule['imports']>;
 }
 
 @Module({})
@@ -38,9 +47,25 @@ export class DashboardModule implements OnModuleInit {
   public static forRoot(options: DashboardModuleOptions = {}): DynamicModule {
     const fixtureEnabled = isSyntheticFixtureModeEnabled(options.syntheticFixture);
 
+    const answerHandlerProvider: Provider =
+      options.answerHandler !== undefined
+        ? {
+            provide: NEEDS_YOU_ANSWER_HANDLER,
+            useValue: options.answerHandler,
+          }
+        : options.answerHandlerClass !== undefined
+          ? {
+              provide: NEEDS_YOU_ANSWER_HANDLER,
+              useExisting: options.answerHandlerClass,
+            }
+          : {
+              provide: NEEDS_YOU_ANSWER_HANDLER,
+              useValue: null,
+            };
+
     return {
       module: DashboardModule,
-      imports: [RecordsModule],
+      imports: [RecordsModule, ...(options.extraImports ?? [])],
       controllers: [DashboardController],
       providers: [
         DashboardService,
@@ -59,10 +84,7 @@ export class DashboardModule implements OnModuleInit {
           },
           inject: [DATABASE_CONNECTION],
         },
-        {
-          provide: NEEDS_YOU_ANSWER_HANDLER,
-          useValue: options.answerHandler ?? null,
-        },
+        answerHandlerProvider,
       ],
       exports: [
         DashboardService,

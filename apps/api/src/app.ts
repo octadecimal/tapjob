@@ -14,7 +14,7 @@ export interface CreateAppOptions {
   readonly quiet?: boolean;
   readonly identity?: IdentityModuleOptions;
   readonly syntheticFixture?: SyntheticFixtureOptions;
-  readonly answerHandler?: NeedsYouAnswerHandler;
+  readonly answerHandler?: NeedsYouAnswerHandler | null;
 }
 
 function resolveDefaultWebDistDir(): string | undefined {

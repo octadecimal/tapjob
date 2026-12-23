@@ -6,7 +6,7 @@ import {
   WORKPLACE_MODE_LABELS,
   type ParticipantProfile,
 } from '@tapjob/shared';
-import { AlertCircle } from 'lucide-react';
+import { AlertCircle, ChevronRight } from 'lucide-react';
 import { useState } from 'react';
 import { AppShell } from '../../../components/shell/app-shell';
 import { Button } from '../../../components/ui/button';
@@ -279,6 +279,25 @@ export function ProfilePage() {
             to={PROFILE_PATHS.startMusts}
             testId="profile-summary-musts"
           />
+        </section>
+
+        <section
+          aria-label="Saved Answers"
+          className="overflow-hidden rounded-[16px] border border-border bg-card"
+        >
+          <Link
+            to="/answers"
+            data-testid="profile-saved-answers-link"
+            className="tapjob-interactive flex min-h-[44px] w-full items-center gap-3 px-4 py-3.5 text-foreground no-underline hover:bg-muted"
+          >
+            <span className="grid flex-1 min-w-0 gap-0.5">
+              <span className="tapjob-item-title text-foreground">Saved Answers</span>
+              <span className="tapjob-supporting">
+                Review, edit, or delete answers kept from applications
+              </span>
+            </span>
+            <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          </Link>
         </section>
 
         <AccountAccessPanel />
