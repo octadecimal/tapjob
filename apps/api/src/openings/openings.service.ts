@@ -367,7 +367,7 @@ export class OpeningsService implements OpeningsPublicInterface {
         return existingRun;
       }
 
-      const profile = this.requireLatestProfile(participant.participantId);
+      const profile = this.requireCompletedProfile(participant);
       const now = this.clock.now();
       const nowIso = now.toISOString();
 
@@ -658,7 +658,7 @@ export class OpeningsService implements OpeningsPublicInterface {
     participant: AuthenticatedParticipant,
     filter: OpeningsFilter = 'all',
   ): OpeningListResponse {
-    const profile = this.requireLatestProfile(participant.participantId);
+    const profile = this.profileReader.getLatestProfile(participant);
     const now = this.clock.now();
     const activeRecords = this.records.listRecords(participant.participantId, {
       statuses: ['ready', 'check_first'],
@@ -700,19 +700,23 @@ export class OpeningsService implements OpeningsPublicInterface {
       readyCount,
       checkFirstCount,
       lastSearchedAt,
-      profile: {
-        profileVersion: profile.profileVersion,
-        firstName: profile.firstName,
-        desiredRoles: profile.desiredRoles,
-        mustHaves: profile.mustHaves,
-        location: profile.location,
-        resumeFilename: profile.resumeFilename,
-      },
+      profileSetupComplete: profile !== null,
+      profile:
+        profile === null
+          ? null
+          : {
+              profileVersion: profile.profileVersion,
+              firstName: profile.firstName,
+              desiredRoles: profile.desiredRoles,
+              mustHaves: profile.mustHaves,
+              location: profile.location,
+              resumeFilename: profile.resumeFilename,
+            },
     });
   }
 
   public listDismissedOpenings(participant: AuthenticatedParticipant): DismissedOpeningsResponse {
-    const profile = this.requireLatestProfile(participant.participantId);
+    const profile = this.profileReader.getLatestProfile(participant);
     const now = this.clock.now();
     const dismissedRecords = this.records.listRecords(participant.participantId, {
       statuses: ['dismissed'],
@@ -723,7 +727,7 @@ export class OpeningsService implements OpeningsPublicInterface {
   }
 
   public getOpeningDetail(participant: AuthenticatedParticipant, recordId: RecordId): OpeningItem {
-    const profile = this.requireLatestProfile(participant.participantId);
+    const profile = this.profileReader.getLatestProfile(participant);
     const now = this.clock.now();
     const record = this.records.getRecordById(participant.participantId, recordId);
     if (
@@ -760,7 +764,7 @@ export class OpeningsService implements OpeningsPublicInterface {
         return replayed;
       }
 
-      const profile = this.requireLatestProfile(participant.participantId);
+      const profile = this.requireCompletedProfile(participant);
       const record = this.records.getRecordById(participant.participantId, recordId);
       if (record === null || (record.status !== 'ready' && record.status !== 'check_first')) {
         throw new OpeningsError('NOT_FOUND', `Active opening ${recordId} was not found`, 404);
@@ -881,7 +885,7 @@ export class OpeningsService implements OpeningsPublicInterface {
         return replayed;
       }
 
-      const profile = this.requireLatestProfile(participant.participantId);
+      const profile = this.requireCompletedProfile(participant);
       const record = this.records.getRecordById(participant.participantId, recordId);
       if (record === null) {
         throw new OpeningsError('NOT_FOUND', `Opening ${recordId} was not found`, 404);
@@ -959,7 +963,7 @@ export class OpeningsService implements OpeningsPublicInterface {
         return replayed;
       }
 
-      const profile = this.requireLatestProfile(participant.participantId);
+      const profile = this.requireCompletedProfile(participant);
       const record = this.records.getRecordById(participant.participantId, recordId);
       if (record === null) {
         throw new OpeningsError('NOT_FOUND', `Opening ${recordId} was not found`, 404);
@@ -1044,7 +1048,7 @@ export class OpeningsService implements OpeningsPublicInterface {
         return replayed;
       }
 
-      const profile = this.requireLatestProfile(participant.participantId);
+      const profile = this.requireCompletedProfile(participant);
       const now = this.clock.now();
       const nowIso = now.toISOString();
 
@@ -1252,7 +1256,7 @@ export class OpeningsService implements OpeningsPublicInterface {
         return replayed;
       }
 
-      const profile = this.requireLatestProfile(participant.participantId);
+      const profile = this.requireCompletedProfile(participant);
       const currentSnapshot = this.loadSnapshotInternal(participant.participantId, snapshotId);
       if (currentSnapshot.status !== 'draft') {
         throw new OpeningsError(
@@ -1575,7 +1579,7 @@ export class OpeningsService implements OpeningsPublicInterface {
         return replayed;
       }
 
-      const profile = this.requireLatestProfile(participant.participantId);
+      const profile = this.requireCompletedProfile(participant);
       const currentSnapshot = this.loadSnapshotInternal(participant.participantId, snapshotId);
       if (currentSnapshot.status !== 'draft') {
         throw new OpeningsError(
@@ -1747,7 +1751,7 @@ export class OpeningsService implements OpeningsPublicInterface {
 
     // Revalidate against current owner profile, posting facts/version/status,
     // committed record status, and authoritative stored evidence.
-    const profile = this.requireLatestProfile(participant.participantId);
+    const profile = this.requireCompletedProfile(participant);
     const now = this.clock.now();
     this.validateIncludedItemsAgainstCurrentState(
       participant.participantId,
@@ -2266,7 +2270,7 @@ export class OpeningsService implements OpeningsPublicInterface {
 
   private buildOpeningItem(
     record: ApplicationRecord,
-    profile: MatchingProfileSnapshot,
+    profile: MatchingProfileSnapshot | null,
     now: Date,
   ): OpeningItem {
     const rawEval = this.db
@@ -2289,7 +2293,7 @@ export class OpeningsService implements OpeningsPublicInterface {
         title: record.title,
         employer: record.employer,
         paySummary: posting?.paySummary ?? 'Pay not listed',
-        location: posting?.location ?? profile.location,
+        location: posting?.location ?? profile?.location ?? 'Location not listed',
         schedule: posting?.facts.schedule ?? 'Schedule not listed',
         status,
         source: record.source,
@@ -2299,8 +2303,8 @@ export class OpeningsService implements OpeningsPublicInterface {
         freshness: 'stale',
         isVerifiedOpening: false,
         checkedAt: record.lastCheckedAt,
-        profileVersionChecked: profile.profileVersion,
-        profileOutdated: false,
+        profileVersionChecked: profile?.profileVersion ?? 'prof_unverified',
+        profileOutdated: profile === null,
         fitSummary: record.fitSummary ?? 'Saved from the controlled catalog.',
         fitReasons: [record.fitSummary ?? 'Saved from the controlled catalog.'],
         ruleChecks: [],
@@ -2362,7 +2366,7 @@ export class OpeningsService implements OpeningsPublicInterface {
       isVerifiedOpening: effectiveVerified,
       checkedAt: parsedEval.checked_at,
       profileVersionChecked: parsedEval.profile_version,
-      profileOutdated: parsedEval.profile_version !== profile.profileVersion,
+      profileOutdated: parsedEval.profile_version !== profile?.profileVersion,
       fitSummary: parsedEval.fit_summary,
       fitReasons,
       ruleChecks,
@@ -2565,13 +2569,13 @@ export class OpeningsService implements OpeningsPublicInterface {
       );
   }
 
-  private requireLatestProfile(participantId: ParticipantId): MatchingProfileSnapshot {
-    const profile = this.profileReader.getLatestProfile(participantId);
+  private requireCompletedProfile(participant: AuthenticatedParticipant): MatchingProfileSnapshot {
+    const profile = this.profileReader.getLatestProfile(participant);
     if (profile === null) {
       throw new OpeningsError(
-        'NOT_FOUND',
-        `No profile found for participant ${participantId}. Complete profile setup before searching.`,
-        404,
+        'PROFILE_INCOMPLETE',
+        'Finish setting up your profile before searching or reviewing openings.',
+        422,
       );
     }
     return profile;

@@ -219,7 +219,7 @@ export function OpeningDetailCard({
         </Inset>
       ) : null}
 
-      <div className="sticky bottom-0 z-10 -mx-4 grid gap-2 border-t border-border bg-background px-4 py-3 lg:static lg:mx-0 lg:border-0 lg:bg-transparent lg:p-0">
+      <div className="tapjob-actionbar">
         {canStartSingleReview ? (
           <Button
             type="button"

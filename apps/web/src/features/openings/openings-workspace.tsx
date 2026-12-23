@@ -1,7 +1,8 @@
 import type { OpeningItem, OpeningListResponse, OpeningsFilter, RecordId } from '@tapjob/shared';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { Briefcase, Search } from 'lucide-react';
+import { Search } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { AppShell } from '../../components/shell/app-shell';
 import { Button } from '../../components/ui/button';
 import { Inset, Panel } from '../../components/ui/panel';
 import { showToast } from '../../state/ui-store';
@@ -190,7 +191,9 @@ export function OpeningsWorkspace({ filter, selectedRecordId }: OpeningsWorkspac
         createClientOperationKey('ui_dismiss'),
         'Marked Not for me',
       );
-      showToast('Moved to Dismissed.');
+      showToast('Moved to Dismissed.', 3000, {
+        preserveNextNavigation: selectedRecordId !== undefined,
+      });
       if (selectedRecordId !== undefined) {
         await navigate({ to: '/openings', search: { filter } });
       }
@@ -203,35 +206,10 @@ export function OpeningsWorkspace({ filter, selectedRecordId }: OpeningsWorkspac
   };
 
   const hasDetailFocus = selectedRecordId !== undefined;
+  const profileIncomplete = data !== null && !data.profileSetupComplete;
 
   return (
-    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
-      <nav
-        aria-label="Openings sections"
-        className={`flex-wrap items-center gap-3 text-[0.875rem] font-semibold ${
-          hasDetailFocus ? 'hidden xl:flex' : 'flex'
-        }`}
-      >
-        <Link
-          to="/"
-          className="inline-flex min-h-[44px] items-center gap-1.5 text-muted-foreground no-underline hover:text-link"
-        >
-          <span>Service Status</span>
-        </Link>
-        <span aria-hidden="true" className="text-border-strong">
-          /
-        </span>
-        <Link
-          to="/openings"
-          search={{ filter: 'all' }}
-          aria-current="page"
-          className="inline-flex min-h-[44px] items-center gap-1.5 text-link no-underline"
-        >
-          <Briefcase className="h-4 w-4" aria-hidden="true" />
-          <span>Openings</span>
-        </Link>
-      </nav>
-
+    <AppShell activeSection="openings" wide>
       <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-8 xl:grid-cols-[minmax(20rem,26rem)_minmax(0,1fr)] xl:items-start">
         <section
           aria-label="Openings list"
@@ -323,6 +301,19 @@ export function OpeningsWorkspace({ filter, selectedRecordId }: OpeningsWorkspac
               <div className="h-4 w-56 rounded bg-muted" />
               <div className="h-4 w-48 rounded bg-muted" />
             </Panel>
+          ) : profileIncomplete ? (
+            <Panel className="grid gap-2">
+              <p className="tapjob-item-title">Finish your profile first</p>
+              <p className="tapjob-supporting">
+                Tapjob checks every controlled catalog opening against your latest profile and
+                must-haves.
+              </p>
+              <div className="pt-1">
+                <Button asChild variant="primary" size="sm">
+                  <Link to="/start">Finish setup</Link>
+                </Button>
+              </div>
+            </Panel>
           ) : openings.length > 0 ? (
             <ul className="divide-y divide-border overflow-hidden rounded-[16px] border border-border bg-card">
               {openings.map((opening) => (
@@ -394,8 +385,8 @@ export function OpeningsWorkspace({ filter, selectedRecordId }: OpeningsWorkspac
             </Inset>
           ) : null}
 
-          {(data?.readyCount ?? 0) > 0 ? (
-            <div className="sticky bottom-0 z-10 -mx-4 border-t border-border bg-background px-4 py-3 lg:static lg:mx-0 lg:border-0 lg:bg-transparent lg:p-0">
+          {(data?.readyCount ?? 0) > 0 && !profileIncomplete ? (
+            <div className="tapjob-actionbar">
               <Button
                 type="button"
                 variant="primary"
@@ -418,7 +409,7 @@ export function OpeningsWorkspace({ filter, selectedRecordId }: OpeningsWorkspac
 
         <section
           aria-label="Opening details"
-          className={`grid content-start gap-4 xl:sticky xl:top-8 ${
+          className={`grid min-w-0 content-start gap-4 xl:sticky xl:top-8 ${
             hasDetailFocus ? 'grid' : 'hidden xl:grid'
           }`}
         >
@@ -426,7 +417,7 @@ export function OpeningsWorkspace({ filter, selectedRecordId }: OpeningsWorkspac
             <OpeningDetailCard
               opening={activeOpening}
               headingLevel={hasDetailFocus ? 'h1' : 'h2'}
-              mustHavesCount={data?.profile.mustHaves.length ?? 0}
+              mustHavesCount={data?.profile?.mustHaves.length ?? 0}
               onBack={
                 hasDetailFocus
                   ? () => {
@@ -465,6 +456,6 @@ export function OpeningsWorkspace({ filter, selectedRecordId }: OpeningsWorkspac
           ) : null}
         </section>
       </div>
-    </div>
+    </AppShell>
   );
 }

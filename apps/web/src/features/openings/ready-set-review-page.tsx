@@ -2,6 +2,7 @@ import type { ReadySetSnapshot, RecordId, SnapshotId, SnapshotItemAction } from 
 import { Link } from '@tanstack/react-router';
 import { ChevronLeft, ShieldCheck } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { AppShell } from '../../components/shell/app-shell';
 import { Button } from '../../components/ui/button';
 import { Inset, Panel } from '../../components/ui/panel';
 import { StatusChip } from '../../components/ui/status-chip';
@@ -146,7 +147,8 @@ export function ReadySetReviewPage({ snapshotId }: ReadySetReviewPageProps) {
               : `${pluralize(snapshot.includedCount, 'Your 1 ready job is included.', 'All # of your ready jobs are included.')} Take out any you don't want this time.`;
 
   return (
-    <div className="mx-auto grid w-full max-w-[40rem] min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
+    <AppShell activeSection="openings">
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
       <Link
         to="/openings"
         search={{ filter: 'all' }}
@@ -382,7 +384,7 @@ export function ReadySetReviewPage({ snapshotId }: ReadySetReviewPageProps) {
               </div>
             </Panel>
           ) : snapshot.includedCount > 0 ? (
-            <div className="sticky bottom-0 z-10 -mx-4 border-t border-border bg-background px-4 py-3 lg:static lg:mx-0 lg:border-0 lg:bg-transparent lg:p-0">
+            <div className="tapjob-actionbar">
               <Button
                 type="button"
                 variant="primary"
@@ -403,6 +405,7 @@ export function ReadySetReviewPage({ snapshotId }: ReadySetReviewPageProps) {
           ) : null}
         </>
       ) : null}
-    </div>
+      </div>
+    </AppShell>
   );
 }

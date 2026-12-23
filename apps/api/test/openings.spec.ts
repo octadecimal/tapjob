@@ -2,8 +2,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { Test } from '@nestjs/testing';
 import {
+  authSessionResponseSchema,
+  createInvitationResponseSchema,
   openingsApiErrorPayloadSchema,
   parseAuthenticatedParticipant,
   parseOpeningListResponse,
@@ -12,34 +13,172 @@ import {
   parsePostingId,
   parseReadySetSnapshot,
   parseSearchOpeningsResult,
+  parseSubmitAnswerResponse,
+  startGoogleSignInResponseSchema,
   type AuthenticatedParticipant,
   type ControlledCatalogPosting,
 } from '@tapjob/shared';
 import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { createApp } from '../src/app.js';
-import { DatabaseModule, openSqliteDatabase, type DatabaseConnection } from '../src/database/index.js';
+import { openSqliteDatabase, type DatabaseConnection } from '../src/database/index.js';
+import { CSRF_HEADER_NAME, REQUESTED_WITH_HEADER_NAME } from '../src/identity/index.js';
 import {
   createDefaultControlledCatalogPostings,
   createDefaultFixtureProfile,
   DEFAULT_FIXTURE_PARTICIPANT,
-  DEFAULT_FIXTURE_PARTICIPANT_ID,
   DEFAULT_FRESHNESS_WINDOW_MS,
-  FixedFixtureIdentityResolver,
   InMemoryControlledCatalog,
   InMemoryProfileReader,
-  isSyntheticFixtureModeAllowed,
-  OPENINGS_CATALOG_PROVIDER,
-  OPENINGS_CLOCK,
-  OPENINGS_FRESHNESS_WINDOW_MS,
-  OPENINGS_IDENTITY_RESOLVER,
-  OPENINGS_PROFILE_READER,
-  OpeningsController,
   OpeningsError,
   OpeningsService,
   type OpeningsClockPort,
 } from '../src/openings/index.js';
-import { RecordsModule, RecordsService } from '../src/records/index.js';
+import { RecordsService } from '../src/records/index.js';
+
+const completeCallbackSchema = z.object({
+  callbackUrl: z.string().min(1),
+});
+
+interface SignedInAgent {
+  readonly agent: ReturnType<typeof request.agent>;
+  readonly csrfToken: string;
+  readonly participant: AuthenticatedParticipant;
+  readonly origin: string;
+}
+
+async function signInWithFakeGoogle(
+  baseUrl: string,
+  options: {
+    readonly googleSub: string;
+    readonly email: string;
+    readonly displayName: string;
+    readonly inviteToken?: string;
+  },
+): Promise<SignedInAgent> {
+  const origin = new URL(baseUrl).origin;
+  const agent = request.agent(baseUrl);
+
+  const startRes = await agent
+    .post('/api/auth/google/start')
+    .set('Origin', origin)
+    .set(REQUESTED_WITH_HEADER_NAME, 'fetch')
+    .send(options.inviteToken !== undefined ? { inviteToken: options.inviteToken } : {})
+    .expect(200);
+  const { authorizationUrl } = startGoogleSignInResponseSchema.parse(startRes.body);
+  const state = new URL(authorizationUrl, baseUrl).searchParams.get('state');
+  expect(state).toBeTruthy();
+
+  const completeRes = await agent
+    .post('/api/auth/fake-google/complete')
+    .set('Origin', origin)
+    .set(REQUESTED_WITH_HEADER_NAME, 'fetch')
+    .send({
+      state,
+      action: 'approve',
+      googleSub: options.googleSub,
+      email: options.email,
+      displayName: options.displayName,
+    })
+    .expect(200);
+
+  const { callbackUrl } = completeCallbackSchema.parse(completeRes.body);
+  const parsedCb = new URL(callbackUrl, baseUrl);
+  await agent.get(`${parsedCb.pathname}${parsedCb.search}`).redirects(0).expect(303);
+
+  const sessionRes = await agent.get('/api/auth/session').expect(200);
+  const session = authSessionResponseSchema.parse(sessionRes.body);
+  if (!session.authenticated) {
+    throw new Error('Expected authenticated session after fake Google sign-in');
+  }
+
+  return {
+    agent,
+    csrfToken: session.csrfToken,
+    participant: session.participant,
+    origin,
+  };
+}
+
+async function createInvitedParticipant(
+  operator: SignedInAgent,
+  baseUrl: string,
+  person: { readonly googleSub: string; readonly email: string; readonly displayName: string },
+  opKey: string,
+): Promise<SignedInAgent> {
+  const inviteRes = await operator.agent
+    .post('/api/admin/invitations')
+    .set('Origin', operator.origin)
+    .set(CSRF_HEADER_NAME, operator.csrfToken)
+    .send({ label: person.displayName, operationKey: opKey })
+    .expect(201);
+  const created = createInvitationResponseSchema.parse(inviteRes.body);
+  const token = created.invitePath?.split('/').pop();
+  if (token === undefined || token.length === 0) {
+    throw new Error('Expected invitation token in invitePath');
+  }
+  return signInWithFakeGoogle(baseUrl, { ...person, inviteToken: token });
+}
+
+async function completeParticipantProfile(
+  user: SignedInAgent,
+  options: {
+    readonly firstName: string;
+    readonly experienceSummary: string;
+    readonly desiredRoles: string;
+    readonly skipRoles?: boolean;
+    readonly mustHaves: readonly string[];
+    readonly prefix: string;
+  },
+): Promise<void> {
+  const headers = { Origin: user.origin, [CSRF_HEADER_NAME]: user.csrfToken };
+  await user.agent
+    .put('/api/profile/steps/name')
+    .set(headers)
+    .send({ step: 'name', firstName: options.firstName, operationKey: `${options.prefix}_name` })
+    .expect(200);
+  await user.agent
+    .put('/api/profile/steps/experience')
+    .set(headers)
+    .send({
+      step: 'experience',
+      experienceSummary: options.experienceSummary,
+      operationKey: `${options.prefix}_exp`,
+    })
+    .expect(200);
+  await user.agent
+    .put('/api/profile/steps/roles')
+    .set(headers)
+    .send({
+      step: 'roles',
+      desiredRoles: options.skipRoles === true ? '' : options.desiredRoles,
+      skipped: options.skipRoles === true,
+      operationKey: `${options.prefix}_roles`,
+    })
+    .expect(200);
+  await user.agent
+    .put('/api/profile/steps/location')
+    .set(headers)
+    .send({
+      step: 'location',
+      location: 'Spokane, WA',
+      workplaceModes: ['in_person'],
+      relocation: 'no',
+      operationKey: `${options.prefix}_loc`,
+    })
+    .expect(200);
+  await user.agent
+    .put('/api/profile/steps/musts')
+    .set(headers)
+    .send({
+      step: 'musts',
+      mustHaves: [...options.mustHaves],
+      skipped: false,
+      operationKey: `${options.prefix}_musts`,
+    })
+    .expect(200);
+}
 
 class ControllableClock implements OpeningsClockPort {
   private current: Date;
@@ -590,146 +729,206 @@ describe('Openings service and transactional ready-set snapshots (SQLite integra
     }
   });
 
-  it('enforces owner isolation across participants and serves validated HTTP endpoints', async () => {
+  it('enforces WebSessionGuard, CSRF, no-store, scoped ProfileService adapter, cross-owner isolation, and Answers coexistence over HTTP', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'tapjob-openings-http-'));
     tempDirs.push(dir);
     const dbPath = join(dir, 'http.sqlite');
 
-    const clock = new ControllableClock('2026-12-22T20:00:00.000Z');
-    const profileReader = new InMemoryProfileReader([
-      createDefaultFixtureProfile(DEFAULT_FIXTURE_PARTICIPANT_ID),
-      createDefaultFixtureProfile(participantB.participantId),
-    ]);
-    const catalog = new InMemoryControlledCatalog(
-      createDefaultControlledCatalogPostings('2026-12-22T20:00:00.000Z'),
+    httpApp = await createApp({
+      dbPath,
+      quiet: true,
+      identity: {
+        providerMode: 'fake',
+        operatorBootstrap: {
+          googleSub: 'fake-sub-operator-dana',
+          email: 'dana.whitfield@example.com',
+          displayName: 'Dana Whitfield',
+        },
+      },
+    });
+    await httpApp.listen(0, '127.0.0.1');
+    const baseUrl = await httpApp.getUrl();
+
+    // 1. Unauthenticated requests fail closed with 401 and Cache-Control: no-store
+    const unauthList = await request(baseUrl).get('/api/openings').expect(401);
+    expect(unauthList.headers['cache-control']).toBe('no-store');
+
+    const unauthSearch = await request(baseUrl)
+      .post('/api/openings/search')
+      .send({ operationKey: 'op_unauth_search' })
+      .expect(401);
+    expect(unauthSearch.headers['cache-control']).toBe('no-store');
+
+    const unauthSnap = await request(baseUrl)
+      .post('/api/openings/snapshots')
+      .send({ scope: 'batch', operationKey: 'op_unauth_snap' })
+      .expect(401);
+    expect(unauthSnap.headers['cache-control']).toBe('no-store');
+
+    // 2. Sign in operator and invite two participants (Renee + Jordan)
+    const operator = await signInWithFakeGoogle(baseUrl, {
+      googleSub: 'fake-sub-operator-dana',
+      email: 'dana.whitfield@example.com',
+      displayName: 'Dana Whitfield',
+    });
+    const renee = await createInvitedParticipant(
+      operator,
+      baseUrl,
+      {
+        googleSub: 'fake-sub-renee-openings',
+        email: 'renee.openings@example.com',
+        displayName: 'Renee Calloway',
+      },
+      'op_inv_renee_openings',
+    );
+    const jordan = await createInvitedParticipant(
+      operator,
+      baseUrl,
+      {
+        googleSub: 'fake-sub-jordan-openings',
+        email: 'jordan.openings@example.com',
+        displayName: 'Jordan Lee',
+      },
+      'op_inv_jordan_openings',
     );
 
-    const moduleRef = await Test.createTestingModule({
-      imports: [DatabaseModule.forRoot(dbPath), RecordsModule],
-      controllers: [OpeningsController],
-      providers: [
-        { provide: OPENINGS_CLOCK, useValue: clock },
-        { provide: OPENINGS_FRESHNESS_WINDOW_MS, useValue: DEFAULT_FRESHNESS_WINDOW_MS },
-        { provide: OPENINGS_PROFILE_READER, useValue: profileReader },
-        { provide: OPENINGS_CATALOG_PROVIDER, useValue: catalog },
-        {
-          provide: OPENINGS_IDENTITY_RESOLVER,
-          useValue: new FixedFixtureIdentityResolver(DEFAULT_FIXTURE_PARTICIPANT),
-        },
-        OpeningsService,
-      ],
-    }).compile();
-
-    httpApp = moduleRef.createNestApplication<NestExpressApplication>();
-    httpApp.setGlobalPrefix('api');
-    await httpApp.init();
-
-    const server = httpApp.getHttpServer();
-
-    const initialListRes = await request(server).get('/api/openings').expect(200);
-    const initialList = parseOpeningListResponse(initialListRes.body);
-    expect(initialList.openings).toEqual([]);
-
-    const searchHttpRes = await request(server)
+    // 3. Missing CSRF token on write fails closed with 403 and no-store
+    const missingCsrfRes = await renee.agent
       .post('/api/openings/search')
+      .set('Origin', renee.origin)
+      .send({ operationKey: 'op_http_no_csrf' })
+      .expect(403);
+    expect(missingCsrfRes.headers['cache-control']).toBe('no-store');
+
+    // 4. Incomplete profile: GET /api/openings returns profileSetupComplete: false; mutations return 422 PROFILE_INCOMPLETE
+    const incompleteListRes = await renee.agent.get('/api/openings').expect(200);
+    expect(incompleteListRes.headers['cache-control']).toBe('no-store');
+    const incompleteList = parseOpeningListResponse(incompleteListRes.body);
+    expect(incompleteList.profileSetupComplete).toBe(false);
+    expect(incompleteList.profile).toBeNull();
+    expect(incompleteList.openings).toEqual([]);
+
+    const incompleteSearchRes = await renee.agent
+      .post('/api/openings/search')
+      .set('Origin', renee.origin)
+      .set(CSRF_HEADER_NAME, renee.csrfToken)
+      .send({ operationKey: 'op_http_incomplete_search' })
+      .expect(422);
+    expect(openingsApiErrorPayloadSchema.parse(incompleteSearchRes.body).code).toBe(
+      'PROFILE_INCOMPLETE',
+    );
+
+    // 5. Complete Renee's profile with skipped roles -> ProfileServiceProfileReader yields truthful roleInferenceMode
+    await completeParticipantProfile(renee, {
+      firstName: 'Renee',
+      experienceSummary: 'Four years stocking shelves and receiving freight in Spokane.',
+      desiredRoles: '',
+      skipRoles: true,
+      mustHaves: ['At least $19 an hour', 'No overnight shifts', 'No Sundays'],
+      prefix: 'op_prof_renee',
+    });
+
+    const blankRolesSearchRes = await renee.agent
+      .post('/api/openings/search')
+      .set('Origin', renee.origin)
+      .set(CSRF_HEADER_NAME, renee.csrfToken)
+      .send({ operationKey: 'op_http_blank_roles' })
+      .expect(200);
+    expect(blankRolesSearchRes.headers['cache-control']).toBe('no-store');
+    const blankRolesParsed = parseSearchOpeningsResult(blankRolesSearchRes.body);
+    expect(blankRolesParsed.roleInferenceRequired).toBe(true);
+    expect(blankRolesParsed.roleInferencePrompt).toContain('from your experience');
+    expect(blankRolesParsed.roleInferencePrompt).not.toContain('résumé');
+    expect(blankRolesParsed.roleInferencePrompt).toContain('stocking shelves');
+
+    // Update Renee's roles through ProfileService, then search controlled catalog
+    await renee.agent
+      .put('/api/profile/steps/roles')
+      .set('Origin', renee.origin)
+      .set(CSRF_HEADER_NAME, renee.csrfToken)
+      .send({
+        step: 'roles',
+        desiredRoles: 'Stock associate, cashier, warehouse associate, receiving clerk',
+        skipped: false,
+        operationKey: 'op_prof_renee_roles_set',
+      })
+      .expect(200);
+
+    const searchHttpRes = await renee.agent
+      .post('/api/openings/search')
+      .set('Origin', renee.origin)
+      .set(CSRF_HEADER_NAME, renee.csrfToken)
       .send({ operationKey: 'op_http_search_1' })
-      .expect(201);
+      .expect(200);
+    expect(searchHttpRes.headers['cache-control']).toBe('no-store');
     const searchParsed = parseSearchOpeningsResult(searchHttpRes.body);
     expect(searchParsed.counts.ready).toBe(4);
     expect(searchParsed.authorizesApplication).toBe(false);
 
     // Reject unknown destination URL over HTTP
-    const badUrlRes = await request(server)
+    const badUrlRes = await renee.agent
       .post('/api/openings/search')
+      .set('Origin', renee.origin)
+      .set(CSRF_HEADER_NAME, renee.csrfToken)
       .send({
         operationKey: 'op_http_bad_url',
         candidateUrls: ['https://unknown.example/apply'],
       })
       .expect(422);
-    const badUrlErr = openingsApiErrorPayloadSchema.parse(badUrlRes.body);
-    expect(badUrlErr.code).toBe('UNKNOWN_DESTINATION');
+    expect(openingsApiErrorPayloadSchema.parse(badUrlRes.body).code).toBe('UNKNOWN_DESTINATION');
 
     // Create & finalize batch snapshot over HTTP
-    const snapHttpRes = await request(server)
+    const snapHttpRes = await renee.agent
       .post('/api/openings/snapshots')
+      .set('Origin', renee.origin)
+      .set(CSRF_HEADER_NAME, renee.csrfToken)
       .send({ scope: 'batch', operationKey: 'op_http_snap_1' })
       .expect(201);
+    expect(snapHttpRes.headers['cache-control']).toBe('no-store');
     const snapParsed = parseReadySetSnapshot(snapHttpRes.body);
     expect(snapParsed.includedCount).toBe(4);
 
-    const finalizeHttpRes = await request(server)
+    const finalizeHttpRes = await renee.agent
       .post(`/api/openings/snapshots/${snapParsed.id}/finalize`)
+      .set('Origin', renee.origin)
+      .set(CSRF_HEADER_NAME, renee.csrfToken)
       .send({ expectedVersion: 1, operationKey: 'op_http_snap_fin_1' })
-      .expect(201);
+      .expect(200);
     const finalizeParsed = parseReadySetSnapshot(finalizeHttpRes.body);
     expect(finalizeParsed.status).toBe('reviewed');
     expect(finalizeParsed.authorization.authorizesCompletion).toBe(false);
+    expect(finalizeParsed.authorization.authorizesSimulation).toBe(false);
 
-    // Another participant cannot read participant A's openings or snapshot
-    const openingsService = moduleRef.get(OpeningsService);
-    expect(openingsService.listOpenings(participantB).openings).toEqual([]);
-    expect(() =>
-      openingsService.getReadySetSnapshot(participantB, snapParsed.id),
-    ).toThrow(OpeningsError);
-  });
-
-  it('fails closed on HTTP routes by default and restricts synthetic fixture identity to explicit non-production disposable DBs', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'tapjob-openings-failclosed-'));
-    tempDirs.push(dir);
-    const disposableDbPath = join(dir, 'disposable.sqlite');
-
-    // Pure policy checks
-    expect(isSyntheticFixtureModeAllowed(disposableDbPath, {})).toBe(false);
-    expect(
-      isSyntheticFixtureModeAllowed(disposableDbPath, {
-        TAPJOB_SYNTHETIC_FIXTURE_MODE: 'enabled',
-        NODE_ENV: 'production',
-      }),
-    ).toBe(false);
-    expect(
-      isSyntheticFixtureModeAllowed('C:\\persistent-tapjob-data\\prod.sqlite', {
-        TAPJOB_SYNTHETIC_FIXTURE_MODE: 'enabled',
-        NODE_ENV: 'development',
-      }),
-    ).toBe(false);
-    expect(
-      isSyntheticFixtureModeAllowed(disposableDbPath, {
-        TAPJOB_SYNTHETIC_FIXTURE_MODE: 'enabled',
-        NODE_ENV: 'development',
-      }),
-    ).toBe(true);
-    expect(
-      isSyntheticFixtureModeAllowed(':memory:', {
-        TAPJOB_SYNTHETIC_FIXTURE_MODE: 'enabled',
-      }),
-    ).toBe(true);
-
-    const prevMode = process.env.TAPJOB_SYNTHETIC_FIXTURE_MODE;
-    delete process.env.TAPJOB_SYNTHETIC_FIXTURE_MODE;
-    try {
-      httpApp = await createApp({ dbPath: disposableDbPath, quiet: true });
-      await httpApp.init();
-      const server = httpApp.getHttpServer();
-
-      const listRes = await request(server).get('/api/openings').expect(401);
-      expect(openingsApiErrorPayloadSchema.parse(listRes.body).code).toBe('UNAUTHORIZED');
-
-      const searchRes = await request(server)
-        .post('/api/openings/search')
-        .send({ operationKey: 'op_unauth_search' })
-        .expect(401);
-      expect(openingsApiErrorPayloadSchema.parse(searchRes.body).code).toBe('UNAUTHORIZED');
-
-      const snapRes = await request(server)
-        .post('/api/openings/snapshots')
-        .send({ scope: 'batch', operationKey: 'op_unauth_snap' })
-        .expect(401);
-      expect(openingsApiErrorPayloadSchema.parse(snapRes.body).code).toBe('UNAUTHORIZED');
-    } finally {
-      if (prevMode !== undefined) {
-        process.env.TAPJOB_SYNTHETIC_FIXTURE_MODE = prevMode;
-      }
+    // 6. Cross-owner isolation: Jordan cannot see Renee's openings or snapshot over HTTP
+    const jordanList = parseOpeningListResponse((await jordan.agent.get('/api/openings').expect(200)).body);
+    expect(jordanList.openings).toEqual([]);
+    await jordan.agent.get(`/api/openings/snapshots/${snapParsed.id}`).expect(404);
+    const firstRecordId = snapParsed.included[0]?.recordId;
+    expect(firstRecordId).toBeDefined();
+    if (firstRecordId !== undefined) {
+      await jordan.agent.get(`/api/openings/${firstRecordId}`).expect(404);
     }
+
+    // 7. Coexistence with Saved Answers in the same SQLite database and session
+    const ansRes = await renee.agent
+      .post('/api/answers/submit')
+      .set('Origin', renee.origin)
+      .set(CSRF_HEADER_NAME, renee.csrfToken)
+      .send({
+        question: 'Are you available to work Saturdays?',
+        value: 'Yes, daytime shifts',
+        save: true,
+        operationKey: 'op_http_coexist_answer',
+      })
+      .expect(200);
+    expect(parseSubmitAnswerResponse(ansRes.body).persisted).toBe(true);
+
+    // Renee's finalized snapshot remains intact and readable after Answers write
+    const recheckSnap = parseReadySetSnapshot(
+      (await renee.agent.get(`/api/openings/snapshots/${snapParsed.id}`).expect(200)).body,
+    );
+    expect(recheckSnap.status).toBe('reviewed');
+    expect(recheckSnap.includedCount).toBe(4);
   });
 
   it('keeps harmless repeat searches from invalidating unchanged draft snapshots, revalidates reviewed handoffs, supersedes older reviews, and prevents stale facts on undo', () => {

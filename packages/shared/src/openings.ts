@@ -5,6 +5,7 @@ import {
   postingIdSchema,
   recordIdSchema,
 } from './identity.js';
+import { ROLE_INFERENCE_MODES } from './profile.js';
 import { canonicalUtcTimestampSchema } from './records.js';
 
 const nonEmptyIdSchema = z
@@ -36,26 +37,6 @@ export const catalogPostingStateSchema = z.enum(CATALOG_POSTING_STATES);
 export const OPENING_STATUSES = ['ready', 'check_first', 'dismissed'] as const;
 export type OpeningStatus = (typeof OPENING_STATUSES)[number];
 export const openingStatusSchema = z.enum(OPENING_STATUSES);
-
-export const OPENINGS_FILTER_VALUES = ['all', 'ready', 'check_first'] as const;
-export type OpeningsFilter = (typeof OPENINGS_FILTER_VALUES)[number];
-
-export const openingsFilterSchema = z.object({
-  filter: z
-    .unknown()
-    .transform((value): OpeningsFilter => {
-      if (value === 'ready') {
-        return 'ready';
-      }
-      if (value === 'check_first' || value === 'check') {
-        return 'check_first';
-      }
-      return 'all';
-    })
-    .default('all'),
-});
-
-export type OpeningsSearchParams = z.output<typeof openingsFilterSchema>;
 
 export const openingPostingFactsSchema = z.object({
   hourlyPayMin: z.number().nonnegative().nullable(),
@@ -99,6 +80,7 @@ export const matchingProfileSnapshotSchema = z.object({
   resumeFilename: z.string().trim().min(1).max(240).nullable(),
   workExperience: z.string().trim().max(4000),
   desiredRoles: z.array(z.string().trim().min(1).max(80)),
+  roleInferenceMode: z.enum(ROLE_INFERENCE_MODES).optional(),
   location: z.string().trim().min(1).max(160),
   workplaceTypes: z.array(openingWorkplaceTypeSchema),
   relocation: openingRelocationPreferenceSchema,
@@ -180,14 +162,17 @@ export const openingListResponseSchema = z.object({
   readyCount: z.number().int().nonnegative(),
   checkFirstCount: z.number().int().nonnegative(),
   lastSearchedAt: canonicalUtcTimestampSchema.nullable(),
-  profile: z.object({
-    profileVersion: nonEmptyIdSchema,
-    firstName: z.string().trim().min(1).max(80),
-    desiredRoles: z.array(z.string()),
-    mustHaves: z.array(z.string()),
-    location: z.string(),
-    resumeFilename: z.string().nullable(),
-  }),
+  profileSetupComplete: z.boolean(),
+  profile: z
+    .object({
+      profileVersion: nonEmptyIdSchema,
+      firstName: z.string().trim().min(1).max(80),
+      desiredRoles: z.array(z.string()),
+      mustHaves: z.array(z.string()),
+      location: z.string(),
+      resumeFilename: z.string().nullable(),
+    })
+    .nullable(),
 });
 
 export type OpeningListResponse = z.infer<typeof openingListResponseSchema>;
@@ -374,6 +359,7 @@ export type ReadySetSnapshot = z.infer<typeof readySetSnapshotSchema>;
 
 export const OPENINGS_ERROR_CODES = [
   'UNAUTHORIZED',
+  'PROFILE_INCOMPLETE',
   'INVALID_TRANSITION',
   'UNKNOWN_POSTING',
   'UNKNOWN_DESTINATION',

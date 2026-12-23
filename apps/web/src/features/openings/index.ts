@@ -12,6 +12,8 @@ export {
   restoreOpeningApi,
   searchControlledCatalog,
   updateReadySetSnapshotItemApi,
+  type OpeningsApiOptions,
+  type OpeningsFetchLike,
 } from './api';
 export { DismissedOpeningsPage } from './dismissed-page';
 export { OpeningsWorkspace, type OpeningsWorkspaceProps } from './openings-workspace';

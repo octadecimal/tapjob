@@ -2,6 +2,7 @@ import type { OpeningItem } from '@tapjob/shared';
 import { Link } from '@tanstack/react-router';
 import { ChevronLeft } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { AppShell } from '../../components/shell/app-shell';
 import { Button } from '../../components/ui/button';
 import { Inset, Panel } from '../../components/ui/panel';
 import { showToast } from '../../state/ui-store';
@@ -75,7 +76,8 @@ export function DismissedOpeningsPage() {
   };
 
   return (
-    <div className="mx-auto grid w-full max-w-[40rem] min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
+    <AppShell activeSection="openings">
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
       <Link
         to="/openings"
         search={{ filter: 'all' }}
@@ -165,6 +167,7 @@ export function DismissedOpeningsPage() {
           </p>
         </Panel>
       )}
-    </div>
+      </div>
+    </AppShell>
   );
 }

@@ -376,13 +376,28 @@ export function matchesEffectiveRoles(
 }
 
 export function buildRoleInferencePrompt(profile: MatchingProfileSnapshot): string {
-  const experienceSnippet =
-    profile.workExperience.trim().length > 0
-      ? profile.workExperience.trim()
+  const mode =
+    profile.roleInferenceMode ??
+    (profile.resumeFilename !== null && profile.workExperience.trim().length > 0
+      ? 'infer_from_resume_and_experience'
       : profile.resumeFilename !== null
-        ? `the participant's saved resume (${profile.resumeFilename})`
-        : 'the participant profile';
-  return `Your preferred jobs are blank. Ask ChatGPT to infer suitable job roles near ${profile.location} from your experience (${experienceSnippet}), then search the controlled catalog with those roles.`;
+        ? 'infer_from_resume'
+        : profile.workExperience.trim().length > 0
+          ? 'infer_from_experience'
+          : 'insufficient_profile_context');
+
+  switch (mode) {
+    case 'infer_from_resume_and_experience':
+      return `Your preferred jobs are blank. Ask ChatGPT to infer suitable job roles near ${profile.location} from your saved résumé (${profile.resumeFilename ?? 'résumé'}) and work experience (${profile.workExperience.trim()}), then search the controlled catalog with those roles.`;
+    case 'infer_from_resume':
+      return `Your preferred jobs are blank. Ask ChatGPT to infer suitable job roles near ${profile.location} from your saved résumé (${profile.resumeFilename ?? 'résumé'}), then search the controlled catalog with those roles.`;
+    case 'infer_from_experience':
+      return `Your preferred jobs are blank. Ask ChatGPT to infer suitable job roles near ${profile.location} from your experience (${profile.workExperience.trim()}), then search the controlled catalog with those roles.`;
+    case 'insufficient_profile_context':
+      return `Your preferred jobs, résumé, and work history are blank. Add jobs you would like, a résumé, or work history in Profile so ChatGPT can infer suitable roles near ${profile.location}.`;
+    case 'explicit_roles':
+      return `Search the controlled catalog near ${profile.location} using your saved preferred roles.`;
+  }
 }
 
 export function evaluateOpeningAgainstProfile(

@@ -2,17 +2,19 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
   HttpException,
-  Inject,
+  HttpStatus,
   Param,
   Post,
   Query,
-  Req,
+  UseGuards,
 } from '@nestjs/common';
 import {
   openingsFilterSchema,
   parseRecordId,
   parseSnapshotId,
+  type AuthenticatedParticipant,
   type CreateReadySetSnapshotInput,
   type DismissedOpeningsResponse,
   type FinalizeReadySetSnapshotInput,
@@ -24,16 +26,15 @@ import {
   type SearchOpeningsResult,
   type UpdateSnapshotItemInput,
 } from '@tapjob/shared';
-import type { Request } from 'express';
 import { ZodError } from 'zod';
+import { CurrentParticipant, WebSessionGuard } from '../identity/index.js';
 import { OpeningsService } from './openings.service.js';
-import {
-  OPENINGS_IDENTITY_RESOLVER,
-  OpeningsError,
-  type OpeningsIdentityPort,
-} from './ports.js';
+import { OpeningsError } from './ports.js';
 
 function mapError(error: unknown): never {
+  if (error instanceof HttpException) {
+    throw error;
+  }
   if (error instanceof OpeningsError) {
     throw new HttpException(
       {
@@ -50,27 +51,23 @@ function mapError(error: unknown): never {
         code: 'VALIDATION_ERROR',
         message: error.message,
       },
-      400,
+      HttpStatus.BAD_REQUEST,
     );
   }
   throw error;
 }
 
 @Controller('openings')
+@UseGuards(WebSessionGuard)
 export class OpeningsController {
-  public constructor(
-    private readonly openings: OpeningsService,
-    @Inject(OPENINGS_IDENTITY_RESOLVER)
-    private readonly identityResolver: OpeningsIdentityPort,
-  ) {}
+  public constructor(private readonly openings: OpeningsService) {}
 
   @Get()
   public listOpenings(
-    @Req() request: Request,
+    @CurrentParticipant() participant: AuthenticatedParticipant,
     @Query('filter') rawFilter?: string,
   ): OpeningListResponse {
     try {
-      const participant = this.identityResolver.resolveParticipant(request);
       const { filter } = openingsFilterSchema.parse({ filter: rawFilter });
       return this.openings.listOpenings(participant, filter);
     } catch (error) {
@@ -79,9 +76,10 @@ export class OpeningsController {
   }
 
   @Get('dismissed')
-  public listDismissed(@Req() request: Request): DismissedOpeningsResponse {
+  public listDismissed(
+    @CurrentParticipant() participant: AuthenticatedParticipant,
+  ): DismissedOpeningsResponse {
     try {
-      const participant = this.identityResolver.resolveParticipant(request);
       return this.openings.listDismissedOpenings(participant);
     } catch (error) {
       mapError(error);
@@ -89,12 +87,12 @@ export class OpeningsController {
   }
 
   @Post('search')
+  @HttpCode(HttpStatus.OK)
   public searchOpenings(
-    @Req() request: Request,
+    @CurrentParticipant() participant: AuthenticatedParticipant,
     @Body() body: SearchOpeningsInput,
   ): SearchOpeningsResult {
     try {
-      const participant = this.identityResolver.resolveParticipant(request);
       return this.openings.searchAndSaveOpenings(participant, body);
     } catch (error) {
       mapError(error);
@@ -102,12 +100,12 @@ export class OpeningsController {
   }
 
   @Post('snapshots')
+  @HttpCode(HttpStatus.CREATED)
   public createSnapshot(
-    @Req() request: Request,
+    @CurrentParticipant() participant: AuthenticatedParticipant,
     @Body() body: CreateReadySetSnapshotInput,
   ): ReadySetSnapshot {
     try {
-      const participant = this.identityResolver.resolveParticipant(request);
       return this.openings.createReadySetSnapshot(participant, body);
     } catch (error) {
       mapError(error);
@@ -116,11 +114,10 @@ export class OpeningsController {
 
   @Get('snapshots/:snapshotId')
   public getSnapshot(
-    @Req() request: Request,
+    @CurrentParticipant() participant: AuthenticatedParticipant,
     @Param('snapshotId') rawSnapshotId: string,
   ): ReadySetSnapshot {
     try {
-      const participant = this.identityResolver.resolveParticipant(request);
       const snapshotId = parseSnapshotId(rawSnapshotId);
       return this.openings.getReadySetSnapshot(participant, snapshotId);
     } catch (error) {
@@ -129,13 +126,13 @@ export class OpeningsController {
   }
 
   @Post('snapshots/:snapshotId/items')
+  @HttpCode(HttpStatus.OK)
   public updateSnapshotItem(
-    @Req() request: Request,
+    @CurrentParticipant() participant: AuthenticatedParticipant,
     @Param('snapshotId') rawSnapshotId: string,
     @Body() body: UpdateSnapshotItemInput,
   ): ReadySetSnapshot {
     try {
-      const participant = this.identityResolver.resolveParticipant(request);
       const snapshotId = parseSnapshotId(rawSnapshotId);
       return this.openings.updateReadySetSnapshotItem(participant, snapshotId, body);
     } catch (error) {
@@ -144,13 +141,13 @@ export class OpeningsController {
   }
 
   @Post('snapshots/:snapshotId/finalize')
+  @HttpCode(HttpStatus.OK)
   public finalizeSnapshot(
-    @Req() request: Request,
+    @CurrentParticipant() participant: AuthenticatedParticipant,
     @Param('snapshotId') rawSnapshotId: string,
     @Body() body: FinalizeReadySetSnapshotInput,
   ): ReadySetSnapshot {
     try {
-      const participant = this.identityResolver.resolveParticipant(request);
       const snapshotId = parseSnapshotId(rawSnapshotId);
       return this.openings.finalizeReadySetSnapshot(participant, snapshotId, body);
     } catch (error) {
@@ -160,11 +157,10 @@ export class OpeningsController {
 
   @Get(':recordId')
   public getDetail(
-    @Req() request: Request,
+    @CurrentParticipant() participant: AuthenticatedParticipant,
     @Param('recordId') rawRecordId: string,
   ): OpeningItem {
     try {
-      const participant = this.identityResolver.resolveParticipant(request);
       const recordId = parseRecordId(rawRecordId);
       return this.openings.getOpeningDetail(participant, recordId);
     } catch (error) {
@@ -173,13 +169,13 @@ export class OpeningsController {
   }
 
   @Post(':recordId/recheck')
+  @HttpCode(HttpStatus.OK)
   public recheckOpening(
-    @Req() request: Request,
+    @CurrentParticipant() participant: AuthenticatedParticipant,
     @Param('recordId') rawRecordId: string,
     @Body() body: OpeningMutationInput,
   ): OpeningItem {
     try {
-      const participant = this.identityResolver.resolveParticipant(request);
       const recordId = parseRecordId(rawRecordId);
       return this.openings.recheckOpening(participant, recordId, body);
     } catch (error) {
@@ -188,13 +184,13 @@ export class OpeningsController {
   }
 
   @Post(':recordId/dismiss')
+  @HttpCode(HttpStatus.OK)
   public dismissOpening(
-    @Req() request: Request,
+    @CurrentParticipant() participant: AuthenticatedParticipant,
     @Param('recordId') rawRecordId: string,
     @Body() body: OpeningMutationInput,
   ): OpeningItem {
     try {
-      const participant = this.identityResolver.resolveParticipant(request);
       const recordId = parseRecordId(rawRecordId);
       return this.openings.dismissOpening(participant, recordId, body);
     } catch (error) {
@@ -203,13 +199,13 @@ export class OpeningsController {
   }
 
   @Post(':recordId/restore')
+  @HttpCode(HttpStatus.OK)
   public restoreOpening(
-    @Req() request: Request,
+    @CurrentParticipant() participant: AuthenticatedParticipant,
     @Param('recordId') rawRecordId: string,
     @Body() body: OpeningMutationInput,
   ): OpeningItem {
     try {
-      const participant = this.identityResolver.resolveParticipant(request);
       const recordId = parseRecordId(rawRecordId);
       return this.openings.restoreOpening(participant, recordId, body);
     } catch (error) {

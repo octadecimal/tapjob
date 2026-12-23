@@ -13,7 +13,6 @@ import {
 import type {
   ControlledCatalogPort,
   OpeningsClockPort,
-  OpeningsIdentityPort,
   ProfileReaderPort,
 } from './ports.js';
 
@@ -370,8 +369,8 @@ export class InMemoryProfileReader implements ProfileReaderPort {
     this.profiles.set(validated.participantId, validated);
   }
 
-  public getLatestProfile(participantId: ParticipantId): MatchingProfileSnapshot | null {
-    return this.profiles.get(participantId) ?? null;
+  public getLatestProfile(actor: AuthenticatedParticipant): MatchingProfileSnapshot | null {
+    return this.profiles.get(actor.participantId) ?? null;
   }
 }
 
@@ -425,15 +424,5 @@ export class InMemoryControlledCatalog implements ControlledCatalogPort {
 export class SystemOpeningsClock implements OpeningsClockPort {
   public now(): Date {
     return new Date();
-  }
-}
-
-export class FixedFixtureIdentityResolver implements OpeningsIdentityPort {
-  public constructor(
-    private readonly participant: AuthenticatedParticipant = DEFAULT_FIXTURE_PARTICIPANT,
-  ) {}
-
-  public resolveParticipant(): AuthenticatedParticipant {
-    return this.participant;
   }
 }

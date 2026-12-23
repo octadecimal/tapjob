@@ -16,7 +16,6 @@ describe('@tapjob/shared openings contracts', () => {
     expect(openingsFilterSchema.parse({ filter: 'check_first' })).toEqual({
       filter: 'check_first',
     });
-    expect(openingsFilterSchema.parse({ filter: 'check' })).toEqual({ filter: 'check_first' });
     expect(openingsFilterSchema.parse({ filter: 'malicious' })).toEqual({ filter: 'all' });
   });
 
