@@ -3,6 +3,7 @@ import { Briefcase, FileText, Home, User } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useNeedsYouBadgeCount } from '../../state/dashboard-store';
 import { cn } from '../ui/cn';
+import { ThemeToggleButton } from '../ui/theme-toggle';
 
 export type NavSection = 'home' | 'openings' | 'applications' | 'profile';
 
@@ -79,6 +80,10 @@ export function AppShell({ activeSection, wide = false, children }: AppShellProp
           <User className="h-5 w-5 shrink-0" aria-hidden="true" />
           <span>Profile</span>
         </Link>
+
+        <div className="tapjob-nav-theme">
+          <ThemeToggleButton variant="nav" />
+        </div>
       </nav>
 
       <main className={cn('tapjob-page', wide && 'tapjob-page-wide')}>{children}</main>

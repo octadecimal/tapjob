@@ -15,7 +15,7 @@ async function signInAsOperator(page: Page, targetPath = '/'): Promise<void> {
 test.describe('Tapjob Slice 4: Home, Needs You and application history (real Slice 3 sessions)', () => {
   test('requires auth on private routes, returns to validated deep link, enforces no-store and CSRF, and renders accessible Home in light/dark themes', async ({
     page,
-  }) => {
+  }, testInfo) => {
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];
 
@@ -108,9 +108,31 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history (real Sli
     expect(lightColors.ctaBg).toBe('rgb(139, 108, 255)');
     expect(lightColors.ctaColor).toBe('rgb(27, 21, 51)');
 
+    // Page remains in light mode even when OS prefers dark
     await page.emulateMedia({ colorScheme: 'dark' });
-    const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-    expect(darkBg).toBe('rgb(27, 21, 51)');
+    const bgWithOsDark = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    expect(bgWithOsDark).toBe('rgb(246, 243, 255)');
+
+    if ((testInfo.project.use.viewport?.width ?? 0) >= 960) {
+      const lightLogo = page.locator('.tapjob-nav-brand .tapjob-brand-light');
+      const darkLogo = page.locator('.tapjob-nav-brand .tapjob-brand-dark');
+      await expect(lightLogo).toBeVisible();
+      await expect(darkLogo).toBeHidden();
+
+      await page.getByTestId('theme-toggle').click();
+      expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(
+        'rgb(27, 21, 51)',
+      );
+      await expect(darkLogo).toBeVisible();
+      await expect(lightLogo).toBeHidden();
+
+      await page.getByTestId('theme-toggle').click();
+      expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe(
+        'rgb(246, 243, 255)',
+      );
+      await expect(lightLogo).toBeVisible();
+      await expect(darkLogo).toBeHidden();
+    }
 
     // Home "in progress" stat card links coherently to non-empty applications list
     await page.emulateMedia({ colorScheme: 'light' });

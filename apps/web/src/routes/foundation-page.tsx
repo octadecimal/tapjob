@@ -4,6 +4,7 @@ import { fetchSameOriginHealth } from '../api/health';
 import { Button } from '../components/ui/button';
 import { Inset, Panel } from '../components/ui/panel';
 import { StatusChip } from '../components/ui/status-chip';
+import { ThemeToggleButton } from '../components/ui/theme-toggle';
 import { showToast } from '../state/ui-store';
 
 type HealthViewState =
@@ -67,21 +68,24 @@ export function FoundationPage() {
   return (
     <div className="mx-auto w-full max-w-[40rem] grid gap-4">
       <header className="grid gap-2">
-        <div className="flex items-center">
-          <img
-            src="/brand/logo.svg"
-            alt="Tapjob"
-            width={140}
-            height={36}
-            className="tapjob-brand-light h-9 w-auto"
-          />
-          <img
-            src="/brand/logo-on-dark.svg"
-            alt="Tapjob"
-            width={140}
-            height={36}
-            className="tapjob-brand-dark h-9 w-auto"
-          />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center">
+            <img
+              src="/brand/logo.svg"
+              alt="Tapjob"
+              width={140}
+              height={36}
+              className="tapjob-brand-light h-9 w-auto"
+            />
+            <img
+              src="/brand/logo-on-dark.svg"
+              alt="Tapjob"
+              width={140}
+              height={36}
+              className="tapjob-brand-dark h-9 w-auto"
+            />
+          </div>
+          <ThemeToggleButton variant="compact" />
         </div>
         <h1 className="tapjob-page-title">Service Status</h1>
         <p className="tapjob-supporting">

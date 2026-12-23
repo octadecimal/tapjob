@@ -11,6 +11,7 @@ import { useState } from 'react';
 import { AppShell } from '../../../components/shell/app-shell';
 import { Button } from '../../../components/ui/button';
 import { Inset, Panel } from '../../../components/ui/panel';
+import { ThemeModeSelector } from '../../../components/ui/theme-toggle';
 import { useAuthSession } from '../../identity';
 import { PROFILE_PATHS, type ProfileWizardPath } from '../paths';
 import { resetCachedProfileResponse, useProfileData } from '../state/profile-store';
@@ -51,6 +52,23 @@ function EditableProfileRow({ label, value, to, testId }: EditableProfileRowProp
         </Link>
       </Button>
     </div>
+  );
+}
+
+function AppearancePanel() {
+  return (
+    <section aria-labelledby="profile-appearance-heading" className="grid gap-3">
+      <h2
+        id="profile-appearance-heading"
+        className="-mb-1 text-[0.875rem] font-semibold text-muted-foreground"
+      >
+        Appearance
+      </h2>
+      <Panel className="grid gap-3">
+        <p className="tapjob-supporting">Choose how Tapjob looks on this device.</p>
+        <ThemeModeSelector />
+      </Panel>
+    </section>
   );
 }
 
@@ -158,6 +176,7 @@ export function ProfilePage() {
                 </Button>
               </div>
             </Panel>
+            <AppearancePanel />
             <AccountAccessPanel />
           </div>
         </AppShell>
@@ -177,6 +196,7 @@ export function ProfilePage() {
             <div className="h-10 w-full animate-pulse rounded bg-muted" />
             <div className="h-10 w-full animate-pulse rounded bg-muted" />
           </Panel>
+          <AppearancePanel />
           <AccountAccessPanel />
         </div>
       </AppShell>
@@ -299,6 +319,8 @@ export function ProfilePage() {
             <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
           </Link>
         </section>
+
+        <AppearancePanel />
 
         <AccountAccessPanel />
       </div>

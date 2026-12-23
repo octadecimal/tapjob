@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { ThemeToggleButton } from '../../components/ui/theme-toggle';
 
 export function TapjobWordmark({ className = 'w-[9.5rem] h-auto' }: { readonly className?: string }) {
   return (
@@ -44,9 +45,12 @@ export interface IdentityEntryShellProps {
  */
 export function IdentityEntryShell({ children, footer }: IdentityEntryShellProps) {
   return (
-    <div className="mx-auto -mb-6 grid min-h-[calc(100dvh-2.25rem)] w-full max-w-[30rem] grid-rows-[1fr_auto] lg:mt-[calc(6vh-1.25rem)] lg:mb-0 lg:min-h-0 lg:overflow-hidden lg:rounded-[16px] lg:border lg:border-border lg:bg-card">
+    <div className="mx-auto -mb-6 grid min-h-[calc(100dvh-2.25rem)] w-full max-w-[30rem] grid-rows-[1fr_auto] px-4 lg:mt-[calc(6vh-1.25rem)] lg:mb-0 lg:min-h-0 lg:overflow-hidden lg:rounded-[16px] lg:border lg:border-border lg:bg-card lg:px-0">
       <div className="grid content-start gap-5 pt-[8vh] pb-5 lg:px-4 lg:pt-9 lg:pb-5">
-        <TapjobWordmark />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <TapjobWordmark className="w-[7.5rem] sm:w-[9.5rem] h-auto shrink-0" />
+          <ThemeToggleButton variant="compact" />
+        </div>
         {children}
       </div>
       <footer className="sticky bottom-0 grid gap-1 bg-background pt-3 pb-4 lg:static lg:bg-transparent lg:px-4 lg:pt-3 lg:pb-5">

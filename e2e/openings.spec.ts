@@ -360,10 +360,12 @@ test.describe('Openings and Ready-Set Review journey (authenticated shell + Prof
         page.getByLabel('Saved Answers list').getByText('Are you available to work Saturdays?'),
       ).toBeVisible();
 
-      // Dark theme check
+      // Light mode remains default even when OS prefers dark
       await page.emulateMedia({ colorScheme: 'dark' });
-      const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-      expect(darkBg).toBe('rgb(27, 21, 51)');
+      const bgWithOsDark = await page.evaluate(
+        () => getComputedStyle(document.body).backgroundColor,
+      );
+      expect(bgWithOsDark).toBe('rgb(246, 243, 255)');
 
       expect(consoleErrors).toEqual([]);
       expect(pageErrors).toEqual([]);
