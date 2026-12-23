@@ -25,7 +25,8 @@ folder with any static file server.
 - Home, the dashboard a person lands on: what needs them, progress and recent
   activity
 - Openings, job details and dismissing a job
-- Choosing jobs, choosing how to apply, and continuing in ChatGPT
+- Reviewing the ready jobs (all included unless taken out), choosing how to
+  apply, and continuing in ChatGPT
 - Needs You, for applications that are paused
 - Your Applications and what happened to each one, including updates ChatGPT
   finds in the person's email
