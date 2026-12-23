@@ -259,10 +259,11 @@ export class IdentityService implements IdentityPublicInterface, OnModuleInit {
   }
 
   public onModuleInit(): void {
-    // Fail closed if a database created under fake auth is opened in real Google mode.
-    if (this.providerMode === 'google' && this.store.hasForeignProviderRecords()) {
+    // Symmetrically fail closed before any bootstrap writes if the database contains
+    // accounts/sessions/invitations created under the other auth provider mode.
+    if (this.store.hasForeignProviderRecords()) {
       throw new Error(
-        'Refusing to start in google auth mode against a database containing fake-provider accounts or sessions.',
+        `Refusing to start in ${this.providerMode} auth mode against a database containing accounts or sessions from another auth provider.`,
       );
     }
     if (this.resolvedOptions.operatorBootstrap !== undefined) {

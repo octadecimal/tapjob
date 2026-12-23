@@ -158,7 +158,7 @@ describe('SQLite transactional versioned migrations', () => {
     }
   });
 
-  it('fails closed on duplicate/unsorted migration definitions or cross-slice stored version name collision', () => {
+  it('fails closed on duplicate, unsorted, or gapped migration definitions and non-prefix/colliding persisted history', () => {
     const dbPath = createTempDbPath();
     const rawDb = new Database(dbPath);
     try {
@@ -170,7 +170,7 @@ describe('SQLite transactional versioned migrations', () => {
             { version: 1, name: '001_b', up: () => undefined },
           ],
         }),
-      ).toThrow(/strictly increasing/i);
+      ).toThrow(/contiguous 1-based/i);
 
       // Unsorted versions fail immediately
       expect(() =>
@@ -180,7 +180,17 @@ describe('SQLite transactional versioned migrations', () => {
             { version: 1, name: '001_a', up: () => undefined },
           ],
         }),
-      ).toThrow(/strictly increasing/i);
+      ).toThrow(/contiguous 1-based/i);
+
+      // Gap in definitions (e.g. [1, 3]) fails immediately
+      expect(() =>
+        runSqliteMigrations(rawDb, {
+          migrations: [
+            { version: 1, name: '001_a', up: () => undefined },
+            { version: 3, name: '003_c', up: () => undefined },
+          ],
+        }),
+      ).toThrow(/contiguous 1-based/i);
 
       // Stored migration name collision at version 3 fails instead of silently skipping
       runSqliteMigrations(rawDb);
@@ -188,6 +198,16 @@ describe('SQLite transactional versioned migrations', () => {
         .prepare(`UPDATE schema_migrations SET name = ? WHERE version = 3`)
         .run('003_conflicting_slice_migration');
       expect(() => runSqliteMigrations(rawDb)).toThrow(/collision|mismatch/i);
+
+      // Restore v3 name, then create a gap in persisted history (v1 and v3 recorded, v2 missing):
+      // runner must fail closed before writing rather than silently skipping v2.
+      rawDb
+        .prepare(`UPDATE schema_migrations SET name = ? WHERE version = 3`)
+        .run('003_identity_accounts_invitations_sessions');
+      rawDb.prepare(`DELETE FROM schema_migrations WHERE version = 2`).run();
+      const versionsBeforeGapCheck = getRecordedVersions(rawDb);
+      expect(() => runSqliteMigrations(rawDb)).toThrow(/history gap|mismatch/i);
+      expect(getRecordedVersions(rawDb)).toEqual(versionsBeforeGapCheck);
     } finally {
       rawDb.close();
     }

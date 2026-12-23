@@ -308,7 +308,7 @@ export function InviteScreen({ initialToken }: InviteScreenProps) {
         </p>
       </div>
 
-      <ul className="grid gap-1">
+      <ul className="grid">
         <li className="flex items-start gap-2.5 py-1.5">
           <Check className="mt-0.5 h-5 w-5 shrink-0 text-success" aria-hidden="true" />
           <span>Works on your phone. No app to install.</span>

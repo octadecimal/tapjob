@@ -14,7 +14,9 @@ import {
 } from '@tapjob/shared';
 import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { createApp } from '../src/app.js';
+import { openSqliteDatabase } from '../src/database/index.js';
 import { resolveIdentityOptionsFromEnv } from '../src/identity/index.js';
 import { RecordsService } from '../src/records/index.js';
 
@@ -633,8 +635,68 @@ describe('Identity HTTP routes, OAuth CSRF/callback security, and participant is
         publicOrigin: 'https://app.tapjob.example',
       },
     });
-    await expect(googleApp.init()).rejects.toThrow(/fake-provider/i);
+    await expect(googleApp.init()).rejects.toThrow(/another auth provider/i);
     await googleApp.close();
+
+    // Reverse check: a Google-seeded DB opened in 'fake' mode ALSO fails closed before any
+    // bootstrap writes, leaving the Google DB completely unmutated!
+    const googleSeededDbPath = createTempDbPath();
+    const realGoogleApp = await createApp({
+      dbPath: googleSeededDbPath,
+      quiet: true,
+      identity: {
+        providerMode: 'google',
+        publicOrigin: 'https://app.tapjob.example',
+        operatorBootstrap: {
+          googleSub: 'real-google-op-sub',
+          email: 'real.op@example.com',
+          displayName: 'Real Operator',
+        },
+      },
+    });
+    await realGoogleApp.init();
+    await realGoogleApp.close();
+
+    const fakeAgainstGoogleApp = await createApp({
+      dbPath: googleSeededDbPath,
+      quiet: true,
+      identity: {
+        providerMode: 'fake',
+        operatorBootstrap: {
+          googleSub: 'fake-op-should-not-write',
+          email: 'fake.op@example.com',
+          displayName: 'Fake Operator',
+        },
+      },
+    });
+    await expect(fakeAgainstGoogleApp.init()).rejects.toThrow(/another auth provider/i);
+    await fakeAgainstGoogleApp.close();
+
+    const inspectConn = openSqliteDatabase(googleSeededDbPath);
+    try {
+      const accountRows = inspectConn.db
+        .prepare(`SELECT auth_provider, google_sub, role FROM accounts ORDER BY created_at ASC`)
+        .all();
+      expect(
+        z
+          .array(
+            z.object({
+              auth_provider: z.string(),
+              google_sub: z.string(),
+              role: z.string(),
+            }),
+          )
+          .parse(accountRows),
+      ).toEqual([
+        {
+          auth_provider: 'google',
+          google_sub: 'real-google-op-sub',
+          role: 'operator',
+        },
+      ]);
+    } finally {
+      inspectConn.close();
+    }
 
     // Clean DB in 'google' mode disables fake-google endpoints with 404
     const cleanGoogleDb = createTempDbPath();

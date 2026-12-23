@@ -204,15 +204,19 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
 ] as const;
 
 function validateMigrationDefinitions(migrations: readonly SqliteMigration[]): void {
+  if (migrations.length === 0) {
+    throw new Error('SQLite migrations list must not be empty.');
+  }
   const seenNames = new Set<string>();
-  let previousVersion = 0;
-  for (const migration of migrations) {
-    if (!Number.isInteger(migration.version) || migration.version <= 0) {
-      throw new Error(`Invalid migration version: ${String(migration.version)}`);
+  for (let i = 0; i < migrations.length; i += 1) {
+    const migration = migrations[i];
+    if (migration === undefined) {
+      continue;
     }
-    if (migration.version <= previousVersion) {
+    const expectedVersion = i + 1;
+    if (!Number.isInteger(migration.version) || migration.version !== expectedVersion) {
       throw new Error(
-        `SQLite migrations must have unique strictly increasing versions (found v${String(migration.version)} after v${String(previousVersion)}).`,
+        `SQLite migrations must have contiguous 1-based versions (expected v${String(expectedVersion)}, found v${String(migration.version)}).`,
       );
     }
     const trimmedName = migration.name.trim();
@@ -223,7 +227,6 @@ function validateMigrationDefinitions(migrations: readonly SqliteMigration[]): v
       throw new Error(`Duplicate SQLite migration name: ${trimmedName}`);
     }
     seenNames.add(trimmedName);
-    previousVersion = migration.version;
   }
 }
 
@@ -240,32 +243,36 @@ function verifyAppliedMigrations(
     return 0;
   }
 
-  const byVersion = new Map<number, SqliteMigration>();
-  for (const migration of migrations) {
-    byVersion.set(migration.version, migration);
-  }
-
   const rows = db
     .prepare(`SELECT version, name FROM schema_migrations ORDER BY version ASC`)
     .all();
-  let highestVersion = 0;
-  for (const rawRow of rows) {
-    const applied = appliedMigrationRowSchema.parse(rawRow);
-    const expected = byVersion.get(applied.version);
+  if (rows.length > migrations.length) {
+    throw new Error(
+      `Database records ${String(rows.length)} applied migrations, exceeding the ${String(migrations.length)} migrations defined in code.`,
+    );
+  }
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const applied = appliedMigrationRowSchema.parse(rows[i]);
+    const expected = migrations[i];
     if (expected === undefined) {
       throw new Error(
         `Database records unknown migration v${String(applied.version)} ("${applied.name}"); refusing to silently skip.`,
       );
     }
-    if (expected.name !== applied.name) {
+    if (applied.version !== expected.version) {
+      throw new Error(
+        `Persisted migration history gap or mismatch at position ${String(i + 1)}: expected v${String(expected.version)} ("${expected.name}"), found v${String(applied.version)} ("${applied.name}").`,
+      );
+    }
+    if (applied.name !== expected.name) {
       throw new Error(
         `Migration version collision at v${String(applied.version)}: database recorded "${applied.name}" but code defines "${expected.name}".`,
       );
     }
-    highestVersion = applied.version;
   }
 
-  return highestVersion;
+  return rows.length;
 }
 
 function configurePragmas(db: Database.Database, dbPath: string): void {

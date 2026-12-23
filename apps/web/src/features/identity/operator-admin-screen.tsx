@@ -151,9 +151,9 @@ function OperatorAdminContent() {
         const exists = prev.some((item) => item.id === created.invitation.id);
         return exists ? prev : [created.invitation, ...prev];
       });
-      if (created.invitePath !== null) {
-        setLastCreatedUrl(`${window.location.origin}${created.invitePath}`);
-      }
+      setLastCreatedUrl(
+        created.invitePath !== null ? `${window.location.origin}${created.invitePath}` : null,
+      );
       setLabel('');
       setPendingCreateKey(nextOperationKey());
       showToast('One-time invitation created.');
@@ -294,6 +294,7 @@ function OperatorAdminContent() {
               value={expiresInHours}
               onChange={(ev) => {
                 setExpiresInHours(Number(ev.target.value));
+                setPendingCreateKey(nextOperationKey());
               }}
               className="min-h-[48px] w-full rounded-[12px] border-[1.5px] border-border-strong bg-card px-3 py-2 text-[1rem] text-foreground"
             >

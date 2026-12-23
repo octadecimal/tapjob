@@ -44,12 +44,12 @@ export interface IdentityEntryShellProps {
  */
 export function IdentityEntryShell({ children, footer }: IdentityEntryShellProps) {
   return (
-    <div className="mx-auto grid min-h-[calc(100dvh-3.75rem)] w-full max-w-[30rem] grid-rows-[1fr_auto] lg:mt-[6vh] lg:min-h-0 lg:overflow-hidden lg:rounded-[16px] lg:border lg:border-border lg:bg-card">
-      <div className="grid content-start gap-5 pt-[8vh] pb-5 lg:p-6 lg:pt-8">
+    <div className="mx-auto -mb-6 grid min-h-[calc(100dvh-2.25rem)] w-full max-w-[30rem] grid-rows-[1fr_auto] lg:mt-[calc(6vh-1.25rem)] lg:mb-0 lg:min-h-0 lg:overflow-hidden lg:rounded-[16px] lg:border lg:border-border lg:bg-card">
+      <div className="grid content-start gap-5 pt-[8vh] pb-5 lg:px-4 lg:pt-9 lg:pb-5">
         <TapjobWordmark />
         {children}
       </div>
-      <footer className="sticky bottom-0 grid gap-1 bg-background pt-3 pb-1 lg:static lg:bg-transparent lg:px-6 lg:pt-3 lg:pb-5">
+      <footer className="sticky bottom-0 grid gap-1 bg-background pt-3 pb-4 lg:static lg:bg-transparent lg:px-4 lg:pt-3 lg:pb-5">
         {footer}
       </footer>
     </div>
