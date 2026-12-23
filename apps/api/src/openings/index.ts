@@ -3,10 +3,12 @@ export {
   createDefaultFixtureProfile,
   DEFAULT_FIXTURE_PARTICIPANT,
   DEFAULT_FIXTURE_PARTICIPANT_ID,
+  DEFAULT_STATIC_FIXTURE_UPDATED_AT,
   InMemoryControlledCatalog,
   InMemoryProfileReader,
   normalizeCatalogDestinationUrl,
   SystemOpeningsClock,
+  type InMemoryControlledCatalogOptions,
 } from './fixtures.js';
 export { OpeningsController } from './openings.controller.js';
 export { OpeningsModule } from './openings.module.js';
@@ -22,7 +24,7 @@ export {
   type OpeningsClockPort,
   type ProfileReaderPort,
 } from './ports.js';
-export { ProfileServiceProfileReader } from './profile-adapter.js';
+export { parseDesiredRolesText, ProfileServiceProfileReader } from './profile-adapter.js';
 export {
   buildFitReasons,
   buildRoleInferencePrompt,

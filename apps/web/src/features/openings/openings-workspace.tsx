@@ -10,6 +10,7 @@ import {
   createClientOperationKey,
   createReadySetSnapshotApi,
   dismissOpeningApi,
+  fetchOpeningDetail,
   fetchOpenings,
   recheckOpeningApi,
   searchControlledCatalog,
@@ -38,6 +39,10 @@ export function OpeningsWorkspace({ filter, selectedRecordId }: OpeningsWorkspac
   const [detailBusy, setDetailBusy] = useState<'apply' | 'recheck' | 'dismiss' | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [searchBanner, setSearchBanner] = useState<string | null>(null);
+  const [fallbackDetail, setFallbackDetail] = useState<{
+    readonly recordId: RecordId;
+    readonly item: OpeningItem | null;
+  } | null>(null);
 
   const loadOpenings = useCallback(async (activeFilter: OpeningsFilter) => {
     setState((prev) => ({ phase: 'loading', data: prev.data }));
@@ -75,13 +80,53 @@ export function OpeningsWorkspace({ filter, selectedRecordId }: OpeningsWorkspac
   const openings = data?.openings ?? [];
   const totalActiveCount = (data?.readyCount ?? 0) + (data?.checkFirstCount ?? 0);
 
-  const activeOpening: OpeningItem | undefined =
+  const listOpening: OpeningItem | undefined =
     selectedRecordId !== undefined
       ? openings.find((item) => item.recordId === selectedRecordId)
       : openings[0];
 
+  useEffect(() => {
+    if (selectedRecordId === undefined || state.phase !== 'ready' || listOpening !== undefined) {
+      return;
+    }
+    if (fallbackDetail?.recordId === selectedRecordId) {
+      return;
+    }
+    let cancelled = false;
+    void fetchOpeningDetail(selectedRecordId)
+      .then((item) => {
+        if (!cancelled) {
+          setFallbackDetail({ recordId: selectedRecordId, item });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setFallbackDetail({ recordId: selectedRecordId, item: null });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedRecordId, state.phase, listOpening, fallbackDetail?.recordId]);
+
+  const activeFallback =
+    selectedRecordId !== undefined && fallbackDetail?.recordId === selectedRecordId
+      ? fallbackDetail
+      : null;
+
+  const activeOpening: OpeningItem | undefined =
+    listOpening ?? (activeFallback?.item ?? undefined);
+
+  const detailMovedOutOfFilter =
+    selectedRecordId !== undefined &&
+    state.phase === 'ready' &&
+    listOpening === undefined &&
+    activeOpening !== undefined &&
+    filter !== 'all';
+
   const handleFilterChange = (nextFilter: OpeningsFilter) => {
     setActionError(null);
+    setFallbackDetail(null);
     void navigate({
       to: '/openings',
       search: { filter: nextFilter },
@@ -169,11 +214,24 @@ export function OpeningsWorkspace({ filter, selectedRecordId }: OpeningsWorkspac
         opening.recordId,
         createClientOperationKey('ui_recheck'),
       );
+      setFallbackDetail({ recordId: updated.recordId, item: updated });
+      const movedOutOfFilter =
+        (filter === 'check_first' && updated.status !== 'check_first') ||
+        (filter === 'ready' && updated.status !== 'ready');
+      if (selectedRecordId === undefined && movedOutOfFilter) {
+        await navigate({
+          to: '/openings/$recordId',
+          params: { recordId: updated.recordId },
+          search: { filter },
+        });
+      }
       await loadOpenings(filter);
       showToast(
         updated.status === 'ready'
           ? 'Fresh check passed. Ready to apply.'
           : 'Checked. Still needs your review first.',
+        3000,
+        { preserveNextNavigation: selectedRecordId === undefined && movedOutOfFilter },
       );
     } catch (error) {
       setActionError(error instanceof Error ? error.message : 'Could not recheck opening.');
@@ -191,6 +249,7 @@ export function OpeningsWorkspace({ filter, selectedRecordId }: OpeningsWorkspac
         createClientOperationKey('ui_dismiss'),
         'Marked Not for me',
       );
+      setFallbackDetail(null);
       showToast('Moved to Dismissed.', 3000, {
         preserveNextNavigation: selectedRecordId !== undefined,
       });
@@ -414,30 +473,66 @@ export function OpeningsWorkspace({ filter, selectedRecordId }: OpeningsWorkspac
           }`}
         >
           {activeOpening !== undefined ? (
-            <OpeningDetailCard
-              opening={activeOpening}
-              headingLevel={hasDetailFocus ? 'h1' : 'h2'}
-              mustHavesCount={data?.profile?.mustHaves.length ?? 0}
-              onBack={
-                hasDetailFocus
-                  ? () => {
-                      void navigate({ to: '/openings', search: { filter } });
-                    }
-                  : undefined
-              }
-              onApplySingle={(item) => {
-                void handleApplySingle(item);
-              }}
-              onRecheck={(item) => {
-                void handleRecheck(item);
-              }}
-              onDismiss={(item) => {
-                void handleDismiss(item);
-              }}
-              busyAction={detailBusy}
-              inlineError={actionError}
-            />
-          ) : hasDetailFocus && state.phase === 'ready' ? (
+            <>
+              {detailMovedOutOfFilter ? (
+                <Inset
+                  role="status"
+                  className="flex flex-wrap items-center justify-between gap-2 text-[0.875rem]"
+                >
+                  <span>
+                    This opening is now{' '}
+                    <strong>
+                      {activeOpening.status === 'ready'
+                        ? 'Ready to apply'
+                        : activeOpening.status === 'check_first'
+                          ? 'Check first'
+                          : 'Dismissed'}
+                    </strong>{' '}
+                    and is outside your current filter.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigate({
+                        to: '/openings/$recordId',
+                        params: { recordId: activeOpening.recordId },
+                        search: { filter: 'all' },
+                      });
+                    }}
+                    className="tapjob-interactive inline-flex min-h-[44px] cursor-pointer items-center text-[0.875rem] font-semibold text-accent-text hover:underline"
+                  >
+                    Show in All
+                  </button>
+                </Inset>
+              ) : null}
+              <OpeningDetailCard
+                opening={activeOpening}
+                headingLevel={hasDetailFocus ? 'h1' : 'h2'}
+                mustHavesCount={data?.profile?.mustHaves.length ?? 0}
+                onBack={
+                  hasDetailFocus
+                    ? () => {
+                        setFallbackDetail(null);
+                        void navigate({ to: '/openings', search: { filter } });
+                      }
+                    : undefined
+                }
+                onApplySingle={(item) => {
+                  void handleApplySingle(item);
+                }}
+                onRecheck={(item) => {
+                  void handleRecheck(item);
+                }}
+                onDismiss={(item) => {
+                  void handleDismiss(item);
+                }}
+                busyAction={detailBusy}
+                inlineError={actionError}
+              />
+            </>
+          ) : hasDetailFocus &&
+            state.phase === 'ready' &&
+            activeFallback?.item === null ? (
             <Panel role="alert" className="grid gap-3">
               <h1 tabIndex={-1} className="tapjob-page-title focus:outline-none">
                 Opening Not Found
@@ -452,6 +547,12 @@ export function OpeningsWorkspace({ filter, selectedRecordId }: OpeningsWorkspac
                   </Link>
                 </Button>
               </div>
+            </Panel>
+          ) : hasDetailFocus && state.phase === 'ready' ? (
+            <Panel className="grid gap-3" aria-busy="true">
+              <div className="h-6 w-48 rounded bg-muted" />
+              <div className="h-4 w-32 rounded bg-muted" />
+              <div className="h-24 w-full rounded bg-muted" />
             </Panel>
           ) : null}
         </section>

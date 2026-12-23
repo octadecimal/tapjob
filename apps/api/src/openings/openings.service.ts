@@ -303,9 +303,25 @@ function mapRecordStoreError(error: unknown): never {
     }
   }
   if (error instanceof ZodError) {
-    throw new OpeningsError('VALIDATION_ERROR', error.message, 400);
+    throw mapZodError(error);
   }
   throw error;
+}
+
+function toPlainValidationMessage(error: ZodError): string {
+  const firstCustom = error.issues.find(
+    (issue) =>
+      issue.code === 'custom' &&
+      issue.message.trim().length > 0 &&
+      issue.message.length <= 200 &&
+      !issue.message.includes('{') &&
+      !issue.message.includes('['),
+  );
+  return firstCustom?.message ?? 'Check your request details and try again.';
+}
+
+function mapZodError(error: ZodError): OpeningsError {
+  return new OpeningsError('VALIDATION_ERROR', toPlainValidationMessage(error), 400);
 }
 
 function resolveRecheckRoles(profile: MatchingProfileSnapshot): {
@@ -708,6 +724,9 @@ export class OpeningsService implements OpeningsPublicInterface {
               profileVersion: profile.profileVersion,
               firstName: profile.firstName,
               desiredRoles: profile.desiredRoles,
+              ...(profile.desiredRolesText !== undefined
+                ? { desiredRolesText: profile.desiredRolesText }
+                : {}),
               mustHaves: profile.mustHaves,
               location: profile.location,
               resumeFilename: profile.resumeFilename,
@@ -2589,7 +2608,7 @@ export class OpeningsService implements OpeningsPublicInterface {
       return schema.parse(value);
     } catch (error) {
       if (error instanceof ZodError) {
-        throw new OpeningsError('VALIDATION_ERROR', error.message, 400);
+        throw mapZodError(error);
       }
       throw error;
     }

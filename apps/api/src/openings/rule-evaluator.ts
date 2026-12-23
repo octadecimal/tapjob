@@ -296,6 +296,16 @@ function evaluateProfileConstraints(
   return checks;
 }
 
+function isConciseRolePhrase(text: string): boolean {
+  const normalized = text.trim().replace(/\s+/g, ' ');
+  return (
+    normalized.length > 0 &&
+    normalized.length <= 80 &&
+    !/[.!?]/.test(normalized) &&
+    normalized.split(/\s+/).length <= 6
+  );
+}
+
 export function buildFitReasons(
   posting: ControlledCatalogPosting,
   profile: MatchingProfileSnapshot,
@@ -308,10 +318,10 @@ export function buildFitReasons(
 
   if (roleSource !== 'none' && effectiveRoles.length > 0) {
     const matchedRoles = effectiveRoles.filter((role) => {
-      const token = role.trim().toLowerCase();
-      if (token.length === 0) {
+      if (!isConciseRolePhrase(role)) {
         return false;
       }
+      const token = role.trim().toLowerCase();
       return (
         lowerTitle.includes(token) ||
         lowerTags.some((tag) => tag.includes(token) || token.includes(tag))
@@ -319,7 +329,7 @@ export function buildFitReasons(
     });
 
     if (matchedRoles.length > 0) {
-      const primaryMatch = matchedRoles[0] ?? posting.title;
+      const primaryMatch = (matchedRoles[0] ?? posting.title).slice(0, 80);
       if (roleSource === 'desired') {
         reasons.push(`Matches "${primaryMatch}" from your preferred roles.`);
       } else {
@@ -361,10 +371,10 @@ export function matchesEffectiveRoles(
   }
   const haystack = [posting.title, ...posting.roleTags].map((s) => s.toLowerCase());
   return effectiveRoles.some((role) => {
-    const normalized = role.trim().toLowerCase();
-    if (normalized.length === 0) {
+    if (!isConciseRolePhrase(role)) {
       return false;
     }
+    const normalized = role.trim().toLowerCase();
     const words = normalized.split(/\s+/).filter((w) => w.length >= 3);
     return haystack.some(
       (entry) =>
@@ -376,6 +386,18 @@ export function matchesEffectiveRoles(
 }
 
 export function buildRoleInferencePrompt(profile: MatchingProfileSnapshot): string {
+  const rawNote = profile.desiredRolesText?.trim() ?? '';
+  if (rawNote.length > 0 && profile.desiredRoles.length === 0) {
+    const contextParts: string[] = [`your preferred-jobs note (${rawNote})`];
+    if (profile.resumeFilename !== null) {
+      contextParts.push(`your saved résumé (${profile.resumeFilename})`);
+    }
+    if (profile.workExperience.trim().length > 0) {
+      contextParts.push(`your work experience (${profile.workExperience.trim()})`);
+    }
+    return `Your preferred-jobs note is free-form text rather than specific job titles. Ask ChatGPT to infer specific job roles near ${profile.location} from ${contextParts.join(' and ')}, then search the controlled catalog with those roles.`;
+  }
+
   const mode =
     profile.roleInferenceMode ??
     (profile.resumeFilename !== null && profile.workExperience.trim().length > 0

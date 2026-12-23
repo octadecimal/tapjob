@@ -5,7 +5,16 @@ import {
   postingIdSchema,
   recordIdSchema,
 } from './identity.js';
-import { ROLE_INFERENCE_MODES } from './profile.js';
+import {
+  MAX_DESIRED_ROLES_LENGTH,
+  MAX_EXPERIENCE_SUMMARY_LENGTH,
+  MAX_FIRST_NAME_LENGTH,
+  MAX_LOCATION_LENGTH,
+  MAX_MUST_HAVE_LENGTH,
+  MAX_MUST_HAVES_COUNT,
+  MAX_RESUME_FILENAME_LENGTH,
+  ROLE_INFERENCE_MODES,
+} from './profile.js';
 import { canonicalUtcTimestampSchema } from './records.js';
 
 const nonEmptyIdSchema = z
@@ -76,15 +85,18 @@ export const matchingProfileSnapshotSchema = z.object({
   participantId: participantIdSchema,
   profileVersion: nonEmptyIdSchema,
   updatedAt: canonicalUtcTimestampSchema,
-  firstName: z.string().trim().min(1).max(80),
-  resumeFilename: z.string().trim().min(1).max(240).nullable(),
-  workExperience: z.string().trim().max(4000),
-  desiredRoles: z.array(z.string().trim().min(1).max(80)),
+  firstName: z.string().trim().min(1).max(MAX_FIRST_NAME_LENGTH),
+  resumeFilename: z.string().trim().min(1).max(MAX_RESUME_FILENAME_LENGTH).nullable(),
+  workExperience: z.string().trim().max(MAX_EXPERIENCE_SUMMARY_LENGTH),
+  desiredRoles: z.array(z.string().trim().min(1).max(80)).max(50),
+  desiredRolesText: z.string().trim().max(MAX_DESIRED_ROLES_LENGTH).optional(),
   roleInferenceMode: z.enum(ROLE_INFERENCE_MODES).optional(),
-  location: z.string().trim().min(1).max(160),
+  location: z.string().trim().min(1).max(MAX_LOCATION_LENGTH),
   workplaceTypes: z.array(openingWorkplaceTypeSchema),
   relocation: openingRelocationPreferenceSchema,
-  mustHaves: z.array(z.string().trim().min(1).max(240)),
+  mustHaves: z
+    .array(z.string().trim().min(1).max(MAX_MUST_HAVE_LENGTH))
+    .max(MAX_MUST_HAVES_COUNT),
 });
 
 export type MatchingProfileSnapshot = z.infer<typeof matchingProfileSnapshotSchema>;
@@ -166,11 +178,12 @@ export const openingListResponseSchema = z.object({
   profile: z
     .object({
       profileVersion: nonEmptyIdSchema,
-      firstName: z.string().trim().min(1).max(80),
-      desiredRoles: z.array(z.string()),
-      mustHaves: z.array(z.string()),
-      location: z.string(),
-      resumeFilename: z.string().nullable(),
+      firstName: z.string().trim().min(1).max(MAX_FIRST_NAME_LENGTH),
+      desiredRoles: z.array(z.string().max(80)),
+      desiredRolesText: z.string().max(MAX_DESIRED_ROLES_LENGTH).optional(),
+      mustHaves: z.array(z.string().max(MAX_MUST_HAVE_LENGTH)),
+      location: z.string().max(MAX_LOCATION_LENGTH),
+      resumeFilename: z.string().max(MAX_RESUME_FILENAME_LENGTH).nullable(),
     })
     .nullable(),
 });

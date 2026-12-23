@@ -257,12 +257,26 @@ test.describe('Openings and Ready-Set Review journey (authenticated shell + Prof
         'Put back in Openings for a fresh check.',
       );
 
-      // Return to Openings via main nav, recheck Courtesy Clerk to ready
+      // Return to Openings via main nav, filter to Check first, open Courtesy Clerk, and recheck it ->
+      // Courtesy Clerk moves from check_first to ready, and its detail MUST remain visible (never Opening Not Found!)
       await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Openings' }).click();
+      await page.getByRole('button', { name: /^Check first/ }).click();
+      await expect(page).toHaveURL(/filter=check_first/);
       await page.getByRole('button', { name: /Courtesy Clerk/ }).click();
+      await expect(page).toHaveURL(/\/openings\/rec_.*\?filter=check_first/);
       await expect(page.getByRole('button', { name: 'Check opening again' })).toBeVisible();
       await page.getByRole('button', { name: 'Check opening again' }).click();
-      await expect(page.getByRole('status')).toContainText('Fresh check passed. Ready to apply.');
+      await expect(page.getByRole('status').filter({ hasText: 'Fresh check passed. Ready to apply.' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Opening Not Found' })).toHaveCount(0);
+      await expect(page.getByRole('heading', { name: 'Courtesy Clerk' }).first()).toBeVisible();
+      await expect(page.getByText(/outside your current filter/i)).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Apply to this job' })).toBeVisible();
+      await assertNoHorizontalOverflow(page);
+
+      // Switching via "Show in All" keeps Courtesy Clerk selected coherently in All
+      await page.getByRole('button', { name: 'Show in All' }).click();
+      await expect(page).toHaveURL(/filter=all/);
+      await expect(page.getByText(/outside your current filter/i)).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Apply to this job' })).toBeVisible();
 
       // 9. Single-job scope stays narrow to only Courtesy Clerk

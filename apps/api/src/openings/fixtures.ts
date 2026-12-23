@@ -16,6 +16,8 @@ import type {
   ProfileReaderPort,
 } from './ports.js';
 
+export const DEFAULT_STATIC_FIXTURE_UPDATED_AT = '2026-12-22T00:00:00.000Z';
+
 export const DEFAULT_FIXTURE_PARTICIPANT_ID: ParticipantId =
   parseParticipantId('part_fixture_renee');
 
@@ -374,30 +376,67 @@ export class InMemoryProfileReader implements ProfileReaderPort {
   }
 }
 
+export interface InMemoryControlledCatalogOptions {
+  readonly clock?: OpeningsClockPort;
+  readonly liveVerification?: boolean;
+}
+
 export class InMemoryControlledCatalog implements ControlledCatalogPort {
   private readonly postings = new Map<PostingId, ControlledCatalogPosting>();
+  private readonly liveVerifiedIds = new Set<PostingId>();
+  private readonly clock: OpeningsClockPort | undefined;
 
-  public constructor(initialPostings: readonly ControlledCatalogPosting[] = []) {
+  public constructor(
+    initialPostings: readonly ControlledCatalogPosting[] = [],
+    options?: InMemoryControlledCatalogOptions,
+  ) {
+    this.clock = options?.clock;
+    const liveVerifyInitial = options?.liveVerification === true && options.clock !== undefined;
     for (const posting of initialPostings) {
-      this.upsertPosting(posting);
+      this.upsertPosting(posting, { liveVerify: liveVerifyInitial });
     }
   }
 
-  public upsertPosting(posting: ControlledCatalogPosting): void {
+  /**
+   * Inserts or updates a synthetic controlled-catalog fixture.
+   * By default (`liveVerify` omitted/false), the fixture's explicit `lastVerifiedAt`
+   * is preserved untouched so intentionally stale fixture cases stay stale.
+   */
+  public upsertPosting(
+    posting: ControlledCatalogPosting,
+    options?: { readonly liveVerify?: boolean },
+  ): void {
     const validated = controlledCatalogPostingSchema.parse(posting);
     this.postings.set(validated.postingId, validated);
+    if (options?.liveVerify === true && this.clock !== undefined) {
+      this.liveVerifiedIds.add(validated.postingId);
+    } else {
+      this.liveVerifiedIds.delete(validated.postingId);
+    }
   }
 
   public removePosting(postingId: PostingId): void {
     this.postings.delete(postingId);
+    this.liveVerifiedIds.delete(postingId);
+  }
+
+  private materializeCheckedPosting(posting: ControlledCatalogPosting): ControlledCatalogPosting {
+    if (this.clock !== undefined && this.liveVerifiedIds.has(posting.postingId)) {
+      return {
+        ...posting,
+        lastVerifiedAt: this.clock.now().toISOString(),
+      };
+    }
+    return posting;
   }
 
   public listPostings(): readonly ControlledCatalogPosting[] {
-    return [...this.postings.values()];
+    return [...this.postings.values()].map((posting) => this.materializeCheckedPosting(posting));
   }
 
   public getPostingById(postingId: PostingId): ControlledCatalogPosting | null {
-    return this.postings.get(postingId) ?? null;
+    const posting = this.postings.get(postingId);
+    return posting === undefined ? null : this.materializeCheckedPosting(posting);
   }
 
   public getPostingByDestinationUrl(destinationUrl: string): ControlledCatalogPosting | null {
@@ -407,10 +446,10 @@ export class InMemoryControlledCatalog implements ControlledCatalogPort {
     }
     for (const posting of this.postings.values()) {
       if (this.normalizeDestinationUrl(posting.destinationUrl) === normalized) {
-        return posting;
+        return this.materializeCheckedPosting(posting);
       }
       if (this.normalizeDestinationUrl(posting.formPath) === normalized) {
-        return posting;
+        return this.materializeCheckedPosting(posting);
       }
     }
     return null;

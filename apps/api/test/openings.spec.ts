@@ -29,10 +29,12 @@ import {
   createDefaultFixtureProfile,
   DEFAULT_FIXTURE_PARTICIPANT,
   DEFAULT_FRESHNESS_WINDOW_MS,
+  DEFAULT_STATIC_FIXTURE_UPDATED_AT,
   InMemoryControlledCatalog,
   InMemoryProfileReader,
   OpeningsError,
   OpeningsService,
+  parseDesiredRolesText,
   type OpeningsClockPort,
 } from '../src/openings/index.js';
 import { RecordsService } from '../src/records/index.js';
@@ -1172,5 +1174,263 @@ describe('Openings service and transactional ready-set snapshots (SQLite integra
     const agedRead = service2.getOpeningDetail(participantA, readyOpening.recordId);
     expect(agedRead.freshness).toBe('stale');
     expect(agedRead.isVerifiedOpening).toBe(false);
+  });
+
+  it('aligns ProfileService adapter with all max Profile limits (255-char resume filename, 500-char prose roles), avoids raw Zod errors, and keeps prose out of exact role matching', async () => {
+    expect(parseDesiredRolesText('Stock associate, cashier; warehouse associate\nreceiving clerk')).toEqual([
+      'Stock associate',
+      'cashier',
+      'warehouse associate',
+      'receiving clerk',
+    ]);
+    expect(
+      parseDesiredRolesText(
+        'I do not want cashier work and prefer a steady daytime job near Spokane where I can use a pallet jack',
+      ),
+    ).toEqual([]);
+
+    const dir = mkdtempSync(join(tmpdir(), 'tapjob-openings-maxprofile-'));
+    tempDirs.push(dir);
+    const dbPath = join(dir, 'maxprofile.sqlite');
+
+    httpApp = await createApp({
+      dbPath,
+      quiet: true,
+      identity: {
+        providerMode: 'fake',
+        operatorBootstrap: {
+          googleSub: 'fake-sub-operator-dana',
+          email: 'dana.whitfield@example.com',
+          displayName: 'Dana Whitfield',
+        },
+      },
+    });
+    await httpApp.listen(0, '127.0.0.1');
+    const baseUrl = await httpApp.getUrl();
+
+    const operator = await signInWithFakeGoogle(baseUrl, {
+      googleSub: 'fake-sub-operator-dana',
+      email: 'dana.whitfield@example.com',
+      displayName: 'Dana Whitfield',
+    });
+    const maxUser = await createInvitedParticipant(
+      operator,
+      baseUrl,
+      {
+        googleSub: 'fake-sub-max-profile-user',
+        email: 'max.profile@example.com',
+        displayName: 'Max Profile',
+      },
+      'op_inv_max_profile',
+    );
+
+    const headers = { Origin: maxUser.origin, [CSRF_HEADER_NAME]: maxUser.csrfToken };
+    const maxFirstName = 'R'.repeat(80);
+    const maxResumeFilename = `${'r'.repeat(251)}.pdf`; // exact 255 chars (MAX_RESUME_FILENAME_LENGTH)
+    expect(maxResumeFilename).toHaveLength(255);
+    const maxExperience = 'Stocking shelves and unloading daytime freight in Spokane. '.repeat(69).trim().slice(0, 4000);
+    const maxProseRoles = (
+      'I do not want cashier work and prefer a calm daytime position near Spokane without commas ' +
+      'using my organizing skills '.repeat(16)
+    )
+      .trim()
+      .slice(0, 500);
+    expect(maxProseRoles).toHaveLength(500);
+    const maxLocation = `Spokane, WA ${'x'.repeat(148)}`;
+    expect(maxLocation).toHaveLength(160);
+    const maxMustHave = `Must have ${'m'.repeat(230)}`;
+    expect(maxMustHave).toHaveLength(240);
+
+    await maxUser.agent
+      .put('/api/profile/steps/name')
+      .set(headers)
+      .send({ step: 'name', firstName: maxFirstName, operationKey: 'op_max_name' })
+      .expect(200);
+
+    const minimalPdf = Buffer.from(
+      '%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n',
+      'utf8',
+    );
+    await maxUser.agent
+      .post('/api/profile/resume')
+      .set(headers)
+      .set('Content-Type', 'application/pdf')
+      .set('X-Tapjob-Filename', encodeURIComponent(maxResumeFilename))
+      .set('X-Tapjob-Operation-Key', 'op_max_resume')
+      .set('X-Tapjob-Mode', 'setup')
+      .send(minimalPdf)
+      .expect(200);
+
+    await maxUser.agent
+      .put('/api/profile/steps/experience')
+      .set(headers)
+      .send({ step: 'experience', experienceSummary: maxExperience, operationKey: 'op_max_exp' })
+      .expect(200);
+
+    await maxUser.agent
+      .put('/api/profile/steps/roles')
+      .set(headers)
+      .send({
+        step: 'roles',
+        desiredRoles: maxProseRoles,
+        skipped: false,
+        operationKey: 'op_max_roles',
+      })
+      .expect(200);
+
+    await maxUser.agent
+      .put('/api/profile/steps/location')
+      .set(headers)
+      .send({
+        step: 'location',
+        location: maxLocation,
+        workplaceModes: ['in_person'],
+        relocation: 'no',
+        operationKey: 'op_max_loc',
+      })
+      .expect(200);
+
+    await maxUser.agent
+      .put('/api/profile/steps/musts')
+      .set(headers)
+      .send({
+        step: 'musts',
+        mustHaves: ['At least $19 an hour', maxMustHave],
+        skipped: false,
+        operationKey: 'op_max_musts',
+      })
+      .expect(200);
+
+    // Reading /api/openings with max-length Profile fields succeeds (200, never 400!)
+    const listRes = await maxUser.agent.get('/api/openings').expect(200);
+    const listParsed = parseOpeningListResponse(listRes.body);
+    expect(listParsed.profileSetupComplete).toBe(true);
+    expect(listParsed.profile?.resumeFilename).toBe(maxResumeFilename);
+    expect(listParsed.profile?.desiredRoles).toEqual([]);
+    expect(listParsed.profile?.desiredRolesText).toBe(maxProseRoles);
+
+    // Searching does NOT treat 500-char prose mentioning "cashier" as a verified exact role;
+    // instead it prompts for role inference truthfully using their note and 255-char résumé.
+    const searchRes = await maxUser.agent
+      .post('/api/openings/search')
+      .set(headers)
+      .send({ operationKey: 'op_max_search_prose' })
+      .expect(200);
+    const searchParsed = parseSearchOpeningsResult(searchRes.body);
+    expect(searchParsed.roleInferenceRequired).toBe(true);
+    expect(searchParsed.saved).toEqual([]);
+    expect(searchParsed.roleInferencePrompt).toContain('free-form text');
+    expect(searchParsed.roleInferencePrompt).toContain(maxResumeFilename);
+
+    // Invalid API payloads return plain user-facing validation errors without raw Zod JSON internals
+    const badRes = await maxUser.agent
+      .post('/api/openings/search')
+      .set(headers)
+      .send({ operationKey: 'bad key with spaces!!' })
+      .expect(400);
+    const badErr = openingsApiErrorPayloadSchema.parse(badRes.body);
+    expect(badErr.code).toBe('VALIDATION_ERROR');
+    expect(badErr.message).not.toContain('[{');
+    expect(badErr.message).not.toContain('invalid_format');
+  });
+
+  it('stamps authentic live verification time across UTC midnight and long uptime while keeping saved reads and intentionally stale fixtures stale', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tapjob-openings-uptime-'));
+    tempDirs.push(dir);
+    const dbPath = join(dir, 'uptime.sqlite');
+    const connection = openSqliteDatabase(dbPath);
+    openConnections.push(connection);
+
+    const clock = new ControllableClock('2026-12-23T01:00:00.000Z');
+    const records = new RecordsService(connection);
+    const profileReader = new InMemoryProfileReader([
+      createDefaultFixtureProfile(participantA.participantId),
+    ]);
+    // Normal in-process default provider with live verification on trusted static fixtures
+    const catalog = new InMemoryControlledCatalog(
+      createDefaultControlledCatalogPostings(DEFAULT_STATIC_FIXTURE_UPDATED_AT),
+      { clock, liveVerification: true },
+    );
+
+    // Add an intentionally stale synthetic fixture (pinned timestamp, NOT live-verified)
+    catalog.upsertPosting({
+      postingId: parsePostingId('pinned-stale-stock-clerk'),
+      postingVersion: 'v1',
+      state: 'open',
+      title: 'Stock Clerk',
+      employer: 'Old Mill Supply',
+      location: 'Spokane, WA',
+      paySummary: '$20 an hour',
+      description: 'Intentionally stale synthetic fixture.',
+      roleTags: ['stock associate'],
+      siteDisplay: 'oldmillsupply.example/jobs',
+      formPath: '/jobs/pinned-stale-stock-clerk/apply',
+      destinationUrl: 'https://oldmillsupply.example/jobs/pinned-stale-stock-clerk/apply',
+      source: 'controlled_catalog',
+      facts: {
+        hourlyPayMin: 20,
+        hourlyPayMax: 20,
+        workplaceType: 'in_person',
+        schedule: 'Mon to Fri, days',
+        overnightShifts: false,
+        sundayShifts: false,
+        relocationRequired: false,
+      },
+      updatedAt: '2026-12-18T00:00:00.000Z',
+      lastVerifiedAt: '2026-12-18T00:00:00.000Z',
+      syntheticOnly: true,
+    });
+
+    const service = new OpeningsService(
+      connection,
+      records,
+      profileReader,
+      catalog,
+      clock,
+      DEFAULT_FRESHNESS_WINDOW_MS,
+    );
+
+    const initialSearch = service.searchAndSaveOpenings(participantA, {
+      operationKey: parseOperationKey('op_uptime_search_day1'),
+    });
+    const larkspur = initialSearch.saved.find(
+      (o) => o.postingId === parsePostingId('larkspur-stock-associate'),
+    );
+    const pinnedStale = initialSearch.saved.find(
+      (o) => o.postingId === parsePostingId('pinned-stale-stock-clerk'),
+    );
+    expect(larkspur?.status).toBe('ready');
+    expect(larkspur?.checkedAt).toBe('2026-12-23T01:00:00.000Z');
+    expect(pinnedStale?.status).toBe('check_first');
+    expect(pinnedStale?.freshness).toBe('stale');
+    if (larkspur === undefined || pinnedStale === undefined) {
+      throw new Error('Expected both larkspur and pinnedStale');
+    }
+
+    // Advance across UTC midnight and > 38 hours of continuous uptime!
+    clock.setNow('2026-12-24T15:30:00.000Z');
+
+    // Merely reading the saved evaluation MUST still report stale (never auto-freshen on read)
+    const readWhileAged = service.getOpeningDetail(participantA, larkspur.recordId);
+    expect(readWhileAged.freshness).toBe('stale');
+    expect(readWhileAged.isVerifiedOpening).toBe(false);
+    expect(readWhileAged.checkedAt).toBe('2026-12-23T01:00:00.000Z');
+
+    // Explicit recheck checks the trusted static fixture live -> fresh with authentic current time!
+    const recheckedLarkspur = service.recheckOpening(participantA, larkspur.recordId, {
+      operationKey: parseOperationKey('op_uptime_recheck_day2'),
+    });
+    expect(recheckedLarkspur.freshness).toBe('fresh');
+    expect(recheckedLarkspur.isVerifiedOpening).toBe(true);
+    expect(recheckedLarkspur.status).toBe('ready');
+    expect(recheckedLarkspur.checkedAt).toBe('2026-12-24T15:30:00.000Z');
+
+    // Intentionally stale fixture STAYS stale even after explicit recheck!
+    const recheckedStale = service.recheckOpening(participantA, pinnedStale.recordId, {
+      operationKey: parseOperationKey('op_uptime_recheck_stale'),
+    });
+    expect(recheckedStale.freshness).toBe('stale');
+    expect(recheckedStale.isVerifiedOpening).toBe(false);
+    expect(recheckedStale.status).toBe('check_first');
   });
 });

@@ -10,6 +10,7 @@ import { ProfileModule } from '../profile/index.js';
 import { RecordsModule } from '../records/index.js';
 import {
   createDefaultControlledCatalogPostings,
+  DEFAULT_STATIC_FIXTURE_UPDATED_AT,
   InMemoryControlledCatalog,
   SystemOpeningsClock,
 } from './fixtures.js';
@@ -34,20 +35,23 @@ class OpeningsNoStoreMiddleware implements NestMiddleware {
   }
 }
 
-function resolveDefaultCatalogVerifiedAt(clock: OpeningsClockPort): string {
+function createDefaultCatalogProvider(clock: OpeningsClockPort): InMemoryControlledCatalog {
   const configured = process.env.TAPJOB_CATALOG_VERIFIED_AT?.trim();
   if (configured !== undefined && configured.length > 0) {
     const parsed = new Date(configured);
     if (!Number.isNaN(parsed.getTime())) {
-      return parsed.toISOString();
+      return new InMemoryControlledCatalog(
+        createDefaultControlledCatalogPostings(parsed.toISOString()),
+      );
     }
   }
-  // Anchor to the UTC start-of-day rather than process start time so server restarts
-  // do not manufacture newer verification timestamps on every reboot.
-  const now = clock.now();
-  return new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0),
-  ).toISOString();
+  // Keep static fixture content timestamps anchored while stamping authentic live
+  // verification time from the injected clock whenever the provider actually checks
+  // a trusted static fixture (never mutating saved evaluations on read/restart).
+  return new InMemoryControlledCatalog(
+    createDefaultControlledCatalogPostings(DEFAULT_STATIC_FIXTURE_UPDATED_AT),
+    { clock, liveVerification: true },
+  );
 }
 
 @Module({
@@ -70,10 +74,7 @@ function resolveDefaultCatalogVerifiedAt(clock: OpeningsClockPort): string {
     {
       provide: OPENINGS_CATALOG_PROVIDER,
       inject: [OPENINGS_CLOCK],
-      useFactory: (clock: OpeningsClockPort) =>
-        new InMemoryControlledCatalog(
-          createDefaultControlledCatalogPostings(resolveDefaultCatalogVerifiedAt(clock)),
-        ),
+      useFactory: (clock: OpeningsClockPort) => createDefaultCatalogProvider(clock),
     },
     OpeningsService,
   ],

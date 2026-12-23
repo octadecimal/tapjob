@@ -31,6 +31,18 @@ import { CurrentParticipant, WebSessionGuard } from '../identity/index.js';
 import { OpeningsService } from './openings.service.js';
 import { OpeningsError } from './ports.js';
 
+function toPlainValidationMessage(error: ZodError): string {
+  const firstCustom = error.issues.find(
+    (issue) =>
+      issue.code === 'custom' &&
+      issue.message.trim().length > 0 &&
+      issue.message.length <= 200 &&
+      !issue.message.includes('{') &&
+      !issue.message.includes('['),
+  );
+  return firstCustom?.message ?? 'Check your request details and try again.';
+}
+
 function mapError(error: unknown): never {
   if (error instanceof HttpException) {
     throw error;
@@ -49,7 +61,7 @@ function mapError(error: unknown): never {
     throw new HttpException(
       {
         code: 'VALIDATION_ERROR',
-        message: error.message,
+        message: toPlainValidationMessage(error),
       },
       HttpStatus.BAD_REQUEST,
     );
