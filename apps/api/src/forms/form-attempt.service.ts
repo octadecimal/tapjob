@@ -1367,6 +1367,13 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
             'Attempt has a pending or unresolved completion outcome. Inspect status before modifying it.',
           );
         }
+        if (input.reason === 'unknown_outcome' && row.attemptRef === null) {
+          throw new FormAttemptError(
+            'INVALID_STATE',
+            409,
+            'Cannot pause as unknown_outcome before a controlled receiver attempt reference has been issued.',
+          );
+        }
 
         const activeForRecord = this.store.findActiveByRecord(
           participant.participantId,
@@ -2990,7 +2997,7 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
         this.assertActiveAccount(participant.participantId);
       } else {
         const expectedFields = formOrdinaryFieldsSchema.parse(prepared.partialFields);
-        newHandle = await this.receiver.createAttempt({
+        const createPayload = {
           postingId: livePosting.postingId,
           expectedPostingVersion: livePosting.postingVersion,
           ttlMs: this.defaultAttemptTtlMs,
@@ -3004,10 +3011,29 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
                   : {}),
               }
             : {}),
-          ...(previousRow.attemptRef !== null
-            ? { supersedesAttemptRef: previousRow.attemptRef }
-            : {}),
-        });
+        };
+        try {
+          newHandle = await this.receiver.createAttempt({
+            ...createPayload,
+            ...(previousRow.attemptRef !== null
+              ? { supersedesAttemptRef: previousRow.attemptRef }
+              : {}),
+          });
+        } catch (createErr) {
+          if (
+            createErr instanceof ReceiverClientError &&
+            createErr.receiverCode === 'ATTEMPT_NOT_FOUND' &&
+            previousRow.attemptRef !== null &&
+            !ACTIVE_ATTEMPT_STATUSES.includes(previousRow.status) &&
+            previousRow.completionIntent === null
+          ) {
+            // Prior pre-approval attempt is already terminal locally and its volatile receiver
+            // state is gone (e.g. after a receiver restart); issue a clean fresh attempt handle.
+            newHandle = await this.receiver.createAttempt(createPayload);
+          } else {
+            throw createErr;
+          }
+        }
         try {
           options?.assertFreshGrant?.();
           this.assertActiveAccount(participant.participantId);
@@ -4588,6 +4614,93 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Safely ends/invalidates a pre-approval unknown_outcome attempt (no durable completionIntent)
+   * when receiver state is missing (e.g. ATTEMPT_NOT_FOUND after a receiver restart) or no
+   * receiver reference was issued, allowing a fresh reviewed attempt without claiming what
+   * happened to the browser submission.
+   */
+  private invalidatePreApprovalMissingStateInTx(
+    participantId: ParticipantId,
+    row: StoredFormAttemptRow,
+    message: string,
+  ): void {
+    const nowIso = this.nowIso();
+
+    const transitioned = this.store.runInTransaction((): boolean => {
+      const freshRow = this.store.findById(participantId, row.id);
+      if (
+        freshRow?.status !== 'paused' ||
+        freshRow.pauseReason !== 'unknown_outcome' ||
+        freshRow.completionIntent !== null ||
+        freshRow.attemptRef !== row.attemptRef
+      ) {
+        return false;
+      }
+      const activeForRecord = this.store.findActiveByRecord(participantId, freshRow.recordId);
+      if (activeForRecord?.id !== freshRow.id) {
+        return false;
+      }
+
+      const currentRecord = this.records.getRecordById(participantId, freshRow.recordId);
+      if (currentRecord?.status === 'ready_for_review') {
+        this.records.transitionRecord({
+          participantId,
+          recordId: currentRecord.id,
+          expectedRevision: currentRecord.revision,
+          eventType: 'review_invalidated',
+          toStatus: 'needs_you',
+          operationKey: parseOperationKey(
+            `preapp_missing_${freshRow.id}_${String(currentRecord.revision)}`.slice(0, 120),
+          ),
+          occurredAt: nowIso,
+          metadata: {
+            attemptId: freshRow.id,
+            reason: 'receiver_state_missing_pre_approval',
+            detail: message,
+            whereToContinue: 'here',
+          },
+        });
+      } else if (currentRecord?.status === 'filling') {
+        this.records.transitionRecord({
+          participantId,
+          recordId: currentRecord.id,
+          expectedRevision: currentRecord.revision,
+          eventType: 'attempt_paused',
+          toStatus: 'needs_you',
+          operationKey: parseOperationKey(
+            `preapp_fil_${freshRow.id}_${String(currentRecord.revision)}`.slice(0, 120),
+          ),
+          occurredAt: nowIso,
+          metadata: {
+            attemptId: freshRow.id,
+            pauseReason: 'verification_mismatch',
+            detail: message,
+            whereToContinue: 'here',
+          },
+        });
+      }
+
+      this.store.updateAttempt({
+        participantId,
+        attemptId: freshRow.id,
+        status: 'invalidated',
+        pauseReason: 'verification_mismatch',
+        pauseMessage: message,
+        missingQuestionPrompt: null,
+        reviewContentHash: null,
+        completionIntent: null,
+        updatedAt: nowIso,
+      });
+      return true;
+    });
+
+    if (transitioned) {
+      this.purgeEphemeralBuffer(row.id);
+      this.store.runPostCommitWalHygiene();
+    }
+  }
+
+  /**
    * Deterministically records an unresolved unknown outcome when:
    * - the controlled receiver returns ATTEMPT_NOT_FOUND (e.g. after a receiver restart)
    *   for a durable completionIntent, OR
@@ -4954,19 +5067,20 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
     // 1b. Pre-approval submission/receipt uncertainty (unknown_outcome WITHOUT durable completionIntent,
     //     e.g. tapjob_pause_form_attempt before web approval):
     //     Inspect verified receiver state and recover safely when confirmed pending/submitted/expired/
-    //     cancelled/superseded; NEVER fabricate consent if receiver unexpectedly reports ATTEMPT_COMPLETED,
-    //     and NEVER infer non-completion from missing receiver state (ATTEMPT_NOT_FOUND).
+    //     cancelled/superseded, or end/invalidate the old pre-approval attempt on ATTEMPT_NOT_FOUND
+    //     (receiver restart) / missing attemptRef so a fresh reviewed attempt is possible without
+    //     claiming what happened to the browser submission. NEVER fabricate consent if receiver
+    //     unexpectedly reports ATTEMPT_COMPLETED without recorded web approval.
     if (
       activeRow.status === 'paused' &&
       activeRow.pauseReason === 'unknown_outcome' &&
       activeRow.completionIntent === null
     ) {
       if (activeRow.attemptRef === null) {
-        this.markUnresolvedUnknownOutcomeInTx(
+        this.invalidatePreApprovalMissingStateInTx(
           participant.participantId,
           activeRow,
-          null,
-          'No controlled receiver reference exists to confirm this uncertain submission outcome. Tapjob has no recorded web approval and keeps this attempt closed to further completion.',
+          'No controlled receiver reference was issued for this pre-approval attempt. No simulation was approved; start a fresh form attempt or return this opening to Openings.',
         );
         activeRow = this.store.findById(participant.participantId, activeRow.id) ?? activeRow;
         activeRecord =
@@ -5115,12 +5229,13 @@ export class FormAttemptService implements OnModuleInit, OnModuleDestroy {
         }
         if (err instanceof ReceiverClientError && err.receiverCode === 'ATTEMPT_NOT_FOUND') {
           this.assertActiveAccount(participant.participantId);
-          // Never infer non-completion from missing receiver state (e.g. receiver restarted).
-          this.markUnresolvedUnknownOutcomeInTx(
+          // Pre-approval attempt (no durable completionIntent) whose receiver state is missing
+          // (e.g. after a receiver restart): do not claim what happened to the browser submission,
+          // and safely invalidate the old pre-approval attempt so a fresh reviewed attempt is possible.
+          this.invalidatePreApprovalMissingStateInTx(
             participant.participantId,
             activeRow,
-            null,
-            'The controlled receiver no longer has a record of this attempt (for example, after a receiver restart). Tapjob has no recorded web approval and cannot confirm the submission outcome, so this attempt stays closed to further completion.',
+            'The controlled receiver no longer has state for this pre-approval attempt (for example, after a receiver restart). Tapjob cannot confirm whether your browser submission reached the receiver, and no simulation was approved. Start a fresh form attempt or return this opening to Openings.',
           );
           activeRow = this.store.findById(participant.participantId, activeRow.id) ?? activeRow;
           activeRecord =

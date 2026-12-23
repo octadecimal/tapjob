@@ -4112,5 +4112,158 @@ describe('Tapjob Slice 9: Controlled form attempt, MCP handoff, PDF release, and
     expect(jordanInspect.attempt?.status).toBe('cancelled');
     expect(jordanInspect.attempt?.canRestart).toBe(true);
     expect(jordanInspect.attempt?.canCompleteSimulation).toBe(false);
+
+    // 3e. Reject pause(unknown_outcome) on a pre-issue active row (attemptRef === null)!
+    const emery = await createParticipantViaInvite(stack.app, stack.origin, stack.operator, {
+      googleSub: 'fake-sub-emery-preissue',
+      email: 'emery.preissue@example.com',
+      displayName: 'Emery PreIssue',
+    });
+    await completeParticipantProfile(emery, stack.origin, {
+      firstName: 'Emery',
+      uploadResumeBytes: SYNTHETIC_RESUME_PDF_BYTES,
+    });
+    const emeryPrep = await prepareReviewedNorthgateOpening({
+      app: stack.app,
+      origin: stack.origin,
+      session: emery,
+    });
+    const emeryHeaders = {
+      origin: stack.origin,
+      [CSRF_HEADER_NAME]: emery.csrfToken,
+      [REQUESTED_WITH_HEADER_NAME]: 'fetch',
+    };
+    const emeryPreIssue = (
+      await emery.agent
+        .post(`/api/forms/records/${emeryPrep.recordId}/start`)
+        .set(emeryHeaders)
+        .send({
+          snapshotId: emeryPrep.snapshotId,
+          snapshotVersion: emeryPrep.snapshotVersion,
+          operationKey: 'op_emery_preissue_start',
+          phone: '(509) 555-0185',
+          workAuthorization: 'Yes',
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+    expect(emeryPreIssue.attempt.attemptRef).toBeNull();
+    expect(emeryPreIssue.attempt.status).toBe('paused');
+
+    await emery.agent
+      .post(`/api/forms/attempts/${emeryPreIssue.attempt.attemptId}/pause`)
+      .set(emeryHeaders)
+      .send({
+        reason: 'unknown_outcome',
+        operationKey: 'op_emery_preissue_unknown_rejected',
+      })
+      .expect(409);
+
+    // 3f. Legitimate pre-approval unknown_outcome + genuine receiver restart (404 ATTEMPT_NOT_FOUND):
+    //     MUST NOT permanently lock! Safely ends/invalidates the old attempt with honest copy
+    //     explaining receiver state is missing and a fresh form is needed, allowing fresh reviewed restart!
+    const skyler = await createParticipantViaInvite(stack.app, stack.origin, stack.operator, {
+      googleSub: 'fake-sub-skyler-preapproval-restart',
+      email: 'skyler.restart@example.com',
+      displayName: 'Skyler Restart',
+    });
+    await completeParticipantProfile(skyler, stack.origin, {
+      firstName: 'Skyler',
+      uploadResumeBytes: SYNTHETIC_RESUME_PDF_BYTES,
+    });
+    const skylerPrep = await prepareReviewedNorthgateOpening({
+      app: stack.app,
+      origin: stack.origin,
+      session: skyler,
+    });
+    const skylerHeaders = {
+      origin: stack.origin,
+      [CSRF_HEADER_NAME]: skyler.csrfToken,
+      [REQUESTED_WITH_HEADER_NAME]: 'fetch',
+    };
+    const skylerStart = (
+      await skyler.agent
+        .post(`/api/forms/records/${skylerPrep.recordId}/start`)
+        .set(skylerHeaders)
+        .send({
+          snapshotId: skylerPrep.snapshotId,
+          snapshotVersion: skylerPrep.snapshotVersion,
+          operationKey: 'op_skyler_start',
+          phone: '(509) 555-0186',
+          workAuthorization: 'Yes',
+          saturdayAvailability: 'Yes',
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+
+    await skyler.agent
+      .post(`/api/forms/attempts/${skylerStart.attempt.attemptId}/pause`)
+      .set(skylerHeaders)
+      .send({
+        reason: 'unknown_outcome',
+        operationKey: 'op_skyler_pause_unknown_preapproval',
+      })
+      .expect(200);
+
+    // Genuinely restart the synthetic receiver on the SAME ports (wiping volatile receiver state)!
+    const skylerPublicPort = stack.receiver.publicPort;
+    const skylerChannelPort = stack.receiver.channelPort;
+    await stack.receiver.close();
+    const freshReceiver = await startReceiverServers({
+      channelToken: stack.channelToken,
+      publicHost: '127.0.0.1',
+      publicPort: skylerPublicPort,
+      channelHost: '127.0.0.1',
+      channelPort: skylerChannelPort,
+      now: () => stack.clock.now().getTime(),
+    });
+    cleanups.push(() => freshReceiver.close());
+
+    const skylerInspect = (
+      await skyler.agent.get(`/api/forms/records/${skylerPrep.recordId}`).expect(200)
+    ).body as RecordFormStatusResponse;
+    expect(skylerInspect.attempt?.status).toBe('invalidated');
+    expect(skylerInspect.attempt?.pauseReason).toBe('verification_mismatch');
+    expect(skylerInspect.attempt?.pauseMessage).toMatch(/no longer has state.*pre-approval/i);
+    expect(skylerInspect.attempt?.pauseMessage).toMatch(/no simulation was approved/i);
+    expect(skylerInspect.attempt?.canRestart).toBe(true);
+    expect(skylerInspect.attempt?.canCompleteSimulation).toBe(false);
+    expect(skylerInspect.recordStatus).toBe('needs_you');
+    expect(skylerInspect.isSimulated).toBe(false);
+
+    // Return to Openings -> fresh reviewed snapshot -> restart succeeds cleanly!
+    const skylerReturned = (
+      await skyler.agent
+        .post(`/api/dashboard/needs-you/${skylerPrep.recordId}/resolve`)
+        .set(skylerHeaders)
+        .send({
+          expectedRevision: skylerInspect.recordRevision,
+          operationKey: 'op_skyler_return_after_preapp_missing',
+          resolution: 'return_to_openings',
+        })
+        .expect(200)
+    ).body as { record: { status: string; revision: number } };
+    expect(skylerReturned.record.status).toBe('ready');
+
+    const skylerFreshSnap = await prepareReviewedNorthgateOpening({
+      app: stack.app,
+      origin: stack.origin,
+      session: skyler,
+    });
+    const skylerRestarted = (
+      await skyler.agent
+        .post(`/api/forms/attempts/${skylerStart.attempt.attemptId}/restart`)
+        .set(skylerHeaders)
+        .send({
+          expectedRecordRevision: skylerReturned.record.revision,
+          snapshotId: skylerFreshSnap.snapshotId,
+          snapshotVersion: skylerFreshSnap.snapshotVersion,
+          operationKey: 'op_skyler_fresh_restart_after_rcvr_reset',
+          phone: '(509) 555-0186',
+          workAuthorization: 'Yes',
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+    expect(skylerRestarted.attempt.status).toBe('awaiting_submission');
+    expect(skylerRestarted.attempt.attemptRef).not.toBeNull();
   });
 });
