@@ -379,6 +379,7 @@
   text-decoration: none;
 }
 
+.tapjob-filter[aria-current="true"],
 .tapjob-filter[aria-pressed="true"] {
   background-color: var(--foreground);
   color: var(--background);

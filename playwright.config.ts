@@ -44,6 +44,7 @@ export default defineConfig({
       PORT: String(port),
       TAPJOB_DB_PATH: preparedDb.dbPath,
       TAPJOB_WEB_DIST_DIR: resolve('apps/web/dist'),
+      TAPJOB_SYNTHETIC_FIXTURE_MODE: 'enabled',
       TAPJOB_SEED_SYNTHETIC_FIXTURE: 'populated',
       ...(preparedDb.stopFile !== undefined ? { TAPJOB_STOP_FILE: preparedDb.stopFile } : {}),
     },

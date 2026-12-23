@@ -27,11 +27,9 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history', () => {
     expect(overviewRes.status()).toBe(200);
     const overview = parseDashboardOverviewResponse(await overviewRes.json());
 
-    // Single h1 and participant greeting
     await expect(page.locator('h1')).toHaveCount(1);
     await expect(page.getByRole('heading', { level: 1, name: 'Hello, Renee' })).toBeVisible();
 
-    // Progress stat cards agree with API summary
     await expect(page.getByTestId('stat-openings')).toHaveText(String(overview.summary.openingsSaved));
     await expect(page.getByTestId('stat-in-progress')).toHaveText(String(overview.summary.inProgress));
     await expect(page.getByTestId('stat-simulated')).toHaveText(String(overview.summary.simulated));
@@ -41,14 +39,12 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history', () => {
     await expect(page.getByTestId('home-recent-activity')).toBeVisible();
     await expect(page.getByTestId('home-last-checked')).toBeVisible();
 
-    // Zero sideways scroll at both 320px and 1280px
     const overflow = await page.evaluate(() => ({
       scrollWidth: document.documentElement.scrollWidth,
       clientWidth: document.documentElement.clientWidth,
     }));
     expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth);
 
-    // Touch targets >= 44px for nav links and primary CTA
     const navLinks = page.locator('nav[aria-label="Main"] a');
     await expect(navLinks).toHaveCount(4);
     for (let i = 0; i < 4; i += 1) {
@@ -63,7 +59,6 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history', () => {
     const ctaBox = await primaryCta.boundingBox();
     expect(ctaBox?.height ?? 0).toBeGreaterThanOrEqual(44);
 
-    // Ink on Violet contrast tokens in light mode
     const lightColors = await page.evaluate(() => {
       const bodyBg = getComputedStyle(document.body).backgroundColor;
       const cta = document.querySelector('.tapjob-actionbar a');
@@ -78,7 +73,6 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history', () => {
     expect(lightColors.ctaBg).toBe('rgb(139, 108, 255)');
     expect(lightColors.ctaColor).toBe('rgb(27, 21, 51)');
 
-    // Dark theme canvas follows prefers-color-scheme: dark
     await page.emulateMedia({ colorScheme: 'dark' });
     const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     expect(darkBg).toBe('rgb(27, 21, 51)');
@@ -87,7 +81,7 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history', () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test('handles load failure with retry, actionable empty state, and stale data notice', async ({
+  test('handles load failure with retry, actionable empty state, and mixed-data stale notice', async ({
     page,
   }) => {
     let attempts = 0;
@@ -139,6 +133,8 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history', () => {
           needsYou: [],
           recentActivity: [],
           lastCheckedAt: null,
+          oldestCheckedAt: null,
+          staleCount: 0,
           isStale: false,
           fetchedAt: new Date().toISOString(),
         }),
@@ -150,27 +146,29 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history', () => {
     await expect(page.getByRole('link', { name: 'Go to Openings' })).toBeVisible();
     await page.unroute('**/api/dashboard');
 
-    // Stale data notice
+    // Mixed-data stale notice (1 stale record alongside fresh records)
     await page.route('**/api/dashboard', async (route) => {
       const response = await route.fetch();
       const json = parseDashboardOverviewResponse(await response.json());
+      const oldIso = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
           ...json,
           isStale: true,
-          lastCheckedAt: new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(),
+          staleCount: 1,
+          oldestCheckedAt: oldIso,
         }),
       });
     });
 
     await page.goto('/');
     await expect(page.getByTestId('home-stale-notice')).toBeVisible();
-    await expect(page.getByText('Status may be out of date')).toBeVisible();
+    await expect(page.getByText('1 item may be out of date')).toBeVisible();
   });
 
-  test('supports shareable filters, invalid filter recovery, deep links, refresh, Back, application reference, and simulation visibility', async ({
+  test('supports shareable filters, keyed filter error gating, deep links, refresh, Back, application reference, and simulation visibility', async ({
     page,
   }) => {
     // Invalid filter recovers cleanly to All
@@ -183,7 +181,22 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history', () => {
     await expect(page).toHaveURL(/\/applications\?group=simulated/);
     await expect(page.getByText('Halden Home Goods')).toBeVisible();
 
-    // Open Halden Home Goods detail deep link
+    // Keyed fetch gating: if a new filter fetch fails, old rows from Simulated must NOT remain visible
+    await page.route('**/api/dashboard/applications?group=closed', async (route) => {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ message: 'Simulated filter fetch failure' }),
+      });
+    });
+    await page.getByRole('link', { name: 'Closed', exact: true }).click();
+    await expect(page.getByTestId('applications-error')).toBeVisible();
+    await expect(page.getByTestId('applications-list')).toHaveCount(0);
+    await page.unroute('**/api/dashboard/applications?group=closed');
+
+    // Return to Simulated and open Halden Home Goods detail deep link
+    await page.getByRole('link', { name: 'Simulated', exact: true }).click();
+    await expect(page.getByText('Halden Home Goods')).toBeVisible();
     await page.getByRole('link', { name: /Stockroom Associate/i }).first().click();
     await expect(page).toHaveURL(/\/applications\/rec_/);
     const detailUrl = page.url();
@@ -209,14 +222,20 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history', () => {
     await expect(page).toHaveURL(/\/applications\?group=simulated/);
   });
 
-  test('strips invitation and OAuth secrets from history and rejects external sign-in redirects', async ({
+  test('strips invitation/OAuth secrets, fragments, and nested redirects from history and rejects external sign-in redirects', async ({
     page,
   }) => {
-    // Secrets on landing URL are stripped from location/history
-    await page.goto('/?code=oauth_secret_123&state=csrf_456&invite=inv_789&token=tok_000');
+    // Secrets and sensitive fragments on landing URL are stripped from location/history
+    await page.goto(
+      '/?code=oauth_secret_123&state=csrf_456&invite=inv_789&token=tok_000#access_token=frag_leak',
+    );
     await expect(page.getByRole('heading', { level: 1, name: 'Hello, Renee' })).toBeVisible();
-    const cleanedSearch = await page.evaluate(() => window.location.search);
-    expect(cleanedSearch).toBe('');
+    const cleaned = await page.evaluate(() => ({
+      search: window.location.search,
+      hash: window.location.hash,
+    }));
+    expect(cleaned.search).toBe('');
+    expect(cleaned.hash).toBe('');
 
     // External redirect is rejected back to /
     await page.goto('/sign-in?returnTo=https%3A%2F%2Fevil.example%2Fphish&token=secret_leak');
@@ -224,9 +243,9 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history', () => {
     const signInSearch = await page.evaluate(() => window.location.search);
     expect(signInSearch).not.toContain('secret_leak');
 
-    // Valid internal return path preserves safe filter and strips OAuth code
+    // Valid internal return path preserves safe filter and strips nested redirect + OAuth code
     await page.goto(
-      '/sign-in?returnTo=%2Fapplications%3Fgroup%3Dsimulated%26code%3Dsecret_code_999',
+      '/sign-in?returnTo=%2Fapplications%3Fgroup%3Dsimulated%26code%3Dsecret_code_999%26next%3Dhttps%3A%2F%2Fevil.example',
     );
     await expect(page.getByTestId('signin-return-destination')).toHaveText(
       '/applications?group=simulated',
@@ -234,41 +253,43 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history', () => {
     await page.getByRole('button', { name: 'Continue to Tapjob' }).click();
     await expect(page).toHaveURL(/\/applications\?group=simulated/);
     expect(page.url()).not.toContain('secret_code_999');
+    expect(page.url()).not.toContain('evil.example');
   });
 
-  test('resolving a Needs You action clears it without erasing application history', async ({
+  test('keeps paused question open without fake save and resolves available Needs You actions without erasing history', async ({
     page,
   }, testInfo) => {
     await page.goto('/needs-you');
     await expect(page.getByRole('heading', { level: 1, name: 'Needs You' })).toBeVisible();
 
+    // Paused question (Kettle River Beverage) stays open with accurate copy and NO fake inline save button
+    const kettleCard = page
+      .locator('[data-testid^="needs-you-card-"]')
+      .filter({ hasText: 'Kettle River Beverage' });
+    await expect(kettleCard).toBeVisible();
+    await expect(kettleCard.locator('[data-testid^="needs-you-question-open-"]')).toContainText(
+      'Can you lift 50 pounds repeatedly?',
+    );
+    await expect(kettleCard.getByText(/Inline answer saving is not connected yet/i)).toBeVisible();
+    await expect(kettleCard.getByRole('button', { name: 'Save answer' })).toHaveCount(0);
+
     if (testInfo.project.name === 'phone-320') {
-      // Inline question resolution (Kettle River Beverage)
-      const kettleCard = page
+      // Return Mill Street Bakery (ready_for_review) to Openings and verify history preserved
+      const millCard = page
         .locator('[data-testid^="needs-you-card-"]')
-        .filter({ hasText: 'Kettle River Beverage' });
-      await expect(kettleCard).toBeVisible();
-      const recordRef = (await kettleCard.getByText(/Ref: rec_/).textContent())?.replace(
-        'Ref: ',
-        '',
-      ).trim();
+        .filter({ hasText: 'Mill Street Bakery' });
+      await expect(millCard).toBeVisible();
+      const refText = await millCard.getByText(/Ref: rec_/).textContent();
+      const recordRef = refText?.match(/rec_[A-Za-z0-9]+/)?.[0];
       expect(recordRef).toMatch(/^rec_/);
 
-      // Submitting empty shows inline validation error
-      await kettleCard.getByRole('button', { name: 'Save answer' }).click();
-      await expect(kettleCard.getByText('Type your answer.')).toBeVisible();
+      await millCard.getByRole('button', { name: 'Return to Openings' }).click();
+      await expect(page.getByRole('status')).toContainText('Returned to Openings.');
+      await expect(millCard).toHaveCount(0);
 
-      // Fill and save answer
-      await kettleCard.getByLabel('Can you lift 50 pounds repeatedly?').fill('Yes, comfortably.');
-      await kettleCard.getByRole('button', { name: 'Save answer' }).click();
-      await expect(page.getByRole('status')).toContainText('Answer saved.');
-      await expect(kettleCard).toHaveCount(0);
-
-      // Verify full history preserved on detail page
       await page.goto(`/applications/${recordRef ?? ''}`);
-      await expect(page.getByTestId('detail-timeline')).toContainText('Paused for your answer');
       await expect(page.getByTestId('detail-timeline')).toContainText(
-        'You answered the paused question',
+        'Returned opening to Ready to apply',
       );
     } else {
       // ChatGPT handoff resolution (Riverbend Community Co-op)
@@ -276,17 +297,14 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history', () => {
         .locator('[data-testid^="needs-you-card-"]')
         .filter({ hasText: 'Riverbend Community Co-op' });
       await expect(riverbendCard).toBeVisible();
-      const recordRef = (await riverbendCard.getByText(/Ref: rec_/).textContent())?.replace(
-        'Ref: ',
-        '',
-      ).trim();
+      const refText = await riverbendCard.getByText(/Ref: rec_/).textContent();
+      const recordRef = refText?.match(/rec_[A-Za-z0-9]+/)?.[0];
       expect(recordRef).toMatch(/^rec_/);
 
       await riverbendCard.getByRole('button', { name: 'Mark ready to continue' }).click();
       await expect(page.getByRole('status')).toContainText('Marked ready to continue.');
       await expect(riverbendCard).toHaveCount(0);
 
-      // Verify full history preserved on detail page
       await page.goto(`/applications/${recordRef ?? ''}`);
       await expect(page.getByTestId('detail-timeline')).toContainText(
         'Resumed application progress',

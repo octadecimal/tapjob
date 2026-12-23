@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import {
   resolveNeedsYouInputSchema,
   type ActivityItem,
@@ -19,6 +19,10 @@ import {
   type WhereToContinue,
 } from '@tapjob/shared';
 import { RecordStoreError, RecordsService } from '../records/index.js';
+import {
+  NEEDS_YOU_ANSWER_HANDLER,
+  type NeedsYouAnswerHandler,
+} from './participant-context.js';
 
 const STALE_THRESHOLD_MS = 24 * 60 * 60 * 1000;
 
@@ -141,7 +145,10 @@ function buildSummaryLine(
       return 'In progress. ChatGPT can continue this form next.';
     case 'simulated':
       if (receiptCount > 0) {
-        const suffix = receiptCount === 1 ? '1 synthetic receipt tracked.' : `${String(receiptCount)} synthetic receipts tracked.`;
+        const suffix =
+          receiptCount === 1
+            ? '1 synthetic receipt tracked.'
+            : `${String(receiptCount)} synthetic receipts tracked.`;
         return `Simulated completion (not sent to a real employer). ${suffix}`;
       }
       return 'Simulated completion (not sent to a real employer).';
@@ -169,9 +176,47 @@ function statusesForGroup(group: ApplicationGroup): readonly RecordStatus[] {
   }
 }
 
+function summarizeCheckFreshness(
+  records: readonly ApplicationRecord[],
+  nowMs: number,
+): {
+  readonly lastCheckedAt: string | null;
+  readonly oldestCheckedAt: string | null;
+  readonly staleCount: number;
+  readonly isStale: boolean;
+} {
+  let latestCheckedAt: string | null = null;
+  let oldestCheckedAt: string | null = null;
+  let staleCount = 0;
+
+  for (const rec of records) {
+    if (latestCheckedAt === null || rec.lastCheckedAt > latestCheckedAt) {
+      latestCheckedAt = rec.lastCheckedAt;
+    }
+    if (oldestCheckedAt === null || rec.lastCheckedAt < oldestCheckedAt) {
+      oldestCheckedAt = rec.lastCheckedAt;
+    }
+    if (isStaleTimestamp(rec.lastCheckedAt, nowMs)) {
+      staleCount += 1;
+    }
+  }
+
+  return {
+    lastCheckedAt: latestCheckedAt,
+    oldestCheckedAt,
+    staleCount,
+    isStale: staleCount > 0,
+  };
+}
+
 @Injectable()
 export class DashboardService {
-  public constructor(private readonly records: RecordsService) {}
+  public constructor(
+    private readonly records: RecordsService,
+    @Optional()
+    @Inject(NEEDS_YOU_ANSWER_HANDLER)
+    private readonly answerHandler: NeedsYouAnswerHandler | null = null,
+  ) {}
 
   public getOverview(participant: AuthenticatedParticipant): DashboardOverviewResponse {
     const now = new Date();
@@ -181,13 +226,7 @@ export class DashboardService {
       includeDismissed: true,
     });
     const recordMap = new Map(allRecords.map((rec) => [rec.id, rec]));
-
-    let latestCheckedAt: string | null = null;
-    for (const rec of allRecords) {
-      if (latestCheckedAt === null || rec.lastCheckedAt > latestCheckedAt) {
-        latestCheckedAt = rec.lastCheckedAt;
-      }
-    }
+    const freshness = summarizeCheckFreshness(allRecords, nowMs);
 
     const needsYouRecords = allRecords.filter(
       (rec) => rec.status === 'needs_you' || rec.status === 'ready_for_review',
@@ -195,10 +234,25 @@ export class DashboardService {
     const needsYou: NeedsYouItem[] = needsYouRecords.map((rec) => {
       const events = this.records.listEvents(participant.participantId, rec.id);
       const latestEvent = events[events.length - 1];
-      const whereToContinue = resolveWhereToContinue(rec, latestEvent) ?? 'chatgpt';
       const questionPrompt = readStringMeta(latestEvent, 'questionPrompt');
-      const handoffPrompt = readStringMeta(latestEvent, 'handoffPrompt');
-      const canResolveInline = rec.status === 'needs_you' && questionPrompt !== null;
+      const hasAnswerHandler = this.answerHandler !== null;
+      const canResolveInline =
+        rec.status === 'needs_you' && questionPrompt !== null && hasAnswerHandler;
+      const inlineUnavailableReason =
+        rec.status === 'needs_you' && questionPrompt !== null && !hasAnswerHandler
+          ? 'Inline answer saving is not connected yet. Answer this question in ChatGPT, or return the opening to Openings.'
+          : null;
+      const whereToContinue: WhereToContinue = canResolveInline
+        ? 'here'
+        : questionPrompt !== null
+          ? 'chatgpt'
+          : (resolveWhereToContinue(rec, latestEvent) ?? 'chatgpt');
+      const existingPrompt = readStringMeta(latestEvent, 'handoffPrompt');
+      const handoffPrompt =
+        existingPrompt ??
+        (questionPrompt !== null && !hasAnswerHandler
+          ? `Answer the paused question for ${rec.employer}: "${questionPrompt}"`
+          : null);
 
       const headline =
         rec.status === 'ready_for_review'
@@ -217,6 +271,7 @@ export class DashboardService {
         detail: buildSummaryLine(rec, latestEvent, 0),
         whereToContinue,
         canResolveInline,
+        inlineUnavailableReason,
         questionPrompt,
         handoffPrompt,
         isSimulated: rec.isSimulated,
@@ -225,7 +280,6 @@ export class DashboardService {
       };
     });
 
-    // Count tracked receipts across simulated records
     let receiptsTracked = 0;
     for (const rec of allRecords) {
       if (rec.status === 'simulated') {
@@ -267,8 +321,10 @@ export class DashboardService {
       },
       needsYou,
       recentActivity,
-      lastCheckedAt: latestCheckedAt,
-      isStale: latestCheckedAt !== null ? isStaleTimestamp(latestCheckedAt, nowMs) : false,
+      lastCheckedAt: freshness.lastCheckedAt,
+      oldestCheckedAt: freshness.oldestCheckedAt,
+      staleCount: freshness.staleCount,
+      isStale: freshness.isStale,
       fetchedAt: now.toISOString(),
     };
   }
@@ -284,13 +340,7 @@ export class DashboardService {
       statuses: statusesForGroup(group),
       includeDismissed: group === 'closed' || group === 'all',
     });
-
-    let latestCheckedAt: string | null = null;
-    for (const rec of matching) {
-      if (latestCheckedAt === null || rec.lastCheckedAt > latestCheckedAt) {
-        latestCheckedAt = rec.lastCheckedAt;
-      }
-    }
+    const freshness = summarizeCheckFreshness(matching, nowMs);
 
     const applications: ApplicationSummaryItem[] = matching.map((rec) => {
       const events = this.records.listEvents(participant.participantId, rec.id);
@@ -320,8 +370,10 @@ export class DashboardService {
       counts,
       needsYouCount: counts.needsYou + counts.readyForReview,
       applications,
-      lastCheckedAt: latestCheckedAt,
-      isStale: latestCheckedAt !== null ? isStaleTimestamp(latestCheckedAt, nowMs) : false,
+      lastCheckedAt: freshness.lastCheckedAt,
+      oldestCheckedAt: freshness.oldestCheckedAt,
+      staleCount: freshness.staleCount,
+      isStale: freshness.isStale,
       fetchedAt: now.toISOString(),
     };
   }
@@ -371,19 +423,90 @@ export class DashboardService {
 
     const input = parsed.data;
     const isCancel = input.resolution === 'return_to_openings';
-
-    return this.records.transitionRecord({
+    const transitionPayload = {
       participantId: participant.participantId,
       recordId,
       expectedRevision: input.expectedRevision,
-      eventType: isCancel ? 'attempt_cancelled' : 'attempt_resumed',
-      toStatus: isCancel ? 'ready' : 'filling',
+      eventType: isCancel ? ('attempt_cancelled' as const) : ('attempt_resumed' as const),
+      toStatus: isCancel ? ('ready' as const) : ('filling' as const),
       operationKey: input.operationKey,
       metadata: {
         resolution: input.resolution,
         optedOutOfSaving: input.saveAnswer === false,
         answeredInline: input.resolution === 'answer_provided',
       },
-    });
+    };
+
+    const existing = this.records.getRecordById(participant.participantId, recordId);
+    if (existing === null) {
+      throw new RecordStoreError('NOT_FOUND', `Application ${recordId} was not found`);
+    }
+
+    const events = this.records.listEvents(participant.participantId, recordId);
+    // Replay safety: if this operationKey already succeeded, delegate straight to
+    // RecordsService so idempotency verifies the payload hash and returns replayed=true.
+    if (events.some((event) => event.operationKey === input.operationKey)) {
+      return this.records.transitionRecord(transitionPayload);
+    }
+
+    if (existing.revision !== input.expectedRevision) {
+      throw new RecordStoreError(
+        'STALE_REVISION',
+        `Expected revision ${String(input.expectedRevision)}, found ${String(existing.revision)}`,
+      );
+    }
+
+    const latestEvent = events[events.length - 1];
+    const questionPrompt = readStringMeta(latestEvent, 'questionPrompt');
+    const whereToContinue = resolveWhereToContinue(existing, latestEvent);
+
+    if (input.resolution === 'answer_provided') {
+      if (existing.status !== 'needs_you' || questionPrompt === null) {
+        throw new RecordStoreError(
+          'INVALID_TRANSITION',
+          'This step is not waiting for an inline question answer.',
+        );
+      }
+      if (this.answerHandler === null) {
+        throw new RecordStoreError(
+          'INVALID_TRANSITION',
+          'Inline answer saving is not available until Saved Answers is connected.',
+        );
+      }
+      const answerResult = this.answerHandler.submitAnswer({
+        participantId: participant.participantId,
+        recordId,
+        questionPrompt,
+        answerText: input.answerText ?? '',
+        saveAnswer: input.saveAnswer !== false,
+      });
+      if (!answerResult.accepted) {
+        throw new RecordStoreError(
+          'VALIDATION_ERROR',
+          answerResult.reason ?? 'Answer was not accepted.',
+        );
+      }
+    } else if (input.resolution === 'continue_in_chatgpt') {
+      if (
+        existing.status !== 'needs_you' ||
+        whereToContinue !== 'chatgpt' ||
+        questionPrompt !== null
+      ) {
+        throw new RecordStoreError(
+          'INVALID_TRANSITION',
+          'Only a ChatGPT-paused step without a pending question can be marked ready to continue.',
+        );
+      }
+    } else if (
+      existing.status !== 'needs_you' &&
+      existing.status !== 'ready_for_review'
+    ) {
+      throw new RecordStoreError(
+        'INVALID_TRANSITION',
+        `Cannot return an application in status ${existing.status} to Openings.`,
+      );
+    }
+
+    return this.records.transitionRecord(transitionPayload);
   }
 }

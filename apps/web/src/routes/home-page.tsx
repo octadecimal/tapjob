@@ -177,10 +177,20 @@ export function HomePage() {
               <div className="flex items-start gap-2.5">
                 <Clock className="mt-0.5 h-5 w-5 shrink-0 text-warning" aria-hidden="true" />
                 <div className="grid gap-0.5">
-                  <p className="tapjob-item-title">Status may be out of date</p>
-                  <p className="tapjob-supporting">
-                    Last checked{' '}
-                    {data.lastCheckedAt !== null ? formatTimestamp(data.lastCheckedAt) : 'earlier'}.
+                  <p className="tapjob-item-title">
+                    {data.staleCount === 1
+                      ? '1 item may be out of date'
+                      : `${String(data.staleCount)} items may be out of date`}
+                  </p>
+                  <p className="tapjob-supporting tapjob-tabular">
+                    Oldest check{' '}
+                    {data.oldestCheckedAt !== null
+                      ? formatTimestamp(data.oldestCheckedAt)
+                      : 'earlier'}
+                    {data.lastCheckedAt !== null && data.lastCheckedAt !== data.oldestCheckedAt
+                      ? ` · Latest check ${formatTimestamp(data.lastCheckedAt)}`
+                      : ''}
+                    .
                   </p>
                 </div>
               </div>
@@ -219,10 +229,13 @@ export function HomePage() {
                         </span>
                         <span className="grid gap-0.5 flex-1 min-w-0">
                           <span className="tapjob-item-title break-words">{item.headline}</span>
-                          <span className="tapjob-supporting break-words">
+                          <span className="tapjob-supporting tapjob-tabular break-words">
                             {item.whereToContinue === 'here'
                               ? 'Answer here'
                               : 'Continue in ChatGPT'}
+                            {' · Checked '}
+                            {formatTimestamp(item.lastCheckedAt)}
+                            {item.isStale ? ' · May be out of date' : ''}
                           </span>
                         </span>
                         <ChevronRight

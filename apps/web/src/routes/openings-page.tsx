@@ -28,7 +28,7 @@ export function OpeningsPage({ filter }: { readonly filter: OpeningsFilter }) {
             key={value}
             to="/openings"
             search={{ filter: value }}
-            aria-pressed={filter === value}
+            aria-current={filter === value ? 'true' : undefined}
             className="tapjob-filter tapjob-interactive"
           >
             {FILTER_LABELS[value]}

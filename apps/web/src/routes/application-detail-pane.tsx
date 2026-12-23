@@ -11,7 +11,7 @@ import {
   Pencil,
   RefreshCw,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchApplicationDetail } from '../api/dashboard';
 import { Button } from '../components/ui/button';
 import { Inset, Panel } from '../components/ui/panel';
@@ -44,43 +44,77 @@ function TimelineIcon({ eventType }: { readonly eventType: RecordEventType }) {
   }
 }
 
+interface KeyedDetailState {
+  readonly key: RecordId;
+  readonly phase: 'loading' | 'ready' | 'error';
+  readonly detail: ApplicationDetailResponse | null;
+  readonly error: string | null;
+}
+
 export interface ApplicationDetailPaneProps {
   readonly recordId: RecordId;
   readonly headingLevel: 'h1' | 'h2';
 }
 
 export function ApplicationDetailPane({ recordId, headingLevel }: ApplicationDetailPaneProps) {
-  const [detail, setDetail] = useState<ApplicationDetailResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [state, setState] = useState<KeyedDetailState>({
+    key: recordId,
+    phase: 'loading',
+    detail: null,
+    error: null,
+  });
+  const requestSeqRef = useRef(0);
 
   const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+    const seq = requestSeqRef.current + 1;
+    requestSeqRef.current = seq;
+    setState((prev) => ({
+      key: recordId,
+      phase: 'loading',
+      detail: prev.key === recordId ? prev.detail : null,
+      error: null,
+    }));
     try {
       const result = await fetchApplicationDetail(recordId);
-      setDetail(result);
+      if (seq !== requestSeqRef.current) {
+        return;
+      }
+      setState({ key: recordId, phase: 'ready', detail: result, error: null });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load application details.');
-    } finally {
-      setLoading(false);
+      if (seq !== requestSeqRef.current) {
+        return;
+      }
+      setState({
+        key: recordId,
+        phase: 'error',
+        detail: null,
+        error: err instanceof Error ? err.message : 'Unable to load application details.',
+      });
     }
   }, [recordId]);
 
   useEffect(() => {
     const controller = new AbortController();
+    const seq = requestSeqRef.current + 1;
+    requestSeqRef.current = seq;
+
     void fetchApplicationDetail(recordId, controller.signal)
       .then((result) => {
-        setDetail(result);
-        setError(null);
-        setLoading(false);
-      })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted) {
+        if (controller.signal.aborted || seq !== requestSeqRef.current) {
           return;
         }
-        setError(err instanceof Error ? err.message : 'Unable to load application details.');
-        setLoading(false);
+        setState({ key: recordId, phase: 'ready', detail: result, error: null });
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted || seq !== requestSeqRef.current) {
+          return;
+        }
+        setState({
+          key: recordId,
+          phase: 'error',
+          detail: null,
+          error: err instanceof Error ? err.message : 'Unable to load application details.',
+        });
       });
     return () => {
       controller.abort();
@@ -96,6 +130,11 @@ export function ApplicationDetailPane({ recordId, headingLevel }: ApplicationDet
     }
   };
 
+  // Gate render by active recordId so stale details from a previous ID never render.
+  const isCurrentKey = state.key === recordId;
+  const detail = isCurrentKey ? state.detail : null;
+  const error = isCurrentKey ? state.error : null;
+  const loading = !isCurrentKey || state.phase === 'loading';
   const Heading = headingLevel;
 
   return (
@@ -110,7 +149,7 @@ export function ApplicationDetailPane({ recordId, headingLevel }: ApplicationDet
       </Link>
 
       {error !== null ? (
-        <Panel role="alert" className="grid gap-3">
+        <Panel role="alert" className="grid gap-3" data-testid="detail-error">
           <p className="tapjob-item-title text-destructive">Could not load application</p>
           <p className="tapjob-supporting">{error}</p>
           <div>
@@ -130,7 +169,7 @@ export function ApplicationDetailPane({ recordId, headingLevel }: ApplicationDet
       ) : null}
 
       {detail === null && loading ? (
-        <Panel aria-busy="true" className="grid gap-3">
+        <Panel aria-busy="true" className="grid gap-3" data-testid="detail-loading">
           <div className="h-6 w-48 rounded bg-muted" />
           <div className="h-24 w-full rounded-[10px] bg-muted" />
         </Panel>

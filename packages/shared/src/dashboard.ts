@@ -13,6 +13,8 @@ import {
   recordStatusSchema,
 } from './records.js';
 
+export const SYNTHETIC_FIXTURE_PARTICIPANT_ID_RAW = 'part_fixture_renee' as const;
+
 export const WHERE_TO_CONTINUE = ['here', 'chatgpt'] as const;
 export type WhereToContinue = (typeof WHERE_TO_CONTINUE)[number];
 export const whereToContinueSchema = z.enum(WHERE_TO_CONTINUE);
@@ -62,6 +64,7 @@ export const needsYouItemSchema = z.object({
   detail: z.string().trim().min(1).max(600),
   whereToContinue: whereToContinueSchema,
   canResolveInline: z.boolean(),
+  inlineUnavailableReason: z.string().trim().min(1).max(320).nullable(),
   questionPrompt: z.string().trim().min(1).max(280).nullable(),
   handoffPrompt: z.string().trim().min(1).max(400).nullable(),
   isSimulated: z.boolean(),
@@ -89,6 +92,8 @@ export const dashboardOverviewResponseSchema = z.object({
   needsYou: z.array(needsYouItemSchema),
   recentActivity: z.array(activityItemSchema),
   lastCheckedAt: canonicalUtcTimestampSchema.nullable(),
+  oldestCheckedAt: canonicalUtcTimestampSchema.nullable(),
+  staleCount: z.number().int().nonnegative(),
   isStale: z.boolean(),
   fetchedAt: canonicalUtcTimestampSchema,
 });
@@ -115,6 +120,8 @@ export const applicationsListResponseSchema = z.object({
   needsYouCount: z.number().int().nonnegative(),
   applications: z.array(applicationSummaryItemSchema),
   lastCheckedAt: canonicalUtcTimestampSchema.nullable(),
+  oldestCheckedAt: canonicalUtcTimestampSchema.nullable(),
+  staleCount: z.number().int().nonnegative(),
   isStale: z.boolean(),
   fetchedAt: canonicalUtcTimestampSchema,
 });

@@ -14,12 +14,16 @@ import {
 } from '@nestjs/common';
 import {
   applicationsFilterSchema,
+  parseApplicationDetailResponse,
+  parseApplicationsListResponse,
+  parseDashboardOverviewResponse,
+  parseResolveNeedsYouResponse,
   recordIdSchema,
   type ApplicationDetailResponse,
   type ApplicationsListResponse,
   type DashboardOverviewResponse,
-  type RecordMutationResult,
   type ResolveNeedsYouInput,
+  type ResolveNeedsYouResponse,
 } from '@tapjob/shared';
 import type { Request } from 'express';
 import { RecordStoreError } from '../records/index.js';
@@ -58,7 +62,7 @@ export class DashboardController {
   @Get()
   public getOverview(@Req() req: Request): DashboardOverviewResponse {
     const participant = this.participantResolver.resolve(req);
-    return this.dashboardService.getOverview(participant);
+    return parseDashboardOverviewResponse(this.dashboardService.getOverview(participant));
   }
 
   @Get('applications')
@@ -68,7 +72,9 @@ export class DashboardController {
   ): ApplicationsListResponse {
     const participant = this.participantResolver.resolve(req);
     const { group } = applicationsFilterSchema.parse({ group: rawGroup });
-    return this.dashboardService.listApplications(participant, group);
+    return parseApplicationsListResponse(
+      this.dashboardService.listApplications(participant, group),
+    );
   }
 
   @Get('applications/:recordId')
@@ -85,7 +91,9 @@ export class DashboardController {
     }
     const participant = this.participantResolver.resolve(req);
     try {
-      return this.dashboardService.getApplicationDetail(participant, parsedId.data);
+      return parseApplicationDetailResponse(
+        this.dashboardService.getApplicationDetail(participant, parsedId.data),
+      );
     } catch (error) {
       mapRecordError(error);
     }
@@ -97,7 +105,7 @@ export class DashboardController {
     @Req() req: Request,
     @Param('recordId') rawRecordId: string,
     @Body() body: ResolveNeedsYouInput,
-  ): RecordMutationResult {
+  ): ResolveNeedsYouResponse {
     const parsedId = recordIdSchema.safeParse(rawRecordId);
     if (!parsedId.success) {
       throw new BadRequestException({
@@ -107,7 +115,12 @@ export class DashboardController {
     }
     const participant = this.participantResolver.resolve(req);
     try {
-      return this.dashboardService.resolveNeedsYou(participant, parsedId.data, body);
+      const result = this.dashboardService.resolveNeedsYou(participant, parsedId.data, body);
+      return parseResolveNeedsYouResponse({
+        record: result.record,
+        event: result.event,
+        replayed: result.replayed,
+      });
     } catch (error) {
       mapRecordError(error);
     }

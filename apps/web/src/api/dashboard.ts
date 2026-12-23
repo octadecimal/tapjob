@@ -12,22 +12,35 @@ import {
   type ResolveNeedsYouResponse,
 } from '@tapjob/shared';
 
-async function readErrorMessage(response: Response, fallback: string): Promise<string> {
+export class DashboardApiError extends Error {
+  public readonly status: number;
+  public readonly code: string | null;
+
+  public constructor(message: string, status: number, code: string | null) {
+    super(message);
+    this.name = 'DashboardApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function readApiError(response: Response, fallback: string): Promise<DashboardApiError> {
+  let message = `${fallback} (HTTP ${String(response.status)})`;
+  let code: string | null = null;
   try {
     const body: unknown = await response.json();
-    if (
-      body !== null &&
-      typeof body === 'object' &&
-      'message' in body &&
-      typeof body.message === 'string' &&
-      body.message.trim().length > 0
-    ) {
-      return body.message;
+    if (body !== null && typeof body === 'object') {
+      if ('message' in body && typeof body.message === 'string' && body.message.trim().length > 0) {
+        message = body.message;
+      }
+      if ('code' in body && typeof body.code === 'string' && body.code.trim().length > 0) {
+        code = body.code;
+      }
     }
   } catch {
     // Ignore non-JSON error body
   }
-  return `${fallback} (HTTP ${String(response.status)})`;
+  return new DashboardApiError(message, response.status, code);
 }
 
 export async function fetchDashboardOverview(
@@ -39,7 +52,7 @@ export async function fetchDashboardOverview(
     ...(signal !== undefined ? { signal } : {}),
   });
   if (!response.ok) {
-    throw new Error(await readErrorMessage(response, 'Could not load your dashboard'));
+    throw await readApiError(response, 'Could not load your dashboard');
   }
   const payload: unknown = await response.json();
   return parseDashboardOverviewResponse(payload);
@@ -56,7 +69,7 @@ export async function fetchApplicationsList(
     ...(signal !== undefined ? { signal } : {}),
   });
   if (!response.ok) {
-    throw new Error(await readErrorMessage(response, 'Could not load your applications'));
+    throw await readApiError(response, 'Could not load your applications');
   }
   const payload: unknown = await response.json();
   return parseApplicationsListResponse(payload);
@@ -72,7 +85,7 @@ export async function fetchApplicationDetail(
     ...(signal !== undefined ? { signal } : {}),
   });
   if (!response.ok) {
-    throw new Error(await readErrorMessage(response, 'Could not load application details'));
+    throw await readApiError(response, 'Could not load application details');
   }
   const payload: unknown = await response.json();
   return parseApplicationDetailResponse(payload);
@@ -94,7 +107,7 @@ export async function resolveNeedsYouItem(
     },
   );
   if (!response.ok) {
-    throw new Error(await readErrorMessage(response, 'Could not save your update'));
+    throw await readApiError(response, 'Could not save your update');
   }
   const payload: unknown = await response.json();
   return parseResolveNeedsYouResponse(payload);

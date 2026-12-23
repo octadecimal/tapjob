@@ -57,6 +57,17 @@ const SENSITIVE_PARAM_EXACT = new Set([
 
 const SENSITIVE_PARAM_PATTERN = /(token|secret|password|invite|invitation|oauth|session|nonce)/i;
 
+const REDIRECT_PARAM_NAMES = new Set([
+  'returnto',
+  'next',
+  'redirect',
+  'redirect_uri',
+  'continue',
+  'callback',
+]);
+
+const INVITE_PATH_SEGMENT_PATTERN = /^(\/(?:invite|invitations?)\/)([^/?#]+)(.*)$/i;
+
 const ALLOWED_INTERNAL_PREFIXES = [
   '/',
   '/needs-you',
@@ -69,6 +80,45 @@ const ALLOWED_INTERNAL_PREFIXES = [
 export function isSensitiveParamName(name: string): boolean {
   const lower = name.trim().toLowerCase();
   return SENSITIVE_PARAM_EXACT.has(lower) || SENSITIVE_PARAM_PATTERN.test(lower);
+}
+
+export function isRedirectParamName(name: string): boolean {
+  return REDIRECT_PARAM_NAMES.has(name.trim().toLowerCase());
+}
+
+export function isInviteConsumptionPath(pathname: string): boolean {
+  const normalized = pathname.trim().toLowerCase();
+  return (
+    normalized === '/invite' ||
+    normalized.startsWith('/invite/') ||
+    normalized === '/invitations' ||
+    normalized.startsWith('/invitations/')
+  );
+}
+
+export function hasSensitiveFragment(hash: string): boolean {
+  if (hash.length <= 1) {
+    return false;
+  }
+  const raw = hash.startsWith('#') ? hash.slice(1) : hash;
+  if (SENSITIVE_PARAM_PATTERN.test(raw)) {
+    return true;
+  }
+  const params = new URLSearchParams(raw);
+  for (const key of params.keys()) {
+    if (isSensitiveParamName(key) || isRedirectParamName(key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function redactInvitePathname(pathname: string): string {
+  const match = INVITE_PATH_SEGMENT_PATTERN.exec(pathname);
+  if (match === null) {
+    return pathname;
+  }
+  return `${match[1] ?? '/invite/'}[redacted]${match[3] ?? ''}`;
 }
 
 function isAllowedInternalPathname(pathname: string): boolean {
@@ -86,12 +136,23 @@ function isAllowedInternalPathname(pathname: string): boolean {
   return false;
 }
 
-function stripSensitiveSearchParams(params: URLSearchParams): URLSearchParams {
+function stripSensitiveSearchParams(
+  params: URLSearchParams,
+  options: { readonly stripRedirectParams: boolean },
+): URLSearchParams {
   const cleaned = new URLSearchParams();
   for (const [key, value] of params.entries()) {
-    if (!isSensitiveParamName(key)) {
-      cleaned.append(key, value);
+    if (isSensitiveParamName(key)) {
+      continue;
     }
+    if (isRedirectParamName(key)) {
+      if (options.stripRedirectParams) {
+        continue;
+      }
+      cleaned.append(key, sanitizeReturnPath(value, '/'));
+      continue;
+    }
+    cleaned.append(key, value);
   }
   return cleaned;
 }
@@ -107,9 +168,12 @@ export function stripSensitiveParams(rawPath: string): string {
     if (parsed.origin !== 'https://tapjob.local') {
       return '/';
     }
-    const cleaned = stripSensitiveSearchParams(parsed.searchParams);
+    const cleaned = stripSensitiveSearchParams(parsed.searchParams, {
+      stripRedirectParams: false,
+    });
     const search = cleaned.toString();
-    return `${parsed.pathname}${search.length > 0 ? `?${search}` : ''}`;
+    const safePath = redactInvitePathname(parsed.pathname);
+    return `${safePath}${search.length > 0 ? `?${search}` : ''}`;
   } catch {
     return '/';
   }
@@ -156,9 +220,11 @@ export function sanitizeReturnPath(raw: unknown, fallback = '/'): string {
     return fallback;
   }
 
-  const cleaned = stripSensitiveSearchParams(parsed.searchParams);
+  // Strip sensitive params, nested redirect params, and fragments from return paths.
+  const cleaned = stripSensitiveSearchParams(parsed.searchParams, {
+    stripRedirectParams: true,
+  });
 
-  // Normalize known filter params so invalid values do not survive sign-in return.
   if (parsed.pathname === '/applications' && cleaned.has('group')) {
     const normalized = applicationsFilterSchema.parse({ group: cleaned.get('group') });
     if (normalized.group === 'all') {
@@ -190,12 +256,15 @@ export function sanitizeUrlForLogging(rawUrl: string): string {
   try {
     const hasOrigin = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(trimmed);
     const parsed = new URL(trimmed, 'https://tapjob.local');
-    const cleaned = stripSensitiveSearchParams(parsed.searchParams);
+    const safePath = redactInvitePathname(parsed.pathname);
+    const cleaned = stripSensitiveSearchParams(parsed.searchParams, {
+      stripRedirectParams: false,
+    });
     const search = cleaned.toString();
     if (hasOrigin) {
-      return `${parsed.origin}${parsed.pathname}${search.length > 0 ? `?${search}` : ''}`;
+      return `${parsed.origin}${safePath}${search.length > 0 ? `?${search}` : ''}`;
     }
-    return `${parsed.pathname}${search.length > 0 ? `?${search}` : ''}`;
+    return `${safePath}${search.length > 0 ? `?${search}` : ''}`;
   } catch {
     return '[invalid-url]';
   }

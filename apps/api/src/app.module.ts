@@ -1,11 +1,17 @@
 import { type DynamicModule, Module } from '@nestjs/common';
-import { DashboardModule } from './dashboard/index.js';
+import {
+  DashboardModule,
+  type NeedsYouAnswerHandler,
+  type SyntheticFixtureOptions,
+} from './dashboard/index.js';
 import { DatabaseModule } from './database/index.js';
 import { HealthModule } from './health/index.js';
 import { RecordsModule } from './records/index.js';
 
 export interface AppModuleOptions {
   readonly dbPath?: string;
+  readonly syntheticFixture?: SyntheticFixtureOptions;
+  readonly answerHandler?: NeedsYouAnswerHandler;
 }
 
 @Module({})
@@ -17,7 +23,14 @@ export class AppModule {
         DatabaseModule.forRoot(options?.dbPath),
         HealthModule,
         RecordsModule,
-        DashboardModule,
+        DashboardModule.forRoot({
+          ...(options?.syntheticFixture !== undefined
+            ? { syntheticFixture: options.syntheticFixture }
+            : {}),
+          ...(options?.answerHandler !== undefined
+            ? { answerHandler: options.answerHandler }
+            : {}),
+        }),
       ],
     };
   }

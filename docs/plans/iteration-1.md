@@ -183,9 +183,10 @@ Added the typed TanStack Router shell, Home dashboard, Needs You resolution flow
 
 Rules:
 
-- All web dashboard reads and Needs You transitions go through `RecordsService` and resolve the participant via `PARTICIPANT_CONTEXT_RESOLVER` (replaced by Slice 3 with verified web sessions) without exposing test control routes.
-- Use `@tapjob/shared` navigation helpers (`sanitizeReturnPath`, `isSensitiveParamName`, and filter schemas) for all shareable URL filters and sign-in return paths so external redirects are rejected and invitation/OAuth secrets never survive in history or logs.
-- Keep global element base styles inside `@layer base` in `apps/web/src/styles/tokens.css` so Tailwind v4 utility colors (`text-primary-foreground`, etc.) always override default link colors, and keep explicit simulation labels visible on simulated records and timelines.
+- All web dashboard reads and Needs You transitions go through `RecordsService` and fail closed by default (`FailClosedParticipantResolver` -> 401) until Slice 3 wires verified sessions + CSRF via `PARTICIPANT_CONTEXT_RESOLVER`. Synthetic fixture identity and seeding require explicit non-production opt-in against a disposable SQLite path (`:memory:` or temp dir) and never run when `NODE_ENV=production`.
+- Needs You resolution enforces step-matching at the service (replay-safe) and keeps paused questions open without discarding answers until Slice 8 binds `NEEDS_YOU_ANSWER_HANDLER`.
+- Use `@tapjob/shared` navigation helpers (`sanitizeReturnPath`, `isSensitiveParamName`, `isInviteConsumptionPath`, `hasSensitiveFragment`, `sanitizeUrlForLogging`, and filter schemas) for all shareable URL filters, return paths, and history cleanup so external redirects, fragments, nested return links, and invitation/OAuth secrets never survive in history or logs (deferring invite-path clearing until Slice 3 calls `clearConsumedAuthSecrets`).
+- Keep global element base styles inside `@layer base` in `apps/web/src/styles/tokens.css` so Tailwind v4 utility colors (`text-primary-foreground`, etc.) override default link colors, keep explicit simulation labels visible on simulated records and timelines, and keep record-level overdue check visibility even when other records are fresh.
 
 ### Slice 5: Editable profile and original PDF
 
