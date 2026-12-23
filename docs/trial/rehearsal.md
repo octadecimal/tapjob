@@ -22,11 +22,29 @@ pnpm rehearsal down                   # stops both and deletes all trial data
 CI runs the journey in the browser suite. Each run prints
 `rehearsal-evidence.json` and attaches it to the Playwright result.
 
-`up` prints the addresses and a new temporary directory. The directory holds
-the SQLite database, the receiver token (`state.json`), process logs, the
-server read trace and `synthetic-resume.pdf`. `down` deletes it. Run one
-`up` stack at a time for each machine account. `up` and the tests choose free
-loopback ports, and a restart reuses the same ports.
+`up` prints the addresses and a new directory directly inside the system temp
+directory. It holds the SQLite database, the receiver token (`state.json`),
+process logs, the server read trace and `synthetic-resume.pdf`. These files are
+owner-only on Linux; on Windows they rely on the user's temp permissions. `down`
+deletes the directory once both processes have exited. `up` and the tests choose
+free loopback ports, and a restart reuses the same ports. `status` checks the
+API and the receiver separately; `restart` restarts only the API.
+
+### Pointer and recovery
+
+The CLI records the current stack in `~/.tapjob-rehearsal-current`, so each
+machine account has its own. Set `TAPJOB_REHEARSAL_POINTER` to another file to
+run a second, separate stack.
+
+- A pointer to a directory that is gone or unreadable is dropped. Nothing is
+  stopped or deleted.
+- `pnpm rehearsal adopt <dir>` records a running stack again from the directory
+  `up` printed.
+- Each command ends a process only through its stop file, because it did not
+  start that process. If a recorded PID stays alive, `stop-api` and `down` keep
+  the state and say why. End that process yourself if it is the rehearsal one.
+  If the PID now belongs to another program, run `pnpm rehearsal forget`, then
+  delete the directory.
 
 ## Endpoints
 
@@ -50,8 +68,10 @@ loopback ports, and a restart reuses the same ports.
 - `TAPJOB_RECEIVER_*` and `RECEIVER_*` with a new random token for each stack.
 - `--import e2e/rehearsal/server-trace.ts` with
   `TAPJOB_REHEARSAL_TRACE_FILE`. It records, inside the API process, each MCP
-  call and dashboard read with the record IDs and revisions returned. It stores
-  credentials only as SHA-256 digests. The application code is unchanged.
+  call and dashboard read with the current record IDs and revisions returned,
+  and none for a tool error. It stores credentials only as SHA-256 digests. A
+  trace failure is logged and leaves the API running. The application code is
+  unchanged.
 
 The stack accepts loopback connections only, and the fake sign-in provider must
 never be shared over a tailnet or the internet. A connected trial needs a
@@ -82,10 +102,10 @@ stack must not be exposed for it.
 | Exact review and completion | A receipt before completion and a bearer call to the web completion route are refused. The web shows the received fields, then completes once; reload offers no second completion. |
 | Downtime | With Tapjob stopped, the tool call fails and Home reports that it cannot load. After restart the kept alert is recorded once; a repeat returns `already_tracked`. |
 | Server restart | A new browser returns from sign-in to the protected application link. A new grant, Home and the detail page agree with the pre-restart ID, revision, status and events. |
-| Server reads | The trace from the restarted process holds one MCP read and one web read of the record at that revision, with different credentials that the database maps to the same owner. |
+| Server reads | After the restart, and again after reconnection, trace lines written during that comparison hold an MCP read with the new grant and a web read with the new browser session, both of the record at that revision, mapped by the database to the same owner. |
 | Expiry | Expired tool grants and web sessions return 401. After signing in and authorizing again, the same comparison holds. |
 | Second identity | Empty Home and tool state, 404 for the record, snapshot and attempt, and refused tool calls. The owner's record is unchanged. |
-| Screens | Every participant screen renders from the build without horizontal overflow. Admin, invitation, sign-in and consent are used in the steps above. |
+| Screens | Every participant screen renders from the build without horizontal overflow. Admin, invitation, sign-in and consent are used in the steps above. `/start` redirects to the saved setup step, or to `/profile` when setup is complete. |
 
 ## Limits
 

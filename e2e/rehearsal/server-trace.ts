@@ -25,47 +25,89 @@ function parseJson(text: string): unknown {
   }
 }
 
-/** Collects every `{ id | recordId | applicationReference, revision }` in a response. */
-function collectReads(value: unknown, reads: Map<string, number>): void {
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      collectReads(item, reads);
-    }
-    return;
-  }
-  if (!isObject(value)) {
-    return;
-  }
-  const id = value.applicationReference ?? value.recordId ?? value.id;
-  if (typeof id === 'string' && id.startsWith('rec_') && typeof value.revision === 'number') {
-    reads.set(id, value.revision);
-  }
-  for (const child of Object.values(value)) {
-    collectReads(child, reads);
-  }
+export interface TracedRead {
+  readonly recordId: string;
+  readonly revision: number;
 }
 
-/** MCP tool results carry their data as JSON text inside the JSON-RPC envelope. */
+function toRead(value: unknown, idKey: string): TracedRead[] {
+  if (!isObject(value)) {
+    return [];
+  }
+  const recordId = value[idKey];
+  return typeof recordId === 'string' && typeof value.revision === 'number'
+    ? [{ recordId, revision: value.revision }]
+    : [];
+}
+
+function toReads(values: unknown, idKey: string): TracedRead[] {
+  return Array.isArray(values) ? values.flatMap((value) => toRead(value, idKey)) : [];
+}
+
+/** MCP tool results carry their data as JSON text; a tool error carries no read. */
 function unwrapMcp(body: unknown): unknown {
-  if (!isObject(body) || !isObject(body.result) || !Array.isArray(body.result.content)) {
+  if (!isObject(body) || !isObject(body.result) || body.result.isError === true) {
     return null;
   }
-  const first: unknown = body.result.content[0];
+  const content: unknown = body.result.content;
+  const first: unknown = Array.isArray(content) ? content[0] : null;
   return isObject(first) && typeof first.text === 'string' ? parseJson(first.text) : null;
+}
+
+/**
+ * The current revision of each record a response reports. Only the fields that
+ * state it are read, so timeline events with older revisions never replace it.
+ */
+export function currentReads(surface: 'web' | 'mcp', body: unknown): TracedRead[] {
+  const data = surface === 'mcp' ? unwrapMcp(body) : body;
+  if (!isObject(data)) {
+    return [];
+  }
+  return [
+    ...toRead(data.record, 'id'), // web detail
+    ...toReads(data.needsYou, 'recordId'), // web Home
+    ...toReads(data.applications, 'recordId'), // web list
+    ...toReads(data.records, 'id'), // tapjob_get_account_state
+    ...toRead(data, 'applicationReference'), // tapjob_get_receipts
+  ];
+}
+
+function decodeCookie(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }
 
 function isServerResponse(value: unknown): value is ServerResponse {
   return value instanceof ServerResponse;
 }
 
-function credentialDigest(request: IncomingMessage, surface: 'web' | 'mcp'): string | null {
-  const raw =
-    surface === 'mcp'
-      ? /^Bearer\s+(\S+)$/i.exec(request.headers.authorization ?? '')?.[1]
-      : /(?:^|;\s*)tapjob_session=([^;]+)/.exec(request.headers.cookie ?? '')?.[1];
-  return raw === undefined
-    ? null
-    : createHash('sha256').update(decodeURIComponent(raw), 'utf8').digest('hex');
+/** The digest the database stores: bearer tokens as sent, cookies decoded. */
+export function credentialDigest(
+  headers: { readonly authorization?: string | undefined; readonly cookie?: string | undefined },
+  surface: 'web' | 'mcp',
+): string | null {
+  let raw: string | undefined;
+  if (surface === 'mcp') {
+    raw = /^Bearer\s+(\S+)$/i.exec(headers.authorization?.trim() ?? '')?.[1];
+  } else {
+    const cookie = /(?:^|;)\s*tapjob_session=([^;]*)/.exec(headers.cookie ?? '')?.[1]?.trim();
+    raw = cookie === undefined ? undefined : decodeCookie(cookie);
+  }
+  return raw === undefined ? null : createHash('sha256').update(raw, 'utf8').digest('hex');
+}
+
+/** A tracing fault must not take the API down; the journey fails on a missing line. */
+function guarded(work: () => void): void {
+  try {
+    work();
+  } catch (error) {
+    process.stderr.write(
+      `Rehearsal trace failed: ${error instanceof Error ? error.message : 'unknown error'}\n`,
+    );
+  }
 }
 
 function observe(path: string, request: IncomingMessage, response: ServerResponse): void {
@@ -82,47 +124,52 @@ function observe(path: string, request: IncomingMessage, response: ServerRespons
       continue;
     }
     Reflect.set(response, method, (...args: unknown[]): unknown => {
-      keep(args[0]);
+      guarded(() => {
+        keep(args[0]);
+      });
       const result: unknown = Reflect.apply(original, response, args);
       return result;
     });
   }
 
   response.once('finish', () => {
-    const parsed = parseJson(Buffer.concat(chunks).toString('utf8'));
-    const reads = new Map<string, number>();
-    collectReads(surface === 'mcp' ? unwrapMcp(parsed) : parsed, reads);
-    const body: unknown = Reflect.get(request, 'body');
-    const tool = isObject(body) && isObject(body.params) ? body.params.name : undefined;
-    appendFileSync(
-      tracePath ?? '',
-      `${JSON.stringify({
-        at: new Date().toISOString(),
-        serverPid: process.pid,
-        surface,
-        method: request.method ?? '',
-        path,
-        status: response.statusCode,
-        tool: typeof tool === 'string' ? tool : null,
-        credentialDigest: credentialDigest(request, surface),
-        reads: [...reads].map(([recordId, revision]) => ({ recordId, revision })),
-      })}\n`,
-    );
+    guarded(() => {
+      const body: unknown = Reflect.get(request, 'body');
+      const tool = isObject(body) && isObject(body.params) ? body.params.name : undefined;
+      const sent = parseJson(Buffer.concat(chunks).toString('utf8'));
+      appendFileSync(
+        tracePath ?? '',
+        `${JSON.stringify({
+          at: new Date().toISOString(),
+          serverPid: process.pid,
+          surface,
+          method: request.method ?? '',
+          path,
+          status: response.statusCode,
+          tool: typeof tool === 'string' ? tool : null,
+          credentialDigest: credentialDigest(request.headers, surface),
+          reads: currentReads(surface, sent),
+        })}\n`,
+        { mode: 0o600 },
+      );
+    });
   });
 }
 
 if (tracePath !== undefined && tracePath.length > 0) {
   subscribe('http.server.request.start', (message) => {
-    if (!isObject(message)) {
-      return;
-    }
-    const { request, response } = message;
-    if (!(request instanceof IncomingMessage) || !isServerResponse(response)) {
-      return;
-    }
-    const path = (request.url ?? '').split('?')[0] ?? '';
-    if (path === '/mcp' || path === '/api/dashboard' || path.startsWith('/api/dashboard/')) {
-      observe(path, request, response);
-    }
+    guarded(() => {
+      if (!isObject(message)) {
+        return;
+      }
+      const { request, response } = message;
+      if (!(request instanceof IncomingMessage) || !isServerResponse(response)) {
+        return;
+      }
+      const path = (request.url ?? '').split('?')[0] ?? '';
+      if (path === '/mcp' || path === '/api/dashboard' || path.startsWith('/api/dashboard/')) {
+        observe(path, request, response);
+      }
+    });
   });
 }

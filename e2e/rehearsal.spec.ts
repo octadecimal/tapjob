@@ -421,7 +421,7 @@ test.describe('Tapjob Slice 11: rehearse the complete journey', () => {
 
       await test.step('downtime keeps the alert; it is recorded once afterwards', async () => {
         await readHome(page);
-        await stopApi(stack);
+        stack = await stopApi(stack);
         await expect(chat.call('tapjob_record_receipt', alert)).rejects.toThrow();
         await page.getByRole('button', { name: 'Check again' }).click();
         await expect(page.getByTestId('home-error')).toContainText('Could not load your dashboard');
@@ -460,6 +460,12 @@ test.describe('Tapjob Slice 11: rehearse the complete journey', () => {
         await expect(device).toHaveURL(new RegExp(`/applications/${recordId}$`));
 
         const fresh = await ExternalClient.connect(device, stack.apiUrl);
+        const cookie = (await device.context().cookies()).find(
+          ({ name }) => name === 'tapjob_session',
+        );
+        const webDigest = digest(decodeURIComponent(cookie?.value ?? ''));
+        // Only reads made from here on count: earlier phases can share a server process.
+        const boundary = readTrace(stack).length;
         const home = await readHome(device);
         const detail = await readDetail(device, recordId);
         const state = await fresh.read(accountStateSchema, 'tapjob_get_account_state');
@@ -488,25 +494,31 @@ test.describe('Tapjob Slice 11: rehearse the complete journey', () => {
         }
 
         // Server-side proof: two separately authenticated reads by one owner.
-        const reads = readTrace(stack).filter(
-          (line) =>
-            line.serverPid === stack.apiPid &&
-            line.status === 200 &&
-            line.reads.some(
-              (read) => read.recordId === recordId && read.revision === baseline.revision,
-            ),
-        );
+        const reads = readTrace(stack)
+          .slice(boundary)
+          .filter(
+            (line) =>
+              line.serverPid === stack.apiPid &&
+              line.status === 200 &&
+              line.reads.some(
+                (read) => read.recordId === recordId && read.revision === baseline.revision,
+              ),
+          );
         const mcpRead = reads.find(
           (line) =>
             line.tool === 'tapjob_get_receipts' &&
             line.credentialDigest === digest(fresh.accessToken),
         );
-        const webRead = reads
-          .filter((line) => line.path === `/api/dashboard/applications/${recordId}`)
-          .at(-1);
-        const owner = ownerOf(stack, 'mcp', mcpRead?.credentialDigest ?? '');
-        expect(ownerOf(stack, 'web', webRead?.credentialDigest ?? '')).toBe(owner);
-        expect(webRead?.credentialDigest).not.toBe(mcpRead?.credentialDigest);
+        const webRead = reads.find(
+          (line) =>
+            line.path === `/api/dashboard/applications/${recordId}` &&
+            line.credentialDigest === webDigest,
+        );
+        expect(mcpRead, 'traced MCP read').toBeDefined();
+        expect(webRead, 'traced web read').toBeDefined();
+        const owner = ownerOf(stack, 'mcp', digest(fresh.accessToken));
+        expect(ownerOf(stack, 'web', webDigest)).toBe(owner);
+        expect(webDigest).not.toBe(digest(fresh.accessToken));
         record(label, {
           owner,
           recordId,
@@ -520,8 +532,7 @@ test.describe('Tapjob Slice 11: rehearse the complete journey', () => {
 
       const restarted = await test.step('server restart, fresh session and Home', async () => {
         const previousPid = stack.apiPid;
-        await stopApi(stack);
-        stack = await startApi(stack);
+        stack = await startApi(await stopApi(stack));
         expect(stack.apiPid).not.toBe(previousPid);
         return await compareFromScratch('after restart');
       });
@@ -613,6 +624,10 @@ test.describe('Tapjob Slice 11: rehearse the complete journey', () => {
           await current.device.goto(path);
           await expect(current.device.getByRole('heading', { level: 1 }), path).toBeVisible();
           await assertNoOverflow(current.device);
+          if (path === '/start') {
+            // Setup resumes at the saved step, or shows the finished profile.
+            await expect(current.device).toHaveURL(/\/(profile|start\/[a-z]+)$/);
+          }
         }
       });
 
