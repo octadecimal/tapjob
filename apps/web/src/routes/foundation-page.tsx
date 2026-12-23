@@ -65,7 +65,7 @@ export function FoundationPage() {
   const health = state.data;
 
   return (
-    <div className="grid gap-4">
+    <div className="mx-auto w-full max-w-[40rem] grid gap-4">
       <header className="grid gap-2">
         <div className="flex items-center">
           <img

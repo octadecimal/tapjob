@@ -247,26 +247,20 @@ override a failed check.
 
 ### Slice 8: Saved Answers
 
-- **Status:** in progress
+- **Status:** merged in #9
 - **Depends on:** Slice 1
 - **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
+Added conservative whole-question ordinary-answer classification, transactional SQLite storage with `secure_delete`, live-file WAL hygiene, tombstone `expectedRevision` enforcement, atomic persistent review invalidation through `RecordsService` savepoints and isolated post-commit in-memory listeners, fail-closed `no-store` `/api/answers` endpoints with operation status readback, Decision 13-scoped MCP and Slice 9 consumer contracts, and composable Saved Answers web screens plus the `AnswerPromptCard` seam.
 
-Mockup: [Saved Answers and editing](mockups/iteration-1/8.html#answers)
+Rules:
 
-**Outcome** An ordinary answer given in chat can be reused and managed on
-the web (Decision 13).
-
-Own answer handlers and web controls. Map the trial's equivalent questions to
-one meaning. Ask on ambiguity or missing context. Explain automatic saving
-and honor “Don't save” before persistence. Keep unsaved values out of durable
-history. Confirm deletion, remove the value, invalidate affected reviews and
-prevent stale reads or replay from restoring old values.
-
-**Verify** A paraphrase reuses the answer. A changed condition asks again.
-Test opt-out, edit, deletion, failed saves, isolation and refusal of sensitive
-fields. Leave the illustrated “Ask each time” switch as an optional proposal.
+- Only the `answers` module (`apps/api/src/answers`) writes `saved_answers` and `saved_answer_idempotency`; Slice 9 accesses saved answers through `ScopedAnswersConsumer` / `Slice9AnswersConsumerContract` (`answers:read` and `answers:write`) and `AnswerMcpHandlers` (which omits web-only edit/delete per Decision 13), pins `{ meaningKey, revision }` on `review_ready`, verifies via `verifyAnswerSnapshot`, and registers in-memory buffer cleanup via `ANSWER_REVIEW_INVALIDATOR` / `AnswersService.registerInvalidationListener`.
+- Answer mutations and persistent invalidation of affected `ready_for_review` records commit atomically in one shared SQLite `BEGIN IMMEDIATE` + `SAVEPOINT` transaction via `RecordsService` (`review_invalidated` -> `needs_you`) without touching `simulated` records or leaking values into event metadata; post-commit in-memory listeners run isolated after commit.
+- Keep unsaved (`save: false`) opt-out values (including non-sensitive unmatched/changed one-off answers returned with `meaningKey: null`) and deleted values out of SQLite tables, idempotency rows, record events, and logs; editing or deleting scrubs prior idempotency hashes, increments monotonic revision, requires explicit `expectedRevision` on any existing active row or tombstone, enables `PRAGMA secure_delete = ON`, and runs best-effort post-commit `wal_checkpoint(TRUNCATE)` for live SQLite/WAL hygiene (distinct from OS/backup guarantees).
+- Classify ordinary questions with a conservative whole-question allowlist for the five trial meanings (`saturday_availability`, `start_date`, `reliable_transportation`, `referral_source`, `lifting_50_lbs`), require the actual `question` on submit (with `meaningKey` as cross-check only), ask directly on qualifiers/negations/changed conditions/ambiguity/missing context, and reject sensitive questions and embedded sensitive values across all paths.
+- `/api/answers` sets `Cache-Control: no-store` via middleware and enforces Slice 3's `WebSessionGuard` (`@CurrentParticipant()`, `HttpOnly` session cookie, same-origin check, and `X-Tapjob-CSRF` on state-changing routes); `/answers` routes are protected by `RequireAuth`, send `credentials: 'same-origin'` with `X-Tapjob-CSRF`, and clear/re-key cached answers across sign-out or account changes.
+- Slice 4 composes Saved Answers routes (`createAnswersRoutes`, `SavedAnswersScreen`) and wires ONE guarded Dashboard adapter via `commitPersistentAnswerWithRecordTransition` (keeping one-off handoff exclusively inside Slice 9's live in-memory attempt); omit the illustrated “Ask each time” switch until explicitly chosen.
 
 ### Slice 9: Fill and explicitly simulate one form
 

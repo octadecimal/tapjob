@@ -38,6 +38,19 @@ const pingRowSchema = z.object({
   ok: z.literal(1),
 });
 
+export interface WalCheckpointOutcome {
+  readonly attempted: boolean;
+  readonly busy: boolean;
+  readonly logFrames: number;
+  readonly checkpointedFrames: number;
+}
+
+const walCheckpointRowSchema = z.object({
+  busy: z.number().int(),
+  log: z.number().int(),
+  checkpointed: z.number().int(),
+});
+
 export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
   {
     version: 1,
@@ -203,6 +216,7 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
   },
   {
     version: 4,
+<<<<<<< HEAD
     name: '004_participant_profiles_and_resumes',
     up: (db) => {
       db.exec(`
@@ -251,6 +265,51 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
           created_at TEXT NOT NULL,
           PRIMARY KEY (participant_id, operation_key)
         );
+      `);
+    },
+  },
+  {
+    version: 5,
+    name: '005_saved_answers',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE saved_answers (
+          participant_id TEXT NOT NULL,
+          meaning_key TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('active', 'deleted')),
+          value TEXT,
+          revision INTEGER NOT NULL CHECK (revision >= 1),
+          used_count INTEGER NOT NULL DEFAULT 0 CHECK (used_count >= 0),
+          last_confirmed_at TEXT,
+          deleted_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (participant_id, meaning_key),
+          CHECK (
+            (status = 'active' AND value IS NOT NULL AND length(trim(value)) > 0 AND deleted_at IS NULL AND last_confirmed_at IS NOT NULL)
+            OR
+            (status = 'deleted' AND value IS NULL AND deleted_at IS NOT NULL AND last_confirmed_at IS NULL)
+          )
+        );
+
+        CREATE INDEX idx_saved_answers_owner_status_updated
+          ON saved_answers(participant_id, status, updated_at DESC);
+
+        CREATE TABLE saved_answer_idempotency (
+          participant_id TEXT NOT NULL,
+          operation_key TEXT NOT NULL,
+          meaning_key TEXT NOT NULL,
+          operation_kind TEXT NOT NULL CHECK (operation_kind IN ('save', 'edit', 'delete', 'usage')),
+          payload_hash TEXT NOT NULL,
+          result_revision INTEGER NOT NULL CHECK (result_revision >= 1),
+          invalidated_record_ids_json TEXT NOT NULL DEFAULT '[]',
+          redacted INTEGER NOT NULL DEFAULT 0 CHECK (redacted IN (0, 1)),
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (participant_id, operation_key)
+        );
+
+        CREATE INDEX idx_saved_answer_idempotency_owner_meaning
+          ON saved_answer_idempotency(participant_id, meaning_key);
       `);
     },
   },
@@ -331,9 +390,57 @@ function verifyAppliedMigrations(
 function configurePragmas(db: Database.Database, dbPath: string): void {
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
+  db.pragma('secure_delete = ON');
   if (dbPath !== ':memory:') {
     db.pragma('journal_mode = WAL');
     db.pragma('synchronous = NORMAL');
+  }
+}
+
+/**
+ * Best-effort post-commit WAL truncation for live-file hygiene after sensitive
+ * deletion/redaction. Never runs inside an active transaction, never fails a
+ * committed write when a concurrent reader pins an older snapshot, and does not
+ * make OS/SSD wear-leveling or external backup erasure guarantees.
+ */
+export function tryCheckpointWalAfterScrub(
+  db: Database.Database,
+  dbPath: string,
+): WalCheckpointOutcome {
+  if (dbPath === ':memory:' || !db.open || db.inTransaction) {
+    return {
+      attempted: false,
+      busy: false,
+      logFrames: 0,
+      checkpointedFrames: 0,
+    };
+  }
+
+  try {
+    const raw: unknown = db.pragma('wal_checkpoint(TRUNCATE)');
+    const first: unknown = Array.isArray(raw) ? raw[0] : raw;
+    const parsed = walCheckpointRowSchema.safeParse(first);
+    if (!parsed.success) {
+      return {
+        attempted: true,
+        busy: false,
+        logFrames: 0,
+        checkpointedFrames: 0,
+      };
+    }
+    return {
+      attempted: true,
+      busy: parsed.data.busy !== 0,
+      logFrames: parsed.data.log,
+      checkpointedFrames: parsed.data.checkpointed,
+    };
+  } catch {
+    return {
+      attempted: true,
+      busy: true,
+      logFrames: 0,
+      checkpointedFrames: 0,
+    };
   }
 }
 

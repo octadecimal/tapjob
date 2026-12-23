@@ -9,8 +9,10 @@ export {
   openSqliteDatabase,
   runSqliteMigrations,
   SQLITE_MIGRATIONS,
+  tryCheckpointWalAfterScrub,
   type DatabaseConnection,
   type MigrationRunOptions,
   type SqliteDatabase,
   type SqliteMigration,
+  type WalCheckpointOutcome,
 } from './sqlite.js';
