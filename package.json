@@ -16,7 +16,8 @@
     "test:e2e": "playwright test",
     "dev:api": "pnpm --filter @tapjob/api dev",
     "dev:web": "pnpm --filter @tapjob/web dev",
-    "start:prod": "node apps/api/dist/main.js"
+    "start:prod": "node apps/api/dist/main.js",
+    "rehearsal": "tsx e2e/rehearsal/cli.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -29,6 +30,7 @@
     "tsx": "^4.23.16",
     "typescript": "5.9.3",
     "typescript-eslint": "^8.77.0",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "zod": "^4.6.7"
   }
 }
