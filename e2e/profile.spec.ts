@@ -625,4 +625,270 @@ test.describe('Editable profile wizard and original PDF (real WebSessionGuard + 
       await context.close();
     }
   });
+
+  test('locks editing without layout shift during delayed skip/save and binds expectedRevision to draft snapshot across background refresh conflicts', async ({
+    browser,
+    baseURL,
+  }, testInfo) => {
+    const viewport = testInfo.project.use.viewport ?? { width: 1280, height: 800 };
+    const suffix = `${testInfo.project.name.replace(/[^a-z0-9]/g, '')}-${randomBytes(4).toString('hex')}`;
+
+    const { context, page } = await createSignedInParticipantContext(browser, {
+      baseURL,
+      viewport,
+      googleSub: `fake-sub-conflict-e2e-${suffix}`,
+      email: `conflict.${suffix}@example.com`,
+      displayName: 'Sam Rivera',
+    });
+
+    try {
+      // Seed steps 1 and 2 so we land cleanly on /start/roles
+      await page.goto('/start/name');
+      await page.getByLabel('First name').fill('Sam');
+      await page.getByRole('button', { name: 'Continue' }).click();
+      await expect(page).toHaveURL(/\/start\/resume$/);
+      await page.getByRole('button', { name: 'Skip for now' }).click();
+      await expect(page).toHaveURL(/\/start\/roles$/);
+
+      // Case 1: Delayed skip pending -> input locks without dimension change -> attempted typing blocked -> failure -> edit invalidates obsolete skip
+      const rolesInput = page.getByLabel('Jobs you’d like');
+      const rolesBoxBefore = await rolesInput.boundingBox();
+      expect(rolesBoxBefore).not.toBeNull();
+
+      let releaseSkipRequest!: () => void;
+      const skipInFlight = new Promise<void>((resolve) => {
+        releaseSkipRequest = resolve;
+      });
+      let skipInterceptSeen!: () => void;
+      const skipStarted = new Promise<void>((resolve) => {
+        skipInterceptSeen = resolve;
+      });
+      const rolesPayloads: NormalizedSaveProfileStepInput[] = [];
+
+      await page.route('**/api/profile/steps/roles', async (route) => {
+        const body = saveProfileStepInputSchema.parse(route.request().postDataJSON());
+        rolesPayloads.push(body);
+        if (rolesPayloads.length === 1) {
+          skipInterceptSeen();
+          await skipInFlight;
+          await route.fulfill({
+            status: 503,
+            contentType: 'application/json',
+            body: JSON.stringify({ code: 'UNKNOWN_ERROR', message: 'Temporary outage' }),
+          });
+          return;
+        }
+        await route.continue();
+      });
+
+      await page.getByRole('button', { name: 'Skip for now' }).click();
+      await skipStarted;
+
+      // Input and actions are locked while skip is pending, with zero layout shift
+      await expect(rolesInput).toBeDisabled();
+      const rolesBoxPending = await rolesInput.boundingBox();
+      expect(Math.abs((rolesBoxPending?.width ?? 0) - (rolesBoxBefore?.width ?? 0))).toBeLessThanOrEqual(1);
+      expect(Math.abs((rolesBoxPending?.height ?? 0) - (rolesBoxBefore?.height ?? 0))).toBeLessThanOrEqual(1);
+
+      // Attempted typing while locked must not alter the input or get lost silently
+      await page.keyboard.type('Should not type while pending');
+      await expect(rolesInput).toHaveValue('');
+
+      // Release delayed skip failure -> input unlocks cleanly
+      releaseSkipRequest();
+      await expect(page.getByRole('alert')).toBeVisible();
+      await expect(rolesInput).toBeEnabled();
+
+      // Typing after failure invalidates obsolete skip retry and saves typed text
+      await rolesInput.fill('Warehouse, stock associate');
+      await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+      await page.getByRole('button', { name: 'Continue' }).click();
+      await expect(page).toHaveURL(/\/start\/location$/);
+      expect(rolesPayloads).toHaveLength(2);
+      const secondRolesPayload = rolesPayloads[1];
+      expect(secondRolesPayload?.step).toBe('roles');
+      if (secondRolesPayload?.step === 'roles') {
+        expect(secondRolesPayload.skipped).toBe(false);
+        expect(secondRolesPayload.desiredRoles).toBe('Warehouse, stock associate');
+      }
+      await page.unroute('**/api/profile/steps/roles');
+
+      // Finish setup on location + musts
+      await page.getByLabel('City or ZIP code').fill('Spokane, WA');
+      await page.getByLabel('In person').check();
+      await page.getByLabel('No', { exact: true }).check();
+      await page.getByRole('button', { name: 'Continue' }).click();
+      await expect(page).toHaveURL(/\/start\/musts$/);
+      await page.getByRole('button', { name: 'Skip for now' }).click();
+      await expect(page).toHaveURL(/\/profile$/);
+      await expect(page.getByTestId('profile-summary-location')).toHaveText(
+        'Spokane, WA · In person · Not moving',
+      );
+
+      // Case 2: Delayed normal save pending -> input & primary button lock without dimension shift -> succeeds cleanly
+      await page.getByRole('link', { name: 'Edit Name' }).click();
+      await expect(page).toHaveURL(/\/start\/name\?mode=edit$/);
+
+      const nameInput = page.getByLabel('First name');
+      const saveBtn = page.locator('button[type="submit"]');
+      const nameBoxBefore = await nameInput.boundingBox();
+      const btnBoxBefore = await saveBtn.boundingBox();
+      expect(nameBoxBefore).not.toBeNull();
+      expect(btnBoxBefore).not.toBeNull();
+
+      let releaseNameSave!: () => void;
+      const nameSaveBarrier = new Promise<void>((resolve) => {
+        releaseNameSave = resolve;
+      });
+      let nameSaveIntercepted!: () => void;
+      const nameSaveStarted = new Promise<void>((resolve) => {
+        nameSaveIntercepted = resolve;
+      });
+
+      await page.route('**/api/profile/steps/name', async (route) => {
+        nameSaveIntercepted();
+        await nameSaveBarrier;
+        await route.continue();
+      });
+
+      await nameInput.fill('Sammy');
+      await saveBtn.click();
+      await nameSaveStarted;
+
+      await expect(nameInput).toBeDisabled();
+      const nameBoxPending = await nameInput.boundingBox();
+      const btnBoxPending = await saveBtn.boundingBox();
+      expect(Math.abs((nameBoxPending?.width ?? 0) - (nameBoxBefore?.width ?? 0))).toBeLessThanOrEqual(1);
+      expect(Math.abs((nameBoxPending?.height ?? 0) - (nameBoxBefore?.height ?? 0))).toBeLessThanOrEqual(1);
+      expect(Math.abs((btnBoxPending?.width ?? 0) - (btnBoxBefore?.width ?? 0))).toBeLessThanOrEqual(1);
+      expect(Math.abs((btnBoxPending?.height ?? 0) - (btnBoxBefore?.height ?? 0))).toBeLessThanOrEqual(1);
+
+      await page.keyboard.type('IGNORED');
+      await expect(nameInput).toHaveValue('Sammy');
+
+      releaseNameSave();
+      await expect(page).toHaveURL(/\/profile$/);
+      await expect(page.getByTestId('profile-summary-name')).toHaveText('Sammy');
+      await page.unroute('**/api/profile/steps/name');
+
+      // Case 3: Cached old profile -> open Edit Where -> other device changes workplace/relocation ->
+      // background refresh delivers newer revision -> editing city alone sends bound old draftBaseRevision
+      // -> 409 STALE_REVISION preserves city draft and does NOT clobber newer workplace/relocation ->
+      // explicit Reload latest profile reconciles -> saving city preserves other device changes.
+      const beforeSnapshot = profileResponseSchema.parse(
+        await (await page.request.get('/api/profile')).json(),
+      );
+      const cachedRevision = beforeSnapshot.profile.revision;
+      const sessionJson = (await (await page.request.get('/api/auth/session')).json()) as {
+        readonly csrfToken: string;
+      };
+
+      // Hold the edit-mount background GET /api/profile until another device updates the server
+      let releaseBgGet!: () => void;
+      const bgGetBarrier = new Promise<void>((resolve) => {
+        releaseBgGet = resolve;
+      });
+      let bgGetIntercepted!: () => void;
+      const bgGetStarted = new Promise<void>((resolve) => {
+        bgGetIntercepted = resolve;
+      });
+      let bgGetDone!: () => void;
+      const bgGetCompleted = new Promise<void>((resolve) => {
+        bgGetDone = resolve;
+      });
+      let bgGetCount = 0;
+
+      await page.route('**/api/profile', async (route) => {
+        if (route.request().method() === 'GET' && bgGetCount === 0) {
+          bgGetCount += 1;
+          bgGetIntercepted();
+          await bgGetBarrier;
+          const response = await route.fetch();
+          await route.fulfill({ response });
+          bgGetDone();
+          return;
+        }
+        await route.continue();
+      });
+
+      await page.getByRole('link', { name: 'Edit Where' }).click();
+      await expect(page).toHaveURL(/\/start\/location\?mode=edit$/);
+      await bgGetStarted;
+
+      // Draft initialized from cached revision (Spokane, WA / In person / No)
+      await expect(page.getByLabel('City or ZIP code')).toHaveValue('Spokane, WA');
+      await expect(page.getByLabel('In person')).toBeChecked();
+      await expect(page.getByLabel('No', { exact: true })).toBeChecked();
+
+      // Other device updates workplaceModes -> ['remote'] and relocation -> 'yes'
+      const otherDeviceRes = await page.request.put('/api/profile/steps/location', {
+        headers: {
+          Origin: baseURL ?? 'http://127.0.0.1:4173',
+          'x-tapjob-csrf': sessionJson.csrfToken,
+          'Content-Type': 'application/json',
+        },
+        data: {
+          step: 'location',
+          location: 'Spokane, WA',
+          workplaceModes: ['remote'],
+          relocation: 'yes',
+          expectedRevision: cachedRevision,
+          operationKey: `op_other_device_${suffix}`,
+          mode: 'edit',
+        },
+      });
+      expect(otherDeviceRes.status()).toBe(200);
+
+      // Release background refresh so the client store now holds rev cachedRevision + 1
+      releaseBgGet();
+      await bgGetCompleted;
+      await page.unroute('**/api/profile');
+
+      // Capture PUT payloads to verify bound expectedRevision
+      const conflictPutPayloads: NormalizedSaveProfileStepInput[] = [];
+      await page.route('**/api/profile/steps/location', async (route) => {
+        conflictPutPayloads.push(saveProfileStepInputSchema.parse(route.request().postDataJSON()));
+        await route.continue();
+      });
+
+      // Change ONLY city and click Save -> must send cachedRevision (NOT cachedRevision + 1!)
+      await page.getByLabel('City or ZIP code').fill('Seattle, WA');
+      await page.getByRole('button', { name: 'Save' }).click();
+
+      // Must fail with 409 conflict, preserve Seattle draft, and offer Reload latest profile
+      await expect(page.getByRole('alert')).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Reload latest profile' })).toBeVisible();
+      await expect(page.getByLabel('City or ZIP code')).toHaveValue('Seattle, WA');
+      expect(conflictPutPayloads).toHaveLength(1);
+      expect(conflictPutPayloads[0]?.expectedRevision).toBe(cachedRevision);
+
+      // Verify server still holds the other device's Remote + Yes (not clobbered!)
+      const midServerSnapshot = profileResponseSchema.parse(
+        await (await page.request.get('/api/profile')).json(),
+      );
+      expect(midServerSnapshot.profile.revision).toBe(cachedRevision + 1);
+      expect(midServerSnapshot.profile.workplaceModes).toEqual(['remote']);
+      expect(midServerSnapshot.profile.relocation).toBe('yes');
+
+      // Explicit Reload latest profile reconciles form fields and base revision to rev + 1
+      await page.getByRole('button', { name: 'Reload latest profile' }).click();
+      await expect(page.getByRole('alert')).toHaveCount(0);
+      await expect(page.getByLabel('Work from home')).toBeChecked();
+      await expect(page.getByLabel('In person')).not.toBeChecked();
+      await expect(page.getByLabel('Yes', { exact: true })).toBeChecked();
+
+      // Re-apply city edit on top of reconciled snapshot and save -> succeeds without clobbering
+      await page.getByLabel('City or ZIP code').fill('Seattle, WA');
+      await page.getByRole('button', { name: 'Save' }).click();
+      await expect(page).toHaveURL(/\/profile$/);
+      expect(conflictPutPayloads).toHaveLength(2);
+      expect(conflictPutPayloads[1]?.expectedRevision).toBe(cachedRevision + 1);
+      await expect(page.getByTestId('profile-summary-location')).toHaveText(
+        'Seattle, WA · Work from home · Would move',
+      );
+      await page.unroute('**/api/profile/steps/location');
+    } finally {
+      await context.close();
+    }
+  });
 });

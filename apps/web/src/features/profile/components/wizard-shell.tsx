@@ -13,6 +13,7 @@ export interface WizardShellProps {
   readonly mode: 'setup' | 'edit';
   readonly backTo: ProfilePath;
   readonly backLabel?: string;
+  readonly lockNavigation?: boolean;
   readonly children: ReactNode;
   readonly footer: ReactNode;
 }
@@ -22,6 +23,7 @@ export function WizardShell({
   mode,
   backTo,
   backLabel = 'Back',
+  lockNavigation = false,
   children,
   footer,
 }: WizardShellProps) {
@@ -39,7 +41,14 @@ export function WizardShell({
           <Link
             to={backTo}
             aria-label={backLabel}
-            className="tapjob-interactive grid h-11 w-11 shrink-0 place-items-center rounded-[12px] !text-foreground hover:bg-muted"
+            aria-disabled={lockNavigation || undefined}
+            tabIndex={lockNavigation ? -1 : undefined}
+            onClick={(event) => {
+              if (lockNavigation) {
+                event.preventDefault();
+              }
+            }}
+            className="tapjob-interactive grid h-11 w-11 shrink-0 place-items-center rounded-[12px] !text-foreground hover:bg-muted aria-disabled:pointer-events-none aria-disabled:opacity-50"
           >
             <ChevronLeft className="h-5 w-5" aria-hidden="true" />
           </Link>

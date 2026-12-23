@@ -12,6 +12,7 @@ import {
   type ParticipantProfile,
   type ProfileAccountSummary,
   type ProfileCurrentStep,
+  type ProfileResponse,
   type ProfileWizardStep,
   type RelocationPreference,
   type SaveProfileStepInput,
@@ -41,11 +42,11 @@ import { useProfileData } from '../state/profile-store';
 import { WizardShell } from './wizard-shell';
 
 const INPUT_CLASSES =
-  'w-full min-h-[48px] rounded-[12px] border-[1.5px] border-border-strong bg-card px-3 py-3 text-[1rem] leading-[1.4] font-normal text-foreground';
+  'w-full min-h-[48px] rounded-[12px] border-[1.5px] border-border-strong bg-card px-3 py-3 text-[1rem] leading-[1.4] font-normal text-foreground disabled:cursor-not-allowed disabled:opacity-75';
 const TEXTAREA_CLASSES =
-  'w-full min-h-[7rem] resize-y rounded-[12px] border-[1.5px] border-border-strong bg-card px-3 py-3 text-[1rem] leading-[1.4] font-normal text-foreground';
+  'w-full min-h-[7rem] resize-y rounded-[12px] border-[1.5px] border-border-strong bg-card px-3 py-3 text-[1rem] leading-[1.4] font-normal text-foreground disabled:cursor-not-allowed disabled:opacity-75';
 const PICK_LABEL_CLASSES =
-  'tapjob-interactive inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full border-[1.5px] border-border-strong bg-card px-3.5 text-[0.875rem] font-semibold text-foreground has-[input:checked]:border-link has-[input:checked]:shadow-[inset_0_0_0_1px_var(--link)] has-[input:focus-visible]:outline-[3px] has-[input:focus-visible]:outline-ring has-[input:focus-visible]:outline-offset-2';
+  'tapjob-interactive inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-full border-[1.5px] border-border-strong bg-card px-3.5 text-[0.875rem] font-semibold text-foreground has-[input:checked]:border-link has-[input:checked]:shadow-[inset_0_0_0_1px_var(--link)] has-[input:focus-visible]:outline-[3px] has-[input:focus-visible]:outline-ring has-[input:focus-visible]:outline-offset-2 has-[input:disabled]:cursor-not-allowed has-[input:disabled]:opacity-75';
 
 type FailedActionKind = 'submit' | 'skip' | 'keep' | 'upload' | 'delete';
 
@@ -183,7 +184,9 @@ export interface ProfileWizardStepPageProps {
 }
 
 export function ProfileWizardStepPage({ step, mode }: ProfileWizardStepPageProps) {
-  const { status, data, errorMessage, reload, setProfileResponse } = useProfileData();
+  const { status, data, errorMessage, reload, setProfileResponse } = useProfileData({
+    refreshOnMount: mode === 'edit',
+  });
 
   if (data === null) {
     if (status === 'error') {
@@ -215,7 +218,7 @@ export function ProfileWizardStepPage({ step, mode }: ProfileWizardStepPageProps
 
   return (
     <LoadedWizardStep
-      key={`${step}:${mode}`}
+      key={`${data.profile.participantId}:${step}:${mode}`}
       step={step}
       mode={mode}
       profile={data.profile}
@@ -235,7 +238,7 @@ interface LoadedWizardStepProps {
     readonly profile: ParticipantProfile;
     readonly account: ProfileAccountSummary;
   }) => void;
-  readonly onReload: () => Promise<void>;
+  readonly onReload: () => Promise<ProfileResponse | null>;
 }
 
 function LoadedWizardStep({
@@ -250,6 +253,11 @@ function LoadedWizardStep({
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Bind expectedRevision to the exact snapshot this draft was initialized from,
+  // never silently advancing to a newer background-loaded revision without reconciliation.
+  const [draftBaseRevision, setDraftBaseRevision] = useState(profile.revision);
+  const [draftResume, setDraftResume] = useState(profile.resume);
+
   // Local transient drafts preserved across failed saves and explicit retries.
   const [firstName, setFirstName] = useState(profile.firstName);
   const [experienceSummary, setExperienceSummary] = useState(profile.experienceSummary);
@@ -262,15 +270,20 @@ function LoadedWizardStep({
   const [mustHavesText, setMustHavesText] = useState(profile.mustHaves.join('\n'));
 
   const [pending, setPending] = useState(false);
+  const [reloadingLatest, setReloadingLatest] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Readonly<Record<string, string>>>({});
   const [saveError, setSaveError] = useState<ProfileApiError | null>(null);
   const [failedActionKind, setFailedActionKind] = useState<FailedActionKind | null>(null);
   const [pendingUploadFile, setPendingUploadFile] = useState<File | null>(null);
   const [confirmRemoveResume, setConfirmRemoveResume] = useState(false);
 
-  // Guard against double-taps and reuse an operationKey ONLY if the exact action + payload are unchanged.
+  // Guard against double-taps, lock concurrent edits via disabled controls + draftVersion,
+  // and reuse an operationKey ONLY if the exact action + payload are unchanged.
   const inFlightRef = useRef(false);
   const failedOpRef = useRef<FailedOperationRecord | null>(null);
+  const draftVersionRef = useRef(0);
+
+  const controlsLocked = pending || reloadingLatest;
 
   useEffect(() => {
     headingRef.current?.focus({ preventScroll: true });
@@ -279,6 +292,7 @@ function LoadedWizardStep({
   const markDraftEdited = useCallback(() => {
     // Editing invalidates any prior operationKey and drops obsolete skip retries so
     // retries never submit a stale draft or an obsolete skip.
+    draftVersionRef.current += 1;
     failedOpRef.current = null;
     setFailedActionKind((prev) => {
       if (prev === 'skip') {
@@ -338,6 +352,7 @@ function LoadedWizardStep({
       setSaveError(null);
       setFieldErrors({});
 
+      const requestDraftVersion = draftVersionRef.current;
       const operationKey = resolveOperationKey(`op_${step}_${actionKind}`, fingerprint);
 
       try {
@@ -347,13 +362,14 @@ function LoadedWizardStep({
         setFailedActionKind(null);
         await navigateAfterSave(step, result.profile);
       } catch (error: unknown) {
+        const draftUnchanged = draftVersionRef.current === requestDraftVersion;
         if (error instanceof ProfileApiError) {
           if (error.fieldErrors !== undefined && Object.keys(error.fieldErrors).length > 0) {
             failedOpRef.current = null;
             setFailedActionKind(null);
             setFieldErrors(error.fieldErrors);
           } else {
-            if (error.retryable) {
+            if (error.retryable && draftUnchanged) {
               failedOpRef.current = { fingerprint, operationKey };
               setFailedActionKind(actionKind);
             } else {
@@ -363,8 +379,13 @@ function LoadedWizardStep({
             setSaveError(error);
           }
         } else {
-          failedOpRef.current = { fingerprint, operationKey };
-          setFailedActionKind(actionKind);
+          if (draftUnchanged) {
+            failedOpRef.current = { fingerprint, operationKey };
+            setFailedActionKind(actionKind);
+          } else {
+            failedOpRef.current = null;
+            setFailedActionKind(null);
+          }
           setSaveError(
             new ProfileApiError({
               code: 'UNKNOWN_ERROR',
@@ -394,14 +415,14 @@ function LoadedWizardStep({
         action: 'submit',
         step: 'name',
         firstName: trimmed,
-        expectedRevision: profile.revision,
+        expectedRevision: draftBaseRevision,
         mode,
       });
       void executeStepMutation('submit', fingerprint, (operationKey) => ({
         step: 'name',
         firstName: trimmed,
         operationKey,
-        expectedRevision: profile.revision,
+        expectedRevision: draftBaseRevision,
         mode,
       }));
       return;
@@ -417,14 +438,14 @@ function LoadedWizardStep({
         action: 'submit',
         step: 'experience',
         experienceSummary: trimmed,
-        expectedRevision: profile.revision,
+        expectedRevision: draftBaseRevision,
         mode,
       });
       void executeStepMutation('submit', fingerprint, (operationKey) => ({
         step: 'experience',
         experienceSummary: trimmed,
         operationKey,
-        expectedRevision: profile.revision,
+        expectedRevision: draftBaseRevision,
         mode,
       }));
       return;
@@ -438,7 +459,7 @@ function LoadedWizardStep({
         step: 'roles',
         desiredRoles: trimmed,
         skipped,
-        expectedRevision: profile.revision,
+        expectedRevision: draftBaseRevision,
         mode,
       });
       void executeStepMutation('submit', fingerprint, (operationKey) => ({
@@ -446,7 +467,7 @@ function LoadedWizardStep({
         desiredRoles: trimmed,
         skipped,
         operationKey,
-        expectedRevision: profile.revision,
+        expectedRevision: draftBaseRevision,
         mode,
       }));
       return;
@@ -476,7 +497,7 @@ function LoadedWizardStep({
         location: trimmedLocation,
         workplaceModes: normalizedWorkplaces,
         relocation: selectedRelocation,
-        expectedRevision: profile.revision,
+        expectedRevision: draftBaseRevision,
         mode,
       });
       void executeStepMutation('submit', fingerprint, (operationKey) => ({
@@ -485,7 +506,7 @@ function LoadedWizardStep({
         workplaceModes: normalizedWorkplaces,
         relocation: selectedRelocation,
         operationKey,
-        expectedRevision: profile.revision,
+        expectedRevision: draftBaseRevision,
         mode,
       }));
       return;
@@ -499,7 +520,7 @@ function LoadedWizardStep({
         step: 'musts',
         mustHaves,
         skipped,
-        expectedRevision: profile.revision,
+        expectedRevision: draftBaseRevision,
         mode,
       });
       void executeStepMutation('submit', fingerprint, (operationKey) => ({
@@ -507,7 +528,7 @@ function LoadedWizardStep({
         mustHaves,
         skipped,
         operationKey,
-        expectedRevision: profile.revision,
+        expectedRevision: draftBaseRevision,
         mode,
       }));
     }
@@ -519,7 +540,7 @@ function LoadedWizardStep({
     location,
     mode,
     mustHavesText,
-    profile.revision,
+    draftBaseRevision,
     relocation,
     step,
     workplaceModes,
@@ -530,14 +551,14 @@ function LoadedWizardStep({
       const fingerprint = JSON.stringify({
         action: 'skip',
         step: 'resume',
-        expectedRevision: profile.revision,
+        expectedRevision: draftBaseRevision,
         mode,
       });
       void executeStepMutation('skip', fingerprint, (operationKey) => ({
         step: 'resume',
         action: 'skip',
         operationKey,
-        expectedRevision: profile.revision,
+        expectedRevision: draftBaseRevision,
         mode,
       }));
       return;
@@ -549,7 +570,7 @@ function LoadedWizardStep({
         step: 'roles',
         desiredRoles: '',
         skipped: true,
-        expectedRevision: profile.revision,
+        expectedRevision: draftBaseRevision,
         mode,
       });
       void executeStepMutation('skip', fingerprint, (operationKey) => ({
@@ -557,7 +578,7 @@ function LoadedWizardStep({
         desiredRoles: '',
         skipped: true,
         operationKey,
-        expectedRevision: profile.revision,
+        expectedRevision: draftBaseRevision,
         mode,
       }));
       return;
@@ -569,7 +590,7 @@ function LoadedWizardStep({
         step: 'musts',
         mustHaves: [],
         skipped: true,
-        expectedRevision: profile.revision,
+        expectedRevision: draftBaseRevision,
         mode,
       });
       void executeStepMutation('skip', fingerprint, (operationKey) => ({
@@ -577,27 +598,27 @@ function LoadedWizardStep({
         mustHaves: [],
         skipped: true,
         operationKey,
-        expectedRevision: profile.revision,
+        expectedRevision: draftBaseRevision,
         mode,
       }));
     }
-  }, [executeStepMutation, mode, profile.revision, step]);
+  }, [executeStepMutation, mode, draftBaseRevision, step]);
 
   const executeKeepResumeAction = useCallback(() => {
     const fingerprint = JSON.stringify({
       action: 'keep',
       step: 'resume',
-      expectedRevision: profile.revision,
+      expectedRevision: draftBaseRevision,
       mode,
     });
     void executeStepMutation('keep', fingerprint, (operationKey) => ({
       step: 'resume',
       action: 'keep',
       operationKey,
-      expectedRevision: profile.revision,
+      expectedRevision: draftBaseRevision,
       mode,
     }));
-  }, [executeStepMutation, mode, profile.revision]);
+  }, [executeStepMutation, mode, draftBaseRevision]);
 
   const runUploadMutation = useCallback(
     async (file: File) => {
@@ -669,7 +690,7 @@ function LoadedWizardStep({
         name: file.name,
         size: file.size,
         lastModified: file.lastModified,
-        expectedRevision: profile.revision,
+        expectedRevision: draftBaseRevision,
         mode,
       });
       const operationKey = resolveOperationKey('op_resume_upload', fingerprint);
@@ -678,7 +699,7 @@ function LoadedWizardStep({
         const result = await uploadResumePdf({
           file,
           operationKey,
-          expectedRevision: profile.revision,
+          expectedRevision: draftBaseRevision,
           mode,
         });
         onSaved({ profile: result.profile, account: result.account });
@@ -718,7 +739,7 @@ function LoadedWizardStep({
         setPending(false);
       }
     },
-    [mode, navigate, onSaved, profile.revision, resolveOperationKey],
+    [mode, navigate, onSaved, draftBaseRevision, resolveOperationKey],
   );
 
   const runDeleteResumeMutation = useCallback(async () => {
@@ -731,14 +752,14 @@ function LoadedWizardStep({
 
     const fingerprint = JSON.stringify({
       action: 'delete',
-      expectedRevision: profile.revision,
+      expectedRevision: draftBaseRevision,
     });
     const operationKey = resolveOperationKey('op_resume_delete', fingerprint);
 
     try {
       const result = await deleteResumePdf({
         operationKey,
-        expectedRevision: profile.revision,
+        expectedRevision: draftBaseRevision,
       });
       onSaved({ profile: result.profile, account: result.account });
       failedOpRef.current = null;
@@ -772,7 +793,7 @@ function LoadedWizardStep({
       inFlightRef.current = false;
       setPending(false);
     }
-  }, [navigate, onSaved, profile.revision, resolveOperationKey]);
+  }, [navigate, onSaved, draftBaseRevision, resolveOperationKey]);
 
   const handleRetry = useCallback(() => {
     if (failedActionKind === 'submit') {
@@ -805,14 +826,53 @@ function LoadedWizardStep({
     submitCurrentFormDraft,
   ]);
 
-  const handleReloadAfterConflict = useCallback(() => {
-    failedOpRef.current = null;
-    setFailedActionKind(null);
-    setSaveError(null);
-    void onReload();
-  }, [onReload]);
+  const handleReloadAfterConflict = useCallback(async () => {
+    if (inFlightRef.current || reloadingLatest) {
+      return;
+    }
+    setReloadingLatest(true);
+    try {
+      const latest = await onReload();
+      if (latest === null) {
+        setSaveError(
+          new ProfileApiError({
+            code: 'STALE_REVISION',
+            status: 409,
+            message:
+              'Could not load the latest profile yet. Your draft is still here — try reloading again.',
+            retryable: false,
+          }),
+        );
+        return;
+      }
+
+      // Explicitly reconcile the draft fields and bound base revision to the latest server snapshot.
+      draftVersionRef.current += 1;
+      setFirstName(latest.profile.firstName);
+      setExperienceSummary(latest.profile.experienceSummary);
+      setDesiredRoles(latest.profile.desiredRoles);
+      setLocation(latest.profile.location);
+      setWorkplaceModes([...latest.profile.workplaceModes]);
+      setRelocation(latest.profile.relocation);
+      setMustHavesText(latest.profile.mustHaves.join('\n'));
+      setDraftBaseRevision(latest.profile.revision);
+      setDraftResume(latest.profile.resume);
+      setConfirmRemoveResume(false);
+      setPendingUploadFile(null);
+      setFieldErrors({});
+      failedOpRef.current = null;
+      setFailedActionKind(null);
+      setSaveError(null);
+    } finally {
+      setReloadingLatest(false);
+    }
+  }, [onReload, reloadingLatest]);
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    if (controlsLocked || inFlightRef.current) {
+      event.target.value = '';
+      return;
+    }
     const selected = event.target.files?.[0];
     event.target.value = '';
     if (selected === undefined) {
@@ -825,6 +885,9 @@ function LoadedWizardStep({
 
   const handleSubmit = (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (controlsLocked || inFlightRef.current) {
+      return;
+    }
     submitCurrentFormDraft();
   };
 
@@ -832,6 +895,9 @@ function LoadedWizardStep({
   const formId = `profile-step-form-${step}`;
 
   const toggleWorkplace = (value: WorkplaceMode) => {
+    if (controlsLocked || inFlightRef.current) {
+      return;
+    }
     markDraftEdited();
     setFieldErrors((prev) => {
       if (prev.workplaceModes === undefined) {
@@ -846,13 +912,14 @@ function LoadedWizardStep({
   };
 
   if (step === 'resume') {
-    const savedResume = profile.resume;
+    const savedResume = draftResume;
     const hasResume = savedResume !== null;
     return (
       <WizardShell
         step="resume"
         mode={mode}
         backTo={backTo}
+        lockNavigation={controlsLocked}
         footer={
           <>
             <input
@@ -861,6 +928,7 @@ function LoadedWizardStep({
               data-testid="resume-file-input"
               type="file"
               accept="application/pdf,.pdf"
+              disabled={controlsLocked}
               className="sr-only"
               onChange={handleFileChange}
             />
@@ -870,6 +938,7 @@ function LoadedWizardStep({
                   type="button"
                   variant="primary"
                   pending={pending}
+                  disabled={reloadingLatest}
                   onClick={executeKeepResumeAction}
                 >
                   Continue
@@ -877,7 +946,7 @@ function LoadedWizardStep({
                 <Button
                   type="button"
                   variant="outline"
-                  disabled={pending}
+                  disabled={controlsLocked}
                   onClick={() => {
                     fileInputRef.current?.click();
                   }}
@@ -891,6 +960,7 @@ function LoadedWizardStep({
                   type="button"
                   variant="primary"
                   pending={pending}
+                  disabled={reloadingLatest}
                   onClick={() => {
                     fileInputRef.current?.click();
                   }}
@@ -898,14 +968,21 @@ function LoadedWizardStep({
                   {hasResume ? 'Choose a different file' : 'Choose a file'}
                 </Button>
                 {mode === 'edit' && hasResume ? (
-                  <Button asChild variant="text">
-                    <Link to={PROFILE_PATHS.profile}>Keep this file</Link>
+                  <Button
+                    type="button"
+                    variant="text"
+                    disabled={controlsLocked}
+                    onClick={() => {
+                      void navigate({ to: PROFILE_PATHS.profile });
+                    }}
+                  >
+                    Keep this file
                   </Button>
                 ) : (
                   <Button
                     type="button"
                     variant="text"
-                    disabled={pending}
+                    disabled={controlsLocked}
                     onClick={() => {
                       if (mode === 'edit') {
                         void navigate({ to: PROFILE_PATHS.profile });
@@ -964,8 +1041,10 @@ function LoadedWizardStep({
           <SaveErrorBanner
             error={saveError}
             onRetry={handleRetry}
-            onReload={handleReloadAfterConflict}
-            pending={pending}
+            onReload={() => {
+              void handleReloadAfterConflict();
+            }}
+            pending={controlsLocked}
           />
         ) : null}
 
@@ -973,7 +1052,14 @@ function LoadedWizardStep({
           <Link
             to={PROFILE_PATHS.startExperience}
             search={mode === 'edit' ? { mode: 'edit' } : {}}
-            className="inline-flex min-h-[44px] items-center font-medium text-link underline underline-offset-2"
+            aria-disabled={controlsLocked || undefined}
+            tabIndex={controlsLocked ? -1 : undefined}
+            onClick={(event) => {
+              if (controlsLocked) {
+                event.preventDefault();
+              }
+            }}
+            className="inline-flex min-h-[44px] items-center font-medium text-link underline underline-offset-2 aria-disabled:pointer-events-none aria-disabled:opacity-50"
           >
             No résumé? Tell us about your work instead
           </Link>
@@ -993,6 +1079,7 @@ function LoadedWizardStep({
                   variant="destructive"
                   size="sm"
                   pending={pending}
+                  disabled={reloadingLatest}
                   onClick={() => {
                     void runDeleteResumeMutation();
                   }}
@@ -1003,7 +1090,7 @@ function LoadedWizardStep({
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={pending}
+                  disabled={controlsLocked}
                   onClick={() => {
                     setConfirmRemoveResume(false);
                   }}
@@ -1018,7 +1105,7 @@ function LoadedWizardStep({
                 type="button"
                 variant="destructive"
                 size="sm"
-                disabled={pending}
+                disabled={controlsLocked}
                 onClick={() => {
                   setConfirmRemoveResume(true);
                 }}
@@ -1039,7 +1126,7 @@ function LoadedWizardStep({
       <Button
         type="button"
         variant="text"
-        disabled={pending}
+        disabled={controlsLocked}
         onClick={executeSkipAction}
       >
         {mode === 'edit' ? 'Match my experience' : 'Skip for now'}
@@ -1048,7 +1135,7 @@ function LoadedWizardStep({
       <Button
         type="button"
         variant="text"
-        disabled={pending}
+        disabled={controlsLocked}
         onClick={executeSkipAction}
       >
         {mode === 'edit' ? 'I have no must-haves' : 'Skip for now'}
@@ -1060,9 +1147,16 @@ function LoadedWizardStep({
       step={step}
       mode={mode}
       backTo={backTo}
+      lockNavigation={controlsLocked}
       footer={
         <>
-          <Button type="submit" form={formId} variant="primary" pending={pending}>
+          <Button
+            type="submit"
+            form={formId}
+            variant="primary"
+            pending={pending}
+            disabled={reloadingLatest}
+          >
             {primaryLabel}
           </Button>
           {skipAction}
@@ -1087,6 +1181,7 @@ function LoadedWizardStep({
                 id="profile-first-name"
                 type="text"
                 autoComplete="given-name"
+                disabled={controlsLocked}
                 className={INPUT_CLASSES}
                 value={firstName}
                 aria-invalid={fieldErrors.firstName !== undefined || undefined}
@@ -1094,6 +1189,9 @@ function LoadedWizardStep({
                   fieldErrors.firstName !== undefined ? 'profile-first-name-error' : undefined
                 }
                 onChange={(event) => {
+                  if (controlsLocked || inFlightRef.current) {
+                    return;
+                  }
                   setFirstName(event.target.value);
                   markDraftEdited();
                   if (fieldErrors.firstName !== undefined) {
@@ -1130,6 +1228,7 @@ function LoadedWizardStep({
               </label>
               <textarea
                 id="profile-experience"
+                disabled={controlsLocked}
                 className={TEXTAREA_CLASSES}
                 value={experienceSummary}
                 aria-invalid={fieldErrors.experienceSummary !== undefined || undefined}
@@ -1139,6 +1238,9 @@ function LoadedWizardStep({
                     : 'profile-experience-help'
                 }
                 onChange={(event) => {
+                  if (controlsLocked || inFlightRef.current) {
+                    return;
+                  }
                   setExperienceSummary(event.target.value);
                   markDraftEdited();
                   if (fieldErrors.experienceSummary !== undefined) {
@@ -1177,11 +1279,15 @@ function LoadedWizardStep({
               <input
                 id="profile-roles"
                 type="text"
+                disabled={controlsLocked}
                 className={INPUT_CLASSES}
                 value={desiredRoles}
                 aria-invalid={fieldErrors.desiredRoles !== undefined || undefined}
                 aria-describedby="profile-roles-help"
                 onChange={(event) => {
+                  if (controlsLocked || inFlightRef.current) {
+                    return;
+                  }
                   setDesiredRoles(event.target.value);
                   markDraftEdited();
                   if (fieldErrors.desiredRoles !== undefined) {
@@ -1214,6 +1320,7 @@ function LoadedWizardStep({
                 id="profile-location"
                 type="text"
                 autoComplete="postal-code"
+                disabled={controlsLocked}
                 className={INPUT_CLASSES}
                 value={location}
                 aria-invalid={fieldErrors.location !== undefined || undefined}
@@ -1221,6 +1328,9 @@ function LoadedWizardStep({
                   fieldErrors.location !== undefined ? 'profile-location-error' : undefined
                 }
                 onChange={(event) => {
+                  if (controlsLocked || inFlightRef.current) {
+                    return;
+                  }
                   setLocation(event.target.value);
                   markDraftEdited();
                   if (fieldErrors.location !== undefined) {
@@ -1241,6 +1351,7 @@ function LoadedWizardStep({
                       type="checkbox"
                       name="workplace"
                       value={option}
+                      disabled={controlsLocked}
                       checked={workplaceModes.includes(option)}
                       onChange={() => {
                         toggleWorkplace(option);
@@ -1266,8 +1377,12 @@ function LoadedWizardStep({
                       type="radio"
                       name="relocation"
                       value={option}
+                      disabled={controlsLocked}
                       checked={relocation === option}
                       onChange={() => {
+                        if (controlsLocked || inFlightRef.current) {
+                          return;
+                        }
                         setRelocation(option);
                         markDraftEdited();
                         if (fieldErrors.relocation !== undefined) {
@@ -1308,11 +1423,15 @@ function LoadedWizardStep({
               </label>
               <textarea
                 id="profile-musts"
+                disabled={controlsLocked}
                 className={TEXTAREA_CLASSES}
                 value={mustHavesText}
                 aria-invalid={fieldErrors.mustHaves !== undefined || undefined}
                 aria-describedby="profile-musts-help"
                 onChange={(event) => {
+                  if (controlsLocked || inFlightRef.current) {
+                    return;
+                  }
                   setMustHavesText(event.target.value);
                   markDraftEdited();
                   if (fieldErrors.mustHaves !== undefined) {
@@ -1333,8 +1452,10 @@ function LoadedWizardStep({
           <SaveErrorBanner
             error={saveError}
             onRetry={handleRetry}
-            onReload={handleReloadAfterConflict}
-            pending={pending}
+            onReload={() => {
+              void handleReloadAfterConflict();
+            }}
+            pending={controlsLocked}
           />
         ) : null}
       </form>
