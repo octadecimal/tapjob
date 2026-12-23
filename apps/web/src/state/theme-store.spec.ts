@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  THEME_COLORS,
   THEME_STORAGE_KEY,
   applyThemeToDocument,
   getTheme,
@@ -29,12 +30,19 @@ function createMockStorage(initial: Record<string, string> = {}) {
 function createMockDocument(): ThemeDocumentTarget & {
   readonly attributes: Map<string, string>;
   readonly metaAttributes: Map<string, string>;
+  readonly themeColorAttributes: Map<string, string>;
 } {
   const attributes = new Map<string, string>();
   const metaAttributes = new Map<string, string>([['content', 'light']]);
+  const themeColorAttributes = new Map<string, string>([['content', THEME_COLORS.light]]);
   const metaEl = {
     setAttribute: vi.fn((name: string, value: string) => {
       metaAttributes.set(name, value);
+    }),
+  };
+  const themeColorEl = {
+    setAttribute: vi.fn((name: string, value: string) => {
+      themeColorAttributes.set(name, value);
     }),
   };
   return {
@@ -43,11 +51,18 @@ function createMockDocument(): ThemeDocumentTarget & {
         attributes.set(name, value);
       }),
     },
-    querySelector: vi.fn((selector: string) =>
-      selector === 'meta[name="color-scheme"]' ? metaEl : null,
-    ),
+    querySelector: vi.fn((selector: string) => {
+      if (selector === 'meta[name="color-scheme"]') {
+        return metaEl;
+      }
+      if (selector === 'meta[name="theme-color"]') {
+        return themeColorEl;
+      }
+      return null;
+    }),
     attributes,
     metaAttributes,
+    themeColorAttributes,
   };
 }
 
@@ -98,15 +113,17 @@ describe('theme-store', () => {
     expect(parseThemeMode({})).toBe('light');
   });
 
-  it('applies data-theme and meta color-scheme to document', () => {
+  it('applies data-theme, meta color-scheme, and meta theme-color to document', () => {
     const doc = createMockDocument();
     applyThemeToDocument('dark', doc);
     expect(doc.attributes.get('data-theme')).toBe('dark');
     expect(doc.metaAttributes.get('content')).toBe('dark');
+    expect(doc.themeColorAttributes.get('content')).toBe(THEME_COLORS.dark);
 
     applyThemeToDocument('light', doc);
     expect(doc.attributes.get('data-theme')).toBe('light');
     expect(doc.metaAttributes.get('content')).toBe('light');
+    expect(doc.themeColorAttributes.get('content')).toBe(THEME_COLORS.light);
   });
 
   it('defaults to light when storage is empty or throws, even in Node SSR', () => {
@@ -144,6 +161,7 @@ describe('theme-store', () => {
     expect(getTheme()).toBe('dark');
     expect(doc.attributes.get('data-theme')).toBe('dark');
     expect(doc.metaAttributes.get('content')).toBe('dark');
+    expect(doc.themeColorAttributes.get('content')).toBe(THEME_COLORS.dark);
 
     // Calling initializeTheme again should not add duplicate storage listeners
     initializeTheme();
@@ -157,23 +175,28 @@ describe('theme-store', () => {
     win.dispatchStorage(THEME_STORAGE_KEY, 'light');
     expect(getTheme()).toBe('light');
     expect(doc.attributes.get('data-theme')).toBe('light');
+    expect(doc.themeColorAttributes.get('content')).toBe(THEME_COLORS.light);
 
     // Storage event with key === null (localStorage.clear()) resets dark back to light
     setTheme('dark');
     expect(getTheme()).toBe('dark');
+    expect(doc.themeColorAttributes.get('content')).toBe(THEME_COLORS.dark);
     win.dispatchStorage(null, null);
     expect(getTheme()).toBe('light');
     expect(doc.attributes.get('data-theme')).toBe('light');
+    expect(doc.themeColorAttributes.get('content')).toBe(THEME_COLORS.light);
 
     // setTheme and toggleTheme persist and update document
     expect(toggleTheme()).toBe('dark');
     expect(getTheme()).toBe('dark');
     expect(storage.setItem).toHaveBeenCalledWith(THEME_STORAGE_KEY, 'dark');
     expect(doc.attributes.get('data-theme')).toBe('dark');
+    expect(doc.themeColorAttributes.get('content')).toBe(THEME_COLORS.dark);
 
     setTheme('light');
     expect(getTheme()).toBe('light');
     expect(storage.setItem).toHaveBeenCalledWith(THEME_STORAGE_KEY, 'light');
     expect(doc.attributes.get('data-theme')).toBe('light');
+    expect(doc.themeColorAttributes.get('content')).toBe(THEME_COLORS.light);
   });
 });

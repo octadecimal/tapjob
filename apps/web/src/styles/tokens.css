@@ -159,7 +159,7 @@
 .tapjob-page {
   max-width: 40rem;
   margin: 0 auto;
-  padding: 20px 16px calc(96px + env(safe-area-inset-bottom));
+  padding: calc(20px + env(safe-area-inset-top)) 16px calc(96px + env(safe-area-inset-bottom));
   display: grid;
   gap: 16px;
   align-content: start;
@@ -172,7 +172,7 @@
   display: flex;
   background-color: var(--card);
   border-top: 1px solid var(--border);
-  padding: 0 4px env(safe-area-inset-bottom);
+  padding: 0 calc(4px + env(safe-area-inset-right)) env(safe-area-inset-bottom) calc(4px + env(safe-area-inset-left));
 }
 
 .tapjob-nav-brand {

@@ -53,7 +53,7 @@ export function IdentityEntryShell({ children, footer }: IdentityEntryShellProps
         </div>
         {children}
       </div>
-      <footer className="sticky bottom-0 grid gap-1 bg-background pt-3 pb-4 lg:static lg:bg-transparent lg:px-4 lg:pt-3 lg:pb-5">
+      <footer className="sticky bottom-0 grid gap-1 bg-background pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] lg:static lg:bg-transparent lg:px-4 lg:pt-3 lg:pb-5">
         {footer}
       </footer>
     </div>

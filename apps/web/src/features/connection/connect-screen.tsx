@@ -503,7 +503,7 @@ function ConnectScreenContent() {
           ) : null}
         </div>
 
-        <footer className="sticky bottom-0 grid gap-1 border-t border-border bg-background pt-3 pb-4 lg:static lg:border-t-0 lg:bg-transparent lg:px-4 lg:pt-3 lg:pb-5">
+        <footer className="sticky bottom-0 grid gap-1 border-t border-border bg-background pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] lg:static lg:border-t-0 lg:bg-transparent lg:px-4 lg:pt-3 lg:pb-5">
           {status?.connected === true ? (
             <Button asChild variant="primary">
               <a
