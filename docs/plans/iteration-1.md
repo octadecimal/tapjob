@@ -110,32 +110,17 @@ results. Keep all connected services out of CI.
 
 ### Slice 1: Runnable foundation
 
-- **Status:** in progress
+- **Status:** merged in #4
 - **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
+Moved application packages, lockfile, contributor instructions, and GitHub Actions to pnpm 12 while keeping npm 11 for the pinned `npm run upshot -- plans check` workflow. Added strict TypeScript workspaces for `@tapjob/shared`, the NestJS API (`apps/api`) with same-origin `/api/health` and SQLite migrations/records, the React Vite + Tailwind + Radix + Hookstate + typed TanStack Router UI (`apps/web`) with foundational design tokens, and the Playwright production smoke suite (`e2e`).
 
-**Outcome** A clean checkout can run and test the client and API together
-with a disposable database (Decisions 22–24, 27).
+Rules:
 
-Move application installation, lockfile policy, contributor instructions and
-Actions together to pnpm at scaffold time. Keep npm 11 for the existing
-`npm run upshot -- plans check` interface, its single full-SHA root script
-pin and current PR checks. Start strict projects, shared identity types,
-style tokens, a typed TanStack Router root and a same-origin health check.
-
-Own the SQLite record module and its migrations. Assign a stable record ID
-on first save. Scope reads to the participant. Apply transitions through one
-transactional change path with event history, revision and replay protection.
-Slices 4, 7, 9 and 10 use this public interface. Only the record module
-writes its tables.
-
-**Verify** Commit the pnpm lockfile. Run a frozen install, type-aware lint,
-type checks, unit tests, build, plan validation and a same-origin smoke test
-locally and in Actions. Include the full browser suite in CI. Test fresh install,
-upgrade and rollback of both schema and version on failure for every migration.
-Race two updates and replay after restart. Verify one event and one revision
-change, rejection of stale or conflicting writes and isolation by owner.
+- Use pnpm 12 with a committed `pnpm-lock.yaml` for application packages and scripts while retaining npm 11 for `npm run upshot -- plans check` and its root full-SHA pin; run `pnpm build` before lint, typecheck, and test on a clean checkout.
+- Only the `records` module (`apps/api/src/records`) writes `application_records`, `application_record_events`, and `application_record_idempotency`; Slices 4, 7, 9, and 10 must use `RecordsService` / `RecordsPublicInterface` for all owner-scoped reads and transactional transitions. Only `lead_verified` and `lead_rechecked` may update checked posting facts, `lead_restored` returns dismissed records to `check_first`, and ISO timestamps normalize to UTC milliseconds before hashing and storage.
+- Every SQLite migration runs with its `schema_migrations` version insert inside one `BEGIN IMMEDIATE` transaction and is verified for fresh install, upgrade from the previous version, and rollback of both schema and version on failure. Set `TAPJOB_DB_PATH` explicitly outside automated tests so production boots never fall back silently to `:memory:`.
+- Production builds serve the React SPA and `/api/*` from the NestJS server on the same origin; browser code calls relative `/api/*` paths.
 
 ### Slice 2: Controlled posting and independent form
 

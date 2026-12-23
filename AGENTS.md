@@ -4,9 +4,10 @@
 
 - Start development work with `upshot:upshot-start` and follow the selected
   Upshot skill. The [planning index](docs/plans.md) is Tapjob's canonical Upshot
-  index and is intentionally empty until the first plan lands. Keep each plan
-  in `docs/plans/` and use the Upshot build workflow for authorized slices.
-- Use Node.js 24 and npm 11. The root `scripts.upshot` entry in
+  index. Keep each plan in `docs/plans/` and use the Upshot build workflow for
+  authorized slices.
+- Use Node.js 24, pnpm 12 for application packages and scripts, and npm 11 for
+  the existing Upshot CLI wrapper. The root `scripts.upshot` entry in
   [package.json](package.json) is the sole Upshot command pin and uses a full
   commit SHA. Run `npm run upshot -- plans check` before pushing, and use the
   same script with `plans status` or `plans ready` to inspect work.
@@ -57,15 +58,25 @@
   pending progress without changing control dimensions.
 - Use disposable databases and synthetic fixtures in tests and shared
   previews. Keep live data, local database files and credentials out of Git.
+  Set `TAPJOB_DB_PATH` explicitly when starting the API (a persistent SQLite
+  file path outside Git for durable runs, or an explicit disposable file path
+  or `:memory:` for ephemeral local previews); automatic `:memory:` fallback
+  is restricted to automated tests so production boots never silently lose
+  persistence.
 
 ## Verification
 
 - [CI](.github/workflows/ci.yml) checks plans on pull requests and pushes to
-  `master`. On pull requests it also checks whitespace and conflict markers
+  `master`, runs `pnpm install --frozen-lockfile`, the production build, lint,
+  type checks, unit and SQLite integration tests, and the full Playwright
+  browser suite against that production build with a disposable SQLite
+  database. On pull requests it also checks whitespace and conflict markers
   and validates titles and commit subjects.
-- When adding the app scaffold, commit the npm lockfile and wire `npm ci`,
-  lint, type checks, unit tests and the production build into CI. Run the
-  same fast checks locally before pushing implementation changes.
+- Keep `pnpm-lock.yaml` committed. Run `pnpm install --frozen-lockfile`,
+  `pnpm build`, `pnpm lint`, `pnpm typecheck`, `pnpm test`,
+  `npm run upshot -- plans check` and affected Playwright journeys locally
+  before pushing implementation changes (build first so `@tapjob/shared`
+  declarations in `dist/` exist on a clean checkout).
 - Test behavior at the level that exercises it. Cover rules with unit
   tests, persistence with SQLite integration tests, and key UI flows at
   phone and desktop widths with Playwright. Run affected journeys locally
