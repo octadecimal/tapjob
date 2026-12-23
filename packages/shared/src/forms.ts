@@ -70,6 +70,28 @@ export const FORM_PAUSE_REASONS = [
 export type FormPauseReason = (typeof FORM_PAUSE_REASONS)[number];
 export const formPauseReasonSchema = z.enum(FORM_PAUSE_REASONS);
 
+/** Pause reasons a web or MCP caller may supply directly (excludes system-only unresolved_unknown_outcome). */
+export const CALLER_FORM_PAUSE_REASONS = [
+  'missing_ordinary_answer',
+  'unexpected_question',
+  'unexpected_destination',
+  'posting_changed',
+  'posting_closed',
+  'profile_stale',
+  'answer_changed',
+  'pdf_unavailable',
+  'pdf_transfer_unverified',
+  'pdf_limit_exceeded',
+  'browser_unavailable',
+  'receiver_unavailable',
+  'unknown_outcome',
+  'verification_mismatch',
+  'forged_receipt',
+  'attempt_expired',
+] as const satisfies readonly FormPauseReason[];
+export type CallerFormPauseReason = (typeof CALLER_FORM_PAUSE_REASONS)[number];
+export const callerFormPauseReasonSchema = z.enum(CALLER_FORM_PAUSE_REASONS);
+
 export const FORM_PDF_TRANSFER_MODES = [
   'restricted_original_transfer',
   'manual_chat_attachment',
@@ -265,7 +287,7 @@ export type NormalizedStartFormAttemptInput = z.output<typeof startFormAttemptIn
 
 export const pauseFormAttemptInputSchema = z
   .object({
-    reason: formPauseReasonSchema,
+    reason: callerFormPauseReasonSchema,
     message: z.string().trim().min(1).max(500).optional(),
     operationKey: operationKeySchema,
     questionPrompt: z.string().trim().min(1).max(280).optional(),

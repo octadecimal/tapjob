@@ -67,7 +67,7 @@ function pauseHeadline(reason: FormPauseReason | null): string {
     case 'unknown_outcome':
       return 'Paused — outcome unknown until inspected';
     case 'unresolved_unknown_outcome':
-      return 'Outcome unresolved after receiver reset';
+      return 'Outcome unresolved — Duplicate completion blocked';
     case 'verification_mismatch':
       return 'Paused — received form did not match';
     case 'forged_receipt':
@@ -1079,10 +1079,9 @@ export function FormReviewPage({
                     Outcome could not be verified — duplicate completion blocked
                   </p>
                   <p className="tapjob-supporting">
-                    Tapjob recorded your approval intent before the controlled receiver lost its
-                    in-memory attempt state. Because neither completion nor non-completion can be
-                    confirmed, Tapjob does not claim success or failure and keeps this attempt
-                    closed to further completion.
+                    Because this attempt’s final outcome cannot be verified safely, Tapjob does not
+                    claim a completed simulation or fabricate approval and keeps this attempt closed
+                    to further completion. Use the links below to navigate safely.
                   </p>
                 </Inset>
                 <div className="flex flex-wrap gap-2">

@@ -1,8 +1,8 @@
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
 import {
+  callerFormPauseReasonSchema,
   formAttemptIdSchema,
   formOrdinaryFieldNameSchema,
-  formPauseReasonSchema,
   openingsFilterValueSchema,
   operationKeySchema,
   recordIdSchema,
@@ -686,12 +686,12 @@ export class FormsMcpRegistrar implements OnModuleInit {
         name: 'tapjob_pause_form_attempt',
         title: 'Pause Controlled Form Attempt',
         description:
-          'Pauses an active form attempt in Needs You when the browser, PDF attachment, or receiver is unavailable, an unexpected question appears, or the submission outcome is unknown.',
+          'Pauses an active form attempt in Needs You when the browser, PDF attachment, or receiver is unavailable, an unexpected question appears, or pre-approval browser submission/receipt outcome is uncertain (unknown_outcome, which Tapjob inspects against the controlled receiver for safe recovery; system-only unresolved_unknown_outcome cannot be requested directly).',
         requiredScopes: formWriteScopes,
         requireCurrentGuidanceRead: true,
         inputShape: {
           attemptId: formAttemptIdSchema,
-          reason: formPauseReasonSchema,
+          reason: callerFormPauseReasonSchema,
           message: z.string().trim().min(1).max(500).optional(),
           operationKey: operationKeySchema,
           questionPrompt: z.string().trim().min(1).max(280).optional(),

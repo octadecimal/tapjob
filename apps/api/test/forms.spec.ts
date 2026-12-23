@@ -3888,7 +3888,7 @@ describe('Tapjob Slice 9: Controlled form attempt, MCP handoff, PDF release, and
     expect(caseyIntentStillNew.pause_reason).toBe('unknown_outcome');
     expect(caseyIntentStillNew.completion_intent_op_key).toBe('op_casey_intent_2');
 
-    // --- 3. Fail closed when an unknown_outcome has NO usable completionIntent ---
+    // --- 3. Pre-approval unknown_outcome (no durable completionIntent): MCP validation, safe recovery, and fail-closed on unexpected receiver completion ---
     const blair = await createParticipantViaInvite(stack.app, stack.origin, stack.operator, {
       googleSub: 'fake-sub-blair-nointent',
       email: 'blair.nointent@example.com',
@@ -3923,34 +3923,131 @@ describe('Tapjob Slice 9: Controlled form attempt, MCP handoff, PDF release, and
         .expect(201)
     ).body as { attempt: FormAttemptView };
 
-    // Explicitly pause with unknown_outcome (no completionIntent exists).
+    // Both web and MCP MUST reject caller-supplied system-only reason 'unresolved_unknown_outcome'!
+    await blair.agent
+      .post(`/api/forms/attempts/${blairStart.attempt.attemptId}/pause`)
+      .set(blairHeaders)
+      .send({
+        reason: 'unresolved_unknown_outcome',
+        operationKey: 'op_blair_reject_sys_reason_web',
+      })
+      .expect(400);
+
+    const { accessToken: blairMcpToken } = await mintMcpAccessToken({
+      app: stack.app,
+      origin: stack.origin,
+      session: blair,
+      scope: 'tapjob:guidance:read tapjob:account:read tapjob:records:write tapjob:forms:prepare',
+    });
+    const blairMcp = await createConnectedMcpClient(`${stack.origin}/mcp`, blairMcpToken);
+    cleanups.push(() => blairMcp.close());
+    await blairMcp.callTool({ name: 'tapjob_get_guidance', arguments: {} });
+
+    const mcpRejectSysReason = z
+      .object({
+        isError: z.literal(true),
+        content: z.array(toolTextContentSchema),
+      })
+      .parse(
+        await blairMcp.callTool({
+          name: 'tapjob_pause_form_attempt',
+          arguments: {
+            attemptId: blairStart.attempt.attemptId,
+            reason: 'unresolved_unknown_outcome',
+            operationKey: 'op_blair_reject_sys_reason_mcp',
+          },
+        }),
+      );
+    expect(mcpRejectSysReason.content[0]?.text).toMatch(/Invalid option.*reason|-32602/i);
+
+    // 3a. Pre-approval unknown_outcome via MCP when receiver is still PENDING -> Inspect recovers safely to awaiting_submission!
+    const mcpPausePending = parseToolResult(
+      await blairMcp.callTool({
+        name: 'tapjob_pause_form_attempt',
+        arguments: {
+          attemptId: blairStart.attempt.attemptId,
+          reason: 'unknown_outcome',
+          operationKey: 'op_blair_pause_pre_approval_pending',
+        },
+      }),
+    );
+    expect(mcpPausePending.isError, JSON.stringify(mcpPausePending.body)).toBe(false);
+
+    const blairRecoveredPending = (
+      await blair.agent.get(`/api/forms/records/${blairPrep.recordId}`).expect(200)
+    ).body as RecordFormStatusResponse;
+    expect(blairRecoveredPending.attempt?.status).toBe('awaiting_submission');
+    expect(blairRecoveredPending.recordStatus).toBe('filling');
+
+    // 3b. Submit form to receiver, then pause with pre-approval unknown_outcome -> Inspect recovers safely for receipt verification!
+    const blairSub = await submitMultipartToReceiver({
+      publicUrl: stack.receiver.publicUrl,
+      postingId: 'northgate-receiving-clerk',
+      attemptRef: blairStart.attempt.attemptRef ?? '',
+      fields: {
+        fullName: 'Blair NoIntent',
+        email: 'blair.nointent@example.com',
+        phone: '(509) 555-0183',
+        location: 'Spokane, WA',
+        workAuthorization: 'Yes',
+        saturdayAvailability: 'Yes',
+      },
+      pdfBytes: SYNTHETIC_RESUME_PDF_BYTES,
+      pdfFilename: SYNTHETIC_RESUME_FILENAME,
+    });
+    expect(blairSub.status).toBe(201);
+
+    const mcpPauseSubmitted = parseToolResult(
+      await blairMcp.callTool({
+        name: 'tapjob_pause_form_attempt',
+        arguments: {
+          attemptId: blairStart.attempt.attemptId,
+          reason: 'unknown_outcome',
+          operationKey: 'op_blair_pause_pre_approval_submitted',
+        },
+      }),
+    );
+    expect(mcpPauseSubmitted.isError).toBe(false);
+
+    const blairRecoveredSubmitted = (
+      await blair.agent.get(`/api/forms/records/${blairPrep.recordId}`).expect(200)
+    ).body as RecordFormStatusResponse;
+    expect(blairRecoveredSubmitted.attempt?.status).toBe('awaiting_submission');
+    expect(blairRecoveredSubmitted.recordStatus).toBe('filling');
+
+    // 3c. Unexpected receiver ATTEMPT_COMPLETED WITHOUT local web approval -> fail closed as unresolved, NEVER fabricate consent!
     await blair.agent
       .post(`/api/forms/attempts/${blairStart.attempt.attemptId}/pause`)
       .set(blairHeaders)
       .send({
         reason: 'unknown_outcome',
-        operationKey: 'op_blair_pause_unknown',
+        operationKey: 'op_blair_pause_before_unexpected_complete',
       })
       .expect(200);
 
-    // Inspect MUST fail closed to unresolved_unknown_outcome without inferring non-completion!
-    const blairInspect = (
+    stack.receiver.store.completeAttempt(blairStart.attempt.attemptRef ?? '', {
+      receiptId: blairSub.receiptId,
+    });
+
+    const blairUnexpectedComplete = (
       await blair.agent.get(`/api/forms/records/${blairPrep.recordId}`).expect(200)
     ).body as RecordFormStatusResponse;
-    expect(blairInspect.attempt?.status).toBe('paused');
-    expect(blairInspect.attempt?.pauseReason).toBe('unresolved_unknown_outcome');
-    expect(blairInspect.attempt?.canCompleteSimulation).toBe(false);
-    expect(blairInspect.attempt?.canRestart).toBe(false);
-    expect(blairInspect.attempt?.canCancel).toBe(false);
-    expect(blairInspect.attempt?.canResume).toBe(false);
-    expect(blairInspect.recordStatus).toBe('needs_you');
+    expect(blairUnexpectedComplete.attempt?.status).toBe('paused');
+    expect(blairUnexpectedComplete.attempt?.pauseReason).toBe('unresolved_unknown_outcome');
+    expect(blairUnexpectedComplete.attempt?.pauseMessage).toMatch(/no recorded web approval/i);
+    expect(blairUnexpectedComplete.attempt?.canCompleteSimulation).toBe(false);
+    expect(blairUnexpectedComplete.attempt?.canRestart).toBe(false);
+    expect(blairUnexpectedComplete.attempt?.canCancel).toBe(false);
+    expect(blairUnexpectedComplete.attempt?.canResume).toBe(false);
+    expect(blairUnexpectedComplete.recordStatus).toBe('needs_you');
+    expect(blairUnexpectedComplete.isSimulated).toBe(false);
 
     // Restart and Needs You mutations remain blocked while safe navigation stays available.
     await blair.agent
       .post(`/api/forms/attempts/${blairStart.attempt.attemptId}/restart`)
       .set(blairHeaders)
       .send({
-        expectedRecordRevision: blairInspect.recordRevision,
+        expectedRecordRevision: blairUnexpectedComplete.recordRevision,
         operationKey: 'op_blair_restart_blocked',
       })
       .expect(409);
@@ -3958,8 +4055,62 @@ describe('Tapjob Slice 9: Controlled form attempt, MCP handoff, PDF release, and
     const blairOverview = (await blair.agent.get('/api/dashboard').expect(200))
       .body as DashboardOverviewResponse;
     const blairNy = blairOverview.needsYou.find((item) => item.recordId === blairPrep.recordId);
+    expect(blairNy?.detail).toMatch(/no recorded web approval/i);
     expect(blairNy?.canMarkReady).toBe(false);
     expect(blairNy?.canReturnToOpenings).toBe(false);
     expect(blairNy?.canRestartForm).toBe(false);
+
+    // 3d. Pre-approval unknown_outcome when receiver terminally CANCELLED -> resolves cleanly without permanent lock (canRestart: true)!
+    const jordan = await createParticipantViaInvite(stack.app, stack.origin, stack.operator, {
+      googleSub: 'fake-sub-jordan-preapproval-cancel',
+      email: 'jordan.cancel@example.com',
+      displayName: 'Jordan Cancel',
+    });
+    await completeParticipantProfile(jordan, stack.origin, {
+      firstName: 'Jordan',
+      uploadResumeBytes: SYNTHETIC_RESUME_PDF_BYTES,
+    });
+    const jordanPrep = await prepareReviewedNorthgateOpening({
+      app: stack.app,
+      origin: stack.origin,
+      session: jordan,
+    });
+    const jordanHeaders = {
+      origin: stack.origin,
+      [CSRF_HEADER_NAME]: jordan.csrfToken,
+      [REQUESTED_WITH_HEADER_NAME]: 'fetch',
+    };
+    const jordanStart = (
+      await jordan.agent
+        .post(`/api/forms/records/${jordanPrep.recordId}/start`)
+        .set(jordanHeaders)
+        .send({
+          snapshotId: jordanPrep.snapshotId,
+          snapshotVersion: jordanPrep.snapshotVersion,
+          operationKey: 'op_jordan_start',
+          phone: '(509) 555-0184',
+          workAuthorization: 'Yes',
+          saturdayAvailability: 'Yes',
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+
+    await jordan.agent
+      .post(`/api/forms/attempts/${jordanStart.attempt.attemptId}/pause`)
+      .set(jordanHeaders)
+      .send({
+        reason: 'unknown_outcome',
+        operationKey: 'op_jordan_pause_unknown',
+      })
+      .expect(200);
+
+    stack.receiver.store.cancelAttempt(jordanStart.attempt.attemptRef ?? '');
+
+    const jordanInspect = (
+      await jordan.agent.get(`/api/forms/records/${jordanPrep.recordId}`).expect(200)
+    ).body as RecordFormStatusResponse;
+    expect(jordanInspect.attempt?.status).toBe('cancelled');
+    expect(jordanInspect.attempt?.canRestart).toBe(true);
+    expect(jordanInspect.attempt?.canCompleteSimulation).toBe(false);
   });
 });
