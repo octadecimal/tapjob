@@ -8,6 +8,7 @@ import {
 import { DatabaseModule } from './database/index.js';
 import { HealthModule } from './health/index.js';
 import { IdentityModule, type IdentityModuleOptions } from './identity/index.js';
+import { McpModule, type McpModuleOptions } from './mcp/index.js';
 import { OpeningsModule } from './openings/index.js';
 import { ProfileModule } from './profile/index.js';
 import { RecordsModule } from './records/index.js';
@@ -17,6 +18,7 @@ export interface AppModuleOptions {
   readonly identity?: IdentityModuleOptions;
   readonly syntheticFixture?: SyntheticFixtureOptions;
   readonly answerHandler?: NeedsYouAnswerHandler | null;
+  readonly mcp?: McpModuleOptions;
 }
 
 @Module({})
@@ -43,6 +45,7 @@ export class AppModule {
         }),
         ProfileModule,
         OpeningsModule,
+        McpModule.forRoot(options?.mcp),
       ],
     };
   }

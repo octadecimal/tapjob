@@ -72,6 +72,7 @@ const ALLOWED_INTERNAL_PREFIXES = [
   '/',
   '/admin',
   '/answers',
+  '/connect',
   '/needs-you',
   '/applications',
   '/openings',

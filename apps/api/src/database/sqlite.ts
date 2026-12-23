@@ -417,6 +417,123 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
       `);
     },
   },
+  {
+    version: 7,
+    name: '007_mcp_private_connection',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE mcp_oauth_clients (
+          auth_provider TEXT NOT NULL CHECK (auth_provider IN ('google', 'fake')),
+          client_id TEXT NOT NULL,
+          client_name TEXT NOT NULL,
+          client_secret_hash TEXT,
+          redirect_uris_json TEXT NOT NULL,
+          allowed_scopes_json TEXT NOT NULL,
+          allow_loopback_any_port INTEGER NOT NULL DEFAULT 0 CHECK (allow_loopback_any_port IN (0, 1)),
+          is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (auth_provider, client_id)
+        );
+
+        CREATE TABLE mcp_consent_requests (
+          resume_hash TEXT PRIMARY KEY,
+          auth_provider TEXT NOT NULL CHECK (auth_provider IN ('google', 'fake')),
+          client_id TEXT NOT NULL,
+          redirect_uri TEXT NOT NULL,
+          state TEXT,
+          code_challenge TEXT NOT NULL,
+          code_challenge_method TEXT NOT NULL CHECK (code_challenge_method = 'S256'),
+          scopes_json TEXT NOT NULL,
+          resource TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          consumed_at TEXT,
+          decision TEXT CHECK (decision IN ('allow', 'deny')),
+          participant_id TEXT,
+          FOREIGN KEY (auth_provider, client_id) REFERENCES mcp_oauth_clients(auth_provider, client_id) ON DELETE RESTRICT,
+          FOREIGN KEY (participant_id) REFERENCES accounts(participant_id) ON DELETE RESTRICT
+        );
+
+        CREATE TABLE mcp_grants (
+          id TEXT PRIMARY KEY,
+          auth_provider TEXT NOT NULL CHECK (auth_provider IN ('google', 'fake')),
+          participant_id TEXT NOT NULL,
+          client_id TEXT NOT NULL,
+          resource TEXT NOT NULL,
+          scopes_json TEXT NOT NULL,
+          access_token_hash TEXT NOT NULL UNIQUE,
+          access_expires_at TEXT NOT NULL,
+          refresh_token_hash TEXT UNIQUE,
+          refresh_expires_at TEXT,
+          guidance_read_version INTEGER,
+          last_used_at TEXT,
+          last_readback_at TEXT,
+          created_at TEXT NOT NULL,
+          revoked_at TEXT,
+          revocation_reason TEXT,
+          FOREIGN KEY (participant_id) REFERENCES accounts(participant_id) ON DELETE RESTRICT,
+          FOREIGN KEY (auth_provider, client_id) REFERENCES mcp_oauth_clients(auth_provider, client_id) ON DELETE RESTRICT
+        );
+
+        CREATE TABLE mcp_authorization_codes (
+          code_hash TEXT PRIMARY KEY,
+          auth_provider TEXT NOT NULL CHECK (auth_provider IN ('google', 'fake')),
+          client_id TEXT NOT NULL,
+          participant_id TEXT NOT NULL,
+          redirect_uri TEXT NOT NULL,
+          code_challenge TEXT NOT NULL,
+          code_challenge_method TEXT NOT NULL CHECK (code_challenge_method = 'S256'),
+          scopes_json TEXT NOT NULL,
+          resource TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          consumed_at TEXT,
+          issued_grant_id TEXT,
+          FOREIGN KEY (auth_provider, client_id) REFERENCES mcp_oauth_clients(auth_provider, client_id) ON DELETE RESTRICT,
+          FOREIGN KEY (participant_id) REFERENCES accounts(participant_id) ON DELETE RESTRICT,
+          FOREIGN KEY (issued_grant_id) REFERENCES mcp_grants(id) ON DELETE RESTRICT
+        );
+
+        CREATE TABLE mcp_consumed_refresh_tokens (
+          token_hash TEXT PRIMARY KEY,
+          grant_id TEXT NOT NULL,
+          auth_provider TEXT NOT NULL CHECK (auth_provider IN ('google', 'fake')),
+          consumed_at TEXT NOT NULL,
+          FOREIGN KEY (grant_id) REFERENCES mcp_grants(id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE mcp_connection_preferences (
+          participant_id TEXT PRIMARY KEY,
+          auth_provider TEXT NOT NULL CHECK (auth_provider IN ('google', 'fake')),
+          skipped_at TEXT,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY (participant_id) REFERENCES accounts(participant_id) ON DELETE RESTRICT
+        );
+
+        CREATE TABLE mcp_runtime_guidance (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          version INTEGER NOT NULL CHECK (version >= 1),
+          code_revision INTEGER NOT NULL DEFAULT 1 CHECK (code_revision >= 1),
+          source_kind TEXT NOT NULL DEFAULT 'code_default' CHECK (source_kind IN ('code_default', 'runtime_override')),
+          summary TEXT NOT NULL,
+          instructions_json TEXT NOT NULL,
+          outage_guidance TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          updated_by_participant_id TEXT
+        );
+
+        CREATE INDEX idx_mcp_grants_participant
+          ON mcp_grants(auth_provider, participant_id, revoked_at, created_at DESC);
+
+        CREATE INDEX idx_mcp_consent_requests_expires
+          ON mcp_consent_requests(expires_at);
+
+        CREATE INDEX idx_mcp_authorization_codes_expires
+          ON mcp_authorization_codes(expires_at);
+      `);
+    },
+  },
 ] as const;
 
 function validateMigrationDefinitions(migrations: readonly SqliteMigration[]): void {

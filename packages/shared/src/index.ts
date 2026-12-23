@@ -6,3 +6,4 @@ export * from './dashboard.js';
 export * from './profile.js';
 export * from './answers.js';
 export * from './openings.js';
+export * from './mcp.js';
