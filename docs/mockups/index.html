@@ -19,8 +19,9 @@ p { margin: 0; }
 .wrap { display: grid; grid-template-columns: 19rem minmax(0, 1fr); min-height: 100vh; }
 aside { padding: 20px 16px; border-right: 1px solid var(--line); background: var(--panel); }
 aside p { color: var(--dim); font-size: .8125rem; margin-top: 6px; }
+aside p a { display: inline-flex; align-items: center; min-height: 44px; }
 ul { list-style: none; margin: 0; padding: 0; }
-li a { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; padding: 6px 10px; border-radius: 8px; color: inherit; text-decoration: none; }
+li a { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; padding: 6px 10px; border-radius: 8px; color: inherit; text-decoration: none; }
 li a:hover, li a[aria-current="true"] { background: var(--bg); }
 li a[aria-current="true"] { font-weight: 600; }
 .tag { font-size: .6875rem; font-weight: 600; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
@@ -70,11 +71,12 @@ main { padding: 16px 24px 32px; display: grid; gap: 14px; align-content: start; 
 <script>
 (() => {
 const GROUPS = [
-  ['Getting Started', [['invite', 'Invitation'], ['start/name', 'Name and email'], ['start/resume', 'Résumé (optional)'], ['start/experience', 'Experience without a résumé'], ['start/roles', 'Jobs that fit'], ['start/location', 'Where you can work'], ['start/musts', 'Must-haves (optional)'], ['start/connect', 'Connect ChatGPT'], ['chat/setup', 'Connecting'], ['start/done', 'All set']]],
+  ['Getting Started', [['invite', 'Invitation and sign-in'], ['signin', 'Signing in again'], ['start/name', 'Your name'], ['start/resume', 'Résumé (optional)'], ['start/experience', 'Experience without a résumé'], ['start/roles', 'Jobs that fit'], ['start/location', 'Where you can work'], ['start/musts', 'Must-haves (optional)'], ['start/connect', 'Connect ChatGPT'], ['chat/setup', 'Connecting'], ['start/done', 'All set']]],
+  ['Home', [['home', 'Dashboard']]],
   ['Finding Jobs', [['openings', 'Openings'], ['job/larkspur', 'Job details, ready'], ['job/pine', 'Job details, check first'], ['dismissed', 'Dismissed'], ['chat/search', 'Searching']]],
   ['Applying', [['apply/pick', 'Choose jobs'], ['apply/how', 'How to apply'], ['apply/handoff', 'Continue in ChatGPT'], ['chat/apply', 'Review and send'], ['attention', 'Needs You']]],
   ['Keeping Track', [['applications', 'Your Applications'], ['application/greenleaf', 'Application details'], ['chat/email', 'Checking email']]],
-  ['Answers and Profile', [['answers', 'Saved Answers'], ['answer/start', 'Edit answer, Ask each time'], ['profile', 'Profile'], ['email', 'Help with employer email']]]
+  ['Answers and Profile', [['answers', 'Saved Answers'], ['answer/start', 'Edit answer, Ask each time'], ['profile', 'Profile'], ['email', 'Help with employer email'], ['notify', 'Notifications']]]
 ];
 const frame = document.getElementById('frame'), device = document.getElementById('device'), scaler = document.getElementById('scaler');
 const wide = () => matchMedia('(min-width: 861px)').matches;
@@ -91,7 +93,7 @@ let theme = 'auto';
 const fit = () => { if (device.classList.contains('desktop')) { const s = Math.min(1, scaler.clientWidth / 1282); device.style.transform = `scale(${s})`; scaler.style.height = 802 * s + 'px'; device.style.margin = '0'; } else { device.style.transform = ''; scaler.style.height = ''; device.style.margin = '0 auto'; } };
 document.querySelectorAll('[data-size]').forEach(b => b.addEventListener('click', () => { device.className = 'device ' + b.dataset.size; document.querySelectorAll('[data-size]').forEach(x => x.setAttribute('aria-pressed', x === b)); fit(); }));
 document.querySelectorAll('[data-theme]').forEach(b => b.addEventListener('click', () => { theme = b.dataset.theme; document.querySelectorAll('[data-theme]').forEach(x => x.setAttribute('aria-pressed', x === b)); frame.contentWindow.postMessage({ type: 'tapjob-theme', theme }, '*'); }));
-document.getElementById('reset').addEventListener('click', () => { frame.src = 'app.html#invite'; frame.contentWindow.location.reload(); });
+document.getElementById('reset').addEventListener('click', () => { frame.src = 'app.html?r=' + Date.now() + '#invite'; mark('invite', 'tapjob'); });
 addEventListener('resize', fit);
 mark('invite', 'tapjob');
 })();

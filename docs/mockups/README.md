@@ -20,15 +20,18 @@ folder with any static file server.
 
 ## What they cover
 
-- Invitation and one-screen-at-a-time setup, with an optional résumé and
-  optional must-haves
+- Invitation, Google sign-in and one-screen-at-a-time setup, with an optional
+  résumé and optional must-haves
+- Home, the dashboard a person lands on: what needs them, progress and recent
+  activity
 - Openings, job details and dismissing a job
 - Choosing jobs, choosing how to apply, and continuing in ChatGPT
 - Needs You, for applications that are paused
 - Your Applications and what happened to each one, including updates ChatGPT
   finds in the person's email
 - Saved Answers, with the optional Ask each time switch
-- Profile, with how much help the person wants with employer email
+- Profile, with notification choices and how much help the person wants with
+  employer email
 
 Screens marked ChatGPT are plain illustrations of steps that happen in the
 ChatGPT app. They are not Tapjob screens and do not copy its design.

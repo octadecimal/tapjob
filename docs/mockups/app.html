@@ -94,7 +94,7 @@ svg.i .f { fill: currentColor; stroke: none; }
 /* Chips */
 .chip {
   display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 999px;
-  background: var(--muted); font-size: .75rem; line-height: 1.2; font-weight: 600; white-space: nowrap;
+  background: var(--background); border: 1px solid var(--border); font-size: .75rem; line-height: 1.2; font-weight: 600; white-space: nowrap;
 }
 .chip svg.i { width: .875rem; height: .875rem; stroke-width: 2.6; }
 .chip.ok { color: var(--success); }
@@ -108,6 +108,7 @@ svg.i .f { fill: currentColor; stroke: none; }
   display: flex; align-items: center; gap: 12px; padding: 14px 16px; min-height: 44px;
   color: inherit; text-decoration: none;
 }
+.row:focus-visible, .opt.row-opt:has(input:focus-visible) { outline-offset: -3px; }
 .row-main { display: grid; gap: 2px; flex: 1; min-width: 0; }
 .row-title { font-weight: 600; line-height: 1.35; }
 .row-status { margin-top: 6px; }
@@ -144,6 +145,15 @@ svg.i .f { fill: currentColor; stroke: none; }
 /* Needs-you banner */
 .banner { display: flex; gap: 12px; align-items: center; text-decoration: none; color: inherit; }
 .banner .ico { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 999px; background: var(--muted); color: var(--warning); flex: none; }
+.links { display: flex; flex-wrap: wrap; column-gap: 24px; margin: -8px 0; }
+.msg-a a { display: inline-flex; align-items: center; min-height: 44px; }
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.stat { display: grid; gap: 2px; text-decoration: none; color: inherit; min-height: 44px; }
+.stat:hover { background: var(--muted); }
+.stat-n { font-size: 1.5rem; line-height: 1.2; font-weight: 700; }
+.ico-s { color: var(--warning); display: grid; }
+.banner .ico.ok { color: var(--success); }
+.home-grid { display: grid; gap: 16px; }
 .tap { display: inline-flex; align-items: center; min-height: 44px; overflow-wrap: anywhere; }
 .where { display: inline-flex; align-items: center; gap: 6px; font-size: .75rem; font-weight: 600; color: var(--muted-foreground); }
 .where svg.i { width: .95rem; height: .95rem; }
@@ -279,13 +289,13 @@ details summary { cursor: pointer; font-weight: 600; min-height: 44px; display: 
 }
 @media (min-width: 1200px) {
   .page.wide { max-width: 72rem; }
+  .home-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; align-items: start; }
   .split { display: grid; grid-template-columns: minmax(20rem, 26rem) minmax(0, 1fr); gap: 32px; align-items: start; }
   .split .pane-list, .split.has-detail .pane-list { display: grid; }
   .split .pane-detail { display: grid; position: sticky; top: 32px; }
   .split .backlink { display: none; }
   .row[aria-current="true"] { background: var(--muted); }
   .split .pane-list .btn.primary { background: transparent; border-color: var(--border-strong); color: var(--foreground); }
-  .row[aria-current="true"] .chip { background: var(--card); }
 }
 </style>
 </head>
@@ -301,6 +311,7 @@ const P = {
     briefcase: '<rect x="3" y="7" width="18" height="13" rx="3"/><path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7"/>',
     apps: '<rect x="5" y="4" width="14" height="17" rx="3"/><path d="M9 9h6M9 13h6M9 17h3"/>',
     answers: '<path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-4 3.5V17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/>',
+    home: '<path d="M4 11l8-7 8 7v8a2 2 0 0 1-2 2h-3v-6h-6v6H6a2 2 0 0 1-2-2z"/>',
     person: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/>',
     check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
     checkCircle: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.8 2.8L16 9.5"/>',
@@ -344,24 +355,26 @@ const JOBS = {
     why: 'Grocery cashier work, close to home.',
     fit: [[0, 'Pay', 'The posting doesn’t list pay. You asked for at least $19 an hour.'], [1, 'No overnight shifts', 'Open 7 AM to 9 PM.'], [1, 'No Sundays', 'You can choose your days.']] }
 };
-const DISMISSED0 = { depot: { t: 'Overnight Stocker', e: 'Hollis Home Depot Annex', why: 'You dismissed it Dec 20' } };
+JOBS.depot = { t: 'Courtesy Clerk', e: 'Hollis Foods', pay: '$19 an hour', loc: 'Spokane, WA', sched: 'Part-time, days', status: 'ready', site: 'hollisfoods.example/jobs', checked: 'Dec 20, 8:40 AM',
+  why: 'Grocery work close to home.',
+  fit: [[1, 'Pay', '$19 an hour. You asked for at least $19.'], [1, 'No overnight shifts', 'Day shifts only.'], [1, 'No Sundays', 'You choose your days.']] };
 const APPS = {
   kettle: { t: 'Warehouse Associate', e: 'Kettle River Beverage', status: 'needs', line: 'Paused. The form asks a question we don’t have your answer to.', checked: 'today, 9:12 AM',
     timeline: [['briefcase', 'Saved to Openings', 'Dec 19'], ['pencil', 'ChatGPT started the form', 'Dec 21'], ['alert', 'Paused for your answer: “Can you lift 50 pounds repeatedly?”', 'Dec 21']] },
   riverbend: { t: 'Grocery Clerk', e: 'Riverbend Community Co-op', status: 'needs', line: 'Their site needs you to sign in before the form can be finished.', checked: 'today, 9:12 AM',
     timeline: [['briefcase', 'Saved to Openings', 'Dec 18'], ['pencil', 'ChatGPT started the form', 'Dec 21'], ['alert', 'Paused. Their site asks you to sign in', 'Dec 21']] },
   millstreet: { t: 'Bakery Counter Associate', e: 'Mill Street Bakery', status: 'needs', line: 'Sent Dec 21, but no confirmation has shown up yet.', checked: 'today, 9:12 AM',
-    timeline: [['briefcase', 'Saved to Openings', 'Dec 17'], ['target', 'You approved it in ChatGPT', 'Dec 21, 4:02 PM'], ['clock', 'Form sent. No confirmation page or email found yet', 'Dec 21']] },
+    timeline: [['briefcase', 'Saved to Openings', 'Dec 17'], ['check', 'You approved it in ChatGPT', 'Dec 21, 4:02 PM'], ['clock', 'Form sent. No confirmation page or email found yet', 'Dec 21']] },
   greenleaf: { t: 'Produce Associate', e: 'Greenleaf Grocers', status: 'interview', line: 'Interview Tuesday, Dec 29 at 10:00 AM. They asked you to confirm.', checked: 'today, 9:12 AM',
-    timeline: [['briefcase', 'Saved to Openings', 'Dec 12'], ['target', 'You approved it in ChatGPT', 'Dec 14, 11:20 AM'], ['mail', 'ChatGPT found their confirmation email', 'Dec 14'], ['mail', 'ChatGPT found an interview invitation: Tuesday, Dec 29 at 10:00 AM', 'Dec 21'], ['pencil', 'ChatGPT drafted a reply for you to review', 'Today, 9:12 AM']] },
+    timeline: [['briefcase', 'Saved to Openings', 'Dec 12'], ['check', 'You approved it in ChatGPT', 'Dec 14, 11:20 AM'], ['mail', 'ChatGPT found their confirmation email', 'Dec 14'], ['mail', 'ChatGPT found an interview invitation: Tuesday, Dec 29 at 10:00 AM', 'Dec 21']] },
   halden: { t: 'Stockroom Associate', e: 'Halden Home Goods', status: 'applied', line: 'Applied Dec 18. ChatGPT found their confirmation email.', checked: 'today, 9:12 AM',
     timeline: [['briefcase', 'Saved to Openings', 'Dec 15'], ['check', 'You submitted it yourself on their site', 'Dec 18, 2:30 PM'], ['mail', 'ChatGPT found their confirmation email', 'Dec 18']] },
   tamarack: { t: 'Cashier', e: 'Tamarack Pharmacy', status: 'none', line: 'They emailed Dec 16 to say they chose someone else.', checked: 'today, 9:12 AM',
-    timeline: [['briefcase', 'Saved to Openings', 'Dec 8'], ['target', 'You approved it in ChatGPT', 'Dec 9, 9:45 AM'], ['mail', 'ChatGPT found their email: they chose another candidate', 'Dec 16']] }
+    timeline: [['briefcase', 'Saved to Openings', 'Dec 8'], ['check', 'You approved it in ChatGPT', 'Dec 9, 9:45 AM'], ['mail', 'ChatGPT found their email: they chose another candidate', 'Dec 16']] }
 };
 const STATUS = {
   ready: ['Ready to apply', '', null], check: ['Check first', 'warn', 'alert'], needs: ['Needs you', 'warn', 'alert'],
-  progress: ['In progress', '', 'clock'], applied: ['Applied', 'ok', 'check'], interview: ['Interviewing', 'ok', 'checkCircle'], none: ['Not selected', '', null]
+  progress: ['In progress', '', 'clock'], applied: ['Applied', 'ok', 'check'], interview: ['Interviewing', 'ok', 'checkCircle'], offer: ['Offer', 'ok', 'checkCircle'], none: ['Not selected', '', null], withdrew: ['Withdrawn', '', null]
 };
 const EMAIL = {
   track: ['Keep track', 'ChatGPT reads emails from employers you applied to and updates your applications.'],
@@ -374,12 +387,22 @@ const MODES = {
   batch: ['Send these for me', 'ChatGPT fills in and sends only the jobs you picked. It stops and asks you if anything is unclear.', 'Send them for me and stop if anything is unclear.']
 };
 
+const SENT0 = [['Name', ME.full], ['Email', ME.email], ['Phone', ME.phone], ['Résumé', ME.resume], ['Saturdays', 'Yes']];
+const ROLES = ['Stock associate', 'Cashier', 'Warehouse associate', 'Receiving clerk', 'Delivery helper'];
+const PLACES = ['In person', 'Part at home', 'Work from home'];
+const PRE = { saturday: ['Are you available to work Saturdays?', 'Yes', 'Saturdays'], start: ['When can you start?', 'January 4', 'Start date'] };
+const LIFT = 'Can you lift 50 pounds repeatedly?';
+const SENT_STATES = [['applied', 'Applied'], ['interview', 'Interviewing'], ['offer', 'Got an offer'], ['none', 'Not selected'], ['withdrew', 'I withdrew']];
+
 const S = {
-  filter: 'all', dismissed: { ...DISMISSED0 }, selected: new Set(), mode: null, lastMode: 'ask',
-  batch: [], appStatus: {}, chat: 0, emailMode: 'assist', emailChat: 0, resolved: new Set(), edit: false, modeError: false, confirmDelete: false,
+  filter: 'all', dismissed: { depot: 'You dismissed it Dec 20' }, selected: new Set(), mode: null, lastMode: 'ask',
+  apps: {}, run: null, resolved: new Set(), edit: false, onboarded: false, modeError: false, confirmDelete: false,
+  emailMode: 'assist', replyVia: null, notify: 'chatgpt',
+  activity: [['mail', 'ChatGPT found an interview invitation from Greenleaf Grocers', 'Today, 9:12 AM'], ['briefcase', '5 new openings saved', 'Today, 8:40 AM'], ['check', 'Bakery Counter Associate at Mill Street Bakery was sent', 'Dec 21'], ['mail', 'Halden Home Goods confirmed your application', 'Dec 18']],
+  p: { name: ME.name, email: ME.email, city: ME.city, resume: ME.resume, experience: '', roles: ROLES.slice(0, 4), places: ['In person'], move: 'No', musts: [...MUSTS], connected: true },
   answers: {
-    saturday: { q: 'Are you available to work Saturdays?', a: 'Yes', confirmed: 'Dec 18', used: 2, ask: false },
-    start: { q: 'When can you start?', a: 'January 4', confirmed: 'Dec 20', used: 1, ask: true },
+    saturday: { q: PRE.saturday[0], a: 'Yes', confirmed: 'Dec 18', used: 2, ask: false },
+    start: { q: PRE.start[0], a: 'January 4', confirmed: 'Dec 20', used: 1, ask: true },
     bus: { q: 'Do you have a reliable way to get to work?', a: 'Yes, I take the bus', confirmed: 'Dec 14', used: 3, ask: false },
     heard: { q: 'How did you hear about this job?', a: 'Online job search', confirmed: 'Dec 14', used: 3, ask: false }
   }
@@ -387,155 +410,239 @@ const S = {
 
 /* ---------- Helpers ---------- */
 const chip = s => { const [w, k, ic] = STATUS[s]; return `<span class="chip ${k}">${ic ? I(ic) : ''}${w}</span>`; };
-const queue = () => Object.entries(JOBS).filter(([id]) => !S.dismissed[id] && !S.batch.includes(id));
-const batchApps = () => S.batch.map(id => { const j = JOBS[id], st = S.appStatus[id] || 'progress';
-  const line = { needs: S.mode === 'batch' ? 'Stopped. The form asks a question only you can answer.' : 'Filled in. Waiting for your OK in ChatGPT.', progress: 'ChatGPT is working on this form.', applied: 'Applied today. Confirmation page saved.' }[st];
-  const tl = [['briefcase', 'Saved to Openings', 'Dec 22'], ['pencil', 'ChatGPT filled in the form', 'Today, 2:10 PM']];
-  if (st === 'applied') tl.push(['target', S.mode === 'self' ? 'You submitted it yourself on their site' : S.mode === 'batch' ? 'Sent by ChatGPT. You approved this batch of ' + S.batch.length : 'You approved it in ChatGPT', 'Today, 2:14 PM'], ['check', 'Confirmation page saved. Watching for their email', 'Today, 2:14 PM']);
-  return [id, { t: j.t, e: j.e, status: st, line, checked: 'just now', timeline: tl }]; });
-const apps = () => [...batchApps(), ...Object.entries(APPS)];
+const queue = () => Object.entries(JOBS).filter(([id]) => !S.dismissed[id] && !S.apps[id]);
+const shownJobs = () => queue().filter(([, j]) => S.filter === 'all' || j.status === S.filter);
+const apps = () => [...Object.entries(S.apps), ...Object.entries(APPS)];
+const appOf = id => S.apps[id] || APPS[id];
+const turnNow = () => S.run && S.run.turns[S.run.pos];
 const attention = () => {
-  const a = [];
-  S.batch.forEach(id => { if (S.appStatus[id] === 'needs') a.push({ id: 'ok-' + id, kind: 'approve', job: JOBS[id] }); });
-  ['reply', 'question', 'signin', 'confirm'].forEach(k => { if (!S.resolved.has(k)) a.push({ id: k, kind: k }); });
+  const a = [], t = turnNow();
+  if (t && t.job) a.push({ id: 'run', kind: t.kind, job: JOBS[t.job] });
+  ['reply', 'kettle', 'signin', 'confirm'].forEach(k => { if (!S.resolved.has(k)) a.push({ id: k, kind: k }); });
   return a;
 };
 let toastTimer;
-const toast = m => { const t = document.getElementById('toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 3200); };
-const go = r => { location.hash = r; };
+const toast = m => {
+  const t = document.getElementById('toast'); t.textContent = m; t.style.bottom = '';
+  if (innerWidth < 960) { const tops = [...document.querySelectorAll('.nav, .actionbar, .wiz-foot, .composer')].map(e => e.getBoundingClientRect().top).filter(y => y > innerHeight / 2 && y < innerHeight); if (tops.length) t.style.bottom = innerHeight - Math.min(...tops) + 8 + 'px'; }
+  t.classList.add('on'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 3200);
+};
+const go = r => { if (location.hash === '#' + r) render(); else location.hash = r; };
+const plural = (n, one, many) => n === 1 ? one : many.replace('#', n);
 
 /* ---------- Shell ---------- */
-const NAV = [['openings', 'Openings', 'briefcase'], ['applications', 'Applications', 'apps'], ['answers', 'Answers', 'answers'], ['profile', 'Profile', 'person']];
+const NAV = [['home', 'Home', 'home'], ['openings', 'Openings', 'briefcase'], ['applications', 'Applications', 'apps'], ['profile', 'Profile', 'person']];
 const shell = (cur, body, wide) => {
+  S.onboarded = true;
   const n = attention().length;
   return `<div class="shell"><nav class="nav" aria-label="Main"><div class="brand">${WORDMARK}</div>${NAV.map(([r, w, ic]) =>
-    `<a href="#${r}" ${r === cur ? 'aria-current="page"' : ''}>${I(ic)}<span>${w}</span>${r === 'applications' && n ? `<span class="count"><span class="vh">, </span>${n}<span class="vh"> need you</span></span>` : ''}</a>`).join('')}</nav>
+    `<a href="#${r}" ${r === cur ? 'aria-current="page"' : ''}>${I(ic)}<span>${w}</span>${r === 'home' && n ? `<span class="count"><span class="vh">, </span>${n}<span class="vh"> need you</span></span>` : ''}</a>`).join('')}</nav>
   <main class="page ${wide ? 'wide' : ''}">${body}</main></div>`;
 };
 const split = (list, detail, has) => `<div class="split ${has ? 'has-detail' : ''}"><section class="pane-list">${list}</section><section class="pane-detail">${detail}</section></div>`;
-const needBanner = () => { const n = attention().length; return n ? `<a class="panel banner" href="#attention"><span class="ico">${I('alert')}</span><span class="row-main"><span class="row-title">${n} ${n === 1 ? 'thing needs' : 'things need'} you</span><span class="sub">Applications are paused until you help.</span></span>${I('chev')}</a>` : ''; };
+const needBanner = () => { const n = attention().length; return n ? `<a class="panel banner" href="#attention"><span class="ico">${I('alert')}</span><span class="row-main"><span class="row-title">${plural(n, '1 thing needs you', '# things need you')}</span><span class="sub">See what’s waiting on you.</span></span>${I('chev')}</a>` : ''; };
 const sayBox = (text, label = 'Say this in ChatGPT') => `<div class="inset say"><span class="where">${I('chat')} ${label}</span><blockquote>“${text}”</blockquote><button class="btn small" data-act="copy" data-text="${esc(text)}">${I('copy')} Copy</button></div>`;
 
 /* ---------- Onboarding ---------- */
 const STEPS = ['name', 'resume', 'roles', 'location', 'musts', 'connect'];
 const wiz = (step, body, o = {}) => {
-  const n = STEPS.indexOf(step) + 1, prev = n > 1 ? 'start/' + STEPS[n - 2] : 'invite';
-  const next = S.edit ? 'profile' : (o.next || (n < STEPS.length ? 'start/' + STEPS[n] : 'start/done'));
+  const n = STEPS.indexOf(step) + 1, prev = n > 1 ? 'start/' + STEPS[n - 2] : 'invite', key = o.key || step;
+  const next = o.next || (S.edit ? 'profile' : n < STEPS.length ? 'start/' + STEPS[n] : 'start/done');
+  const skipTo = S.edit ? 'profile' : n < STEPS.length ? 'start/' + STEPS[n] : 'start/done';
   return `<div class="wiz"><header class="wiz-head"><a href="#${S.edit ? 'profile' : (o.back || prev)}" aria-label="Back">${I('back')}</a>
     <div class="wiz-step">${S.edit ? '<span class="sub">Editing your profile</span>' : `<span class="sub num">Step ${n} of ${STEPS.length}</span><div class="meter" aria-hidden="true"><span style="width:${n / STEPS.length * 100}%"></span></div>`}</div></header>
     <main class="wiz-body">${body}</main>
-    <footer class="wiz-foot"><a class="btn primary" href="#${next}" ${o.act ? `data-act="${o.act}"` : ''}>${S.edit ? 'Save' : (o.primary || 'Continue')}</a>${o.skip && !S.edit ? `<a class="btn text" href="#${next}">${o.skip}</a>` : ''}</footer></div>`;
+    <footer class="wiz-foot"><a class="btn primary" href="#${next}" data-act="wiz-next" data-step="${key}">${o.primary || (S.edit ? 'Save' : 'Continue')}</a>${o.skip ? `<a class="btn text" href="#${skipTo}" data-act="wiz-skip" data-step="${key}">${o.skip}</a>` : ''}</footer></div>`;
 };
 const V = {};
 V.invite = () => `<div class="wiz"><span></span><main class="wiz-body"><div class="hero">${WORDMARK}
   <div class="stack-s"><h1 tabindex="-1">${ME.inviter} invited you to Tapjob</h1>
   <p>Tapjob finds job openings that fit you and keeps track of every application. Nothing is sent to an employer unless you say so.</p></div>
-  <ul class="benefit"><li>${I('check')}<span>Works on your phone. No app to install.</span></li><li>${I('check')}<span>Takes about 5 minutes to set up.</span></li><li>${I('check')}<span>You can change any answer later.</span></li></ul></div></main>
-  <footer class="wiz-foot"><a class="btn primary" href="#start/name">Get started</a><p class="sub" style="text-align:center;padding:8px 0">This invitation is just for you and works once.</p></footer></div>`;
+  <ul class="benefit"><li>${I('check')}<span>Works on your phone. No app to install.</span></li><li>${I('check')}<span>Takes about 5 minutes to set up.</span></li><li>${I('check')}<span>Your job search is private. ${ME.inviter.split(' ')[0]} can’t see your jobs, applications or answers.</span></li></ul></div></main>
+  <footer class="wiz-foot"><a class="btn primary" href="#start/name">Sign in with Google</a><p class="sub" style="text-align:center;padding:8px 0">Signing in only tells Tapjob who you are. Tapjob can’t read your Gmail. This invitation is just for you and works once.</p></footer></div>`;
+V.signin = () => `<div class="wiz"><span></span><main class="wiz-body"><div class="hero">${WORDMARK}
+  <div class="stack-s"><h1 tabindex="-1">Welcome back</h1><p>Sign in to see your openings and applications.</p></div></div></main>
+  <footer class="wiz-foot"><a class="btn primary" href="#home">Sign in with Google</a><p class="sub" style="text-align:center;padding:8px 0">New to Tapjob? You need an invitation link to start.</p></footer></div>`;
 V['start/name'] = () => wiz('name', `<h1 tabindex="-1">What should we call you?</h1>
-  <div class="field"><label for="fn">First name</label><input id="fn" type="text" autocomplete="given-name" value="${ME.name}"></div>
-  <div class="field"><label for="em">Email address</label><input id="em" type="email" autocomplete="email" value="${ME.email}"><p class="sub">Use the email you’ll give employers. Tapjob uses it to sign you in.</p></div>`);
-V['start/resume'] = () => wiz('resume', `<div class="stack-s"><h1 tabindex="-1">Add your résumé <span class="optional">(optional)</span></h1><p>A résumé saves you the most time.</p></div>
+  <div class="field"><label for="fn">First name</label><input id="fn" type="text" autocomplete="given-name" value="${esc(S.p.name)}"><p class="error" id="fn-error" hidden>${I('alert')} Enter your first name.</p></div>
+  <p class="where">${I('checkCircle')} Signed in with Google as ${esc(S.p.email)}</p>`);
+V['start/resume'] = () => wiz('resume', `<div class="stack-s"><h1 tabindex="-1">${S.edit ? 'Your résumé' : 'Add your résumé'} <span class="optional">(optional)</span></h1><p>A résumé saves you the most time.</p></div>
   <ul class="benefit"><li>${I('check')}<span>Tapjob picks jobs that match your experience.</span></li><li>${I('check')}<span>Most of each application is filled in for you.</span></li><li>${I('check')}<span>You answer fewer questions.</span></li></ul>
-  <div class="panel stack-s"><span class="where">${I('file')} PDF or Word file</span><button class="btn" data-act="mock" data-msg="Mockup only: this opens your phone’s file picker.">Choose a file</button></div>
-  <p class="sub">No résumé? <a href="#start/experience">Tell us about your work instead</a>. You can add a résumé any time.</p>`, { primary: 'Continue', skip: 'Skip for now' });
+  <p class="where">${I('file')} ${S.p.resume ? 'Added: ' + S.p.resume : 'PDF or Word file, from your phone or email'}</p>
+  <div class="links"><a class="tap" href="#start/experience">No résumé? Tell us about your work instead</a></div>`, { primary: S.p.resume ? 'Choose a different file' : 'Choose a file', skip: S.edit ? (S.p.resume ? 'Keep this file' : 'Not now') : 'Skip for now' });
 V['start/experience'] = () => wiz('resume', `<div class="stack-s"><h1 tabindex="-1">Tell us about your work</h1><p>A few sentences is enough. Tapjob uses this to pick jobs for you.</p></div>
-  <div class="field"><label for="xp">What work have you done?</label><textarea id="xp">Three years stocking shelves and receiving deliveries at a grocery store. Ran a register on weekends. Used a pallet jack.</textarea><p class="sub">Include jobs, volunteer work, or anything you’re good at.</p></div>`, { back: 'start/resume' });
+  <div class="field"><label for="xp">What work have you done?</label><textarea id="xp">${esc(S.p.experience || 'Three years stocking shelves and receiving deliveries at a grocery store. Ran a register on weekends. Used a pallet jack.')}</textarea><p class="sub">Include jobs, volunteer work, or anything you’re good at.</p></div>`, { back: 'start/resume', key: 'experience' });
 V['start/roles'] = () => wiz('roles', `<div class="stack-s"><h1 tabindex="-1">Jobs that fit your experience</h1><p>We picked these from what you told us. Untick any you don’t want.</p></div>
-  <fieldset class="stack-s"><legend class="legend vh">Jobs to look for</legend><div class="pick">${['Stock associate', 'Cashier', 'Warehouse associate', 'Receiving clerk'].map(r => `<label><input type="checkbox" checked>${r}</label>`).join('')}<label><input type="checkbox">Delivery helper</label></div></fieldset>
+  <fieldset class="stack-s"><legend class="legend vh">Jobs to look for</legend><div class="pick">${[...new Set([...ROLES, ...S.p.roles])].map(r => `<label><input type="checkbox" name="role" value="${esc(r)}" ${S.p.roles.includes(r) ? 'checked' : ''}>${esc(r)}</label>`).join('')}</div></fieldset>
   <div class="field"><label for="other">Another kind of job <span class="optional">(optional)</span></label><input id="other" type="text"></div>`);
 V['start/location'] = () => wiz('location', `<h1 tabindex="-1">Where can you work?</h1>
-  <div class="field"><label for="city">City or ZIP code</label><input id="city" type="text" autocomplete="postal-code" value="${ME.city}"></div>
-  <fieldset class="stack-s"><legend class="legend">Kind of workplace</legend><div class="pick"><label><input type="checkbox" checked>In person</label><label><input type="checkbox">Part at home</label><label><input type="checkbox">Work from home</label></div></fieldset>
-  <fieldset class="stack-s"><legend class="legend">Would you move for a job?</legend><div class="pick"><label><input type="radio" name="mv" checked>No</label><label><input type="radio" name="mv">Maybe</label><label><input type="radio" name="mv">Yes</label></div></fieldset>`);
+  <div class="field"><label for="city">City or ZIP code</label><input id="city" type="text" autocomplete="postal-code" value="${esc(S.p.city)}"></div>
+  <fieldset class="stack-s"><legend class="legend">Kind of workplace</legend><div class="pick">${PLACES.map(x => `<label><input type="checkbox" name="place" value="${x}" ${S.p.places.includes(x) ? 'checked' : ''}>${x}</label>`).join('')}</div></fieldset>
+  <fieldset class="stack-s"><legend class="legend">Would you move for a job?</legend><div class="pick">${['No', 'Maybe', 'Yes'].map(x => `<label><input type="radio" name="mv" value="${x}" ${S.p.move === x ? 'checked' : ''}>${x}</label>`).join('')}</div></fieldset>`);
 V['start/musts'] = () => wiz('musts', `<div class="stack-s"><h1 tabindex="-1">Anything a job must have? <span class="optional">(optional)</span></h1><p>Tapjob treats these as rules, not wishes. A job that breaks one is left out. If a posting doesn’t say, we flag it so you can check.</p></div>
-  <div class="field"><label for="musts">Your must-haves</label><textarea id="musts">${MUSTS.join('\n')}</textarea><p class="sub">Use your own words, one per line. For example: pay, days, hours, or work you can’t do.</p></div>`, { skip: 'Skip for now' });
+  <div class="field"><label for="musts">Your must-haves</label><textarea id="musts">${esc((S.edit || S.p.musts.length ? S.p.musts : MUSTS).join('\n'))}</textarea><p class="sub">Use your own words, one per line. For example: pay, days, hours, or work you can’t do.</p></div>`, { skip: S.edit ? 'I have no must-haves' : 'Skip for now' });
 V['start/connect'] = () => wiz('connect', `<div class="stack-s"><h1 tabindex="-1">Connect ChatGPT</h1><p>Tapjob works together with ChatGPT. ChatGPT searches for jobs and fills in forms. Tapjob keeps your list and your answers.</p></div>
   <ol class="steps"><li><span>Copy the setup message below.</span></li><li><span>Open ChatGPT and paste it in.</span></li><li><span>When ChatGPT asks, sign in to Tapjob and tap Allow.</span></li></ol>
   ${sayBox('Help me connect Tapjob. My setup code is SAMPLE-4821.', 'Setup message')}
-  <p class="sub">Stuck? <a href="#start/connect" data-act="mock" data-msg="Mockup only: this shows how to reach your volunteer.">Ask ${ME.inviter.split(' ')[0]} to help you set it up</a>.</p>`, { primary: 'Open ChatGPT', next: 'chat/setup', skip: 'I’ll do this later' });
-V['start/done'] = () => `<div class="wiz"><span></span><main class="wiz-body"><div class="hero"><div class="stack-s"><h1 tabindex="-1">You’re set, ${ME.name}</h1><p>Tapjob will look for stock, cashier and warehouse jobs near ${ME.city}. New openings show up in your list each morning.</p></div>
-  <div class="panel" style="width:100%"><dl class="facts"><div><dt>Résumé</dt><dd>${ME.resume}</dd></div><div><dt>Must-haves</dt><dd>${MUSTS.join(' · ')}</dd></div><div><dt>ChatGPT</dt><dd>Connected</dd></div></dl></div>
-  <p class="sub">Change any of this in Profile.</p></div></main><footer class="wiz-foot"><a class="btn primary" href="#openings">See your openings</a></footer></div>`;
+  <div class="links"><a class="tap" href="#start/connect" data-act="mock" data-msg="Mockup only: this shows how to reach ${ME.inviter.split(' ')[0]}.">Stuck? Ask ${ME.inviter.split(' ')[0]} to help you set it up</a></div>`, { primary: `Open ChatGPT ${I('ext')}`, next: 'chat/setup', skip: 'I’ll do this later' });
+V['start/done'] = () => `<div class="wiz"><span></span><main class="wiz-body"><div class="hero"><div class="stack-s"><h1 tabindex="-1">You’re set, ${esc(S.p.name)}</h1><p>${S.p.connected ? `Tapjob will look for jobs near ${esc(S.p.city)}. New openings show up in your list each morning.` : 'One step is left. Tapjob can’t search for jobs until ChatGPT is connected. You can do that from Profile.'}</p></div>
+  <div class="panel" style="width:100%"><dl class="facts"><div><dt>Résumé</dt><dd>${S.p.resume || 'Not added yet'}</dd></div><div><dt>Jobs</dt><dd>${esc(S.p.roles.join(', ')) || 'Not chosen yet'}</dd></div><div><dt>Must-haves</dt><dd>${esc(S.p.musts.join(' · ')) || 'None'}</dd></div><div><dt>ChatGPT</dt><dd>${S.p.connected ? 'Connected' : 'Not connected yet'}</dd></div></dl></div>
+  <p class="sub">Change any of this in Profile.</p></div></main><footer class="wiz-foot"><a class="btn primary" href="#home">Go to your dashboard</a></footer></div>`;
+const saveStep = step => {
+  const el = id => document.getElementById(id), p = S.p;
+  if (step === 'name') { const fn = el('fn').value.trim(); el('fn-error').hidden = !!fn; if (!fn) return false; p.name = fn; }
+  if (step === 'resume') { p.resume = ME.resume; toast('Mockup only: your phone’s file picker opens here.'); }
+  if (step === 'experience') { p.experience = el('xp').value.trim(); p.resume = null; }
+  if (step === 'roles') { p.roles = [...document.querySelectorAll('input[name="role"]:checked')].map(i => i.value); const o = el('other').value.trim(); if (o) p.roles.push(o); }
+  if (step === 'location') { p.city = el('city').value.trim() || p.city; p.places = [...document.querySelectorAll('input[name="place"]:checked')].map(i => i.value); p.move = document.querySelector('input[name="mv"]:checked')?.value || p.move; }
+  if (step === 'musts') p.musts = el('musts').value.split('\n').map(x => x.trim()).filter(Boolean);
+  if (step === 'connect') p.connected = true;
+  return true;
+};
+
+/* ---------- Home ---------- */
+const ATT_TITLE = a => ({ approve: () => `${a.job.t}: waiting for your OK`, submit: () => `${a.job.t}: ready for you to submit`, question: () => `${a.job.t}: a question for you`, reply: () => 'Greenleaf Grocers: confirm your interview', kettle: () => 'Kettle River Beverage: a question for you', signin: () => 'Riverbend Community Co-op: sign-in needed', confirm: () => 'Mill Street Bakery: did it go through?' }[a.kind]());
+V.home = () => { const att = attention(), all = apps(), count = ks => all.filter(([, a]) => ks.includes(a.status)).length, nq = queue().length;
+  const stat = (n, w, to) => `<li><a class="panel stat" href="#${to}"><span class="stat-n num">${n}</span><span class="sub">${w}</span></a></li>`;
+  return shell('home', `<header class="page-head"><h1 tabindex="-1">Hello, ${esc(S.p.name)}</h1><p class="sub">Tuesday, Dec 22</p></header>
+  <div class="home-grid"><div class="stack">
+  <h2 class="section-title">Needs You</h2>
+  ${att.length ? `<ul class="panel flush divide">${att.map(a => `<li><a class="row" href="#attention"><span class="ico-s">${I(a.kind === 'approve' ? 'target' : 'alert')}</span><span class="row-main"><span class="row-title">${ATT_TITLE(a)}</span></span>${I('chev')}</a></li>`).join('')}</ul>` : `<div class="panel banner"><span class="ico ok">${I('check')}</span><span class="row-main"><span class="row-title">Nothing needs you right now</span><span class="sub">Tapjob lets you know when something does.</span></span></div>`}
+  <h2 class="section-title">Your Progress</h2>
+  <ul class="stats">${stat(nq, plural(nq, 'opening saved', 'openings saved'), 'openings')}${stat(count(['progress', 'needs']), 'in progress', 'applications')}${stat(count(['applied', 'interview', 'offer', 'none', 'withdrew']), 'sent', 'applications')}${stat(count(['interview', 'offer']), plural(count(['interview', 'offer']), 'interview', 'interviews'), 'applications')}</ul>
+  </div><div class="stack">
+  <h2 class="section-title">Recent Activity</h2>
+  <div class="panel"><ol class="timeline">${S.activity.slice(0, 5).map(([ic, t, d]) => `<li><span class="dot">${I(ic)}</span><span>${t}<br><span class="sub num">${d}</span></span></li>`).join('')}</ol></div>
+  <p class="sub">Searched today, 8:40 AM. Next search tomorrow morning.</p>
+  </div></div>
+  ${nq ? `<div class="actionbar"><a class="btn primary" href="#openings">${plural(nq, 'See 1 opening', 'See # openings')}</a></div>` : ''}`, true); };
 
 /* ---------- Openings ---------- */
 const jobRow = ([id, j], cur) => `<li><a class="row" href="#job/${id}" ${cur === id ? 'aria-current="true"' : ''}><span class="row-main"><span class="row-title">${j.t}</span><span>${j.e}</span><span class="sub">${j.pay} · ${j.loc} · ${j.sched}</span>
   <span class="row-status chips">${chip(j.status)}<span class="verified">${I('shield')} Verified ${j.checked.split(',')[0]}</span></span></span>${I('chev')}</a></li>`;
 const openingsList = (cur, H) => {
-  const all = queue(), shown = all.filter(([, j]) => S.filter === 'all' || j.status === S.filter);
+  const all = queue(), shown = shownJobs();
   const f = (k, w) => `<button class="filter" data-act="filter" data-k="${k}" aria-pressed="${S.filter === k}">${w} <span class="num">${k === 'all' ? all.length : all.filter(([, j]) => j.status === k).length}</span></button>`;
   return `<header class="page-head"><${H} tabindex="-1" class="h1">Openings</${H}><p class="sub">Searched today, 8:40 AM. Next search tomorrow morning.</p></header>
   ${needBanner()}
   <div class="filters" role="group" aria-label="Show">${f('all', 'All')}${f('ready', 'Ready to apply')}${f('check', 'Check first')}</div>
   ${shown.length ? `<ul class="panel flush divide">${shown.map(r => jobRow(r, cur)).join('')}</ul>` : `<div class="panel stack-s"><p><b>No openings here yet</b></p><p class="sub">Jobs that fit your profile are saved here after each search.</p><a class="btn small" href="#chat/search">Search now in ChatGPT</a></div>`}
-  <p class="sub">Saving a job here does not apply to it. <a href="#chat/search">Search now in ChatGPT</a> · <a href="#dismissed">Dismissed <span class="num">(${Object.keys(S.dismissed).length})</span></a></p>
-  ${all.some(([, j]) => j.status === 'ready') ? `<div class="actionbar"><a class="btn primary" href="#apply/pick">Apply to jobs</a></div>` : ''}`;
+  <p class="sub">Saving a job here does not apply to it.</p>
+  <div class="links"><a class="tap" href="#chat/search">Search now in ChatGPT</a><a class="tap" href="#dismissed">Dismissed <span class="num">(${Object.keys(S.dismissed).length})</span></a></div>
+  ${all.some(([, j]) => j.status === 'ready') ? `<div class="actionbar"><a class="btn primary" href="#apply/pick" data-act="new-apply">Apply to jobs</a></div>` : ''}`;
 };
 const jobDetail = (id, H) => {
   const j = JOBS[id]; if (!j) return '';
   return `<a class="backlink" href="#openings">${I('back')} Openings</a>
   <header class="page-head"><${H} tabindex="-1" class="h1">${j.t}</${H}><p>${j.e}</p><div class="chips" style="margin-top:6px">${chip(j.status)}</div></header>
   <div class="panel"><dl class="facts"><div><dt>Pay</dt><dd>${j.pay}</dd></div><div><dt>Where</dt><dd>${j.loc}</dd></div><div><dt>Hours</dt><dd>${j.sched}</dd></div><div><dt>Why it fits</dt><dd>${j.why}</dd></div></dl></div>
-  <div class="panel"><h2>Your Must-Haves</h2><ul class="fit">${j.fit.map(([ok, l, d]) => `<li><span class="${ok ? 'ok' : 'warn'}">${I(ok ? 'checkCircle' : 'alert')}</span><span><b>${l}</b> <span class="sub">· ${ok ? 'Confirmed' : 'Posting doesn’t say'}</span><br><span class="sub">${d}</span></span></li>`).join('')}</ul></div>
+  ${S.p.musts.length ? `<div class="panel"><h2>Your Must-Haves</h2><ul class="fit">${j.fit.map(([ok, l, d]) => `<li><span class="${ok ? 'ok' : 'warn'}">${I(ok ? 'checkCircle' : 'alert')}</span><span><b>${l}</b> <span class="sub">· ${ok ? 'Confirmed' : 'Posting doesn’t say'}</span><br><span class="sub">${d}</span></span></li>`).join('')}</ul></div>` : `<div class="panel stack-s"><h2>Your Must-Haves</h2><p class="sub">You haven’t set any. Add them in Profile and Tapjob checks every job against them.</p></div>`}
   <div class="panel stack-s"><span class="verified">${I('shield')} Verified opening</span><p class="sub">Open on the employer’s own site when we checked ${j.checked}. We check again before you apply.</p><a class="tap" href="#job/${id}" data-act="mock" data-msg="Mockup only: this opens the employer’s posting.">${j.site} <span class="vh">(opens the employer’s site)</span></a></div>
-  <div class="actionbar">${j.status === 'ready' ? `<a class="btn primary" href="#apply/how" data-act="apply-one" data-id="${id}">Apply to this job</a>` : `<a class="btn primary" href="#apply/how" data-act="apply-one" data-id="${id}">Apply anyway</a>`}<button class="btn" data-act="dismiss" data-id="${id}">Not for me</button></div>`;
+  <div class="actionbar"><a class="btn primary" href="#apply/how" data-act="apply-one" data-id="${id}">${j.status === 'ready' ? 'Apply to this job' : 'Apply anyway'}</a><button class="btn" data-act="dismiss" data-id="${id}">Not for me</button></div>`;
 };
-V.openings = () => { const first = queue()[0]; return shell('openings', split(openingsList(first && first[0], 'h1'), first ? jobDetail(first[0], 'h2') : '', false), true); };
+V.openings = () => { const first = shownJobs()[0]; return shell('openings', split(openingsList(first && first[0], 'h1'), first ? jobDetail(first[0], 'h2') : '', false), true); };
 V.job = id => shell('openings', split(openingsList(id, 'h2'), jobDetail(id, 'h1'), true), true);
-V.dismissed = () => shell('openings', `<a class="backlink" href="#openings">${I('back')} Openings</a><header class="page-head"><h1 tabindex="-1">Dismissed</h1><p class="sub">Tapjob won’t show these again or apply to them. Put one back any time.</p></header>
-  ${Object.keys(S.dismissed).length ? `<ul class="panel flush divide">${Object.entries(S.dismissed).map(([id, j]) => `<li class="row"><span class="row-main"><span class="row-title">${j.t}</span><span>${j.e}</span><span class="sub">${j.why || 'You dismissed it today'}</span></span><button class="btn small" data-act="restore" data-id="${id}">Put back</button></li>`).join('')}</ul>` : `<div class="panel"><p><b>Nothing dismissed</b></p><p class="sub">Jobs you mark “Not for me” are kept here.</p></div>`}`);
+V.dismissed = () => { const d = Object.keys(S.dismissed); return shell('openings', `<a class="backlink" href="#openings">${I('back')} Openings</a><header class="page-head"><h1 tabindex="-1">Dismissed</h1><p class="sub">Tapjob won’t show these again or apply to them. Put one back any time.</p></header>
+  ${d.length ? `<ul class="panel flush divide">${d.map(id => `<li class="row"><span class="row-main"><span class="row-title">${JOBS[id].t}</span><span>${JOBS[id].e}</span><span class="sub">${S.dismissed[id]}</span></span><button class="btn small" data-act="restore" data-id="${id}">Put back</button></li>`).join('')}</ul>` : `<div class="panel"><p><b>Nothing dismissed</b></p><p class="sub">Jobs you mark “Not for me” are kept here.</p></div>`}`); };
 
 /* ---------- Apply ---------- */
+const pickLabel = () => { const n = S.selected.size; return n ? plural(n, 'Continue with 1 job', 'Continue with # jobs') : 'Continue'; };
+const requestText = (n, mode) => `Apply to my ${plural(n, 'selected Tapjob job', '# selected Tapjob jobs')}. ${MODES[mode][2]}`;
 V['apply/pick'] = () => { const ready = queue().filter(([, j]) => j.status === 'ready'); return shell('openings', `<a class="backlink" href="#openings">${I('back')} Openings</a>
   <header class="page-head"><h1 tabindex="-1">Choose Jobs to Apply To</h1><p class="sub">Only the jobs you tick are included. Jobs found later are never added.</p></header>
-  <fieldset><legend class="vh">Jobs ready to apply</legend><div class="panel flush divide">${ready.map(([id, j]) => `<label class="opt row-opt"><input type="checkbox" data-act="pick" data-id="${id}" ${S.selected.has(id) ? 'checked' : ''}><span><b>${j.t}</b>${j.e}<br><span class="sub">${j.pay} · ${j.sched}</span></span></label>`).join('')}</div></fieldset>
+  ${ready.length ? `<fieldset><legend class="vh">Jobs ready to apply</legend><div class="panel flush divide">${ready.map(([id, j]) => `<label class="opt row-opt"><input type="checkbox" data-act="pick" data-id="${id}" ${S.selected.has(id) ? 'checked' : ''}><span><b>${j.t}</b>${j.e}<br><span class="sub">${j.pay} · ${j.sched}</span></span></label>`).join('')}</div></fieldset>
   <p class="error" id="pick-error" hidden>${I('alert')} Tick at least one job.</p>
-  <div class="actionbar"><a class="btn primary" href="#apply/how" data-act="pick-next" id="pick-next">${pickLabel()}</a></div>`); };
-const pickLabel = () => { const n = S.selected.size; return n ? `Continue with ${n} ${n === 1 ? 'job' : 'jobs'}` : 'Continue'; };
-V['apply/how'] = () => { const n = S.selected.size || 1; return shell('openings', `<a class="backlink" href="#apply/pick">${I('back')} Choose jobs</a>
-  <header class="page-head"><h1 tabindex="-1">How Do You Want to Apply?</h1><p class="sub">For ${n === 1 ? 'this job' : 'these ' + n + ' jobs'}. ChatGPT does the typing either way.</p></header>
-  <fieldset class="stack-s"><legend class="vh">How to apply</legend>${Object.entries(MODES).map(([k, [t, d]]) => `<label class="opt"><input type="radio" name="mode" data-act="mode" value="${k}" ${S.mode === k ? 'checked' : ''}><span><b>${k === 'batch' && n > 1 ? `Send these ${n} for me` : t}</b><span class="sub">${d}</span>${S.lastMode === k ? '<br><span class="chip" style="margin-top:6px">You chose this last time</span>' : ''}</span></label>`).join('')}</fieldset>
+  <div class="actionbar"><a class="btn primary" href="#apply/how" data-act="pick-next" id="pick-next">${pickLabel()}</a></div>` : `<div class="panel stack-s"><p><b>No jobs are ready to apply to</b></p><p class="sub">Jobs marked “Check first” can be opened and applied to one at a time.</p><a class="btn small" href="#openings">Back to Openings</a></div>`}`); };
+V['apply/how'] = () => { const n = S.selected.size; return shell('openings', `<a class="backlink" href="#apply/pick">${I('back')} Choose jobs</a>
+  <header class="page-head"><h1 tabindex="-1">How Do You Want to Apply?</h1><p class="sub">${plural(n, 'For ' + JOBS[[...S.selected][0]].t + ' at ' + JOBS[[...S.selected][0]].e, 'For the # jobs you picked')}. ChatGPT does the typing either way.</p></header>
+  <fieldset class="stack-s"><legend class="vh">How to apply</legend>${Object.entries(MODES).map(([k, [t, d]]) => `<label class="opt"><input type="radio" name="mode" data-act="mode" value="${k}" ${S.mode === k ? 'checked' : ''}><span><b>${k === 'batch' ? plural(n, 'Send this one for me', 'Send these # for me') : t}</b><span class="sub">${d}</span>${S.lastMode === k ? '<br><span class="chip" style="margin-top:6px">You chose this last time</span>' : ''}</span></label>`).join('')}</fieldset>
   ${S.modeError ? `<p class="error">${I('alert')} Choose how you want to apply.</p>` : ''}
   <div class="actionbar"><a class="btn primary" href="#apply/handoff" data-act="mode-next">Continue</a></div>`); };
-V['apply/handoff'] = () => { const n = S.selected.size, text = `Apply to my ${n} selected Tapjob ${n === 1 ? 'job' : 'jobs'}. ${MODES[S.mode][2]}`; return shell('openings', `<a class="backlink" href="#apply/how">${I('back')} How to apply</a>
+V['apply/handoff'] = () => { const text = requestText(S.selected.size, S.mode); return shell('openings', `<a class="backlink" href="#apply/how">${I('back')} How to apply</a>
   <header class="page-head"><h1 tabindex="-1">Continue in ChatGPT</h1><p class="sub">The forms are filled in there. Tapjob keeps track here.</p></header>
   <div class="panel stack"><ul class="stack-s">${[...S.selected].map(id => `<li><b>${JOBS[id].t}</b><br><span class="sub">${JOBS[id].e}</span></li>`).join('')}</ul>${sayBox(text)}</div>
-  <div class="panel stack-s"><span class="where">${I('file')} Your résumé</span><p>${ME.resume}</p><p class="sub">ChatGPT may ask you to attach this file in the chat. Keep it on your phone.</p></div>
+  ${S.p.resume ? `<div class="panel stack-s"><span class="where">${I('file')} Your résumé</span><p>${S.p.resume}</p><p class="sub">ChatGPT may ask you to attach this file in the chat. Keep it on your phone.</p></div>` : ''}
   <div class="actionbar"><a class="btn primary" href="#chat/apply" data-act="start-batch" data-text="${esc(text)}">Copy and open ChatGPT ${I('ext')}</a></div>`); };
+
+/* A run is one request to ChatGPT. It is frozen when the person hands off:
+   later edits to Saved Answers do not change it, and each job advances only
+   when the person replies in the chat. */
+const startRun = (ids, mode) => {
+  if (S.run) S.run.ids.forEach(id => { const a = S.apps[id]; if (a.status !== 'applied') Object.assign(a, { status: 'progress', line: 'Paused. Say “Continue my applications” in ChatGPT.' }); });
+  const n = ids.length, vals = {}, turns = [];
+  for (const [k, [q, def, label]] of Object.entries(PRE)) {
+    const a = S.answers[k];
+    if (!a) { vals[label] = def; turns.push({ a: `<p>These forms ask: “${q}” I don’t have your answer saved. What should I put?</p>`, reply: def, effect: () => { S.answers[k] = { q, a: def, confirmed: 'today', used: 0, ask: false }; } }); }
+    else { vals[label] = a.a; if (a.ask) turns.push({ a: `<p>You asked me to check this one each time. “${esc(a.q)}” Is <b>${esc(a.a)}</b> still right?</p>`, reply: `Yes, still ${a.a}`, effect: () => { if (S.answers[k]) S.answers[k].confirmed = 'today'; } }); }
+  }
+  const review = `<dl>${[['Name', ME.full], ['Email', ME.email], ['Phone', ME.phone], ...(S.p.resume ? [['Résumé', S.p.resume]] : []), ...Object.entries(vals)].map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>`;
+  ids.forEach((id, i) => { const j = JOBS[id], what = `<b>${j.t}</b> at ${j.e}`;
+    if (mode === 'ask') turns.push({ job: id, kind: 'approve', a: `<p>I filled in ${what}. I have not sent it. This is exactly what it says:</p>${review}<p class="approve">${I('target')} Send this application?</p>`, reply: 'Submit application', alt: 'Change something', done: `<p>Sent ${what}. Their site showed a confirmation page, and it’s marked Applied in Tapjob.</p>` });
+    else if (mode === 'self') turns.push({ job: id, kind: 'submit', a: `<p>I filled in ${what} with this:</p>${review}<p>I have not sent it and I won’t. Open the form, look it over and press Submit yourself.</p><p><a href="#chat/apply" data-act="chat-mock">Open the filled-in form</a></p>`, reply: 'I submitted it', done: `<p>Thanks. ${what} is marked Applied in Tapjob.</p>` });
+    else { const lift = S.answers.lift;
+      if (i === 1 && (!lift || lift.ask)) turns.push({ job: id, kind: 'question', a: `<p><b>Stopped:</b> ${what} asks “${LIFT}” ${lift ? `You asked me to check this one each time. Is <b>${esc(lift.a)}</b> still right?` : 'I don’t have your answer, so I did not guess. What should I put?'}</p>`, reply: lift ? `Yes, still ${lift.a}` : 'Yes, I can', extra: ['Lifting', lift ? lift.a : 'Yes, I can'], effect: () => { if (!lift) S.answers.lift = { q: LIFT, a: 'Yes, I can', confirmed: 'today', used: 0, ask: false }; }, done: `<p>${lift ? 'Thanks.' : 'Saved your answer.'} <b>Sent:</b> ${what}. Confirmation page saved.</p>` });
+      else turns.push({ job: id, auto: true, extra: i === 1 ? ['Lifting', lift.a] : null, done: `<p><b>Sent:</b> ${what}. Confirmation page saved.</p>` }); }
+  });
+  ids.forEach(id => { S.apps[id] = { t: JOBS[id].t, e: JOBS[id].e, status: 'progress', line: 'ChatGPT will fill in this form next.', checked: 'just now', timeline: [['briefcase', 'Saved to Openings', 'Dec 22'], ['pencil', 'You asked ChatGPT to apply', 'Today']] }; });
+  S.run = { ids, mode, vals, turns, pos: 0, log: [['u', requestText(n, mode)]], resume: S.p.resume,
+    buf: `<p>${plural(n, 'The opening is', 'All # openings are')} still open. I checked just now.</p>${mode === 'batch' ? `<p>You told me to send ${plural(n, 'this job', 'these # jobs')} without asking again. Nothing else is included.</p>` : ''}` };
+  S.lastMode = mode; S.selected = new Set(); S.mode = null; settle();
+};
+const markApplied = t => { const r = S.run, a = S.apps[t.job];
+  a.status = 'applied'; a.line = 'Applied today. Confirmation page saved.';
+  a.timeline.push(['check', r.mode === 'self' ? 'You submitted it yourself on their site' : r.mode === 'batch' ? 'ChatGPT sent it. You approved this batch of ' + r.ids.length : 'You approved it and ChatGPT sent it', 'Today'], ['clock', 'Confirmation page saved. ChatGPT will look for their email', 'Today']);
+  a.sent = [['Name', ME.full], ['Email', ME.email], ['Phone', ME.phone], ...(r.resume ? [['Résumé', r.resume]] : []), ...Object.entries(r.vals), ...(t.extra ? [t.extra] : [])];
+  Object.keys(PRE).forEach(k => { if (S.answers[k]) S.answers[k].used++; });
+  S.activity.unshift(['check', `${a.t} at ${a.e} was sent`, 'Today']); };
+const settle = () => { const r = S.run; let html = r.buf; r.buf = '';
+  while (r.turns[r.pos] && r.turns[r.pos].auto) { markApplied(r.turns[r.pos]); html += r.turns[r.pos].done; r.pos++; }
+  const t = r.turns[r.pos], n = r.ids.length;
+  if (t) { html += t.a; if (t.job) Object.assign(S.apps[t.job], { status: 'needs', line: { approve: 'Filled in. Waiting for your OK in ChatGPT.', submit: 'Filled in. Waiting for you to submit it yourself.', question: 'Stopped. The form asks a question only you can answer.' }[t.kind] }); }
+  else html += `<p>That’s ${plural(n, 'the one job', 'all # jobs')} you picked. I won’t apply to anything else unless you ask.</p><p><a href="#applications">See ${plural(n, 'it', 'them')} in Tapjob</a></p>`;
+  r.log.push(['a', TOOL + html]); };
+const chatAdvance = () => { const r = S.run, t = r.turns[r.pos]; if (!t) return;
+  r.log.push(['u', esc(t.reply)]); if (t.effect) t.effect(); if (t.job) markApplied(t); r.buf = t.done || ''; r.pos++; settle(); render(); };
+const ensureRun = () => { if (S.run) return true;
+  const ids = S.selected.size && S.mode ? [...S.selected] : queue().filter(([, j]) => j.status === 'ready').slice(0, 2).map(([id]) => id);
+  if (!ids.length) return false; startRun(ids, S.selected.size && S.mode ? S.mode : 'ask'); return true; };
 
 /* ---------- Needs You ---------- */
 const attItem = a => {
-  if (a.kind === 'approve') return `<li class="panel stack-s"><span class="where">${I('chat')} Do this in ChatGPT</span>${S.mode === 'batch' ? `<p><b>${a.job.t}</b> at ${a.job.e} asks a question only you can answer. ChatGPT stopped instead of guessing.</p><a class="btn" href="#chat/apply">Answer in ChatGPT ${I('ext')}</a>` : `<p class="approve">${I('target')} Waiting for your OK</p><p><b>${a.job.t}</b> at ${a.job.e} is filled in. Look it over, then say yes to send it.</p><a class="btn primary" href="#chat/apply">Review in ChatGPT ${I('ext')}</a>`}</li>`;
-  if (a.kind === 'question') return `<li class="panel stack"><span class="where">${I('pencil')} Answer here</span><div class="stack-s"><p><b>Warehouse Associate</b> at Kettle River Beverage asks:</p>
-    <div class="field"><label for="ans">Can you lift 50 pounds repeatedly?</label><input id="ans" type="text"><p class="error" id="ans-error" hidden>${I('alert')} Type your answer.</p></div></div>
+  const gpt = `<span class="where">${I('chat')} Do this in ChatGPT</span>`, here = `<span class="where">${I('pencil')} Answer here</span>`;
+  if (a.kind === 'approve') return `<li class="panel stack-s">${gpt}<p class="approve">${I('target')} Waiting for your OK</p><p><b>${a.job.t}</b> at ${a.job.e} is filled in. Look it over, then say yes to send it.</p><a class="btn" href="#chat/apply">Review in ChatGPT ${I('ext')}</a></li>`;
+  if (a.kind === 'submit') return `<li class="panel stack-s">${gpt}<p><b>${a.job.t}</b> at ${a.job.e} is filled in and ready for you to submit yourself.</p><a class="btn" href="#chat/apply">Open it in ChatGPT ${I('ext')}</a></li>`;
+  if (a.kind === 'question') return `<li class="panel stack-s">${gpt}<p><b>${a.job.t}</b> at ${a.job.e} asks a question only you can answer. ChatGPT stopped instead of guessing.</p><a class="btn" href="#chat/apply">Answer in ChatGPT ${I('ext')}</a></li>`;
+  if (a.kind === 'reply') return `<li class="panel stack-s">${gpt}<p><b>Greenleaf Grocers</b> asked you to confirm your interview on Tuesday, Dec 29 at 10:00 AM.</p><p class="sub">${S.emailMode === 'track' ? 'Reply to them from your email, then tell ChatGPT.' : 'ChatGPT wrote a reply for you to read. Nothing is sent until you say so.'}</p><a class="btn" href="#chat/email">${S.emailMode === 'track' ? 'See the update in ChatGPT' : 'Read the reply in ChatGPT'} ${I('ext')}</a></li>`;
+  if (a.kind === 'kettle') return `<li class="panel stack">${here}<div class="stack-s"><p><b>Warehouse Associate</b> at Kettle River Beverage asks:</p>
+    <div class="field"><label for="ans">${LIFT}</label><input id="ans" type="text"><p class="error" id="ans-error" hidden>${I('alert')} Type your answer.</p></div></div>
     <label class="opt"><input type="checkbox" id="nosave"><span><b>Don’t save this answer</b><span class="sub">Otherwise it’s kept in Saved Answers so you aren’t asked again.</span></span></label>
-    <button class="btn primary" data-act="answer">Save answer</button></li>`;
-  if (a.kind === 'reply') return `<li class="panel stack-s"><span class="where">${I('chat')} Do this in ChatGPT</span><p><b>Greenleaf Grocers</b> asked you to confirm your interview on Tuesday, Dec 29 at 10:00 AM. ChatGPT wrote a reply for you to read.</p><p class="sub">Nothing is sent until you say so.</p><a class="btn" href="#chat/email">Read the reply in ChatGPT ${I('ext')}</a></li>`;
-  if (a.kind === 'signin') return `<li class="panel stack-s"><span class="where">${I('chat')} Do this in ChatGPT</span><p><b>Grocery Clerk</b> at Riverbend Community Co-op needs you to sign in on their site. Only you can do that. ChatGPT picks up again once you’re in.</p>${sayBox('Continue my Riverbend Community Co-op application.')}<button class="btn" data-act="mock" data-msg="Mockup only: this opens ChatGPT.">Open ChatGPT ${I('ext')}</button></li>`;
-  return `<li class="panel stack-s"><span class="where">${I('pencil')} Answer here</span><p><b>Bakery Counter Associate</b> at Mill Street Bakery was sent Dec 21, but no confirmation page or email has shown up.</p><p class="sub">It won’t be sent a second time unless you ask.</p><div class="btn-row"><button class="btn" data-act="resolve" data-k="confirm" data-msg="Marked as Applied.">I got a confirmation</button><a class="btn" href="#chat/email">Check my email again ${I('ext')}</a></div></li>`;
+    <button class="btn" data-act="answer">Save answer</button></li>`;
+  if (a.kind === 'signin') return `<li class="panel stack-s">${gpt}<p><b>Grocery Clerk</b> at Riverbend Community Co-op needs you to sign in on their site. Only you can do that. ChatGPT picks up again once you’re in.</p>${sayBox('Continue my Riverbend Community Co-op application.')}<button class="btn" data-act="mock" data-msg="Mockup only: this opens ChatGPT.">Open ChatGPT ${I('ext')}</button></li>`;
+  return `<li class="panel stack-s">${here}<p><b>Bakery Counter Associate</b> at Mill Street Bakery was sent Dec 21, but no confirmation page or email has shown up.</p><p class="sub">It won’t be sent a second time unless you ask.</p><div class="btn-row"><button class="btn" data-act="confirm-sent">I got a confirmation</button><a class="btn" href="#chat/email">Check my email again ${I('ext')}</a></div></li>`;
 };
 V.attention = () => { const a = attention(); return shell('applications', `<a class="backlink" href="#applications">${I('back')} Applications</a>
-  <header class="page-head"><h1 tabindex="-1">Needs You</h1><p class="sub">Each of these is paused until you help. Everything else keeps moving.</p></header>
+  <header class="page-head"><h1 tabindex="-1">Needs You</h1><p class="sub">Each of these waits for you. Everything else keeps moving.</p></header>
   ${a.length ? `<ul class="stack">${a.map(attItem).join('')}</ul>` : `<div class="panel stack-s"><p><b>Nothing needs you right now</b></p><p class="sub">When an application gets stuck, it shows up here.</p><a class="btn small" href="#applications">See Your Applications</a></div>`}`); };
 
 /* ---------- Applications ---------- */
 const appRow = ([id, a], cur) => `<li><a class="row" href="#application/${id}" ${cur === id ? 'aria-current="true"' : ''}><span class="row-main"><span class="row-title">${a.t}</span><span>${a.e}</span><span class="sub">${a.line}</span><span class="row-status chips">${chip(a.status)}</span></span>${I('chev')}</a></li>`;
 const appsList = (cur, H) => { const all = apps(), grp = (title, ks) => { const g = all.filter(([, a]) => ks.includes(a.status)); return g.length ? `<h2 class="section-title">${title}</h2><ul class="panel flush divide">${g.map(r => appRow(r, cur)).join('')}</ul>` : ''; };
-  return `<header class="page-head"><${H} tabindex="-1" class="h1">Your Applications</${H}><p class="sub">ChatGPT last checked your email today, 9:12 AM. <a href="#chat/email">Check again in ChatGPT</a></p></header>
-  ${needBanner()}${grp('Needs You', ['needs'])}${grp('In Progress', ['progress'])}${grp('Sent', ['interview', 'applied'])}${grp('Closed', ['none'])}`; };
-const appDetail = (id, H) => { const a = Object.fromEntries(apps())[id]; if (!a) return '';
+  return `<header class="page-head"><${H} tabindex="-1" class="h1">Your Applications</${H}><p class="sub">ChatGPT last checked your email today, 9:12 AM.</p><div class="links"><a class="tap" href="#chat/email">Check again in ChatGPT</a></div></header>
+  ${needBanner()}${grp('Needs You', ['needs'])}${grp('In Progress', ['progress'])}${grp('Sent', ['offer', 'interview', 'applied'])}${grp('Closed', ['none', 'withdrew'])}`; };
+const appDetail = (id, H) => { const a = appOf(id); if (!a) return '';
+  const sent = SENT_STATES.some(([k]) => k === a.status);
   return `<a class="backlink" href="#applications">${I('back')} Applications</a>
   <header class="page-head"><${H} tabindex="-1" class="h1">${a.t}</${H}><p>${a.e}</p><div class="chips" style="margin-top:6px">${chip(a.status)}</div></header>
   <div class="panel stack-s"><p>${a.line}</p><p class="sub">Last checked ${a.checked}.</p>${a.status === 'needs' ? `<a class="btn primary" href="#attention">See what’s needed</a>` : ''}</div>
   <div class="panel stack"><h2>What Happened</h2><ol class="timeline">${a.timeline.map(([ic, t, d]) => `<li><span class="dot">${I(ic)}</span><span>${t}<br><span class="sub num">${d}</span></span></li>`).join('')}</ol></div>
-  ${['applied', 'interview', 'none'].includes(a.status) ? `<div class="panel"><details><summary>What was sent</summary><dl class="facts" style="padding:4px 0 8px"><div><dt>Name</dt><dd>${ME.full}</dd></div><div><dt>Email</dt><dd>${ME.email}</dd></div><div><dt>Phone</dt><dd>${ME.phone}</dd></div><div><dt>Résumé</dt><dd>${ME.resume}</dd></div><div><dt>Saturdays</dt><dd>${esc(S.answers.saturday ? S.answers.saturday.a : 'Yes')}</dd></div></dl></details></div>` : ''}
-  <div class="panel field"><label for="st">Something changed? Update the status</label><select id="st" data-act="status">${['Applied', 'Interviewing', 'Got an offer', 'Not selected', 'I withdrew'].map(o => `<option ${o === STATUS[a.status][0] ? 'selected' : ''}>${o}</option>`).join('')}</select></div>`; };
+  ${sent ? `<div class="panel"><details><summary>What was sent</summary><dl class="facts" style="padding:4px 0 8px">${(a.sent || SENT0).map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></details></div>
+  <div class="panel field"><label for="st">Something changed? Update the status</label><select id="st" data-id="${id}">${SENT_STATES.map(([k, w]) => `<option value="${k}" ${k === a.status ? 'selected' : ''}>${w}</option>`).join('')}</select></div>` : ''}`; };
 V.applications = () => { const first = apps()[0]; return shell('applications', split(appsList(first[0], 'h1'), appDetail(first[0], 'h2'), false), true); };
 V.application = id => shell('applications', split(appsList(id, 'h2'), appDetail(id, 'h1'), true), true);
 
 /* ---------- Saved Answers ---------- */
 const ansList = (cur, H) => { const e = Object.entries(S.answers);
-  return `<header class="page-head"><${H} tabindex="-1" class="h1">Saved Answers</${H}><p class="sub">Answers you’ve given on applications, kept so you aren’t asked twice. A saved answer never sends an application by itself.</p></header>
+  return `<a class="backlink" href="#profile">${I('back')} Profile</a><header class="page-head"><${H} tabindex="-1" class="h1">Saved Answers</${H}><p class="sub">Answers you’ve given on applications, kept so you aren’t asked twice. A saved answer never sends an application by itself.</p></header>
   ${e.length ? `<ul class="panel flush divide">${e.map(([id, a]) => `<li><a class="row" href="#answer/${id}" ${cur === id ? 'aria-current="true"' : ''}><span class="row-main"><span class="sub">${esc(a.q)}</span><span class="row-title">${esc(a.a)}</span>${a.ask ? `<span class="row-status chips"><span class="chip">Ask each time</span></span>` : ''}</span>${I('chev')}</a></li>`).join('')}</ul>` : `<div class="panel"><p><b>No saved answers yet</b></p><p class="sub">When you answer a question on an application, it’s kept here.</p></div>`}`; };
 const ansDetail = (id, H) => { const a = S.answers[id]; if (!a) return '';
   return `<a class="backlink" href="#answers">${I('back')} Saved Answers</a>
@@ -543,24 +650,31 @@ const ansDetail = (id, H) => { const a = S.answers[id]; if (!a) return '';
   <div class="panel stack"><div class="stack-s"><span class="sub">Question</span><p><b>${esc(a.q)}</b></p></div>
     <div class="field"><label for="a-val">Your answer</label><input id="a-val" type="text" value="${esc(a.a)}"><p class="error" id="a-error" hidden>${I('alert')} Type your answer.</p></div>
     <label class="switch"><input type="checkbox" role="switch" id="a-ask" ${a.ask ? 'checked' : ''}><span><b>Ask each time</b><br><span class="sub">Keep this answer, but have ChatGPT check with you before using it.</span></span></label>
-    <p class="sub num">Used on ${a.used} ${a.used === 1 ? 'application' : 'applications'}. You last confirmed it ${a.confirmed}.</p></div>
+    <p class="sub num">Used on ${plural(a.used, '1 application', '# applications')}. You last confirmed it ${a.confirmed}. Changing it does not change applications already sent.</p></div>
   <div class="actionbar"><button class="btn primary" data-act="save-answer" data-id="${id}">Save changes</button>
   ${S.confirmDelete ? `<div class="panel stack-s"><p><b>Delete this answer?</b></p><p class="sub">“${esc(a.q)}” will be asked again on your next application. Applications already sent don’t change.</p><div class="btn-row"><button class="btn danger" data-act="delete-answer" data-id="${id}">Delete answer</button><button class="btn" data-act="cancel-delete">Keep it</button></div></div>` : `<button class="btn danger" data-act="ask-delete">Delete answer</button>`}</div>`; };
-V.answers = () => { const first = Object.keys(S.answers)[0]; return shell('answers', split(ansList(first, 'h1'), first ? ansDetail(first, 'h2') : '', false), true); };
-V.answer = id => shell('answers', split(ansList(id, 'h2'), ansDetail(id, 'h1'), true), true);
+V.answers = () => { const first = Object.keys(S.answers)[0]; return shell('profile', split(ansList(first, 'h1'), first ? ansDetail(first, 'h2') : '', false), true); };
+V.answer = id => shell('profile', split(ansList(id, 'h2'), ansDetail(id, 'h1'), true), true);
 
 /* ---------- Profile ---------- */
-V.profile = () => { const sec = (title, body, step) => `<div class="row"><span class="row-main"><span class="sub">${title}</span><span>${body}</span></span><a class="btn small" href="#start/${step}" data-act="edit">Edit<span class="vh"> ${title}</span></a></div>`;
-  return shell('profile', `<header class="page-head"><h1 tabindex="-1">Profile</h1><p class="sub">${ME.full} · ${ME.email}</p></header>
+V.profile = () => { const p = S.p, sec = (title, body, step) => `<div class="row"><span class="row-main"><span class="sub">${title}</span><span>${body}</span></span><a class="btn small" href="#start/${step}" data-act="edit">Edit<span class="vh"> ${title}</span></a></div>`;
+  return shell('profile', `<header class="page-head"><h1 tabindex="-1">Profile</h1><p class="sub">${esc(p.name)} · Signed in with Google as ${esc(p.email)}</p></header>
+  <div class="panel flush divide"><a class="row" href="#answers"><span class="row-main"><span class="row-title">Saved Answers</span><span class="sub">${plural(Object.keys(S.answers).length, '1 answer', '# answers')} kept for your applications</span></span>${I('chev')}</a>
+  <a class="row" href="#notify"><span class="row-main"><span class="row-title">Notifications</span><span class="sub">${NOTIFY[S.notify][0]}</span></span>${I('chev')}</a></div>
   <h2 class="section-title">What Tapjob Looks For</h2>
-  <div class="panel flush divide">${sec('Résumé', ME.resume, 'resume')}${sec('Jobs', 'Stock associate, Cashier, Warehouse associate, Receiving clerk', 'roles')}${sec('Where', ME.city + ' · In person · Not moving', 'location')}${sec('Must-haves', MUSTS.join(' · '), 'musts')}</div>
+  <div class="panel flush divide">${sec('Résumé', p.resume || 'Not added yet', 'resume')}${sec('Jobs', esc(p.roles.join(', ')) || 'Not chosen yet', 'roles')}${sec('Where', esc([p.city, ...p.places, { No: 'Not moving', Maybe: 'Might move', Yes: 'Would move' }[p.move]].join(' · ')), 'location')}${sec('Must-haves', esc(p.musts.join(' · ')) || 'None', 'musts')}</div>
   <h2 class="section-title">ChatGPT</h2>
-  <div class="panel flush divide"><div class="row"><span class="row-main"><span class="row-title">Connected</span><span class="sub">Last used today, 9:12 AM</span></span><span class="chip ok">${I('check')}Connected</span></div>
-  <div class="row"><span class="row-main"><span class="row-title">Job search</span><span class="sub">Every morning. You can also ask ChatGPT any time.</span></span><a class="btn small" href="#profile" data-act="mock" data-msg="Mockup only: choose how often Tapjob searches.">Change</a></div></div>
+  <div class="panel flush divide">${p.connected ? `<div class="row"><span class="row-main"><span class="row-title">Connected</span><span class="sub">Last used today, 9:12 AM</span></span><span class="chip ok">${I('check')}Connected</span></div>` : `<div class="row"><span class="row-main"><span class="row-title">Not connected</span><span class="sub">Tapjob can’t search or apply until ChatGPT is connected.</span></span><a class="btn small" href="#start/connect" data-act="edit">Connect</a></div>`}
+  <div class="row"><span class="row-main"><span class="row-title">Job search</span><span class="sub">Every morning. You can also ask ChatGPT any time.</span></span><a class="btn small" href="#profile" data-act="mock" data-msg="Mockup only: choose how often Tapjob searches.">Change<span class="vh"> job search</span></a></div></div>
   <h2 class="section-title">Employer Email</h2>
   <div class="panel flush divide"><div class="row"><span class="row-main"><span class="row-title">${EMAIL[S.emailMode][0]}</span><span class="sub">Your Gmail is connected to ChatGPT, not to Tapjob. Tapjob never sees your inbox. It only gets updates such as “interview Dec 29”.</span></span><a class="btn small" href="#email">Change<span class="vh"> email help</span></a></div></div>
-  <p class="sub">Invited by ${ME.inviter}. <a href="#profile" data-act="mock" data-msg="Mockup only: sign out.">Sign out</a></p>`); };
-
+  <p class="sub">Invited by ${ME.inviter}, who looks after your invitation and account only. ${ME.inviter.split(' ')[0]} can’t see your jobs, applications or answers.</p><div class="links"><a class="tap" href="#profile" data-act="mock" data-msg="Mockup only: sign out.">Sign out</a></div>`); };
+const NOTIFY = { chatgpt: ['From ChatGPT', 'Alerts come from the ChatGPT app.'], tapjob: ['From Tapjob', 'Alerts come from Tapjob on this phone. Your phone asks you to allow them first.'], both: ['From both', 'You may hear about the same thing twice.'] };
+V.notify = () => shell('profile', `<a class="backlink" href="#profile">${I('back')} Profile</a>
+  <header class="page-head"><h1 tabindex="-1">Notifications</h1><p class="sub">Choose one place for alerts so you aren’t told the same thing twice.</p></header>
+  <fieldset class="stack-s"><legend class="legend">Where alerts come from</legend>${Object.entries(NOTIFY).map(([k, [t, d]]) => `<label class="opt"><input type="radio" name="nt" value="${k}" ${S.notify === k ? 'checked' : ''}><span><b>${t}</b><span class="sub">${d}</span></span></label>`).join('')}</fieldset>
+  <fieldset class="stack-s"><legend class="legend">Tell me when</legend><div class="panel flush divide">${['Something needs me', 'New openings are saved', 'An employer replies'].map(x => `<label class="opt row-opt"><input type="checkbox" checked><span><b>${x}</b></span></label>`).join('')}</div></fieldset>
+  <div class="actionbar"><button class="btn primary" data-act="save-notify">Save</button></div>`);
 V.email = () => shell('profile', `<a class="backlink" href="#profile">${I('back')} Profile</a>
   <header class="page-head"><h1 tabindex="-1">Help With Employer Email</h1><p class="sub">ChatGPT reads your Gmail for you. Tapjob never sees your inbox or your password. It only gets short updates, such as “interview Dec 29”.</p></header>
   <fieldset class="stack-s"><legend class="vh">How much help</legend>${Object.entries(EMAIL).map(([k, [t, d]]) => `<label class="opt"><input type="radio" name="em" value="${k}" ${S.emailMode === k ? 'checked' : ''}><span><b>${t}</b><span class="sub">${d}</span></span></label>`).join('')}</fieldset>
@@ -568,65 +682,41 @@ V.email = () => shell('profile', `<a class="backlink" href="#profile">${I('back'
 
 /* ---------- ChatGPT illustration ---------- */
 const TOOL = `<span class="tool">${MARK} Used Tapjob</span>`;
+const GMAIL = `<span class="tool">${I('mail')} Read Gmail</span>`;
 const chatShell = (msgs, replies, back = 'openings') => `<div class="chat"><div class="mocknote"><span>Mockup · This step happens in ChatGPT</span><a href="#${back}">Back to Tapjob</a></div>
   <header class="chat-head"><h1 tabindex="-1" style="font-size:1rem">ChatGPT</h1></header>
   <main class="chat-log">${msgs.map(([who, html]) => who === 'u' ? `<p class="msg-u">${html}</p>` : `<div class="msg-a">${html}</div>`).join('')}
-  ${replies && replies.length ? `<div class="replies">${replies.map(([t, act]) => `<button class="reply" data-act="${act}">${t}</button>`).join('')}<span class="replies-note">Simulated replies. In ChatGPT you type or tap these.</span></div>` : ''}</main>
+  ${replies && replies.length ? `<div class="replies">${replies.map(([t, act]) => `<button class="reply" data-act="${act}">${esc(t)}</button>`).join('')}<span class="replies-note">Simulated replies. In ChatGPT you type or tap these.</span></div>` : ''}</main>
   <div class="composer" aria-hidden="true"><div>Message</div></div></div>`;
-V['chat/setup'] = () => chatShell([['u', 'Help me connect Tapjob. My setup code is SAMPLE-4821.'], ['a', `${TOOL}<p>Tapjob is connected, Renee. I can see your profile: stock, cashier and warehouse jobs near Spokane.</p><p>I only save jobs to your list. I never apply to one unless you ask me to.</p><p><a href="#start/done">Go back to Tapjob to finish</a></p>`]], null, 'start/done');
+V['chat/setup'] = () => { S.p.connected = true; return chatShell([['u', 'Help me connect Tapjob. My setup code is SAMPLE-4821.'], ['a', `${TOOL}<p>Tapjob is connected, ${esc(S.p.name)}. I can see your profile and the jobs you’re looking for near ${esc(S.p.city)}.</p><p>I only save jobs to your list. I never apply to one unless you ask me to.</p><p><a href="#${S.onboarded ? 'profile' : 'start/done'}">Go back to Tapjob${S.onboarded ? '' : ' to finish'}</a></p>`]], null, S.onboarded ? 'profile' : 'start/done'); };
 V['chat/search'] = () => chatShell([['u', 'Find me some jobs using Tapjob.'], ['a', `${TOOL}<p>I searched with your Tapjob profile: stock, cashier and warehouse jobs near Spokane, at least $19 an hour, no overnight shifts, no Sundays.</p><ul><li><b>3 openings</b> meet everything you asked for.</li><li><b>2 openings</b> need a check first, because the posting leaves something out.</li><li>I left out 4 that broke one of your must-haves.</li></ul><p>All 5 are saved in Tapjob. Saving a job does not apply to it.</p><p><a href="#openings">See them in Tapjob</a></p>`]]);
-V['chat/apply'] = () => {
-  if (!S.batch.length) { S.batch = ['larkspur', 'cascade']; S.selected = new Set(S.batch); S.mode = S.mode || 'ask'; }
-  syncBatch();
-  const [a, b] = S.batch.map(id => JOBS[id]), n = S.batch.length, m = S.mode, k = S.chat, msgs = [], askStart = S.answers.start && S.answers.start.ask;
-  const start = S.answers.start ? esc(S.answers.start.a) : 'January 4';
-  msgs.push(['u', `Apply to my ${n} selected Tapjob ${n === 1 ? 'job' : 'jobs'}. ${MODES[m][2]}`]);
-  const review = `<dl><div><dt>Name</dt><dd>${ME.full}</dd></div><div><dt>Email</dt><dd>${ME.email}</dd></div><div><dt>Phone</dt><dd>${ME.phone}</dd></div><div><dt>Résumé</dt><dd>${ME.resume}</dd></div><div><dt>Saturdays</dt><dd>Yes <span style="color:var(--chat-dim)">(saved answer)</span></dd></div><div><dt>Start date</dt><dd>${start}</dd></div></dl>`;
-  let replies = [];
-  if (askStart && k === 0) { msgs.push(['a', `${TOOL}<p>${n === 1 ? 'The opening is' : 'Both openings are'} still open. I checked just now.</p><p>Before I fill in ${a.e}: you asked me to check your start date each time. Is <b>${start}</b> still right?</p>`]); replies = [[`Yes, still ${start}`, 'chat-next']]; }
-  else {
-    if (askStart) msgs.push(['a', `${TOOL}<p>Before I fill in ${a.e}: is <b>${start}</b> still your start date?</p>`], ['u', `Yes, still ${start}`]);
-    const step = k - (askStart ? 1 : 0);
-    if (m === 'ask') {
-      msgs.push(['a', `${TOOL}<p>I filled in <b>${a.t}</b> at ${a.e}. I have not sent it. This is exactly what it says:</p>${review}<p class="approve">${I('target')} Send this application?</p>`]);
-      if (step === 0) replies = [['Submit application', 'chat-next'], ['Change something', 'chat-mock']];
-      else msgs.push(['u', 'Submit application'], ['a', `${TOOL}<p>Sent at 2:14 PM. ${a.e} showed a confirmation page, and it’s marked Applied in Tapjob. I’ll watch for their email too.</p>${b ? `<p>Next is <b>${b.t}</b> at ${b.e}. I’ll show you that one before anything is sent.</p>` : ''}<p><a href="#application/${S.batch[0]}">See it in Tapjob</a></p>`]);
-    } else if (m === 'self') {
-      msgs.push(['a', `${TOOL}<p>I filled in <b>${a.t}</b> at ${a.e} with this:</p>${review}<p>I have not sent it and I won’t. Open the form, look it over and press Submit yourself.</p><p><a href="#chat/apply" data-act="chat-mock">Open the filled-in form</a></p>`]);
-      if (step === 0) replies = [['I submitted it', 'chat-next']];
-      else msgs.push(['u', 'I submitted it'], ['a', `${TOOL}<p>Thanks. It’s marked Applied in Tapjob, and I’ll watch for their confirmation email.</p>${b ? `<p>Next is <b>${b.t}</b> at ${b.e}. I’ll tell you when it’s ready for you to submit.</p>` : ''}<p><a href="#application/${S.batch[0]}">See it in Tapjob</a></p>`]);
-    } else {
-      msgs.push(['a', `${TOOL}<p>You told me to send ${n === 1 ? 'this job' : 'these ' + n + ' jobs'} without asking again. Nothing else is included.</p><p><b>Sent:</b> ${a.t} at ${a.e}, 2:14 PM. Confirmation page saved.</p>${b ? `<p><b>Stopped:</b> ${b.t} at ${b.e} asks “Can you lift 50 pounds repeatedly?” I don’t have your answer, so I did not guess. What should I put?</p>` : `<p><a href="#application/${S.batch[0]}">See it in Tapjob</a></p>`}`]);
-      if (b && step === 0) replies = [['Yes, I can', 'chat-next']];
-      else if (b) msgs.push(['u', 'Yes, I can'], ['a', `${TOOL}<p>Saved your answer and sent ${b.t} at ${b.e}, 2:21 PM. That’s both jobs. I won’t apply to anything else unless you ask.</p><p><a href="#applications">See them in Tapjob</a></p>`]);
-    }
-  }
-  return chatShell(msgs, replies, 'applications');
-};
-const GMAIL = `<span class="tool">${I('mail')} Read Gmail</span>`;
-V['chat/email'] = () => { const msgs = [['u', 'Check my email for job updates.'], ['a', `${GMAIL}<p>I looked only at emails from employers you applied to.</p><ul><li><b>Greenleaf Grocers</b> invited you to interview on Tuesday, Dec 29 at 10:00 AM and asked you to confirm.</li><li><b>Halden Home Goods</b> confirmed they got your application.</li><li>Nothing yet from <b>Mill Street Bakery</b>.</li></ul>${TOOL}<p>I updated Tapjob with the status and dates only. Your emails stay in Gmail.</p>${S.emailMode === 'track' ? '<p>Remember to reply to Greenleaf to confirm your interview.</p><p><a href="#applications">See it in Tapjob</a></p>' : `<p>Here is a reply to Greenleaf for you to check:</p><dl><div><dt>To</dt><dd>Greenleaf Grocers hiring</dd></div><div><dt>Message</dt><dd>Hello, thank you for the invitation. Tuesday, December 29 at 10:00 AM works for me. I look forward to meeting you. Renee Calloway</dd></div></dl>${S.emailMode === 'act' ? `<p class="approve">${I('target')} Send this reply?</p>` : '<p>It’s saved in your Gmail drafts. Open Gmail to send it, or tell me what to change.</p>'}`}`]];
-  let replies = [];
-  if (S.emailMode !== 'track') { if (!S.emailChat) replies = S.emailMode === 'act' ? [['Send this reply', 'email-next'], ['Change something', 'chat-mock']] : [['I sent it', 'email-next'], ['Change something', 'chat-mock']];
-    else msgs.push(['u', S.emailMode === 'act' ? 'Send this reply' : 'I sent it'], ['a', `${TOOL}<p>${S.emailMode === 'act' ? 'Sent.' : 'Thanks.'} Your interview shows as confirmed in Tapjob.</p><p><a href="#application/greenleaf">See it in Tapjob</a></p>`]); }
-  return chatShell(msgs, replies, 'applications'); };
-const chatStep = () => S.chat - (S.answers.start && S.answers.start.ask ? 1 : 0);
-const syncBatch = () => { const step = chatStep(), [a, b] = S.batch, m = S.mode;
-  S.batch.forEach(id => S.appStatus[id] = 'progress');
-  if (step === 0) { if (m === 'ask') S.appStatus[a] = 'needs'; if (m === 'batch') { S.appStatus[a] = 'applied'; if (b) S.appStatus[b] = 'needs'; } }
-  if (step >= 1) { S.appStatus[a] = 'applied'; if (m === 'batch' && b) S.appStatus[b] = 'applied'; } };
-const chatAdvance = () => {
-  if (chatStep() === 0 && S.mode === 'batch' && S.batch[1]) S.answers.lift = { q: 'Can you lift 50 pounds repeatedly?', a: 'Yes', confirmed: 'today', used: 1, ask: false };
-  S.chat++; render();
-};
+V['chat/apply'] = () => { const t = turnNow(); return chatShell(S.run.log, t ? [[t.reply, 'chat-next'], ...(t.alt ? [[t.alt, 'chat-mock']] : [])] : [], 'applications'); };
+V['chat/email'] = () => { const m = S.replyVia || S.emailMode, done = !!S.replyVia, said = { track: 'I replied', assist: 'I sent it', act: 'Send this reply' }[m];
+  const draft = `<p>Here is a reply to Greenleaf for you to check:</p><dl><div><dt>To</dt><dd>Greenleaf Grocers hiring</dd></div><div><dt>Message</dt><dd>Hello, thank you for the invitation. Tuesday, December 29 at 10:00 AM works for me. I look forward to meeting you. Renee Calloway</dd></div></dl>`;
+  const msgs = [['u', 'Check my email for job updates.'], ['a', `${GMAIL}<p>I looked only at emails from employers you applied to.</p><ul><li><b>Greenleaf Grocers</b> invited you to interview on Tuesday, Dec 29 at 10:00 AM and asked you to confirm.</li><li><b>Halden Home Goods</b> confirmed they got your application.</li><li>Nothing yet from <b>Mill Street Bakery</b>.</li></ul>${TOOL}<p>I updated Tapjob with the status and dates only. Your emails stay in Gmail.</p>${m === 'track' ? '<p>Greenleaf is waiting for your answer. Reply to them from your email, then tell me.</p>' : m === 'assist' ? `${draft}<p>It’s saved in your Gmail drafts. I have not sent it. Open Gmail to send it, or tell me what to change.</p>` : `${draft}<p class="approve">${I('target')} Send this reply?</p>`}`]];
+  if (done) msgs.push(['u', said], ['a', `${TOOL}<p>${m === 'act' ? 'Sent.' : 'Thanks.'} Your interview shows as confirmed in Tapjob.</p><p><a href="#application/greenleaf">See it in Tapjob</a></p>`]);
+  return chatShell(msgs, done ? [] : [[said, 'email-next'], ...(m === 'track' ? [] : [['Change something', 'chat-mock']])], 'applications'); };
 
 /* ---------- Router ---------- */
 const SURFACE = r => r.startsWith('chat/') ? 'chatgpt' : 'tapjob';
+/* Screens opened directly, such as from the index, get sample state. */
+const guard = raw => { const [h, id] = raw.split('/');
+  if (raw === 'apply/how' || raw === 'apply/handoff') {
+    if (!S.selected.size) { const ready = queue().filter(([, j]) => j.status === 'ready').slice(0, 2); if (!ready.length) return 'apply/pick'; S.selected = new Set(ready.map(([i]) => i)); if (raw === 'apply/handoff') S.mode = 'ask'; }
+    if (raw === 'apply/handoff' && !S.mode) return 'apply/how'; }
+  if (h === 'job' && !(JOBS[id] && !S.dismissed[id] && !S.apps[id])) return 'openings';
+  if (h === 'application' && !appOf(id)) return 'applications';
+  if (h === 'answer' && !S.answers[id]) return 'answers';
+  if (raw === 'chat/apply' && !ensureRun()) return 'openings';
+  if (!V[raw] && !(V[h] && id)) return 'invite';
+  return raw; };
 function render() {
-  const raw = location.hash.slice(1) || 'invite', [head, id] = raw.split('/');
-  const view = V[raw] ? V[raw]() : V[head] && id ? V[head](id) : V.invite();
+  const raw = location.hash.slice(1) || 'invite', ok = guard(raw);
+  if (ok !== raw) { location.replace('#' + ok); return; }
+  const [head, id] = raw.split('/');
   if (!raw.startsWith('start/')) S.edit = false;
   if (raw !== 'apply/how') S.modeError = false;
-  document.getElementById('app').innerHTML = view || V.openings();
+  document.getElementById('app').innerHTML = V[raw] ? V[raw]() : V[head](id);
   document.title = (document.querySelector('h1')?.textContent || 'Tapjob') + ' · Tapjob mockup';
   if (window.parent !== window) window.parent.postMessage({ type: 'tapjob-route', route: raw, surface: SURFACE(raw) }, '*');
 }
@@ -638,32 +728,36 @@ const ACT = {
   mock: (el, ev) => { ev.preventDefault(); toast(el.dataset.msg); },
   'chat-mock': (el, ev) => { ev.preventDefault(); toast('Mockup only: this part of the chat isn’t drawn.'); },
   copy: el => { navigator.clipboard?.writeText(el.dataset.text).catch(() => {}); toast('Copied.'); },
+  'wiz-next': (el, ev) => { if (!saveStep(el.dataset.step)) ev.preventDefault(); },
+  'wiz-skip': el => { const k = el.dataset.step; if (S.edit && k === 'resume') return; if (k === 'resume') S.p.resume = null; if (k === 'musts') S.p.musts = []; if (k === 'connect') S.p.connected = false; },
   filter: el => { S.filter = el.dataset.k; render(); },
-  dismiss: el => { const id = el.dataset.id; S.dismissed[id] = { t: JOBS[id].t, e: JOBS[id].e }; S.selected.delete(id); toast('Moved to Dismissed.'); go('openings'); render(); },
-  restore: el => { delete S.dismissed[el.dataset.id]; toast('Put back in Openings.'); render(); },
+  dismiss: el => { const id = el.dataset.id; S.dismissed[id] = 'You dismissed it today'; S.selected.delete(id); go('openings'); toast('Moved to Dismissed.'); },
+  restore: el => { delete S.dismissed[el.dataset.id]; render(); toast('Put back in Openings.'); },
+  'new-apply': () => { S.selected = new Set(); S.mode = null; },
   pick: el => { el.checked ? S.selected.add(el.dataset.id) : S.selected.delete(el.dataset.id); document.getElementById('pick-next').textContent = pickLabel(); if (S.selected.size) document.getElementById('pick-error').hidden = true; },
-  'pick-next': (el, ev) => { if (!S.selected.size) { ev.preventDefault(); document.getElementById('pick-error').hidden = false; } },
-  'apply-one': el => { S.selected = new Set([el.dataset.id]); },
+  'pick-next': (el, ev) => { if (!S.selected.size) { ev.preventDefault(); document.getElementById('pick-error').hidden = false; } else S.mode = null; },
+  'apply-one': el => { S.selected = new Set([el.dataset.id]); S.mode = null; },
   mode: el => { S.mode = el.value; S.modeError = false; },
   'mode-next': (el, ev) => { if (!S.mode) { ev.preventDefault(); S.modeError = true; render(); } },
-  'start-batch': el => { S.batch = [...S.selected]; S.chat = 0; navigator.clipboard?.writeText(el.dataset.text).catch(() => {}); },
+  'start-batch': el => { navigator.clipboard?.writeText(el.dataset.text).catch(() => {}); startRun([...S.selected], S.mode); },
   'chat-next': chatAdvance,
-  'email-next': () => { S.emailChat = 1; S.resolved.add('reply'); APPS.greenleaf.line = 'Interview Tuesday, Dec 29 at 10:00 AM. You confirmed.'; APPS.greenleaf.timeline.push(['check', S.emailMode === 'act' ? 'You approved the reply and ChatGPT sent it' : 'You sent your reply', 'Today, 9:20 AM']); render(); },
-  'save-email': () => { S.emailMode = document.querySelector('input[name="em"]:checked').value; S.emailChat = 0; toast('Saved.'); go('profile'); },
+  'email-next': () => { const m = S.emailMode; S.replyVia = m; S.resolved.add('reply'); APPS.greenleaf.line = 'Interview Tuesday, Dec 29 at 10:00 AM. You confirmed.'; APPS.greenleaf.timeline.push(['check', m === 'act' ? 'You approved the reply and ChatGPT sent it' : 'You replied to confirm the interview', 'Today']); S.activity.unshift(['check', 'Interview with Greenleaf Grocers confirmed', 'Today']); render(); },
+  'save-notify': () => { S.notify = document.querySelector('input[name="nt"]:checked').value; go('profile'); toast('Saved.'); },
+  'save-email': () => { S.emailMode = document.querySelector('input[name="em"]:checked').value; go('profile'); toast('Saved.'); },
   edit: () => { S.edit = true; },
   answer: () => { const v = document.getElementById('ans').value.trim(); if (!v) { document.getElementById('ans-error').hidden = false; return; }
-    const keep = !document.getElementById('nosave').checked; if (keep) S.answers.lift = { q: 'Can you lift 50 pounds repeatedly?', a: v, confirmed: 'today', used: 0, ask: false };
-    S.resolved.add('question'); APPS.kettle.status = 'progress'; APPS.kettle.line = 'You answered. ChatGPT finishes the form next time you continue.'; toast(keep ? 'Answer saved.' : 'Answer used once. Not saved.'); render(); },
-  resolve: el => { S.resolved.add(el.dataset.k); APPS.millstreet.status = 'applied'; APPS.millstreet.line = 'Applied Dec 21. You confirmed it.'; toast(el.dataset.msg); render(); },
-  status: () => {},
+    const keep = !document.getElementById('nosave').checked; if (keep) S.answers.lift = { q: LIFT, a: v, confirmed: 'today', used: 0, ask: false };
+    S.resolved.add('kettle'); Object.assign(APPS.kettle, { status: 'progress', line: 'You answered. ChatGPT finishes the form next time you continue.' }); APPS.kettle.timeline.push(['check', 'You answered the question', 'Today']); S.activity.unshift(['check', 'You answered a question for Kettle River Beverage', 'Today']); render(); toast(keep ? 'Answer saved.' : 'Answer used once. Not saved.'); },
+  'confirm-sent': () => { S.resolved.add('confirm'); Object.assign(APPS.millstreet, { status: 'applied', line: 'Applied Dec 21. You confirmed it.' }); APPS.millstreet.timeline.push(['check', 'You said you got a confirmation', 'Today']); S.activity.unshift(['check', 'You confirmed Mill Street Bakery got your application', 'Today']); render(); toast('Marked as Applied.'); },
   'save-answer': el => { const v = document.getElementById('a-val').value.trim(); if (!v) { document.getElementById('a-error').hidden = false; return; }
-    Object.assign(S.answers[el.dataset.id], { a: v, ask: document.getElementById('a-ask').checked, confirmed: 'today' }); toast('Answer saved.'); render(); },
+    Object.assign(S.answers[el.dataset.id], { a: v, ask: document.getElementById('a-ask').checked, confirmed: 'today' }); render(); toast('Answer saved.'); },
   'ask-delete': () => { S.confirmDelete = true; render(); },
   'cancel-delete': () => { S.confirmDelete = false; render(); },
-  'delete-answer': el => { delete S.answers[el.dataset.id]; S.confirmDelete = false; toast('Answer deleted.'); go('answers'); render(); }
+  'delete-answer': el => { delete S.answers[el.dataset.id]; S.confirmDelete = false; go('answers'); toast('Answer deleted.'); }
 };
-document.addEventListener('click', ev => { const el = ev.target.closest('[data-act]'); if (el && el.tagName !== 'SELECT' && !(el.tagName === 'INPUT' && ev.type !== 'click')) ACT[el.dataset.act]?.(el, ev); });
-document.addEventListener('change', ev => { if (ev.target.matches('select[data-act="status"]')) toast('Status updated.'); });
+document.addEventListener('click', ev => { const el = ev.target.closest('[data-act]'); if (el) ACT[el.dataset.act]?.(el, ev); });
+document.addEventListener('change', ev => { const el = ev.target; if (!el.matches('#st')) return; const a = appOf(el.dataset.id), w = el.options[el.selectedIndex].text;
+  a.status = el.value; a.line = 'You updated this today.'; a.timeline.push(['pencil', `You changed the status to “${w}”`, 'Today']); render(); toast('Status updated.'); });
 const t = new URLSearchParams(location.search).get('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
 render(); lastRoute = location.hash;
 })();
