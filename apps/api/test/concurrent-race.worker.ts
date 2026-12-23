@@ -3,24 +3,25 @@ import {
   parseOperationKey,
   parseParticipantId,
   parseRecordId,
-  type TransitionEventType,
-  type RecordStatus,
+  recordStatusSchema,
+  transitionEventTypeSchema,
 } from '@tapjob/shared';
+import { z } from 'zod';
 import { openSqliteDatabase } from '../src/database/index.js';
 import { RecordStoreError, SqliteRecordStore } from '../src/records/index.js';
 
-interface WorkerPayload {
-  readonly dbPath: string;
-  readonly barrier: SharedArrayBuffer;
-  readonly participantId: string;
-  readonly recordId: string;
-  readonly expectedRevision: number;
-  readonly eventType: TransitionEventType;
-  readonly toStatus: RecordStatus;
-  readonly operationKey: string;
-}
+const workerPayloadSchema = z.object({
+  dbPath: z.string().min(1),
+  barrier: z.instanceof(SharedArrayBuffer),
+  participantId: z.string().min(1),
+  recordId: z.string().min(1),
+  expectedRevision: z.number().int().positive(),
+  eventType: transitionEventTypeSchema,
+  toStatus: recordStatusSchema,
+  operationKey: z.string().min(1),
+});
 
-const data = workerData as WorkerPayload;
+const data = workerPayloadSchema.parse(workerData);
 const view = new Int32Array(data.barrier);
 const conn = openSqliteDatabase(data.dbPath);
 

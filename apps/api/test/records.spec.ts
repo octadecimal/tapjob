@@ -6,6 +6,7 @@ import {
   parseOperationKey,
   parseParticipantId,
   parsePostingId,
+  type RecordErrorCode,
   type RecordStatus,
   type TransitionEventType,
   type TransitionRecordInput,
@@ -13,6 +14,19 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { openSqliteDatabase } from '../src/database/index.js';
 import { RecordStoreError, SqliteRecordStore } from '../src/records/index.js';
+
+function expectRecordStoreError(fn: () => unknown, expectedCode: RecordErrorCode): void {
+  try {
+    fn();
+  } catch (error) {
+    expect(error).toBeInstanceOf(RecordStoreError);
+    if (error instanceof RecordStoreError) {
+      expect(error.code).toBe(expectedCode);
+      return;
+    }
+  }
+  throw new Error(`Expected RecordStoreError with code ${expectedCode}, but call succeeded`);
+}
 
 describe('SQLite RecordStore public interface', () => {
   const tempDirs: string[] = [];
@@ -80,30 +94,18 @@ describe('SQLite RecordStore public interface', () => {
       expect(store.listEvents(bob, saved.record.id)).toHaveLength(0);
       expect(store.getDashboardCounts(bob).total).toBe(0);
 
-      expect(() =>
-        store.transitionRecord({
-          participantId: bob,
-          recordId: saved.record.id,
-          expectedRevision: 1,
-          eventType: 'lead_verified',
-          toStatus: 'ready',
-          operationKey: parseOperationKey('op_bob_hijack'),
-        }),
-      ).toThrow(RecordStoreError);
-
-      try {
-        store.transitionRecord({
-          participantId: bob,
-          recordId: saved.record.id,
-          expectedRevision: 1,
-          eventType: 'lead_verified',
-          toStatus: 'ready',
-          operationKey: parseOperationKey('op_bob_hijack_2'),
-        });
-      } catch (err) {
-        expect(err).toBeInstanceOf(RecordStoreError);
-        expect((err as RecordStoreError).code).toBe('NOT_FOUND');
-      }
+      expectRecordStoreError(
+        () =>
+          store.transitionRecord({
+            participantId: bob,
+            recordId: saved.record.id,
+            expectedRevision: 1,
+            eventType: 'lead_verified',
+            toStatus: 'ready',
+            operationKey: parseOperationKey('op_bob_hijack'),
+          }),
+        'NOT_FOUND',
+      );
 
       // Bob CAN save the same posting independently with his own distinct record ID
       const bobSaved = store.saveLead({
@@ -119,23 +121,20 @@ describe('SQLite RecordStore public interface', () => {
       expect(bobSaved.record.id).not.toBe(saved.record.id);
 
       // Alice cannot save a second record for the same posting with a different operationKey
-      let dupError: unknown;
-      try {
-        store.saveLead({
-          participantId: alice,
-          postingId: posting,
-          postingVersion: 'v2',
-          title: 'Clinic Front Desk Coordinator',
-          employer: 'Harbor Care',
-          status: 'ready',
-          source: 'controlled_catalog',
-          operationKey: parseOperationKey('op_save_alice_101_dup'),
-        });
-      } catch (err) {
-        dupError = err;
-      }
-      expect(dupError).toBeInstanceOf(RecordStoreError);
-      expect((dupError as RecordStoreError).code).toBe('DUPLICATE_POSTING');
+      expectRecordStoreError(
+        () =>
+          store.saveLead({
+            participantId: alice,
+            postingId: posting,
+            postingVersion: 'v2',
+            title: 'Clinic Front Desk Coordinator',
+            employer: 'Harbor Care',
+            status: 'ready',
+            source: 'controlled_catalog',
+            operationKey: parseOperationKey('op_save_alice_101_dup'),
+          }),
+        'DUPLICATE_POSTING',
+      );
     } finally {
       conn.close();
     }
@@ -171,33 +170,32 @@ describe('SQLite RecordStore public interface', () => {
       expect(verified.record.revision).toBe(2);
 
       // Cannot record a receipt before simulated completion
-      expect(() =>
-        store.transitionRecord({
-          participantId: alice,
-          recordId: lead.record.id,
-          expectedRevision: 2,
-          eventType: 'receipt_recorded',
-          toStatus: 'simulated',
-          operationKey: parseOperationKey('op_bad_receipt'),
-        }),
-      ).toThrow(RecordStoreError);
+      expectRecordStoreError(
+        () =>
+          store.transitionRecord({
+            participantId: alice,
+            recordId: lead.record.id,
+            expectedRevision: 2,
+            eventType: 'receipt_recorded',
+            toStatus: 'simulated',
+            operationKey: parseOperationKey('op_bad_receipt'),
+          }),
+        'INVALID_TRANSITION',
+      );
 
       // Stale revision rejected
-      let staleErr: unknown;
-      try {
-        store.transitionRecord({
-          participantId: alice,
-          recordId: lead.record.id,
-          expectedRevision: 1,
-          eventType: 'attempt_started',
-          toStatus: 'filling',
-          operationKey: parseOperationKey('op_stale'),
-        });
-      } catch (err) {
-        staleErr = err;
-      }
-      expect(staleErr).toBeInstanceOf(RecordStoreError);
-      expect((staleErr as RecordStoreError).code).toBe('STALE_REVISION');
+      expectRecordStoreError(
+        () =>
+          store.transitionRecord({
+            participantId: alice,
+            recordId: lead.record.id,
+            expectedRevision: 1,
+            eventType: 'attempt_started',
+            toStatus: 'filling',
+            operationKey: parseOperationKey('op_stale'),
+          }),
+        'STALE_REVISION',
+      );
 
       const filling = store.transitionRecord({
         participantId: alice,
@@ -265,23 +263,20 @@ describe('SQLite RecordStore public interface', () => {
       expect(receipt.record.revision).toBe(8);
 
       // Duplicate receipt with same dedupeKey and different operationKey fails cleanly
-      let dupReceiptErr: unknown;
-      try {
-        store.transitionRecord({
-          participantId: alice,
-          recordId: lead.record.id,
-          expectedRevision: receipt.record.revision,
-          eventType: 'receipt_recorded',
-          toStatus: 'simulated',
-          operationKey: parseOperationKey('op_9'),
-          dedupeKey: 'receipt:application_received',
-          metadata: { receiptKind: 'application_received' },
-        });
-      } catch (err) {
-        dupReceiptErr = err;
-      }
-      expect(dupReceiptErr).toBeInstanceOf(RecordStoreError);
-      expect((dupReceiptErr as RecordStoreError).code).toBe('DUPLICATE_EVENT_DEDUPE_KEY');
+      expectRecordStoreError(
+        () =>
+          store.transitionRecord({
+            participantId: alice,
+            recordId: lead.record.id,
+            expectedRevision: receipt.record.revision,
+            eventType: 'receipt_recorded',
+            toStatus: 'simulated',
+            operationKey: parseOperationKey('op_9'),
+            dedupeKey: 'receipt:application_received',
+            metadata: { receiptKind: 'application_received' },
+          }),
+        'DUPLICATE_EVENT_DEDUPE_KEY',
+      );
 
       expect(store.listEvents(alice, lead.record.id)).toHaveLength(8);
     } finally {
@@ -353,22 +348,19 @@ describe('SQLite RecordStore public interface', () => {
       expect(replayedTransition.event.id).toBe(originalTransitionEventId);
 
       // Conflicting payload with same operationKey fails with IDEMPOTENCY_CONFLICT
-      let conflictErr: unknown;
-      try {
-        store2.transitionRecord({
-          participantId: alice,
-          recordId: replayedSave.record.id,
-          expectedRevision: 1,
-          eventType: 'lead_dismissed',
-          toStatus: 'dismissed',
-          operationKey: parseOperationKey('op_restart_verify'),
-          occurredAt: '2026-12-22T20:11:00.000Z',
-        });
-      } catch (err) {
-        conflictErr = err;
-      }
-      expect(conflictErr).toBeInstanceOf(RecordStoreError);
-      expect((conflictErr as RecordStoreError).code).toBe('IDEMPOTENCY_CONFLICT');
+      expectRecordStoreError(
+        () =>
+          store2.transitionRecord({
+            participantId: alice,
+            recordId: replayedSave.record.id,
+            expectedRevision: 1,
+            eventType: 'lead_dismissed',
+            toStatus: 'dismissed',
+            operationKey: parseOperationKey('op_restart_verify'),
+            occurredAt: '2026-12-22T20:11:00.000Z',
+          }),
+        'IDEMPOTENCY_CONFLICT',
+      );
 
       // Still exactly 2 events and revision 2
       expect(store2.getRecordById(alice, replayedSave.record.id)?.revision).toBe(2);
@@ -432,8 +424,11 @@ describe('SQLite RecordStore public interface', () => {
 
       expect(successes).toHaveLength(1);
       expect(failures).toHaveLength(1);
-      expect(failures[0]?.error).toBeInstanceOf(RecordStoreError);
-      expect((failures[0]?.error as RecordStoreError).code).toBe('STALE_REVISION');
+      const failureError = failures[0]?.error;
+      expect(failureError).toBeInstanceOf(RecordStoreError);
+      if (failureError instanceof RecordStoreError) {
+        expect(failureError.code).toBe('STALE_REVISION');
+      }
 
       const finalRecord = storeA.getRecordById(alice, created.record.id);
       expect(finalRecord?.revision).toBe(2);
@@ -615,6 +610,353 @@ describe('SQLite RecordStore public interface', () => {
       expect(conflict.filter((r) => !r.ok).map((r) => r.code)).toEqual(['IDEMPOTENCY_CONFLICT']);
       expect(store.getRecordById(alice, record3.record.id)?.revision).toBe(2);
       expect(store.listEvents(alice, record3.record.id)).toHaveLength(2);
+    } finally {
+      conn.close();
+    }
+  });
+
+  it('rejects posting-fact overrides on non-check events and requires fresh verification after restore', () => {
+    const dbPath = createTempDbPath();
+    const conn = openSqliteDatabase(dbPath);
+    try {
+      const store = new SqliteRecordStore(conn.db);
+      const alice = parseParticipantId('part_alice');
+
+      const lead = store.saveLead({
+        participantId: alice,
+        postingId: parsePostingId('post_overrides'),
+        postingVersion: 'v1',
+        title: 'Patient Coordinator',
+        employer: 'Sound Clinic',
+        status: 'check_first',
+        source: 'controlled_catalog',
+        operationKey: parseOperationKey('op_ov_1'),
+        fitSummary: 'Initial summary',
+        lastCheckedAt: '2026-12-22T18:00:00.000Z',
+      });
+
+      // Allowed: lead_verified updates checked posting facts
+      const verified = store.transitionRecord({
+        participantId: alice,
+        recordId: lead.record.id,
+        expectedRevision: 1,
+        eventType: 'lead_verified',
+        toStatus: 'ready',
+        operationKey: parseOperationKey('op_ov_2'),
+        postingVersion: 'v2',
+        title: 'Patient Coordinator (Verified)',
+        employer: 'Sound Clinic NW',
+        fitSummary: 'Confirmed daytime shift',
+        lastCheckedAt: '2026-12-22T18:05:00.000Z',
+      });
+      expect(verified.record.postingVersion).toBe('v2');
+      expect(verified.record.title).toBe('Patient Coordinator (Verified)');
+      expect(verified.record.employer).toBe('Sound Clinic NW');
+      expect(verified.record.fitSummary).toBe('Confirmed daytime shift');
+      expect(verified.record.lastCheckedAt).toBe('2026-12-22T18:05:00.000Z');
+
+      // Allowed: lead_rechecked updates checked posting facts
+      const rechecked = store.transitionRecord({
+        participantId: alice,
+        recordId: lead.record.id,
+        expectedRevision: 2,
+        eventType: 'lead_rechecked',
+        toStatus: 'ready',
+        operationKey: parseOperationKey('op_ov_3'),
+        postingVersion: 'v3',
+        fitSummary: null,
+        lastCheckedAt: '2026-12-22T18:10:00.000Z',
+      });
+      expect(rechecked.record.postingVersion).toBe('v3');
+      expect(rechecked.record.fitSummary).toBeNull();
+      expect(rechecked.record.lastCheckedAt).toBe('2026-12-22T18:10:00.000Z');
+
+      // Disallowed: attempt_started with any posting-fact override leaves state/revision/events unchanged
+      expectRecordStoreError(
+        () =>
+          store.transitionRecord({
+            participantId: alice,
+            recordId: lead.record.id,
+            expectedRevision: 3,
+            eventType: 'attempt_started',
+            toStatus: 'filling',
+            operationKey: parseOperationKey('op_ov_bad_start'),
+            title: 'Tampered Title',
+          }),
+        'VALIDATION_ERROR',
+      );
+      expect(store.getRecordById(alice, lead.record.id)?.revision).toBe(3);
+      expect(store.listEvents(alice, lead.record.id)).toHaveLength(3);
+
+      // Dismiss and verify lead_restored cannot jump straight to ready or mutate posting facts
+      const dismissed = store.transitionRecord({
+        participantId: alice,
+        recordId: lead.record.id,
+        expectedRevision: 3,
+        eventType: 'lead_dismissed',
+        toStatus: 'dismissed',
+        operationKey: parseOperationKey('op_ov_4'),
+      });
+
+      expectRecordStoreError(
+        () =>
+          store.transitionRecord({
+            participantId: alice,
+            recordId: lead.record.id,
+            expectedRevision: dismissed.record.revision,
+            eventType: 'lead_restored',
+            toStatus: 'ready',
+            operationKey: parseOperationKey('op_ov_bad_restore_ready'),
+          }),
+        'INVALID_TRANSITION',
+      );
+
+      expectRecordStoreError(
+        () =>
+          store.transitionRecord({
+            participantId: alice,
+            recordId: lead.record.id,
+            expectedRevision: dismissed.record.revision,
+            eventType: 'lead_restored',
+            toStatus: 'check_first',
+            operationKey: parseOperationKey('op_ov_bad_restore_override'),
+            lastCheckedAt: '2026-12-22T18:20:00.000Z',
+          }),
+        'VALIDATION_ERROR',
+      );
+
+      // Clean restore to check_first, then fresh lead_verified into ready
+      const restored = store.transitionRecord({
+        participantId: alice,
+        recordId: lead.record.id,
+        expectedRevision: dismissed.record.revision,
+        eventType: 'lead_restored',
+        toStatus: 'check_first',
+        operationKey: parseOperationKey('op_ov_5'),
+      });
+      const freshlyVerified = store.transitionRecord({
+        participantId: alice,
+        recordId: lead.record.id,
+        expectedRevision: restored.record.revision,
+        eventType: 'lead_verified',
+        toStatus: 'ready',
+        operationKey: parseOperationKey('op_ov_6'),
+        lastCheckedAt: '2026-12-22T18:25:00.000Z',
+      });
+
+      // Advance to ready_for_review and verify simulation_completed rejects overrides
+      const filling = store.transitionRecord({
+        participantId: alice,
+        recordId: lead.record.id,
+        expectedRevision: freshlyVerified.record.revision,
+        eventType: 'attempt_started',
+        toStatus: 'filling',
+        operationKey: parseOperationKey('op_ov_7'),
+      });
+      const reviewReady = store.transitionRecord({
+        participantId: alice,
+        recordId: lead.record.id,
+        expectedRevision: filling.record.revision,
+        eventType: 'review_ready',
+        toStatus: 'ready_for_review',
+        operationKey: parseOperationKey('op_ov_8'),
+      });
+
+      expectRecordStoreError(
+        () =>
+          store.transitionRecord({
+            participantId: alice,
+            recordId: lead.record.id,
+            expectedRevision: reviewReady.record.revision,
+            eventType: 'simulation_completed',
+            toStatus: 'simulated',
+            operationKey: parseOperationKey('op_ov_bad_sim'),
+            employer: 'Spoofed Employer',
+          }),
+        'VALIDATION_ERROR',
+      );
+      expect(store.getRecordById(alice, lead.record.id)?.revision).toBe(reviewReady.record.revision);
+      expect(store.listEvents(alice, lead.record.id)).toHaveLength(reviewReady.record.revision);
+
+      const simulated = store.transitionRecord({
+        participantId: alice,
+        recordId: lead.record.id,
+        expectedRevision: reviewReady.record.revision,
+        eventType: 'simulation_completed',
+        toStatus: 'simulated',
+        operationKey: parseOperationKey('op_ov_9'),
+      });
+
+      // Verify receipt_recorded rejects every posting-fact override and leaves state untouched
+      expectRecordStoreError(
+        () =>
+          store.transitionRecord({
+            participantId: alice,
+            recordId: lead.record.id,
+            expectedRevision: simulated.record.revision,
+            eventType: 'receipt_recorded',
+            toStatus: 'simulated',
+            operationKey: parseOperationKey('op_ov_bad_receipt'),
+            postingVersion: 'v999',
+            lastCheckedAt: '2026-12-22T19:00:00.000Z',
+          }),
+        'VALIDATION_ERROR',
+      );
+      const afterBadReceipt = store.getRecordById(alice, lead.record.id);
+      expect(afterBadReceipt?.revision).toBe(simulated.record.revision);
+      expect(afterBadReceipt?.postingVersion).toBe('v3');
+      expect(afterBadReceipt?.lastCheckedAt).toBe('2026-12-22T18:25:00.000Z');
+      expect(store.listEvents(alice, lead.record.id)).toHaveLength(simulated.record.revision);
+    } finally {
+      conn.close();
+    }
+  });
+
+  it('normalizes mixed-precision/offset ISO timestamps, sorts chronologically, replays equivalent encodings, and preserves omitted vs null', () => {
+    const dbPath = createTempDbPath();
+    const conn = openSqliteDatabase(dbPath);
+    try {
+      const store = new SqliteRecordStore(conn.db);
+      const alice = parseParticipantId('part_alice');
+
+      // Save with timezone offset and no fractional seconds
+      const saved = store.saveLead({
+        participantId: alice,
+        postingId: parsePostingId('post_ts'),
+        postingVersion: 'v1',
+        title: 'Clinic Scheduler',
+        employer: 'Rainier Medical',
+        status: 'check_first',
+        source: 'controlled_catalog',
+        operationKey: parseOperationKey('op_ts_save'),
+        fitSummary: '__omitted__',
+        lastCheckedAt: '2026-12-22T12:00:00-08:00',
+        metadata: { zKey: 1, AKey: 2, _key: 3 },
+      });
+      expect(saved.record.lastCheckedAt).toBe('2026-12-22T20:00:00.000Z');
+      expect(saved.record.fitSummary).toBe('__omitted__');
+
+      // Equivalent timestamp encoding and different key order replay cleanly
+      const replayedSave = store.saveLead({
+        participantId: alice,
+        postingId: parsePostingId('post_ts'),
+        postingVersion: 'v1',
+        title: 'Clinic Scheduler',
+        employer: 'Rainier Medical',
+        status: 'check_first',
+        source: 'controlled_catalog',
+        operationKey: parseOperationKey('op_ts_save'),
+        fitSummary: '__omitted__',
+        lastCheckedAt: '2026-12-22T20:00:00Z',
+        metadata: { _key: 3, zKey: 1, AKey: 2 },
+      });
+      expect(replayedSave.replayed).toBe(true);
+      expect(replayedSave.record.id).toBe(saved.record.id);
+
+      // Switching fitSummary from '__omitted__' to omitted (undefined) or null conflicts
+      expectRecordStoreError(
+        () =>
+          store.saveLead({
+            participantId: alice,
+            postingId: parsePostingId('post_ts'),
+            postingVersion: 'v1',
+            title: 'Clinic Scheduler',
+            employer: 'Rainier Medical',
+            status: 'check_first',
+            source: 'controlled_catalog',
+            operationKey: parseOperationKey('op_ts_save'),
+            lastCheckedAt: '2026-12-22T20:00:00.000Z',
+            metadata: { zKey: 1, AKey: 2, _key: 3 },
+          }),
+        'IDEMPOTENCY_CONFLICT',
+      );
+
+      // Record transitions with mixed precision & timezone offsets
+      const t1 = store.transitionRecord({
+        participantId: alice,
+        recordId: saved.record.id,
+        expectedRevision: 1,
+        eventType: 'lead_rechecked',
+        toStatus: 'check_first',
+        operationKey: parseOperationKey('op_ts_1'),
+        occurredAt: '2026-12-22T20:00:00Z',
+        lastCheckedAt: '2026-12-22T20:00:00Z',
+      });
+      expect(t1.event.occurredAt).toBe('2026-12-22T20:00:00.000Z');
+
+      // Omitted fitSummary vs explicit fitSummary: null must NOT collide on replay
+      expectRecordStoreError(
+        () =>
+          store.transitionRecord({
+            participantId: alice,
+            recordId: saved.record.id,
+            expectedRevision: 1,
+            eventType: 'lead_rechecked',
+            toStatus: 'check_first',
+            operationKey: parseOperationKey('op_ts_1'),
+            fitSummary: null,
+            occurredAt: '2026-12-22T20:00:00.000Z',
+            lastCheckedAt: '2026-12-22T20:00:00.000Z',
+          }),
+        'IDEMPOTENCY_CONFLICT',
+      );
+
+      // Equivalent timestamp encoding with different precision replays cleanly
+      const t1Replay = store.transitionRecord({
+        participantId: alice,
+        recordId: saved.record.id,
+        expectedRevision: 1,
+        eventType: 'lead_rechecked',
+        toStatus: 'check_first',
+        operationKey: parseOperationKey('op_ts_1'),
+        occurredAt: '2026-12-22T12:00:00.000-08:00',
+        lastCheckedAt: '2026-12-22T20:00:00.000Z',
+      });
+      expect(t1Replay.replayed).toBe(true);
+      expect(t1Replay.event.id).toBe(t1.event.id);
+
+      // Mixed precision timestamps that would sort wrongly as raw text ('.5Z' vs '.050Z' vs 'Z' vs '-08:00')
+      const t2 = store.transitionRecord({
+        participantId: alice,
+        recordId: saved.record.id,
+        expectedRevision: 2,
+        eventType: 'lead_rechecked',
+        toStatus: 'check_first',
+        operationKey: parseOperationKey('op_ts_2'),
+        occurredAt: '2026-12-22T20:00:00.050Z',
+      });
+      const t3 = store.transitionRecord({
+        participantId: alice,
+        recordId: saved.record.id,
+        expectedRevision: 3,
+        eventType: 'lead_rechecked',
+        toStatus: 'check_first',
+        operationKey: parseOperationKey('op_ts_3'),
+        occurredAt: '2026-12-22T12:00:00.25-08:00',
+      });
+      const t4 = store.transitionRecord({
+        participantId: alice,
+        recordId: saved.record.id,
+        expectedRevision: 4,
+        eventType: 'lead_verified',
+        toStatus: 'ready',
+        operationKey: parseOperationKey('op_ts_4'),
+        occurredAt: '2026-12-22T20:00:00.5Z',
+      });
+
+      expect(t2.event.occurredAt).toBe('2026-12-22T20:00:00.050Z');
+      expect(t3.event.occurredAt).toBe('2026-12-22T20:00:00.250Z');
+      expect(t4.event.occurredAt).toBe('2026-12-22T20:00:00.500Z');
+
+      const recent = store
+        .listRecentEvents(alice, 10)
+        .filter((evt) => evt.eventType !== 'lead_saved');
+      expect(recent.map((evt) => evt.occurredAt)).toEqual([
+        '2026-12-22T20:00:00.500Z',
+        '2026-12-22T20:00:00.250Z',
+        '2026-12-22T20:00:00.050Z',
+        '2026-12-22T20:00:00.000Z',
+      ]);
     } finally {
       conn.close();
     }

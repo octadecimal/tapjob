@@ -4,6 +4,32 @@ import { type DatabaseConnection, openSqliteDatabase } from './sqlite.js';
 export const DATABASE_PATH = Symbol('DATABASE_PATH');
 export const DATABASE_CONNECTION = Symbol('DATABASE_CONNECTION');
 
+export function resolveDatabasePath(
+  explicitPath?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  if (explicitPath !== undefined) {
+    const trimmed = explicitPath.trim();
+    if (trimmed.length === 0) {
+      throw new Error('Database path must not be empty');
+    }
+    return trimmed;
+  }
+
+  const configured = env.TAPJOB_DB_PATH?.trim();
+  if (configured !== undefined && configured.length > 0) {
+    return configured;
+  }
+
+  if (env.NODE_ENV === 'test' || env.VITEST === 'true') {
+    return ':memory:';
+  }
+
+  throw new Error(
+    'TAPJOB_DB_PATH must be set (use a persistent SQLite file path for local/production runs, or an explicit disposable path or ":memory:" for ephemeral previews/tests).',
+  );
+}
+
 @Global()
 @Module({})
 export class DatabaseModule implements OnModuleDestroy {
@@ -13,7 +39,7 @@ export class DatabaseModule implements OnModuleDestroy {
   ) {}
 
   public static forRoot(dbPath?: string): DynamicModule {
-    const resolvedPath = dbPath ?? process.env.TAPJOB_DB_PATH ?? ':memory:';
+    const resolvedPath = resolveDatabasePath(dbPath);
     return {
       module: DatabaseModule,
       global: true,

@@ -1,16 +1,16 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { INestApplication } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { parseHealthResponse } from '@tapjob/shared';
 import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
-import { SQLITE_MIGRATIONS } from '../src/database/index.js';
+import { resolveDatabasePath, SQLITE_MIGRATIONS } from '../src/database/index.js';
 
 describe('Same-origin NestJS health API and SPA static serving', () => {
   const tempDirs: string[] = [];
-  let app: INestApplication | undefined;
+  let app: NestExpressApplication | undefined;
 
   function createTempDir(prefix: string): string {
     const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -39,7 +39,7 @@ describe('Same-origin NestJS health API and SPA static serving', () => {
     });
     await app.init();
 
-    const httpServer = app.getHttpServer() as Parameters<typeof request>[0];
+    const httpServer = app.getHttpServer();
     const healthRes = await request(httpServer).get('/api/health').expect(200);
     const parsed = parseHealthResponse(healthRes.body);
     expect(parsed.status).toBe('ok');
@@ -54,5 +54,21 @@ describe('Same-origin NestJS health API and SPA static serving', () => {
     // Same-origin non-/api route serves SPA index.html
     const spaRes = await request(httpServer).get('/').expect(200);
     expect(spaRes.text).toContain('Tapjob SPA');
+  });
+
+  it('requires explicit TAPJOB_DB_PATH outside test mode instead of silently booting in-memory', () => {
+    expect(() => resolveDatabasePath(undefined, { NODE_ENV: 'production' })).toThrow(
+      /TAPJOB_DB_PATH must be set/,
+    );
+    expect(() => resolveDatabasePath(undefined, {})).toThrow(/TAPJOB_DB_PATH must be set/);
+    expect(resolveDatabasePath(undefined, { TAPJOB_DB_PATH: '/var/lib/tapjob/data.sqlite' })).toBe(
+      '/var/lib/tapjob/data.sqlite',
+    );
+    expect(resolveDatabasePath(undefined, { TAPJOB_DB_PATH: ':memory:' })).toBe(':memory:');
+    expect(resolveDatabasePath(undefined, { NODE_ENV: 'test' })).toBe(':memory:');
+    expect(resolveDatabasePath(undefined, { VITEST: 'true' })).toBe(':memory:');
+    expect(resolveDatabasePath('/tmp/explicit.sqlite', { NODE_ENV: 'production' })).toBe(
+      '/tmp/explicit.sqlite',
+    );
   });
 });

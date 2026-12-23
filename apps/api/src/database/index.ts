@@ -2,6 +2,7 @@ export {
   DATABASE_CONNECTION,
   DATABASE_PATH,
   DatabaseModule,
+  resolveDatabasePath,
 } from './database.module.js';
 export {
   getSqliteSchemaVersion,

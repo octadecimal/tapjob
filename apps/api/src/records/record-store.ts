@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   applicationRecordEventSchema,
   applicationRecordSchema,
+  canUpdatePostingFacts,
   isValidRecordTransition,
   recordStatusSchema,
   saveLeadInputSchema,
@@ -9,6 +10,8 @@ import {
   type ApplicationRecord,
   type ApplicationRecordEvent,
   type DashboardCounts,
+  type NormalizedSaveLeadInput,
+  type NormalizedTransitionRecordInput,
   type ParticipantId,
   type PostingId,
   type RecordErrorCode,
@@ -89,14 +92,24 @@ const statusCountRowSchema = z.object({
   count: z.number().int().nonnegative(),
 });
 
+function compareCodeUnits(a: string, b: string): number {
+  if (a < b) {
+    return -1;
+  }
+  if (a > b) {
+    return 1;
+  }
+  return 0;
+}
+
 function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(canonicalize);
   }
   if (value !== null && typeof value === 'object') {
-    const entries = Object.entries(value as Record<string, unknown>)
+    const entries = Object.entries(value)
       .filter(([, entryVal]) => entryVal !== undefined)
-      .sort(([a], [b]) => a.localeCompare(b));
+      .sort(([a], [b]) => compareCodeUnits(a, b));
     const sorted: Record<string, unknown> = {};
     for (const [k, v] of entries) {
       sorted[k] = canonicalize(v);
@@ -157,7 +170,7 @@ export class SqliteRecordStore implements RecordsPublicInterface {
   public constructor(private readonly db: Database.Database) {}
 
   public saveLead(input: SaveLeadInput): RecordMutationResult {
-    let validated: SaveLeadInput;
+    let validated: NormalizedSaveLeadInput;
     try {
       validated = saveLeadInputSchema.parse(input);
     } catch (error) {
@@ -175,9 +188,9 @@ export class SqliteRecordStore implements RecordsPublicInterface {
       employer: validated.employer,
       status: validated.status,
       source: validated.source,
-      fitSummary: validated.fitSummary ?? null,
-      lastCheckedAt: validated.lastCheckedAt ?? null,
-      metadata: validated.metadata ?? {},
+      fitSummary: validated.fitSummary,
+      lastCheckedAt: validated.lastCheckedAt,
+      metadata: validated.metadata,
     });
 
     const runTx = this.db.transaction((): RecordMutationResult => {
@@ -291,7 +304,7 @@ export class SqliteRecordStore implements RecordsPublicInterface {
   }
 
   public transitionRecord(input: TransitionRecordInput): RecordMutationResult {
-    let validated: TransitionRecordInput;
+    let validated: NormalizedTransitionRecordInput;
     try {
       validated = transitionRecordInputSchema.parse(input);
     } catch (error) {
@@ -307,14 +320,14 @@ export class SqliteRecordStore implements RecordsPublicInterface {
       expectedRevision: validated.expectedRevision,
       eventType: validated.eventType,
       toStatus: validated.toStatus,
-      dedupeKey: validated.dedupeKey ?? null,
-      postingVersion: validated.postingVersion ?? null,
-      title: validated.title ?? null,
-      employer: validated.employer ?? null,
-      fitSummary: validated.fitSummary === undefined ? '__omitted__' : validated.fitSummary,
-      lastCheckedAt: validated.lastCheckedAt ?? null,
-      occurredAt: validated.occurredAt ?? null,
-      metadata: validated.metadata ?? {},
+      dedupeKey: validated.dedupeKey,
+      postingVersion: validated.postingVersion,
+      title: validated.title,
+      employer: validated.employer,
+      fitSummary: validated.fitSummary,
+      lastCheckedAt: validated.lastCheckedAt,
+      occurredAt: validated.occurredAt,
+      metadata: validated.metadata,
     });
 
     const runTx = this.db.transaction((): RecordMutationResult => {
@@ -375,12 +388,25 @@ export class SqliteRecordStore implements RecordsPublicInterface {
       const nextRevision = existing.revision + 1;
       const nextIsSimulated =
         existing.isSimulated || validated.eventType === 'simulation_completed';
-      const nextPostingVersion = validated.postingVersion ?? existing.postingVersion;
-      const nextTitle = validated.title ?? existing.title;
-      const nextEmployer = validated.employer ?? existing.employer;
+      const allowPostingUpdates = canUpdatePostingFacts(validated.eventType);
+      const nextPostingVersion =
+        allowPostingUpdates && validated.postingVersion !== undefined
+          ? validated.postingVersion
+          : existing.postingVersion;
+      const nextTitle =
+        allowPostingUpdates && validated.title !== undefined ? validated.title : existing.title;
+      const nextEmployer =
+        allowPostingUpdates && validated.employer !== undefined
+          ? validated.employer
+          : existing.employer;
       const nextFitSummary =
-        validated.fitSummary === undefined ? existing.fitSummary : validated.fitSummary;
-      const nextLastCheckedAt = validated.lastCheckedAt ?? existing.lastCheckedAt;
+        allowPostingUpdates && validated.fitSummary !== undefined
+          ? validated.fitSummary
+          : existing.fitSummary;
+      const nextLastCheckedAt =
+        allowPostingUpdates && validated.lastCheckedAt !== undefined
+          ? validated.lastCheckedAt
+          : existing.lastCheckedAt;
       const eventId = generateId('evt');
       const metadata = validated.metadata ?? {};
 

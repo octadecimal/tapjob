@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  canUpdatePostingFacts,
   isValidRecordTransition,
+  normalizeIsoTimestamp,
   parseAuthenticatedParticipant,
   parseHealthResponse,
   parseParticipantId,
@@ -40,8 +42,10 @@ describe('@tapjob/shared contracts', () => {
     expect(health.schemaVersion).toBe(2);
   });
 
-  it('enforces allowed record transitions', () => {
+  it('enforces allowed record transitions, posting-fact update eligibility, and UTC timestamp normalization', () => {
     expect(isValidRecordTransition('check_first', 'lead_verified', 'ready')).toBe(true);
+    expect(isValidRecordTransition('dismissed', 'lead_restored', 'check_first')).toBe(true);
+    expect(isValidRecordTransition('dismissed', 'lead_restored', 'ready')).toBe(false);
     expect(isValidRecordTransition('ready_for_review', 'simulation_completed', 'simulated')).toBe(
       true,
     );
@@ -49,5 +53,14 @@ describe('@tapjob/shared contracts', () => {
     expect(isValidRecordTransition('ready', 'receipt_recorded', 'simulated')).toBe(false);
     expect(isValidRecordTransition('ready', 'simulation_completed', 'simulated')).toBe(false);
     expect(isValidRecordTransition('simulated', 'attempt_started', 'filling')).toBe(false);
+
+    expect(canUpdatePostingFacts('lead_verified')).toBe(true);
+    expect(canUpdatePostingFacts('lead_rechecked')).toBe(true);
+    expect(canUpdatePostingFacts('lead_restored')).toBe(false);
+    expect(canUpdatePostingFacts('simulation_completed')).toBe(false);
+    expect(canUpdatePostingFacts('receipt_recorded')).toBe(false);
+
+    expect(normalizeIsoTimestamp('2026-12-22T12:00:00-08:00')).toBe('2026-12-22T20:00:00.000Z');
+    expect(normalizeIsoTimestamp('2026-12-22T20:00:00.5Z')).toBe('2026-12-22T20:00:00.500Z');
   });
 });

@@ -1,9 +1,8 @@
 import 'reflect-metadata';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { INestApplication } from '@nestjs/common';
-import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { NestFactory } from '@nestjs/core';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { AppModule } from './app.module.js';
 
@@ -24,7 +23,7 @@ function resolveDefaultWebDistDir(): string | undefined {
   return existsSync(join(candidate, 'index.html')) ? candidate : undefined;
 }
 
-export async function createApp(options?: CreateAppOptions): Promise<INestApplication> {
+export async function createApp(options?: CreateAppOptions): Promise<NestExpressApplication> {
   const moduleDef = AppModule.forRoot(
     options?.dbPath !== undefined ? { dbPath: options.dbPath } : undefined,
   );

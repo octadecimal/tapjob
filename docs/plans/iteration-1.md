@@ -117,9 +117,9 @@ Moved application packages, lockfile, contributor instructions, and GitHub Actio
 
 Rules:
 
-- Use pnpm 12 with a committed `pnpm-lock.yaml` for application packages and scripts while retaining npm 11 for `npm run upshot -- plans check` and its root full-SHA pin.
-- Only the `records` module (`apps/api/src/records`) writes `application_records`, `application_record_events`, and `application_record_idempotency`; Slices 4, 7, 9, and 10 must use `RecordsService` / `RecordsPublicInterface` for all owner-scoped reads and transactional transitions.
-- Every SQLite migration runs with its `schema_migrations` version insert inside one `BEGIN IMMEDIATE` transaction and is verified for fresh install, upgrade from the previous version, and rollback of both schema and version on failure.
+- Use pnpm 12 with a committed `pnpm-lock.yaml` for application packages and scripts while retaining npm 11 for `npm run upshot -- plans check` and its root full-SHA pin; run `pnpm build` before lint, typecheck, and test on a clean checkout.
+- Only the `records` module (`apps/api/src/records`) writes `application_records`, `application_record_events`, and `application_record_idempotency`; Slices 4, 7, 9, and 10 must use `RecordsService` / `RecordsPublicInterface` for all owner-scoped reads and transactional transitions. Only `lead_verified` and `lead_rechecked` may update checked posting facts, `lead_restored` returns dismissed records to `check_first`, and ISO timestamps normalize to UTC milliseconds before hashing and storage.
+- Every SQLite migration runs with its `schema_migrations` version insert inside one `BEGIN IMMEDIATE` transaction and is verified for fresh install, upgrade from the previous version, and rollback of both schema and version on failure. Set `TAPJOB_DB_PATH` explicitly outside automated tests so production boots never fall back silently to `:memory:`.
 - Production builds serve the React SPA and `/api/*` from the NestJS server on the same origin; browser code calls relative `/api/*` paths.
 
 ### Slice 2: Controlled posting and independent form

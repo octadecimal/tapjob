@@ -64,6 +64,25 @@ export const TRANSITION_EVENT_TYPES = [
 export type TransitionEventType = (typeof TRANSITION_EVENT_TYPES)[number];
 export const transitionEventTypeSchema = z.enum(TRANSITION_EVENT_TYPES);
 
+export const POSTING_FACT_UPDATE_EVENT_TYPES = ['lead_verified', 'lead_rechecked'] as const;
+export type PostingFactUpdateEventType = (typeof POSTING_FACT_UPDATE_EVENT_TYPES)[number];
+
+export function canUpdatePostingFacts(eventType: TransitionEventType): boolean {
+  return eventType === 'lead_verified' || eventType === 'lead_rechecked';
+}
+
+export const isoTimestampInputSchema = z.iso
+  .datetime({ offset: true })
+  .transform((value) => normalizeIsoTimestamp(value));
+
+export function normalizeIsoTimestamp(value: string): string {
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new Error(`Invalid ISO timestamp: ${value}`);
+  }
+  return parsed.toISOString();
+}
+
 export const RECORD_ERROR_CODES = [
   'NOT_FOUND',
   'DUPLICATE_POSTING',
@@ -105,7 +124,6 @@ export const ALLOWED_RECORD_TRANSITIONS: readonly AllowedTransition[] = [
   { from: 'ready', eventType: 'attempt_started', to: 'filling' },
 
   { from: 'dismissed', eventType: 'lead_restored', to: 'check_first' },
-  { from: 'dismissed', eventType: 'lead_restored', to: 'ready' },
 
   { from: 'filling', eventType: 'attempt_paused', to: 'needs_you' },
   { from: 'filling', eventType: 'review_ready', to: 'ready_for_review' },
@@ -182,30 +200,56 @@ export const saveLeadInputSchema = z.object({
   source: z.string().trim().min(1).max(128),
   operationKey: operationKeySchema,
   fitSummary: z.string().trim().max(1000).nullable().optional(),
-  lastCheckedAt: z.iso.datetime().optional(),
+  lastCheckedAt: isoTimestampInputSchema.optional(),
   metadata: recordMetadataSchema.optional(),
 });
 
-export type SaveLeadInput = z.infer<typeof saveLeadInputSchema>;
+export type SaveLeadInput = z.input<typeof saveLeadInputSchema>;
+export type NormalizedSaveLeadInput = z.output<typeof saveLeadInputSchema>;
 
-export const transitionRecordInputSchema = z.object({
-  participantId: participantIdSchema,
-  recordId: recordIdSchema,
-  expectedRevision: z.number().int().positive(),
-  eventType: transitionEventTypeSchema,
-  toStatus: recordStatusSchema,
-  operationKey: operationKeySchema,
-  dedupeKey: z.string().trim().min(1).max(160).optional(),
-  postingVersion: z.string().trim().min(1).max(128).optional(),
-  title: z.string().trim().min(1).max(240).optional(),
-  employer: z.string().trim().min(1).max(240).optional(),
-  fitSummary: z.string().trim().max(1000).nullable().optional(),
-  lastCheckedAt: z.iso.datetime().optional(),
-  occurredAt: z.iso.datetime().optional(),
-  metadata: recordMetadataSchema.optional(),
-});
+export const transitionRecordInputSchema = z
+  .object({
+    participantId: participantIdSchema,
+    recordId: recordIdSchema,
+    expectedRevision: z.number().int().positive(),
+    eventType: transitionEventTypeSchema,
+    toStatus: recordStatusSchema,
+    operationKey: operationKeySchema,
+    dedupeKey: z.string().trim().min(1).max(160).optional(),
+    postingVersion: z.string().trim().min(1).max(128).optional(),
+    title: z.string().trim().min(1).max(240).optional(),
+    employer: z.string().trim().min(1).max(240).optional(),
+    fitSummary: z.string().trim().max(1000).nullable().optional(),
+    lastCheckedAt: isoTimestampInputSchema.optional(),
+    occurredAt: isoTimestampInputSchema.optional(),
+    metadata: recordMetadataSchema.optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (canUpdatePostingFacts(data.eventType)) {
+      return;
+    }
 
-export type TransitionRecordInput = z.infer<typeof transitionRecordInputSchema>;
+    const forbiddenFields = [
+      'postingVersion',
+      'title',
+      'employer',
+      'fitSummary',
+      'lastCheckedAt',
+    ] as const;
+
+    for (const field of forbiddenFields) {
+      if (data[field] !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [field],
+          message: `Event ${data.eventType} cannot override checked posting field ${field}`,
+        });
+      }
+    }
+  });
+
+export type TransitionRecordInput = z.input<typeof transitionRecordInputSchema>;
+export type NormalizedTransitionRecordInput = z.output<typeof transitionRecordInputSchema>;
 
 export interface RecordMutationResult {
   readonly record: ApplicationRecord;

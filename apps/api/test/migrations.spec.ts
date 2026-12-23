@@ -3,38 +3,46 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import {
   openSqliteDatabase,
   runSqliteMigrations,
   SQLITE_MIGRATIONS,
 } from '../src/database/index.js';
 
-interface SchemaObjectRow {
-  readonly type: string;
-  readonly name: string;
-}
+const schemaObjectRowSchema = z.object({
+  type: z.string(),
+  name: z.string(),
+});
 
-interface TableInfoRow {
-  readonly name: string;
-}
+const tableInfoRowSchema = z.object({
+  name: z.string(),
+});
 
-interface VersionRow {
-  readonly version: number;
-}
+const versionRowSchema = z.object({
+  version: z.number().int(),
+});
 
-function listSchemaObjects(db: Database.Database): SchemaObjectRow[] {
-  return db
+const preservedRecordRowSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  revision: z.number().int(),
+});
+
+function listSchemaObjects(db: Database.Database) {
+  const rows = db
     .prepare(
       `SELECT type, name FROM sqlite_master
        WHERE name NOT LIKE 'sqlite_%'
        ORDER BY type, name`,
     )
-    .all() as SchemaObjectRow[];
+    .all();
+  return z.array(schemaObjectRowSchema).parse(rows);
 }
 
 function listColumns(db: Database.Database, tableName: string): string[] {
-  const rows = db.prepare(`PRAGMA table_info(${tableName})`).all() as TableInfoRow[];
-  return rows.map((row) => row.name);
+  const rows = db.prepare(`PRAGMA table_info(${tableName})`).all();
+  return z.array(tableInfoRowSchema).parse(rows).map((row) => row.name);
 }
 
 function getRecordedVersions(db: Database.Database): number[] {
@@ -48,8 +56,8 @@ function getRecordedVersions(db: Database.Database): number[] {
   }
   const rows = db
     .prepare(`SELECT version FROM schema_migrations ORDER BY version ASC`)
-    .all() as VersionRow[];
-  return rows.map((row) => row.version);
+    .all();
+  return z.array(versionRowSchema).parse(rows).map((row) => row.version);
 }
 
 describe('SQLite transactional versioned migrations', () => {
@@ -127,10 +135,10 @@ describe('SQLite transactional versioned migrations', () => {
       const expectedLatest = SQLITE_MIGRATIONS[SQLITE_MIGRATIONS.length - 1]?.version ?? 0;
       expect(latestVersion).toBe(expectedLatest);
 
-      const preserved = rawDb
+      const preservedRow = rawDb
         .prepare(`SELECT id, title, revision FROM application_records WHERE id = ?`)
-        .get('rec_upgrade_1') as { id: string; title: string; revision: number } | undefined;
-      expect(preserved).toEqual({
+        .get('rec_upgrade_1');
+      expect(preservedRecordRowSchema.parse(preservedRow)).toEqual({
         id: 'rec_upgrade_1',
         title: 'Support Coordinator',
         revision: 1,

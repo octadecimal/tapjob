@@ -58,19 +58,25 @@
   pending progress without changing control dimensions.
 - Use disposable databases and synthetic fixtures in tests and shared
   previews. Keep live data, local database files and credentials out of Git.
+  Set `TAPJOB_DB_PATH` explicitly when starting the API (a persistent SQLite
+  file path outside Git for durable runs, or an explicit disposable file path
+  or `:memory:` for ephemeral local previews); automatic `:memory:` fallback
+  is restricted to automated tests so production boots never silently lose
+  persistence.
 
 ## Verification
 
 - [CI](.github/workflows/ci.yml) checks plans on pull requests and pushes to
-  `master`, runs `pnpm install --frozen-lockfile`, lint, type checks, unit and
-  SQLite integration tests, the production build and the full Playwright browser
-  suite against that production build with a disposable SQLite database. On pull
-  requests it also checks whitespace and conflict markers and validates titles
-  and commit subjects.
+  `master`, runs `pnpm install --frozen-lockfile`, the production build, lint,
+  type checks, unit and SQLite integration tests, and the full Playwright
+  browser suite against that production build with a disposable SQLite
+  database. On pull requests it also checks whitespace and conflict markers
+  and validates titles and commit subjects.
 - Keep `pnpm-lock.yaml` committed. Run `pnpm install --frozen-lockfile`,
-  `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`,
+  `pnpm build`, `pnpm lint`, `pnpm typecheck`, `pnpm test`,
   `npm run upshot -- plans check` and affected Playwright journeys locally
-  before pushing implementation changes.
+  before pushing implementation changes (build first so `@tapjob/shared`
+  declarations in `dist/` exist on a clean checkout).
 - Test behavior at the level that exercises it. Cover rules with unit
   tests, persistence with SQLite integration tests, and key UI flows at
   phone and desktop widths with Playwright. Run affected journeys locally
