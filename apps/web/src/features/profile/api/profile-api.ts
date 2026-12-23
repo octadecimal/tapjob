@@ -10,28 +10,49 @@ import {
   type ProfileResponse,
   type SaveProfileStepInput,
 } from '@tapjob/shared';
+import { getSessionCsrfToken } from '../../identity';
 
 export type ProfileRequestAuthProvider = (
   method: 'GET' | 'PUT' | 'POST' | 'DELETE',
 ) => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
 
+export type ProfileUnauthorizedHandler = () => void;
+
+const defaultSessionAuthProvider: ProfileRequestAuthProvider = (method) => {
+  const headers: Record<string, string> = {
+    'x-tapjob-requested-with': 'fetch',
+  };
+  if (method !== 'GET') {
+    const csrfToken = getSessionCsrfToken();
+    if (csrfToken !== null && csrfToken.length > 0) {
+      headers['x-tapjob-csrf'] = csrfToken;
+    }
+  }
+  return headers;
+};
+
 let configuredAuthProvider: ProfileRequestAuthProvider | null = null;
+let configuredUnauthorizedHandler: ProfileUnauthorizedHandler | null = null;
 
 /**
- * Injectable client seam for Slice 3/4 session and CSRF headers.
- * Leaves normal requests with `credentials: 'same-origin'` and no default token forgery.
+ * Injectable client seam for tests or custom auth adapters; by default binds
+ * directly to the merged identity store's active session CSRF token.
  */
 export function configureProfileRequestAuth(provider: ProfileRequestAuthProvider | null): void {
   configuredAuthProvider = provider;
 }
 
+export function configureProfileUnauthorizedHandler(
+  handler: ProfileUnauthorizedHandler | null,
+): void {
+  configuredUnauthorizedHandler = handler;
+}
+
 async function resolveAuthHeaders(
   method: 'GET' | 'PUT' | 'POST' | 'DELETE',
 ): Promise<Readonly<Record<string, string>>> {
-  if (configuredAuthProvider === null) {
-    return {};
-  }
-  return await configuredAuthProvider(method);
+  const provider = configuredAuthProvider ?? defaultSessionAuthProvider;
+  return await provider(method);
 }
 
 export class ProfileApiError extends Error {
@@ -74,14 +95,32 @@ export function resolveResumeUploadContentType(file: Pick<File, 'name' | 'type'>
   return validateResumeFileName(file.name).ok ? 'application/pdf' : 'application/octet-stream';
 }
 
+function extractNestMessage(raw: unknown): string | undefined {
+  if (raw === null || typeof raw !== 'object' || !('message' in raw)) {
+    return undefined;
+  }
+  const msg = raw.message;
+  if (typeof msg === 'string' && msg.trim().length > 0) {
+    return msg;
+  }
+  if (Array.isArray(msg) && typeof msg[0] === 'string' && msg[0].trim().length > 0) {
+    return msg[0];
+  }
+  return undefined;
+}
+
 async function parseErrorResponse(response: Response): Promise<ProfileApiError> {
   const status = response.status;
   // 401/403/4xx client & permission errors are never automatically retryable.
   const retryable = status >= 500 || status === 408 || status === 429;
+  let nestMessage: string | undefined;
   try {
     const raw: unknown = await response.json();
     const parsed = apiProfileErrorSchema.safeParse(raw);
     if (parsed.success) {
+      if (status === 401) {
+        configuredUnauthorizedHandler?.();
+      }
       return new ProfileApiError({
         code: parsed.data.code,
         status,
@@ -90,15 +129,17 @@ async function parseErrorResponse(response: Response): Promise<ProfileApiError> 
         retryable,
       });
     }
+    nestMessage = extractNestMessage(raw);
   } catch {
     // Fall through to generic status message.
   }
 
   if (status === 401) {
+    configuredUnauthorizedHandler?.();
     return new ProfileApiError({
       code: 'UNAUTHORIZED',
       status,
-      message: 'Sign in to view or edit your profile.',
+      message: nestMessage ?? 'Sign in to view or edit your profile.',
       retryable: false,
     });
   }
@@ -107,6 +148,7 @@ async function parseErrorResponse(response: Response): Promise<ProfileApiError> 
       code: 'FORBIDDEN',
       status,
       message:
+        nestMessage ??
         'You do not have permission to make this change, or your session check failed. Refresh the page and sign in again.',
       retryable: false,
     });
@@ -115,7 +157,7 @@ async function parseErrorResponse(response: Response): Promise<ProfileApiError> 
     return new ProfileApiError({
       code: 'PDF_TOO_LARGE',
       status,
-      message: 'This PDF is too large. Choose a file that is 5 MB or smaller.',
+      message: nestMessage ?? 'This PDF is too large. Choose a file that is 5 MB or smaller.',
       retryable: false,
     });
   }

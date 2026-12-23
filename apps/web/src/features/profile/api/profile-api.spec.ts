@@ -1,7 +1,9 @@
 import { parseOperationKey } from '@tapjob/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { refreshAuthSession, resetAuthSessionForTest } from '../../identity';
 import {
   configureProfileRequestAuth,
+  configureProfileUnauthorizedHandler,
   deleteResumePdf,
   fetchProfile,
   ProfileApiError,
@@ -38,6 +40,8 @@ const SAMPLE_RESPONSE = {
 describe('profile same-origin API client', () => {
   afterEach(() => {
     configureProfileRequestAuth(null);
+    configureProfileUnauthorizedHandler(null);
+    resetAuthSessionForTest();
     vi.restoreAllMocks();
   });
 
@@ -54,21 +58,104 @@ describe('profile same-origin API client', () => {
       credentials: 'same-origin',
       method: 'GET',
       cache: 'no-store',
-      headers: { Accept: 'application/json' },
+      headers: {
+        'x-tapjob-requested-with': 'fetch',
+        Accept: 'application/json',
+      },
     });
     expect(res.profile.firstName).toBe('Renee');
   });
 
-  it('supports injectable session/CSRF headers and surfaces 403 accurately as non-retryable', async () => {
-    configureProfileRequestAuth((method) =>
-      method === 'GET' ? {} : { 'X-CSRF-Token': 'tok_session_42' },
-    );
-
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+  it('binds default mutating headers to merged identity CSRF token and clears cache on 401', async () => {
+    // Seed identity auth-store with an active session carrying a CSRF token
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(
         JSON.stringify({
-          code: 'FORBIDDEN',
-          message: 'CSRF token missing or invalid.',
+          authenticated: true,
+          providerMode: 'fake',
+          participant: {
+            participantId: 'part_synthetic_renee',
+            role: 'participant',
+            authSource: 'web_session',
+            subjectId: 'sub_renee',
+            displayName: 'Renee Calloway',
+          },
+          email: 'renee.calloway@example.com',
+          inviterDisplayName: 'Dana Whitfield',
+          csrfToken: 'csrf_live_token_99',
+          sessionExpiresAt: '2026-12-30T00:00:00.000Z',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    await refreshAuthSession();
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ...SAMPLE_RESPONSE, replayed: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            statusCode: 401,
+            message: 'Your session is no longer valid. Please sign in again.',
+            error: 'Unauthorized',
+          }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+
+    await saveProfileStep(
+      {
+        step: 'name',
+        firstName: 'Renee',
+        operationKey: parseOperationKey('op_csrf_live'),
+        expectedRevision: 0,
+        mode: 'setup',
+      },
+      fetchMock,
+    );
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      '/api/profile/steps/name',
+      expect.objectContaining({
+        credentials: 'same-origin',
+        method: 'PUT',
+        headers: expect.objectContaining({
+          'x-tapjob-csrf': 'csrf_live_token_99',
+          'x-tapjob-requested-with': 'fetch',
+        }) as Record<string, string>,
+      }),
+    );
+
+    // 401 triggers unauthorized handler (for cache clear + auth refresh) and is non-retryable
+    const onUnauthorized = vi.fn();
+    configureProfileUnauthorizedHandler(onUnauthorized);
+    await expect(fetchProfile(fetchMock)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      status: 401,
+      retryable: false,
+      message: 'Your session is no longer valid. Please sign in again.',
+    });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces NestJS and structured 403 errors accurately as non-retryable', async () => {
+    configureProfileRequestAuth((method) =>
+      method === 'GET' ? {} : { 'x-tapjob-csrf': 'tok_session_42' },
+    );
+
+    const nest403Fetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          statusCode: 403,
+          message: 'Invalid or missing CSRF token.',
+          error: 'Forbidden',
         }),
         { status: 403, headers: { 'Content-Type': 'application/json' } },
       ),
@@ -83,28 +170,16 @@ describe('profile same-origin API client', () => {
           expectedRevision: 0,
           mode: 'setup',
         },
-        fetchMock,
+        nest403Fetch,
       ),
     ).rejects.toMatchObject({
       name: 'ProfileApiError',
       code: 'FORBIDDEN',
       status: 403,
       retryable: false,
-      message: 'CSRF token missing or invalid.',
+      message: 'Invalid or missing CSRF token.',
     });
 
-    expect(fetchMock).toHaveBeenCalledWith(
-      '/api/profile/steps/name',
-      expect.objectContaining({
-        credentials: 'same-origin',
-        method: 'PUT',
-        headers: expect.objectContaining({
-          'X-CSRF-Token': 'tok_session_42',
-        }) as Record<string, string>,
-      }),
-    );
-
-    // Non-JSON 403 fallback also produces non-retryable FORBIDDEN
     const plain403Fetch = vi.fn<typeof fetch>().mockResolvedValue(
       new Response('Forbidden', { status: 403, headers: { 'Content-Type': 'text/plain' } }),
     );
@@ -235,6 +310,7 @@ describe('profile same-origin API client', () => {
       credentials: 'same-origin',
       method: 'DELETE',
       headers: {
+        'x-tapjob-requested-with': 'fetch',
         Accept: 'application/json',
         'X-Tapjob-Operation-Key': 'op_pdf_del',
         'X-Tapjob-Expected-Revision': '2',

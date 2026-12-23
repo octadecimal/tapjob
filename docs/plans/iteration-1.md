@@ -174,15 +174,15 @@ Rules:
 - **Depends on:** Slice 1
 - **Merge:** on green
 
-Added shared profile contracts (`packages/shared/src/profile.ts`), SQLite migration `003_participant_profiles_and_resumes`, the `profile` NestJS module (`apps/api/src/profile`) with separate private PDF blob storage, pinned original PDF reads, and `no-store` caching, and composable TanStack Router profile wizard and overview routes (`apps/web/src/features/profile`) with draft preservation, stale-retry/obsolete-skip invalidation, and double-tap idempotency.
+Added shared profile contracts (`packages/shared/src/profile.ts`), SQLite migration `004_participant_profiles_and_resumes`, the `profile` NestJS module (`apps/api/src/profile`) protected by Slice 3's `WebSessionGuard`/CSRF with separate private PDF blob storage, pinned original PDF reads, and `no-store` caching, and composable `RequireAuth`-guarded TanStack Router profile wizard and overview routes (`apps/web/src/features/profile`) with draft preservation, stale-retry/obsolete-skip invalidation, expired-session cache clearing, and double-tap idempotency.
 
 Rules:
 
 - Only the `profile` module (`apps/api/src/profile`) writes `participant_profiles`, `participant_resume_metadata`, `participant_resume_blobs`, and `profile_operation_idempotency`; downstream slices (7 and 9) must use `ProfileService` (`readScopedProfile` and `readPinnedOriginalResumePdf`) rather than querying profile tables directly. `profile_operation_idempotency` retains metadata-only `ParticipantProfile` JSON responses for replay protection and must never store raw PDF bytes.
 - Keep private original PDF bytes in `participant_resume_blobs` separate from ordinary profile reads (`GET /api/profile` and `readScopedProfile` return metadata only and never raw bytes); `readPinnedOriginalResumePdf` enforces strict participant ownership (denying operators and other participants) and requires pinned `expectedResumeId` and `expectedSha256` with integrity re-verification. Slice 5 does not store or validate form attempts; Slice 9 must verify a current, unexpired, owner-bound attempt matching `(participantId, expectedResumeId, expectedSha256)` before calling `readPinnedOriginalResumePdf` to release bytes.
-- Profile endpoints emit `Cache-Control: no-store` and fail closed (`401 Unauthorized`) unless Slice 3 wires a verified `PROFILE_IDENTITY_RESOLVER` (supporting full request method/CSRF handling with `401` and `403` outcomes) or a non-production test/synthetic-preview environment explicitly opts into `TAPJOB_TEST_FIXTURE_IDENTITY`; `NODE_ENV=production` always fails closed.
+- Profile routes require `WebSessionGuard` (verified HttpOnly session plus same-origin and `x-tapjob-csrf` verification on mutations) and emit `Cache-Control: no-store`; the client binds mutating requests to the identity store's active CSRF token, clears cached profile data on `401` / sign-out / owner switch, and surfaces `403` without retry.
 - Setup completion requires `firstName`, `location`, `workplaceModes`, and `relocation` plus explicit answer/skip decisions for `resume`/`experience`, `roles`, and `musts`; `readScopedProfile` reports truthful `roleInferenceMode` across explicit roles, written experience, résumé-only, both, or insufficient context.
-- Slice 4 and Slice 6 compose profile screens via `createProfilePageRoute`, `createProfileWizardRoutes`, or `createProfileRoutes` exported from `apps/web/src/features/profile`, and wire client session/CSRF headers via `configureProfileRequestAuth`.
+- Slice 4 and Slice 6 compose profile screens via `createProfilePageRoute`, `createProfileWizardRoutes`, or `createProfileRoutes` exported from `apps/web/src/features/profile`.
 
 ### Slice 6: Private ChatGPT connection
 

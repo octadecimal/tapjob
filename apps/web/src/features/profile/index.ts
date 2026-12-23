@@ -1,5 +1,6 @@
 export {
   configureProfileRequestAuth,
+  configureProfileUnauthorizedHandler,
   createOperationKey,
   deleteResumePdf,
   fetchProfile,
@@ -8,6 +9,7 @@ export {
   saveProfileStep,
   uploadResumePdf,
   type ProfileRequestAuthProvider,
+  type ProfileUnauthorizedHandler,
 } from './api/profile-api';
 export { ProfilePage } from './components/profile-page';
 export { ProfileStartRedirect } from './components/profile-start-redirect';

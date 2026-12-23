@@ -6,11 +6,11 @@ import {
   HttpCode,
   HttpException,
   HttpStatus,
-  Inject,
   Param,
   Post,
   Put,
   Req,
+  UseGuards,
 } from '@nestjs/common';
 import {
   MAX_RESUME_PDF_BYTES,
@@ -27,12 +27,12 @@ import {
 } from '@tapjob/shared';
 import type { Request } from 'express';
 import { z } from 'zod';
-import { normalizeContentType } from './pdf-validation.js';
 import {
-  PROFILE_IDENTITY_RESOLVER,
-  type ProfileIdentityResolver,
-  type ProfileRequestActor,
-} from './profile-auth.js';
+  CurrentWebSession,
+  type VerifiedWebSession,
+  WebSessionGuard,
+} from '../identity/index.js';
+import { normalizeContentType } from './pdf-validation.js';
 import { ProfileStoreError } from './profile-store.js';
 import { ProfileService } from './profile.service.js';
 
@@ -73,11 +73,11 @@ function throwProfileHttpError(error: unknown): never {
   throw error;
 }
 
-function buildAccountSummary(actor: ProfileRequestActor) {
+function buildAccountSummary(session: VerifiedWebSession) {
   return profileAccountSummarySchema.parse({
-    participantId: actor.participantId,
-    email: actor.email ?? null,
-    displayName: actor.displayName ?? null,
+    participantId: session.participant.participantId,
+    email: session.email,
+    displayName: session.participant.displayName ?? null,
   });
 }
 
@@ -220,45 +220,19 @@ function readBoundedRawBody(req: Request, maxBytes: number): Promise<Buffer> {
 }
 
 @Controller('profile')
+@UseGuards(WebSessionGuard)
 export class ProfileController {
-  public constructor(
-    private readonly profileService: ProfileService,
-    @Inject(PROFILE_IDENTITY_RESOLVER)
-    private readonly identityResolver: ProfileIdentityResolver,
-  ) {}
-
-  private requireActor(req: Request): ProfileRequestActor {
-    const resolution = this.identityResolver.resolve(req);
-    if (resolution.status === 'unauthenticated') {
-      throwProfileHttpError(
-        new ProfileStoreError(
-          'UNAUTHORIZED',
-          resolution.message ?? 'Sign in to view or edit your profile.',
-        ),
-      );
-    }
-    if (resolution.status === 'forbidden') {
-      throwProfileHttpError(
-        new ProfileStoreError(
-          'FORBIDDEN',
-          resolution.message ??
-            'You do not have permission to make this change, or your session check failed.',
-        ),
-      );
-    }
-    return resolution.actor;
-  }
+  public constructor(private readonly profileService: ProfileService) {}
 
   @Get()
   @Header('Cache-Control', 'no-store')
   @Header('Pragma', 'no-cache')
-  public getProfile(@Req() req: Request): ProfileResponse {
+  public getProfile(@CurrentWebSession() session: VerifiedWebSession): ProfileResponse {
     try {
-      const actor = this.requireActor(req);
-      const profile = this.profileService.getProfileOrDefault(actor.participantId);
+      const profile = this.profileService.getProfileOrDefault(session.participant.participantId);
       return profileResponseSchema.parse({
         profile,
-        account: buildAccountSummary(actor),
+        account: buildAccountSummary(session),
       });
     } catch (error) {
       throwProfileHttpError(error);
@@ -270,11 +244,11 @@ export class ProfileController {
   @Header('Cache-Control', 'no-store')
   @Header('Pragma', 'no-cache')
   public saveStep(
+    @CurrentWebSession() session: VerifiedWebSession,
     @Req() req: Request,
     @Param('step') rawStep: string,
   ): ProfileMutationResponse {
     try {
-      const actor = this.requireActor(req);
       const parsedStep = profileWizardStepSchema.safeParse(rawStep);
       if (!parsedStep.success) {
         throw new ProfileStoreError('NOT_FOUND', `Unknown profile step: ${rawStep}`);
@@ -303,10 +277,13 @@ export class ProfileController {
         throw new ProfileStoreError('VALIDATION_ERROR', firstMessage, fieldErrors);
       }
 
-      const result = this.profileService.saveStep(actor.participantId, parsedInput.data);
+      const result = this.profileService.saveStep(
+        session.participant.participantId,
+        parsedInput.data,
+      );
       return profileMutationResponseSchema.parse({
         profile: result.profile,
-        account: buildAccountSummary(actor),
+        account: buildAccountSummary(session),
         replayed: result.replayed,
       });
     } catch (error) {
@@ -318,9 +295,11 @@ export class ProfileController {
   @HttpCode(HttpStatus.OK)
   @Header('Cache-Control', 'no-store')
   @Header('Pragma', 'no-cache')
-  public async uploadResume(@Req() req: Request): Promise<ProfileMutationResponse> {
+  public async uploadResume(
+    @CurrentWebSession() session: VerifiedWebSession,
+    @Req() req: Request,
+  ): Promise<ProfileMutationResponse> {
     try {
-      const actor = this.requireActor(req);
       const contentType = req.header('content-type');
       if (normalizeContentType(contentType) !== 'application/pdf') {
         throw new ProfileStoreError(
@@ -350,7 +329,7 @@ export class ProfileController {
               })();
 
       const bytes = await readBoundedRawBody(req, MAX_RESUME_PDF_BYTES);
-      const result = this.profileService.uploadResumePdf(actor.participantId, {
+      const result = this.profileService.uploadResumePdf(session.participant.participantId, {
         fileName,
         contentType,
         bytes,
@@ -361,7 +340,7 @@ export class ProfileController {
 
       return profileMutationResponseSchema.parse({
         profile: result.profile,
-        account: buildAccountSummary(actor),
+        account: buildAccountSummary(session),
         replayed: result.replayed,
       });
     } catch (error) {
@@ -373,9 +352,11 @@ export class ProfileController {
   @HttpCode(HttpStatus.OK)
   @Header('Cache-Control', 'no-store')
   @Header('Pragma', 'no-cache')
-  public deleteResume(@Req() req: Request): ProfileMutationResponse {
+  public deleteResume(
+    @CurrentWebSession() session: VerifiedWebSession,
+    @Req() req: Request,
+  ): ProfileMutationResponse {
     try {
-      const actor = this.requireActor(req);
       const rawOperationKey = req.header('x-tapjob-operation-key');
       const parsedOpKey = operationKeySchema.safeParse(rawOperationKey);
       if (!parsedOpKey.success) {
@@ -386,14 +367,14 @@ export class ProfileController {
         req.header('x-tapjob-expected-revision'),
       );
 
-      const result = this.profileService.deleteResumePdf(actor.participantId, {
+      const result = this.profileService.deleteResumePdf(session.participant.participantId, {
         operationKey: parsedOpKey.data,
         ...(expectedRevision !== undefined ? { expectedRevision } : {}),
       });
 
       return profileMutationResponseSchema.parse({
         profile: result.profile,
-        account: buildAccountSummary(actor),
+        account: buildAccountSummary(session),
         replayed: result.replayed,
       });
     } catch (error) {

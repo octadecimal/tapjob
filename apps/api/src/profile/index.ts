@@ -1,13 +1,5 @@
-export { ProfileModule, type ProfileModuleOptions } from './profile.module.js';
+export { ProfileModule } from './profile.module.js';
 export { ProfileService } from './profile.service.js';
-export {
-  createDefaultProfileIdentityResolver,
-  PROFILE_IDENTITY_RESOLVER,
-  type ProfileIdentityResolution,
-  type ProfileIdentityResolver,
-  type ProfileRequestActor,
-  type ProfileRequestContext,
-} from './profile-auth.js';
 export {
   ProfileStoreError,
   SqliteProfileStore,

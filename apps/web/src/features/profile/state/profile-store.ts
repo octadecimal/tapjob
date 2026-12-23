@@ -1,7 +1,12 @@
 import { hookstate, none, useHookstate } from '@hookstate/core';
 import type { ProfileResponse } from '@tapjob/shared';
 import { useCallback, useEffect } from 'react';
-import { fetchProfile, ProfileApiError } from '../api/profile-api';
+import { refreshAuthSession, useAuthSession } from '../../identity';
+import {
+  configureProfileUnauthorizedHandler,
+  fetchProfile,
+  ProfileApiError,
+} from '../api/profile-api';
 
 interface ProfileCacheState {
   readonly status: 'idle' | 'loading' | 'ready' | 'error';
@@ -18,6 +23,7 @@ const profileCache = hookstate<ProfileCacheState>({
 });
 
 let inFlightLoad: Promise<ProfileResponse> | null = null;
+let loadGeneration = 0;
 
 export function setCachedProfileResponse(response: ProfileResponse): void {
   profileCache.set({
@@ -29,6 +35,7 @@ export function setCachedProfileResponse(response: ProfileResponse): void {
 }
 
 export function resetCachedProfileResponse(): void {
+  loadGeneration += 1;
   inFlightLoad = null;
   profileCache.set({
     status: 'idle',
@@ -37,6 +44,12 @@ export function resetCachedProfileResponse(): void {
     errorCode: null,
   });
 }
+
+// Clear cached profile data and refresh auth state immediately if any profile request gets 401.
+configureProfileUnauthorizedHandler(() => {
+  resetCachedProfileResponse();
+  void refreshAuthSession();
+});
 
 export async function loadProfileFromServer(force = false): Promise<ProfileResponse> {
   const current = profileCache.get({ noproxy: true });
@@ -48,12 +61,16 @@ export async function loadProfileFromServer(force = false): Promise<ProfileRespo
     return inFlightLoad;
   }
 
+  const generation = loadGeneration;
   profileCache.status.set('loading');
   profileCache.errorMessage.set(null);
   profileCache.errorCode.set(null);
 
   const requestPromise = fetchProfile()
     .then((response) => {
+      if (generation !== loadGeneration) {
+        return response;
+      }
       profileCache.set({
         status: 'ready',
         data: response,
@@ -63,20 +80,29 @@ export async function loadProfileFromServer(force = false): Promise<ProfileRespo
       return response;
     })
     .catch((error: unknown) => {
+      if (generation !== loadGeneration) {
+        throw error;
+      }
       const message =
         error instanceof ProfileApiError
           ? error.message
           : 'Could not load your profile. Try again.';
       const code = error instanceof ProfileApiError ? error.code : 'UNKNOWN_ERROR';
-      profileCache.merge({
-        status: 'error',
-        errorMessage: message,
-        errorCode: code,
-      });
+      if (code === 'UNAUTHORIZED') {
+        resetCachedProfileResponse();
+      } else {
+        profileCache.merge({
+          status: 'error',
+          errorMessage: message,
+          errorCode: code,
+        });
+      }
       throw error;
     })
     .finally(() => {
-      inFlightLoad = null;
+      if (inFlightLoad === requestPromise) {
+        inFlightLoad = null;
+      }
     });
 
   inFlightLoad = requestPromise;
@@ -84,8 +110,10 @@ export async function loadProfileFromServer(force = false): Promise<ProfileRespo
 }
 
 export function useProfileData(options?: { readonly refreshOnMount?: boolean }) {
+  const auth = useAuthSession(false);
   const state = useHookstate(profileCache);
   const refreshOnMount = options?.refreshOnMount ?? false;
+  const activeParticipantId = auth.isAuthenticated ? (auth.participant?.participantId ?? null) : null;
 
   const reload = useCallback(async () => {
     try {
@@ -96,18 +124,38 @@ export function useProfileData(options?: { readonly refreshOnMount?: boolean }) 
   }, []);
 
   useEffect(() => {
+    const cached = profileCache.get({ noproxy: true });
+    if (activeParticipantId === null) {
+      if (cached.data !== null || cached.status !== 'idle') {
+        resetCachedProfileResponse();
+      }
+      return;
+    }
+
+    const ownerMismatch =
+      cached.data !== null && cached.data.profile.participantId !== activeParticipantId;
+    if (ownerMismatch) {
+      resetCachedProfileResponse();
+    }
+
     const currentStatus = profileCache.status.get();
-    if (refreshOnMount || currentStatus === 'idle') {
-      void loadProfileFromServer(refreshOnMount).catch(() => {
+    if (ownerMismatch || refreshOnMount || currentStatus === 'idle') {
+      void loadProfileFromServer(ownerMismatch || refreshOnMount).catch(() => {
         // Error state is reflected in hook state.
       });
     }
-  }, [refreshOnMount]);
+  }, [activeParticipantId, refreshOnMount]);
 
   const snapshot = state.get({ noproxy: true });
+  const visibleData =
+    activeParticipantId !== null &&
+    snapshot.data?.profile.participantId === activeParticipantId
+      ? snapshot.data
+      : null;
+
   return {
-    status: snapshot.status,
-    data: snapshot.data,
+    status: visibleData === null && snapshot.status === 'ready' ? 'loading' : snapshot.status,
+    data: visibleData,
     errorMessage: snapshot.errorMessage,
     errorCode: snapshot.errorCode,
     reload,

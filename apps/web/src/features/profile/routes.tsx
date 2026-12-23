@@ -1,5 +1,6 @@
 import { type AnyRoute, createRoute } from '@tanstack/react-router';
 import type { ProfileWizardStep } from '@tapjob/shared';
+import { RequireAuth } from '../identity';
 import { ProfilePage } from './components/profile-page';
 import { ProfileStartRedirect } from './components/profile-start-redirect';
 import { WizardStepRouteView } from './components/profile-wizard-steps';
@@ -14,7 +15,11 @@ function createWizardStepRoute<TParent extends AnyRoute, TPath extends ProfileWi
     getParentRoute: () => parentRoute,
     path,
     validateSearch: validateProfileModeSearch,
-    component: () => <WizardStepRouteView step={step} />,
+    component: () => (
+      <RequireAuth>
+        <WizardStepRouteView step={step} />
+      </RequireAuth>
+    ),
   });
 }
 
@@ -22,7 +27,11 @@ export function createProfilePageRoute<TParent extends AnyRoute>(parentRoute: TP
   return createRoute({
     getParentRoute: () => parentRoute,
     path: PROFILE_PATHS.profile,
-    component: ProfilePage,
+    component: () => (
+      <RequireAuth>
+        <ProfilePage />
+      </RequireAuth>
+    ),
   });
 }
 
@@ -31,7 +40,11 @@ export function createProfileWizardRoutes<TParent extends AnyRoute>(parentRoute:
     createRoute({
       getParentRoute: () => parentRoute,
       path: PROFILE_PATHS.start,
-      component: ProfileStartRedirect,
+      component: () => (
+        <RequireAuth>
+          <ProfileStartRedirect />
+        </RequireAuth>
+      ),
     }),
     createWizardStepRoute(parentRoute, PROFILE_PATHS.startName, 'name'),
     createWizardStepRoute(parentRoute, PROFILE_PATHS.startResume, 'resume'),

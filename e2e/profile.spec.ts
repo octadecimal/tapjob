@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Browser, type Page } from '@playwright/test';
 import {
   MAX_RESUME_PDF_BYTES,
   profileResponseSchema,
@@ -26,13 +26,96 @@ async function assertNoHorizontalOverflow(page: Page): Promise<void> {
   expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth);
 }
 
-test.describe('Editable profile wizard and original PDF', () => {
-  test('completes résumé path, resumes mid-setup after refresh, preserves draft on failure, handles double-taps, and edits from Profile', async ({
-    page,
+/**
+ * Signs in a synthetic invited participant through the real Slice 3 identity flow
+ * (operator creates one-time invitation -> participant redeems via fake Google OIDC),
+ * returning an authenticated browser context with a real HttpOnly session cookie.
+ */
+async function createSignedInParticipantContext(
+  browser: Browser,
+  options: {
+    readonly baseURL: string | undefined;
+    readonly viewport: { readonly width: number; readonly height: number };
+    readonly googleSub: string;
+    readonly email: string;
+    readonly displayName: string;
+  },
+) {
+  const ctxOpts = {
+    ...(options.baseURL !== undefined ? { baseURL: options.baseURL } : {}),
+    viewport: options.viewport,
+  };
+
+  const opContext = await browser.newContext(ctxOpts);
+  let invitePath: string;
+  try {
+    const opPage = await opContext.newPage();
+    await opPage.goto('/signin');
+    await opPage.getByRole('button', { name: 'Sign in with Google' }).click();
+    await expect(opPage).toHaveURL(/\/api\/auth\/fake-google\/authorize/);
+    await opPage.getByRole('button', { name: /Dana Whitfield/ }).click();
+    await expect(opPage).toHaveURL(/\/$/);
+
+    await opPage.goto('/admin');
+    await opPage.getByLabel(/Note/i).fill(options.displayName);
+    await opPage.getByRole('button', { name: 'Create one-time invitation' }).click();
+    const inviteUrlText = (
+      await opPage.getByTestId('created-invitation-url').textContent()
+    )?.trim();
+    expect(inviteUrlText).toMatch(/\/invite\/[A-Za-z0-9_-]+$/);
+    invitePath = new URL(inviteUrlText ?? '').pathname;
+  } finally {
+    await opContext.close();
+  }
+
+  const userContext = await browser.newContext(ctxOpts);
+  const page = await userContext.newPage();
+  await page.goto(invitePath);
+  await expect(page).toHaveURL(/\/invite$/);
+  await page.getByRole('button', { name: 'Sign in with Google' }).click();
+  await expect(page).toHaveURL(/\/api\/auth\/fake-google\/authorize/);
+  await page.locator('#sub').fill(options.googleSub);
+  await page.locator('#email').fill(options.email);
+  await page.locator('#name').fill(options.displayName);
+  await page.getByRole('button', { name: 'Continue with custom identity' }).click();
+  await expect(page).toHaveURL(/\/$/);
+
+  return { context: userContext, page };
+}
+
+test.describe('Editable profile wizard and original PDF (real WebSessionGuard + CSRF)', () => {
+  test('enforces auth/CSRF, completes résumé path, resumes mid-setup, preserves draft on failure, edits from Profile, and clears cache on sign-out', async ({
+    browser,
+    baseURL,
   }, testInfo) => {
-    const runId = `${testInfo.project.name.replace(/[^a-z0-9]/g, '')}-${randomBytes(4).toString('hex')}`;
-    const reneeFixture = `renee:${runId}`;
-    await page.setExtraHTTPHeaders({ 'x-tapjob-test-fixture': reneeFixture });
+    const viewport = testInfo.project.use.viewport ?? { width: 1280, height: 800 };
+    const suffix = `${testInfo.project.name.replace(/[^a-z0-9]/g, '')}-${randomBytes(4).toString('hex')}`;
+
+    // 1. Unauthenticated /profile shows Sign In Required and /api/profile fails closed with 401
+    const anonCtx = await browser.newContext({
+      ...(baseURL !== undefined ? { baseURL } : {}),
+      viewport,
+    });
+    try {
+      const anonPage = await anonCtx.newPage();
+      const anonApi = await anonPage.request.get('/api/profile');
+      expect(anonApi.status()).toBe(401);
+      await anonPage.goto('/profile');
+      await expect(
+        anonPage.getByRole('heading', { level: 1, name: 'Sign In Required' }),
+      ).toBeVisible();
+    } finally {
+      await anonCtx.close();
+    }
+
+    // 2. Sign in Renee through real invitation redemption
+    const { context, page } = await createSignedInParticipantContext(browser, {
+      baseURL,
+      viewport,
+      googleSub: `fake-sub-renee-e2e-${suffix}`,
+      email: `renee.${suffix}@example.com`,
+      displayName: 'Renee Calloway',
+    });
 
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];
@@ -45,11 +128,16 @@ test.describe('Editable profile wizard and original PDF', () => {
       pageErrors.push(err.message);
     });
 
-      // Unauthenticated requests still fail closed with 401
-      const anonRes = await page.request.get('/api/profile', {
-        headers: { 'x-tapjob-test-fixture': 'anonymous' },
+    try {
+      // Missing CSRF header on a real signed-in session must be rejected with 403
+      const missingCsrfRes = await page.request.put('/api/profile/steps/name', {
+        headers: {
+          Origin: baseURL ?? 'http://127.0.0.1:4173',
+          'Content-Type': 'application/json',
+        },
+        data: { step: 'name', firstName: 'Blocked', operationKey: 'op_e2e_nocsrf' },
       });
-      expect(anonRes.status()).toBe(401);
+      expect(missingCsrfRes.status()).toBe(403);
 
       // Step 1: /start redirects to /start/name
       await page.goto('/start');
@@ -156,7 +244,7 @@ test.describe('Editable profile wizard and original PDF', () => {
       await expect(page.getByRole('status')).toContainText('Profile saved.');
       expect(mustsPutCount).toBe(2);
 
-      // Verify Profile summary and that ordinary /api/profile read excludes PDF bytes
+      // Verify Profile summary and that ordinary /api/profile excludes PDF bytes & sends no-store
       await expect(page.getByTestId('profile-summary-name')).toHaveText('Renee');
       await expect(page.getByTestId('profile-summary-resume')).toContainText(
         'Renee-Calloway-Resume.pdf',
@@ -172,10 +260,9 @@ test.describe('Editable profile wizard and original PDF', () => {
       );
       await assertNoHorizontalOverflow(page);
 
-      const apiRes = await page.request.get('/api/profile', {
-        headers: { 'x-tapjob-test-fixture': reneeFixture },
-      });
+      const apiRes = await page.request.get('/api/profile');
       expect(apiRes.status()).toBe(200);
+      expect(apiRes.headers()['cache-control']).toBe('no-store');
       const rawJson = await apiRes.text();
       expect(rawJson).not.toContain('%PDF-');
       const parsedProfile = profileResponseSchema.parse(JSON.parse(rawJson));
@@ -206,7 +293,18 @@ test.describe('Editable profile wizard and original PDF', () => {
       await expect(page).toHaveURL(/\/profile$/);
       await expect(page.getByTestId('profile-summary-resume')).toHaveText('Not added yet');
 
-      // Check both themes render cleanly without console/page errors
+      // Sign out -> clears cached profile state and blocks /profile & /api/profile
+      await page.goto('/signin');
+      await page.getByRole('button', { name: 'Sign out' }).click();
+      await expect(page.getByRole('heading', { level: 1, name: 'Welcome back' })).toBeVisible();
+      const postSignOutApi = await page.request.get('/api/profile');
+      expect(postSignOutApi.status()).toBe(401);
+      await page.goto('/profile');
+      await expect(
+        page.getByRole('heading', { level: 1, name: 'Sign In Required' }),
+      ).toBeVisible();
+
+      // Check dark theme renders cleanly without unexpected console/page errors
       await page.emulateMedia({ colorScheme: 'dark' });
       const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
       expect(darkBg).toBe('rgb(27, 21, 51)');
@@ -216,14 +314,36 @@ test.describe('Editable profile wizard and original PDF', () => {
       );
       expect(unexpectedConsoleErrors).toEqual([]);
       expect(pageErrors).toEqual([]);
+    } finally {
+      await context.close();
+    }
   });
 
-  test('completes work-history-without-résumé path and enforces cross-user isolation', async ({
-    page,
+  test('completes work-history-without-résumé path and enforces second-owner isolation', async ({
+    browser,
+    baseURL,
   }, testInfo) => {
-    const runId = `${testInfo.project.name.replace(/[^a-z0-9]/g, '')}-${randomBytes(4).toString('hex')}`;
-    await page.setExtraHTTPHeaders({ 'x-tapjob-test-fixture': `alex:${runId}` });
+    const viewport = testInfo.project.use.viewport ?? { width: 1280, height: 800 };
+    const suffix = `${testInfo.project.name.replace(/[^a-z0-9]/g, '')}-${randomBytes(4).toString('hex')}`;
 
+    const alex = await createSignedInParticipantContext(browser, {
+      baseURL,
+      viewport,
+      googleSub: `fake-sub-alex-e2e-${suffix}`,
+      email: `alex.${suffix}@example.com`,
+      displayName: 'Alex Mercer',
+    });
+
+    const secondOwner = await createSignedInParticipantContext(browser, {
+      baseURL,
+      viewport,
+      googleSub: `fake-sub-jordan-e2e-${suffix}`,
+      email: `jordan.${suffix}@example.com`,
+      displayName: 'Jordan Lee',
+    });
+
+    try {
+      const { page } = alex;
       await page.goto('/start');
       await expect(page).toHaveURL(/\/start\/name$/);
       await expect(page.getByLabel('First name')).toHaveValue('');
@@ -268,153 +388,159 @@ test.describe('Editable profile wizard and original PDF', () => {
       );
       await expect(page.getByTestId('profile-summary-musts')).toHaveText('None');
 
-      // Reopen in fresh context for a different participant -> never sees Alex's data
-      const reneeRes = await page.request.get('/api/profile', {
-        headers: { 'x-tapjob-test-fixture': `renee:${runId}` },
-      });
-      expect(reneeRes.status()).toBe(200);
-      const reneeData = profileResponseSchema.parse(await reneeRes.json());
-      expect(reneeData.profile.firstName).toBe('');
-      expect(reneeData.profile.experienceSummary).toBe('');
+      // Second signed-in participant sees clean empty state, never Alex's profile
+      const otherRes = await secondOwner.page.request.get('/api/profile');
+      expect(otherRes.status()).toBe(200);
+      const otherData = profileResponseSchema.parse(await otherRes.json());
+      expect(otherData.profile.firstName).toBe('');
+      expect(otherData.profile.experienceSummary).toBe('');
+    } finally {
+      await alex.context.close();
+      await secondOwner.context.close();
+    }
   });
 
   test('never saves stale draft or obsolete skip on retry, blocks out-of-order completion, and surfaces 403 without retry', async ({
-    page,
+    browser,
+    baseURL,
   }, testInfo) => {
-    const runId = `${testInfo.project.name.replace(/[^a-z0-9]/g, '')}-${randomBytes(4).toString('hex')}`;
-    const fixture = `renee:reg-${runId}`;
-    await page.setExtraHTTPHeaders({ 'x-tapjob-test-fixture': fixture });
+    const viewport = testInfo.project.use.viewport ?? { width: 1280, height: 800 };
+    const suffix = `${testInfo.project.name.replace(/[^a-z0-9]/g, '')}-${randomBytes(4).toString('hex')}`;
 
-    // Direct/out-of-order jump to /start/musts must NOT mark setup complete
-    await page.goto('/start/musts');
-    await page.getByLabel('Your must-haves').fill('No Sundays');
-    await page.getByRole('button', { name: 'Finish setup' }).click();
-    await expect(page).toHaveURL(/\/start\/name$/);
-
-    const midProfile = profileResponseSchema.parse(
-      await (
-        await page.request.get('/api/profile', {
-          headers: { 'x-tapjob-test-fixture': fixture },
-        })
-      ).json(),
-    ).profile;
-    expect(midProfile.setupCompletedAt).toBeNull();
-    expect(midProfile.currentStep).toBe('name');
-    expect(midProfile.mustHaves).toEqual(['No Sundays']);
-
-    // Complete name and skip resume to reach roles
-    await page.getByLabel('First name').fill('Renee');
-    await page.getByRole('button', { name: 'Continue' }).click();
-    await expect(page).toHaveURL(/\/start\/resume$/);
-    await page.getByRole('button', { name: 'Skip for now' }).click();
-    await expect(page).toHaveURL(/\/start\/roles$/);
-
-    // 1. Fail Skip -> edit input -> obsolete skip retry disappears and typed value saves
-    let rolesAttempts = 0;
-    const rolesPayloads: NormalizedSaveProfileStepInput[] = [];
-    await page.route('**/api/profile/steps/roles', async (route) => {
-      rolesAttempts += 1;
-      const body = saveProfileStepInputSchema.parse(route.request().postDataJSON());
-      rolesPayloads.push(body);
-      if (rolesAttempts === 1) {
-        await route.fulfill({
-          status: 503,
-          contentType: 'application/json',
-          body: JSON.stringify({ code: 'UNKNOWN_ERROR', message: 'Temporary outage' }),
-        });
-        return;
-      }
-      await route.continue();
+    const { context, page } = await createSignedInParticipantContext(browser, {
+      baseURL,
+      viewport,
+      googleSub: `fake-sub-reg-e2e-${suffix}`,
+      email: `reg.${suffix}@example.com`,
+      displayName: 'Renee Regression',
     });
 
-    await page.getByRole('button', { name: 'Skip for now' }).click();
-    await expect(page.getByRole('alert')).toBeVisible();
-    await page.getByLabel('Jobs you’d like').fill('Receiving clerk');
-    // Editing clears the obsolete skip error banner
-    await expect(page.getByRole('alert')).toHaveCount(0);
-    await page.getByRole('button', { name: 'Continue' }).click();
-    await expect(page).toHaveURL(/\/start\/location$/);
-    expect(rolesPayloads).toHaveLength(2);
-    const firstRoles = rolesPayloads[0];
-    const secondRoles = rolesPayloads[1];
-    expect(firstRoles?.step).toBe('roles');
-    expect(secondRoles?.step).toBe('roles');
-    if (firstRoles?.step === 'roles' && secondRoles?.step === 'roles') {
-      expect(firstRoles.skipped).toBe(true);
-      expect(secondRoles.desiredRoles).toBe('Receiving clerk');
-      expect(secondRoles.skipped).toBe(false);
-      expect(secondRoles.operationKey).not.toBe(firstRoles.operationKey);
-    }
+    try {
+      // Direct/out-of-order jump to /start/musts must NOT mark setup complete
+      await page.goto('/start/musts');
+      await page.getByLabel('Your must-haves').fill('No Sundays');
+      await page.getByRole('button', { name: 'Finish setup' }).click();
+      await expect(page).toHaveURL(/\/start\/name$/);
 
-    // 2. On location: fail submit of draft A -> edit to draft B -> click Try again -> sends draft B with new opKey
-    let locAttempts = 0;
-    const locPayloads: NormalizedSaveProfileStepInput[] = [];
-    await page.route('**/api/profile/steps/location', async (route) => {
-      locAttempts += 1;
-      const body = saveProfileStepInputSchema.parse(route.request().postDataJSON());
-      locPayloads.push(body);
-      if (locAttempts === 1 || locAttempts === 2) {
-        await route.fulfill({
-          status: 503,
-          contentType: 'application/json',
-          body: JSON.stringify({ code: 'UNKNOWN_ERROR', message: 'Temporary outage' }),
-        });
-        return;
-      }
-      await route.continue();
-    });
+      const midProfile = profileResponseSchema.parse(
+        await (await page.request.get('/api/profile')).json(),
+      ).profile;
+      expect(midProfile.setupCompletedAt).toBeNull();
+      expect(midProfile.currentStep).toBe('name');
+      expect(midProfile.mustHaves).toEqual(['No Sundays']);
 
-    await page.getByLabel('City or ZIP code').fill('Old City, WA');
-    await page.getByLabel('In person').check();
-    await page.getByLabel('No', { exact: true }).check();
-    await page.getByRole('button', { name: 'Continue' }).click();
-    await expect(page.getByRole('alert')).toBeVisible();
+      // Complete name and skip resume to reach roles
+      await page.getByLabel('First name').fill('Renee');
+      await page.getByRole('button', { name: 'Continue' }).click();
+      await expect(page).toHaveURL(/\/start\/resume$/);
+      await page.getByRole('button', { name: 'Skip for now' }).click();
+      await expect(page).toHaveURL(/\/start\/roles$/);
 
-    // Unchanged retry reuses exact same operationKey
-    await page.getByRole('button', { name: 'Try again' }).click();
-    await expect(page.getByRole('alert')).toBeVisible();
-    const loc0 = locPayloads[0];
-    const loc1 = locPayloads[1];
-    expect(loc0?.step).toBe('location');
-    expect(loc1?.step).toBe('location');
-    if (loc0?.step === 'location' && loc1?.step === 'location') {
-      expect(loc1.location).toBe('Old City, WA');
-      expect(loc1.operationKey).toBe(loc0.operationKey);
-    }
-
-    // Edit draft to New City, WA -> click Try again -> sends New City, WA with brand-new operationKey!
-    await page.getByLabel('City or ZIP code').fill('Spokane, WA');
-    await page.getByRole('button', { name: 'Try again' }).click();
-    await expect(page).toHaveURL(/\/profile$/);
-    const loc2 = locPayloads[2];
-    expect(loc2?.step).toBe('location');
-    if (loc1?.step === 'location' && loc2?.step === 'location') {
-      expect(loc2.location).toBe('Spokane, WA');
-      expect(loc2.operationKey).not.toBe(loc1.operationKey);
-    }
-    await expect(page.getByTestId('profile-summary-location')).toHaveText(
-      'Spokane, WA · In person · Not moving',
-    );
-
-    // 3. 403 FORBIDDEN on edit surfaces error accurately with NO retry button
-    await page.getByRole('link', { name: 'Edit Name' }).click();
-    await expect(page).toHaveURL(/\/start\/name\?mode=edit$/);
-    await page.route('**/api/profile/steps/name', async (route) => {
-      await route.fulfill({
-        status: 403,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          code: 'FORBIDDEN',
-          message: 'CSRF token missing or invalid for this session.',
-        }),
+      // 1. Fail Skip -> edit input -> obsolete skip retry disappears and typed value saves
+      let rolesAttempts = 0;
+      const rolesPayloads: NormalizedSaveProfileStepInput[] = [];
+      await page.route('**/api/profile/steps/roles', async (route) => {
+        rolesAttempts += 1;
+        const body = saveProfileStepInputSchema.parse(route.request().postDataJSON());
+        rolesPayloads.push(body);
+        if (rolesAttempts === 1) {
+          await route.fulfill({
+            status: 503,
+            contentType: 'application/json',
+            body: JSON.stringify({ code: 'UNKNOWN_ERROR', message: 'Temporary outage' }),
+          });
+          return;
+        }
+        await route.continue();
       });
-    });
-    await page.getByLabel('First name').fill('Renee Updated');
-    await page.getByRole('button', { name: 'Save' }).click();
-    await expect(page.getByRole('alert')).toContainText(
-      'CSRF token missing or invalid for this session.',
-    );
-    await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
-    await expect(page.getByLabel('First name')).toHaveValue('Renee Updated');
+
+      await page.getByRole('button', { name: 'Skip for now' }).click();
+      await expect(page.getByRole('alert')).toBeVisible();
+      await page.getByLabel('Jobs you’d like').fill('Receiving clerk');
+      await expect(page.getByRole('alert')).toHaveCount(0);
+      await page.getByRole('button', { name: 'Continue' }).click();
+      await expect(page).toHaveURL(/\/start\/location$/);
+      expect(rolesPayloads).toHaveLength(2);
+      const firstRoles = rolesPayloads[0];
+      const secondRoles = rolesPayloads[1];
+      expect(firstRoles?.step).toBe('roles');
+      expect(secondRoles?.step).toBe('roles');
+      if (firstRoles?.step === 'roles' && secondRoles?.step === 'roles') {
+        expect(firstRoles.skipped).toBe(true);
+        expect(secondRoles.desiredRoles).toBe('Receiving clerk');
+        expect(secondRoles.skipped).toBe(false);
+        expect(secondRoles.operationKey).not.toBe(firstRoles.operationKey);
+      }
+
+      // 2. On location: fail submit of draft A -> unchanged retry reuses opKey -> edit to draft B -> Try again uses new opKey
+      let locAttempts = 0;
+      const locPayloads: NormalizedSaveProfileStepInput[] = [];
+      await page.route('**/api/profile/steps/location', async (route) => {
+        locAttempts += 1;
+        const body = saveProfileStepInputSchema.parse(route.request().postDataJSON());
+        locPayloads.push(body);
+        if (locAttempts === 1 || locAttempts === 2) {
+          await route.fulfill({
+            status: 503,
+            contentType: 'application/json',
+            body: JSON.stringify({ code: 'UNKNOWN_ERROR', message: 'Temporary outage' }),
+          });
+          return;
+        }
+        await route.continue();
+      });
+
+      await page.getByLabel('City or ZIP code').fill('Old City, WA');
+      await page.getByLabel('In person').check();
+      await page.getByLabel('No', { exact: true }).check();
+      await page.getByRole('button', { name: 'Continue' }).click();
+      await expect(page.getByRole('alert')).toBeVisible();
+
+      await page.getByRole('button', { name: 'Try again' }).click();
+      await expect(page.getByRole('alert')).toBeVisible();
+      const loc0 = locPayloads[0];
+      const loc1 = locPayloads[1];
+      expect(loc0?.step).toBe('location');
+      expect(loc1?.step).toBe('location');
+      if (loc0?.step === 'location' && loc1?.step === 'location') {
+        expect(loc1.location).toBe('Old City, WA');
+        expect(loc1.operationKey).toBe(loc0.operationKey);
+      }
+
+      await page.getByLabel('City or ZIP code').fill('Spokane, WA');
+      await page.getByRole('button', { name: 'Try again' }).click();
+      await expect(page).toHaveURL(/\/profile$/);
+      const loc2 = locPayloads[2];
+      expect(loc2?.step).toBe('location');
+      if (loc1?.step === 'location' && loc2?.step === 'location') {
+        expect(loc2.location).toBe('Spokane, WA');
+        expect(loc2.operationKey).not.toBe(loc1.operationKey);
+      }
+      await expect(page.getByTestId('profile-summary-location')).toHaveText(
+        'Spokane, WA · In person · Not moving',
+      );
+
+      // 3. 403 FORBIDDEN on edit surfaces NestJS error accurately with NO retry button
+      await page.getByRole('link', { name: 'Edit Name' }).click();
+      await expect(page).toHaveURL(/\/start\/name\?mode=edit$/);
+      await page.route('**/api/profile/steps/name', async (route) => {
+        await route.fulfill({
+          status: 403,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            statusCode: 403,
+            message: 'Invalid or missing CSRF token.',
+            error: 'Forbidden',
+          }),
+        });
+      });
+      await page.getByLabel('First name').fill('Renee Updated');
+      await page.getByRole('button', { name: 'Save' }).click();
+      await expect(page.getByRole('alert')).toContainText('Invalid or missing CSRF token.');
+      await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+      await expect(page.getByLabel('First name')).toHaveValue('Renee Updated');
+    } finally {
+      await context.close();
+    }
   });
 });
