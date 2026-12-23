@@ -1,20 +1,16 @@
 import { createRootRoute, createRoute, createRouter, Link } from '@tanstack/react-router';
-import {
-  applicationsFilterSchema,
-  openingsFilterSchema,
-  recordIdSchema,
-} from '@tapjob/shared';
+import { applicationsFilterSchema, recordIdSchema } from '@tapjob/shared';
 import { AppShell } from './components/shell/app-shell';
 import { Button } from './components/ui/button';
 import { Panel } from './components/ui/panel';
 import { createAnswersRoutes } from './features/answers';
 import { createIdentityRoutes, RequireAuth } from './features/identity';
+import { createOpeningsRoutes } from './features/openings';
 import { createProfileRoutes } from './features/profile';
 import { ApplicationsWorkspace } from './routes/applications-page';
 import { FoundationPage } from './routes/foundation-page';
 import { HomePage } from './routes/home-page';
 import { NeedsYouPage } from './routes/needs-you-page';
-import { OpeningsPage } from './routes/openings-page';
 import { RootLayout } from './routes/root-layout';
 
 export const rootRoute = createRootRoute({
@@ -96,20 +92,6 @@ export const applicationDetailRoute = createRoute({
   },
 });
 
-export const openingsRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/openings',
-  validateSearch: (search: Record<string, unknown>) => openingsFilterSchema.parse(search),
-  component: function OpeningsRouteComponent() {
-    const { filter } = openingsRoute.useSearch();
-    return (
-      <RequireAuth>
-        <OpeningsPage filter={filter} />
-      </RequireAuth>
-    );
-  },
-});
-
 export const statusRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/status',
@@ -124,19 +106,19 @@ export const statusRoute = createRoute({
 
 const identityRoutes = createIdentityRoutes(rootRoute);
 const profileRoutes = createProfileRoutes(rootRoute);
-
 const answersRoutes = createAnswersRoutes(rootRoute);
+const openingsRoutes = createOpeningsRoutes(rootRoute);
 
 const routeTree = rootRoute.addChildren([
   homeRoute,
   needsYouRoute,
   applicationsRoute,
   applicationDetailRoute,
-  openingsRoute,
   statusRoute,
   ...identityRoutes,
   ...profileRoutes,
   ...answersRoutes,
+  ...openingsRoutes,
 ]);
 
 export const router = createRouter({
