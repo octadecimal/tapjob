@@ -68,7 +68,7 @@ export function FoundationPage() {
   return (
     <div className="mx-auto w-full max-w-[40rem] grid gap-4">
       <header className="grid gap-2">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center">
             <img
               src="/brand/logo.svg"
