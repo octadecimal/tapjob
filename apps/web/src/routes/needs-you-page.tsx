@@ -135,6 +135,11 @@ function NeedsYouCard({
 
     const expectedRevision = item.revision;
     const operationKey = getOrCreateOperationKey(expectedRevision, resolution);
+    const saveAnswer = item.supportsOneOffAnswer === false ? true : !draft.dontSave;
+    const expectedAnswerRevision =
+      item.answerRevision !== undefined && item.answerRevision !== null && item.answerRevision > 0
+        ? item.answerRevision
+        : undefined;
 
     submittingRef.current = true;
     setDraft((prev) => ({
@@ -150,11 +155,15 @@ function NeedsYouCard({
         operationKey: parseOperationKey(operationKey),
         resolution,
         ...(resolution === 'answer_provided'
-          ? { answerText: draft.answerText.trim(), saveAnswer: !draft.dontSave }
+          ? {
+              answerText: draft.answerText.trim(),
+              saveAnswer,
+              ...(expectedAnswerRevision !== undefined ? { expectedAnswerRevision } : {}),
+            }
           : {}),
       });
       if (resolution === 'answer_provided') {
-        showToast(draft.dontSave ? 'Answer used once. Not saved.' : 'Answer saved.');
+        showToast(saveAnswer ? 'Answer saved.' : 'Answer used once. Not saved.');
       } else if (resolution === 'return_to_openings') {
         showToast('Returned to Openings.');
       } else {
@@ -298,6 +307,7 @@ function NeedsYouCard({
               id={`answer-${item.recordId}`}
               type="text"
               value={draft.answerText}
+              disabled={mutationsDisabled}
               onChange={(event) => {
                 const value = event.target.value;
                 setDraft((prev) => ({
@@ -307,7 +317,7 @@ function NeedsYouCard({
                 }));
               }}
               aria-invalid={draft.validationError !== null ? true : undefined}
-              className="min-h-[48px] w-full rounded-[12px] border-[1.5px] border-border-strong bg-card px-3 py-2.5 text-[1rem] text-foreground"
+              className="min-h-[48px] w-full rounded-[12px] border-[1.5px] border-border-strong bg-card px-3 py-2.5 text-[1rem] text-foreground disabled:opacity-60"
             />
             {draft.validationError !== null ? (
               <p role="alert" className="flex items-center gap-1.5 text-[0.875rem] text-destructive">
@@ -317,23 +327,31 @@ function NeedsYouCard({
             ) : null}
           </div>
 
-          <label className="flex items-start gap-3 min-h-[48px] rounded-[12px] border-[1.5px] border-border-strong bg-card p-3.5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={draft.dontSave}
-              onChange={(event) => {
-                const checked = event.target.checked;
-                setDraft((prev) => ({ ...prev, dontSave: checked }));
-              }}
-              className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--link)]"
-            />
-            <span className="grid gap-0.5">
-              <span className="font-semibold">Don’t save this answer</span>
-              <span className="tapjob-supporting">
-                Use it only for this application without keeping it in Saved Answers.
+          {item.supportsOneOffAnswer === false ? (
+            <p className="tapjob-supporting" data-testid={`needs-you-save-notice-${item.recordId}`}>
+              Saving here keeps this answer in Saved Answers so Tapjob can reuse it. Answering once
+              without saving is not available until live form filling is connected.
+            </p>
+          ) : (
+            <label className="flex items-start gap-3 min-h-[48px] rounded-[12px] border-[1.5px] border-border-strong bg-card p-3.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={draft.dontSave}
+                disabled={mutationsDisabled}
+                onChange={(event) => {
+                  const checked = event.target.checked;
+                  setDraft((prev) => ({ ...prev, dontSave: checked }));
+                }}
+                className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--link)]"
+              />
+              <span className="grid gap-0.5">
+                <span className="font-semibold">Don’t save this answer</span>
+                <span className="tapjob-supporting">
+                  Use it only for this application without keeping it in Saved Answers.
+                </span>
               </span>
-            </span>
-          </label>
+            </label>
+          )}
 
           {draft.submitError !== null ? (
             <Inset role="alert" className="grid gap-2" data-testid={`needs-you-card-error-${item.recordId}`}>
@@ -370,7 +388,19 @@ function NeedsYouCard({
             >
               Save answer
             </Button>
-            <Button asChild variant="outline" size="sm">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              pending={draft.pendingResolution === 'return_to_openings'}
+              disabled={mutationsDisabled}
+              onClick={() => {
+                void submitResolution('return_to_openings');
+              }}
+            >
+              Return to Openings
+            </Button>
+            <Button asChild variant="text" size="sm">
               <Link to="/applications/$recordId" params={{ recordId: item.recordId }}>
                 See details
               </Link>

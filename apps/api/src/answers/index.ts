@@ -30,3 +30,4 @@ export {
   type CommitAnswerWithRecordTransitionInput,
   type CommitAnswerWithRecordTransitionResult,
 } from './answers.service.js';
+export { DashboardAnswerAdapter } from './dashboard-answer-adapter.js';

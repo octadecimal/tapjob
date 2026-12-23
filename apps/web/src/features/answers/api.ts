@@ -21,7 +21,13 @@ import {
   type SubmitAnswerInput,
   type SubmitAnswerResponse,
 } from '@tapjob/shared';
-import { getSessionCsrfToken, refreshAuthSession } from '../identity';
+import {
+  getSessionCsrfToken,
+  getSessionGeneration,
+  invalidateStaleSession,
+  refreshSessionInBackground,
+  type BackgroundSessionRefreshResult,
+} from '../identity';
 
 export type AnswersFetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -29,10 +35,17 @@ export interface AnswersApiOptions {
   readonly fetchImpl?: AnswersFetchLike;
   readonly getHeaders?: () => Record<string, string>;
   readonly getCsrfToken?: () => string | null;
-  readonly onUnauthorized?: () => void;
+  readonly getSessionGeneration?: () => number;
+  readonly onUnauthorized?: (expectedGeneration: number) => void;
+  readonly refreshSessionInBackground?: () => Promise<BackgroundSessionRefreshResult>;
 }
 
-export type AnswersClientErrorCode = AnswerErrorCode | 'FORBIDDEN' | 'NETWORK_ERROR' | 'UNKNOWN';
+export type AnswersClientErrorCode =
+  | AnswerErrorCode
+  | 'CSRF_REFRESHED'
+  | 'FORBIDDEN'
+  | 'NETWORK_ERROR'
+  | 'UNKNOWN';
 
 export class AnswersApiError extends Error {
   public readonly status: number;
@@ -54,6 +67,8 @@ export function toPlainAnswerErrorMessage(code: AnswersClientErrorCode, status: 
   switch (code) {
     case 'UNAUTHORIZED':
       return 'Sign in to manage your saved answers.';
+    case 'CSRF_REFRESHED':
+      return 'Your security token was refreshed. Your draft is still here — review and try again.';
     case 'FORBIDDEN':
       return 'Your session could not verify that change. Reload the page and try again.';
     case 'NOT_FOUND':
@@ -120,9 +135,12 @@ function buildHeaders(
   return headers;
 }
 
-async function parseErrorResponse(response: Response): Promise<AnswersApiError> {
+async function parseErrorResponse(
+  response: Response,
+): Promise<{ readonly error: AnswersApiError; readonly rawMessage: string | null }> {
   let code: AnswersClientErrorCode =
     response.status === 401 ? 'UNAUTHORIZED' : response.status === 403 ? 'FORBIDDEN' : 'UNKNOWN';
+  let rawMessage: string | null = null;
 
   try {
     const raw: unknown = await response.json();
@@ -131,20 +149,48 @@ async function parseErrorResponse(response: Response): Promise<AnswersApiError> 
       if (isKnownErrorCode(record.error)) {
         code = record.error;
       }
+      if (typeof record.message === 'string' && record.message.trim().length > 0) {
+        rawMessage = record.message;
+      }
     }
   } catch {
     // Keep fallback error code when response body is not JSON.
   }
 
-  return new AnswersApiError(response.status, code, toPlainAnswerErrorMessage(code, response.status));
+  return {
+    error: new AnswersApiError(
+      response.status,
+      code,
+      toPlainAnswerErrorMessage(code, response.status),
+    ),
+    rawMessage,
+  };
+}
+
+function isCsrfFailure(status: number, rawMessage: string | null): boolean {
+  return status === 403 && rawMessage !== null && /csrf/i.test(rawMessage);
 }
 
 async function requestJson(
   url: string,
   init: RequestInit,
   options?: AnswersApiOptions,
+  requiresCsrf = false,
 ): Promise<unknown> {
   const fetchImpl = options?.fetchImpl ?? defaultFetch;
+  const startGeneration =
+    options?.getSessionGeneration !== undefined
+      ? options.getSessionGeneration()
+      : getSessionGeneration();
+
+  const notifyUnauthorized = () => {
+    if (options?.onUnauthorized !== undefined) {
+      options.onUnauthorized(startGeneration);
+    } else if (options?.fetchImpl === undefined) {
+      invalidateStaleSession(startGeneration);
+    }
+  };
+
   let response: Response;
   try {
     response = await fetchImpl(url, {
@@ -162,13 +208,38 @@ async function requestJson(
 
   if (!response.ok) {
     if (response.status === 401) {
-      if (options?.onUnauthorized !== undefined) {
-        options.onUnauthorized();
-      } else if (options?.fetchImpl === undefined) {
-        void refreshAuthSession();
+      notifyUnauthorized();
+      const parsed = await parseErrorResponse(response);
+      throw parsed.error;
+    }
+
+    const parsed = await parseErrorResponse(response);
+    if (requiresCsrf && isCsrfFailure(response.status, parsed.rawMessage)) {
+      const refreshFn =
+        options?.refreshSessionInBackground ??
+        (options?.fetchImpl === undefined ? refreshSessionInBackground : undefined);
+      if (refreshFn !== undefined) {
+        const refreshed = await refreshFn();
+        if (refreshed.ok && refreshed.authenticated && refreshed.tokenChanged) {
+          // Never auto-retry mutations; preserve the mounted draft and let the user retry.
+          throw new AnswersApiError(
+            403,
+            'CSRF_REFRESHED',
+            toPlainAnswerErrorMessage('CSRF_REFRESHED', 403),
+          );
+        }
+        if (refreshed.ok && !refreshed.authenticated) {
+          notifyUnauthorized();
+          throw new AnswersApiError(
+            401,
+            'UNAUTHORIZED',
+            toPlainAnswerErrorMessage('UNAUTHORIZED', 401),
+          );
+        }
       }
     }
-    throw await parseErrorResponse(response);
+
+    throw parsed.error;
   }
 
   return response.json();
@@ -223,6 +294,7 @@ export async function resolveAnswerQuestion(
       body: JSON.stringify(input),
     },
     options,
+    true,
   );
   return parseResolveAnswerResponse(payload);
 }
@@ -239,6 +311,7 @@ export async function submitAnswer(
       body: JSON.stringify(input),
     },
     options,
+    true,
   );
   return parseSubmitAnswerResponse(payload);
 }
@@ -256,6 +329,7 @@ export async function editSavedAnswer(
       body: JSON.stringify(input),
     },
     options,
+    true,
   );
   return parseEditSavedAnswerResponse(payload);
 }
@@ -273,6 +347,7 @@ export async function deleteSavedAnswer(
       body: JSON.stringify(input),
     },
     options,
+    true,
   );
   return parseDeleteSavedAnswerResponse(payload);
 }

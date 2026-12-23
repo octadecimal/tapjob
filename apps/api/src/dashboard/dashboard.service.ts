@@ -243,12 +243,29 @@ export class DashboardService {
       const latestEvent = events[events.length - 1];
       const questionPrompt = readStringMeta(latestEvent, 'questionPrompt');
       const hasAnswerHandler = this.answerHandler !== null;
-      const canResolveInline =
-        rec.status === 'needs_you' && questionPrompt !== null && hasAnswerHandler;
-      const inlineUnavailableReason =
-        rec.status === 'needs_you' && questionPrompt !== null && !hasAnswerHandler
-          ? 'Inline answer saving is not connected yet. Answer this question in ChatGPT, or return the opening to Openings.'
+      const inspection =
+        rec.status === 'needs_you' &&
+        questionPrompt !== null &&
+        this.answerHandler?.inspectQuestion !== undefined
+          ? this.answerHandler.inspectQuestion(participant.participantId, questionPrompt)
           : null;
+      const canResolveInline =
+        rec.status === 'needs_you' &&
+        questionPrompt !== null &&
+        (inspection !== null ? inspection.canResolveInline : hasAnswerHandler);
+      const inlineUnavailableReason =
+        rec.status === 'needs_you' && questionPrompt !== null
+          ? inspection !== null
+            ? inspection.unavailableReason
+            : !hasAnswerHandler
+              ? 'Inline answer saving is not connected yet. Answer this question in ChatGPT, or return the opening to Openings.'
+              : null
+          : null;
+      const answerRevision = inspection !== null ? inspection.answerRevision : null;
+      const supportsOneOffAnswer =
+        inspection !== null
+          ? inspection.supportsOneOffAnswer
+          : (this.answerHandler?.supportsOneOffDelivery ?? true);
       const whereToContinue: WhereToContinue = canResolveInline
         ? 'here'
         : questionPrompt !== null
@@ -257,7 +274,7 @@ export class DashboardService {
       const existingPrompt = readStringMeta(latestEvent, 'handoffPrompt');
       const handoffPrompt =
         existingPrompt ??
-        (questionPrompt !== null && !hasAnswerHandler
+        (questionPrompt !== null && !canResolveInline
           ? `Answer the paused question for ${rec.employer}: "${questionPrompt}"`
           : null);
 
@@ -281,6 +298,8 @@ export class DashboardService {
         inlineUnavailableReason,
         questionPrompt,
         handoffPrompt,
+        answerRevision,
+        supportsOneOffAnswer,
         isSimulated: rec.isSimulated,
         lastCheckedAt: rec.lastCheckedAt,
         isStale: isStaleTimestamp(rec.lastCheckedAt, nowMs),
@@ -450,9 +469,37 @@ export class DashboardService {
     }
 
     const events = this.records.listEvents(participant.participantId, recordId);
-    // Replay safety: if this operationKey already succeeded, delegate straight to
-    // RecordsService so idempotency verifies the payload hash and returns replayed=true.
-    if (events.some((event) => event.operationKey === input.operationKey)) {
+    const matchingOpIndex = events.findIndex((event) => event.operationKey === input.operationKey);
+    if (matchingOpIndex >= 0) {
+      if (
+        input.resolution === 'answer_provided' &&
+        this.answerHandler?.resolveInlineAnswerTransactionally !== undefined
+      ) {
+        let pausedQuestionPrompt: string | null = null;
+        for (let i = matchingOpIndex - 1; i >= 0; i -= 1) {
+          const candidate = readStringMeta(events[i], 'questionPrompt');
+          if (candidate !== null) {
+            pausedQuestionPrompt = candidate;
+            break;
+          }
+        }
+        if (pausedQuestionPrompt !== null) {
+          const { participantId: _unusedParticipantId, ...transitionInput } = transitionPayload;
+          return this.answerHandler.resolveInlineAnswerTransactionally({
+            participantId: participant.participantId,
+            recordId,
+            expectedRevision: input.expectedRevision,
+            ...(input.expectedAnswerRevision !== undefined
+              ? { expectedAnswerRevision: input.expectedAnswerRevision }
+              : {}),
+            operationKey: input.operationKey,
+            questionPrompt: pausedQuestionPrompt,
+            answerText: input.answerText ?? '',
+            saveAnswer: input.saveAnswer !== false,
+            transitionInput,
+          });
+        }
+      }
       return this.records.transitionRecord(transitionPayload);
     }
 
@@ -475,6 +522,28 @@ export class DashboardService {
         );
       }
       if (this.answerHandler === null) {
+        throw new RecordStoreError(
+          'INVALID_TRANSITION',
+          'Inline answer saving is not available until Saved Answers is connected.',
+        );
+      }
+      if (this.answerHandler.resolveInlineAnswerTransactionally !== undefined) {
+        const { participantId: _unusedParticipantId, ...transitionInput } = transitionPayload;
+        return this.answerHandler.resolveInlineAnswerTransactionally({
+          participantId: participant.participantId,
+          recordId,
+          expectedRevision: input.expectedRevision,
+          ...(input.expectedAnswerRevision !== undefined
+            ? { expectedAnswerRevision: input.expectedAnswerRevision }
+            : {}),
+          operationKey: input.operationKey,
+          questionPrompt,
+          answerText: input.answerText ?? '',
+          saveAnswer: input.saveAnswer !== false,
+          transitionInput,
+        });
+      }
+      if (this.answerHandler.submitAnswer === undefined) {
         throw new RecordStoreError(
           'INVALID_TRANSITION',
           'Inline answer saving is not available until Saved Answers is connected.',

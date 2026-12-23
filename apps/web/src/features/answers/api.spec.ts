@@ -167,12 +167,13 @@ describe('Saved Answers web API client', () => {
     ]);
   });
 
-  it('notifies onUnauthorized on 401 and maps 401/403 to plain-language messages without exposing raw server details', async () => {
-    let unauthorizedCalled = false;
+  it('notifies onUnauthorized with captured session generation on 401 and refreshes rotated CSRF in background without auto-retrying mutations', async () => {
+    let seenGeneration: number | null = null;
     await expect(
       fetchSavedAnswers({
-        onUnauthorized: () => {
-          unauthorizedCalled = true;
+        getSessionGeneration: () => 7,
+        onUnauthorized: (expectedGeneration) => {
+          seenGeneration = expectedGeneration;
         },
         fetchImpl: () =>
           Promise.resolve(
@@ -193,8 +194,11 @@ describe('Saved Answers web API client', () => {
         !err.message.includes('Internal raw detail') &&
         err.message === toPlainAnswerErrorMessage('UNAUTHORIZED', 401),
     );
-    expect(unauthorizedCalled).toBe(true);
+    expect(seenGeneration).toBe(7);
 
+    // Rotated CSRF 403 triggers background refresh without auto-retrying the mutation
+    let mutationFetchCount = 0;
+    let backgroundRefreshCalls = 0;
     await expect(
       submitAnswer(
         {
@@ -204,6 +208,50 @@ describe('Saved Answers web API client', () => {
           operationKey: createAnswerOperationKey('submit'),
         },
         {
+          fetchImpl: () => {
+            mutationFetchCount += 1;
+            return Promise.resolve(
+              new Response(JSON.stringify({ message: 'Invalid or missing CSRF token.' }), {
+                status: 403,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            );
+          },
+          refreshSessionInBackground: () => {
+            backgroundRefreshCalls += 1;
+            return Promise.resolve({
+              ok: true,
+              authenticated: true,
+              tokenChanged: true,
+            });
+          },
+        },
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof AnswersApiError &&
+        err.status === 403 &&
+        err.code === 'CSRF_REFRESHED' &&
+        err.message === toPlainAnswerErrorMessage('CSRF_REFRESHED', 403),
+    );
+    expect(mutationFetchCount).toBe(1);
+    expect(backgroundRefreshCalls).toBe(1);
+
+    // CSRF 403 where background refresh finds session expired converts to 401 and notifies generation
+    let expiredGen: number | null = null;
+    await expect(
+      editSavedAnswer(
+        'start_date',
+        {
+          value: 'January 10',
+          expectedRevision: 1,
+          operationKey: createAnswerOperationKey('edit'),
+        },
+        {
+          getSessionGeneration: () => 11,
+          onUnauthorized: (gen) => {
+            expiredGen = gen;
+          },
           fetchImpl: () =>
             Promise.resolve(
               new Response(JSON.stringify({ message: 'Invalid or missing CSRF token.' }), {
@@ -211,14 +259,20 @@ describe('Saved Answers web API client', () => {
                 headers: { 'Content-Type': 'application/json' },
               }),
             ),
+          refreshSessionInBackground: () =>
+            Promise.resolve({
+              ok: true,
+              authenticated: false,
+              tokenChanged: false,
+            }),
         },
       ),
     ).rejects.toSatisfy(
       (err: unknown) =>
         err instanceof AnswersApiError &&
-        err.status === 403 &&
-        err.code === 'FORBIDDEN' &&
-        err.message === toPlainAnswerErrorMessage('FORBIDDEN', 403),
+        err.status === 401 &&
+        err.code === 'UNAUTHORIZED',
     );
+    expect(expiredGen).toBe(11);
   });
 });

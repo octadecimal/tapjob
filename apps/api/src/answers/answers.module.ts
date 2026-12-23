@@ -20,6 +20,7 @@ import { AnswerMcpHandlers } from './answer-mcp-handlers.js';
 import { SqliteAnswerStore } from './answer-store.js';
 import { AnswersController } from './answers.controller.js';
 import { AnswersService } from './answers.service.js';
+import { DashboardAnswerAdapter } from './dashboard-answer-adapter.js';
 
 @Injectable()
 class AnswersNoStoreMiddleware implements NestMiddleware {
@@ -54,11 +55,13 @@ class AnswersNoStoreMiddleware implements NestMiddleware {
     AnswersService,
     AnswerMcpHandlers,
     ScopedAnswersConsumer,
+    DashboardAnswerAdapter,
   ],
   exports: [
     AnswersService,
     AnswerMcpHandlers,
     ScopedAnswersConsumer,
+    DashboardAnswerAdapter,
     ANSWER_PERSISTENT_REVIEW_INVALIDATOR,
     ANSWER_REVIEW_INVALIDATOR,
   ],

@@ -67,6 +67,8 @@ export const needsYouItemSchema = z.object({
   inlineUnavailableReason: z.string().trim().min(1).max(320).nullable(),
   questionPrompt: z.string().trim().min(1).max(280).nullable(),
   handoffPrompt: z.string().trim().min(1).max(400).nullable(),
+  answerRevision: z.number().int().nonnegative().nullable().optional(),
+  supportsOneOffAnswer: z.boolean().optional(),
   isSimulated: z.boolean(),
   lastCheckedAt: canonicalUtcTimestampSchema,
   isStale: z.boolean(),
@@ -148,6 +150,7 @@ export type ApplicationDetailResponse = z.infer<typeof applicationDetailResponse
 export const resolveNeedsYouInputSchema = z
   .object({
     expectedRevision: z.number().int().positive(),
+    expectedAnswerRevision: z.number().int().positive().optional(),
     operationKey: operationKeySchema,
     resolution: needsYouResolutionSchema,
     answerText: z.string().trim().min(1).max(500).optional(),

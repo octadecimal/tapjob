@@ -1,3 +1,8 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import {
   authSessionResponseSchema,
@@ -5,6 +10,95 @@ import {
   parseResolveAnswerResponse,
   parseSubmitAnswerResponse,
 } from '@tapjob/shared';
+
+async function allocateFreePort(): Promise<number> {
+  return await new Promise((resolvePort, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      if (addr === null || typeof addr === 'string') {
+        server.close(() => {
+          reject(new Error('Failed to allocate port'));
+        });
+        return;
+      }
+      const { port } = addr;
+      server.close(() => {
+        resolvePort(port);
+      });
+    });
+  });
+}
+
+async function waitForHealth(baseUrl: string, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${baseUrl}/api/health`);
+      if (res.ok) {
+        return;
+      }
+    } catch {
+      // Server still booting
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`Timed out waiting for ${baseUrl}/api/health`);
+}
+
+async function startIsolatedPopulatedServer(): Promise<{
+  readonly baseUrl: string;
+  readonly stop: () => Promise<void>;
+}> {
+  const port = await allocateFreePort();
+  const tempDir = mkdtempSync(join(tmpdir(), 'tapjob-e2e-ans-dash-'));
+  const dbPath = join(tempDir, 'isolated.sqlite');
+  const baseUrl = `http://127.0.0.1:${String(port)}`;
+
+  const child: ChildProcess = spawn(process.execPath, [resolve('apps/api/dist/main.js')], {
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: String(port),
+      TAPJOB_DB_PATH: dbPath,
+      TAPJOB_WEB_DIST_DIR: resolve('apps/web/dist'),
+      TAPJOB_AUTH_PROVIDER: 'fake',
+      TAPJOB_ALLOW_FAKE_AUTH: 'true',
+      TAPJOB_OPERATOR_GOOGLE_SUB: 'fake-sub-operator-dana',
+      TAPJOB_OPERATOR_EMAIL: 'dana.whitfield@example.com',
+      TAPJOB_OPERATOR_NAME: 'Dana Whitfield',
+      TAPJOB_SEED_OPERATOR_DEMO: 'populated',
+    },
+    stdio: 'ignore',
+  });
+
+  try {
+    await waitForHealth(baseUrl);
+  } catch (error) {
+    child.kill();
+    rmSync(tempDir, { recursive: true, force: true });
+    throw error;
+  }
+
+  return {
+    baseUrl,
+    stop: async () => {
+      if (child.exitCode === null) {
+        await new Promise<void>((resolveExit) => {
+          child.once('exit', () => {
+            resolveExit();
+          });
+          child.kill();
+          setTimeout(() => {
+            resolveExit();
+          }, 3000);
+        });
+      }
+      rmSync(tempDir, { recursive: true, force: true });
+    },
+  };
+}
 
 async function getCsrfToken(page: Page): Promise<string> {
   const res = await page.request.get('/api/auth/session');
@@ -44,6 +138,15 @@ test.describe('Saved Answers verified-session web management, CSRF, opt-out, rea
     await expect(page.getByRole('heading', { level: 1, name: 'Sign In Required' })).toBeVisible();
     await page.getByRole('button', { name: 'Go to sign in' }).click();
     await expect(page).toHaveURL(/\/signin\?returnTo=%2Fanswers$/);
+
+    // Deep-link /answers/saturday_availability preserves returnTo across sign-in
+    await page.goto('/answers/saturday_availability');
+    await expect(page.getByRole('heading', { level: 1, name: 'Sign In Required' })).toBeVisible();
+    await page.getByRole('button', { name: 'Go to sign in' }).click();
+    await expect(page).toHaveURL(/\/signin\?returnTo=%2Fanswers%2Fsaturday_availability$/);
+    await page.getByRole('button', { name: 'Sign in with Google' }).click();
+    await page.getByRole('button', { name: /Dana Whitfield \(Operator/ }).click();
+    await expect(page).toHaveURL(/\/answers\/saturday_availability$/);
   });
 
   test('exercises verified sessions, CSRF rejection, opt-out, uncertain-save readback, stale-refresh draft retention, mobile reload error, confirmed delete, cross-owner isolation, and sign-out cache clear', async ({
@@ -66,6 +169,7 @@ test.describe('Saved Answers verified-session web management, CSRF, opt-out, rea
       p.on('console', (msg) => {
         if (
           msg.type() === 'error' &&
+          !msg.text().includes('the server responded with a status of 403') &&
           !msg.text().includes('the server responded with a status of 500') &&
           !msg.text().includes('the server responded with a status of 409') &&
           !msg.text().includes('the server responded with a status of 503')
@@ -125,8 +229,13 @@ test.describe('Saved Answers verified-session web management, CSRF, opt-out, rea
       'X-Tapjob-CSRF': reneeCsrf,
     };
 
-    // Empty state on /answers
-    await page.goto('/answers');
+    // Navigate from Profile into Saved Answers inside AppShell
+    await page.goto('/profile');
+    await page.getByTestId('profile-saved-answers-link').click();
+    await expect(page).toHaveURL(/\/answers$/);
+    await expect(
+      page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Profile' }),
+    ).toHaveAttribute('aria-current', 'page');
     await expect(page.getByRole('heading', { level: 1, name: 'Saved Answers' })).toBeVisible();
     await expect(page.getByText('No saved answers yet')).toBeVisible();
 
@@ -284,7 +393,12 @@ test.describe('Saved Answers verified-session web management, CSRF, opt-out, rea
     });
 
     await page.getByRole('button', { name: 'Reload latest answer' }).click();
-    await expect(page.getByLabel('Edit Answer details').getByRole('alert')).toBeVisible();
+    await expect(
+      page
+        .getByLabel('Edit Answer details')
+        .getByRole('alert')
+        .filter({ hasText: 'Something went wrong' }),
+    ).toBeVisible();
 
     await page
       .getByLabel('Edit Answer details')
@@ -297,6 +411,67 @@ test.describe('Saved Answers verified-session web management, CSRF, opt-out, rea
 
     await page.getByRole('button', { name: 'Save changes' }).click();
     await expect(page.getByRole('status')).toContainText('Answer saved.');
+
+    // Rotated CSRF 403 refreshes security token in background without unmounting or auto-retrying PATCH
+    let rotatedCsrfPatchCount = 0;
+    const rotatedCsrfHeaders: (string | undefined)[] = [];
+    await page.route('**/api/auth/session', async (route) => {
+      const response = await route.fetch();
+      const body = authSessionResponseSchema.parse(await response.json());
+      if (body.authenticated) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ...body,
+            csrfToken: 'rotated_answers_csrf_token_e2e_1234',
+          }),
+        });
+        return;
+      }
+      await route.fulfill({ response });
+    });
+    await page.route('**/api/answers/saturday_availability', async (route) => {
+      if (route.request().method() === 'PATCH') {
+        rotatedCsrfPatchCount += 1;
+        rotatedCsrfHeaders.push(route.request().headers()['x-tapjob-csrf']);
+        if (rotatedCsrfPatchCount === 1) {
+          await route.fulfill({
+            status: 403,
+            contentType: 'application/json',
+            body: JSON.stringify({ message: 'Invalid or missing CSRF token.' }),
+          });
+          return;
+        }
+        const response = await route.fetch({
+          headers: {
+            ...route.request().headers(),
+            'x-tapjob-csrf': reneeCsrf,
+          },
+        });
+        await route.fulfill({ response });
+        return;
+      }
+      await route.continue();
+    });
+
+    await input.fill('Draft preserved across CSRF refresh');
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await expect(
+      page.getByLabel('Edit Answer details').getByRole('alert'),
+    ).toContainText('Your security token was refreshed. Your draft is still here');
+    await expect(input).toHaveValue('Draft preserved across CSRF refresh');
+    expect(rotatedCsrfPatchCount).toBe(1);
+
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    await expect(page.getByRole('status')).toContainText('Answer saved.');
+    expect(rotatedCsrfPatchCount).toBe(2);
+    expect(rotatedCsrfHeaders[1]).toBe('rotated_answers_csrf_token_e2e_1234');
+
+    await page.unroute('**/api/auth/session');
+    await page.unroute('**/api/answers/saturday_availability');
+    // Reload to restore the real server CSRF token in authStore after the rotated-token mock
+    await page.reload();
 
     // Confirmed delete removes answer permanently
     await page.getByRole('button', { name: 'Delete answer' }).click();
@@ -353,5 +528,87 @@ test.describe('Saved Answers verified-session web management, CSRF, opt-out, rea
 
     expect(unexpectedConsoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
+  });
+
+  test('commits inline persistent answer and record transition atomically from Needs You to Saved Answers and Applications timeline without misleading one-off resume', async ({
+    browser,
+  }, testInfo) => {
+    const isolated = await startIsolatedPopulatedServer();
+    try {
+      const context = await browser.newContext({
+        baseURL: isolated.baseUrl,
+        ...(testInfo.project.use.viewport !== undefined
+          ? { viewport: testInfo.project.use.viewport }
+          : {}),
+      });
+      const page = await context.newPage();
+
+      // Sign in as Dana Whitfield on /needs-you
+      await page.goto('/needs-you');
+      await expect(page.getByRole('heading', { level: 1, name: 'Sign In Required' })).toBeVisible();
+      await page.getByRole('button', { name: 'Go to sign in' }).click();
+      await page.getByRole('button', { name: 'Sign in with Google' }).click();
+      await page.getByRole('button', { name: /Dana Whitfield \(Operator/ }).click();
+      await expect(page).toHaveURL(/\/needs-you$/);
+
+      const kettleCard = page
+        .locator('[data-testid^="needs-you-card-"]')
+        .filter({ hasText: 'Kettle River Beverage' });
+      await expect(kettleCard).toBeVisible();
+
+      const refText = await kettleCard.getByText(/Ref: rec_/).textContent();
+      const recordRef = refText?.match(/rec_[A-Za-z0-9]+/)?.[0];
+      expect(recordRef).toMatch(/^rec_/);
+
+      // No misleading "Don't save" checkbox while Slice 9 live attempt consumer is absent
+      await expect(kettleCard.getByLabel(/Don’t save this answer/i)).toHaveCount(0);
+      await expect(kettleCard.locator('[data-testid^="needs-you-save-notice-"]')).toContainText(
+        /Answering once without saving is not available until live form filling is connected/i,
+      );
+
+      // Direct API opt-out (saveAnswer: false) is refused (400) without storing or resuming
+      const csrfToken = await getCsrfToken(page);
+      const optOutAttempt = await page.request.post(
+        `/api/dashboard/needs-you/${recordRef ?? ''}/resolve`,
+        {
+          headers: {
+            Origin: isolated.baseUrl,
+            'X-Tapjob-CSRF': csrfToken,
+          },
+          data: {
+            expectedRevision: 3,
+            operationKey: 'op_e2e_dash_optout_refused',
+            resolution: 'answer_provided',
+            answerText: 'Ephemeral-Must-Not-Save-4422',
+            saveAnswer: false,
+          },
+        },
+      );
+      expect(optOutAttempt.status()).toBe(400);
+
+      // Submit persistent inline answer via browser UI
+      await kettleCard.getByLabel('Can you lift 50 pounds repeatedly?').fill('Yes, comfortably.');
+      await kettleCard.getByRole('button', { name: 'Save answer' }).click();
+      await expect(page.getByRole('status')).toContainText('Answer saved.');
+      await expect(kettleCard).toHaveCount(0);
+
+      // Saved answer is persisted and visible in /answers
+      await page.goto('/answers');
+      const answersList = page.getByLabel('Saved Answers list');
+      await expect(answersList.getByText('Can you lift 50 pounds repeatedly?')).toBeVisible();
+      await expect(answersList.getByText('Yes, comfortably.')).toBeVisible();
+      await expect(page.getByText('Ephemeral-Must-Not-Save-4422')).toHaveCount(0);
+
+      // Application record transitioned atomically to filling with timeline event
+      await page.goto(`/applications/${recordRef ?? ''}`);
+      await expect(page.getByTestId('detail-timeline')).toContainText(
+        'You answered the paused question',
+      );
+      await expect(page.getByTestId('detail-timeline')).not.toContainText('Yes, comfortably.');
+
+      await context.close();
+    } finally {
+      await isolated.stop();
+    }
   });
 });

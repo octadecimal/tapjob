@@ -7,6 +7,7 @@ import {
 import { Link } from '@tanstack/react-router';
 import { AlertCircle, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppShell } from '../../components/shell/app-shell';
 import { Button } from '../../components/ui/button';
 import { cn } from '../../components/ui/cn';
 import { Inset, Panel } from '../../components/ui/panel';
@@ -295,6 +296,8 @@ function AnswerDetailPane({
         result.invalidatedRecordIds.length > 0
           ? 'Answer deleted. Pending reviews will ask again.'
           : 'Answer deleted.',
+        3000,
+        { preserveNextNavigation: true },
       );
     } catch (error) {
       const apiErr = error instanceof AnswersApiError ? error : null;
@@ -640,27 +643,28 @@ export function SavedAnswersScreen({
   const ListHeadingTag = hasExplicitDetail ? 'h2' : 'h1';
 
   return (
-    <div className="mx-auto w-full max-w-[40rem] min-[1200px]:max-w-[72rem] min-w-0 grid gap-4">
-      <div className={cn(hasExplicitDetail ? 'hidden min-[1200px]:block' : 'block')}>
-        {onBack !== undefined ? (
-          <button
-            type="button"
-            onClick={onBack}
-            className="tapjob-interactive inline-flex items-center gap-1 min-h-[44px] -mt-2.5 -mb-1.5 -ml-1.5 pr-2 w-fit font-semibold text-link bg-transparent border-0 cursor-pointer hover:underline"
-          >
-            <ChevronLeft className="h-5 w-5 shrink-0" aria-hidden="true" />
-            <span>{backLabel}</span>
-          </button>
-        ) : (
-          <Link
-            to="/"
-            className="tapjob-interactive inline-flex items-center gap-1 min-h-[44px] -mt-2.5 -mb-1.5 -ml-1.5 pr-2 w-fit font-semibold text-link no-underline hover:underline"
-          >
-            <ChevronLeft className="h-5 w-5 shrink-0" aria-hidden="true" />
-            <span>{backLabel}</span>
-          </Link>
-        )}
-      </div>
+    <AppShell activeSection="profile" wide>
+      <div className="w-full min-w-0 grid gap-4">
+        <div className={cn(hasExplicitDetail ? 'hidden min-[1200px]:block' : 'block')}>
+          {onBack !== undefined ? (
+            <button
+              type="button"
+              onClick={onBack}
+              className="tapjob-interactive inline-flex items-center gap-1 min-h-[44px] -mt-2.5 -mb-1.5 -ml-1.5 pr-2 w-fit font-semibold text-link bg-transparent border-0 cursor-pointer hover:underline"
+            >
+              <ChevronLeft className="h-5 w-5 shrink-0" aria-hidden="true" />
+              <span>{backLabel}</span>
+            </button>
+          ) : (
+            <Link
+              to="/profile"
+              className="tapjob-interactive inline-flex items-center gap-1 min-h-[44px] -mt-2.5 -mb-1.5 -ml-1.5 pr-2 w-fit font-semibold text-link no-underline hover:underline"
+            >
+              <ChevronLeft className="h-5 w-5 shrink-0" aria-hidden="true" />
+              <span>{backLabel}</span>
+            </Link>
+          )}
+        </div>
       <div
         className={cn(
           'grid gap-4 min-[1200px]:grid-cols-[minmax(20rem,26rem)_minmax(0,1fr)] min-[1200px]:gap-8 min-[1200px]:items-start',
@@ -782,6 +786,7 @@ export function SavedAnswersScreen({
           ) : null}
         </section>
       </div>
-    </div>
+      </div>
+    </AppShell>
   );
 }

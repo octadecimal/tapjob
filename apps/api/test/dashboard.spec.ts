@@ -256,6 +256,7 @@ describe('Dashboard API (Slice 4) with explicit non-production synthetic fixture
       dbPath: ':memory:',
       quiet: true,
       syntheticFixture: { enabled: true, seed: false },
+      answerHandler: null,
     });
     await app.init();
     records = app.get(RecordsService);

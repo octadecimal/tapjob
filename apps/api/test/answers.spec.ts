@@ -8,10 +8,12 @@ import {
   createInvitationResponseSchema,
   parseAnswerOperationStatusResponse,
   parseAuthenticatedParticipant,
+  parseDashboardOverviewResponse,
   parseListSavedAnswersResponse,
   parseOperationKey,
   parseParticipantId,
   parsePostingId,
+  parseResolveNeedsYouResponse,
   startGoogleSignInResponseSchema,
   type AnswerErrorCode,
   type AnswerMeaningKey,
@@ -38,7 +40,7 @@ import {
   runSqliteMigrations,
   type DatabaseConnection,
 } from '../src/database/index.js';
-import { SqliteRecordStore, type RecordsPublicInterface } from '../src/records/index.js';
+import { RecordsService, SqliteRecordStore, type RecordsPublicInterface } from '../src/records/index.js';
 
 function expectAnswerError(fn: () => unknown, expectedCode: AnswerErrorCode): void {
   try {
@@ -193,38 +195,157 @@ describe('Saved Answers storage, atomicity, disk hygiene, verified-session auth,
     }
   });
 
-  it('applies provisional contiguous migration 4 on top of identity v3, enables secure_delete, and rolls back cleanly on failure', () => {
-    const dbPath = createTempDbPath('tapjob-mig4-');
+  it('applies final migration 5 on top of a populated v4 database (records + identity + profile), enables secure_delete, and rolls back cleanly on failure', () => {
+    const dbPath = createTempDbPath('tapjob-mig5-');
     const rawDb = new Database(dbPath);
     try {
-      expect(runSqliteMigrations(rawDb, { targetVersion: 3 })).toBe(3);
+      expect(runSqliteMigrations(rawDb, { targetVersion: 4 })).toBe(4);
+
+      const now = '2026-12-22T20:00:00.000Z';
+      rawDb
+        .prepare(
+          `INSERT INTO application_records (
+            id, participant_id, posting_id, posting_version, title, employer,
+            status, revision, is_simulated, fit_summary, source,
+            last_checked_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          'rec_v4_pop',
+          'part_v4_renee',
+          'post_v4_1',
+          'v1',
+          'Warehouse Associate',
+          'Kettle River Beverage',
+          'needs_you',
+          3,
+          0,
+          'Good fit',
+          'controlled_catalog',
+          now,
+          now,
+          now,
+        );
+
+      rawDb
+        .prepare(
+          `INSERT INTO accounts (
+            participant_id, auth_provider, google_sub, email, display_name,
+            role, status, invited_by_participant_id, created_at, updated_at, last_sign_in_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL)`,
+        )
+        .run(
+          'part_v4_renee',
+          'fake',
+          'sub_v4_renee',
+          'renee.v4@example.com',
+          'Renee Calloway',
+          'participant',
+          'active',
+          now,
+          now,
+        );
+
+      rawDb
+        .prepare(
+          `INSERT INTO participant_profiles (
+            participant_id, first_name, experience_summary, desired_roles,
+            location, workplace_modes_json, relocation, must_haves_json,
+            current_step, completed_steps_json, setup_completed_at,
+            revision, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          'part_v4_renee',
+          'Renee',
+          'Receiving and stocking',
+          'Warehouse associate',
+          'Spokane, WA',
+          '["in_person"]',
+          'no',
+          '["No overnight shifts"]',
+          'done',
+          '["name","resume","experience","roles","location","musts"]',
+          now,
+          2,
+          now,
+          now,
+        );
+
+      rawDb
+        .prepare(
+          `INSERT INTO participant_resume_metadata (
+            id, participant_id, file_name, content_type, byte_size, sha256, uploaded_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          'res_v4_1',
+          'part_v4_renee',
+          'Renee-Resume.pdf',
+          'application/pdf',
+          9,
+          'a'.repeat(64),
+          now,
+        );
+
+      rawDb
+        .prepare(
+          `INSERT INTO participant_resume_blobs (resume_id, participant_id, pdf_bytes)
+           VALUES (?, ?, ?)`,
+        )
+        .run('res_v4_1', 'part_v4_renee', Buffer.from('%PDF-1.4\n', 'utf8'));
+
       expect(() =>
         runSqliteMigrations(rawDb, {
-          targetVersion: 4,
+          targetVersion: 5,
           afterMigrationStep: (version) => {
-            if (version === 4) {
-              throw new Error('Injected migration 4 failure');
+            if (version === 5) {
+              throw new Error('Injected migration 5 failure');
             }
           },
         }),
-      ).toThrow('Injected migration 4 failure');
+      ).toThrow('Injected migration 5 failure');
 
       const tableAfterRollback = rawDb
         .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'saved_answers'`)
         .get();
       expect(tableAfterRollback).toBeUndefined();
+      expect(
+        (rawDb.prepare(`SELECT MAX(version) AS v FROM schema_migrations`).get() as { v: number }).v,
+      ).toBe(4);
 
-      expect(runSqliteMigrations(rawDb)).toBe(4);
+      expect(runSqliteMigrations(rawDb)).toBe(5);
       const tableAfterUpgrade = rawDb
         .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'saved_answers'`)
         .get();
       expect(tableAfterUpgrade).toBeDefined();
+
+      // All populated v1-v4 rows survive intact after upgrade to v5
+      expect(
+        rawDb
+          .prepare(`SELECT first_name, revision FROM participant_profiles WHERE participant_id = ?`)
+          .get('part_v4_renee'),
+      ).toEqual({ first_name: 'Renee', revision: 2 });
+      expect(
+        rawDb
+          .prepare(`SELECT file_name FROM participant_resume_metadata WHERE id = ?`)
+          .get('res_v4_1'),
+      ).toEqual({ file_name: 'Renee-Resume.pdf' });
+      expect(
+        rawDb
+          .prepare(`SELECT email FROM accounts WHERE participant_id = ?`)
+          .get('part_v4_renee'),
+      ).toEqual({ email: 'renee.v4@example.com' });
+      expect(
+        rawDb.prepare(`SELECT employer FROM application_records WHERE id = ?`).get('rec_v4_pop'),
+      ).toEqual({ employer: 'Kettle River Beverage' });
     } finally {
       rawDb.close();
     }
 
     const conn = openSqliteDatabase(dbPath);
     try {
+      expect(conn.getSchemaVersion()).toBe(5);
       expect(conn.db.pragma('secure_delete', { simple: true })).toBe(1);
     } finally {
       conn.close();
@@ -837,6 +958,539 @@ describe('Saved Answers storage, atomicity, disk hygiene, verified-session auth,
 
     const revokedRead = await alexAgent.get('/api/answers').expect(401);
     expect(revokedRead.headers['cache-control']).toBe('no-store');
+  });
+
+  it('connects single verified Dashboard adapter with atomic transaction, replay, answerRevision, opt-out refusal, step preservation, CSRF, and owner isolation', async () => {
+    const dbPath = createTempDbPath('tapjob-dash-adapter-');
+    app = await createApp({
+      dbPath,
+      quiet: true,
+      identity: {
+        providerMode: 'fake',
+        operatorBootstrap: {
+          googleSub: 'fake-sub-op-dash',
+          email: 'dana.dash@example.com',
+          displayName: 'Dana Whitfield',
+        },
+      },
+    });
+    await app.listen(0, '127.0.0.1');
+    const baseUrl = await app.getUrl();
+    const origin = new URL(baseUrl).origin;
+
+    // Operator signs in and mints invitations for Renee and Alex
+    const opAgent = request.agent(baseUrl);
+    const opSession = await signInWithFakeGoogle(opAgent, baseUrl, {
+      googleSub: 'fake-sub-op-dash',
+      email: 'dana.dash@example.com',
+      displayName: 'Dana Whitfield',
+    });
+
+    const inviteRenee = createInvitationResponseSchema.parse(
+      (
+        await opAgent
+          .post('/api/admin/invitations')
+          .set('Origin', origin)
+          .set('X-Tapjob-CSRF', opSession.csrfToken)
+          .send({ label: 'Renee Dash' })
+          .expect(201)
+      ).body,
+    );
+    const inviteAlex = createInvitationResponseSchema.parse(
+      (
+        await opAgent
+          .post('/api/admin/invitations')
+          .set('Origin', origin)
+          .set('X-Tapjob-CSRF', opSession.csrfToken)
+          .send({ label: 'Alex Dash' })
+          .expect(201)
+      ).body,
+    );
+
+    const reneeAgent = request.agent(baseUrl);
+    const reneeSession = await signInWithFakeGoogle(reneeAgent, baseUrl, {
+      googleSub: 'fake-sub-renee-dash',
+      email: 'renee.dash@example.com',
+      displayName: 'Renee Calloway',
+      inviteToken: (inviteRenee.invitePath ?? '').replace('/invite/', ''),
+    });
+    const alexAgent = request.agent(baseUrl);
+    const alexSession = await signInWithFakeGoogle(alexAgent, baseUrl, {
+      googleSub: 'fake-sub-alex-dash',
+      email: 'alex.dash@example.com',
+      displayName: 'Alex Rivera',
+      inviteToken: (inviteAlex.invitePath ?? '').replace('/invite/', ''),
+    });
+
+    const recordsService = app.get(RecordsService);
+    const reneeId = reneeSession.participantId;
+
+    // Seed four paused records for Renee:
+    // 1. Matched ordinary question (lifting_50_lbs)
+    const ordinaryLead = recordsService.saveLead({
+      participantId: reneeId,
+      postingId: parsePostingId('post_dash_lift'),
+      postingVersion: 'v1',
+      title: 'Warehouse Associate',
+      employer: 'Kettle River Beverage',
+      status: 'ready',
+      source: 'controlled-fixture',
+      operationKey: parseOperationKey('op_dash_lift_save'),
+    });
+    const ordinaryFilling = recordsService.transitionRecord({
+      participantId: reneeId,
+      recordId: ordinaryLead.record.id,
+      expectedRevision: ordinaryLead.record.revision,
+      eventType: 'attempt_started',
+      toStatus: 'filling',
+      operationKey: parseOperationKey('op_dash_lift_start'),
+    });
+    const ordinaryPaused = recordsService.transitionRecord({
+      participantId: reneeId,
+      recordId: ordinaryLead.record.id,
+      expectedRevision: ordinaryFilling.record.revision,
+      eventType: 'attempt_paused',
+      toStatus: 'needs_you',
+      operationKey: parseOperationKey('op_dash_lift_pause'),
+      metadata: {
+        whereToContinue: 'here',
+        questionPrompt: 'Can you lift 50 pounds repeatedly?',
+      },
+    });
+
+    // 2. Unmapped ordinary question (cannot fabricate meaning key)
+    const unmappedLead = recordsService.saveLead({
+      participantId: reneeId,
+      postingId: parsePostingId('post_dash_unmapped'),
+      postingVersion: 'v1',
+      title: 'Receiving Clerk',
+      employer: 'Northgate Freight',
+      status: 'ready',
+      source: 'controlled-fixture',
+      operationKey: parseOperationKey('op_dash_unmap_save'),
+    });
+    const unmappedFilling = recordsService.transitionRecord({
+      participantId: reneeId,
+      recordId: unmappedLead.record.id,
+      expectedRevision: unmappedLead.record.revision,
+      eventType: 'attempt_started',
+      toStatus: 'filling',
+      operationKey: parseOperationKey('op_dash_unmap_start'),
+    });
+    const unmappedPaused = recordsService.transitionRecord({
+      participantId: reneeId,
+      recordId: unmappedLead.record.id,
+      expectedRevision: unmappedFilling.record.revision,
+      eventType: 'attempt_paused',
+      toStatus: 'needs_you',
+      operationKey: parseOperationKey('op_dash_unmap_pause'),
+      metadata: {
+        whereToContinue: 'here',
+        questionPrompt: 'Are you comfortable operating a pallet jack?',
+      },
+    });
+
+    // 3. Sensitive question (must be rejected)
+    const sensitiveLead = recordsService.saveLead({
+      participantId: reneeId,
+      postingId: parsePostingId('post_dash_sens'),
+      postingVersion: 'v1',
+      title: 'Store Clerk',
+      employer: 'Alder Creek Goods',
+      status: 'ready',
+      source: 'controlled-fixture',
+      operationKey: parseOperationKey('op_dash_sens_save'),
+    });
+    const sensitiveFilling = recordsService.transitionRecord({
+      participantId: reneeId,
+      recordId: sensitiveLead.record.id,
+      expectedRevision: sensitiveLead.record.revision,
+      eventType: 'attempt_started',
+      toStatus: 'filling',
+      operationKey: parseOperationKey('op_dash_sens_start'),
+    });
+    const sensitivePaused = recordsService.transitionRecord({
+      participantId: reneeId,
+      recordId: sensitiveLead.record.id,
+      expectedRevision: sensitiveFilling.record.revision,
+      eventType: 'attempt_paused',
+      toStatus: 'needs_you',
+      operationKey: parseOperationKey('op_dash_sens_pause'),
+      metadata: {
+        whereToContinue: 'here',
+        questionPrompt: 'What is your Social Security number?',
+      },
+    });
+
+    // 4. ChatGPT handoff step (no questionPrompt — must preserve step)
+    const handoffLead = recordsService.saveLead({
+      participantId: reneeId,
+      postingId: parsePostingId('post_dash_handoff'),
+      postingVersion: 'v1',
+      title: 'Grocery Clerk',
+      employer: 'Riverbend Community Co-op',
+      status: 'ready',
+      source: 'controlled-fixture',
+      operationKey: parseOperationKey('op_dash_ho_save'),
+    });
+    const handoffFilling = recordsService.transitionRecord({
+      participantId: reneeId,
+      recordId: handoffLead.record.id,
+      expectedRevision: handoffLead.record.revision,
+      eventType: 'attempt_started',
+      toStatus: 'filling',
+      operationKey: parseOperationKey('op_dash_ho_start'),
+    });
+    const handoffPaused = recordsService.transitionRecord({
+      participantId: reneeId,
+      recordId: handoffLead.record.id,
+      expectedRevision: handoffFilling.record.revision,
+      eventType: 'attempt_paused',
+      toStatus: 'needs_you',
+      operationKey: parseOperationKey('op_dash_ho_pause'),
+      metadata: {
+        whereToContinue: 'chatgpt',
+        handoffPrompt: 'Finish signing in on Riverbend Co-op',
+      },
+    });
+
+    // 1. Overview truthfully exposes inline capabilities and answerRevision
+    const overviewRes = await reneeAgent.get('/api/dashboard').expect(200);
+    expect(overviewRes.headers['cache-control']).toBe('no-store');
+    const overview = parseDashboardOverviewResponse(overviewRes.body);
+    const ordinaryItem = overview.needsYou.find((i) => i.recordId === ordinaryLead.record.id);
+    expect(ordinaryItem).toMatchObject({
+      canResolveInline: true,
+      answerRevision: 0,
+      supportsOneOffAnswer: false,
+    });
+    expect(
+      overview.needsYou.find((i) => i.recordId === unmappedLead.record.id)?.canResolveInline,
+    ).toBe(false);
+    expect(
+      overview.needsYou.find((i) => i.recordId === sensitiveLead.record.id)?.canResolveInline,
+    ).toBe(false);
+
+    // 2. Missing CSRF rejected with 403
+    await reneeAgent
+      .post(`/api/dashboard/needs-you/${ordinaryLead.record.id}/resolve`)
+      .set('Origin', origin)
+      .send({
+        expectedRevision: ordinaryPaused.record.revision,
+        operationKey: 'op_dash_no_csrf',
+        resolution: 'answer_provided',
+        answerText: 'Yes, comfortably.',
+        saveAnswer: true,
+      })
+      .expect(403);
+
+    // 3. Cross-owner (Alex) and Operator (Dana) cannot resolve Renee's record
+    await alexAgent
+      .post(`/api/dashboard/needs-you/${ordinaryLead.record.id}/resolve`)
+      .set('Origin', origin)
+      .set('X-Tapjob-CSRF', alexSession.csrfToken)
+      .send({
+        expectedRevision: ordinaryPaused.record.revision,
+        operationKey: 'op_dash_alex_steal',
+        resolution: 'answer_provided',
+        answerText: 'No',
+        saveAnswer: true,
+      })
+      .expect(404);
+    await opAgent
+      .post(`/api/dashboard/needs-you/${ordinaryLead.record.id}/resolve`)
+      .set('Origin', origin)
+      .set('X-Tapjob-CSRF', opSession.csrfToken)
+      .send({
+        expectedRevision: ordinaryPaused.record.revision,
+        operationKey: 'op_dash_op_steal',
+        resolution: 'answer_provided',
+        answerText: 'No',
+        saveAnswer: true,
+      })
+      .expect(404);
+
+    // 4. Opt-out (saveAnswer: false) rejected without persisting anything or resuming the record
+    const secretOptOutValue = 'OneOff-DoNotStore-99881122';
+    await reneeAgent
+      .post(`/api/dashboard/needs-you/${ordinaryLead.record.id}/resolve`)
+      .set('Origin', origin)
+      .set('X-Tapjob-CSRF', reneeSession.csrfToken)
+      .send({
+        expectedRevision: ordinaryPaused.record.revision,
+        operationKey: 'op_dash_optout_blocked',
+        resolution: 'answer_provided',
+        answerText: secretOptOutValue,
+        saveAnswer: false,
+      })
+      .expect(400);
+    expect(recordsService.getRecordById(reneeId, ordinaryLead.record.id)?.status).toBe('needs_you');
+    expect(
+      parseListSavedAnswersResponse((await reneeAgent.get('/api/answers').expect(200)).body)
+        .answers,
+    ).toEqual([]);
+
+    // Unmapped & sensitive questions rejected cleanly without persistence
+    await reneeAgent
+      .post(`/api/dashboard/needs-you/${unmappedLead.record.id}/resolve`)
+      .set('Origin', origin)
+      .set('X-Tapjob-CSRF', reneeSession.csrfToken)
+      .send({
+        expectedRevision: unmappedPaused.record.revision,
+        operationKey: 'op_dash_unmap_try',
+        resolution: 'answer_provided',
+        answerText: 'Yes, 3 years experience',
+        saveAnswer: true,
+      })
+      .expect(400);
+    await reneeAgent
+      .post(`/api/dashboard/needs-you/${sensitiveLead.record.id}/resolve`)
+      .set('Origin', origin)
+      .set('X-Tapjob-CSRF', reneeSession.csrfToken)
+      .send({
+        expectedRevision: sensitivePaused.record.revision,
+        operationKey: 'op_dash_sens_try',
+        resolution: 'answer_provided',
+        answerText: '123-45-6789',
+        saveAnswer: true,
+      })
+      .expect(400);
+
+    // 5. Step preservation: wrong resolution for selected step rejected (409)
+    await reneeAgent
+      .post(`/api/dashboard/needs-you/${handoffLead.record.id}/resolve`)
+      .set('Origin', origin)
+      .set('X-Tapjob-CSRF', reneeSession.csrfToken)
+      .send({
+        expectedRevision: handoffPaused.record.revision,
+        operationKey: 'op_dash_wrong_step_1',
+        resolution: 'answer_provided',
+        answerText: 'Yes',
+        saveAnswer: true,
+      })
+      .expect(409);
+    await reneeAgent
+      .post(`/api/dashboard/needs-you/${ordinaryLead.record.id}/resolve`)
+      .set('Origin', origin)
+      .set('X-Tapjob-CSRF', reneeSession.csrfToken)
+      .send({
+        expectedRevision: ordinaryPaused.record.revision,
+        operationKey: 'op_dash_wrong_step_2',
+        resolution: 'continue_in_chatgpt',
+      })
+      .expect(409);
+
+    // 6. Atomic rollback: stale record expectedRevision rejects (409) and rolls back saved answer!
+    await reneeAgent
+      .post(`/api/dashboard/needs-you/${ordinaryLead.record.id}/resolve`)
+      .set('Origin', origin)
+      .set('X-Tapjob-CSRF', reneeSession.csrfToken)
+      .send({
+        expectedRevision: ordinaryPaused.record.revision - 1,
+        operationKey: 'op_dash_atomic_rollback',
+        resolution: 'answer_provided',
+        answerText: 'Should roll back completely',
+        saveAnswer: true,
+      })
+      .expect(409);
+    expect(
+      parseListSavedAnswersResponse((await reneeAgent.get('/api/answers').expect(200)).body)
+        .answers,
+    ).toEqual([]);
+
+    // 7. Valid persistent inline answer commits BOTH saved_answers AND record transition atomically
+    const validAnswerText = 'Yes, comfortably.';
+    const commitRes = await reneeAgent
+      .post(`/api/dashboard/needs-you/${ordinaryLead.record.id}/resolve`)
+      .set('Origin', origin)
+      .set('X-Tapjob-CSRF', reneeSession.csrfToken)
+      .send({
+        expectedRevision: ordinaryPaused.record.revision,
+        operationKey: 'op_dash_lift_commit',
+        resolution: 'answer_provided',
+        answerText: validAnswerText,
+        saveAnswer: true,
+      })
+      .expect(200);
+    expect(commitRes.headers['cache-control']).toBe('no-store');
+    const committed = parseResolveNeedsYouResponse(commitRes.body);
+    expect(committed.replayed).toBe(false);
+    expect(committed.record.status).toBe('filling');
+    expect(committed.event.metadata).toMatchObject({
+      resolution: 'answer_provided',
+      answeredInline: true,
+      meaningKey: 'lifting_50_lbs',
+      answerRevision: 1,
+    });
+    expect(JSON.stringify(committed.event.metadata)).not.toContain(validAnswerText);
+
+    const savedAfterCommit = parseListSavedAnswersResponse(
+      (await reneeAgent.get('/api/answers').expect(200)).body,
+    );
+    expect(savedAfterCommit.answers).toHaveLength(1);
+    expect(savedAfterCommit.answers[0]).toMatchObject({
+      meaningKey: 'lifting_50_lbs',
+      value: validAnswerText,
+      revision: 1,
+    });
+
+    // 8. Exact replay returns replayed=true; tampered replay returns 409
+    const replayRes = await reneeAgent
+      .post(`/api/dashboard/needs-you/${ordinaryLead.record.id}/resolve`)
+      .set('Origin', origin)
+      .set('X-Tapjob-CSRF', reneeSession.csrfToken)
+      .send({
+        expectedRevision: ordinaryPaused.record.revision,
+        operationKey: 'op_dash_lift_commit',
+        resolution: 'answer_provided',
+        answerText: validAnswerText,
+        saveAnswer: true,
+      })
+      .expect(200);
+    expect(parseResolveNeedsYouResponse(replayRes.body).replayed).toBe(true);
+
+    await reneeAgent
+      .post(`/api/dashboard/needs-you/${ordinaryLead.record.id}/resolve`)
+      .set('Origin', origin)
+      .set('X-Tapjob-CSRF', reneeSession.csrfToken)
+      .send({
+        expectedRevision: ordinaryPaused.record.revision,
+        operationKey: 'op_dash_lift_commit',
+        resolution: 'answer_provided',
+        answerText: 'Changed value on replay',
+        saveAnswer: true,
+      })
+      .expect(409);
+
+    // 9. Delete saved answer (tombstone rev 2): stale replay is blocked (409) and never resurrects!
+    await reneeAgent
+      .delete('/api/answers/lifting_50_lbs')
+      .set('Origin', origin)
+      .set('X-Tapjob-CSRF', reneeSession.csrfToken)
+      .send({
+        expectedRevision: 1,
+        confirmed: true,
+        operationKey: 'op_dash_del_lift',
+      })
+      .expect(200);
+
+    await reneeAgent
+      .post(`/api/dashboard/needs-you/${ordinaryLead.record.id}/resolve`)
+      .set('Origin', origin)
+      .set('X-Tapjob-CSRF', reneeSession.csrfToken)
+      .send({
+        expectedRevision: ordinaryPaused.record.revision,
+        operationKey: 'op_dash_lift_commit',
+        resolution: 'answer_provided',
+        answerText: validAnswerText,
+        saveAnswer: true,
+      })
+      .expect(409);
+    expect(
+      parseListSavedAnswersResponse((await reneeAgent.get('/api/answers').expect(200)).body)
+        .answers,
+    ).toEqual([]);
+
+    // 10. Second paused lifting_50_lbs record after deletion sees tombstone answerRevision=2,
+    // rejects missing expectedAnswerRevision with full rollback, and succeeds with expectedAnswerRevision=2
+    const secondLead = recordsService.saveLead({
+      participantId: reneeId,
+      postingId: parsePostingId('post_dash_lift_2'),
+      postingVersion: 'v1',
+      title: 'Night Stocker',
+      employer: 'Cascade Supply',
+      status: 'ready',
+      source: 'controlled-fixture',
+      operationKey: parseOperationKey('op_dash_lift2_save'),
+    });
+    const secondFilling = recordsService.transitionRecord({
+      participantId: reneeId,
+      recordId: secondLead.record.id,
+      expectedRevision: secondLead.record.revision,
+      eventType: 'attempt_started',
+      toStatus: 'filling',
+      operationKey: parseOperationKey('op_dash_lift2_start'),
+    });
+    const secondPaused = recordsService.transitionRecord({
+      participantId: reneeId,
+      recordId: secondLead.record.id,
+      expectedRevision: secondFilling.record.revision,
+      eventType: 'attempt_paused',
+      toStatus: 'needs_you',
+      operationKey: parseOperationKey('op_dash_lift2_pause'),
+      metadata: {
+        whereToContinue: 'here',
+        questionPrompt: 'Can you lift 50 pounds repeatedly?',
+      },
+    });
+
+    const overviewAfterDelete = parseDashboardOverviewResponse(
+      (await reneeAgent.get('/api/dashboard').expect(200)).body,
+    );
+    expect(
+      overviewAfterDelete.needsYou.find((i) => i.recordId === secondLead.record.id)?.answerRevision,
+    ).toBe(2);
+
+    // Without expectedAnswerRevision -> 409 STALE_REVISION + full rollback
+    await reneeAgent
+      .post(`/api/dashboard/needs-you/${secondLead.record.id}/resolve`)
+      .set('Origin', origin)
+      .set('X-Tapjob-CSRF', reneeSession.csrfToken)
+      .send({
+        expectedRevision: secondPaused.record.revision,
+        operationKey: 'op_dash_lift2_no_ans_rev',
+        resolution: 'answer_provided',
+        answerText: 'Yes, up to 50 lbs',
+        saveAnswer: true,
+      })
+      .expect(409);
+    expect(recordsService.getRecordById(reneeId, secondLead.record.id)?.status).toBe('needs_you');
+
+    // With expectedAnswerRevision: 2 -> commits answer rev 3 + transitions record atomically
+    const secondCommit = parseResolveNeedsYouResponse(
+      (
+        await reneeAgent
+          .post(`/api/dashboard/needs-you/${secondLead.record.id}/resolve`)
+          .set('Origin', origin)
+          .set('X-Tapjob-CSRF', reneeSession.csrfToken)
+          .send({
+            expectedRevision: secondPaused.record.revision,
+            expectedAnswerRevision: 2,
+            operationKey: 'op_dash_lift2_commit',
+            resolution: 'answer_provided',
+            answerText: 'Yes, up to 50 lbs',
+            saveAnswer: true,
+          })
+          .expect(200)
+      ).body,
+    );
+    expect(secondCommit.record.status).toBe('filling');
+    expect(secondCommit.event.metadata).toMatchObject({
+      meaningKey: 'lifting_50_lbs',
+      answerRevision: 3,
+    });
+
+    // Verify opt-out secret never appeared anywhere in SQLite tables
+    const conn = app.get<DatabaseConnection>(DATABASE_CONNECTION);
+    const allEventsJson = JSON.stringify(
+      conn.db.prepare(`SELECT metadata_json FROM application_record_events`).all(),
+    );
+    expect(allEventsJson).not.toContain(secretOptOutValue);
+
+    // 11. Late/expired session on Dashboard resolve returns 401
+    conn.db
+      .prepare(`UPDATE web_sessions SET expires_at = ? WHERE participant_id = ?`)
+      .run('2020-01-01T00:00:00.000Z', reneeId);
+    await reneeAgent
+      .post(`/api/dashboard/needs-you/${handoffLead.record.id}/resolve`)
+      .set('Origin', origin)
+      .set('X-Tapjob-CSRF', reneeSession.csrfToken)
+      .send({
+        expectedRevision: handoffPaused.record.revision,
+        operationKey: 'op_dash_after_expiry',
+        resolution: 'continue_in_chatgpt',
+      })
+      .expect(401);
   });
 
   it('omits web-only edit/delete from MCP handlers per Decision 13 and enforces scopes on Slice 9 consumer contract', () => {

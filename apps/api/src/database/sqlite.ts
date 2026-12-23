@@ -216,7 +216,6 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
   },
   {
     version: 4,
-<<<<<<< HEAD
     name: '004_participant_profiles_and_resumes',
     up: (db) => {
       db.exec(`

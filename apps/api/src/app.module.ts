@@ -1,5 +1,5 @@
 import { type DynamicModule, Module } from '@nestjs/common';
-import { AnswersModule } from './answers/index.js';
+import { AnswersModule, DashboardAnswerAdapter } from './answers/index.js';
 import {
   DashboardModule,
   type NeedsYouAnswerHandler,
@@ -35,7 +35,10 @@ export class AppModule {
             : {}),
           ...(options?.answerHandler !== undefined
             ? { answerHandler: options.answerHandler }
-            : {}),
+            : {
+                answerHandlerClass: DashboardAnswerAdapter,
+                extraImports: [AnswersModule],
+              }),
         }),
         ProfileModule,
       ],

@@ -508,7 +508,7 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history (real Sli
     await expect(page).toHaveURL(/\/signin\?returnTo=%2Fapplications%3Fgroup%3Dclosed/);
   });
 
-  test('keeps paused question open without fake save and resolves available Needs You actions with real CSRF without erasing history', async ({
+  test('shows connected inline answer form without misleading one-off resume and resolves available Needs You actions with real CSRF without erasing history', async ({
     page,
   }, testInfo) => {
     await signInAsOperator(page, '/needs-you');
@@ -518,11 +518,12 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history (real Sli
       .locator('[data-testid^="needs-you-card-"]')
       .filter({ hasText: 'Kettle River Beverage' });
     await expect(kettleCard).toBeVisible();
-    await expect(kettleCard.locator('[data-testid^="needs-you-question-open-"]')).toContainText(
-      'Can you lift 50 pounds repeatedly?',
+    await expect(kettleCard.getByLabel('Can you lift 50 pounds repeatedly?')).toBeVisible();
+    await expect(kettleCard.getByRole('button', { name: 'Save answer' })).toBeVisible();
+    await expect(kettleCard.locator('[data-testid^="needs-you-save-notice-"]')).toContainText(
+      /Answering once without saving is not available until live form filling is connected/i,
     );
-    await expect(kettleCard.getByText(/Inline answer saving is not connected yet/i)).toBeVisible();
-    await expect(kettleCard.getByRole('button', { name: 'Save answer' })).toHaveCount(0);
+    await expect(kettleCard.getByLabel(/Don’t save this answer/i)).toHaveCount(0);
 
     if (testInfo.project.name === 'phone-320') {
       const millCard = page

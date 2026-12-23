@@ -6,8 +6,11 @@ import {
   parseAuthenticatedParticipant,
   parseParticipantId,
   type AuthenticatedParticipant,
+  type OperationKey,
   type ParticipantId,
   type RecordId,
+  type RecordMutationResult,
+  type TransitionRecordInput,
 } from '@tapjob/shared';
 import type { Request } from 'express';
 
@@ -44,13 +47,40 @@ export interface NeedsYouAnswerResult {
   readonly reason?: string;
 }
 
+export interface NeedsYouQuestionInspection {
+  readonly canResolveInline: boolean;
+  readonly answerRevision: number | null;
+  readonly supportsOneOffAnswer: boolean;
+  readonly unavailableReason: string | null;
+}
+
+export interface NeedsYouTransactionalAnswerResolution {
+  readonly participantId: ParticipantId;
+  readonly recordId: RecordId;
+  readonly expectedRevision: number;
+  readonly expectedAnswerRevision?: number;
+  readonly operationKey: OperationKey;
+  readonly questionPrompt: string;
+  readonly answerText: string;
+  readonly saveAnswer: boolean;
+  readonly transitionInput: Omit<TransitionRecordInput, 'participantId'>;
+}
+
 /**
- * Integration seam for Slice 8 (Saved Answers). Until Slice 8 binds a real
- * answer handler, inline question resolution remains unavailable and never
- * discards answers or transitions paused question records.
+ * Integration seam for Slice 8 (Saved Answers). When bound to
+ * DashboardAnswerAdapter, persistent inline answers and record transitions
+ * commit atomically in one shared transaction with replay protection.
  */
 export interface NeedsYouAnswerHandler {
-  submitAnswer(input: NeedsYouAnswerSubmission): NeedsYouAnswerResult;
+  readonly supportsOneOffDelivery?: boolean;
+  inspectQuestion?(
+    participantId: ParticipantId,
+    questionPrompt: string,
+  ): NeedsYouQuestionInspection;
+  submitAnswer?(input: NeedsYouAnswerSubmission): NeedsYouAnswerResult;
+  resolveInlineAnswerTransactionally?(
+    input: NeedsYouTransactionalAnswerResolution,
+  ): RecordMutationResult;
 }
 
 export interface SyntheticFixtureOptions {
