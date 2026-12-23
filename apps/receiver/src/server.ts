@@ -1,6 +1,6 @@
-import { type Server } from 'node:http';
+import http, { type Server } from 'node:http';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
-import { ReceiverError } from './contracts.js';
+import { ReceiverError, type FormRetryDraft } from './contracts.js';
 import {
   renderApplyFormPage,
   renderErrorPage,
@@ -8,10 +8,15 @@ import {
   renderPostingPage,
   renderSubmissionConfirmationPage,
 } from './html.js';
-import { parseMultipartApplication } from './multipart.js';
+import {
+  extractPermittedDraft,
+  parseMultipartApplication,
+  type ParsedMultipartApplication,
+} from './multipart.js';
 import { ReceiverStore, constantTimeEquals } from './store.js';
 
 export const MIN_CHANNEL_TOKEN_LENGTH = 16;
+export const DEFAULT_CLOSE_TIMEOUT_MS = 3_000;
 
 export interface CreateReceiverAppsOptions {
   readonly channelToken: string;
@@ -32,6 +37,7 @@ export interface StartReceiverServersOptions extends CreateReceiverAppsOptions {
   readonly publicPort?: number;
   readonly channelHost?: string;
   readonly channelPort?: number;
+  readonly closeTimeoutMs?: number;
 }
 
 export interface RunningReceiverServers {
@@ -64,17 +70,51 @@ function wantsJson(req: Request): boolean {
   return accept.includes('application/json');
 }
 
+function isBodyParserSyntaxError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) {
+    return false;
+  }
+  const candidate = err as { type?: unknown; status?: unknown; statusCode?: unknown };
+  return (
+    candidate.type === 'entity.parse.failed' ||
+    (err instanceof SyntaxError && (candidate.status === 400 || candidate.statusCode === 400))
+  );
+}
+
+function isBodyTooLargeError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) {
+    return false;
+  }
+  const candidate = err as { type?: unknown; status?: unknown; statusCode?: unknown };
+  return (
+    candidate.type === 'entity.too.large' || candidate.status === 413 || candidate.statusCode === 413
+  );
+}
+
+function toSafeReceiverError(err: unknown): ReceiverError {
+  if (err instanceof ReceiverError) {
+    return err;
+  }
+  if (isBodyTooLargeError(err)) {
+    return new ReceiverError('FILE_TOO_LARGE', 413, 'Request payload exceeds maximum allowed size.');
+  }
+  if (isBodyParserSyntaxError(err)) {
+    return new ReceiverError('VALIDATION_ERROR', 400, 'Malformed JSON request body.');
+  }
+  return new ReceiverError('VALIDATION_ERROR', 500, 'Unexpected receiver error.');
+}
+
 function sendErrorResponse(req: Request, res: Response, err: unknown): void {
-  const receiverError =
-    err instanceof ReceiverError
-      ? err
-      : new ReceiverError('VALIDATION_ERROR', 500, 'Unexpected receiver error.');
+  const receiverError = toSafeReceiverError(err);
 
   if (wantsJson(req) || req.path.startsWith('/channel/') || req.path.startsWith('/postings')) {
     res.status(receiverError.statusCode).json({
       code: receiverError.code,
       message: receiverError.message,
       ...(receiverError.details !== undefined ? { details: receiverError.details } : {}),
+      ...(receiverError.failureReasons !== undefined
+        ? { failureReasons: receiverError.failureReasons }
+        : {}),
     });
     return;
   }
@@ -123,6 +163,17 @@ function createChannelAuthMiddleware(expectedToken: string) {
 
     next();
   };
+}
+
+function isRetryableHtmlError(code: ReceiverError['code']): boolean {
+  return (
+    code === 'VALIDATION_ERROR' ||
+    code === 'MISSING_FILE' ||
+    code === 'INVALID_PDF' ||
+    code === 'UNEXPECTED_FIELD' ||
+    code === 'DUPLICATE_FIELD' ||
+    code === 'FILE_TOO_LARGE'
+  );
 }
 
 export function createReceiverApps(options: CreateReceiverAppsOptions): ControlledReceiverApps {
@@ -227,9 +278,10 @@ export function createReceiverApps(options: CreateReceiverAppsOptions): Controll
   publicApp.post('/jobs/:postingId/apply', async (req, res) => {
     const postingId = readSingleParam(req.params.postingId);
     const posting = store.getPosting(postingId);
+    let parsed: ParsedMultipartApplication | undefined;
 
     try {
-      const parsed = await parseMultipartApplication(req);
+      parsed = await parseMultipartApplication(req);
       const result = store.submitForm({
         postingId,
         attemptRef: parsed.attemptRef,
@@ -241,6 +293,7 @@ export function createReceiverApps(options: CreateReceiverAppsOptions): Controll
         res.status(201).json({
           receipt: result.receipt,
           postingId: result.posting.postingId,
+          postingRevision: result.posting.postingRevision,
           postingVersion: result.posting.postingVersion,
         });
         return;
@@ -255,32 +308,49 @@ export function createReceiverApps(options: CreateReceiverAppsOptions): Controll
         !wantsJson(req) &&
         posting !== undefined &&
         err instanceof ReceiverError &&
-        (err.code === 'VALIDATION_ERROR' ||
-          err.code === 'MISSING_FILE' ||
-          err.code === 'INVALID_PDF' ||
-          err.code === 'UNEXPECTED_FIELD')
+        isRetryableHtmlError(err.code)
       ) {
+        const draft: FormRetryDraft | undefined =
+          parsed !== undefined
+            ? {
+                attemptRef: parsed.attemptRef,
+                fields: extractPermittedDraft(parsed.fields),
+              }
+            : err.retryDraft;
         res
           .status(err.statusCode)
           .type('html')
           .send(
             renderApplyFormPage({
               posting,
+              ...(draft !== undefined && draft.attemptRef.length > 0
+                ? { attemptRef: draft.attemptRef }
+                : {}),
+              ...(draft !== undefined ? { values: draft.fields } : {}),
               validationErrors: err.details ?? [err.message],
             }),
           );
         return;
       }
       sendErrorResponse(req, res, err);
+    } finally {
+      // Immediately zero and release parser-owned upload buffer after store copy or error.
+      parsed?.release();
     }
+  });
+
+  // Sanitized fallback error middleware for publicApp (prevents Express default HTML stack traces).
+  publicApp.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    sendErrorResponse(req, res, err);
   });
 
   // --- Private Authenticated Tapjob Control & Evidence Channel ---
   const channelApp = express();
   channelApp.disable('x-powered-by');
   channelApp.use(applySecurityHeaders);
-  channelApp.use(express.json({ limit: '64kb' }));
+  // Authenticate BEFORE parsing JSON request bodies so unauthenticated callers cannot trigger parsing.
   channelApp.use('/channel', createChannelAuthMiddleware(options.channelToken));
+  channelApp.use('/channel', express.json({ limit: '64kb' }));
 
   channelApp.get('/channel/health', (_req, res) => {
     res.json({
@@ -343,7 +413,7 @@ export function createReceiverApps(options: CreateReceiverAppsOptions): Controll
   channelApp.post('/channel/attempts/:attemptRef/complete', (req, res) => {
     try {
       const attemptRef = readSingleParam(req.params.attemptRef);
-      const result = store.completeAttempt(attemptRef);
+      const result = store.completeAttempt(attemptRef, req.body);
       res.status(200).json(result);
     } catch (err) {
       sendErrorResponse(req, res, err);
@@ -375,6 +445,11 @@ export function createReceiverApps(options: CreateReceiverAppsOptions): Controll
     res.status(200).json({ purgedCount });
   });
 
+  // Sanitized error middleware for channelApp (handles body-parser SyntaxError / payload too large).
+  channelApp.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    sendErrorResponse(req, res, err);
+  });
+
   const dispose = (): void => {
     clearInterval(sweepTimer);
     store.disposeAll();
@@ -384,22 +459,56 @@ export function createReceiverApps(options: CreateReceiverAppsOptions): Controll
 }
 
 async function listenAsync(app: Express, port: number, host: string): Promise<Server> {
+  const server = http.createServer(app);
   return await new Promise<Server>((resolve, reject) => {
-    const server = app.listen(port, host, () => {
+    const onListening = (): void => {
+      server.off('error', onError);
       resolve(server);
-    });
-    server.once('error', reject);
+    };
+    const onError = (err: Error): void => {
+      server.off('listening', onListening);
+      reject(err);
+    };
+    server.once('listening', onListening);
+    server.once('error', onError);
+    server.listen(port, host);
   });
 }
 
-async function closeServerAsync(server: Server): Promise<void> {
+async function closeServerBounded(server: Server, timeoutMs: number): Promise<void> {
+  if (!server.listening) {
+    return;
+  }
+
   await new Promise<void>((resolve, reject) => {
-    server.close((err) => {
+    let settled = false;
+    const finish = (err?: Error): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
       if (err !== undefined) {
         reject(err);
         return;
       }
       resolve();
+    };
+
+    const timer = setTimeout(() => {
+      server.closeAllConnections();
+      finish(new Error(`Timed out closing receiver HTTP listener after ${String(timeoutMs)}ms.`));
+    }, timeoutMs);
+    timer.unref();
+
+    server.closeIdleConnections();
+    server.close((err) => {
+      const code = err !== undefined && 'code' in err ? String(err.code) : '';
+      if (err !== undefined && code !== 'ERR_SERVER_NOT_RUNNING') {
+        finish(err);
+        return;
+      }
+      finish();
     });
   });
 }
@@ -419,11 +528,10 @@ export async function startReceiverServers(
   const publicPort = options.publicPort ?? 0;
   const channelHost = options.channelHost ?? '127.0.0.1';
   const channelPort = options.channelPort ?? 0;
+  const closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
 
   if (!isLoopbackHost(channelHost)) {
-    throw new Error(
-      `Private receiver channel must bind to loopback only (got ${channelHost}).`,
-    );
+    throw new Error(`Private receiver channel must bind to loopback only (got ${channelHost}).`);
   }
 
   const apps = createReceiverApps(options);
@@ -434,12 +542,10 @@ export async function startReceiverServers(
     publicServer = await listenAsync(apps.publicApp, publicPort, publicHost);
     channelServer = await listenAsync(apps.channelApp, channelPort, channelHost);
   } catch (err) {
-    if (publicServer !== undefined) {
-      await closeServerAsync(publicServer);
-    }
-    if (channelServer !== undefined) {
-      await closeServerAsync(channelServer);
-    }
+    await Promise.allSettled([
+      ...(publicServer !== undefined ? [closeServerBounded(publicServer, closeTimeoutMs)] : []),
+      ...(channelServer !== undefined ? [closeServerBounded(channelServer, closeTimeoutMs)] : []),
+    ]);
     apps.dispose();
     throw err;
   }
@@ -447,14 +553,27 @@ export async function startReceiverServers(
   const boundPublicPort = getBoundPort(publicServer);
   const boundChannelPort = getBoundPort(channelServer);
 
-  let closed = false;
-  const close = async (): Promise<void> => {
-    if (closed) {
-      return;
-    }
-    closed = true;
-    await Promise.all([closeServerAsync(publicServer), closeServerAsync(channelServer)]);
-    apps.dispose();
+  let closePromise: Promise<void> | undefined;
+  const close = (): Promise<void> => {
+    closePromise ??= (async (): Promise<void> => {
+      try {
+        const results = await Promise.allSettled([
+          closeServerBounded(publicServer, closeTimeoutMs),
+          closeServerBounded(channelServer, closeTimeoutMs),
+        ]);
+        const firstFailure = results.find(
+          (result): result is PromiseRejectedResult => result.status === 'rejected',
+        );
+        if (firstFailure !== undefined) {
+          throw firstFailure.reason instanceof Error
+            ? firstFailure.reason
+            : new Error('Failed to close receiver HTTP listener.');
+        }
+      } finally {
+        apps.dispose();
+      }
+    })();
+    return closePromise;
   };
 
   return {

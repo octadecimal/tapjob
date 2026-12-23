@@ -23,7 +23,7 @@ declare module 'busboy' {
   }
 
   export interface FileInfo {
-    readonly filename: string;
+    readonly filename?: string | undefined;
     readonly encoding: string;
     readonly mimeType: string;
   }

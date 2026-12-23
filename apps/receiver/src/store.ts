@@ -4,6 +4,7 @@ import {
   MAX_PDF_BYTES,
   ORDINARY_FIELD_NAMES,
   ReceiverError,
+  completeAttemptInputSchema,
   createAttemptInputSchema,
   ordinaryFieldsSchema,
   updatePostingStateInputSchema,
@@ -12,6 +13,7 @@ import {
   type AttemptHandle,
   type AttemptLifecycleResult,
   type AttemptStatus,
+  type CompleteAttemptResult,
   type ControlledPosting,
   type CreateAttemptInput,
   type FieldComparisonResult,
@@ -61,6 +63,7 @@ interface StoredFileMetadata {
 interface AttemptRecord {
   readonly attemptRef: string;
   readonly postingId: string;
+  readonly postingRevision: number;
   readonly postingVersion: string;
   readonly createdAtMs: number;
   readonly expiresAtMs: number;
@@ -75,9 +78,23 @@ interface AttemptRecord {
   uploadBytes: Buffer | undefined;
 }
 
+interface PostingStateEntry {
+  posting: ControlledPosting;
+  revisionCounter: number;
+  readonly usedVersions: Set<string>;
+}
+
 export interface ReceiverStoreOptions {
   readonly now?: () => number;
 }
+
+type PostingCurrencyEvaluation =
+  | { readonly current: true }
+  | {
+      readonly current: false;
+      readonly reason: 'POSTING_CLOSED' | 'POSTING_CHANGED';
+      readonly message: string;
+    };
 
 export function constantTimeEquals(a: string, b: string): boolean {
   const hashA = createHash('sha256').update(a, 'utf8').digest();
@@ -85,17 +102,48 @@ export function constantTimeEquals(a: string, b: string): boolean {
   return timingSafeEqual(hashA, hashB);
 }
 
-function compareOrdinaryFields(
-  received: OrdinaryFields,
-  expected: OrdinaryFields | undefined,
-): FieldComparisonResult {
-  if (expected === undefined) {
+/**
+ * Single posting-currency rule shared across attempt issue, form availability,
+ * form submission, evidence retrieval, receipt verification, and completion.
+ */
+function evaluatePostingCurrency(
+  posting: ControlledPosting,
+  bound?: { readonly postingRevision: number; readonly postingVersion: string },
+): PostingCurrencyEvaluation {
+  if (posting.state === 'closed') {
     return {
-      evaluated: false,
-      matched: true,
-      mismatchedFields: [],
+      current: false,
+      reason: 'POSTING_CLOSED',
+      message: 'This fictional job opening is closed and no longer accepts practice forms.',
     };
   }
+  if (posting.state === 'changed') {
+    return {
+      current: false,
+      reason: 'POSTING_CHANGED',
+      message:
+        'This fictional job opening changed and must be rechecked before starting or continuing.',
+    };
+  }
+  if (
+    bound !== undefined &&
+    (bound.postingRevision !== posting.postingRevision ||
+      bound.postingVersion !== posting.postingVersion)
+  ) {
+    return {
+      current: false,
+      reason: 'POSTING_CHANGED',
+      message:
+        'This opening changed after the attempt started. Start a fresh attempt after rechecking.',
+    };
+  }
+  return { current: true };
+}
+
+function compareOrdinaryFields(
+  received: OrdinaryFields,
+  expected: OrdinaryFields,
+): FieldComparisonResult {
   const mismatchedFields: OrdinaryFieldName[] = [];
   for (const key of ORDINARY_FIELD_NAMES) {
     if (received[key] !== expected[key]) {
@@ -104,6 +152,7 @@ function compareOrdinaryFields(
   }
   return {
     evaluated: true,
+    comparisonMode: 'exact_trimmed_string',
     matched: mismatchedFields.length === 0,
     mismatchedFields,
   };
@@ -135,14 +184,17 @@ function compareFileEvidence(
 
 export class ReceiverStore {
   private readonly nowFn: () => number;
-  private readonly postings = new Map<string, ControlledPosting>();
+  private readonly postings = new Map<string, PostingStateEntry>();
   private readonly attempts = new Map<string, AttemptRecord>();
-  private versionCounter = 1;
 
   public constructor(options?: ReceiverStoreOptions) {
     this.nowFn = options?.now ?? (() => Date.now());
-    const baseline = createBaselinePosting(this.nowIso());
-    this.postings.set(baseline.postingId, baseline);
+    const baseline = createBaselinePosting(this.nowIso(), 1);
+    this.postings.set(baseline.postingId, {
+      posting: baseline,
+      revisionCounter: 1,
+      usedVersions: new Set<string>([baseline.postingVersion]),
+    });
   }
 
   private nowMs(): number {
@@ -151,6 +203,14 @@ export class ReceiverStore {
 
   private nowIso(): string {
     return new Date(this.nowMs()).toISOString();
+  }
+
+  private clonePosting(posting: ControlledPosting): ControlledPosting {
+    return {
+      ...posting,
+      facts: { ...posting.facts },
+      allowedFields: [...posting.allowedFields],
+    };
   }
 
   private purgeAttemptPayload(attempt: AttemptRecord): void {
@@ -206,75 +266,110 @@ export class ReceiverStore {
   }
 
   public listPostings(): readonly ControlledPosting[] {
-    return Array.from(this.postings.values(), (posting) => ({
-      ...posting,
-      facts: { ...posting.facts },
-      allowedFields: [...posting.allowedFields],
-    }));
+    return Array.from(this.postings.values(), (entry) => this.clonePosting(entry.posting));
   }
 
   public getPosting(postingId: string): ControlledPosting | undefined {
-    const posting = this.postings.get(postingId);
-    if (posting === undefined) {
+    const entry = this.postings.get(postingId);
+    if (entry === undefined) {
       return undefined;
     }
-    return {
-      ...posting,
-      facts: { ...posting.facts },
-      allowedFields: [...posting.allowedFields],
-    };
+    return this.clonePosting(entry.posting);
+  }
+
+  private allocateFreshVersion(entry: PostingStateEntry, requested?: string): {
+    readonly nextRevision: number;
+    readonly nextVersion: string;
+  } {
+    const nextRevision = entry.revisionCounter + 1;
+    if (requested !== undefined) {
+      if (entry.usedVersions.has(requested)) {
+        throw new ReceiverError(
+          'POSTING_VERSION_CONFLICT',
+          409,
+          `Posting version ${requested} was already used and cannot be reused.`,
+        );
+      }
+      return { nextRevision, nextVersion: requested };
+    }
+
+    let candidateNum = nextRevision;
+    let candidate = `v${String(candidateNum)}`;
+    while (entry.usedVersions.has(candidate)) {
+      candidateNum += 1;
+      candidate = `v${String(candidateNum)}`;
+    }
+    return { nextRevision, nextVersion: candidate };
   }
 
   public updatePostingState(postingId: string, rawInput: unknown): ControlledPosting {
-    const existing = this.postings.get(postingId);
-    if (existing === undefined) {
+    const entry = this.postings.get(postingId);
+    if (entry === undefined) {
       throw new ReceiverError('NOT_FOUND', 404, `Unknown controlled posting: ${postingId}`);
     }
 
     const parsed = updatePostingStateInputSchema.safeParse(rawInput);
     if (!parsed.success) {
-      throw new ReceiverError(
-        'VALIDATION_ERROR',
-        400,
-        'Invalid posting state update',
-        parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
-      );
+      throw new ReceiverError('VALIDATION_ERROR', 400, 'Invalid posting state update.', {
+        details: parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
+      });
     }
 
     const input: UpdatePostingStateInput = parsed.data;
+    const { nextRevision, nextVersion } = this.allocateFreshVersion(entry, input.postingVersion);
+
+    let updated: ControlledPosting;
     if (input.resetToBaseline) {
-      const baseline = createBaselinePosting(this.nowIso());
-      if (baseline.postingId === postingId) {
-        this.versionCounter = 1;
-        this.postings.set(postingId, baseline);
-        return this.getPosting(postingId) ?? baseline;
-      }
+      const baseline = createBaselinePosting(this.nowIso(), nextRevision, nextVersion);
+      updated = {
+        ...baseline,
+        postingId: entry.posting.postingId,
+        formPath: entry.posting.formPath,
+        state: input.state,
+        title: input.title ?? baseline.title,
+        employer: input.employer ?? baseline.employer,
+        location: input.location ?? baseline.location,
+        paySummary: input.paySummary ?? baseline.paySummary,
+        description: input.description ?? baseline.description,
+        facts: {
+          hourlyPayMin: input.facts?.hourlyPayMin ?? baseline.facts.hourlyPayMin,
+          hourlyPayMax: input.facts?.hourlyPayMax ?? baseline.facts.hourlyPayMax,
+          workplaceType: input.facts?.workplaceType ?? baseline.facts.workplaceType,
+          schedule: input.facts?.schedule ?? baseline.facts.schedule,
+          overnightShifts: input.facts?.overnightShifts ?? baseline.facts.overnightShifts,
+          sundayShifts: input.facts?.sundayShifts ?? baseline.facts.sundayShifts,
+          relocationRequired: input.facts?.relocationRequired ?? baseline.facts.relocationRequired,
+        },
+      };
+    } else {
+      const existing = entry.posting;
+      updated = {
+        ...existing,
+        postingRevision: nextRevision,
+        postingVersion: nextVersion,
+        state: input.state,
+        title: input.title ?? existing.title,
+        employer: input.employer ?? existing.employer,
+        location: input.location ?? existing.location,
+        paySummary: input.paySummary ?? existing.paySummary,
+        description: input.description ?? existing.description,
+        facts: {
+          hourlyPayMin: input.facts?.hourlyPayMin ?? existing.facts.hourlyPayMin,
+          hourlyPayMax: input.facts?.hourlyPayMax ?? existing.facts.hourlyPayMax,
+          workplaceType: input.facts?.workplaceType ?? existing.facts.workplaceType,
+          schedule: input.facts?.schedule ?? existing.facts.schedule,
+          overnightShifts: input.facts?.overnightShifts ?? existing.facts.overnightShifts,
+          sundayShifts: input.facts?.sundayShifts ?? existing.facts.sundayShifts,
+          relocationRequired: input.facts?.relocationRequired ?? existing.facts.relocationRequired,
+        },
+        updatedAt: this.nowIso(),
+      };
     }
 
-    this.versionCounter += 1;
-    const nextVersion = input.postingVersion ?? `v${String(this.versionCounter)}`;
-    const updated: ControlledPosting = {
-      ...existing,
-      state: input.state,
-      postingVersion: nextVersion,
-      title: input.title ?? existing.title,
-      employer: input.employer ?? existing.employer,
-      location: input.location ?? existing.location,
-      paySummary: input.paySummary ?? existing.paySummary,
-      description: input.description ?? existing.description,
-      facts: {
-        hourlyPayMin: input.facts?.hourlyPayMin ?? existing.facts.hourlyPayMin,
-        hourlyPayMax: input.facts?.hourlyPayMax ?? existing.facts.hourlyPayMax,
-        workplaceType: input.facts?.workplaceType ?? existing.facts.workplaceType,
-        schedule: input.facts?.schedule ?? existing.facts.schedule,
-        overnightShifts: input.facts?.overnightShifts ?? existing.facts.overnightShifts,
-        sundayShifts: input.facts?.sundayShifts ?? existing.facts.sundayShifts,
-        relocationRequired: input.facts?.relocationRequired ?? existing.facts.relocationRequired,
-      },
-      updatedAt: this.nowIso(),
-    };
-    this.postings.set(postingId, updated);
-    return this.getPosting(postingId) ?? updated;
+    entry.revisionCounter = nextRevision;
+    entry.usedVersions.add(nextVersion);
+    entry.posting = updated;
+    return this.clonePosting(updated);
   }
 
   public createAttempt(rawInput: unknown): AttemptHandle {
@@ -282,26 +377,21 @@ export class ReceiverStore {
 
     const parsed = createAttemptInputSchema.safeParse(rawInput);
     if (!parsed.success) {
-      throw new ReceiverError(
-        'VALIDATION_ERROR',
-        400,
-        'Invalid attempt creation payload',
-        parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
-      );
+      throw new ReceiverError('VALIDATION_ERROR', 400, 'Invalid attempt creation payload.', {
+        details: parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
+      });
     }
 
     const input: CreateAttemptInput = parsed.data;
-    const posting = this.postings.get(input.postingId);
-    if (posting === undefined) {
+    const entry = this.postings.get(input.postingId);
+    if (entry === undefined) {
       throw new ReceiverError('NOT_FOUND', 404, `Unknown controlled posting: ${input.postingId}`);
     }
 
-    if (posting.state === 'closed') {
-      throw new ReceiverError(
-        'POSTING_CLOSED',
-        409,
-        `Controlled posting ${posting.postingId} is closed.`,
-      );
+    const posting = entry.posting;
+    const currency = evaluatePostingCurrency(posting);
+    if (!currency.current) {
+      throw new ReceiverError(currency.reason, 409, currency.message);
     }
 
     if (
@@ -315,13 +405,48 @@ export class ReceiverStore {
       );
     }
 
+    let replacedAttemptRef: string | undefined;
+    let replacedAttemptPriorStatus: AttemptStatus | undefined;
+
     if (input.supersedesAttemptRef !== undefined) {
       const prior = this.attempts.get(input.supersedesAttemptRef);
-      if (prior !== undefined) {
-        this.purgeAttemptPayload(prior);
-        if (prior.status === 'pending' || prior.status === 'submitted') {
-          prior.status = 'superseded';
-        }
+      if (prior === undefined) {
+        throw new ReceiverError(
+          'ATTEMPT_NOT_FOUND',
+          404,
+          'Replacement attempt reference was not found.',
+        );
+      }
+      if (prior.postingId !== posting.postingId) {
+        throw new ReceiverError(
+          'ATTEMPT_WRONG_POSTING',
+          409,
+          'Replacement attempt reference belongs to a different posting.',
+        );
+      }
+      this.expireIfNeeded(prior);
+      if (prior.status === 'completed') {
+        throw new ReceiverError(
+          'ATTEMPT_COMPLETED',
+          410,
+          'Completed attempt cannot be superseded or restarted.',
+        );
+      }
+      if (prior.status === 'superseded') {
+        throw new ReceiverError(
+          'ATTEMPT_SUPERSEDED',
+          410,
+          'Attempt reference was already superseded.',
+        );
+      }
+
+      replacedAttemptRef = prior.attemptRef;
+      replacedAttemptPriorStatus = prior.status;
+      this.purgeAttemptPayload(prior);
+      // Pending/submitted prior attempts transition to superseded; expired/cancelled attempts
+      // keep their truthful terminal status while permitting an explicit fresh restart.
+      if (prior.status === 'pending' || prior.status === 'submitted') {
+        prior.status = 'superseded';
       }
     }
 
@@ -336,13 +461,14 @@ export class ReceiverStore {
     const record: AttemptRecord = {
       attemptRef,
       postingId: posting.postingId,
+      postingRevision: posting.postingRevision,
       postingVersion: posting.postingVersion,
       createdAtMs: nowMs,
       expiresAtMs,
       expectedPdfSha256,
       expectedPdfByteLength,
       expectedPdfFilename,
-      expectedFields: input.expectedFields,
+      expectedFields: { ...input.expectedFields },
       status: 'pending',
       receipt: undefined,
       receivedFields: undefined,
@@ -355,12 +481,15 @@ export class ReceiverStore {
     return {
       attemptRef,
       postingId: posting.postingId,
+      postingRevision: posting.postingRevision,
       postingVersion: posting.postingVersion,
       formPath: `${posting.formPath}?attempt=${encodeURIComponent(attemptRef)}`,
       expiresAt: new Date(expiresAtMs).toISOString(),
       expectedPdfSha256,
       expectedPdfByteLength,
       syntheticOnly: true,
+      ...(replacedAttemptRef !== undefined ? { replacedAttemptRef } : {}),
+      ...(replacedAttemptPriorStatus !== undefined ? { replacedAttemptPriorStatus } : {}),
     };
   }
 
@@ -372,8 +501,8 @@ export class ReceiverStore {
     | { readonly ok: false; readonly statusCode: number; readonly code: string; readonly message: string } {
     this.purgeExpired();
 
-    const posting = this.postings.get(postingId);
-    if (posting === undefined) {
+    const entry = this.postings.get(postingId);
+    if (entry === undefined) {
       return {
         ok: false,
         statusCode: 404,
@@ -382,12 +511,14 @@ export class ReceiverStore {
       };
     }
 
-    if (posting.state === 'closed') {
+    const posting = entry.posting;
+    const postingCurrency = evaluatePostingCurrency(posting);
+    if (!postingCurrency.current) {
       return {
         ok: false,
         statusCode: 409,
-        code: 'POSTING_CLOSED',
-        message: 'This fictional job opening is closed and no longer accepts practice forms.',
+        code: postingCurrency.reason,
+        message: postingCurrency.message,
       };
     }
 
@@ -426,12 +557,13 @@ export class ReceiverStore {
       return this.inactiveStatusResponse(attempt.status);
     }
 
-    if (attempt.postingVersion !== posting.postingVersion || posting.state === 'changed') {
+    const boundCurrency = evaluatePostingCurrency(posting, attempt);
+    if (!boundCurrency.current) {
       return {
         ok: false,
         statusCode: 409,
-        code: 'POSTING_CHANGED',
-        message: 'This opening changed after the attempt started. Recheck the opening before retrying.',
+        code: boundCurrency.reason,
+        message: boundCurrency.message,
       };
     }
 
@@ -445,7 +577,7 @@ export class ReceiverStore {
   private inactiveStatusResponse(status: Exclude<AttemptStatus, 'pending'>): {
     readonly ok: false;
     readonly statusCode: number;
-    readonly code: string;
+    readonly code: ReceiverError['code'];
     readonly message: string;
   } {
     switch (status) {
@@ -487,7 +619,12 @@ export class ReceiverStore {
     }
   }
 
-  private assertActiveForEvidence(attempt: AttemptRecord): void {
+  private assertActiveSubmittedForEvidence(attempt: AttemptRecord): {
+    readonly receipt: SubmissionReceipt;
+    readonly receivedFields: OrdinaryFields;
+    readonly expectedFields: OrdinaryFields;
+    readonly fileMetadata: StoredFileMetadata;
+  } {
     this.expireIfNeeded(attempt);
     if (attempt.status === 'pending') {
       throw new ReceiverError(
@@ -496,50 +633,43 @@ export class ReceiverStore {
         'No form submission has been received for this attempt yet.',
       );
     }
-    if (attempt.status === 'expired') {
+    if (attempt.status !== 'submitted') {
+      const inactive = this.inactiveStatusResponse(attempt.status);
+      throw new ReceiverError(inactive.code, inactive.statusCode, inactive.message);
+    }
+    if (
+      attempt.receipt === undefined ||
+      attempt.receivedFields === undefined ||
+      attempt.expectedFields === undefined ||
+      attempt.fileMetadata === undefined
+    ) {
       throw new ReceiverError(
-        'ATTEMPT_EXPIRED',
-        410,
-        'Attempt expired; received fields and upload were discarded.',
+        'ATTEMPT_NOT_SUBMITTED',
+        409,
+        'Attempt has no retained evidence for review.',
       );
     }
-    if (attempt.status === 'superseded') {
-      throw new ReceiverError(
-        'ATTEMPT_SUPERSEDED',
-        410,
-        'Attempt was superseded; received fields and upload were discarded.',
-      );
-    }
-    if (attempt.status === 'cancelled') {
-      throw new ReceiverError(
-        'ATTEMPT_CANCELLED',
-        410,
-        'Attempt was cancelled; received fields and upload were discarded.',
-      );
-    }
-    if (attempt.status === 'completed') {
-      throw new ReceiverError(
-        'ATTEMPT_COMPLETED',
-        410,
-        'Attempt was completed; received fields and upload were discarded.',
-      );
-    }
+
+    return {
+      receipt: attempt.receipt,
+      receivedFields: attempt.receivedFields,
+      expectedFields: attempt.expectedFields,
+      fileMetadata: attempt.fileMetadata,
+    };
   }
 
   public submitForm(input: SubmitFormInput): SubmitFormResult {
     this.purgeExpired();
 
-    const posting = this.postings.get(input.postingId);
-    if (posting === undefined) {
+    const entry = this.postings.get(input.postingId);
+    if (entry === undefined) {
       throw new ReceiverError('NOT_FOUND', 404, `Unknown controlled posting: ${input.postingId}`);
     }
 
-    if (posting.state === 'closed') {
-      throw new ReceiverError(
-        'POSTING_CLOSED',
-        409,
-        'This fictional job opening is closed and cannot accept submissions.',
-      );
+    const posting = entry.posting;
+    const postingCurrency = evaluatePostingCurrency(posting);
+    if (!postingCurrency.current) {
+      throw new ReceiverError(postingCurrency.reason, 409, postingCurrency.message);
     }
 
     const attempt = this.attempts.get(input.attemptRef);
@@ -559,29 +689,19 @@ export class ReceiverStore {
 
     if (attempt.status !== 'pending') {
       const inactive = this.inactiveStatusResponse(attempt.status);
-      throw new ReceiverError(
-        inactive.code as ReceiverError['code'],
-        inactive.statusCode,
-        inactive.message,
-      );
+      throw new ReceiverError(inactive.code, inactive.statusCode, inactive.message);
     }
 
-    if (attempt.postingVersion !== posting.postingVersion) {
-      throw new ReceiverError(
-        'POSTING_CHANGED',
-        409,
-        'This opening changed after the attempt started. Start a fresh attempt after rechecking.',
-      );
+    const boundCurrency = evaluatePostingCurrency(posting, attempt);
+    if (!boundCurrency.current) {
+      throw new ReceiverError(boundCurrency.reason, 409, boundCurrency.message);
     }
 
     const parsedFields = ordinaryFieldsSchema.safeParse(input.fields);
     if (!parsedFields.success) {
-      throw new ReceiverError(
-        'VALIDATION_ERROR',
-        400,
-        'Fix the highlighted fields before submitting.',
-        parsedFields.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
-      );
+      throw new ReceiverError('VALIDATION_ERROR', 400, 'Fix the highlighted fields before submitting.', {
+        details: parsedFields.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
+      });
     }
 
     if (input.file === undefined || input.file.bytes.byteLength === 0) {
@@ -604,7 +724,8 @@ export class ReceiverStore {
       );
     }
 
-    // Store an owned in-memory copy so we can explicitly zero it on discard
+    // Store an owned in-memory copy so parser buffers can be zeroed immediately and
+    // retained bytes are independently wiped on completion, cancellation, supersession, or expiry.
     const ownedBytes = Buffer.from(input.file.bytes);
     const receivedSha256 = sha256Hex(ownedBytes);
 
@@ -612,6 +733,7 @@ export class ReceiverStore {
       receiptId: `rcpt_${randomBytes(24).toString('base64url')}`,
       attemptRef: attempt.attemptRef,
       postingId: posting.postingId,
+      postingRevision: posting.postingRevision,
       postingVersion: posting.postingVersion,
       receivedAt: this.nowIso(),
       simulatedOnly: true,
@@ -631,7 +753,54 @@ export class ReceiverStore {
 
     return {
       receipt,
-      posting: this.getPosting(posting.postingId) ?? posting,
+      posting: this.clonePosting(posting),
+    };
+  }
+
+  private evaluateSubmittedAttempt(attempt: AttemptRecord): {
+    readonly posting: ControlledPosting;
+    readonly receipt: SubmissionReceipt;
+    readonly receivedFields: OrdinaryFields;
+    readonly fieldComparison: FieldComparisonResult;
+    readonly fileEvidence: FileEvidence;
+    readonly postingCurrency: PostingCurrencyEvaluation;
+    readonly failureReasons: readonly ReviewFailureReason[];
+  } {
+    const active = this.assertActiveSubmittedForEvidence(attempt);
+    const entry = this.postings.get(attempt.postingId);
+    if (entry === undefined) {
+      throw new ReceiverError('NOT_FOUND', 404, `Unknown controlled posting: ${attempt.postingId}`);
+    }
+
+    const posting = entry.posting;
+    const postingCurrency = evaluatePostingCurrency(posting, attempt);
+    const fieldComparison = compareOrdinaryFields(active.receivedFields, active.expectedFields);
+    const fileEvidence = compareFileEvidence(
+      active.fileMetadata,
+      attempt.expectedPdfSha256,
+      attempt.expectedPdfByteLength,
+      attempt.expectedPdfFilename,
+    );
+
+    const failureReasons: ReviewFailureReason[] = [];
+    if (!postingCurrency.current) {
+      failureReasons.push(postingCurrency.reason);
+    }
+    if (!fieldComparison.matched) {
+      failureReasons.push('FIELDS_MISMATCH');
+    }
+    if (!fileEvidence.exactBytesMatch) {
+      failureReasons.push('PDF_BYTES_MISMATCH');
+    }
+
+    return {
+      posting,
+      receipt: active.receipt,
+      receivedFields: active.receivedFields,
+      fieldComparison,
+      fileEvidence,
+      postingCurrency,
+      failureReasons,
     };
   }
 
@@ -643,64 +812,25 @@ export class ReceiverStore {
       throw new ReceiverError('ATTEMPT_NOT_FOUND', 404, 'Attempt reference was not found.');
     }
 
-    this.assertActiveForEvidence(attempt);
-
-    if (
-      attempt.receipt === undefined ||
-      attempt.receivedFields === undefined ||
-      attempt.fileMetadata === undefined
-    ) {
-      throw new ReceiverError(
-        'ATTEMPT_NOT_SUBMITTED',
-        409,
-        'Attempt has no retained evidence for review.',
-      );
-    }
-
-    const posting = this.postings.get(attempt.postingId);
-    if (posting === undefined) {
-      throw new ReceiverError('NOT_FOUND', 404, `Unknown controlled posting: ${attempt.postingId}`);
-    }
-
-    const fieldComparison = compareOrdinaryFields(attempt.receivedFields, attempt.expectedFields);
-    const fileEvidence = compareFileEvidence(
-      attempt.fileMetadata,
-      attempt.expectedPdfSha256,
-      attempt.expectedPdfByteLength,
-      attempt.expectedPdfFilename,
-    );
-
-    const failureReasons: ReviewFailureReason[] = [];
-    if (posting.state === 'closed') {
-      failureReasons.push('POSTING_CLOSED');
-    }
-    const postingStillCurrent =
-      posting.state !== 'closed' && posting.postingVersion === attempt.postingVersion;
-    if (!postingStillCurrent && posting.state !== 'closed') {
-      failureReasons.push('POSTING_CHANGED');
-    }
-    if (!fieldComparison.matched) {
-      failureReasons.push('FIELDS_MISMATCH');
-    }
-    if (!fileEvidence.exactBytesMatch) {
-      failureReasons.push('PDF_BYTES_MISMATCH');
-    }
+    const evaluation = this.evaluateSubmittedAttempt(attempt);
 
     return {
       attemptRef: attempt.attemptRef,
       status: 'submitted',
       postingId: attempt.postingId,
+      attemptPostingRevision: attempt.postingRevision,
+      currentPostingRevision: evaluation.posting.postingRevision,
       attemptPostingVersion: attempt.postingVersion,
-      currentPostingVersion: posting.postingVersion,
-      postingState: posting.state,
-      postingStillCurrent,
+      currentPostingVersion: evaluation.posting.postingVersion,
+      postingState: evaluation.posting.state,
+      postingStillCurrent: evaluation.postingCurrency.current,
       expiresAt: new Date(attempt.expiresAtMs).toISOString(),
-      receipt: attempt.receipt,
-      receivedFields: { ...attempt.receivedFields },
-      fieldComparison,
-      fileEvidence,
-      validForReview: failureReasons.length === 0,
-      failureReasons,
+      receipt: evaluation.receipt,
+      receivedFields: { ...evaluation.receivedFields },
+      fieldComparison: evaluation.fieldComparison,
+      fileEvidence: evaluation.fileEvidence,
+      validForReview: evaluation.failureReasons.length === 0,
+      failureReasons: evaluation.failureReasons,
       outboundDeliverySent: false,
     };
   }
@@ -710,12 +840,9 @@ export class ReceiverStore {
 
     const parsed = verifyReceiptInputSchema.safeParse(rawInput);
     if (!parsed.success) {
-      throw new ReceiverError(
-        'VALIDATION_ERROR',
-        400,
-        'Invalid receipt verification payload',
-        parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
-      );
+      throw new ReceiverError('VALIDATION_ERROR', 400, 'Invalid receipt verification payload.', {
+        details: parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
+      });
     }
 
     const input: VerifyReceiptInput = parsed.data;
@@ -724,84 +851,81 @@ export class ReceiverStore {
       throw new ReceiverError('ATTEMPT_NOT_FOUND', 404, 'Attempt reference was not found.');
     }
 
-    this.assertActiveForEvidence(attempt);
+    const evaluation = this.evaluateSubmittedAttempt(attempt);
 
-    if (
-      attempt.receipt === undefined ||
-      attempt.receivedFields === undefined ||
-      attempt.fileMetadata === undefined
-    ) {
-      throw new ReceiverError('ATTEMPT_NOT_SUBMITTED', 409, 'Attempt has not been submitted.');
-    }
-
-    if (!constantTimeEquals(attempt.receipt.receiptId, input.receiptId)) {
+    if (!constantTimeEquals(evaluation.receipt.receiptId, input.receiptId)) {
       throw new ReceiverError(
         'RECEIPT_MISMATCH',
         409,
         'Receipt does not belong to this attempt reference.',
+        { failureReasons: ['RECEIPT_MISMATCH'] },
       );
-    }
-
-    const posting = this.postings.get(attempt.postingId);
-    if (posting === undefined) {
-      throw new ReceiverError('NOT_FOUND', 404, `Unknown controlled posting: ${attempt.postingId}`);
-    }
-
-    const expectedFields = input.expectedFields ?? attempt.expectedFields;
-    const expectedSha256 = input.expectedPdfSha256 ?? attempt.expectedPdfSha256;
-    const expectedByteLength = input.expectedPdfByteLength ?? attempt.expectedPdfByteLength;
-
-    const fieldComparison = compareOrdinaryFields(attempt.receivedFields, expectedFields);
-    const fileEvidence = compareFileEvidence(
-      attempt.fileMetadata,
-      expectedSha256,
-      expectedByteLength,
-      attempt.expectedPdfFilename,
-    );
-
-    const failureReasons: ReviewFailureReason[] = [];
-    if (posting.state === 'closed') {
-      failureReasons.push('POSTING_CLOSED');
-    }
-    const postingStillCurrent =
-      posting.state !== 'closed' && posting.postingVersion === attempt.postingVersion;
-    if (!postingStillCurrent && posting.state !== 'closed') {
-      failureReasons.push('POSTING_CHANGED');
-    }
-    if (!fieldComparison.matched) {
-      failureReasons.push('FIELDS_MISMATCH');
-    }
-    if (!fileEvidence.exactBytesMatch) {
-      failureReasons.push('PDF_BYTES_MISMATCH');
     }
 
     return {
       attemptRef: attempt.attemptRef,
-      receiptId: attempt.receipt.receiptId,
-      verified: failureReasons.length === 0,
-      postingStillCurrent,
-      fieldComparison,
-      fileEvidence,
-      failureReasons,
+      receiptId: evaluation.receipt.receiptId,
+      verified: evaluation.failureReasons.length === 0,
+      postingStillCurrent: evaluation.postingCurrency.current,
+      fieldComparison: evaluation.fieldComparison,
+      fileEvidence: evaluation.fileEvidence,
+      failureReasons: evaluation.failureReasons,
       outboundDeliverySent: false,
     };
   }
 
-  public completeAttempt(attemptRef: string): AttemptLifecycleResult {
+  public completeAttempt(attemptRef: string, rawInput: unknown): CompleteAttemptResult {
     this.purgeExpired();
+
+    const parsed = completeAttemptInputSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new ReceiverError('VALIDATION_ERROR', 400, 'Completion requires the bound receiptId.', {
+        details: parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
+      });
+    }
 
     const attempt = this.attempts.get(attemptRef);
     if (attempt === undefined) {
       throw new ReceiverError('ATTEMPT_NOT_FOUND', 404, 'Attempt reference was not found.');
     }
 
-    this.assertActiveForEvidence(attempt);
+    const evaluation = this.evaluateSubmittedAttempt(attempt);
+
+    if (!constantTimeEquals(evaluation.receipt.receiptId, parsed.data.receiptId)) {
+      throw new ReceiverError(
+        'RECEIPT_MISMATCH',
+        409,
+        'Receipt does not belong to this attempt reference.',
+        { failureReasons: ['RECEIPT_MISMATCH'] },
+      );
+    }
+
+    if (!evaluation.postingCurrency.current) {
+      throw new ReceiverError(
+        evaluation.postingCurrency.reason,
+        409,
+        evaluation.postingCurrency.message,
+        { failureReasons: evaluation.failureReasons },
+      );
+    }
+
+    if (evaluation.failureReasons.length > 0) {
+      throw new ReceiverError(
+        'REVIEW_VERIFICATION_FAILED',
+        409,
+        'Cannot complete simulation because received fields or PDF bytes did not match bound expectations.',
+        { failureReasons: evaluation.failureReasons },
+      );
+    }
+
     this.purgeAttemptPayload(attempt);
     attempt.status = 'completed';
 
     return {
       attemptRef: attempt.attemptRef,
+      receiptId: evaluation.receipt.receiptId,
       status: 'completed',
+      simulatedOnly: true,
       purged: true,
       outboundDeliverySent: false,
     };
@@ -816,23 +940,32 @@ export class ReceiverStore {
     }
 
     this.expireIfNeeded(attempt);
-    this.purgeAttemptPayload(attempt);
-    if (attempt.status === 'pending' || attempt.status === 'submitted') {
-      attempt.status = 'cancelled';
-    } else if (attempt.status === 'expired') {
-      throw new ReceiverError(
-        'ATTEMPT_EXPIRED',
-        410,
-        'Attempt already expired and its data was discarded.',
-      );
+
+    if (attempt.status === 'cancelled') {
+      this.purgeAttemptPayload(attempt);
+      return {
+        attemptRef: attempt.attemptRef,
+        status: 'cancelled',
+        replayed: true,
+        purged: true,
+        outboundDeliverySent: false,
+      };
     }
 
-    return {
-      attemptRef: attempt.attemptRef,
-      status: 'cancelled',
-      purged: true,
-      outboundDeliverySent: false,
-    };
+    if (attempt.status === 'pending' || attempt.status === 'submitted') {
+      this.purgeAttemptPayload(attempt);
+      attempt.status = 'cancelled';
+      return {
+        attemptRef: attempt.attemptRef,
+        status: 'cancelled',
+        replayed: false,
+        purged: true,
+        outboundDeliverySent: false,
+      };
+    }
+
+    const inactive = this.inactiveStatusResponse(attempt.status);
+    throw new ReceiverError(inactive.code, inactive.statusCode, inactive.message);
   }
 
   public supersedeAttempt(attemptRef: string): AttemptLifecycleResult {
@@ -844,16 +977,31 @@ export class ReceiverStore {
     }
 
     this.expireIfNeeded(attempt);
-    this.purgeAttemptPayload(attempt);
-    if (attempt.status === 'pending' || attempt.status === 'submitted') {
-      attempt.status = 'superseded';
+
+    if (attempt.status === 'superseded') {
+      this.purgeAttemptPayload(attempt);
+      return {
+        attemptRef: attempt.attemptRef,
+        status: 'superseded',
+        replayed: true,
+        purged: true,
+        outboundDeliverySent: false,
+      };
     }
 
-    return {
-      attemptRef: attempt.attemptRef,
-      status: 'superseded',
-      purged: true,
-      outboundDeliverySent: false,
-    };
+    if (attempt.status === 'pending' || attempt.status === 'submitted') {
+      this.purgeAttemptPayload(attempt);
+      attempt.status = 'superseded';
+      return {
+        attemptRef: attempt.attemptRef,
+        status: 'superseded',
+        replayed: false,
+        purged: true,
+        outboundDeliverySent: false,
+      };
+    }
+
+    const inactive = this.inactiveStatusResponse(attempt.status);
+    throw new ReceiverError(inactive.code, inactive.statusCode, inactive.message);
   }
 }

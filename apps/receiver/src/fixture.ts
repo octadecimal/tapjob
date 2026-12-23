@@ -88,10 +88,15 @@ export const SYNTHETIC_RESUME_PDF_BYTES: Buffer = createSyntheticPdfBytes();
 export const SYNTHETIC_RESUME_SHA256: string = sha256Hex(SYNTHETIC_RESUME_PDF_BYTES);
 export const SYNTHETIC_RESUME_BYTE_LENGTH: number = SYNTHETIC_RESUME_PDF_BYTES.byteLength;
 
-export function createBaselinePosting(nowIso: string): ControlledPosting {
+export function createBaselinePosting(
+  nowIso: string,
+  postingRevision = 1,
+  postingVersion = DEFAULT_POSTING_VERSION,
+): ControlledPosting {
   return {
     postingId: DEFAULT_POSTING_ID,
-    postingVersion: DEFAULT_POSTING_VERSION,
+    postingRevision,
+    postingVersion,
     state: 'open',
     title: 'Receiving Clerk',
     employer: 'Northgate Hardware',

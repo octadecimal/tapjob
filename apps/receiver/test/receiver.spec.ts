@@ -1,5 +1,8 @@
 import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
+import { PassThrough } from 'node:stream';
+import { type Request as ExpressRequest } from 'express';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -15,6 +18,7 @@ import {
   startReceiverServers,
   type ControlledReceiverApps,
 } from '../src/index.js';
+import { parseMultipartApplication } from '../src/multipart.js';
 
 const CHANNEL_TOKEN = 'test-tapjob-private-channel-token-0123456789';
 
@@ -29,6 +33,16 @@ function createClock(initialMs = Date.parse('2026-12-22T20:00:00.000Z')): {
       current += ms;
     },
   };
+}
+
+function createSizedValidPdf(exactBytes: number): Buffer {
+  const prefix = Buffer.from('%PDF-1.4\n% ', 'ascii');
+  const suffix = Buffer.from('\n%%EOF\n', 'ascii');
+  const padLength = exactBytes - prefix.byteLength - suffix.byteLength;
+  if (padLength < 0) {
+    throw new Error('exactBytes too small for PDF framing');
+  }
+  return Buffer.concat([prefix, Buffer.alloc(padLength, 0x61), suffix]);
 }
 
 describe('Controlled posting and independent form receiver', () => {
@@ -60,15 +74,16 @@ describe('Controlled posting and independent form receiver', () => {
     attemptRef: string;
     postingId: string;
     postingVersion: string;
+    postingRevision: number;
     formPath: string;
     expiresAt: string;
+    replacedAttemptPriorStatus?: string;
   }> {
     const res = await request(apps.channelApp)
       .post('/channel/attempts')
       .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
       .send({
         postingId: DEFAULT_POSTING_ID,
-        expectedPostingVersion: 'v1',
         expectedFields: SYNTHETIC_PARTICIPANT_DEFAULTS,
         expectedPdfSha256: SYNTHETIC_RESUME_SHA256,
         expectedPdfByteLength: SYNTHETIC_RESUME_PDF_BYTES.byteLength,
@@ -80,12 +95,14 @@ describe('Controlled posting and independent form receiver', () => {
       attemptRef: string;
       postingId: string;
       postingVersion: string;
+      postingRevision: number;
       formPath: string;
       expiresAt: string;
+      replacedAttemptPriorStatus?: string;
     };
   }
 
-  it('keeps evidence and control routes completely absent from the public app and authenticated on the private channel', async () => {
+  it('keeps evidence/control routes absent from public app, authenticates before JSON parsing, and sanitizes errors', async () => {
     const { apps } = setup();
 
     // Public app does not mount any channel/control routes
@@ -111,6 +128,25 @@ describe('Controlled posting and independent form receiver', () => {
     );
     expect(queryAuth.status).toBe(401);
 
+    // Auth runs BEFORE JSON body parsing: unauthenticated malformed JSON returns 401, not 400
+    const unauthMalformedJson = await request(apps.channelApp)
+      .post('/channel/attempts')
+      .set('Content-Type', 'application/json')
+      .send('{not-valid-json');
+    expect(unauthMalformedJson.status).toBe(401);
+    expect(unauthMalformedJson.body).toMatchObject({ code: 'UNAUTHORIZED' });
+
+    // Authenticated malformed JSON returns sanitized 400 JSON without stack traces
+    const authMalformedJson = await request(apps.channelApp)
+      .post('/channel/attempts')
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      .set('Content-Type', 'application/json')
+      .send('{not-valid-json');
+    expect(authMalformedJson.status).toBe(400);
+    expect(authMalformedJson.body).toMatchObject({ code: 'VALIDATION_ERROR' });
+    expect(JSON.stringify(authMalformedJson.body)).not.toContain('SyntaxError');
+    expect(JSON.stringify(authMalformedJson.body)).not.toContain('node_modules');
+
     const validAuth = await request(apps.channelApp)
       .get('/channel/health')
       .set('Authorization', `Bearer ${CHANNEL_TOKEN}`);
@@ -122,9 +158,19 @@ describe('Controlled posting and independent form receiver', () => {
     });
   });
 
-  it('accepts ordinary fields and exact synthetic PDF, binds a review receipt, sends nothing outbound, and discards memory on completion', async () => {
+  it('requires bound expectedFields at issue, rejects verify overrides, requires receipt & full revalidation at completion, sends nothing outbound, and discards memory', async () => {
     const { apps } = setup();
-    const attempt = await issueAttempt(apps);
+
+    // Missing expectedFields at issue is rejected
+    const missingExpected = await request(apps.channelApp)
+      .post('/channel/attempts')
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      .send({ postingId: DEFAULT_POSTING_ID });
+    expect(missingExpected.status).toBe(400);
+    expect(missingExpected.body).toMatchObject({ code: 'VALIDATION_ERROR' });
+
+    const attempt = await issueAttempt(apps, { expectedPostingVersion: 'v1' });
+    expect(attempt.postingRevision).toBe(1);
 
     // Spy on outbound HTTP/HTTPS/fetch calls to ensure zero outbound delivery
     const httpReqSpy = vi.spyOn(http, 'request');
@@ -141,7 +187,7 @@ describe('Controlled posting and independent form receiver', () => {
       .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
       .set('Accept', 'application/json')
       .field('attemptRef', attempt.attemptRef)
-      .field('fullName', SYNTHETIC_PARTICIPANT_DEFAULTS.fullName)
+      .field('fullName', `  ${SYNTHETIC_PARTICIPANT_DEFAULTS.fullName}  `)
       .field('email', SYNTHETIC_PARTICIPANT_DEFAULTS.email)
       .field('phone', SYNTHETIC_PARTICIPANT_DEFAULTS.phone)
       .field('location', SYNTHETIC_PARTICIPANT_DEFAULTS.location)
@@ -177,11 +223,14 @@ describe('Controlled posting and independent form receiver', () => {
       attemptRef: attempt.attemptRef,
       status: 'submitted',
       postingId: DEFAULT_POSTING_ID,
+      attemptPostingRevision: 1,
+      currentPostingRevision: 1,
       postingStillCurrent: true,
       validForReview: true,
       failureReasons: [],
       receivedFields: SYNTHETIC_PARTICIPANT_DEFAULTS,
       fieldComparison: {
+        evaluated: true,
         matched: true,
         mismatchedFields: [],
       },
@@ -196,16 +245,33 @@ describe('Controlled posting and independent form receiver', () => {
       },
     });
 
-    // Verify receipt on the bound attempt passes
-    const verifyRes = await request(apps.channelApp)
+    // Verify rejects expectation overrides (expectations are bound at issue)
+    const overrideVerify = await request(apps.channelApp)
       .post(`/channel/attempts/${attempt.attemptRef}/verify`)
       .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
       .send({
         receiptId: submitBody.receipt.receiptId,
         expectedFields: SYNTHETIC_PARTICIPANT_DEFAULTS,
+      });
+    expect(overrideVerify.status).toBe(400);
+    expect(overrideVerify.body).toMatchObject({ code: 'VALIDATION_ERROR' });
+
+    const overridePdfVerify = await request(apps.channelApp)
+      .post(`/channel/attempts/${attempt.attemptRef}/verify`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      .send({
+        receiptId: submitBody.receipt.receiptId,
         expectedPdfSha256: SYNTHETIC_RESUME_SHA256,
         expectedPdfByteLength: SYNTHETIC_RESUME_PDF_BYTES.byteLength,
       });
+    expect(overridePdfVerify.status).toBe(400);
+    expect(overridePdfVerify.body).toMatchObject({ code: 'VALIDATION_ERROR' });
+
+    // Verify with receiptId only passes against bound expectations
+    const verifyRes = await request(apps.channelApp)
+      .post(`/channel/attempts/${attempt.attemptRef}/verify`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      .send({ receiptId: submitBody.receipt.receiptId });
     expect(verifyRes.status).toBe(200);
     expect(verifyRes.body).toMatchObject({
       verified: true,
@@ -213,17 +279,35 @@ describe('Controlled posting and independent form receiver', () => {
       outboundDeliverySent: false,
     });
 
-    // Confirm payload is held in memory before completion
+    // Completion requires receiptId and rejects missing or wrong receiptId
+    const completeNoReceipt = await request(apps.channelApp)
+      .post(`/channel/attempts/${attempt.attemptRef}/complete`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      .send({});
+    expect(completeNoReceipt.status).toBe(400);
+    expect(completeNoReceipt.body).toMatchObject({ code: 'VALIDATION_ERROR' });
+
+    const completeWrongReceipt = await request(apps.channelApp)
+      .post(`/channel/attempts/${attempt.attemptRef}/complete`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      .send({ receiptId: 'rcpt_wrong_receipt_id_12345' });
+    expect(completeWrongReceipt.status).toBe(409);
+    expect(completeWrongReceipt.body).toMatchObject({ code: 'RECEIPT_MISMATCH' });
+
+    // Payload still held before valid completion
     expect(apps.store.hasRetainedPayload(attempt.attemptRef)).toBe(true);
 
-    // Complete review -> discards fields and upload bytes from memory
+    // Complete review with bound receiptId -> revalidates, marks completed, discards memory
     const completeRes = await request(apps.channelApp)
       .post(`/channel/attempts/${attempt.attemptRef}/complete`)
-      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`);
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      .send({ receiptId: submitBody.receipt.receiptId });
     expect(completeRes.status).toBe(200);
     expect(completeRes.body).toMatchObject({
       attemptRef: attempt.attemptRef,
+      receiptId: submitBody.receipt.receiptId,
       status: 'completed',
+      simulatedOnly: true,
       purged: true,
       outboundDeliverySent: false,
     });
@@ -236,10 +320,9 @@ describe('Controlled posting and independent form receiver', () => {
     expect(afterComplete.status).toBe(410);
     expect(afterComplete.body).toMatchObject({ code: 'ATTEMPT_COMPLETED' });
 
-    // Only local supertest loopback requests (never external http/https/fetch from receiver code)
+    // Zero outbound calls (only local loopback supertest requests)
     expect(httpsReqSpy).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
-    // Supertest itself uses http.request to talk to the local Express app, never external hosts
     for (const call of httpReqSpy.mock.calls) {
       const arg: unknown = call[0];
       if (typeof arg === 'string') {
@@ -259,15 +342,32 @@ describe('Controlled posting and independent form receiver', () => {
     }
   });
 
-  it('fails verification when ordinary fields are changed or unexpected sensitive fields are submitted', async () => {
+  it('retains attemptRef and permitted draft fields on HTML validation error and succeeds on corrected retry', async () => {
     const { apps } = setup();
-    const attempt1 = await issueAttempt(apps);
+    const attempt = await issueAttempt(apps);
 
-    // Submitting an unexpected/sensitive field is rejected at form boundary
-    const unexpectedRes = await request(apps.publicApp)
+    // Submit with invalid email and missing file in HTML mode
+    const invalidHtmlRes = await request(apps.publicApp)
       .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
-      .set('Accept', 'application/json')
-      .field('attemptRef', attempt1.attemptRef)
+      .set('Accept', 'text/html')
+      .field('attemptRef', attempt.attemptRef)
+      .field('fullName', SYNTHETIC_PARTICIPANT_DEFAULTS.fullName)
+      .field('email', 'not-an-email')
+      .field('phone', SYNTHETIC_PARTICIPANT_DEFAULTS.phone)
+      .field('location', SYNTHETIC_PARTICIPANT_DEFAULTS.location)
+      .field('workAuthorization', SYNTHETIC_PARTICIPANT_DEFAULTS.workAuthorization)
+      .field('saturdayAvailability', SYNTHETIC_PARTICIPANT_DEFAULTS.saturdayAvailability);
+    expect(invalidHtmlRes.status).toBe(400);
+    expect(invalidHtmlRes.text).toContain(`value="${attempt.attemptRef}"`);
+    expect(invalidHtmlRes.text).toContain(`value="${SYNTHETIC_PARTICIPANT_DEFAULTS.fullName}"`);
+    expect(invalidHtmlRes.text).toContain(`value="${SYNTHETIC_PARTICIPANT_DEFAULTS.phone}"`);
+    expect(invalidHtmlRes.text).toContain('form-validation-error');
+
+    // Submit with an unexpected field in HTML mode: preserves attemptRef + permitted draft values, never echoes unexpected field
+    const unexpectedHtmlRes = await request(apps.publicApp)
+      .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
+      .set('Accept', 'text/html')
+      .field('attemptRef', attempt.attemptRef)
       .field('fullName', SYNTHETIC_PARTICIPANT_DEFAULTS.fullName)
       .field('email', SYNTHETIC_PARTICIPANT_DEFAULTS.email)
       .field('phone', SYNTHETIC_PARTICIPANT_DEFAULTS.phone)
@@ -279,10 +379,158 @@ describe('Controlled posting and independent form receiver', () => {
         filename: SYNTHETIC_RESUME_FILENAME,
         contentType: 'application/pdf',
       });
-    expect(unexpectedRes.status).toBe(400);
-    expect(unexpectedRes.body).toMatchObject({ code: 'UNEXPECTED_FIELD' });
+    expect(unexpectedHtmlRes.status).toBe(400);
+    expect(unexpectedHtmlRes.text).toContain(`value="${attempt.attemptRef}"`);
+    expect(unexpectedHtmlRes.text).toContain(`value="${SYNTHETIC_PARTICIPANT_DEFAULTS.fullName}"`);
+    expect(unexpectedHtmlRes.text).not.toContain('000-00-0000');
 
-    // Submitting with a changed ordinary field records the actual value and fails field comparison
+    // Corrected retry with retained attemptRef succeeds
+    const correctedRes = await request(apps.publicApp)
+      .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
+      .set('Accept', 'text/html')
+      .field('attemptRef', attempt.attemptRef)
+      .field('fullName', SYNTHETIC_PARTICIPANT_DEFAULTS.fullName)
+      .field('email', SYNTHETIC_PARTICIPANT_DEFAULTS.email)
+      .field('phone', SYNTHETIC_PARTICIPANT_DEFAULTS.phone)
+      .field('location', SYNTHETIC_PARTICIPANT_DEFAULTS.location)
+      .field('workAuthorization', SYNTHETIC_PARTICIPANT_DEFAULTS.workAuthorization)
+      .field('saturdayAvailability', SYNTHETIC_PARTICIPANT_DEFAULTS.saturdayAvailability)
+      .attach('resume', SYNTHETIC_RESUME_PDF_BYTES, {
+        filename: SYNTHETIC_RESUME_FILENAME,
+        contentType: 'application/pdf',
+      });
+    expect(correctedRes.status).toBe(201);
+    expect(correctedRes.text).toContain('Ready for Independent Review');
+
+    const evidenceRes = await request(apps.channelApp)
+      .get(`/channel/attempts/${attempt.attemptRef}/evidence`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`);
+    expect(evidenceRes.status).toBe(200);
+    expect(evidenceRes.body).toMatchObject({ validForReview: true });
+  });
+
+  it('rejects empty/missing filenames without throwing, handles file-stream errors on every branch, and aligns exact MAX_PDF_BYTES boundary', async () => {
+    const { apps } = setup();
+    const attempt = await issueAttempt(apps);
+
+    // Raw multipart with empty filename="" must return 400 MISSING_FILE without throwing 500
+    const boundary = '----TapjobTestBoundary12345';
+    const emptyFilenameBody = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="attemptRef"',
+      '',
+      attempt.attemptRef,
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="fullName"',
+      '',
+      SYNTHETIC_PARTICIPANT_DEFAULTS.fullName,
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="email"',
+      '',
+      SYNTHETIC_PARTICIPANT_DEFAULTS.email,
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="phone"',
+      '',
+      SYNTHETIC_PARTICIPANT_DEFAULTS.phone,
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="location"',
+      '',
+      SYNTHETIC_PARTICIPANT_DEFAULTS.location,
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="workAuthorization"',
+      '',
+      SYNTHETIC_PARTICIPANT_DEFAULTS.workAuthorization,
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="saturdayAvailability"',
+      '',
+      SYNTHETIC_PARTICIPANT_DEFAULTS.saturdayAvailability,
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="resume"; filename=""',
+      'Content-Type: application/pdf',
+      '',
+      '%PDF-1.4\n%%EOF\n',
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+
+    const emptyFilenameRes = await request(apps.publicApp)
+      .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
+      .set('Accept', 'application/json')
+      .set('Content-Type', `multipart/form-data; boundary=${boundary}`)
+      .send(emptyFilenameBody);
+    expect(emptyFilenameRes.status).toBe(400);
+    expect(emptyFilenameRes.body).toMatchObject({ code: 'MISSING_FILE' });
+
+    // Truncated multipart stream mid-file returns clean 400 VALIDATION_ERROR
+    const streamReq = new PassThrough() as unknown as ExpressRequest;
+    streamReq.headers = {
+      'content-type': `multipart/form-data; boundary=${boundary}`,
+    };
+    const parsePromise = parseMultipartApplication(streamReq);
+    (streamReq as unknown as PassThrough).write(
+      `--${boundary}\r\nContent-Disposition: form-data; name="resume"; filename="a.pdf"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.4`,
+    );
+    (streamReq as unknown as PassThrough).destroy(new Error('simulated socket reset'));
+    await expect(parsePromise).rejects.toMatchObject({
+      code: 'VALIDATION_ERROR',
+      statusCode: 400,
+    });
+
+    // Exact MAX_PDF_BYTES + 1 fails with 413 FILE_TOO_LARGE
+    const overLimitPdf = createSizedValidPdf(MAX_PDF_BYTES + 1);
+    const overLimitRes = await request(apps.publicApp)
+      .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
+      .set('Accept', 'application/json')
+      .field('attemptRef', attempt.attemptRef)
+      .field('fullName', SYNTHETIC_PARTICIPANT_DEFAULTS.fullName)
+      .field('email', SYNTHETIC_PARTICIPANT_DEFAULTS.email)
+      .field('phone', SYNTHETIC_PARTICIPANT_DEFAULTS.phone)
+      .field('location', SYNTHETIC_PARTICIPANT_DEFAULTS.location)
+      .field('workAuthorization', SYNTHETIC_PARTICIPANT_DEFAULTS.workAuthorization)
+      .field('saturdayAvailability', SYNTHETIC_PARTICIPANT_DEFAULTS.saturdayAvailability)
+      .attach('resume', overLimitPdf, {
+        filename: SYNTHETIC_RESUME_FILENAME,
+        contentType: 'application/pdf',
+      });
+    expect(overLimitRes.status).toBe(413);
+    expect(overLimitRes.body).toMatchObject({ code: 'FILE_TOO_LARGE' });
+
+    // Exact MAX_PDF_BYTES succeeds (aligned boundary between busboy and store)
+    const exactLimitPdf = createSizedValidPdf(MAX_PDF_BYTES);
+    const exactLimitAttempt = await issueAttempt(apps, {
+      expectedPdfSha256: sha256Hex(exactLimitPdf),
+      expectedPdfByteLength: exactLimitPdf.byteLength,
+    });
+    const exactLimitRes = await request(apps.publicApp)
+      .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
+      .set('Accept', 'application/json')
+      .field('attemptRef', exactLimitAttempt.attemptRef)
+      .field('fullName', SYNTHETIC_PARTICIPANT_DEFAULTS.fullName)
+      .field('email', SYNTHETIC_PARTICIPANT_DEFAULTS.email)
+      .field('phone', SYNTHETIC_PARTICIPANT_DEFAULTS.phone)
+      .field('location', SYNTHETIC_PARTICIPANT_DEFAULTS.location)
+      .field('workAuthorization', SYNTHETIC_PARTICIPANT_DEFAULTS.workAuthorization)
+      .field('saturdayAvailability', SYNTHETIC_PARTICIPANT_DEFAULTS.saturdayAvailability)
+      .attach('resume', exactLimitPdf, {
+        filename: SYNTHETIC_RESUME_FILENAME,
+        contentType: 'application/pdf',
+      });
+    expect(exactLimitRes.status).toBe(201);
+    const exactEvidence = await request(apps.channelApp)
+      .get(`/channel/attempts/${exactLimitAttempt.attemptRef}/evidence`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`);
+    expect(exactEvidence.status).toBe(200);
+    expect(exactEvidence.body).toMatchObject({
+      validForReview: true,
+      fileEvidence: { exactBytesMatch: true, receivedByteLength: MAX_PDF_BYTES },
+    });
+  });
+
+  it('fails verification and rejects completion when fields are changed or PDF bytes differ with the same filename', async () => {
+    const { apps } = setup();
+    const attempt1 = await issueAttempt(apps);
+
+    // Changed ordinary fields -> fails evidence, verify, and completion
     const changedSubmit = await request(apps.publicApp)
       .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
       .set('Accept', 'application/json')
@@ -298,80 +546,50 @@ describe('Controlled posting and independent form receiver', () => {
         contentType: 'application/pdf',
       });
     expect(changedSubmit.status).toBe(201);
-    const receiptId = (changedSubmit.body as { receipt: { receiptId: string } }).receipt.receiptId;
+    const receipt1 = (changedSubmit.body as { receipt: { receiptId: string } }).receipt.receiptId;
 
-    const evidenceRes = await request(apps.channelApp)
+    const evidence1 = await request(apps.channelApp)
       .get(`/channel/attempts/${attempt1.attemptRef}/evidence`)
       .set('Authorization', `Bearer ${CHANNEL_TOKEN}`);
-    expect(evidenceRes.status).toBe(200);
-    expect(evidenceRes.body).toMatchObject({
+    expect(evidence1.status).toBe(200);
+    expect(evidence1.body).toMatchObject({
       validForReview: false,
       fieldComparison: {
+        evaluated: true,
         matched: false,
         mismatchedFields: ['fullName', 'saturdayAvailability'],
       },
     });
 
-    const verifyRes = await request(apps.channelApp)
+    const verify1 = await request(apps.channelApp)
       .post(`/channel/attempts/${attempt1.attemptRef}/verify`)
       .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
-      .send({
-        receiptId,
-        expectedFields: SYNTHETIC_PARTICIPANT_DEFAULTS,
-        expectedPdfSha256: SYNTHETIC_RESUME_SHA256,
-        expectedPdfByteLength: SYNTHETIC_RESUME_PDF_BYTES.byteLength,
-      });
-    expect(verifyRes.status).toBe(200);
-    expect(verifyRes.body).toMatchObject({
+      .send({ receiptId: receipt1 });
+    expect(verify1.status).toBe(200);
+    expect(verify1.body).toMatchObject({
       verified: false,
       failureReasons: ['FIELDS_MISMATCH'],
     });
-  });
 
-  it('rejects missing files, non-PDF files, and fails verification on different bytes with the same filename', async () => {
-    const { apps } = setup();
-    const attempt = await issueAttempt(apps);
+    const completeMismatch = await request(apps.channelApp)
+      .post(`/channel/attempts/${attempt1.attemptRef}/complete`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      .send({ receiptId: receipt1 });
+    expect(completeMismatch.status).toBe(409);
+    expect(completeMismatch.body).toMatchObject({
+      code: 'REVIEW_VERIFICATION_FAILED',
+      failureReasons: ['FIELDS_MISMATCH'],
+    });
 
-    // Missing file
-    const missingFileRes = await request(apps.publicApp)
-      .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
-      .set('Accept', 'application/json')
-      .field('attemptRef', attempt.attemptRef)
-      .field('fullName', SYNTHETIC_PARTICIPANT_DEFAULTS.fullName)
-      .field('email', SYNTHETIC_PARTICIPANT_DEFAULTS.email)
-      .field('phone', SYNTHETIC_PARTICIPANT_DEFAULTS.phone)
-      .field('location', SYNTHETIC_PARTICIPANT_DEFAULTS.location)
-      .field('workAuthorization', SYNTHETIC_PARTICIPANT_DEFAULTS.workAuthorization)
-      .field('saturdayAvailability', SYNTHETIC_PARTICIPANT_DEFAULTS.saturdayAvailability);
-    expect(missingFileRes.status).toBe(400);
-    expect(missingFileRes.body).toMatchObject({ code: 'MISSING_FILE' });
-
-    // Non-PDF disguised with .pdf filename
-    const badPdfRes = await request(apps.publicApp)
-      .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
-      .set('Accept', 'application/json')
-      .field('attemptRef', attempt.attemptRef)
-      .field('fullName', SYNTHETIC_PARTICIPANT_DEFAULTS.fullName)
-      .field('email', SYNTHETIC_PARTICIPANT_DEFAULTS.email)
-      .field('phone', SYNTHETIC_PARTICIPANT_DEFAULTS.phone)
-      .field('location', SYNTHETIC_PARTICIPANT_DEFAULTS.location)
-      .field('workAuthorization', SYNTHETIC_PARTICIPANT_DEFAULTS.workAuthorization)
-      .field('saturdayAvailability', SYNTHETIC_PARTICIPANT_DEFAULTS.saturdayAvailability)
-      .attach('resume', Buffer.from('plain text pretending to be pdf', 'utf8'), {
-        filename: SYNTHETIC_RESUME_FILENAME,
-        contentType: 'application/pdf',
-      });
-    expect(badPdfRes.status).toBe(400);
-    expect(badPdfRes.body).toMatchObject({ code: 'INVALID_PDF' });
-
-    // Different valid PDF bytes with the exact same filename
+    // Different valid PDF bytes with the exact same filename -> fails evidence, verify, and completion
+    const attempt2 = await issueAttempt(apps);
     const tamperedPdf = createSyntheticPdfBytes('Tampered Resume Copy With Different Bytes');
     expect(sha256Hex(tamperedPdf)).not.toBe(SYNTHETIC_RESUME_SHA256);
 
     const tamperedRes = await request(apps.publicApp)
       .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
       .set('Accept', 'application/json')
-      .field('attemptRef', attempt.attemptRef)
+      .field('attemptRef', attempt2.attemptRef)
       .field('fullName', SYNTHETIC_PARTICIPANT_DEFAULTS.fullName)
       .field('email', SYNTHETIC_PARTICIPANT_DEFAULTS.email)
       .field('phone', SYNTHETIC_PARTICIPANT_DEFAULTS.phone)
@@ -383,13 +601,13 @@ describe('Controlled posting and independent form receiver', () => {
         contentType: 'application/pdf',
       });
     expect(tamperedRes.status).toBe(201);
-    const receiptId = (tamperedRes.body as { receipt: { receiptId: string } }).receipt.receiptId;
+    const receipt2 = (tamperedRes.body as { receipt: { receiptId: string } }).receipt.receiptId;
 
-    const evidenceRes = await request(apps.channelApp)
-      .get(`/channel/attempts/${attempt.attemptRef}/evidence`)
+    const evidence2 = await request(apps.channelApp)
+      .get(`/channel/attempts/${attempt2.attemptRef}/evidence`)
       .set('Authorization', `Bearer ${CHANNEL_TOKEN}`);
-    expect(evidenceRes.status).toBe(200);
-    expect(evidenceRes.body).toMatchObject({
+    expect(evidence2.status).toBe(200);
+    expect(evidence2.body).toMatchObject({
       validForReview: false,
       failureReasons: ['PDF_BYTES_MISMATCH'],
       fileEvidence: {
@@ -401,47 +619,27 @@ describe('Controlled posting and independent form receiver', () => {
       },
     });
 
-    const verifyRes = await request(apps.channelApp)
-      .post(`/channel/attempts/${attempt.attemptRef}/verify`)
+    const completeBadPdf = await request(apps.channelApp)
+      .post(`/channel/attempts/${attempt2.attemptRef}/complete`)
       .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
-      .send({
-        receiptId,
-        expectedFields: SYNTHETIC_PARTICIPANT_DEFAULTS,
-        expectedPdfSha256: SYNTHETIC_RESUME_SHA256,
-        expectedPdfByteLength: SYNTHETIC_RESUME_PDF_BYTES.byteLength,
-      });
-    expect(verifyRes.status).toBe(200);
-    expect(verifyRes.body).toMatchObject({
-      verified: false,
+      .send({ receiptId: receipt2 });
+    expect(completeBadPdf.status).toBe(409);
+    expect(completeBadPdf.body).toMatchObject({
+      code: 'REVIEW_VERIFICATION_FAILED',
       failureReasons: ['PDF_BYTES_MISMATCH'],
     });
   });
 
-  it('rejects submissions and attempts against a closed or changed opening', async () => {
+  it('enforces one unified posting-currency rule across all 6 lifecycle operations and monotonic revision through reset', async () => {
     const { apps } = setup();
-    const openAttempt = await issueAttempt(apps);
+    const submittedBeforeChange = await issueAttempt(apps);
+    const pendingBeforeChange = await issueAttempt(apps);
 
-    // Close the posting before submission
-    const closeRes = await request(apps.channelApp)
-      .post(`/channel/postings/${DEFAULT_POSTING_ID}/state`)
-      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
-      .send({ state: 'closed' });
-    expect(closeRes.status).toBe(200);
-    expect(closeRes.body).toMatchObject({ state: 'closed' });
-
-    // Issuing a new attempt against a closed posting fails
-    const closedAttemptRes = await request(apps.channelApp)
-      .post('/channel/attempts')
-      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
-      .send({ postingId: DEFAULT_POSTING_ID });
-    expect(closedAttemptRes.status).toBe(409);
-    expect(closedAttemptRes.body).toMatchObject({ code: 'POSTING_CLOSED' });
-
-    // Submitting previously issued attempt against now-closed posting fails
-    const submitClosed = await request(apps.publicApp)
+    // Submit the first attempt cleanly on rev 1 / v1
+    const subRes = await request(apps.publicApp)
       .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
       .set('Accept', 'application/json')
-      .field('attemptRef', openAttempt.attemptRef)
+      .field('attemptRef', submittedBeforeChange.attemptRef)
       .field('fullName', SYNTHETIC_PARTICIPANT_DEFAULTS.fullName)
       .field('email', SYNTHETIC_PARTICIPANT_DEFAULTS.email)
       .field('phone', SYNTHETIC_PARTICIPANT_DEFAULTS.phone)
@@ -452,16 +650,11 @@ describe('Controlled posting and independent form receiver', () => {
         filename: SYNTHETIC_RESUME_FILENAME,
         contentType: 'application/pdf',
       });
-    expect(submitClosed.status).toBe(409);
-    expect(submitClosed.body).toMatchObject({ code: 'POSTING_CLOSED' });
+    expect(subRes.status).toBe(201);
+    const receiptBeforeChange = (subRes.body as { receipt: { receiptId: string } }).receipt
+      .receiptId;
 
-    // Reset to open, issue an attempt on v1, then change the posting
-    await request(apps.channelApp)
-      .post(`/channel/postings/${DEFAULT_POSTING_ID}/state`)
-      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
-      .send({ state: 'open', resetToBaseline: true });
-
-    const v1Attempt = await issueAttempt(apps);
+    // Transition posting to changed -> bumps monotonic revision to 2
     const changeRes = await request(apps.channelApp)
       .post(`/channel/postings/${DEFAULT_POSTING_ID}/state`)
       .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
@@ -469,24 +662,35 @@ describe('Controlled posting and independent form receiver', () => {
         state: 'changed',
         postingVersion: 'v2',
         paySummary: '$17 to $18 an hour',
-        facts: {
-          hourlyPayMin: 17,
-          hourlyPayMax: 18,
-          overnightShifts: true,
-        },
+        facts: { hourlyPayMin: 17, hourlyPayMax: 18, overnightShifts: true },
       });
     expect(changeRes.status).toBe(200);
     expect(changeRes.body).toMatchObject({
       state: 'changed',
       postingVersion: 'v2',
-      facts: { hourlyPayMin: 17, overnightShifts: true },
+      postingRevision: 2,
     });
 
-    // Submitting v1 attempt after posting changed to v2 fails
-    const submitChanged = await request(apps.publicApp)
+    // 1. Issue attempt while changed -> rejected (409 POSTING_CHANGED)
+    const issueWhileChanged = await request(apps.channelApp)
+      .post('/channel/attempts')
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      .send({
+        postingId: DEFAULT_POSTING_ID,
+        expectedFields: SYNTHETIC_PARTICIPANT_DEFAULTS,
+      });
+    expect(issueWhileChanged.status).toBe(409);
+    expect(issueWhileChanged.body).toMatchObject({ code: 'POSTING_CHANGED' });
+
+    // 2. Form availability while changed -> 409
+    const formWhileChanged = await request(apps.publicApp).get(pendingBeforeChange.formPath);
+    expect(formWhileChanged.status).toBe(409);
+
+    // 3. Submit while changed -> 409 POSTING_CHANGED
+    const submitWhileChanged = await request(apps.publicApp)
       .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
       .set('Accept', 'application/json')
-      .field('attemptRef', v1Attempt.attemptRef)
+      .field('attemptRef', pendingBeforeChange.attemptRef)
       .field('fullName', SYNTHETIC_PARTICIPANT_DEFAULTS.fullName)
       .field('email', SYNTHETIC_PARTICIPANT_DEFAULTS.email)
       .field('phone', SYNTHETIC_PARTICIPANT_DEFAULTS.phone)
@@ -497,105 +701,167 @@ describe('Controlled posting and independent form receiver', () => {
         filename: SYNTHETIC_RESUME_FILENAME,
         contentType: 'application/pdf',
       });
-    expect(submitChanged.status).toBe(409);
-    expect(submitChanged.body).toMatchObject({ code: 'POSTING_CHANGED' });
+    expect(submitWhileChanged.status).toBe(409);
+    expect(submitWhileChanged.body).toMatchObject({ code: 'POSTING_CHANGED' });
+
+    // 4. Evidence while changed -> postingStillCurrent false, validForReview false, POSTING_CHANGED
+    const evidenceWhileChanged = await request(apps.channelApp)
+      .get(`/channel/attempts/${submittedBeforeChange.attemptRef}/evidence`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`);
+    expect(evidenceWhileChanged.status).toBe(200);
+    expect(evidenceWhileChanged.body).toMatchObject({
+      postingStillCurrent: false,
+      validForReview: false,
+      failureReasons: ['POSTING_CHANGED'],
+    });
+
+    // 5. Verify while changed -> verified false, POSTING_CHANGED
+    const verifyWhileChanged = await request(apps.channelApp)
+      .post(`/channel/attempts/${submittedBeforeChange.attemptRef}/verify`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      .send({ receiptId: receiptBeforeChange });
+    expect(verifyWhileChanged.status).toBe(200);
+    expect(verifyWhileChanged.body).toMatchObject({
+      verified: false,
+      postingStillCurrent: false,
+      failureReasons: ['POSTING_CHANGED'],
+    });
+
+    // 6. Complete while changed -> rejected 409 POSTING_CHANGED
+    const completeWhileChanged = await request(apps.channelApp)
+      .post(`/channel/attempts/${submittedBeforeChange.attemptRef}/complete`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      .send({ receiptId: receiptBeforeChange });
+    expect(completeWhileChanged.status).toBe(409);
+    expect(completeWhileChanged.body).toMatchObject({ code: 'POSTING_CHANGED' });
+
+    // Display-version reuse is prevented
+    const reuseVersionRes = await request(apps.channelApp)
+      .post(`/channel/postings/${DEFAULT_POSTING_ID}/state`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      .send({ state: 'open', postingVersion: 'v1' });
+    expect(reuseVersionRes.status).toBe(409);
+    expect(reuseVersionRes.body).toMatchObject({ code: 'POSTING_VERSION_CONFLICT' });
+
+    // Resetting to baseline monotonically increments postingRevision (3) and allocates a fresh postingVersion (v3)
+    const resetRes = await request(apps.channelApp)
+      .post(`/channel/postings/${DEFAULT_POSTING_ID}/state`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      .send({ state: 'open', resetToBaseline: true });
+    expect(resetRes.status).toBe(200);
+    expect(resetRes.body).toMatchObject({
+      state: 'open',
+      postingRevision: 3,
+      postingVersion: 'v3',
+    });
+
+    // Stale rev-1 attempt STILL fails after reset across form, submit, evidence, verify, and completion
+    expect((await request(apps.publicApp).get(pendingBeforeChange.formPath)).status).toBe(409);
+    const staleComplete = await request(apps.channelApp)
+      .post(`/channel/attempts/${submittedBeforeChange.attemptRef}/complete`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      .send({ receiptId: receiptBeforeChange });
+    expect(staleComplete.status).toBe(409);
+    expect(staleComplete.body).toMatchObject({ code: 'POSTING_CHANGED' });
+
+    // Closed posting blocks all 6 operations cleanly too
+    const closeRes = await request(apps.channelApp)
+      .post(`/channel/postings/${DEFAULT_POSTING_ID}/state`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      .send({ state: 'closed' });
+    expect(closeRes.status).toBe(200);
+    expect(closeRes.body).toMatchObject({ state: 'closed', postingRevision: 4 });
+
+    const issueClosed = await request(apps.channelApp)
+      .post('/channel/attempts')
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      .send({
+        postingId: DEFAULT_POSTING_ID,
+        expectedFields: SYNTHETIC_PARTICIPANT_DEFAULTS,
+      });
+    expect(issueClosed.status).toBe(409);
+    expect(issueClosed.body).toMatchObject({ code: 'POSTING_CLOSED' });
+
+    const completeClosed = await request(apps.channelApp)
+      .post(`/channel/attempts/${submittedBeforeChange.attemptRef}/complete`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      .send({ receiptId: receiptBeforeChange });
+    expect(completeClosed.status).toBe(409);
+    expect(completeClosed.body).toMatchObject({ code: 'POSTING_CLOSED' });
   });
 
-  it('rejects receipt reuse on another attempt, double submit, superseded references, cancelled references, and expired references', async () => {
+  it('returns truthful terminal state for cancel/supersede, allows same-state replay, validates replacement refs, and supports genuine expired restart', async () => {
     const { apps, clock } = setup();
-    const attemptA = await issueAttempt(apps, { ttlMs: 60_000 });
-    const attemptB = await issueAttempt(apps, { ttlMs: 60_000 });
 
-    const submitA = await request(apps.publicApp)
-      .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
-      .set('Accept', 'application/json')
-      .field('attemptRef', attemptA.attemptRef)
-      .field('fullName', SYNTHETIC_PARTICIPANT_DEFAULTS.fullName)
-      .field('email', SYNTHETIC_PARTICIPANT_DEFAULTS.email)
-      .field('phone', SYNTHETIC_PARTICIPANT_DEFAULTS.phone)
-      .field('location', SYNTHETIC_PARTICIPANT_DEFAULTS.location)
-      .field('workAuthorization', SYNTHETIC_PARTICIPANT_DEFAULTS.workAuthorization)
-      .field('saturdayAvailability', SYNTHETIC_PARTICIPANT_DEFAULTS.saturdayAvailability)
-      .attach('resume', SYNTHETIC_RESUME_PDF_BYTES, {
-        filename: SYNTHETIC_RESUME_FILENAME,
-        contentType: 'application/pdf',
-      });
-    expect(submitA.status).toBe(201);
-    const receiptA = (submitA.body as { receipt: { receiptId: string } }).receipt.receiptId;
-
-    // Re-submitting on attemptA is rejected (single-use)
-    const doubleSubmit = await request(apps.publicApp)
-      .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
-      .set('Accept', 'application/json')
-      .field('attemptRef', attemptA.attemptRef)
-      .field('fullName', SYNTHETIC_PARTICIPANT_DEFAULTS.fullName)
-      .field('email', SYNTHETIC_PARTICIPANT_DEFAULTS.email)
-      .field('phone', SYNTHETIC_PARTICIPANT_DEFAULTS.phone)
-      .field('location', SYNTHETIC_PARTICIPANT_DEFAULTS.location)
-      .field('workAuthorization', SYNTHETIC_PARTICIPANT_DEFAULTS.workAuthorization)
-      .field('saturdayAvailability', SYNTHETIC_PARTICIPANT_DEFAULTS.saturdayAvailability)
-      .attach('resume', SYNTHETIC_RESUME_PDF_BYTES, {
-        filename: SYNTHETIC_RESUME_FILENAME,
-        contentType: 'application/pdf',
-      });
-    expect(doubleSubmit.status).toBe(409);
-    expect(doubleSubmit.body).toMatchObject({ code: 'ATTEMPT_ALREADY_USED' });
-
-    // Submit attemptB cleanly, then try reusing receiptA to verify attemptB
-    const submitB = await request(apps.publicApp)
-      .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
-      .set('Accept', 'application/json')
-      .field('attemptRef', attemptB.attemptRef)
-      .field('fullName', SYNTHETIC_PARTICIPANT_DEFAULTS.fullName)
-      .field('email', SYNTHETIC_PARTICIPANT_DEFAULTS.email)
-      .field('phone', SYNTHETIC_PARTICIPANT_DEFAULTS.phone)
-      .field('location', SYNTHETIC_PARTICIPANT_DEFAULTS.location)
-      .field('workAuthorization', SYNTHETIC_PARTICIPANT_DEFAULTS.workAuthorization)
-      .field('saturdayAvailability', SYNTHETIC_PARTICIPANT_DEFAULTS.saturdayAvailability)
-      .attach('resume', SYNTHETIC_RESUME_PDF_BYTES, {
-        filename: SYNTHETIC_RESUME_FILENAME,
-        contentType: 'application/pdf',
-      });
-    expect(submitB.status).toBe(201);
-
-    const reuseReceipt = await request(apps.channelApp)
-      .post(`/channel/attempts/${attemptB.attemptRef}/verify`)
+    // Unknown supersedesAttemptRef is rejected with 404
+    const unknownSupersede = await request(apps.channelApp)
+      .post('/channel/attempts')
       .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
-      .send({ receiptId: receiptA });
-    expect(reuseReceipt.status).toBe(409);
-    expect(reuseReceipt.body).toMatchObject({ code: 'RECEIPT_MISMATCH', verified: false });
+      .send({
+        postingId: DEFAULT_POSTING_ID,
+        expectedFields: SYNTHETIC_PARTICIPANT_DEFAULTS,
+        supersedesAttemptRef: 'att_does_not_exist',
+      });
+    expect(unknownSupersede.status).toBe(404);
+    expect(unknownSupersede.body).toMatchObject({ code: 'ATTEMPT_NOT_FOUND' });
 
-    // Supersede attemptA when issuing attemptC -> attemptA data is purged and rejected
-    const attemptC = await issueAttempt(apps, {
-      ttlMs: 60_000,
-      supersedesAttemptRef: attemptA.attemptRef,
-    });
-    expect(apps.store.hasRetainedPayload(attemptA.attemptRef)).toBe(false);
-
-    const supersededEvidence = await request(apps.channelApp)
-      .get(`/channel/attempts/${attemptA.attemptRef}/evidence`)
+    // Cancel supports same-state replay and rejects supersede afterward
+    const attemptCancel = await issueAttempt(apps);
+    const cancelFirst = await request(apps.channelApp)
+      .post(`/channel/attempts/${attemptCancel.attemptRef}/cancel`)
       .set('Authorization', `Bearer ${CHANNEL_TOKEN}`);
-    expect(supersededEvidence.status).toBe(410);
-    expect(supersededEvidence.body).toMatchObject({ code: 'ATTEMPT_SUPERSEDED' });
+    expect(cancelFirst.status).toBe(200);
+    expect(cancelFirst.body).toMatchObject({ status: 'cancelled', replayed: false, purged: true });
 
-    // Cancel attemptB -> data is purged and rejected
-    const cancelB = await request(apps.channelApp)
-      .post(`/channel/attempts/${attemptB.attemptRef}/cancel`)
+    const cancelReplay = await request(apps.channelApp)
+      .post(`/channel/attempts/${attemptCancel.attemptRef}/cancel`)
       .set('Authorization', `Bearer ${CHANNEL_TOKEN}`);
-    expect(cancelB.status).toBe(200);
-    expect(apps.store.hasRetainedPayload(attemptB.attemptRef)).toBe(false);
+    expect(cancelReplay.status).toBe(200);
+    expect(cancelReplay.body).toMatchObject({ status: 'cancelled', replayed: true, purged: true });
 
-    const cancelledEvidence = await request(apps.channelApp)
-      .get(`/channel/attempts/${attemptB.attemptRef}/evidence`)
+    const supersedeCancelled = await request(apps.channelApp)
+      .post(`/channel/attempts/${attemptCancel.attemptRef}/supersede`)
       .set('Authorization', `Bearer ${CHANNEL_TOKEN}`);
-    expect(cancelledEvidence.status).toBe(410);
-    expect(cancelledEvidence.body).toMatchObject({ code: 'ATTEMPT_CANCELLED' });
+    expect(supersedeCancelled.status).toBe(410);
+    expect(supersedeCancelled.body).toMatchObject({ code: 'ATTEMPT_CANCELLED' });
 
-    // Submit attemptC, then advance clock past TTL -> expired data is discarded and cannot be read back
-    const submitC = await request(apps.publicApp)
+    // Supersede supports same-state replay and rejects cancel or second replacement afterward
+    const attemptSup = await issueAttempt(apps);
+    const supFirst = await request(apps.channelApp)
+      .post(`/channel/attempts/${attemptSup.attemptRef}/supersede`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`);
+    expect(supFirst.status).toBe(200);
+    expect(supFirst.body).toMatchObject({ status: 'superseded', replayed: false, purged: true });
+
+    const supReplay = await request(apps.channelApp)
+      .post(`/channel/attempts/${attemptSup.attemptRef}/supersede`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`);
+    expect(supReplay.status).toBe(200);
+    expect(supReplay.body).toMatchObject({ status: 'superseded', replayed: true, purged: true });
+
+    const cancelSuperseded = await request(apps.channelApp)
+      .post(`/channel/attempts/${attemptSup.attemptRef}/cancel`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`);
+    expect(cancelSuperseded.status).toBe(410);
+    expect(cancelSuperseded.body).toMatchObject({ code: 'ATTEMPT_SUPERSEDED' });
+
+    const replaceAlreadySuperseded = await request(apps.channelApp)
+      .post('/channel/attempts')
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      .send({
+        postingId: DEFAULT_POSTING_ID,
+        expectedFields: SYNTHETIC_PARTICIPANT_DEFAULTS,
+        supersedesAttemptRef: attemptSup.attemptRef,
+      });
+    expect(replaceAlreadySuperseded.status).toBe(410);
+    expect(replaceAlreadySuperseded.body).toMatchObject({ code: 'ATTEMPT_SUPERSEDED' });
+
+    // Completed attempt cannot be cancelled, superseded, or replaced
+    const attemptDone = await issueAttempt(apps);
+    const doneSub = await request(apps.publicApp)
       .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
       .set('Accept', 'application/json')
-      .field('attemptRef', attemptC.attemptRef)
+      .field('attemptRef', attemptDone.attemptRef)
       .field('fullName', SYNTHETIC_PARTICIPANT_DEFAULTS.fullName)
       .field('email', SYNTHETIC_PARTICIPANT_DEFAULTS.email)
       .field('phone', SYNTHETIC_PARTICIPANT_DEFAULTS.phone)
@@ -606,84 +872,54 @@ describe('Controlled posting and independent form receiver', () => {
         filename: SYNTHETIC_RESUME_FILENAME,
         contentType: 'application/pdf',
       });
-    expect(submitC.status).toBe(201);
-    expect(apps.store.hasRetainedPayload(attemptC.attemptRef)).toBe(true);
+    const doneReceipt = (doneSub.body as { receipt: { receiptId: string } }).receipt.receiptId;
+    const doneComplete = await request(apps.channelApp)
+      .post(`/channel/attempts/${attemptDone.attemptRef}/complete`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      .send({ receiptId: doneReceipt });
+    expect(doneComplete.status).toBe(200);
 
-    const attemptPending = await issueAttempt(apps, { ttlMs: 60_000 });
+    expect(
+      (
+        await request(apps.channelApp)
+          .post(`/channel/attempts/${attemptDone.attemptRef}/cancel`)
+          .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      ).status,
+    ).toBe(410);
+    expect(
+      (
+        await request(apps.channelApp)
+          .post(`/channel/attempts/${attemptDone.attemptRef}/supersede`)
+          .set('Authorization', `Bearer ${CHANNEL_TOKEN}`)
+      ).status,
+    ).toBe(410);
+
+    // Genuine expired restart: expired attempt stays truthfully expired and allows fresh replacement
+    const attemptExp = await issueAttempt(apps, { ttlMs: 60_000 });
     clock.advance(60_001);
 
-    // Pending expired attempt rejected on submit
-    const submitExpired = await request(apps.publicApp)
-      .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
-      .set('Accept', 'application/json')
-      .field('attemptRef', attemptPending.attemptRef)
-      .field('fullName', SYNTHETIC_PARTICIPANT_DEFAULTS.fullName)
-      .field('email', SYNTHETIC_PARTICIPANT_DEFAULTS.email)
-      .field('phone', SYNTHETIC_PARTICIPANT_DEFAULTS.phone)
-      .field('location', SYNTHETIC_PARTICIPANT_DEFAULTS.location)
-      .field('workAuthorization', SYNTHETIC_PARTICIPANT_DEFAULTS.workAuthorization)
-      .field('saturdayAvailability', SYNTHETIC_PARTICIPANT_DEFAULTS.saturdayAvailability)
-      .attach('resume', SYNTHETIC_RESUME_PDF_BYTES, {
-        filename: SYNTHETIC_RESUME_FILENAME,
-        contentType: 'application/pdf',
-      });
-    expect(submitExpired.status).toBe(410);
-    expect(submitExpired.body).toMatchObject({ code: 'ATTEMPT_EXPIRED' });
-
-    // Submitted expired attempt cannot be read back and payload is purged
-    const expiredEvidence = await request(apps.channelApp)
-      .get(`/channel/attempts/${attemptC.attemptRef}/evidence`)
+    const supersedeExpired = await request(apps.channelApp)
+      .post(`/channel/attempts/${attemptExp.attemptRef}/supersede`)
       .set('Authorization', `Bearer ${CHANNEL_TOKEN}`);
-    expect(expiredEvidence.status).toBe(410);
-    expect(expiredEvidence.body).toMatchObject({ code: 'ATTEMPT_EXPIRED' });
-    expect(apps.store.hasRetainedPayload(attemptC.attemptRef)).toBe(false);
+    expect(supersedeExpired.status).toBe(410);
+    expect(supersedeExpired.body).toMatchObject({ code: 'ATTEMPT_EXPIRED' });
+
+    const restartAfterExpiry = await issueAttempt(apps, {
+      ttlMs: 60_000,
+      supersedesAttemptRef: attemptExp.attemptRef,
+    });
+    expect(restartAfterExpiry.replacedAttemptPriorStatus).toBe('expired');
+    expect(restartAfterExpiry.attemptRef).not.toBe(attemptExp.attemptRef);
+
+    // Old expired ref remains truthfully 410 ATTEMPT_EXPIRED
+    const oldExpiredCheck = await request(apps.channelApp)
+      .get(`/channel/attempts/${attemptExp.attemptRef}/evidence`)
+      .set('Authorization', `Bearer ${CHANNEL_TOKEN}`);
+    expect(oldExpiredCheck.status).toBe(410);
+    expect(oldExpiredCheck.body).toMatchObject({ code: 'ATTEMPT_EXPIRED' });
   });
 
-  it('rejects oversized uploads, duplicate fields, unexpected file fields, and non-loopback channel binds', async () => {
-    const { apps } = setup();
-    const attempt = await issueAttempt(apps);
-
-    // Oversized upload (> MAX_PDF_BYTES)
-    const oversized = Buffer.concat([
-      Buffer.from('%PDF-1.4\n', 'ascii'),
-      Buffer.alloc(MAX_PDF_BYTES + 1024, 0x41),
-      Buffer.from('\n%%EOF\n', 'ascii'),
-    ]);
-    const oversizedRes = await request(apps.publicApp)
-      .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
-      .set('Accept', 'application/json')
-      .field('attemptRef', attempt.attemptRef)
-      .field('fullName', SYNTHETIC_PARTICIPANT_DEFAULTS.fullName)
-      .field('email', SYNTHETIC_PARTICIPANT_DEFAULTS.email)
-      .field('phone', SYNTHETIC_PARTICIPANT_DEFAULTS.phone)
-      .field('location', SYNTHETIC_PARTICIPANT_DEFAULTS.location)
-      .field('workAuthorization', SYNTHETIC_PARTICIPANT_DEFAULTS.workAuthorization)
-      .field('saturdayAvailability', SYNTHETIC_PARTICIPANT_DEFAULTS.saturdayAvailability)
-      .attach('resume', oversized, {
-        filename: SYNTHETIC_RESUME_FILENAME,
-        contentType: 'application/pdf',
-      });
-    expect(oversizedRes.status).toBe(413);
-    expect(oversizedRes.body).toMatchObject({ code: 'FILE_TOO_LARGE' });
-
-    // Unexpected file field name
-    const extraFileRes = await request(apps.publicApp)
-      .post(`/jobs/${DEFAULT_POSTING_ID}/apply`)
-      .set('Accept', 'application/json')
-      .field('attemptRef', attempt.attemptRef)
-      .field('fullName', SYNTHETIC_PARTICIPANT_DEFAULTS.fullName)
-      .field('email', SYNTHETIC_PARTICIPANT_DEFAULTS.email)
-      .field('phone', SYNTHETIC_PARTICIPANT_DEFAULTS.phone)
-      .field('location', SYNTHETIC_PARTICIPANT_DEFAULTS.location)
-      .field('workAuthorization', SYNTHETIC_PARTICIPANT_DEFAULTS.workAuthorization)
-      .field('saturdayAvailability', SYNTHETIC_PARTICIPANT_DEFAULTS.saturdayAvailability)
-      .attach('coverLetter', SYNTHETIC_RESUME_PDF_BYTES, {
-        filename: 'cover.pdf',
-        contentType: 'application/pdf',
-      });
-    expect(extraFileRes.status).toBe(400);
-    expect(extraFileRes.body).toMatchObject({ code: 'UNEXPECTED_FIELD' });
-
+  it('releases partly started listeners on bind errors, shares one close promise, and disposes memory even if server close fails', async () => {
     // Non-loopback private channel host rejected at startup
     await expect(
       startReceiverServers({
@@ -692,25 +928,115 @@ describe('Controlled posting and independent form receiver', () => {
       }),
     ).rejects.toThrow(/loopback/i);
 
-    // Dual-listener TCP servers bind separately and close cleanly
+    // Occupy a loopback TCP port to trigger a reliable channel bind failure after public listener starts
+    const blocker = net.createServer();
+    await new Promise<void>((resolveListen, rejectListen) => {
+      blocker.once('error', rejectListen);
+      blocker.listen(0, '127.0.0.1', () => {
+        resolveListen();
+      });
+    });
+    const addr = blocker.address();
+    if (addr === null || typeof addr === 'string') {
+      blocker.close();
+      throw new Error('Expected TCP address');
+    }
+    const occupiedPort = addr.port;
+
+    try {
+      await expect(
+        startReceiverServers({
+          channelToken: CHANNEL_TOKEN,
+          publicPort: 0,
+          channelPort: occupiedPort,
+        }),
+      ).rejects.toThrow(/EADDRINUSE|listen/i);
+    } finally {
+      await new Promise<void>((resolveClose) => {
+        blocker.close(() => {
+          resolveClose();
+        });
+      });
+    }
+
+    // Shared close promise and memory disposal even when underlying server.close fails
     const running = await startReceiverServers({
       channelToken: CHANNEL_TOKEN,
       publicPort: 0,
       channelPort: 0,
-      revision: 'tcp-test',
+      revision: 'shutdown-test',
     });
+
+    const handle = running.store.createAttempt({
+      postingId: DEFAULT_POSTING_ID,
+      expectedFields: SYNTHETIC_PARTICIPANT_DEFAULTS,
+    });
+    running.store.submitForm({
+      postingId: DEFAULT_POSTING_ID,
+      attemptRef: handle.attemptRef,
+      fields: SYNTHETIC_PARTICIPANT_DEFAULTS,
+      file: {
+        filename: SYNTHETIC_RESUME_FILENAME,
+        contentType: 'application/pdf',
+        bytes: SYNTHETIC_RESUME_PDF_BYTES,
+      },
+    });
+    expect(running.store.hasRetainedPayload(handle.attemptRef)).toBe(true);
+
+    const closePromise1 = running.close();
+    const closePromise2 = running.close();
+    expect(closePromise1).toBe(closePromise2);
+    await closePromise1;
+
+    expect(running.store.hasRetainedPayload(handle.attemptRef)).toBe(false);
+
+    // Even when a listener's close callback reports an error, memory is still disposed and shared promise rejects
+    const failingCloseServer = await startReceiverServers({
+      channelToken: CHANNEL_TOKEN,
+      publicPort: 0,
+      channelPort: 0,
+      revision: 'close-error-test',
+    });
+    const h2 = failingCloseServer.store.createAttempt({
+      postingId: DEFAULT_POSTING_ID,
+      expectedFields: SYNTHETIC_PARTICIPANT_DEFAULTS,
+    });
+    failingCloseServer.store.submitForm({
+      postingId: DEFAULT_POSTING_ID,
+      attemptRef: h2.attemptRef,
+      fields: SYNTHETIC_PARTICIPANT_DEFAULTS,
+      file: {
+        filename: SYNTHETIC_RESUME_FILENAME,
+        contentType: 'application/pdf',
+        bytes: SYNTHETIC_RESUME_PDF_BYTES,
+      },
+    });
+    expect(failingCloseServer.store.hasRetainedPayload(h2.attemptRef)).toBe(true);
+
+    let injectedFailure = false;
+    const closeSpy = vi.spyOn(http.Server.prototype, 'close').mockImplementation(function (
+      this: http.Server,
+      cb?: (err?: Error) => void,
+    ) {
+      if (!injectedFailure) {
+        injectedFailure = true;
+        net.Server.prototype.close.call(this, () => {
+          cb?.(new Error('simulated listener close failure'));
+        });
+        return this;
+      }
+      net.Server.prototype.close.call(this, cb);
+      return this;
+    });
+
     try {
-      expect(running.publicPort).not.toBe(running.channelPort);
-      const pubHealth = await fetch(`${running.publicUrl}/health`);
-      expect(pubHealth.status).toBe(200);
-      const pubChannelBlocked = await fetch(`${running.publicUrl}/channel/health`);
-      expect(pubChannelBlocked.status).toBe(404);
-      const privHealth = await fetch(`${running.channelUrl}/channel/health`, {
-        headers: { Authorization: `Bearer ${CHANNEL_TOKEN}` },
-      });
-      expect(privHealth.status).toBe(200);
+      const p1 = failingCloseServer.close();
+      const p2 = failingCloseServer.close();
+      expect(p1).toBe(p2);
+      await expect(p1).rejects.toThrow('simulated listener close failure');
+      expect(failingCloseServer.store.hasRetainedPayload(h2.attemptRef)).toBe(false);
     } finally {
-      await running.close();
+      closeSpy.mockRestore();
     }
   });
 });

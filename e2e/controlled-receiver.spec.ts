@@ -103,26 +103,43 @@ async function startIsolatedReceiverProcess(): Promise<ReceiverProcessHandle> {
   };
 
   const stop = async (): Promise<void> => {
-    if (child.exitCode === null) {
-      try {
-        writeFileSync(stopFile, 'stop', 'utf8');
-      } catch {
-        // Ignore if already stopping
+    try {
+      if (child.exitCode !== null) {
+        if (child.exitCode !== 0) {
+          throw new Error(
+            `Isolated receiver exited unexpectedly with code ${String(child.exitCode)}: ${stderrChunks.join('')}`,
+          );
+        }
+        return;
       }
-      await new Promise<void>((resolveExit) => {
+
+      writeFileSync(stopFile, 'stop', 'utf8');
+
+      const exitResult = await new Promise<{
+        readonly timedOut: boolean;
+        readonly code: number | null;
+        readonly signal: NodeJS.Signals | null;
+      }>((resolveExit) => {
         const timer = setTimeout(() => {
           if (child.exitCode === null) {
-            child.kill();
+            child.kill('SIGKILL');
           }
-          resolveExit();
+          resolveExit({ timedOut: true, code: child.exitCode, signal: child.signalCode });
         }, 5_000);
-        child.once('exit', () => {
+        child.once('exit', (code, signal) => {
           clearTimeout(timer);
-          resolveExit();
+          resolveExit({ timedOut: false, code, signal });
         });
       });
+
+      if (exitResult.timedOut || exitResult.code !== 0 || exitResult.signal !== null) {
+        throw new Error(
+          `Isolated receiver did not exit cleanly (timedOut=${String(exitResult.timedOut)}, code=${String(exitResult.code)}, signal=${String(exitResult.signal)}): ${stderrChunks.join('')}`,
+        );
+      }
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
     }
-    rmSync(workDir, { recursive: true, force: true });
   };
 
   return {
@@ -249,16 +266,17 @@ test.describe('Controlled posting and isolated mock form (Slice 2)', () => {
     const evidence = (await evidenceRes.json()) as {
       validForReview: boolean;
       fileEvidence: { exactBytesMatch: boolean; filenameMatch: boolean };
-      fieldComparison: { matched: boolean };
+      fieldComparison: { evaluated: boolean; matched: boolean };
       outboundDeliverySent: boolean;
     };
     expect(evidence.validForReview).toBe(true);
+    expect(evidence.fieldComparison.evaluated).toBe(true);
     expect(evidence.fieldComparison.matched).toBe(true);
     expect(evidence.fileEvidence.exactBytesMatch).toBe(true);
     expect(evidence.fileEvidence.filenameMatch).toBe(true);
     expect(evidence.outboundDeliverySent).toBe(false);
 
-    // Verify receipt binds cleanly
+    // Verify receipt binds cleanly against issue-time expectations
     const verifyRes = await fetch(
       `${proc.channelUrl}/channel/attempts/${encodeURIComponent(attempt.attemptRef)}/verify`,
       {
@@ -273,12 +291,16 @@ test.describe('Controlled posting and isolated mock form (Slice 2)', () => {
     expect(verifyRes.status).toBe(200);
     expect(await verifyRes.json()).toMatchObject({ verified: true, outboundDeliverySent: false });
 
-    // Complete review -> discards held data; subsequent readback fails with 410
+    // Complete review with bound receiptId -> discards held data; subsequent readback fails with 410
     const completeRes = await fetch(
       `${proc.channelUrl}/channel/attempts/${encodeURIComponent(attempt.attemptRef)}/complete`,
       {
         method: 'POST',
-        headers: { Authorization: `Bearer ${proc.channelToken}` },
+        headers: {
+          Authorization: `Bearer ${proc.channelToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ receiptId }),
       },
     );
     expect(completeRes.status).toBe(200);
@@ -290,6 +312,67 @@ test.describe('Controlled posting and isolated mock form (Slice 2)', () => {
     expect(readAfterComplete.status).toBe(410);
 
     expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('retains attemptRef and permitted draft fields after browser validation error and succeeds on corrected retry', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => {
+      pageErrors.push(err.message);
+    });
+
+    const attempt = await issueAttempt();
+    await page.goto(`${proc.publicUrl}${attempt.formPath}`);
+
+    await page.getByLabel('Full name').fill(ORDINARY_DEFAULTS.fullName);
+    await page.getByLabel('Email address').fill(ORDINARY_DEFAULTS.email);
+    await page.getByLabel('Phone number').fill(ORDINARY_DEFAULTS.phone);
+    await page.getByLabel('City and state').fill(ORDINARY_DEFAULTS.location);
+    await page
+      .getByLabel('Are you authorized to work without sponsorship?')
+      .fill(ORDINARY_DEFAULTS.workAuthorization);
+    await page.getByLabel('Can you work Saturdays?').fill(ORDINARY_DEFAULTS.saturdayAvailability);
+    await page.getByLabel('Synthetic resume PDF').setInputFiles({
+      name: RESUME_FILENAME,
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('not a valid pdf header', 'utf8'),
+    });
+
+    await page.getByRole('button', { name: 'Record practice submission for review' }).click();
+
+    await expect(page.getByTestId('form-validation-error')).toContainText('valid synthetic PDF');
+    await expect(page.getByLabel('Full name')).toHaveValue(ORDINARY_DEFAULTS.fullName);
+    await expect(page.getByLabel('Email address')).toHaveValue(ORDINARY_DEFAULTS.email);
+    await expect(page.locator('input[name="attemptRef"]')).toHaveValue(attempt.attemptRef);
+
+    // Attach the valid original synthetic PDF and submit the corrected retry
+    await page.getByLabel('Synthetic resume PDF').setInputFiles({
+      name: RESUME_FILENAME,
+      mimeType: 'application/pdf',
+      buffer: originalPdf,
+    });
+    await page.getByRole('button', { name: 'Record practice submission for review' }).click();
+
+    await expect(page.getByTestId('submission-status')).toContainText(
+      'Nothing was sent to any employer',
+    );
+    const receiptId = (await page.getByTestId('receipt-id').textContent())?.trim() ?? '';
+    expect(receiptId).toMatch(/^rcpt_/);
+
+    const completeRes = await fetch(
+      `${proc.channelUrl}/channel/attempts/${encodeURIComponent(attempt.attemptRef)}/complete`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${proc.channelToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ receiptId }),
+      },
+    );
+    expect(completeRes.status).toBe(200);
     expect(pageErrors).toEqual([]);
   });
 
@@ -330,6 +413,20 @@ test.describe('Controlled posting and isolated mock form (Slice 2)', () => {
         exactBytesMatch: false,
       },
     });
+
+    // Attempting completion on mismatched bytes fails with 409 REVIEW_VERIFICATION_FAILED
+    const completeMismatch = await fetch(
+      `${proc.channelUrl}/channel/attempts/${encodeURIComponent(attempt1.attemptRef)}/complete`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${proc.channelToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ receiptId: receipt1 }),
+      },
+    );
+    expect(completeMismatch.status).toBe(409);
 
     // Supersede attempt1 with attempt2 -> attempt1 is blocked in browser and channel
     const attempt2 = await issueAttempt({ supersedesAttemptRef: attempt1.attemptRef });

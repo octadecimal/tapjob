@@ -8,6 +8,12 @@ export const WORKPLACE_TYPES = ['in_person', 'hybrid', 'remote'] as const;
 export type WorkplaceType = (typeof WORKPLACE_TYPES)[number];
 export const workplaceTypeSchema = z.enum(WORKPLACE_TYPES);
 
+/**
+ * Exact ordinary-field allowlist for the synthetic mock form.
+ * Comparison contract: both expected fields (bound at attempt creation) and received form
+ * submissions are trimmed and validated via `ordinaryFieldsSchema`, then compared with
+ * exact case-sensitive string equality across all 6 fields.
+ */
 export const ORDINARY_FIELD_NAMES = [
   'fullName',
   'email',
@@ -31,8 +37,8 @@ export const ATTEMPT_STATUSES = [
 export type AttemptStatus = (typeof ATTEMPT_STATUSES)[number];
 export const attemptStatusSchema = z.enum(ATTEMPT_STATUSES);
 
-export const MAX_PDF_BYTES = 2 * 1024 * 1024; // 2 MiB
-export const MAX_MULTIPART_BYTES = MAX_PDF_BYTES + 256 * 1024;
+export const MAX_PDF_BYTES = 2 * 1024 * 1024; // 2 MiB exact accepted limit
+export const MAX_FIELD_BYTES = 2048;
 export const DEFAULT_ATTEMPT_TTL_MS = 10 * 60 * 1000; // 10 minutes
 export const MIN_ATTEMPT_TTL_MS = 1_000;
 export const MAX_ATTEMPT_TTL_MS = 30 * 60 * 1000; // 30 minutes
@@ -89,6 +95,7 @@ export type PostingFacts = z.infer<typeof postingFactsSchema>;
 
 export const controlledPostingSchema = z.object({
   postingId: identifierSchema,
+  postingRevision: z.number().int().positive(),
   postingVersion: identifierSchema,
   state: postingStateSchema,
   title: z.string().trim().min(1).max(160),
@@ -121,12 +128,16 @@ export const updatePostingStateInputSchema = z
 
 export type UpdatePostingStateInput = z.infer<typeof updatePostingStateInputSchema>;
 
+/**
+ * Attempt creation requires `expectedFields` and binds both ordinary field expectations
+ * and PDF digest/byte-length expectations permanently at attempt issue time.
+ */
 export const createAttemptInputSchema = z
   .object({
     postingId: identifierSchema,
     expectedPostingVersion: identifierSchema.optional(),
     ttlMs: z.number().int().min(MIN_ATTEMPT_TTL_MS).max(MAX_ATTEMPT_TTL_MS).optional(),
-    expectedFields: ordinaryFieldsSchema.optional(),
+    expectedFields: ordinaryFieldsSchema,
     expectedPdfSha256: sha256HexSchema.optional(),
     expectedPdfByteLength: z.number().int().positive().max(MAX_PDF_BYTES).optional(),
     expectedPdfFilename: z.string().trim().min(1).max(180).optional(),
@@ -150,18 +161,22 @@ export type CreateAttemptInput = z.infer<typeof createAttemptInputSchema>;
 export interface AttemptHandle {
   readonly attemptRef: string;
   readonly postingId: string;
+  readonly postingRevision: number;
   readonly postingVersion: string;
   readonly formPath: string;
   readonly expiresAt: string;
   readonly expectedPdfSha256: string;
   readonly expectedPdfByteLength: number;
   readonly syntheticOnly: true;
+  readonly replacedAttemptRef?: string;
+  readonly replacedAttemptPriorStatus?: AttemptStatus;
 }
 
 export interface SubmissionReceipt {
   readonly receiptId: string;
   readonly attemptRef: string;
   readonly postingId: string;
+  readonly postingRevision: number;
   readonly postingVersion: string;
   readonly receivedAt: string;
   readonly simulatedOnly: true;
@@ -169,7 +184,8 @@ export interface SubmissionReceipt {
 }
 
 export interface FieldComparisonResult {
-  readonly evaluated: boolean;
+  readonly evaluated: true;
+  readonly comparisonMode: 'exact_trimmed_string';
   readonly matched: boolean;
   readonly mismatchedFields: readonly OrdinaryFieldName[];
 }
@@ -196,6 +212,8 @@ export interface AttemptEvidence {
   readonly attemptRef: string;
   readonly status: 'submitted';
   readonly postingId: string;
+  readonly attemptPostingRevision: number;
+  readonly currentPostingRevision: number;
   readonly attemptPostingVersion: string;
   readonly currentPostingVersion: string;
   readonly postingState: PostingState;
@@ -210,27 +228,29 @@ export interface AttemptEvidence {
   readonly outboundDeliverySent: false;
 }
 
+/**
+ * Receipt verification evaluates strictly against expectations bound at attempt creation.
+ * Expectation overrides are rejected.
+ */
 export const verifyReceiptInputSchema = z
   .object({
     receiptId: identifierSchema,
-    expectedFields: ordinaryFieldsSchema.optional(),
-    expectedPdfSha256: sha256HexSchema.optional(),
-    expectedPdfByteLength: z.number().int().positive().max(MAX_PDF_BYTES).optional(),
   })
-  .strict()
-  .superRefine((data, ctx) => {
-    const hasHash = data.expectedPdfSha256 !== undefined;
-    const hasLen = data.expectedPdfByteLength !== undefined;
-    if (hasHash !== hasLen) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['expectedPdfSha256'],
-        message: 'expectedPdfSha256 and expectedPdfByteLength must be provided together',
-      });
-    }
-  });
+  .strict();
 
 export type VerifyReceiptInput = z.infer<typeof verifyReceiptInputSchema>;
+
+/**
+ * Completion requires the bound receiptId and revalidates posting currency, active attempt,
+ * receipt binding, exact ordinary fields, and exact PDF bytes before marking simulated completion.
+ */
+export const completeAttemptInputSchema = z
+  .object({
+    receiptId: identifierSchema,
+  })
+  .strict();
+
+export type CompleteAttemptInput = z.infer<typeof completeAttemptInputSchema>;
 
 export interface VerifyReceiptResult {
   readonly attemptRef: string;
@@ -243,9 +263,19 @@ export interface VerifyReceiptResult {
   readonly outboundDeliverySent: false;
 }
 
+export interface CompleteAttemptResult {
+  readonly attemptRef: string;
+  readonly receiptId: string;
+  readonly status: 'completed';
+  readonly simulatedOnly: true;
+  readonly purged: true;
+  readonly outboundDeliverySent: false;
+}
+
 export interface AttemptLifecycleResult {
   readonly attemptRef: string;
-  readonly status: 'completed' | 'cancelled' | 'superseded';
+  readonly status: 'cancelled' | 'superseded';
+  readonly replayed: boolean;
   readonly purged: true;
   readonly outboundDeliverySent: false;
 }
@@ -263,6 +293,7 @@ export type ReceiverErrorCode =
   | 'POSTING_CLOSED'
   | 'POSTING_CHANGED'
   | 'POSTING_VERSION_MISMATCH'
+  | 'POSTING_VERSION_CONFLICT'
   | 'ATTEMPT_NOT_FOUND'
   | 'ATTEMPT_WRONG_POSTING'
   | 'ATTEMPT_ALREADY_USED'
@@ -271,25 +302,43 @@ export type ReceiverErrorCode =
   | 'ATTEMPT_SUPERSEDED'
   | 'ATTEMPT_CANCELLED'
   | 'ATTEMPT_COMPLETED'
-  | 'RECEIPT_MISMATCH';
+  | 'RECEIPT_MISMATCH'
+  | 'REVIEW_VERIFICATION_FAILED';
+
+export interface FormRetryDraft {
+  readonly attemptRef: string;
+  readonly fields: Partial<OrdinaryFields>;
+}
 
 export class ReceiverError extends Error {
   public readonly code: ReceiverErrorCode;
   public readonly statusCode: number;
   public readonly details?: readonly string[];
+  public readonly failureReasons?: readonly ReviewFailureReason[];
+  public readonly retryDraft?: FormRetryDraft;
 
   public constructor(
     code: ReceiverErrorCode,
     statusCode: number,
     message: string,
-    details?: readonly string[],
+    options?: {
+      readonly details?: readonly string[];
+      readonly failureReasons?: readonly ReviewFailureReason[];
+      readonly retryDraft?: FormRetryDraft;
+    },
   ) {
     super(message);
     this.name = 'ReceiverError';
     this.code = code;
     this.statusCode = statusCode;
-    if (details !== undefined) {
-      this.details = details;
+    if (options?.details !== undefined) {
+      this.details = options.details;
+    }
+    if (options?.failureReasons !== undefined) {
+      this.failureReasons = options.failureReasons;
+    }
+    if (options?.retryDraft !== undefined) {
+      this.retryDraft = options.retryDraft;
     }
   }
 }

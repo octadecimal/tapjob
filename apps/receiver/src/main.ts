@@ -1,6 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, writeFileSync } from 'node:fs';
-import { MIN_CHANNEL_TOKEN_LENGTH, startReceiverServers } from './server.js';
+import {
+  DEFAULT_CLOSE_TIMEOUT_MS,
+  MIN_CHANNEL_TOKEN_LENGTH,
+  startReceiverServers,
+} from './server.js';
 
 function parsePort(raw: string | undefined, fallback: number, name: string): number {
   const value = raw === undefined || raw.trim().length === 0 ? fallback : Number(raw);
@@ -44,6 +48,7 @@ async function bootstrap(): Promise<void> {
     channelPort,
     channelToken,
     revision,
+    closeTimeoutMs: DEFAULT_CLOSE_TIMEOUT_MS,
   });
 
   const readyFile = process.env.TAPJOB_RECEIVER_READY_FILE?.trim();
@@ -68,18 +73,31 @@ async function bootstrap(): Promise<void> {
 
   const stopFile = process.env.TAPJOB_RECEIVER_STOP_FILE?.trim();
   let stopInterval: ReturnType<typeof setInterval> | undefined;
-  let shuttingDown = false;
+  let shutdownPromise: Promise<void> | undefined;
 
-  const shutdown = async (): Promise<void> => {
-    if (shuttingDown) {
-      return;
-    }
-    shuttingDown = true;
-    if (stopInterval !== undefined) {
-      clearInterval(stopInterval);
-    }
-    await running.close();
-    process.exit(0);
+  const shutdown = (): Promise<void> => {
+    shutdownPromise ??= (async (): Promise<void> => {
+      if (stopInterval !== undefined) {
+        clearInterval(stopInterval);
+        stopInterval = undefined;
+      }
+
+      const hardExitTimer = setTimeout(() => {
+        process.exit(1);
+      }, DEFAULT_CLOSE_TIMEOUT_MS + 1_000);
+      hardExitTimer.unref();
+
+      let exitCode = 0;
+      try {
+        await running.close();
+      } catch {
+        exitCode = 1;
+      } finally {
+        clearTimeout(hardExitTimer);
+        process.exit(exitCode);
+      }
+    })();
+    return shutdownPromise;
   };
 
   if (stopFile !== undefined && stopFile.length > 0) {
@@ -99,4 +117,7 @@ async function bootstrap(): Promise<void> {
   });
 }
 
-void bootstrap();
+void bootstrap().catch(() => {
+  console.error('Tapjob synthetic receiver failed to start.');
+  process.exit(1);
+});
