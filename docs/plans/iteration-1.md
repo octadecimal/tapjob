@@ -175,35 +175,17 @@ participant's search data.
 
 ### Slice 4: Home, Needs You and application history
 
-- **Status:** in progress
+- **Status:** merged in #8
 - **Depends on:** Slice 1
 - **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
+Added the typed TanStack Router shell, Home dashboard, Needs You resolution flow, Your Applications split list/detail timeline, and owner-scoped `/api/dashboard` endpoints backed by `RecordsService` and synthetic fixture identity. Verified empty, populated, stale, load-error/retry, filter normalization, deep-link/Back, redirect validation, secret stripping, and light/dark 320px/1280px UI fidelity with unit, SQLite/Supertest, and Playwright tests.
 
-Mockup: [Dashboard, Needs You and Your Applications](mockups/iteration-1/4.html#home)
+Rules:
 
-**Outcome** The web shell opens on Home and reads participant-scoped progress,
-recent activity and outstanding actions (Decisions 1, 5, 6, 27).
-
-Own navigation, dashboard reads, the Needs You list, Your Applications and
-its detail timeline. Start from the shared identity and synthetic activity
-fixtures. Show an actionable empty state, last check and where to continue
-a paused step. Show the application reference in detail. Keep simulation
-visible.
-
-Own the TanStack Router route tree. Give features typed links and validate
-shareable URL filters at runtime. Keep transient drafts in React and saved
-state on the server. After sign-in, return only to a validated internal
-destination. Strip invitation and OAuth secrets from navigation history,
-return paths and logs.
-
-**Verify** Check empty and populated states, stale data, load failure and
-retry. Verify focus, touch targets, contrast, both themes and 320px fit.
-Resolving an action clears it without erasing history. Application details
-and dashboard counts agree, including after a receipt arrives. Type-check
-links. Exercise deep links, refresh, Back, invalid filters and sign-in
-returns. Reject external redirects and check that no secrets survive.
+- All web dashboard reads and Needs You transitions go through `RecordsService` and resolve the participant via `PARTICIPANT_CONTEXT_RESOLVER` (replaced by Slice 3 with verified web sessions) without exposing test control routes.
+- Use `@tapjob/shared` navigation helpers (`sanitizeReturnPath`, `isSensitiveParamName`, and filter schemas) for all shareable URL filters and sign-in return paths so external redirects are rejected and invitation/OAuth secrets never survive in history or logs.
+- Keep global element base styles inside `@layer base` in `apps/web/src/styles/tokens.css` so Tailwind v4 utility colors (`text-primary-foreground`, etc.) always override default link colors, and keep explicit simulation labels visible on simulated records and timelines.
 
 ### Slice 5: Editable profile and original PDF
 
