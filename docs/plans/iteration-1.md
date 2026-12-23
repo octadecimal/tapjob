@@ -186,28 +186,18 @@ Rules:
 
 ### Slice 6: Private ChatGPT connection
 
-- **Status:** in progress
+- **Status:** merged in #11
 - **Depends on:** Slice 3
 - **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
+Added Tapjob's private OAuth 2.1 and remote Streamable HTTP MCP connection (`apps/api/src/mcp`), contiguous SQLite migration `007_mcp_private_connection`, shared MCP contracts (`packages/shared/src/mcp.ts`) with `/connect` preserved in `ALLOWED_INTERNAL_PREFIXES`, transactional account-disable revocation (`IdentityService.registerAccountDisabledHook`), centrally maintained runtime guidance with monotonic code-revision upgrades, the authenticated `McpToolRegistry` contract seam for Slices 9 and 10, and composable phone-first Connect ChatGPT, Consent, and Setup Summary screens (`apps/web/src/features/connection`). Verified locally with unit, populated v6-to-v7 migration/rollback, `@modelcontextprotocol/sdk` OAuth/MCP client, and Playwright tests on loopback synthetic fixtures; external ChatGPT connector form fields, callback acceptance, and live token renewal remain unverified until the separately approved connected trial.
 
-Mockup: [Connect ChatGPT and setup summary](mockups/iteration-1/6.html#start/connect)
+Rules:
 
-**Outcome** A private MCP client can authenticate and read current guidance
-and account-scoped state (Decisions 7, 8).
-
-Own the remote MCP endpoint, grant lifecycle, tool registry and connection
-step. Issue grants only for existing signed-in accounts. Require consent,
-validate client redirects, audience, expiry and scopes, and bind each grant
-to its account. Offer manual instructions, a copyable prompt without secrets,
-skip and laptop fallback. Show success only after authenticated readback.
-
-**Verify** Exercise the proposed private OAuth flow with a local client,
-including consent denial, code replay, wrong account, insufficient scope,
-renewal failure, explicit reconnection and revocation. A fresh client sees a
-guidance change without an installation. Skipped checks cannot bypass server
-rules. Record actual client compatibility and renewal only in the approved trial.
+- Only `McpModule` (`apps/api/src/mcp`) writes `mcp_oauth_clients`, `mcp_consent_requests`, `mcp_authorization_codes`, `mcp_grants`, `mcp_refresh_tokens`, `mcp_runtime_guidance`, and `mcp_connection_preferences` (migration `007_mcp_private_connection`); downstream slices (9 and 10) must register protected tools through `McpToolRegistry` with explicit required scopes, strict Zod input schemas (and optional output schemas), fresh active-grant and active-account re-verification on every execution, and `participant.authSource === 'mcp_grant'`, and skipped client checks cannot bypass server rules.
+- Register `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, `/oauth/*`, and `/mcp` outside `/api` and ahead of the SPA fallback; reject authenticated non-`POST` requests (`GET`, `DELETE`) on stateless `/mcp` with `405` and `Allow: POST`.
+- Issue MCP grants only for existing active signed-in accounts via pre-registered no-secret public OAuth 2.1 clients (`PKCE S256`, exact `redirect_uri` validation before any OAuth error redirect, `resource` audience binding, single-use authorization codes and rotating refresh tokens with replay revocation, and opaque server-side consent resume handles); disabling an account must permanently revoke all active MCP grants, unused authorization codes, and pending consent requests in the same SQLite transaction without reviving them on re-enable.
+- Report `connected` only from the newest relevant grant's own authenticated MCP readback and usable access expiry (distinguishing `refresh_needed` from `connected` and requiring fresh readback on replacement grants), auto-upgrade `code_default` runtime guidance monotonically on existing databases without reinstall, and compose `/connect`, `/connect/consent`, and `/connect/done` via `createConnectionRoutes` behind `RequireAuth` and `WebSessionGuard`/CSRF.
 
 ### Slice 7: Save openings and review the ready set
 
