@@ -77,6 +77,12 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history', () => {
     const darkBg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     expect(darkBg).toBe('rgb(27, 21, 51)');
 
+    // Home "in progress" stat card links coherently to non-empty applications list
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.getByTestId('stat-in-progress').click();
+    await expect(page).toHaveURL(/\/applications/);
+    await expect(page.getByTestId('applications-list')).toBeVisible();
+
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
@@ -168,18 +174,34 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history', () => {
     await expect(page.getByText('1 item may be out of date')).toBeVisible();
   });
 
-  test('supports shareable filters, keyed filter error gating, deep links, refresh, Back, application reference, and simulation visibility', async ({
+  test('supports shareable filters, visible selected filter/row styling, keyed filter error gating, deep links, refresh, Back, application reference, and simulation visibility', async ({
     page,
-  }) => {
+  }, testInfo) => {
+    await page.emulateMedia({ colorScheme: 'light' });
+
     // Invalid filter recovers cleanly to All
     await page.goto('/applications?group=not_a_real_filter');
     await expect(page.getByRole('heading', { level: 1, name: 'Your Applications' })).toBeVisible();
     await expect(page.getByTestId('applications-list')).toBeVisible();
 
-    // Filter to Simulated applications
-    await page.getByRole('link', { name: 'Simulated', exact: true }).click();
+    // Active filter pill has visible selected style (Ink background, Paper text in light mode)
+    const allFilter = page.getByRole('link', { name: 'All', exact: true });
+    await expect(allFilter).toHaveAttribute('aria-current', 'page');
+    const allFilterColors = await allFilter.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { bg: style.backgroundColor, color: style.color };
+    });
+    expect(allFilterColors.bg).toBe('rgb(27, 21, 51)');
+    expect(allFilterColors.color).toBe('rgb(246, 243, 255)');
+
+    // Filter to Simulated applications and verify selected style switches cleanly
+    const simFilter = page.getByRole('link', { name: 'Simulated', exact: true });
+    await simFilter.click();
     await expect(page).toHaveURL(/\/applications\?group=simulated/);
     await expect(page.getByText('Halden Home Goods')).toBeVisible();
+    await expect(simFilter).toHaveAttribute('aria-current', 'page');
+    await expect(simFilter).toHaveCSS('background-color', 'rgb(27, 21, 51)');
+    await expect(simFilter).toHaveCSS('color', 'rgb(246, 243, 255)');
 
     // Keyed fetch gating: if a new filter fetch fails, old rows from Simulated must NOT remain visible
     await page.route('**/api/dashboard/applications?group=closed', async (route) => {
@@ -200,6 +222,12 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history', () => {
     await page.getByRole('link', { name: /Stockroom Associate/i }).first().click();
     await expect(page).toHaveURL(/\/applications\/rec_/);
     const detailUrl = page.url();
+
+    if (testInfo.project.name === 'desktop-1280') {
+      const selectedRow = page.locator('.tapjob-pane-list a.tapjob-row[aria-current="page"], .tapjob-pane-list a.tapjob-row[aria-current="true"]').first();
+      await expect(selectedRow).toBeVisible();
+      await expect(selectedRow).toHaveCSS('background-color', 'rgb(236, 232, 249)');
+    }
 
     await expect(page.getByTestId('detail-application-reference')).toContainText('rec_');
     await expect(page.getByTestId('detail-simulation-badge')).toContainText(
@@ -254,6 +282,85 @@ test.describe('Tapjob Slice 4: Home, Needs You and application history', () => {
     await expect(page).toHaveURL(/\/applications\?group=simulated/);
     expect(page.url()).not.toContain('secret_code_999');
     expect(page.url()).not.toContain('evil.example');
+  });
+
+  test('blocks resubmission on 409/5xx when readback fails, allows read-only retry, and surfaces page-level outcome when resolved card disappears', async ({
+    page,
+  }) => {
+    await page.goto('/needs-you');
+    await expect(page.getByRole('heading', { level: 1, name: 'Needs You' })).toBeVisible();
+
+    const targetCard = page
+      .locator('[data-testid^="needs-you-card-"]')
+      .filter({ hasText: 'Kettle River Beverage' });
+    await expect(targetCard).toBeVisible();
+
+    // 1. 409 conflict + FAILED readback -> mutation disabled until read-only check succeeds
+    await page.route('**/api/dashboard/needs-you/*/resolve', async (route) => {
+      await route.fulfill({
+        status: 409,
+        contentType: 'application/json',
+        body: JSON.stringify({ code: 'STALE_REVISION', message: 'Expected revision 3, found 4' }),
+      });
+    });
+    let dashboardCalls = 0;
+    await page.route('**/api/dashboard', async (route) => {
+      dashboardCalls += 1;
+      if (dashboardCalls === 1) {
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({ message: 'Readback temporarily unavailable' }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    const returnBtn = targetCard.getByRole('button', { name: 'Return to Openings' });
+    await returnBtn.click();
+
+    await expect(targetCard.locator('[data-testid^="needs-you-card-error-"]')).toContainText(
+      'Could not read back the latest status',
+    );
+    await expect(returnBtn).toBeDisabled();
+
+    // Read-only retry succeeds and re-enables the button
+    await targetCard.getByTestId('needs-you-check-latest').click();
+    await expect(returnBtn).toBeEnabled();
+    await expect(targetCard.locator('[data-testid^="needs-you-card-error-"]')).toContainText(
+      'Loaded the latest status from the server',
+    );
+
+    await page.unroute('**/api/dashboard');
+    await page.unroute('**/api/dashboard/needs-you/*/resolve');
+
+    // 2. Uncertain 500 + SUCCESSFUL readback where card disappeared -> page-level notice shown
+    await page.route('**/api/dashboard/needs-you/*/resolve', async (route) => {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ message: 'Gateway timeout after write' }),
+      });
+    });
+    await page.route('**/api/dashboard', async (route) => {
+      const response = await route.fetch();
+      const json = parseDashboardOverviewResponse(await response.json());
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ...json,
+          needsYou: json.needsYou.filter((item) => item.employer !== 'Kettle River Beverage'),
+        }),
+      });
+    });
+
+    await returnBtn.click();
+    await expect(targetCard).toHaveCount(0);
+    await expect(page.getByTestId('needs-you-page-notice')).toContainText(
+      'is no longer waiting in Needs You',
+    );
   });
 
   test('keeps paused question open without fake save and resolves available Needs You actions without erasing history', async ({

@@ -48,13 +48,14 @@ function ApplicationRow({
       <Link
         to="/applications/$recordId"
         params={{ recordId: item.recordId }}
+        activeOptions={{ exact: true }}
         aria-current={isSelected ? 'true' : undefined}
         className="tapjob-row tapjob-interactive"
       >
         <span className="grid gap-0.5 flex-1 min-w-0">
-          <span className="tapjob-item-title break-words">{item.title}</span>
-          <span className="break-words">{item.employer}</span>
-          <span className="tapjob-supporting break-words">{item.summaryLine}</span>
+          <span className="tapjob-item-title [overflow-wrap:anywhere]">{item.title}</span>
+          <span className="[overflow-wrap:anywhere]">{item.employer}</span>
+          <span className="tapjob-supporting [overflow-wrap:anywhere]">{item.summaryLine}</span>
           <span className="tapjob-supporting tapjob-tabular text-[0.75rem]">
             Checked {formatTimestamp(item.lastCheckedAt)}
             {item.isStale ? ' · May be out of date' : ''}
@@ -265,7 +266,8 @@ export function ApplicationsWorkspace({ group, selectedRecordId }: ApplicationsW
                 key={option.value}
                 to="/applications"
                 search={{ group: option.value }}
-                aria-current={group === option.value ? 'true' : undefined}
+                activeOptions={{ exact: true, includeSearch: true }}
+                aria-current={group === option.value ? 'page' : undefined}
                 className="tapjob-filter tapjob-interactive"
               >
                 {option.label}

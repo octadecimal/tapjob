@@ -118,7 +118,7 @@ describe('Dashboard API (Slice 4) with explicit non-production synthetic fixture
       operationKey: parseOperationKey('op_other_1'),
     });
 
-    // Fresh opening
+    // Fresh active opening
     records.saveLead({
       participantId: ownerId,
       postingId: parsePostingId('post_fresh_1'),
@@ -131,7 +131,28 @@ describe('Dashboard API (Slice 4) with explicit non-production synthetic fixture
       lastCheckedAt: freshTimestamp,
     });
 
-    // Stale simulated application with a tracked receipt
+    // Stale active application (needs_you) — must surface in actionable stale rollup
+    const staleActive = records.saveLead({
+      participantId: ownerId,
+      postingId: parsePostingId('post_stale_active'),
+      postingVersion: 'v1',
+      title: 'Night Stock Clerk',
+      employer: 'Cedar Foods',
+      status: 'ready',
+      source: 'controlled-fixture',
+      operationKey: parseOperationKey('op_stale_active_save'),
+      lastCheckedAt: staleTimestamp,
+    });
+    records.transitionRecord({
+      participantId: ownerId,
+      recordId: staleActive.record.id,
+      expectedRevision: 1,
+      eventType: 'attempt_started',
+      toStatus: 'filling',
+      operationKey: parseOperationKey('op_stale_active_start'),
+    });
+
+    // Terminal simulated application with an old check timestamp — excluded from actionable stale rollup
     const simLead = records.saveLead({
       participantId: ownerId,
       postingId: parsePostingId('post_sim_1'),
@@ -181,11 +202,11 @@ describe('Dashboard API (Slice 4) with explicit non-production synthetic fixture
 
     const overviewRes = await request(app.getHttpServer()).get('/api/dashboard').expect(200);
     const overview = parseDashboardOverviewResponse(overviewRes.body);
-    expect(overview.counts.total).toBe(2);
+    expect(overview.counts.total).toBe(3);
     expect(overview.counts.simulated).toBe(1);
     expect(overview.summary.simulated).toBe(1);
     expect(overview.summary.receiptsTracked).toBe(1);
-    // Mixed-data stale summary stays visible even though another record is fresh
+    // Mixed-data stale summary counts only the 1 stale active record, excluding terminal simulated record
     expect(overview.isStale).toBe(true);
     expect(overview.staleCount).toBe(1);
     expect(overview.oldestCheckedAt).toBe(staleTimestamp);
@@ -196,7 +217,8 @@ describe('Dashboard API (Slice 4) with explicit non-production synthetic fixture
     const apps = parseApplicationsListResponse(appsRes.body);
     expect(apps.staleCount).toBe(1);
     expect(apps.isStale).toBe(true);
-    expect(apps.applications[0]?.isStale).toBe(true);
+    expect(apps.applications.find((a) => a.recordId === staleActive.record.id)?.isStale).toBe(true);
+    expect(apps.applications.find((a) => a.recordId === simLead.record.id)?.isStale).toBe(false);
 
     const detailRes = await request(app.getHttpServer())
       .get(`/api/dashboard/applications/${simLead.record.id}`)
@@ -206,7 +228,7 @@ describe('Dashboard API (Slice 4) with explicit non-production synthetic fixture
     expect(detail.record.isSimulated).toBe(true);
     expect(detail.record.revision).toBe(5);
     expect(detail.receiptCount).toBe(1);
-    expect(detail.isStale).toBe(true);
+    expect(detail.isStale).toBe(false);
     expect(detail.timeline).toHaveLength(5);
     expect(detail.timeline[4]?.receiptKind).toBe('confirmation_email');
 

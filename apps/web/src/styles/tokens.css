@@ -344,7 +344,8 @@
   background-color: var(--muted);
 }
 
-.tapjob-row[aria-current="true"] {
+.tapjob-row[aria-current="true"],
+.tapjob-row[aria-current="page"] {
   background-color: var(--muted);
 }
 
@@ -380,6 +381,7 @@
 }
 
 .tapjob-filter[aria-current="true"],
+.tapjob-filter[aria-current="page"],
 .tapjob-filter[aria-pressed="true"] {
   background-color: var(--foreground);
   color: var(--background);

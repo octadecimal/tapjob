@@ -279,7 +279,7 @@ export function HomePage() {
                 <li>
                   <Link
                     to="/applications"
-                    search={{ group: 'in_progress' }}
+                    search={{ group: 'all' }}
                     className="tapjob-interactive grid gap-0.5 min-h-[44px] rounded-[16px] border border-border bg-card p-4 text-foreground no-underline hover:bg-muted"
                   >
                     <span className="tapjob-page-title tapjob-tabular" data-testid="stat-in-progress">

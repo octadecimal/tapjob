@@ -7,10 +7,12 @@ import {
 } from '@tapjob/shared';
 import {
   AlertCircle,
+  CheckCircle2,
   ChevronLeft,
   Copy,
   MessageSquare,
   Pencil,
+  RefreshCw,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -26,12 +28,23 @@ import { formatTimestamp } from '../lib/format-time';
 import { setNeedsYouBadgeCount } from '../state/dashboard-store';
 import { showToast } from '../state/ui-store';
 
+type ReadbackResult =
+  | { readonly ok: true; readonly data: DashboardOverviewResponse }
+  | { readonly ok: false; readonly message: string };
+
+interface PageNotice {
+  readonly tone: 'info' | 'error';
+  readonly message: string;
+}
+
 interface DraftState {
   readonly answerText: string;
   readonly dontSave: boolean;
   readonly validationError: string | null;
   readonly submitError: string | null;
   readonly pendingResolution: NeedsYouResolution | null;
+  readonly readbackBlocked: boolean;
+  readonly readbackPending: boolean;
 }
 
 function createOperationKey(recordId: string, revision: number, resolution: string): string {
@@ -42,9 +55,11 @@ function createOperationKey(recordId: string, revision: number, resolution: stri
 function NeedsYouCard({
   item,
   onRefresh,
+  onOutcomeNotice,
 }: {
   readonly item: NeedsYouItem;
-  readonly onRefresh: () => Promise<void>;
+  readonly onRefresh: () => Promise<ReadbackResult>;
+  readonly onOutcomeNotice: (notice: PageNotice) => void;
 }) {
   const [draft, setDraft] = useState<DraftState>({
     answerText: '',
@@ -52,6 +67,8 @@ function NeedsYouCard({
     validationError: null,
     submitError: null,
     pendingResolution: null,
+    readbackBlocked: false,
+    readbackPending: false,
   });
   const submittingRef = useRef(false);
   // Keep one stable operationKey per (revision, resolution) so retrying an
@@ -69,8 +86,41 @@ function NeedsYouCard({
     return created;
   };
 
+  const retryReadback = async () => {
+    if (submittingRef.current || draft.readbackPending) {
+      return;
+    }
+    setDraft((prev) => ({ ...prev, readbackPending: true }));
+    const readback = await onRefresh();
+    if (!readback.ok) {
+      setDraft((prev) => ({
+        ...prev,
+        readbackPending: false,
+        readbackBlocked: true,
+        submitError: `Still unable to check the latest status (${readback.message}). Your draft is kept; check status before retrying.`,
+      }));
+      return;
+    }
+
+    const stillPresent = readback.data.needsYou.some((entry) => entry.recordId === item.recordId);
+    if (!stillPresent) {
+      onOutcomeNotice({
+        tone: 'info',
+        message: `${item.title} at ${item.employer} is no longer waiting in Needs You. Its latest status was loaded from the server.`,
+      });
+      return;
+    }
+
+    setDraft((prev) => ({
+      ...prev,
+      readbackPending: false,
+      readbackBlocked: false,
+      submitError: 'Loaded the latest status from the server. Review it before trying again.',
+    }));
+  };
+
   const submitResolution = async (resolution: NeedsYouResolution) => {
-    if (submittingRef.current) {
+    if (submittingRef.current || draft.readbackBlocked) {
       return;
     }
 
@@ -110,26 +160,46 @@ function NeedsYouCard({
       } else {
         showToast('Marked ready to continue.');
       }
-      await onRefresh();
+      const postRefresh = await onRefresh();
+      if (!postRefresh.ok) {
+        onOutcomeNotice({
+          tone: 'error',
+          message: `Your update saved, but the list could not refresh (${postRefresh.message}). Use Try again to reload.`,
+        });
+      }
     } catch (error) {
       const isConflict = error instanceof DashboardApiError && error.status === 409;
       const baseMessage =
         error instanceof Error ? error.message : 'Could not confirm whether your update saved.';
 
       // After a conflict or uncertain response, read back the latest server
-      // state before offering a retry; never silently retry a mutation.
-      try {
-        await onRefresh();
-      } catch {
-        // Keep the error visible even if readback fails
+      // state explicitly before allowing any resubmission.
+      const readback = await onRefresh();
+      if (!readback.ok) {
+        setDraft((prev) => ({
+          ...prev,
+          readbackBlocked: true,
+          submitError: `${baseMessage} Could not read back the latest status (${readback.message}). Check latest status before trying again.`,
+        }));
+      } else {
+        const stillPresent = readback.data.needsYou.some(
+          (entry) => entry.recordId === item.recordId,
+        );
+        if (!stillPresent) {
+          onOutcomeNotice({
+            tone: 'info',
+            message: `${item.title} at ${item.employer} is no longer waiting in Needs You. Its latest status was loaded from the server.`,
+          });
+        } else {
+          setDraft((prev) => ({
+            ...prev,
+            readbackBlocked: false,
+            submitError: isConflict
+              ? `${baseMessage} We loaded the latest status — review it before trying again.`
+              : `${baseMessage} This item is still waiting on the server. Review it before trying again.`,
+          }));
+        }
       }
-
-      setDraft((prev) => ({
-        ...prev,
-        submitError: isConflict
-          ? `${baseMessage} We refreshed the latest status — check it before trying again.`
-          : `${baseMessage} Your draft is still here. Check the latest status before trying again.`,
-      }));
     } finally {
       submittingRef.current = false;
       setDraft((prev) => ({
@@ -149,6 +219,7 @@ function NeedsYouCard({
   };
 
   const isPending = draft.pendingResolution !== null;
+  const mutationsDisabled = isPending || draft.readbackBlocked;
 
   return (
     <Panel className="grid gap-4" data-testid={`needs-you-card-${item.recordId}`}>
@@ -166,7 +237,7 @@ function NeedsYouCard({
             </>
           )}
         </span>
-        <span className="tapjob-supporting tapjob-tabular text-[0.75rem]">
+        <span className="tapjob-supporting tapjob-tabular text-[0.75rem] [overflow-wrap:anywhere]">
           Ref: {item.recordId} · Rev {item.revision}
         </span>
       </div>
@@ -178,11 +249,11 @@ function NeedsYouCard({
         </p>
       ) : null}
 
-      <div className="grid gap-1">
-        <p className="break-words">
+      <div className="grid gap-1 min-w-0">
+        <p className="[overflow-wrap:anywhere]">
           <strong className="font-semibold">{item.title}</strong> at {item.employer}
         </p>
-        <p className="tapjob-supporting break-words">{item.detail}</p>
+        <p className="tapjob-supporting [overflow-wrap:anywhere]">{item.detail}</p>
         <p className="tapjob-supporting tapjob-tabular text-[0.75rem]">
           Last checked {formatTimestamp(item.lastCheckedAt)}
           {item.isStale ? ' · May be out of date' : ''}
@@ -244,10 +315,27 @@ function NeedsYouCard({
           </label>
 
           {draft.submitError !== null ? (
-            <Inset role="alert" className="grid gap-1">
+            <Inset role="alert" className="grid gap-2" data-testid={`needs-you-card-error-${item.recordId}`}>
               <p className="text-[0.875rem] font-semibold text-destructive">
                 {draft.submitError}
               </p>
+              {draft.readbackBlocked ? (
+                <div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    pending={draft.readbackPending}
+                    data-testid="needs-you-check-latest"
+                    onClick={() => {
+                      void retryReadback();
+                    }}
+                  >
+                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                    <span>Check latest status</span>
+                  </Button>
+                </div>
+              ) : null}
             </Inset>
           ) : null}
 
@@ -256,7 +344,7 @@ function NeedsYouCard({
               type="submit"
               variant="primary"
               pending={draft.pendingResolution === 'answer_provided'}
-              disabled={isPending}
+              disabled={mutationsDisabled}
               className="sm:w-auto"
             >
               Save answer
@@ -273,7 +361,7 @@ function NeedsYouCard({
           {item.questionPrompt !== null && item.inlineUnavailableReason !== null ? (
             <Inset className="grid gap-1" data-testid={`needs-you-question-open-${item.recordId}`}>
               <p className="tapjob-label">Question waiting for your answer</p>
-              <p className="font-semibold break-words">“{item.questionPrompt}”</p>
+              <p className="font-semibold [overflow-wrap:anywhere]">“{item.questionPrompt}”</p>
               <p className="tapjob-supporting">{item.inlineUnavailableReason}</p>
             </Inset>
           ) : null}
@@ -284,7 +372,7 @@ function NeedsYouCard({
                 <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Say this in ChatGPT</span>
               </span>
-              <blockquote className="font-semibold break-words">
+              <blockquote className="font-semibold [overflow-wrap:anywhere]">
                 “{item.handoffPrompt}”
               </blockquote>
               <div>
@@ -304,8 +392,25 @@ function NeedsYouCard({
           ) : null}
 
           {draft.submitError !== null ? (
-            <Inset role="alert">
+            <Inset role="alert" className="grid gap-2" data-testid={`needs-you-card-error-${item.recordId}`}>
               <p className="text-[0.875rem] font-semibold text-destructive">{draft.submitError}</p>
+              {draft.readbackBlocked ? (
+                <div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    pending={draft.readbackPending}
+                    data-testid="needs-you-check-latest"
+                    onClick={() => {
+                      void retryReadback();
+                    }}
+                  >
+                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                    <span>Check latest status</span>
+                  </Button>
+                </div>
+              ) : null}
             </Inset>
           ) : null}
 
@@ -316,7 +421,7 @@ function NeedsYouCard({
                 variant="outline"
                 size="sm"
                 pending={draft.pendingResolution === 'continue_in_chatgpt'}
-                disabled={isPending}
+                disabled={mutationsDisabled}
                 onClick={() => {
                   void submitResolution('continue_in_chatgpt');
                 }}
@@ -329,7 +434,7 @@ function NeedsYouCard({
               variant="outline"
               size="sm"
               pending={draft.pendingResolution === 'return_to_openings'}
-              disabled={isPending}
+              disabled={mutationsDisabled}
               onClick={() => {
                 void submitResolution('return_to_openings');
               }}
@@ -352,9 +457,10 @@ export function NeedsYouPage() {
   const [data, setData] = useState<DashboardOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [pageNotice, setPageNotice] = useState<PageNotice | null>(null);
   const requestSeqRef = useRef(0);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<ReadbackResult> => {
     const seq = requestSeqRef.current + 1;
     requestSeqRef.current = seq;
     setLoading(true);
@@ -362,15 +468,18 @@ export function NeedsYouPage() {
     try {
       const overview = await fetchDashboardOverview();
       if (seq !== requestSeqRef.current) {
-        return;
+        return { ok: true, data: overview };
       }
       setNeedsYouBadgeCount(overview.summary.needsYou);
       setData(overview);
+      return { ok: true, data: overview };
     } catch (err) {
-      if (seq !== requestSeqRef.current) {
-        return;
+      const message =
+        err instanceof Error ? err.message : 'Unable to load Needs You right now.';
+      if (seq === requestSeqRef.current) {
+        setError(message);
       }
-      setError(err instanceof Error ? err.message : 'Unable to load Needs You right now.');
+      return { ok: false, message };
     } finally {
       if (seq === requestSeqRef.current) {
         setLoading(false);
@@ -425,6 +534,23 @@ export function NeedsYouPage() {
         </p>
       </header>
 
+      {pageNotice !== null ? (
+        <Panel
+          role={pageNotice.tone === 'error' ? 'alert' : 'status'}
+          className="flex items-start gap-2.5"
+          data-testid="needs-you-page-notice"
+        >
+          {pageNotice.tone === 'error' ? (
+            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-destructive" aria-hidden="true" />
+          ) : (
+            <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-success" aria-hidden="true" />
+          )}
+          <p className="tapjob-supporting text-foreground [overflow-wrap:anywhere]">
+            {pageNotice.message}
+          </p>
+        </Panel>
+      ) : null}
+
       {error !== null ? (
         <Panel role="alert" className="grid gap-3">
           <p className="tapjob-item-title text-destructive">Could not load Needs You</p>
@@ -472,7 +598,7 @@ export function NeedsYouPage() {
         <ul className="grid gap-4" data-testid="needs-you-list">
           {data.needsYou.map((item) => (
             <li key={item.recordId}>
-              <NeedsYouCard item={item} onRefresh={load} />
+              <NeedsYouCard item={item} onRefresh={load} onOutcomeNotice={setPageNotice} />
             </li>
           ))}
         </ul>

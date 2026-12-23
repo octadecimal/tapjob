@@ -176,6 +176,8 @@ function statusesForGroup(group: ApplicationGroup): readonly RecordStatus[] {
   }
 }
 
+const TERMINAL_STATUSES = new Set<RecordStatus>(['simulated', 'dismissed']);
+
 function summarizeCheckFreshness(
   records: readonly ApplicationRecord[],
   nowMs: number,
@@ -186,24 +188,29 @@ function summarizeCheckFreshness(
   readonly isStale: boolean;
 } {
   let latestCheckedAt: string | null = null;
-  let oldestCheckedAt: string | null = null;
+  let oldestActionableCheckedAt: string | null = null;
   let staleCount = 0;
 
   for (const rec of records) {
     if (latestCheckedAt === null || rec.lastCheckedAt > latestCheckedAt) {
       latestCheckedAt = rec.lastCheckedAt;
     }
-    if (oldestCheckedAt === null || rec.lastCheckedAt < oldestCheckedAt) {
-      oldestCheckedAt = rec.lastCheckedAt;
-    }
-    if (isStaleTimestamp(rec.lastCheckedAt, nowMs)) {
-      staleCount += 1;
+    if (!TERMINAL_STATUSES.has(rec.status)) {
+      if (
+        oldestActionableCheckedAt === null ||
+        rec.lastCheckedAt < oldestActionableCheckedAt
+      ) {
+        oldestActionableCheckedAt = rec.lastCheckedAt;
+      }
+      if (isStaleTimestamp(rec.lastCheckedAt, nowMs)) {
+        staleCount += 1;
+      }
     }
   }
 
   return {
     lastCheckedAt: latestCheckedAt,
-    oldestCheckedAt,
+    oldestCheckedAt: oldestActionableCheckedAt,
     staleCount,
     isStale: staleCount > 0,
   };
@@ -357,7 +364,7 @@ export class DashboardService {
         receiptCount,
         lastCheckedAt: rec.lastCheckedAt,
         updatedAt: rec.updatedAt,
-        isStale: isStaleTimestamp(rec.lastCheckedAt, nowMs),
+        isStale: !TERMINAL_STATUSES.has(rec.status) && isStaleTimestamp(rec.lastCheckedAt, nowMs),
       };
     });
 
@@ -402,7 +409,7 @@ export class DashboardService {
 
     return {
       record,
-      isStale: isStaleTimestamp(record.lastCheckedAt, nowMs),
+      isStale: !TERMINAL_STATUSES.has(record.status) && isStaleTimestamp(record.lastCheckedAt, nowMs),
       summaryLine: buildSummaryLine(record, latestEvent, receiptCount),
       whereToContinue: resolveWhereToContinue(record, latestEvent),
       receiptCount,
