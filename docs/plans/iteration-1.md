@@ -264,29 +264,15 @@ Rules:
 
 ### Slice 11: Rehearse the complete journey
 
-- **Status:** in progress
+- **Status:** merged in #14
 - **Depends on:** Slice 4, Slice 9, Slice 10
 - **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
+Added a browser journey (`e2e/rehearsal.spec.ts`) that runs the whole trial on one production build with simulated external clients, at 320px and 1280px, through restart, expiry, downtime and a second identity. A disposable loopback stack (`e2e/rehearsal/stack.ts`, `pnpm rehearsal up|status|stop-api|restart|down`) keeps Tapjob and the isolated receiver running between steps, and a test-only preload records authenticated MCP and web reads inside the server without changing the application. [Local rehearsal](../trial/rehearsal.md) lists the endpoints, test-only configuration, substitutions, expected evidence and limits. This shows harness behavior only; no ChatGPT, Gmail, Google sign-in or phone behavior is established.
 
-**Outcome** A repeatable CI journey exercises every service and screen in
-one production build with simulated external clients (Decision 26).
+Rules:
 
-Exercise sign-in, return to a protected deep link, Home, protected tools,
-form flow and tracking.
-Use disposable state, a second isolated identity and a fresh tool session.
-Run the browser against the controlled form. Record the expected evidence
-for each step and identify every substitution. Own local startup and teardown
-for a disposable stack that stays running between steps, including the
-isolated receiver. Document the trial endpoints and test-only configuration.
-
-**Verify** Restart the server. Compare record ID, revision, status and events
-in the new session and Home. Require server evidence of separate authenticated
-reads through MCP and the web API at that revision. Check the exact review
-before completion, then one simulation and one receipt.
-Check the second identity sees none of them. Repeat with expiry and downtime.
-This establishes harness behavior only.
+- The rehearsal stack uses the fake sign-in provider and binds loopback only; never expose it over a tailnet or the internet. The connected trial needs its own separately approved configuration with real sign-in and HTTPS.
 
 ## Connected acceptance check
 
