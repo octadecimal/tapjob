@@ -118,7 +118,9 @@ test.describe('Tapjob Slice 3: Invitation and returning sign-in', () => {
 
     // Redirected to validated internal home without OAuth secrets
     await expect(userPage).toHaveURL(/\/$/);
-    await expect(userPage.getByRole('heading', { level: 1, name: 'Service Status' })).toBeVisible();
+    await expect(
+      userPage.getByRole('heading', { level: 1, name: `Hello, ${participantName}` }),
+    ).toBeVisible();
 
     // Participant cannot access operator admin page (role escalation denied)
     await userPage.goto('/admin');

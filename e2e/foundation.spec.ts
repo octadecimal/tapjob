@@ -23,7 +23,7 @@ test.describe('Tapjob runnable foundation smoke', () => {
     const healthResponsePromise = page.waitForResponse(
       (res) => res.url().endsWith('/api/health') && res.request().method() === 'GET',
     );
-    await page.goto('/');
+    await page.goto('/status');
 
     const healthRes = await healthResponsePromise;
     expect(healthRes.status()).toBe(200);

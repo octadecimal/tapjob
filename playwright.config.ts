@@ -49,6 +49,7 @@ export default defineConfig({
       TAPJOB_OPERATOR_GOOGLE_SUB: 'fake-sub-operator-dana',
       TAPJOB_OPERATOR_EMAIL: 'dana.whitfield@example.com',
       TAPJOB_OPERATOR_NAME: 'Dana Whitfield',
+      TAPJOB_SEED_OPERATOR_DEMO: 'populated',
       ...(preparedDb.stopFile !== undefined ? { TAPJOB_STOP_FILE: preparedDb.stopFile } : {}),
     },
   },

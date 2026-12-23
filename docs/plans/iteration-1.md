@@ -155,35 +155,18 @@ Rules:
 
 ### Slice 4: Home, Needs You and application history
 
-- **Status:** in progress
+- **Status:** merged in #8
 - **Depends on:** Slice 1
 - **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
+Added the typed TanStack Router shell, Home dashboard, Needs You resolution flow, Your Applications split list/detail timeline, and owner-scoped `/api/dashboard` endpoints backed by `RecordsService` and integrated with Slice 3's `WebSessionGuard`, CSRF protection, canonical `/signin`, and `RequireAuth`. Verified empty, populated, stale, load-error/retry, session expiry, CSRF rotation, filter normalization, deep-link/Back, redirect validation, secret stripping, and light/dark 320px/1280px UI fidelity with unit, SQLite/Supertest, and Playwright tests.
 
-Mockup: [Dashboard, Needs You and Your Applications](mockups/iteration-1/4.html#home)
+Rules:
 
-**Outcome** The web shell opens on Home and reads participant-scoped progress,
-recent activity and outstanding actions (Decisions 1, 5, 6, 27).
-
-Own navigation, dashboard reads, the Needs You list, Your Applications and
-its detail timeline. Start from the shared identity and synthetic activity
-fixtures. Show an actionable empty state, last check and where to continue
-a paused step. Show the application reference in detail. Keep simulation
-visible.
-
-Own the TanStack Router route tree. Give features typed links and validate
-shareable URL filters at runtime. Keep transient drafts in React and saved
-state on the server. After sign-in, return only to a validated internal
-destination. Strip invitation and OAuth secrets from navigation history,
-return paths and logs.
-
-**Verify** Check empty and populated states, stale data, load failure and
-retry. Verify focus, touch targets, contrast, both themes and 320px fit.
-Resolving an action clears it without erasing history. Application details
-and dashboard counts agree, including after a receipt arrives. Type-check
-links. Exercise deep links, refresh, Back, invalid filters and sign-in
-returns. Reject external redirects and check that no secrets survive.
+- All web dashboard reads and Needs You transitions go through `RecordsService`, enforce Slice 3's `WebSessionGuard` (HttpOnly session cookie, same-origin + `X-Tapjob-CSRF` on mutations), and return `Cache-Control: no-store`. Private web routes wrap in `RequireAuth` and share the single canonical `/signin` route from `createIdentityRoutes`. Opt-in non-production synthetic fixture mode is restricted to disposable SQLite paths and never runs in production.
+- Needs You resolution enforces step-matching at the service (replay-safe) and keeps paused questions open without discarding answers until Slice 8 binds `NEEDS_YOU_ANSWER_HANDLER`.
+- Use `@tapjob/shared` navigation helpers (`sanitizeReturnPath`, `isSensitiveParamName`, `isInviteConsumptionPath`, `hasSensitiveFragment`, `sanitizeUrlForLogging`, and filter schemas) for all shareable URL filters, return paths, and history cleanup so external redirects, fragments, nested return links, and invitation/OAuth secrets never survive in history or logs (deferring invite-path clearing until Slice 3 calls `clearConsumedAuthSecrets`).
+- Keep global element base styles inside `@layer base` in `apps/web/src/styles/tokens.css` so Tailwind v4 utility colors (`text-primary-foreground`, etc.) override default link colors, keep explicit simulation labels visible on simulated records and timelines, and keep record-level overdue check visibility even when other records are fresh.
 
 ### Slice 5: Editable profile and original PDF
 

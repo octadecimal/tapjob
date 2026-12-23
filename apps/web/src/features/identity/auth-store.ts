@@ -10,6 +10,17 @@ export interface AuthSessionStoreState {
   readonly errorMessage: string | null;
 }
 
+export type BackgroundSessionRefreshResult =
+  | {
+      readonly ok: true;
+      readonly authenticated: boolean;
+      readonly tokenChanged: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly message: string;
+    };
+
 const initialState: AuthSessionStoreState = {
   status: 'idle',
   session: null,
@@ -18,6 +29,7 @@ const initialState: AuthSessionStoreState = {
 
 const authStore = hookstate<AuthSessionStoreState>(initialState);
 let inflightRefresh: Promise<AuthSessionResponse | null> | null = null;
+let sessionGeneration = 0;
 
 function readSnapshot(): AuthSessionStoreState {
   const raw = authStore.get({ noproxy: true });
@@ -30,7 +42,12 @@ function readSnapshot(): AuthSessionStoreState {
 
 export function resetAuthSessionForTest(): void {
   inflightRefresh = null;
+  sessionGeneration += 1;
   authStore.set(initialState);
+}
+
+export function getSessionGeneration(): number {
+  return sessionGeneration;
 }
 
 export function getSessionCsrfToken(): string | null {
@@ -39,6 +56,77 @@ export function getSessionCsrfToken(): string | null {
     return current.csrfToken;
   }
   return null;
+}
+
+/**
+ * Invalidates the shared session state after a private API 401, only when no
+ * newer session has been established since the failing request started.
+ */
+export function invalidateStaleSession(expectedGeneration: number): boolean {
+  if (expectedGeneration !== sessionGeneration) {
+    return false;
+  }
+  const current = readSnapshot().session;
+  sessionGeneration += 1;
+  authStore.set({
+    status: 'ready',
+    session: {
+      authenticated: false,
+      providerMode: current?.providerMode ?? 'google',
+    },
+    errorMessage: null,
+  });
+  return true;
+}
+
+/**
+ * Refreshes the session and CSRF token in the background without transitioning
+ * store status to 'loading', so active screens stay mounted and preserve drafts.
+ */
+export async function refreshSessionInBackground(): Promise<BackgroundSessionRefreshResult> {
+  const startGeneration = sessionGeneration;
+  const previousCsrf = getSessionCsrfToken();
+
+  try {
+    const nextSession = await fetchAuthSession();
+    // Do not overwrite a newer session established concurrently.
+    if (sessionGeneration !== startGeneration) {
+      const latestCsrf = getSessionCsrfToken();
+      return {
+        ok: true,
+        authenticated: readSnapshot().session?.authenticated === true,
+        tokenChanged: latestCsrf !== null && latestCsrf !== previousCsrf,
+      };
+    }
+
+    sessionGeneration += 1;
+    authStore.set({
+      status: 'ready',
+      session: nextSession,
+      errorMessage: null,
+    });
+
+    if (!nextSession.authenticated) {
+      return {
+        ok: true,
+        authenticated: false,
+        tokenChanged: false,
+      };
+    }
+
+    return {
+      ok: true,
+      authenticated: true,
+      tokenChanged: nextSession.csrfToken !== previousCsrf,
+    };
+  } catch (error: unknown) {
+    const message =
+      error instanceof Error ? error.message : 'Unable to refresh your security token.';
+    return {
+      ok: false,
+      message,
+    };
+  }
 }
 
 export async function refreshAuthSession(): Promise<AuthSessionResponse | null> {
@@ -54,6 +142,7 @@ export async function refreshAuthSession(): Promise<AuthSessionResponse | null> 
 
   inflightRefresh = fetchAuthSession()
     .then((session) => {
+      sessionGeneration += 1;
       authStore.set({
         status: 'ready',
         session,
@@ -84,6 +173,7 @@ export async function signOutCurrentSession(): Promise<boolean> {
     return true;
   }
   await signOutSession(current.csrfToken);
+  sessionGeneration += 1;
   authStore.set({
     status: 'ready',
     session: {

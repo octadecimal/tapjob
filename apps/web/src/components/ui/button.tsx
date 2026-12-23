@@ -4,7 +4,7 @@ import type { ButtonHTMLAttributes } from 'react';
 import { cn } from './cn';
 
 const buttonVariants = cva(
-  'tapjob-interactive inline-flex items-center justify-center gap-2 rounded-[12px] text-[1rem] leading-[1.2] font-semibold cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 select-none text-center',
+  'tapjob-interactive inline-flex items-center justify-center gap-2 rounded-[12px] text-[1rem] leading-[1.2] font-semibold no-underline cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 select-none text-center',
   {
     variants: {
       variant: {
@@ -45,16 +45,29 @@ export function Button({
   children,
   ...props
 }: ButtonProps) {
-  const Comp = asChild ? Slot : 'button';
+  if (asChild) {
+    return (
+      <Slot
+        className={cn(buttonVariants({ variant, size }), className)}
+        aria-busy={pending || undefined}
+        {...props}
+      >
+        {children}
+      </Slot>
+    );
+  }
+
   return (
-    <Comp
+    <button
       className={cn(buttonVariants({ variant, size }), className)}
       disabled={disabled === true || pending}
       aria-busy={pending || undefined}
       {...props}
     >
-      <span className="relative inline-flex items-center justify-center">
-        <span className={cn(pending && 'invisible')}>{children}</span>
+      <span className="relative inline-flex items-center justify-center gap-2">
+        <span className={cn('inline-flex items-center justify-center gap-2', pending && 'invisible')}>
+          {children}
+        </span>
         {pending ? (
           <span
             aria-hidden="true"
@@ -64,6 +77,6 @@ export function Button({
           </span>
         ) : null}
       </span>
-    </Comp>
+    </button>
   );
 }
