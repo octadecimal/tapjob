@@ -211,39 +211,19 @@ rules. Record actual client compatibility and renewal only in the approved trial
 
 ### Slice 7: Save openings and review the ready set
 
-- **Status:** in progress
+- **Status:** merged in #10
 - **Depends on:** Slice 1
 - **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
+Added shared openings and ready-set snapshot contracts, SQLite migration `006_openings_and_ready_set_snapshots` (`opening_evaluations`, `opening_search_runs`, `ready_set_snapshots`, `ready_set_snapshot_items`, and `ready_set_snapshot_idempotency`), server-side controlled-catalog search and hard-rule evaluation wired to `ProfileService` and `WebSessionGuard` (`apps/api/src/openings`), and the authenticated Openings, Opening Detail, Dismissed, and Ready-Set Review UI inside `AppShell` (`apps/web/src/features/openings`). Verified with unit, SQLite/HTTP integration, Linux `320px` overflow checks, and phone/desktop Playwright journeys.
 
-Mockup: [Openings, details, dismissal and review](mockups/iteration-1/7.html#openings)
+Rules:
 
-**Outcome** A participant can see why an opening was saved and exactly
-which jobs a request covers (Decisions 10–12, 25).
-
-Own the search and review handlers. Test with a fixture profile reader.
-Require the latest profile for each search. Ask ChatGPT to infer roles when
-preferences are blank. Search and save only from the controlled catalog,
-including during connected testing. Reject unknown postings and destinations.
-Save suitable finds automatically with reasons for the fit.
-
-The server checks each hard rule against known fixture facts and records
-the source, time and posting version. Recheck on snapshot creation. Reject
-mismatches. Unrecognized free text, missing evidence and stale results stay
-in Check first. Only a fresh
-check of the current fixture and profile can make a job ready. Keep dismissal
-across searches until restored.
-
-Snapshot the ready set from committed records. Show an included count and
-list exclusions. Bind the handoff to the reviewed selection and version.
-Block empty selections. A selection never authorizes completion.
-
-**Verify** With several fixtures, include every ready job by default. Check
-duplicates, stale finds, later discoveries, changed preferences, undo, the next
-batch and single-job scope. Dismissing one posting leaves another from the
-same employer alone. A model's assurance, injected text or unknown URL cannot
-override a failed check.
+- `/api/openings` sets `Cache-Control: no-store` via middleware and enforces Slice 3's `WebSessionGuard` (`@CurrentParticipant()`, `HttpOnly` session cookie, same-origin check, and `X-Tapjob-CSRF` on state-changing routes) with zero fixture identity bypass; `OpeningsModule` binds `OPENINGS_PROFILE_READER` to `ProfileServiceProfileReader` (`ProfileService.readScopedProfile` with `purpose: 'job_matching'` for the authenticated actor, aligned with all Profile field limits including 255-char filenames and 500-char role text while keeping unstructured prose out of exact role matching and preserving `roleInferenceMode`).
+- Search and save exclusively from the controlled catalog; reject unknown postings and destinations, evaluate only whole-string simple anchored hard rules strictly from structured fixture facts (keeping compound, unrelated-dollar, annual-salary, and undetermined day-only rules in `check_first`), clamp display labels to 120 chars while preserving full 240-char rule text, validate before committing, stamp live verification time only when the default static catalog provider actually checks a trusted fixture (keeping saved reads and pinned stale fixtures stale), and require a fresh check of current fixture and latest profile before marking any job `ready`.
+- Persist all opening record writes and transitions exclusively through `RecordsService` inside all-or-nothing owner-scoped `BEGIN IMMEDIATE` transactions (reusing `RecordsService`'s savepoint support); check idempotent replay before mutable state/time, restore only `dismissed` openings via `lead_restored` to `check_first`, keep dismissals across searches, and leave other postings from the same employer untouched.
+- Create fixed, versioned ready-set snapshots transactionally from committed records after rechecking current fixtures and latest profile; harmless repeat searches neither add later discoveries nor invalidate unchanged selections, undo updates displayed facts consistently and excludes changed postings for fresh review, finalizing supersedes older reviewed snapshots, `getReviewedSnapshotForHandoff` revalidates against current owner profile/posting/record/evidence, empty selections are blocked, single-job scope stays narrow, and `authorizesCompletion: false` / `authorizesSimulation: false` is enforced in both contract and SQLite `CHECK (authorizes_completion = 0)`.
+- Mount the Openings web screens inside `AppShell` behind `RequireAuth` via `createOpeningsRoutes` from `apps/web/src/features/openings`, reusing the shared `openingsFilterSchema` URL contract, same-origin CSRF client with session-generation invalidation (`401`) and background CSRF refresh (`403` without auto-retrying mutations), and zero horizontal overflow down to `320px`.
 
 ### Slice 8: Saved Answers
 

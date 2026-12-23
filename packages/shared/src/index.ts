@@ -5,3 +5,4 @@ export * from './navigation.js';
 export * from './dashboard.js';
 export * from './profile.js';
 export * from './answers.js';
+export * from './openings.js';

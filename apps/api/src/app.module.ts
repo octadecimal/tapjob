@@ -8,6 +8,7 @@ import {
 import { DatabaseModule } from './database/index.js';
 import { HealthModule } from './health/index.js';
 import { IdentityModule, type IdentityModuleOptions } from './identity/index.js';
+import { OpeningsModule } from './openings/index.js';
 import { ProfileModule } from './profile/index.js';
 import { RecordsModule } from './records/index.js';
 
@@ -41,6 +42,7 @@ export class AppModule {
               }),
         }),
         ProfileModule,
+        OpeningsModule,
       ],
     };
   }

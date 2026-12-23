@@ -312,6 +312,111 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
       `);
     },
   },
+  {
+    version: 6,
+    name: '006_openings_and_ready_set_snapshots',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE opening_evaluations (
+          record_id TEXT PRIMARY KEY,
+          participant_id TEXT NOT NULL,
+          posting_id TEXT NOT NULL,
+          posting_version TEXT NOT NULL,
+          profile_version TEXT NOT NULL,
+          source TEXT NOT NULL,
+          site_display TEXT NOT NULL,
+          destination_url TEXT NOT NULL,
+          posting_state TEXT NOT NULL,
+          freshness TEXT NOT NULL,
+          is_verified_opening INTEGER NOT NULL CHECK (is_verified_opening IN (0, 1)),
+          pay_summary TEXT NOT NULL,
+          location TEXT NOT NULL,
+          schedule TEXT NOT NULL,
+          fit_summary TEXT NOT NULL,
+          fit_reasons_json TEXT NOT NULL,
+          rule_checks_json TEXT NOT NULL,
+          check_first_reasons_json TEXT NOT NULL,
+          dismissed_at TEXT,
+          dismissed_reason TEXT,
+          checked_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY (record_id) REFERENCES application_records(id) ON DELETE RESTRICT,
+          UNIQUE(participant_id, posting_id)
+        );
+
+        CREATE INDEX idx_opening_evaluations_owner_updated
+          ON opening_evaluations(participant_id, updated_at DESC);
+
+        CREATE TABLE opening_search_runs (
+          id TEXT PRIMARY KEY,
+          participant_id TEXT NOT NULL,
+          operation_key TEXT NOT NULL,
+          payload_hash TEXT NOT NULL,
+          profile_version TEXT NOT NULL,
+          searched_at TEXT NOT NULL,
+          response_json TEXT NOT NULL,
+          UNIQUE(participant_id, operation_key)
+        );
+
+        CREATE INDEX idx_opening_search_runs_owner_time
+          ON opening_search_runs(participant_id, searched_at DESC);
+
+        CREATE TABLE ready_set_snapshots (
+          id TEXT PRIMARY KEY,
+          participant_id TEXT NOT NULL,
+          scope TEXT NOT NULL CHECK (scope IN ('batch', 'single')),
+          version INTEGER NOT NULL CHECK (version >= 1),
+          status TEXT NOT NULL CHECK (status IN ('draft', 'reviewed', 'superseded')),
+          profile_version TEXT NOT NULL,
+          selection_hash TEXT NOT NULL,
+          authorizes_completion INTEGER NOT NULL DEFAULT 0 CHECK (authorizes_completion = 0),
+          handoff_prompt TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          reviewed_at TEXT
+        );
+
+        CREATE INDEX idx_ready_set_snapshots_owner_updated
+          ON ready_set_snapshots(participant_id, updated_at DESC);
+
+        CREATE TABLE ready_set_snapshot_items (
+          snapshot_id TEXT NOT NULL,
+          participant_id TEXT NOT NULL,
+          record_id TEXT NOT NULL,
+          posting_id TEXT NOT NULL,
+          posting_version TEXT NOT NULL,
+          record_revision INTEGER NOT NULL CHECK (record_revision >= 1),
+          title TEXT NOT NULL,
+          employer TEXT NOT NULL,
+          pay_summary TEXT NOT NULL,
+          location TEXT NOT NULL,
+          schedule TEXT NOT NULL,
+          disposition TEXT NOT NULL,
+          original_disposition TEXT NOT NULL,
+          reason TEXT NOT NULL,
+          checked_at TEXT NOT NULL,
+          position INTEGER NOT NULL,
+          PRIMARY KEY (snapshot_id, record_id),
+          FOREIGN KEY (snapshot_id) REFERENCES ready_set_snapshots(id) ON DELETE CASCADE,
+          FOREIGN KEY (record_id) REFERENCES application_records(id) ON DELETE RESTRICT
+        );
+
+        CREATE INDEX idx_ready_set_snapshot_items_owner_pos
+          ON ready_set_snapshot_items(snapshot_id, participant_id, position ASC);
+
+        CREATE TABLE ready_set_snapshot_idempotency (
+          participant_id TEXT NOT NULL,
+          operation_key TEXT NOT NULL,
+          operation_kind TEXT NOT NULL,
+          payload_hash TEXT NOT NULL,
+          snapshot_id TEXT NOT NULL,
+          response_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (participant_id, operation_key)
+        );
+      `);
+    },
+  },
 ] as const;
 
 function validateMigrationDefinitions(migrations: readonly SqliteMigration[]): void {

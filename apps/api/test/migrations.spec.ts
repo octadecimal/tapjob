@@ -176,10 +176,29 @@ describe('SQLite transactional versioned migrations', () => {
           '2026-12-22T20:10:00.000Z',
         );
 
+      rawDb
+        .prepare(
+          `INSERT INTO saved_answers (
+            participant_id, meaning_key, status, value, revision, used_count,
+            last_confirmed_at, deleted_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+        )
+        .run(
+          'part_upgrade_1',
+          'saturday_availability',
+          'active',
+          'Yes, daytime only',
+          2,
+          1,
+          '2026-12-22T20:12:00.000Z',
+          '2026-12-22T20:05:00.000Z',
+          '2026-12-22T20:12:00.000Z',
+        );
+
       const latestVersion = runSqliteMigrations(rawDb);
       const expectedLatest = SQLITE_MIGRATIONS[SQLITE_MIGRATIONS.length - 1]?.version ?? 0;
       expect(latestVersion).toBe(expectedLatest);
-      expect(expectedLatest).toBe(5);
+      expect(expectedLatest).toBe(6);
 
       const preservedAccount = rawDb
         .prepare(`SELECT participant_id, email FROM accounts WHERE participant_id = ?`)
@@ -200,6 +219,25 @@ describe('SQLite transactional versioned migrations', () => {
         participant_id: 'part_upgrade_1',
         first_name: 'Renee',
         revision: 3,
+      });
+
+      const preservedAnswer = rawDb
+        .prepare(`SELECT participant_id, meaning_key, value, revision FROM saved_answers WHERE participant_id = ? AND meaning_key = ?`)
+        .get('part_upgrade_1', 'saturday_availability');
+      expect(
+        z
+          .object({
+            participant_id: z.string(),
+            meaning_key: z.string(),
+            value: z.string(),
+            revision: z.number(),
+          })
+          .parse(preservedAnswer),
+      ).toEqual({
+        participant_id: 'part_upgrade_1',
+        meaning_key: 'saturday_availability',
+        value: 'Yes, daytime only',
+        revision: 2,
       });
 
       const preservedRow = rawDb
@@ -226,6 +264,11 @@ describe('SQLite transactional versioned migrations', () => {
       expect(tables).toContain('profile_operation_idempotency');
       expect(tables).toContain('saved_answers');
       expect(tables).toContain('saved_answer_idempotency');
+      expect(tables).toContain('opening_evaluations');
+      expect(tables).toContain('opening_search_runs');
+      expect(tables).toContain('ready_set_snapshots');
+      expect(tables).toContain('ready_set_snapshot_items');
+      expect(tables).toContain('ready_set_snapshot_idempotency');
     } finally {
       rawDb.close();
     }
@@ -290,11 +333,20 @@ describe('SQLite transactional versioned migrations', () => {
         .run('005_conflicting_answers_migration');
       expect(() => runSqliteMigrations(rawDb)).toThrow(/collision|mismatch/i);
 
-      // Restore v5 name, then create a gap in persisted history (v1, v3, v4, v5 recorded, v2 missing):
-      // runner must fail closed before writing rather than silently skipping v2.
+      // Restore v5 name, then verify v6 collision also fails closed
       rawDb
         .prepare(`UPDATE schema_migrations SET name = ? WHERE version = 5`)
         .run('005_saved_answers');
+      rawDb
+        .prepare(`UPDATE schema_migrations SET name = ? WHERE version = 6`)
+        .run('006_conflicting_openings_migration');
+      expect(() => runSqliteMigrations(rawDb)).toThrow(/collision|mismatch/i);
+
+      // Restore v6 name, then create a gap in persisted history (v1, v3..v6 recorded, v2 missing):
+      // runner must fail closed before writing rather than silently skipping v2.
+      rawDb
+        .prepare(`UPDATE schema_migrations SET name = ? WHERE version = 6`)
+        .run('006_openings_and_ready_set_snapshots');
       rawDb.prepare(`DELETE FROM schema_migrations WHERE version = 2`).run();
       const versionsBeforeGapCheck = getRecordedVersions(rawDb);
       expect(() => runSqliteMigrations(rawDb)).toThrow(/history gap|mismatch/i);

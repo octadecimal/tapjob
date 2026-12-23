@@ -314,7 +314,7 @@ describe('Saved Answers storage, atomicity, disk hygiene, verified-session auth,
         (rawDb.prepare(`SELECT MAX(version) AS v FROM schema_migrations`).get() as { v: number }).v,
       ).toBe(4);
 
-      expect(runSqliteMigrations(rawDb)).toBe(5);
+      expect(runSqliteMigrations(rawDb, { targetVersion: 5 })).toBe(5);
       const tableAfterUpgrade = rawDb
         .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'saved_answers'`)
         .get();
@@ -345,7 +345,7 @@ describe('Saved Answers storage, atomicity, disk hygiene, verified-session auth,
 
     const conn = openSqliteDatabase(dbPath);
     try {
-      expect(conn.getSchemaVersion()).toBe(5);
+      expect(conn.getSchemaVersion()).toBeGreaterThanOrEqual(5);
       expect(conn.db.pragma('secure_delete', { simple: true })).toBe(1);
     } finally {
       conn.close();
