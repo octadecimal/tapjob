@@ -170,26 +170,18 @@ Rules:
 
 ### Slice 5: Editable profile and original PDF
 
-- **Status:** in progress
+- **Status:** merged in #5
 - **Depends on:** Slice 1
 - **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
+Added shared profile contracts (`packages/shared/src/profile.ts`), SQLite migration `003_participant_profiles_and_resumes`, the `profile` NestJS module (`apps/api/src/profile`) with separate private PDF blob storage and scoped readers, and composable TanStack Router profile wizard and overview routes (`apps/web/src/features/profile`) with draft preservation, explicit retry, and double-tap idempotency.
 
-Mockup: [Setup and Profile](mockups/iteration-1/5.html#start/name)
+Rules:
 
-**Outcome** Participants can resume setup and edit each saved step from
-Profile (Decisions 9, 10, 14).
-
-Own the profile service, wizard and private PDF storage. Cover name, résumé
-benefits, skipped upload, work history, optional roles, workplace choices,
-relocation and must-haves in the participant's words. Preserve the exact PDF.
-Provide a scoped profile reader for matching and form use. Test it against
-a fixture caller. Keep the PDF separate from ordinary profile reads.
-
-**Verify** Complete both paths, refresh mid-setup, edit and reopen. Reject
-invalid or oversized files and cross-user access. A failed save retains the
-draft and permits explicit retry. Double taps cause one change.
+- Only the `profile` module (`apps/api/src/profile`) writes `participant_profiles`, `participant_resume_metadata`, `participant_resume_blobs`, and `profile_operation_idempotency`; downstream slices (7 and 9) must use `ProfileService` (`readScopedProfile` and `readOriginalResumePdf`) rather than querying profile tables directly.
+- Keep private original PDF bytes in `participant_resume_blobs` separate from ordinary profile reads (`GET /api/profile` and `readScopedProfile` return metadata only and never raw bytes); `readOriginalResumePdf` enforces strict participant ownership (denying operators and other participants), requires a non-empty attempt reference, and verifies SHA-256 and optional resume version pins before returning bytes.
+- Profile endpoints fail closed (`401 Unauthorized`) unless Slice 3 wires a verified `PROFILE_IDENTITY_RESOLVER` or a non-production test/synthetic-preview environment explicitly opts into `TAPJOB_TEST_FIXTURE_IDENTITY`; `NODE_ENV=production` always ignores fixture identity env vars.
+- Slice 4 and Slice 6 compose profile screens via `createProfilePageRoute`, `createProfileWizardRoutes`, or `createProfileRoutes` exported from `apps/web/src/features/profile`.
 
 ### Slice 6: Private ChatGPT connection
 

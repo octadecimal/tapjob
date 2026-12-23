@@ -1,0 +1,190 @@
+import { Link } from '@tanstack/react-router';
+import {
+  formatByteSize,
+  RELOCATION_SUMMARY_LABELS,
+  WORKPLACE_MODE_LABELS,
+  type ParticipantProfile,
+} from '@tapjob/shared';
+import { Button } from '../../../components/ui/button';
+import { Panel } from '../../../components/ui/panel';
+import { PROFILE_PATHS, type ProfileWizardPath } from '../paths';
+import { useProfileData } from '../state/profile-store';
+
+function formatWhereSummary(profile: ParticipantProfile): string {
+  const parts: string[] = [];
+  if (profile.location.trim().length > 0) {
+    parts.push(profile.location.trim());
+  }
+  for (const mode of profile.workplaceModes) {
+    parts.push(WORKPLACE_MODE_LABELS[mode]);
+  }
+  if (profile.relocation !== null) {
+    parts.push(RELOCATION_SUMMARY_LABELS[profile.relocation]);
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'Not added yet';
+}
+
+interface EditableProfileRowProps {
+  readonly label: string;
+  readonly value: string;
+  readonly to: ProfileWizardPath;
+  readonly testId: string;
+}
+
+function EditableProfileRow({ label, value, to, testId }: EditableProfileRowProps) {
+  return (
+    <div className="flex items-center gap-3 px-4 py-3.5 min-h-[44px]">
+      <div className="grid flex-1 min-w-0 gap-0.5">
+        <span className="tapjob-supporting">{label}</span>
+        <span data-testid={testId} className="break-words text-foreground">
+          {value}
+        </span>
+      </div>
+      <Button asChild variant="outline" size="sm">
+        <Link to={to} search={{ mode: 'edit' }} className="!text-foreground">
+          Edit<span className="sr-only"> {label}</span>
+        </Link>
+      </Button>
+    </div>
+  );
+}
+
+export function ProfilePage() {
+  const { status, data, errorMessage, reload } = useProfileData({ refreshOnMount: true });
+
+  if (data === null) {
+    if (status === 'error') {
+      return (
+        <div className="grid gap-4">
+          <header className="grid gap-1">
+            <h1 className="tapjob-page-title">Profile</h1>
+          </header>
+          <Panel role="alert" className="grid gap-3">
+            <p className="tapjob-item-title text-destructive">Could not load your profile</p>
+            <p className="tapjob-supporting">{errorMessage ?? 'Try again in a moment.'}</p>
+            <div>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  void reload();
+                }}
+              >
+                Try again
+              </Button>
+            </div>
+          </Panel>
+        </div>
+      );
+    }
+
+    return (
+      <div className="grid gap-4" aria-busy="true">
+        <header className="grid gap-1">
+          <h1 className="tapjob-page-title">Profile</h1>
+        </header>
+        <Panel className="grid gap-3">
+          <div className="h-5 w-32 animate-pulse rounded bg-muted" />
+          <div className="h-10 w-full animate-pulse rounded bg-muted" />
+          <div className="h-10 w-full animate-pulse rounded bg-muted" />
+        </Panel>
+      </div>
+    );
+  }
+
+  const { profile, account } = data;
+  const headerSubtitleParts: string[] = [];
+  if (profile.firstName.trim().length > 0) {
+    headerSubtitleParts.push(profile.firstName.trim());
+  }
+  if (account.email !== null) {
+    headerSubtitleParts.push(`Signed in with Google as ${account.email}`);
+  }
+
+  const resumeSummary =
+    profile.resume !== null
+      ? `${profile.resume.fileName} (${formatByteSize(profile.resume.byteSize)})`
+      : 'Not added yet';
+
+  return (
+    <div className="grid gap-4">
+      <header className="grid gap-1">
+        <h1 className="tapjob-page-title">Profile</h1>
+        {headerSubtitleParts.length > 0 ? (
+          <p className="tapjob-supporting">{headerSubtitleParts.join(' · ')}</p>
+        ) : null}
+      </header>
+
+      {profile.setupCompletedAt === null ? (
+        <Panel className="grid gap-3">
+          <div className="grid gap-1">
+            <h2 className="tapjob-section-title">Finish Setting Up Your Profile</h2>
+            <p className="tapjob-supporting">
+              Pick up where you left off so Tapjob knows what jobs fit you.
+            </p>
+          </div>
+          <Button asChild variant="primary">
+            <Link to={PROFILE_PATHS.start} className="!text-primary-foreground">
+              {profile.completedSteps.length > 0 ? 'Continue setup' : 'Start setup'}
+            </Link>
+          </Button>
+        </Panel>
+      ) : null}
+
+      <h2 className="-mb-2 text-[0.875rem] font-semibold text-muted-foreground">
+        What Tapjob Looks For
+      </h2>
+
+      <section
+        aria-label="What Tapjob Looks For"
+        className="divide-y divide-border overflow-hidden rounded-[16px] border border-border bg-card"
+      >
+        <EditableProfileRow
+          label="Name"
+          value={profile.firstName.trim().length > 0 ? profile.firstName : 'Not added yet'}
+          to={PROFILE_PATHS.startName}
+          testId="profile-summary-name"
+        />
+        <EditableProfileRow
+          label="Résumé"
+          value={resumeSummary}
+          to={PROFILE_PATHS.startResume}
+          testId="profile-summary-resume"
+        />
+        <EditableProfileRow
+          label="Work history"
+          value={
+            profile.experienceSummary.trim().length > 0
+              ? profile.experienceSummary
+              : 'Not added yet'
+          }
+          to={PROFILE_PATHS.startExperience}
+          testId="profile-summary-experience"
+        />
+        <EditableProfileRow
+          label="Jobs"
+          value={
+            profile.desiredRoles.trim().length > 0
+              ? profile.desiredRoles
+              : 'Matched to your experience'
+          }
+          to={PROFILE_PATHS.startRoles}
+          testId="profile-summary-roles"
+        />
+        <EditableProfileRow
+          label="Where"
+          value={formatWhereSummary(profile)}
+          to={PROFILE_PATHS.startLocation}
+          testId="profile-summary-location"
+        />
+        <EditableProfileRow
+          label="Must-haves"
+          value={profile.mustHaves.length > 0 ? profile.mustHaves.join(' · ') : 'None'}
+          to={PROFILE_PATHS.startMusts}
+          testId="profile-summary-musts"
+        />
+      </section>
+    </div>
+  );
+}

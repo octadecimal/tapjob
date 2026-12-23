@@ -43,6 +43,8 @@ const TEST_SUITE_ACTORS: Readonly<Record<string, ProfileRequestActor>> = {
   },
 };
 
+const TEST_SUITE_SCOPED_FIXTURE_PATTERN = /^(renee|alex)(?::([a-z0-9-]{1,32}))?$/;
+
 /**
  * Default resolver fails closed (returns null -> 401 Unauthorized) unless
  * Slice 3 overrides PROFILE_IDENTITY_RESOLVER with a verified session resolver,
@@ -67,10 +69,33 @@ export function createDefaultProfileIdentityResolver(
         if (requested === 'anonymous') {
           return null;
         }
-        if (requested !== undefined && requested.length > 0) {
-          return TEST_SUITE_ACTORS[requested] ?? null;
+        if (requested === undefined || requested.length === 0) {
+          return SYNTHETIC_PREVIEW_ACTOR;
         }
-        return SYNTHETIC_PREVIEW_ACTOR;
+        if (requested === 'operator') {
+          return TEST_SUITE_ACTORS.operator ?? null;
+        }
+        const match = TEST_SUITE_SCOPED_FIXTURE_PATTERN.exec(requested);
+        if (match === null) {
+          return null;
+        }
+        const persona = match[1];
+        const scopeSuffix = match[2];
+        if (persona === undefined) {
+          return null;
+        }
+        const base = TEST_SUITE_ACTORS[persona];
+        if (base === undefined) {
+          return null;
+        }
+        if (scopeSuffix === undefined) {
+          return base;
+        }
+        return {
+          ...base,
+          participantId: parseParticipantId(`${base.participantId}_${scopeSuffix}`),
+          subjectId: `${base.subjectId}_${scopeSuffix}`,
+        };
       }
 
       return null;
