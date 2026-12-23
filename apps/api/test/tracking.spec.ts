@@ -7,6 +7,7 @@ import {
   parseParticipantId,
   parsePostingId,
   parseRecordId,
+  MCP_DEFAULT_SCOPES,
   type ParticipantId,
 } from '@tapjob/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -271,6 +272,26 @@ describe('Tapjob Slice 10: synthetic receipt tracking over MCP', () => {
     expect(snapshot()).toEqual(before);
   });
 
+  it('keeps default scopes read-only and recommends the receipt write scope', async () => {
+    const connection = await owner.agent.get('/api/mcp/connection').expect(200);
+    expect(connection.body).toMatchObject({
+      manualConfig: {
+        recommendedScopes: [
+          'tapjob:guidance:read',
+          'tapjob:account:read',
+          'tapjob:records:write',
+        ],
+      },
+    });
+    expect(MCP_DEFAULT_SCOPES).toEqual(['tapjob:guidance:read', 'tapjob:account:read']);
+  });
+
+  it('normalizes offset event times', async () => {
+    const client = await connectReady(owner);
+    const written = await record(client, 'confirmation_email', '2026-12-20T10:00:00+05:30');
+    expect(written.receipt.eventTime).toBe('2026-12-20T04:30:00.000Z');
+  });
+
   it('accepts only the reference, kind and event time', async () => {
     const client = await connectReady(owner);
     const valid = {
@@ -283,7 +304,7 @@ describe('Tapjob Slice 10: synthetic receipt tracking over MCP', () => {
       { ...valid, gmailToken: 'synthetic' },
       { ...valid, receiptKind: 'mark_submitted' },
       { ...valid, eventTime: 'yesterday' },
-      { ...valid, eventTime: new Date(Date.now() + 86_400_000).toISOString() },
+      { ...valid, eventTime: '2026-12-20T10:00:00' },
     ];
     for (const args of rejected) {
       expect((await client.call('tapjob_record_receipt', args)).isError).toBe(true);

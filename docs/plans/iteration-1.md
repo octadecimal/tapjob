@@ -289,7 +289,7 @@ Added the NestJS `tracking` module (`apps/api/src/tracking`), which registers `t
 Rules:
 
 - The application reference is the stable `RecordsService` record ID, shown in application detail and account-state reads; it grants no access, and every lookup is owner-scoped with the same `NOT_FOUND` for a foreign or unknown reference.
-- `tapjob_record_receipt` accepts only `applicationReference`, `receiptKind` (`application_received`, `confirmation_email`, `interview_invitation`) and `eventTime` (no more than five minutes in the future), requires `tapjob:records:write` and a current guidance read, re-checks the grant and account before writing, and appends `receipt_recorded` only to a `simulated` record.
+- `tapjob_record_receipt` accepts only `applicationReference`, `receiptKind` (`application_received`, `confirmation_email`, `interview_invitation`) and `eventTime` (ISO with a time zone), requires `tapjob:records:write` and a current guidance read, re-checks the grant and account before writing, and appends `receipt_recorded` only to a `simulated` record.
 - Keep one receipt per owner, record and kind: a repeat returns `already_tracked` with the original event and writes nothing. Read back with `tapjob_get_receipts` before retrying an uncertain write.
 
 ### Slice 11: Rehearse the complete journey

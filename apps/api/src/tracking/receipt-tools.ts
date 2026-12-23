@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
 import {
   parseOperationKey,
@@ -9,14 +10,21 @@ import {
   type ReceiptKind,
   type RecordId,
 } from '@tapjob/shared';
-import { McpError, McpToolRegistry } from '../mcp/index.js';
+import { DATABASE_CONNECTION, type DatabaseConnection } from '../database/index.js';
+import { McpError, McpToolRegistry, type McpToolExecutionResult } from '../mcp/index.js';
 import { RecordsService } from '../records/index.js';
-
-/** Tolerated clock difference before a reported event time counts as being in the future. */
-const FUTURE_SKEW_MS = 5 * 60 * 1000;
 
 const OUTAGE_RULE =
   'If Tapjob cannot be reached, show the participant the alert anyway, say it is not yet saved in Tapjob, and keep the source to retry later.';
+
+const UNCONFIRMED_WRITE =
+  'Tapjob could not confirm this write. Read back with tapjob_get_receipts before retrying, and keep the source.';
+
+/** Fixed length, so the longest valid application reference still yields a valid key. */
+function operationKeyFor(receiptKind: ReceiptKind, recordId: RecordId) {
+  const digest = createHash('sha256').update(`${receiptKind}:${recordId}`).digest('hex');
+  return parseOperationKey(`receipt:${digest}`);
+}
 
 interface TrackedReceipt {
   readonly receiptKind: ReceiptKind;
@@ -31,6 +39,23 @@ function toTrackedReceipt(event: ApplicationRecordEvent): TrackedReceipt[] {
     : [];
 }
 
+function alreadyTracked(
+  applicationReference: RecordId,
+  revision: number,
+  receipt: TrackedReceipt,
+): McpToolExecutionResult {
+  return {
+    summaryText: 'This receipt was already tracked. Nothing changed.',
+    data: {
+      applicationReference,
+      outcome: 'already_tracked',
+      receipt,
+      status: 'simulated',
+      revision,
+    },
+  };
+}
+
 @Injectable()
 export class ReceiptTools implements OnModuleInit {
   public constructor(
@@ -38,6 +63,8 @@ export class ReceiptTools implements OnModuleInit {
     private readonly registry: McpToolRegistry,
     @Inject(RecordsService)
     private readonly records: RecordsService,
+    @Inject(DATABASE_CONNECTION)
+    private readonly connection: DatabaseConnection,
   ) {}
 
   public onModuleInit(): void {
@@ -50,8 +77,11 @@ export class ReceiptTools implements OnModuleInit {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
       handler: ({ applicationReference }, context) => {
         const participantId = context.participant.participantId;
-        const record = this.requireOwnedRecord(participantId, applicationReference);
-        const receipts = this.listReceipts(participantId, record.id);
+        // One snapshot, so the revision and receipts always agree.
+        const { record, receipts } = this.connection.db.transaction(() => {
+          const owned = this.requireOwnedRecord(participantId, applicationReference);
+          return { record: owned, receipts: this.listReceipts(participantId, owned.id) };
+        })();
         context.recordAuthenticatedReadback();
         return {
           summaryText: `${String(receipts.length)} receipt(s) tracked for this application.`,
@@ -77,61 +107,69 @@ export class ReceiptTools implements OnModuleInit {
       requireCurrentGuidanceRead: true,
       handler: ({ applicationReference, receiptKind, eventTime }, context) => {
         const participantId = context.participant.participantId;
-        const record = this.requireOwnedRecord(participantId, applicationReference);
-        if (record.status !== 'simulated') {
-          throw new McpError(
-            'PREREQUISITE_FAILED',
-            'This application has no completed simulation, and an email cannot create one. Nothing was saved.',
-          );
-        }
-        if (Date.parse(eventTime) > Date.now() + FUTURE_SKEW_MS) {
-          throw new McpError('INVALID_REQUEST', 'eventTime is in the future. Nothing was saved.');
-        }
+        // The immediate lock makes the checks and the write one step for racing callers.
+        const write = this.connection.db.transaction((): McpToolExecutionResult => {
+          const record = this.requireOwnedRecord(participantId, applicationReference);
+          if (record.status !== 'simulated') {
+            throw new McpError(
+              'PREREQUISITE_FAILED',
+              'This application has no completed simulation, and an email cannot create one. Nothing was saved.',
+            );
+          }
 
-        const existing = this.listReceipts(participantId, record.id).find(
-          (receipt) => receipt.receiptKind === receiptKind,
-        );
-        if (existing !== undefined) {
+          const existing = this.listReceipts(participantId, record.id).find(
+            (receipt) => receipt.receiptKind === receiptKind,
+          );
+          if (existing !== undefined) {
+            return alreadyTracked(record.id, record.revision, existing);
+          }
+
+          // Re-check revocation and account status immediately before the write.
+          context.assertFreshActiveGrant();
+          const saved = this.records.transitionRecord({
+            participantId,
+            recordId: record.id,
+            expectedRevision: record.revision,
+            eventType: 'receipt_recorded',
+            toStatus: 'simulated',
+            operationKey: operationKeyFor(receiptKind, record.id),
+            dedupeKey: `receipt:${receiptKind}`,
+            occurredAt: eventTime,
+            metadata: { receiptKind },
+          });
+          const receipt = {
+            receiptKind,
+            eventTime: saved.event.occurredAt,
+            revision: saved.event.revision,
+          };
+          if (saved.replayed) {
+            return alreadyTracked(record.id, saved.record.revision, receipt);
+          }
           return {
-            summaryText: 'This receipt was already tracked. Nothing changed.',
+            summaryText: 'Receipt recorded. The application remains a simulation.',
             data: {
               applicationReference: record.id,
-              outcome: 'already_tracked',
-              receipt: existing,
-              status: record.status,
-              revision: record.revision,
+              outcome: 'recorded',
+              receipt,
+              status: saved.record.status,
+              revision: saved.record.revision,
             },
           };
-        }
-
-        // Re-check revocation and account status immediately before the write.
-        context.assertFreshActiveGrant();
-        const dedupeKey = `receipt:${receiptKind}`;
-        const saved = this.records.transitionRecord({
-          participantId,
-          recordId: record.id,
-          expectedRevision: record.revision,
-          eventType: 'receipt_recorded',
-          toStatus: 'simulated',
-          operationKey: parseOperationKey(`${dedupeKey}:${record.id}`),
-          dedupeKey,
-          occurredAt: eventTime,
-          metadata: { receiptKind },
         });
-        return {
-          summaryText: 'Receipt recorded. The application remains a simulation.',
-          data: {
-            applicationReference: record.id,
-            outcome: 'recorded',
-            receipt: {
-              receiptKind,
-              eventTime: saved.event.occurredAt,
-              revision: saved.event.revision,
-            },
-            status: saved.record.status,
-            revision: saved.record.revision,
-          },
-        };
+
+        try {
+          return write.immediate();
+        } catch (error) {
+          if (error instanceof McpError) {
+            throw error;
+          }
+          // Lock, revision and dedupe failures roll back. Never retry here.
+          return {
+            isError: true,
+            summaryText: UNCONFIRMED_WRITE,
+            data: { code: 'WRITE_NOT_CONFIRMED', message: UNCONFIRMED_WRITE },
+          };
+        }
       },
     });
   }

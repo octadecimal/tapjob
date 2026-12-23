@@ -332,7 +332,7 @@ export function validateOAuthRedirectUri(rawUri: string, policy: RedirectUriPoli
 }
 
 export function buildCopyableConnectPrompt(): string {
-  return 'Connect to my Tapjob account, read my current Tapjob guidance, and confirm you can see my Tapjob status. If Tapjob cannot be reached when checking for a receipt, still show me the alert and tell me it is not yet saved.';
+  return 'Connect to my Tapjob account, read my current Tapjob guidance, and confirm you can see my Tapjob status. If Tapjob cannot be reached when checking for a receipt, still show me the alert, say it is not yet saved in Tapjob, and keep the email so I can ask you to retry after Tapjob is back.';
 }
 
 export function parseMcpGrantId(value: unknown): McpGrantId {

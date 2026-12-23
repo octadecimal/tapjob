@@ -141,6 +141,7 @@ test('a receipt recorded through MCP appears once in the application timeline', 
   ).toHaveCount(1);
   await expect(page.getByTestId('detail-revision')).toContainText('2 synthetic receipts tracked');
   await expect(page.getByTestId('detail-simulation-badge')).toBeVisible();
+  await expect(page.getByTestId('detail-application-reference')).toHaveText(String(reference));
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
   );
