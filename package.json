@@ -1,0 +1,11 @@
+{
+  "name": "tapjob",
+  "private": true,
+  "engines": {
+    "node": "24.x",
+    "npm": "11.x"
+  },
+  "scripts": {
+    "upshot": "npx --yes github:octadecimal/upshot#a90813fbc290fe7e5437f54270f331b39f430fdf"
+  }
+}
