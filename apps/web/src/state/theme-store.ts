@@ -4,6 +4,11 @@ export type ThemeMode = 'light' | 'dark';
 
 export const THEME_STORAGE_KEY = 'tapjob.theme';
 
+export const THEME_COLORS = {
+  light: '#F6F3FF',
+  dark: '#1B1533',
+} as const;
+
 export interface ThemeDocumentTarget {
   readonly documentElement: {
     setAttribute(name: string, value: string): void;
@@ -49,6 +54,10 @@ export function applyThemeToDocument(theme: ThemeMode, doc?: ThemeDocumentTarget
   const colorSchemeMeta = targetDoc.querySelector('meta[name="color-scheme"]');
   if (colorSchemeMeta !== null) {
     colorSchemeMeta.setAttribute('content', theme);
+  }
+  const themeColorMeta = targetDoc.querySelector('meta[name="theme-color"]');
+  if (themeColorMeta !== null) {
+    themeColorMeta.setAttribute('content', THEME_COLORS[theme]);
   }
 }
 
