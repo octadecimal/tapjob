@@ -136,10 +136,7 @@ function NeedsYouCard({
     const expectedRevision = item.revision;
     const operationKey = getOrCreateOperationKey(expectedRevision, resolution);
     const saveAnswer = item.supportsOneOffAnswer === false ? true : !draft.dontSave;
-    const expectedAnswerRevision =
-      item.answerRevision !== undefined && item.answerRevision !== null && item.answerRevision > 0
-        ? item.answerRevision
-        : undefined;
+    const expectedAnswerRevision = item.answerRevision ?? undefined;
 
     submittingRef.current = true;
     setDraft((prev) => ({
@@ -328,10 +325,32 @@ function NeedsYouCard({
           </div>
 
           {item.supportsOneOffAnswer === false ? (
-            <p className="tapjob-supporting" data-testid={`needs-you-save-notice-${item.recordId}`}>
-              Saving here keeps this answer in Saved Answers so Tapjob can reuse it. Answering once
-              without saving is not available until live form filling is connected.
-            </p>
+            <div className="grid gap-1.5" data-testid={`needs-you-save-notice-${item.recordId}`}>
+              {item.hasExistingSavedAnswer === true ? (
+                <p className="tapjob-supporting text-foreground">
+                  You already have a saved answer for this question. Saving here replaces it in{' '}
+                  {item.answerMeaningKey !== undefined && item.answerMeaningKey !== null ? (
+                    <Link
+                      to="/answers/$meaningKey"
+                      params={{ meaningKey: item.answerMeaningKey }}
+                      className="font-semibold text-link underline"
+                    >
+                      Saved Answers
+                    </Link>
+                  ) : (
+                    <Link to="/answers" className="font-semibold text-link underline">
+                      Saved Answers
+                    </Link>
+                  )}
+                  .
+                </p>
+              ) : null}
+              <p className="tapjob-supporting">
+                {item.hasExistingSavedAnswer === true
+                  ? 'Answering once without replacing your saved answer is not available until live form filling is connected.'
+                  : 'Saving here keeps this answer in Saved Answers so Tapjob can reuse it. Answering once without saving is not available until live form filling is connected.'}
+              </p>
+            </div>
           ) : (
             <label className="flex items-start gap-3 min-h-[48px] rounded-[12px] border-[1.5px] border-border-strong bg-card p-3.5 cursor-pointer">
               <input

@@ -39,6 +39,8 @@ export class DashboardAnswerAdapter implements NeedsYouAnswerHandler {
       return {
         canResolveInline: false,
         answerRevision: null,
+        hasExistingSavedAnswer: false,
+        answerMeaningKey: null,
         supportsOneOffAnswer: false,
         unavailableReason: resolved.message,
       };
@@ -47,6 +49,8 @@ export class DashboardAnswerAdapter implements NeedsYouAnswerHandler {
       return {
         canResolveInline: true,
         answerRevision: resolved.answer.revision,
+        hasExistingSavedAnswer: true,
+        answerMeaningKey: resolved.meaningKey,
         supportsOneOffAnswer: false,
         unavailableReason: null,
       };
@@ -55,6 +59,8 @@ export class DashboardAnswerAdapter implements NeedsYouAnswerHandler {
       return {
         canResolveInline: true,
         answerRevision: resolved.currentRevision ?? 0,
+        hasExistingSavedAnswer: false,
+        answerMeaningKey: resolved.meaningKey ?? null,
         supportsOneOffAnswer: false,
         unavailableReason: null,
       };
@@ -62,6 +68,8 @@ export class DashboardAnswerAdapter implements NeedsYouAnswerHandler {
     return {
       canResolveInline: false,
       answerRevision: null,
+      hasExistingSavedAnswer: false,
+      answerMeaningKey: null,
       supportsOneOffAnswer: false,
       unavailableReason:
         'This question cannot be saved as a reusable answer yet. Answer it in ChatGPT when live filling is connected, or return the opening to Openings.',

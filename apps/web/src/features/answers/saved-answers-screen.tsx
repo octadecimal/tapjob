@@ -645,7 +645,7 @@ export function SavedAnswersScreen({
   return (
     <AppShell activeSection="profile" wide>
       <div className="w-full min-w-0 grid gap-4">
-        <div className={cn(hasExplicitDetail ? 'hidden min-[1200px]:block' : 'block')}>
+        <div className={cn(hasExplicitDetail ? 'hidden' : 'block min-[1200px]:hidden')}>
           {onBack !== undefined ? (
             <button
               type="button"

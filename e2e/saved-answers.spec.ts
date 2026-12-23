@@ -577,6 +577,7 @@ test.describe('Saved Answers verified-session web management, CSRF, opt-out, rea
           },
           data: {
             expectedRevision: 3,
+            expectedAnswerRevision: 0,
             operationKey: 'op_e2e_dash_optout_refused',
             resolution: 'answer_provided',
             answerText: 'Ephemeral-Must-Not-Save-4422',
@@ -586,7 +587,31 @@ test.describe('Saved Answers verified-session web management, CSRF, opt-out, rea
       );
       expect(optOutAttempt.status()).toBe(400);
 
-      // Submit persistent inline answer via browser UI
+      // Seed an existing saved answer for lifting_50_lbs -> Needs You tells user saving replaces it & links to Saved Answers
+      const seedExisting = await page.request.post('/api/answers/submit', {
+        headers: {
+          Origin: isolated.baseUrl,
+          'X-Tapjob-CSRF': csrfToken,
+        },
+        data: {
+          question: 'Can you lift 50 pounds repeatedly?',
+          value: 'Yes, occasionally',
+          save: true,
+          operationKey: 'op_e2e_dash_existing_seed',
+        },
+      });
+      expect(seedExisting.status()).toBe(200);
+
+      await page.reload();
+      await expect(kettleCard.locator('[data-testid^="needs-you-save-notice-"]')).toContainText(
+        /You already have a saved answer for this question\. Saving here replaces it in/i,
+      );
+      const savedAnswersLink = kettleCard
+        .locator('[data-testid^="needs-you-save-notice-"]')
+        .getByRole('link', { name: 'Saved Answers' });
+      await expect(savedAnswersLink).toHaveAttribute('href', '/answers/lifting_50_lbs');
+
+      // Submit persistent inline answer via browser UI (replaces rev 1 -> rev 2 and transitions record atomically)
       await kettleCard.getByLabel('Can you lift 50 pounds repeatedly?').fill('Yes, comfortably.');
       await kettleCard.getByRole('button', { name: 'Save answer' }).click();
       await expect(page.getByRole('status')).toContainText('Answer saved.');

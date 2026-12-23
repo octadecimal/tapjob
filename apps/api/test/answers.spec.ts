@@ -1162,6 +1162,8 @@ describe('Saved Answers storage, atomicity, disk hygiene, verified-session auth,
     expect(ordinaryItem).toMatchObject({
       canResolveInline: true,
       answerRevision: 0,
+      hasExistingSavedAnswer: false,
+      answerMeaningKey: 'lifting_50_lbs',
       supportsOneOffAnswer: false,
     });
     expect(
@@ -1298,7 +1300,7 @@ describe('Saved Answers storage, atomicity, disk hygiene, verified-session auth,
         .answers,
     ).toEqual([]);
 
-    // 7. Valid persistent inline answer commits BOTH saved_answers AND record transition atomically
+    // 7. Valid persistent inline answer commits BOTH saved_answers AND record transition atomically (coherent expectedAnswerRevision: 0)
     const validAnswerText = 'Yes, comfortably.';
     const commitRes = await reneeAgent
       .post(`/api/dashboard/needs-you/${ordinaryLead.record.id}/resolve`)
@@ -1306,6 +1308,7 @@ describe('Saved Answers storage, atomicity, disk hygiene, verified-session auth,
       .set('X-Tapjob-CSRF', reneeSession.csrfToken)
       .send({
         expectedRevision: ordinaryPaused.record.revision,
+        expectedAnswerRevision: 0,
         operationKey: 'op_dash_lift_commit',
         resolution: 'answer_provided',
         answerText: validAnswerText,
@@ -1341,6 +1344,7 @@ describe('Saved Answers storage, atomicity, disk hygiene, verified-session auth,
       .set('X-Tapjob-CSRF', reneeSession.csrfToken)
       .send({
         expectedRevision: ordinaryPaused.record.revision,
+        expectedAnswerRevision: 0,
         operationKey: 'op_dash_lift_commit',
         resolution: 'answer_provided',
         answerText: validAnswerText,
@@ -1355,6 +1359,7 @@ describe('Saved Answers storage, atomicity, disk hygiene, verified-session auth,
       .set('X-Tapjob-CSRF', reneeSession.csrfToken)
       .send({
         expectedRevision: ordinaryPaused.record.revision,
+        expectedAnswerRevision: 0,
         operationKey: 'op_dash_lift_commit',
         resolution: 'answer_provided',
         answerText: 'Changed value on replay',
@@ -1362,37 +1367,8 @@ describe('Saved Answers storage, atomicity, disk hygiene, verified-session auth,
       })
       .expect(409);
 
-    // 9. Delete saved answer (tombstone rev 2): stale replay is blocked (409) and never resurrects!
-    await reneeAgent
-      .delete('/api/answers/lifting_50_lbs')
-      .set('Origin', origin)
-      .set('X-Tapjob-CSRF', reneeSession.csrfToken)
-      .send({
-        expectedRevision: 1,
-        confirmed: true,
-        operationKey: 'op_dash_del_lift',
-      })
-      .expect(200);
-
-    await reneeAgent
-      .post(`/api/dashboard/needs-you/${ordinaryLead.record.id}/resolve`)
-      .set('Origin', origin)
-      .set('X-Tapjob-CSRF', reneeSession.csrfToken)
-      .send({
-        expectedRevision: ordinaryPaused.record.revision,
-        operationKey: 'op_dash_lift_commit',
-        resolution: 'answer_provided',
-        answerText: validAnswerText,
-        saveAnswer: true,
-      })
-      .expect(409);
-    expect(
-      parseListSavedAnswersResponse((await reneeAgent.get('/api/answers').expect(200)).body)
-        .answers,
-    ).toEqual([]);
-
-    // 10. Second paused lifting_50_lbs record after deletion sees tombstone answerRevision=2,
-    // rejects missing expectedAnswerRevision with full rollback, and succeeds with expectedAnswerRevision=2
+    // 8b. While active rev 1 exists, a newly paused lifting_50_lbs record reports
+    // hasExistingSavedAnswer=true, answerRevision=1, and rejects stale expectedAnswerRevision=0
     const secondLead = recordsService.saveLead({
       participantId: reneeId,
       postingId: parsePostingId('post_dash_lift_2'),
@@ -1424,12 +1400,76 @@ describe('Saved Answers storage, atomicity, disk hygiene, verified-session auth,
       },
     });
 
+    const overviewWithActive = parseDashboardOverviewResponse(
+      (await reneeAgent.get('/api/dashboard').expect(200)).body,
+    );
+    expect(
+      overviewWithActive.needsYou.find((i) => i.recordId === secondLead.record.id),
+    ).toMatchObject({
+      canResolveInline: true,
+      hasExistingSavedAnswer: true,
+      answerRevision: 1,
+      answerMeaningKey: 'lifting_50_lbs',
+    });
+
+    // Stale tab expecting revision 0 when active rev 1 exists is rejected (409) with full rollback
+    await reneeAgent
+      .post(`/api/dashboard/needs-you/${secondLead.record.id}/resolve`)
+      .set('Origin', origin)
+      .set('X-Tapjob-CSRF', reneeSession.csrfToken)
+      .send({
+        expectedRevision: secondPaused.record.revision,
+        expectedAnswerRevision: 0,
+        operationKey: 'op_dash_lift2_stale_rev0',
+        resolution: 'answer_provided',
+        answerText: 'Stale rev 0 overwrite',
+        saveAnswer: true,
+      })
+      .expect(409);
+    expect(recordsService.getRecordById(reneeId, secondLead.record.id)?.status).toBe('needs_you');
+
+    // 9. Delete saved answer (tombstone rev 2): stale replay is blocked (409) and never resurrects!
+    await reneeAgent
+      .delete('/api/answers/lifting_50_lbs')
+      .set('Origin', origin)
+      .set('X-Tapjob-CSRF', reneeSession.csrfToken)
+      .send({
+        expectedRevision: 1,
+        confirmed: true,
+        operationKey: 'op_dash_del_lift',
+      })
+      .expect(200);
+
+    await reneeAgent
+      .post(`/api/dashboard/needs-you/${ordinaryLead.record.id}/resolve`)
+      .set('Origin', origin)
+      .set('X-Tapjob-CSRF', reneeSession.csrfToken)
+      .send({
+        expectedRevision: ordinaryPaused.record.revision,
+        expectedAnswerRevision: 0,
+        operationKey: 'op_dash_lift_commit',
+        resolution: 'answer_provided',
+        answerText: validAnswerText,
+        saveAnswer: true,
+      })
+      .expect(409);
+    expect(
+      parseListSavedAnswersResponse((await reneeAgent.get('/api/answers').expect(200)).body)
+        .answers,
+    ).toEqual([]);
+
+    // 10. Paused lifting_50_lbs record after deletion sees hasExistingSavedAnswer=false + tombstone answerRevision=2,
+    // rejects missing expectedAnswerRevision with full rollback, and succeeds with expectedAnswerRevision=2
     const overviewAfterDelete = parseDashboardOverviewResponse(
       (await reneeAgent.get('/api/dashboard').expect(200)).body,
     );
     expect(
-      overviewAfterDelete.needsYou.find((i) => i.recordId === secondLead.record.id)?.answerRevision,
-    ).toBe(2);
+      overviewAfterDelete.needsYou.find((i) => i.recordId === secondLead.record.id),
+    ).toMatchObject({
+      hasExistingSavedAnswer: false,
+      answerRevision: 2,
+      answerMeaningKey: 'lifting_50_lbs',
+    });
 
     // Without expectedAnswerRevision -> 409 STALE_REVISION + full rollback
     await reneeAgent
@@ -1509,6 +1549,91 @@ describe('Saved Answers storage, atomicity, disk hygiene, verified-session auth,
         authSource: 'mcp_grant',
         subjectId: 'google:renee',
       });
+
+      // Defensive regression coverage: MCP handlers require explicit non-empty matching scopes
+      const callMcpWithRawArgs = (
+        methodName: 'listSavedAnswers' | 'resolveAnswer' | 'submitAnswer',
+        args: readonly unknown[],
+      ): unknown => {
+        const descriptor = Object.getOwnPropertyDescriptor(
+          AnswerMcpHandlers.prototype,
+          methodName,
+        );
+        const fn: unknown = descriptor?.value;
+        if (typeof fn !== 'function') {
+          throw new Error(`Expected method ${methodName} on AnswerMcpHandlers`);
+        }
+        return Reflect.apply(fn, mcp, [...args]);
+      };
+
+      expectAnswerError(() => callMcpWithRawArgs('listSavedAnswers', [renee]), 'UNAUTHORIZED');
+      expectAnswerError(() => mcp.listSavedAnswers(renee, []), 'UNAUTHORIZED');
+      expectAnswerError(() => mcp.listSavedAnswers(renee, ['answers:write']), 'UNAUTHORIZED');
+      expectAnswerError(
+        () =>
+          callMcpWithRawArgs('resolveAnswer', [
+            renee,
+            { question: 'How did you hear about this job?' },
+          ]),
+        'UNAUTHORIZED',
+      );
+      expectAnswerError(
+        () =>
+          mcp.resolveAnswer(
+            renee,
+            { question: 'How did you hear about this job?' },
+            ['answers:write'],
+          ),
+        'UNAUTHORIZED',
+      );
+      expectAnswerError(
+        () =>
+          callMcpWithRawArgs('submitAnswer', [
+            renee,
+            {
+              question: 'How did you hear about this job?',
+              value: 'Online job search',
+              save: true,
+              operationKey: parseOperationKey('op_mcp_missing_scope'),
+            },
+          ]),
+        'UNAUTHORIZED',
+      );
+      expectAnswerError(
+        () =>
+          mcp.submitAnswer(
+            renee,
+            {
+              question: 'How did you hear about this job?',
+              value: 'Online job search',
+              save: true,
+              operationKey: parseOperationKey('op_mcp_read_only'),
+            },
+            ['answers:read'],
+          ),
+        'UNAUTHORIZED',
+      );
+
+      expect(mcp.listSavedAnswers(renee, ['answers:read']).answers).toEqual([]);
+      expect(
+        mcp.submitAnswer(
+          renee,
+          {
+            question: 'Are you available to work Saturdays?',
+            value: 'Yes',
+            save: true,
+            operationKey: parseOperationKey('op_mcp_scoped_write'),
+          },
+          ['answers:write'],
+        ).outcome,
+      ).toBe('saved');
+      expect(
+        mcp.resolveAnswer(
+          renee,
+          { question: 'Can you work on Saturdays?' },
+          ['answers:read'],
+        ).outcome,
+      ).toBe('reused');
 
       expectAnswerError(
         () =>

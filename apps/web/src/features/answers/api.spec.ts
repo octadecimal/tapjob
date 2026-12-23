@@ -275,4 +275,84 @@ describe('Saved Answers web API client', () => {
     );
     expect(expiredGen).toBe(11);
   });
+
+  it('maps unreadable, truncated, or malformed 2xx mutation responses to uncertain NETWORK_ERROR so readback runs before retry or opt-out', async () => {
+    // 1. Truncated/unreadable JSON body on 200 submitAnswer -> uncertain NETWORK_ERROR
+    await expect(
+      submitAnswer(
+        {
+          question: 'Are you available to work Saturdays?',
+          value: 'Yes',
+          save: true,
+          operationKey: createAnswerOperationKey('submit'),
+        },
+        {
+          fetchImpl: () =>
+            Promise.resolve(
+              new Response('{"outcome":"saved","persis', {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            ),
+        },
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof AnswersApiError &&
+        err.code === 'NETWORK_ERROR' &&
+        err.isUncertainWrite(),
+    );
+
+    // 2. Schema-malformed 200 JSON on editSavedAnswer -> uncertain NETWORK_ERROR
+    await expect(
+      editSavedAnswer(
+        'saturday_availability',
+        {
+          value: 'Mornings only',
+          expectedRevision: 1,
+          operationKey: createAnswerOperationKey('edit'),
+        },
+        {
+          fetchImpl: () =>
+            Promise.resolve(
+              new Response(JSON.stringify({ unexpected: true }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            ),
+        },
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof AnswersApiError &&
+        err.code === 'NETWORK_ERROR' &&
+        err.isUncertainWrite(),
+    );
+
+    // 3. Truncated 200 body on deleteSavedAnswer -> uncertain NETWORK_ERROR
+    await expect(
+      deleteSavedAnswer(
+        'saturday_availability',
+        {
+          expectedRevision: 1,
+          confirmed: true,
+          operationKey: createAnswerOperationKey('delete'),
+        },
+        {
+          fetchImpl: () =>
+            Promise.resolve(
+              new Response('', {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            ),
+        },
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof AnswersApiError &&
+        err.code === 'NETWORK_ERROR' &&
+        err.isUncertainWrite(),
+    );
+  });
 });

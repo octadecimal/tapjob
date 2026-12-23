@@ -38,6 +38,7 @@ describe('@tapjob/shared saved answers classification and contracts', () => {
       ['What is your earliest start date?', 'start_date'],
       ['When are you available to start work?', 'start_date'],
       ['Earliest date you can begin?', 'start_date'],
+      ['Available start date', 'start_date'],
 
       ['Do you have a reliable way to get to work?', 'reliable_transportation'],
       ['Do you have reliable transportation to work?', 'reliable_transportation'],
@@ -84,6 +85,8 @@ describe('@tapjob/shared saved answers classification and contracts', () => {
       'Can you start immediately?',
       'Can you start this Monday?',
       'Can you start on January 10?',
+      'Start date',
+      'Start date?',
       'When can you start full-time?',
       'When can you start if hired this week?',
       'How much notice must you give your current employer?',

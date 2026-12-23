@@ -431,7 +431,7 @@ const DEICTIC_OR_MISSING_CONTEXT_PATTERNS: readonly RegExp[] = [
 ];
 
 const VAGUE_AMBIGUOUS_PATTERNS: readonly RegExp[] = [
-  /^(availability|schedule|hours|shifts?|start|transportation|lifting|referral|yes or no|please explain|when|where|how)$/i,
+  /^(availability|schedule|hours|shifts?|start|start\s+date|transportation|lifting|referral|yes or no|please explain|when|where|how)$/i,
   /^(are you available|can you work|can you work shifts)$/i,
 ];
 
@@ -466,7 +466,6 @@ const WHOLE_QUESTION_ALLOWLIST: readonly AllowlistRule[] = [
       /^earliest date you can (?:start|begin)(?: work)?$/,
       /^earliest start date$/,
       /^available start date$/,
-      /^start date$/,
     ],
     topicHintPattern: /\b(start|begin|notice)\b/i,
     contextConflictCheck: (ctx) => ctx.requiresImmediateStart === true,

@@ -245,6 +245,39 @@ async function requestJson(
   return response.json();
 }
 
+async function requestParsedMutation<T>(
+  url: string,
+  init: RequestInit,
+  parse: (payload: unknown) => T,
+  options?: AnswersApiOptions,
+): Promise<T> {
+  let payload: unknown;
+  try {
+    payload = await requestJson(url, init, options, true);
+  } catch (error) {
+    if (error instanceof AnswersApiError) {
+      throw error;
+    }
+    // Unreadable or truncated 2xx mutation response: treat as uncertain write so
+    // operation status readback runs before any retry or opt-out switch.
+    throw new AnswersApiError(
+      0,
+      'NETWORK_ERROR',
+      toPlainAnswerErrorMessage('NETWORK_ERROR', 0),
+    );
+  }
+
+  try {
+    return parse(payload);
+  } catch {
+    throw new AnswersApiError(
+      0,
+      'NETWORK_ERROR',
+      toPlainAnswerErrorMessage('NETWORK_ERROR', 0),
+    );
+  }
+}
+
 export function createAnswerOperationKey(prefix: 'submit' | 'edit' | 'delete'): OperationKey {
   const randomPart =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -303,17 +336,16 @@ export async function submitAnswer(
   input: SubmitAnswerInput,
   options?: AnswersApiOptions,
 ): Promise<SubmitAnswerResponse> {
-  const payload = await requestJson(
+  return requestParsedMutation(
     '/api/answers/submit',
     {
       method: 'POST',
       headers: buildHeaders(options, true, true),
       body: JSON.stringify(input),
     },
+    parseSubmitAnswerResponse,
     options,
-    true,
   );
-  return parseSubmitAnswerResponse(payload);
 }
 
 export async function editSavedAnswer(
@@ -321,17 +353,16 @@ export async function editSavedAnswer(
   input: EditSavedAnswerInput,
   options?: AnswersApiOptions,
 ): Promise<EditSavedAnswerResponse> {
-  const payload = await requestJson(
+  return requestParsedMutation(
     `/api/answers/${encodeURIComponent(meaningKey)}`,
     {
       method: 'PATCH',
       headers: buildHeaders(options, true, true),
       body: JSON.stringify(input),
     },
+    parseEditSavedAnswerResponse,
     options,
-    true,
   );
-  return parseEditSavedAnswerResponse(payload);
 }
 
 export async function deleteSavedAnswer(
@@ -339,15 +370,14 @@ export async function deleteSavedAnswer(
   input: DeleteSavedAnswerInput,
   options?: AnswersApiOptions,
 ): Promise<DeleteSavedAnswerResponse> {
-  const payload = await requestJson(
+  return requestParsedMutation(
     `/api/answers/${encodeURIComponent(meaningKey)}`,
     {
       method: 'DELETE',
       headers: buildHeaders(options, true, true),
       body: JSON.stringify(input),
     },
+    parseDeleteSavedAnswerResponse,
     options,
-    true,
   );
-  return parseDeleteSavedAnswerResponse(payload);
 }

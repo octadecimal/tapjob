@@ -5,6 +5,7 @@ import {
   SYNTHETIC_FIXTURE_PARTICIPANT_ID_RAW,
   parseAuthenticatedParticipant,
   parseParticipantId,
+  type AnswerMeaningKey,
   type AuthenticatedParticipant,
   type OperationKey,
   type ParticipantId,
@@ -50,6 +51,8 @@ export interface NeedsYouAnswerResult {
 export interface NeedsYouQuestionInspection {
   readonly canResolveInline: boolean;
   readonly answerRevision: number | null;
+  readonly hasExistingSavedAnswer: boolean;
+  readonly answerMeaningKey: AnswerMeaningKey | null;
   readonly supportsOneOffAnswer: boolean;
   readonly unavailableReason: string | null;
 }

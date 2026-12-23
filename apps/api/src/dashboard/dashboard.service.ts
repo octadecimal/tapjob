@@ -262,6 +262,8 @@ export class DashboardService {
               : null
           : null;
       const answerRevision = inspection !== null ? inspection.answerRevision : null;
+      const hasExistingSavedAnswer = inspection !== null ? inspection.hasExistingSavedAnswer : false;
+      const answerMeaningKey = inspection !== null ? inspection.answerMeaningKey : null;
       const supportsOneOffAnswer =
         inspection !== null
           ? inspection.supportsOneOffAnswer
@@ -299,6 +301,8 @@ export class DashboardService {
         questionPrompt,
         handoffPrompt,
         answerRevision,
+        hasExistingSavedAnswer,
+        answerMeaningKey,
         supportsOneOffAnswer,
         isSimulated: rec.isSimulated,
         lastCheckedAt: rec.lastCheckedAt,

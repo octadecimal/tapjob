@@ -18,10 +18,10 @@ export interface McpAnswerGrantContext {
 }
 
 function assertScope(
-  grantedScopes: readonly AnswerScope[] | undefined,
+  grantedScopes: readonly AnswerScope[],
   requiredScope: AnswerScope,
 ): void {
-  if (grantedScopes !== undefined && !grantedScopes.includes(requiredScope)) {
+  if (!Array.isArray(grantedScopes) || !grantedScopes.includes(requiredScope)) {
     throw new AnswerStoreError(
       'UNAUTHORIZED',
       `Missing required scope ${requiredScope}.`,
@@ -43,7 +43,7 @@ export class AnswerMcpHandlers {
 
   public listSavedAnswers(
     participant: AuthenticatedParticipant,
-    grantedScopes?: readonly AnswerScope[],
+    grantedScopes: readonly AnswerScope[],
   ): ListSavedAnswersResponse {
     const verified = parseAuthenticatedParticipant(participant);
     assertScope(grantedScopes, 'answers:read');
@@ -53,7 +53,7 @@ export class AnswerMcpHandlers {
   public resolveAnswer(
     participant: AuthenticatedParticipant,
     input: ResolveAnswerInput,
-    grantedScopes?: readonly AnswerScope[],
+    grantedScopes: readonly AnswerScope[],
   ): ResolveAnswerResponse {
     const verified = parseAuthenticatedParticipant(participant);
     assertScope(grantedScopes, 'answers:read');
@@ -63,7 +63,7 @@ export class AnswerMcpHandlers {
   public submitAnswer(
     participant: AuthenticatedParticipant,
     input: SubmitAnswerInput,
-    grantedScopes?: readonly AnswerScope[],
+    grantedScopes: readonly AnswerScope[],
   ): SubmitAnswerResponse {
     const verified = parseAuthenticatedParticipant(participant);
     assertScope(grantedScopes, 'answers:write');

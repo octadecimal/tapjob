@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { answerMeaningKeySchema } from './answers.js';
 import {
   operationKeySchema,
   participantIdSchema,
@@ -68,6 +69,8 @@ export const needsYouItemSchema = z.object({
   questionPrompt: z.string().trim().min(1).max(280).nullable(),
   handoffPrompt: z.string().trim().min(1).max(400).nullable(),
   answerRevision: z.number().int().nonnegative().nullable().optional(),
+  hasExistingSavedAnswer: z.boolean().optional(),
+  answerMeaningKey: answerMeaningKeySchema.nullable().optional(),
   supportsOneOffAnswer: z.boolean().optional(),
   isSimulated: z.boolean(),
   lastCheckedAt: canonicalUtcTimestampSchema,
@@ -150,7 +153,7 @@ export type ApplicationDetailResponse = z.infer<typeof applicationDetailResponse
 export const resolveNeedsYouInputSchema = z
   .object({
     expectedRevision: z.number().int().positive(),
-    expectedAnswerRevision: z.number().int().positive().optional(),
+    expectedAnswerRevision: z.number().int().nonnegative().optional(),
     operationKey: operationKeySchema,
     resolution: needsYouResolutionSchema,
     answerText: z.string().trim().min(1).max(500).optional(),
