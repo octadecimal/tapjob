@@ -1,18 +1,127 @@
-import { createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
+import { createRootRoute, createRoute, createRouter, Link } from '@tanstack/react-router';
+import {
+  applicationsFilterSchema,
+  openingsFilterSchema,
+  recordIdSchema,
+  signInSearchSchema,
+} from '@tapjob/shared';
+import { AppShell } from './components/shell/app-shell';
+import { Button } from './components/ui/button';
+import { Panel } from './components/ui/panel';
+import { ApplicationsWorkspace } from './routes/applications-page';
 import { FoundationPage } from './routes/foundation-page';
+import { HomePage } from './routes/home-page';
+import { NeedsYouPage } from './routes/needs-you-page';
+import { OpeningsPage } from './routes/openings-page';
+import { ProfilePage } from './routes/profile-page';
 import { RootLayout } from './routes/root-layout';
+import { SignInPage } from './routes/sign-in-page';
 
 export const rootRoute = createRootRoute({
   component: RootLayout,
 });
 
-export const indexRoute = createRoute({
+export const homeRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/',
-  component: FoundationPage,
+  component: HomePage,
 });
 
-const routeTree = rootRoute.addChildren([indexRoute]);
+export const needsYouRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/needs-you',
+  component: NeedsYouPage,
+});
+
+export const applicationsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/applications',
+  validateSearch: (search: Record<string, unknown>) => applicationsFilterSchema.parse(search),
+  component: function ApplicationsRouteComponent() {
+    const { group } = applicationsRoute.useSearch();
+    return <ApplicationsWorkspace group={group} />;
+  },
+});
+
+export const applicationDetailRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/applications/$recordId',
+  component: function ApplicationDetailRouteComponent() {
+    const { recordId } = applicationDetailRoute.useParams();
+    const parsed = recordIdSchema.safeParse(recordId);
+    if (!parsed.success) {
+      return (
+        <AppShell activeSection="applications">
+          <Panel role="alert" className="grid gap-3">
+            <h1 tabIndex={-1} className="tapjob-page-title focus:outline-none">
+              Application Not Found
+            </h1>
+            <p className="tapjob-supporting">
+              That application reference is not valid. Check Your Applications to open an item.
+            </p>
+            <div>
+              <Button asChild variant="primary" className="sm:w-auto">
+                <Link to="/applications" search={{ group: 'all' }}>
+                  Back to Applications
+                </Link>
+              </Button>
+            </div>
+          </Panel>
+        </AppShell>
+      );
+    }
+    return <ApplicationsWorkspace group="all" selectedRecordId={parsed.data} />;
+  },
+});
+
+export const openingsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/openings',
+  validateSearch: (search: Record<string, unknown>) => openingsFilterSchema.parse(search),
+  component: function OpeningsRouteComponent() {
+    const { filter } = openingsRoute.useSearch();
+    return <OpeningsPage filter={filter} />;
+  },
+});
+
+export const profileRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/profile',
+  component: ProfilePage,
+});
+
+export const signInRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/sign-in',
+  validateSearch: (search: Record<string, unknown>) => signInSearchSchema.parse(search),
+  component: function SignInRouteComponent() {
+    const { returnTo } = signInRoute.useSearch();
+    return <SignInPage returnTo={returnTo} />;
+  },
+});
+
+export const statusRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/status',
+  component: function StatusRouteComponent() {
+    return (
+      <AppShell activeSection="profile">
+        <FoundationPage />
+      </AppShell>
+    );
+  },
+});
+
+const routeTree = rootRoute.addChildren([
+  homeRoute,
+  needsYouRoute,
+  applicationsRoute,
+  applicationDetailRoute,
+  openingsRoute,
+  profileRoute,
+  signInRoute,
+  statusRoute,
+]);
 
 export const router = createRouter({
   routeTree,
