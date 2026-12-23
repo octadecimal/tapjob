@@ -124,29 +124,18 @@ Rules:
 
 ### Slice 2: Controlled posting and independent form
 
-- **Status:** in progress
+- **Status:** merged in #6
 - **Depends on:** Slice 1
 - **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/2 (fb375c5d1d407c463303e1c3347487525cd9317d) on 2026-12-22.
+Added the isolated `@tapjob/receiver` package (`apps/receiver`) serving a synthetic controlled posting (`northgate-receiving-clerk`) and independent mock form with `open`, `closed`, and `changed` states, monotonic internal `postingRevision` and non-reusable `postingVersion`, strict ordinary-field and synthetic PDF validation (up to exact 2 MiB limit) with retry draft retention, exact trimmed-string field and SHA-256 + byte-length PDF comparison, and unit, integration, and Playwright browser tests. Separated the public form listener from a loopback-only Bearer-authenticated `/channel/*` control and evidence listener (authenticating before JSON parsing), held received fields and uploads strictly in memory during review, zeroed and discarded parser and retained buffers on copy, error, completion, cancellation, supersession, expiry, or shutdown, and included zero outbound delivery paths.
 
-**Outcome** A test fixture can show what a browser actually delivered without
-access to participant records (Decisions 12, 14, 26).
+Rules:
 
-Provide a fictional posting and isolated mock form that run under the test
-runner or as a local process for the duration of a rehearsal.
-Provide open, closed and changed states. Accept only the trial's ordinary
-fields and synthetic PDF. Bind a review receipt to a short-lived, single-use
-attempt reference, received values and byte comparison against the original
-fixture. Only Tapjob can retrieve evidence from the receiver through a
-separate authenticated channel. Keep received fields and upload in memory
-for review and discard them on completion, cancellation or expiry. Provide
-no outbound delivery path.
-
-**Verify** A browser upload passes. Changed fields, missing files,
-different bytes with the same filename, a closed opening and receipt reuse
-on another attempt fail. Reject expired or superseded references. Confirm
-review sends nothing and expired data cannot be read back.
+- Keep the controlled posting and independent mock form isolated in `@tapjob/receiver` (`apps/receiver`) with zero access to Tapjob's database and zero outbound delivery paths; Slices 7, 9, and 11 interact with it over HTTP (`/postings` and the authenticated `/channel/*` listener) or via its exported runtime (`startReceiverServers`).
+- Never mount `/channel/*` control or evidence routes on the public form listener or expose the private channel port (`RECEIVER_CHANNEL_PORT`) over a Tailnet or public relay; bind the private channel to loopback only and authenticate with `Authorization: Bearer <token>` before JSON parsing (never query parameters).
+- Enforce one posting-currency rule (`state === 'open'` and matching monotonic `postingRevision` + non-reusable `postingVersion`) across attempt issue, form availability, submit, evidence, verify, and completion; bind required `expectedFields` (compared via exact trimmed string equality across all 6 allowlisted ordinary fields) and expected PDF SHA-256 + byte length at attempt issue and reject overrides on `/verify`.
+- Require `{ receiptId }` on `/complete` and revalidate posting currency, active attempt, bound receipt, exact ordinary fields, and exact PDF bytes immediately before marking simulated completion and discarding memory; `/cancel` and `/supersede` return truthful terminal states with same-state replay, and `supersedesAttemptRef` validates prior references while permitting genuine restarts after expiry or cancellation.
 
 ### Slice 3: Invitation and returning sign-in
 
