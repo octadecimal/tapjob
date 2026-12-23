@@ -315,7 +315,12 @@ test.describe('Tapjob Slice 9: Fill and explicitly simulate one controlled form'
       await expect(page.getByTestId('form-start-handoff-panel')).toBeVisible();
       await assertNoHorizontalOverflow(page);
 
-      // Start WITHOUT Saturday availability so it pauses cleanly in Needs You / paused question state!
+      // Verify phone and work authorization inputs start empty (no synthetic defaults),
+      // then enter them explicitly while leaving Saturday blank so it pauses cleanly!
+      await expect(page.getByLabel('Phone number')).toHaveValue('');
+      await expect(page.getByLabel('Work authorization')).toHaveValue('');
+      await page.getByLabel('Phone number').fill('(509) 555-0142');
+      await page.getByLabel('Work authorization').fill('Yes');
       await page.getByTestId('start-form-handoff-button').click();
       await expect(page.getByTestId('form-paused-or-terminal-panel')).toBeVisible();
       await expect(page.getByLabel('Are you available to work Saturdays?')).toBeVisible();

@@ -116,9 +116,9 @@ export function FormReviewPage({
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
-  // Start / restart ordinary inputs (preserved across failed submissions)
-  const [phoneDraft, setPhoneDraft] = useState('(509) 555-0142');
-  const [workAuthDraft, setWorkAuthDraft] = useState('Yes');
+  // Start / restart ordinary inputs (empty by default; never prefilled with synthetic values)
+  const [phoneDraft, setPhoneDraft] = useState('');
+  const [workAuthDraft, setWorkAuthDraft] = useState('');
   const [saturdayDraft, setSaturdayDraft] = useState('');
   const [dontSaveSaturday, setDontSaveSaturday] = useState(false);
 
@@ -276,22 +276,29 @@ export function FormReviewPage({
         `resume:${attempt.attemptId}:${String(attempt.recordRevision)}`,
         'ui_fresume',
       );
-      await resumeFormAttemptApi(attempt.attemptId, {
+      const isSaturdayQuestion =
+        attempt.missingQuestionPrompt === 'Are you available to work Saturdays?';
+      const saveAnswer = isSaturdayQuestion ? !resumeDontSave : false;
+      const resumed = await resumeFormAttemptApi(attempt.attemptId, {
         expectedRecordRevision: attempt.recordRevision,
         operationKey: opKey,
         ...(attempt.pauseReason === 'missing_ordinary_answer'
           ? {
               answerText: resumeAnswerDraft.trim(),
-              saveAnswer: !resumeDontSave,
+              saveAnswer,
             }
           : {}),
       });
       setResumeAnswerDraft('');
       showToast(
         attempt.pauseReason === 'missing_ordinary_answer'
-          ? resumeDontSave
-            ? 'Answer used once in memory. Not saved.'
-            : 'Answer saved and attempt resumed.'
+          ? resumed.attempt.status === 'paused'
+            ? saveAnswer
+              ? 'Answer saved. One more form question needs your answer.'
+              : 'Answer applied in memory. One more form question needs your answer.'
+            : saveAnswer
+              ? 'Answer saved and attempt resumed.'
+              : 'Answer used once in memory. Not saved.'
           : 'Attempt resumed.',
       );
       await load();
@@ -392,13 +399,15 @@ export function FormReviewPage({
     setBusyAction('restart');
     setActionError(null);
     try {
+      const hasNewSnapshot = snapshotId !== undefined && snapshotVersion !== undefined;
       const opKey = getStableOpKey(
-        `restart:${attempt.attemptId}:${String(attempt.recordRevision)}`,
+        `restart:${attempt.attemptId}:${String(attempt.recordRevision)}:${snapshotId ?? ''}:${String(snapshotVersion ?? '')}`,
         'ui_frestart',
       );
       await restartFormAttemptApi(attempt.attemptId, {
         expectedRecordRevision: attempt.recordRevision,
         operationKey: opKey,
+        ...(hasNewSnapshot ? { snapshotId, snapshotVersion } : {}),
         ...(phoneDraft.trim().length > 0 ? { phone: phoneDraft.trim() } : {}),
         ...(workAuthDraft.trim().length > 0 ? { workAuthorization: workAuthDraft.trim() } : {}),
         ...(saturdayDraft.trim().length > 0
@@ -442,6 +451,19 @@ export function FormReviewPage({
   };
 
   const attempt = data?.attempt ?? null;
+  const liveReview =
+    attempt?.status === 'review_ready' &&
+    attempt.review !== null &&
+    attempt.review.receivedFields !== null &&
+    attempt.review.fieldsMatched &&
+    attempt.review.exactPdfBytesMatched &&
+    attempt.review.postingStillCurrent &&
+    attempt.canCompleteSimulation
+      ? {
+          ...attempt.review,
+          receivedFields: attempt.review.receivedFields,
+        }
+      : null;
 
   return (
     <AppShell activeSection="applications">
@@ -578,8 +600,8 @@ export function FormReviewPage({
           </Panel>
         ) : null}
 
-        {/* State: Exact Web Review before Explicit Simulation */}
-        {data !== null && attempt?.status === 'review_ready' && attempt.review !== null ? (
+        {/* State: Exact Web Review before Explicit Simulation (strictly requires available matching live evidence) */}
+        {data !== null && attempt !== null && liveReview !== null ? (
           <>
             <Panel className="grid gap-4" data-testid="form-exact-review-panel">
               <div className="flex items-center gap-2 font-semibold text-foreground">
@@ -599,69 +621,56 @@ export function FormReviewPage({
 
               <div className="grid gap-2">
                 <h2 className="tapjob-section-title">Exact Fields Received</h2>
-                {attempt.review.receivedFields !== null ? (
-                  <dl
-                    className="grid gap-2.5 text-[0.9375rem]"
-                    data-testid="form-review-fields-list"
-                  >
-                    {FORM_ORDINARY_FIELD_NAMES.map((fieldName) => {
-                      const val = attempt.review?.receivedFields?.[fieldName] ?? '';
-                      const isOneOff = attempt.review?.oneOffFieldNames.includes(fieldName) ?? false;
-                      return (
-                        <div
-                          key={fieldName}
-                          className="grid gap-0.5 border-b border-border pb-2 last:border-b-0 last:pb-0 sm:grid-cols-[10rem_minmax(0,1fr)] sm:gap-2"
-                        >
-                          <dt className="text-[0.875rem] text-muted-foreground">
-                            {FIELD_LABELS[fieldName]}
-                          </dt>
-                          <dd className="grid gap-1 min-w-0">
-                            <span className="break-words font-semibold text-foreground">{val}</span>
-                            {isOneOff ? (
-                              <span className="tapjob-supporting text-[0.75rem]">
-                                Used once in memory — will not be saved in Saved Answers or history
-                              </span>
-                            ) : null}
-                          </dd>
-                        </div>
-                      );
-                    })}
-                  </dl>
-                ) : (
-                  <p className="tapjob-supporting">
-                    All 6 ordinary fields matched expected inputs. Reload to inspect live values.
-                  </p>
-                )}
+                <dl
+                  className="grid gap-2.5 text-[0.9375rem]"
+                  data-testid="form-review-fields-list"
+                >
+                  {FORM_ORDINARY_FIELD_NAMES.map((fieldName) => {
+                    const val = liveReview.receivedFields[fieldName];
+                    const isOneOff = liveReview.oneOffFieldNames.includes(fieldName);
+                    return (
+                      <div
+                        key={fieldName}
+                        className="grid gap-0.5 border-b border-border pb-2 last:border-b-0 last:pb-0 sm:grid-cols-[10rem_minmax(0,1fr)] sm:gap-2"
+                      >
+                        <dt className="text-[0.875rem] text-muted-foreground">
+                          {FIELD_LABELS[fieldName]}
+                        </dt>
+                        <dd className="grid gap-1 min-w-0">
+                          <span className="break-words font-semibold text-foreground">{val}</span>
+                          {isOneOff ? (
+                            <span className="tapjob-supporting text-[0.75rem]">
+                              Used once in memory — will not be saved in Saved Answers or history
+                            </span>
+                          ) : null}
+                        </dd>
+                      </div>
+                    );
+                  })}
+                </dl>
               </div>
 
-              {attempt.review.fileSummary !== null ? (
+              {liveReview.fileSummary !== null ? (
                 <Inset className="grid gap-2" data-testid="form-review-pdf-evidence">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-[0.875rem] font-semibold text-foreground">
                       <FileText className="h-4 w-4 text-success" aria-hidden="true" />
-                      <span className="break-all">{attempt.review.fileSummary.filename}</span>
+                      <span className="break-all">{liveReview.fileSummary.filename}</span>
                     </span>
-                    <StatusChip
-                      tone={attempt.review.exactPdfBytesMatched ? 'ok' : 'warn'}
-                      label={
-                        attempt.review.exactPdfBytesMatched
-                          ? 'Exact PDF bytes verified'
-                          : 'PDF mismatch'
-                      }
-                    />
+                    <StatusChip tone="ok" label="Exact PDF bytes verified" />
                   </div>
                   <dl className="grid gap-1 text-[0.75rem] text-muted-foreground">
                     <div className="flex flex-wrap justify-between gap-2">
                       <dt>Byte size</dt>
                       <dd className="tapjob-tabular font-semibold text-foreground">
-                        {formatBytes(attempt.review.fileSummary.receivedByteLength)} (
-                        {String(attempt.review.fileSummary.receivedByteLength)} bytes)
+                        {formatBytes(liveReview.fileSummary.receivedByteLength)} (
+                        {String(liveReview.fileSummary.receivedByteLength)} bytes)
                       </dd>
                     </div>
                     <div className="flex flex-wrap justify-between gap-2">
                       <dt>SHA-256</dt>
                       <dd className="tapjob-tabular break-all font-mono text-foreground">
-                        {attempt.review.fileSummary.receivedSha256.slice(0, 24)}…
+                        {liveReview.fileSummary.receivedSha256.slice(0, 24)}…
                       </dd>
                     </div>
                   </dl>
@@ -677,7 +686,7 @@ export function FormReviewPage({
                 </span>
                 <span className="tapjob-tabular">· Receipt {attempt.receiptId}</span>
                 <span className="tapjob-tabular">
-                  · Hash {attempt.review.contentHash.slice(0, 12)}
+                  · Hash {liveReview.contentHash.slice(0, 12)}
                 </span>
               </div>
               <div className="flex flex-wrap gap-2 pt-1">
@@ -724,6 +733,64 @@ export function FormReviewPage({
               </Button>
             </div>
           </>
+        ) : null}
+
+        {/* State: Review evidence unavailable or invalidated — completion blocked */}
+        {data !== null && attempt?.status === 'review_ready' && liveReview === null ? (
+          <Panel className="grid gap-4" data-testid="form-review-evidence-unavailable">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-warning" aria-hidden="true" />
+              <div className="grid gap-1 min-w-0">
+                <h2 className="tapjob-section-title">Exact review evidence unavailable</h2>
+                <p className="tapjob-supporting">
+                  Tapjob could not verify live matching fields and PDF bytes from the controlled
+                  receiver. Simulation cannot be completed until exact review evidence is confirmed.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                pending={loading}
+                onClick={() => {
+                  void load();
+                }}
+              >
+                <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                <span>Reload review evidence</span>
+              </Button>
+              {attempt.canRestart ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  pending={busyAction === 'restart'}
+                  disabled={busyAction !== null}
+                  onClick={() => {
+                    void handleRestart(attempt);
+                  }}
+                >
+                  Restart fresh attempt
+                </Button>
+              ) : null}
+              {attempt.canCancel ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  pending={busyAction === 'cancel'}
+                  disabled={busyAction !== null}
+                  onClick={() => {
+                    void handleCancel(attempt);
+                  }}
+                >
+                  Cancel and return to Openings
+                </Button>
+              ) : null}
+            </div>
+          </Panel>
         ) : null}
 
         {/* State: Awaiting submission on controlled form */}
@@ -910,7 +977,8 @@ export function FormReviewPage({
 
             {attempt.status === 'paused' &&
             attempt.pauseReason === 'missing_ordinary_answer' &&
-            attempt.missingQuestionPrompt !== null ? (
+            attempt.missingQuestionPrompt !== null &&
+            attempt.canResume ? (
               <form
                 className="grid gap-3"
                 noValidate
@@ -943,24 +1011,30 @@ export function FormReviewPage({
                   ) : null}
                 </div>
 
-                <label className="flex items-start gap-3 min-h-[48px] rounded-[12px] border-[1.5px] border-border-strong bg-card p-3.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={resumeDontSave}
-                    disabled={busyAction !== null}
-                    onChange={(event) => {
-                      setResumeDontSave(event.target.checked);
-                    }}
-                    className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--link)]"
-                  />
-                  <span className="grid gap-0.5">
-                    <span className="font-semibold">Don’t save this answer</span>
-                    <span className="tapjob-supporting">
-                      Use it only for this attempt in memory without storing it in Saved Answers or
-                      history.
+                {attempt.missingQuestionPrompt === 'Are you available to work Saturdays?' ? (
+                  <label className="flex items-start gap-3 min-h-[48px] rounded-[12px] border-[1.5px] border-border-strong bg-card p-3.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={resumeDontSave}
+                      disabled={busyAction !== null}
+                      onChange={(event) => {
+                        setResumeDontSave(event.target.checked);
+                      }}
+                      className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--link)]"
+                    />
+                    <span className="grid gap-0.5">
+                      <span className="font-semibold">Don’t save this answer</span>
+                      <span className="tapjob-supporting">
+                        Use it only for this attempt in memory without storing it in Saved Answers or
+                        history.
+                      </span>
                     </span>
-                  </span>
-                </label>
+                  </label>
+                ) : (
+                  <p className="tapjob-supporting">
+                    Used only for this practice form attempt in memory — not saved in Saved Answers.
+                  </p>
+                )}
 
                 <div className="flex flex-wrap gap-2">
                   <Button
@@ -973,18 +1047,20 @@ export function FormReviewPage({
                   >
                     Continue form handoff
                   </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    pending={busyAction === 'cancel'}
-                    disabled={busyAction !== null}
-                    onClick={() => {
-                      void handleCancel(attempt);
-                    }}
-                  >
-                    Cancel
-                  </Button>
+                  {attempt.canCancel ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      pending={busyAction === 'cancel'}
+                      disabled={busyAction !== null}
+                      onClick={() => {
+                        void handleCancel(attempt);
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                  ) : null}
                 </div>
               </form>
             ) : (
@@ -1012,28 +1088,14 @@ export function FormReviewPage({
                   </div>
                 </Inset>
 
-                <div className="flex flex-wrap gap-2">
-                  {attempt.canRestart ? (
+                {attempt.status === 'paused' && attempt.pauseReason === 'unknown_outcome' ? (
+                  <div className="flex flex-wrap gap-2">
                     <Button
                       type="button"
                       variant="primary"
-                      pending={busyAction === 'restart'}
-                      disabled={busyAction !== null}
-                      className="sm:w-auto"
-                      data-testid="restart-attempt-button"
-                      onClick={() => {
-                        void handleRestart(attempt);
-                      }}
-                    >
-                      Restart fresh attempt
-                    </Button>
-                  ) : null}
-                  {attempt.status === 'paused' && attempt.pauseReason === 'unknown_outcome' ? (
-                    <Button
-                      type="button"
-                      variant="outline"
                       size="sm"
                       pending={loading}
+                      data-testid="inspect-unknown-outcome-button"
                       onClick={() => {
                         void load();
                       }}
@@ -1041,28 +1103,160 @@ export function FormReviewPage({
                       <RefreshCw className="h-4 w-4" aria-hidden="true" />
                       <span>Inspect latest status</span>
                     </Button>
-                  ) : null}
-                  {attempt.canCancel ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      pending={busyAction === 'cancel'}
-                      disabled={busyAction !== null}
-                      onClick={() => {
-                        void handleCancel(attempt);
-                      }}
-                    >
-                      Cancel and return to Openings
-                    </Button>
-                  ) : (
-                    <Button asChild variant="outline" size="sm">
-                      <Link to="/openings" search={{ filter: 'all' }}>
-                        Back to Openings
-                      </Link>
-                    </Button>
-                  )}
-                </div>
+                  </div>
+                ) : (
+                  <>
+                    {attempt.canRestart ? (
+                      <div className="grid gap-3 border-t border-border pt-3">
+                        <div className="grid gap-1">
+                          <h3 className="tapjob-label">
+                            {snapshotId !== undefined && snapshotVersion !== undefined
+                              ? `Restart using reviewed snapshot ${snapshotId} (v${String(snapshotVersion)})`
+                              : 'Restart with fresh inputs (optional)'}
+                          </h3>
+                          <p className="tapjob-supporting">
+                            Leave fields blank to pause for them later or reuse Saved Answers. Only
+                            values you enter here are sent.
+                          </p>
+                        </div>
+                        <div className="grid gap-2.5 sm:grid-cols-2">
+                          <div className="grid gap-1">
+                            <label htmlFor="restart-phone" className="tapjob-label">
+                              Phone number
+                            </label>
+                            <input
+                              id="restart-phone"
+                              type="text"
+                              value={phoneDraft}
+                              placeholder="e.g. (509) 555-0142"
+                              disabled={busyAction !== null}
+                              onChange={(event) => {
+                                setPhoneDraft(event.target.value);
+                              }}
+                              className="min-h-[44px] w-full rounded-[12px] border-[1.5px] border-border-strong bg-card px-3 py-2 text-[1rem] text-foreground"
+                            />
+                          </div>
+                          <div className="grid gap-1">
+                            <label htmlFor="restart-work-auth" className="tapjob-label">
+                              Work authorization
+                            </label>
+                            <input
+                              id="restart-work-auth"
+                              type="text"
+                              value={workAuthDraft}
+                              placeholder="e.g. Yes"
+                              disabled={busyAction !== null}
+                              onChange={(event) => {
+                                setWorkAuthDraft(event.target.value);
+                              }}
+                              className="min-h-[44px] w-full rounded-[12px] border-[1.5px] border-border-strong bg-card px-3 py-2 text-[1rem] text-foreground"
+                            />
+                          </div>
+                        </div>
+                        <div className="grid gap-1">
+                          <label htmlFor="restart-saturday" className="tapjob-label">
+                            Saturday availability{' '}
+                            <span className="font-normal text-muted-foreground">
+                              (optional if already saved)
+                            </span>
+                          </label>
+                          <input
+                            id="restart-saturday"
+                            type="text"
+                            value={saturdayDraft}
+                            placeholder="Leave blank to reuse Saved Answers"
+                            disabled={busyAction !== null}
+                            onChange={(event) => {
+                              setSaturdayDraft(event.target.value);
+                            }}
+                            className="min-h-[44px] w-full rounded-[12px] border-[1.5px] border-border-strong bg-card px-3 py-2 text-[1rem] text-foreground"
+                          />
+                        </div>
+                        {saturdayDraft.trim().length > 0 ? (
+                          <label className="flex items-start gap-3 min-h-[48px] rounded-[12px] border-[1.5px] border-border-strong bg-card p-3.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={dontSaveSaturday}
+                              disabled={busyAction !== null}
+                              onChange={(event) => {
+                                setDontSaveSaturday(event.target.checked);
+                              }}
+                              className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--link)]"
+                            />
+                            <span className="grid gap-0.5">
+                              <span className="font-semibold">Don’t save this answer</span>
+                              <span className="tapjob-supporting">
+                                Keep it in memory for this practice form only.
+                              </span>
+                            </span>
+                          </label>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    <div className="flex flex-wrap gap-2">
+                      {attempt.status === 'paused' && attempt.canResume ? (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          pending={busyAction === 'resume'}
+                          disabled={busyAction !== null}
+                          className="sm:w-auto"
+                          data-testid="resume-recoverable-button"
+                          onClick={() => {
+                            void handleResume(attempt);
+                          }}
+                        >
+                          Resume form handoff
+                        </Button>
+                      ) : null}
+                      {attempt.canRestart ? (
+                        <Button
+                          type="button"
+                          variant={attempt.canResume ? 'outline' : 'primary'}
+                          pending={busyAction === 'restart'}
+                          disabled={busyAction !== null}
+                          className="sm:w-auto"
+                          data-testid="restart-attempt-button"
+                          onClick={() => {
+                            void handleRestart(attempt);
+                          }}
+                        >
+                          Restart fresh attempt
+                        </Button>
+                      ) : null}
+                      {(attempt.pauseReason === 'posting_changed' ||
+                        attempt.pauseReason === 'posting_closed') &&
+                      snapshotId === undefined ? (
+                        <Button asChild variant="outline" size="sm">
+                          <Link to="/openings" search={{ filter: 'all' }}>
+                            Recheck opening in Openings
+                          </Link>
+                        </Button>
+                      ) : null}
+                      {attempt.canCancel ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          pending={busyAction === 'cancel'}
+                          disabled={busyAction !== null}
+                          onClick={() => {
+                            void handleCancel(attempt);
+                          }}
+                        >
+                          Cancel and return to Openings
+                        </Button>
+                      ) : (
+                        <Button asChild variant="outline" size="sm">
+                          <Link to="/openings" search={{ filter: 'all' }}>
+                            Back to Openings
+                          </Link>
+                        </Button>
+                      )}
+                    </div>
+                  </>
+                )}
               </>
             )}
           </Panel>
@@ -1096,6 +1290,7 @@ export function FormReviewPage({
                     id="start-phone"
                     type="text"
                     value={phoneDraft}
+                    placeholder="e.g. (509) 555-0142"
                     disabled={busyAction !== null}
                     onChange={(event) => {
                       setPhoneDraft(event.target.value);
@@ -1112,6 +1307,7 @@ export function FormReviewPage({
                     id="start-work-auth"
                     type="text"
                     value={workAuthDraft}
+                    placeholder="e.g. Yes"
                     disabled={busyAction !== null}
                     onChange={(event) => {
                       setWorkAuthDraft(event.target.value);

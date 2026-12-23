@@ -102,12 +102,12 @@ export class DashboardController {
 
   @Post('needs-you/:recordId/resolve')
   @HttpCode(200)
-  public resolveNeedsYou(
+  public async resolveNeedsYou(
     @CurrentParticipant() participant: AuthenticatedParticipant,
     @Param('recordId') rawRecordId: string,
     @Body() body: ResolveNeedsYouInput,
     @Res({ passthrough: true }) res: Response,
-  ): ResolveNeedsYouResponse {
+  ): Promise<ResolveNeedsYouResponse> {
     res.setHeader('Cache-Control', 'no-store');
     const parsedId = recordIdSchema.safeParse(rawRecordId);
     if (!parsedId.success) {
@@ -117,7 +117,7 @@ export class DashboardController {
       });
     }
     try {
-      const result = this.dashboardService.resolveNeedsYou(participant, parsedId.data, body);
+      const result = await this.dashboardService.resolveNeedsYou(participant, parsedId.data, body);
       return parseResolveNeedsYouResponse({
         record: result.record,
         event: result.event,

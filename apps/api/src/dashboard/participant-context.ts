@@ -6,12 +6,15 @@ import {
   parseAuthenticatedParticipant,
   parseParticipantId,
   type AnswerMeaningKey,
+  type ApplicationRecord,
   type AuthenticatedParticipant,
   type OperationKey,
   type ParticipantId,
   type RecordId,
   type RecordMutationResult,
+  type ResolveNeedsYouInput,
   type TransitionRecordInput,
+  type WhereToContinue,
 } from '@tapjob/shared';
 import type { Request } from 'express';
 
@@ -84,6 +87,31 @@ export interface NeedsYouAnswerHandler {
   resolveInlineAnswerTransactionally?(
     input: NeedsYouTransactionalAnswerResolution,
   ): RecordMutationResult;
+}
+
+export interface DashboardFormAttemptInspection {
+  readonly canResolveInline: boolean;
+  readonly inlineUnavailableReason: string | null;
+  readonly questionPrompt: string | null;
+  readonly handoffPrompt: string | null;
+  readonly whereToContinue: WhereToContinue;
+  readonly detail: string;
+  readonly answerRevision: number | null;
+  readonly hasExistingSavedAnswer: boolean;
+  readonly answerMeaningKey: AnswerMeaningKey | null;
+  readonly supportsOneOffAnswer: boolean;
+}
+
+export interface DashboardFormAttemptCoordinator {
+  inspectNeedsYouRecord(
+    participant: AuthenticatedParticipant,
+    record: ApplicationRecord,
+  ): DashboardFormAttemptInspection | null;
+  resolveNeedsYouRecord(
+    participant: AuthenticatedParticipant,
+    recordId: RecordId,
+    input: ResolveNeedsYouInput,
+  ): Promise<RecordMutationResult | null>;
 }
 
 export interface SyntheticFixtureOptions {

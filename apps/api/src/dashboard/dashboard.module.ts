@@ -65,6 +65,7 @@ export class DashboardModule implements OnModuleInit {
 
     return {
       module: DashboardModule,
+      global: true,
       imports: [RecordsModule, ...(options.extraImports ?? [])],
       controllers: [DashboardController],
       providers: [

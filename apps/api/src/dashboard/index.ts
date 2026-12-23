@@ -12,6 +12,8 @@ export {
   isDisposableFixtureDbPath,
   isSyntheticFixtureModeEnabled,
   isSyntheticFixtureSeedRequested,
+  type DashboardFormAttemptCoordinator,
+  type DashboardFormAttemptInspection,
   type NeedsYouAnswerHandler,
   type NeedsYouAnswerResult,
   type NeedsYouAnswerSubmission,

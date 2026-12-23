@@ -36,6 +36,13 @@ export type FormOperationKind =
   | 'cancel'
   | 'complete_simulation';
 
+export interface StoredCompletionIntent {
+  readonly operationKey: OperationKey;
+  readonly expectedRecordRevision: number;
+  readonly contentHash: string;
+  readonly recordedAt: string;
+}
+
 export interface StoredFormAttemptRow {
   readonly id: FormAttemptId;
   readonly participantId: ParticipantId;
@@ -68,6 +75,7 @@ export interface StoredFormAttemptRow {
   readonly receivedPdfSha256: string | null;
   readonly receivedPdfByteLength: number | null;
   readonly supersedesAttemptId: FormAttemptId | null;
+  readonly completionIntent: StoredCompletionIntent | null;
   readonly expiresAt: string | null;
   readonly verifiedAt: string | null;
   readonly completedAt: string | null;
@@ -107,6 +115,10 @@ const rawFormAttemptRowSchema = z.object({
   received_pdf_sha256: z.string().nullable(),
   received_pdf_byte_length: z.number().int().positive().nullable(),
   supersedes_attempt_id: z.string().nullable(),
+  completion_intent_op_key: z.string().nullable(),
+  completion_intent_record_rev: z.number().int().positive().nullable(),
+  completion_intent_content_hash: z.string().nullable(),
+  completion_intent_at: z.string().nullable(),
   expires_at: z.string().nullable(),
   verified_at: z.string().nullable(),
   completed_at: z.string().nullable(),
@@ -171,6 +183,18 @@ function mapAttemptRow(raw: unknown): StoredFormAttemptRow {
       row.supersedes_attempt_id !== null
         ? formAttemptIdSchema.parse(row.supersedes_attempt_id)
         : null,
+    completionIntent:
+      row.completion_intent_op_key !== null &&
+      row.completion_intent_record_rev !== null &&
+      row.completion_intent_content_hash !== null &&
+      row.completion_intent_at !== null
+        ? {
+            operationKey: row.completion_intent_op_key as OperationKey,
+            expectedRecordRevision: row.completion_intent_record_rev,
+            contentHash: row.completion_intent_content_hash,
+            recordedAt: row.completion_intent_at,
+          }
+        : null,
     expiresAt: row.expires_at,
     verifiedAt: row.verified_at,
     completedAt: row.completed_at,
@@ -226,6 +250,7 @@ export interface UpdateFormAttemptParams {
   readonly pdfFilenameMatched?: boolean | null;
   readonly receivedPdfSha256?: string | null;
   readonly receivedPdfByteLength?: number | null;
+  readonly completionIntent?: StoredCompletionIntent | null;
   readonly expiresAt?: string | null;
   readonly verifiedAt?: string | null;
   readonly completedAt?: string | null;
@@ -372,9 +397,15 @@ export class SqliteFormAttemptStore {
           params.nowIso,
         );
     } catch (error) {
+      const sqliteCode =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : '';
       if (
         error instanceof Error &&
-        error.message.includes('idx_form_attempts_one_active_per_record')
+        (error.message.includes('idx_form_attempts_one_active_per_record') ||
+          (sqliteCode === 'SQLITE_CONSTRAINT_UNIQUE' &&
+            error.message.includes('form_attempts.participant_id, form_attempts.record_id')))
       ) {
         throw new FormAttemptError(
           'ACTIVE_ATTEMPT_EXISTS',
@@ -429,6 +460,8 @@ export class SqliteFormAttemptStore {
       params.receivedPdfByteLength !== undefined
         ? params.receivedPdfByteLength
         : existing.receivedPdfByteLength;
+    const nextCompletionIntent =
+      params.completionIntent !== undefined ? params.completionIntent : existing.completionIntent;
     const nextExpiresAt = params.expiresAt !== undefined ? params.expiresAt : existing.expiresAt;
     const nextVerifiedAt = params.verifiedAt !== undefined ? params.verifiedAt : existing.verifiedAt;
     const nextCompletedAt =
@@ -453,6 +486,10 @@ export class SqliteFormAttemptStore {
              pdf_filename_matched = ?,
              received_pdf_sha256 = ?,
              received_pdf_byte_length = ?,
+             completion_intent_op_key = ?,
+             completion_intent_record_rev = ?,
+             completion_intent_content_hash = ?,
+             completion_intent_at = ?,
              expires_at = ?,
              verified_at = ?,
              completed_at = ?,
@@ -476,6 +513,10 @@ export class SqliteFormAttemptStore {
         nextPdfFilenameMatched === null ? null : nextPdfFilenameMatched ? 1 : 0,
         nextReceivedPdfSha,
         nextReceivedPdfLen,
+        nextCompletionIntent?.operationKey ?? null,
+        nextCompletionIntent?.expectedRecordRevision ?? null,
+        nextCompletionIntent?.contentHash ?? null,
+        nextCompletionIntent?.recordedAt ?? null,
         nextExpiresAt,
         nextVerifiedAt,
         nextCompletedAt,
@@ -537,7 +578,7 @@ export class SqliteFormAttemptStore {
     // Store ONLY sanitized metadata/match results/references (never raw one-off values or PDF bytes).
     this.db
       .prepare(
-        `INSERT INTO form_attempt_idempotency (
+        `INSERT OR REPLACE INTO form_attempt_idempotency (
           participant_id, operation_key, operation_kind, payload_hash,
           attempt_id, record_id, response_json, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -552,5 +593,11 @@ export class SqliteFormAttemptStore {
         JSON.stringify(params.response),
         params.createdAt,
       );
+  }
+
+  public scrubIdempotencyForParticipant(participantId: ParticipantId): void {
+    this.db
+      .prepare(`DELETE FROM form_attempt_idempotency WHERE participant_id = ?`)
+      .run(participantId);
   }
 }

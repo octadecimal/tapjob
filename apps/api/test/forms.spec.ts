@@ -11,14 +11,16 @@ import {
   parseFormAttemptId,
   parseOperationKey,
   parseParticipantId,
+  parsePostingId,
   parseRecordId,
   parseSnapshotId,
+  type DashboardOverviewResponse,
   type FormAttemptView,
   type RecordFormStatusResponse,
 } from '@tapjob/shared';
 import Database from 'better-sqlite3';
 import request from 'supertest';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   createSyntheticPdfBytes,
@@ -30,14 +32,20 @@ import {
 } from '../../receiver/dist/index.js';
 import { createApp } from '../src/app.js';
 import { AnswersService } from '../src/answers/index.js';
+import { DATABASE_CONNECTION, type DatabaseConnection } from '../src/database/index.js';
 import {
+  FormAttemptError,
   FormAttemptService,
   HttpControlledReceiverClient,
+  ReceiverClientError,
+  SqliteFormAttemptStore,
+  SystemFormsClock,
   type ControlledReceiverPort,
   type FormsClockPort,
 } from '../src/forms/index.js';
 import {
   CSRF_HEADER_NAME,
+  IdentityService,
   REQUESTED_WITH_HEADER_NAME,
 } from '../src/identity/index.js';
 import {
@@ -45,6 +53,11 @@ import {
   McpGuidanceService,
   McpOAuthService,
 } from '../src/mcp/index.js';
+import {
+  OPENINGS_CATALOG_PROVIDER,
+  type InMemoryControlledCatalog,
+} from '../src/openings/index.js';
+import { RecordsService } from '../src/records/index.js';
 
 interface TestSessionAgent {
   readonly agent: ReturnType<typeof request.agent>;
@@ -406,7 +419,7 @@ describe('Tapjob Slice 9: Controlled form attempt, MCP handoff, PDF release, and
   });
 
   async function bootStack(options?: {
-    readonly clock?: MutableClock;
+    readonly clock?: FormsClockPort;
     readonly wrapReceiver?: (inner: ControlledReceiverPort) => ControlledReceiverPort;
     readonly defaultAttemptTtlMs?: number;
   }): Promise<{
@@ -415,7 +428,7 @@ describe('Tapjob Slice 9: Controlled form attempt, MCP handoff, PDF release, and
     readonly dbPath: string;
     readonly receiver: RunningReceiverServers;
     readonly operator: TestSessionAgent;
-    readonly clock: MutableClock;
+    readonly clock: FormsClockPort;
   }> {
     const dir = mkdtempSync(join(tmpdir(), 'tapjob-slice9-'));
     cleanups.push(() => {
@@ -1348,9 +1361,10 @@ describe('Tapjob Slice 9: Controlled form attempt, MCP handoff, PDF release, and
     expect(scanEntireSqliteForSubstring(dbPath, 'Yes, mornings')).toEqual([]);
   });
 
-  it('pauses on lost receiver response (unknown outcome), expires attempts cleanly, and invalidates old reference on explicit restart', async () => {
+  it('persists completion intent before network call, reconciles lost response and local tx failure once on Inspect, restores review only when confirmed pending, and blocks mutations until reconciled', async () => {
     const clock = new MutableClock(Date.parse('2026-12-23T10:00:00.000Z'));
-    let failCompleteTransport = false;
+    let completeMode: 'normal' | 'drop_request' | 'drop_response_after_success' = 'normal';
+    let evidenceUnavailable = false;
 
     const { app, origin, receiver, operator } = await bootStack({
       clock,
@@ -1360,15 +1374,36 @@ describe('Tapjob Slice 9: Controlled form attempt, MCP handoff, PDF release, and
         getPublicOrigin: () => inner.getPublicOrigin(),
         getPosting: (postingId) => inner.getPosting(postingId),
         createAttempt: (input) => inner.createAttempt(input),
-        getEvidence: (ref) => inner.getEvidence(ref),
-        verifyReceipt: (ref, rcpt) => inner.verifyReceipt(ref, rcpt),
-        completeAttempt: async (ref, rcpt) => {
-          if (failCompleteTransport) {
-            failCompleteTransport = false;
-            throw new (await import('../src/forms/index.js')).ReceiverClientError(
+        getEvidence: async (ref) => {
+          if (evidenceUnavailable) {
+            throw new ReceiverClientError(
               'RECEIVER_UNAVAILABLE',
               503,
-              'Simulated network drop during complete',
+              'Simulated receiver outage during inspection',
+              { isTransportFailure: true },
+            );
+          }
+          return await inner.getEvidence(ref);
+        },
+        verifyReceipt: (ref, rcpt) => inner.verifyReceipt(ref, rcpt),
+        completeAttempt: async (ref, rcpt) => {
+          if (completeMode === 'drop_request') {
+            completeMode = 'normal';
+            throw new ReceiverClientError(
+              'RECEIVER_UNAVAILABLE',
+              503,
+              'Simulated network drop BEFORE receiver completion',
+              { isTransportFailure: true },
+            );
+          }
+          if (completeMode === 'drop_response_after_success') {
+            completeMode = 'normal';
+            // Actually complete on the real receiver FIRST, then lose the HTTP response!
+            await inner.completeAttempt(ref, rcpt);
+            throw new ReceiverClientError(
+              'RECEIVER_UNAVAILABLE',
+              503,
+              'Simulated lost HTTP response AFTER successful receiver completion',
               { isTransportFailure: true },
             );
           }
@@ -1400,7 +1435,7 @@ describe('Tapjob Slice 9: Controlled form attempt, MCP handoff, PDF release, and
       [REQUESTED_WITH_HEADER_NAME]: 'fetch',
     };
 
-    // 1. Start attempt 1 -> advance clock past expiry -> verify old reference is rejected as expired!
+    // 1. Start attempt 1 -> advance clock past expiry -> verify old reference is rejected as expired
     const start1 = await renee.agent
       .post(`/api/forms/records/${recordId}/start`)
       .set(headers)
@@ -1422,8 +1457,9 @@ describe('Tapjob Slice 9: Controlled form attempt, MCP handoff, PDF release, and
     ).body as RecordFormStatusResponse;
     expect(statusExpired.attempt?.status).toBe('expired');
     expect(statusExpired.attempt?.canRestart).toBe(true);
+    expect(statusExpired.attempt?.canResume).toBe(false);
 
-    // 2. Explicit restart invalidates old reference and issues a fresh attempt reference!
+    // 2. Explicit restart invalidates old reference and issues a fresh attempt reference
     const restartRes = await renee.agent
       .post(`/api/forms/attempts/${attempt1.attemptId}/restart`)
       .set(headers)
@@ -1439,7 +1475,7 @@ describe('Tapjob Slice 9: Controlled form attempt, MCP handoff, PDF release, and
     expect(attempt2.attemptRef).not.toBe(attempt1.attemptRef);
     expect(attempt2.supersedesAttemptId).toBe(attempt1.attemptId);
 
-    // Old reference is rejected on BOTH receiver and Tapjob!
+    // Old reference is rejected as ATTEMPT_EXPIRED
     const oldRefVerify = await renee.agent
       .post(`/api/forms/attempts/${attempt1.attemptId}/verify-receipt`)
       .set(headers)
@@ -1480,61 +1516,135 @@ describe('Tapjob Slice 9: Controlled form attempt, MCP handoff, PDF release, and
       .expect(200);
     const review2 = (verify2.body as { attempt: FormAttemptView }).attempt;
 
-    // 3. Simulate lost receiver response during completeSimulation -> pauses with unknown_outcome (never marks simulated!)
-    failCompleteTransport = true;
+    // 3A. Drop request BEFORE reaching receiver -> paused unknown_outcome, mutations blocked while receiver down
+    completeMode = 'drop_request';
     await renee.agent
       .post(`/api/forms/attempts/${attempt2.attemptId}/complete-simulation`)
       .set(headers)
       .send({
         expectedRecordRevision: review2.recordRevision,
         contentHash: review2.review?.contentHash,
-        operationKey: 'op_lost_complete',
+        operationKey: 'op_drop_req_complete',
       })
       .expect(503);
 
-    const statusUnknown = (
+    evidenceUnavailable = true;
+    const stillAmbiguous = (
       await renee.agent.get(`/api/forms/records/${recordId}`).expect(200)
     ).body as RecordFormStatusResponse;
-    expect(statusUnknown.attempt?.status).toBe('paused');
-    expect(statusUnknown.attempt?.pauseReason).toBe('unknown_outcome');
-    expect(statusUnknown.recordStatus).toBe('needs_you');
-    expect(statusUnknown.isSimulated).toBe(false);
+    expect(stillAmbiguous.attempt?.status).toBe('paused');
+    expect(stillAmbiguous.attempt?.pauseReason).toBe('unknown_outcome');
+    expect(stillAmbiguous.attempt?.canRestart).toBe(false);
+    expect(stillAmbiguous.attempt?.canCancel).toBe(false);
+    expect(stillAmbiguous.attempt?.canResume).toBe(false);
 
-    // 4. Explicit restart after unknown outcome supersedes attempt 2 & lets fresh attempt 3 complete cleanly!
-    const restart3 = await renee.agent
+    // Block restart, cancel, and resume while unknown_outcome is unresolved!
+    await renee.agent
       .post(`/api/forms/attempts/${attempt2.attemptId}/restart`)
       .set(headers)
       .send({
-        expectedRecordRevision: statusUnknown.recordRevision,
-        operationKey: 'op_restart_after_unknown',
-        phone: '(509) 555-0142',
-        workAuthorization: 'Yes',
+        expectedRecordRevision: stillAmbiguous.recordRevision,
+        operationKey: 'op_blocked_restart_unknown',
       })
-      .expect(201);
-    const attempt3 = (restart3.body as { attempt: FormAttemptView }).attempt;
-    expect(attempt3.supersedesAttemptId).toBe(attempt2.attemptId);
-
-    // Attempt 2 is now permanently superseded and rejected!
-    const supersededCheck = await renee.agent
-      .post(`/api/forms/attempts/${attempt2.attemptId}/verify-receipt`)
+      .expect(409);
+    await renee.agent
+      .post(`/api/forms/attempts/${attempt2.attemptId}/cancel`)
       .set(headers)
       .send({
-        attemptRef: attempt2.attemptRef,
-        receiptId: sub2.receiptId,
-        operationKey: 'op_superseded_verify',
+        expectedRecordRevision: stillAmbiguous.recordRevision,
+        operationKey: 'op_blocked_cancel_unknown',
       })
-      .expect(410);
-    expect((supersededCheck.body as { code: string }).code).toBe('ATTEMPT_SUPERSEDED');
+      .expect(409);
+    await renee.agent
+      .post(`/api/forms/attempts/${attempt2.attemptId}/resume`)
+      .set(headers)
+      .send({
+        expectedRecordRevision: stillAmbiguous.recordRevision,
+        operationKey: 'op_blocked_resume_unknown',
+      })
+      .expect(409);
 
-    // Attempt 3 completes simulation cleanly!
-    const sub3 = await submitMultipartToReceiver({
+    // Receiver comes back -> Inspect confirms receiver is STILL submitted (not completed) -> restores review_ready!
+    evidenceUnavailable = false;
+    const restoredReview = (
+      await renee.agent.get(`/api/forms/records/${recordId}`).expect(200)
+    ).body as RecordFormStatusResponse;
+    expect(restoredReview.attempt?.status).toBe('review_ready');
+    expect(restoredReview.recordStatus).toBe('ready_for_review');
+    expect(restoredReview.attempt?.canCompleteSimulation).toBe(true);
+    expect(restoredReview.attempt?.review?.receivedFields?.fullName).toBe('Renee Five');
+
+    // 3B. ACTUAL successful receiver completion whose HTTP response is lost!
+    completeMode = 'drop_response_after_success';
+    await renee.agent
+      .post(`/api/forms/attempts/${attempt2.attemptId}/complete-simulation`)
+      .set(headers)
+      .send({
+        expectedRecordRevision: restoredReview.recordRevision,
+        contentHash: restoredReview.attempt?.review?.contentHash,
+        operationKey: 'op_lost_resp_after_success',
+      })
+      .expect(503);
+
+    // Inspect reconciles the already-completed receiver attempt ONCE into completed_simulated!
+    const reconciled = (
+      await renee.agent.get(`/api/forms/records/${recordId}`).expect(200)
+    ).body as RecordFormStatusResponse;
+    expect(reconciled.attempt?.status).toBe('completed_simulated');
+    expect(reconciled.recordStatus).toBe('simulated');
+    expect(reconciled.isSimulated).toBe(true);
+
+    // Second Inspect is idempotent and saved-answer usage was incremented ONCE!
+    const inspectedAgain = (
+      await renee.agent.get(`/api/forms/records/${recordId}`).expect(200)
+    ).body as RecordFormStatusResponse;
+    expect(inspectedAgain.recordRevision).toBe(reconciled.recordRevision);
+    const answersAfter = app
+      .get(AnswersService)
+      .listSavedAnswers(parseParticipantId(renee.participantId));
+    expect(
+      answersAfter.answers.find((a) => a.meaningKey === 'saturday_availability')?.usedCount,
+    ).toBe(1);
+
+    // 3C. Local SQLite transaction failure AFTER successful receiver completion -> Inspect reconciles ONCE!
+    const sam = await createParticipantViaInvite(app, origin, operator, {
+      googleSub: 'fake-sub-sam-localfail',
+      email: 'sam.localfail@example.com',
+      displayName: 'Sam LocalFail',
+    });
+    await completeParticipantProfile(sam, origin, {
+      firstName: 'Sam',
+      uploadResumeBytes: SYNTHETIC_RESUME_PDF_BYTES,
+    });
+    const samPrep = await prepareReviewedNorthgateOpening({ app, origin, session: sam });
+    const samHeaders = {
+      origin,
+      [CSRF_HEADER_NAME]: sam.csrfToken,
+      [REQUESTED_WITH_HEADER_NAME]: 'fetch',
+    };
+    const samStart = (
+      await sam.agent
+        .post(`/api/forms/records/${samPrep.recordId}/start`)
+        .set(samHeaders)
+        .send({
+          snapshotId: samPrep.snapshotId,
+          snapshotVersion: samPrep.snapshotVersion,
+          operationKey: 'op_sam_localfail_start',
+          phone: '(509) 555-0199',
+          workAuthorization: 'Yes',
+          saturdayAvailability: 'Yes',
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+
+    const samSub = await submitMultipartToReceiver({
       publicUrl: receiver.publicUrl,
       postingId: 'northgate-receiving-clerk',
-      attemptRef: attempt3.attemptRef ?? '',
+      attemptRef: samStart.attempt.attemptRef ?? '',
       fields: {
-        fullName: 'Renee Five',
-        email: 'renee5@example.com',
-        phone: '(509) 555-0142',
+        fullName: 'Sam LocalFail',
+        email: 'sam.localfail@example.com',
+        phone: '(509) 555-0199',
         location: 'Spokane, WA',
         workAuthorization: 'Yes',
         saturdayAvailability: 'Yes',
@@ -1542,30 +1652,911 @@ describe('Tapjob Slice 9: Controlled form attempt, MCP handoff, PDF release, and
       pdfBytes: SYNTHETIC_RESUME_PDF_BYTES,
       pdfFilename: SYNTHETIC_RESUME_FILENAME,
     });
-    const verify3 = await renee.agent
-      .post(`/api/forms/attempts/${attempt3.attemptId}/verify-receipt`)
-      .set(headers)
-      .send({
-        attemptRef: attempt3.attemptRef,
-        receiptId: sub3.receiptId,
-        operationKey: 'op_verify_3',
-      })
-      .expect(200);
-    const review3 = (verify3.body as { attempt: FormAttemptView }).attempt;
+    const samVerify = (
+      await sam.agent
+        .post(`/api/forms/attempts/${samStart.attempt.attemptId}/verify-receipt`)
+        .set(samHeaders)
+        .send({
+          attemptRef: samStart.attempt.attemptRef,
+          receiptId: samSub.receiptId,
+          operationKey: 'op_sam_localfail_verify',
+        })
+        .expect(200)
+    ).body as { attempt: FormAttemptView };
 
-    const complete3 = await renee.agent
-      .post(`/api/forms/attempts/${attempt3.attemptId}/complete-simulation`)
-      .set(headers)
-      .send({
-        expectedRecordRevision: review3.recordRevision,
-        contentHash: review3.review?.contentHash,
-        operationKey: 'op_complete_3',
-      })
-      .expect(200);
-    expect((complete3.body as { attempt: FormAttemptView }).attempt.status).toBe(
-      'completed_simulated',
-    );
+    const recordsSvc = app.get(RecordsService);
+    const origTransition = recordsSvc.transitionRecord.bind(recordsSvc);
+    let injectedTxFailure = true;
+    const spy = vi.spyOn(recordsSvc, 'transitionRecord').mockImplementation((input) => {
+      if (injectedTxFailure && input.eventType === 'simulation_completed') {
+        injectedTxFailure = false;
+        throw new Error('Simulated SQLite commit error after receiver completed');
+      }
+      return origTransition(input);
+    });
+    try {
+      await sam.agent
+        .post(`/api/forms/attempts/${samStart.attempt.attemptId}/complete-simulation`)
+        .set(samHeaders)
+        .send({
+          expectedRecordRevision: samVerify.attempt.recordRevision,
+          contentHash: samVerify.attempt.review?.contentHash,
+          operationKey: 'op_sam_localfail_complete',
+        })
+        .expect(400);
+    } finally {
+      spy.mockRestore();
+    }
+
+    // Inspect reconciles Sam's completed receiver attempt cleanly into simulated!
+    const samReconciled = (
+      await sam.agent.get(`/api/forms/records/${samPrep.recordId}`).expect(200)
+    ).body as RecordFormStatusResponse;
+    expect(samReconciled.attempt?.status).toBe('completed_simulated');
+    expect(samReconciled.recordStatus).toBe('simulated');
     expect(parseRecordId(recordId)).toBe(recordId);
     expect(parseSnapshotId(snapshotId)).toBe(snapshotId);
+  });
+
+  it('synchronizes Needs You (expectedAnswerRevision, multi-missing fields, Mark ready, Return to Openings) and dismiss with form state, and preserves transient answers across recoverable pauses', async () => {
+    const { app, origin, receiver, operator } = await bootStack();
+
+    const renee = await createParticipantViaInvite(app, origin, operator, {
+      googleSub: 'fake-sub-renee-sync',
+      email: 'renee.sync@example.com',
+      displayName: 'Renee Sync',
+    });
+    await completeParticipantProfile(renee, origin, {
+      firstName: 'Renee',
+      uploadResumeBytes: SYNTHETIC_RESUME_PDF_BYTES,
+    });
+    const { recordId, snapshotId, snapshotVersion } = await prepareReviewedNorthgateOpening({
+      app,
+      origin,
+      session: renee,
+    });
+    const headers = {
+      origin,
+      [CSRF_HEADER_NAME]: renee.csrfToken,
+      [REQUESTED_WITH_HEADER_NAME]: 'fetch',
+    };
+
+    // Start with ALL 3 ordinary fields missing (Saturday, phone, workAuth) -> pauses on Saturday
+    const start1 = (
+      await renee.agent
+        .post(`/api/forms/records/${recordId}/start`)
+        .set(headers)
+        .send({
+          snapshotId,
+          snapshotVersion,
+          operationKey: 'op_sync_start_1',
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+    expect(start1.attempt.status).toBe('paused');
+    expect(start1.attempt.missingQuestionPrompt).toBe('Are you available to work Saturdays?');
+
+    // Needs You reflects live form attempt state with one-off support and answerRevision
+    const overview1 = (await renee.agent.get('/api/dashboard').expect(200))
+      .body as DashboardOverviewResponse;
+    const ny1 = overview1.needsYou.find((item) => item.recordId === recordId);
+    expect(ny1?.canResolveInline).toBe(true);
+    expect(ny1?.supportsOneOffAnswer).toBe(true);
+    expect(ny1?.answerMeaningKey).toBe('saturday_availability');
+    expect(ny1?.answerRevision).toBe(0);
+
+    // Stale expectedAnswerRevision rejected cleanly via Needs You!
+    await renee.agent
+      .post(`/api/dashboard/needs-you/${recordId}/resolve`)
+      .set(headers)
+      .send({
+        expectedRevision: ny1?.revision,
+        operationKey: 'op_sync_stale_ans',
+        resolution: 'answer_provided',
+        answerText: 'Yes',
+        saveAnswer: true,
+        expectedAnswerRevision: 99,
+      })
+      .expect(409);
+
+    // Answer Saturday as one-off (saveAnswer: false) via Needs You -> advances cleanly to Phone question!
+    const afterSat = await renee.agent
+      .post(`/api/dashboard/needs-you/${recordId}/resolve`)
+      .set(headers)
+      .send({
+        expectedRevision: ny1?.revision,
+        operationKey: 'op_sync_ans_sat',
+        resolution: 'answer_provided',
+        answerText: 'Yes, Saturdays only',
+        saveAnswer: false,
+      })
+      .expect(200);
+    expect((afterSat.body as { record: { status: string } }).record.status).toBe('needs_you');
+
+    // Needs You now prompts for Phone with answerMeaningKey: null (attempt-only, no misleading save!)
+    const overview2 = (await renee.agent.get('/api/dashboard').expect(200))
+      .body as DashboardOverviewResponse;
+    const ny2 = overview2.needsYou.find((item) => item.recordId === recordId);
+    expect(ny2?.questionPrompt).toBe('What phone number should we enter on this practice form?');
+    expect(ny2?.answerMeaningKey).toBeNull();
+
+    // Answer Phone -> advances cleanly to Work authorization!
+    await renee.agent
+      .post(`/api/dashboard/needs-you/${recordId}/resolve`)
+      .set(headers)
+      .send({
+        expectedRevision: ny2?.revision,
+        operationKey: 'op_sync_ans_phone',
+        resolution: 'answer_provided',
+        answerText: '(509) 555-0142',
+        saveAnswer: false,
+      })
+      .expect(200);
+
+    const overview3 = (await renee.agent.get('/api/dashboard').expect(200))
+      .body as DashboardOverviewResponse;
+    const ny3 = overview3.needsYou.find((item) => item.recordId === recordId);
+    expect(ny3?.questionPrompt).toBe('Are you authorized to work in the United States?');
+
+    // Answer Work Auth -> issues receiver attemptRef and transitions BOTH form_attempts & record!
+    await renee.agent
+      .post(`/api/dashboard/needs-you/${recordId}/resolve`)
+      .set(headers)
+      .send({
+        expectedRevision: ny3?.revision,
+        operationKey: 'op_sync_ans_workauth',
+        resolution: 'answer_provided',
+        answerText: 'Yes',
+        saveAnswer: false,
+      })
+      .expect(200);
+
+    const statusFilling = (
+      await renee.agent.get(`/api/forms/records/${recordId}`).expect(200)
+    ).body as RecordFormStatusResponse;
+    expect(statusFilling.attempt?.status).toBe('awaiting_submission');
+    expect(statusFilling.attempt?.attemptRef).not.toBeNull();
+    expect(statusFilling.recordStatus).toBe('filling');
+
+    // Unfamiliar prompt rejected on pause!
+    await renee.agent
+      .post(`/api/forms/attempts/${start1.attempt.attemptId}/pause`)
+      .set(headers)
+      .send({
+        reason: 'missing_ordinary_answer',
+        questionPrompt: 'What is your mother maiden name?',
+        operationKey: 'op_sync_unfamiliar_prompt',
+      })
+      .expect(400);
+
+    // Recoverable pause (pdf_unavailable) preserves transient one-off answer and resumes via Needs You "Mark ready"!
+    const pausedPdf = (
+      await renee.agent
+        .post(`/api/forms/attempts/${start1.attempt.attemptId}/pause`)
+        .set(headers)
+        .send({
+          reason: 'pdf_unavailable',
+          operationKey: 'op_sync_pause_pdf',
+        })
+        .expect(200)
+    ).body as { attempt: FormAttemptView };
+    expect(pausedPdf.attempt.canResume).toBe(true);
+    const formsSvc = app.get(FormAttemptService);
+    expect(formsSvc.hasEphemeralBuffer(start1.attempt.attemptId)).toBe(true);
+
+    await renee.agent
+      .post(`/api/dashboard/needs-you/${recordId}/resolve`)
+      .set(headers)
+      .send({
+        expectedRevision: pausedPdf.attempt.recordRevision,
+        operationKey: 'op_sync_mark_ready',
+        resolution: 'continue_in_chatgpt',
+      })
+      .expect(200);
+
+    const afterMarkReady = (
+      await renee.agent.get(`/api/forms/records/${recordId}`).expect(200)
+    ).body as RecordFormStatusResponse;
+    expect(afterMarkReady.attempt?.status).toBe('awaiting_submission');
+    expect(afterMarkReady.recordStatus).toBe('filling');
+    expect(formsSvc.hasEphemeralBuffer(start1.attempt.attemptId)).toBe(true);
+
+    // Non-recoverable pause (unexpected_question) has canResume: false and rejects Mark ready!
+    const pausedUnexp = (
+      await renee.agent
+        .post(`/api/forms/attempts/${start1.attempt.attemptId}/pause`)
+        .set(headers)
+        .send({
+          reason: 'unexpected_question',
+          operationKey: 'op_sync_pause_unexp',
+        })
+        .expect(200)
+    ).body as { attempt: FormAttemptView };
+    expect(pausedUnexp.attempt.canResume).toBe(false);
+    await renee.agent
+      .post(`/api/dashboard/needs-you/${recordId}/resolve`)
+      .set(headers)
+      .send({
+        expectedRevision: pausedUnexp.attempt.recordRevision,
+        operationKey: 'op_sync_bad_mark_ready',
+        resolution: 'continue_in_chatgpt',
+      })
+      .expect(409);
+
+    // Return to Openings via Needs You cancels form_attempts, purges ephemeral buffer, and cleans receiver!
+    await renee.agent
+      .post(`/api/dashboard/needs-you/${recordId}/resolve`)
+      .set(headers)
+      .send({
+        expectedRevision: pausedUnexp.attempt.recordRevision,
+        operationKey: 'op_sync_return_openings',
+        resolution: 'return_to_openings',
+      })
+      .expect(200);
+    const afterReturn = (
+      await renee.agent.get(`/api/forms/records/${recordId}`).expect(200)
+    ).body as RecordFormStatusResponse;
+    expect(afterReturn.attempt?.status).toBe('cancelled');
+    expect(afterReturn.recordStatus).toBe('ready');
+    expect(formsSvc.hasEphemeralBuffer(start1.attempt.attemptId)).toBe(false);
+    expect(receiver.store.hasRetainedPayload(statusFilling.attempt?.attemptRef ?? '')).toBe(false);
+
+    // Dismissing an opening with an active paused attempt atomically cancels the attempt and purges memory!
+    const start2 = (
+      await renee.agent
+        .post(`/api/forms/records/${recordId}/start`)
+        .set(headers)
+        .send({
+          snapshotId,
+          snapshotVersion,
+          operationKey: 'op_sync_start_dismiss',
+          phone: '(509) 555-0142',
+          workAuthorization: 'Yes',
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+    expect(formsSvc.hasEphemeralBuffer(start2.attempt.attemptId)).toBe(true);
+
+    await renee.agent
+      .post(`/api/openings/${recordId}/dismiss`)
+      .set(headers)
+      .send({ operationKey: 'op_sync_dismiss_opening' })
+      .expect(200);
+
+    const afterDismiss = (
+      await renee.agent.get(`/api/forms/records/${recordId}`).expect(200)
+    ).body as RecordFormStatusResponse;
+    expect(afterDismiss.recordStatus).toBe('dismissed');
+    expect(afterDismiss.attempt?.status).toBe('cancelled');
+    expect(formsSvc.hasEphemeralBuffer(start2.attempt.attemptId)).toBe(false);
+  });
+
+  it('validates restart snapshot ownership, version, membership, and changed-posting re-review, and blocks superseded/stale attempts from mutating a newer attempt', async () => {
+    const { app, origin, receiver, operator } = await bootStack();
+
+    const renee = await createParticipantViaInvite(app, origin, operator, {
+      googleSub: 'fake-sub-renee-restart-sec',
+      email: 'renee.restart@example.com',
+      displayName: 'Renee Restart',
+    });
+    const alex = await createParticipantViaInvite(app, origin, operator, {
+      googleSub: 'fake-sub-alex-restart-sec',
+      email: 'alex.restart@example.com',
+      displayName: 'Alex Restart',
+    });
+    await completeParticipantProfile(renee, origin, {
+      firstName: 'Renee',
+      uploadResumeBytes: SYNTHETIC_RESUME_PDF_BYTES,
+    });
+    await completeParticipantProfile(alex, origin, {
+      firstName: 'Alex',
+      uploadResumeBytes: SYNTHETIC_RESUME_PDF_BYTES,
+    });
+
+    const reneePrep = await prepareReviewedNorthgateOpening({ app, origin, session: renee });
+    const alexPrep = await prepareReviewedNorthgateOpening({ app, origin, session: alex });
+    const headers = {
+      origin,
+      [CSRF_HEADER_NAME]: renee.csrfToken,
+      [REQUESTED_WITH_HEADER_NAME]: 'fetch',
+    };
+
+    const start1 = (
+      await renee.agent
+        .post(`/api/forms/records/${reneePrep.recordId}/start`)
+        .set(headers)
+        .send({
+          snapshotId: reneePrep.snapshotId,
+          snapshotVersion: reneePrep.snapshotVersion,
+          operationKey: 'op_rst_start_1',
+          phone: '(509) 555-0142',
+          workAuthorization: 'Yes',
+          saturdayAvailability: 'Yes',
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+
+    // 1. Restart with foreign participant's snapshot -> rejected!
+    await renee.agent
+      .post(`/api/forms/attempts/${start1.attempt.attemptId}/restart`)
+      .set(headers)
+      .send({
+        expectedRecordRevision: start1.attempt.recordRevision,
+        snapshotId: alexPrep.snapshotId,
+        snapshotVersion: alexPrep.snapshotVersion,
+        operationKey: 'op_rst_foreign_snap',
+      })
+      .expect(404);
+
+    // 2. Restart with wrong snapshotVersion -> rejected!
+    await renee.agent
+      .post(`/api/forms/attempts/${start1.attempt.attemptId}/restart`)
+      .set(headers)
+      .send({
+        expectedRecordRevision: start1.attempt.recordRevision,
+        snapshotId: reneePrep.snapshotId,
+        snapshotVersion: 99,
+        operationKey: 'op_rst_wrong_ver',
+      })
+      .expect(409);
+
+    // 3. Restart cleanly -> attempt 2 is now active, attempt 1 is superseded!
+    const restart2 = (
+      await renee.agent
+        .post(`/api/forms/attempts/${start1.attempt.attemptId}/restart`)
+        .set(headers)
+        .send({
+          expectedRecordRevision: start1.attempt.recordRevision,
+          operationKey: 'op_rst_valid_2',
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+    const attempt2 = restart2.attempt;
+    expect(attempt2.supersedesAttemptId).toBe(start1.attempt.attemptId);
+
+    // Superseded attempt 1 CANNOT cancel, pause, or verify against attempt 2's record!
+    await renee.agent
+      .post(`/api/forms/attempts/${start1.attempt.attemptId}/cancel`)
+      .set(headers)
+      .send({
+        expectedRecordRevision: attempt2.recordRevision,
+        operationKey: 'op_stale_cancel_1',
+      })
+      .expect(410);
+    await renee.agent
+      .post(`/api/forms/attempts/${start1.attempt.attemptId}/pause`)
+      .set(headers)
+      .send({
+        reason: 'browser_unavailable',
+        operationKey: 'op_stale_pause_1',
+      })
+      .expect(410);
+
+    // Confirm attempt 2 and its record were completely untouched!
+    const stillAttempt2 = (
+      await renee.agent.get(`/api/forms/records/${reneePrep.recordId}`).expect(200)
+    ).body as RecordFormStatusResponse;
+    expect(stillAttempt2.attempt?.attemptId).toBe(attempt2.attemptId);
+    expect(stillAttempt2.attempt?.status).toBe('awaiting_submission');
+    expect(stillAttempt2.recordStatus).toBe('filling');
+
+    // 4. Receiver posting updates to v2 (still open & passing rules): restarting with old v1 snapshot MUST fail!
+    receiver.store.updatePostingState('northgate-receiving-clerk', {
+      state: 'open',
+      postingVersion: 'v2',
+      paySummary: '$22 an hour',
+      facts: { hourlyPayMin: 22, hourlyPayMax: 22 },
+    });
+    const staleVerRestart = await renee.agent
+      .post(`/api/forms/attempts/${attempt2.attemptId}/restart`)
+      .set(headers)
+      .send({
+        expectedRecordRevision: stillAttempt2.recordRevision,
+        operationKey: 'op_rst_old_v1_against_v2',
+      })
+      .expect(409);
+    expect((staleVerRestart.body as { code: string }).code).toBe('POSTING_CHANGED');
+
+    // Sync catalog to v2, cancel/recheck opening to Ready at v2, create NEW reviewed snapshot for v2, and restart!
+    const catalog = app.get<InMemoryControlledCatalog>(OPENINGS_CATALOG_PROVIDER);
+    const existingPosting = catalog.getPostingById(parsePostingId('northgate-receiving-clerk'));
+    if (existingPosting !== null) {
+      catalog.upsertPosting({
+        ...existingPosting,
+        postingVersion: 'v2',
+        paySummary: '$22 an hour',
+        facts: { ...existingPosting.facts, hourlyPayMin: 22, hourlyPayMax: 22 },
+      });
+    }
+    await renee.agent
+      .post(`/api/forms/attempts/${attempt2.attemptId}/cancel`)
+      .set(headers)
+      .send({
+        expectedRecordRevision: stillAttempt2.recordRevision,
+        operationKey: 'op_rst_cancel_before_recheck',
+      })
+      .expect(200);
+    await renee.agent
+      .post(`/api/openings/${reneePrep.recordId}/recheck`)
+      .set(headers)
+      .send({ operationKey: 'op_rst_recheck_v2' })
+      .expect(200);
+    const newSnapDraft = (
+      await renee.agent
+        .post('/api/openings/snapshots')
+        .set(headers)
+        .send({
+          scope: 'single',
+          recordId: reneePrep.recordId,
+          operationKey: 'op_rst_new_snap_v2',
+        })
+        .expect(201)
+    ).body as { id: string; version: number };
+    const newSnapReviewed = (
+      await renee.agent
+        .post(`/api/openings/snapshots/${newSnapDraft.id}/finalize`)
+        .set(headers)
+        .send({
+          expectedVersion: newSnapDraft.version,
+          operationKey: 'op_rst_fin_v2',
+        })
+        .expect(200)
+    ).body as { id: string; version: number };
+
+    const recAtV2 = (
+      await renee.agent.get(`/api/forms/records/${reneePrep.recordId}`).expect(200)
+    ).body as RecordFormStatusResponse;
+    const restartedV2 = (
+      await renee.agent
+        .post(`/api/forms/attempts/${attempt2.attemptId}/restart`)
+        .set(headers)
+        .send({
+          expectedRecordRevision: recAtV2.recordRevision,
+          snapshotId: newSnapReviewed.id,
+          snapshotVersion: newSnapReviewed.version,
+          operationKey: 'op_rst_succeed_v2',
+          phone: '(509) 555-0142',
+          workAuthorization: 'Yes',
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+    expect(restartedV2.attempt.postingVersion).toBe('v2');
+    expect(restartedV2.attempt.snapshotId).toBe(newSnapReviewed.id);
+  });
+
+  it('covers unavailable review evidence, restart fail-closed, proactive buffer expiry, zero hash leaks, controlled pause messages, post-await PDF hard-rule/account checks, real SQLite 409, Unicode PDF filename, Needs You on awaiting edit, and genuine 2 MiB rejection', async () => {
+    let evidenceUnavailable = false;
+    let disableOnNextGetPosting: { participantId: string; operatorId: string } | null = null;
+    const { app, origin, dbPath, receiver, operator } = await bootStack({
+      defaultAttemptTtlMs: 30_000,
+      wrapReceiver: (inner) => ({
+        isConfigured: inner.isConfigured,
+        getPublicOrigin: () => inner.getPublicOrigin(),
+        getPosting: async (postingId) => {
+          const res = await inner.getPosting(postingId);
+          if (disableOnNextGetPosting !== null) {
+            const target = disableOnNextGetPosting;
+            disableOnNextGetPosting = null;
+            app
+              .get(IdentityService)
+              .setAccountStatus(
+                {
+                  participantId: parseParticipantId(target.operatorId),
+                  role: 'operator',
+                  authSource: 'web_session',
+                  subjectId: 'google:fake-sub-operator-dana',
+                },
+                parseParticipantId(target.participantId),
+                'disabled',
+              );
+          }
+          return res;
+        },
+        createAttempt: (input) => inner.createAttempt(input),
+        getEvidence: async (ref) => {
+          if (evidenceUnavailable) {
+            throw new ReceiverClientError('RECEIVER_UNAVAILABLE', 503, 'Evidence unreachable', {
+              isTransportFailure: true,
+            });
+          }
+          return await inner.getEvidence(ref);
+        },
+        verifyReceipt: (ref, rcpt) => inner.verifyReceipt(ref, rcpt),
+        completeAttempt: (ref, rcpt) => inner.completeAttempt(ref, rcpt),
+        cancelAttempt: (ref) => inner.cancelAttempt(ref),
+        supersedeAttempt: (ref) => inner.supersedeAttempt(ref),
+      }),
+    });
+
+    // 1. Unicode PDF filename + zero raw/hash leaks + controlled pause message + Needs You after saved-answer edit while awaiting_submission
+    const renee = await createParticipantViaInvite(app, origin, operator, {
+      googleSub: 'fake-sub-renee-hardening',
+      email: 'renee.hard@example.com',
+      displayName: 'Renee Hardening',
+    });
+    const unicodeFilename = 'Renée-Résumé-2026.pdf';
+    await completeParticipantProfile(renee, origin, {
+      firstName: 'Renee',
+      uploadResumeBytes: SYNTHETIC_RESUME_PDF_BYTES,
+      uploadResumeFilename: unicodeFilename,
+    });
+    const prep = await prepareReviewedNorthgateOpening({ app, origin, session: renee });
+    const headers = {
+      origin,
+      [CSRF_HEADER_NAME]: renee.csrfToken,
+      [REQUESTED_WITH_HEADER_NAME]: 'fetch',
+    };
+
+    const secretOneOff = 'Unique-OneOff-Val-77319';
+    const secretOneOffShaRaw = createHash('sha256').update(secretOneOff, 'utf8').digest('hex');
+    const secretOneOffShaJson = createHash('sha256')
+      .update(JSON.stringify(secretOneOff), 'utf8')
+      .digest('hex');
+
+    const start1 = (
+      await renee.agent
+        .post(`/api/forms/records/${prep.recordId}/start`)
+        .set(headers)
+        .send({
+          snapshotId: prep.snapshotId,
+          snapshotVersion: prep.snapshotVersion,
+          operationKey: 'op_hard_start_1',
+          phone: '(509) 555-0142',
+          workAuthorization: 'Yes',
+          saturdayAvailability: secretOneOff,
+          saveSaturdayAvailability: false,
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+
+    // Unicode PDF download succeeds with RFC 5987 Content-Disposition!
+    const pdfDl = await renee.agent
+      .get(`/api/forms/attempts/${start1.attempt.attemptId}/original-pdf`)
+      .buffer(true)
+      .expect(200);
+    expect(String(pdfDl.headers['content-disposition'])).toContain("filename*=UTF-8''");
+    expect((pdfDl.body as Buffer).byteLength).toBe(SYNTHETIC_RESUME_PDF_BYTES.byteLength);
+
+    // Real SQLite unique index violation maps to FormAttemptError 409 ACTIVE_ATTEMPT_EXISTS!
+    const dbConn = app.get<DatabaseConnection>(DATABASE_CONNECTION);
+    const directStore = new SqliteFormAttemptStore(dbConn.db, dbConn.path);
+    expect(() =>
+      directStore.insertAttempt({
+        id: parseFormAttemptId('fatt_dup_sqlite_test_1'),
+        participantId: parseParticipantId(renee.participantId),
+        recordId: parseRecordId(prep.recordId),
+        snapshotId: parseSnapshotId(prep.snapshotId),
+        snapshotVersion: prep.snapshotVersion,
+        postingId: parsePostingId('northgate-receiving-clerk'),
+        postingVersion: 'v1',
+        postingRevision: 1,
+        destinationUrl: `${receiver.publicUrl}/forms/northgate-receiving-clerk`,
+        attemptRef: 'att_dup_direct',
+        status: 'awaiting_submission',
+        pauseReason: null,
+        pauseMessage: null,
+        missingQuestionPrompt: null,
+        pdfTransferMode: 'restricted_original_transfer',
+        pinnedProfileRevision: 1,
+        pinnedResumeId: null,
+        pinnedResumeSha256: null,
+        pinnedResumeByteLength: null,
+        pinnedResumeFilename: null,
+        pinnedAnswerRevisions: {},
+        usedOneOffFields: [],
+        supersedesAttemptId: null,
+        expiresAt: null,
+        nowIso: new Date().toISOString(),
+      }),
+    ).toThrow(FormAttemptError);
+
+    // Controlled pause message: caller custom free-text is NOT stored in SQLite!
+    const callerFreeText = 'CALLER_INJECTED_FREE_TEXT_99881';
+    await renee.agent
+      .post(`/api/forms/attempts/${start1.attempt.attemptId}/pause`)
+      .set(headers)
+      .send({
+        reason: 'browser_unavailable',
+        message: callerFreeText,
+        operationKey: 'op_hard_pause_ctrl',
+      })
+      .expect(200);
+    expect(scanEntireSqliteForSubstring(dbPath, callerFreeText)).toEqual([]);
+
+    // Resume back to awaiting_submission, submit, verify, then test unavailable review evidence + fail-closed!
+    const pausedView = (
+      await renee.agent.get(`/api/forms/records/${prep.recordId}`).expect(200)
+    ).body as RecordFormStatusResponse;
+    await renee.agent
+      .post(`/api/forms/attempts/${start1.attempt.attemptId}/resume`)
+      .set(headers)
+      .send({
+        expectedRecordRevision: pausedView.recordRevision,
+        operationKey: 'op_hard_resume_1',
+      })
+      .expect(200);
+
+    const sub1 = await submitMultipartToReceiver({
+      publicUrl: receiver.publicUrl,
+      postingId: 'northgate-receiving-clerk',
+      attemptRef: start1.attempt.attemptRef ?? '',
+      fields: {
+        fullName: 'Renee Hardening',
+        email: 'renee.hard@example.com',
+        phone: '(509) 555-0142',
+        location: 'Spokane, WA',
+        workAuthorization: 'Yes',
+        saturdayAvailability: secretOneOff,
+      },
+      pdfBytes: SYNTHETIC_RESUME_PDF_BYTES,
+      pdfFilename: unicodeFilename,
+    });
+    const verified1 = (
+      await renee.agent
+        .post(`/api/forms/attempts/${start1.attempt.attemptId}/verify-receipt`)
+        .set(headers)
+        .send({
+          attemptRef: start1.attempt.attemptRef,
+          receiptId: sub1.receiptId,
+          operationKey: 'op_hard_verify_1',
+        })
+        .expect(200)
+    ).body as { attempt: FormAttemptView };
+
+    // Item 8: NEITHER raw one-off value NOR its SHA-256 hash exists ANYWHERE in SQLite!
+    expect(scanEntireSqliteForSubstring(dbPath, secretOneOff)).toEqual([]);
+    expect(scanEntireSqliteForSubstring(dbPath, secretOneOffShaRaw)).toEqual([]);
+    expect(scanEntireSqliteForSubstring(dbPath, secretOneOffShaJson)).toEqual([]);
+
+    // Item 6: When live review evidence is unavailable, canCompleteSimulation is false AND API rejects!
+    evidenceUnavailable = true;
+    const unavailReview = (
+      await renee.agent.get(`/api/forms/records/${prep.recordId}`).expect(200)
+    ).body as RecordFormStatusResponse;
+    expect(unavailReview.attempt?.canCompleteSimulation).toBe(false);
+    expect(unavailReview.attempt?.review?.receivedFields).toBeNull();
+    await renee.agent
+      .post(`/api/forms/attempts/${start1.attempt.attemptId}/complete-simulation`)
+      .set(headers)
+      .send({
+        expectedRecordRevision: verified1.attempt.recordRevision,
+        contentHash: verified1.attempt.review?.contentHash,
+        operationKey: 'op_hard_complete_unavail',
+      })
+      .expect(503);
+    evidenceUnavailable = false;
+
+    // Minor #5: Simulated server restart clears volatile buffer -> completion FAILS CLOSED (409 REVIEW_INVALIDATED)!
+    app.get(FormAttemptService).clearVolatileMemoryForRestartTest();
+    const afterRestartFailClosed = await renee.agent
+      .post(`/api/forms/attempts/${start1.attempt.attemptId}/complete-simulation`)
+      .set(headers)
+      .send({
+        expectedRecordRevision: verified1.attempt.recordRevision,
+        contentHash: verified1.attempt.review?.contentHash,
+        operationKey: 'op_hard_complete_after_restart',
+      })
+      .expect(409);
+    expect((afterRestartFailClosed.body as { code: string }).code).toBe('REVIEW_INVALIDATED');
+
+    // Minor #3: Saved-answer edit while awaiting_submission immediately surfaces in Needs You!
+    const maya = await createParticipantViaInvite(app, origin, operator, {
+      googleSub: 'fake-sub-maya-ny',
+      email: 'maya.ny@example.com',
+      displayName: 'Maya NY',
+    });
+    await completeParticipantProfile(maya, origin, {
+      firstName: 'Maya',
+      uploadResumeBytes: SYNTHETIC_RESUME_PDF_BYTES,
+    });
+    const mayaPrep = await prepareReviewedNorthgateOpening({ app, origin, session: maya });
+    const mayaHeaders = {
+      origin,
+      [CSRF_HEADER_NAME]: maya.csrfToken,
+      [REQUESTED_WITH_HEADER_NAME]: 'fetch',
+    };
+    const mayaStart = (
+      await maya.agent
+        .post(`/api/forms/records/${mayaPrep.recordId}/start`)
+        .set(mayaHeaders)
+        .send({
+          snapshotId: mayaPrep.snapshotId,
+          snapshotVersion: mayaPrep.snapshotVersion,
+          operationKey: 'op_maya_ny_start',
+          phone: '(509) 555-0188',
+          workAuthorization: 'Yes',
+          saturdayAvailability: 'Yes',
+          saveSaturdayAvailability: true,
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+    await maya.agent
+      .patch('/api/answers/saturday_availability')
+      .set(mayaHeaders)
+      .send({
+        value: 'No Saturdays',
+        expectedRevision: 1,
+        operationKey: 'op_maya_ny_edit_ans',
+      })
+      .expect(200);
+    const mayaDash = (await maya.agent.get('/api/dashboard').expect(200))
+      .body as DashboardOverviewResponse;
+    expect(mayaDash.needsYou.some((item) => item.recordId === mayaPrep.recordId)).toBe(true);
+    expect(mayaStart.attempt.status).toBe('awaiting_submission');
+
+    // Item 9: Mid-flight hard-rule / profile-pin drift during releasePinnedOriginalPdfForAttempt -> 409!
+    const zoe = await createParticipantViaInvite(app, origin, operator, {
+      googleSub: 'fake-sub-zoe-pdf-rule',
+      email: 'zoe.pdf@example.com',
+      displayName: 'Zoe PdfRule',
+    });
+    await completeParticipantProfile(zoe, origin, {
+      firstName: 'Zoe',
+      uploadResumeBytes: SYNTHETIC_RESUME_PDF_BYTES,
+    });
+    const zoePrep = await prepareReviewedNorthgateOpening({ app, origin, session: zoe });
+    const zoeHeaders = {
+      origin,
+      [CSRF_HEADER_NAME]: zoe.csrfToken,
+      [REQUESTED_WITH_HEADER_NAME]: 'fetch',
+    };
+    const zoeStart = (
+      await zoe.agent
+        .post(`/api/forms/records/${zoePrep.recordId}/start`)
+        .set(zoeHeaders)
+        .send({
+          snapshotId: zoePrep.snapshotId,
+          snapshotVersion: zoePrep.snapshotVersion,
+          operationKey: 'op_zoe_pdf_start',
+          phone: '(509) 555-0155',
+          workAuthorization: 'Yes',
+          saturdayAvailability: 'Yes',
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+
+    // Raise Zoe's pay must-have above Northgate's pay -> releasePinnedOriginalPdfForAttempt rejects!
+    await zoe.agent
+      .put('/api/profile/steps/musts')
+      .set(zoeHeaders)
+      .send({
+        mustHaves: ['At least $35 an hour'],
+        operationKey: 'op_zoe_raise_pay_rule',
+      })
+      .expect(200);
+    await zoe.agent
+      .get(`/api/forms/attempts/${zoeStart.attempt.attemptId}/original-pdf`)
+      .expect(409);
+
+    // Item 9 + Minor #4: Mid-flight account disable during releasePinnedOriginalPdfForAttempt -> 403 FORBIDDEN!
+    const leo = await createParticipantViaInvite(app, origin, operator, {
+      googleSub: 'fake-sub-leo-pdf-guard',
+      email: 'leo.pdf@example.com',
+      displayName: 'Leo PdfGuard',
+    });
+    await completeParticipantProfile(leo, origin, {
+      firstName: 'Leo',
+      uploadResumeBytes: SYNTHETIC_RESUME_PDF_BYTES,
+    });
+    const leoPrep = await prepareReviewedNorthgateOpening({ app, origin, session: leo });
+    const leoHeaders = {
+      origin,
+      [CSRF_HEADER_NAME]: leo.csrfToken,
+      [REQUESTED_WITH_HEADER_NAME]: 'fetch',
+    };
+    const leoStart = (
+      await leo.agent
+        .post(`/api/forms/records/${leoPrep.recordId}/start`)
+        .set(leoHeaders)
+        .send({
+          snapshotId: leoPrep.snapshotId,
+          snapshotVersion: leoPrep.snapshotVersion,
+          operationKey: 'op_leo_pdf_start',
+          phone: '(509) 555-0177',
+          workAuthorization: 'Yes',
+          saturdayAvailability: 'Yes',
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+
+    disableOnNextGetPosting = {
+      participantId: leo.participantId,
+      operatorId: operator.participantId,
+    };
+    await leo.agent
+      .get(`/api/forms/attempts/${leoStart.attempt.attemptId}/original-pdf`)
+      .expect(403);
+
+    // Minor #6: Genuine > 2 MiB PDF check on an open v1 receiver pauses with pdf_limit_exceeded!
+    const bigSam = await createParticipantViaInvite(app, origin, operator, {
+      googleSub: 'fake-sub-bigsam-2mib',
+      email: 'bigsam@example.com',
+      displayName: 'Big Sam',
+    });
+    const oversizedPdf = Buffer.concat([
+      SYNTHETIC_RESUME_PDF_BYTES.subarray(0, SYNTHETIC_RESUME_PDF_BYTES.byteLength - 6),
+      Buffer.alloc(FORM_RECEIVER_MAX_PDF_BYTES + 1024, 0x20),
+      Buffer.from('\n%%EOF\n', 'ascii'),
+    ]);
+    await completeParticipantProfile(bigSam, origin, {
+      firstName: 'Sam',
+      uploadResumeBytes: oversizedPdf,
+      uploadResumeFilename: 'Sam-Oversized.pdf',
+    });
+    const bigSamPrep = await prepareReviewedNorthgateOpening({ app, origin, session: bigSam });
+    const bigSamStart = (
+      await bigSam.agent
+        .post(`/api/forms/records/${bigSamPrep.recordId}/start`)
+        .set({
+          origin,
+          [CSRF_HEADER_NAME]: bigSam.csrfToken,
+          [REQUESTED_WITH_HEADER_NAME]: 'fetch',
+        })
+        .send({
+          snapshotId: bigSamPrep.snapshotId,
+          snapshotVersion: bigSamPrep.snapshotVersion,
+          operationKey: 'op_bigsam_start_2mib',
+          phone: '(509) 555-0166',
+          workAuthorization: 'Yes',
+          saturdayAvailability: 'Yes',
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+    expect(bigSamStart.attempt.status).toBe('paused');
+    expect(bigSamStart.attempt.pauseReason).toBe('pdf_limit_exceeded');
+    expect(bigSamStart.attempt.pdfPlan.mode).toBe('unavailable');
+    expect(bigSamStart.attempt.pdfPlan.withinReceiverLimit).toBe(false);
+    expect(bigSamStart.attempt.attemptRef).toBeNull();
+
+    // Item 7: Proactive transient one-off buffer expiry WITHOUT any subsequent read (pre-receiver pause)!
+    const shortStack = await bootStack({
+      clock: new SystemFormsClock(),
+      defaultAttemptTtlMs: 120,
+    });
+    const nina = await createParticipantViaInvite(
+      shortStack.app,
+      shortStack.origin,
+      shortStack.operator,
+      {
+        googleSub: 'fake-sub-nina-ttl',
+        email: 'nina.ttl@example.com',
+        displayName: 'Nina TTL',
+      },
+    );
+    await completeParticipantProfile(nina, shortStack.origin, {
+      firstName: 'Nina',
+      uploadResumeBytes: SYNTHETIC_RESUME_PDF_BYTES,
+    });
+    const ninaPrep = await prepareReviewedNorthgateOpening({
+      app: shortStack.app,
+      origin: shortStack.origin,
+      session: nina,
+    });
+    // Start pausing BEFORE receiver issue (missing phone/workAuth) with a one-off Saturday answer!
+    const ninaStart = (
+      await nina.agent
+        .post(`/api/forms/records/${ninaPrep.recordId}/start`)
+        .set({
+          origin: shortStack.origin,
+          [CSRF_HEADER_NAME]: nina.csrfToken,
+          [REQUESTED_WITH_HEADER_NAME]: 'fetch',
+        })
+        .send({
+          snapshotId: ninaPrep.snapshotId,
+          snapshotVersion: ninaPrep.snapshotVersion,
+          operationKey: 'op_nina_pre_receiver_pause',
+          saturdayAvailability: 'Yes-Ephemeral-TTL',
+          saveSaturdayAvailability: false,
+        })
+        .expect(201)
+    ).body as { attempt: FormAttemptView };
+    expect(ninaStart.attempt.status).toBe('paused');
+    expect(ninaStart.attempt.attemptRef).toBeNull();
+    const shortFormsSvc = shortStack.app.get(FormAttemptService);
+    expect(shortFormsSvc.hasEphemeralBuffer(ninaStart.attempt.attemptId)).toBe(true);
+
+    // Wait past TTL WITHOUT making ANY read request -> background sweeper zeroes & purges buffer!
+    await new Promise((r) => setTimeout(r, 260));
+    expect(shortFormsSvc.hasEphemeralBuffer(ninaStart.attempt.attemptId)).toBe(false);
   });
 });

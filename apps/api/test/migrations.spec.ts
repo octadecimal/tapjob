@@ -406,6 +406,11 @@ describe('SQLite transactional versioned migrations', () => {
       expect(tables).toContain('mcp_runtime_guidance');
       expect(tables).toContain('form_attempts');
       expect(tables).toContain('form_attempt_idempotency');
+      const formAttemptCols = listColumns(rawDb, 'form_attempts');
+      expect(formAttemptCols).toContain('completion_intent_op_key');
+      expect(formAttemptCols).toContain('completion_intent_record_rev');
+      expect(formAttemptCols).toContain('completion_intent_content_hash');
+      expect(formAttemptCols).toContain('completion_intent_at');
 
       // Enforce partial unique index: at most one active attempt per (participant_id, record_id)
       rawDb

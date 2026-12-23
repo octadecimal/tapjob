@@ -98,9 +98,18 @@ export class FormsController {
       const attemptId = parseFormAttemptId(rawAttemptId);
       const pdf = await this.forms.releasePinnedOriginalPdfForAttempt(participant, attemptId);
       bytes = pdf.bytes;
-      const safeFilename = pdf.metadata.fileName.replace(/["\\\r\n]/g, '_');
+      const asciiFallback =
+        pdf.metadata.fileName
+          .normalize('NFKD')
+          .replace(/[^\x20-\x7E]/g, '_')
+          .replace(/["\\;\r\n]/g, '_')
+          .trim() || 'resume.pdf';
+      const encodedFilename = encodeURIComponent(pdf.metadata.fileName);
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodedFilename}`,
+      );
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Pragma', 'no-cache');
       res.setHeader('X-Content-Type-Options', 'nosniff');

@@ -265,7 +265,7 @@ export type NormalizedStartFormAttemptInput = z.output<typeof startFormAttemptIn
 export const pauseFormAttemptInputSchema = z
   .object({
     reason: formPauseReasonSchema,
-    message: z.string().trim().min(1).max(500),
+    message: z.string().trim().min(1).max(500).optional(),
     operationKey: operationKeySchema,
     questionPrompt: z.string().trim().min(1).max(280).optional(),
   })
@@ -278,6 +278,7 @@ export const resumeFormAttemptInputSchema = z
     operationKey: operationKeySchema,
     answerText: z.string().trim().min(1).max(500).optional(),
     saveAnswer: z.boolean().optional(),
+    expectedAnswerRevision: z.number().int().nonnegative().optional(),
   })
   .strict();
 export type ResumeFormAttemptInput = z.input<typeof resumeFormAttemptInputSchema>;

@@ -39,6 +39,7 @@ import {
   type ReadySetSnapshot,
   type ReadySetSnapshotItem,
   type RecordId,
+  type RecordStatus,
   type SearchOpeningsInput,
   type SearchOpeningsResult,
   type SnapshotId,
@@ -334,10 +335,19 @@ function resolveRecheckRoles(profile: MatchingProfileSnapshot): {
   return { roles: [], roleSource: 'none' };
 }
 
+export interface OpeningsDismissHook {
+  beforeDismissInTx(
+    participantId: ParticipantId,
+    recordId: RecordId,
+    nowIso: string,
+  ): (() => void) | null;
+}
+
 @Injectable()
 export class OpeningsService implements OpeningsPublicInterface {
   private readonly db: DatabaseConnection['db'];
   private readonly freshnessWindowMs: number;
+  private readonly dismissHooks = new Set<OpeningsDismissHook>();
 
   public constructor(
     @Inject(DATABASE_CONNECTION)
@@ -355,6 +365,13 @@ export class OpeningsService implements OpeningsPublicInterface {
   ) {
     this.db = connection.db;
     this.freshnessWindowMs = freshnessWindowMs ?? DEFAULT_FRESHNESS_WINDOW_MS;
+  }
+
+  public registerDismissHook(hook: OpeningsDismissHook): () => void {
+    this.dismissHooks.add(hook);
+    return () => {
+      this.dismissHooks.delete(hook);
+    };
   }
 
   public searchAndSaveOpenings(
@@ -892,7 +909,8 @@ export class OpeningsService implements OpeningsPublicInterface {
       reason,
     });
 
-    return this.runImmediateTransaction((): OpeningItem => {
+    const postCommitCallbacks: (() => void)[] = [];
+    const dismissedItem = this.runImmediateTransaction((): OpeningItem => {
       const replayed = this.findOperationIdempotency(
         participant.participantId,
         validated.operationKey,
@@ -924,6 +942,13 @@ export class OpeningsService implements OpeningsPublicInterface {
 
       const now = this.clock.now();
       const nowIso = now.toISOString();
+
+      for (const hook of this.dismissHooks) {
+        const afterCommit = hook.beforeDismissInTx(participant.participantId, record.id, nowIso);
+        if (afterCommit !== null) {
+          postCommitCallbacks.push(afterCommit);
+        }
+      }
 
       const mutated = this.records.transitionRecord({
         participantId: participant.participantId,
@@ -957,6 +982,10 @@ export class OpeningsService implements OpeningsPublicInterface {
       );
       return item;
     });
+    for (const cb of postCommitCallbacks) {
+      cb();
+    }
+    return dismissedItem;
   }
 
   public restoreOpening(
@@ -1780,6 +1809,111 @@ export class OpeningsService implements OpeningsPublicInterface {
     );
 
     return snapshot;
+  }
+
+  /**
+   * Validates an owned reviewed ready-set snapshot for restarting an existing form attempt.
+   * Enforces ownership, reviewed (winning/non-superseded) status, exact version, selection hash,
+   * current profile version, target job membership, and committed posting version alignment.
+   */
+  public validateReviewedSnapshotForRestart(
+    participant: AuthenticatedParticipant,
+    snapshotId: SnapshotId,
+    expectedVersion: number,
+    targetRecordId: RecordId,
+    options: {
+      readonly allowedRecordStatuses: readonly RecordStatus[];
+      readonly requireFreshReadyReview: boolean;
+    },
+  ): { readonly snapshot: ReadySetSnapshot; readonly item: ReadySetSnapshotItem } {
+    const snapshot = this.loadSnapshotInternal(participant.participantId, snapshotId);
+    if (snapshot.status !== 'reviewed') {
+      throw new OpeningsError(
+        'SNAPSHOT_STALE',
+        `Snapshot ${snapshotId} is ${snapshot.status} and cannot be used to restart.`,
+        409,
+      );
+    }
+    if (snapshot.version !== expectedVersion) {
+      throw new OpeningsError(
+        'STALE_SNAPSHOT_VERSION',
+        `Expected reviewed snapshot version ${String(expectedVersion)}, found ${String(snapshot.version)}`,
+        409,
+      );
+    }
+    if (snapshot.includedCount === 0) {
+      throw new OpeningsError(
+        'EMPTY_SELECTION',
+        `Snapshot ${snapshotId} has no included openings.`,
+        422,
+      );
+    }
+
+    const expectedHash = computeSelectionHash({
+      snapshotId: snapshot.id,
+      scope: snapshot.scope,
+      version: snapshot.version,
+      profileVersion: snapshot.profileVersion,
+      included: snapshot.included.map((entry) => ({
+        recordId: entry.recordId,
+        postingId: entry.postingId,
+        postingVersion: entry.postingVersion,
+        recordRevision: entry.recordRevision,
+      })),
+    });
+    if (expectedHash !== snapshot.selectionHash) {
+      throw new OpeningsError(
+        'SNAPSHOT_STALE',
+        `Snapshot ${snapshotId} selection fingerprint no longer matches its stored items.`,
+        409,
+      );
+    }
+
+    const profile = this.requireCompletedProfile(participant);
+    if (snapshot.profileVersion !== profile.profileVersion) {
+      throw new OpeningsError(
+        'SNAPSHOT_STALE',
+        'Your profile preferences changed after this snapshot was reviewed. Create a new reviewed snapshot before restarting.',
+        409,
+      );
+    }
+
+    const item = snapshot.included.find((entry) => entry.recordId === targetRecordId);
+    if (item === undefined) {
+      throw new OpeningsError(
+        'SNAPSHOT_STALE',
+        `Opening ${targetRecordId} is not included in reviewed snapshot ${snapshotId}.`,
+        409,
+      );
+    }
+
+    const committed = this.records.getRecordById(participant.participantId, targetRecordId);
+    if (committed === null) {
+      throw new OpeningsError('NOT_FOUND', `Opening ${targetRecordId} was not found.`, 404);
+    }
+    if (options.requireFreshReadyReview && committed.status !== 'ready') {
+      throw new OpeningsError(
+        'SNAPSHOT_STALE',
+        'This opening changed and must be rechecked to Ready with a new reviewed snapshot before restarting.',
+        409,
+      );
+    }
+    if (!options.allowedRecordStatuses.includes(committed.status)) {
+      throw new OpeningsError(
+        'SNAPSHOT_STALE',
+        `${item.title} at ${item.employer} is in status ${committed.status} and cannot restart with this snapshot.`,
+        409,
+      );
+    }
+    if (committed.postingVersion !== item.postingVersion) {
+      throw new OpeningsError(
+        'SNAPSHOT_STALE',
+        `${item.title} at ${item.employer} updated to ${committed.postingVersion}. Create a new reviewed snapshot before restarting.`,
+        409,
+      );
+    }
+
+    return { snapshot, item };
   }
 
   private validateIncludedItemsAgainstCurrentState(

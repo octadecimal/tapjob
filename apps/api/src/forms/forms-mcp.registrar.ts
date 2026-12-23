@@ -692,7 +692,7 @@ export class FormsMcpRegistrar implements OnModuleInit {
         inputShape: {
           attemptId: formAttemptIdSchema,
           reason: formPauseReasonSchema,
-          message: z.string().trim().min(1).max(500),
+          message: z.string().trim().min(1).max(500).optional(),
           operationKey: operationKeySchema,
           questionPrompt: z.string().trim().min(1).max(280).optional(),
         },
@@ -712,7 +712,7 @@ export class FormsMcpRegistrar implements OnModuleInit {
               input.attemptId,
               {
                 reason: input.reason,
-                message: input.message,
+                ...(input.message !== undefined ? { message: input.message } : {}),
                 operationKey: input.operationKey,
                 ...(input.questionPrompt !== undefined
                   ? { questionPrompt: input.questionPrompt }

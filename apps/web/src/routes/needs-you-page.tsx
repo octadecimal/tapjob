@@ -135,8 +135,17 @@ function NeedsYouCard({
 
     const expectedRevision = item.revision;
     const operationKey = getOrCreateOperationKey(expectedRevision, resolution);
-    const saveAnswer = item.supportsOneOffAnswer === false ? true : !draft.dontSave;
-    const expectedAnswerRevision = item.answerRevision ?? undefined;
+    const isReusableSavedAnswer =
+      item.answerMeaningKey !== undefined && item.answerMeaningKey !== null;
+    const saveAnswer = !isReusableSavedAnswer
+      ? false
+      : item.supportsOneOffAnswer === false
+        ? true
+        : !draft.dontSave;
+    const expectedAnswerRevision =
+      isReusableSavedAnswer && item.answerRevision !== undefined && item.answerRevision !== null
+        ? item.answerRevision
+        : undefined;
 
     submittingRef.current = true;
     setDraft((prev) => ({
@@ -160,7 +169,13 @@ function NeedsYouCard({
           : {}),
       });
       if (resolution === 'answer_provided') {
-        showToast(saveAnswer ? 'Answer saved.' : 'Answer used once. Not saved.');
+        showToast(
+          !isReusableSavedAnswer
+            ? 'Answer applied for this attempt. Not saved to Saved Answers.'
+            : saveAnswer
+              ? 'Answer saved.'
+              : 'Answer used once. Not saved.',
+        );
       } else if (resolution === 'return_to_openings') {
         showToast('Returned to Openings.');
       } else {
@@ -324,24 +339,22 @@ function NeedsYouCard({
             ) : null}
           </div>
 
-          {item.supportsOneOffAnswer === false ? (
+          {item.answerMeaningKey === null || item.answerMeaningKey === undefined ? (
+            <p className="tapjob-supporting" data-testid={`needs-you-attempt-only-notice-${item.recordId}`}>
+              Used only for this practice form attempt in memory — not saved in Saved Answers.
+            </p>
+          ) : item.supportsOneOffAnswer === false ? (
             <div className="grid gap-1.5" data-testid={`needs-you-save-notice-${item.recordId}`}>
               {item.hasExistingSavedAnswer === true ? (
                 <p className="tapjob-supporting text-foreground">
                   You already have a saved answer for this question. Saving here replaces it in{' '}
-                  {item.answerMeaningKey !== undefined && item.answerMeaningKey !== null ? (
-                    <Link
-                      to="/answers/$meaningKey"
-                      params={{ meaningKey: item.answerMeaningKey }}
-                      className="font-semibold text-link underline"
-                    >
-                      Saved Answers
-                    </Link>
-                  ) : (
-                    <Link to="/answers" className="font-semibold text-link underline">
-                      Saved Answers
-                    </Link>
-                  )}
+                  <Link
+                    to="/answers/$meaningKey"
+                    params={{ meaningKey: item.answerMeaningKey }}
+                    className="font-semibold text-link underline"
+                  >
+                    Saved Answers
+                  </Link>
                   .
                 </p>
               ) : null}
@@ -405,7 +418,11 @@ function NeedsYouCard({
               disabled={mutationsDisabled}
               className="sm:w-auto"
             >
-              Save answer
+              {item.answerMeaningKey === null || item.answerMeaningKey === undefined
+                ? 'Continue with answer'
+                : draft.dontSave
+                  ? 'Use once'
+                  : 'Save answer'}
             </Button>
             <Button
               type="button"
@@ -491,8 +508,16 @@ function NeedsYouCard({
                   Review &amp; complete simulation
                 </Link>
               </Button>
+            ) : item.whereToContinue === 'here' ? (
+              <Button asChild variant="primary" size="sm">
+                <Link to="/applications/$recordId/review" params={{ recordId: item.recordId }}>
+                  Open form review
+                </Link>
+              </Button>
             ) : null}
-            {item.status === 'needs_you' && item.questionPrompt === null ? (
+            {item.status === 'needs_you' &&
+            item.questionPrompt === null &&
+            item.whereToContinue === 'chatgpt' ? (
               <Button
                 type="button"
                 variant="outline"

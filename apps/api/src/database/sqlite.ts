@@ -593,6 +593,12 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
             received_pdf_byte_length IS NULL OR received_pdf_byte_length > 0
           ),
           supersedes_attempt_id TEXT,
+          completion_intent_op_key TEXT,
+          completion_intent_record_rev INTEGER CHECK (
+            completion_intent_record_rev IS NULL OR completion_intent_record_rev >= 1
+          ),
+          completion_intent_content_hash TEXT,
+          completion_intent_at TEXT,
           expires_at TEXT,
           verified_at TEXT,
           completed_at TEXT,
