@@ -31,8 +31,10 @@ changing one.
 | Slate | `#645F78` | Secondary text |
 
 Keep Violet for actions. White text on Violet has a contrast of about 3.7:1,
-below the 4.5:1 needed for body text, so put Ink on it (about 4.8:1).
+below the 4.5:1 needed for body text, so put Ink on it (about 4.7:1).
 
 ## Shape
 
 Thick rounded strokes and generous corner radii, matching the lettering.
+
+For how these apply to screens, see the [UI style guide](../ui-style-guide.md).
