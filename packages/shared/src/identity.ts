@@ -29,10 +29,26 @@ export const AUTH_ERROR_CODES = [
 ] as const;
 export type AuthErrorCode = (typeof AUTH_ERROR_CODES)[number];
 
+export const IDENTITY_ROUTE_PATHS = {
+  signIn: '/signin',
+  invite: '/invite',
+  admin: '/admin',
+} as const;
+
 export const GOOGLE_IDENTITY_ONLY_SCOPES = ['openid', 'email', 'profile'] as const;
 export type GoogleIdentityOnlyScope = (typeof GOOGLE_IDENTITY_ONLY_SCOPES)[number];
 
-const ALLOWED_IDENTITY_SCOPE_SET = new Set<string>(GOOGLE_IDENTITY_ONLY_SCOPES);
+export const GOOGLE_IDENTITY_SCOPE_ALIASES = [
+  'https://www.googleapis.com/auth/userinfo.email',
+  'https://www.googleapis.com/auth/userinfo.profile',
+] as const;
+export type GoogleIdentityScopeAlias = (typeof GOOGLE_IDENTITY_SCOPE_ALIASES)[number];
+
+const ALLOWED_REQUEST_SCOPE_SET = new Set<string>(GOOGLE_IDENTITY_ONLY_SCOPES);
+const ALLOWED_RETURNED_SCOPE_SET = new Set<string>([
+  ...GOOGLE_IDENTITY_ONLY_SCOPES,
+  ...GOOGLE_IDENTITY_SCOPE_ALIASES,
+]);
 
 const STRIPPED_RETURN_QUERY_PARAMS = new Set<string>([
   'code',
@@ -52,6 +68,7 @@ const STRIPPED_RETURN_QUERY_PARAMS = new Set<string>([
   'authuser',
   'hd',
   'prompt',
+  'returnto',
 ]);
 
 const nonEmptyIdSchema = z
@@ -126,7 +143,8 @@ export type InvitationPreviewStatus = z.infer<typeof invitationPreviewStatusSche
 
 export const invitationPreviewInputSchema = z
   .object({
-    token: z.string().trim().min(1).max(256),
+    token: z.string().trim().min(1).max(256).optional(),
+    returnTo: z.string().max(1024).optional(),
   })
   .strict();
 export type InvitationPreviewInput = z.infer<typeof invitationPreviewInputSchema>;
@@ -135,6 +153,7 @@ export const invitationPreviewResponseSchema = z.object({
   status: invitationPreviewStatusSchema,
   inviterDisplayName: z.string().trim().min(1).max(160).nullable(),
   expiresAt: canonicalTimestampSchema.nullable(),
+  returnTo: z.string().min(1).max(1024).optional(),
 });
 export type InvitationPreviewResponse = z.infer<typeof invitationPreviewResponseSchema>;
 
@@ -142,6 +161,7 @@ export const startGoogleSignInInputSchema = z
   .object({
     returnTo: z.string().max(1024).optional(),
     inviteToken: z.string().trim().min(1).max(256).optional(),
+    useInviteResume: z.boolean().optional(),
   })
   .strict();
 export type StartGoogleSignInInput = z.infer<typeof startGoogleSignInInputSchema>;
@@ -192,13 +212,15 @@ export const createInvitationInputSchema = z
   .object({
     label: z.string().trim().min(1).max(120).optional(),
     expiresInHours: z.number().int().min(1).max(720).optional(),
+    operationKey: operationKeySchema.optional(),
   })
   .strict();
 export type CreateInvitationInput = z.infer<typeof createInvitationInputSchema>;
 
 export const createInvitationResponseSchema = z.object({
   invitation: operatorInvitationViewSchema,
-  invitePath: z.string().min(1).max(512),
+  invitePath: z.string().min(1).max(512).nullable(),
+  replayed: z.boolean().optional(),
 });
 export type CreateInvitationResponse = z.infer<typeof createInvitationResponseSchema>;
 
@@ -209,13 +231,22 @@ export const updateAccountStatusInputSchema = z
   .strict();
 export type UpdateAccountStatusInput = z.infer<typeof updateAccountStatusInputSchema>;
 
-export function assertIdentityOnlyScopes(scopes: readonly string[]): void {
+export interface AssertIdentityOnlyScopesOptions {
+  readonly allowGoogleAliases?: boolean;
+}
+
+export function assertIdentityOnlyScopes(
+  scopes: readonly string[],
+  options?: AssertIdentityOnlyScopesOptions,
+): void {
+  const allowedSet =
+    options?.allowGoogleAliases === true ? ALLOWED_RETURNED_SCOPE_SET : ALLOWED_REQUEST_SCOPE_SET;
   const normalized = scopes.map((scope) => scope.trim()).filter((scope) => scope.length > 0);
   if (!normalized.includes('openid')) {
     throw new Error('Google sign-in must include the openid scope.');
   }
   for (const scope of normalized) {
-    if (!ALLOWED_IDENTITY_SCOPE_SET.has(scope)) {
+    if (!allowedSet.has(scope)) {
       throw new Error(
         `Scope "${scope}" is forbidden; Tapjob Google sign-in is identity-only (openid, email, profile).`,
       );
@@ -223,14 +254,11 @@ export function assertIdentityOnlyScopes(scopes: readonly string[]): void {
   }
 }
 
-export function sanitizeReturnTarget(raw: unknown, fallback = '/'): string {
-  const safeFallback =
-    typeof fallback === 'string' && fallback.startsWith('/') && !fallback.startsWith('//')
-      ? fallback
-      : '/';
+const FORBIDDEN_RETURN_PATH_PREFIXES = ['/api', '/invite', '/signin', '/sign-in'] as const;
 
+function normalizeValidatedInternalTarget(raw: unknown): string | null {
   if (typeof raw !== 'string') {
-    return safeFallback;
+    return null;
   }
 
   const trimmed = raw.trim();
@@ -240,32 +268,43 @@ export function sanitizeReturnTarget(raw: unknown, fallback = '/'): string {
     !trimmed.startsWith('/') ||
     trimmed.startsWith('//') ||
     trimmed.includes('\\') ||
+    /%5c/i.test(trimmed) ||
     /[\p{Cc}\p{Cf}]/u.test(trimmed)
   ) {
-    return safeFallback;
+    return null;
   }
 
   let parsed: URL;
   try {
     parsed = new URL(trimmed, 'https://tapjob.invalid');
   } catch {
-    return safeFallback;
+    return null;
   }
 
-  if (parsed.origin !== 'https://tapjob.invalid') {
-    return safeFallback;
+  if (
+    parsed.origin !== 'https://tapjob.invalid' ||
+    parsed.username.length > 0 ||
+    parsed.password.length > 0
+  ) {
+    return null;
   }
 
   const pathname = parsed.pathname;
   if (
-    pathname === '/api' ||
-    pathname.startsWith('/api/') ||
-    pathname === '/invite' ||
-    pathname.startsWith('/invite/') ||
-    pathname === '/signin' ||
-    pathname.startsWith('/signin/')
+    !pathname.startsWith('/') ||
+    pathname.startsWith('//') ||
+    pathname.includes('\\') ||
+    /%5c/i.test(pathname) ||
+    /[\p{Cc}\p{Cf}]/u.test(pathname)
   ) {
-    return safeFallback;
+    return null;
+  }
+
+  const lowerPath = pathname.toLowerCase();
+  for (const forbidden of FORBIDDEN_RETURN_PATH_PREFIXES) {
+    if (lowerPath === forbidden || lowerPath.startsWith(`${forbidden}/`)) {
+      return null;
+    }
   }
 
   const cleanParams = new URLSearchParams();
@@ -276,7 +315,34 @@ export function sanitizeReturnTarget(raw: unknown, fallback = '/'): string {
   }
 
   const query = cleanParams.toString();
-  return query.length > 0 ? `${pathname}?${query}` : pathname;
+  const candidate = query.length > 0 ? `${pathname}?${query}` : pathname;
+
+  // Final post-normalization invariant: re-parse to guarantee same-origin internal path structure.
+  if (!candidate.startsWith('/') || candidate.startsWith('//')) {
+    return null;
+  }
+  let verified: URL;
+  try {
+    verified = new URL(candidate, 'https://tapjob.invalid');
+  } catch {
+    return null;
+  }
+  if (
+    verified.origin !== 'https://tapjob.invalid' ||
+    verified.pathname !== pathname ||
+    !verified.pathname.startsWith('/') ||
+    verified.pathname.startsWith('//') ||
+    verified.hash.length > 0
+  ) {
+    return null;
+  }
+
+  return candidate;
+}
+
+export function sanitizeReturnTarget(raw: unknown, fallback = '/'): string {
+  const safeFallback = normalizeValidatedInternalTarget(fallback) ?? '/';
+  return normalizeValidatedInternalTarget(raw) ?? safeFallback;
 }
 
 export function parseParticipantId(value: unknown): ParticipantId {

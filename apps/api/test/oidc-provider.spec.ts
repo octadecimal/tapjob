@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import type * as oidc from 'openid-client';
 import { describe, expect, it } from 'vitest';
-import { OidcGoogleIdentityProvider } from '../src/identity/index.js';
+import { IdentityError, OidcGoogleIdentityProvider } from '../src/identity/index.js';
 
 interface MockTokenBehavior {
   sub: string;
@@ -11,6 +11,11 @@ interface MockTokenBehavior {
   name: string;
   nonceOverride?: string;
   scopeResponse?: string;
+  audienceOverride?: string;
+  issuerOverride?: string;
+  expired?: boolean;
+  tokenEndpoint503?: boolean;
+  discoveryFailuresRemaining?: number;
 }
 
 describe('OidcGoogleIdentityProvider (established openid-client integration)', () => {
@@ -28,6 +33,11 @@ describe('OidcGoogleIdentityProvider (established openid-client integration)', (
       const url = new URL(input);
 
       if (url.pathname === '/.well-known/openid-configuration') {
+        if ((behaviorRef.current.discoveryFailuresRemaining ?? 0) > 0) {
+          behaviorRef.current.discoveryFailuresRemaining =
+            (behaviorRef.current.discoveryFailuresRemaining ?? 1) - 1;
+          return new Response('Service Unavailable', { status: 503 });
+        }
         return new Response(
           JSON.stringify({
             issuer,
@@ -51,6 +61,13 @@ describe('OidcGoogleIdentityProvider (established openid-client integration)', (
       }
 
       if (url.pathname === '/token' && init.method.toUpperCase() === 'POST') {
+        if (behaviorRef.current.tokenEndpoint503 === true) {
+          return new Response(JSON.stringify({ error: 'temporarily_unavailable' }), {
+            status: 503,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+
         const rawBody =
           typeof init.body === 'string'
             ? init.body
@@ -76,7 +93,8 @@ describe('OidcGoogleIdentityProvider (established openid-client integration)', (
         }
 
         const behavior = behaviorRef.current;
-        const idToken = await new SignJWT({
+        const nowSec = Math.floor(Date.now() / 1000);
+        const jwt = new SignJWT({
           sub: behavior.sub,
           email: behavior.email,
           email_verified: behavior.emailVerified,
@@ -84,11 +102,12 @@ describe('OidcGoogleIdentityProvider (established openid-client integration)', (
           nonce: behavior.nonceOverride ?? record.nonce,
         })
           .setProtectedHeader({ alg: 'RS256', kid: 'test-key-1' })
-          .setIssuer(issuer)
-          .setAudience('test-client-id')
-          .setIssuedAt()
-          .setExpirationTime('5m')
-          .sign(privateKey);
+          .setIssuer(behavior.issuerOverride ?? issuer)
+          .setAudience(behavior.audienceOverride ?? 'test-client-id')
+          .setIssuedAt(behavior.expired === true ? nowSec - 600 : nowSec)
+          .setExpirationTime(behavior.expired === true ? nowSec - 300 : nowSec + 300);
+
+        const idToken = await jwt.sign(privateKey);
 
         return new Response(
           JSON.stringify({
@@ -116,13 +135,15 @@ describe('OidcGoogleIdentityProvider (established openid-client integration)', (
     };
   }
 
-  it('requests identity-only scopes with PKCE/state/nonce and verifies signed OIDC ID tokens', async () => {
+  it('requests identity-only scopes, accepts Google userinfo aliases on return, and verifies signed OIDC ID tokens', async () => {
     const behaviorRef: { current: MockTokenBehavior } = {
       current: {
         sub: 'google-oidc-sub-1',
         email: 'renee.calloway@example.com',
         emailVerified: true,
         name: 'Renee Calloway',
+        scopeResponse:
+          'openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile',
       },
     };
     const mock = await createMockOidcFetch(behaviorRef);
@@ -165,11 +186,68 @@ describe('OidcGoogleIdentityProvider (established openid-client integration)', (
       email: 'renee.calloway@example.com',
       emailVerified: true,
       displayName: 'Renee Calloway',
-      grantedScopes: ['openid', 'email', 'profile'],
+      grantedScopes: [
+        'openid',
+        'https://www.googleapis.com/auth/userinfo.email',
+        'https://www.googleapis.com/auth/userinfo.profile',
+      ],
     });
   });
 
-  it('rejects unverified email, mismatched nonce, and forbidden Drive/Gmail scopes', async () => {
+  it('recovers cleanly after a transient discovery failure and classifies provider outages separately from invalid callbacks', async () => {
+    const behaviorRef: { current: MockTokenBehavior } = {
+      current: {
+        sub: 'google-oidc-sub-retry',
+        email: 'renee@example.com',
+        emailVerified: true,
+        name: 'Renee',
+        discoveryFailuresRemaining: 1,
+      },
+    };
+    const mock = await createMockOidcFetch(behaviorRef);
+    const provider = new OidcGoogleIdentityProvider({
+      clientId: 'test-client-id',
+      clientSecret: 'test-client-secret',
+      issuerUrl: mock.issuer,
+      customFetch: mock.customFetch,
+    });
+    const redirectUri = 'https://app.tapjob.invalid/api/auth/google/callback';
+    const pkce = await provider.createPkcePair();
+
+    // First discovery fails -> PROVIDER_ERROR (not cached permanently)
+    await expect(
+      provider.buildAuthorizationUrl({
+        state: 'state-retry-1',
+        nonce: 'nonce-retry-1',
+        codeChallenge: pkce.codeChallenge,
+        redirectUri,
+      }),
+    ).rejects.toSatisfy((err: unknown) => err instanceof IdentityError && err.code === 'PROVIDER_ERROR');
+
+    // Second attempt retries discovery and succeeds
+    const authUrl = await provider.buildAuthorizationUrl({
+      state: 'state-retry-2',
+      nonce: 'nonce-retry-2',
+      codeChallenge: pkce.codeChallenge,
+      redirectUri,
+    });
+    expect(authUrl).toContain('state=state-retry-2');
+
+    // Token endpoint 503 classifies as PROVIDER_ERROR
+    behaviorRef.current.tokenEndpoint503 = true;
+    const code = mock.issueCode('nonce-retry-2', pkce.codeChallenge);
+    await expect(
+      provider.exchangeCallback({
+        callbackUrl: new URL(`${redirectUri}?code=${code}&state=state-retry-2`),
+        expectedState: 'state-retry-2',
+        expectedNonce: 'nonce-retry-2',
+        codeVerifier: pkce.codeVerifier,
+        redirectUri,
+      }),
+    ).rejects.toSatisfy((err: unknown) => err instanceof IdentityError && err.code === 'PROVIDER_ERROR');
+  });
+
+  it('rejects unverified email, wrong issuer, wrong audience, expired token, wrong nonce, and forbidden Drive/Gmail scopes as INVALID_CALLBACK', async () => {
     const behaviorRef: { current: MockTokenBehavior } = {
       current: {
         sub: 'google-oidc-sub-2',
@@ -187,57 +265,92 @@ describe('OidcGoogleIdentityProvider (established openid-client integration)', (
     });
     const redirectUri = 'https://app.tapjob.invalid/api/auth/google/callback';
 
-    // 1. Unverified email rejected
-    const pkce1 = await provider.createPkcePair();
-    const code1 = mock.issueCode('nonce-1', pkce1.codeChallenge);
-    await expect(
-      provider.exchangeCallback({
-        callbackUrl: new URL(`${redirectUri}?code=${code1}&state=state-1`),
-        expectedState: 'state-1',
-        expectedNonce: 'nonce-1',
-        codeVerifier: pkce1.codeVerifier,
-        redirectUri,
-      }),
-    ).rejects.toThrow(/verified/i);
+    const expectInvalidCallback = async (behavior: MockTokenBehavior, id: string) => {
+      behaviorRef.current = behavior;
+      const pkce = await provider.createPkcePair();
+      const code = mock.issueCode(`nonce-${id}`, pkce.codeChallenge);
+      await expect(
+        provider.exchangeCallback({
+          callbackUrl: new URL(`${redirectUri}?code=${code}&state=state-${id}`),
+          expectedState: `state-${id}`,
+          expectedNonce: `nonce-${id}`,
+          codeVerifier: pkce.codeVerifier,
+          redirectUri,
+        }),
+      ).rejects.toSatisfy(
+        (err: unknown) => err instanceof IdentityError && err.code === 'INVALID_CALLBACK',
+      );
+    };
+
+    // 1. Unverified email
+    await expectInvalidCallback(
+      {
+        sub: 'sub-unverified',
+        email: 'unverified@example.com',
+        emailVerified: false,
+        name: 'Unverified',
+      },
+      '1',
+    );
 
     // 2. Drive scope rejected
-    behaviorRef.current = {
-      sub: 'google-oidc-sub-3',
-      email: 'renee@example.com',
-      emailVerified: true,
-      name: 'Renee',
-      scopeResponse: 'openid email https://www.googleapis.com/auth/drive.readonly',
-    };
-    const pkce2 = await provider.createPkcePair();
-    const code2 = mock.issueCode('nonce-2', pkce2.codeChallenge);
-    await expect(
-      provider.exchangeCallback({
-        callbackUrl: new URL(`${redirectUri}?code=${code2}&state=state-2`),
-        expectedState: 'state-2',
-        expectedNonce: 'nonce-2',
-        codeVerifier: pkce2.codeVerifier,
-        redirectUri,
-      }),
-    ).rejects.toThrow(/identity-only/i);
+    await expectInvalidCallback(
+      {
+        sub: 'sub-drive',
+        email: 'renee@example.com',
+        emailVerified: true,
+        name: 'Renee',
+        scopeResponse: 'openid email https://www.googleapis.com/auth/drive.readonly',
+      },
+      '2',
+    );
 
-    // 3. Mismatched nonce rejected by openid-client
-    behaviorRef.current = {
-      sub: 'google-oidc-sub-4',
-      email: 'renee@example.com',
-      emailVerified: true,
-      name: 'Renee',
-      nonceOverride: 'wrong-nonce',
-    };
-    const pkce3 = await provider.createPkcePair();
-    const code3 = mock.issueCode('nonce-3', pkce3.codeChallenge);
-    await expect(
-      provider.exchangeCallback({
-        callbackUrl: new URL(`${redirectUri}?code=${code3}&state=state-3`),
-        expectedState: 'state-3',
-        expectedNonce: 'nonce-3',
-        codeVerifier: pkce3.codeVerifier,
-        redirectUri,
-      }),
-    ).rejects.toThrow();
+    // 3. Mismatched nonce
+    await expectInvalidCallback(
+      {
+        sub: 'sub-nonce',
+        email: 'renee@example.com',
+        emailVerified: true,
+        name: 'Renee',
+        nonceOverride: 'wrong-nonce',
+      },
+      '3',
+    );
+
+    // 4. Wrong issuer (verified by openid-client on back-channel ID token)
+    await expectInvalidCallback(
+      {
+        sub: 'sub-iss',
+        email: 'renee@example.com',
+        emailVerified: true,
+        name: 'Renee',
+        issuerOverride: 'https://evil-issuer.invalid',
+      },
+      '4',
+    );
+
+    // 5. Wrong audience
+    await expectInvalidCallback(
+      {
+        sub: 'sub-aud',
+        email: 'renee@example.com',
+        emailVerified: true,
+        name: 'Renee',
+        audienceOverride: 'some-other-client-id',
+      },
+      '5',
+    );
+
+    // 6. Expired ID token
+    await expectInvalidCallback(
+      {
+        sub: 'sub-exp',
+        email: 'renee@example.com',
+        emailVerified: true,
+        name: 'Renee',
+        expired: true,
+      },
+      '6',
+    );
   });
 });

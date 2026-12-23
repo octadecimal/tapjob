@@ -1,15 +1,22 @@
 export {
   CSRF_HEADER_NAME,
+  INVITE_RESUME_COOKIE_NAME,
   OAUTH_TX_COOKIE_NAME,
   REQUESTED_WITH_HEADER_NAME,
   SESSION_COOKIE_NAME,
+  assertLoopbackHostIfFakeMode,
   clearHttpOnlyCookie,
+  extractHostnameFromHostHeader,
   getRequestOrigin,
+  isLoopbackHostname,
   isRequestSecure,
   isSameOriginRequest,
   parseCookies,
   setHttpOnlyCookie,
   timingSafeTokenEqual,
+  validatePublicOrigin,
+  type RequestOriginOptions,
+  type ValidatedPublicOrigin,
 } from './cookies-and-csrf.js';
 export {
   FakeGoogleIdentityProvider,

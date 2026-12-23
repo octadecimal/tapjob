@@ -1,10 +1,88 @@
 import { timingSafeEqual } from 'node:crypto';
+import type { AuthProviderMode } from '@tapjob/shared';
 import type { Request, Response } from 'express';
 
 export const SESSION_COOKIE_NAME = 'tapjob_session';
 export const OAUTH_TX_COOKIE_NAME = 'tapjob_oauth_tx';
+export const INVITE_RESUME_COOKIE_NAME = 'tapjob_invite_resume';
 export const CSRF_HEADER_NAME = 'x-tapjob-csrf';
 export const REQUESTED_WITH_HEADER_NAME = 'x-tapjob-requested-with';
+
+const SAFE_HOST_PATTERN = /^[A-Za-z0-9.-]+(?::\d{1,5})?$|^\[[0-9a-fA-F:]+\](?::\d{1,5})?$/;
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+export function isLoopbackHostname(hostname: string): boolean {
+  return LOOPBACK_HOSTS.has(hostname.trim().toLowerCase());
+}
+
+export function extractHostnameFromHostHeader(hostHeader: string): string | null {
+  const trimmed = hostHeader.trim();
+  if (trimmed.length === 0 || !SAFE_HOST_PATTERN.test(trimmed)) {
+    return null;
+  }
+  try {
+    return new URL(`http://${trimmed}`).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+export interface ValidatedPublicOrigin {
+  readonly origin: string;
+  readonly secure: boolean;
+}
+
+export function validatePublicOrigin(
+  rawOrigin: string,
+  options: { readonly providerMode: AuthProviderMode; readonly cookieSecure?: boolean },
+): ValidatedPublicOrigin {
+  const trimmed = rawOrigin.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`Invalid TAPJOB_PUBLIC_ORIGIN: "${rawOrigin}"`);
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`TAPJOB_PUBLIC_ORIGIN must use http or https: "${rawOrigin}"`);
+  }
+  if (
+    parsed.username.length > 0 ||
+    parsed.password.length > 0 ||
+    parsed.pathname !== '/' ||
+    parsed.search.length > 0 ||
+    parsed.hash.length > 0
+  ) {
+    throw new Error(
+      `TAPJOB_PUBLIC_ORIGIN must be a bare origin with no path, query, fragment, or credentials: "${rawOrigin}"`,
+    );
+  }
+
+  const loopback = isLoopbackHostname(parsed.hostname);
+  if (options.providerMode === 'fake' && !loopback) {
+    throw new Error(
+      `Fake authentication provider requires a loopback TAPJOB_PUBLIC_ORIGIN; got "${parsed.origin}".`,
+    );
+  }
+  if (options.providerMode === 'google' && !loopback && parsed.protocol !== 'https:') {
+    throw new Error(
+      `Google authentication mode requires an HTTPS TAPJOB_PUBLIC_ORIGIN outside loopback; got "${parsed.origin}".`,
+    );
+  }
+
+  const derivedSecure = parsed.protocol === 'https:';
+  if (options.cookieSecure !== undefined && options.cookieSecure !== derivedSecure) {
+    throw new Error(
+      `Contradictory cookie security configuration: TAPJOB_COOKIE_SECURE=${String(options.cookieSecure)} conflicts with TAPJOB_PUBLIC_ORIGIN=${parsed.origin}.`,
+    );
+  }
+
+  return {
+    origin: parsed.origin,
+    secure: derivedSecure,
+  };
+}
 
 export function parseCookies(cookieHeader: string | undefined): Record<string, string> {
   const cookies: Record<string, string> = {};
@@ -35,47 +113,54 @@ export function parseCookies(cookieHeader: string | undefined): Record<string, s
   return cookies;
 }
 
-const SAFE_HOST_PATTERN = /^[A-Za-z0-9.-]+(?::\d{1,5})?$|^\[[0-9a-fA-F:]+\](?::\d{1,5})?$/;
+export interface RequestOriginOptions {
+  readonly providerMode: AuthProviderMode;
+  readonly configuredOrigin?: string;
+}
 
-function hasTrustedProxy(req: Request): boolean {
-  const trustProxy: unknown = req.app.get('trust proxy');
-  return Boolean(trustProxy);
+export function assertLoopbackHostIfFakeMode(req: Request, providerMode: AuthProviderMode): void {
+  if (providerMode !== 'fake') {
+    return;
+  }
+  const host = req.get('host')?.trim() ?? '';
+  const hostname = extractHostnameFromHostHeader(host);
+  if (hostname === null || !isLoopbackHostname(hostname)) {
+    throw new Error('Fake authentication provider only accepts loopback Host headers.');
+  }
 }
 
 export function isRequestSecure(req: Request, forceSecure?: boolean): boolean {
-  if (forceSecure === true) {
-    return true;
+  if (forceSecure !== undefined) {
+    return forceSecure;
   }
-  if (req.secure) {
-    return true;
-  }
-  if (hasTrustedProxy(req)) {
-    const forwardedProto = req.get('x-forwarded-proto');
-    if (forwardedProto !== undefined) {
-      const first = forwardedProto.split(',')[0]?.trim().toLowerCase();
-      if (first === 'https') {
-        return true;
-      }
-    }
-  }
-  return false;
+  return req.secure;
 }
 
-export function getRequestOrigin(req: Request, configuredOrigin?: string): string {
-  if (configuredOrigin !== undefined && configuredOrigin.trim().length > 0) {
-    return new URL(configuredOrigin.trim()).origin;
+export function getRequestOrigin(req: Request, options: RequestOriginOptions): string {
+  if (options.providerMode === 'google') {
+    if (options.configuredOrigin === undefined || options.configuredOrigin.trim().length === 0) {
+      throw new Error(
+        'TAPJOB_PUBLIC_ORIGIN must be explicitly configured when running in google auth mode.',
+      );
+    }
+    return new URL(options.configuredOrigin.trim()).origin;
   }
-  const proto = isRequestSecure(req) ? 'https' : 'http';
-  const forwardedHost = hasTrustedProxy(req)
-    ? req.get('x-forwarded-host')?.split(',')[0]?.trim()
-    : undefined;
-  const host =
-    forwardedHost !== undefined && forwardedHost.length > 0
-      ? forwardedHost
-      : (req.get('host')?.trim() ?? '');
+
+  // Fake mode: strictly loopback-only!
+  assertLoopbackHostIfFakeMode(req, 'fake');
+  if (options.configuredOrigin !== undefined && options.configuredOrigin.trim().length > 0) {
+    const parsed = new URL(options.configuredOrigin.trim());
+    if (!isLoopbackHostname(parsed.hostname)) {
+      throw new Error('Fake authentication provider requires a loopback origin.');
+    }
+    return parsed.origin;
+  }
+
+  const host = req.get('host')?.trim() ?? '';
   if (host.length === 0 || !SAFE_HOST_PATTERN.test(host)) {
     throw new Error('Request has a missing or invalid Host header');
   }
+  const proto = req.secure ? 'https' : 'http';
   return `${proto}://${host}`;
 }
 
@@ -117,7 +202,7 @@ export function clearHttpOnlyCookie(
   res.append('Set-Cookie', parts.join('; '));
 }
 
-export function isSameOriginRequest(req: Request, configuredOrigin?: string): boolean {
+export function isSameOriginRequest(req: Request, options: RequestOriginOptions): boolean {
   const secFetchSite = req.get('sec-fetch-site')?.trim().toLowerCase();
   if (
     secFetchSite !== undefined &&
@@ -130,7 +215,7 @@ export function isSameOriginRequest(req: Request, configuredOrigin?: string): bo
 
   let expectedOrigin: string;
   try {
-    expectedOrigin = getRequestOrigin(req, configuredOrigin);
+    expectedOrigin = getRequestOrigin(req, options);
   } catch {
     return false;
   }
@@ -149,7 +234,6 @@ export function isSameOriginRequest(req: Request, configuredOrigin?: string): bo
     }
   }
 
-  // Require an explicit Origin or Referer on cross-site-sensitive mutations.
   return false;
 }
 

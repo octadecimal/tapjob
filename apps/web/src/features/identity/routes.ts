@@ -1,4 +1,5 @@
 import { createRoute, type AnyRoute } from '@tanstack/react-router';
+import { IDENTITY_ROUTE_PATHS } from '@tapjob/shared';
 import { InviteScreen, InviteTokenRouteScreen } from './invite-screen';
 import { OperatorAdminScreen } from './operator-admin-screen';
 import { SignInScreen } from './sign-in-screen';
@@ -11,25 +12,25 @@ import { SignInScreen } from './sign-in-screen';
 export function createIdentityRoutes<TParent extends AnyRoute>(parentRoute: TParent) {
   const inviteIndexRoute = createRoute({
     getParentRoute: () => parentRoute,
-    path: '/invite',
+    path: IDENTITY_ROUTE_PATHS.invite,
     component: InviteScreen,
   });
 
   const inviteTokenRoute = createRoute({
     getParentRoute: () => parentRoute,
-    path: '/invite/$token',
+    path: `${IDENTITY_ROUTE_PATHS.invite}/$token`,
     component: InviteTokenRouteScreen,
   });
 
   const signInRoute = createRoute({
     getParentRoute: () => parentRoute,
-    path: '/signin',
+    path: IDENTITY_ROUTE_PATHS.signIn,
     component: SignInScreen,
   });
 
   const adminRoute = createRoute({
     getParentRoute: () => parentRoute,
-    path: '/admin',
+    path: IDENTITY_ROUTE_PATHS.admin,
     component: OperatorAdminScreen,
   });
 

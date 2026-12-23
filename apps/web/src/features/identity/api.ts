@@ -80,7 +80,17 @@ export async function fetchAuthSession(): Promise<AuthSessionResponse> {
   return authSessionResponseSchema.parse(payload);
 }
 
-export async function previewInvitationToken(token: string): Promise<InvitationPreviewResponse> {
+export async function previewInvitationToken(
+  token?: string,
+  returnTo?: string,
+): Promise<InvitationPreviewResponse> {
+  const body: { token?: string; returnTo?: string } = {};
+  if (token !== undefined && token.trim().length > 0) {
+    body.token = token.trim();
+  }
+  if (returnTo !== undefined && returnTo.trim().length > 0) {
+    body.returnTo = returnTo.trim();
+  }
   const response = await fetch('/api/auth/invitations/preview', {
     method: 'POST',
     credentials: 'same-origin',
@@ -88,7 +98,7 @@ export async function previewInvitationToken(token: string): Promise<InvitationP
       'content-type': 'application/json',
       accept: 'application/json',
     },
-    body: JSON.stringify({ token }),
+    body: JSON.stringify(body),
   });
   if (!response.ok) {
     throw new Error(await readErrorMessage(response, 'Unable to check this invitation link.'));
@@ -126,6 +136,10 @@ export async function signOutSession(csrfToken: string): Promise<void> {
       'x-tapjob-csrf': csrfToken,
     },
   });
+  // Treat 401 as already signed out so expired/revoked sessions clear cleanly.
+  if (response.status === 401) {
+    return;
+  }
   if (!response.ok) {
     throw new Error(await readErrorMessage(response, 'Could not sign out right now.'));
   }

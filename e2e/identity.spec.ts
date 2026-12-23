@@ -90,21 +90,25 @@ test.describe('Tapjob Slice 3: Invitation and returning sign-in', () => {
     await expect(userPage).toHaveURL(/\/invite$/);
     await assertNoHorizontalOverflow(userPage);
 
-    // Cancel at fake provider
+    // Refresh /invite (no raw token in URL) preserves the invitation via HttpOnly server-held resume handle
+    await userPage.reload();
+    await expect(userPage).toHaveURL(/\/invite$/);
+    await expect(
+      userPage.getByRole('heading', { level: 1, name: 'Dana Whitfield invited you to Tapjob' }),
+    ).toBeVisible();
+
+    // Cancel at fake provider -> returns directly to /invite with cancellation alert and preserved invite
     await userPage.getByRole('button', { name: 'Sign in with Google' }).click();
     await expect(userPage).toHaveURL(/\/api\/auth\/fake-google\/authorize/);
     await userPage.getByRole('button', { name: 'Cancel sign-in' }).click();
 
-    await expect(userPage).toHaveURL(/\/signin$/);
-    await expect(userPage.getByRole('alert')).toContainText(/cancelled/i);
-
-    // 3. Reopen same invite and redeem cleanly with a custom synthetic Google identity
-    await userPage.goto(invitePath);
+    await expect(userPage).toHaveURL(/\/invite$/);
     await expect(
       userPage.getByRole('heading', { level: 1, name: 'Dana Whitfield invited you to Tapjob' }),
     ).toBeVisible();
-    await expect(userPage).toHaveURL(/\/invite$/);
+    await expect(userPage.getByRole('alert')).toContainText(/cancelled/i);
 
+    // 3. Retry redemption directly from /invite WITHOUT reopening the original invite link
     await userPage.getByRole('button', { name: 'Sign in with Google' }).click();
     await expect(userPage).toHaveURL(/\/api\/auth\/fake-google\/authorize/);
     await userPage.locator('#sub').fill(participantSub);

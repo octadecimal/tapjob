@@ -112,6 +112,53 @@ describe('web identity API client and auth adapter', () => {
     );
   });
 
+  it('treats sign-out HTTP 401 as signed out and surfaces other errors for inline retry', async () => {
+    const responses = [
+      new Response(JSON.stringify({ message: 'Unauthorized' }), {
+        status: 401,
+        headers: { 'content-type': 'application/json' },
+      }),
+      new Response(JSON.stringify({ message: 'Database temporarily busy' }), {
+        status: 503,
+        headers: { 'content-type': 'application/json' },
+      }),
+      new Response(
+        JSON.stringify({
+          status: 'valid',
+          inviterDisplayName: 'Dana Whitfield',
+          expiresAt: '2026-12-30T00:00:00.000Z',
+          returnTo: '/openings',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    ];
+    let idx = 0;
+    const bodies: (BodyInit | null | undefined)[] = [];
+    vi.stubGlobal('fetch', (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      bodies.push(init?.body);
+      const res = responses[idx];
+      idx += 1;
+      if (res === undefined) {
+        throw new Error('Unexpected fetch call');
+      }
+      return Promise.resolve(res);
+    });
+
+    // 401 resolves cleanly as signed out
+    await expect(signOutSession('csrf_token_value_1234567890')).resolves.toBeUndefined();
+
+    // 503 rejects so UI can show an inline retry control
+    await expect(signOutSession('csrf_token_value_1234567890')).rejects.toThrow(
+      /Database temporarily busy/,
+    );
+
+    // Cookie-backed invite resume preview omits raw token
+    const resumed = await previewInvitationToken();
+    expect(resumed.status).toBe('valid');
+    expect(resumed.returnTo).toBe('/openings');
+    expect(bodies[2]).toBe('{}');
+  });
+
   it('maps auth error codes to user-friendly messages without exposing raw tokens', () => {
     expect(formatAuthErrorMessage('cancelled')).toMatch(/cancelled/i);
     expect(formatAuthErrorMessage('no_account')).toMatch(/invitation link/i);

@@ -1,4 +1,4 @@
-import { sanitizeReturnTarget } from '@tapjob/shared';
+import { IDENTITY_ROUTE_PATHS, sanitizeReturnTarget } from '@tapjob/shared';
 import type { ReactNode } from 'react';
 import { Button } from '../../components/ui/button';
 import { Inset, Panel } from '../../components/ui/panel';
@@ -52,7 +52,9 @@ export function RequireAuth({
       '/',
     );
     const signInPath =
-      returnTarget === '/' ? '/signin' : `/signin?returnTo=${encodeURIComponent(returnTarget)}`;
+      returnTarget === '/'
+        ? IDENTITY_ROUTE_PATHS.signIn
+        : `${IDENTITY_ROUTE_PATHS.signIn}?returnTo=${encodeURIComponent(returnTarget)}`;
 
     return (
       <Panel className="grid gap-4">

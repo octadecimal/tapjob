@@ -14,6 +14,7 @@ export interface SqliteMigration {
 export interface MigrationRunOptions {
   readonly targetVersion?: number;
   readonly afterMigrationStep?: (version: number, db: Database.Database) => void;
+  readonly migrations?: readonly SqliteMigration[];
 }
 
 export interface DatabaseConnection {
@@ -26,6 +27,11 @@ export interface DatabaseConnection {
 
 const maxVersionRowSchema = z.object({
   version: z.number().int().nonnegative().nullable(),
+});
+
+const appliedMigrationRowSchema = z.object({
+  version: z.number().int().positive(),
+  name: z.string(),
 });
 
 const pingRowSchema = z.object({
@@ -111,7 +117,8 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
       db.exec(`
         CREATE TABLE accounts (
           participant_id TEXT PRIMARY KEY,
-          google_sub TEXT NOT NULL UNIQUE,
+          auth_provider TEXT NOT NULL CHECK (auth_provider IN ('google', 'fake')),
+          google_sub TEXT NOT NULL,
           email TEXT NOT NULL,
           display_name TEXT NOT NULL,
           role TEXT NOT NULL CHECK (role IN ('participant', 'operator')),
@@ -120,12 +127,15 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL,
           last_sign_in_at TEXT,
+          UNIQUE(auth_provider, google_sub),
           FOREIGN KEY (invited_by_participant_id) REFERENCES accounts(participant_id) ON DELETE RESTRICT
         );
 
         CREATE TABLE invitations (
           id TEXT PRIMARY KEY,
+          auth_provider TEXT NOT NULL CHECK (auth_provider IN ('google', 'fake')),
           token_hash TEXT NOT NULL UNIQUE,
+          operation_key TEXT,
           label TEXT,
           created_by_participant_id TEXT NOT NULL,
           redeemed_by_participant_id TEXT,
@@ -139,6 +149,7 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
 
         CREATE TABLE web_sessions (
           id TEXT PRIMARY KEY,
+          auth_provider TEXT NOT NULL CHECK (auth_provider IN ('google', 'fake')),
           token_hash TEXT NOT NULL UNIQUE,
           csrf_token TEXT NOT NULL,
           participant_id TEXT NOT NULL,
@@ -151,6 +162,7 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
 
         CREATE TABLE oauth_transactions (
           state_hash TEXT PRIMARY KEY,
+          auth_provider TEXT NOT NULL CHECK (auth_provider IN ('google', 'fake')),
           tx_cookie_hash TEXT NOT NULL,
           nonce TEXT NOT NULL,
           code_verifier TEXT NOT NULL,
@@ -162,18 +174,99 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
           consumed_at TEXT
         );
 
+        CREATE TABLE invite_resumes (
+          handle_hash TEXT PRIMARY KEY,
+          auth_provider TEXT NOT NULL CHECK (auth_provider IN ('google', 'fake')),
+          invitation_token_hash TEXT NOT NULL,
+          return_to TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL
+        );
+
         CREATE INDEX idx_invitations_created_by
-          ON invitations(created_by_participant_id, created_at DESC);
+          ON invitations(auth_provider, created_by_participant_id, created_at DESC);
+
+        CREATE UNIQUE INDEX idx_invitations_owner_operation_key
+          ON invitations(auth_provider, created_by_participant_id, operation_key)
+          WHERE operation_key IS NOT NULL;
 
         CREATE INDEX idx_web_sessions_participant
-          ON web_sessions(participant_id, revoked_at, expires_at);
+          ON web_sessions(auth_provider, participant_id, revoked_at, expires_at);
 
         CREATE INDEX idx_oauth_transactions_expires
           ON oauth_transactions(expires_at);
+
+        CREATE INDEX idx_invite_resumes_expires
+          ON invite_resumes(expires_at);
       `);
     },
   },
 ] as const;
+
+function validateMigrationDefinitions(migrations: readonly SqliteMigration[]): void {
+  const seenNames = new Set<string>();
+  let previousVersion = 0;
+  for (const migration of migrations) {
+    if (!Number.isInteger(migration.version) || migration.version <= 0) {
+      throw new Error(`Invalid migration version: ${String(migration.version)}`);
+    }
+    if (migration.version <= previousVersion) {
+      throw new Error(
+        `SQLite migrations must have unique strictly increasing versions (found v${String(migration.version)} after v${String(previousVersion)}).`,
+      );
+    }
+    const trimmedName = migration.name.trim();
+    if (trimmedName.length === 0) {
+      throw new Error(`Migration v${String(migration.version)} must have a non-empty name.`);
+    }
+    if (seenNames.has(trimmedName)) {
+      throw new Error(`Duplicate SQLite migration name: ${trimmedName}`);
+    }
+    seenNames.add(trimmedName);
+    previousVersion = migration.version;
+  }
+}
+
+function verifyAppliedMigrations(
+  db: Database.Database,
+  migrations: readonly SqliteMigration[],
+): number {
+  const tableExists = db
+    .prepare(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`,
+    )
+    .get();
+  if (!tableExists) {
+    return 0;
+  }
+
+  const byVersion = new Map<number, SqliteMigration>();
+  for (const migration of migrations) {
+    byVersion.set(migration.version, migration);
+  }
+
+  const rows = db
+    .prepare(`SELECT version, name FROM schema_migrations ORDER BY version ASC`)
+    .all();
+  let highestVersion = 0;
+  for (const rawRow of rows) {
+    const applied = appliedMigrationRowSchema.parse(rawRow);
+    const expected = byVersion.get(applied.version);
+    if (expected === undefined) {
+      throw new Error(
+        `Database records unknown migration v${String(applied.version)} ("${applied.name}"); refusing to silently skip.`,
+      );
+    }
+    if (expected.name !== applied.name) {
+      throw new Error(
+        `Migration version collision at v${String(applied.version)}: database recorded "${applied.name}" but code defines "${expected.name}".`,
+      );
+    }
+    highestVersion = applied.version;
+  }
+
+  return highestVersion;
+}
 
 function configurePragmas(db: Database.Database, dbPath: string): void {
   db.pragma('foreign_keys = ON');
@@ -203,14 +296,17 @@ export function runSqliteMigrations(
   db: Database.Database,
   options?: MigrationRunOptions,
 ): number {
+  const migrations = options?.migrations ?? SQLITE_MIGRATIONS;
+  validateMigrationDefinitions(migrations);
+
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
 
-  const latestAvailable = SQLITE_MIGRATIONS[SQLITE_MIGRATIONS.length - 1]?.version ?? 0;
+  const latestAvailable = migrations[migrations.length - 1]?.version ?? 0;
   const targetVersion = options?.targetVersion ?? latestAvailable;
-  let currentVersion = getSqliteSchemaVersion(db);
+  let currentVersion = verifyAppliedMigrations(db, migrations);
 
-  for (const migration of SQLITE_MIGRATIONS) {
+  for (const migration of migrations) {
     if (migration.version <= currentVersion) {
       continue;
     }

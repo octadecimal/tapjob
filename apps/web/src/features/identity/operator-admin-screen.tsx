@@ -1,9 +1,12 @@
-import type {
-  AccountStatus,
-  InvitationId,
-  OperatorAccountView,
-  OperatorInvitationView,
-  ParticipantId,
+import {
+  IDENTITY_ROUTE_PATHS,
+  parseOperationKey,
+  type AccountStatus,
+  type InvitationId,
+  type OperationKey,
+  type OperatorAccountView,
+  type OperatorInvitationView,
+  type ParticipantId,
 } from '@tapjob/shared';
 import { Copy } from 'lucide-react';
 import { useCallback, useEffect, useState, type SyntheticEvent } from 'react';
@@ -50,6 +53,14 @@ function invitationTone(status: OperatorInvitationView['status']): { tone: Statu
   }
 }
 
+function nextOperationKey(): OperationKey {
+  const randomPart =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replaceAll('-', '')
+      : String(Date.now());
+  return parseOperationKey(`inv_op_${randomPart}`);
+}
+
 function OperatorAdminContent() {
   const auth = useAuthSession(false);
   const [accounts, setAccounts] = useState<OperatorAccountView[]>([]);
@@ -59,9 +70,12 @@ function OperatorAdminContent() {
 
   const [label, setLabel] = useState('');
   const [expiresInHours, setExpiresInHours] = useState<number>(168);
+  const [pendingCreateKey, setPendingCreateKey] = useState<OperationKey>(() => nextOperationKey());
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [lastCreatedUrl, setLastCreatedUrl] = useState<string | null>(null);
+  const [signOutPending, setSignOutPending] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
 
   const [confirmRevokeId, setConfirmRevokeId] = useState<InvitationId | null>(null);
   const [revokingId, setRevokingId] = useState<InvitationId | null>(null);
@@ -129,17 +143,39 @@ function OperatorAdminContent() {
         {
           ...(trimmedLabel.length > 0 ? { label: trimmedLabel } : {}),
           expiresInHours,
+          operationKey: pendingCreateKey,
         },
         csrfToken,
       );
-      setInvitations((prev) => [created.invitation, ...prev]);
-      setLastCreatedUrl(`${window.location.origin}${created.invitePath}`);
+      setInvitations((prev) => {
+        const exists = prev.some((item) => item.id === created.invitation.id);
+        return exists ? prev : [created.invitation, ...prev];
+      });
+      if (created.invitePath !== null) {
+        setLastCreatedUrl(`${window.location.origin}${created.invitePath}`);
+      }
       setLabel('');
+      setPendingCreateKey(nextOperationKey());
       showToast('One-time invitation created.');
     } catch (error) {
       setCreateError(error instanceof Error ? error.message : 'Could not create invitation.');
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (signOutPending) {
+      return;
+    }
+    setSignOutPending(true);
+    setSignOutError(null);
+    try {
+      await auth.signOut();
+      window.location.assign(IDENTITY_ROUTE_PATHS.signIn);
+    } catch (error) {
+      setSignOutError(error instanceof Error ? error.message : 'Could not sign out right now.');
+      setSignOutPending(false);
     }
   };
 
@@ -207,15 +243,20 @@ function OperatorAdminContent() {
           type="button"
           variant="outline"
           size="sm"
+          pending={signOutPending}
           onClick={() => {
-            void auth.signOut().then(() => {
-              window.location.assign('/signin');
-            });
+            void handleSignOut();
           }}
         >
-          Sign out
+          {signOutError !== null ? 'Retry sign out' : 'Sign out'}
         </Button>
       </header>
+
+      {signOutError !== null ? (
+        <Inset role="alert">
+          <p className="tapjob-supporting text-destructive">{signOutError}</p>
+        </Inset>
+      ) : null}
 
       <Panel aria-labelledby="create-invite-heading" className="grid gap-4">
         <h2 id="create-invite-heading" className="tapjob-section-title">
@@ -238,6 +279,7 @@ function OperatorAdminContent() {
               value={label}
               onChange={(ev) => {
                 setLabel(ev.target.value);
+                setPendingCreateKey(nextOperationKey());
               }}
               className="min-h-[48px] w-full rounded-[12px] border-[1.5px] border-border-strong bg-card px-3 py-2 text-[1rem] text-foreground"
             />

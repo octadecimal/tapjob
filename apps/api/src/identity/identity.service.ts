@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
 import {
+  IDENTITY_ROUTE_PATHS,
   sanitizeReturnTarget,
   type AccountStatus,
   type AuthenticatedParticipant,
@@ -15,25 +16,28 @@ import {
   type SessionId,
 } from '@tapjob/shared';
 import { DATABASE_CONNECTION, type DatabaseConnection } from '../database/index.js';
-import { timingSafeTokenEqual } from './cookies-and-csrf.js';
+import { timingSafeTokenEqual, validatePublicOrigin } from './cookies-and-csrf.js';
 import {
   FakeGoogleIdentityProvider,
   type FakeGoogleAccountInput,
   type GoogleIdentityProvider,
   OidcGoogleIdentityProvider,
 } from './google-identity-provider.js';
-import { SqliteIdentityStore } from './identity-store.js';
+import { hashSecretToken, SqliteIdentityStore } from './identity-store.js';
 import {
   type CreatedInvitationResult,
   type CreatedSessionResult,
   IdentityError,
   type IdentityModuleOptions,
   type IdentityPublicInterface,
+  type InviteResumeHandle,
   type OperatorBootstrapConfig,
   type VerifiedWebSession,
 } from './identity.types.js';
 
 export const IDENTITY_MODULE_OPTIONS = Symbol('IDENTITY_MODULE_OPTIONS');
+
+const REPLAY_TOKEN_TTL_MS = 2 * 60 * 1000; // 2 minutes ephemeral in-memory retry recovery only
 
 export interface StartedOAuthFlow {
   readonly authorizationUrl: string;
@@ -41,76 +45,122 @@ export interface StartedOAuthFlow {
   readonly txMaxAgeSeconds: number;
 }
 
+export interface PreviewInvitationWithResumeResult {
+  readonly preview: InvitationPreviewResponse;
+  readonly resumeHandle: InviteResumeHandle | null;
+  readonly clearResumeCookie: boolean;
+}
+
 export type CompletedOAuthCallback =
   | {
       readonly ok: true;
       readonly sessionResult: CreatedSessionResult;
       readonly returnTo: string;
+      readonly clearResumeCookie: boolean;
     }
   | {
       readonly ok: false;
       readonly errorCode: AuthErrorCode;
+      readonly redirectPath: string;
+      readonly resumeHandle: InviteResumeHandle | null;
+      readonly clearResumeCookie: boolean;
     };
+
+function hasNonEmptyEnv(value: string | undefined): boolean {
+  return value !== undefined && value.trim().length > 0;
+}
 
 export function resolveIdentityOptionsFromEnv(
   explicit?: IdentityModuleOptions,
   env: NodeJS.ProcessEnv = process.env,
 ): IdentityModuleOptions {
-  const isTestEnv = env.NODE_ENV === 'test' || env.VITEST === 'true';
   const envProviderRaw = env.TAPJOB_AUTH_PROVIDER?.trim().toLowerCase();
-  const allowFakeInNonTest = env.TAPJOB_ALLOW_FAKE_AUTH === 'true';
+  const allowFake = env.TAPJOB_ALLOW_FAKE_AUTH?.trim().toLowerCase() === 'true';
+
+  if (envProviderRaw !== undefined && envProviderRaw.length > 0 && envProviderRaw !== 'google' && envProviderRaw !== 'fake') {
+    throw new Error(`Invalid TAPJOB_AUTH_PROVIDER value: "${envProviderRaw}" (expected "google" or "fake").`);
+  }
 
   let providerMode: AuthProviderMode;
   if (explicit?.providerMode !== undefined) {
     providerMode = explicit.providerMode;
   } else if (envProviderRaw === 'fake') {
-    if (!isTestEnv && !allowFakeInNonTest) {
+    if (!allowFake) {
       throw new Error(
-        'TAPJOB_AUTH_PROVIDER=fake outside automated tests requires explicit TAPJOB_ALLOW_FAKE_AUTH=true.',
+        'TAPJOB_AUTH_PROVIDER=fake requires explicit opt-in via TAPJOB_ALLOW_FAKE_AUTH=true.',
       );
     }
     providerMode = 'fake';
-  } else if (envProviderRaw === 'google') {
-    providerMode = 'google';
-  } else if (env.TAPJOB_GOOGLE_CLIENT_ID !== undefined && env.TAPJOB_GOOGLE_CLIENT_ID.trim().length > 0) {
-    providerMode = 'google';
-  } else if (isTestEnv) {
-    providerMode = 'fake';
   } else {
+    // Always fail closed to 'google' unless fake mode is explicitly requested.
     providerMode = 'google';
+  }
+
+  const hasAnyRealGoogleEnv =
+    hasNonEmptyEnv(env.TAPJOB_GOOGLE_CLIENT_ID) ||
+    hasNonEmptyEnv(env.TAPJOB_GOOGLE_CLIENT_SECRET) ||
+    hasNonEmptyEnv(env.TAPJOB_GOOGLE_ISSUER_URL);
+
+  if (providerMode === 'fake' && (explicit?.googleOidc !== undefined || hasAnyRealGoogleEnv)) {
+    throw new Error(
+      'Cannot enable fake Google provider while any real Google OIDC credential or issuer field is configured.',
+    );
   }
 
   let googleOidc = explicit?.googleOidc;
-  if (
-    googleOidc === undefined &&
-    env.TAPJOB_GOOGLE_CLIENT_ID !== undefined &&
-    env.TAPJOB_GOOGLE_CLIENT_ID.trim().length > 0 &&
-    env.TAPJOB_GOOGLE_CLIENT_SECRET !== undefined &&
-    env.TAPJOB_GOOGLE_CLIENT_SECRET.trim().length > 0
-  ) {
-    googleOidc = {
-      clientId: env.TAPJOB_GOOGLE_CLIENT_ID.trim(),
-      clientSecret: env.TAPJOB_GOOGLE_CLIENT_SECRET.trim(),
-      ...(env.TAPJOB_GOOGLE_ISSUER_URL !== undefined && env.TAPJOB_GOOGLE_ISSUER_URL.trim().length > 0
-        ? { issuerUrl: env.TAPJOB_GOOGLE_ISSUER_URL.trim() }
-        : {}),
-    };
+  if (googleOidc === undefined && providerMode === 'google') {
+    const hasClientId = hasNonEmptyEnv(env.TAPJOB_GOOGLE_CLIENT_ID);
+    const hasClientSecret = hasNonEmptyEnv(env.TAPJOB_GOOGLE_CLIENT_SECRET);
+    if (hasClientId !== hasClientSecret) {
+      throw new Error(
+        'Both TAPJOB_GOOGLE_CLIENT_ID and TAPJOB_GOOGLE_CLIENT_SECRET must be set together.',
+      );
+    }
+    if (hasClientId && hasClientSecret) {
+      googleOidc = {
+        clientId: env.TAPJOB_GOOGLE_CLIENT_ID?.trim() ?? '',
+        clientSecret: env.TAPJOB_GOOGLE_CLIENT_SECRET?.trim() ?? '',
+        ...(hasNonEmptyEnv(env.TAPJOB_GOOGLE_ISSUER_URL)
+          ? { issuerUrl: env.TAPJOB_GOOGLE_ISSUER_URL?.trim() ?? '' }
+          : {}),
+      };
+    }
   }
 
-  if (providerMode === 'fake' && googleOidc !== undefined) {
-    throw new Error('Cannot enable fake Google provider while real Google OIDC credentials are configured.');
+  const rawCookieSecure =
+    explicit?.cookieSecure ??
+    (hasNonEmptyEnv(env.TAPJOB_COOKIE_SECURE)
+      ? env.TAPJOB_COOKIE_SECURE?.trim().toLowerCase() === 'true'
+      : undefined);
+
+  const rawPublicOrigin =
+    explicit?.publicOrigin ??
+    (hasNonEmptyEnv(env.TAPJOB_PUBLIC_ORIGIN) ? env.TAPJOB_PUBLIC_ORIGIN?.trim() : undefined);
+
+  let validatedOrigin: string | undefined;
+  let derivedCookieSecure = rawCookieSecure;
+
+  if (providerMode === 'google' && googleOidc !== undefined && rawPublicOrigin === undefined) {
+    throw new Error(
+      'TAPJOB_PUBLIC_ORIGIN must be explicitly configured when Google OIDC credentials are enabled.',
+    );
+  }
+
+  if (rawPublicOrigin !== undefined) {
+    const checked = validatePublicOrigin(rawPublicOrigin, {
+      providerMode,
+      ...(rawCookieSecure !== undefined ? { cookieSecure: rawCookieSecure } : {}),
+    });
+    validatedOrigin = checked.origin;
+    derivedCookieSecure = checked.secure;
   }
 
   let operatorBootstrap = explicit?.operatorBootstrap;
-  if (
-    operatorBootstrap === undefined &&
-    env.TAPJOB_OPERATOR_GOOGLE_SUB !== undefined &&
-    env.TAPJOB_OPERATOR_GOOGLE_SUB.trim().length > 0
-  ) {
+  if (operatorBootstrap === undefined && hasNonEmptyEnv(env.TAPJOB_OPERATOR_GOOGLE_SUB)) {
     const rawOpEmail = env.TAPJOB_OPERATOR_EMAIL?.trim();
     const rawOpName = env.TAPJOB_OPERATOR_NAME?.trim();
     operatorBootstrap = {
-      googleSub: env.TAPJOB_OPERATOR_GOOGLE_SUB.trim(),
+      googleSub: env.TAPJOB_OPERATOR_GOOGLE_SUB?.trim() ?? '',
       email:
         rawOpEmail !== undefined && rawOpEmail.length > 0 ? rawOpEmail : 'operator@tapjob.invalid',
       displayName:
@@ -118,28 +168,18 @@ export function resolveIdentityOptionsFromEnv(
     };
   }
 
-  const cookieSecure =
-    explicit?.cookieSecure ??
-    (env.TAPJOB_COOKIE_SECURE !== undefined ? env.TAPJOB_COOKIE_SECURE === 'true' : undefined);
-
-  const publicOrigin =
-    explicit?.publicOrigin ??
-    (env.TAPJOB_PUBLIC_ORIGIN !== undefined && env.TAPJOB_PUBLIC_ORIGIN.trim().length > 0
-      ? new URL(env.TAPJOB_PUBLIC_ORIGIN.trim()).origin
-      : undefined);
-
   return {
     providerMode,
     ...(googleOidc !== undefined ? { googleOidc } : {}),
     ...(operatorBootstrap !== undefined ? { operatorBootstrap } : {}),
-    ...(publicOrigin !== undefined ? { publicOrigin } : {}),
+    ...(validatedOrigin !== undefined ? { publicOrigin: validatedOrigin } : {}),
     ...(explicit?.sessionTtlSeconds !== undefined
       ? { sessionTtlSeconds: explicit.sessionTtlSeconds }
       : {}),
     ...(explicit?.oauthTxTtlSeconds !== undefined
       ? { oauthTxTtlSeconds: explicit.oauthTxTtlSeconds }
       : {}),
-    ...(cookieSecure !== undefined ? { cookieSecure } : {}),
+    ...(derivedCookieSecure !== undefined ? { cookieSecure: derivedCookieSecure } : {}),
   };
 }
 
@@ -169,12 +209,25 @@ function mapIdentityErrorToAuthCode(error: unknown): AuthErrorCode {
   }
 }
 
+function buildSignInRedirect(errorCode: AuthErrorCode, returnTo?: string): string {
+  const params = new URLSearchParams({ authError: errorCode });
+  const safeReturn = sanitizeReturnTarget(returnTo, '/');
+  if (safeReturn !== '/') {
+    params.set('returnTo', safeReturn);
+  }
+  return `${IDENTITY_ROUTE_PATHS.signIn}?${params.toString()}`;
+}
+
 @Injectable()
 export class IdentityService implements IdentityPublicInterface, OnModuleInit {
   private readonly store: SqliteIdentityStore;
   private readonly provider: GoogleIdentityProvider | null;
   private readonly fakeProvider: FakeGoogleIdentityProvider | null;
   private readonly resolvedOptions: IdentityModuleOptions;
+  private readonly ephemeralReplayTokens = new Map<
+    string,
+    { readonly rawToken: string; readonly expiresAtMs: number }
+  >();
   public readonly sessionTtlSeconds: number;
   public readonly oauthTxTtlSeconds: number;
 
@@ -188,6 +241,7 @@ export class IdentityService implements IdentityPublicInterface, OnModuleInit {
     this.sessionTtlSeconds = this.resolvedOptions.sessionTtlSeconds ?? 60 * 60 * 24 * 7;
     this.oauthTxTtlSeconds = this.resolvedOptions.oauthTxTtlSeconds ?? 60 * 10;
     this.store = new SqliteIdentityStore(connection.db, {
+      providerMode: this.providerMode,
       sessionTtlSeconds: this.sessionTtlSeconds,
       oauthTxTtlSeconds: this.oauthTxTtlSeconds,
     });
@@ -205,6 +259,12 @@ export class IdentityService implements IdentityPublicInterface, OnModuleInit {
   }
 
   public onModuleInit(): void {
+    // Fail closed if a database created under fake auth is opened in real Google mode.
+    if (this.providerMode === 'google' && this.store.hasForeignProviderRecords()) {
+      throw new Error(
+        'Refusing to start in google auth mode against a database containing fake-provider accounts or sessions.',
+      );
+    }
     if (this.resolvedOptions.operatorBootstrap !== undefined) {
       this.store.bootstrapOperator(this.resolvedOptions.operatorBootstrap);
     }
@@ -234,10 +294,62 @@ export class IdentityService implements IdentityPublicInterface, OnModuleInit {
     return this.store.previewInvitation(rawToken);
   }
 
+  public previewInvitationWithResume(input: {
+    readonly rawToken?: string;
+    readonly existingResumeHandle?: string;
+    readonly returnTo?: string;
+  }): PreviewInvitationWithResumeResult {
+    const trimmedToken = input.rawToken?.trim();
+    if (trimmedToken !== undefined && trimmedToken.length > 0) {
+      const tokenHash = hashSecretToken(trimmedToken);
+      const safeReturnTo = sanitizeReturnTarget(input.returnTo, '/');
+      const preview = this.store.previewInvitationByTokenHash(tokenHash, safeReturnTo);
+      if (preview.status === 'valid') {
+        const resumeHandle = this.store.upsertInviteResume({
+          tokenHash,
+          returnTo: safeReturnTo,
+          ...(input.existingResumeHandle !== undefined
+            ? { existingHandle: input.existingResumeHandle }
+            : {}),
+        });
+        return { preview, resumeHandle, clearResumeCookie: false };
+      }
+      this.store.deleteInviteResume(input.existingResumeHandle);
+      return { preview, resumeHandle: null, clearResumeCookie: true };
+    }
+
+    if (input.existingResumeHandle !== undefined && input.existingResumeHandle.trim().length > 0) {
+      const resolved = this.store.resolveInviteResume(input.existingResumeHandle);
+      if (resolved !== null) {
+        const preview = this.store.previewInvitationByTokenHash(
+          resolved.invitationTokenHash,
+          resolved.returnTo,
+        );
+        if (preview.status === 'valid') {
+          return { preview, resumeHandle: null, clearResumeCookie: false };
+        }
+      }
+      this.store.deleteInviteResume(input.existingResumeHandle);
+      return {
+        preview: { status: 'invalid', inviterDisplayName: null, expiresAt: null },
+        resumeHandle: null,
+        clearResumeCookie: true,
+      };
+    }
+
+    return {
+      preview: { status: 'invalid', inviterDisplayName: null, expiresAt: null },
+      resumeHandle: null,
+      clearResumeCookie: false,
+    };
+  }
+
   public async startGoogleSignIn(input: {
     readonly origin: string;
     readonly returnTo?: string;
     readonly rawInviteToken?: string;
+    readonly useInviteResume?: boolean;
+    readonly existingResumeHandle?: string;
   }): Promise<StartedOAuthFlow> {
     if (this.provider === null) {
       throw new IdentityError(
@@ -246,13 +358,32 @@ export class IdentityService implements IdentityPublicInterface, OnModuleInit {
       );
     }
 
-    const flow: 'signin' | 'redeem' =
-      input.rawInviteToken !== undefined && input.rawInviteToken.trim().length > 0
-        ? 'redeem'
-        : 'signin';
+    let flow: 'signin' | 'redeem' = 'signin';
+    let invitationTokenHash: string | undefined;
+    let effectiveReturnTo = input.returnTo;
 
-    if (flow === 'redeem' && input.rawInviteToken !== undefined) {
-      const preview = this.store.previewInvitation(input.rawInviteToken);
+    const trimmedToken = input.rawInviteToken?.trim();
+    if (trimmedToken !== undefined && trimmedToken.length > 0) {
+      flow = 'redeem';
+      invitationTokenHash = hashSecretToken(trimmedToken);
+    } else if (input.useInviteResume === true) {
+      flow = 'redeem';
+      const resolved =
+        input.existingResumeHandle !== undefined
+          ? this.store.resolveInviteResume(input.existingResumeHandle)
+          : null;
+      if (resolved === null) {
+        throw new IdentityError(
+          'INVITATION_INVALID',
+          'Your invitation session expired. Open your invitation link again to continue.',
+        );
+      }
+      invitationTokenHash = resolved.invitationTokenHash;
+      effectiveReturnTo = input.returnTo ?? resolved.returnTo;
+    }
+
+    if (flow === 'redeem' && invitationTokenHash !== undefined) {
+      const preview = this.store.previewInvitationByTokenHash(invitationTokenHash);
       if (preview.status !== 'valid') {
         const codeMap = {
           used: 'INVITATION_USED',
@@ -273,21 +404,21 @@ export class IdentityService implements IdentityPublicInterface, OnModuleInit {
     const pkce = await this.provider.createPkcePair();
     const redirectUri = `${input.origin}/api/auth/google/callback`;
 
+    const authorizationUrl = await this.provider.buildAuthorizationUrl({
+      state,
+      nonce,
+      codeChallenge: pkce.codeChallenge,
+      redirectUri,
+    });
+
     this.store.createOAuthTransaction({
       state,
       txCookie,
       nonce,
       codeVerifier: pkce.codeVerifier,
       flow,
-      ...(input.rawInviteToken !== undefined ? { rawInviteToken: input.rawInviteToken } : {}),
-      ...(input.returnTo !== undefined ? { returnTo: input.returnTo } : {}),
-    });
-
-    const authorizationUrl = await this.provider.buildAuthorizationUrl({
-      state,
-      nonce,
-      codeChallenge: pkce.codeChallenge,
-      redirectUri,
+      ...(invitationTokenHash !== undefined ? { invitationTokenHash } : {}),
+      ...(effectiveReturnTo !== undefined ? { returnTo: effectiveReturnTo } : {}),
     });
 
     return {
@@ -301,17 +432,36 @@ export class IdentityService implements IdentityPublicInterface, OnModuleInit {
     readonly origin: string;
     readonly rawPathAndQuery: string;
     readonly txCookie: string | undefined;
+    readonly existingResumeHandle?: string;
+    readonly priorSessionToken?: string;
   }): Promise<CompletedOAuthCallback> {
     if (this.provider === null) {
-      return { ok: false, errorCode: 'provider_unavailable' };
+      return {
+        ok: false,
+        errorCode: 'provider_unavailable',
+        redirectPath: buildSignInRedirect('provider_unavailable'),
+        resumeHandle: null,
+        clearResumeCookie: false,
+      };
     }
 
     const callbackUrl = new URL(input.rawPathAndQuery, input.origin);
     const state = callbackUrl.searchParams.get('state')?.trim();
     const oauthError = callbackUrl.searchParams.get('error')?.trim();
 
-    if (state === undefined || state.length === 0 || input.txCookie === undefined || input.txCookie.length === 0) {
-      return { ok: false, errorCode: 'invalid_callback' };
+    if (
+      state === undefined ||
+      state.length === 0 ||
+      input.txCookie === undefined ||
+      input.txCookie.length === 0
+    ) {
+      return {
+        ok: false,
+        errorCode: 'invalid_callback',
+        redirectPath: buildSignInRedirect('invalid_callback'),
+        resumeHandle: null,
+        clearResumeCookie: false,
+      };
     }
 
     let tx;
@@ -321,14 +471,64 @@ export class IdentityService implements IdentityPublicInterface, OnModuleInit {
         txCookie: input.txCookie,
       });
     } catch {
-      return { ok: false, errorCode: 'invalid_callback' };
+      return {
+        ok: false,
+        errorCode: 'invalid_callback',
+        redirectPath: buildSignInRedirect('invalid_callback'),
+        resumeHandle: null,
+        clearResumeCookie: false,
+      };
     }
+
+    const safeReturnTo = sanitizeReturnTarget(tx.returnTo, '/');
+
+    const buildFailure = (errorCode: AuthErrorCode): CompletedOAuthCallback => {
+      const retryableOnInvite =
+        tx.flow === 'redeem' &&
+        tx.invitationTokenHash !== null &&
+        (errorCode === 'cancelled' || errorCode === 'provider_unavailable');
+
+      if (retryableOnInvite && tx.invitationTokenHash !== null) {
+        const preview = this.store.previewInvitationByTokenHash(tx.invitationTokenHash);
+        if (preview.status === 'valid') {
+          const resumeHandle = this.store.upsertInviteResume({
+            tokenHash: tx.invitationTokenHash,
+            returnTo: safeReturnTo,
+            ...(input.existingResumeHandle !== undefined
+              ? { existingHandle: input.existingResumeHandle }
+              : {}),
+          });
+          return {
+            ok: false,
+            errorCode,
+            redirectPath: `${IDENTITY_ROUTE_PATHS.invite}?authError=${encodeURIComponent(errorCode)}`,
+            resumeHandle,
+            clearResumeCookie: false,
+          };
+        }
+      }
+
+      if (tx.flow === 'redeem') {
+        this.store.deleteInviteResume(input.existingResumeHandle);
+      }
+
+      return {
+        ok: false,
+        errorCode,
+        redirectPath: buildSignInRedirect(errorCode, safeReturnTo),
+        resumeHandle: null,
+        clearResumeCookie: tx.flow === 'redeem',
+      };
+    };
 
     if (oauthError !== undefined && oauthError.length > 0) {
       if (oauthError === 'access_denied') {
-        return { ok: false, errorCode: 'cancelled' };
+        return buildFailure('cancelled');
       }
-      return { ok: false, errorCode: 'invalid_callback' };
+      if (oauthError === 'temporarily_unavailable' || oauthError === 'server_error') {
+        return buildFailure('provider_unavailable');
+      }
+      return buildFailure('invalid_callback');
     }
 
     try {
@@ -355,16 +555,20 @@ export class IdentityService implements IdentityPublicInterface, OnModuleInit {
               displayName: identity.displayName,
             });
 
+      // Revoke any prior browser session on successful sign-in/redemption.
+      this.store.revokeSessionByRawToken(input.priorSessionToken);
+      if (tx.flow === 'redeem') {
+        this.store.deleteInviteResume(input.existingResumeHandle);
+      }
+
       return {
         ok: true,
         sessionResult,
-        returnTo: sanitizeReturnTarget(tx.returnTo, '/'),
+        returnTo: safeReturnTo,
+        clearResumeCookie: tx.flow === 'redeem',
       };
     } catch (error) {
-      return {
-        ok: false,
-        errorCode: mapIdentityErrorToAuthCode(error),
-      };
+      return buildFailure(mapIdentityErrorToAuthCode(error));
     }
   }
 
@@ -405,7 +609,31 @@ export class IdentityService implements IdentityPublicInterface, OnModuleInit {
     actor: AuthenticatedParticipant,
     input: CreateInvitationInput,
   ): CreatedInvitationResult {
-    return this.store.createInvitation(actor, input);
+    this.pruneReplayTokens();
+    const created = this.store.createInvitation(actor, input);
+    const cacheKey =
+      input.operationKey !== undefined ? `${actor.participantId}:${input.operationKey}` : null;
+
+    if (!created.replayed && created.rawToken !== null && cacheKey !== null) {
+      this.ephemeralReplayTokens.set(cacheKey, {
+        rawToken: created.rawToken,
+        expiresAtMs: Date.now() + REPLAY_TOKEN_TTL_MS,
+      });
+      return created;
+    }
+
+    if (created.replayed && cacheKey !== null) {
+      const cached = this.ephemeralReplayTokens.get(cacheKey);
+      if (cached !== undefined && cached.expiresAtMs > Date.now()) {
+        return {
+          invitation: created.invitation,
+          rawToken: cached.rawToken,
+          replayed: true,
+        };
+      }
+    }
+
+    return created;
   }
 
   public revokeInvitation(
@@ -429,5 +657,14 @@ export class IdentityService implements IdentityPublicInterface, OnModuleInit {
     status: AccountStatus,
   ): OperatorAccountView {
     return this.store.setAccountStatus(actor, participantId, status);
+  }
+
+  private pruneReplayTokens(): void {
+    const now = Date.now();
+    for (const [key, value] of this.ephemeralReplayTokens.entries()) {
+      if (value.expiresAtMs <= now) {
+        this.ephemeralReplayTokens.delete(key);
+      }
+    }
   }
 }

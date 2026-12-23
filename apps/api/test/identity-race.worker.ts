@@ -18,7 +18,7 @@ const barrier = new Int32Array(data.sharedBuffer);
 
 const conn = openSqliteDatabase(data.dbPath);
 try {
-  const store = new SqliteIdentityStore(conn.db);
+  const store = new SqliteIdentityStore(conn.db, { providerMode: 'fake' });
 
   // Synchronize both worker threads so both attempt BEGIN IMMEDIATE concurrently.
   const arrived = Atomics.add(barrier, 0, 1) + 1;

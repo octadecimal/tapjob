@@ -133,7 +133,8 @@ export class AdminController {
       const created = this.identityService.createInvitation(actor, input);
       return createInvitationResponseSchema.parse({
         invitation: created.invitation,
-        invitePath: `/invite/${created.rawToken}`,
+        invitePath: created.rawToken !== null ? `/invite/${created.rawToken}` : null,
+        replayed: created.replayed,
       });
     } catch (error) {
       mapAdminError(error);

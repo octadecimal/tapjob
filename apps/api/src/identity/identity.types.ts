@@ -76,7 +76,19 @@ export interface CreatedSessionResult {
 
 export interface CreatedInvitationResult {
   readonly invitation: OperatorInvitationView;
-  readonly rawToken: string;
+  readonly rawToken: string | null;
+  readonly replayed: boolean;
+}
+
+export interface InviteResumeHandle {
+  readonly rawHandle: string;
+  readonly maxAgeSeconds: number;
+  readonly returnTo: string;
+}
+
+export interface ResolvedInviteResume {
+  readonly invitationTokenHash: string;
+  readonly returnTo: string;
 }
 
 export interface StoredOAuthTransaction {

@@ -177,51 +177,98 @@ describe('Identity HTTP routes, OAuth CSRF/callback security, and participant is
       .send({ label: 'Cross-site origin' })
       .expect(403);
 
-    // 5. Operator creates an invitation
+    // 5. Operator creates an invitation with retry-safe operationKey
+    const inviteOpKey = parseOperationKey('op_create_renee_invite');
     const inviteRes = await operatorAgent
       .post('/api/admin/invitations')
       .set('Origin', origin)
       .set('X-Tapjob-CSRF', opSession.csrfToken)
-      .send({ label: 'Renee Calloway', expiresInHours: 72 })
+      .send({ label: 'Renee Calloway', expiresInHours: 72, operationKey: inviteOpKey })
       .expect(201);
     const createdInvite = createInvitationResponseSchema.parse(inviteRes.body);
     expect(createdInvite.invitePath).toMatch(/^\/invite\/[A-Za-z0-9_-]+$/);
-    const rawInviteToken = createdInvite.invitePath.replace('/invite/', '');
+    expect(createdInvite.replayed).toBe(false);
+    const rawInviteToken = (createdInvite.invitePath ?? '').replace('/invite/', '');
 
+    // Retrying with the same operationKey does not mint a duplicate invitation
+    const retriedInviteRes = await operatorAgent
+      .post('/api/admin/invitations')
+      .set('Origin', origin)
+      .set('X-Tapjob-CSRF', opSession.csrfToken)
+      .send({ label: 'Renee Calloway', expiresInHours: 72, operationKey: inviteOpKey })
+      .expect(201);
+    const retriedInvite = createInvitationResponseSchema.parse(retriedInviteRes.body);
+    expect(retriedInvite.replayed).toBe(true);
+    expect(retriedInvite.invitation.id).toBe(createdInvite.invitation.id);
+    expect(retriedInvite.invitePath).toBe(createdInvite.invitePath);
+
+    // Preview sets HttpOnly invite resume cookie and preserves validated returnTo across refresh/cancel
+    const resumeAgent = request.agent(baseUrl);
     const preview = invitationPreviewResponseSchema.parse(
       (
-        await anon
+        await resumeAgent
           .post('/api/auth/invitations/preview')
           .set('Origin', origin)
-          .send({ token: rawInviteToken })
+          .send({ token: rawInviteToken, returnTo: '/openings?filter=ready' })
           .expect(200)
       ).body,
     );
     expect(preview.status).toBe('valid');
     expect(preview.inviterDisplayName).toBe('Dana Whitfield');
+    expect(preview.returnTo).toBe('/openings?filter=ready');
 
-    // 6. Cancellation leaves invitation untouched
-    const cancelAgent = request.agent(baseUrl);
-    const cancelCb = await signInWithFakeGoogle(cancelAgent, baseUrl, {
-      googleSub: 'fake-sub-renee',
-      email: 'renee.calloway@example.com',
-      displayName: 'Renee Calloway',
-      inviteToken: rawInviteToken,
-      cancel: true,
-    });
+    // Refresh without raw token in body still previews via HttpOnly server-held resume handle
+    const refreshedPreview = invitationPreviewResponseSchema.parse(
+      (
+        await resumeAgent
+          .post('/api/auth/invitations/preview')
+          .set('Origin', origin)
+          .send({})
+          .expect(200)
+      ).body,
+    );
+    expect(refreshedPreview.status).toBe('valid');
+    expect(refreshedPreview.inviterDisplayName).toBe('Dana Whitfield');
+    expect(refreshedPreview.returnTo).toBe('/openings?filter=ready');
+
+    // 6. Cancellation on invitation flow preserves resume handle and redirects back to /invite
+    const cancelStartRes = await resumeAgent
+      .post('/api/auth/google/start')
+      .set('Origin', origin)
+      .set('X-Tapjob-Requested-With', 'fetch')
+      .send({ useInviteResume: true })
+      .expect(200);
+    const cancelState = new URL(
+      startGoogleSignInResponseSchema.parse(cancelStartRes.body).authorizationUrl,
+      baseUrl,
+    ).searchParams.get('state');
+    const cancelComplete = (
+      await resumeAgent
+        .post('/api/auth/fake-google/complete')
+        .set('Origin', origin)
+        .set('X-Tapjob-Requested-With', 'fetch')
+        .send({ state: cancelState, action: 'cancel' })
+        .expect(200)
+    ).body as { callbackUrl: string };
+    const cancelCbUrl = new URL(cancelComplete.callbackUrl, baseUrl);
+    const cancelCb = await resumeAgent
+      .get(`${cancelCbUrl.pathname}${cancelCbUrl.search}`)
+      .redirects(0);
     expect(cancelCb.status).toBe(303);
-    expect(cancelCb.headers.location).toBe('/signin?authError=cancelled');
-    expect(
-      invitationPreviewResponseSchema.parse(
-        (
-          await anon
-            .post('/api/auth/invitations/preview')
-            .set('Origin', origin)
-            .send({ token: rawInviteToken })
-            .expect(200)
-        ).body,
-      ).status,
-    ).toBe('valid');
+    expect(cancelCb.headers.location).toBe('/invite?authError=cancelled');
+
+    // After cancel, resumeAgent can still preview & retry without reopening the original link
+    const postCancelPreview = invitationPreviewResponseSchema.parse(
+      (
+        await resumeAgent
+          .post('/api/auth/invitations/preview')
+          .set('Origin', origin)
+          .send({})
+          .expect(200)
+      ).body,
+    );
+    expect(postCancelPreview.status).toBe('valid');
+    expect(postCancelPreview.returnTo).toBe('/openings?filter=ready');
 
     // 7. Forged callback (unknown state) & Login CSRF (valid state without browser's tx cookie)
     const forgedCb = await anon
@@ -383,7 +430,7 @@ describe('Identity HTTP routes, OAuth CSRF/callback security, and participant is
       googleSub: 'fake-sub-participant-two',
       email: 'alex.rivera@example.com',
       displayName: 'Alex Rivera',
-      inviteToken: invite2.invitePath.replace('/invite/', ''),
+      inviteToken: (invite2.invitePath ?? '').replace('/invite/', ''),
     });
     const participant2Session = authSessionResponseSchema.parse(
       (await participant2Agent.get('/api/auth/session').expect(200)).body,
@@ -474,38 +521,137 @@ describe('Identity HTTP routes, OAuth CSRF/callback security, and participant is
     }
   });
 
-  it('disables fake-google routes in real google provider mode and blocks unsafe env combinations', async () => {
-    expect(() =>
+  it('enforces explicit fake opt-in, loopback-only host/origin, trusted google origin, and fail-closed DB partitioning', async () => {
+    // Default even under NODE_ENV=test / VITEST=true is 'google', never implicit fake
+    expect(
       resolveIdentityOptionsFromEnv(undefined, {
-        NODE_ENV: 'production',
-        TAPJOB_AUTH_PROVIDER: 'fake',
-      }),
-    ).toThrow(/TAPJOB_ALLOW_FAKE_AUTH=true/);
+        NODE_ENV: 'test',
+        VITEST: 'true',
+      }).providerMode,
+    ).toBe('google');
 
+    // Fake mode requires TAPJOB_ALLOW_FAKE_AUTH=true even in test env
     expect(() =>
       resolveIdentityOptionsFromEnv(undefined, {
         NODE_ENV: 'test',
         TAPJOB_AUTH_PROVIDER: 'fake',
+      }),
+    ).toThrow(/TAPJOB_ALLOW_FAKE_AUTH=true/);
+
+    // Fake mode refuses any real Google credential or issuer field
+    expect(() =>
+      resolveIdentityOptionsFromEnv(undefined, {
+        TAPJOB_AUTH_PROVIDER: 'fake',
+        TAPJOB_ALLOW_FAKE_AUTH: 'true',
         TAPJOB_GOOGLE_CLIENT_ID: 'real-id',
+      }),
+    ).toThrow(/real Google OIDC/);
+    expect(() =>
+      resolveIdentityOptionsFromEnv(undefined, {
+        TAPJOB_AUTH_PROVIDER: 'fake',
+        TAPJOB_ALLOW_FAKE_AUTH: 'true',
         TAPJOB_GOOGLE_CLIENT_SECRET: 'real-secret',
       }),
-    ).toThrow(/real Google OIDC credentials/);
+    ).toThrow(/real Google OIDC/);
+    expect(() =>
+      resolveIdentityOptionsFromEnv(undefined, {
+        TAPJOB_AUTH_PROVIDER: 'fake',
+        TAPJOB_ALLOW_FAKE_AUTH: 'true',
+        TAPJOB_GOOGLE_ISSUER_URL: 'https://accounts.google.com',
+      }),
+    ).toThrow(/real Google OIDC/);
 
+    // Fake mode refuses non-loopback public origin
+    expect(() =>
+      resolveIdentityOptionsFromEnv(undefined, {
+        TAPJOB_AUTH_PROVIDER: 'fake',
+        TAPJOB_ALLOW_FAKE_AUTH: 'true',
+        TAPJOB_PUBLIC_ORIGIN: 'https://preview.example.com',
+      }),
+    ).toThrow(/loopback/i);
+
+    // Real Google mode requires explicit TAPJOB_PUBLIC_ORIGIN (HTTPS outside loopback) and non-contradictory Secure
+    expect(() =>
+      resolveIdentityOptionsFromEnv(undefined, {
+        TAPJOB_GOOGLE_CLIENT_ID: 'client-id',
+        TAPJOB_GOOGLE_CLIENT_SECRET: 'client-secret',
+      }),
+    ).toThrow(/TAPJOB_PUBLIC_ORIGIN/);
+
+    expect(() =>
+      resolveIdentityOptionsFromEnv(undefined, {
+        TAPJOB_GOOGLE_CLIENT_ID: 'client-id',
+        TAPJOB_GOOGLE_CLIENT_SECRET: 'client-secret',
+        TAPJOB_PUBLIC_ORIGIN: 'http://app.tapjob.example',
+      }),
+    ).toThrow(/HTTPS/i);
+
+    expect(() =>
+      resolveIdentityOptionsFromEnv(undefined, {
+        TAPJOB_GOOGLE_CLIENT_ID: 'client-id',
+        TAPJOB_GOOGLE_CLIENT_SECRET: 'client-secret',
+        TAPJOB_PUBLIC_ORIGIN: 'https://app.tapjob.example',
+        TAPJOB_COOKIE_SECURE: 'false',
+      }),
+    ).toThrow(/Contradictory/i);
+
+    const validGoogle = resolveIdentityOptionsFromEnv(undefined, {
+      TAPJOB_GOOGLE_CLIENT_ID: 'client-id',
+      TAPJOB_GOOGLE_CLIENT_SECRET: 'client-secret',
+      TAPJOB_PUBLIC_ORIGIN: 'https://app.tapjob.example',
+    });
+    expect(validGoogle.providerMode).toBe('google');
+    expect(validGoogle.publicOrigin).toBe('https://app.tapjob.example');
+    expect(validGoogle.cookieSecure).toBe(true);
+
+    // Fake server rejects non-loopback Host headers and writes fake-partitioned DB
     const dbPath = createTempDbPath();
     app = await createApp({
       dbPath,
       quiet: true,
       identity: {
-        providerMode: 'google',
+        providerMode: 'fake',
+        operatorBootstrap: {
+          googleSub: 'fake-op-partition',
+          email: 'op@example.com',
+          displayName: 'Fake Op',
+        },
       },
     });
     await app.listen(0, '127.0.0.1');
-    const baseUrl = await app.getUrl();
+    const fakeBaseUrl = await app.getUrl();
+    await request(fakeBaseUrl).get('/api/auth/session').set('Host', 'evil.example:4183').expect(403);
+    await app.close();
+    app = undefined;
 
-    await request(baseUrl).get('/api/auth/fake-google/authorize?state=abc').expect(404);
-    await request(baseUrl)
+    // Opening that same fake-seeded DB in real 'google' mode fails closed on startup!
+    const googleApp = await createApp({
+      dbPath,
+      quiet: true,
+      identity: {
+        providerMode: 'google',
+        publicOrigin: 'https://app.tapjob.example',
+      },
+    });
+    await expect(googleApp.init()).rejects.toThrow(/fake-provider/i);
+    await googleApp.close();
+
+    // Clean DB in 'google' mode disables fake-google endpoints with 404
+    const cleanGoogleDb = createTempDbPath();
+    app = await createApp({
+      dbPath: cleanGoogleDb,
+      quiet: true,
+      identity: {
+        providerMode: 'google',
+        publicOrigin: 'https://app.tapjob.example',
+      },
+    });
+    await app.listen(0, '127.0.0.1');
+    const googleBaseUrl = await app.getUrl();
+    await request(googleBaseUrl).get('/api/auth/fake-google/authorize?state=abc').expect(404);
+    await request(googleBaseUrl)
       .post('/api/auth/fake-google/complete')
-      .set('Origin', getOrigin(baseUrl))
+      .set('Origin', 'https://app.tapjob.example')
       .set('X-Tapjob-Requested-With', 'fetch')
       .send({ state: 'abc', action: 'cancel' })
       .expect(404);

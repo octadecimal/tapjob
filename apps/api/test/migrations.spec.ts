@@ -152,6 +152,42 @@ describe('SQLite transactional versioned migrations', () => {
       expect(tables).toContain('invitations');
       expect(tables).toContain('web_sessions');
       expect(tables).toContain('oauth_transactions');
+      expect(tables).toContain('invite_resumes');
+    } finally {
+      rawDb.close();
+    }
+  });
+
+  it('fails closed on duplicate/unsorted migration definitions or cross-slice stored version name collision', () => {
+    const dbPath = createTempDbPath();
+    const rawDb = new Database(dbPath);
+    try {
+      // Duplicate version fails immediately
+      expect(() =>
+        runSqliteMigrations(rawDb, {
+          migrations: [
+            { version: 1, name: '001_a', up: () => undefined },
+            { version: 1, name: '001_b', up: () => undefined },
+          ],
+        }),
+      ).toThrow(/strictly increasing/i);
+
+      // Unsorted versions fail immediately
+      expect(() =>
+        runSqliteMigrations(rawDb, {
+          migrations: [
+            { version: 2, name: '002_b', up: () => undefined },
+            { version: 1, name: '001_a', up: () => undefined },
+          ],
+        }),
+      ).toThrow(/strictly increasing/i);
+
+      // Stored migration name collision at version 3 fails instead of silently skipping
+      runSqliteMigrations(rawDb);
+      rawDb
+        .prepare(`UPDATE schema_migrations SET name = ? WHERE version = 3`)
+        .run('003_conflicting_slice_migration');
+      expect(() => runSqliteMigrations(rawDb)).toThrow(/collision|mismatch/i);
     } finally {
       rawDb.close();
     }

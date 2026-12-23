@@ -1,4 +1,4 @@
-import { sanitizeReturnTarget } from '@tapjob/shared';
+import { IDENTITY_ROUTE_PATHS, sanitizeReturnTarget } from '@tapjob/shared';
 import { AlertCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Button } from '../../components/ui/button';
@@ -25,16 +25,19 @@ export function SignInScreen({ returnTo: propReturnTo }: SignInScreenProps) {
   const [initial] = useState(() => readInitialSignInParams(propReturnTo));
   const [errorMessage, setErrorMessage] = useState<string | null>(initial.authError);
   const [pending, setPending] = useState(false);
+  const [signOutPending, setSignOutPending] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
   const auth = useAuthSession(true);
 
-  // Strip authError or any stray OAuth query params from browser history once read.
+  // Strip authError or any stray OAuth query params from browser history once read,
+  // while keeping the validated internal returnTo across cancel/retry/refresh.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.has('authError') || params.has('code') || params.has('state')) {
       const nextUrl =
         initial.returnTo === '/'
-          ? '/signin'
-          : `/signin?returnTo=${encodeURIComponent(initial.returnTo)}`;
+          ? IDENTITY_ROUTE_PATHS.signIn
+          : `${IDENTITY_ROUTE_PATHS.signIn}?returnTo=${encodeURIComponent(initial.returnTo)}`;
       window.history.replaceState(null, '', nextUrl);
     }
   }, [initial.returnTo]);
@@ -56,6 +59,21 @@ export function SignInScreen({ returnTo: propReturnTo }: SignInScreenProps) {
     }
   };
 
+  const handleSignOut = async () => {
+    if (signOutPending) {
+      return;
+    }
+    setSignOutPending(true);
+    setSignOutError(null);
+    try {
+      await auth.signOut();
+    } catch (error) {
+      setSignOutError(error instanceof Error ? error.message : 'Could not sign out right now.');
+    } finally {
+      setSignOutPending(false);
+    }
+  };
+
   if (auth.session?.authenticated === true) {
     const participant = auth.session.participant;
     return (
@@ -67,17 +85,18 @@ export function SignInScreen({ returnTo: propReturnTo }: SignInScreenProps) {
             </Button>
             {participant.role === 'operator' ? (
               <Button asChild variant="outline">
-                <a href="/admin">Accounts and Invitations</a>
+                <a href={IDENTITY_ROUTE_PATHS.admin}>Accounts and Invitations</a>
               </Button>
             ) : null}
             <Button
               type="button"
               variant="text"
+              pending={signOutPending}
               onClick={() => {
-                void auth.signOut();
+                void handleSignOut();
               }}
             >
-              Sign out
+              {signOutError !== null ? 'Retry sign out' : 'Sign out'}
             </Button>
           </>
         }
@@ -89,6 +108,13 @@ export function SignInScreen({ returnTo: propReturnTo }: SignInScreenProps) {
             <strong>{participant.displayName ?? auth.session.email}</strong> ({auth.session.email}).
           </p>
         </div>
+
+        {signOutError !== null ? (
+          <Inset role="alert" className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
+            <p className="tapjob-supporting text-destructive">{signOutError}</p>
+          </Inset>
+        ) : null}
       </IdentityEntryShell>
     );
   }

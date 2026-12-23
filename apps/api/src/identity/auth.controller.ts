@@ -15,6 +15,7 @@ import {
 } from '@nestjs/common';
 import {
   authSessionResponseSchema,
+  IDENTITY_ROUTE_PATHS,
   invitationPreviewInputSchema,
   invitationPreviewResponseSchema,
   startGoogleSignInInputSchema,
@@ -26,8 +27,10 @@ import {
 import type { Request, Response } from 'express';
 import { z, ZodError } from 'zod';
 import {
+  assertLoopbackHostIfFakeMode,
   clearHttpOnlyCookie,
   getRequestOrigin,
+  INVITE_RESUME_COOKIE_NAME,
   isRequestSecure,
   isSameOriginRequest,
   OAUTH_TX_COOKIE_NAME,
@@ -35,6 +38,7 @@ import {
   REQUESTED_WITH_HEADER_NAME,
   SESSION_COOKIE_NAME,
   setHttpOnlyCookie,
+  type RequestOriginOptions,
 } from './cookies-and-csrf.js';
 import { IdentityService } from './identity.service.js';
 import { IdentityError, type VerifiedWebSession } from './identity.types.js';
@@ -184,9 +188,33 @@ export class AuthController {
     private readonly identityService: IdentityService,
   ) {}
 
+  private originOptions(): RequestOriginOptions {
+    return {
+      providerMode: this.identityService.providerMode,
+      ...(this.identityService.publicOrigin !== undefined
+        ? { configuredOrigin: this.identityService.publicOrigin }
+        : {}),
+    };
+  }
+
+  private assertLoopbackInFakeMode(req: Request): void {
+    try {
+      assertLoopbackHostIfFakeMode(req, this.identityService.providerMode);
+    } catch (error) {
+      throw new ForbiddenException(
+        error instanceof Error ? error.message : 'Fake authentication requires a loopback host.',
+      );
+    }
+  }
+
   @Get('session')
-  public getSession(@Req() req: Request, @Res({ passthrough: true }) res: Response): AuthSessionResponse {
+  public getSession(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): AuthSessionResponse {
     res.setHeader('Cache-Control', 'no-store');
+    this.assertLoopbackInFakeMode(req);
+
     const cookies = parseCookies(req.headers.cookie);
     const rawToken = cookies[SESSION_COOKIE_NAME];
     const verified =
@@ -195,6 +223,10 @@ export class AuthController {
         : null;
 
     if (verified === null) {
+      if (rawToken !== undefined && rawToken.length > 0) {
+        const secure = isRequestSecure(req, this.identityService.forceSecureCookies);
+        clearHttpOnlyCookie(res, SESSION_COOKIE_NAME, { secure, path: '/' });
+      }
       return authSessionResponseSchema.parse({
         authenticated: false,
         providerMode: this.identityService.providerMode,
@@ -220,14 +252,37 @@ export class AuthController {
     @Body() body: unknown,
   ): InvitationPreviewResponse {
     res.setHeader('Cache-Control', 'no-store');
-    if (!isSameOriginRequest(req, this.identityService.publicOrigin)) {
+    this.assertLoopbackInFakeMode(req);
+    if (!isSameOriginRequest(req, this.originOptions())) {
       throw new ForbiddenException('Cross-site requests are not allowed.');
     }
+
     try {
-      const input = invitationPreviewInputSchema.parse(body);
-      return invitationPreviewResponseSchema.parse(
-        this.identityService.previewInvitation(input.token),
-      );
+      const input = invitationPreviewInputSchema.parse(body ?? {});
+      const cookies = parseCookies(req.headers.cookie);
+      const existingResumeHandle = cookies[INVITE_RESUME_COOKIE_NAME];
+      const secure = isRequestSecure(req, this.identityService.forceSecureCookies);
+
+      const result = this.identityService.previewInvitationWithResume({
+        ...(input.token !== undefined ? { rawToken: input.token } : {}),
+        ...(existingResumeHandle !== undefined ? { existingResumeHandle } : {}),
+        ...(input.returnTo !== undefined ? { returnTo: input.returnTo } : {}),
+      });
+
+      if (result.resumeHandle !== null) {
+        setHttpOnlyCookie(res, INVITE_RESUME_COOKIE_NAME, result.resumeHandle.rawHandle, {
+          maxAgeSeconds: result.resumeHandle.maxAgeSeconds,
+          secure,
+          path: '/api/auth',
+        });
+      } else if (result.clearResumeCookie) {
+        clearHttpOnlyCookie(res, INVITE_RESUME_COOKIE_NAME, {
+          secure,
+          path: '/api/auth',
+        });
+      }
+
+      return invitationPreviewResponseSchema.parse(result.preview);
     } catch (error) {
       mapIdentityErrorToHttpException(error);
     }
@@ -241,8 +296,9 @@ export class AuthController {
     @Body() body: unknown,
   ): Promise<StartGoogleSignInResponse> {
     res.setHeader('Cache-Control', 'no-store');
+    this.assertLoopbackInFakeMode(req);
     if (
-      !isSameOriginRequest(req, this.identityService.publicOrigin) ||
+      !isSameOriginRequest(req, this.originOptions()) ||
       req.get(REQUESTED_WITH_HEADER_NAME) !== 'fetch'
     ) {
       throw new ForbiddenException('Cross-site requests are not allowed.');
@@ -256,11 +312,15 @@ export class AuthController {
     }
 
     try {
-      const origin = getRequestOrigin(req, this.identityService.publicOrigin);
+      const cookies = parseCookies(req.headers.cookie);
+      const existingResumeHandle = cookies[INVITE_RESUME_COOKIE_NAME];
+      const origin = getRequestOrigin(req, this.originOptions());
       const started = await this.identityService.startGoogleSignIn({
         origin,
         ...(input.returnTo !== undefined ? { returnTo: input.returnTo } : {}),
         ...(input.inviteToken !== undefined ? { rawInviteToken: input.inviteToken } : {}),
+        ...(input.useInviteResume !== undefined ? { useInviteResume: input.useInviteResume } : {}),
+        ...(existingResumeHandle !== undefined ? { existingResumeHandle } : {}),
       });
 
       const secure = isRequestSecure(req, this.identityService.forceSecureCookies);
@@ -281,25 +341,56 @@ export class AuthController {
   @Get('google/callback')
   public async googleCallback(@Req() req: Request, @Res() res: Response): Promise<void> {
     res.setHeader('Cache-Control', 'no-store');
+    this.assertLoopbackInFakeMode(req);
     const secure = isRequestSecure(req, this.identityService.forceSecureCookies);
     const cookies = parseCookies(req.headers.cookie);
     const txCookie = cookies[OAUTH_TX_COOKIE_NAME];
+    const existingResumeHandle = cookies[INVITE_RESUME_COOKIE_NAME];
+    const priorSessionToken = cookies[SESSION_COOKIE_NAME];
 
     clearHttpOnlyCookie(res, OAUTH_TX_COOKIE_NAME, {
       secure,
       path: '/api/auth/google',
     });
 
-    const origin = getRequestOrigin(req, this.identityService.publicOrigin);
+    let origin: string;
+    try {
+      origin = getRequestOrigin(req, this.originOptions());
+    } catch {
+      res.redirect(303, `${IDENTITY_ROUTE_PATHS.signIn}?authError=provider_unavailable`);
+      return;
+    }
+
     const result = await this.identityService.completeGoogleCallback({
       origin,
       rawPathAndQuery: req.originalUrl,
       txCookie,
+      ...(existingResumeHandle !== undefined ? { existingResumeHandle } : {}),
+      ...(priorSessionToken !== undefined ? { priorSessionToken } : {}),
     });
 
     if (!result.ok) {
-      res.redirect(303, `/signin?authError=${encodeURIComponent(result.errorCode)}`);
+      if (result.resumeHandle !== null) {
+        setHttpOnlyCookie(res, INVITE_RESUME_COOKIE_NAME, result.resumeHandle.rawHandle, {
+          maxAgeSeconds: result.resumeHandle.maxAgeSeconds,
+          secure,
+          path: '/api/auth',
+        });
+      } else if (result.clearResumeCookie) {
+        clearHttpOnlyCookie(res, INVITE_RESUME_COOKIE_NAME, {
+          secure,
+          path: '/api/auth',
+        });
+      }
+      res.redirect(303, result.redirectPath);
       return;
+    }
+
+    if (result.clearResumeCookie) {
+      clearHttpOnlyCookie(res, INVITE_RESUME_COOKIE_NAME, {
+        secure,
+        path: '/api/auth',
+      });
     }
 
     setHttpOnlyCookie(res, SESSION_COOKIE_NAME, result.sessionResult.rawSessionToken, {
@@ -331,9 +422,10 @@ export class AuthController {
     if (fakeProvider === null) {
       throw new NotFoundException();
     }
+    this.assertLoopbackInFakeMode(req);
     const state = typeof req.query.state === 'string' ? req.query.state.trim() : '';
     if (state.length === 0 || !fakeProvider.hasPendingState(state)) {
-      res.redirect(303, '/signin?authError=invalid_callback');
+      res.redirect(303, `${IDENTITY_ROUTE_PATHS.signIn}?authError=invalid_callback`);
       return;
     }
     res.setHeader('Cache-Control', 'no-store');
@@ -352,8 +444,9 @@ export class AuthController {
       throw new NotFoundException();
     }
     res.setHeader('Cache-Control', 'no-store');
+    this.assertLoopbackInFakeMode(req);
     if (
-      !isSameOriginRequest(req, this.identityService.publicOrigin) ||
+      !isSameOriginRequest(req, this.originOptions()) ||
       req.get(REQUESTED_WITH_HEADER_NAME) !== 'fetch'
     ) {
       throw new ForbiddenException('Cross-site requests are not allowed.');

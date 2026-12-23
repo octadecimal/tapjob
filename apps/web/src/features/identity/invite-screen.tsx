@@ -1,10 +1,18 @@
 import { useParams } from '@tanstack/react-router';
-import type { InvitationPreviewResponse } from '@tapjob/shared';
+import {
+  IDENTITY_ROUTE_PATHS,
+  sanitizeReturnTarget,
+  type InvitationPreviewResponse,
+} from '@tapjob/shared';
 import { AlertCircle, Check } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { Button } from '../../components/ui/button';
 import { Inset } from '../../components/ui/panel';
-import { previewInvitationToken, startGoogleSignInRequest } from './api';
+import {
+  formatAuthErrorMessage,
+  previewInvitationToken,
+  startGoogleSignInRequest,
+} from './api';
 import { useAuthSession } from './auth-store';
 import { IdentityEntryShell } from './wordmark';
 
@@ -25,52 +33,57 @@ function firstNameOf(fullName: string): string {
   return first !== undefined && first.length > 0 ? first : fullName;
 }
 
-function readInitialInviteToken(propToken?: string): string | null {
+function readInitialInviteContext(propToken?: string): {
+  readonly token: string | null;
+  readonly returnTo: string;
+  readonly authError: string | null;
+} {
+  const params = new URLSearchParams(window.location.search);
+  const returnTo = sanitizeReturnTarget(params.get('returnTo'), '/');
+  const authError = formatAuthErrorMessage(params.get('authError'));
+
   if (propToken !== undefined && propToken.trim().length > 0) {
     const cleaned = propToken.trim();
     inMemoryInviteToken = cleaned;
-    return cleaned;
+    return { token: cleaned, returnTo, authError };
   }
-  const params = new URLSearchParams(window.location.search);
   const fromQuery = params.get('token') ?? params.get('invite');
   if (fromQuery !== null && fromQuery.trim().length > 0) {
     const cleaned = fromQuery.trim();
     inMemoryInviteToken = cleaned;
-    return cleaned;
+    return { token: cleaned, returnTo, authError };
   }
   if (inMemoryInviteToken !== null) {
-    return inMemoryInviteToken;
+    return { token: inMemoryInviteToken, returnTo, authError };
   }
-  return null;
+  return { token: null, returnTo, authError };
 }
 
 export function InviteScreen({ initialToken }: InviteScreenProps) {
-  const [inviteToken] = useState<string | null>(() => readInitialInviteToken(initialToken));
-  const [state, setState] = useState<InviteLoadState>(() =>
-    inviteToken === null
-      ? {
-          phase: 'ready',
-          preview: { status: 'invalid', inviterDisplayName: null, expiresAt: null },
-        }
-      : { phase: 'loading' },
-  );
+  const [initial] = useState(() => readInitialInviteContext(initialToken));
+  const [state, setState] = useState<InviteLoadState>({ phase: 'loading' });
   const [signInPending, setSignInPending] = useState(false);
-  const [signInError, setSignInError] = useState<string | null>(null);
+  const [signInError, setSignInError] = useState<string | null>(initial.authError);
+  const [signOutPending, setSignOutPending] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
   const auth = useAuthSession(true);
 
-  // Immediately strip the one-time invitation token from the URL bar and history.
+  // Immediately strip the one-time invitation token and authError from the URL bar and history.
   useEffect(() => {
-    if (window.location.pathname !== '/invite' || window.location.search.length > 0) {
-      window.history.replaceState(null, '', '/invite');
+    if (
+      window.location.pathname !== IDENTITY_ROUTE_PATHS.invite ||
+      window.location.search.length > 0
+    ) {
+      window.history.replaceState(null, '', IDENTITY_ROUTE_PATHS.invite);
     } else if (inMemoryInviteToken !== null) {
       inMemoryInviteToken = null;
     }
   }, []);
 
-  const loadPreview = useCallback(async (token: string) => {
+  const loadPreview = useCallback(async (token: string | null, returnTo: string) => {
     setState({ phase: 'loading' });
     try {
-      const preview = await previewInvitationToken(token);
+      const preview = await previewInvitationToken(token ?? undefined, returnTo);
       setState({ phase: 'ready', preview });
     } catch (error) {
       setState({
@@ -81,11 +94,8 @@ export function InviteScreen({ initialToken }: InviteScreenProps) {
   }, []);
 
   useEffect(() => {
-    if (inviteToken === null) {
-      return;
-    }
     let cancelled = false;
-    void previewInvitationToken(inviteToken)
+    void previewInvitationToken(initial.token ?? undefined, initial.returnTo)
       .then((preview) => {
         if (!cancelled) {
           setState({ phase: 'ready', preview });
@@ -103,23 +113,50 @@ export function InviteScreen({ initialToken }: InviteScreenProps) {
     return () => {
       cancelled = true;
     };
-  }, [inviteToken]);
+  }, [initial.token, initial.returnTo]);
+
+  const effectiveReturnTo =
+    state.phase === 'ready' && state.preview.returnTo !== undefined
+      ? sanitizeReturnTarget(state.preview.returnTo, initial.returnTo)
+      : initial.returnTo;
 
   const handleStartRedemption = async () => {
-    if (inviteToken === null || signInPending) {
+    if (signInPending) {
       return;
     }
     setSignInPending(true);
     setSignInError(null);
     try {
-      const { authorizationUrl } = await startGoogleSignInRequest({
-        inviteToken,
-        returnTo: '/',
-      });
+      const { authorizationUrl } = await startGoogleSignInRequest(
+        initial.token !== null
+          ? {
+              inviteToken: initial.token,
+              returnTo: effectiveReturnTo,
+            }
+          : {
+              useInviteResume: true,
+              returnTo: effectiveReturnTo,
+            },
+      );
       window.location.assign(authorizationUrl);
     } catch (error) {
       setSignInError(error instanceof Error ? error.message : 'Could not start Google sign-in.');
       setSignInPending(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (signOutPending) {
+      return;
+    }
+    setSignOutPending(true);
+    setSignOutError(null);
+    try {
+      await auth.signOut();
+    } catch (error) {
+      setSignOutError(error instanceof Error ? error.message : 'Could not sign out right now.');
+    } finally {
+      setSignOutPending(false);
     }
   };
 
@@ -134,11 +171,12 @@ export function InviteScreen({ initialToken }: InviteScreenProps) {
             <Button
               type="button"
               variant="text"
+              pending={signOutPending}
               onClick={() => {
-                void auth.signOut();
+                void handleSignOut();
               }}
             >
-              Sign out to use this invitation
+              {signOutError !== null ? 'Retry sign out' : 'Sign out to use this invitation'}
             </Button>
           </>
         }
@@ -146,10 +184,18 @@ export function InviteScreen({ initialToken }: InviteScreenProps) {
         <div className="grid gap-2">
           <h1 className="tapjob-page-title">You’re already signed in</h1>
           <p>
-            You’re signed in as <strong>{auth.participant.displayName ?? auth.participant.participantId}</strong>.
-            Sign out first if you want to redeem an invitation for a different Google account.
+            You’re signed in as{' '}
+            <strong>{auth.participant.displayName ?? auth.participant.participantId}</strong>. Sign
+            out first if you want to redeem an invitation for a different Google account.
           </p>
         </div>
+
+        {signOutError !== null ? (
+          <Inset role="alert" className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
+            <p className="tapjob-supporting text-destructive">{signOutError}</p>
+          </Inset>
+        ) : null}
       </IdentityEntryShell>
     );
   }
@@ -179,9 +225,7 @@ export function InviteScreen({ initialToken }: InviteScreenProps) {
             type="button"
             variant="primary"
             onClick={() => {
-              if (inviteToken !== null) {
-                void loadPreview(inviteToken);
-              }
+              void loadPreview(initial.token, initial.returnTo);
             }}
           >
             Try again
@@ -207,9 +251,11 @@ export function InviteScreen({ initialToken }: InviteScreenProps) {
     } as const;
     const bodyByStatus = {
       used: 'Each invitation works once. If you already created your account, sign in with Google.',
-      revoked: 'The organizer cancelled this invitation. Ask them for a new link if you still need one.',
+      revoked:
+        'The organizer cancelled this invitation. Ask them for a new link if you still need one.',
       expired: 'Ask your organizer to send you a fresh invitation link.',
-      invalid: 'Check that you opened the full link from your organizer, or sign in if you already have an account.',
+      invalid:
+        'Check that you opened the full link from your organizer, or sign in if you already have an account.',
     } as const;
     const statusKey = state.preview.status === 'valid' ? 'invalid' : state.preview.status;
 
@@ -217,7 +263,7 @@ export function InviteScreen({ initialToken }: InviteScreenProps) {
       <IdentityEntryShell
         footer={
           <Button asChild variant="primary">
-            <a href="/signin">Go to sign in</a>
+            <a href={IDENTITY_ROUTE_PATHS.signIn}>Go to sign in</a>
           </Button>
         }
       >

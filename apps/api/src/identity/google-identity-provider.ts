@@ -1,5 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { assertIdentityOnlyScopes, GOOGLE_IDENTITY_ONLY_SCOPES, type AuthProviderMode } from '@tapjob/shared';
+import {
+  assertIdentityOnlyScopes,
+  GOOGLE_IDENTITY_ONLY_SCOPES,
+  type AuthProviderMode,
+} from '@tapjob/shared';
 import * as oidc from 'openid-client';
 import { z } from 'zod';
 import { type GoogleOidcConfig, IdentityError } from './identity.types.js';
@@ -49,6 +53,41 @@ const idTokenClaimsSchema = z.object({
   given_name: z.string().trim().min(1).max(160).optional(),
 });
 
+function isProviderOutageError(error: unknown): boolean {
+  if (error instanceof IdentityError) {
+    return error.code === 'PROVIDER_ERROR';
+  }
+  if (error instanceof oidc.ResponseBodyError) {
+    return error.status >= 500 || error.error === 'temporarily_unavailable' || error.error === 'server_error';
+  }
+  if (error instanceof TypeError) {
+    // Undici / Fetch transport failures (DNS, ECONNREFUSED, socket reset, timeout)
+    return true;
+  }
+  if (error instanceof Error) {
+    const code = (error as { code?: unknown }).code;
+    if (
+      code === 'OAUTH_RESPONSE_IS_NOT_CONFORM' ||
+      code === 'ECONNREFUSED' ||
+      code === 'ECONNRESET' ||
+      code === 'ETIMEDOUT' ||
+      code === 'UND_ERR_CONNECT_TIMEOUT' ||
+      code === 'ABORT_ERR'
+    ) {
+      return true;
+    }
+    if (error.name === 'AbortError' || error.name === 'TimeoutError') {
+      return true;
+    }
+    // Check nested cause for network errors
+    const cause = (error as { cause?: unknown }).cause;
+    if (cause !== undefined && cause !== error) {
+      return isProviderOutageError(cause);
+    }
+  }
+  return false;
+}
+
 export class OidcGoogleIdentityProvider implements GoogleIdentityProvider {
   public readonly mode = 'google' as const;
   private configPromise: Promise<oidc.Configuration> | undefined;
@@ -64,7 +103,7 @@ export class OidcGoogleIdentityProvider implements GoogleIdentityProvider {
   public async buildAuthorizationUrl(input: GoogleAuthorizationRequest): Promise<string> {
     const clientConfig = await this.getClientConfiguration();
     const requestedScopes = [...GOOGLE_IDENTITY_ONLY_SCOPES];
-    assertIdentityOnlyScopes(requestedScopes);
+    assertIdentityOnlyScopes(requestedScopes, { allowGoogleAliases: false });
 
     const url = oidc.buildAuthorizationUrl(clientConfig, {
       redirect_uri: input.redirectUri,
@@ -82,19 +121,42 @@ export class OidcGoogleIdentityProvider implements GoogleIdentityProvider {
     input: GoogleCallbackExchangeInput,
   ): Promise<VerifiedGoogleIdentity> {
     const clientConfig = await this.getClientConfiguration();
-    const tokens = await oidc.authorizationCodeGrant(clientConfig, input.callbackUrl, {
-      pkceCodeVerifier: input.codeVerifier,
-      expectedState: input.expectedState,
-      expectedNonce: input.expectedNonce,
-      idTokenExpected: true,
-    });
 
-    const rawScope = typeof tokens.scope === 'string' ? tokens.scope : GOOGLE_IDENTITY_ONLY_SCOPES.join(' ');
+    let tokens;
+    try {
+      tokens = await oidc.authorizationCodeGrant(clientConfig, input.callbackUrl, {
+        pkceCodeVerifier: input.codeVerifier,
+        expectedState: input.expectedState,
+        expectedNonce: input.expectedNonce,
+        idTokenExpected: true,
+      });
+    } catch (error) {
+      if (isProviderOutageError(error)) {
+        throw new IdentityError(
+          'PROVIDER_ERROR',
+          'Google sign-in is temporarily unavailable. Please try again.',
+        );
+      }
+      throw new IdentityError(
+        'INVALID_CALLBACK',
+        error instanceof Error ? error.message : 'Google sign-in verification failed.',
+      );
+    }
+
+    const rawScope =
+      typeof tokens.scope === 'string' ? tokens.scope : GOOGLE_IDENTITY_ONLY_SCOPES.join(' ');
     const grantedScopes = rawScope
       .split(/\s+/)
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
-    assertIdentityOnlyScopes(grantedScopes);
+    try {
+      assertIdentityOnlyScopes(grantedScopes, { allowGoogleAliases: true });
+    } catch (error) {
+      throw new IdentityError(
+        'INVALID_CALLBACK',
+        error instanceof Error ? error.message : 'Google returned unauthorized scopes.',
+      );
+    }
 
     const claims = tokens.claims();
     if (claims === undefined) {
@@ -126,7 +188,7 @@ export class OidcGoogleIdentityProvider implements GoogleIdentityProvider {
         this.config.customFetch !== undefined
           ? { [oidc.customFetch]: this.config.customFetch }
           : undefined;
-      this.configPromise = oidc
+      const attempt = oidc
         .discovery(
           issuer,
           this.config.clientId,
@@ -139,7 +201,20 @@ export class OidcGoogleIdentityProvider implements GoogleIdentityProvider {
             configuration[oidc.customFetch] = this.config.customFetch;
           }
           return configuration;
+        })
+        .catch((error: unknown) => {
+          // Never cache a failed discovery attempt so transient outages recover cleanly.
+          if (this.configPromise === attempt) {
+            this.configPromise = undefined;
+          }
+          throw new IdentityError(
+            'PROVIDER_ERROR',
+            error instanceof Error
+              ? `Google sign-in discovery failed: ${error.message}`
+              : 'Google sign-in discovery is temporarily unavailable.',
+          );
         });
+      this.configPromise = attempt;
     }
     return this.configPromise;
   }
@@ -271,7 +346,7 @@ export class FakeGoogleIdentityProvider implements GoogleIdentityProvider {
       throw new IdentityError('INVALID_CALLBACK', 'PKCE or nonce verification failed.');
     }
 
-    assertIdentityOnlyScopes(record.identity.grantedScopes);
+    assertIdentityOnlyScopes(record.identity.grantedScopes, { allowGoogleAliases: true });
     return Promise.resolve(record.identity);
   }
 

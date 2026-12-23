@@ -10,6 +10,7 @@ import {
 import type { AuthenticatedParticipant } from '@tapjob/shared';
 import type { Request } from 'express';
 import {
+  assertLoopbackHostIfFakeMode,
   CSRF_HEADER_NAME,
   isSameOriginRequest,
   parseCookies,
@@ -34,6 +35,14 @@ export class WebSessionGuard implements CanActivate {
 
   public canActivate(context: ExecutionContext): boolean {
     const req = context.switchToHttp().getRequest<AuthenticatedRequest>();
+    try {
+      assertLoopbackHostIfFakeMode(req, this.identityService.providerMode);
+    } catch (error) {
+      throw new ForbiddenException(
+        error instanceof Error ? error.message : 'Fake authentication requires a loopback host.',
+      );
+    }
+
     const cookies = parseCookies(req.headers.cookie);
     const rawSessionToken = cookies[SESSION_COOKIE_NAME];
     if (rawSessionToken === undefined || rawSessionToken.length === 0) {
@@ -46,7 +55,13 @@ export class WebSessionGuard implements CanActivate {
     }
 
     if (!SAFE_HTTP_METHODS.has(req.method.toUpperCase())) {
-      if (!isSameOriginRequest(req, this.identityService.publicOrigin)) {
+      const originOptions = {
+        providerMode: this.identityService.providerMode,
+        ...(this.identityService.publicOrigin !== undefined
+          ? { configuredOrigin: this.identityService.publicOrigin }
+          : {}),
+      };
+      if (!isSameOriginRequest(req, originOptions)) {
         throw new ForbiddenException('Cross-site requests are not allowed.');
       }
       const csrfHeader = req.get(CSRF_HEADER_NAME);

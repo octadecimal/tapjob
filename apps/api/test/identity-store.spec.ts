@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { parseOperationKey } from '@tapjob/shared';
 import { openSqliteDatabase } from '../src/database/index.js';
 import { IdentityError, SqliteIdentityStore } from '../src/identity/index.js';
 
@@ -69,7 +70,7 @@ describe('SqliteIdentityStore', () => {
   it('bootstraps the operator idempotently and enforces single-use redemption, returning sign-in, and session revocation', () => {
     const conn = openSqliteDatabase(':memory:');
     try {
-      const store = new SqliteIdentityStore(conn.db);
+      const store = new SqliteIdentityStore(conn.db, { providerMode: 'fake' });
       const op1 = store.bootstrapOperator({
         googleSub: 'google-op-dana',
         email: 'dana.whitfield@example.com',
@@ -83,25 +84,43 @@ describe('SqliteIdentityStore', () => {
       expect(op1.participantId).toBe(op2.participantId);
       expect(op1.role).toBe('operator');
 
-      const created = store.createInvitation(op1, { label: 'Renee', expiresInHours: 48 });
-      expect(created.rawToken.length).toBeGreaterThanOrEqual(32);
+      const opKey = parseOperationKey('inv_create_op_1');
+      const created = store.createInvitation(op1, {
+        label: 'Renee',
+        expiresInHours: 48,
+        operationKey: opKey,
+      });
+      expect(created.replayed).toBe(false);
+      expect(created.rawToken).not.toBeNull();
+      const rawInviteToken = created.rawToken ?? '';
+      expect(rawInviteToken.length).toBeGreaterThanOrEqual(32);
+
+      // Retry with same operationKey returns existing invitation without minting a duplicate
+      const replayed = store.createInvitation(op1, {
+        label: 'Renee',
+        expiresInHours: 48,
+        operationKey: opKey,
+      });
+      expect(replayed.replayed).toBe(true);
+      expect(replayed.invitation.id).toBe(created.invitation.id);
+      expect(store.listInvitations(op1)).toHaveLength(1);
 
       // Raw token must never be stored in plaintext in SQLite
       const storedRow = conn.db
         .prepare(`SELECT token_hash FROM invitations WHERE id = ?`)
         .get(created.invitation.id);
       expect(z.object({ token_hash: z.string() }).parse(storedRow).token_hash).not.toBe(
-        created.rawToken,
+        rawInviteToken,
       );
 
       // Preview works before redemption
-      const preview = store.previewInvitation(created.rawToken);
+      const preview = store.previewInvitation(rawInviteToken);
       expect(preview.status).toBe('valid');
       expect(preview.inviterDisplayName).toBe('Dana Whitfield');
 
       // Redeem atomically
       const redeemed = store.redeemInvitationAtomically({
-        rawToken: created.rawToken,
+        rawToken: rawInviteToken,
         googleSub: 'google-user-renee',
         email: 'renee.calloway@example.com',
         displayName: 'Renee Calloway',
@@ -118,16 +137,31 @@ describe('SqliteIdentityStore', () => {
       );
       expect(activeAccount?.participantId).toBe(redeemed.session.participant.participantId);
 
+      // Provider partitioning: fake accounts/sessions are invisible in 'google' mode
+      const googleStore = new SqliteIdentityStore(conn.db, { providerMode: 'google' });
+      expect(googleStore.hasForeignProviderRecords()).toBe(true);
+      expect(googleStore.verifyWebSession(redeemed.rawSessionToken)).toBeNull();
+      expect(
+        googleStore.getActiveAccountByParticipantId(redeemed.session.participant.participantId),
+      ).toBeNull();
+      expect(() =>
+        googleStore.signInReturningAccount({
+          googleSub: 'google-user-renee',
+          email: 'renee.calloway@example.com',
+          displayName: 'Renee Calloway',
+        }),
+      ).toThrow(IdentityError);
+
       // Invitation cannot be reused
       expect(() =>
         store.redeemInvitationAtomically({
-          rawToken: created.rawToken,
+          rawToken: rawInviteToken,
           googleSub: 'google-user-second',
           email: 'second@example.com',
           displayName: 'Second User',
         }),
       ).toThrow(IdentityError);
-      expect(store.previewInvitation(created.rawToken).status).toBe('used');
+      expect(store.previewInvitation(rawInviteToken).status).toBe('used');
 
       // Non-operator cannot create invitations or list accounts
       expect(() => store.createInvitation(redeemed.session.participant, {})).toThrow(IdentityError);
@@ -158,25 +192,52 @@ describe('SqliteIdentityStore', () => {
 
       // Already-registered account cannot consume another invitation
       const secondInvite = store.createInvitation(op1, { label: 'For Someone Else' });
+      const secondRawToken = secondInvite.rawToken ?? '';
       expect(() =>
         store.redeemInvitationAtomically({
-          rawToken: secondInvite.rawToken,
+          rawToken: secondRawToken,
           googleSub: 'google-user-renee',
           email: 'renee.new@example.com',
           displayName: 'Renee Calloway',
         }),
       ).toThrow(IdentityError);
-      expect(store.previewInvitation(secondInvite.rawToken).status).toBe('valid');
+      expect(store.previewInvitation(secondRawToken).status).toBe('valid');
+
+      // Authoritative single operator: bootstrapping a new operator demotes op1, revokes op1's sessions,
+      // and invalidates unredeemed invitations issued by op1.
+      const op1Session = store.signInReturningAccount({
+        googleSub: 'google-op-dana',
+        email: 'dana.whitfield@example.com',
+        displayName: 'Dana Whitfield',
+      });
+      expect(store.verifyWebSession(op1Session.rawSessionToken)).not.toBeNull();
+
+      const newOp = store.bootstrapOperator({
+        googleSub: 'google-op-replacement',
+        email: 'new.op@example.com',
+        displayName: 'New Operator',
+      });
+      expect(newOp.role).toBe('operator');
+      expect(store.verifyWebSession(op1Session.rawSessionToken)).toBeNull();
+      expect(store.previewInvitation(secondRawToken).status).toBe('revoked');
+      expect(() =>
+        store.redeemInvitationAtomically({
+          rawToken: secondRawToken,
+          googleSub: 'google-brand-new',
+          email: 'brand.new@example.com',
+          displayName: 'Brand New',
+        }),
+      ).toThrow(IdentityError);
 
       // Disabling account revokes all sessions and blocks active account lookup
-      store.setAccountStatus(op1, redeemed.session.participant.participantId, 'disabled');
+      store.setAccountStatus(newOp, redeemed.session.participant.participantId, 'disabled');
       expect(store.verifyWebSession(returning.rawSessionToken)).toBeNull();
       expect(
         store.getActiveAccountByParticipantId(redeemed.session.participant.participantId),
       ).toBeNull();
 
       // Operator cannot disable self
-      expect(() => store.setAccountStatus(op1, op1.participantId, 'disabled')).toThrow(
+      expect(() => store.setAccountStatus(newOp, newOp.participantId, 'disabled')).toThrow(
         IdentityError,
       );
     } finally {
@@ -189,13 +250,13 @@ describe('SqliteIdentityStore', () => {
     const conn = openSqliteDatabase(dbPath);
     let rawInviteToken: string;
     try {
-      const store = new SqliteIdentityStore(conn.db);
+      const store = new SqliteIdentityStore(conn.db, { providerMode: 'fake' });
       const operator = store.bootstrapOperator({
         googleSub: 'google-op-race',
         email: 'dana@example.com',
         displayName: 'Dana Whitfield',
       });
-      rawInviteToken = store.createInvitation(operator, { label: 'Race test' }).rawToken;
+      rawInviteToken = store.createInvitation(operator, { label: 'Race test' }).rawToken ?? '';
     } finally {
       conn.close();
     }
