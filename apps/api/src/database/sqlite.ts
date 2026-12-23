@@ -201,6 +201,59 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
       `);
     },
   },
+  {
+    version: 4,
+    name: '004_participant_profiles_and_resumes',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE participant_profiles (
+          participant_id TEXT PRIMARY KEY,
+          first_name TEXT NOT NULL DEFAULT '',
+          experience_summary TEXT NOT NULL DEFAULT '',
+          desired_roles TEXT NOT NULL DEFAULT '',
+          location TEXT NOT NULL DEFAULT '',
+          workplace_modes_json TEXT NOT NULL DEFAULT '[]',
+          relocation TEXT CHECK (relocation IS NULL OR relocation IN ('no', 'maybe', 'yes')),
+          must_haves_json TEXT NOT NULL DEFAULT '[]',
+          current_step TEXT NOT NULL DEFAULT 'name',
+          completed_steps_json TEXT NOT NULL DEFAULT '[]',
+          setup_completed_at TEXT,
+          revision INTEGER NOT NULL CHECK (revision >= 1),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE participant_resume_metadata (
+          id TEXT PRIMARY KEY,
+          participant_id TEXT NOT NULL UNIQUE,
+          file_name TEXT NOT NULL,
+          content_type TEXT NOT NULL CHECK (content_type = 'application/pdf'),
+          byte_size INTEGER NOT NULL CHECK (byte_size > 0),
+          sha256 TEXT NOT NULL,
+          uploaded_at TEXT NOT NULL,
+          FOREIGN KEY (participant_id) REFERENCES participant_profiles(participant_id) ON DELETE RESTRICT
+        );
+
+        CREATE TABLE participant_resume_blobs (
+          resume_id TEXT PRIMARY KEY,
+          participant_id TEXT NOT NULL UNIQUE,
+          pdf_bytes BLOB NOT NULL,
+          FOREIGN KEY (resume_id) REFERENCES participant_resume_metadata(id) ON DELETE CASCADE,
+          FOREIGN KEY (participant_id) REFERENCES participant_profiles(participant_id) ON DELETE RESTRICT
+        );
+
+        CREATE TABLE profile_operation_idempotency (
+          participant_id TEXT NOT NULL,
+          operation_key TEXT NOT NULL,
+          operation_kind TEXT NOT NULL,
+          payload_hash TEXT NOT NULL,
+          response_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (participant_id, operation_key)
+        );
+      `);
+    },
+  },
 ] as const;
 
 function validateMigrationDefinitions(migrations: readonly SqliteMigration[]): void {
