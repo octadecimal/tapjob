@@ -316,108 +316,67 @@ Rules:
 
 ### Slice 2: Install, update and register a machine
 
-- **Status:** in progress
-- **Merge:** after testing
+- **Status:** merged in #25
+- **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/22 (dc982645a92b4aa76021a4f7defeb2c634e1fa50) on Dec 23, 2026.
+Added an [installer](../../install/tapjob-install.mjs) that links or copies
+the member skills into a personal project, verifies them, updates and rolls
+back without touching personal data, an owner-only
+[key skill](../../owner/tapjob-keys/SKILL.md) for read-only deploy keys, and
+the [installation guide](../installation.md).
 
-**Outcome** The owner can prepare an isolated personal project without
-giving it administrative credentials (A3, D19–D23).
+Rules:
 
-Own `docs/installation.md`, the install layout and
-`owner/tapjob-keys/`. Follow the installation contract. Verify owner
-identity and repository admin authority independently of skill visibility.
-On explicit owner request validate the public key and label, add via the
-GitHub API with write access disabled, and read back the key fingerprint
-and permissions. On uncertain writes check existing keys before any
-browser fallback. List labels, key IDs, fingerprints and permissions via
-the same API. Revoke only on an explicit owner request for a uniquely
-matched device. Verify the ID and fingerprint before removal and its
-absence afterward. Stop on collisions, wrong identity or write access.
-
-**Verify** Use fixture keys, mocked admin responses and a local read-only
-remote. Test rejection of private material and non-owner requests, duplicate
-keys, fallback, listing and revoking one device without affecting another.
-Discover only installed member skills in
-two fresh test projects. Check failed updates and rollback leave data
-intact. A live key change requires an actual setup request from the owner.
+- Member skills live in `skills/tapjob-<name>/` with a `SKILL.md`, shared
+  references in `skills/shared/`, and owner skills outside `skills/`. A
+  member skill refers only to its own folder and `shared`.
+- A change of Sheet schema updates `install/schema-compat.json` in the same
+  revision.
+- Member machines need Node.js 24. Tests run with `npm test`.
 
 ### Slice 3: Guided setup
 
-- **Status:** in progress
+- **Status:** merged in #27
 - **Depends on:** Slice 1
-- **Merge:** after testing
+- **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/22 (dc982645a92b4aa76021a4f7defeb2c634e1fa50) on Dec 23, 2026.
+Added the `tapjob-setup` skill. Its planner reads the saved Sheet and returns
+the next step, so an interrupted setup continues without a second Sheet or
+repeated questions. It creates the private Sheet and seven tabs, records the
+ten answers and four permissions, records job alert outcomes and writes setup
+completion last. It never applies, reads mail or changes an account.
 
-**Outcome** “Set up Tapjob” produces a verified personal Sheet that can
-be resumed after interruption (D7–D8, D13–D15, D24, D32).
+Rules:
 
-Own `skills/tapjob-setup/`. Follow `setup-sim@2`. Check skill versions,
-project, tools, connected identities and résumé. Create a private Sheet
-and bind its ID, recovering partial setup before creating another.
-Extract sourced facts, keep inferences provisional and ask the
-[ten prompts](../tapjob-design.md#details-preserved-from-the-walkthroughs).
-Record scoped answers immediately. Default to one active application per
-employer. Confirm each permission's scope and date. Guide alert setup on
-LinkedIn and Indeed, record verified, skipped or incomplete outcomes and
-write setup completion last after all required checks. Never infer a
-successful alert subscription.
-
-**Verify** Replay both accepted conversations with simulated accounts.
-Interrupt at creation, question and final write. Resume without duplicate
-Sheets or repeated answers. Test missing capabilities, failed settings,
-skipped alerts, a changed résumé, no optional disclosures and three
-independent country-scoped answers. Confirm no mailbox content read for
-identity and no application activity.
+- Read setup answers from Profile `search` and `links`, and from the Answers
+  fields listed in [the setup skill](../../skills/tapjob-setup/SKILL.md#where-answers-are-saved).
+- Treat `setupComplete` other than `true` as not set up.
+- An alert is `verified` only when the person saw it in the site's saved alerts.
 
 ### Slice 4: Broad search and list trimming
 
-- **Status:** in progress
+- **Status:** merged in #28
 - **Depends on:** Slice 1
-- **Merge:** after testing
+- **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/22 (dc982645a92b4aa76021a4f7defeb2c634e1fa50) on Dec 23, 2026.
+Added the `tapjob-find` skill in `skills/tapjob-find/`. The skill searches
+public sources and alert mail, verifies each posting on the employer's page and
+ends before applying. Its script applies the history, pay, eligibility, width,
+employer and stopping rules and plans the Sheet writes. It also handles removal
+and add-back by number, checks what landed and builds the Find screen.
 
-**Outcome** “Find jobs” produces a verified, ranked list the person can
-trim without reviewing each row (D12–D14, D34).
+Rules:
 
-Own `skills/tapjob-find/`. Follow `find-sim@1` and the
-[comparison's search rules](../source-skills-comparison.md#2-find).
-
-- Ask width, default wide. Refresh alert mail with sender checks and
-  pagination, the current monthly hiring thread verified by author and
-  date where relevant, official career pages and application systems,
-  specialist, startup and general boards. No signed-in board search.
-- Follow leads to trusted employer destinations. Check open state, duties,
-  location and posted pay there. Hold unverified leads outside the queue.
-  Exclude below-floor comparable pay. Keep unknown pay. Unknown material
-  eligibility blocks submission until answered. Rank by responsibilities.
-- Own the [history intake](#shared-records-and-prior-history). Check
-  historical applications, aliases, normalized employer plus posting
-  ID or canonical URL, prior dismissals and relevant sent mail and receipts.
-  Resolve ambiguous history only as needed. Seeing a job is not applying.
-  Keep the best role per employer by default. Do not turn one removal
-  into an employer-wide filter.
-- Record coverage per pass, including restart points scoped to the same
-  search. Broaden queries each pass. Stop after two consecutive completed
-  passes with no new eligible jobs. Blocked sources never count as empty.
-  If progress is impossible, save the gap and return a partial report.
-  Resume only within the matching scope.
-  Commit alert progress after reporting or safely replay with deduplication.
-- Save fit and reasons for the broad pool. Width sets the initial checkboxes.
-  Show progress per source, a removal table with reasons, counts, a short
-  numbered top list and private Sheet link. Support “find more”, chat
-  removal and unticking. End before applying.
-
-**Verify** Seed duplicate aliases, old receipts, a stale thread, misleading
-remote labels, missing pay, an excluded employer, ambiguous eligibility,
-same-employer alternatives, a blocked pass and an interrupted cursor.
-Test incomplete history, one-time intake, past and parked jobs, a verified
-closure and an employer override that still rejects an exact duplicate.
-Compare exact retained, selected, dismissed and waiting IDs across widths
-and a resumed run. Start another list while jobs are parked, then verify
-the original batch resumes unchanged. Verify no contact, form fill or duplicate rows.
+- Setup writes the Profile `search` settings in the shape in
+  [the records page](../../skills/shared/records.md#search-settings).
+- A job with unknown material eligibility is saved `unverified` and unticked,
+  with a `reason` starting `Waiting on eligibility`. Never prepare or submit it.
+- Find never changes the list, number or selection of a job already listed,
+  removed or attempted, except on the person's request. A verified closure is
+  the one exception: it removes the tick on the unapproved list from a job with
+  no application.
+- Find reuses the one list no batch has approved. After approval it starts a new
+  list.
 
 ### Slice 5: Prepare forms, letters and email
 
