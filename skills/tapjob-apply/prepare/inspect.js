@@ -56,6 +56,13 @@
     || SECRET.test(`${label} ${el.name} ${el.id} ${el.getAttribute('aria-label') ?? ''} ${el.getAttribute('placeholder') ?? ''}`.replace(/[_-]+/g, ' '))
     || (el.type !== 'checkbox' && el.type !== 'radio' && SECRET_VALUE.test(el.value));
   const visible = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+  const CAPTCHA = 'iframe[src*="captcha" i], iframe[src*="challenge" i], .g-recaptcha, .h-captcha, .cf-turnstile, [class*="captcha" i]';
+  // Badge and invisible widgets ask nothing of anyone before the send. Whatever
+  // is not positively one of them counts as a challenge the person must solve.
+  const unattended = (el) => Boolean(el.closest('.grecaptcha-badge, :is(.g-recaptcha, .h-captcha)[data-size="invisible"]'))
+    || el.matches('button.g-recaptcha[data-sitekey][data-callback], button.h-captcha[data-sitekey][data-callback]')
+    || (el.tagName === 'IFRAME' && (/[?&#]size=invisible(&|$)/.test(el.src) || (/\/bframe\?|[#&]frame=challenge(&|$)/.test(el.src) && !visible(el))))
+    || (el.matches('textarea.g-recaptcha-response') && !visible(el));
   const required = (el) => el.required || el.getAttribute('aria-required') === 'true';
   const submits = (el) => ['onchange', 'oninput', 'onblur'].some((name) => /submit/i.test(el.getAttribute(name) ?? '')
     || /submit/i.test(el.form?.getAttribute(name) ?? ''));
@@ -114,7 +121,7 @@
       }
       fields.push(field);
     }
-    const captcha = Boolean(document.querySelector('iframe[src*="captcha" i], iframe[src*="challenge" i], .g-recaptcha, .h-captcha, .cf-turnstile, [class*="captcha" i]'));
+    const captcha = [...document.querySelectorAll(CAPTCHA)].some((el) => !unattended(el));
     return { url: location.href, fields, captcha, guardTripped: tripped };
   };
 

@@ -39,6 +39,7 @@ const families = [
   [/^batch\/[0-9a-f-]{36}$/i, object((v) => isUuid(v.listId) && ['away', 'here'].includes(v.mode)
     && isTime(v.approvedAt) && Number.isInteger(v.count) && typeof v.ready === 'boolean'
     && (v.cancelledAt === undefined || isTime(v.cancelledAt)))],
+  [/^offer\/[0-9a-f-]{36}$/i, object((v) => isTime(v.at) && Array.isArray(v.jobs) && v.jobs.every(Array.isArray))],
   [/^run\/[0-9a-f-]{36}$/i, object((v) => v.blockedSites === undefined || Array.isArray(v.blockedSites))],
 ];
 

@@ -640,3 +640,13 @@ test('the page must hold exactly the prepared files', async () => {
   ];
   for (const [label, files, ok] of cases) assert.equal((await shows({ ...page, fields: [name, link, ...files] })).ok, ok, label);
 });
+
+test('a form that reads with a challenge is only ever handed to the person', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  const common = { manifest, transport: world.transport };
+  for (const name of ['begin', 'record']) await world.save(await world.step(name, common));
+  for (const captcha of [true, undefined]) {
+    assert.equal((await world.step('dispatch', { ...common, action: 'submit', page: pageOf(manifest, { captcha }) })).ok, false);
+  }
+  assert.equal((await world.step('dispatch', { ...common, action: 'handoff', page: pageOf(manifest, { captcha: true }) })).act, 'handoff');
+}));

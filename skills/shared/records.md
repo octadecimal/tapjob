@@ -55,8 +55,9 @@ Keys are unique. A blank value means not set.
 | `lock` | `{device, run, epoch, start, heartbeat}` |
 | `coverage/<runId>/<source>/<pass>`; source and pass use letters, digits, space, `.`, `_`, `-` | `{scope, query, date, at, cursor, yield, gaps, complete}`; `at` is the time it was recorded, and the latest gives the resume point |
 | `historyCoverage` | `{confirmed, confirmedNoPriorHistory, sources, from, to, gaps}` |
-| `batch/<batchId>` | `{listId, mode: "away"\|"here", approvedAt, scope, count, ready, cancelledAt?}` |
-| `run/<runId>` | `{startedAt, blockedSites}` |
+| `offer/<listId>` | `{at, jobs: [[jobId, roleDigest]]}`: the queue last shown for "apply to all" |
+| `batch/<batchId>` | `{listId, mode: "away"\|"here", approvedAt, scope: {jobs: [[jobId, roleDigest]]}, count, ready, cancelledAt?}` |
+| `run/<runId>` | `{startedAt, blockedSites, visited?, lastSite?, lastAt?}` |
 
 `count` is the number of approved jobs. Each has one initial Applications row
 with that `batchId`; retries do not count. Set `ready` only after reading those

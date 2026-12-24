@@ -202,6 +202,8 @@ export function dispatch(input, env) {
   const checked = eligible(context, input, { claimed: true });
   if (!checked.ok) return checked;
   if (!ACTIONS[row.channel].includes(action)) return refuse('Name the one action about to be taken.');
+  // Solving a challenge may send the form, so only the person finishes one.
+  if (row.channel === 'web' && input.page?.captcha !== false && action !== 'handoff') return refuse('A challenge may be on this form. The only action is `handoff`, to the person.');
   if (row.channel === 'email' && checked.mailDay !== pending.mailDay) return refuse('The day changed since this email was counted.');
   const shown = row.channel === 'email' ? checkMessage(input.message, manifest) : checkPage(input.page, manifest);
   if (!shown.ok) return shown;

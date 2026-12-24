@@ -33,10 +33,13 @@ export function alertSender(from) {
 
 export const webUrl = (url) => (typeof url === 'string' && /^https?:\/\/[^\s]+$/i.test(url) ? url : '');
 
+// The offline rehearsal serves its postings from this machine. Nothing else may.
+const practiceHost = (protocol, hostname) => process.env.TAPJOB_PRACTICE === '1' && protocol === 'http:' && hostname === '127.0.0.1';
+
 export function employerUrl(url) {
   try {
     const { protocol, hostname } = new URL(webUrl(url));
-    return protocol === 'https:' && !BOARD_HOSTS.some((d) => under(hostname.toLowerCase(), d));
+    return (protocol === 'https:' || practiceHost(protocol, hostname)) && !BOARD_HOSTS.some((d) => under(hostname.toLowerCase(), d));
   } catch {
     return false;
   }

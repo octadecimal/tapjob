@@ -10,7 +10,7 @@ const skills = fileURLToPath(new URL('../skills/', import.meta.url));
 const markdown = (dir) => readdirSync(dir, { recursive: true }).filter((f) => f.endsWith('.md')).map((f) => join(dir, f));
 
 test('each skill declares its name and every relative link resolves', () => {
-  for (const name of ['tapjob-status', 'tapjob-track']) {
+  for (const name of ['tapjob-apply', 'tapjob-status', 'tapjob-track']) {
     assert.match(readFileSync(join(skills, name, 'SKILL.md'), 'utf8'), new RegExp(`^---\\r?\\nname: ${name}\\r?\\ndescription: Use when `));
   }
   for (const file of markdown(skills)) {
@@ -20,7 +20,6 @@ test('each skill declares its name and every relative link resolves', () => {
   }
 });
 
-// tapjob-apply has no SKILL.md yet, so its scripts are checked by hand here.
 test('a member skill refers only to its own folder and shared', () => {
   for (const name of readdirSync(skills).filter((n) => n.startsWith('tapjob-'))) {
     const files = readdirSync(join(skills, name), { recursive: true }).filter((f) => /\.(mjs|js|md)$/.test(f)).map((f) => join(skills, name, f));

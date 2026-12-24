@@ -620,3 +620,7 @@ test('a pre-selected secret choice is cleared, or parks when it cannot be or mus
   const mine = prepare(input([secret('radio', { byPerson: true, required: true })]));
   assert.deepEqual([mine.status, mine.actions], ['prepared', []], mine.reasons?.join());
 });
+
+test('a challenge alone does not stop preparation, so the claim can come before anyone solves it', () => {
+  assert.equal(run([], { form: { captcha: true } }).status, 'prepared');
+});
