@@ -154,6 +154,7 @@ test('failures count nothing and say what to do', async () => {
     [/missing the "state" column/, statusScreen({ ...data, tabs: { ...data.tabs, Applications: { values: [Object.keys(TABS.Applications.columns).filter((c) => c !== 'state')], complete: true } } })],
     [/not set up on this machine/, statusScreen({ ...data, binding: undefined })],
     [/could not be read/, statusScreen(null)],
+    [/bound to another profile/, statusScreen({ ...data, binding: { ...binding, profileId: ids.make(9) } })],
   ];
   for (const [reason, result] of cases) {
     assert.equal(result.blocked, true, `${reason}`);

@@ -164,6 +164,7 @@ export function statusScreen(input) {
     } else if (!profile.setupComplete) {
       return setupScreen(now);
     }
+    if (profile.profileId && input.binding.profileId !== profile.profileId) return blocked(now, 'This machine is bound to another profile', FIX_SHEET);
     let store;
     try {
       store = loadStore(input, { tabs: ['Profile', 'Answers', 'Jobs', 'Applications'] });
