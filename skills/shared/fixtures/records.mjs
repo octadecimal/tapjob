@@ -40,7 +40,7 @@ export function profileRecords() {
     'permission/emailApplication': permission,
     'permission/coverLetter': permission,
     historyCoverage: { confirmed: true, confirmedNoPriorHistory: false, sources: ['synthetic table'], from: '2026-01-01', to: '2026-12-22', gaps: [] },
-    [`batch/${ids.batch}`]: { listId: ids.list, mode: 'away', approvedAt: then, scope: {}, count: 6, ready: true },
+    [`batch/${ids.batch}`]: { listId: ids.list, mode: 'away', approvedAt: then, scope: {}, count: 7, ready: true },
   }).map(([key, value]) => profileRow(key, value));
 }
 

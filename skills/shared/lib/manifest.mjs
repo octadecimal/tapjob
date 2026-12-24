@@ -1,0 +1,87 @@
+// The preparation manifest passed from preparing an application to submitting
+// it. It holds digests and IDs, never values, credentials or codes.
+import { isUuid, isTime, isObject } from './values.mjs';
+import { retryOf } from './store.mjs';
+import { priorAttempt, employerReservation } from './history.mjs';
+import { checkPermission } from './answers.mjs';
+import { sha256 } from './digest.mjs';
+
+export const MANIFEST_VERSION = 1;
+const SENSITIVE = /pass(word|code|phrase)|verification (code|link|url)|one[- ]time|\botp\b|\bssn\b|social security|government id|security (question|answer)|cookie|session|token|secret/i;
+
+const text = (v) => typeof v === 'string' && v !== '';
+const hash = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
+const shape = (value, required, optional = {}) => isObject(value)
+  && Object.keys(value).every((k) => Object.hasOwn(required, k) || Object.hasOwn(optional, k))
+  && Object.entries(required).every(([k, ok]) => ok(value[k]))
+  && Object.entries(optional).every(([k, ok]) => value[k] === undefined || ok(value[k]));
+const listOf = (required, optional) => (v) => Array.isArray(v) && v.every((item) => shape(item, required, optional));
+
+const SHAPE = {
+  manifestVersion: (v) => v === MANIFEST_VERSION, profileId: isUuid, batchId: isUuid, jobId: isUuid, applicationId: isUuid,
+  preparedAt: isTime, account: text, jurisdiction: (v) => typeof v === 'string', channel: (v) => v === 'web' || v === 'email',
+  destination: text, postingUrl: text,
+  fields: listOf({ name: text, digest: hash }, { answerId: isUuid }),
+  answers: listOf({ answerId: isUuid, digest: hash }),
+  attachments: listOf({ kind: (v) => v === 'resume' || v === 'letter', path: text, digest: hash }),
+  permissions: listOf({ kind: text, version: hash }),
+};
+
+// context: { store, now, fileDigests: { <path>: <sha256 of the file now> } }.
+// Any error means prepare again. This does not check the writer or the lock.
+export function validateManifest(manifest, { store, now, fileDigests }) {
+  const errors = [];
+  const fail = (code, message) => errors.push({ code, message });
+  const result = () => ({ ok: errors.length === 0, errors });
+
+  if (!shape(manifest, SHAPE)) fail('SHAPE', 'A field is missing, unknown or malformed.');
+  if (Array.isArray(manifest?.fields) && manifest.fields.some((f) => SENSITIVE.test(f?.name))) fail('SENSITIVE', 'A field that holds a secret does not belong in a manifest.');
+  if (errors.length) return result();
+
+  const { profile } = store;
+  if (manifest.profileId !== profile.profileId) fail('PROFILE', 'Prepared for another profile.');
+  if (manifest.account !== profile.mailbox) fail('ACCOUNT', 'Prepared for another account.');
+
+  const row = store.applications.find((a) => a.applicationId === manifest.applicationId);
+  const job = row && store.jobs.find((j) => j.jobId === row.jobId);
+  if (!row || row.jobId !== manifest.jobId) {
+    fail('APPLICATION', 'No such application for this job.');
+    return result();
+  }
+  if (row.state !== 'prepared') fail('STATE', 'The application is not in the prepared state.');
+  if (row.blockers.length) fail('BLOCKED', 'The application has blockers.');
+
+  const batch = profile[`batch/${row.batchId}`];
+  const members = store.applications.filter((a) => a.batchId === row.batchId && retryOf(a) === null);
+  if (manifest.batchId !== row.batchId || !batch?.ready || batch.cancelledAt || members.length !== batch.count) {
+    fail('BATCH', 'The approved batch does not cover this application.');
+  }
+  if (!job.selected || job.dismissed) fail('SELECTION', 'The job is no longer selected.');
+  if (job.verification !== 'verified' || manifest.postingUrl !== job.url) fail('POSTING', 'The approved posting has changed or is not verified.');
+  if (manifest.channel !== row.channel || manifest.destination !== row.destination) fail('DESTINATION', 'The destination has changed.');
+
+  const answers = new Map(manifest.answers.map((a) => [a.answerId, a.digest]));
+  const current = (id) => store.answers.find((a) => a.answerId === id)?.value;
+  const sameSet = answers.size === new Set(row.answerIds).size && row.answerIds.every((id) => answers.has(id));
+  if (!sameSet || [...answers].some(([id, digest]) => !current(id) || sha256(current(id)) !== digest)
+    || manifest.fields.some((f) => f.answerId && !answers.has(f.answerId))) {
+    fail('ANSWERS', 'The answers have changed.');
+  }
+
+  const resumes = manifest.attachments.filter((a) => a.kind === 'resume');
+  if (resumes.length !== 1 || resumes[0].digest !== profile.resumeDigest) fail('RESUME', 'The résumé is not the selected one.');
+  else if (manifest.attachments.some((a) => fileDigests[a.path] !== a.digest)) fail('ATTACHMENT', 'A file is missing or has changed.');
+
+  const needed = [];
+  if (manifest.channel === 'email') needed.push('emailApplication');
+  if (manifest.attachments.some((a) => a.kind === 'letter')) needed.push('coverLetter');
+  const listed = new Set(manifest.permissions.map((p) => p.kind));
+  const stale = manifest.permissions.some(({ kind, version }) => checkPermission(profile, kind, { now, jurisdiction: manifest.jurisdiction, recipient: job.employerKey }).version !== version);
+  if (stale || needed.some((kind) => !listed.has(kind))) fail('PERMISSION', 'A permission is missing or has changed.');
+
+  const ignore = [row.applicationId];
+  if (priorAttempt(store, job, { ignore }) || employerReservation(store, job, { now, ignore }).reserved) {
+    fail('HISTORY', 'Prior history or another application rules this one out.');
+  }
+  return result();
+}
