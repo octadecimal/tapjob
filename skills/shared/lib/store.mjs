@@ -4,7 +4,6 @@ import { TAB_NAMES, TapjobError } from './schema.mjs';
 import { parseTable, assemblePages } from './table.mjs';
 import { parseProfile } from './profile.mjs';
 
-export const RESOLVED_NEGATIVE = ['aborted', 'rejected', 'failed'];
 export const retryOf = (application) => application.evidence.find((e) => e.kind === 'retryOf')?.applicationId ?? null;
 
 const dangling = (what) => {
@@ -41,9 +40,6 @@ export function loadStore(snapshot, { tabs = TAB_NAMES } = {}) {
     if (earlier !== null) {
       const previous = applications.get(earlier);
       if (!previous || previous.jobId !== application.jobId) dangling('an earlier attempt');
-      if (!RESOLVED_NEGATIVE.includes(previous.state)) {
-        throw new TapjobError('CONFLICT', 'A retry follows an attempt that was never resolved as not sent.');
-      }
     }
   }
   for (const reply of store.replies) if (reply.applicationId && !applications.has(reply.applicationId)) dangling('an application');
