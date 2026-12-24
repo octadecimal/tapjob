@@ -8,4 +8,4 @@ Add one row for each plan as it lands.
 
 | Document | Read when |
 | --- | --- |
-| [Iteration 1](plans/iteration-1.md) | Looking up the completed phone trial for the retired web app |
+| [Iteration 1](plans/iteration-1.md) | Reviewing the retired web app. All eleven slices merged, and the connected acceptance check was never run. The app is preserved on `snapshot/web-app-2026-12-23` and tagged `web-app-final`. |

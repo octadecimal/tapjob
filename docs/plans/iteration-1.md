@@ -2,8 +2,9 @@
 
 **Status:** complete
 
-All eleven slices merged. The retired web app and its supporting materials
-are preserved on [snapshot/web-app-2026-12-23](https://github.com/octadecimal/tapjob/tree/snapshot/web-app-2026-12-23).
+All eleven slices merged. The [connected acceptance check](#connected-acceptance-check) was never run.
+The retired web app is preserved on [snapshot/web-app-2026-12-23](https://github.com/octadecimal/tapjob/tree/snapshot/web-app-2026-12-23)
+and tagged [`web-app-final`](https://github.com/octadecimal/tapjob/tree/web-app-final).
 
 [Planning index](../plans.md)
 

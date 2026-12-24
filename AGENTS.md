@@ -20,6 +20,5 @@ CI validates the planning index on pull requests and pushes to `master`.
 On pull requests it also checks titles, commit subjects, whitespace, and conflict markers.
 
 The retired web app is on `snapshot/web-app-2026-12-23`, and the server still runs it.
-Future Tapjob skills will live in this repository.
 
 Keep personal data, live data, and credentials out of Git.
