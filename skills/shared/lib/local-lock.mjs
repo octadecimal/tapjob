@@ -28,6 +28,10 @@ export function acquireLocalLock(sheetId, { deviceId, runId }, options = {}) {
   return { ok: true, dir };
 }
 
+// Who holds the lock now, without claiming it. null when it is free or its owner
+// cannot be read.
+export const localLockHolder = (sheetId, options = {}) => holderOf(place(sheetId, options.root).dir);
+
 export function releaseLocalLock(sheetId, { deviceId, runId }, options = {}) {
   const { dir } = place(sheetId, options.root);
   const holder = holderOf(dir);

@@ -37,7 +37,7 @@ result. Stop on either kind of refusal.
 | `history.mjs` | `samePosting`, `canonicalUrl`, `priorAttempt`, `employerReservation`, `mayStartAttempt` |
 | `manifest.mjs` | `validateManifest(manifest, { store, now, fileDigests })` |
 | `writer.mjs` | `checkWriter`, `claimLock`, `holdsLock`, `heartbeat`, `releaseLock`, `describeLock`, `planTransfer`, `planLostWriterRecovery`, `checkAccount`, `checkSheet` |
-| `local-lock.mjs` | `acquireLocalLock`, `releaseLocalLock` |
+| `local-lock.mjs` | `acquireLocalLock`, `localLockHolder`, `releaseLocalLock` |
 | `digest.mjs` | `sha256`, `digestOf` |
 | `render.mjs` | `renderScreen`, `external` |
 

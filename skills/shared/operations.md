@@ -43,6 +43,9 @@ The data project is a private folder that is not a Git checkout. It holds only:
 - `.tapjob/binding.json`: `{ bindingVersion: 1, profileId, sheetId, deviceId,
   writerEpoch, active, resumeFile, installedRevision }`. One per machine; never
   copy it to another.
+- `.tapjob/mail-check.json`: the passed mail check for this account, machine and
+  mail path. Only that separately approved check writes it. Without it, no
+  application email is sent.
 - `proof/<applicationId>/`: `claim/`, `pending-attempt.json`, `letter.txt`,
   `letter.pdf`, `confirmation.txt`, as each applies.
 

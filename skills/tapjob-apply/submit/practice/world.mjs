@@ -1,0 +1,132 @@
+// A practice world for the attempt protocol: an in-memory Sheet, a fake Submit
+// and Send that only count, and a clock that moves. `tick` runs at every
+// boundary, so a test can stop the run exactly there.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createPracticeServices, readSnapshot } from '../../../shared/practice/services.mjs';
+import { records, ids } from '../../../shared/fixtures/records.mjs';
+import { loadStore } from '../../../shared/lib/store.mjs';
+import * as run from '../../../tapjob-track/lib/run.mjs';
+import * as track from '../../../tapjob-track/lib/reconcile.mjs';
+import * as attempt from '../lib/attempt.mjs';
+import { planRetry } from '../lib/retry.mjs';
+
+export class Interrupted extends Error {}
+
+export const FORM = [{ name: 'Full name', value: 'Synthetic Person' }, { name: 'Portfolio link', value: 'https://portfolio.example.test' }];
+const STEPS = { ...run, ...track, ...attempt, planRetry };
+
+// Pass `from` to open a second project or device on the same Sheet.
+export function createWorld({ change, start = '2026-12-23T22:30:00.000Z', deviceId = ids.device, writerEpoch = 1, from } = {}) {
+  const base = from?.base ?? mkdtempSync(join(tmpdir(), 'tapjob-attempt-'));
+  const root = join(base, from ? `data-${deviceId}` : 'data');
+  mkdirSync(join(root, '.tapjob'), { recursive: true });
+  writeFileSync(join(root, 'resume.pdf'), 'synthetic resume bytes');
+  const binding = { bindingVersion: 1, profileId: ids.profile, sheetId: ids.sheet, deviceId, writerEpoch, active: true, resumeFile: 'resume.pdf', installedRevision: 'practice' };
+  writeFileSync(join(root, '.tapjob', 'binding.json'), JSON.stringify(binding));
+  const all = records();
+  change?.(all);
+  const services = from?.services ?? createPracticeServices(all);
+
+  const world = {
+    base, root, services, lockRoot: join(base, 'locks'), time: from?.time ?? Date.parse(start), runId: undefined,
+    submits: 0, sends: 0, stopAt: Infinity, boundary: 0,
+    transport: { name: 'practice-form', singleAction: true, automaticRetries: false },
+    cleanup: () => rmSync(base, { recursive: true, force: true }),
+    now: () => new Date(world.time).toISOString(),
+    later: (hours) => { world.time += hours * 3600000; },
+    tick(name) {
+      world.boundary += 1;
+      if (world.boundary === world.stopAt) throw new Interrupted(name);
+    },
+    // Reads the Sheet fresh and runs one step.
+    async step(name, extra = {}) {
+      world.tick(`${name}: read`);
+      const { tabs } = await readSnapshot(services);
+      const input = { root, runId: world.runId, accounts: await services.mail.accounts(), file: await services.sheet.fileMetadata(), tabs, ...extra };
+      world.time += 1000;
+      const result = STEPS[name](input, { now: world.now(), lockRoot: world.lockRoot });
+      world.tick(`${name}: answered`);
+      return result;
+    },
+    // Saves cell by cell, so a run can stop halfway through a save.
+    async save({ updates = [], appends = [] }) {
+      for (const { tab, record } of appends) {
+        await services.sheet.appendRecords(tab, [record]);
+        world.tick(`added to ${tab}`);
+      }
+      for (const update of updates) {
+        await services.sheet.updateCells([update]);
+        world.tick(`saved ${update.tab}.${update.header}`);
+      }
+    },
+    store: async () => loadStore(await readSnapshot(services)),
+    row: async (applicationId) => (await world.store()).applications.find((a) => a.applicationId === applicationId),
+  };
+  return world;
+}
+
+export async function startRun(world, runId, extra = {}) {
+  const started = await world.step('start', { runId, ...extra });
+  if (started.ok) {
+    world.runId = started.runId;
+    await world.save(started);
+  }
+  return started;
+}
+
+export async function stopRun(world) {
+  const stopping = await world.step('stop');
+  if (!stopping.ok) return stopping;
+  await world.save(stopping);
+  return world.step('stopped');
+}
+
+export async function reconcileRun(world, extra = {}) {
+  const planned = await world.step('reconcile', extra);
+  if (!planned.ok) return planned;
+  await world.save(planned);
+  return { ...planned, confirmed: await world.step('reconciled', { search: extra.search }) };
+}
+
+// One application from claim to close. `site` is the fake form or mailbox: it
+// is called once and returns what was observed.
+export async function applyOnce(world, manifest, options = {}) {
+  const { site, action = 'submit', begin = {}, between = {} } = options;
+  const show = options.show ?? { page: { url: manifest.destination, fields: FORM, notShown: [] } };
+  const { applicationId } = manifest;
+  const common = { manifest, transport: world.transport, ...begin };
+  const giveUp = async (failed) => {
+    const aborted = await world.step('abort', { applicationId, reason: failed.reason });
+    if (aborted.ok) {
+      await world.save(aborted);
+      if (!aborted.closed) await world.step('close', { applicationId });
+    }
+    return { ...failed, aborted };
+  };
+  const begun = await world.step('begin', common);
+  if (!begun.ok) return begun;
+  await world.save(begun);
+  await between.claimed?.();
+  const recorded = await world.step('record', common);
+  if (!recorded.ok) return giveUp(recorded);
+  await world.save(recorded);
+  await between.recorded?.();
+  const cleared = await world.step('dispatch', { ...common, ...show, action });
+  if (!cleared.ok) return giveUp(cleared);
+
+  world.tick('about to act');
+  const outcome = await site(world);
+  world.tick('acted');
+
+  const finished = await world.step('finish', { applicationId, outcome });
+  if (!finished.ok) return finished;
+  await world.save(finished);
+  return { ...finished, closed: await world.step('close', { applicationId }) };
+}
+
+export const acknowledged = (world) => {
+  world.submits += 1;
+  return { kind: 'nativeSuccess', acknowledgement: 'Thank you. We received your application for Example Role.' };
+};

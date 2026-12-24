@@ -80,3 +80,7 @@ versions. See `fixtures/manifest.valid.json`. A permission `version` is what
 `checkPermission` returns. `validateManifest` rejects missing fields, blockers,
 uncovered history, an answer whose scope no longer applies, a title or URL that
 differs from the approval, and other changed inputs; then prepare again. It does not check the writer or lock.
+
+A field's digest is the SHA-256 of its text exactly as the form shows it.
+Submitting reads the form back and compares every field by name and text. For
+email, the exact subject and the exact body are each a field.
