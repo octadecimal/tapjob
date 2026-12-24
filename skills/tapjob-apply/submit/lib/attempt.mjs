@@ -245,7 +245,7 @@ export function finish(input, env) {
   const mine = ownClaim(input, applicationId);
   if (!mine.ok) return mine;
   const { proof } = mine;
-  if (!proof.mayHaveActed || proof.decision === DAMAGED || !proof.pending) return refuse('No action was granted for this application.');
+  if (proof.decision?.kind !== 'dispatch' || !proof.pending) return refuse('No action was granted for this application.');
   // The result is kept on this machine first, even when the Sheet is out of reach.
   if (!proof.outcome) {
     writeOutcome(input.root, applicationId, judge(outcome, proof.pending, env.now));

@@ -486,3 +486,11 @@ test('a takeover names the run on the Sheet, and the machine lock outlives the S
   const wrong = await world.step('start', { runId: ids.otherRun, takeover: { runId: ids.make(77), personConfirmedStopped: true } });
   assert.equal(wrong.ok, false);
 }));
+
+test('a result is only accepted for an action that was clearly granted', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  const result = await applyOnce(world, manifest, { site: (w) => { writeFileSync(proof(w, 'claim', 'decision.json'), '{}'); return acknowledged(w); } });
+  assert.equal(result.ok, false);
+  await reconcileRun(world);
+  assert.equal((await world.row(app)).state, 'uncertain');
+}));
