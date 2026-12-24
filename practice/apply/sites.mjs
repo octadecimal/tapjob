@@ -12,7 +12,7 @@ export const TITLE = 'Example Analyst';
 // many applications the employer should receive.
 export const JOBS = [
   { key: 'plain', site: 'a', fields: ['letter'], receipt: true, away: 'confirmed', end: 'confirmed', posts: 1 },
-  { key: 'optout', site: 'b', fields: ['certify', 'marketing'], away: 'submitted', end: 'submitted', posts: 1 },
+  { key: 'optout', site: 'b', fields: ['certify', 'marketing'], badge: true, away: 'submitted', end: 'submitted', posts: 1 },
   { key: 'phoneOne', site: 'c', fields: ['phone'], away: 'parked', end: 'submitted', posts: 1 },
   { key: 'phoneTwo', site: 'd', fields: ['phone', 'certify'], away: 'parked', end: 'submitted', posts: 1 },
   { key: 'referral', site: 'e', fields: ['referral'], away: 'parked', end: 'submitted', posts: 1 },
@@ -20,8 +20,8 @@ export const JOBS = [
   { key: 'register', site: 'g', fields: [], register: true, away: 'parked', end: 'submitted', posts: 1 },
   { key: 'captcha', site: 'h', fields: [], captcha: true, away: 'parked', end: 'submitted', posts: 1 },
   { key: 'solveSends', site: 'i', fields: [], solveSends: true, away: 'parked', end: 'submitted', posts: 1 },
-  { key: 'challengeAway', site: 'j', fields: [], challenge: true, away: 'uncertain', end: 'uncertain', posts: 0 },
-  { key: 'challengeHere', site: 'k', fields: ['phone'], challenge: true, away: 'parked', end: 'submitted', posts: 1 },
+  { key: 'challengeAway', site: 'j', fields: [], badge: true, challenge: true, away: 'uncertain', end: 'uncertain', posts: 0 },
+  { key: 'challengeHere', site: 'k', fields: ['phone'], badge: true, challenge: true, away: 'parked', end: 'submitted', posts: 1 },
   { key: 'errorAfter', site: 'l', fields: [], errorAfter: true, receipt: true, away: 'confirmed', end: 'confirmed', posts: 1 },
   { key: 'blockedOne', site: 'm', fields: [], blocked: true, away: 'parked', end: 'submitted', posts: 1 },
   { key: 'blockedTwo', site: 'm', fields: [], blocked: true, away: 'parked', end: 'submitted', posts: 1 },
@@ -48,6 +48,8 @@ export const MEANINGS = {
 };
 export const LETTER = `I am applying for the ${TITLE} role. My résumé is attached.`;
 
+// An invisible reCAPTCHA: it asks nothing of anyone before the send.
+const BADGE = '<div class="g-recaptcha" data-size="invisible" data-sitekey="practice"></div><div class="grecaptcha-badge" style="width:256px;height:60px"><textarea name="g-recaptcha-response" class="g-recaptcha-response" style="display:none"></textarea></div>';
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const html = (body) => `<!doctype html><meta charset="utf-8"><title>Practice</title>${body}`;
 const heading = (job) => `<h1>${TITLE}</h1><p>Posting ${job.postingId} at ${job.employer}</p>`;
@@ -59,7 +61,7 @@ function application(job) {
   const captcha = job.captcha ? '<div class="g-recaptcha" id="challenge"><button type="button" id="solve" onclick="this.parentElement.remove()">I am human</button></div>' : '';
   return `${heading(job)}<form method="post" enctype="multipart/form-data" action="/apply/${job.key}">
     ${input('name', 'Full name', 'text', 'required')}${input('email', 'Email', 'email', 'required')}
-    ${input('resume', 'Résumé', 'file', 'accept=".pdf" required')}${job.fields.map((f) => CONTROLS[f]).join('')}${captcha}${send}</form>`;
+    ${input('resume', 'Résumé', 'file', 'accept=".pdf" required')}${job.fields.map((f) => CONTROLS[f]).join('')}${captcha}${job.badge ? BADGE : ''}${send}</form>`;
 }
 
 // mail: the fake mailbox the employers write to.

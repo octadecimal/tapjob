@@ -89,7 +89,7 @@ export async function rehearse({ promptMinutes = 0, say = () => {} } = {}) {
     browser = await openBrowser({ edge, profile: join(base, 'browser') });
     await proveIsolated(browser, { env });
     say('Isolation checked: no live request can leave this machine.');
-    const world = { base, project, skills, env, drive, sites, browser, say, promptMinutes, clicks: new Map(), prompts: [], verified: null };
+    const world = { base, project, skills, env, drive, sites, browser, say, promptMinutes, clicks: new Map(), handoffs: [], prompts: [], verified: null };
     return await rehearsal(world);
   } finally {
     await browser?.close();
@@ -296,6 +296,7 @@ async function submit(world, row, job, mode) {
   const action = page.captcha ? 'handoff' : 'submit';
   assert.equal((await run(world, 'dispatch', { ...common, action, page })).act, action);
   world.clicks.set(job.key, (world.clicks.get(job.key) ?? 0) + 1);
+  if (action === 'handoff') world.handoffs.push(job.key);
   // Handed over, the person solves it and presses Submit if that did not send.
   if (job.solveSends) assert.equal(await world.browser.click('#solve'), '');
   else {
@@ -367,7 +368,7 @@ async function handle(world, handed, mode) {
   }
   const result = await prepare(world, row, job);
   if (result.status !== 'prepared') return undefined;
-  if (mode === 'away' && await has(world, '.g-recaptcha')) return park('captcha', 'A CAPTCHA needs you');
+  if (mode === 'away' && (await readForm(world, job)).captcha) return park('captcha', 'A CAPTCHA needs you');
   return submit(world, row, job, mode);
 }
 
@@ -467,6 +468,7 @@ async function rehearsal(world) {
     awayOrder: awayOrder.map((j) => j.key),
     afterAway, end: states(world), awayClicks, clicks: world.clicks,
     posts: world.sites.state.posts,
+    handoffs: world.handoffs,
     questions: asked.map((q) => ({ question: q.question, jobs: q.jobIds.length })),
     screens: { away: away.screen, status: statusScreen, final: final.screen },
     prompts: world.prompts,

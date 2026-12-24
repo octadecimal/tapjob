@@ -457,8 +457,11 @@ Rules:
 - Approve a batch only with the steps in `scripts/apply.mjs`: show the list
   `offer` returns, `approve` covers no more than it, and prepare nothing until
   `ready` answers `true`.
-- While a form reading shows a CAPTCHA, submission grants only `handoff`.
-  Nobody solves it before the claim, so Away leaves it for the person.
+- The worker submits forms with no CAPTCHA or only an invisible or badge one.
+  A challenge after that click belongs to the same claim.
+- A visible challenge, or one `inspect.js` cannot classify, gets only
+  `handoff`: nobody solves it before the claim, the person sends that form,
+  and Away leaves it.
 - Take each job from `next`. Away never returns to a parked job.
 - Release a preparation guard before the person touches the page.
 - A posting on `127.0.0.1` counts as the employer's page only when

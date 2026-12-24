@@ -242,3 +242,34 @@ test('7: a page cannot stand in for the inspector', { skip }, async () => {
   await fresh("void Object.defineProperty(window, 'tapjobForm', { value: { guard() {} } })");
   await assert.rejects(evaluate(inspector), /tapjobForm/);
 });
+
+// Markup the challenge services put on a form, without their scripts.
+const BADGE = '<div class="grecaptcha-badge" style="width:256px;height:60px"><div class="grecaptcha-logo"><iframe src="/recaptcha/api2/anchor?k=k&size=invisible"></iframe></div><div class="grecaptcha-error"></div><textarea class="g-recaptcha-response" style="display:none"></textarea></div>';
+const frame = (src, style = '') => `<div style="${style}"><div><iframe src="${src}" style="width:300px;height:80px"></iframe></div></div>`;
+const HIDDEN = 'visibility:hidden;position:absolute;top:-10000px';
+const PASSIVE = {
+  'a score badge': BADGE + frame('/recaptcha/api2/bframe?k=k', HIDDEN),
+  'an invisible widget': '<div class="g-recaptcha" data-size="invisible" data-sitekey="k"></div>',
+  'a widget bound to the send button': '<button type="submit" class="g-recaptcha" data-sitekey="k" data-callback="send">Send</button>',
+  'an invisible hCaptcha': '<div class="h-captcha" data-size="invisible" data-sitekey="k">' + frame('/hcaptcha.html#frame=checkbox-invisible&size=invisible') + '</div>' + frame('/hcaptcha.html#frame=challenge&id=k', HIDDEN),
+};
+const CHALLENGE = {
+  'a checkbox not drawn yet': '<div class="g-recaptcha" data-sitekey="k"></div>',
+  'a checkbox frame': frame('/recaptcha/api2/anchor?k=k&size=normal'),
+  'an open picture challenge': BADGE + frame('/recaptcha/api2/bframe?k=k'),
+  'an hCaptcha box': '<div class="h-captcha" data-sitekey="k"></div>',
+  'a Turnstile box': '<div class="cf-turnstile" data-sitekey="k"></div>',
+  'an unknown challenge': '<div class="captcha-box">Type the letters</div>',
+  'a hidden unknown one': '<div class="captcha-box" style="display:none">Type the letters</div>',
+  'a badge beside a checkbox': BADGE + '<div class="g-recaptcha" data-sitekey="k"></div>',
+};
+
+test('only a challenge the person must solve, or one it cannot tell apart, is reported', { skip }, async () => {
+  await open('standard');
+  const read = async (markup) => {
+    await evaluate(`document.querySelector('#samples')?.remove(); document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(`<div id="samples">${markup}</div>`)})`);
+    return (await evaluate('tapjobForm.inspect()')).captcha;
+  };
+  for (const [name, markup] of Object.entries(PASSIVE)) assert.equal(await read(markup), false, name);
+  for (const [name, markup] of Object.entries(CHALLENGE)) assert.equal(await read(markup), true, name);
+});

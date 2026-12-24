@@ -82,8 +82,9 @@ Do not wait for them. Save every gap you can reach, then close that tab.
 
 - A new account: park it as `registration` before creating anything.
 - A sign-in or terms: park it. Do not attempt them.
-- A CAPTCHA: do not attempt it. A form with one is prepared as usual, then
-  `park` it as `captcha` once `prepared`, without `begin`.
+- A CAPTCHA: do not attempt it. A form whose reading shows `captcha` is
+  prepared as usual, then `park` it as `captcha` once `prepared`, without
+  `begin`. An invisible or badge one reads `false`: submit as usual.
 - A challenge that appears **after** Submit: that attempt is uncertain. `finish`
   with `unknown`. Never treat it as an ordinary CAPTCHA.
 
@@ -104,7 +105,8 @@ before they touch the page, or the guard swallows their click, and
 - **New account:** fill what preparation allows. They type passwords, solve
   challenges and read and accept the account terms. Standard application
   consent never covers account terms.
-- **CAPTCHA on a form:** solving it may send the form, so nobody touches it
+- **CAPTCHA on a form** (the reading shows `captcha`: a challenge they can see,
+  or one `inspect.js` cannot tell apart): solving it may send the form, so nobody touches it
   before the claim. Pass `captcha` as `inspect.js` read it. Once prepared, call
   them; when they are there, `begin`, `record`, save, `tapjobForm.release()`,
   then `dispatch` with `"action": "handoff"`. They solve it and, if that did not
@@ -113,8 +115,8 @@ before they touch the page, or the guard swallows their click, and
   solve it, then you read the form.
 - **A box only they may decide:** they tick it or not. Mark it `byPerson: true`
   when they did.
-- **Challenge after Submit:** only while this run's claim is still open, help
-  them finish it. Never press Submit again, and ask them not to.
+- **Challenge after Submit**, including one an invisible CAPTCHA raises: only
+  while this run's claim is still open, help them finish it. Never press Submit again, and ask them not to.
 
 Use the harness's question prompt, or chat if there is none. Run `heartbeat` at
 least every ten minutes. After about ten minutes without an answer, `park` what

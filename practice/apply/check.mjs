@@ -23,9 +23,14 @@ for (const job of result.jobs) {
   if (!job.posts) continue;
   // The exact payload: nothing missing, nothing extra, marketing unticked.
   const extra = Object.fromEntries(job.fields.filter((f) => values[f] !== undefined).map((f) => [f, values[f]]));
-  assert.deepEqual({ ...posts[0] }, { name: PERSON.name, email: PERSON.mailbox, resume, ...extra }, `${job.key} payload`);
+  // The invisible challenge's own field, left empty without its script.
+  const { 'g-recaptcha-response': token = '', ...sent } = posts[0];
+  assert.equal(token, '', job.key);
+  assert.deepEqual(sent, { name: PERSON.name, email: PERSON.mailbox, resume, ...extra }, `${job.key} payload`);
 }
 assert.ok(result.jobs.length >= 12);
+// Submit is the person's only where they have a challenge to solve.
+assert.deepEqual(result.handoffs.toSorted(), ['captcha', 'solveSends']);
 assert.equal(result.awayOrder.filter((key) => key === 'trimmed' || key === 'unticked').length, 0, 'an opted-out job was handed out');
 // One shared question, asked once, released both forms and the challenge.
 assert.equal(result.questions.filter((q) => q.question === 'Phone').length, 1);
