@@ -11,6 +11,8 @@ import { parseArgs } from 'node:util';
 const COMPAT = 'install/schema-compat.json';
 const INSTALLER = 'install/tapjob-install.mjs';
 const OWNER_SKILLS = ['tapjob-keys'];
+// Windows ignores case in names, so these are matched without it.
+const isOwnerSkill = (name) => OWNER_SKILLS.includes(name.toLowerCase());
 
 const fail = (message) => {
   throw new Error(message);
@@ -79,7 +81,7 @@ const readJson = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(fil
 function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(`${file}.tmp`, `${JSON.stringify(value, null, 2)}\n`);
-  fs.renameSync(`${file}.tmp`, file);
+  renameWhenFree(`${file}.tmp`, file);
 }
 
 function checkSchema(clone, revision, { sheetSchema, noSheet }) {
@@ -107,7 +109,7 @@ function memberSet(clone, revision = 'HEAD') {
   }
   const skipped = [];
   for (const [folder, files] of folders) {
-    if (OWNER_SKILLS.includes(folder)) fail(`${folder} is an owner skill and cannot be in skills/.`);
+    if (isOwnerSkill(folder)) fail(`${folder} is an owner skill and cannot be in skills/.`);
     if (folder !== 'shared' && !files.includes('SKILL.md')) {
       folders.delete(folder);
       skipped.push(folder);
@@ -142,14 +144,16 @@ const linksTo = (entry, target) => {
   }
 };
 
+// Compares what the link says: a skill removed upstream leaves a dangling link that is still ours.
+const pointsAt = (entry, target) =>
+  path.relative(path.resolve(path.dirname(entry), fs.readlinkSync(entry)), target) === '';
+
 // True only for an entry this installer made and nobody has changed since.
 function managed(at, name, manifest) {
   const entry = path.join(at.skills, name);
   const stat = lstat(entry);
   const recorded = manifest?.entries[name];
-  if (stat.isSymbolicLink()) {
-    return manifest?.mode === 'link' ? recorded !== undefined : linksTo(entry, path.join(at.clone, 'skills', name));
-  }
+  if (stat.isSymbolicLink()) return pointsAt(entry, path.join(at.clone, 'skills', name));
   return manifest?.mode === 'copy' && recorded !== undefined && stat.isDirectory() && digest(entry) === recorded;
 }
 
@@ -166,6 +170,20 @@ function emptyFolder(folder) {
   fs.rmdirSync(folder);
 }
 
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// Windows can refuse a rename for a moment while a scanner holds a new file.
+function renameWhenFree(from, to, rename = fs.renameSync) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return rename(from, to);
+    } catch (error) {
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt === 10) throw error;
+      pause(20 * attempt);
+    }
+  }
+}
+
 // Finishes or undoes a switch. The manifest write is the point of no return.
 function recover(at) {
   const journal = readJson(at.journal);
@@ -173,7 +191,7 @@ function recover(at) {
     for (const name of journal.added) remove(path.join(at.skills, name));
     for (const name of fs.existsSync(at.previous) ? fs.readdirSync(at.previous) : []) {
       remove(path.join(at.skills, name));
-      fs.renameSync(path.join(at.previous, name), path.join(at.skills, name));
+      renameWhenFree(path.join(at.previous, name), path.join(at.skills, name));
     }
   }
   fs.rmSync(at.journal, { force: true });
@@ -207,7 +225,7 @@ function stage(at, folders, forceCopy, link) {
 const junction = (target, at) => fs.symlinkSync(target, at, 'junction');
 
 // Replaces the installed set as a whole, or leaves the earlier one in place.
-function switchSet(at, origin, { copy = false, link = junction, rename = fs.renameSync }) {
+function switchSet(at, origin, { copy = false, link = junction, rename, sheetSchema }) {
   recover(at);
   const manifest = readJson(at.manifest);
   const { folders, skipped } = memberSet(at.clone);
@@ -224,6 +242,7 @@ function switchSet(at, origin, { copy = false, link = junction, rename = fs.rena
     revision: git(at.clone, 'rev-parse', 'HEAD'),
     origin,
     mode,
+    sheetSchema: sheetSchema === undefined ? manifest?.sheetSchema : Number(sheetSchema),
     entries: Object.fromEntries(
       [...folders.keys()].map((name) => [name, mode === 'copy' ? digest(path.join(at.staging, name)) : true]),
     ),
@@ -232,13 +251,25 @@ function switchSet(at, origin, { copy = false, link = junction, rename = fs.rena
   fs.mkdirSync(at.previous, { recursive: true });
   writeJson(at.journal, { id: next.switchId, added: [...folders.keys()].filter((name) => !present.includes(name)) });
   try {
-    for (const name of present) rename(path.join(at.skills, name), path.join(at.previous, name));
-    for (const name of folders.keys()) rename(path.join(at.staging, name), path.join(at.skills, name));
+    for (const name of present) renameWhenFree(path.join(at.skills, name), path.join(at.previous, name), rename);
+    for (const name of folders.keys()) renameWhenFree(path.join(at.staging, name), path.join(at.skills, name), rename);
     writeJson(at.manifest, next);
   } finally {
     recover(at);
   }
   return { revision: next.revision, mode, skills: [...folders.keys()].filter((name) => name !== 'shared'), skipped };
+}
+
+function refuseOwnerSkills(at) {
+  const found = fs.existsSync(at.skills) ? fs.readdirSync(at.skills).find(isOwnerSkill) : undefined;
+  if (found) fail(`Remove the owner skill ${found} from this member project.`);
+}
+
+// Once a project has stated a Sheet schema, a later run cannot skip the check.
+function requireStatedSchema(at, { noSheet }) {
+  if (noSheet && readJson(at.manifest)?.sheetSchema !== undefined) {
+    fail('This project has a Sheet. State its schema with --sheet-schema.');
+  }
 }
 
 function check(at) {
@@ -255,9 +286,7 @@ function check(at) {
         : lstat(entry)?.isDirectory() && digest(entry) === manifest.entries[name];
     if (!good) fail(`The installed ${name} does not match revision ${head}.`);
   }
-  for (const name of OWNER_SKILLS) {
-    if (lstat(path.join(at.skills, name))) fail(`Remove the owner skill ${name} from this member project.`);
-  }
+  refuseOwnerSkills(at);
   return manifest;
 }
 
@@ -272,6 +301,8 @@ export function install(options) {
   requireClean(at.clone);
   if (fs.existsSync(at.manifest) && !options.idle) fail('Tapjob is already installed. Stop its runs, then pass --idle.');
   const origin = requireOrigin(at.clone, options.origin);
+  refuseOwnerSkills(at);
+  requireStatedSchema(at, options);
   checkSchema(at.clone, 'HEAD', options);
   const result = switchSet(at, origin, options);
   check(at);
@@ -294,6 +325,7 @@ function move(options, pick) {
   requireClean(at.clone);
   const { revision: previous, origin } = check(at);
   requireOrigin(at.clone, origin);
+  requireStatedSchema(at, options);
   const target = pick(at.clone, previous);
   if (!succeeds(at.clone, 'cat-file', '-e', `${target.revision}:${INSTALLER}`)) {
     fail('That revision has no installer, so it could not be updated again. Nothing changed.');
@@ -317,8 +349,18 @@ function move(options, pick) {
   }
 }
 
+function requireOriginUpstream(clone) {
+  const branch = git(clone, 'rev-parse', '--abbrev-ref', 'HEAD');
+  const tracks =
+    succeeds(clone, 'config', '--get', `branch.${branch}.remote`) &&
+    git(clone, 'config', '--get', `branch.${branch}.remote`) === 'origin' &&
+    git(clone, 'rev-parse', '--symbolic-full-name', '@{upstream}').startsWith('refs/remotes/origin/');
+  if (!tracks) fail('The checked out branch does not track origin. Nothing changed.');
+}
+
 export function update(options) {
   return move(options, (clone, previous) => {
+    requireOriginUpstream(clone);
     git(clone, 'fetch', '--tags', 'origin');
     const revision = git(clone, 'rev-parse', '@{upstream}');
     if (!succeeds(clone, 'merge-base', '--is-ancestor', previous, revision)) {

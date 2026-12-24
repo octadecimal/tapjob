@@ -280,3 +280,77 @@ test('the command line installs and reports failures without a stack trace', () 
     (error) => /idle/.test(error.stderr) && !/\n\s+at /.test(error.stderr),
   );
 });
+
+test('a link the person pointed somewhere else is left alone', () => {
+  const f = fixture();
+  install(f.options);
+  const entry = path.join(skillsDir(f.data), 'tapjob-find');
+  const elsewhere = path.join(f.base, 'elsewhere');
+  write(elsewhere, { 'SKILL.md': 'mine' });
+  fs.unlinkSync(entry);
+  fs.symlinkSync(elsewhere, entry, 'junction');
+  assert.throws(() => install({ ...f.options, idle: true }), /tapjob-find/);
+  assert.equal(read(f.data, 'tapjob-find/SKILL.md'), 'mine');
+});
+
+test('a skill removed upstream is unlinked even though its target is gone', () => {
+  const f = fixture();
+  install(f.options);
+  git(f.source, 'rm', '-qr', 'skills/tapjob-find');
+  commit(f.source, {});
+  update({ clone: f.clone, data: f.data, sheetSchema: 1, idle: true });
+  assert.deepEqual(fs.readdirSync(skillsDir(f.data)).sort(), ['shared', 'tapjob-status']);
+});
+
+test('update follows only a branch that tracks origin', () => {
+  const f = fixture();
+  install(f.options);
+  const other = path.join(f.base, 'other.git');
+  execFileSync('git', ['clone', '-q', '--bare', f.remote, other], { stdio: 'ignore' });
+  git(f.source, 'remote', 'add', 'other', other);
+  write(f.source, { 'skills/shared/output.md': 'from another remote\n' });
+  git(f.source, 'commit', '-qam', 'elsewhere');
+  git(f.source, 'push', '-q', 'other', 'main');
+  git(f.clone, 'remote', 'add', 'other', other);
+  git(f.clone, 'fetch', '-q', 'other');
+  git(f.clone, 'branch', '--set-upstream-to=other/main');
+  assert.throws(() => update({ clone: f.clone, data: f.data, sheetSchema: 1, idle: true }), /track origin/);
+  assert.equal(git(f.clone, 'rev-parse', 'HEAD'), f.first);
+  assert.equal(read(f.data, 'shared/output.md'), 'shared v1\n');
+});
+
+test('an owner skill in skills/ under any letter case is refused before anything is written', () => {
+  const f = fixture();
+  commit(f.source, { 'skills/tapjob-Keys/SKILL.md': skill('tapjob-keys') });
+  git(f.clone, 'pull', '-q', '--ff-only');
+  assert.throws(() => install(f.options), /owner skill/);
+  assert.equal(fs.existsSync(path.join(f.data, '.agents')), false);
+  assert.equal(fs.existsSync(path.join(f.data, '.tapjob')), false);
+});
+
+test('an owner skill already in the member project stops install before it writes', () => {
+  const f = fixture();
+  write(f.data, { '.agents/skills/Tapjob-Keys/SKILL.md': 'registered by mistake' });
+  assert.throws(() => install(f.options), /owner skill/);
+  assert.deepEqual(fs.readdirSync(skillsDir(f.data)), ['Tapjob-Keys']);
+  assert.equal(fs.existsSync(path.join(f.data, '.tapjob')), false);
+});
+
+test('a project that has stated a Sheet schema cannot be refreshed as having no Sheet', () => {
+  const f = fixture();
+  const { sheetSchema, ...noSchema } = f.options;
+  install(f.options);
+  assert.throws(() => install({ ...noSchema, noSheet: true, idle: true }), /has a Sheet/);
+  assert.throws(() => update({ ...noSchema, noSheet: true, idle: true }), /has a Sheet/);
+});
+
+test('a folder that Windows holds for a moment is retried', () => {
+  const f = fixture();
+  let held = 2;
+  const rename = (from, to) => {
+    if (held-- > 0) throw Object.assign(new Error('fixture: held by a scanner'), { code: 'EPERM' });
+    fs.renameSync(from, to);
+  };
+  assert.equal(install({ ...f.options, link: noLinks, rename }).revision, f.first);
+  assert.deepEqual(discovered(f.data), ['tapjob-find', 'tapjob-status']);
+});

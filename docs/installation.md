@@ -97,7 +97,17 @@ node C:\Users\<owner>\tapjob-code\install\tapjob-install.mjs install --data C:\U
 ```
 
 After the installing account updates or rolls back, refresh each other
-project while it is idle with the same command plus `--idle`.
+project while it is idle. State that member's own schema, read from the
+`schemaVersion` in their Sheet's Profile tab. Do not reuse `--no-sheet` from the
+first install: it skips the compatibility check.
+
+```powershell
+node C:\Users\<owner>\tapjob-code\install\tapjob-install.mjs install --data C:\Users\<member>\Tapjob --origin git@github.com:octadecimal/tapjob.git --sheet-schema <n> --copy --idle
+```
+
+Use `--no-sheet` instead of `--sheet-schema <n>` only while that member has no
+Sheet. Once a project has stated a schema, the installer refuses `--no-sheet`
+for it.
 
 ## Check
 
@@ -117,7 +127,7 @@ installer cannot see running threads.
 node C:\Users\<account>\tapjob-code\install\tapjob-install.mjs update --data C:\Users\<account>\Tapjob --sheet-schema <n> --idle
 ```
 
-The update checks the origin and a clean checkout, refuses a revision that does
+The update checks the origin, that the branch tracks it, and a clean checkout, refuses a revision that does
 not support the Sheet's schema, fast-forwards and switches the skills as one
 set. If a step fails after the checkout moved, it restores the previous commit
 and skills and says so. Start a new thread afterward.
