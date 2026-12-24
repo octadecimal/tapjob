@@ -45,7 +45,8 @@ The data project is a private folder that is not a Git checkout. It holds only:
   copy it to another.
 - `.tapjob/setup.json`: the IDs of a setup that has not bound a Sheet yet.
 - `proof/<applicationId>/`: `claim/`, `pending-attempt.json`, `letter.txt`,
-  `letter.pdf`, `confirmation.txt`, as each applies.
+  `letter.pdf`, `manifest.json`, `email.json`, `confirmation.txt`, as each
+  applies.
 
 The per-Sheet lock lives in the user's profile under `.tapjob/locks/`, so every
 project folder on the machine shares it. A missing file or folder never erases

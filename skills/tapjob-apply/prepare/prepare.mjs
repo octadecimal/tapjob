@@ -52,6 +52,9 @@ const secure = (url) => {
   }
 };
 
+// A page's address, keeping the route when the site puts it after the "#".
+const page = (url) => `${canonicalUrl(url)}${/#[!/].*$/.exec(url)?.[0] ?? ''}`;
+
 // One application's working state: what blocks it and what it relies on.
 function context(input, row, job) {
   const blockers = new Set(row.blockers.filter((b) => b === 'siteBlock' || b === 'mailLimit'));
@@ -237,13 +240,15 @@ function checkbox(state, f, label) {
     }
   } else {
     const found = lookup(state, meaning, []);
-    if (found.status === 'answered') {
-      want = found.answer.value === 'true';
-      state.used.add(found.answer.answerId);
-    } else if (f.required) {
-      ask(state, meaning, label, []);
-      return null;
+    const said = found.status === 'answered' ? norm(found.answer.value) : '';
+    want = said === 'true' || said === 'yes';
+    if (want) state.used.add(found.answer.answerId);
+    if (f.required && !want) {
+      if (found.status === 'answered') state.block('question', `Your saved answer does not tick this required box: ${oneLine(label, 120)}`);
+      else ask(state, meaning, label, []);
+      return f.checked ? uncheck(state, f, label) : null;
     }
+    if (said === 'false' || said === 'no') state.used.add(found.answer.answerId);
   }
   if (Boolean(f.checked) !== want) act(state, f, label, { op: want ? 'check' : 'uncheck' });
   return String(want);
@@ -272,7 +277,9 @@ function checkLetter(state, text) {
   if (/\[[^\]\n]*\]|\{\{|<[^>\n]*>/.test(text)) problems.push('The letter still has a placeholder.');
   const { mailbox } = state.input.store.profile;
   if ((text.match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g) ?? []).some((a) => a !== mailbox)) problems.push('The letter holds another email address.');
-  const links = (text.match(/(https?:\/\/|www\.)[^\s"'<>()]+/gi) ?? []).map((u) => u.replace(/[.,;:!?]+$/, ''));
+  // Addresses with a scheme or "www.", and bare ones with a path.
+  const found = text.match(/(https?:\/\/|www\.)[^\s"'<>()]+|\b[\w-]+(\.[\w-]+)*\.[a-z]{2,}\/[^\s"'<>()]*/gi) ?? [];
+  const links = found.map((u) => u.replace(/[.,;:!?]+$/, ''));
   const approved = LINKS.map((meaning) => supported(state, meaning, meaning, [])).filter((a) => a && !a.conflict);
   for (const link of links) {
     const answer = approved.find((a) => a.value === link);
@@ -327,8 +334,10 @@ const refused = (reason) => result('refused', { reasons: [reason] });
 function parked(state) {
   const { row, input } = state;
   const answerIds = [...new Set([...row.answerIds, ...state.used, ...state.blocking])];
+  // Nothing more is entered once the form sends itself or will not settle.
+  const stop = input.form?.guardTripped || input.round > MAX_ROUNDS;
   return result('parked', {
-    actions: state.actions, save: { answers: state.created }, reasons: state.reasons, report: state.report,
+    actions: stop ? [] : state.actions, save: { answers: state.created }, reasons: state.reasons, report: state.report,
     changes: {
       state: 'parked', blockers: BLOCKERS.filter((b) => state.blockers.has(b)), answerIds,
       nextAction: oneLine(state.reasons.join('. '), 500), updatedAt: input.now,
@@ -371,6 +380,11 @@ function webForm(state, destination) {
   if (form.guardTripped) state.block('capability', 'The form tried to send itself');
   if (form.allSectionsChecked !== true) state.block('capability', 'Not every section of the form could be checked');
 
+  if (new Set(form.fields.map((f) => f.key)).size !== form.fields.length) {
+    state.block('capability', 'Two fields on the form cannot be told apart');
+    return parked(state);
+  }
+
   const values = [];
   const names = new Map();
   const letterFields = [];
@@ -381,9 +395,13 @@ function webForm(state, destination) {
       if (f.required || holds(f)) state.block('capability', `A section that could not be checked holds "${oneLine(label, 80)}"`);
       continue;
     }
-    if (f.type === 'password' || SENSITIVE.test(label) || PERSON_ONLY.test(label)) {
+    // A choice or a tick holds no secret, so it is checked like any other.
+    const typed = !['checkbox', 'radio', 'select', 'file'].includes(f.type);
+    if (f.type === 'password' || (typed && (SENSITIVE.test(label) || PERSON_ONLY.test(label)))) {
       // The person enters these in the browser. Nothing is read or saved.
-      if (f.required && !holds(f)) {
+      if (f.type !== 'password' && holds(f) && f.byPerson !== true) {
+        state.block('capability', `Check the value already filled in yourself: ${oneLine(label, 80)}`);
+      } else if (f.required && !holds(f)) {
         const blocker = f.type !== 'password' ? 'capability' : form.registration ? 'registration' : 'signIn';
         state.block(blocker, `Enter this yourself: ${oneLine(label, 80)}`);
       }
@@ -545,8 +563,9 @@ export function prepare(input) {
   let destination;
   if (channel === 'web') {
     const url = input.form?.url ?? '';
-    const known = row.destination ? [row.destination] : [job.url, ...job.aliases, input.posting.applyUrl ?? ''];
-    if (!secure(url) || !known.filter(Boolean).map(canonicalUrl).includes(canonicalUrl(url))) {
+    // Board aliases are not destinations.
+    const known = row.destination ? [row.destination] : [job.url, input.posting.applyUrl ?? ''];
+    if (!secure(url) || !known.filter(Boolean).map(page).includes(page(url))) {
       return park('capability', 'The form is not at the approved destination');
     }
     destination = row.destination || url;
@@ -571,4 +590,17 @@ export function prepare(input) {
     return parked(state);
   }
   return channel === 'web' ? webForm(state, destination) : emailApplication(state, destination);
+}
+
+// Unanswered questions, once each, with every job waiting on them.
+export function groupQuestions(store) {
+  return store.answers.filter((a) => a.value === '').flatMap((answer) => {
+    const waiting = store.applications.filter((r) => r.state === 'parked' && r.answerIds.includes(answer.answerId));
+    const jobs = [...new Set(waiting.map((r) => r.jobId))].map((id) => store.jobs.find((j) => j.jobId === id));
+    if (!jobs.length) return [];
+    return [{
+      answerId: answer.answerId, question: answer.question, choices: answer.choices,
+      employers: [...new Set(jobs.map((j) => j.employer))], jobIds: jobs.map((j) => j.jobId),
+    }];
+  });
 }

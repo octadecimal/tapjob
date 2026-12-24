@@ -422,3 +422,54 @@ test('without a letter permission an email carries the résumé only', () => {
   assert.deepEqual(result.email.attachments, ['resume.pdf']);
   assert.match(result.report.join(), /left out/i);
 });
+
+test('a parked form stops being filled once it keeps changing or sends itself', () => {
+  const fields = [field('name', 'fullName'), field('why', 'question.why')];
+  assert.equal(prepare(input(fields, { round: 1 })).actions.length, 1);
+  const late = prepare(input(fields, { round: 4 }));
+  assert.deepEqual([late.status, late.actions], ['parked', []]);
+  const tripped = prepare(input(fields, { form: { guardTripped: 1 } }));
+  assert.deepEqual([tripped.status, tripped.actions], ['parked', []]);
+});
+
+test('a checkbox follows the saved answer, and a required one is never left unticked', () => {
+  const auth = box('auth', 'workAuthorization', { label: 'I am authorized to work here' });
+  const yes = run([auth], { change: (r) => r.Answers.push(answer(35, 'workAuthorization', 'Yes')) });
+  assert.deepEqual([yes.status, isChecked(yes, 'auth')], ['prepared', true]);
+  for (const said of ['No', 'It depends', LEAVE_BLANK]) {
+    const result = run([auth], { change: (r) => r.Answers.push(answer(35, 'workAuthorization', said)) });
+    assert.deepEqual([result.status, isChecked(result, 'auth')], ['parked', false], said);
+  }
+});
+
+test('sensitive wording never shields a ticked box, and a filled private value is not passed along', () => {
+  const ticked = run([box('card', undefined, { label: 'Save my credit card for later', required: false, checked: true })]);
+  assert.deepEqual([ticked.status, isChecked(ticked, 'card')], ['prepared', false]);
+  const filled = run([field('id', undefined, { label: 'Passport number', required: false, value: 'X123' })]);
+  assert.equal(filled.status, 'parked');
+  assert.ok(!JSON.stringify([filled.changes, filled.saved]).includes('X123'));
+  const byPerson = run([field('id', undefined, { label: 'Passport number', value: 'X123', byPerson: true })]);
+  assert.equal(byPerson.status, 'prepared', byPerson.reasons?.join());
+  assert.deepEqual(byPerson.manifest.fields, []);
+});
+
+test('a job board alias or another route in the same page is not the destination', () => {
+  const change = (r) => {
+    Object.assign(rowH(r), { destination: '' });
+    r.Jobs.find((j) => j.jobId === ids.job.H).aliases = ['https://board.example.test/view/H'];
+  };
+  assert.equal(prepare(input([], { change, form: { url: 'https://board.example.test/view/H' } })).status, 'parked');
+  const routed = { change: (r) => { rowH(r).destination = `${URL_H}#/apply/H`; } };
+  assert.equal(prepare(input([], { ...routed, form: { url: `${URL_H}#/apply/other` } })).status, 'parked');
+  assert.equal(run([], { ...routed, form: { url: `${URL_H}#/apply/H` } }).status, 'prepared');
+});
+
+test('two fields with one key cannot be acted on', () => {
+  const result = run([field('name', 'fullName'), field('name', 'email')]);
+  assert.deepEqual([result.status, result.trace], ['parked', []]);
+});
+
+test('a link without a scheme is held to the same approval', () => {
+  const bad = prepare(input([file('letter', 'coverLetter')], { files: { resume, letter: letter('My work is at evil.test/portfolio today.') } }));
+  assert.equal(bad.status, 'letter');
+});
