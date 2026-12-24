@@ -469,6 +469,51 @@ Rules:
 - Verification mail needs exactly one From address at the job's site and the
   page on the job's origin. A message with a code never opens a link.
 
+### Slice 11: Submission dead ends
+
+- **Status:** proposed
+- **Depends on:** Slice 6, Slice 7
+
+Found while building [#29](https://github.com/octadecimal/tapjob/pull/29) and [#30](https://github.com/octadecimal/tapjob/pull/30). Each case refuses safely but
+leaves the person no way forward.
+
+- A web form that shows no résumé upload is refused at submission, because
+  every manifest lists the résumé. Record during preparation whether the form
+  took it.
+- Two attempts that both went out for one job block all applying. Let the
+  person record that they accept it.
+- After the writer moves to another machine, an attempt that failed on the old
+  one cannot be retried, because a missing record never permits a retry.
+  Decide whether that stays or how its proof moves.
+
+### Slice 12: List trimming gaps
+
+- **Status:** proposed
+- **Depends on:** Slice 4
+
+Found while building [#28](https://github.com/octadecimal/tapjob/pull/28). A job removed while waiting on an eligibility
+answer cannot be added back through the skill. Eligibility answers update the
+job but are not saved to Answers, so another posting asks again.
+
+### Slice 13: Agent rehearsal of the installed skills
+
+- **Status:** proposed
+- **Depends on:** Slice 7
+
+Gap reported by [#30](https://github.com/octadecimal/tapjob/pull/30): a script performed the skill steps, and no agent has
+followed the written instructions. The same applies to the setup, find and
+preparation skills. Rehearse them with a fresh agent, on synthetic data, with
+live connectors disabled. Stop if that isolation cannot be enforced.
+
+### Slice 14: Local lock release without identifiers
+
+- **Status:** proposed
+- **Depends on:** Slice 1
+
+Found while building [#29](https://github.com/octadecimal/tapjob/pull/29): `releaseLocalLock` called without identifiers
+could delete a lock folder that has no owner file. Current callers always pass
+both. Refuse the release when either is missing.
+
 ## Trial boundaries
 
 These proposed checks use only approved data and accounts. Each has a
