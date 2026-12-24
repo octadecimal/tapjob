@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Sample form: Example Role</title></head>
+<body>
+<!-- Synthetic practice form. It posts only to the server that serves it. -->
+<h1>Example Role</h1>
+<form method="post" action="/submit" enctype="multipart/form-data">
+  <p><label for="name">Full name</label> <input id="name" name="name" required></p>
+  <p><label for="email">Email</label> <input id="email" name="email" type="email" required></p>
+  <p><label for="phone">Phone</label> <input id="phone" name="phone" type="tel"></p>
+  <p><label for="portfolio">Portfolio link</label> <input id="portfolio" name="portfolio" type="url"></p>
+  <p><label for="pay">Expected base salary, USD per year</label> <input id="pay" name="pay" type="number" required></p>
+  <p><label for="start">When can you start?</label> <input id="start" name="start" required></p>
+  <fieldset>
+    <legend>Do you need sponsorship?</legend>
+    <label><input type="radio" name="sponsorship" value="y" required> Yes</label>
+    <label><input type="radio" name="sponsorship" value="n"> No</label>
+  </fieldset>
+  <p><label for="resume">Résumé</label> <input id="resume" name="resume" type="file" accept=".pdf" required></p>
+  <p><label for="letter">Cover letter (optional)</label> <input id="letter" name="letter" type="file" accept=".pdf,application/pdf"></p>
+  <p><label><input type="checkbox" id="certify" name="certify" required> I certify that my answers are true</label></p>
+  <p><label><input type="checkbox" id="retain" name="retain" checked> Keep my details for future openings</label></p>
+  <p><label><input type="checkbox" id="marketing" name="marketing" checked> Send me marketing email</label></p>
+  <button type="submit">Submit application</button>
+</form>
+</body>
+</html>

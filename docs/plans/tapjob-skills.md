@@ -380,42 +380,27 @@ Rules:
 
 ### Slice 5: Prepare forms, letters and email
 
-- **Status:** in progress
+- **Status:** merged in #26
 - **Depends on:** Slice 1
-- **Merge:** after testing
+- **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/22 (dc982645a92b4aa76021a4f7defeb2c634e1fa50) on Dec 23, 2026.
+Added preparation in `skills/tapjob-apply/prepare/`: it reads one web form or
+drafts one email, allows only filling, ticking, clearing and uploading, records
+every gap, renders a PDF cover letter with headless Edge and writes the shared
+manifest. It was checked on synthetic records and local sample forms only, and
+never submits or sends. [The worker's steps](../../skills/tapjob-apply/prepare/prepare.md)
+list the field meanings and the script's input.
 
-**Outcome** One application can be prepared accurately, or all visible
-gaps recorded, without submitting (D9–D11, D24–D27).
+Rules:
 
-Own `skills/tapjob-apply/prepare/` and sample forms. Use the exact file
-and check every reachable section after uploads and autofill. Remove
-unsupported values. Never guess names, country codes, eligibility,
-demographics or declarations. Use the approved salary figure only for a
-matching required field. Otherwise ask with the posted range. Apply only
-comparable dated consent. Park new obligations, payments or materially
-different terms. Treat optional retention separately.
-
-Record supported facts and short answers with source, scope and own wording.
-Group equivalent missing questions with their choices and employer context.
-Link each job to every blocking answer. Save a truthful tailored letter when
-permitted and accepted, including optional fields. Retain text and render
-a local PDF for upload using headless Edge print-to-PDF on escaped,
-self-contained HTML in an isolated offline profile. Omit browser headers
-and footers. Verify content and file type, record its path and authorized
-reference placements. Park a required unsupported format. Report an
-omitted optional letter. Emit the shared preparation manifest.
-
-For requested email applications prepare the exact advertised recipient,
-subject with applicant name, role and required keywords, body links and
-verified attachments. Keep this preparation local. Only slice 6 may send.
-
-**Verify** Test hostile instructions, automatic submission controls,
-changed files, misleading autofill, unknown and incompatible pay, separate
-consents, revoked permissions, multiple unknowns, unsupported letter
-formats and recipients. Compare uploaded résumé bytes and read back PDF
-text. Assert no final actions.
+- A prepared application leaves `proof/<applicationId>/manifest.json`, and for
+  email `email.json`. Validate the manifest against current records and files
+  before acting on either.
+- Save the `approved` evidence on each batch row before preparing it.
+- Name Answers fields as `tapjob-setup` writes them. Links given at setup stay
+  in Profile `links` and go only where their placements name.
+- Change a form only through the returned actions, and read it again until none
+  are left.
 
 ### Slice 6: Submission, email and receipts
 
