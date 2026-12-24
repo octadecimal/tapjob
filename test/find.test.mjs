@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
-import { employerKey, alertSender, belowFloor, progress } from '../skills/tapjob-find/scripts/leads.mjs';
+import { employerKey, alertSender, belowFloor, progress, employerUrl } from '../skills/tapjob-find/scripts/leads.mjs';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { priorAttempt } from '../skills/shared/lib/history.mjs';
@@ -700,5 +700,19 @@ test('released history holds no one and raises no question', async () => {
     assert.equal(fresh.reason.startsWith('Waiting on history'), !free, label);
     assert.equal(summary.ask.length, free ? 0 : 1, label);
     assert.equal((await m.call('check', { runId: m.runId })).historyQuestion?.ask ?? null, free ? null : 'unsettled', label);
+  }
+});
+
+test('a loopback posting counts only in the offline rehearsal', () => {
+  const before = process.env.TAPJOB_PRACTICE;
+  try {
+    delete process.env.TAPJOB_PRACTICE;
+    assert.equal(employerUrl('http://127.0.0.1:8080/jobs/1'), false);
+    process.env.TAPJOB_PRACTICE = '1';
+    assert.equal(employerUrl('http://127.0.0.1:8080/jobs/1'), true);
+    assert.equal(employerUrl('http://careers.example.test/jobs/1'), false);
+  } finally {
+    if (before === undefined) delete process.env.TAPJOB_PRACTICE;
+    else process.env.TAPJOB_PRACTICE = before;
   }
 });
