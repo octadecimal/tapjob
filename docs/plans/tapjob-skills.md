@@ -355,51 +355,28 @@ Rules:
 
 ### Slice 4: Broad search and list trimming
 
-- **Status:** in progress
+- **Status:** merged in #28
 - **Depends on:** Slice 1
-- **Merge:** after testing
+- **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/22 (dc982645a92b4aa76021a4f7defeb2c634e1fa50) on Dec 23, 2026.
+Added the `tapjob-find` skill in `skills/tapjob-find/`. The skill searches
+public sources and alert mail, verifies each posting on the employer's page and
+ends before applying. Its script applies the history, pay, eligibility, width,
+employer and stopping rules and plans the Sheet writes. It also handles removal
+and add-back by number, checks what landed and builds the Find screen.
 
-**Outcome** “Find jobs” produces a verified, ranked list the person can
-trim without reviewing each row (D12–D14, D34).
+Rules:
 
-Own `skills/tapjob-find/`. Follow `find-sim@1` and the
-[comparison's search rules](../source-skills-comparison.md#2-find).
-
-- Ask width, default wide. Refresh alert mail with sender checks and
-  pagination, the current monthly hiring thread verified by author and
-  date where relevant, official career pages and application systems,
-  specialist, startup and general boards. No signed-in board search.
-- Follow leads to trusted employer destinations. Check open state, duties,
-  location and posted pay there. Hold unverified leads outside the queue.
-  Exclude below-floor comparable pay. Keep unknown pay. Unknown material
-  eligibility blocks submission until answered. Rank by responsibilities.
-- Own the [history intake](#shared-records-and-prior-history). Check
-  historical applications, aliases, normalized employer plus posting
-  ID or canonical URL, prior dismissals and relevant sent mail and receipts.
-  Resolve ambiguous history only as needed. Seeing a job is not applying.
-  Keep the best role per employer by default. Do not turn one removal
-  into an employer-wide filter.
-- Record coverage per pass, including restart points scoped to the same
-  search. Broaden queries each pass. Stop after two consecutive completed
-  passes with no new eligible jobs. Blocked sources never count as empty.
-  If progress is impossible, save the gap and return a partial report.
-  Resume only within the matching scope.
-  Commit alert progress after reporting or safely replay with deduplication.
-- Save fit and reasons for the broad pool. Width sets the initial checkboxes.
-  Show progress per source, a removal table with reasons, counts, a short
-  numbered top list and private Sheet link. Support “find more”, chat
-  removal and unticking. End before applying.
-
-**Verify** Seed duplicate aliases, old receipts, a stale thread, misleading
-remote labels, missing pay, an excluded employer, ambiguous eligibility,
-same-employer alternatives, a blocked pass and an interrupted cursor.
-Test incomplete history, one-time intake, past and parked jobs, a verified
-closure and an employer override that still rejects an exact duplicate.
-Compare exact retained, selected, dismissed and waiting IDs across widths
-and a resumed run. Start another list while jobs are parked, then verify
-the original batch resumes unchanged. Verify no contact, form fill or duplicate rows.
+- Setup writes the Profile `search` settings in the shape in
+  [the records page](../../skills/shared/records.md#search-settings).
+- A job with unknown material eligibility is saved `unverified` and unticked,
+  with a `reason` starting `Waiting on eligibility`. Never prepare or submit it.
+- Find never changes the list, number or selection of a job already listed,
+  removed or attempted, except on the person's request. A verified closure is
+  the one exception: it removes the tick on the unapproved list from a job with
+  no application.
+- Find reuses the one list no batch has approved. After approval it starts a new
+  list.
 
 ### Slice 5: Prepare forms, letters and email
 

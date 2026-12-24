@@ -1,0 +1,94 @@
+// The rules for one lead and for one search. Everything here is pure, and
+// anything missing or unclear is treated as unknown, never as a pass.
+import { isTime } from '../../shared/lib/values.mjs';
+
+const SUFFIXES = ['inc', 'llc', 'ltd', 'limited', 'corp', 'corporation', 'co', 'company', 'gmbh', 'plc'];
+const ALERT_DOMAINS = ['linkedin.com', 'indeed.com'];
+// Boards and aggregators are leads, never the employer's own destination.
+const BOARD_HOSTS = ['linkedin.com', 'indeed.com', 'glassdoor.com', 'ziprecruiter.com', 'monster.com', 'simplyhired.com', 'news.ycombinator.com'];
+const THREAD_AGE = 35 * 24 * 60 * 60 * 1000;
+const PERIODS = ['year', 'month', 'week', 'day', 'hour'];
+export const FITS = ['strong', 'fair', 'stretch'];
+export const WIDTHS = ['everything', 'mustHaves', 'best'];
+export const SOURCE_KINDS = ['alert', 'thread', 'careers', 'board'];
+
+export function employerKey(name) {
+  const words = String(name ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+    .replace(/&/g, ' and ').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (words.length > 1 && words[0] === 'the') words.shift();
+  while (words.length > 1 && SUFFIXES.includes(words.at(-1))) words.pop();
+  if (!words.length) throw new Error('An employer needs a name.');
+  return words.join('-');
+}
+
+const under = (host, domain) => host === domain || host.endsWith(`.${domain}`);
+
+// Exactly one address: a second one, even in the display name, refuses it.
+export function alertSender(from) {
+  const text = String(from ?? '').trim();
+  const address = /[<>]/.test(text) ? /^[^<>@]*<([^<>]*)>$/.exec(text)?.[1] : text;
+  const domain = /^[^\s@<>",;]+@([a-z0-9-]+(?:\.[a-z0-9-]+)+)$/i.exec(address ?? '')?.[1]?.toLowerCase();
+  return Boolean(domain) && ALERT_DOMAINS.some((d) => under(domain, d));
+}
+
+export const webUrl = (url) => (typeof url === 'string' && /^https?:\/\/[^\s]+$/i.test(url) ? url : '');
+
+export function employerUrl(url) {
+  try {
+    const { protocol, hostname } = new URL(webUrl(url));
+    return protocol === 'https:' && !BOARD_HOSTS.some((d) => under(hostname.toLowerCase(), d));
+  } catch {
+    return false;
+  }
+}
+
+export function currentThread(thread, now) {
+  if (thread?.verified !== true || !thread.author || !isTime(thread.postedAt)) return false;
+  const age = Date.parse(now) - Date.parse(thread.postedAt);
+  return age >= 0 && age <= THREAD_AGE;
+}
+
+const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a !== '' && a.toLowerCase() === b.toLowerCase();
+
+// Only comparable pay can rule a job out: same currency and period, and a
+// posted top figure under the floor on the same basis. A posted total also
+// counts against any basis, since base pay is no higher. Unknown pay is kept.
+export function belowFloor(pay, floor) {
+  if (!floor || !Number.isFinite(pay?.max)) return false;
+  return same(pay.currency, floor.currency) && same(pay.period, floor.period)
+    && (same(pay.basis, 'total') || same(pay.basis, floor.basis) || (!pay.basis && !floor.basis)) && pay.max < floor.amount;
+}
+
+const texts = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string' && /[\p{L}\p{N}]/u.test(x));
+
+// The search settings setup wrote to Profile. See ../../shared/records.md.
+export function readCriteria(search) {
+  const { titles, locations, payFloor, skipEmployers } = search ?? {};
+  const floor = payFloor === null || (Number.isFinite(payFloor?.amount) && payFloor.amount > 0
+    && typeof payFloor.currency === 'string' && payFloor.currency !== '' && PERIODS.includes(payFloor.period));
+  if (!texts(titles) || !titles.length || !texts(locations) || !locations.length || !floor || !texts(skipEmployers)) {
+    return { ok: false, reason: 'Your search settings are incomplete. They need titles, locations, a pay floor or none, and employers to skip or none.' };
+  }
+  return { ok: true, criteria: { titles, locations, payFloor, skipEmployers } };
+}
+
+// entries: {pass, source, yield, complete}. A pass counts only when every
+// planned source finished it, so a blocked or unrecorded source is never empty.
+export function progress(entries, sources) {
+  const passes = [...new Set(entries.map((e) => e.pass))].sort((a, b) => a - b).map((pass) => {
+    const rows = sources.map((source) => entries.find((e) => e.pass === pass && e.source === source));
+    return {
+      recorded: rows.every(Boolean),
+      completed: rows.length > 0 && rows.every((r) => r?.complete),
+      found: entries.filter((e) => e.pass === pass).reduce((n, e) => n + e.yield, 0),
+      blocked: sources.filter((_, i) => rows[i] && !rows[i].complete),
+    };
+  });
+  const result = (status) => ({ status, blocked: passes.at(-1)?.blocked ?? [] });
+  const lastTwo = passes.slice(-2);
+  if (lastTwo.length === 2 && lastTwo.every((p) => p.completed && !p.found)) return result('done');
+  const last = passes.at(-1);
+  if (last?.recorded && last.blocked.length === sources.length) return result('partial');
+  if (lastTwo.length === 2 && lastTwo.every((p) => p.recorded && !p.found && p.blocked.length)) return result('partial');
+  return result('continue');
+}
