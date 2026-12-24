@@ -7,7 +7,7 @@ import { checkPermission, scopeApplies } from './answers.mjs';
 import { sha256 } from './digest.mjs';
 
 export const MANIFEST_VERSION = 1;
-const SENSITIVE = /pass(word|code|phrase)|verification (code|link|url)|one[- ]time|\botp\b|\bssn\b|social security|government id|security (question|answer)|cookie|session|token|secret/i;
+export const SENSITIVE = /pass(word|code|phrase)|verification (code|link|url)|one[- ]time|\botp\b|\bssn\b|social security|government id|security (question|answer)|cookie|session|token|secret/i;
 
 const text = (v) => typeof v === 'string' && v !== '';
 const hash = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);

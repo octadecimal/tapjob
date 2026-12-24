@@ -1,0 +1,574 @@
+// Decides what one application form or email may hold. Nothing here submits,
+// sends or clicks: the only actions are set, clear, check, uncheck and upload.
+// See prepare.md.
+import { checkPermission, matchAnswer, LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
+import { digestOf, sha256 } from '../../shared/lib/digest.mjs';
+import { canonicalUrl, historyCovered } from '../../shared/lib/history.mjs';
+import { validateManifest, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
+import { BLOCKERS } from '../../shared/lib/schema.mjs';
+import { checkAccount } from '../../shared/lib/writer.mjs';
+
+const MAX_ROUNDS = 3;
+const OPEN_STATES = ['queued', 'prepared', 'parked'];
+const LINKS = ['portfolioLink', 'linkedinLink', 'githubLink', 'referenceLink'];
+// What a résumé, or a fact the person confirmed in Profile, may fill. Anything
+// else, above all eligibility, pay, dates and demographics, needs an answer.
+const FROM_RESUME = ['fullName', 'firstName', 'lastName', 'phone', 'location', 'portfolioLink', 'linkedinLink', 'githubLink'];
+const FACT_SOURCES = { resume: FROM_RESUME, profile: [...FROM_RESUME, 'preferredName', 'phoneCountry'] };
+const ELIGIBILITY = /^(workAuthorization|sponsorship|citizenship)$/;
+const BY_COUNTRY = /^(workAuthorization|sponsorship|citizenship|relocation|salary|demographic\.|retentionConsent)/;
+const PERSONAL = /^(fullName|firstName|lastName|preferredName|phone|phoneCountry|location|startDate|\w+Link)$/;
+const CONSENTS = ['standardConsent', 'terms', 'payment', 'newObligation', 'otherConsent'];
+// Words that make a box more than a standard declaration, whatever it was called.
+const MORE_THAN_STANDARD = /\b(fees?|pay(ment)?|charges?|purchase|arbitrat\w*|non-?compete|non-?solicit\w*|exclusiv\w*|waive\w*|terms (of (service|use)|and conditions)|create an account|marketing|newsletter|text messages?|sms|retain\w*|talent (pool|community|network)|future (roles|openings|opportunities))\b|[$€£]/i;
+const PERSON_ONLY = /government|national id|passport|driver.?s licen[cs]e|date of birth|bank|credit card/i;
+const DECLINE_OPTION = /decline|prefer not|not to (say|answer|disclose|identify)|do ?n.?t wish|do not wish/i;
+const ADDRESS = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+const KEYWORD = /^[\p{L}\p{N} .,#:()/_-]{1,60}$/u;
+const MIME = { pdf: 'application/pdf', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
+
+const norm = (s) => String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+const oneLine = (s, limit = 300) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
+const slug = (s) => norm(s).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60) || 'unnamed';
+
+function newId(seed) {
+  const h = digestOf(seed);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+const accepts = (accept, path) => {
+  if (!accept) return true;
+  const ext = path.split('.').at(-1).toLowerCase();
+  const allowed = [`.${ext}`, MIME[ext], '*/*', MIME[ext]?.startsWith('application/') ? 'application/*' : null];
+  return accept.toLowerCase().split(',').some((t) => allowed.includes(t.trim()));
+};
+
+const secure = (url) => {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' || (u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname));
+  } catch {
+    return false;
+  }
+};
+
+// One application's working state: what blocks it and what it relies on.
+function context(input, row, job) {
+  const blockers = new Set(row.blockers.filter((b) => b === 'siteBlock' || b === 'mailLimit'));
+  const state = {
+    input, row, job, blockers, reasons: [], report: [], actions: [], used: new Set(), blocking: new Set(),
+    created: [], answers: [...input.store.answers], references: [], permissions: new Map(),
+  };
+  state.block = (blocker, reason) => {
+    blockers.add(blocker);
+    if (!state.reasons.includes(reason)) state.reasons.push(reason);
+  };
+  state.permission = (kind) => {
+    const found = checkPermission(input.store.profile, kind, { now: input.now, jurisdiction: input.jurisdiction, recipient: job.employerKey });
+    if (found.allowed) state.permissions.set(kind, found.version);
+    return found.allowed;
+  };
+  return state;
+}
+
+function need(state, meaning, choices) {
+  return { field: meaning, choices, jurisdiction: state.input.jurisdiction, employerKey: state.job.employerKey, applicationId: state.row.applicationId };
+}
+
+function lookup(state, meaning, choices) {
+  // Eligibility is stored per country, so an answer for "any" does not settle it.
+  const answers = ELIGIBILITY.test(meaning) ? state.answers.filter((a) => a.scope.jurisdiction !== 'any') : state.answers;
+  return matchAnswer(answers, need(state, meaning, choices));
+}
+
+// A new Answers row. The same gap gives the same ID, so jobs share it.
+function save(state, { meaning, question, choices, value, source, ownWording }) {
+  const { jurisdiction, now } = state.input;
+  const byCountry = BY_COUNTRY.test(meaning);
+  const specific = !byCountry && !PERSONAL.test(meaning);
+  const scope = {
+    field: meaning,
+    jurisdiction: byCountry ? jurisdiction : 'any',
+    recipient: specific || meaning === 'retentionConsent' ? [state.job.employerKey] : 'any',
+    reuse: specific || meaning === 'retentionConsent' || meaning.startsWith('salary:unknown') ? 'application' : 'reusable',
+  };
+  if (scope.reuse === 'application') scope.applicationId = state.row.applicationId;
+  const answerId = newId({ scope, choices: choices.map(norm).sort() });
+  const existing = state.answers.find((a) => a.answerId === answerId);
+  if (existing) return existing;
+  const answer = { answerId, question: oneLine(question) || meaning, choices, scope, value, source, ownWording, answeredAt: value === '' ? null : now };
+  state.answers.push(answer);
+  state.created.push(answer);
+  return answer;
+}
+
+function ask(state, meaning, question, choices, note = '') {
+  if (BY_COUNTRY.test(meaning) && !state.input.jurisdiction) {
+    state.block('question', `Confirm which country this job is in: ${oneLine(question, 120)}`);
+    return;
+  }
+  const answer = save(state, { meaning, question: note ? `${question} (${note})` : question, choices, value: '', source: '', ownWording: false });
+  state.blocking.add(answer.answerId);
+  state.block('question', `Answer: ${oneLine(question, 120)}${note ? ` (${note})` : ''}`);
+}
+
+// A supported value for one meaning, or null. It never guesses.
+function supported(state, meaning, question, choices, draft) {
+  const found = lookup(state, meaning, choices);
+  if (found.status === 'answered') return found.answer;
+  if (found.status === 'ambiguous') {
+    state.block('question', `Saved answers disagree: ${oneLine(question, 120)}`);
+    return { conflict: true };
+  }
+  if (found.status === 'waiting') return null;
+  const fact = (state.input.facts ?? []).find((f) => f.meaning === meaning && FACT_SOURCES[f.source]?.includes(meaning)
+    && typeof f.value === 'string' && f.value.trim() && (!choices.length || choices.map(norm).includes(norm(f.value))));
+  if (fact) return save(state, { meaning, question, choices, value: fact.value, source: fact.source, ownWording: false });
+  if (draft && meaning.startsWith('question.') && !choices.length && draft.value?.trim() && draft.support?.length) {
+    return save(state, { meaning, question, choices, value: draft.value, source: `tapjob draft from ${draft.support.join('; ')}`, ownWording: true });
+  }
+  return null;
+}
+
+function postedPay(job) {
+  const range = [job.payMin, job.payMax].filter((n) => n !== null);
+  if (!range.length) return 'posted pay not stated';
+  return oneLine(`posted ${range.join(' to ')} ${job.currency} ${job.period ? `per ${job.period}` : ''}${job.basis ? `, ${job.basis}` : ''}`);
+}
+
+// The value a field should hold: a string, or null to leave the field alone.
+function desired(state, f, label) {
+  const choices = f.options ?? [];
+  let meaning = f.meaning || `question.${slug(label)}`;
+  if (meaning === 'email') return state.input.store.profile.mailbox;
+  let note = '';
+  if (meaning === 'salary') {
+    if (!f.required) return '';
+    const known = f.currency && f.period && f.basis;
+    meaning = known ? `salary:${f.currency}:${f.period}:${f.basis}` : `salary:unknown:${slug(label)}`;
+    note = postedPay(state.job);
+  }
+  const unanswered = () => {
+    if (!f.required) return '';
+    ask(state, meaning, label, choices, note);
+    return null;
+  };
+  const answer = supported(state, meaning, label, choices, state.input.drafts?.[f.key]);
+  if (answer?.conflict) return null;
+  if (!answer) {
+    const found = lookup(state, meaning, choices);
+    if (found.status === 'waiting' && f.required) {
+      state.blocking.add(found.answer.answerId);
+      state.block('question', `Answer: ${oneLine(label, 120)}${note ? ` (${note})` : ''}`);
+      return null;
+    }
+    return unanswered();
+  }
+  let value = answer.value;
+  if (value === LEAVE_BLANK) {
+    if (f.required) {
+      state.block('question', `You chose to leave this blank, but it is required: ${oneLine(label, 120)}`);
+      return null;
+    }
+    value = '';
+  } else if (value === DECLINE) {
+    const options = choices.filter((c) => DECLINE_OPTION.test(c));
+    if (options.length !== 1) {
+      if (!f.required) return '';
+      state.block('question', `You chose to decline, but the form offers no clear way: ${oneLine(label, 120)}`);
+      return null;
+    }
+    [value] = options;
+  } else if (choices.length) {
+    value = choices.find((c) => norm(c) === norm(value)) ?? null;
+    if (value === null) return unanswered();
+  }
+  if (value !== '') {
+    state.used.add(answer.answerId);
+    if (LINKS.includes(answer.scope.field)) state.references.push(`${value} in ${label}`);
+  }
+  return value;
+}
+
+function act(state, f, label, action) {
+  if (f.submitsForm) {
+    state.block('capability', `Changing "${oneLine(label, 80)}" would submit the form`);
+    return;
+  }
+  state.actions.push({ op: action.op, key: f.key, ...action });
+}
+
+const holds = (f) => Boolean(f.value) || f.checked === true || Boolean(f.files?.length) || f.hasValue === true;
+
+// Returns the text the field will hold, for the manifest, or null to omit it.
+function textField(state, f, label, value) {
+  const current = f.value ?? '';
+  if (value === null) return null;
+  if (current === value) return value;
+  if (value === '') {
+    if (f.canClear === false) {
+      state.block('capability', `An unsupported value cannot be removed: ${oneLine(label, 80)}`);
+      return null;
+    }
+    act(state, f, label, { op: 'clear' });
+  } else act(state, f, label, { op: 'set', value });
+  return value;
+}
+
+function checkbox(state, f, label) {
+  const meaning = f.meaning || `question.${slug(label)}`;
+  const risky = MORE_THAN_STANDARD.test(label);
+  let want = false;
+  if (CONSENTS.includes(meaning) || (meaning === 'retentionConsent' && /\b(fee|payment|arbitrat)/i.test(label))) {
+    const blocker = meaning === 'terms' || /terms (of|and)|create an account/i.test(label) ? 'terms' : 'consent';
+    if (meaning === 'standardConsent' && !risky) {
+      if (f.required) {
+        if (!state.permission('standardConsent')) {
+          state.block('consent', `Standard consent is not permitted here: ${oneLine(label, 120)}`);
+          return f.checked ? uncheck(state, f, label) : null;
+        }
+        want = true;
+      }
+    } else if (f.required) {
+      // Only the person may accept this, in the browser.
+      if (f.byPerson === true && f.checked) return 'true';
+      state.block(blocker, `Read and decide this yourself: ${oneLine(label, 120)}`);
+      return null;
+    }
+  } else {
+    const found = lookup(state, meaning, []);
+    if (found.status === 'answered') {
+      want = found.answer.value === 'true';
+      state.used.add(found.answer.answerId);
+    } else if (f.required) {
+      ask(state, meaning, label, []);
+      return null;
+    }
+  }
+  if (Boolean(f.checked) !== want) act(state, f, label, { op: want ? 'check' : 'uncheck' });
+  return String(want);
+}
+
+function uncheck(state, f, label) {
+  act(state, f, label, { op: 'uncheck' });
+  return null;
+}
+
+function upload(state, f, label, file) {
+  const attached = f.files ?? [];
+  if (attached.length === 1 && attached[0].digest === file.digest) return;
+  act(state, f, label, { op: 'upload', path: file.path, digest: file.digest });
+}
+
+function clearFiles(state, f, label) {
+  if (f.files?.length) act(state, f, label, { op: 'clear' });
+}
+
+// The drafted letter, checked: no placeholders, other addresses or references
+// the person has not approved for this employer. Returns problems.
+function checkLetter(state, text) {
+  const problems = [];
+  if (!text.trim()) problems.push('The letter is empty.');
+  if (/\[[^\]\n]*\]|\{\{|<[^>\n]*>/.test(text)) problems.push('The letter still has a placeholder.');
+  const { mailbox } = state.input.store.profile;
+  if ((text.match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g) ?? []).some((a) => a !== mailbox)) problems.push('The letter holds another email address.');
+  const links = (text.match(/(https?:\/\/|www\.)[^\s"'<>()]+/gi) ?? []).map((u) => u.replace(/[.,;:!?]+$/, ''));
+  const approved = LINKS.map((meaning) => supported(state, meaning, meaning, [])).filter((a) => a && !a.conflict);
+  for (const link of links) {
+    const answer = approved.find((a) => a.value === link);
+    if (!answer) problems.push('The letter holds a link that is not an approved reference for this employer.');
+    else {
+      state.used.add(answer.answerId);
+      state.references.push(`${link} in cover letter`);
+    }
+  }
+  return problems;
+}
+
+// 'use' with the letter, 'omit', or 'write' when one is wanted and not drafted.
+function letterFor(state, wanted) {
+  const { files, noLetter } = state.input;
+  const required = wanted.some((w) => w.required);
+  const leftOut = (why) => {
+    if (required) state.block(why.blocker, why.text);
+    else state.report.push(`Cover letter left out: ${why.text}`);
+    return { use: false };
+  };
+  if (!state.permission('coverLetter')) return leftOut({ blocker: 'consent', text: 'writing cover letters is not permitted here.' });
+  if (!files.letter) {
+    state.permissions.delete('coverLetter');
+    if (noLetter) return leftOut({ blocker: 'capability', text: oneLine(noLetter) });
+    return { use: false, write: true };
+  }
+  const problems = checkLetter(state, files.letter.text);
+  return problems.length ? { use: false, write: true, problems } : { use: true, letter: files.letter };
+}
+
+function eligibility(input, row, job, channel, destination) {
+  const { store, posting, files, now, jurisdiction } = input;
+  const permissions = channel === 'email'
+    ? [{ kind: 'emailApplication', version: checkPermission(store.profile, 'emailApplication', { now, jurisdiction, recipient: job.employerKey }).version ?? '0'.repeat(64) }]
+    : [];
+  const sameUrl = canonicalUrl(posting.url) === canonicalUrl(job.url);
+  // The shared validator checks everything that does not depend on the form.
+  const skeleton = {
+    manifestVersion: MANIFEST_VERSION, profileId: store.profile.profileId, batchId: row.batchId, jobId: row.jobId,
+    applicationId: row.applicationId, preparedAt: now, account: store.profile.mailbox, jurisdiction, channel, destination,
+    postingUrl: sameUrl ? job.url : posting.url, postingTitle: posting.title, fields: [], answers: [],
+    attachments: [{ kind: 'resume', path: files.resume.path, digest: files.resume.digest }], permissions,
+  };
+  const applications = store.applications.map((a) => (a === row ? { ...a, state: 'prepared', blockers: [], answerIds: [], channel, destination } : a));
+  return validateManifest(skeleton, { store: { ...store, applications }, now, fileDigests: { [files.resume.path]: files.resume.digest } }).errors;
+}
+
+const result = (status, extra = {}) => ({ status, actions: [], save: { answers: [] }, reasons: [], report: [], ...extra });
+const refused = (reason) => result('refused', { reasons: [reason] });
+
+function parked(state) {
+  const { row, input } = state;
+  const answerIds = [...new Set([...row.answerIds, ...state.used, ...state.blocking])];
+  return result('parked', {
+    actions: state.actions, save: { answers: state.created }, reasons: state.reasons, report: state.report,
+    changes: {
+      state: 'parked', blockers: BLOCKERS.filter((b) => state.blockers.has(b)), answerIds,
+      nextAction: oneLine(state.reasons.join('. '), 500), updatedAt: input.now,
+    },
+  });
+}
+
+function finish(state, { channel, destination, fields, attachments, letter, email }) {
+  const { input, row, job } = state;
+  const answerIds = [...state.used];
+  const evidence = [...row.evidence, { at: input.now, kind: 'prepared', detail: `${channel} application prepared, nothing sent` }];
+  const manifest = {
+    manifestVersion: MANIFEST_VERSION, profileId: input.store.profile.profileId, batchId: row.batchId, jobId: row.jobId,
+    applicationId: row.applicationId, preparedAt: input.now, account: input.store.profile.mailbox, jurisdiction: input.jurisdiction,
+    channel, destination, postingUrl: job.url, postingTitle: input.posting.title, fields,
+    answers: answerIds.map((id) => ({ answerId: id, digest: sha256(state.answers.find((a) => a.answerId === id).value) })),
+    attachments, permissions: [...state.permissions].map(([kind, version]) => ({ kind, version })),
+  };
+  const changes = {
+    state: 'prepared', channel, destination, blockers: [], answerIds, nextAction: '',
+    referencesUsed: [...new Set(state.references)], letterPath: letter ? (attachments.some((a) => a.kind === 'letter') ? letter.path : letter.textPath) : '',
+    evidence, updatedAt: input.now,
+  };
+  const applications = input.store.applications.map((a) => (a === row ? { ...a, ...changes } : a));
+  const fileDigests = Object.fromEntries(Object.values(input.files).map((f) => [f.path, f.digest]));
+  const { ok, errors } = validateManifest(manifest, { store: { ...input.store, applications }, now: input.now, fileDigests });
+  if (!ok) {
+    for (const error of errors) state.block('capability', error.message);
+    return parked(state);
+  }
+  return result('prepared', { changes, manifest, email, report: state.report });
+}
+
+function webForm(state, destination) {
+  const { input } = state;
+  const { form, files } = input;
+  if (form.captcha) state.block('captcha', 'A CAPTCHA needs you');
+  if (form.signIn) state.block('signIn', 'Sign in on this site');
+  if (form.registration) state.block('registration', 'This site needs a new account');
+  if (form.guardTripped) state.block('capability', 'The form tried to send itself');
+  if (form.allSectionsChecked !== true) state.block('capability', 'Not every section of the form could be checked');
+
+  const values = [];
+  const names = new Map();
+  const letterFields = [];
+  let letterText = false;
+  for (const f of form.fields) {
+    const label = oneLine(f.label) || f.key;
+    if (f.visible === false) {
+      if (f.required || holds(f)) state.block('capability', `A section that could not be checked holds "${oneLine(label, 80)}"`);
+      continue;
+    }
+    if (f.type === 'password' || SENSITIVE.test(label) || PERSON_ONLY.test(label)) {
+      // The person enters these in the browser. Nothing is read or saved.
+      if (f.required && !holds(f)) {
+        const blocker = f.type !== 'password' ? 'capability' : form.registration ? 'registration' : 'signIn';
+        state.block(blocker, `Enter this yourself: ${oneLine(label, 80)}`);
+      }
+      continue;
+    }
+    if (f.meaning === 'coverLetter') {
+      letterFields.push({ f, label });
+      continue;
+    }
+    if (f.type === 'file') {
+      if (f.meaning === 'resume') {
+        if (!accepts(f.accept, files.resume.path)) state.block('capability', 'The form does not take the résumé’s file type');
+        else upload(state, f, label, files.resume);
+      } else {
+        if (f.required) state.block('capability', `An unsupported upload is required: ${oneLine(label, 80)}`);
+        clearFiles(state, f, label);
+      }
+      continue;
+    }
+    let held;
+    if (f.type === 'checkbox') held = checkbox(state, f, label);
+    else held = textField(state, f, label, desired(state, f, label));
+    if (held === null) continue;
+    const seen = (names.get(label) ?? 0) + 1;
+    names.set(label, seen);
+    values.push({ name: seen > 1 ? `${label} (${seen})` : label, digest: sha256(held) });
+  }
+
+  let letter;
+  let uploaded = false;
+  if (letterFields.length) {
+    const usable = letterFields.filter(({ f, label }) => {
+      if (f.type !== 'file' || accepts(f.accept, 'letter.pdf')) return true;
+      if (f.required) state.block('capability', `A letter format Tapjob cannot make is required: ${oneLine(label, 80)}`);
+      else state.report.push(`Cover letter left out of "${oneLine(label, 80)}": it does not take PDF.`);
+      clearFiles(state, f, label);
+      return false;
+    });
+    const plan = usable.length ? letterFor(state, usable.map(({ f }) => f)) : { use: false };
+    if (plan.write) {
+      if (input.round > MAX_ROUNDS) state.block('capability', 'No acceptable cover letter could be made');
+      else return result('letter', { reasons: plan.problems ?? [] });
+    }
+    for (const { f, label } of usable) {
+      if (f.type === 'file') {
+        if (plan.use) {
+          uploaded = true;
+          letter = plan.letter;
+          upload(state, f, label, plan.letter);
+        } else clearFiles(state, f, label);
+        continue;
+      }
+      let text = plan.use ? plan.letter.text : '';
+      if (text && f.maxLength > 0 && text.length > f.maxLength) {
+        if (f.required) state.block('capability', `The letter is too long for "${oneLine(label, 80)}"`);
+        else state.report.push(`Cover letter left out of "${oneLine(label, 80)}": it is too long.`);
+        text = '';
+      }
+      if (!text && f.required) continue;
+      if (text) {
+        letter = plan.letter;
+        letterText = true;
+      }
+      textField(state, f, label, text);
+      values.push({ name: label, digest: sha256(text) });
+    }
+  }
+  if (!uploaded && !letterText) state.permissions.delete('coverLetter');
+
+  if (state.actions.length && input.round > MAX_ROUNDS) state.block('capability', 'The form keeps changing what was entered');
+  if (state.blockers.size) return parked(state);
+  if (state.actions.length || state.created.length) {
+    return result('fill', { actions: state.actions, save: { answers: state.created }, report: state.report });
+  }
+  const attachments = [{ kind: 'resume', path: files.resume.path, digest: files.resume.digest }];
+  if (uploaded) attachments.push({ kind: 'letter', path: letter.path, digest: letter.digest });
+  return finish(state, { channel: 'web', destination, fields: values, attachments, letter });
+}
+
+function emailApplication(state, destination) {
+  const { input, job } = state;
+  const { files } = input;
+  const { keywords = [] } = input.email;
+  if (!keywords.every((k) => typeof k === 'string' && KEYWORD.test(k) && !/\/\/|www\./i.test(k))) {
+    state.block('capability', 'A required subject keyword cannot be used safely');
+    return parked(state);
+  }
+  state.permission('emailApplication');
+  const person = supported(state, 'fullName', 'Your full name', []);
+  if (!person?.value || person.value === LEAVE_BLANK || person.value === DECLINE) {
+    if (!person?.conflict) ask(state, 'fullName', 'Your full name', []);
+    return parked(state);
+  }
+  state.used.add(person.answerId);
+  const name = oneLine(person.value, 100);
+  const links = [];
+  for (const meaning of LINKS) {
+    const answer = supported(state, meaning, meaning, []);
+    if (!answer || answer.conflict || !/^https?:\/\/\S+$/.test(answer.value)) continue;
+    state.used.add(answer.answerId);
+    state.references.push(`${answer.value} in email body`);
+    links.push(answer.value);
+  }
+  const plan = letterFor(state, [{ required: false }]);
+  if (plan.write) {
+    if (input.round > MAX_ROUNDS) state.block('capability', 'No acceptable cover letter could be made');
+    else return result('letter', { reasons: plan.problems ?? [] });
+  }
+  if (!plan.use) state.permissions.delete('coverLetter');
+  if (state.blockers.size) return parked(state);
+  if (state.created.length) return result('fill', { save: { answers: state.created }, report: state.report });
+
+  const title = oneLine(job.title, 150);
+  const subject = [`Application: ${title}`, name, ...keywords.filter((k) => !norm(title).includes(norm(k)))].join(' - ');
+  const body = [
+    'Hello,',
+    `I am applying for the ${title} role at ${oneLine(job.employer, 100)}. My résumé is attached${plan.use ? ', with a cover letter' : ''}.`,
+    ...(links.length ? [links.join('\n')] : []),
+    `Regards,\n${name}`,
+  ].join('\n\n');
+  const attachments = [{ kind: 'resume', path: files.resume.path, digest: files.resume.digest }];
+  if (plan.use) attachments.push({ kind: 'letter', path: plan.letter.path, digest: plan.letter.digest });
+  const email = { to: destination, subject, body, attachments: attachments.map((a) => a.path) };
+  const fields = [['Recipient', destination], ['Subject', subject], ['Body', body]].map(([n, v]) => ({ name: n, digest: sha256(v) }));
+  return finish(state, { channel: 'email', destination, fields, attachments, letter: plan.use ? plan.letter : undefined, email });
+}
+
+// input: {
+//   store, applicationId, now, accounts, jurisdiction, channel: 'web'|'email',
+//   posting: { url, title, applyUrl? }   the approved posting as it reads now,
+//   form: { url, fields, allSectionsChecked, captcha?, signIn?, registration?, guardTripped? },
+//   email: { requestedByPosting, recipients, keywords? },
+//   facts: [{ meaning, value, source: 'resume'|'profile' }],
+//   drafts: { <field key>: { value, support: [...] } },
+//   files: { resume: { path, digest }, letter?: { text, path, digest, textPath } },
+//   noLetter?: why none is written,  round: 1, 2, ...
+// }
+// status: 'refused' (change nothing), 'letter' (draft one), 'fill' (save, act,
+// read the form again), 'parked' or 'prepared'. Append save.answers before
+// writing changes.
+export function prepare(input) {
+  const { store, applicationId } = input;
+  const account = checkAccount(store.profile.mailbox, input.accounts ?? []);
+  if (!account.ok) return refused(account.reason);
+  const row = store.applications.find((a) => a.applicationId === applicationId);
+  if (!row) return refused('No such application.');
+  if (!OPEN_STATES.includes(row.state)) return refused(`A ${row.state} application is not prepared again.`);
+  const job = store.jobs.find((j) => j.jobId === row.jobId);
+
+  const channel = row.channel || input.channel;
+  if (channel !== 'web' && channel !== 'email') return refused('Say whether this is a web form or an email.');
+  const state = context(input, row, job);
+  const park = (blocker, reason) => {
+    state.block(blocker, reason);
+    return parked(state);
+  };
+  if (input.channel && input.channel !== channel) return park('capability', 'The way to apply has changed since it was approved');
+
+  let destination;
+  if (channel === 'web') {
+    const url = input.form?.url ?? '';
+    const known = row.destination ? [row.destination] : [job.url, ...job.aliases, input.posting.applyUrl ?? ''];
+    if (!secure(url) || !known.filter(Boolean).map(canonicalUrl).includes(canonicalUrl(url))) {
+      return park('capability', 'The form is not at the approved destination');
+    }
+    destination = row.destination || url;
+  } else {
+    const { requestedByPosting, recipients = [] } = input.email ?? {};
+    const [recipient, ...others] = [...new Set(recipients)];
+    if (requestedByPosting !== true || !recipient || others.length || !ADDRESS.test(recipient) || (row.destination && recipient !== row.destination)) {
+      return park('capability', 'The posting does not ask for email at this one approved address');
+    }
+    destination = recipient;
+  }
+
+  const errors = eligibility(input, row, job, channel, destination);
+  const outOfScope = errors.find((e) => !['POSTING', 'DESTINATION', 'RESUME', 'HISTORY', 'PERMISSION'].includes(e.code));
+  if (outOfScope) return refused(outOfScope.message);
+  if (errors.length) {
+    for (const { code, message } of errors) {
+      if (code === 'HISTORY') state.block('history', historyCovered(store.profile) ? message : 'Confirm your earlier applications first');
+      else if (code === 'PERMISSION') state.block('consent', 'Email applications are not permitted for this employer');
+      else state.block('capability', message);
+    }
+    return parked(state);
+  }
+  return channel === 'web' ? webForm(state, destination) : emailApplication(state, destination);
+}
