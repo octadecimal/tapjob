@@ -317,7 +317,7 @@ exit, including failures. Assert zero status writes and zero mail access.
 ### Slice 2: Install, update and register a machine
 
 - **Status:** merged in #25
-- **Merge:** after testing
+- **Merge:** on green
 
 Added an [installer](../../install/tapjob-install.mjs) that links or copies
 the member skills into a personal project, verifies them, updates and rolls
