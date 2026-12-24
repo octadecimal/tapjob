@@ -460,41 +460,33 @@ text. Assert no final actions.
 
 ### Slice 6: Submission, email and receipts
 
-- **Status:** in progress
+- **Status:** merged in #29
 - **Depends on:** Slice 1
-- **Merge:** after testing
+- **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/22 (dc982645a92b4aa76021a4f7defeb2c634e1fa50) on Dec 23, 2026.
+Added the steps that act once on a prepared application, in
+`skills/tapjob-apply/submit/`, and the `tapjob-track` skill, which settles
+unfinished attempts, matches receipts and records what the person found. Tests
+stop the web and email flows at every boundary and count the actions. The order
+of the steps is in [the submission guide](../../skills/tapjob-apply/submit/guide.md).
 
-**Outcome** A prepared application can be acted on once and recovered
-conservatively after interruption (A2, D24, D28–D29).
+Rules:
 
-Own `skills/tapjob-apply/submit/` and `skills/tapjob-track/`.
-Validate the preparation manifest against current inputs and implement
-the [attempt protocol](#acting-once-and-reporting-evidence).
-For employer mail require the successful slice 8b check, standing
-permission, posting instructions, exact sender, recipient and attachments.
-Count reserved, uncertain and dispatched email
-attempts by profile-local calendar day across runs and machines. Stop at
-25 and carry the rest forward. Only the separately authorized slice 8b
-fixture may exercise Send outside an application. No other mail changes.
-
-Run receipt checks under the current writer at batch end and next start,
-including pending markers. Match by account, destination or sender, job
-identity and time. Prefer explicit application references. Deduplicate
-message IDs. Record ambiguity without upgrading evidence. After 48 hours
-without proof, list uncertain jobs in Here for the person to check.
-Require their explicit finding that it did not go through, preserve that
-decision and check history again before any new attempt.
-
-**Verify** Use fake Submit and Send counters. Interrupt at every claim,
-write, action and response boundary. Simulate a lost response after success,
-a stale lock, a second device, a delayed receipt, two possible matches,
-a changed recipient, an unavailable attachment and the 25th and 26th sends.
-Prove zero actions after failed checks and no automatic repeats, including
-after two days. Test a mismatched manifest, pre-dispatch abort, validation
-rejection, explicit non-submission and late contrary evidence. Verify
-retry linkage, cap accounting and rejection of a competing attempt.
+- Act only after `dispatch` answers yes, and only once. Any refusal, error or
+  lost answer means do not act, or do not act again.
+- Reconcile with `tapjob-track` at the start and end of every run. One
+  unfinished claim or `submitting` row blocks every application.
+- Never delete, edit or create anything under `proof/` outside these steps.
+- Employer email stays off until slice 8b records a passed check in
+  `.tapjob/mail-check.json` for that account, machine and mail path. Nothing
+  else writes that file.
+- Give each manifest field the digest of the exact text the form shows. An email
+  manifest needs its exact subject and exact body as fields.
+- Only the person's own finding, two days or more after the attempt and with
+  mail checked, makes an uncertain attempt repeatable. Add the retry with the
+  `retry` step.
+- Import shared attempt code from `skills/tapjob-track/lib/`, which must be
+  installed beside `tapjob-apply`.
 
 ### Slice 7: Integrated Away and Here practice
 
