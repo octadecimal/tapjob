@@ -1,0 +1,158 @@
+# Install, update and register a machine
+
+The owner prepares each machine for themselves or someone they support. A
+member gets their own Windows account, T3 Code project and sign-ins, and never
+gets administrative credentials for the repository.
+
+Commands are PowerShell. Replace names in `<angle brackets>`.
+
+## Folders
+
+| Folder | Holds |
+| --- | --- |
+| Code, such as `C:\Users\<account>\tapjob-code` | The read-only clone. Nothing personal. |
+| Data, such as `C:\Users\<account>\Tapjob` | The member's T3 project. Private, never a Git repository. |
+| `<data>\.agents\skills\` | Links or copies of `skills\tapjob-*` and `skills\shared`. |
+| `<data>\.tapjob\install.json` | The installed revision, written by the installer. |
+
+The installer writes nothing else in the data folder. Updating or rolling back
+code never changes personal records.
+
+## Before the first machine
+
+A deploy key can read the whole repository, including its history and the
+owner skill's text. Check that nothing in either is unfit for that person to
+read before registering their machine.
+
+## Prepare the machine
+
+1. Create the Windows account for one person.
+2. Install T3 Code, Git and Node.js 24.
+3. Have the person sign in to ChatGPT and enable the Gmail and Google Drive
+   apps. They enter their own passwords.
+
+## Register the machine's key
+
+On the target machine, in the account that will keep the clone:
+
+```powershell
+ssh-keygen -t ed25519 -f "$env:USERPROFILE\.ssh\tapjob_ed25519" -C "tapjob:<person>:<device>"
+ssh-keygen -lf "$env:USERPROFILE\.ssh\tapjob_ed25519.pub"
+```
+
+Press Enter at both passphrase prompts so that updates can run unattended. If
+a file by that name exists, stop and keep it. The key can only read one
+repository and can be revoked. The private file never leaves this account: do
+not send it, copy it or put it in a shared folder.
+
+Read the fingerprint from that screen yourself. Take only the `.pub` file to
+your own administrative session and ask the
+[`tapjob-keys` skill](../owner/tapjob-keys/SKILL.md) to add it with the label
+and that fingerprint. It registers the key without write access and reads it
+back.
+
+To use that skill, link or copy `owner\tapjob-keys` into
+`.agents\skills\tapjob-keys` of a folder only you use. Never put it in a
+member's project. It needs your own `gh auth login` as the repository owner.
+
+## Clone
+
+Check GitHub's host fingerprint against
+[GitHub's published list](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints)
+when SSH first asks. The `-c` setting stays in this clone only, so no SSH
+configuration changes.
+
+```powershell
+git clone -c core.sshCommand="ssh -i C:/Users/<account>/.ssh/tapjob_ed25519 -o IdentitiesOnly=yes" git@github.com:octadecimal/tapjob.git C:\Users\<account>\tapjob-code
+```
+
+## Install the skills
+
+```powershell
+mkdir C:\Users\<account>\Tapjob
+node C:\Users\<account>\tapjob-code\install\tapjob-install.mjs install --data C:\Users\<account>\Tapjob --origin git@github.com:octadecimal/tapjob.git --no-sheet
+```
+
+Use `--sheet-schema <n>` instead of `--no-sheet` when a Sheet already exists,
+with the `schemaVersion` from its Profile tab. The installer links the folders
+and falls back to copies if linking fails. `--copy` asks for copies. It never
+replaces a skill it did not install.
+
+Then open the data folder as a persistent project in T3 Code, start a new
+thread and check that the `tapjob-` skills are offered and `tapjob-keys` is
+not. Codex also reads skills from parent folders and `~\.agents\skills`, so
+keep owner skills out of those in a member account.
+[Codex skill discovery](https://learn.chatgpt.com/docs/build-skills) has the
+details.
+
+## Shared computer
+
+Keep the key and clone in the installing account. Never give the member either.
+For a member in another Windows account, run the installer as the installing
+account from an elevated PowerShell, pointed at the member's data folder, with
+`--copy`:
+
+```powershell
+node C:\Users\<owner>\tapjob-code\install\tapjob-install.mjs install --data C:\Users\<member>\Tapjob --origin git@github.com:octadecimal/tapjob.git --no-sheet --copy
+```
+
+After the installing account updates or rolls back, refresh each other
+project while it is idle. State that member's own schema, read from the
+`schemaVersion` in their Sheet's Profile tab. Do not reuse `--no-sheet` from the
+first install: it skips the compatibility check.
+
+```powershell
+node C:\Users\<owner>\tapjob-code\install\tapjob-install.mjs install --data C:\Users\<member>\Tapjob --origin git@github.com:octadecimal/tapjob.git --sheet-schema <n> --copy --idle
+```
+
+Use `--no-sheet` instead of `--sheet-schema <n>` only while that member has no
+Sheet. Once a project has stated a schema, the installer refuses `--no-sheet`
+for it.
+
+## Check
+
+```powershell
+node C:\Users\<account>\tapjob-code\install\tapjob-install.mjs verify --data C:\Users\<account>\Tapjob
+```
+
+It confirms the checkout is clean and the installed skills match the installed
+revision.
+
+## Update
+
+Stop every Tapjob run first. `--idle` is your statement that you did; the
+installer cannot see running threads.
+
+```powershell
+node C:\Users\<account>\tapjob-code\install\tapjob-install.mjs update --data C:\Users\<account>\Tapjob --sheet-schema <n> --idle
+```
+
+The update checks the origin, that the branch tracks it, and a clean checkout, refuses a revision that does
+not support the Sheet's schema, fast-forwards and switches the skills as one
+set. If a step fails after the checkout moved, it restores the previous commit
+and skills and says so. Start a new thread afterward.
+
+## Roll back
+
+Choose an earlier commit or tag that you know worked. `update` reports the
+`previous` revision.
+
+```powershell
+node C:\Users\<account>\tapjob-code\install\tapjob-install.mjs rollback --data C:\Users\<account>\Tapjob --to <commit-or-tag> --sheet-schema <n> --idle
+```
+
+The next `update` moves forward again. Rollback changes code only. It never
+rolls back the Sheet or local proof.
+
+## If something stops
+
+- **A switch was interrupted.** Run `install` again with `--idle`.
+- **A folder was not installed by Tapjob or was edited.** Move it somewhere
+  safe, then run `install` again.
+- **The checkout is not clean.** Find out what changed before removing it.
+  Member machines should never edit the code.
+
+## Remove a machine
+
+Ask `tapjob-keys` to revoke that device. It stops future updates and leaves the
+installed copy and personal data where they are.

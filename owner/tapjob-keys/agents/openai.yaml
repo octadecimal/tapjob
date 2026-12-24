@@ -1,0 +1,6 @@
+interface:
+  display_name: "Tapjob keys"
+  short_description: "Add, list or revoke a machine's read-only key"
+  default_prompt: "Use $tapjob-keys to list the Tapjob machine keys."
+policy:
+  allow_implicit_invocation: true
