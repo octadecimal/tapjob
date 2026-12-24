@@ -1,1 +1,0 @@
-tapjob-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart tapjob.service, /usr/bin/systemctl stop tapjob.service
