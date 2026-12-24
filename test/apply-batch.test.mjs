@@ -64,6 +64,14 @@ test('a job ticked after the list was shown waits for the next batch', () => inW
   assert.deepEqual(made.left.map((j) => j.number), [3]);
 }));
 
+test('a list too long for one record is refused, not cut', () => inWorld(open((r) => {
+  r.Jobs = Array.from({ length: 900 }, (_, i) => jobRecord('A', { jobId: ids.make(5000 + i), number: i + 1, employerKey: `e-${i}`, postingId: `P${i}`, url: `https://s${i}.example.test/j` }));
+}), async (world, call) => {
+  const made = await approve(call, { shown: Array.from({ length: 900 }, (_, i) => i + 1) });
+  assert.equal(made.ok, false);
+  assert.match(made.reason, /too long/);
+}));
+
 test('nothing is approved while earlier applications are unconfirmed', () => inWorld(open((r) => {
   r.Profile.find((p) => p.key === 'historyCoverage').value = JSON.stringify({ confirmed: false, gaps: ['2025'] });
 }), async (world, call) => {

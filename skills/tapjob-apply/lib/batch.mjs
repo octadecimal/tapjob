@@ -60,7 +60,9 @@ function approvedRow(batchId, job, now) {
     replyState: '', updatedAt: now,
   };
 }
-const roleOf = (job) => digestOf([job.title, job.url]);
+const roleOf = (job) => digestOf([job.title, job.url]).slice(0, 16);
+// A Sheet cell holds 50,000 characters, and the batch record is one cell.
+const RECORD_LIMIT = 45000;
 
 // input adds { listId, mode, shown: [numbers on the list the person last saw] }.
 export function approve(input, env) {
@@ -94,6 +96,7 @@ export function approve(input, env) {
 
   // The batch goes first: a row without its batch would make the Sheet unreadable.
   const record = { listId, mode, approvedAt: now, scope: { jobs: chosen.map((job) => [job.jobId, roleOf(job)]) }, count: chosen.length, ready: false };
+  if (JSON.stringify(record).length > RECORD_LIMIT) return refuse('That list is too long for one batch. Ask them to remove some and say which run first.');
   const made = setProfile(context, `batch/${batchId}`, record);
   return {
     ok: true, batchId, count: chosen.length, left,
@@ -129,7 +132,7 @@ export function ready(input, env) {
     const job = store.jobs.find((j) => j.jobId === jobId);
     if (row) {
       const approval = row.evidence.find((e) => e.kind === 'approved');
-      if (!approval || digestOf([approval.title, approval.url]) !== role) return refuse('A row does not record the role that was approved.');
+      if (!approval || roleOf(approval) !== role) return refuse('A row does not record the role that was approved.');
     } else if (!job || roleOf(job) !== role) {
       dropped.push(jobId);
       continue;

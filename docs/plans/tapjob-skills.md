@@ -440,57 +440,28 @@ Rules:
 
 ### Slice 7: Integrated Away and Here practice
 
-- **Status:** in progress
+- **Status:** merged in #30
 - **Depends on:** Slice 1, Slice 2, Slice 3, Slice 4, Slice 5, Slice 6
-- **Merge:** after testing
+- **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/22 (dc982645a92b4aa76021a4f7defeb2c634e1fa50) on Dec 23, 2026.
+Added the [`tapjob-apply` skill](../../skills/tapjob-apply/SKILL.md) and its
+batch steps: "apply to all", taking sites in turn, blocked sites, Away parking,
+"finish the rest" with each question asked once, verification mail and the
+closing screen. An [offline rehearsal](../../practice/apply/README.md) goes from
+setup to a reconciled batch through the installed scripts, with a scripted
+worker, loopback forms in headless Edge and an in-memory Sheet and mailbox. An
+agent following the skill has not been rehearsed.
 
-**Outcome** One installed workflow can run from setup to a reconciled
-batch on practice data. This requires the actual installed skills, shared
-records and both halves of apply (A2, D9–D11, D25, D27–D29, D37).
+Rules:
 
-Own `skills/tapjob-apply/SKILL.md`, integration fixtures and practice
-instructions. Follow `apply-sim@1`. Bind “apply to all” to the current
-trimmed queue, ask mode once and never request routine per-job approval.
-Interleave sites. If only one remains, space visits. Stop a blocked site
-for the run and continue others. Honor access restrictions.
-
-Away parks new accounts before registration and saves every reachable
-gap before closing each blocked worker-owned tab. A challenge after
-Submit remains uncertain under the original attempt. Never requeue it
-as an ordinary CAPTCHA. Show progress and finish with grouped needs,
-time estimate and receipt results. “Finish the rest” resumes only authorized leftovers in
-Here, asking shared questions first. Save one answer and re-evaluate
-every linked job, including other blockers. Prepare sign-in, registration
-or CAPTCHA handoffs one site at a time. In Here prepare registration
-and let the person handle passwords, challenges and account terms.
-Standard application consent never covers account terms. The person
-must leave application Submit to the worker. Apply the claim protocol
-before any handoff capable of submitting. Continue a post-Submit challenge
-only within its still-live original claim. On timeout or uncertain
-completion reconcile evidence without a second click.
-Check the signed-in identity after handoff. Use only a fresh verification
-message tied to the current origin, account and request. Never follow
-unrelated links. Use the harness prompt or chat. After about ten minutes
-without a reply, park unattempted jobs and preserve any possible dispatch
-as uncertain. If timed resumption or an unattended tool action
-is unavailable, surface the limitation and pause safely.
-
-**Verify** Start in a fresh test project without personal bindings.
-Allow only local fixture files, simulated Sheet and mail operations and
-loopback practice forms. Disable live connectors and external destinations
-for the exercise. Prove a live call is unavailable before proceeding.
-If isolation cannot be enforced, stop. Run at least twelve synthetic forms
-with a fake mailbox, including the earlier practice cases, opt-outs,
-standard versus new consents, shared questions, expiry, a malicious
-verification link, site blocks and an interruption after Submit. Test
-Away registration parking, Here terms, a CAPTCHA that submits on solve,
-and post-click challenges in both modes. Count clicks and actual receipts. Include
-a long unattended rehearsal and a timed unanswered prompt. Compare
-every outcome with fixture truth. Require exact payloads, one action per
-eligible job, zero others and no leaked secrets. Check status from another
-session, then complete leftovers without repeating successful jobs.
+- Approve a batch only with the steps in `scripts/apply.mjs`, and prepare
+  nothing until `ready` answers `true`.
+- Take each job from `next`. Away never returns to a parked job.
+- Release a preparation guard before the person touches the page.
+- A posting on `127.0.0.1` counts as the employer's page only when
+  `TAPJOB_PRACTICE=1`, which only the rehearsal sets.
+- Verification mail opens a link only when its sender and the link both belong
+  to the job's site. Otherwise the person finishes it.
 
 ## Trial boundaries
 
