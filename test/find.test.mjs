@@ -9,6 +9,7 @@ import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import { employerKey, alertSender, belowFloor, progress } from '../skills/tapjob-find/scripts/leads.mjs';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
+import { priorAttempt } from '../skills/shared/lib/history.mjs';
 import { validateManifest } from '../skills/shared/lib/manifest.mjs';
 import { records, ids, NOW } from '../skills/shared/fixtures/records.mjs';
 
@@ -541,4 +542,112 @@ test('a refusal offers only what can work from here', async () => {
   assert.match(actions(elsewhere)[0], /machine that is set up as the writer/);
   const busy = await machine((r) => { blank(r); setProfile(r, 'lock', { device: ids.device, run: ids.otherRun, epoch: 1, start: NOW, heartbeat: NOW }); });
   assert.match(actions((await busy.call('lock')).screen)[0], /untick/);
+});
+
+const later = (minutes) => new Date(Date.parse(NOW) + minutes * 60000).toISOString();
+const coveredPasses = (pass, cursor) => SOURCES.map((source) => ({ source, pass, cursor: `${cursor}-${source}`, complete: true }));
+
+test('the resume point comes from the latest run, not the highest pass of the day', async () => {
+  const m = await machine();
+  await m.plan([], { passes: coveredPasses(1, 'old1') });
+  await m.plan([], { passes: coveredPasses(2, 'old2'), now: later(1) });
+  await m.write(await m.call('unlock', { runId: m.runId }));
+  m.runId = null;
+  await m.plan([], { passes: coveredPasses(1, 'new1'), now: later(10) });
+  const { resume } = await m.call('check', { runId: m.runId, now: later(11) });
+  assert.deepEqual(resume.map((r) => r.cursor).sort(), ['new1-alerts', 'new1-careers', 'new1-thread']);
+});
+
+test('the person saying an earlier application ended frees the employer, dated or not', async () => {
+  for (const date of ['', '2026-12-23T18:00:00Z']) {
+    for (const outcome of ['rejected', 'withdrawn', 'closed']) {
+      const m = await machine();
+      const old = { employer: 'Alpha', postingId: 'R-old', role: 'Old role', date, disposition: 'applied', evidence: 'notes', confidence: 'confirmed' };
+      const { summary } = await m.plan([lead('Alpha')], { history: inventory({ entries: [old] }) });
+      let store = await m.store();
+      const past = byEmployer(store, 'Alpha').find((j) => !j.listId);
+      const fresh = byEmployer(store, 'Alpha').find((j) => j.listId);
+      assert.equal(fresh.selected, false);
+      await m.plan([], { history: inventory({ resolutions: [{ jobId: past.jobId, outcome, date: '2026-12-23' }] }) });
+      const kept = await m.trim({ listId: summary.listId, keep: [fresh.number] });
+      assert.equal(kept.ok, true, `${date || 'undated'} ${outcome}: ${kept.reason}`);
+      // The posting applied to before stays applied to.
+      store = await m.store();
+      assert.equal(priorAttempt(store, store.jobs.find((j) => j.jobId === past.jobId)).reason, 'applied');
+    }
+  }
+});
+
+test('recent ambiguous history is shown as waiting on the person and asked about', async () => {
+  const m = await machine();
+  const vague = { employer: 'Alpha', role: 'Some role', date: '2026-12-01', disposition: 'applied', evidence: 'notes' };
+  const first = await m.plan([lead('Alpha')], { history: inventory({ entries: [vague] }) });
+  assert.equal(first.summary.historyCovered, true);
+  const store = await m.store();
+  const past = byEmployer(store, 'Alpha').find((j) => !j.listId);
+  const fresh = byEmployer(store, 'Alpha').find((j) => j.listId);
+  assert.equal(fresh.selected, false);
+  assert.match(fresh.reason, /^Waiting on history/);
+  assert.deepEqual(first.summary.ask, [{ jobId: past.jobId, employer: 'Alpha', role: 'Some role' }]);
+  const asked = (await m.call('check', { runId: m.runId })).historyQuestion;
+  assert.deepEqual([asked.ask, asked.unsettled.map((u) => u.jobId)], ['unsettled', [past.jobId]]);
+  const report = async () => (await m.call('report', { summary: first.summary })).screen;
+  const before = await report();
+  assert.match(before, /- Waiting on you · 1/);
+  assert.match(before, /Confirm your earlier application at Alpha · Some role/);
+
+  await m.plan([], { history: inventory({ resolutions: [{ jobId: past.jobId, outcome: 'applied' }] }) });
+  assert.equal((await m.call('check', { runId: m.runId })).historyQuestion, null);
+  assert.doesNotMatch(await report(), /Waiting on you|Confirm your earlier/);
+});
+
+test('answering eligibility cannot revive a closed or removed job', async () => {
+  const unknown = { eligibility: [{ question: 'Licensed?', status: 'unknown' }] };
+  const m = await machine();
+  const { summary } = await m.plan([lead('Alpha', unknown), lead('Bravo', unknown)]);
+  await m.plan([lead('Alpha', { destination: { trusted: true, open: false } })]);
+  let store = await m.store();
+  const [a, b] = ['Alpha', 'Bravo'].map((n) => one(store, n).number);
+  await m.trim({ listId: summary.listId, remove: [b] });
+  assert.match((await m.trim({ listId: summary.listId, eligibility: { [a]: 'yes' } })).reason, /closed/);
+  assert.match((await m.trim({ listId: summary.listId, eligibility: { [b]: 'yes' } })).reason, /removed/);
+  store = await m.store();
+  assert.deepEqual([one(store, 'Alpha').verification, one(store, 'Alpha').selected], ['closed', false]);
+  assert.deepEqual([one(store, 'Bravo').dismissed, one(store, 'Bravo').selected], [true, false]);
+  assert.doesNotMatch((await m.call('report', { summary })).screen, /Waiting on you/);
+});
+
+test('a posted total under the floor is below it, a base under an unsaid basis is not comparable', () => {
+  const pay = (basis) => ({ max: 90000, currency: 'USD', period: 'year', basis });
+  const floor = (basis) => ({ ...SEARCH.payFloor, basis });
+  for (const basis of ['', 'base', 'total']) assert.equal(belowFloor(pay('total'), floor(basis)), true, basis);
+  assert.equal(belowFloor(pay('base'), floor('')), false);
+  assert.equal(belowFloor(pay('base'), floor('total')), false);
+  assert.equal(belowFloor(pay(''), floor('total')), false);
+});
+
+test('a lead of no known kind cannot skip the sender and thread checks', async () => {
+  const m = await machine();
+  const result = await m.plan([lead('Alpha', { sourceKind: undefined }), lead('Bravo', { sourceKind: 'Alert', sender: 'x@example.test' }), lead('Charlie', { sourceKind: 'mail' })]);
+  assert.equal(result.summary.ignored.kind, 3);
+  assert.deepEqual((await m.store()).jobs, []);
+});
+
+test('unlock writes only to a checked Sheet and always frees the local lock', async () => {
+  for (const over of [{ accounts: ['other@example.test'] }, { file: { id: ids.sheet, owner: 'person@example.test', sharedWith: ['x@example.test'], trashed: false } },
+    { file: { id: 'another', owner: 'person@example.test', sharedWith: [], trashed: false } }, { tabs: {} }]) {
+    const m = await machine();
+    await m.lock();
+    const result = await m.call('unlock', { runId: m.runId, ...over });
+    assert.deepEqual(result.writes?.updates ?? [], [], JSON.stringify(over));
+    assert.deepEqual(readdirSync(m.lockRoot), [], JSON.stringify(over));
+  }
+});
+
+test('an alert sender is exactly one address at a well-formed domain', () => {
+  assert.equal(alertSender('"Indeed, Inc." <alert@indeed.com>'), true);
+  for (const from of ['<x@example.test> <alert@indeed.com>', 'x@example.test <alert@indeed.com>', '"x@example.test" <alert@indeed.com>',
+    'x@example.test, <alert@indeed.com>', 'x,alert@indeed.com', 'a@.indeed.com', 'a@indeed.com.', 'a@mail..indeed.com']) {
+    assert.equal(alertSender(from), false, from);
+  }
 });

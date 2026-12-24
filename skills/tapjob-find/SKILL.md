@@ -68,6 +68,7 @@ Profile back and check that `lock` is blank.
      have never applied before. An empty Sheet or a missing receipt proves
      nothing.
    - `gaps`: ask only about the listed gaps and `unsettled` matches.
+   - `unsettled`: these matches are holding listed jobs. Ask about each.
 4. `lock`, make the writes, read back. All later steps take its `runId`. During
    long waits run `heartbeat`. When done, or after any failure, run `unlock`
    and make its writes.
@@ -75,7 +76,8 @@ Profile back and check that `lock` is blank.
    queries until `summary.progress.status` is `done` or `partial`.
 6. `unlock`, read again, then `report` with `{"summary": <last summary>}`. Show
    `screen` exactly. Across passes, add each pass's `removed`, `held` and `ask`
-   into the summary you pass.
+   into the summary you pass. Ask about everything in the waiting table and in
+   `summary.ask`, and record each answer as a resolution for its `jobId`.
 
 ## Sources
 
@@ -144,7 +146,8 @@ of this pass. Add each match to `history.entries`. Use `confidence:
 }
 ```
 
-`sourceKind` is `alert`, `thread`, `careers` or `board`. A `thread` lead also
+`sourceKind` is `alert`, `thread`, `careers` or `board`; any other lead is
+ignored. A `thread` lead also
 needs `"thread": {"author", "postedAt", "verified"}`.
 
 Judge honestly. Anything you did not check is left out or `unknown`; the script
@@ -157,7 +160,8 @@ holds it back.
 - `mustHaves`: the listed hard requirements, judged from the résumé and saved
   answers.
 - `fit`: `strong`, `fair` or `stretch`, by responsibilities, not title.
-- Pay is numbers as posted. Leave out what is not posted.
+- Pay is numbers as posted, with basis `base` or `total` only when it says so.
+  Leave out what is not posted.
 - `aliases` are links to this exact posting, never a general careers page.
 
 ## Trimming

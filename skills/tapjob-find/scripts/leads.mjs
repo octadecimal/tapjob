@@ -10,6 +10,7 @@ const THREAD_AGE = 35 * 24 * 60 * 60 * 1000;
 const PERIODS = ['year', 'month', 'week', 'day', 'hour'];
 export const FITS = ['strong', 'fair', 'stretch'];
 export const WIDTHS = ['everything', 'mustHaves', 'best'];
+export const SOURCE_KINDS = ['alert', 'thread', 'careers', 'board'];
 
 export function employerKey(name) {
   const words = String(name ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
@@ -22,10 +23,11 @@ export function employerKey(name) {
 
 const under = (host, domain) => host === domain || host.endsWith(`.${domain}`);
 
+// Exactly one address: a second one, even in the display name, refuses it.
 export function alertSender(from) {
   const text = String(from ?? '').trim();
-  const address = text.includes('<') ? /<([^<>]*)>$/.exec(text)?.[1] : text;
-  const domain = /^[^\s@<>"]+@([a-z0-9.-]+)$/i.exec(address ?? '')?.[1]?.toLowerCase();
+  const address = /[<>]/.test(text) ? /^[^<>@]*<([^<>]*)>$/.exec(text)?.[1] : text;
+  const domain = /^[^\s@<>",;]+@([a-z0-9-]+(?:\.[a-z0-9-]+)+)$/i.exec(address ?? '')?.[1]?.toLowerCase();
   return Boolean(domain) && ALERT_DOMAINS.some((d) => under(domain, d));
 }
 
@@ -48,12 +50,13 @@ export function currentThread(thread, now) {
 
 const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a !== '' && a.toLowerCase() === b.toLowerCase();
 
-// Only comparable pay can rule a job out: same currency, period and basis, and
-// a posted top figure under the floor. Unknown pay is kept.
+// Only comparable pay can rule a job out: same currency and period, and a
+// posted top figure under the floor on the same basis. A posted total also
+// counts against any basis, since base pay is no higher. Unknown pay is kept.
 export function belowFloor(pay, floor) {
   if (!floor || !Number.isFinite(pay?.max)) return false;
   return same(pay.currency, floor.currency) && same(pay.period, floor.period)
-    && (same(pay.basis, floor.basis) || (!pay.basis && !floor.basis)) && pay.max < floor.amount;
+    && (same(pay.basis, 'total') || same(pay.basis, floor.basis) || (!pay.basis && !floor.basis)) && pay.max < floor.amount;
 }
 
 const texts = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string' && /[\p{L}\p{N}]/u.test(x));

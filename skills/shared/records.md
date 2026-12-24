@@ -53,7 +53,7 @@ Keys are unique. A blank value means not set.
 | `search` | JSON object, [search settings](#search-settings) |
 | `permission/<kind>` | `{enabled, scope: {jurisdictions, recipients}, date, expiresAt?}`; each scope is `"any"` or a list |
 | `lock` | `{device, run, epoch, start, heartbeat}` |
-| `coverage/<runId>/<source>/<pass>`; source and pass use letters, digits, space, `.`, `_`, `-` | `{scope, query, date, cursor, yield, gaps, complete}` |
+| `coverage/<runId>/<source>/<pass>`; source and pass use letters, digits, space, `.`, `_`, `-` | `{scope, query, date, at, cursor, yield, gaps, complete}`; `at` is the time it was recorded, and the latest gives the resume point |
 | `historyCoverage` | `{confirmed, confirmedNoPriorHistory, sources, from, to, gaps}` |
 | `batch/<batchId>` | `{listId, mode: "away"\|"here", approvedAt, scope, count, ready, cancelledAt?}` |
 | `run/<runId>` | `{startedAt, blockedSites}` |
