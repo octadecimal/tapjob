@@ -522,6 +522,15 @@ test('asks for the Sheet’s metadata and checks it before asking for any row', 
   assert.deepEqual([second.step, second.need, second.read], ['need', 'sheet', 'rows']);
 });
 
+test('accepts a link with @ in its path and refuses one that hides a sign-in', (t) => {
+  const w = world(t);
+  drive(w);
+  const link = (url) => ({ answers: { 9: [{ kind: 'portfolio', url, placements: ['portfolio field'] }] } });
+  assert.equal(drive(w, link('https://user:secret@portfolio.example.test/')).step, 'blocked');
+  assert.equal(drive(w, link('https://blog.example.test/@sam')).step, 'ask');
+  assert.equal(storeOf(w).profile.links.items[0].url, 'https://blog.example.test/@sam');
+});
+
 test('runs from the command line on standard input and writes no records', (t) => {
   const w = world(t);
   const script = fileURLToPath(new URL('../skills/tapjob-setup/scripts/setup.mjs', import.meta.url));

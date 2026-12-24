@@ -123,7 +123,7 @@ function reply(number, value) {
     if (!Array.isArray(value)) refuse(what);
     out.links = {
       items: value.map((link) => {
-        if (!isObject(link) || !['reference', 'portfolio'].includes(link.kind) || !/^https:\/\/[^\s@]+$/i.test(link.url ?? '')) refuse(what);
+        if (!isObject(link) || !['reference', 'portfolio'].includes(link.kind) || !/^https:\/\/[^\s/@]+(\/\S*)?$/i.test(link.url ?? '')) refuse(what);
         return { kind: link.kind, url: link.url, placements: list(link.placements, what) };
       }),
     };
