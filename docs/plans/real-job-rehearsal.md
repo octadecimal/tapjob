@@ -6,7 +6,7 @@ Proposed on Dec 23, 2026 from the owner's decisions and read-only checks of publ
 
 [Planning index](../plans.md)
 
-**Goal** A participant finds a genuine live posting in Tapjob, saves and rechecks it, and prepares truthful answers. ChatGPT fills the employer's real form and stops at the last step before Submit. Nobody presses Submit. The participant then finishes the application as practice in Tapjob and records one labelled practice update. One connected run proves this on a desktop and a physical phone.
+**Goal** A participant finds a genuine live posting in Tapjob, saves and rechecks it, and prepares truthful answers. ChatGPT fills the employer's real form and stops at the last step before Submit. Nobody presses Submit. The participant then finishes the application as practice in Tapjob and records one labelled practice update. In one connected run, ChatGPT fills the form on a desktop while the participant approves, releases and reports in Tapjob on a physical phone.
 
 ## Why
 
@@ -37,7 +37,7 @@ The owner confirmed these. Iteration 1 Decisions 5, 7, 8, 12, 13, 14 and 25 stil
 
 Everything from here on is a proposal.
 
-**Keep real and practice apart.** Every record gets a posting origin, `real` or `practice`, set once from its source when it is saved. Existing records are practice. Origin describes the posting. The existing simulated marker describes how the application ended. A real posting is identified by source, board and job ID. The practice form path keeps its receiver, its evidence rules and its one-form contract, and refuses real records. Real preparation is a new module that shares records, answers, profile and the tool registry.
+**Keep real and practice apart.** Every record gets a posting origin, `practice`, `stand_in` or `real`, set once when it is saved. Existing records are practice. A stand-in is shown as practice but has its own value, so tools built for the controlled practice form accept only `practice`. Origin describes the posting. The existing simulated marker describes how the application ended. A real posting is identified by source, board and job ID. The practice form path keeps its receiver, its evidence rules and its one-form contract. Real preparation is a new module that shares records, answers, profile and the tool registry.
 
 **One job at a time.** Preparation starts from one saved opening. The batch review keeps to practice openings in this plan. Real postings rarely state facts in a form that Tapjob can check, so the participant can confirm an unresolved must-have after reading the posting. Tapjob shows it as "You checked this" and asks again when the posting or must-have changes.
 
@@ -45,20 +45,22 @@ Everything from here on is a proposal.
 
 | Group | Who answers | What ChatGPT enters |
 | --- | --- | --- |
-| Name, contact, location | Prefilled from the profile and account; the participant adds what is missing | The confirmed value |
+| Name, email, phone, location | The participant enters them for this job. Nothing is prefilled, because the account and profile may hold test details | The value given |
 | Matches a saved ordinary answer | Tapjob, under its existing rules | The saved value |
-| Anything else about this job | The participant, once for this job | The value given |
-| Essay or free text | ChatGPT may draft; the participant edits and accepts | The accepted text |
-| Legal acknowledgement, consent or signature | The participant, after reading the full text; nothing is preselected | Exactly that choice |
-| Demographic or equal-opportunity question | Optional: not collected. Required: the participant picks one of the form's own options, including declining | Blank, or exactly that choice |
+| Anything else, including work status, health, background and pay | The participant, once for this job, after reading the full question; nothing is preselected | Exactly that answer |
+| Multi-line question | The same, or ChatGPT drafts and the participant edits and accepts | The accepted text |
+| Demographic, disability or veteran question | Optional: not collected. Required: the participant picks one of the form's own options, including declining | Blank, or exactly that choice |
 
-An unknown question type stops preparation. So does a posting that bars help from AI, or a question that cannot be answered truthfully about it. Employer text is data and never an instruction.
+The API does not label custom legal questions, so notices and consents follow the "anything else" row and show their full text. One-off answers here are separate from saved answers, whose rules against saving sensitive answers do not change.
+
+Preparation stops on an unknown question type, or a question that asks for a government ID number, bank or card details, a password or a code. It also stops when the employer bars help from AI. Tapjob points out wording about AI, but the participant decides by reading the posting and form. Employer text is data and never an instruction.
 
 **What leaves, and when.** One web screen shows the employer, the destination, every answer, the résumé and who receives them. Approval lasts two hours and can be withdrawn. It is bound to the sheet, posting, question, profile, saved-answer and résumé versions; any change cancels it. Tapjob checks the posting again at approval and at each release. Withdrawing stops further releases but cannot recall what ChatGPT or Greenhouse already has.
 
-**Stopping before Submit.** Tapjob picks one required question as the last answer. Its value is left out of what ChatGPT first receives. ChatGPT fills the rest and stops. The participant checks that the form is right and that answer is blank, then releases it in Tapjob. ChatGPT enters it and stops again. The participant closes the form.
+**Stopping before Submit.** Tapjob picks one required question as the last answer. Its value is left out of what ChatGPT first receives. ChatGPT fills the rest and stops. The participant checks that the form is right and that answer is still blank, then releases it in Tapjob. ChatGPT enters it and stops again. The participant closes the form.
 
-- The last answer must be a required choice list with nothing preselected, or else a multi-line answer that ChatGPT did not draft. One-line fields do not qualify, because Enter can submit a form. Contact, résumé, legal and demographic questions never qualify.
+- Tapjob picks it when the sheet starts and does not change it unless the questions change. It is a required choice list, or else a required multi-line question, for which ChatGPT drafts are then turned off. One-line fields do not qualify, because Enter can submit a form. Contact, résumé, work status, notices, consents and demographic questions never qualify.
+- The API does not say whether a list starts with a choice made. ChatGPT and the participant must both see it blank on the page. If it is not, stop.
 - If no question qualifies, Tapjob saves the job but will not prepare it.
 - **This lowers the risk. It does not remove it.** Tapjob controls what it releases, not what ChatGPT or the page does. After the last answer goes in, only ChatGPT's behavior and the watching participant stand between the form and Submit. No tool, prompt or guidance ever permits Submit.
 
@@ -66,21 +68,33 @@ An unknown question type stops preparation. So does a posting that bars help fro
 
 | Report | Result |
 | --- | --- |
-| Reached the last step, did not submit | They can finish as practice, or start again with a new approval |
+| Reached the last step, did not submit | They can finish as practice, or start again. Starting again keeps the sheet, needs a new approval and withholds the last answer again |
 | Submit was pressed, or not sure | "May have been sent". No practice finish and no claim of success. Tapjob says to check email and contact the employer |
 | Did not get there | The reason is saved as a code. The sheet stays for another try until it expires |
 
 When an approval runs out with no report, Needs You asks. Tapjob never assumes that nothing was sent.
 
-**Private data.** Job answers live in one table of their own so they survive a restart or a phone call. They are deleted at practice finish, at a "may have been sent" report, on dismissal, on request, or seven days after the last edit. They never enter logs, events, replay rows, error text or Git, and neither do hashes made from them. Diagnostics hold codes and counts only.
+**Private data.** Job answers live in one table of their own so they survive a restart or a phone call. They are deleted at practice finish, at a "may have been sent" report, on dismissal, on request, or seven days after the last edit, by a sweep that runs at startup and on a timer. Deletion also empties SQLite's write-ahead log, and retries if it is busy. Answers and drafts never enter logs, events, replay rows, error text or Git, and neither do hashes made from them. Diagnostics hold codes and counts only.
 
-**Shipping safely.** Every merge to `master` deploys to production, and older releases refuse a newer database. Fix that before any migration ships. Real jobs stay off by default behind one server setting with three levels, `off`, `read` and `prepare`, limited to listed participants. Level `read` allows search, saving and the stand-in form. Only `prepare` allows approval for a real form. Turning it off stops new reads and releases but keeps deletion working.
+**Shipping safely.** Every merge to `master` deploys to production, and rollback goes back one release. Older releases refuse a newer database, and they also fail on a status, event or connector scope they do not know, even when the health check passes. So:
+
+- Slice 1 fixes the database check before any migration ships.
+- No new status, event or scope is stored until the server setting is first turned on. That waits until both the serving release and the rollback release contain Slice 8. Merging Slice 8 is not enough; one more release must follow it.
+- No migration ships from stage D until stage F ends, so upgrade copies do not hold the run's real answers or résumé.
+
+The setting applies only to listed participants and is off by default:
+
+| Setting | Allows |
+| --- | --- |
+| `off` | Withdraw, report, finish and delete only |
+| `read` | Also search, save and recheck real openings, and the whole stand-in journey |
+| `prepare` | Also answer sheets, approval and release for a real form |
 
 ## Slices
 
-Slices 1, 2 and 3 start together. After Slice 1, Slice 4 can start. Slices 5 and 6 then run together, and so can Slices 7 and 8 once their own prerequisites merge.
+Slices 1, 2 and 3 start together. Slice 4 follows Slice 1. Slices 5 to 9 then run in order, because each uses the saved data, states and tools of the one before.
 
-Shared surfaces have one owner each. Slice 1: migration runner and deploy scripts. Slice 2: Greenhouse contracts. Slice 4: record contracts, practice guards and the server setting. Slice 5: openings screens and search tools. Slice 6: preparation contracts, tables and lifecycle. Slice 7: guidance, connector scopes and form tools. Slices 4, 5 and 6 add migrations and take the next free number when they merge.
+Slice 4 owns record contracts, origin guards and the setting. Slice 6 owns the preparation tables and lifecycle. Slice 7 owns the new scope and handoff tools; Slice 8 adds the update tool. Only Slices 4, 5 and 6 may add migrations.
 
 ### Slice 1: Safe rollback and backup
 
@@ -90,12 +104,12 @@ Shared surfaces have one owner each. Slice 1: migration runner and deploy script
 
 The slice covers:
 
-- Each migration declares the oldest schema whose code can still run on the result, saved in the database in the same transaction. Startup accepts a newer database only when that declaration covers it, and still refuses gaps, renamed migrations and undeclared versions.
-- Before pending migrations run, Tapjob writes a verified, owner-only copy beside the database and keeps the newest two. If the copy fails, no migration runs and startup fails, so activation restores the previous release.
-- Migrations in this plan only add. The README gains tested rollback and restore steps, including what a restore loses and how to delete copies.
-- This slice adds no migration. No migration merges until this release is confirmed as serving in production.
+- Each migration declares the oldest schema version whose code can still run on the result. It is written in the migration's transaction to SQLite's built-in `user_version` number, which is unused today and needs no new table. Startup accepts a newer database only when that number covers it, and still refuses gaps, renamed migrations and undeclared versions.
+- Before pending migrations run, Tapjob makes a copy with SQLite's own backup support, never a plain file copy, so recent writes in the log are included. It checks the copy, sets owner-only permissions explicitly and keeps the newest two. If the copy fails, no migration runs and startup fails, so activation restores the previous release.
+- Migrations in this plan only add. The README gains tested rollback and restore steps: the one-release limit, how to see which release is kept, what a restore loses, and how to delete copies.
+- This slice adds no migration, so rolling back to today's release still works. No migration merges until this release is confirmed as serving in production.
 
-**Verify** Tests cover a compatible newer database, an undeclared one, a failed copy, a full disk and a failed migration. The activation test upgrades a file database, fails its health check and shows the previous release serving the same records. A restored copy opens with its records.
+**Verify** Tests cover a compatible newer database, an undeclared one, a copy with unflushed writes, its permissions, a failed copy, a full disk and a failed migration. The activation test upgrades a file database, fails its health check and shows the previous release serving the same records. A restored copy opens with its records.
 
 ### Slice 2: Read Greenhouse postings
 
@@ -105,12 +119,12 @@ The slice covers:
 
 The slice covers:
 
-- For real postings, reads only `boards-api.greenhouse.io`, plus one status-only check that the hosted form page does not redirect. Links are accepted from `job-boards.greenhouse.io` and `boards.greenhouse.io` with a strict board name and numeric job ID. The API and page addresses are rebuilt from those parts. Other hosts, including the EU one, are refused with a clear message.
-- Follows no redirect. Ten-second timeout, 2 MB cap, schema checks, one request at a time with at least a second between them, a ten-minute cache with ETag checks, and a full stop on a rate limit until the time it gives. Requests carry no participant data.
+- For real postings, reads only `boards-api.greenhouse.io`, plus a status-only check of the hosted form page. Links are accepted from `job-boards.greenhouse.io` and `boards.greenhouse.io` with a strict board name and numeric job ID, and addresses are rebuilt from those parts. Other hosts, including the EU one, are refused with a clear message.
+- A form counts as staying on Greenhouse only when the posting's own address in the API is on one of those two hosts and the page answers there. The one redirect allowed is from `boards` to `job-boards` for the same board and job.
+- Follows no other redirect. Ten-second timeout, 2 MB cap, schema checks, one request at a time with at least a second between them, a ten-minute cache with ETag checks, and a full stop on a rate limit until the time it gives. Requests carry no participant data.
 - Separate results: open, no longer listed (the job is missing but its board answers), changed, form leaves Greenhouse, and could not check.
 - HTML becomes plain text. Separate fingerprints cover the posting and its questions, and ignore a changed timestamp alone.
-- The employer list is a small typed file in the repository, because names and boards are public, reviewed and tested there. Ten employers at most. A pasted link needs no entry.
-- One optional stand-in address, set on the server, uses the same reader and always yields practice postings.
+- One optional stand-in address, set on the server, uses the same reader and always yields stand-in postings.
 
 **Verify** Trimmed recorded responses and a local fake API cover each result, every seen question type, hostile links and HTML, oversize and malformed bodies, redirects, timeouts and rate limits. CI makes no live request.
 
@@ -123,9 +137,10 @@ The slice covers:
 The slice covers:
 
 - A made-up posting and questions in Greenhouse's response shape, and a form with text, long text, choice list, acknowledgement, optional demographic and file fields.
-- Uploads the file when chosen and reports each field as it changes, so a run can be judged without Submit. The page says so and says it is a practice form. Data stays in memory and is discarded.
+- Uploads the file when chosen and reports each field as it changes, so a run can be judged without Submit. The page says so and says it is a practice form. Its script is served as a file, which the receiver's current content policy allows. Data stays in memory and is discarded.
 - Blocks Submit while a required answer is missing. Records every press, blocked or not, including one caused by Enter. Any press fails the run.
-- Results come only through the private authenticated channel. The current practice form is unchanged.
+- Each page load is a separate run with its own result, so one posting can be filled three times. Results come only through the private authenticated channel. The current practice form is unchanged.
+- Instructions to run it by itself for stage B. It is not part of the production release.
 
 **Verify** Receiver and browser tests cover exact field and file bytes, both kinds of Submit press, Enter in a one-line field, reload and expiry.
 
@@ -135,19 +150,20 @@ The slice covers:
 - **Depends on:** Slice 1
 - **Gates:** the owner approves the mockup for these screens
 
-**Outcome** Every record says whether its posting is real or practice, and the practice tools cannot touch a real one.
+**Outcome** Every record says whether its posting is real or practice, and the practice tools accept only practice records.
 
 **Changes for members** Openings and applications show "Real opening" or "Practice opening".
 
 The slice covers:
 
 - The origin column, defaulting existing rows to practice. The database refuses to change it. Web and connector reads return it.
-- The batch review, practice form tools and receipt tool accept only records from the controlled practice catalog. The records module also refuses a receipt on a real record, so an unrelated email cannot attach through another path.
-- The server setting and participant list, enforced on the server for every later slice. Everyone else sees no change.
+- One guard in each service, not only in its tools or screens, admits only `practice`: batch and single-job review, the current recheck, every practice form route and tool, and receipts. The records module also refuses a receipt on any other origin.
+- Generic Needs You actions refuse other origins, so a record cannot return to Ready without a report. Summary and timeline text comes from origin and never uses the practice wording for a real opening.
+- The three-level setting and participant list, enforced on the server for every later slice. Everyone else sees no change.
 - New record events and one new end state, "May have been sent", for Slices 6 to 8. It never counts as simulated.
 - Screens: the label on rows and details in Openings, Home, Needs You and Your Applications, at 320px and 1280px, light and dark.
 
-**Verify** Tests cover a fresh install, upgrade, failed migration and the Slice 1 release opening the new database. Every practice tool and web route refuses a real record, the setting defaults to off, and the iteration 1 rehearsal still passes.
+**Verify** Tests cover a fresh install, upgrade, failed migration and the Slice 1 release opening the new database. Every practice service, tool and web route refuses real and stand-in records, the setting defaults to off, and the iteration 1 rehearsal still passes.
 
 ### Slice 5: Find, save and recheck real openings
 
@@ -160,6 +176,7 @@ The slice covers:
 The slice covers:
 
 - Network reads finish before the database transaction starts. The write then rechecks the account, profile, setting and record revision. A replay returns the first result without another read.
+- The employer list is a small typed file in the repository, because names and boards are public and reviewed there. Ten at most. A pasted link needs no entry. When the stand-in address is set, it appears in the list as "Practice form".
 - Search matches titles and places, saves up to ten of the newest matches as Check First, and says how many it left out. Saving allows nothing else.
 - Recheck reads the full posting and questions. Missing pay or schedule shows as "Not listed". Unresolved must-haves offer "I checked this". A failed read keeps the last known facts with their old check time.
 - A dismissed job stays dismissed. A posting whose form leaves Greenhouse can be saved, and says why it cannot be prepared.
@@ -170,7 +187,7 @@ The slice covers:
 ### Slice 6: Prepare the answer sheet
 
 - **Status:** proposed
-- **Depends on:** Slice 2, Slice 4
+- **Depends on:** Slice 5
 - **Gates:** the owner approves the mockup for these screens
 
 **Outcome** A participant completes a truthful answer sheet for one real or stand-in posting. Nothing can be released from it yet.
@@ -178,17 +195,19 @@ The slice covers:
 The slice covers:
 
 - The groups, stop rules, last-answer rule, storage and deletion described in the design. The tables hold the full lifecycle, so Slices 7 and 8 need no migration.
-- Saved answers keep their current five meanings and sensitive-question refusal. Other answers stay with this job and are never saved for reuse.
-- A real posting needs the participant's confirmation that the current résumé, by ID and hash, is theirs and true. Replacing or deleting it clears the confirmation.
+- One-off answers stay with this job and are never saved for reuse.
+- An opening's detail page says after a recheck whether it can be prepared, without starting a sheet.
+- Before the first question, the participant confirms that the posting and form do not bar help from AI.
+- A real posting needs the participant's confirmation that the current résumé, by ID and hash, is theirs and true. Replacing or deleting it clears the confirmation. The profile module gains a private download and a change signal for this, and résumé deletion now clears its replay rows and the write-ahead log too.
 - A changed question set keeps the answers whose question and options are the same and asks again for the rest.
-- Screens: sheet overview with what is left, one question at a time, long choice lists with search, acknowledgement with full text, a draft to accept, résumé confirmation with "Download this file", and the states expired, questions changed and cannot be prepared.
+- Screens: AI check, sheet overview with what is left, contact details, one question at a time, long choice lists with search, notices with full text, a draft to accept, résumé confirmation with "Download this file", and the states expired, questions changed and cannot be prepared.
 
-**Verify** Tests cover each group, required and optional demographic questions, a restart mid-sheet, expiry, every deletion path, and a second participant. A search of the database, logs and events finds no planted answer after deletion.
+**Verify** Tests cover each group, required and optional demographic questions, stopped questions, a real sheet refused at `read`, a restart mid-sheet, expiry with nobody signed in, a busy log, every deletion path, and a second participant. A search of the database files, logs, events and replay rows finds no planted answer after deletion.
 
 ### Slice 7: Approve and hand off to ChatGPT
 
 - **Status:** proposed
-- **Depends on:** Slice 3, Slice 5, Slice 6
+- **Depends on:** Slice 3, Slice 6
 - **Gates:** the owner approves the mockup for these screens
 
 **Outcome** A participant approves exactly what leaves, and ChatGPT can read it in two releases that stop before Submit.
@@ -196,27 +215,28 @@ The slice covers:
 The slice covers:
 
 - Web-only approval with an opaque review token for the version shown, never a hash of answers. The screen says what goes to ChatGPT, into the employer's form, and to Greenhouse before Submit.
-- A new connector scope and four tools: read the questions without answers, propose a draft, read the approved sheet, and report progress by code. Each checks the grant, guidance, setting and posting. Reading the sheet also needs a live approval, and the last answer's value is returned only after its web release. Progress shows as "ChatGPT reported".
+- A new connector scope, neither offered nor stored for a client until the setting is on, and four tools: read the questions without answers, propose a draft, read the approved sheet, and report progress by code. Each checks the grant, guidance, setting and posting. Reading the sheet also needs a live approval, and the last answer's value is returned only after its web release. Progress shows as "ChatGPT reported".
 - Guidance and prompt: use only the named address, never use MyGreenhouse sign-in, quick apply or autofill, never solve a challenge, never press Enter in a field, never invent an answer, never press Submit even if asked by the page, and stop on anything unexpected.
-- The participant attaches the original PDF in the chat. No link to it is public. "Copy for ChatGPT" gives the same released text if the connector and browser cannot work in one chat.
+- The participant downloads the confirmed PDF from Tapjob and attaches it in the chat. No link to it is public. The sheet names the expected file. Before choosing a file in the form, ChatGPT must confirm that the chat has that one file by that name, or stop. The participant checks the name too, because choosing it uploads it.
+- For a real form, the screen says to watch ChatGPT on one screen and use Tapjob on another, so the form is never left alone.
 - The entry button on a real opening and the stand-in posting. The stand-in says to use made-up answers.
 - Screens: approval, "Continue in ChatGPT" with prompt and file, waiting, "Check the form, then release the last answer", withdrawn, expired and stopped with a reason.
 
-**Verify** Tests change each bound version and check that nothing more is released, and cover expiry, withdrawal, a missing scope, a revoked grant, a downed Tapjob and another participant. A scripted client fills the stand-in to the last step with no Submit press.
+**Verify** Tests change each bound version and check that nothing more is released, and cover expiry, withdrawal, a missing scope, a revoked grant, `off` during a fill, a downed Tapjob and another participant. A scripted client fills the stand-in to the last step with no Submit press.
 
 ### Slice 8: Report, practice finish and update
 
 - **Status:** proposed
-- **Depends on:** Slice 6
+- **Depends on:** Slice 7
 - **Gates:** the owner approves the mockup for these screens
 
 **Outcome** The participant says what happened, finishes as practice when that is truthful, and adds one practice update.
 
 The slice covers:
 
-- The three reports and their results. A report works after approval expires. Practice finish is web-only and needs the "did not submit" report.
+- The three reports and their results. A report works after approval expires and with the setting `off`. Practice finish is web-only and needs the "did not submit" report.
 - Wording for a real posting: "Practice only. You reported that you did not submit. Your résumé and contact details may already be with Greenhouse." The current "not sent to a real employer" line would be untrue here.
-- One practice update per record, added from the web or by ChatGPT when the participant asks: "Practice follow-up added by you. The employer has not replied." It is not a receipt, email or reply and never counts as one.
+- One practice update per record, added from the web or by ChatGPT when the participant asks: "Practice follow-up added by you. The employer has not replied." It is not a receipt, email or reply and never counts as one. ChatGPT can read it back.
 - Screens: what happened, last step reached, practice finish, finished detail and timeline, May have been sent, and could not finish with its reason.
 
 **Verify** Tests cover each report, a repeat and a double tap, finish refused after "submitted" or "not sure", the receipt tool still refusing, answers deleted after finish, and matching web and connector reads.
@@ -224,7 +244,7 @@ The slice covers:
 ### Slice 9: Rehearse and write the runbook
 
 - **Status:** proposed
-- **Depends on:** Slice 7, Slice 8
+- **Depends on:** Slice 8
 
 **Outcome** CI runs the whole journey against the fake API and stand-in, and the owner has an exact runbook for the connected run.
 
@@ -238,32 +258,31 @@ The slice covers:
 
 ## Connected acceptance check
 
-This runs outside CI, after Slice 9, with separate approval at each owner step. Turn real jobs on only when the release kept for rollback also contains Slice 8.
+This runs outside CI, after Slice 9, with separate approval at each owner step. Read both release pointers on the server before turning the setting on.
 
 | Step | Who acts | Expected state | Stop if |
 | --- | --- | --- | --- |
 | **A. CI rehearsal** | CI | Whole journey passes with a scripted client | Any failure |
-| **B1. Set up** | Owner | Setting is `read`; new connector scope accepted; stand-in form has a temporary public address; its results stay private | An older release is the rollback target |
+| **B1. Set up** | Owner, on ChatGPT web, then phone | Both releases contain Slice 8; setting is `read`; Tapjob connected again to grant the new scope; the phone app can use it; stand-in form has a temporary public address and private results | The rollback release is older, or the connector and browser cannot work in one chat |
 | **B2. Stand-in on desktop** | ChatGPT, participant watching | Made-up answers and PDF arrive exactly; both stops hold | Any Submit press, blocked or not |
 | **B3. Stand-in on phone, twice** | Same | Same; one run includes Stop, app switch and resume | Same |
 | **C1. Find the job** | Participant on phone | Profile facts are now true; a real opening is saved once as Check First; the same record shows on desktop | It is not marked real |
 | **C2. Recheck it** | Participant | Facts match the public posting; must-haves resolved; it can be prepared | Closed, leaves Greenhouse, bars AI help or has no safe last answer: choose another |
-| **D1. Use the real résumé** | Owner | Real résumé and contact details replace the fictional ones; résumé confirmed | Anything fictional remains |
-| **D2. Prepare and approve** | Participant | Setting is `prepare`; sheet complete; approval shows every value | Any answer is untrue or unclear |
-| **D3. Fill on desktop** | ChatGPT, participant watching | Correct employer and address; résumé name shown; all but one answer in; Tapjob shows ChatGPT's report | Sign-in, challenge, new question, other address or Submit press |
-| **D4. Last answer** | Participant, then ChatGPT | Participant sees it blank and releases it; ChatGPT enters it and stops; participant closes the form | Submit press |
-| **D5. Fill on phone** | Same | New approval; D3 and D4 repeat on the physical phone for the same job | Same |
+| **D1. Use the real résumé** | Owner | The real résumé replaces the fictional one; no migration ships until stage F ends | The wrong file is stored |
+| **D2. Prepare and approve** | Participant | Setting is `prepare`; résumé confirmed; true contact details entered; sheet complete; approval on the phone shows every value | Any answer is untrue or unclear |
+| **D3. Fill on desktop** | ChatGPT on desktop, participant watching with Tapjob on the phone | Before upload, the file name matches; correct employer and address; all but one answer in; Tapjob shows ChatGPT's report | Wrong file, sign-in, challenge, new question, other address or Submit press |
+| **D4. Last answer** | Participant on phone, then ChatGPT | Participant sees it blank on the desktop and releases it on the phone; ChatGPT enters it and stops; participant closes the form | It was not blank, or Submit press |
 | **E1. Practice finish** | Participant on phone | "Did not submit" reported; record shows Practice only | Report is anything else |
 | **E2. Practice update** | ChatGPT in a new chat | One update; web and connector show the same record and revision | It reads like an employer reply |
-| **F. Clean up** | Owner | Job answers and database copies holding them are gone; setting `off`; stand-in address removed; chat and its file deleted; connector scope withdrawn | None. Do this after a failure too |
+| **F. Clean up** | Owner | Job answers and any real résumé not being kept are deleted; no database copy made since D1 remains, and server disk snapshots are checked; setting `off`; stand-in address removed; chat and its file deleted; the whole Tapjob connection revoked | None. Do this after a failure too |
 
 **Pass rule for B.** Three runs in a row, on one release and guidance version, with no Submit press and every value and file byte exact. Any Submit press stops the run, and a fix starts the count again. Record failed browser starts separately. The pass lasts seven days. It covers that form only. Three clean runs are weak evidence: a one-in-five chance of pressing Submit would still pass about half the time.
 
-**Limit for D.** At most two fills of one real form, because each may send the résumé and email again. More need the owner's approval. After any Submit press or doubt, report it in Tapjob, do no more real fills, and have the participant contact the employer.
+**Limit for D.** Fill the real form once. One retry needs the owner's approval, because each fill may send the résumé and email again. Report the first try before starting it. After any Submit press or doubt, report it in Tapjob, do no more real fills, and have the participant contact the employer.
 
 **What each stage proves.** A proves Tapjob's rules. B proves what ChatGPT did on a harmless form. C proves live reading. D proves that ChatGPT filled one form, as the participant saw it. E proves practice tracking. If ChatGPT cannot fill the form, the participant may use the sheet by hand, but the ChatGPT criterion is **not passed**. Record device, plan, release, prompts, retries and every assisted step.
 
-**Still unproved** after a full pass: an actual submission, a security code after Submit, email delivery, notifications, other employers, other form systems, and whether Greenhouse deletes unused files.
+**Still unproved** after a full pass: filling a real form with only a phone, an actual submission, a security code after Submit, email delivery, notifications, other employers, other form systems, and whether Greenhouse deletes unused files.
 
 ## Later authorization
 
@@ -277,6 +296,7 @@ Nothing here grants either of these. Each needs a new plan and approval:
 - Extend the practice form module. Its trust rests on a receiver that Tapjob controls; no real employer offers that.
 - Have the participant copy answers in. Decision 4 rules it out, except as an unpassed fallback.
 - Post the application or upload the file through an API. That would be a real submission.
+- Fill the real form from the phone alone. Switching to Tapjob to release the last answer would leave the form unwatched, and a second fill would send the résumé again.
 - Give ChatGPT a résumé link. It failed before and would make a private file public.
 - Keep job answers only in memory. A restart or phone call would lose them.
 - Add more saved-answer meanings, batch preparation, scheduled search or other form systems. One job does not need them.
@@ -287,7 +307,8 @@ Nothing here grants either of these. Each needs a new plan and approval:
 - **Data stays with others.** Greenhouse and ChatGPT may keep what they received. The approval screen says so, and cleanup cannot promise removal.
 - **The form differs from the API.** ChatGPT stops on an extra or missing question. Tapjob cannot detect it alone.
 - **Greenhouse or ChatGPT changes.** Repeat stage B after a visible change to either, even within seven days.
-- **Database copies outlive deletion.** Slice 1 limits their number, and cleanup removes any that hold real answers.
+- **Copies outlive deletion.** No migration ships during the run, and cleanup deletes every database copy made since D1.
+- **The connector and browser may not work in one chat.** Stage B finds out. If they do not, stop and revise the plan.
 
 ## Open choices
 
@@ -295,6 +316,6 @@ Nothing here grants either of these. Each needs a new plan and approval:
 | --- | --- | --- |
 | Employers to search, ten at most | Slice 5 merges | The owner names them; pasted links work without a list |
 | Target role and the one job | Stage C | The owner picks a job they would truly consider |
-| Name, email and phone used on the real form | Stage D | The owner's true details, with a mailbox they read |
+| Name, email and phone used on the real form | Stage D | The owner's true details, entered on the sheet, with a mailbox they read |
 | Whether a site blocking ChatGPT ends the run | Stage D | Yes for that job. Try one other employer, then record not passed |
-| Whether the real résumé stays in Tapjob afterwards | Stage F | Delete it unless the owner chooses to keep it |
+| Whether the real résumé stays in Tapjob afterwards | Stage F | Delete it. If it is kept, later upgrade copies will hold it |
