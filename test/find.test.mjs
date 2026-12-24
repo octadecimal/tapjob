@@ -533,3 +533,12 @@ test('a closed sighting without a readable check time still records the closure'
   const job = one(await m.store(), 'Alpha');
   assert.deepEqual([job.verification, job.checkedAt], ['closed', NOW]);
 });
+
+test('a refusal offers only what can work from here', async () => {
+  const m = await machine();
+  const base = await m.input();
+  const elsewhere = find('lock', { ...base, binding: { ...binding, deviceId: ids.otherDevice } }, m.opts).screen;
+  assert.match(actions(elsewhere)[0], /machine that is set up as the writer/);
+  const busy = await machine((r) => { blank(r); setProfile(r, 'lock', { device: ids.device, run: ids.otherRun, epoch: 1, start: NOW, heartbeat: NOW }); });
+  assert.match(actions((await busy.call('lock')).screen)[0], /untick/);
+});

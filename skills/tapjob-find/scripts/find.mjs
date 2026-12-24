@@ -604,6 +604,12 @@ function report(ctx, input, env) {
 const COMMANDS = { check, lock, heartbeat: refresh, unlock, plan, trim, verify, report };
 const canApplyHere = () => existsSync(new URL('../../tapjob-apply/SKILL.md', import.meta.url));
 
+// What can still work when a step is refused.
+const WAYS_ON = [
+  [/writer/, 'Say “find jobs” on the machine that is set up as the writer.'],
+  [/lock/, 'Once the other run has stopped, try again. Until then you can untick jobs in the Sheet.'],
+];
+
 export function find(command, input, options = {}) {
   const now = input?.now ?? new Date().toISOString();
   const env = { newId: options.newId ?? randomUUID, lockOptions: { root: options.lockRoot }, canApply: options.canApply ?? canApplyHere() };
@@ -611,7 +617,7 @@ export function find(command, input, options = {}) {
     ok: false, reason,
     screen: renderScreen({
       skill: 'Find', time: clock(now), items: ['! Find cannot run', external(reason, 200), 'Nothing was changed'],
-      actions: ['Fix what is described above, then say “find jobs” again.'],
+      actions: [WAYS_ON.find(([pattern]) => pattern.test(reason))?.[1] ?? 'Fix what is described above, then say “find jobs” again.'],
     }),
   });
   try {
