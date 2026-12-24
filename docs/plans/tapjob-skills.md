@@ -316,31 +316,23 @@ exit, including failures. Assert zero status writes and zero mail access.
 
 ### Slice 2: Install, update and register a machine
 
-- **Status:** in progress
+- **Status:** merged in #25
 - **Merge:** after testing
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/22 (dc982645a92b4aa76021a4f7defeb2c634e1fa50) on Dec 23, 2026.
+Added an [installer](../../install/tapjob-install.mjs) that links or copies
+the member skills into a personal project, verifies them, updates and rolls
+back without touching personal data, an owner-only
+[key skill](../../owner/tapjob-keys/SKILL.md) for read-only deploy keys, and
+the [installation guide](../installation.md).
 
-**Outcome** The owner can prepare an isolated personal project without
-giving it administrative credentials (A3, D19–D23).
+Rules:
 
-Own `docs/installation.md`, the install layout and
-`owner/tapjob-keys/`. Follow the installation contract. Verify owner
-identity and repository admin authority independently of skill visibility.
-On explicit owner request validate the public key and label, add via the
-GitHub API with write access disabled, and read back the key fingerprint
-and permissions. On uncertain writes check existing keys before any
-browser fallback. List labels, key IDs, fingerprints and permissions via
-the same API. Revoke only on an explicit owner request for a uniquely
-matched device. Verify the ID and fingerprint before removal and its
-absence afterward. Stop on collisions, wrong identity or write access.
-
-**Verify** Use fixture keys, mocked admin responses and a local read-only
-remote. Test rejection of private material and non-owner requests, duplicate
-keys, fallback, listing and revoking one device without affecting another.
-Discover only installed member skills in
-two fresh test projects. Check failed updates and rollback leave data
-intact. A live key change requires an actual setup request from the owner.
+- Member skills live in `skills/tapjob-<name>/` with a `SKILL.md`, shared
+  references in `skills/shared/`, and owner skills outside `skills/`. A
+  member skill refers only to its own folder and `shared`.
+- A change of Sheet schema updates `install/schema-compat.json` in the same
+  revision.
+- Member machines need Node.js 24. Tests run with `npm test`.
 
 ### Slice 3: Guided setup
 
