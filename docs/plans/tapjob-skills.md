@@ -289,7 +289,10 @@ No app screen is being replaced.
 
 ### Slice 1: Sheet contracts, output and status
 
-- **Status:** proposed
+- **Status:** in progress
+- **Merge:** after testing
+
+Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/22 (dc982645a92b4aa76021a4f7defeb2c634e1fa50) on Dec 23, 2026.
 
 **Outcome** A fresh session can answer “What's my status?” or “Show what
 needs me” without changing anything (D4–D7, D30, D33, D35–D36).
@@ -313,7 +316,10 @@ exit, including failures. Assert zero status writes and zero mail access.
 
 ### Slice 2: Install, update and register a machine
 
-- **Status:** proposed
+- **Status:** in progress
+- **Merge:** after testing
+
+Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/22 (dc982645a92b4aa76021a4f7defeb2c634e1fa50) on Dec 23, 2026.
 
 **Outcome** The owner can prepare an isolated personal project without
 giving it administrative credentials (A3, D19–D23).
@@ -338,8 +344,11 @@ intact. A live key change requires an actual setup request from the owner.
 
 ### Slice 3: Guided setup
 
-- **Status:** proposed
+- **Status:** in progress
 - **Depends on:** Slice 1
+- **Merge:** after testing
+
+Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/22 (dc982645a92b4aa76021a4f7defeb2c634e1fa50) on Dec 23, 2026.
 
 **Outcome** “Set up Tapjob” produces a verified personal Sheet that can
 be resumed after interruption (D7–D8, D13–D15, D24, D32).
@@ -364,8 +373,11 @@ identity and no application activity.
 
 ### Slice 4: Broad search and list trimming
 
-- **Status:** proposed
+- **Status:** in progress
 - **Depends on:** Slice 1
+- **Merge:** after testing
+
+Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/22 (dc982645a92b4aa76021a4f7defeb2c634e1fa50) on Dec 23, 2026.
 
 **Outcome** “Find jobs” produces a verified, ranked list the person can
 trim without reviewing each row (D12–D14, D34).
@@ -409,8 +421,11 @@ the original batch resumes unchanged. Verify no contact, form fill or duplicate 
 
 ### Slice 5: Prepare forms, letters and email
 
-- **Status:** proposed
+- **Status:** in progress
 - **Depends on:** Slice 1
+- **Merge:** after testing
+
+Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/22 (dc982645a92b4aa76021a4f7defeb2c634e1fa50) on Dec 23, 2026.
 
 **Outcome** One application can be prepared accurately, or all visible
 gaps recorded, without submitting (D9–D11, D24–D27).
@@ -445,8 +460,11 @@ text. Assert no final actions.
 
 ### Slice 6: Submission, email and receipts
 
-- **Status:** proposed
+- **Status:** in progress
 - **Depends on:** Slice 1
+- **Merge:** after testing
+
+Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/22 (dc982645a92b4aa76021a4f7defeb2c634e1fa50) on Dec 23, 2026.
 
 **Outcome** A prepared application can be acted on once and recovered
 conservatively after interruption (A2, D24, D28–D29).
@@ -480,8 +498,11 @@ retry linkage, cap accounting and rejection of a competing attempt.
 
 ### Slice 7: Integrated Away and Here practice
 
-- **Status:** proposed
+- **Status:** in progress
 - **Depends on:** Slice 1, Slice 2, Slice 3, Slice 4, Slice 5, Slice 6
+- **Merge:** after testing
+
+Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/22 (dc982645a92b4aa76021a4f7defeb2c634e1fa50) on Dec 23, 2026.
 
 **Outcome** One installed workflow can run from setup to a reconciled
 batch on practice data. This requires the actual installed skills, shared
