@@ -336,32 +336,22 @@ Rules:
 
 ### Slice 3: Guided setup
 
-- **Status:** in progress
+- **Status:** merged in #27
 - **Depends on:** Slice 1
-- **Merge:** after testing
+- **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/22 (dc982645a92b4aa76021a4f7defeb2c634e1fa50) on Dec 23, 2026.
+Added the `tapjob-setup` skill. Its planner reads the saved Sheet and returns
+the next step, so an interrupted setup continues without a second Sheet or
+repeated questions. It creates the private Sheet and seven tabs, records the
+ten answers and four permissions, records job alert outcomes and writes setup
+completion last. It never applies, reads mail or changes an account.
 
-**Outcome** “Set up Tapjob” produces a verified personal Sheet that can
-be resumed after interruption (D7–D8, D13–D15, D24, D32).
+Rules:
 
-Own `skills/tapjob-setup/`. Follow `setup-sim@2`. Check skill versions,
-project, tools, connected identities and résumé. Create a private Sheet
-and bind its ID, recovering partial setup before creating another.
-Extract sourced facts, keep inferences provisional and ask the
-[ten prompts](../tapjob-design.md#details-preserved-from-the-walkthroughs).
-Record scoped answers immediately. Default to one active application per
-employer. Confirm each permission's scope and date. Guide alert setup on
-LinkedIn and Indeed, record verified, skipped or incomplete outcomes and
-write setup completion last after all required checks. Never infer a
-successful alert subscription.
-
-**Verify** Replay both accepted conversations with simulated accounts.
-Interrupt at creation, question and final write. Resume without duplicate
-Sheets or repeated answers. Test missing capabilities, failed settings,
-skipped alerts, a changed résumé, no optional disclosures and three
-independent country-scoped answers. Confirm no mailbox content read for
-identity and no application activity.
+- Read setup answers from Profile `search` and `links`, and from the Answers
+  fields listed in [the setup skill](../../skills/tapjob-setup/SKILL.md#where-answers-are-saved).
+- Treat `setupComplete` other than `true` as not set up.
+- An alert is `verified` only when the person saw it in the site's saved alerts.
 
 ### Slice 4: Broad search and list trimming
 
