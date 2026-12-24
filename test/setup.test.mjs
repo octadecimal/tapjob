@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { planSetup, CAPABILITIES } from '../skills/tapjob-setup/scripts/setup.mjs';
+import { acquireLocalLock, releaseLocalLock } from '../skills/shared/lib/local-lock.mjs';
 import { TABS, TAB_NAMES } from '../skills/shared/lib/schema.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { matchAnswer, checkPermission } from '../skills/shared/lib/answers.mjs';
@@ -503,7 +504,7 @@ test('a Sheet of unknown trash status still counts as existing', (t) => {
 test('changing one part of an answer keeps the other parts', (t) => {
   const w = world(t);
   complete(w);
-  drive(w, { answers: { 8: { startDate: null, relocate: 'Yes', excluded: [] } } });
+  drive(w, { answers: { 8: { startDate: null, relocate: 'Yes', excluded: null } } });
   const store = storeOf(w);
   assert.equal(answerValue(store, 'willingToRelocate', 'any'), 'Yes');
   assert.equal(answerValue(store, 'startDate', 'any'), REPLIES[8].startDate);
@@ -529,6 +530,169 @@ test('accepts a link with @ in its path and refuses one that hides a sign-in', (
   assert.equal(drive(w, link('https://user:secret@portfolio.example.test/')).step, 'blocked');
   assert.equal(drive(w, link('https://blog.example.test/@sam')).step, 'ask');
   assert.equal(storeOf(w).profile.links.items[0].url, 'https://blog.example.test/@sam');
+});
+
+const baseInput = (w, over = {}) => ({
+  now: w.now(), project: w.project, capabilities: [...CAPABILITIES], interpretsInput: false,
+  accounts: { gmail: [MAILBOX], drive: [MAILBOX] }, name: 'Sam Example', resumeFile: w.resume,
+  facts: FACTS, timeZone: 'America/Los_Angeles', ...over,
+});
+const boundInput = (w, over) => baseInput(w, { file: meta(sheetOf(w)), tabNames: Object.keys(sheetOf(w).tabs), tabs: pages(sheetOf(w)), ...over });
+const localLocks = (w) => (existsSync(w.lockRoot) ? readdirSync(w.lockRoot).map((d) => JSON.parse(readFileSync(join(w.lockRoot, d, 'owner.json'), 'utf8'))) : []);
+const sheetLock = (w, value) => { sheetOf(w).tabs.Profile.find((r) => r[0] === 'lock')[1] = JSON.stringify(value); };
+const OTHER_RUN = '00000000-0000-4000-8000-000000000555';
+
+test('1: a found Sheet with an unread owner or trash status never leads to a second one', (t) => {
+  const found = { id: 'file-x', title: 'Tapjob - Sam Example (11111111)', owner: MAILBOX, sharedWith: [], trashed: false };
+  for (const key of ['owner', 'title', 'id']) {
+    const w = world(t);
+    const entry = { ...found };
+    delete entry[key];
+    const result = planSetup(baseInput(w, { found: [entry] }), { lockRoot: w.lockRoot });
+    assert.equal(result.step, 'blocked', key);
+  }
+  const w = world(t);
+  const { trashed, ...unknown } = found;
+  const listed = planSetup(baseInput(w, { found: [unknown] }), { lockRoot: w.lockRoot });
+  assert.equal(listed.ask, 'existingSheet');
+  const next = planSetup(baseInput(w, { found: [unknown], useExisting: 'file-x' }), { lockRoot: w.lockRoot });
+  assert.deepEqual([next.step, next.need, next.read], ['need', 'candidate', 'metadata']);
+
+  const own = world(t);
+  drive(own, {}, { crash: (op) => op.op === 'afterCreate' });
+  delete own.files[0].trashed;
+  own.tick(20);
+  const result = drive(own, { oldRunStopped: true });
+  assert.equal(result.step, 'blocked');
+  assert.match(result.screen, /unknown/);
+  assert.equal(own.files.length, 1);
+});
+
+test('2: an answer limited to a form’s choices is never overwritten or retired', (t) => {
+  const w = world(t);
+  complete(w);
+  const header = sheetOf(w).tabs.Answers[0];
+  const row = [...sheetOf(w).tabs.Answers.find((r) => r[header.indexOf('value')] === 'Yes')];
+  row[header.indexOf('answerId')] = '00000000-0000-4000-8000-000000000777';
+  row[header.indexOf('choices')] = '["Authorized","Not authorized"]';
+  row[header.indexOf('value')] = 'Authorized';
+  sheetOf(w).tabs.Answers.push(row);
+  assert.equal(drive(w, { answers: { 5: { CA: 'Yes' } } }).step, 'done');
+  const limited = storeOf(w).answers.find((a) => a.answerId === '00000000-0000-4000-8000-000000000777');
+  assert.equal(limited.value, 'Authorized');
+  assert.equal(drive(w, { answers: { 5: { US: 'Later' } } }).step, 'done');
+  const plain = storeOf(w).answers.filter((a) => a.scope.field === 'workAuthorization' && a.scope.jurisdiction === 'US' && !a.choices.length);
+  assert.deepEqual(plain.map((a) => a.value), ['Later']);
+});
+
+test('3: a skipped part of question 8 keeps the skipped employers', (t) => {
+  const w = world(t);
+  complete(w);
+  assert.equal(drive(w, { answers: { 8: { startDate: null, relocate: 'Yes', excluded: null } } }).step, 'done');
+  assert.deepEqual(storeOf(w).profile.search.skipEmployers, ['Example Excluded Co']);
+  assert.equal(drive(w, { answers: { 8: { excluded: [] } } }).step, 'done');
+  assert.deepEqual(storeOf(w).profile.search.skipEmployers, []);
+
+  // Never given at all: the question stays open and no empty list is assumed.
+  const first = world(t);
+  const result = drive(first, { ...answered, answers: { ...REPLIES, 8: { startDate: 'Soon', relocate: null, excluded: null } } });
+  assert.equal(result.ask, 'questions');
+  assert.match(result.screen, /Question 8 ·/);
+  assert.equal('skipEmployers' in storeOf(first).profile.search, false);
+});
+
+test('4: the binding changes only once this run holds both locks', (t) => {
+  const w = world(t);
+  complete(w);
+  const moved = join(w.root, 'moved.pdf');
+  writeFileSync(moved, readFileSync(w.resume));
+  const { deviceId } = bindingOf(w);
+  sheetLock(w, { device: deviceId, run: OTHER_RUN, epoch: 1, start: w.now(), heartbeat: w.now() });
+  const change = { confirmResume: true, resumeFile: moved };
+  assert.equal(drive(w, change).step, 'blocked');
+  assert.equal(bindingOf(w).resumeFile, w.resume);
+  sheetOf(w).tabs.Profile.find((r) => r[0] === 'lock')[1] = '';
+  assert.equal(drive(w, change).step, 'done');
+  assert.equal(bindingOf(w).resumeFile, moved);
+  assert.equal(storeOf(w).profile.resumeName, 'moved.pdf');
+  assert.equal(storeOf(w).profile.lock, undefined);
+});
+
+test('5: a stale Sheet lock is cleared only while holding the local lock', (t) => {
+  const w = world(t);
+  complete(w);
+  const { deviceId, sheetId } = bindingOf(w);
+  const old = new Date(Date.parse(w.now()) - 30 * 60000).toISOString().replace(/\.\d+Z$/, 'Z');
+  const stale = { device: deviceId, run: OTHER_RUN, epoch: 1, start: old, heartbeat: old };
+  sheetLock(w, stale);
+  acquireLocalLock(sheetId, { deviceId, runId: '00000000-0000-4000-8000-000000000666' }, { root: w.lockRoot });
+  const refused = planSetup(boundInput(w, { oldRunStopped: true }), { lockRoot: w.lockRoot });
+  assert.equal(refused.step, 'blocked');
+  assert.deepEqual(localLocks(w).map((l) => l.runId), ['00000000-0000-4000-8000-000000000666']);
+
+  releaseLocalLock(sheetId, { deviceId, runId: '00000000-0000-4000-8000-000000000666' }, { root: w.lockRoot });
+  acquireLocalLock(sheetId, { deviceId, runId: OTHER_RUN }, { root: w.lockRoot });
+  const cleared = planSetup(boundInput(w, { oldRunStopped: true }), { lockRoot: w.lockRoot });
+  assert.equal(cleared.step, 'do');
+  assert.deepEqual(localLocks(w).map((l) => l.runId), [cleared.runId]);
+});
+
+test('6: a machine turned off as a writer builds and claims nothing', (t) => {
+  for (const at of ['addTab', 'appendRows']) {
+    const w = world(t);
+    drive(w, {}, { crash: (op) => op.op === at });
+    writeFileSync(join(w.project, '.tapjob', 'binding.json'), JSON.stringify({ ...bindingOf(w), active: false }));
+    w.tick(20);
+    const count = w.writes.length;
+    const result = drive(w, { oldRunStopped: true });
+    assert.equal(result.step, 'blocked', at);
+    assert.match(result.screen, /turned off/);
+    assert.equal(w.writes.length, count, at);
+  }
+});
+
+test('7: an unknown time zone stops with a screen', (t) => {
+  const w = world(t);
+  const result = drive(w, { timeZone: 'Pacific Standard Time' });
+  assert.equal(result.step, 'blocked');
+  assertLayout(result.screen);
+  assert.match(result.screen, /time zone/);
+});
+
+test('8: answers that landed are not asked again when their marker did not', (t) => {
+  const w = world(t);
+  drive(w);
+  const answers = { 1: REPLIES[1], 2: REPLIES[2], 5: REPLIES[5], 9: REPLIES[9] };
+  const crashed = drive(w, { answers }, { crash: (op) => op.op === 'updateCells' && op.cells.some((c) => String(c.value).includes('"setupAnswered"')) });
+  assert.equal(crashed.step, 'crashed');
+  w.tick(20);
+  const resumed = drive(w, { oldRunStopped: true });
+  assert.equal(resumed.ask, 'questions');
+  assert.doesNotMatch(resumed.screen, /Question (1|2|5|9) ·/);
+  assert.deepEqual(storeOf(w).profile.facts.setupAnswered, [1, 2, 5, 9]);
+});
+
+test('9: a blank or malformed account is a missing account', (t) => {
+  for (const value of [['   '], 'a', [42], ['not an address'], undefined]) {
+    const w = world(t);
+    const result = drive(w, {}, { override: { accounts: { gmail: value, drive: value } } });
+    assert.equal(result.step, 'blocked', JSON.stringify(value));
+    assert.equal(w.files.length, 0);
+  }
+});
+
+test('10: a run that pauses to ask leaves no local lock behind', (t) => {
+  const w = world(t);
+  drive(w, {}, { crash: (op) => op.op === 'createSheet' });
+  assert.equal(drive(w, { oldRunStopped: true }).ask, 'sheetMissing');
+  assert.deepEqual(localLocks(w), []);
+  assert.equal(drive(w, { noSheetInDrive: true }).ask, 'questions');
+
+  const changed = world(t);
+  complete(changed);
+  writeFileSync(changed.resume, 'different bytes');
+  assert.equal(drive(changed).ask, 'resumeChanged');
+  assert.deepEqual(localLocks(changed), []);
 });
 
 test('runs from the command line on standard input and writes no records', (t) => {

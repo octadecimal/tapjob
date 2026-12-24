@@ -54,7 +54,7 @@ For `need`:
 - `found`: list the account's own spreadsheets whose title starts with
   `Tapjob - `, **including trashed ones**, as `found`:
   `[{id, title, owner, sharedWith, trashed}]`. Leave out a value you could not
-  read. After creating a Sheet, search again.
+  read; setup stops rather than guess an ID, title or owner. After creating a Sheet, search again.
 - `candidate` or `sheet`: for `read: "metadata"` send `file`
   (`{id, owner, sharedWith, trashed}`) of `sheetId` and nothing from its rows.
   For `read: "rows"` also send `tabNames` (every tab the file has) and `tabs`,
@@ -93,7 +93,7 @@ turn. Partial replies are fine. Never fill in an answer they did not give.
 | 4 | the same object, `basis` required, or `"ask"` |
 | 5, 6 | `{"US": "Yes", "CA": "No"}`, one entry for each country they named |
 | 7 | `{"US": "their words"}` |
-| 8 | `{startDate, relocate, excluded: [employer, …]}`; `null` for a part they skip, `[]` to skip no employer |
+| 8 | `{startDate, relocate, excluded: [employer, …]}`; `null` leaves a part as saved. `excluded: []` means skip no employer and clears a saved list. The question stays open until `excluded` has been given once |
 | 9 | `[{kind: "reference" or "portfolio", url, placements: ["where it may go"]}]`, or `[]` |
 | 10 | `"decline"`, `"blank"` or `"ask"` |
 

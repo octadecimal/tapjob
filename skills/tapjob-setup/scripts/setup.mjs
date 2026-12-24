@@ -115,7 +115,7 @@ function reply(number, value) {
   }
   if (number === 8) {
     if (!isObject(value)) refuse(what);
-    out.search.skipEmployers = list(value.excluded, what);
+    if (value.excluded != null) out.search.skipEmployers = list(value.excluded, what);
     if (value.startDate != null) row('startDate', 'When can you start?', words(value.startDate, what));
     if (value.relocate != null) row('willingToRelocate', 'Would you relocate?', words(value.relocate, what));
   }
@@ -201,7 +201,8 @@ function checkTools(input) {
   if (missing.length) stop(`Gmail or Drive cannot do something setup needs here: ${missing.join(', ')}`, 'Turn on the Gmail and Google Drive apps for this session.');
   if (typeof input.interpretsInput !== 'boolean') stop('How the Sheet reads typed text is unknown, so nothing can be written safely', 'Ask for setup to check how the Drive app writes cells.');
   const { gmail, drive } = input.accounts ?? {};
-  if (gmail?.length !== 1 || drive?.length !== 1 || !gmail[0] || gmail[0] !== drive[0]) {
+  const one = (v) => Array.isArray(v) && v.length === 1 && typeof v[0] === 'string' && /^[^\s@]+@[^\s@]+$/.test(v[0]);
+  if (!one(gmail) || !one(drive) || gmail[0] !== drive[0]) {
     stop('Gmail and Drive must each have the same single account connected', 'Connect only your own account to both apps.');
   }
   return gmail[0];
@@ -330,7 +331,8 @@ function answerId(profileId, field, jurisdiction) {
 
 function planAnswers(c, plan, profileId, change) {
   const options = { interpretsInput: c.input.interpretsInput };
-  const reusable = plan.answers.records.filter((a) => a.scope.reuse === 'reusable' && a.scope.recipient === 'any');
+  // A row limited to a form's choices belongs to that form, not to setup.
+  const reusable = plan.answers.records.filter((a) => a.scope.reuse === 'reusable' && a.scope.recipient === 'any' && !a.choices.length);
   const touched = new Set();
   const update = (answer, value) => {
     touched.add(answer.answerId);
@@ -352,6 +354,30 @@ function planAnswers(c, plan, profileId, change) {
   }
 }
 
+// The marker can be lost between two writes, so saved data counts as well. It is
+// the only record of "ask me each time".
+function savedQuestions({ profile, answers }) {
+  const answered = new Set(Array.isArray(profile.facts?.setupAnswered) ? profile.facts.setupAnswered : []);
+  const has = (test) => answers.some((a) => a.value !== '' && !a.choices.length && a.scope.reuse === 'reusable' && a.scope.recipient === 'any' && test(String(a.scope.field)));
+  const { search = {}, links } = profile;
+  const saved = {
+    1: search.titles?.length > 0,
+    2: search.locations?.length > 0,
+    3: 'payFloor' in search,
+    4: has((f) => f.startsWith(`${SALARY}/`)),
+    5: has((f) => f === 'workAuthorization'),
+    6: has((f) => f === 'sponsorshipRequired'),
+    7: has((f) => f === 'citizenship'),
+    8: Array.isArray(search.skipEmployers),
+    9: Array.isArray(links?.items),
+    10: has((f) => f === 'demographics'),
+  };
+  for (const [number, is] of Object.entries(saved)) if (is) answered.add(Number(number));
+  // Question 8 is open until the employers to skip are known.
+  if (!Array.isArray(search.skipEmployers)) answered.delete(8);
+  return answered;
+}
+
 // ---- Steps -------------------------------------------------------------------
 
 function createOrAdopt(c) {
@@ -368,14 +394,18 @@ function createOrAdopt(c) {
   const lockKey = `setup:${mailbox}`;
   const pendingPath = c.project.at('setup.json');
   let pending = c.pendingFile;
-  const owned = input.found.filter((f) => f?.owner === mailbox && typeof f.title === 'string' && f.title.startsWith(TITLE_PREFIX) && typeof f.id === 'string' && f.id);
+  const read = (v) => typeof v === 'string' && v !== '';
+  if (!input.found.every((f) => read(f?.id) && read(f.title) && read(f.owner))) {
+    stop('Drive did not give the ID, title and owner of every Tapjob Sheet, so no Sheet can safely be made or chosen', 'Ask for setup to list the Sheets again.');
+  }
+  const owned = input.found.filter((f) => f.owner === mailbox && f.title.startsWith(TITLE_PREFIX));
   const marker = pending && `(${pending.profileId.slice(0, 8)})`;
   const mine = pending ? owned.filter((f) => f.title.endsWith(marker)) : [];
   const others = owned.filter((f) => !mine.includes(f) && f.trashed !== true);
 
   if (input.useExisting !== undefined) return adoptExisting(c, owned.find((f) => f.id === input.useExisting));
   if (mine.length > 1) stop('More than one Sheet matches this setup', 'Ask whoever set up Tapjob to keep one and rename the other.');
-  if (mine.some((f) => f.trashed !== false)) stop('The Sheet this setup created is in the trash', 'Restore it from the Drive trash.');
+  if (mine.some((f) => f.trashed === true)) stop('The Sheet this setup created is in the trash', 'Restore it from the Drive trash.');
   if (!mine.length && others.length) {
     return ask(c, 'existingSheet', 'Existing Sheet', ['You already have a Tapjob Sheet, so no second one will be made', ...others.map((f) => `Sheet · ${external(f.title, 80)} · ID ${external(f.id, 80)}`)],
       ['Say “use my existing Sheet” and which one, if it is yours.', 'Ask whoever set up Tapjob to rename it if it is not, then say “set up Tapjob”.']);
@@ -385,6 +415,7 @@ function createOrAdopt(c) {
     pending = { profileId: randomUUID(), deviceId: randomUUID() };
     mkdirSync(dirname(pendingPath), { recursive: true });
     writeFileSync(pendingPath, `${JSON.stringify(pending)}\n`, { flag: 'wx' });
+    c.pendingFile = pending;
   }
   const paused = localLock(c, lockKey, pending.deviceId);
   if (paused) return paused;
@@ -426,7 +457,7 @@ function createOrAdopt(c) {
 // A second machine reads the Sheet that exists. Moving the writer is separate.
 function adoptExisting(c, file) {
   const { input, mailbox } = c;
-  if (!file || file.trashed !== false) stop('That Sheet was not found among your own Tapjob Sheets', 'Name one of the listed Sheets.');
+  if (!file || file.trashed === true) stop('That Sheet was not found among your own Tapjob Sheets', 'Name one of the listed Sheets.');
   if (input.file?.id !== file.id) return need('candidate', { sheetId: file.id, read: 'metadata' });
   ownedSheet(input.file, mailbox, file.id);
   const rows = readTabs(input);
@@ -447,13 +478,16 @@ function adoptExisting(c, file) {
 
 function bound(c, binding) {
   const { input, mailbox } = c;
-  if (![binding.profileId, binding.deviceId].every(isUuid) || typeof binding.sheetId !== 'string' || !binding.sheetId) {
+  if (![binding.profileId, binding.deviceId].every(isUuid) || typeof binding.sheetId !== 'string' || !binding.sheetId
+    || !(Number.isInteger(binding.writerEpoch) && binding.writerEpoch > 0)) {
     stop('This machine’s binding is incomplete', 'Ask whoever set up Tapjob to look at .tapjob/binding.json.');
   }
   if (!input.file) return need('sheet', { sheetId: binding.sheetId, read: 'metadata' });
   ownedSheet(input.file, mailbox, binding.sheetId);
   const rows = readTabs(input);
   if (!rows) return need('sheet', { sheetId: binding.sheetId, read: 'rows' });
+
+  if (binding.active !== true) stop('This machine has been turned off as a writer', 'Continue setup on the machine that is set up as the writer.');
 
   // Nothing is recorded yet: build the tabs, then say who the writer is.
   if (!hasData(rows.Profile)) {
@@ -498,7 +532,7 @@ function guided(c, binding, rows, store) {
   const { input } = c;
   const { profile } = store;
   const plan = planner(c, rows);
-  const answered = new Set(Array.isArray(profile.facts?.setupAnswered) ? profile.facts.setupAnswered : []);
+  const answered = savedQuestions(store);
 
   // Résumé: the chosen file, checked every run, never substituted.
   const chosen = input.confirmResume === true && input.resumeFile ? input.resumeFile : binding.resumeFile;
@@ -517,7 +551,13 @@ function guided(c, binding, rows, store) {
     const number = Number(key);
     return Number.isInteger(number) && number >= 1 && number <= 10 ? [number, reply(number, value)] : refuse('An answer without a question number');
   });
-  const today = dayIn(c.now, profile.timeZone ?? input.timeZone ?? 'UTC');
+  const zone = profile.timeZone ?? input.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone });
+  } catch {
+    refuse('The time zone');
+  }
+  const today = dayIn(c.now, zone);
   const grants = Object.entries(input.permissions ?? {}).map(([kind, value]) => (PERMISSION_KINDS.includes(kind) ? [kind, grant(kind, value, today)] : refuse('An unknown permission')));
   const alerts = Object.entries(input.alerts ?? {}).map(([site, value]) => {
     if (!SITES[site] || !OUTCOMES.includes(value?.outcome)) refuse('An alert result');
@@ -526,19 +566,11 @@ function guided(c, binding, rows, store) {
   });
 
   if (profile.setupComplete && changed) plan.set('setupComplete', 'false', 'setup');
-  if (changed || !profile.resumeName) {
+  if (changed || !profile.resumeName || (input.confirmResume === true && profile.resumeName !== resume.name)) {
     plan.set('resumeName', resume.name, 'résumé');
     plan.set('resumeDigest', resume.digest, 'résumé');
   }
-  if (!profile.timeZone) {
-    const zone = input.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-    try {
-      new Intl.DateTimeFormat('en-US', { timeZone: zone });
-    } catch {
-      refuse('The time zone');
-    }
-    plan.set('timeZone', zone, 'machine');
-  }
+  if (!profile.timeZone) plan.set('timeZone', zone, 'machine');
   if (profile.onePerEmployer === undefined) plan.set('onePerEmployer', 'true', 'default');
 
   const search = { ...profile.search, employerExceptions: profile.search?.employerExceptions ?? [] };
@@ -547,7 +579,7 @@ function guided(c, binding, rows, store) {
     Object.assign(search, change.search);
     links = change.links ?? links;
     planAnswers(c, plan, profile.profileId, change);
-    answered.add(number);
+    if (number !== 8 || Array.isArray(search.skipEmployers)) answered.add(number);
   }
   if (replies.some(([, change]) => Object.keys(change.search).length)) plan.set('search', search, 'setup');
   if (links) plan.set('links', links, 'setup');
@@ -564,10 +596,11 @@ function guided(c, binding, rows, store) {
   const nextFacts = { stated: kept.stated, provisional: kept.provisional, ...(marked.length ? { setupAnswered: marked } : {}) };
   if (!profile.facts || digestOf(nextFacts) !== digestOf(profile.facts)) plan.set('facts', nextFacts, 'résumé');
 
-  if (input.confirmResume === true && binding.resumeFile !== resume.file) writeJson(c.project.at('binding.json'), { ...binding, resumeFile: resume.file });
+  const rebind = input.confirmResume === true && binding.resumeFile !== resume.file
+    ? () => writeJson(c.project.at('binding.json'), { ...binding, resumeFile: resume.file }) : null;
 
   const ops = plan.ops(binding.sheetId);
-  if (ops.length) return locked(c, binding, rows, store, ops);
+  if (ops.length || rebind) return locked(c, binding, rows, store, ops, rebind);
   return settled(c, binding, rows, store, answered);
 }
 
@@ -589,11 +622,18 @@ function staleLock(c, binding, rows, store) {
     return ask(c, 'oldRunStopped', 'Paused', [`An earlier run stopped writing ${seen.minutes} minutes ago and never released its lock`, 'Nothing more will be written until you say it has stopped'],
       ['Close the earlier thread, then say “the old run has stopped”.', 'Say “stop” to leave setup for now.']);
   }
+  const owner = { deviceId: binding.deviceId, runId: c.runId };
+  const held = acquireLocalLock(binding.sheetId, owner, c.locks);
+  if (!held.ok && held.holder?.runId !== c.runId) {
+    if (held.holder?.runId !== profile.lock.run) stop('Another run on this machine holds the local lock', 'Close other setup or apply threads, or ask whoever set up Tapjob to clear the lock.');
+    releaseLocalLock(binding.sheetId, held.holder, c.locks);
+    if (!acquireLocalLock(binding.sheetId, owner, c.locks).ok) stop('Another run holds the local lock', 'Wait for the other run to finish.');
+  }
   return perform(lockCell(c, binding, rows, '').ops(binding.sheetId));
 }
 
 // One batch of writes: claim the Sheet lock, write, release it in the same batch.
-function locked(c, binding, rows, store, ops) {
+function locked(c, binding, rows, store, ops, local) {
   const { profile } = store;
   const owner = { deviceId: binding.deviceId, runId: c.runId };
   // The Sheet lock is judged first: a fresh one is never worked around.
@@ -605,8 +645,9 @@ function locked(c, binding, rows, store, ops) {
     if (!claim.ok) stop(claim.reason.replace(/\.$/, ''), 'Wait for the other run to finish.');
     return perform(lockCell(c, binding, rows, claim.value).ops(binding.sheetId));
   }
+  local?.();
   const release = lockCell(c, binding, rows, '').cells;
-  const last = ops.at(-1).op === 'updateCells' ? ops.pop() : { op: 'updateCells', sheetId: binding.sheetId, cells: [] };
+  const last = ops.at(-1)?.op === 'updateCells' ? ops.pop() : { op: 'updateCells', sheetId: binding.sheetId, cells: [] };
   return perform([...ops, { ...last, cells: [...last.cells, ...release] }]);
 }
 
@@ -623,7 +664,6 @@ function settled(c, binding, rows, store, answered) {
     if (holdsLock(profile, owner)) return perform(lockCell(c, binding, rows, '').ops(binding.sheetId));
     if (profile.lock.device === binding.deviceId) return staleLock(c, binding, rows, store);
   }
-  if (!finishing) unlockLocal(c, binding.sheetId, binding.deviceId);
 
   if (open.length) {
     return ask(c, 'questions', 'Questions', [
@@ -680,6 +720,13 @@ function done(c, binding, profile) {
   return { step: 'done', screen: screen(c, 'Done', items, actions.slice(0, 4)) };
 }
 
+// A run that pauses or stops writes nothing more, so it keeps no local lock.
+function releaseHeld(c) {
+  const binding = c.project && readJson(c.project.at('binding.json'), 'The binding');
+  if (binding?.sheetId) unlockLocal(c, binding.sheetId, binding.deviceId);
+  if (c.mailbox && c.pendingFile) unlockLocal(c, `setup:${c.mailbox}`, c.pendingFile.deviceId);
+}
+
 export function planSetup(input, { lockRoot } = {}) {
   const c = {
     input, now: input?.now ?? new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
@@ -690,10 +737,15 @@ export function planSetup(input, { lockRoot } = {}) {
     c.project = checkProject(input);
     c.mailbox = checkTools(input);
     const binding = readJson(c.project.at('binding.json'), 'The binding');
-    if (binding) return { ...bound(c, binding), runId: c.runId };
-    c.pendingFile = readJson(c.project.at('setup.json'), 'The unfinished setup record');
-    if (c.pendingFile && ![c.pendingFile.profileId, c.pendingFile.deviceId].every(isUuid)) stop('The unfinished setup record is incomplete', 'Ask whoever set up Tapjob to look at .tapjob/setup.json.');
-    return { ...createOrAdopt(c), runId: c.runId };
+    let result;
+    if (binding) result = bound(c, binding);
+    else {
+      c.pendingFile = readJson(c.project.at('setup.json'), 'The unfinished setup record');
+      if (c.pendingFile && ![c.pendingFile.profileId, c.pendingFile.deviceId].every(isUuid)) stop('The unfinished setup record is incomplete', 'Ask whoever set up Tapjob to look at .tapjob/setup.json.');
+      result = createOrAdopt(c);
+    }
+    if (!['do', 'need'].includes(result.step)) releaseHeld(c);
+    return { ...result, runId: c.runId };
   } catch (error) {
     let reason;
     let actions;
@@ -702,6 +754,9 @@ export function planSetup(input, { lockRoot } = {}) {
       reason = external(error.message.replace(/\.$/, ''));
       actions = ['Ask whoever set up Tapjob to look at the Sheet while nothing is running.', `${AGAIN} once it is fixed.`];
     } else throw error;
+    try {
+      releaseHeld(c);
+    } catch { /* an unreadable binding is already the reason shown */ }
     return { step: 'blocked', runId: c.runId, screen: screen(c, 'Stopped', ['! Setup stopped here', reason], actions) };
   }
 }
