@@ -7,6 +7,7 @@ Every `tapjob-` skill follows these. Read the page for the work at hand.
 | [Operations and data boundaries](operations.md) | Using Gmail, Drive, Sheets or any file |
 | [Records](records.md) | Reading or writing the Sheet |
 | [Writers, locks and recovery](writers.md) | Any write or external action |
+| [Running a step](steps.md) | Running a script that acts or settles attempts |
 | [Attempts](attempts.md) | Preparing, submitting or reconciling an application |
 | [Output](output.md) | Showing anything to the person |
 
@@ -37,8 +38,13 @@ result. Stop on either kind of refusal.
 | `history.mjs` | `samePosting`, `canonicalUrl`, `priorAttempt`, `employerReservation`, `mayStartAttempt` |
 | `manifest.mjs` | `validateManifest(manifest, { store, now, fileDigests })` |
 | `writer.mjs` | `checkWriter`, `claimLock`, `holdsLock`, `heartbeat`, `releaseLock`, `describeLock`, `planTransfer`, `planLostWriterRecovery`, `checkAccount`, `checkSheet` |
-| `local-lock.mjs` | `acquireLocalLock`, `releaseLocalLock` |
-| `digest.mjs` | `sha256`, `digestOf` |
+| `local-lock.mjs` | `acquireLocalLock`, `localLockHolder`, `releaseLocalLock` |
+| `digest.mjs` | `sha256`, `digestOf`, `uuidFrom` |
+| `context.mjs` | `openSheet`, `openRun`, `beat`, `lastActivity`, `refuse` (what every step checks first) |
+| `run.mjs` | `start`, `heartbeat`, `stop`, `stopped` |
+| `proof.mjs` | `readProof`, `scanProof` and the write-once markers in `proof/` |
+| `evidence.mjs` | `unfinished`, `conflicts`, `reopened`, `disputed`, `answered` |
+| `cli.mjs` | `runCli(url, steps, decorate)` |
 | `render.mjs` | `renderScreen`, `external` |
 
 ## Practice data

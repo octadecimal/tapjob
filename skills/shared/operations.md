@@ -44,6 +44,9 @@ The data project is a private folder that is not a Git checkout. It holds only:
   writerEpoch, active, resumeFile, installedRevision }`. One per machine; never
   copy it to another. `resumeFile` is the full path of the file the person
   chose, which may be outside this folder.
+- `.tapjob/mail-check.json`: the passed mail check for this account, machine and
+  mail path. Only that separately approved check writes it. Without it, no
+  application email is sent.
 - `.tapjob/setup.json`: the IDs of a setup that has not bound a Sheet yet.
 - `proof/<applicationId>/`: `claim/`, `pending-attempt.json`, `letter.txt`,
   `letter.pdf`, `manifest.json`, `email.json`, `confirmation.txt`, as each

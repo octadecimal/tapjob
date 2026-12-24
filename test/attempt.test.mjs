@@ -1,0 +1,642 @@
+// Acting once: one claim, one dispatch, and no repeat after any interruption.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ids, jobRecord, applicationRecord } from '../skills/shared/fixtures/records.mjs';
+import { sha256 } from '../skills/shared/lib/digest.mjs';
+import { headerColumns, parseTable } from '../skills/shared/lib/table.mjs';
+import { readSnapshot } from '../skills/shared/practice/services.mjs';
+import { createWorld, startRun, stopRun, applyOnce, reconcileRun, acknowledged, Interrupted, FORM, pageOf } from '../skills/tapjob-apply/submit/practice/world.mjs';
+import * as track from '../skills/tapjob-track/lib/reconcile.mjs';
+
+const manifest = JSON.parse(readFileSync(new URL('../skills/shared/fixtures/manifest.valid.json', import.meta.url), 'utf8'));
+const app = manifest.applicationId;
+const proof = (world, ...rest) => join(world.root, 'proof', app, ...rest);
+const page = pageOf(manifest);
+
+async function inWorld(options, body) {
+  const world = createWorld({ steps: track, ...options });
+  try {
+    return await body(world);
+  } finally {
+    world.cleanup();
+  }
+}
+
+// A person or another program changing one cell.
+async function edit(world, tab, idColumn, id, header, value) {
+  const { tabs } = await readSnapshot(world.services, [tab]);
+  const values = tabs[tab].pages.flatMap((p) => p.values);
+  const row = parseTable(tab, values).records.find((r) => r[idColumn] === id)._row;
+  await world.services.sheet.updateCells([{ tab, row, column: headerColumns(tab, values[0])[header], value }]);
+}
+const editRow = (world, header, value, id = app) => edit(world, 'Applications', 'applicationId', id, header, value);
+const editJob = (world, header, value, id = manifest.jobId) => edit(world, 'Jobs', 'jobId', id, header, value);
+const editProfile = (world, key, value) => edit(world, 'Profile', 'key', key, 'value', value);
+
+test('a prepared application is acted on once, recorded and closed', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  const result = await applyOnce(world, manifest, { site: acknowledged });
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.closed.ok, true, result.closed.reason);
+  assert.equal(world.submits, 1);
+  const row = await world.row(app);
+  assert.equal(row.state, 'submitted');
+  assert.equal(row.runId, ids.run);
+  assert.equal(row.proofDevice, ids.device);
+  assert.equal(row.proofPath, `proof/${app}/`);
+  assert.deepEqual(row.evidence.map((e) => e.kind), ['approved', 'nativeSuccess']);
+  const pending = JSON.parse(readFileSync(proof(world, 'pending-attempt.json'), 'utf8'));
+  assert.equal(pending.attemptId, row.attemptId);
+  assert.equal(pending.destination, manifest.destination);
+  assert.equal(pending.channel, 'web');
+  assert.match(readFileSync(proof(world, 'confirmation.txt'), 'utf8'), /We received your application/);
+
+  assert.equal((await applyOnce(world, manifest, { site: acknowledged })).ok, false);
+  assert.equal(world.submits, 1);
+  assert.equal((await stopRun(world)).ok, true);
+  assert.equal((await world.store()).profile.lock, undefined);
+}));
+
+test('the Sheet says submitting, and both saves are checked, before the action', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  let seen;
+  await applyOnce(world, manifest, {
+    site: async (w) => {
+      seen = { row: await w.row(app), pending: existsSync(proof(w, 'pending-attempt.json')), decided: existsSync(proof(w, 'claim', 'decision.json')) };
+      return acknowledged(w);
+    },
+  });
+  assert.equal(seen.row.state, 'submitting');
+  assert.ok(seen.row.attemptId);
+  assert.equal(seen.pending, true);
+  assert.equal(seen.decided, true);
+}));
+
+test('stopping at any boundary never leads to a second action, even two days later', async () => {
+  let boundaries = Infinity;
+  let uncertainAfterAction = 0;
+  for (let stopAt = 1; stopAt <= boundaries; stopAt += 1) {
+    await inWorld({}, async (world) => {
+      await startRun(world, ids.run);
+      world.boundary = 0;
+      world.stopAt = stopAt;
+      let where = '';
+      try {
+        await applyOnce(world, manifest, { site: acknowledged });
+        boundaries = world.boundary;
+      } catch (error) {
+        if (!(error instanceof Interrupted)) throw error;
+        where = error.message;
+      }
+      world.stopAt = Infinity;
+      const before = world.submits;
+      const label = `stopped at ${stopAt} (${where || 'the end'})`;
+      const takeOver = (runId) => startRun(world, runId, { takeover: { runId: world.runId, personConfirmedStopped: true } });
+
+      // No other run may start until a person confirms that this one stopped.
+      assert.equal((await world.step('start', { runId: ids.otherRun })).ok, false, label);
+      world.later(1);
+      const taken = await takeOver(ids.otherRun);
+      assert.equal(taken.ok, true, `${label}: ${taken.reason}`);
+
+      // Before reconciling, an interrupted attempt blocks everything.
+      const claimed = existsSync(proof(world, 'claim'));
+      if (claimed) assert.equal((await applyOnce(world, manifest, { site: acknowledged })).ok, false, label);
+      const done = await reconcileRun(world);
+      assert.equal(done.ok, true, `${label}: ${done.reason}`);
+      assert.equal(done.confirmed.ok, true, `${label}: ${done.confirmed.reason}`);
+      const row = await world.row(app);
+      if (!claimed) return assert.equal(before, 0, label);
+      assert.ok(['uncertain', 'submitted'].includes(row.state), `${label}: ${row.state}`);
+      if (!before) assert.equal(row.state, 'uncertain', label);
+      else if (row.state === 'uncertain') uncertainAfterAction += 1;
+
+      assert.equal((await applyOnce(world, manifest, { site: acknowledged })).ok, false, label);
+      world.later(49);
+      assert.equal((await takeOver(ids.make(990))).ok, true, label);
+      const receipts = await reconcileRun(world, { messages: [], search: { complete: true, from: '2026-12-20T00:00:00Z', through: world.now() } });
+      assert.equal(receipts.ok, true, `${label}: ${receipts.reason}`);
+      assert.equal((await applyOnce(world, manifest, { site: acknowledged })).ok, false, label);
+      assert.equal((await world.step('planRetry', { applicationId: app, manifest })).ok, false, label);
+      assert.equal(world.submits, before, label);
+      assert.equal((await world.row(app)).state, row.state, label);
+      return undefined;
+    });
+  }
+  assert.ok(boundaries >= 30 && boundaries < 200, `boundaries: ${boundaries}`);
+  assert.ok(uncertainAfterAction >= 1, 'a lost response after success stays uncertain');
+});
+
+test('damaged or partial local markers stop everything until reconciled as uncertain', async () => {
+  const claim = (w, file, text) => {
+    mkdirSync(proof(w, 'claim'), { recursive: true });
+    if (file) writeFileSync(proof(w, 'claim', file), text);
+  };
+  const cases = {
+    'an empty claim': (w) => claim(w),
+    'a pending file without a claim': (w) => { mkdirSync(proof(w), { recursive: true }); writeFileSync(proof(w, 'pending-attempt.json'), '{}'); },
+    'a truncated owner record': (w) => claim(w, 'begun.json', '{"attemptId":'),
+    'an empty decision': (w) => claim(w, 'decision.json', ''),
+  };
+  for (const [name, damage] of Object.entries(cases)) {
+    await inWorld({}, async (world) => {
+      damage(world);
+      await startRun(world, ids.run);
+      assert.equal((await applyOnce(world, manifest, { site: acknowledged })).ok, false, name);
+      const done = await reconcileRun(world);
+      assert.equal(done.confirmed?.ok, true, `${name}: ${done.reason ?? done.confirmed?.reason}`);
+      assert.equal((await world.row(app)).state, 'uncertain', name);
+      assert.equal((await applyOnce(world, manifest, { site: acknowledged })).ok, false, name);
+      assert.equal(world.submits, 0, name);
+    });
+  }
+});
+
+test('losing the proof folder never permits another attempt', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  await assert.rejects(applyOnce(world, manifest, { site: (w) => { acknowledged(w); throw new Interrupted('lost'); } }), Interrupted);
+  rmSync(join(world.root, 'proof'), { recursive: true });
+  assert.equal((await applyOnce(world, manifest, { site: acknowledged })).ok, false);
+  await reconcileRun(world);
+  assert.equal((await world.row(app)).state, 'uncertain');
+  assert.equal((await applyOnce(world, manifest, { site: acknowledged })).ok, false);
+  assert.equal(world.submits, 1);
+}));
+
+test('a restored older Sheet does not reopen an application with local proof', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  await applyOnce(world, manifest, { site: acknowledged });
+  for (const [header, value] of [['state', 'prepared'], ['attemptId', ''], ['runId', '']]) await editRow(world, header, value);
+  assert.equal((await applyOnce(world, manifest, { site: acknowledged })).ok, false);
+  assert.equal(world.submits, 1);
+}));
+
+test('dispatch is granted once, and never after an abort', async () => {
+  const until = async (world) => {
+    await startRun(world, ids.run);
+    const common = { manifest, transport: world.transport };
+    await world.save(await world.step('begin', common));
+    await world.save(await world.step('record', common));
+    return { ...common, action: 'submit', page };
+  };
+  await inWorld({}, async (world) => {
+    const ask = await until(world);
+    assert.equal((await world.step('dispatch', ask)).ok, true);
+    assert.equal((await world.step('dispatch', ask)).ok, false);
+    assert.equal((await world.step('abort', { applicationId: app, reason: 'too late' })).ok, false);
+  });
+  await inWorld({}, async (world) => {
+    const ask = await until(world);
+    assert.equal((await world.step('abort', { applicationId: app, reason: 'changed my mind' })).ok, true);
+    assert.equal((await world.step('dispatch', ask)).ok, false);
+    assert.equal((await world.step('finish', { applicationId: app, outcome: acknowledged(world) })).ok, false);
+  });
+});
+
+test('a save that did not land, or was not read again, forbids acting', async () => {
+  const cases = {
+    'nothing landed': () => true,
+    'the row was not saved': (u) => u.tab === 'Applications',
+    'only the state landed': (u) => u.tab === 'Applications' && u.header !== 'state',
+    'the lock refresh was not saved': (u) => u.tab === 'Profile',
+  };
+  for (const [name, lost] of Object.entries(cases)) {
+    await inWorld({}, async (world) => {
+      await startRun(world, ids.run);
+      const common = { manifest, transport: world.transport };
+      await world.save(await world.step('begin', common));
+      const recorded = await world.step('record', common);
+      assert.equal(recorded.ok, true, recorded.reason);
+      assert.ok(recorded.updates.some(lost), name);
+      await world.save({ updates: recorded.updates.filter((u) => !lost(u)) });
+      assert.equal((await world.step('dispatch', { ...common, action: 'submit', page })).ok, false, name);
+      assert.equal(existsSync(proof(world, 'claim', 'decision.json')), false, name);
+    });
+  }
+});
+
+test('failed checks before the claim act zero times and leave no claim', async () => {
+  const sibling = (employerKey, state) => (r) => {
+    const job = jobRecord('H', { jobId: ids.make(700), postingId: 'P-2', url: 'https://jobs.example.test/2', employerKey });
+    const failed = applicationRecord('H', 'failed', { applicationId: ids.make(703), jobId: job.jobId });
+    r.Jobs.push(job);
+    r.Applications.push(failed, applicationRecord('H', state, { applicationId: ids.make(701), jobId: job.jobId, attemptId: ids.make(702), evidence: [{ at: job.checkedAt, kind: 'retryOf', applicationId: failed.applicationId }] }));
+    const batch = r.Profile.find((p) => p.key === `batch/${ids.batch}`);
+    batch.value = batch.value.replace('"count":7', '"count":8');
+  };
+  const profileJson = async (w, key, over) => editProfile(w, key, JSON.stringify({ ...(await w.store()).profile[key], ...over }));
+  const cases = [
+    ['unticked', {}, (w) => editJob(w, 'selected', false)],
+    ['removed', {}, (w) => editJob(w, 'dismissed', true)],
+    ['a blocker', {}, (w) => editRow(w, 'blockers', '["captcha"]')],
+    ['another destination', {}, (w) => editRow(w, 'destination', 'https://elsewhere.example.test/H')],
+    ['a changed resume', {}, (w) => writeFileSync(w.resumeFile, 'edited')],
+    ['a missing resume', {}, (w) => rmSync(w.resumeFile)],
+    ['a revoked permission', {}, (w) => editProfile(w, 'permission/standardConsent', '')],
+    ['unconfirmed history', {}, (w) => editProfile(w, 'historyCoverage', '')],
+    ['an employer already reserved', { change: sibling('employer-h', 'uncertain') }],
+    ['another attempt still open anywhere', { change: sibling('employer-z', 'submitting') }],
+    ['a second connected account', {}, (w) => { w.services.mail.accounts = async () => ['person@example.test', 'other@example.test']; }],
+    ['a shared Sheet', {}, (w) => { w.services.sheet.fileMetadata = async () => ({ id: ids.sheet, owner: 'person@example.test', sharedWith: ['x@example.test'], trashed: false }); }],
+    ['another writer', {}, (w) => editProfile(w, 'writerDevice', ids.otherDevice)],
+    ['a new writer epoch', {}, (w) => editProfile(w, 'writerEpoch', '2')],
+    ['a lock taken by another run', {}, (w) => profileJson(w, 'lock', { run: ids.otherRun })],
+    ['a lock left to go stale', {}, (w) => w.later(1)],
+    ['a released lock', {}, (w) => editProfile(w, 'lock', '')],
+    ['a lost local lock', {}, (w) => rmSync(w.lockRoot, { recursive: true })],
+    ['a cancelled batch', {}, (w) => profileJson(w, `batch/${ids.batch}`, { cancelledAt: w.now() })],
+    ['a transport that retries', {}, (w) => { w.transport = { name: 'x', singleAction: true, automaticRetries: true }; }],
+    ['a transport without a single action', {}, (w) => { w.transport = { name: 'x' }; }],
+    ['a data folder inside Git', {}, (w) => { mkdirSync(join(w.root, '.git')); }],
+  ];
+  for (const [name, options, act] of cases) {
+    await inWorld(options, async (world) => {
+      await startRun(world, ids.run);
+      await act?.(world);
+      const result = await applyOnce(world, manifest, { site: acknowledged });
+      assert.equal(result.ok, false, name);
+      assert.ok(result.reason, name);
+      assert.equal(world.submits, 0, name);
+      assert.equal(existsSync(proof(world, 'claim')), false, name);
+      assert.equal((await world.row(app)).state, 'prepared', name);
+    });
+  }
+  await inWorld({}, async (world) => {
+    await startRun(world, ids.run);
+    assert.equal((await applyOnce(world, { ...manifest, postingTitle: 'Another Role' }, { site: acknowledged })).ok, false);
+    assert.equal(world.submits, 0);
+  });
+});
+
+test('a change after the claim aborts before acting, and records why', async () => {
+  const cases = [
+    ['unticked after the claim', 'claimed', (w) => editJob(w, 'selected', false)],
+    ['unticked after the save', 'recorded', (w) => editJob(w, 'selected', false)],
+    ['a changed answer', 'recorded', (w) => edit(w, 'Answers', 'answerId', ids.answerLink, 'value', 'https://new.example.test')],
+    ['a competing attempt', 'claimed', (w) => editJob(w, 'employerKey', 'employer-h', ids.job.E)],
+  ];
+  for (const [name, when, act] of cases) {
+    await inWorld({}, async (world) => {
+      await startRun(world, ids.run);
+      const result = await applyOnce(world, manifest, { site: acknowledged, between: { [when]: () => act(world) } });
+      assert.equal(result.ok, false, name);
+      assert.equal(result.aborted?.ok, true, `${name}: ${result.aborted?.reason}`);
+      assert.equal(world.submits, 0, name);
+      const row = await world.row(app);
+      assert.equal(row.state, 'aborted', name);
+      assert.equal(row.runId, ids.run, name);
+      assert.ok(row.evidence.some((e) => e.kind === 'preDispatchAbort'), name);
+      assert.ok(existsSync(proof(world, 'claim', 'closed.json')), name);
+      assert.equal((await applyOnce(world, manifest, { site: acknowledged })).ok, false, name);
+    });
+  }
+});
+
+test('losing the writer between the save and the action acts zero times and writes nothing', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  const result = await applyOnce(world, manifest, { site: acknowledged, between: { recorded: () => editProfile(world, 'writerEpoch', '2') } });
+  assert.equal(result.ok, false);
+  assert.equal(result.aborted.ok, false);
+  assert.equal(world.submits, 0);
+  assert.equal((await world.row(app)).state, 'submitting');
+}));
+
+// Applies once with this page, and says whether it was let through.
+const shows = async (shown, prepared = manifest, options = {}) => inWorld(options, async (world) => {
+  await startRun(world, ids.run);
+  const result = await applyOnce(world, prepared, { site: acknowledged, show: { page: shown } });
+  assert.equal(world.submits, result.ok ? 1 : 0);
+  return result;
+});
+const input = (label, type, more) => ({ key: label, label, type, required: false, visible: true, ...more });
+const listed = (name, value) => ({ name, digest: sha256(value) });
+const [name, link, resume] = FORM;
+
+test('the page must still show exactly what was prepared', async () => {
+  const cases = [
+    ['an edited value', { fields: [{ ...name, value: 'Someone Else' }, link, resume] }],
+    ['an extra field', { fields: [...FORM, input('Salary', 'text', { value: '1' })] }],
+    ['an extra empty field', { fields: [...FORM, input('Salary', 'text', { value: '' })] }],
+    ['a field nobody accounted for', { fields: [name, resume] }],
+    ['a field without its value', { fields: [name, { ...link, value: undefined }, resume] }],
+    ['a section that was not read', { allSectionsChecked: false }],
+    ['a hidden field that holds something', { fields: [...FORM, input('Extra', 'text', { visible: false, value: 'x' })] }],
+    ['a hidden required field', { fields: [...FORM, input('Extra', 'text', { visible: false, required: true, value: '' })] }],
+  ];
+  for (const [label, over] of cases) assert.equal((await shows({ ...page, ...over })).ok, false, label);
+  assert.equal((await shows(undefined)).ok, false, 'no page');
+  assert.equal((await shows(page)).ok, true);
+});
+
+test('fields are named and compared the way preparation lists them', async () => {
+  const fields = [
+    ...FORM,
+    input('  Relocate\n now? ', 'checkbox', { checked: true }), input('News', 'checkbox', { checked: false }),
+    input('Level', 'select', { value: 'Senior', options: ['Junior', 'Senior'] }), input('Notes', 'textarea', { value: '' }),
+    input('Link', 'text', { value: 'a' }), input('Link', 'text', { value: 'b' }), { ...input('', 'text', { value: 'c' }), key: 'field#9' },
+    input('Password', 'password', { secret: true, value: '', hasValue: true }), input('Date of birth', 'text', { secret: true, value: '', hasValue: false }),
+    input('Veteran ID', 'checkbox', { secret: true, checked: true }), input('Hidden', 'text', { visible: false, value: '' }),
+    input('Cover letter', 'textarea', { meaning: 'coverLetter', value: 'Hello' }),
+  ];
+  const prepared = {
+    ...manifest,
+    fields: [...manifest.fields, listed('Relocate now?', 'true'), listed('News', 'false'), listed('Level', 'Senior'), listed('Notes', ''), listed('Link', 'a'), listed('Link (2)', 'b'), listed('field#9', 'c'), listed('Cover letter', 'Hello')],
+  };
+  const result = await shows({ ...page, fields }, prepared);
+  assert.equal(result.ok, true, result.reason);
+  for (const swap of [{ checked: false }, { checked: undefined }, { checked: 'true' }]) {
+    assert.equal((await shows({ ...page, fields: fields.map((f) => (f.type === 'checkbox' && !f.secret && f.checked ? { ...f, ...swap } : f)) }, prepared)).ok, false, JSON.stringify(swap));
+  }
+});
+
+test('only explicit evidence counts as success or rejection', async () => {
+  const cases = [
+    [{ kind: 'unknown', detail: 'the page never answered' }, 'uncertain'],
+    [{ kind: 'nativeSuccess' }, 'uncertain'],
+    [{ kind: 'redirect', url: 'https://jobs.example.test/thanks' }, 'uncertain'],
+    [undefined, 'uncertain'],
+    [{ kind: 'sentMessage', messageId: 'm-1' }, 'uncertain'],
+    [{ kind: 'validationRejection', message: 'Something went wrong' }, 'uncertain'],
+    [{ kind: 'validationRejection', message: 'Enter a phone number', fields: ['Phone'] }, 'rejected'],
+  ];
+  for (const [outcome, state] of cases) {
+    await inWorld({}, async (world) => {
+      await startRun(world, ids.run);
+      const result = await applyOnce(world, manifest, { site: (w) => { w.submits += 1; return outcome; } });
+      assert.equal(result.ok, true, result.reason);
+      assert.equal((await world.row(app)).state, state, JSON.stringify(outcome));
+      assert.equal((await applyOnce(world, manifest, { site: acknowledged })).ok, false);
+      assert.equal(world.submits, 1);
+    });
+  }
+});
+
+test('a second run, project or device cannot act beside the first', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  const project = createWorld({ from: world });
+  const device = createWorld({ from: world, deviceId: ids.otherDevice });
+  for (const rival of [project, device]) {
+    assert.equal((await startRun(rival, ids.otherRun)).ok, false);
+    rival.runId = ids.otherRun;
+    assert.equal((await applyOnce(rival, manifest, { site: acknowledged })).ok, false);
+    assert.equal(rival.submits, 0);
+  }
+  // Even with this run's ID, another device or a machine without the local lock is refused.
+  device.runId = ids.run;
+  project.runId = ids.run;
+  project.lockRoot = join(world.base, 'other-locks');
+  for (const rival of [project, device]) assert.equal((await applyOnce(rival, manifest, { site: acknowledged })).ok, false);
+  const result = await applyOnce(world, manifest, { site: acknowledged });
+  assert.equal(result.ok, true, result.reason);
+}));
+
+test('a stale lock is taken over only by name, after a person confirms', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  const confirmed = { runId: ids.run, personConfirmedStopped: true };
+  const claim = (takeover) => world.step('start', { runId: ids.otherRun, takeover });
+  assert.equal((await claim(confirmed)).ok, false, 'still active');
+  world.later(1);
+  for (const takeover of [undefined, { runId: ids.run }, { ...confirmed, runId: ids.otherRun }]) {
+    assert.equal((await claim(takeover)).ok, false, JSON.stringify(takeover));
+  }
+  assert.equal((await startRun(world, ids.otherRun, { takeover: confirmed })).ok, true);
+  world.runId = ids.run;
+  assert.equal((await applyOnce(world, manifest, { site: acknowledged })).ok, false, 'the old run is shut out');
+}));
+
+test('a blocked site is parked for the run instead of tried', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  await world.services.sheet.appendRecords('Profile', [{ key: `run/${ids.run}`, value: JSON.stringify({ blockedSites: ['jobs.example.test'] }), scope: '', source: 'synthetic', updatedAt: world.now() }]);
+  const result = await applyOnce(world, manifest, { site: acknowledged });
+  assert.equal(result.ok, false);
+  await world.save(result);
+  const row = await world.row(app);
+  assert.equal(row.state, 'parked');
+  assert.deepEqual(row.blockers, ['siteBlock']);
+}));
+
+test('a blocked site is recognized with a port, as an address or by its parent domain', async () => {
+  for (const [site, destination, blocked] of [['localhost:8080', 'http://localhost:8080/form', true], ['https://jobs.example.test/x', manifest.destination, true], ['example.test', manifest.destination, true], ['s.example.test', manifest.destination, false]]) {
+    await inWorld({}, async (world) => {
+      await startRun(world, ids.run);
+      await editRow(world, 'destination', destination);
+      await world.services.sheet.appendRecords('Profile', [{ key: `run/${ids.run}`, value: JSON.stringify({ blockedSites: [site] }), scope: '', source: 'synthetic', updatedAt: world.now() }]);
+      const result = await world.step('begin', { manifest: { ...manifest, destination }, transport: world.transport });
+      assert.equal(result.ok, !blocked, `${site}: ${result.reason}`);
+    });
+  }
+});
+
+test('handing over a challenge that may submit is the one action', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  let second;
+  const result = await applyOnce(world, manifest, {
+    action: 'handoff',
+    site: async (w) => {
+      second = await w.step('dispatch', { manifest, transport: w.transport, action: 'submit', page });
+      return { kind: 'unknown', detail: 'the person did not say how the challenge ended' };
+    },
+  });
+  assert.equal(second.ok, false);
+  assert.equal(result.state, 'uncertain');
+  assert.equal((await applyOnce(world, manifest, { site: acknowledged })).ok, false);
+  assert.equal(world.submits, 0);
+}));
+
+test('an unfinished claim for any other job stops the next one', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  mkdirSync(join(world.root, 'proof', ids.app.F, 'claim'), { recursive: true });
+  const result = await applyOnce(world, manifest, { site: acknowledged });
+  assert.equal(result.ok, false);
+  assert.equal(result.reconcile, true);
+  assert.equal(world.submits, 0);
+}));
+
+test('closed proof of an action the Sheet forgot blocks the same employer', async () => {
+  for (const [employerKey, ok] of [['employer-h', false], ['employer-f', true]]) {
+    await inWorld({}, async (world) => {
+      await startRun(world, ids.run);
+      const folder = join(world.root, 'proof', ids.app.F, 'claim');
+      mkdirSync(folder, { recursive: true });
+      for (const [name, value] of [['decision', { kind: 'dispatch' }], ['closed', { state: 'submitted' }]]) writeFileSync(join(folder, `${name}.json`), JSON.stringify(value));
+      await editJob(world, 'employerKey', employerKey, ids.job.F);
+      // Not selected, so the Sheet alone would not reserve the employer.
+      await editJob(world, 'selected', false, ids.job.F);
+      const result = await applyOnce(world, manifest, { site: acknowledged });
+      assert.equal(result.ok, ok, `${employerKey}: ${result.reason}`);
+    });
+  }
+});
+
+test('the claimed manifest cannot be swapped, even for another valid one', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  const common = { manifest, transport: world.transport };
+  await world.save(await world.step('begin', common));
+  await world.save(await world.step('record', common));
+  const swapped = { ...manifest, preparedAt: '2026-12-23T22:30:01Z' };
+  assert.equal((await world.step('dispatch', { ...common, manifest: swapped, action: 'submit', page })).ok, false);
+}));
+
+test('an application may only follow attempts resolved as not sent', async () => {
+  for (const [state, ok] of [['parked', false], ['skipped', false], ['rejected', true]]) {
+    const change = (r) => {
+      const old = applicationRecord('H', state, { applicationId: ids.make(710), nextAction: 'x' });
+      const row = r.Applications.find((a) => a.applicationId === app);
+      row.evidence = [{ at: old.updatedAt, kind: 'retryOf', applicationId: old.applicationId }];
+      r.Applications.push(old);
+    };
+    await inWorld({ change }, async (world) => {
+      await startRun(world, ids.run);
+      const result = await applyOnce(world, manifest, { site: acknowledged });
+      assert.equal(result.ok, ok, `${state}: ${result.reason}`);
+    });
+  }
+});
+
+test('an unreadable decision counts as an action that may have happened', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  await applyOnce(world, manifest, { site: acknowledged, between: { recorded: () => editJob(world, 'selected', false) } });
+  assert.equal((await world.row(app)).state, 'aborted');
+  await editJob(world, 'selected', true);
+  writeFileSync(proof(world, 'claim', 'decision.json'), '');
+  assert.equal((await world.step('planRetry', { applicationId: app, manifest })).ok, false);
+  await reconcileRun(world);
+  assert.equal((await world.row(app)).state, 'uncertain');
+}));
+
+test('a takeover names the run on the Sheet, and the machine lock outlives the Sheet lock', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  assert.equal((await world.step('stopped')).ok, false, 'the Sheet still shows the run');
+  world.later(1);
+  rmSync(world.lockRoot, { recursive: true });
+  const wrong = await world.step('start', { runId: ids.otherRun, takeover: { runId: ids.make(77), personConfirmedStopped: true } });
+  assert.equal(wrong.ok, false);
+}));
+
+test('a result is only accepted for an action that was clearly granted', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  const result = await applyOnce(world, manifest, { site: (w) => { writeFileSync(proof(w, 'claim', 'decision.json'), '{}'); return acknowledged(w); } });
+  assert.equal(result.ok, false);
+  await reconcileRun(world);
+  assert.equal((await world.row(app)).state, 'uncertain');
+}));
+
+test('two attempts for any one job that may both have gone out block every application', async () => {
+  for (const state of ['submitted', 'uncertain']) {
+    const change = (r) => r.Applications.push(applicationRecord('A', state, { applicationId: ids.make(720), attemptId: ids.make(721), evidence: [{ at: '2026-12-22T17:00:00Z', kind: 'retryOf', applicationId: ids.app.A }] }));
+    await inWorld({ change }, async (world) => {
+      await startRun(world, ids.run);
+      const result = await applyOnce(world, manifest, { site: acknowledged });
+      assert.equal(result.ok, false, state);
+      assert.match(result.reason, /[Tt]wo attempts/);
+      assert.equal(world.submits, 0);
+      assert.equal(existsSync(proof(world, 'claim')), false);
+      const { confirmed } = await reconcileRun(world);
+      assert.match(confirmed.screen, /Employer A · Example Role[^\n]*[Tt]wo attempts/);
+    });
+  }
+});
+
+test('a stale lock is refused with its last activity', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  world.later(1);
+  const waiting = await world.step('start', { runId: ids.otherRun });
+  assert.equal(waiting.staleRun, ids.run);
+  // 22:30 UTC is 14:30 in the person's own time zone.
+  assert.match(waiting.reason, /last active Dec 23, 14:30, 60 minutes ago/);
+  const quiet = await world.step('heartbeat');
+  assert.match(quiet.reason, /last active Dec 23, 14:30, 60 minutes ago/);
+}));
+
+test('a data project anywhere below a Git checkout is refused', async () => {
+  for (const inside of [(w) => join(w.base, '.git'), (w) => join(w.root, '.git')]) {
+    for (const asFile of [false, true]) {
+      await inWorld({}, async (world) => {
+        await startRun(world, ids.run);
+        if (asFile) writeFileSync(inside(world), 'gitdir: elsewhere');
+        else mkdirSync(inside(world));
+        const result = await applyOnce(world, manifest, { site: acknowledged });
+        assert.match(result.reason, /Git checkout/);
+        assert.equal(world.submits, 0);
+      });
+    }
+  }
+});
+
+test('an attachment is only the résumé setup saved or this application’s own letter', async () => {
+  const own = `proof/${app}/letter.pdf`;
+  const withLetter = (path) => ({
+    ...manifest, attachments: [...manifest.attachments, { kind: 'letter', path, digest: sha256('letter') }],
+    permissions: [...manifest.permissions, { ...manifest.permissions[0], kind: 'coverLetter' }],
+  });
+  const uploaded = { ...page, fields: [...FORM, input('Cover letter', 'file', { meaning: 'coverLetter', files: [{ name: 'letter.pdf', digest: sha256('letter') }] })] };
+  const put = (path) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, 'letter'); };
+  const linked = (w, folder) => {
+    put(join(w.base, 'outside', app, 'letter.pdf'));
+    mkdirSync(join(w.root, folder, '..'), { recursive: true });
+    symlinkSync(folder === 'proof' ? join(w.base, 'outside') : join(w.base, 'outside', app), join(w.root, folder), 'junction');
+  };
+  const cases = [
+    ['its own letter', own, (w) => put(join(w.root, own)), true],
+    ['another application’s letter', `proof/${ids.app.F}/letter.pdf`, (w) => put(join(w.root, 'proof', ids.app.F, 'letter.pdf'))],
+    ['a file beside proof', 'letter.pdf', (w) => put(join(w.root, 'letter.pdf'))],
+    ['a way out', `proof/${app}/../../letter.pdf`, (w) => { put(join(w.root, 'letter.pdf')); mkdirSync(proof(w), { recursive: true }); }],
+    ['a full path', (w) => join(w.root, own), (w) => put(join(w.root, own))],
+    ['a linked proof folder', own, (w) => linked(w, 'proof')],
+    ['a linked application folder', own, (w) => linked(w, `proof/${app}`)],
+    ['the résumé as a letter', (w) => w.resumeFile, () => {}],
+  ];
+  for (const [label, path, arrange, ok = false] of cases) {
+    await inWorld({}, async (world) => {
+      await startRun(world, ids.run);
+      arrange(world);
+      if (label === 'the résumé as a letter') writeFileSync(world.resumeFile, 'synthetic resume bytes');
+      const prepared = withLetter(typeof path === 'string' ? path : path(world));
+      if (label === 'the résumé as a letter') prepared.attachments[1].digest = manifest.attachments[0].digest;
+      const result = await applyOnce(world, prepared, { site: acknowledged, show: { page: uploaded } });
+      assert.equal(result.ok, ok, `${label}: ${result.reason}`);
+      assert.equal(world.submits, ok ? 1 : 0, label);
+    });
+  }
+  // The same bytes somewhere else are not the file setup saved.
+  await inWorld({}, async (world) => {
+    await startRun(world, ids.run);
+    for (const path of ['./resume.pdf', join(world.root, 'resume.pdf')]) {
+      writeFileSync(join(world.root, 'resume.pdf'), 'synthetic resume bytes');
+      const prepared = { ...manifest, attachments: [{ ...manifest.attachments[0], path }] };
+      assert.equal((await applyOnce(world, prepared, { site: acknowledged })).ok, false, path);
+    }
+    assert.equal(world.submits, 0);
+  });
+});
+
+test('the page must be the approved destination: scheme, site, path and role', async () => {
+  const destination = 'https://jobs.example.test/apply?role=7&utm_source=x';
+  const change = (r) => { r.Applications.find((a) => a.applicationId === app).destination = destination; };
+  const prepared = { ...manifest, destination };
+  const cases = [
+    [destination, true], ['https://jobs.example.test/apply/?role=7', true], ['https://jobs.example.test/apply?role=7&utm_medium=y', true],
+    ['http://jobs.example.test/apply?role=7', false], ['https://elsewhere.example.test/apply?role=7', false], ['https://jobs.example.test/other?role=7', false],
+    ['https://jobs.example.test/apply?role=8', false], ['https://jobs.example.test/apply', false], ['https://jobs.example.test/apply?role=7&step=2', false],
+    ['https://jobs.example.test/apply?role=7#/other', false], ['https://jobs.example.test/apply?role=7#top', true], ['not an address', false],
+  ];
+  for (const [url, ok] of cases) assert.equal((await shows({ ...page, url }, prepared, { change })).ok, ok, url);
+});
+
+test('the page must hold exactly the prepared files', async () => {
+  const cases = [
+    ['the résumé twice', [resume, { ...resume, label: 'Résumé again' }], true],
+    ['an optional upload left empty', [resume, input('Portfolio', 'file', { files: [] })], true],
+    ['another file', [{ ...resume, files: [{ name: 'resume.pdf', digest: sha256('edited') }] }], false],
+    ['no file', [{ ...resume, files: [] }], false],
+    ['no upload on the page', [], false],
+    ['files that were not read', [{ ...resume, files: undefined }], false],
+    ['a file without its digest', [{ ...resume, files: [{ name: 'resume.pdf' }] }], false],
+    ['one more file', [resume, input('Other', 'file', { files: [{ name: 'x.pdf', digest: sha256('x') }] })], false],
+    ['an unread hidden upload', [resume, input('Other', 'file', { visible: false })], false],
+    ['an unread upload beside the résumé', [resume, input('Other', 'file', {})], false],
+  ];
+  for (const [label, files, ok] of cases) assert.equal((await shows({ ...page, fields: [name, link, ...files] })).ok, ok, label);
+});

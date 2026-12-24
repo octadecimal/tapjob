@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkWriter, describeLock, claimLock, heartbeat, releaseLock, holdsLock, planTransfer, planLostWriterRecovery, checkAccount, checkSheet } from '../skills/shared/lib/writer.mjs';
-import { acquireLocalLock, releaseLocalLock } from '../skills/shared/lib/local-lock.mjs';
+import { acquireLocalLock, localLockHolder, releaseLocalLock } from '../skills/shared/lib/local-lock.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { snapshot, ids, NOW } from '../skills/shared/fixtures/records.mjs';
 
@@ -82,7 +82,10 @@ test('the local lock admits one holder per Sheet across projects', () => {
     assert.equal(first.ok, true);
     assert.equal(acquireLocalLock(ids.sheet, { deviceId: ids.device, runId: ids.otherRun }, { root }).ok, false);
     assert.equal(releaseLocalLock(ids.sheet, { deviceId: ids.device, runId: ids.otherRun }, { root }).ok, false);
+    assert.deepEqual(localLockHolder(ids.sheet, { root }), { deviceId: ids.device, runId: ids.run });
     assert.equal(releaseLocalLock(ids.sheet, { deviceId: ids.device, runId: ids.run }, { root }).ok, true);
+    assert.equal(localLockHolder(ids.sheet, { root }), null);
+    assert.equal(existsSync(first.dir), false, 'looking does not claim');
     assert.equal(acquireLocalLock(ids.sheet, { deviceId: ids.device, runId: ids.otherRun }, { root }).ok, true);
   } finally {
     rmSync(root, { recursive: true, force: true });

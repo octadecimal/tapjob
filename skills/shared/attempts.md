@@ -56,7 +56,10 @@ attempts for one job are flagged, and nothing is applied until checked. Blockers
 Only a resolved negative attempt (`aborted`, `rejected`, `failed`) may be
 followed. Recheck history, permissions and capacity, then add a new row with
 `retryOf`. Keep the old rows and markers. Contrary evidence turns the old
-attempt back to `uncertain`, and it counts again. A dispatched email counts
+attempt back to `uncertain`, and it counts again. So does proof on this machine,
+open or closed, that says something else than the row. The person is shown it
+first, and nothing is applied until they settle it. A mail system's delivery
+notice is not an employer's answer unless it is later than the bounce. A dispatched email counts
 against that day even if it failed. Never retry on a timer.
 
 ## History
@@ -80,3 +83,22 @@ versions. See `fixtures/manifest.valid.json`. A permission `version` is what
 `checkPermission` returns. `validateManifest` rejects missing fields, blockers,
 uncovered history, an answer whose scope no longer applies, a title or URL that
 differs from the approval, and other changed inputs; then prepare again. It does not check the writer or lock.
+
+### Fields in the manifest
+
+Each entry of `fields` has a `name` and the SHA-256 `digest` of its exact text.
+Preparing writes them and submitting reads the form back and accepts exactly
+these.
+
+- The name is the control's label on one line, up to 300 characters, or its key
+  when it has none. When a label repeats, the later ones get ` (2)`, ` (3)` and
+  so on, in form order. A cover letter text box keeps its plain label.
+- The text is the value shown. A choice gives its option label, a checkbox
+  `true` or `false`, and an empty field the empty text. Every visible control is
+  listed, also when empty.
+- Left out: file uploads, which are in `attachments`, and passwords and other
+  controls marked `secret`, which only the person fills.
+- An email has exactly `Recipient`, `Subject` and `Body`.
+
+`attachments` holds the résumé under the full path in the binding, and a
+letter only as `proof/<applicationId>/letter.pdf`.
