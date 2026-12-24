@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync, statSync, utimesSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -50,7 +50,14 @@ function world(t) {
   let now = Date.parse('2026-12-23T22:30:00Z');
   return {
     root, project, resume, files, writes, lockRoot: join(root, 'locks'),
-    tick(minutes = 1) { now += minutes * 60000; },
+    tick(minutes = 1) {
+      now += minutes * 60000;
+      const root = join(this.root, 'locks');
+      for (const name of existsSync(root) ? readdirSync(root) : []) {
+        const then = new Date(statSync(join(root, name)).mtimeMs - minutes * 60000);
+        utimesSync(join(root, name), then, then);
+      }
+    },
     now: () => new Date(now).toISOString().replace(/\.\d+Z$/, 'Z'),
     addFile(title, over = {}) {
       const file = { id: `file-${files.length + 1}`, title, owner: MAILBOX, sharedWith: [], trashed: false, tabs: {}, ...over };
@@ -259,6 +266,7 @@ test('asks a person to look before creating again when a created Sheet is not fo
   const w = world(t);
   drive(w, {}, { crash: (op) => op.op === 'createSheet' });
   assert.equal(w.files.length, 0);
+  w.tick(20);
   const asked = drive(w, { oldRunStopped: true });
   assert.equal(asked.ask, 'sheetMissing');
   assertLayout(asked.screen);
@@ -668,8 +676,9 @@ test('8: answers that landed are not asked again when their marker did not', (t)
   w.tick(20);
   const resumed = drive(w, { oldRunStopped: true });
   assert.equal(resumed.ask, 'questions');
-  assert.doesNotMatch(resumed.screen, /Question (1|2|5|9) ·/);
-  assert.deepEqual(storeOf(w).profile.facts.setupAnswered, [1, 2, 5, 9]);
+  assert.doesNotMatch(resumed.screen, /Question (1|2|9) ·/);
+  assert.match(resumed.screen, /Question 5 ·/);
+  assert.deepEqual(storeOf(w).profile.facts.setupAnswered, [1, 2, 9]);
 });
 
 test('9: a blank or malformed account is a missing account', (t) => {
@@ -684,6 +693,7 @@ test('9: a blank or malformed account is a missing account', (t) => {
 test('10: a run that pauses to ask leaves no local lock behind', (t) => {
   const w = world(t);
   drive(w, {}, { crash: (op) => op.op === 'createSheet' });
+  w.tick(20);
   assert.equal(drive(w, { oldRunStopped: true }).ask, 'sheetMissing');
   assert.deepEqual(localLocks(w), []);
   assert.equal(drive(w, { noSheetInDrive: true }).ask, 'questions');
@@ -693,6 +703,96 @@ test('10: a run that pauses to ask leaves no local lock behind', (t) => {
   writeFileSync(changed.resume, 'different bytes');
   assert.equal(drive(changed).ask, 'resumeChanged');
   assert.deepEqual(localLocks(changed), []);
+});
+
+const interrupted = (w) => {
+  drive(w, { answers: REPLIES, permissions: PERMISSIONS });
+  drive(w, answered, { crash: (op) => op.op === 'updateCells' && op.cells.some((c) => sheetOf(w).tabs.Profile[c.row - 1]?.[0] === 'setupComplete') });
+};
+const clearsLock = (op) => op.op === 'updateCells' && op.cells.some((c) => c.header === 'value' && c.value === '' && sheetOf(w0).tabs.Profile[c.row - 1]?.[0] === 'lock');
+let w0;
+
+test('a lost lock-clearing write can still be recovered once that run is old', (t) => {
+  const w = w0 = world(t);
+  interrupted(w);
+  w.tick(20);
+  assert.equal(drive(w, { ...answered, oldRunStopped: true }, { crash: clearsLock }).step, 'crashed');
+  // The run that was clearing may still be going.
+  const soon = drive(w, { ...answered, oldRunStopped: true });
+  assert.equal(soon.step, 'blocked');
+  assert.match(soon.screen, /may still be going/);
+  w.tick(20);
+  assert.equal(drive(w, answered).ask, 'oldRunStopped');
+  assert.equal(drive(w, { ...answered, oldRunStopped: true }).step, 'done');
+  assert.equal(storeOf(w).profile.setupComplete, true);
+  assert.deepEqual(localLocks(w), []);
+});
+
+test('another dead run’s local lock is taken only when old and confirmed', (t) => {
+  const w = world(t);
+  interrupted(w);
+  const { deviceId, sheetId } = bindingOf(w);
+  const [held] = localLocks(w);
+  releaseLocalLock(sheetId, held, { root: w.lockRoot });
+  acquireLocalLock(sheetId, { deviceId, runId: OTHER_RUN }, { root: w.lockRoot });
+  w.tick(20);
+  assert.equal(drive(w, answered).ask, 'oldRunStopped');
+  assert.equal(drive(w, { ...answered, oldRunStopped: true }).step, 'done');
+});
+
+test('a person’s word does not take a fresh local lock where the Sheet has none', (t) => {
+  const w = world(t);
+  drive(w);
+  const { deviceId, sheetId } = bindingOf(w);
+  acquireLocalLock(sheetId, { deviceId, runId: OTHER_RUN }, { root: w.lockRoot });
+  const count = w.writes.length;
+  const reply = { answers: { 1: REPLIES[1] }, oldRunStopped: true };
+  const refused = drive(w, reply);
+  assert.equal(refused.step, 'blocked');
+  assert.equal(w.writes.length, count);
+  assert.deepEqual(localLocks(w).map((l) => l.runId), [OTHER_RUN]);
+  w.tick(20);
+  assert.equal(drive(w, reply).ask, 'questions');
+});
+
+test('a country answer cut off partway is asked again and only the rest added', (t) => {
+  for (const [number, field] of [[5, 'workAuthorization'], [6, 'sponsorshipRequired'], [7, 'citizenship']]) {
+    const w = world(t);
+    drive(w);
+    // One country row lands and the connection drops.
+    drive(w, { answers: { [number]: REPLIES[number] } }, { crash: (op) => {
+      if (op.op !== 'appendRows' || op.tab !== 'Answers') return false;
+      sheetOf(w).tabs.Answers.push(op.rows[0]);
+      return true;
+    } });
+    w.tick(20);
+    const resumed = drive(w, { oldRunStopped: true });
+    assert.equal(resumed.ask, 'questions');
+    assertLayout(resumed.screen);
+    assert.match(resumed.screen, new RegExp(`Question ${number} ·`));
+    assert.match(resumed.screen, new RegExp(`\\| ${number} \\| US \\| ${REPLIES[number].US} \\|`));
+
+    const { US, ...rest } = REPLIES[number];
+    const added = drive(w, { answers: { [number]: rest } });
+    assert.doesNotMatch(added.screen, new RegExp(`Question ${number} ·`));
+    const saved = storeOf(w).answers.filter((a) => a.scope.field === field);
+    assert.deepEqual(Object.fromEntries(saved.map((a) => [a.scope.jurisdiction, a.value])), REPLIES[number]);
+    assert.equal(saved.length, 3);
+  }
+});
+
+test('saved countries can be confirmed as complete, changed or dropped', (t) => {
+  const w = world(t);
+  drive(w);
+  drive(w, { answers: { 5: REPLIES[5] } }, { crash: (op) => op.op === 'updateCells' && op.cells.some((c) => String(c.value).includes('"setupAnswered"')) });
+  w.tick(20);
+  assert.match(drive(w, { oldRunStopped: true }).screen, /Question 5 ·/);
+  assert.doesNotMatch(drive(w, { answers: { 5: {} } }).screen, /Question 5 ·/);
+  const country = () => Object.fromEntries(storeOf(w).answers.filter((a) => a.scope.field === 'workAuthorization').map((a) => [a.scope.jurisdiction, a.value]));
+  assert.deepEqual(country(), REPLIES[5]);
+  drive(w, { answers: { 5: { CA: 'Yes', GB: null, FR: null } } });
+  assert.deepEqual(country(), { US: 'Yes', CA: 'Yes', GB: '' });
+  assert.equal(drive(w, { answers: { 6: {} } }).step, 'blocked');
 });
 
 test('runs from the command line on standard input and writes no records', (t) => {

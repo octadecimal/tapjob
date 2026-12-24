@@ -5,7 +5,7 @@
 // .tapjob/setup.json and .tapjob/binding.json, which hold IDs and the résumé
 // path. It opens no connection and reads no mail.
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TABS, TAB_NAMES, PERMISSION_KINDS, SCHEMA_VERSION, TapjobError } from '../../shared/lib/schema.mjs';
@@ -16,7 +16,7 @@ import { LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
 import { isUuid, isTime, isDate, isObject } from '../../shared/lib/values.mjs';
 import { sha256, digestOf } from '../../shared/lib/digest.mjs';
 import { acquireLocalLock, releaseLocalLock } from '../../shared/lib/local-lock.mjs';
-import { checkWriter, claimLock, holdsLock, describeLock, checkAccount, checkSheet } from '../../shared/lib/writer.mjs';
+import { checkWriter, claimLock, holdsLock, describeLock, checkAccount, checkSheet, STALE_AFTER_MINUTES } from '../../shared/lib/writer.mjs';
 import { renderScreen, external } from '../../shared/lib/render.mjs';
 
 // What the connected apps must be able to do before anything is created.
@@ -46,6 +46,12 @@ const SITES = { linkedin: 'LinkedIn', indeed: 'Indeed' };
 const OUTCOMES = ['verified', 'skipped', 'incomplete'];
 const PERIODS = ['year', 'month', 'week', 'day', 'hour'];
 const SALARY = 'salaryExpectation';
+// Questions answered one country at a time: the Answers field and its wording.
+const BY_COUNTRY = {
+  5: ['workAuthorization', (c) => `Are you authorized to work in ${c}?`],
+  6: ['sponsorshipRequired', (c) => `Do you need sponsorship to work in ${c}?`],
+  7: ['citizenship', (c) => `What is your citizenship answer for ${c}?`],
+};
 
 // Identifiers Tapjob never stores, whatever a reply or résumé holds.
 const PRIVATE_KEY = /pass(word|wd|port)|^pin$|ssn|social.?sec|national.?id|government.?id|tax.?id|licen[cs]e.?(no|num)|secur.*(answer|question)|cookie|token|session|verification.?(code|link)|date.?of.?birth|^dob$|street|home.?address/i;
@@ -79,14 +85,21 @@ const money = (v, what) => {
     || !PERIODS.includes(v.period) || !['base', 'total', ''].includes(v.basis)) refuse(what);
   return { amount: v.amount, currency: v.currency, period: v.period, basis: v.basis };
 };
-const byCountry = (v, what) => {
-  if (!isObject(v) || !Object.keys(v).length) refuse(what);
-  return Object.entries(v).map(([country, value]) => (/^[A-Z]{2}$/.test(country) ? [country, words(value, what)] : refuse(what)));
+// null drops a country's saved answer. An empty reply only says that what is
+// already saved is all of it, so it needs something saved.
+const byCountry = (v, what, saved) => {
+  if (!isObject(v)) refuse(what);
+  const entries = Object.entries(v).map(([country, value]) => {
+    if (!/^[A-Z]{2}$/.test(country)) refuse(what);
+    return [country, value === null ? '' : words(value, what)];
+  });
+  if (!saved && !entries.some(([, value]) => value)) refuse(what);
+  return entries;
 };
 
 // Each answer becomes changes to Profile objects and to Answers rows.
 // A row is { field, jurisdiction, question, value }.
-function reply(number, value) {
+function reply(number, value, saved) {
   const what = `Your answer to question ${number}`;
   const out = { search: {}, rows: [] };
   const row = (field, question, v, jurisdiction = 'any') => out.rows.push({ field, jurisdiction, question, value: v });
@@ -102,16 +115,10 @@ function reply(number, value) {
       row(`${SALARY}/${currency}/${period}/${basis}`, `Salary expectation, ${currency} per ${period}, ${basis} pay`, String(amount));
     }
   }
-  const countries = {
-    5: ['workAuthorization', (c) => `Are you authorized to work in ${c}?`],
-    6: ['sponsorshipRequired', (c) => `Do you need sponsorship to work in ${c}?`],
-    7: ['citizenship', (c) => `What is your citizenship answer for ${c}?`],
-  }[number];
-  if (countries) {
-    const [field, question] = countries;
-    // The reply is the whole answer: a country left out is asked again.
-    out.retire = (f) => f === field;
-    for (const [country, v] of byCountry(value, what)) row(field, question(country), v, country);
+  if (BY_COUNTRY[number]) {
+    // Countries add to what is saved, so a cut-off reply is finished, not redone.
+    const [field, question] = BY_COUNTRY[number];
+    for (const [country, v] of byCountry(value, what, saved.length > 0)) row(field, question(country), v, country);
   }
   if (number === 8) {
     if (!isObject(value)) refuse(what);
@@ -237,16 +244,34 @@ const perform = (ops) => ({ step: 'do', ops });
 
 function localLock(c, key, deviceId) {
   const owner = { deviceId, runId: c.runId };
-  let held = acquireLocalLock(key, owner, c.locks);
-  if (held.ok || held.holder?.runId === c.runId) return null;
+  const held = acquireLocalLock(key, owner, c.locks);
+  if (held.ok) return null;
+  if (held.holder?.runId === c.runId) {
+    utimesSync(held.dir, new Date(), new Date());
+    return null;
+  }
   if (c.input.oldRunStopped !== true) {
     return ask(c, 'oldRunStopped', 'Paused', ['An earlier setup run on this machine did not finish', 'Nothing more will be written until you say it has stopped'],
       ['Close the earlier setup thread, then say “the old run has stopped”.', 'Say “stop” to leave setup for now.']);
   }
   if (!held.holder) stop('A setup lock on this machine cannot be read', 'Ask whoever set up Tapjob to clear it after checking nothing is running.');
-  releaseLocalLock(key, held.holder, c.locks);
-  held = acquireLocalLock(key, owner, c.locks);
-  return held.ok ? null : stop('Another run holds the setup lock', 'Wait for the other run to finish.');
+  requireOld(held.dir);
+  takeOver(c, key, owner, held.holder);
+  return null;
+}
+
+// A lock taken recently may belong to a run that is still going, whatever anyone
+// believes about an earlier one. The same wait as for the Sheet lock applies.
+function requireOld(dir) {
+  const minutes = Math.max(0, Math.floor((Date.now() - statSync(dir).mtimeMs) / 60000));
+  if (minutes < STALE_AFTER_MINUTES) {
+    stop(`A run on this machine took its lock ${minutes} minutes ago and may still be going`, `Wait ${STALE_AFTER_MINUTES - minutes} minutes, close other setup and apply threads, and confirm the old run stopped.`);
+  }
+}
+
+function takeOver(c, key, owner, holder) {
+  releaseLocalLock(key, holder, c.locks);
+  if (!acquireLocalLock(key, owner, c.locks).ok) stop('Another run holds the local lock', 'Wait for the other run to finish.');
 }
 
 const unlockLocal = (c, key, deviceId) => releaseLocalLock(key, { deviceId, runId: c.runId }, c.locks);
@@ -342,7 +367,7 @@ function planAnswers(c, plan, profileId, change) {
   for (const { field, jurisdiction, question, value } of change.rows) {
     const same = reusable.filter((a) => a.scope.field === field && a.scope.jurisdiction === jurisdiction);
     for (const answer of same) update(answer, value);
-    if (!same.length) {
+    if (!same.length && value !== '') {
       plan.appends.Answers.push({
         answerId: answerId(profileId, field, jurisdiction), question, choices: [],
         scope: { field, jurisdiction, recipient: 'any', reuse: 'reusable' }, value, source: 'setup', ownWording: true, answeredAt: c.now,
@@ -354,8 +379,12 @@ function planAnswers(c, plan, profileId, change) {
   }
 }
 
+const savedCountries = (answers, field) => answers.filter((a) => a.value !== '' && !a.choices.length
+  && a.scope.reuse === 'reusable' && a.scope.recipient === 'any' && a.scope.field === field);
+
 // The marker can be lost between two writes, so saved data counts as well. It is
-// the only record of "ask me each time".
+// the only record of "ask me each time". Countries are never counted from rows:
+// one saved row does not show that the rest were.
 function savedQuestions({ profile, answers }) {
   const answered = new Set(Array.isArray(profile.facts?.setupAnswered) ? profile.facts.setupAnswered : []);
   const has = (test) => answers.some((a) => a.value !== '' && !a.choices.length && a.scope.reuse === 'reusable' && a.scope.recipient === 'any' && test(String(a.scope.field)));
@@ -365,9 +394,6 @@ function savedQuestions({ profile, answers }) {
     2: search.locations?.length > 0,
     3: 'payFloor' in search,
     4: has((f) => f.startsWith(`${SALARY}/`)),
-    5: has((f) => f === 'workAuthorization'),
-    6: has((f) => f === 'sponsorshipRequired'),
-    7: has((f) => f === 'citizenship'),
     8: Array.isArray(search.skipEmployers),
     9: Array.isArray(links?.items),
     10: has((f) => f === 'demographics'),
@@ -549,7 +575,9 @@ function guided(c, binding, rows, store) {
   // Parse every reply before planning any write, so a bad one saves nothing.
   const replies = Object.entries(input.answers ?? {}).map(([key, value]) => {
     const number = Number(key);
-    return Number.isInteger(number) && number >= 1 && number <= 10 ? [number, reply(number, value)] : refuse('An answer without a question number');
+    return Number.isInteger(number) && number >= 1 && number <= 10
+      ? [number, reply(number, value, BY_COUNTRY[number] ? savedCountries(store.answers, BY_COUNTRY[number][0]) : [])]
+      : refuse('An answer without a question number');
   });
   const zone = profile.timeZone ?? input.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   try {
@@ -625,9 +653,11 @@ function staleLock(c, binding, rows, store) {
   const owner = { deviceId: binding.deviceId, runId: c.runId };
   const held = acquireLocalLock(binding.sheetId, owner, c.locks);
   if (!held.ok && held.holder?.runId !== c.runId) {
-    if (held.holder?.runId !== profile.lock.run) stop('Another run on this machine holds the local lock', 'Close other setup or apply threads, or ask whoever set up Tapjob to clear the lock.');
-    releaseLocalLock(binding.sheetId, held.holder, c.locks);
-    if (!acquireLocalLock(binding.sheetId, owner, c.locks).ok) stop('Another run holds the local lock', 'Wait for the other run to finish.');
+    if (!held.holder) stop('A lock on this machine cannot be read', 'Ask whoever set up Tapjob to clear it after checking nothing is running.');
+    // The run that left the stale Sheet lock is already established as stopped.
+    // Any other holder, such as an earlier try at clearing it, must be old too.
+    if (held.holder.runId !== profile.lock.run) requireOld(held.dir);
+    takeOver(c, binding.sheetId, owner, held.holder);
   }
   return perform(lockCell(c, binding, rows, '').ops(binding.sheetId));
 }
@@ -666,10 +696,16 @@ function settled(c, binding, rows, store, answered) {
   }
 
   if (open.length) {
+    const partial = open.filter((n) => BY_COUNTRY[n]).flatMap((n) => savedCountries(store.answers, BY_COUNTRY[n][0])
+      .map((a) => [String(n), external(a.scope.jurisdiction, 2), external(a.value, 80)]));
     return ask(c, 'questions', 'Questions', [
       `Saved · ${10 - open.length} of 10`,
       ...open.map((n) => `Question ${n} · ${QUESTIONS[n - 1]}`),
-    ], ['Answer any of these, one or all at once.', 'Say “stop” to finish later. Saved answers are kept.']);
+    ], [
+      'Answer any of these, one or all at once.',
+      ...(partial.length ? ['For countries already listed, add only what is missing, or say that is all.'] : []),
+      'Say “stop” to finish later. Saved answers are kept.',
+    ], [{ headers: ['Question', 'Country', 'Already saved'], rows: partial }]);
   }
   if (missing.length) {
     return ask(c, 'permissions', 'Permissions', ['These stay in force until you change them', 'Account terms, payments and new kinds of commitment are never covered'],

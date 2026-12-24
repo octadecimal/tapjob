@@ -97,9 +97,11 @@ turn. Partial replies are fine. Never fill in an answer they did not give.
 | 9 | `[{kind: "reference" or "portfolio", url, placements: ["where it may go"]}]`, or `[]` |
 | 10 | `"decline"`, `"blank"` or `"ask"` |
 
-Countries are two-letter ISO codes (`GB`, not `UK`). For 5 to 7 send the whole
-current answer: a country left out is asked again. Authorization, sponsorship
-and citizenship are separate; never derive one from another.
+Countries are two-letter ISO codes (`GB`, not `UK`). For 5 to 7 each reply adds
+to what is saved: a country left out keeps its answer, and `null` drops one.
+When the screen lists saved countries, send only what they add or change, or
+`{}` if they say that is all. Authorization, sponsorship and citizenship are
+separate; never derive one from another.
 
 `permissions`, for `standardConsent`, `emailVerification`, `emailApplication`
 and `coverLetter`:
@@ -118,7 +120,7 @@ Other fields, only after the person says so:
 | `confirmResume: true` | They confirm the changed or new résumé; send `facts` read from it |
 | `useExisting: "<id>"` | They say a listed Sheet is theirs |
 | `noSheetInDrive: true` | They looked, including the trash, and the Sheet is not there |
-| `oldRunStopped: true` | They say the earlier run is closed. Never decide this yourself |
+| `oldRunStopped: true` | They say the earlier run is closed, and its attempts are checked. Never decide this yourself. A lock under 15 minutes old still stops setup |
 
 To change a saved answer later, run the same loop with just that reply.
 
