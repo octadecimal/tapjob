@@ -1,0 +1,538 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { planSetup, CAPABILITIES } from '../skills/tapjob-setup/scripts/setup.mjs';
+import { TABS, TAB_NAMES } from '../skills/shared/lib/schema.mjs';
+import { loadStore } from '../skills/shared/lib/store.mjs';
+import { matchAnswer, checkPermission } from '../skills/shared/lib/answers.mjs';
+
+// Everything here is synthetic: an invented person, a fake Drive and Sheet.
+const MAILBOX = 'person@example.test';
+
+const REPLIES = {
+  1: ['Example Analyst', 'Example Coordinator'],
+  2: ['Exampletown (on-site up to two days a week)', 'Remote'],
+  3: { amount: 70000, currency: 'USD', period: 'year', basis: 'base' },
+  4: { amount: 85000, currency: 'USD', period: 'year', basis: 'base' },
+  5: { US: 'Yes', CA: 'No', GB: 'No' },
+  6: { US: 'No', CA: 'Yes', GB: 'Yes' },
+  7: { US: 'Citizen', CA: 'Not a citizen', GB: 'Not a citizen' },
+  8: { startDate: 'Two weeks after an offer', relocate: 'No', excluded: ['Example Excluded Co'] },
+  9: [{ kind: 'portfolio', url: 'https://portfolio.example.test', placements: ['portfolio field'] }],
+  10: 'decline',
+};
+const PERMISSIONS = {
+  standardConsent: { enabled: true, jurisdictions: 'any', recipients: 'any' },
+  emailVerification: { enabled: true, jurisdictions: 'any', recipients: 'any' },
+  emailApplication: { enabled: false, jurisdictions: 'any', recipients: 'any' },
+  coverLetter: { enabled: true, jurisdictions: 'any', recipients: 'any' },
+};
+const ALERTS = { linkedin: { outcome: 'verified', seenInList: true }, indeed: { outcome: 'skipped' } };
+const FACTS = { stated: { name: 'Sam Example', recentRole: 'Example Analyst' }, provisional: { seniority: 'mid' } };
+
+function world(t) {
+  const root = mkdtempSync(join(tmpdir(), 'tapjob-setup-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const project = join(root, 'project');
+  mkdirSync(join(project, '.tapjob'), { recursive: true });
+  writeFileSync(join(project, '.tapjob', 'install.json'), JSON.stringify({
+    revision: 'a'.repeat(40), entries: { shared: true, 'tapjob-setup': true, 'tapjob-find': true, 'tapjob-status': true },
+  }));
+  const resume = join(root, 'resume.pdf');
+  writeFileSync(resume, 'synthetic resume bytes');
+  const files = [];
+  const writes = [];
+  let now = Date.parse('2026-12-23T22:30:00Z');
+  return {
+    root, project, resume, files, writes, lockRoot: join(root, 'locks'),
+    tick(minutes = 1) { now += minutes * 60000; },
+    now: () => new Date(now).toISOString().replace(/\.\d+Z$/, 'Z'),
+    addFile(title, over = {}) {
+      const file = { id: `file-${files.length + 1}`, title, owner: MAILBOX, sharedWith: [], trashed: false, tabs: {}, ...over };
+      files.push(file);
+      return file;
+    },
+  };
+}
+
+const meta = ({ tabs, ...file }) => file;
+const bindingOf = (w) => {
+  const path = join(w.project, '.tapjob', 'binding.json');
+  return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
+};
+const sheetOf = (w) => w.files.find((f) => f.id === bindingOf(w)?.sheetId);
+const snapshotOf = (file) => ({ tabs: Object.fromEntries(Object.entries(file.tabs).map(([tab, values]) => [tab, { values, complete: true }])) });
+const storeOf = (w) => loadStore(snapshotOf(sheetOf(w)));
+const pages = (file) => Object.fromEntries(Object.entries(file.tabs).map(([tab, values]) => [tab, { pages: [{ startRow: 1, count: values.length, values: values.map((r) => [...r]), more: false }] }]));
+
+// The app reads typed text, so a leading apostrophe keeps a value literal.
+const typed = (w, value) => (w.interprets && typeof value === 'string' ? value.replace(/^'/, '') : value);
+
+function perform(w, op) {
+  if (op.op === 'createSheet') return w.addFile(op.title);
+  const file = w.files.find((f) => f.id === op.sheetId);
+  w.writes.push(op);
+  if (op.op === 'addTab') file.tabs[op.tab] ??= [];
+  if (op.op === 'writeHeader') file.tabs[op.tab][0] = [...op.header];
+  if (op.op === 'appendRows') file.tabs[op.tab].push(...op.rows.map((r) => r.map((v) => typed(w, v))));
+  if (op.op === 'updateCells') for (const c of op.cells) file.tabs[c.tab][c.row - 1][c.column] = typed(w, c.value);
+  return file;
+}
+
+// Plays the agent: gathers what the planner asks for and performs its writes
+// until it needs the person or stops. `crash` ends the run early.
+function drive(w, person = {}, { runId, crash, limit = 60, override = {} } = {}) {
+  let id = runId;
+  const known = {};
+  for (let i = 0; i < limit; i += 1) {
+    const bound = sheetOf(w);
+    const input = {
+      now: w.now(), project: w.project, runId: id, capabilities: [...CAPABILITIES], interpretsInput: false,
+      accounts: { gmail: [MAILBOX], drive: [MAILBOX] }, name: 'Sam Example', resumeFile: w.resume,
+      facts: FACTS, timeZone: 'America/Los_Angeles', ...person, ...known, ...override,
+    };
+    if (bound) Object.assign(input, { file: meta(bound), tabNames: Object.keys(bound.tabs), tabs: pages(bound) });
+    const result = planSetup(input, { lockRoot: w.lockRoot });
+    id = result.runId;
+    if (result.step === 'need') {
+      if (result.need === 'found') known.found = w.files.map(meta);
+      else if (result.need === 'candidate') {
+        const file = w.files.find((f) => f.id === result.sheetId);
+        Object.assign(known, { file: meta(file), tabNames: Object.keys(file.tabs), tabs: pages(file) });
+      } else if (result.need === 'sheet') {
+        for (const key of ['file', 'tabNames', 'tabs']) delete known[key];
+      } else return result;
+      continue;
+    }
+    if (result.step !== 'do') return result;
+    for (const [n, op] of result.ops.entries()) {
+      if (crash?.(op, n)) return { ...result, step: 'crashed' };
+      const file = perform(w, op);
+      if (op.op === 'createSheet') known.found = w.files.map(meta);
+      if (op.op === 'createSheet' && crash?.({ op: 'afterCreate' })) return { ...result, step: 'crashed' };
+      assert.ok(file);
+    }
+    for (const key of ['file', 'tabNames', 'tabs']) delete known[key];
+    delete known.found;
+  }
+  throw new Error('The planner did not settle.');
+}
+
+const answered = { answers: REPLIES, permissions: PERMISSIONS, alerts: ALERTS };
+const complete = (w) => drive(w, answered);
+const answerValue = (store, field, jurisdiction) => store.answers.find((a) => a.scope.field === field && a.scope.jurisdiction === jurisdiction)?.value;
+const items = (screen) => screen.split('\n').filter((l) => l.startsWith('- '));
+const actions = (screen) => items(screen.split('**What you can do next**')[1]);
+
+function assertLayout(screen) {
+  assert.match(screen, /^\*\*Tapjob · Setup/);
+  assert.match(screen, /\n\n---\n\n\*\*What you can do next\*\*\n\n/);
+  const n = actions(screen).length;
+  assert.ok(n >= 1 && n <= 4, `${n} actions`);
+  const lines = screen.split('\n');
+  lines.forEach((line, i) => {
+    if (line && !/^(- |\|)/.test(line)) assert.ok(!lines[i + 1] && !lines[i - 1], `loose line: ${line}`);
+  });
+}
+
+test('sets up one Sheet in the approved order and writes completion last', (t) => {
+  const w = world(t);
+  let result = drive(w);
+  assert.equal(result.step, 'ask');
+  assert.equal(result.ask, 'questions');
+  assertLayout(result.screen);
+  for (let n = 1; n <= 10; n += 1) assert.match(result.screen, new RegExp(`- Question ${n} ·`));
+  assert.equal(w.files.length, 1);
+  assert.match(w.files[0].title, /^Tapjob - Sam Example \([0-9a-f]{8}\)$/);
+  assert.deepEqual(Object.keys(w.files[0].tabs).sort(), [...TAB_NAMES].sort());
+  for (const tab of TAB_NAMES) assert.deepEqual(w.files[0].tabs[tab][0], Object.keys(TABS[tab].columns));
+  assert.equal(storeOf(w).profile.setupComplete, false);
+
+  result = drive(w, { answers: REPLIES }, { runId: result.runId });
+  assert.equal(result.ask, 'permissions');
+  assertLayout(result.screen);
+  result = drive(w, { answers: REPLIES, permissions: PERMISSIONS }, { runId: result.runId });
+  assert.equal(result.ask, 'alerts');
+  assertLayout(result.screen);
+  assert.equal(storeOf(w).profile.setupComplete, false);
+  const before = w.writes.length;
+  result = drive(w, answered, { runId: result.runId });
+  assert.equal(result.step, 'done');
+  assertLayout(result.screen);
+  assert.match(result.screen, /find jobs/);
+
+  const store = storeOf(w);
+  const { profile } = store;
+  assert.equal(profile.setupComplete, true);
+  assert.equal(profile.mailbox, MAILBOX);
+  assert.equal(profile.resumeName, 'resume.pdf');
+  assert.equal(profile.onePerEmployer, true);
+  assert.equal(profile.writerEpoch, 1);
+  assert.equal(profile.lock, undefined);
+  assert.deepEqual(profile.alerts, { linkedin: 'verified', indeed: 'skipped' });
+  assert.deepEqual(profile.facts, { ...FACTS, setupAnswered: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] });
+  assert.deepEqual(profile.links, { items: REPLIES[9] });
+  assert.equal(profile['permission/emailApplication'].enabled, false);
+  assert.equal(profile['permission/coverLetter'].date, '2026-12-23');
+  assert.equal(checkPermission(profile, 'emailApplication', { now: w.now() }).allowed, false);
+
+  // The completion flag is the last change before the lock is released.
+  const cells = w.writes.slice(before).flatMap((op) => (op.op === 'updateCells' ? op.cells : [{ tab: op.tab, header: 'append', row: null }]));
+  const keyOf = (c) => sheetOf(w).tabs.Profile[c.row - 1]?.[0];
+  const changed = cells.filter((c) => c.tab === 'Profile' && c.header === 'value').map(keyOf);
+  assert.deepEqual(changed.slice(-2), ['setupComplete', 'lock']);
+
+  // Only the record tabs setup owns received data, and nothing was applied to.
+  for (const tab of ['Jobs', 'Applications', 'Replies', 'Outreach', 'Certifications']) assert.equal(sheetOf(w).tabs[tab].length, 1, tab);
+  assert.equal(readdirSync(w.project).join(), '.tapjob');
+  assert.deepEqual(readdirSync(join(w.project, '.tapjob')).sort(), ['binding.json', 'install.json']);
+  assert.ok(!existsSync(w.lockRoot) || readdirSync(w.lockRoot).length === 0, 'local locks released');
+  const binding = bindingOf(w);
+  assert.equal(binding.sheetId, sheetOf(w).id);
+  assert.equal(binding.deviceId, profile.writerDevice);
+  assert.equal(binding.resumeFile, w.resume);
+  assert.equal(binding.installedRevision, 'a'.repeat(40));
+});
+
+test('writes the search settings in exactly the shape Find reads', (t) => {
+  const w = world(t);
+  complete(w);
+  assert.deepEqual(storeOf(w).profile.search, {
+    titles: REPLIES[1], locations: REPLIES[2], payFloor: REPLIES[3], skipEmployers: ['Example Excluded Co'], employerExceptions: [],
+  });
+  const bare = world(t);
+  drive(bare, { ...answered, answers: { ...REPLIES, 3: 'none', 8: { startDate: null, relocate: null, excluded: [] } } });
+  assert.equal(storeOf(bare).profile.search.payFloor, null);
+  assert.deepEqual(storeOf(bare).profile.search.skipEmployers, []);
+  for (const answers of [{ 1: [] }, { 2: [] }, { 3: { amount: 1, currency: 'USD', period: 'fortnight', basis: '' } }]) {
+    const empty = world(t);
+    drive(empty);
+    assert.equal(drive(empty, { answers }).step, 'blocked', JSON.stringify(answers));
+  }
+});
+
+test('keeps three independent country-scoped answers and the pay floor off forms', (t) => {
+  const w = world(t);
+  assert.equal(complete(w).step, 'done');
+  const store = storeOf(w);
+  for (const [field, n] of [['workAuthorization', 5], ['sponsorshipRequired', 6], ['citizenship', 7]]) {
+    for (const [country, value] of Object.entries(REPLIES[n])) assert.equal(answerValue(store, field, country), value, `${field} ${country}`);
+    const need = { field, choices: [], employerKey: 'employer-a' };
+    assert.equal(matchAnswer(store.answers, { ...need, jurisdiction: 'US' }).answer.value, REPLIES[n].US);
+    assert.equal(matchAnswer(store.answers, { ...need, jurisdiction: 'FR' }).status, 'none');
+  }
+  assert.equal(answerValue(store, 'salaryExpectation/USD/year/base', 'any'), '85000');
+  assert.ok(!store.answers.some((a) => a.value.includes('70000')), 'the floor is not a form answer');
+  assert.equal(store.profile.search.payFloor.amount, 70000);
+});
+
+test('optional disclosures can be declined and salary left to ask each time', (t) => {
+  const w = world(t);
+  const answers = { ...REPLIES, 3: 'none', 4: 'ask', 9: [], 10: 'blank', 8: { startDate: null, relocate: null, excluded: [] } };
+  assert.equal(drive(w, { ...answered, answers }).step, 'done');
+  const store = storeOf(w);
+  assert.equal(answerValue(store, 'demographics', 'any'), '(leave blank)');
+  assert.ok(!store.answers.some((a) => a.scope.field.startsWith('salaryExpectation') && a.value !== ''));
+  assert.ok(!store.answers.some((a) => a.scope.field === 'startDate'), 'a skipped detail is asked later, not invented');
+});
+
+test('resumes after an interruption at creation with one Sheet', (t) => {
+  for (const at of ['afterCreate', 'writeHeader', 'appendRows']) {
+    const w = world(t);
+    assert.equal(drive(w, {}, { crash: (op) => op.op === at }).step, 'crashed', at);
+    w.tick(20);
+    let result = drive(w);
+    if (result.ask === 'oldRunStopped') result = drive(w, { oldRunStopped: true });
+    assert.equal(result.ask, 'questions', at);
+    assert.equal(w.files.length, 1, at);
+    const rows = sheetOf(w).tabs.Profile.map((r) => r[0]);
+    assert.equal(new Set(rows).size, rows.length, `${at}: duplicated keys`);
+  }
+});
+
+test('asks a person to look before creating again when a created Sheet is not found', (t) => {
+  const w = world(t);
+  drive(w, {}, { crash: (op) => op.op === 'createSheet' });
+  assert.equal(w.files.length, 0);
+  const asked = drive(w, { oldRunStopped: true });
+  assert.equal(asked.ask, 'sheetMissing');
+  assertLayout(asked.screen);
+  assert.equal(w.files.length, 0);
+  assert.equal(drive(w, { oldRunStopped: true, noSheetInDrive: true }).ask, 'questions');
+  assert.equal(w.files.length, 1);
+});
+
+test('resumes at a question without repeating saved answers', (t) => {
+  const w = world(t);
+  const first = drive(w, { answers: { 1: REPLIES[1], 2: REPLIES[2], 5: REPLIES[5] } });
+  assert.doesNotMatch(first.screen, /Question (1|2|5) ·/);
+  // A new thread knows nothing of the earlier replies.
+  const again = drive(w);
+  assert.equal(again.ask, 'questions');
+  assert.doesNotMatch(again.screen, /Question (1|2|5) ·/);
+  assert.match(again.screen, /Question 3 ·/);
+
+  // Dropped between the answer rows and the marker: the rows are not doubled.
+  const crashed = drive(w, { answers: { 6: REPLIES[6] } }, { crash: (op) => op.op === 'updateCells' && op.cells.some((c) => c.header === 'value' && String(c.value).includes('"setupAnswered":[1,2,5,6]')) });
+  assert.equal(crashed.step, 'crashed');
+  w.tick(20);
+  const resumed = drive(w, { answers: { 6: REPLIES[6] }, oldRunStopped: true });
+  assert.doesNotMatch(resumed.screen, /Question 6 ·/);
+  const store = storeOf(w);
+  assert.equal(store.answers.filter((a) => a.scope.field === 'sponsorshipRequired').length, 3);
+});
+
+test('a lock left by an interrupted final write needs a person, then completion lands', (t) => {
+  const w = world(t);
+  drive(w, { answers: REPLIES, permissions: PERMISSIONS });
+  let claims = 0;
+  const final = (op) => op.op === 'updateCells' && op.cells.some((c) => sheetOf(w).tabs.Profile[c.row - 1]?.[0] === 'setupComplete');
+  const crashed = drive(w, answered, { crash: (op) => final(op) && (claims += 1) > 0 });
+  assert.equal(crashed.step, 'crashed');
+  assert.equal(storeOf(w).profile.setupComplete, false);
+  assert.ok(storeOf(w).profile.lock);
+
+  const tooSoon = drive(w, { ...answered, oldRunStopped: true });
+  assert.equal(tooSoon.step, 'blocked');
+  assert.match(tooSoon.screen, /another run|in progress/i);
+  assert.equal(storeOf(w).profile.setupComplete, false);
+  w.tick(20);
+  const asked = drive(w, answered);
+  assert.equal(asked.ask, 'oldRunStopped');
+  assertLayout(asked.screen);
+  assert.equal(storeOf(w).profile.setupComplete, false);
+  assert.equal(drive(w, { ...answered, oldRunStopped: true }).step, 'done');
+  assert.equal(storeOf(w).profile.setupComplete, true);
+  assert.equal(w.files.length, 1);
+});
+
+test('a second run finds setup complete and writes nothing', (t) => {
+  const w = world(t);
+  complete(w);
+  const count = w.writes.length;
+  const again = drive(w);
+  assert.equal(again.step, 'done');
+  assert.equal(w.writes.length, count);
+  assert.equal(w.files.length, 1);
+});
+
+test('a changed résumé needs confirmation and keeps saved answers', (t) => {
+  const w = world(t);
+  complete(w);
+  const count = storeOf(w).answers.length;
+  writeFileSync(w.resume, 'a newer synthetic resume');
+  const asked = drive(w);
+  assert.equal(asked.ask, 'resumeChanged');
+  assertLayout(asked.screen);
+  const writes = w.writes.length;
+  assert.equal(w.writes.length, writes);
+  const facts = { stated: { name: 'Sam Example', recentRole: 'Example Lead' }, provisional: {} };
+  const done = drive(w, { confirmResume: true, facts });
+  assert.equal(done.step, 'done');
+  const store = storeOf(w);
+  assert.deepEqual(store.profile.facts, { ...facts, setupAnswered: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] });
+  assert.equal(store.profile.setupComplete, true);
+  assert.equal(store.answers.length, count);
+  rmSync(w.resume);
+  const gone = drive(w);
+  assert.equal(gone.step, 'blocked');
+  assert.match(gone.screen, /résumé/);
+});
+
+test('alerts are reported as they are and never inferred', (t) => {
+  const w = world(t);
+  const alerts = { linkedin: { outcome: 'verified' }, indeed: { outcome: 'incomplete' } };
+  const done = drive(w, { ...answered, alerts });
+  assert.equal(done.step, 'done');
+  assert.deepEqual(storeOf(w).profile.alerts, { linkedin: 'incomplete', indeed: 'incomplete' });
+  assert.match(done.screen, /LinkedIn alerts · incomplete/);
+  const later = drive(w, { alerts: { linkedin: { outcome: 'verified', seenInList: true } } });
+  assert.equal(later.step, 'done');
+  assert.deepEqual(storeOf(w).profile.alerts, { linkedin: 'verified', indeed: 'incomplete' });
+});
+
+test('stops with a fix, and creates nothing, when a check fails', (t) => {
+  const cases = {
+    'a missing capability': { capabilities: CAPABILITIES.filter((c) => c !== 'createSheet') },
+    'two accounts': { accounts: { gmail: [MAILBOX, 'other@example.test'], drive: [MAILBOX] } },
+    'different accounts': { accounts: { gmail: [MAILBOX], drive: ['other@example.test'] } },
+    'no account': { accounts: { gmail: [], drive: [] } },
+    'no write mode': { interpretsInput: undefined },
+  };
+  for (const [name, override] of Object.entries(cases)) {
+    const w = world(t);
+    const result = drive(w, {}, { override });
+    assert.equal(result.step, 'blocked', name);
+    assertLayout(result.screen);
+    assert.equal(w.files.length, 0, name);
+    assert.equal(w.writes.length, 0, name);
+    assert.equal(bindingOf(w), null, name);
+  }
+  const noInstall = world(t);
+  rmSync(join(noInstall.project, '.tapjob', 'install.json'));
+  assert.equal(drive(noInstall).step, 'blocked');
+  const inGit = world(t);
+  mkdirSync(join(inGit.project, '.git'));
+  assert.equal(drive(inGit).step, 'blocked');
+  assert.equal(inGit.files.length, 0);
+});
+
+test('a skipped résumé or name is asked for before anything is created', (t) => {
+  const w = world(t);
+  const result = drive(w, {}, { override: { resumeFile: undefined } });
+  assert.equal(result.ask, 'resume');
+  assertLayout(result.screen);
+  assert.equal(w.files.length, 0);
+});
+
+test('a wrong, shared or foreign Sheet stops before any write or saved content', (t) => {
+  const changes = {
+    shared: (f) => { f.sharedWith = ['someone@example.test']; },
+    trashed: (f) => { f.trashed = true; },
+    'another owner': (f) => { f.owner = 'other@example.test'; },
+    'unknown sharing': (f) => { delete f.sharedWith; },
+    'another profile': (f) => {
+      const row = f.tabs.Profile.find((r) => r[0] === 'profileId');
+      row[1] = '00000000-0000-4000-8000-000000000999';
+    },
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    const w = world(t);
+    complete(w);
+    change(sheetOf(w));
+    const count = w.writes.length;
+    const result = drive(w);
+    assert.equal(result.step, 'blocked', name);
+    assert.doesNotMatch(result.screen, /Example Analyst|Sam Example/, name);
+    assert.equal(w.writes.length, count, name);
+  }
+});
+
+test('refuses a second Sheet or binds this machine as a reader', (t) => {
+  const first = world(t);
+  complete(first);
+  const second = world(t);
+  second.files.push(...structuredClone(first.files));
+  const asked = drive(second);
+  assert.equal(asked.ask, 'existingSheet');
+  assertLayout(asked.screen);
+  assert.equal(second.files.length, 1);
+  assert.equal(bindingOf(second), null);
+  const bound = drive(second, { useExisting: second.files[0].id });
+  assert.equal(bound.step, 'blocked');
+  assert.match(bound.screen, /another machine/i);
+  assert.equal(second.writes.length, 0);
+  assert.equal(bindingOf(second).sheetId, second.files[0].id);
+  assert.doesNotMatch(actions(bound.screen).join(), /apply|find jobs/i);
+});
+
+test('a duplicate match or a trashed earlier Sheet stops without creating', (t) => {
+  for (const change of [(w) => w.addFile(w.files[0].title), (w) => { w.files[0].trashed = true; }]) {
+    const w = world(t);
+    drive(w, {}, { crash: (op) => op.op === 'afterCreate' });
+    change(w);
+    const count = w.files.length;
+    w.tick(20);
+    const result = drive(w, { oldRunStopped: true });
+    assert.equal(result.step, 'blocked');
+    assert.equal(w.files.length, count);
+    assert.equal(bindingOf(w), null);
+  }
+});
+
+test('refuses malformed or private replies and saves none of them', (t) => {
+  const w = world(t);
+  drive(w);
+  const count = w.writes.length;
+  const bad = [
+    { 3: { amount: 70000, currency: 'dollars', period: 'year', basis: 'base' } },
+    { 5: { America: 'Yes' } },
+    { 10: 'whatever' },
+    { 7: { US: '123-45-6789' } },
+    { 9: [{ kind: 'portfolio', url: 'javascript:alert(1)', placements: [] }] },
+  ];
+  for (const answers of bad) {
+    const result = drive(w, { answers });
+    assert.equal(result.step, 'blocked', JSON.stringify(answers));
+    assert.equal(w.writes.length, count);
+  }
+});
+
+test('refuses facts that hold private identifiers', (t) => {
+  const w = world(t);
+  const result = drive(w, { facts: { stated: { passportNumber: 'X1234567' }, provisional: {} } });
+  assert.equal(result.step, 'blocked');
+  assert.doesNotMatch(result.screen, /X1234567/);
+  assert.ok(!JSON.stringify(w.files).includes('X1234567'));
+});
+
+test('writes outside text literally when the app reads typed input', (t) => {
+  const w = world(t);
+  w.interprets = true;
+  const formula = '=IMPORTRANGE("x")';
+  const result = drive(w, { ...answered, interpretsInput: true, answers: { ...REPLIES, 7: { US: formula } } });
+  assert.equal(result.step, 'done');
+  const sent = w.writes.filter((op) => op.op === 'appendRows' && op.tab === 'Answers').flatMap((op) => op.rows.flat());
+  assert.ok(sent.includes(`'${formula}`), JSON.stringify(sent));
+  assert.ok(sent.every((c) => typeof c !== 'string' || !c.startsWith('=')));
+  assert.equal(answerValue(storeOf(w), 'citizenship', 'US'), formula);
+});
+
+test('a person’s word never takes a lock from a run that may still be going', (t) => {
+  const w = world(t);
+  drive(w, { answers: REPLIES, permissions: PERMISSIONS });
+  drive(w, answered, { crash: (op) => op.op === 'updateCells' && op.cells.some((c) => sheetOf(w).tabs.Profile[c.row - 1]?.[0] === 'setupComplete') });
+  const held = () => readdirSync(w.lockRoot).map((d) => readFileSync(join(w.lockRoot, d, 'owner.json'), 'utf8'));
+  const before = held();
+  assert.equal(before.length, 1);
+  assert.equal(drive(w, { ...answered, answers: { ...REPLIES, 1: ['Another Title'] }, oldRunStopped: true }).step, 'blocked');
+  assert.deepEqual(held(), before);
+});
+
+test('a Sheet of unknown trash status still counts as existing', (t) => {
+  const w = world(t);
+  w.addFile('Tapjob - Sam Example (0a0a0a0a)', { trashed: undefined });
+  assert.equal(drive(w).ask, 'existingSheet');
+  assert.equal(w.files.length, 1);
+});
+
+test('changing one part of an answer keeps the other parts', (t) => {
+  const w = world(t);
+  complete(w);
+  drive(w, { answers: { 8: { startDate: null, relocate: 'Yes', excluded: [] } } });
+  const store = storeOf(w);
+  assert.equal(answerValue(store, 'willingToRelocate', 'any'), 'Yes');
+  assert.equal(answerValue(store, 'startDate', 'any'), REPLIES[8].startDate);
+});
+
+test('asks for the Sheet’s metadata and checks it before asking for any row', (t) => {
+  const w = world(t);
+  complete(w);
+  const base = {
+    now: w.now(), project: w.project, capabilities: [...CAPABILITIES], interpretsInput: false,
+    accounts: { gmail: [MAILBOX], drive: [MAILBOX] },
+  };
+  const first = planSetup(base, { lockRoot: w.lockRoot });
+  assert.deepEqual([first.step, first.need, first.read], ['need', 'sheet', 'metadata']);
+  const second = planSetup({ ...base, runId: first.runId, file: meta(sheetOf(w)) }, { lockRoot: w.lockRoot });
+  assert.deepEqual([second.step, second.need, second.read], ['need', 'sheet', 'rows']);
+});
+
+test('runs from the command line on standard input and writes no records', (t) => {
+  const w = world(t);
+  const script = fileURLToPath(new URL('../skills/tapjob-setup/scripts/setup.mjs', import.meta.url));
+  const env = { ...process.env, USERPROFILE: w.root, HOME: w.root };
+  const run = spawnSync(process.execPath, [script], { input: JSON.stringify({ project: w.project, capabilities: [] }), encoding: 'utf8', env });
+  assert.equal(run.status, 2, run.stderr);
+  assert.equal(JSON.parse(run.stdout).step, 'blocked');
+  assert.deepEqual(readdirSync(join(w.project, '.tapjob')), ['install.json']);
+});
+
+test('the setup skill declares its name and links only to files that exist', () => {
+  const skill = readFileSync(new URL('../skills/tapjob-setup/SKILL.md', import.meta.url), 'utf8');
+  assert.match(skill, /^---\r?\nname: tapjob-setup\r?\ndescription: Use when /);
+});

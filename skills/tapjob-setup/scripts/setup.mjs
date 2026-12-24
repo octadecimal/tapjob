@@ -1,0 +1,721 @@
+// Guided setup, one step at a time. It reads what the agent gathered on standard
+// input and prints the next step as JSON: something to read, writes to perform,
+// a question for the person, or a stop. The Sheet is the state, so a later run
+// continues from what was actually saved. The only files it writes are
+// .tapjob/setup.json and .tapjob/binding.json, which hold IDs and the résumé
+// path. It opens no connection and reads no mail.
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { TABS, TAB_NAMES, PERMISSION_KINDS, SCHEMA_VERSION, TapjobError } from '../../shared/lib/schema.mjs';
+import { loadStore } from '../../shared/lib/store.mjs';
+import { assemblePages, parseTable, encodeCell, encodeRecord } from '../../shared/lib/table.mjs';
+import { cellUpdates } from '../../shared/lib/writes.mjs';
+import { LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
+import { isUuid, isTime, isDate, isObject } from '../../shared/lib/values.mjs';
+import { sha256, digestOf } from '../../shared/lib/digest.mjs';
+import { acquireLocalLock, releaseLocalLock } from '../../shared/lib/local-lock.mjs';
+import { checkWriter, claimLock, holdsLock, describeLock, checkAccount, checkSheet } from '../../shared/lib/writer.mjs';
+import { renderScreen, external } from '../../shared/lib/render.mjs';
+
+// What the connected apps must be able to do before anything is created.
+export const CAPABILITIES = ['accountMetadata', 'fileMetadata', 'findFiles', 'createSheet', 'addTab', 'readRows', 'appendRows', 'updateCells'];
+export const TITLE_PREFIX = 'Tapjob - ';
+
+const QUESTIONS = [
+  'Which job titles should we look for?',
+  'Where can you work, including remote and on-site limits?',
+  'What pay floor should filter postings? It never goes on a form.',
+  'For required salary questions, what approved figure (currency, pay period, base or total), or should I ask each time?',
+  'Where are you authorized to work?',
+  'Where do you need sponsorship?',
+  'What citizenship answer applies for each country?',
+  'When can you start, would you relocate, and which employers should I skip?',
+  'Which reference or portfolio links may I use, and where?',
+  'How should I handle optional demographic questions?',
+];
+
+const PERMISSIONS = {
+  standardConsent: ['Standard consents', 'Tick ordinary application declarations and consents'],
+  emailVerification: ['Email verification', 'Use a code or link sent to you while applying'],
+  emailApplication: ['Email applications', 'Send your application by email when a posting asks for it'],
+  coverLetter: ['Cover letters', 'Write truthful tailored cover letters'],
+};
+const SITES = { linkedin: 'LinkedIn', indeed: 'Indeed' };
+const OUTCOMES = ['verified', 'skipped', 'incomplete'];
+const PERIODS = ['year', 'month', 'week', 'day', 'hour'];
+const SALARY = 'salaryExpectation';
+
+// Identifiers Tapjob never stores, whatever a reply or résumé holds.
+const PRIVATE_KEY = /pass(word|wd|port)|^pin$|ssn|social.?sec|national.?id|government.?id|tax.?id|licen[cs]e.?(no|num)|secur.*(answer|question)|cookie|token|session|verification.?(code|link)|date.?of.?birth|^dob$|street|home.?address/i;
+const PRIVATE_VALUE = /\b\d{3}-\d{2}-\d{4}\b|\bpassword\s*[:=]/i;
+
+class Stop extends Error {
+  constructor(reason, fix) {
+    super(reason);
+    this.fix = fix;
+  }
+}
+const AGAIN = 'Say “set up Tapjob” again';
+const stop = (reason, ...fix) => {
+  throw new Stop(reason, fix.length ? [...fix, `${AGAIN} after that.`] : [`${AGAIN} once that is fixed.`]);
+};
+
+// ---- Replies -----------------------------------------------------------------
+
+const refuse = (what) => stop(`${what} could not be saved as given, so nothing from this reply was saved`, 'Give that answer again.');
+const words = (v, what, max = 500) => {
+  if (typeof v !== 'string' || !v.trim() || v.length > max) refuse(what);
+  if (PRIVATE_VALUE.test(v)) refuse(`${what} (it looks like it holds a private identifier)`);
+  return v.trim();
+};
+const list = (v, what, { min = 0 } = {}) => {
+  if (!Array.isArray(v) || v.length < min || v.length > 50) refuse(what);
+  return v.map((x) => words(x, what, 200));
+};
+const money = (v, what) => {
+  if (!isObject(v) || !(Number.isFinite(v.amount) && v.amount > 0) || !/^[A-Z]{3}$/.test(v.currency ?? '')
+    || !PERIODS.includes(v.period) || !['base', 'total', ''].includes(v.basis)) refuse(what);
+  return { amount: v.amount, currency: v.currency, period: v.period, basis: v.basis };
+};
+const byCountry = (v, what) => {
+  if (!isObject(v) || !Object.keys(v).length) refuse(what);
+  return Object.entries(v).map(([country, value]) => (/^[A-Z]{2}$/.test(country) ? [country, words(value, what)] : refuse(what)));
+};
+
+// Each answer becomes changes to Profile objects and to Answers rows.
+// A row is { field, jurisdiction, question, value }.
+function reply(number, value) {
+  const what = `Your answer to question ${number}`;
+  const out = { search: {}, rows: [] };
+  const row = (field, question, v, jurisdiction = 'any') => out.rows.push({ field, jurisdiction, question, value: v });
+  if (number === 1) out.search.titles = list(value, what, { min: 1 });
+  if (number === 2) out.search.locations = list(value, what, { min: 1 });
+  if (number === 3) out.search.payFloor = value === 'none' ? null : money(value, what);
+  if (number === 4) {
+    // "ask" saves no figure; a blank row below retires an earlier one.
+    out.retire = (field) => field.startsWith(`${SALARY}/`);
+    if (value !== 'ask') {
+      const { amount, currency, period, basis } = money(value, what);
+      if (!basis) refuse(`${what} (say whether the figure is base or total pay)`);
+      row(`${SALARY}/${currency}/${period}/${basis}`, `Salary expectation, ${currency} per ${period}, ${basis} pay`, String(amount));
+    }
+  }
+  const countries = {
+    5: ['workAuthorization', (c) => `Are you authorized to work in ${c}?`],
+    6: ['sponsorshipRequired', (c) => `Do you need sponsorship to work in ${c}?`],
+    7: ['citizenship', (c) => `What is your citizenship answer for ${c}?`],
+  }[number];
+  if (countries) {
+    const [field, question] = countries;
+    // The reply is the whole answer: a country left out is asked again.
+    out.retire = (f) => f === field;
+    for (const [country, v] of byCountry(value, what)) row(field, question(country), v, country);
+  }
+  if (number === 8) {
+    if (!isObject(value)) refuse(what);
+    out.search.skipEmployers = list(value.excluded, what);
+    if (value.startDate != null) row('startDate', 'When can you start?', words(value.startDate, what));
+    if (value.relocate != null) row('willingToRelocate', 'Would you relocate?', words(value.relocate, what));
+  }
+  if (number === 9) {
+    if (!Array.isArray(value)) refuse(what);
+    out.links = {
+      items: value.map((link) => {
+        if (!isObject(link) || !['reference', 'portfolio'].includes(link.kind) || !/^https:\/\/[^\s@]+$/i.test(link.url ?? '')) refuse(what);
+        return { kind: link.kind, url: link.url, placements: list(link.placements, what) };
+      }),
+    };
+  }
+  if (number === 10) {
+    out.retire = (f) => f === 'demographics';
+    const choice = { decline: DECLINE, blank: LEAVE_BLANK, ask: null }[value];
+    if (choice === undefined) refuse(what);
+    if (choice) row('demographics', 'Optional demographic questions', choice);
+  }
+  return out;
+}
+
+function checkFacts(facts) {
+  const bad = () => refuse('The facts read from your résumé');
+  if (!isObject(facts) || !isObject(facts.stated) || !isObject(facts.provisional)) bad();
+  const walk = (value) => {
+    if (typeof value === 'string') return PRIVATE_VALUE.test(value) ? bad() : undefined;
+    if (value === null || typeof value !== 'object') return undefined;
+    for (const [key, inner] of Object.entries(value)) {
+      if (PRIVATE_KEY.test(key)) bad();
+      walk(inner);
+    }
+    return undefined;
+  };
+  walk(facts);
+  return { stated: facts.stated, provisional: facts.provisional };
+}
+
+function grant(kind, value, today) {
+  const what = `The ${PERMISSIONS[kind][0]} permission`;
+  const reach = (v) => v === 'any' || (Array.isArray(v) && v.every((x) => typeof x === 'string' && x));
+  if (!isObject(value) || typeof value.enabled !== 'boolean' || !reach(value.jurisdictions) || !reach(value.recipients)) refuse(what);
+  const { enabled, jurisdictions, recipients, expiresAt } = value;
+  if (expiresAt !== undefined && !isTime(expiresAt)) refuse(what);
+  return { enabled, scope: { jurisdictions, recipients }, date: today, ...(expiresAt ? { expiresAt } : {}) };
+}
+
+// ---- This machine ------------------------------------------------------------
+
+function inGit(folder) {
+  return existsSync(join(folder, '.git')) || (dirname(folder) !== folder && inGit(dirname(folder)));
+}
+
+function readJson(file, what) {
+  if (!existsSync(file)) return null;
+  try {
+    const value = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    if (isObject(value)) return value;
+  } catch { /* reported below */ }
+  return stop(`${what} on this machine cannot be read`, 'Ask whoever set up Tapjob to look at the .tapjob folder.');
+}
+
+function writeJson(file, value) {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(`${file}.tmp`, `${JSON.stringify(value, null, 2)}\n`);
+  renameSync(`${file}.tmp`, file);
+}
+
+function checkProject(input) {
+  if (Number(process.versions.node.split('.')[0]) < 24) stop('Tapjob needs Node.js 24 on this machine', 'Ask whoever set up Tapjob to install it.');
+  const folder = resolve(input.project ?? process.cwd());
+  if (!existsSync(folder) || inGit(folder)) stop('This folder cannot hold personal records: it is missing or inside a Git repository', 'Open your own Tapjob project folder.');
+  const at = (name) => join(folder, '.tapjob', name);
+  const install = readJson(at('install.json'), 'The install record');
+  if (!install || existsSync(at('switch.json')) || typeof install.revision !== 'string' || !install.revision
+    || !['shared', 'tapjob-setup'].every((name) => install.entries?.[name])) {
+    stop('The installed Tapjob skills could not be checked', 'Ask whoever set up Tapjob to run the installer on this machine.');
+  }
+  return { at, install, has: (name) => Boolean(install.entries[name]) };
+}
+
+function checkTools(input) {
+  const missing = CAPABILITIES.filter((c) => !input.capabilities?.includes(c));
+  if (missing.length) stop(`Gmail or Drive cannot do something setup needs here: ${missing.join(', ')}`, 'Turn on the Gmail and Google Drive apps for this session.');
+  if (typeof input.interpretsInput !== 'boolean') stop('How the Sheet reads typed text is unknown, so nothing can be written safely', 'Ask for setup to check how the Drive app writes cells.');
+  const { gmail, drive } = input.accounts ?? {};
+  if (gmail?.length !== 1 || drive?.length !== 1 || !gmail[0] || gmail[0] !== drive[0]) {
+    stop('Gmail and Drive must each have the same single account connected', 'Connect only your own account to both apps.');
+  }
+  return gmail[0];
+}
+
+function readResume(path) {
+  try {
+    if (!isAbsolute(path) || !statSync(path).isFile()) return null;
+    return { file: path, name: basename(path), digest: sha256(readFileSync(path)) };
+  } catch {
+    return null;
+  }
+}
+
+// ---- Screens and results -----------------------------------------------------
+
+const dayIn = (now, timeZone) => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(now));
+
+function clock(now, timeZone) {
+  const format = new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: timeZone ?? 'UTC' });
+  return `${format.format(new Date(now))}${timeZone ? '' : ' UTC'}`;
+}
+
+function screen(c, context, items, actions, tables = []) {
+  return renderScreen({ skill: 'Setup', context: [context], time: clock(c.now, c.timeZone), items, tables, actions });
+}
+const ask = (c, name, context, items, actions, tables) => ({ step: 'ask', ask: name, screen: screen(c, context, items, actions, tables) });
+const need = (name, more = {}) => ({ step: 'need', need: name, ...more });
+const perform = (ops) => ({ step: 'do', ops });
+
+// ---- Locks -------------------------------------------------------------------
+
+function localLock(c, key, deviceId) {
+  const owner = { deviceId, runId: c.runId };
+  let held = acquireLocalLock(key, owner, c.locks);
+  if (held.ok || held.holder?.runId === c.runId) return null;
+  if (c.input.oldRunStopped !== true) {
+    return ask(c, 'oldRunStopped', 'Paused', ['An earlier setup run on this machine did not finish', 'Nothing more will be written until you say it has stopped'],
+      ['Close the earlier setup thread, then say “the old run has stopped”.', 'Say “stop” to leave setup for now.']);
+  }
+  if (!held.holder) stop('A setup lock on this machine cannot be read', 'Ask whoever set up Tapjob to clear it after checking nothing is running.');
+  releaseLocalLock(key, held.holder, c.locks);
+  held = acquireLocalLock(key, owner, c.locks);
+  return held.ok ? null : stop('Another run holds the setup lock', 'Wait for the other run to finish.');
+}
+
+const unlockLocal = (c, key, deviceId) => releaseLocalLock(key, { deviceId, runId: c.runId }, c.locks);
+
+// ---- Sheet -------------------------------------------------------------------
+
+function ownedSheet(file, mailbox, sheetId) {
+  const found = checkSheet({ sheetId }, file, mailbox);
+  if (!found.ok) stop(found.reason.replace(/\.$/, ''), 'Ask whoever set up Tapjob to check the Sheet’s owner and sharing.');
+}
+
+// Returns each tab's rows, or what is still to be read.
+function readTabs(input) {
+  const { tabNames, tabs } = input;
+  if (!Array.isArray(tabNames)) return null;
+  const rows = {};
+  for (const tab of TAB_NAMES) {
+    if (!tabNames.includes(tab)) continue;
+    if (!tabs?.[tab]?.pages) return null;
+    rows[tab] = assemblePages(tab, tabs[tab].pages);
+  }
+  return rows;
+}
+
+const blank = (row) => !row || row.every((cell) => cell === '' || cell === null || cell === undefined);
+const hasData = (values) => Boolean(values?.slice(1).some((row) => !blank(row)));
+const headers = (tab) => Object.keys(TABS[tab].columns);
+
+// New tabs and header rows, only ever before any record exists.
+function structure(sheetId, rows) {
+  const ops = [];
+  for (const tab of TAB_NAMES) {
+    if (rows[tab] && !rows[tab].every(blank)) continue;
+    if (Object.values(rows).some(hasData)) stop(`The Sheet’s ${tab} tab was removed or emptied`, 'Ask whoever set up Tapjob to restore it from the Sheet’s version history.');
+    if (!rows[tab]) ops.push({ op: 'addTab', sheetId, tab });
+    ops.push({ op: 'writeHeader', sheetId, tab, header: headers(tab) });
+  }
+  return ops;
+}
+
+function appendOp(c, sheetId, tab, rows, records) {
+  const header = rows[tab][0];
+  return { op: 'appendRows', sheetId, tab, header, records, rows: records.map((r) => encodeRecord(tab, r, header, { interpretsInput: c.input.interpretsInput })) };
+}
+
+const profileRecord = (c, key, value, source) => ({ key, value, scope: '', source, updatedAt: c.now });
+
+// Collects the writes that would bring the Sheet to the wanted state.
+function planner(c, rows) {
+  const table = { Profile: parseTable('Profile', rows.Profile), Answers: parseTable('Answers', rows.Answers) };
+  const options = { interpretsInput: c.input.interpretsInput };
+  const appends = { Answers: [], Profile: [] };
+  const cells = [];
+  const profile = new Map(table.Profile.records.map((r) => [r.key, r.value]));
+  const set = (key, value, source) => {
+    const text = typeof value === 'string' ? value : JSON.stringify(value);
+    const current = profile.get(key);
+    if (current === text) return;
+    if (current !== undefined) cells.push(...cellUpdates('Profile', table.Profile, key, { value: text, source, updatedAt: c.now }, options));
+    else appends.Profile.push(profileRecord(c, key, text, source));
+    profile.set(key, text);
+  };
+  return {
+    set,
+    answers: table.Answers,
+    appends,
+    cells,
+    ops(sheetId) {
+      const ops = [];
+      for (const tab of ['Answers', 'Profile']) if (appends[tab].length) ops.push(appendOp(c, sheetId, tab, rows, appends[tab]));
+      if (cells.length) ops.push({ op: 'updateCells', sheetId, cells });
+      return ops;
+    },
+  };
+}
+
+// Deterministic, so a repeated write finds the row it already added.
+function answerId(profileId, field, jurisdiction) {
+  const h = sha256(`${profileId}\u0000${field}\u0000${jurisdiction}`);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+function planAnswers(c, plan, profileId, change) {
+  const options = { interpretsInput: c.input.interpretsInput };
+  const reusable = plan.answers.records.filter((a) => a.scope.reuse === 'reusable' && a.scope.recipient === 'any');
+  const touched = new Set();
+  const update = (answer, value) => {
+    touched.add(answer.answerId);
+    if (answer.value === value) return;
+    plan.cells.push(...cellUpdates('Answers', plan.answers, answer.answerId, { value, source: 'setup', ownWording: true, answeredAt: value ? c.now : null }, options));
+  };
+  for (const { field, jurisdiction, question, value } of change.rows) {
+    const same = reusable.filter((a) => a.scope.field === field && a.scope.jurisdiction === jurisdiction);
+    for (const answer of same) update(answer, value);
+    if (!same.length) {
+      plan.appends.Answers.push({
+        answerId: answerId(profileId, field, jurisdiction), question, choices: [],
+        scope: { field, jurisdiction, recipient: 'any', reuse: 'reusable' }, value, source: 'setup', ownWording: true, answeredAt: c.now,
+      });
+    }
+  }
+  for (const answer of reusable) {
+    if (change.retire?.(answer.scope.field) && !touched.has(answer.answerId) && answer.value !== '') update(answer, '');
+  }
+}
+
+// ---- Steps -------------------------------------------------------------------
+
+function createOrAdopt(c) {
+  const { input, mailbox } = c;
+  if (input.useExisting === undefined && !c.pendingFile) {
+    const resume = input.resumeFile && readResume(input.resumeFile);
+    if (!resume || typeof input.name !== 'string' || !input.name.trim()) {
+      return ask(c, 'resume', 'Résumé', ['Setup needs the one résumé file to apply with, and your name', 'Nothing has been created yet'],
+        ['Give the full path of your résumé file and your name.', 'Say “stop” to set up later.']);
+    }
+  }
+  if (!Array.isArray(input.found)) return need('found', { titlePrefix: TITLE_PREFIX, owner: mailbox });
+
+  const lockKey = `setup:${mailbox}`;
+  const pendingPath = c.project.at('setup.json');
+  let pending = c.pendingFile;
+  const owned = input.found.filter((f) => f?.owner === mailbox && typeof f.title === 'string' && f.title.startsWith(TITLE_PREFIX) && typeof f.id === 'string' && f.id);
+  const marker = pending && `(${pending.profileId.slice(0, 8)})`;
+  const mine = pending ? owned.filter((f) => f.title.endsWith(marker)) : [];
+  const others = owned.filter((f) => !mine.includes(f) && f.trashed !== true);
+
+  if (input.useExisting !== undefined) return adoptExisting(c, owned.find((f) => f.id === input.useExisting));
+  if (mine.length > 1) stop('More than one Sheet matches this setup', 'Ask whoever set up Tapjob to keep one and rename the other.');
+  if (mine.some((f) => f.trashed !== false)) stop('The Sheet this setup created is in the trash', 'Restore it from the Drive trash.');
+  if (!mine.length && others.length) {
+    return ask(c, 'existingSheet', 'Existing Sheet', ['You already have a Tapjob Sheet, so no second one will be made', ...others.map((f) => `Sheet · ${external(f.title, 80)} · ID ${external(f.id, 80)}`)],
+      ['Say “use my existing Sheet” and which one, if it is yours.', 'Ask whoever set up Tapjob to rename it if it is not, then say “set up Tapjob”.']);
+  }
+
+  if (!pending) {
+    pending = { profileId: randomUUID(), deviceId: randomUUID() };
+    mkdirSync(dirname(pendingPath), { recursive: true });
+    writeFileSync(pendingPath, `${JSON.stringify(pending)}\n`, { flag: 'wx' });
+  }
+  const paused = localLock(c, lockKey, pending.deviceId);
+  if (paused) return paused;
+
+  if (!mine.length) {
+    const name = String(input.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (!name) return ask(c, 'resume', 'Your name', ['Setup needs your name for the Sheet’s title'], ['Give your name.', 'Say “stop” to set up later.']);
+    if (pending.createRequestedBy && input.noSheetInDrive !== true) {
+      return ask(c, 'sheetMissing', 'Check Drive', ['An earlier run asked Drive to create your Sheet, and it was not found', `Look for a file ending in (${pending.profileId.slice(0, 8)}), including in the trash`],
+        ['Say “there is no Sheet” after looking, and setup will create it.', 'Restore or rename the file back, then say “set up Tapjob”.']);
+    }
+    // Recorded first, so a lost reply can never lead to a second Sheet unnoticed.
+    writeJson(pendingPath, { ...pending, createRequestedBy: c.runId });
+    return perform([{ op: 'createSheet', title: `${TITLE_PREFIX}${name} (${pending.profileId.slice(0, 8)})` }]);
+  }
+
+  const [file] = mine;
+  if (input.file?.id !== file.id) return need('candidate', { sheetId: file.id, read: 'metadata' });
+  ownedSheet(input.file, mailbox, file.id);
+  const rows = readTabs(input);
+  if (!rows) return need('candidate', { sheetId: file.id, read: 'rows' });
+  if (hasData(rows.Profile)) {
+    const profileId = parseTable('Profile', rows.Profile).records.find((r) => r.key === 'profileId')?.value;
+    if (profileId !== pending.profileId) stop('That Sheet already holds another profile’s records', 'Ask whoever set up Tapjob to look at it.');
+  }
+  const resume = input.resumeFile && readResume(input.resumeFile);
+  if (!resume) {
+    return ask(c, 'resume', 'Résumé', ['Setup needs the one résumé file to apply with'], ['Give the full path of your résumé file.', 'Say “stop” to set up later.']);
+  }
+  writeJson(c.project.at('binding.json'), {
+    bindingVersion: 1, profileId: pending.profileId, sheetId: file.id, deviceId: pending.deviceId, writerEpoch: 1,
+    active: true, resumeFile: resume.file, installedRevision: c.project.install.revision,
+  });
+  rmSync(pendingPath, { force: true });
+  unlockLocal(c, lockKey, pending.deviceId);
+  return need('sheet', { sheetId: file.id, read: 'metadata' });
+}
+
+// A second machine reads the Sheet that exists. Moving the writer is separate.
+function adoptExisting(c, file) {
+  const { input, mailbox } = c;
+  if (!file || file.trashed !== false) stop('That Sheet was not found among your own Tapjob Sheets', 'Name one of the listed Sheets.');
+  if (input.file?.id !== file.id) return need('candidate', { sheetId: file.id, read: 'metadata' });
+  ownedSheet(input.file, mailbox, file.id);
+  const rows = readTabs(input);
+  if (!rows?.Profile) return need('candidate', { sheetId: file.id, read: 'rows' });
+  const profile = Object.fromEntries(parseTable('Profile', rows.Profile).records.map((r) => [r.key, r.value]));
+  if (profile.mailbox !== mailbox || !isUuid(profile.profileId) || !/^[1-9]\d*$/.test(profile.writerEpoch ?? '') || profile.schemaVersion !== String(SCHEMA_VERSION)) {
+    stop('That Sheet is not a Tapjob Sheet for this account that this version can read', 'Ask whoever set up Tapjob to check it.');
+  }
+  const resume = input.resumeFile && readResume(input.resumeFile);
+  if (!resume || resume.digest !== profile.resumeDigest) stop('The résumé given here does not match the one that Sheet records', 'Copy the same résumé file to this machine.');
+  writeJson(c.project.at('binding.json'), {
+    bindingVersion: 1, profileId: profile.profileId, sheetId: file.id, deviceId: c.pendingFile?.deviceId ?? randomUUID(),
+    writerEpoch: Number(profile.writerEpoch), active: true, resumeFile: resume.file, installedRevision: c.project.install.revision,
+  });
+  rmSync(c.project.at('setup.json'), { force: true });
+  return need('sheet', { sheetId: file.id, read: 'metadata' });
+}
+
+function bound(c, binding) {
+  const { input, mailbox } = c;
+  if (![binding.profileId, binding.deviceId].every(isUuid) || typeof binding.sheetId !== 'string' || !binding.sheetId) {
+    stop('This machine’s binding is incomplete', 'Ask whoever set up Tapjob to look at .tapjob/binding.json.');
+  }
+  if (!input.file) return need('sheet', { sheetId: binding.sheetId, read: 'metadata' });
+  ownedSheet(input.file, mailbox, binding.sheetId);
+  const rows = readTabs(input);
+  if (!rows) return need('sheet', { sheetId: binding.sheetId, read: 'rows' });
+
+  // Nothing is recorded yet: build the tabs, then say who the writer is.
+  if (!hasData(rows.Profile)) {
+    const ops = structure(binding.sheetId, rows);
+    const paused = localLock(c, binding.sheetId, binding.deviceId);
+    if (paused) return paused;
+    if (ops.length) return perform(ops);
+  }
+  const records = rows.Profile ? parseTable('Profile', rows.Profile).records : [];
+  const raw = Object.fromEntries(records.map((r) => [r.key, r.value]));
+  if (raw.profileId && raw.profileId !== binding.profileId) stop('This Sheet belongs to another profile', 'Ask whoever set up Tapjob to check which Sheet this machine uses.');
+  if (raw.mailbox && raw.mailbox !== mailbox) stop('The connected account is not the one set up for Tapjob', 'Connect the account used for setup.');
+  const identity = {
+    schemaVersion: String(SCHEMA_VERSION), profileId: binding.profileId, mailbox, writerDevice: binding.deviceId,
+    writerEpoch: String(binding.writerEpoch), setupComplete: 'false',
+  };
+  if (Object.keys(identity).some((key) => raw[key] === undefined)) {
+    const others = TAB_NAMES.filter((tab) => tab !== 'Profile').some((tab) => hasData(rows[tab]));
+    const agrees = records.every((r) => identity[r.key] === r.value);
+    if (others || !agrees) stop('The Sheet’s identity records are incomplete', 'Ask whoever set up Tapjob to look at the Profile tab.');
+    const paused = localLock(c, binding.sheetId, binding.deviceId);
+    if (paused) return paused;
+    const missing = Object.entries(identity).filter(([key]) => raw[key] === undefined);
+    return perform([appendOp(c, binding.sheetId, 'Profile', rows, missing.map(([k, v]) => profileRecord(c, k, v, 'setup')))]);
+  }
+  const unbuilt = structure(binding.sheetId, rows);
+  if (unbuilt.length) stop('The Sheet is missing a tab or its headers', 'Ask whoever set up Tapjob to restore it.');
+
+  const store = loadStore({ tabs: Object.fromEntries(Object.entries(rows).map(([tab, values]) => [tab, { values, complete: true }])) });
+  const { profile } = store;
+  c.timeZone = profile.timeZone;
+  const account = checkAccount(profile.mailbox, [mailbox]);
+  if (!account.ok) stop(account.reason.replace(/\.$/, ''), 'Connect the account used for setup.');
+  const writer = checkWriter(binding, profile);
+  if (!writer.ok) {
+    throw new Stop(writer.reason.replace(/\.$/, ''), ['Continue setup on the machine that is set up as the writer.', 'Ask whoever set up Tapjob if the writer should move here.']);
+  }
+  return guided(c, binding, rows, store);
+}
+
+function guided(c, binding, rows, store) {
+  const { input } = c;
+  const { profile } = store;
+  const plan = planner(c, rows);
+  const answered = new Set(Array.isArray(profile.facts?.setupAnswered) ? profile.facts.setupAnswered : []);
+
+  // Résumé: the chosen file, checked every run, never substituted.
+  const chosen = input.confirmResume === true && input.resumeFile ? input.resumeFile : binding.resumeFile;
+  const resume = readResume(chosen);
+  if (!resume) stop('The chosen résumé file is not there, and no other file will be used instead', `Put ${external(basename(String(chosen)), 80)} back, or give the path of the résumé to use and confirm it.`);
+  const changed = profile.resumeDigest !== undefined && profile.resumeDigest !== resume.digest;
+  if (changed && input.confirmResume !== true) {
+    return ask(c, 'resumeChanged', 'Résumé', [`Your résumé file has changed since it was saved · ${external(profile.resumeName, 80)}`, 'Nothing will be applied with it until you confirm'],
+      ['Say “use the new résumé” to save it and read its facts again.', 'Put the earlier file back, then say “set up Tapjob”.']);
+  }
+  const facts = input.facts === undefined ? undefined : checkFacts(input.facts);
+  if ((changed || !profile.facts) && !facts) return need('facts', { resumeFile: resume.file });
+
+  // Parse every reply before planning any write, so a bad one saves nothing.
+  const replies = Object.entries(input.answers ?? {}).map(([key, value]) => {
+    const number = Number(key);
+    return Number.isInteger(number) && number >= 1 && number <= 10 ? [number, reply(number, value)] : refuse('An answer without a question number');
+  });
+  const today = dayIn(c.now, profile.timeZone ?? input.timeZone ?? 'UTC');
+  const grants = Object.entries(input.permissions ?? {}).map(([kind, value]) => (PERMISSION_KINDS.includes(kind) ? [kind, grant(kind, value, today)] : refuse('An unknown permission')));
+  const alerts = Object.entries(input.alerts ?? {}).map(([site, value]) => {
+    if (!SITES[site] || !OUTCOMES.includes(value?.outcome)) refuse('An alert result');
+    // Verified only when the person saw it listed; otherwise nothing is assumed.
+    return [site, value.outcome === 'verified' && value.seenInList !== true ? 'incomplete' : value.outcome];
+  });
+
+  if (profile.setupComplete && changed) plan.set('setupComplete', 'false', 'setup');
+  if (changed || !profile.resumeName) {
+    plan.set('resumeName', resume.name, 'résumé');
+    plan.set('resumeDigest', resume.digest, 'résumé');
+  }
+  if (!profile.timeZone) {
+    const zone = input.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: zone });
+    } catch {
+      refuse('The time zone');
+    }
+    plan.set('timeZone', zone, 'machine');
+  }
+  if (profile.onePerEmployer === undefined) plan.set('onePerEmployer', 'true', 'default');
+
+  const search = { ...profile.search, employerExceptions: profile.search?.employerExceptions ?? [] };
+  let links;
+  for (const [number, change] of replies) {
+    Object.assign(search, change.search);
+    links = change.links ?? links;
+    planAnswers(c, plan, profile.profileId, change);
+    answered.add(number);
+  }
+  if (replies.some(([, change]) => Object.keys(change.search).length)) plan.set('search', search, 'setup');
+  if (links) plan.set('links', links, 'setup');
+  for (const [kind, value] of grants) {
+    const saved = profile[`permission/${kind}`];
+    const same = saved && digestOf({ ...saved, date: value.date }) === digestOf(value);
+    if (!same) plan.set(`permission/${kind}`, value, 'person');
+  }
+  if (alerts.length) plan.set('alerts', { ...profile.alerts, ...Object.fromEntries(alerts) }, 'person');
+
+  // Last, so an answer is only marked saved once its rows are written.
+  const kept = !changed && profile.facts ? profile.facts : facts;
+  const marked = [...answered].sort((a, b) => a - b);
+  const nextFacts = { stated: kept.stated, provisional: kept.provisional, ...(marked.length ? { setupAnswered: marked } : {}) };
+  if (!profile.facts || digestOf(nextFacts) !== digestOf(profile.facts)) plan.set('facts', nextFacts, 'résumé');
+
+  if (input.confirmResume === true && binding.resumeFile !== resume.file) writeJson(c.project.at('binding.json'), { ...binding, resumeFile: resume.file });
+
+  const ops = plan.ops(binding.sheetId);
+  if (ops.length) return locked(c, binding, rows, store, ops);
+  return settled(c, binding, rows, store, answered);
+}
+
+const lockCell = (c, binding, rows, value) => {
+  const plan = planner(c, rows);
+  plan.set('lock', value, 'setup');
+  return plan;
+};
+
+// Clearing needs a person's word that the old run stopped, and a stale lock.
+function staleLock(c, binding, rows, store) {
+  const { profile, applications } = store;
+  const seen = describeLock(profile.lock, { now: c.now });
+  if (seen.state !== 'stale' || profile.lock.device !== binding.deviceId) {
+    stop(`Another run is in progress or holds the lock · last activity ${seen.minutes} minutes ago`, 'Wait for that run to finish, or check on the machine that started it.');
+  }
+  if (applications.some((a) => a.state === 'submitting')) stop('An application attempt is still open', 'Reconcile that attempt before clearing the lock.');
+  if (c.input.oldRunStopped !== true) {
+    return ask(c, 'oldRunStopped', 'Paused', [`An earlier run stopped writing ${seen.minutes} minutes ago and never released its lock`, 'Nothing more will be written until you say it has stopped'],
+      ['Close the earlier thread, then say “the old run has stopped”.', 'Say “stop” to leave setup for now.']);
+  }
+  return perform(lockCell(c, binding, rows, '').ops(binding.sheetId));
+}
+
+// One batch of writes: claim the Sheet lock, write, release it in the same batch.
+function locked(c, binding, rows, store, ops) {
+  const { profile } = store;
+  const owner = { deviceId: binding.deviceId, runId: c.runId };
+  // The Sheet lock is judged first: a fresh one is never worked around.
+  if (profile.lock && !holdsLock(profile, owner)) return staleLock(c, binding, rows, store);
+  const paused = localLock(c, binding.sheetId, binding.deviceId);
+  if (paused) return paused;
+  if (!holdsLock(profile, owner)) {
+    const claim = claimLock({ binding, profile, runId: c.runId, now: c.now });
+    if (!claim.ok) stop(claim.reason.replace(/\.$/, ''), 'Wait for the other run to finish.');
+    return perform(lockCell(c, binding, rows, claim.value).ops(binding.sheetId));
+  }
+  const release = lockCell(c, binding, rows, '').cells;
+  const last = ops.at(-1).op === 'updateCells' ? ops.pop() : { op: 'updateCells', sheetId: binding.sheetId, cells: [] };
+  return perform([...ops, { ...last, cells: [...last.cells, ...release] }]);
+}
+
+// Nothing left to write from the replies: show what comes next.
+function settled(c, binding, rows, store, answered) {
+  const { profile } = store;
+  const owner = { deviceId: binding.deviceId, runId: c.runId };
+  const open = QUESTIONS.map((_, i) => i + 1).filter((n) => !answered.has(n));
+  const missing = PERMISSION_KINDS.filter((kind) => !profile[`permission/${kind}`]);
+  const unset = Object.keys(SITES).filter((site) => !OUTCOMES.includes(profile.alerts?.[site]));
+  // Completion is the one write still ahead once nothing is left to ask.
+  const finishing = !profile.setupComplete && !open.length && !missing.length && !unset.length;
+  if (profile.lock && !(finishing && holdsLock(profile, owner))) {
+    if (holdsLock(profile, owner)) return perform(lockCell(c, binding, rows, '').ops(binding.sheetId));
+    if (profile.lock.device === binding.deviceId) return staleLock(c, binding, rows, store);
+  }
+  if (!finishing) unlockLocal(c, binding.sheetId, binding.deviceId);
+
+  if (open.length) {
+    return ask(c, 'questions', 'Questions', [
+      `Saved · ${10 - open.length} of 10`,
+      ...open.map((n) => `Question ${n} · ${QUESTIONS[n - 1]}`),
+    ], ['Answer any of these, one or all at once.', 'Say “stop” to finish later. Saved answers are kept.']);
+  }
+  if (missing.length) {
+    return ask(c, 'permissions', 'Permissions', ['These stay in force until you change them', 'Account terms, payments and new kinds of commitment are never covered'],
+      ['Say “confirm all” to allow these as shown.', 'Name any to turn off or limit to some countries or employers.'], [{
+        headers: ['Permission', 'What it allows', 'Scope', 'Date'],
+        rows: missing.map((kind) => [...PERMISSIONS[kind], 'All countries and employers', dayIn(c.now, profile.timeZone)]),
+      }]);
+  }
+  if (unset.length) {
+    return ask(c, 'alerts', 'Job alerts', [
+      ...unset.map((site) => `${SITES[site]} · create a job alert there with your titles and locations, then check it is in your saved alerts`),
+      `Titles · ${profile.search.titles.map((t) => external(t, 60)).join(', ')}`,
+      `Locations · ${profile.search.locations.map((t) => external(t, 60)).join(', ')}`,
+    ], ['Say “the alerts are listed” once you see them, or which one you could not finish.', 'Say “skip alerts” to go on without them.']);
+  }
+  if (!profile.setupComplete) {
+    // Every check above ran on this run's fresh read. The flag goes last, alone.
+    const complete = Array.isArray(profile.search?.titles) && profile.search.titles.length > 0
+      && Array.isArray(profile.search.locations) && profile.search.locations.length > 0
+      && 'payFloor' in profile.search && Array.isArray(profile.search.skipEmployers)
+      && Array.isArray(profile.search.employerExceptions)
+      && ['resumeName', 'resumeDigest', 'timeZone'].every((k) => profile[k]) && profile.onePerEmployer !== undefined
+      && PERMISSION_KINDS.every((k) => isDate(profile[`permission/${k}`].date) || isTime(profile[`permission/${k}`].date));
+    if (!complete) stop('Some saved settings are missing or not in the expected form', 'Ask to change the answer that is missing, or ask whoever set up Tapjob to check the Profile tab.');
+    const plan = planner(c, rows);
+    plan.set('setupComplete', 'true', 'setup');
+    return locked(c, binding, rows, store, plan.ops(binding.sheetId));
+  }
+  return done(c, binding, profile);
+}
+
+function done(c, binding, profile) {
+  const granted = PERMISSION_KINDS.filter((k) => profile[`permission/${k}`].enabled).map((k) => PERMISSIONS[k][0]);
+  const items = [
+    'Setup is complete',
+    `[Your private Tapjob Sheet](https://docs.google.com/spreadsheets/d/${encodeURIComponent(binding.sheetId)})`,
+    `Gmail · ${external(profile.mailbox)}`,
+    `Résumé · ${external(profile.resumeName, 80)}`,
+    `Time zone · ${external(profile.timeZone, 60)}`,
+    `One application per employer · ${profile.onePerEmployer ? 'yes' : 'no'}`,
+    ...Object.keys(SITES).map((site) => `${SITES[site]} alerts · ${profile.alerts[site]}`),
+    `Permissions on · ${granted.join(', ') || 'none'}`,
+  ];
+  const actions = [];
+  if (c.project.has('tapjob-find')) actions.push('Say “find jobs” to look for openings.');
+  if (c.project.has('tapjob-status')) actions.push('Say “what’s my status?” to see what is recorded.');
+  actions.push('Tell me any answer or permission to change.');
+  return { step: 'done', screen: screen(c, 'Done', items, actions.slice(0, 4)) };
+}
+
+export function planSetup(input, { lockRoot } = {}) {
+  const c = {
+    input, now: input?.now ?? new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
+    runId: isUuid(input?.runId) ? input.runId : randomUUID(), locks: { root: lockRoot },
+  };
+  try {
+    if (!isObject(input) || !isTime(c.now)) stop('Setup was given no readable input');
+    c.project = checkProject(input);
+    c.mailbox = checkTools(input);
+    const binding = readJson(c.project.at('binding.json'), 'The binding');
+    if (binding) return { ...bound(c, binding), runId: c.runId };
+    c.pendingFile = readJson(c.project.at('setup.json'), 'The unfinished setup record');
+    if (c.pendingFile && ![c.pendingFile.profileId, c.pendingFile.deviceId].every(isUuid)) stop('The unfinished setup record is incomplete', 'Ask whoever set up Tapjob to look at .tapjob/setup.json.');
+    return { ...createOrAdopt(c), runId: c.runId };
+  } catch (error) {
+    let reason;
+    let actions;
+    if (error instanceof Stop) [reason, actions] = [error.message, error.fix];
+    else if (error instanceof TapjobError) {
+      reason = external(error.message.replace(/\.$/, ''));
+      actions = ['Ask whoever set up Tapjob to look at the Sheet while nothing is running.', `${AGAIN} once it is fixed.`];
+    } else throw error;
+    return { step: 'blocked', runId: c.runId, screen: screen(c, 'Stopped', ['! Setup stopped here', reason], actions) };
+  }
+}
+
+function main() {
+  let input;
+  try {
+    input = JSON.parse(readFileSync(0, 'utf8').replace(/^\uFEFF/, ''));
+  } catch {
+    input = null;
+  }
+  const result = planSetup(input);
+  process.stdout.write(`${JSON.stringify(result)}\n`);
+  process.exitCode = result.step === 'blocked' ? 2 : 0;
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main();
