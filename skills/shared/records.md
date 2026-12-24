@@ -50,7 +50,7 @@ Keys are unique. A blank value means not set.
 | `onePerEmployer`, `setupComplete` | `true` or `false` |
 | `writerEpoch` | integer from 1 |
 | `facts`, `links`, `alerts` | JSON object |
-| `search` | JSON object; `employerExceptions` lists employerKeys |
+| `search` | JSON object, [search settings](#search-settings) |
 | `permission/<kind>` | `{enabled, scope: {jurisdictions, recipients}, date, expiresAt?}`; each scope is `"any"` or a list |
 | `lock` | `{device, run, epoch, start, heartbeat}` |
 | `coverage/<runId>/<source>/<pass>`; source and pass use letters, digits, space, `.`, `_`, `-` | `{scope, query, date, cursor, yield, gaps, complete}` |
@@ -71,6 +71,22 @@ mismatched one denies the action.
 
 `setupComplete` is written last. A finished setup has every key in the first
 seven rows of the table.
+
+## Search settings
+
+Setup writes these and Find reads them. Find does not run without the first
+four.
+
+| Field | Value |
+| --- | --- |
+| `titles`, `locations` | non-empty lists of text; locations include remote and on-site limits |
+| `payFloor` | `null`, or `{amount, currency, period, basis}` with period `year`, `month`, `week`, `day` or `hour` and basis `base`, `total` or `""` |
+| `skipEmployers` | employer names, `[]` for none |
+| `employerExceptions` | employerKeys allowed more than one role |
+
+Find saves a job whose material eligibility is unknown as `unverified` and
+unticked, with a `reason` starting `Waiting on eligibility`, so it cannot be
+prepared or submitted until the person answers.
 
 ## Answers
 
