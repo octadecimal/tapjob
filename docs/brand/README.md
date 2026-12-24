@@ -37,4 +37,4 @@ below the 4.5:1 needed for body text, so put Ink on it (about 4.7:1).
 
 Thick rounded strokes and generous corner radii, matching the lettering.
 
-For how these apply to screens, see the [UI style guide](../ui-style-guide.md).
+For how these apply to screens, see the [UI style guide](https://github.com/octadecimal/tapjob/blob/snapshot/web-app-2026-12-23/docs/ui-style-guide.md).

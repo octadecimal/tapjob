@@ -1,10 +1,9 @@
 # Iteration 1
 
-**Status:** proposed
+**Status:** complete
 
-Proposed Dec 22, 2026 from the organizer's product decisions and synthetic
-trials. This is planning only. No build, connected trial, merge or deployment
-is authorized here.
+All eleven slices merged. The retired web app and its supporting materials
+are preserved on [snapshot/web-app-2026-12-23](https://github.com/octadecimal/tapjob/tree/snapshot/web-app-2026-12-23).
 
 [Planning index](../plans.md)
 
@@ -55,7 +54,7 @@ product and do not expand the trial in Decision 26.
 18. Future employer email help levels are Track, Assist and Act (Dec 22, 2026).
 19. Future ChatGPT and web push alerts are configurable and should avoid duplicates (Dec 22, 2026).
 20. Reserve the ten follow-ups listed below for iteration 2 (Dec 22, 2026).
-21. Use the approved [visual reference](../mockups/index.html) at `980a8abdba41041de3aa3f7e6259553a290f1a98` despite its draft labels. ChatGPT scenes and the setup code are illustrations (Dec 22, 2026).
+21. Use the approved [visual reference](https://github.com/octadecimal/tapjob/blob/snapshot/web-app-2026-12-23/docs/mockups/index.html) at `980a8abdba41041de3aa3f7e6259553a290f1a98` despite its draft labels. ChatGPT scenes and the setup code are illustrations (Dec 22, 2026).
 22. Use pnpm, Vite, strict TypeScript, React, Tailwind, shadcn/ui, Radix and Hookstate (Dec 22, 2026).
 23. Use NestJS on Node.js 24, SQLite via better-sqlite3, Google OAuth and remote MCP (Dec 22, 2026).
 24. Use GitHub Actions. Eventual hosting runs natively on Linux with systemd and Caddy, without Docker. The host remains open (Dec 22, 2026).
@@ -100,7 +99,7 @@ separately approved connected trial can establish the external result.
 
 For each change, start with a failing behavior check. Use unit tests for
 rules, disposable SQLite for persistence and Playwright against the production
-build at phone and desktop widths. Follow the [UI guide](../ui-style-guide.md).
+build at phone and desktop widths. Follow the [UI guide](https://github.com/octadecimal/tapjob/blob/snapshot/web-app-2026-12-23/docs/ui-style-guide.md).
 Pair implementation and mockup screenshots at matching widths and states.
 Explain differences, including simulation wording. Use only the identified
 states in each offline copy. Omit unrelated features, promises and sample
@@ -268,7 +267,7 @@ Rules:
 - **Depends on:** Slice 4, Slice 9, Slice 10
 - **Merge:** on green
 
-Added a browser journey (`e2e/rehearsal.spec.ts`) that runs the whole trial on one production build with simulated external clients, at 320px and 1280px, through restart, expiry, downtime and a second identity. A disposable loopback stack (`e2e/rehearsal/stack.ts`, `pnpm rehearsal up|status|stop-api|restart|down`) keeps Tapjob and the isolated receiver running between steps, and a test-only preload records authenticated MCP and web reads inside the server without changing the application. [Local rehearsal](../trial/rehearsal.md) lists the endpoints, test-only configuration, substitutions, expected evidence and limits. This shows harness behavior only; no ChatGPT, Gmail, Google sign-in or phone behavior is established.
+Added a browser journey (`e2e/rehearsal.spec.ts`) that runs the whole trial on one production build with simulated external clients, at 320px and 1280px, through restart, expiry, downtime and a second identity. A disposable loopback stack (`e2e/rehearsal/stack.ts`, `pnpm rehearsal up|status|stop-api|restart|down`) keeps Tapjob and the isolated receiver running between steps, and a test-only preload records authenticated MCP and web reads inside the server without changing the application. [Local rehearsal](https://github.com/octadecimal/tapjob/blob/snapshot/web-app-2026-12-23/docs/trial/rehearsal.md) lists the endpoints, test-only configuration, substitutions, expected evidence and limits. This shows harness behavior only; no ChatGPT, Gmail, Google sign-in or phone behavior is established.
 
 Rules:
 
