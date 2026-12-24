@@ -121,7 +121,7 @@ function screen(store, input, now) {
   const linked = new Set(needing.flatMap((e) => e.row.answerIds));
   const unlinked = store.answers.filter((a) => a.value === '' && !linked.has(a.answerId)).length;
   if (unlinked) items.push(`Other unanswered questions · ${unlinked}`);
-  if (needsView && !needing.length && !unsure.length) items.push('Nothing needs you right now');
+  if (needsView && !needing.length && !unsure.length && !twice.length) items.push('Nothing needs you right now');
 
   const tables = [
     {

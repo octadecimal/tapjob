@@ -218,3 +218,14 @@ test('14: an unbound one-time answer and an unknown time are denied', () => {
 test('15: a page with more rows than it asked for is not silently cut', () => {
   assert.throws(() => assemblePages('Jobs', [{ startRow: 1, count: 1, values: [['a'], ['b']], more: false }]), (e) => e.code === 'INCOMPLETE_READ');
 });
+
+test('16: the needs view never says nothing needs you beside a two-attempt warning', () => {
+  const twice = (r) => {
+    r.Applications = r.Applications.filter((a) => [ids.app.A, ids.app.B].includes(a.applicationId));
+    r.Applications.push(applicationRecord('A', 'submitted', { applicationId: ids.make(910), attemptId: ids.make(911) }));
+    r.Jobs = r.Jobs.filter((j) => [ids.job.A, ids.job.B].includes(j.jobId));
+  };
+  const { text } = statusScreen(data(twice, { view: 'needs' }));
+  assert.match(text, /More than one attempt on record/);
+  assert.doesNotMatch(text, /Nothing needs you/);
+});
