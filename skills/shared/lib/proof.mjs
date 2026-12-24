@@ -10,7 +10,7 @@
 //   confirmation.txt      what the site or mailbox showed
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isUuid, isObject } from '../../shared/lib/values.mjs';
+import { isUuid, isObject } from './values.mjs';
 
 export const proofDir = (root, applicationId) => {
   if (!isUuid(applicationId)) throw new Error('Not an application ID.');

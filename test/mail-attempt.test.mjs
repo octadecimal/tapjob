@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { ids, jobRecord, applicationRecord } from '../skills/shared/fixtures/records.mjs';
 import { sha256 } from '../skills/shared/lib/digest.mjs';
 import { createWorld, startRun, applyOnce, reconcileRun, Interrupted } from '../skills/tapjob-apply/submit/practice/world.mjs';
+import { matchMessage } from '../skills/tapjob-track/lib/receipts.mjs';
+import * as track from '../skills/tapjob-track/lib/reconcile.mjs';
 
 const base = JSON.parse(readFileSync(new URL('../skills/shared/fixtures/manifest.valid.json', import.meta.url), 'utf8'));
 const app = base.applicationId;
@@ -17,7 +19,7 @@ const subject = 'Synthetic Person · Example Role';
 const body = 'Hello. My resume is attached. https://portfolio.example.test';
 const manifest = {
   ...base, channel: 'email', destination: TO,
-  fields: [{ name: 'Subject', digest: sha256(subject) }, { name: 'Body', digest: sha256(body) }],
+  fields: [{ name: 'Recipient', digest: sha256(TO) }, { name: 'Subject', digest: sha256(subject) }, { name: 'Body', digest: sha256(body) }],
   permissions: [...base.permissions, { kind: 'emailApplication', version: base.permissions[0].version }],
 };
 const message = { from: ACCOUNT, to: [TO], cc: [], bcc: [], subject, body, attachments: ['resume.pdf'] };
@@ -40,7 +42,7 @@ const record = { checkVersion: 1, check: 'tapjob-skills/8b', result: 'passed', c
 const recordCheck = (world, over = {}) => writeFileSync(join(world.root, '.tapjob', 'mail-check.json'), JSON.stringify({ ...record, ...over }));
 
 async function inWorld(options, run) {
-  const world = createWorld({ change: asEmail(), ...options });
+  const world = createWorld({ steps: track, change: asEmail(), ...options });
   world.transport = { name: 'practice-mail', singleAction: true, automaticRetries: false };
   try {
     if (options.checked !== false) recordCheck(world);
@@ -109,7 +111,7 @@ test('a changed sender, recipient, subject, body or attachment is never sent', a
 });
 
 test('an attachment that disappears after the claim aborts the send', () => inWorld({}, async (world) => {
-  const result = await send(world, { between: { recorded: () => rmSync(join(world.root, 'resume.pdf')) } });
+  const result = await send(world, { between: { recorded: () => rmSync(world.resumeFile) } });
   assert.equal(result.ok, false);
   assert.equal(world.services.log.sends.length, 0);
   assert.equal((await world.row(app)).state, 'aborted');
@@ -132,8 +134,10 @@ test('the 25th email of the day is sent and the 26th is carried forward', async 
     assert.match(row.nextAction, /2026-12-24/);
   });
   // An email counts by when it was tried, even if its day was lost.
-  await inWorld({ change: asEmail(28, { mailDay: null }) }, async (world) => assert.equal((await send(world)).ok, true, '21 of 28 were dispatched'));
-  await inWorld({ change: asEmail(36, { mailDay: null }) }, async (world) => assert.equal((await send(world)).ok, false, '27 of 36 were dispatched'));
+  for (const state of ['emailed', 'uncertain', 'failed']) {
+    await inWorld({ change: asEmail(24, { state, mailDay: null }) }, async (world) => assert.equal((await send(world)).ok, true, state));
+    await inWorld({ change: asEmail(25, { state, mailDay: null }) }, async (world) => assert.equal((await send(world)).ok, false, state));
+  }
 });
 
 test('the day is the person’s own, and a send never crosses midnight', async () => {
@@ -197,3 +201,92 @@ test('a delivery notice is not a receipt, and a bounce reopens the attempt', () 
   assert.equal((await send(world)).ok, false);
   assert.equal(world.services.log.sends.length, 1);
 }));
+
+const notice = (world, over) => ({ messageId: 'n-1', account: ACCOUNT, from: 'mailer-daemon@googlemail.com', subject: 'Delivery status', text: `Your message to ${TO}`, receivedAt: world.now(), kind: 'bounce', ...over });
+const search = (world) => ({ complete: true, from: '2026-12-20T00:00:00Z', through: world.now() });
+
+test('a mail notice counts only from the account’s own mail system or the destination', async () => {
+  const cases = [
+    ['mailer-daemon@googlemail.com', true], ['postmaster@example.test', true], ['postmaster@employer-h.example.test', true], ['bounces@mx.employer-h.example.test', true],
+    ['mailer-daemon@elsewhere.test', false], ['postmaster@elsewhere.test', false], ['someone@example.test', false], ['postmaster@notemployer-h.example.test', false],
+  ];
+  for (const [from, counts] of cases) {
+    for (const [kind, state] of [['bounce', 'uncertain'], ['delivery', 'delivered']]) {
+      await inWorld({}, async (world) => {
+        await send(world);
+        await reconcileRun(world, { search: search(world), messages: [notice(world, { from, kind })] });
+        assert.equal((await world.row(app)).state, counts ? state : 'emailed', `${kind} from ${from}`);
+        assert.equal((await world.store()).replies[0].match, counts ? 'matched' : 'ambiguous', `${kind} from ${from}`);
+      });
+    }
+  }
+});
+
+// Sent, delivered to the server, then returned. Two days later the person says it did not go through.
+async function returned(world, { bounce = true } = {}) {
+  await send(world);
+  await reconcileRun(world, { search: search(world), messages: [notice(world, { messageId: 'd-1', kind: 'delivery' })] });
+  world.later(0.1);
+  if (bounce) await reconcileRun(world, { search: search(world), messages: [notice(world, { messageId: 'b-1' })] });
+  world.later(49);
+  await startRun(world, ids.otherRun, { takeover: { runId: ids.run, personConfirmedStopped: true } });
+  return reconcileRun(world, { search: search(world), findings: [{ applicationId: app, finding: 'notSubmitted', statement: 'It came back to me.' }] });
+}
+const retry = (world, given = manifest) => world.step('planRetry', { applicationId: app, manifest: given });
+
+test('a delivery notice does not outweigh a later bounce', async () => {
+  await inWorld({}, async (world) => {
+    assert.deepEqual((await returned(world)).refused, []);
+    assert.equal((await world.row(app)).state, 'failed');
+    const next = await retry(world);
+    assert.equal(next.ok, true, next.reason);
+  });
+  await inWorld({}, async (world) => {
+    assert.equal((await returned(world, { bounce: false })).refused.length, 1);
+    assert.equal((await world.row(app)).state, 'delivered');
+  });
+});
+
+test('a retry by email needs the permission and a free place in the day', async () => {
+  await inWorld({}, async (world) => {
+    await returned(world);
+    const profile = await world.services.sheet.readRows('Profile', 1, 100);
+    const row = profile.values.findIndex((r) => r[0] === 'permission/emailApplication') + 1;
+    await world.services.sheet.updateCells([{ tab: 'Profile', row, column: 1, value: '' }]);
+    const denied = await retry(world);
+    assert.equal(denied.ok, false);
+    assert.match(denied.reason, /permission/);
+  });
+  await inWorld({ change: asEmail(25, { mailDay: '2026-12-25', attemptedAt: '2026-12-25T17:00:00Z' }) }, async (world) => {
+    await returned(world);
+    const full = await retry(world);
+    assert.equal(full.ok, false);
+    assert.match(full.reason, /2026-12-26/);
+    assert.equal(full.appends, undefined);
+  });
+});
+
+test('the recipient, subject and body are each compared with their own prepared field', async () => {
+  const [recipient, title, text] = manifest.fields;
+  const cases = [
+    ['subject and body exchanged', { ...manifest, fields: [recipient, { ...title, digest: text.digest }, { ...text, digest: title.digest }] }],
+    ['the body used as the subject', manifest, { ...message, subject: body }],
+    ['another prepared recipient', { ...manifest, fields: [{ ...recipient, digest: sha256('x@else.test') }, title, text] }],
+    ['no prepared recipient', { ...manifest, fields: [title, text] }],
+    ['a field an email does not have', { ...manifest, fields: [recipient, title, text, { name: 'Salary', digest: sha256('1') }] }],
+    ['the subject listed twice', { ...manifest, fields: [recipient, title, title, text] }],
+  ];
+  for (const [name, prepared, shown = message] of cases) {
+    await inWorld({}, async (world) => {
+      assert.equal((await send(world, { manifest: prepared, show: { message: shown } })).ok, false, name);
+      assert.equal(world.services.log.sends.length, 0, name);
+    });
+  }
+});
+
+test('at a mail provider many people share, only its postmaster speaks for the destination', () => {
+  const row = applicationRecord('H', 'emailed', { channel: 'email', destination: 'hiring@outlook.com' });
+  const match = (from) => matchMessage({ messageId: 'n-1', account: ACCOUNT, from, subject: 'Delivery status', text: 'Your message to hiring@outlook.com', receivedAt: '2026-12-23T00:00:00Z', kind: 'bounce' }, [row], [jobRecord('H')]).match;
+  assert.equal(match('postmaster@outlook.com'), 'matched');
+  assert.equal(match('someone@outlook.com'), 'ambiguous');
+});

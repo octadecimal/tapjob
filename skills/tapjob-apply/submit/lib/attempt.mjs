@@ -13,16 +13,19 @@
 // { ok: false, reason }. A refusal or an error always means: do not act.
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { validateManifest } from '../../../shared/lib/manifest.mjs';
 import { checkTransition, currentAttempt, NEVER_DISPATCHED, RESOLVED_NEGATIVE } from '../../../shared/lib/states.mjs';
 import { samePosting } from '../../../shared/lib/history.mjs';
 import { retryOf } from '../../../shared/lib/store.mjs';
-import { isObject } from '../../../shared/lib/values.mjs';
 import { digestOf, sha256 } from '../../../shared/lib/digest.mjs';
-import { openRun, beat, refuse } from '../../../tapjob-track/lib/context.mjs';
-import { DAMAGED, claim, closeClaim, decide, readProof, scanProof, writeConfirmation, writeOutcome, writePending } from '../../../tapjob-track/lib/proof.mjs';
+import { isObject, isUuid } from '../../../shared/lib/values.mjs';
+import { openRun, beat, refuse } from '../../../shared/lib/context.mjs';
+import { conflicts, disputed, reopened } from '../../../shared/lib/evidence.mjs';
+import { DAMAGED, claim, closeClaim, decide, readProof, scanProof, writeConfirmation, writeOutcome, writePending } from '../../../shared/lib/proof.mjs';
+import { contained } from '../../prepare/letter.mjs';
 import { DAILY_MAIL_LIMIT, checkMailReady, checkMessage, checkSent, isAddress, localDay, mailUsed, nextDay } from './mail.mjs';
+import { checkPage, hostOf } from './page.mjs';
 
 const RECONCILE = 'An earlier attempt is not finished. Check its result first.';
 const ACTIONS = { web: ['submit', 'enter', 'upload', 'handoff'], email: ['send'] };
@@ -30,9 +33,16 @@ const oneLine = (text, limit = 200) => String(text ?? '').replace(/\s+/g, ' ').t
 
 const find = (context, applicationId) => context.store.applications.find((row) => row.applicationId === applicationId);
 
-function fileDigests(root, manifest) {
+// Only the résumé file setup saved and this application's own letter, reached
+// without a link, may be attached. Any other path gets no digest, so
+// validateManifest refuses it like a missing file.
+function fileDigests({ root, binding }, manifest) {
   const digests = {};
-  for (const { path } of Array.isArray(manifest?.attachments) ? manifest.attachments : []) {
+  const letter = `proof/${manifest?.applicationId}/letter.pdf`;
+  for (const { kind, path } of Array.isArray(manifest?.attachments) ? manifest.attachments.filter(isObject) : []) {
+    const chosen = kind === 'resume' && path === binding.resumeFile && isAbsolute(path);
+    const written = kind === 'letter' && path === letter && isUuid(manifest.applicationId) && contained(root, manifest.applicationId);
+    if (!chosen && !written) continue;
     try {
       digests[path] = sha256(readFileSync(resolve(root, path)));
     } catch {
@@ -41,14 +51,6 @@ function fileDigests(root, manifest) {
   }
   return digests;
 }
-
-const hostOf = (address) => {
-  try {
-    return new URL(address).host.toLowerCase();
-  } catch {
-    return null;
-  }
-};
 
 // A blocked site is a host or an address, and covers the hosts below it. One
 // that cannot be read covers everything.
@@ -69,7 +71,8 @@ function park(context, row, blocker, reason, nextAction) {
 function contradicts(context, proof, job) {
   const row = find(context, proof.applicationId);
   if (!row) return true;
-  if (!proof.mayHaveActed || !(NEVER_DISPATCHED.includes(row.state) || row.state === 'skipped')) return false;
+  const forgotten = proof.mayHaveActed && (NEVER_DISPATCHED.includes(row.state) || row.state === 'skipped');
+  if (!forgotten && !disputed(row, proof)) return false;
   const other = context.store.jobs.find((j) => j.jobId === row.jobId);
   return other.jobId === job.jobId || other.employerKey === job.employerKey || samePosting(other, job);
 }
@@ -79,7 +82,7 @@ function contradicts(context, proof, job) {
 function eligible(context, input, { claimed = false } = {}) {
   const { manifest, transport } = input;
   const { store, profile, root, now } = context;
-  const { errors } = validateManifest(manifest, { store, now, fileDigests: fileDigests(root, manifest) });
+  const { errors } = validateManifest(manifest, { store, now, fileDigests: fileDigests(context, manifest) });
   const row = find(context, manifest?.applicationId);
   // Once claimed, the row says `submitting`; its identity is checked separately.
   const blocking = errors.filter((e) => !(claimed && e.code === 'STATE' && row?.state === 'submitting'));
@@ -87,10 +90,12 @@ function eligible(context, input, { claimed = false } = {}) {
   const job = store.jobs.find((j) => j.jobId === row.jobId);
 
   for (let id = retryOf(row); id; id = retryOf(find(context, id))) {
-    if (!RESOLVED_NEGATIVE.includes(find(context, id).state)) return refuse('The earlier attempt on this job is not resolved.');
+    const earlier = find(context, id);
+    if (!RESOLVED_NEGATIVE.includes(earlier.state) || reopened(earlier)) return refuse('The earlier attempt on this job is not resolved.', { reconcile: true });
   }
   const attempts = store.applications.filter((a) => a.jobId === row.jobId);
   if (currentAttempt(attempts).row.applicationId !== row.applicationId) return refuse('Another attempt speaks for this job.');
+  if (conflicts(store.applications).length) return refuse('Two attempts for one job may both have gone out. Check that job first.', { reconcile: true });
   if (store.applications.some((a) => a.state === 'submitting' && a.applicationId !== row.applicationId)) return refuse(RECONCILE, { reconcile: true });
 
   const proofs = scanProof(root);
@@ -185,26 +190,6 @@ const withEvidence = (row, entry) => (row.evidence.some((e) => digestOf(e) === d
 
 const matchesPending = (row, pending) => row.attemptId === pending.attemptId && row.runId === pending.runId && row.proofDevice === pending.deviceId
   && row.destination === pending.destination && row.channel === pending.channel && row.attemptedAt === pending.at && row.mailDay === pending.mailDay;
-
-// The form as it is now, read back: { url, fields: [{ name, value }], notShown:
-// [names on earlier pages of the form] }. Together they must be the prepared fields.
-function checkPage(page, manifest) {
-  if (!isObject(page) || !Array.isArray(page.fields) || !Array.isArray(page.notShown ?? [])) return refuse('The form was not read back.');
-  const host = hostOf(page.url);
-  if (!host || host !== hostOf(manifest.destination)) return refuse('The form is on another site.');
-  const left = [...manifest.fields];
-  const take = (test) => {
-    const at = left.findIndex(test);
-    if (at < 0) return false;
-    left.splice(at, 1);
-    return true;
-  };
-  for (const { name, value } of page.fields) {
-    if (typeof value !== 'string' || !take((f) => f.name === name && f.digest === sha256(value))) return refuse('The form no longer shows what was prepared.');
-  }
-  for (const name of page.notShown ?? []) if (!take((f) => f.name === name)) return refuse('The form no longer shows what was prepared.');
-  return left.length ? refuse('A prepared field is missing from the form.') : { ok: true };
-}
 
 export function dispatch(input, env) {
   const mine = undecided(input);

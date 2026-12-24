@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ids, jobRecord, applicationRecord } from '../skills/shared/fixtures/records.mjs';
@@ -10,13 +10,14 @@ import { headerColumns, parseTable } from '../skills/shared/lib/table.mjs';
 import { currentAttempt } from '../skills/shared/lib/states.mjs';
 import { readSnapshot } from '../skills/shared/practice/services.mjs';
 import { createWorld, startRun, applyOnce, reconcileRun, acknowledged, Interrupted } from '../skills/tapjob-apply/submit/practice/world.mjs';
+import * as track from '../skills/tapjob-track/lib/reconcile.mjs';
 
 const manifest = JSON.parse(readFileSync(new URL('../skills/shared/fixtures/manifest.valid.json', import.meta.url), 'utf8'));
 const app = manifest.applicationId;
 const ACCOUNT = 'person@example.test';
 
 async function inWorld(options, body) {
-  const world = createWorld(options);
+  const world = createWorld({ steps: track, ...options });
   try {
     return await body(world);
   } finally {
@@ -167,7 +168,7 @@ async function failedThenRetried(world) {
   await lostResponse(world);
   await laterRun(world, 49, ids.otherRun);
   await check(world, { findings: [saysNotSent] });
-  const retry = await world.step('planRetry', { applicationId: app });
+  const retry = await world.step('planRetry', { applicationId: app, manifest });
   assert.equal(retry.ok, true, retry.reason);
   await world.save(retry);
   return retry.applicationId;
@@ -179,7 +180,7 @@ test('a retry is a new linked row, made once, that goes through every step again
   assert.equal(row.state, 'queued');
   assert.deepEqual(row.evidence.map((e) => [e.kind, e.applicationId]), [['retryOf', app]]);
   assert.equal(row.batchId, manifest.batchId);
-  assert.equal((await world.step('planRetry', { applicationId: app })).ok, false, 'a second retry');
+  assert.equal((await world.step('planRetry', { applicationId: app, manifest })).ok, false, 'a second retry');
 
   const again = { ...manifest, applicationId: next };
   assert.equal((await applyOnce(world, again, { site: acknowledged })).ok, false, 'not prepared yet');
@@ -203,7 +204,7 @@ test('a retry needs a resolved attempt, approval, clear history and no other cla
   for (const [name, arrange] of cases) {
     await inWorld({}, async (world) => {
       await arrange(world);
-      assert.equal((await world.step('planRetry', { applicationId: app })).ok, false, name);
+      assert.equal((await world.step('planRetry', { applicationId: app, manifest })).ok, false, name);
     });
   }
 });
@@ -213,7 +214,7 @@ test('late contrary evidence reopens a resolved attempt and the retry stops', ()
   const during = world.now();
   await laterRun(world, 49, ids.otherRun);
   await check(world, { findings: [saysNotSent] });
-  const retry = await world.step('planRetry', { applicationId: app });
+  const retry = await world.step('planRetry', { applicationId: app, manifest });
   await world.save(retry);
   await edit(world, 'Applications', 'applicationId', retry.applicationId, 'state', 'prepared');
   await check(world, { messages: [message({ receivedAt: during })] });
@@ -247,7 +248,7 @@ test('an identity half saved without proof on this machine is uncertain, not pre
 test('proof the Sheet does not know blocks everything and is reported', () => inWorld({}, async (world) => {
   await startRun(world, ids.run);
   const stray = createWorld({ from: world, deviceId: ids.otherDevice });
-  const { claim } = await import('../skills/tapjob-track/lib/proof.mjs');
+  const { claim } = await import('../skills/shared/lib/proof.mjs');
   assert.equal(stray.services, world.services);
   claim(world.root, ids.make(900), { attemptId: ids.make(901), runId: ids.run });
   const done = await check(world);
@@ -276,9 +277,10 @@ test('the scripts take steps on standard input, use this machine’s clock and r
 
   const submit = 'tapjob-apply/submit/scripts/submit.mjs';
   const transport = { name: 'browser', singleAction: true, automaticRetries: false };
-  const begun = await call(submit, { step: 'begin', runId: started.runId, manifest, transport });
+  const prepared = { ...manifest, attachments: [{ ...manifest.attachments[0], path: world.resumeFile }] };
+  const begun = await call(submit, { step: 'begin', runId: started.runId, manifest: prepared, transport });
   assert.equal(begun.status, 0, begun.reason);
-  const twice = await call(submit, { step: 'begin', runId: started.runId, manifest, transport });
+  const twice = await call(submit, { step: 'begin', runId: started.runId, manifest: prepared, transport });
   assert.equal(twice.status, 2);
   assert.equal(twice.ok, false);
   const unknown = await call(submit, { step: 'press', runId: started.runId });
@@ -310,4 +312,139 @@ test('proof kept while the Sheet was out of reach settles the attempt later', ()
   assert.equal(row.state, 'submitted');
   assert.equal(row.evidence.at(-1).kind, 'nativeSuccess');
   assert.equal(world.submits, 1);
+}));
+
+const seen = { applicationId: app, finding: 'inPortal', statement: 'It is there after all.' };
+const setRow = (world, header, value, id = app) => edit(world, 'Applications', 'applicationId', id, header, value);
+const failed = async (world) => {
+  await lostResponse(world);
+  await laterRun(world, 49, ids.otherRun);
+  await check(world, { findings: [saysNotSent] });
+  assert.equal((await world.row(app)).state, 'failed');
+};
+
+test('a portal finding whose save was cut short is finished later and never retried', async () => {
+  let halfway = 0;
+  for (let stopAt = 1, finished = false; !finished; stopAt += 1) {
+    await inWorld({}, async (world) => {
+      await failed(world);
+      world.boundary = 0;
+      world.stopAt = stopAt;
+      try {
+        await check(world, { findings: [seen] });
+        finished = true;
+      } catch (error) {
+        if (!(error instanceof Interrupted)) throw error;
+      }
+      world.stopAt = Infinity;
+      const before = await world.row(app);
+      const landed = before.evidence.some((e) => e.kind === 'portalRecord');
+      if (landed) assert.equal((await world.step('planRetry', { applicationId: app, manifest })).ok, false, `stopped at ${stopAt}`);
+      if (landed && before.state === 'failed') halfway += 1;
+      await check(world);
+      const row = await world.row(app);
+      assert.equal(row.state, landed ? 'confirmed' : 'failed', `stopped at ${stopAt}`);
+      assert.equal(row.evidence.filter((e) => e.kind === 'portalRecord').length, landed ? 1 : 0, `stopped at ${stopAt}`);
+    });
+  }
+  assert.ok(halfway >= 1, 'the evidence landed without the state at least once');
+});
+
+test('a retry already added is not submitted once its earlier attempt has contrary evidence', async () => {
+  for (const kind of ['contrary', 'portalRecord']) {
+    await inWorld({}, async (world) => {
+      const next = await failedThenRetried(world);
+      await setRow(world, 'state', 'prepared', next);
+      const { evidence } = await world.row(app);
+      await setRow(world, 'evidence', JSON.stringify([...evidence, { at: world.now(), kind, detail: 'synthetic' }]));
+      const result = await applyOnce(world, { ...manifest, applicationId: next }, { site: acknowledged });
+      assert.equal(result.ok, false, kind);
+      assert.equal(world.submits, 1, kind);
+    });
+  }
+});
+
+const NEGATIVE = {
+  failed: { kind: 'personNotSubmitted', detail: 'synthetic' },
+  rejected: { kind: 'validationRejection', detail: 'synthetic' },
+};
+// The site acknowledged it and the proof here says so, but the Sheet says no.
+async function disputed(world, state) {
+  await startRun(world, ids.run);
+  await applyOnce(world, manifest, { site: acknowledged });
+  await setRow(world, 'evidence', JSON.stringify([{ ...(await world.row(app)).evidence[0] }, { at: world.now(), ...NEGATIVE[state] }]));
+  await setRow(world, 'state', state);
+}
+const closed = (world) => join(world.root, 'proof', app, 'claim', 'closed.json');
+
+test('proof here that disputes a rejected or failed row makes it uncertain, keeps the claim open and stops a retry', async () => {
+  for (const state of Object.keys(NEGATIVE)) {
+    await inWorld({}, async (world) => {
+      await disputed(world, state);
+      assert.equal((await world.step('planRetry', { applicationId: app, manifest })).ok, false, `${state}: before reconciling`);
+      rmSync(closed(world));
+      const done = await check(world, { findings: [saysNotSent] });
+      assert.equal(done.confirmed.ok, true, done.confirmed.reason);
+      const row = await world.row(app);
+      assert.equal(row.state, 'uncertain', state);
+      assert.equal(row.evidence.at(-1).kind, 'contrary', state);
+      assert.equal(existsSync(closed(world)), false, state);
+      assert.match(done.confirmed.screen, /Employer H · Example Role[^\n]*record on this machine/);
+      assert.equal((await world.step('planRetry', { applicationId: app, manifest })).ok, false, state);
+      await check(world);
+      assert.equal(existsSync(closed(world)), false, `${state}: still open after another check`);
+      await check(world, { findings: [seen] });
+      assert.equal((await world.row(app)).state, 'confirmed', state);
+      assert.equal(existsSync(closed(world)), true, `${state}: settled by the person`);
+    });
+  }
+});
+
+test('the person’s finding settles a dispute only after it was shown to them', () => inWorld({}, async (world) => {
+  await disputed(world, 'rejected');
+  rmSync(closed(world));
+  await laterRun(world, 49, ids.otherRun);
+  const first = await check(world, { findings: [saysNotSent] });
+  assert.equal(first.refused.length, 1);
+  assert.equal((await world.row(app)).state, 'uncertain');
+  await check(world, { findings: [saysNotSent] });
+  assert.equal((await world.row(app)).state, 'failed');
+  assert.equal(existsSync(closed(world)), true);
+  await check(world);
+  assert.equal((await world.row(app)).state, 'failed', 'it is not reopened again');
+}));
+
+test('a retry checks the permissions of the prepared application again', async () => {
+  const cases = [
+    ['nothing changed', async () => {}, manifest, true],
+    ['a permission turned off', (w) => edit(w, 'Profile', 'key', 'permission/standardConsent', 'value', ''), manifest, false],
+    ['no manifest', async () => {}, undefined, false],
+    ['another manifest', async () => {}, { ...manifest, permissions: [] }, false],
+  ];
+  for (const [name, act, given, ok] of cases) {
+    await inWorld({}, async (world) => {
+      await failed(world);
+      await act(world);
+      const retry = await world.step('planRetry', { applicationId: app, manifest: given });
+      assert.equal(retry.ok, ok, `${name}: ${retry.reason}`);
+      if (!ok) assert.equal(retry.appends, undefined, name);
+    });
+  }
+});
+
+test('a prepared retry is not submitted when proof here says the earlier attempt went through', () => inWorld({}, async (world) => {
+  const next = await failedThenRetried(world);
+  await setRow(world, 'state', 'prepared', next);
+  const outcome = join(world.root, 'proof', app, 'claim', 'outcome.json');
+  writeFileSync(outcome, JSON.stringify({ ...JSON.parse(readFileSync(outcome, 'utf8')), state: 'submitted' }));
+  assert.equal((await applyOnce(world, { ...manifest, applicationId: next }, { site: acknowledged })).ok, false);
+  assert.equal(world.submits, 1);
+}));
+
+test('no retry is added while another job has two attempts that may both have gone out', () => inWorld({}, async (world) => {
+  await failed(world);
+  await world.services.sheet.appendRecords('Applications', [applicationRecord('A', 'submitted', { applicationId: ids.make(720), attemptId: ids.make(721), evidence: [{ at: world.now(), kind: 'retryOf', applicationId: ids.app.A }] })]);
+  const retry = await world.step('planRetry', { applicationId: app, manifest });
+  assert.equal(retry.ok, false);
+  assert.match(retry.reason, /Two attempts/);
 }));

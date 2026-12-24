@@ -1,0 +1,72 @@
+// The form as it is now, compared with what was prepared. `page` is a new
+// reading in the shape preparation uses (../../prepare/inspect.js): { url,
+// fields, allSectionsChecked }, with the `meaning` and `secret` marks kept.
+import { isObject } from '../../../shared/lib/values.mjs';
+import { sha256 } from '../../../shared/lib/digest.mjs';
+import { canonicalUrl } from '../../../shared/lib/history.mjs';
+
+const no = (reason) => ({ ok: false, reason });
+const CHANGED = 'The form no longer shows what was prepared.';
+
+export const hostOf = (address) => {
+  try {
+    return new URL(address).host.toLowerCase();
+  } catch {
+    return null;
+  }
+};
+
+// One address for one page: the scheme, site, path and every query part but
+// campaign tags, which never pick a role, and the route some sites put after "#".
+const pageAt = (address) => `${new URL(address).protocol}//${canonicalUrl(address)}${/#[!/].*$/.exec(address)?.[0] ?? ''}`;
+
+const labelOf = (f) => String(f.label ?? '').replace(/\s+/g, ' ').trim().slice(0, 300) || f.key;
+const holds = (f) => Boolean(f.value) || f.checked === true || Boolean(f.files?.length) || f.hasValue === true;
+
+// What a control holds, as preparation writes it, or null when it was not read.
+function textOf(f) {
+  if (f.type === 'checkbox') return typeof f.checked === 'boolean' ? String(f.checked) : null;
+  return typeof f.value === 'string' ? f.value : null;
+}
+
+// The fields as preparation lists them: files, and controls only the person may
+// fill, are left out. A repeated label gets a number, except on a letter.
+function listed(fields) {
+  const seen = new Map();
+  const names = [];
+  for (const f of fields) {
+    if (f.type === 'file' || f.secret === true || f.type === 'password') continue;
+    const label = labelOf(f);
+    if (f.meaning === 'coverLetter') {
+      names.push([label, textOf(f)]);
+      continue;
+    }
+    const count = (seen.get(label) ?? 0) + 1;
+    seen.set(label, count);
+    names.push([count > 1 ? `${label} (${count})` : label, textOf(f)]);
+  }
+  return names;
+}
+
+export function checkPage(page, manifest) {
+  if (!isObject(page) || !Array.isArray(page.fields) || !page.fields.every(isObject)) return no('The form was not read back.');
+  if (page.allSectionsChecked !== true) return no('Not every section of the form was read back.');
+  if (!hostOf(page.url) || !hostOf(manifest.destination) || pageAt(page.url) !== pageAt(manifest.destination)) return no('The form is not at the approved destination.');
+  if (page.fields.some((f) => f.visible === false && (f.required || holds(f)))) return no('A hidden part of the form was not checked.');
+  const fields = page.fields.filter((f) => f.visible !== false);
+
+  const left = [...manifest.fields];
+  for (const [name, text] of listed(fields)) {
+    const at = text === null ? -1 : left.findIndex((f) => f.name === name && f.digest === sha256(text));
+    if (at < 0) return no(CHANGED);
+    left.splice(at, 1);
+  }
+  if (left.length) return no('A prepared field is missing from the form.');
+
+  // What the browser would upload, by content. A file may be on the form twice.
+  const uploads = page.fields.filter((f) => f.type === 'file');
+  if (!uploads.every((f) => Array.isArray(f.files) && f.files.every((file) => typeof file?.digest === 'string'))) return no('The files on the form were not read back.');
+  const held = new Set(uploads.flatMap((f) => f.files.map((file) => file.digest)));
+  const prepared = new Set(manifest.attachments.map((a) => a.digest));
+  return held.symmetricDifference(prepared).size ? no('The files on the form are not the prepared ones.') : { ok: true };
+}

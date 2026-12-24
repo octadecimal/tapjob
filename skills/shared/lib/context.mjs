@@ -3,21 +3,24 @@
 // input: { root, runId, accounts, file, tabs, interpretsInput? }, with `tabs`
 // read from the Sheet after the previous step's updates were saved.
 // env: { now, lockRoot? }
-import { existsSync, readFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
-import { TapjobError } from '../../shared/lib/schema.mjs';
-import { assemblePages, encodeRecord, parseTable } from '../../shared/lib/table.mjs';
-import { loadStore } from '../../shared/lib/store.mjs';
-import { cellUpdates } from '../../shared/lib/writes.mjs';
-import { checkWriter, checkAccount, checkSheet, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
-import { localLockHolder } from '../../shared/lib/local-lock.mjs';
-import { isUuid } from '../../shared/lib/values.mjs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { TapjobError } from './schema.mjs';
+import { assemblePages, encodeRecord, parseTable } from './table.mjs';
+import { loadStore } from './store.mjs';
+import { cellUpdates } from './writes.mjs';
+import { checkWriter, checkAccount, checkSheet, holdsLock, heartbeat, describeLock } from './writer.mjs';
+import { localLockHolder } from './local-lock.mjs';
+import { isUuid } from './values.mjs';
 
 export const refuse = (reason, more = {}) => ({ ok: false, reason, ...more });
 
+const insideGit = (folder) => existsSync(join(folder, '.git')) || (dirname(folder) !== folder && insideGit(dirname(folder)));
+
 function readBinding(root) {
   if (typeof root !== 'string' || !isAbsolute(root)) return refuse('The data project folder is not known.');
-  if (existsSync(join(root, '.git'))) return refuse('The data project is inside a Git checkout. Proof must stay out of Git.');
+  if (!existsSync(root)) return refuse('The data project folder is not there.');
+  if (insideGit(resolve(root)) || insideGit(realpathSync(root))) return refuse('The data project is inside a Git checkout. Proof must stay out of Git.');
   try {
     return { ok: true, binding: JSON.parse(readFileSync(join(root, '.tapjob', 'binding.json'), 'utf8').replace(/^\uFEFF/, '')) };
   } catch {
@@ -57,6 +60,12 @@ export function openSheet(input, env) {
   };
 }
 
+// When the run that holds the lock last did something, in the person's own time.
+export function lastActivity(lock, { now, timeZone }) {
+  const at = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone }).format(new Date(lock.heartbeat));
+  return `It was last active ${at}, ${describeLock(lock, { now }).minutes} minutes ago.`;
+}
+
 // The locks too. `after` is the time an earlier step gave the lock refresh it
 // asked for: a Sheet that does not show it was read too early, or not saved.
 export function openRun(input, env, { after } = {}) {
@@ -68,7 +77,9 @@ export function openRun(input, env, { after } = {}) {
   if (local?.deviceId !== owner.deviceId || local?.runId !== owner.runId) return refuse('This run does not hold the lock on this machine.');
   if (!holdsLock(profile, owner)) return refuse('This run does not hold the lock on the Sheet.');
   if (Date.parse(profile.lock.heartbeat) > Date.parse(env.now)) return refuse('The lock was refreshed in the future. Check this machine’s clock.');
-  if (describeLock(profile.lock, { now: env.now }).state !== 'active') return refuse('This run was quiet for too long. A person needs to check it before it continues.');
+  if (describeLock(profile.lock, { now: env.now }).state !== 'active') {
+    return refuse(`This run was quiet for too long. A person needs to check it before it continues. ${lastActivity(profile.lock, { now: env.now, timeZone: profile.timeZone })}`);
+  }
   if (after && !(Date.parse(profile.lock.heartbeat) >= Date.parse(after))) return refuse('The last save is not in the Sheet yet. Read it again.');
   return context;
 }

@@ -10,6 +10,8 @@ import { DISPATCHED } from '../../shared/lib/states.mjs';
 
 const KINDS = TABS.Replies.columns.kind;
 const FROM_POSTMASTER = ['delivery', 'bounce'];
+// Where Gmail, the connected mail app, sends its own notices from.
+const GMAIL_NOTICES = 'googlemail.com';
 // Application systems that send mail from another domain than their forms.
 const SENDS_FOR = { 'greenhouse-mail.io': 'greenhouse.io', 'myworkday.com': 'myworkdayjobs.com' };
 const SHARED_MAIL = ['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'yahoo.com', 'icloud.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com'];
@@ -68,8 +70,12 @@ function weigh(message, row, job) {
     if (row.channel !== 'email') return null;
     const escaped = row.destination.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     if (!new RegExp(`(^|[^a-z0-9._+-])${escaped}($|[^a-z0-9_+-])`, 'i').test(text)) return null;
-    const postmaster = /^(mailer-daemon|postmaster)@/.test(from) || domain === row.destination.split('@')[1].toLowerCase();
-    return { strong: postmaster, reference };
+    // Anyone can call themselves a postmaster, so the domain has to fit too.
+    const postmaster = /^(mailer-daemon|postmaster)@/.test(from);
+    const theirs = row.destination.split('@')[1].toLowerCase();
+    const fromUs = postmaster && [domainOf(message.account), GMAIL_NOTICES].includes(domain);
+    const fromThem = (domain === theirs || domain.endsWith(`.${theirs}`)) && (postmaster || !SHARED_MAIL.includes(theirs));
+    return { strong: fromUs || fromThem, reference };
   }
   let sender;
   if (row.channel === 'email') {

@@ -424,13 +424,19 @@ Rules:
 - Employer email stays off until slice 8b records a passed check in
   `.tapjob/mail-check.json` for that account, machine and mail path. Nothing
   else writes that file.
-- Give each manifest field the digest of the exact text the form shows. An email
-  manifest needs its exact subject and exact body as fields.
+- Preparing and submitting share
+  [one field contract](../../skills/shared/attempts.md#fields-in-the-manifest).
+  Change both sides together and keep the test that runs one into the other.
+- Submission reads the whole form again and needs the approved address, the
+  prepared text and the prepared files. A form that does not show the résumé as
+  uploaded is left to the person.
+- Two attempts for one job that may both have gone out, or proof that disputes
+  the Sheet, block every application until the person settles them.
 - Only the person's own finding, two days or more after the attempt and with
   mail checked, makes an uncertain attempt repeatable. Add the retry with the
   `retry` step.
-- Import shared attempt code from `skills/tapjob-track/lib/`, which must be
-  installed beside `tapjob-apply`.
+- Code for runs, proof and evidence is in `skills/shared/lib/`, and the way to
+  run a step in [the shared page](../../skills/shared/steps.md).
 
 ### Slice 7: Integrated Away and Here practice
 

@@ -16,17 +16,19 @@ If any step is refused or stops, do not act.
 
 ## Before the first application of a run
 
-Start the run and settle earlier attempts with
-[tapjob-track](../../tapjob-track/SKILL.md). Run it again at the end. While any
-attempt is unfinished, `begin` refuses every application.
+Start the run with `scripts/submit.mjs`
+([starting and ending a run](../../shared/steps.md#starting-and-ending-a-run)),
+then settle earlier attempts with the `tapjob-track` skill inside it, and again
+at the end. `begin` refuses every application while any attempt is unfinished,
+or while one job has two attempts that may both have gone out.
 
 ## Steps
 
-Each step is one run of `scripts/submit.mjs`, with the same input, fresh reads
-and saving rules as [tapjob-track](../../tapjob-track/SKILL.md#running-a-step).
-Every step up to `dispatch` also takes:
+Each step is one run of `scripts/submit.mjs`, with the input, fresh reads and
+saving rules in [running a step](../../shared/steps.md). Every step up to `dispatch` also takes:
 
-- `manifest`, unchanged from preparation.
+- `manifest`, unchanged from `proof/<applicationId>/manifest.json`, as
+  [preparation](../prepare/prepare.md) left it.
 - `transport`: `{ "name", "singleAction": true, "automaticRetries": false }` for
   the tool that will act. State `singleAction` only when it can press exactly
   once and does not repeat on its own.
@@ -46,7 +48,7 @@ take the next step: it refuses when the save is missing.
 
 If `record` or `dispatch` is refused, run `abort` with `applicationId` and the
 `reason`, save, then `close`. When `abort` is refused, or `reconcile` is true,
-settle the attempt with tapjob-track before any other job.
+settle the attempt with `tapjob-track` before any other job.
 
 `action` is `submit`, `enter`, `upload` or `handoff` on a site and `send` for
 email. Use `handoff` when finishing a CAPTCHA or another challenge may submit the
@@ -54,15 +56,25 @@ form: giving it to the person is the action. Then only watch. A challenge that
 appears after Submit belongs to the same attempt: help the person finish it, and
 do not press Submit again.
 
-`page` is the form read back just before acting: `url`, `fields` as
-`{ "name", "value" }` with the text shown, and `notShown`, the names of prepared
-fields on earlier pages of the form.
+`page` is a new reading of the form, made just before acting in
+[the way preparation reads it](../prepare/prepare.md#read-the-form): `url` and
+`fields` from `inspect.js`, and `allSectionsChecked: true` only when every
+section was read again. Give each field the same `meaning` and `secret` marks as
+before. Read every section, then return to the one with Submit. It must match
+the manifest:
+
+- The address has the approved scheme, site, path and query. Only `utm_` tags
+  and a plain `#` anchor may differ.
+- Every field has [the prepared name and text](../../shared/attempts.md#fields-in-the-manifest).
+- The files on the form are exactly the prepared ones, by digest. A form that
+  does not show the résumé as uploaded is refused. The person can finish that
+  one by hand.
 
 `message` is the draft read back: `from`, `to`, `cc`, `bcc`, `subject`, `body`
-and `attachments`, the prepared paths.
+and `attachments`, the paths in `proof/<applicationId>/email.json`.
 
-Refresh the lock with tapjob-track's `heartbeat` step at least every ten
-minutes of waiting.
+Only the résumé file named in the binding and this application's own
+`letter.pdf` can be attached.
 
 ## What was observed
 
@@ -89,7 +101,9 @@ are parked with the day they can go out. Prepare them again then.
 
 ## Trying again
 
-`retry` with `applicationId` adds a linked row when the last attempt is known not
+`retry` with `applicationId` and that attempt's `manifest` adds a linked row when the last attempt is known not
 to have gone through: `aborted`, `rejected`, or `failed` after the person's own
-finding. Append and save its answer. The new row then needs preparing and every
+finding. It refuses when other evidence says the attempt may have gone through,
+when a permission it used is off, or when no more email can go out that day.
+Append and save its answer. The new row then needs preparing and every
 step above. Never use it because time passed or a receipt is missing.

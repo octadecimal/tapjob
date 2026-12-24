@@ -17,13 +17,13 @@ export function localDay(time, timeZone) {
 }
 
 // Emails that count against `day`: every reservation, however it ended, and any
-// dispatched email without one. Only an abort before sending clears mailDay.
+// dispatched email without one, even if it failed. Only an abort before sending clears mailDay.
 // proofs adds what this machine recorded, in case the Sheet lost it.
 export function mailUsed({ store, proofs, day, except }) {
   const { timeZone } = store.profile;
   const used = new Set();
   for (const row of store.applications) {
-    const sentThen = row.channel === 'email' && row.attemptedAt && DISPATCHED.includes(row.state) && localDay(row.attemptedAt, timeZone) === day;
+    const sentThen = row.channel === 'email' && row.attemptedAt && [...DISPATCHED, 'failed'].includes(row.state) && localDay(row.attemptedAt, timeZone) === day;
     if (row.mailDay === day || sentThen) used.add(row.applicationId);
   }
   for (const { applicationId, pending, mayHaveActed } of proofs) {
@@ -63,9 +63,11 @@ export function checkMessage(message, manifest) {
   if (message.from !== manifest.account) return no('The sender is not the application address.');
   if (!isAddress(manifest.destination) || !Array.isArray(message.to) || !same(message.to, [manifest.destination])) return no('The recipient is not the one in the posting.');
   if (message.cc?.length || message.bcc?.length) return no('The message has another recipient.');
-  const prepared = new Set(manifest.fields.map((f) => f.digest));
-  for (const part of ['subject', 'body']) {
-    if (typeof message[part] !== 'string' || !message[part] || !prepared.has(sha256(message[part]))) return no(`The ${part} is not the prepared one.`);
+  // Preparation lists exactly these three fields for an email.
+  const parts = { Recipient: message.to[0], Subject: message.subject, Body: message.body };
+  if (!same(manifest.fields.map((f) => f.name), Object.keys(parts))) return no('The manifest does not describe one email.');
+  for (const { name, digest } of manifest.fields) {
+    if (typeof parts[name] !== 'string' || !parts[name] || sha256(parts[name]) !== digest) return no(`The ${name.toLowerCase()} is not the prepared one.`);
   }
   if (!Array.isArray(message.attachments) || !same(message.attachments, manifest.attachments.map((a) => a.path))) return no('The attachments are not the prepared ones.');
   return { ok: true };

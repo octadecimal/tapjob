@@ -1,10 +1,10 @@
 // Starting, refreshing and ending a run. Each answers with the cells to save.
 import { randomUUID } from 'node:crypto';
-import { acquireLocalLock, localLockHolder, releaseLocalLock } from '../../shared/lib/local-lock.mjs';
-import { claimLock, describeLock, releaseLock } from '../../shared/lib/writer.mjs';
-import { isUuid } from '../../shared/lib/values.mjs';
-import { openSheet, openRun, beat, refuse } from './context.mjs';
-import { scanProof } from './proof.mjs';
+import { acquireLocalLock, localLockHolder, releaseLocalLock } from './local-lock.mjs';
+import { claimLock, describeLock, releaseLock } from './writer.mjs';
+import { isUuid } from './values.mjs';
+import { openSheet, openRun, beat, lastActivity, refuse } from './context.mjs';
+import { unfinished } from './evidence.mjs';
 
 // takeover: { runId, personConfirmedStopped: true } continues after a run that
 // died on this machine. A person has checked that it really stopped. Its
@@ -20,8 +20,9 @@ export function start(input, env) {
 
   if (lock) {
     if (describeLock(lock, { now: env.now }).state !== 'stale') return refuse('Another run holds the lock.');
-    if (!takeover) return refuse('A stale lock needs a person to check it.', { staleRun: lock.run });
-    if (lock.device !== binding.deviceId || lock.epoch !== profile.writerEpoch || lock.run !== takeover.runId) return refuse('The stale lock belongs to another machine or run.', { staleRun: lock.run });
+    const active = lastActivity(lock, { now: env.now, timeZone: profile.timeZone });
+    if (!takeover) return refuse(`A stale lock needs a person to check it. ${active}`, { staleRun: lock.run });
+    if (lock.device !== binding.deviceId || lock.epoch !== profile.writerEpoch || lock.run !== takeover.runId) return refuse(`The stale lock belongs to another machine or run. ${active}`, { staleRun: lock.run });
   }
   if (lock?.run === runId || takeover?.runId === runId) return refuse('A new run needs its own ID.');
 
@@ -41,12 +42,6 @@ export function start(input, env) {
     unfinished: unfinished(context),
   };
 }
-
-// Attempts to reconcile before anything else is applied to.
-export const unfinished = ({ root, store }) => [...new Set([
-  ...scanProof(root).filter((proof) => proof.open).map((proof) => proof.applicationId),
-  ...store.applications.filter((row) => row.state === 'submitting').map((row) => row.applicationId),
-])];
 
 export function heartbeat(input, env) {
   const context = openRun(input, env);

@@ -1,6 +1,7 @@
-// One step of a submission. See ../guide.md for the order and the input.
+// One step of a run or of a submission. See ../guide.md for the order and input.
+import { runCli } from '../../../shared/lib/cli.mjs';
+import { start, heartbeat, stop, stopped } from '../../../shared/lib/run.mjs';
 import { begin, record, dispatch, finish, close, abort } from '../lib/attempt.mjs';
 import { planRetry } from '../lib/retry.mjs';
-import { runCli } from '../../../tapjob-track/lib/cli.mjs';
 
-runCli(import.meta.url, { begin, record, dispatch, finish, close, abort, retry: planRetry });
+runCli(import.meta.url, { start, heartbeat, stop, stopped, begin, record, dispatch, finish, close, abort, retry: planRetry });

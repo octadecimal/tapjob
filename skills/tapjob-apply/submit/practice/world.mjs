@@ -5,32 +5,45 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPracticeServices, readSnapshot } from '../../../shared/practice/services.mjs';
-import { records, ids } from '../../../shared/fixtures/records.mjs';
+import { records, ids, resumeDigest } from '../../../shared/fixtures/records.mjs';
 import { loadStore } from '../../../shared/lib/store.mjs';
-import * as run from '../../../tapjob-track/lib/run.mjs';
-import * as track from '../../../tapjob-track/lib/reconcile.mjs';
+import * as run from '../../../shared/lib/run.mjs';
 import * as attempt from '../lib/attempt.mjs';
 import { planRetry } from '../lib/retry.mjs';
 
 export class Interrupted extends Error {}
 
-export const FORM = [{ name: 'Full name', value: 'Synthetic Person' }, { name: 'Portfolio link', value: 'https://portfolio.example.test' }];
-const STEPS = { ...run, ...track, ...attempt, planRetry };
+// The form as prepare/inspect.js reads it, filled in for the fixture manifest.
+const field = (label, type, more) => ({ key: label, label, type, required: true, visible: true, submitsForm: false, ...more });
+export const FORM = [
+  field('Full name', 'text', { value: 'Synthetic Person' }),
+  field('Portfolio link', 'url', { value: 'https://portfolio.example.test' }),
+  field('Résumé', 'file', { meaning: 'resume', accept: '.pdf', files: [{ name: 'resume.pdf', digest: resumeDigest }] }),
+];
+export const pageOf = (manifest, over = {}) => ({ url: manifest.destination, fields: FORM, captcha: false, guardTripped: 0, allSectionsChecked: true, ...over });
+// The fixtures name the résumé without its folder, which differs in every world.
+const located = (list, path) => list?.map((a) => (a === 'resume.pdf' ? path : a.path === 'resume.pdf' ? { ...a, path } : a));
+const inFolder = (path) => (key, value) => (key === 'attachments' && Array.isArray(value) ? located(value, path) : value);
+const STEPS = { ...run, ...attempt, planRetry };
 
-// Pass `from` to open a second project or device on the same Sheet.
-export function createWorld({ change, start = '2026-12-23T22:30:00.000Z', deviceId = ids.device, writerEpoch = 1, from } = {}) {
+// Pass `from` to open a second project or device on the same Sheet, and `steps`
+// to add another skill's steps, such as reconciling.
+export function createWorld({ steps, change, start = '2026-12-23T22:30:00.000Z', deviceId = ids.device, writerEpoch = 1, from } = {}) {
   const base = from?.base ?? mkdtempSync(join(tmpdir(), 'tapjob-attempt-'));
   const root = join(base, from ? `data-${deviceId}` : 'data');
   mkdirSync(join(root, '.tapjob'), { recursive: true });
-  writeFileSync(join(root, 'resume.pdf'), 'synthetic resume bytes');
-  const binding = { bindingVersion: 1, profileId: ids.profile, sheetId: ids.sheet, deviceId, writerEpoch, active: true, resumeFile: 'resume.pdf', installedRevision: 'practice' };
+  // As setup saves it: the full path of the file the person chose.
+  const resumeFile = join(base, 'resume.pdf');
+  writeFileSync(resumeFile, 'synthetic resume bytes');
+  const binding = { bindingVersion: 1, profileId: ids.profile, sheetId: ids.sheet, deviceId, writerEpoch, active: true, resumeFile, installedRevision: 'practice' };
   writeFileSync(join(root, '.tapjob', 'binding.json'), JSON.stringify(binding));
   const all = records();
   change?.(all);
   const services = from?.services ?? createPracticeServices(all);
+  const known = { ...STEPS, ...from?.steps, ...steps };
 
   const world = {
-    base, root, services, lockRoot: join(base, 'locks'), time: from?.time ?? Date.parse(start), runId: undefined,
+    base, root, resumeFile, services, steps: known, lockRoot: join(base, 'locks'), time: from?.time ?? Date.parse(start), runId: undefined,
     submits: 0, sends: 0, stopAt: Infinity, boundary: 0,
     transport: { name: 'practice-form', singleAction: true, automaticRetries: false },
     cleanup: () => rmSync(base, { recursive: true, force: true }),
@@ -44,9 +57,9 @@ export function createWorld({ change, start = '2026-12-23T22:30:00.000Z', device
     async step(name, extra = {}) {
       world.tick(`${name}: read`);
       const { tabs } = await readSnapshot(services);
-      const input = { root, runId: world.runId, accounts: await services.mail.accounts(), file: await services.sheet.fileMetadata(), tabs, ...extra };
+      const input = { root, runId: world.runId, accounts: await services.mail.accounts(), file: await services.sheet.fileMetadata(), tabs, ...JSON.parse(JSON.stringify(extra), inFolder(resumeFile)) };
       world.time += 1000;
-      const result = STEPS[name](input, { now: world.now(), lockRoot: world.lockRoot });
+      const result = known[name](input, { now: world.now(), lockRoot: world.lockRoot });
       world.tick(`${name}: answered`);
       return result;
     },
@@ -94,7 +107,7 @@ export async function reconcileRun(world, extra = {}) {
 // is called once and returns what was observed.
 export async function applyOnce(world, manifest, options = {}) {
   const { site, action = 'submit', begin = {}, between = {} } = options;
-  const show = options.show ?? { page: { url: manifest.destination, fields: FORM, notShown: [] } };
+  const show = options.show ?? { page: pageOf(manifest) };
   const { applicationId } = manifest;
   const common = { manifest, transport: world.transport, ...begin };
   const giveUp = async (failed) => {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const skills = fileURLToPath(new URL('../skills/', import.meta.url));
@@ -17,6 +17,33 @@ test('each skill declares its name and every relative link resolves', () => {
     for (const [, target] of readFileSync(file, 'utf8').matchAll(/\]\(([^)#:]+)(?:#[^)]*)?\)/g)) {
       assert.ok(existsSync(resolve(dirname(file), target)), `${file} -> ${target}`);
     }
+  }
+});
+
+// tapjob-apply has no SKILL.md yet, so its scripts are checked by hand here.
+test('a member skill refers only to its own folder and shared', () => {
+  for (const name of readdirSync(skills).filter((n) => n.startsWith('tapjob-'))) {
+    const files = readdirSync(join(skills, name), { recursive: true }).filter((f) => /\.(mjs|js|md)$/.test(f)).map((f) => join(skills, name, f));
+    for (const file of files) {
+      const text = readFileSync(file, 'utf8');
+      const targets = file.endsWith('.md') ? text.matchAll(/\]\(([^)#:]+)(?:#[^)]*)?\)/g) : text.matchAll(/(?:from |import\()'(\.[^']+)'/g);
+      for (const [, target] of targets) {
+        const [folder] = relative(skills, resolve(dirname(file), target)).split(/[\\/]/);
+        assert.ok([name, 'shared'].includes(folder), `${relative(skills, file)} -> ${target}`);
+      }
+    }
+  }
+});
+
+test('the submission steps run with only shared beside them', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tapjob-install-'));
+  try {
+    for (const name of ['shared', 'tapjob-apply']) cpSync(join(skills, name), join(root, name), { recursive: true });
+    const run = spawnSync(process.execPath, [join(root, 'tapjob-apply', 'submit', 'scripts', 'submit.mjs')], { input: '{"step":"begin"}', encoding: 'utf8' });
+    assert.equal(run.status, 2, run.stderr);
+    assert.match(JSON.parse(run.stdout).reason, /No run has been started/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

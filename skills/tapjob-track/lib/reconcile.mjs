@@ -3,12 +3,12 @@
 // the person's own finding that it did not go through.
 import { checkTransition, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
 import { external } from '../../shared/lib/render.mjs';
-import { digestOf } from '../../shared/lib/digest.mjs';
+import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { isTime } from '../../shared/lib/values.mjs';
-import { openRun, beat, refuse } from './context.mjs';
-import { DAMAGED, closeClaim, scanProof } from './proof.mjs';
+import { openRun, beat, refuse } from '../../shared/lib/context.mjs';
+import { closeClaim, scanProof } from '../../shared/lib/proof.mjs';
+import { answered, attemptOf, conflicts, disputed, notedAt, usable } from '../../shared/lib/evidence.mjs';
 import { CHECK_AFTER_HOURS, attemptedAt, dueForCheck, matchMessage, validMessage } from './receipts.mjs';
-import { uuidFrom } from './ids.mjs';
 import { trackScreen } from './screen.mjs';
 
 const HOUR = 3600000;
@@ -28,6 +28,12 @@ function draft(row) {
     entry.row.evidence = [...entry.row.evidence, ...fresh];
     return true;
   };
+  // Evidence that does not change the state.
+  entry.note = (evidence) => {
+    entry.added.push(evidence);
+    entry.row.evidence = [...entry.row.evidence, evidence];
+    entry.set({ state: entry.row.state });
+  };
   entry.set = (cells) => {
     Object.assign(entry.row, cells);
     Object.assign(entry.cells, cells);
@@ -35,8 +41,29 @@ function draft(row) {
   return entry;
 }
 
-const usable = (marker) => (marker && marker !== DAMAGED ? marker : null);
-const attemptOf = (proof) => usable(proof.pending)?.attemptId ?? usable(proof.begun)?.attemptId ?? null;
+// Finishes a save that was cut short after its evidence and before its state.
+function finishSave(entry, now) {
+  const { row } = entry;
+  const last = row.evidence.at(-1);
+  if (last?.kind === 'contrary') entry.move('uncertain', { evidence: last });
+  if (last?.kind !== 'portalRecord' || row.state === 'confirmed') return;
+  const before = row.evidence.at(-2);
+  if (RESOLVED_NEGATIVE.includes(row.state)) entry.move('uncertain', { evidence: before?.kind === 'contrary' ? before : { at: now, kind: 'contrary', detail: 'The person found it on the employer’s site after all' } });
+  entry.move('confirmed', { evidence: last, nextAction: '' });
+}
+
+const DISPUTE = { kind: 'contrary', detail: 'Proof on this machine does not match the recorded result' };
+
+// Turns a row that this machine's proof disputes uncertain, and notes why once.
+function noteDispute(entry, proof, now) {
+  const { row } = entry;
+  if (!disputed(row, proof) || (row.state === 'uncertain' && notedAt(row) >= 0)) return;
+  const evidence = { at: now, ...DISPUTE };
+  if (row.state === 'uncertain') entry.note(evidence);
+  else entry.move('uncertain', { evidence });
+  entry.set({ nextAction: 'Records on this machine say something else. Look on the employer’s site.' });
+  entry.disputedNow = true;
+}
 
 // Brings one row in line with the proof on this machine. Doubt is uncertain.
 // Answers false when only a person can sort it out.
@@ -72,7 +99,7 @@ function settle(entry, proof, now) {
   const mismatch = attemptId !== null && row.attemptId !== null && attemptId !== row.attemptId;
   const sentUnproven = SENT.includes(row.state) && proof.open && (!proof.mayHaveActed || mismatch);
   if (row.state === 'confirmed') return true;
-  if ((row.state === 'aborted' && proof.mayHaveActed) || sentUnproven) return uncertain('contrary', 'Proof on this machine does not match the recorded result');
+  if (sentUnproven) return uncertain(DISPUTE.kind, DISPUTE.detail);
   return true;
 }
 
@@ -100,7 +127,7 @@ function applyMessage(entry, { kind, messageId, receivedAt, from }, now) {
 
 // finding: { applicationId, finding: "notSubmitted" | "inPortal", statement },
 // after the person looked. Answers why it was not recorded, or null.
-function applyFinding(entry, { finding, statement }, { search, answered, now }) {
+function applyFinding(entry, { finding, statement }, { search, saysSent, now }) {
   const said = oneLine(statement);
   if (!FINDINGS.includes(finding) || !said) return 'It needs the person’s own words that it did or did not go through.';
   if (!entry) return 'There is no such application.';
@@ -115,7 +142,8 @@ function applyFinding(entry, { finding, statement }, { search, answered, now }) 
   const searched = search?.complete === true && isTime(search.from) && isTime(search.through)
     && Date.parse(search.from) <= attemptedAt(row) && Date.parse(search.through) <= Date.parse(now) && Date.parse(now) - Date.parse(search.through) <= HOUR;
   if (!searched) return 'Mail has not been checked completely since the attempt.';
-  if (answered) return 'Mail from the employer says it did go through.';
+  if (saysSent) return 'Mail from the employer says it did go through.';
+  if (entry.disputedNow) return 'Records on this machine say something else. Ask the person to look once more, then record it.';
   entry.move('failed', { evidence: { at: now, kind: 'personNotSubmitted', detail: said }, nextAction: 'Known not to have gone through. It can be tried again.' });
   return null;
 }
@@ -134,7 +162,10 @@ export function reconcile(input, env) {
   const entries = new Map(store.applications.map((row) => [row.applicationId, draft(row)]));
   const stuck = proofs.filter((proof) => proof.open && !entries.has(proof.applicationId)).map((proof) => proof.applicationId);
   for (const [id, entry] of entries) {
-    if (!settle(entry, proofs.find((proof) => proof.applicationId === id) ?? null, now)) stuck.push(id);
+    const proof = proofs.find((p) => p.applicationId === id) ?? null;
+    finishSave(entry, now);
+    if (!settle(entry, proof, now)) stuck.push(id);
+    noteDispute(entry, proof, now);
   }
 
   // Replies saved by a run that stopped before it updated the application.
@@ -159,8 +190,8 @@ export function reconcile(input, env) {
   const replies = [...store.replies, ...added];
   const refused = [];
   for (const item of findings) {
-    const answered = replies.some((reply) => reply.match === 'matched' && reply.kind !== 'bounce' && reply.applicationId === item?.applicationId);
-    const reason = applyFinding(entries.get(item?.applicationId), item ?? {}, { search, answered, now });
+    const saysSent = answered(replies, item?.applicationId);
+    const reason = applyFinding(entries.get(item?.applicationId), item ?? {}, { search, saysSent, now });
     if (reason) refused.push({ applicationId: item?.applicationId, reason });
   }
 
@@ -179,19 +210,29 @@ export function reconcile(input, env) {
 }
 
 // After saving: reads the Sheet back, closes the claims it settles and reports.
+// A claim whose proof disputes the Sheet stays open, so nothing else is sent.
 export function reconciled(input, env) {
   const context = openRun(input, env);
   if (!context.ok) return context;
   const { store, root, now } = context;
   const stuck = [];
   const settled = [];
+  const disputes = [];
+  const unsaved = () => refuse('The Sheet does not show the results yet. Save them, then read it again.');
   for (const proof of scanProof(root).filter((p) => p.open)) {
     const row = store.applications.find((a) => a.applicationId === proof.applicationId);
     if (!row || (row.state === 'skipped' && proof.mayHaveActed)) stuck.push(proof.applicationId);
-    else if (row.state === 'submitting' || (NEVER_DISPATCHED.includes(row.state) && (row.state !== 'aborted' || proof.mayHaveActed))) return refuse('The Sheet does not show the results yet. Save them, then read it again.');
-    else settled.push([proof.applicationId, row.state]);
+    else if (row.state === 'submitting' || (NEVER_DISPATCHED.includes(row.state) && row.state !== 'aborted')) return unsaved();
+    else if (disputed(row, proof)) {
+      if (row.state !== 'uncertain') return unsaved();
+      disputes.push(row);
+    } else settled.push([proof.applicationId, row.state]);
   }
-  if (store.applications.some((row) => row.state === 'submitting')) return refuse('The Sheet does not show the results yet. Save them, then read it again.');
+  if (store.applications.some((row) => row.state === 'submitting')) return unsaved();
   for (const [id, state] of settled) closeClaim(root, id, { state, at: now });
-  return { ok: true, needsPerson: stuck, screen: trackScreen(context, { search: input.search, stuck: stuck.length }) };
+  const first = [
+    ...conflicts(store.applications).map((jobId) => ({ jobId, why: 'Two attempts may both have gone out' })),
+    ...disputes.map(({ jobId }) => ({ jobId, why: 'The record on this machine says something else' })),
+  ];
+  return { ok: true, needsPerson: [...stuck, ...disputes.map((row) => row.applicationId)], screen: trackScreen(context, { search: input.search, stuck: stuck.length, first }) };
 }
