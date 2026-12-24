@@ -80,7 +80,7 @@ export function records() {
       applicationRecord('A', 'confirmed', { evidence: [{ at: then, kind: 'receipt', detail: 'synthetic receipt' }] }),
       applicationRecord('B', 'emailed', { channel: 'email', destination: 'hiring@employer-b.example.test', mailDay: '2026-12-22', evidence: [{ at: then, kind: 'sentMessage', detail: 'synthetic' }] }),
       applicationRecord('C', 'parked', { blockers: ['question'], answerIds: [ids.answerStart], nextAction: 'Answer the start date' }),
-      applicationRecord('D', 'parked', { blockers: ['signIn'], nextAction: 'Sign in' }),
+      applicationRecord('D', 'parked', { blockers: ['signIn'], nextAction: 'Open the employer portal' }),
       applicationRecord('E', 'uncertain'),
       applicationRecord('F', 'queued'),
       applicationRecord('H', 'prepared', { answerIds: [ids.answerLink] }),

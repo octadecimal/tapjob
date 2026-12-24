@@ -24,8 +24,8 @@ function clock(now, timeZone) {
   return `${format.format(new Date(now))}${timeZone ? '' : ' UTC'}`;
 }
 
-function blocked(now, reason, actions) {
-  return { blocked: true, text: renderScreen({ skill: 'Status', time: clock(now), items: ['! Status is not available', reason, 'Nothing was counted or changed'], actions }) };
+function blocked(now, reason, actions, timeZone) {
+  return { blocked: true, text: renderScreen({ skill: 'Status', time: clock(now, timeZone), items: ['! Status is not available', reason, 'Nothing was counted or changed'], actions }) };
 }
 
 function setupScreen(now) {
@@ -101,7 +101,7 @@ function screen(store, input, now) {
   if (!profile.setupComplete) items.push('! Setup is not finished');
   if (lock.state === 'active') items.push(`Run in progress · last activity ${lock.minutes} ${plural(lock.minutes, 'minute')} ago`);
   if (lock.state === 'stale') items.push(`Run lock · no activity for ${lock.minutes} minutes · someone needs to check that run has stopped`);
-  if (!writer.ok) items.push(`This machine can only read · ${writer.reason}`);
+  if (!writer.ok) items.push(`This machine can only read · ${writer.reason.replace(/\.$/, '')}`);
   if (!needsView) {
     for (const { symbol, label } of LABELS) if (count(label)) items.push(`${symbol} ${label} · ${count(label)}`);
     const flagged = entries.filter((e) => e.label !== 'Needs you' && e.row?.blockers.length).length;
@@ -154,17 +154,19 @@ export function statusScreen(input) {
   const now = input?.now ?? new Date().toISOString();
   if (!input?.tabs) return blocked(now, 'The Sheet records could not be read', FAILURES.INCOMPLETE_READ);
   if (!input.binding) return blocked(now, 'Tapjob is not set up on this machine, so no Sheet is bound', ['Say “set up Tapjob” to bind your Sheet.', `${AGAIN} after that.`]);
+  let timeZone;
   try {
     const { profile } = loadStore(input, { tabs: ['Profile'] });
+    ({ timeZone } = profile);
     if (profile.mailbox) {
       const account = checkAccount(profile.mailbox, input.accounts ?? []);
-      if (!account.ok) return blocked(now, account.reason, ['Connect the Gmail and Drive account used for setup.', `${AGAIN} after that.`]);
+      if (!account.ok) return blocked(now, account.reason, ['Connect the Gmail and Drive account used for setup.', `${AGAIN} after that.`], timeZone);
       const sheet = checkSheet(input.binding, input.file, profile.mailbox);
-      if (!sheet.ok) return blocked(now, sheet.reason, FIX_SHEET);
+      if (!sheet.ok) return blocked(now, sheet.reason, FIX_SHEET, timeZone);
     } else if (!profile.setupComplete) {
       return setupScreen(now);
     }
-    if (profile.profileId && input.binding.profileId !== profile.profileId) return blocked(now, 'This machine is bound to another profile', FIX_SHEET);
+    if (profile.profileId && input.binding.profileId !== profile.profileId) return blocked(now, 'This machine is bound to another profile', FIX_SHEET, timeZone);
     let store;
     try {
       store = loadStore(input, { tabs: ['Profile', 'Answers', 'Jobs', 'Applications'] });
@@ -175,7 +177,7 @@ export function statusScreen(input) {
     return screen(store, input, now);
   } catch (error) {
     if (!(error instanceof TapjobError)) throw error;
-    return blocked(now, error.message.replace(/\.$/, ''), FAILURES[error.code] ?? FIX_SHEET);
+    return blocked(now, error.message.replace(/\.$/, ''), FAILURES[error.code] ?? FIX_SHEET, timeZone);
   }
 }
 

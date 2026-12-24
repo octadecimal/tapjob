@@ -73,7 +73,7 @@ test('shows disjoint counts, grouped needs and next actions without writing or r
 test('“show what needs me” lists each job with its blocker and next step', async () => {
   const { data } = await input();
   const { text } = statusScreen({ ...data, view: 'needs' });
-  assert.match(text, /\| Job \| What is needed \|\n\| --- \| --- \|\n\| Employer C · Example Role \| Question · Answer the start date \|\n\| Employer D · Example Role \| Sign in · Sign in \|/);
+  assert.match(text, /\| Job \| What is needed \|\n\| --- \| --- \|\n\| Employer C · Example Role \| Question · Answer the start date \|\n\| Employer D · Example Role \| Sign in · Open the employer portal \|/);
   assert.doesNotMatch(text, /Confirmed/);
   assertLayout(text);
 });
@@ -122,7 +122,7 @@ test('another machine, a transferred writer and a stale returning device only re
   for (const over of [{ deviceId: ids.otherDevice }, { writerEpoch: 0 }, { active: false }]) {
     const { services, data } = await input(undefined, {}, { binding: { ...binding, ...over } });
     const { text } = statusScreen(data);
-    assert.match(text, /- This machine can only read · /);
+    assert.match(text, /- This machine can only read · .*[^.]\n/);
     assert.doesNotMatch(text, /apply to all|finish the rest/);
     assert.deepEqual(services.log.writes, []);
     assertLayout(text);
@@ -159,6 +159,7 @@ test('failures count nothing and say what to do', async () => {
   for (const [reason, result] of cases) {
     assert.equal(result.blocked, true, `${reason}`);
     assert.match(result.text, reason);
+    if (`${reason}`.includes('not the one')) assert.match(result.text, /Status · 14:30/);
     assert.doesNotMatch(result.text, /Confirmed|Needs you · \d/);
     assertLayout(result.text);
   }
