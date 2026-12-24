@@ -32,7 +32,7 @@ test('each positive state needs its own evidence and channel', () => {
 test('negative outcomes need their evidence and nothing is requeued', () => {
   const claimed = applicationRecord('A', 'submitting');
   const unsure = applicationRecord('A', 'uncertain');
-  assert.equal(checkTransition(claimed, 'aborted', { evidence: proof('preDispatchAbort') }).ok, true);
+  assert.equal(checkTransition(claimed, 'aborted', { runId: ids.run, evidence: proof('preDispatchAbort') }).ok, true);
   assert.equal(checkTransition(claimed, 'rejected', { evidence: proof('validationRejection') }).ok, true);
   assert.equal(checkTransition(unsure, 'failed', { evidence: proof('personNotSubmitted') }).ok, true);
   assert.equal(checkTransition(unsure, 'failed', { evidence: proof('noReceipt') }).ok, false);

@@ -8,7 +8,8 @@ the writer, and everything else only reads.
 Also after every wait:
 
 1. The local binding and the Sheet agree on `writerDevice` and `writerEpoch`
-   (`checkWriter`), and the account and Sheet checks pass.
+   (`checkWriter`), and the account and Sheet checks pass. A missing identifier
+   never matches.
 2. This run holds the local lock and the Sheet lock.
 
 To start a run: `acquireLocalLock`, then `claimLock`, write `lock`, read it

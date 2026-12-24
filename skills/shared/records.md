@@ -32,7 +32,9 @@ Outreach and Certifications stay empty for now.
   Use confidence `ambiguous` to hold a match for the person. An unknown date is
   `""`.
 - `evidence` entries are `{at, kind, detail}`. A retry adds
-  `{kind: "retryOf", applicationId}`.
+  `{kind: "retryOf", applicationId}`, at most one, never looping.
+- The first row of each job in a batch records what the person approved:
+  `{at, kind: "approved", detail, title, url}`, the job's title and URL then.
 
 ## Profile values
 
@@ -51,7 +53,7 @@ Keys are unique. A blank value means not set.
 | `search` | JSON object; `employerExceptions` lists employerKeys |
 | `permission/<kind>` | `{enabled, scope: {jurisdictions, recipients}, date, expiresAt?}`; each scope is `"any"` or a list |
 | `lock` | `{device, run, epoch, start, heartbeat}` |
-| `coverage/<runId>/<source>/<pass>` | `{scope, query, date, cursor, yield, gaps, complete}` |
+| `coverage/<runId>/<source>/<pass>`; source and pass use letters, digits, space, `.`, `_`, `-` | `{scope, query, date, cursor, yield, gaps, complete}` |
 | `historyCoverage` | `{confirmed, confirmedNoPriorHistory, sources, from, to, gaps}` |
 | `batch/<batchId>` | `{listId, mode: "away"\|"here", approvedAt, scope, count, ready, cancelledAt?}` |
 | `run/<runId>` | `{startedAt, blockedSites}` |
@@ -59,6 +61,9 @@ Keys are unique. A blank value means not set.
 `count` is the number of approved jobs. Each has one initial Applications row
 with that `batchId`; retries do not count. Set `ready` only after reading those
 rows back. Never add jobs to an approved batch.
+
+History is covered only when `confirmed` is true and `gaps` is an empty list.
+Until then counts are provisional and nothing is submitted.
 
 Permission kinds are `standardConsent`, `emailVerification`,
 `emailApplication` and `coverLetter`. A missing, disabled, expired or

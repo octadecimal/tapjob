@@ -34,7 +34,8 @@ const scalars = {
 
 const families = [
   [new RegExp(`^permission/(${PERMISSION_KINDS.join('|')})$`), permission],
-  [/^coverage\/[^/]+\/[^/]+\/[^/]+$/, object()],
+  // coverage/<runId>/<source>/<pass>, in plain characters only.
+  [/^coverage\/[0-9a-f-]{36}\/[A-Za-z0-9 ._-]{1,80}\/[A-Za-z0-9._-]{1,40}$/i, object()],
   [/^batch\/[0-9a-f-]{36}$/i, object((v) => isUuid(v.listId) && ['away', 'here'].includes(v.mode)
     && isTime(v.approvedAt) && Number.isInteger(v.count) && typeof v.ready === 'boolean'
     && (v.cancelledAt === undefined || isTime(v.cancelledAt)))],

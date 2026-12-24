@@ -42,6 +42,14 @@ export function loadStore(snapshot, { tabs = TAB_NAMES } = {}) {
       if (!previous || previous.jobId !== application.jobId) dangling('an earlier attempt');
     }
   }
+  for (const application of store.applications) {
+    if (application.evidence.filter((e) => e.kind === 'retryOf').length > 1) throw new TapjobError('REFERENCE', 'An attempt follows more than one earlier attempt.');
+    const seen = new Set();
+    for (let row = application; row; row = applications.get(retryOf(row))) {
+      if (seen.has(row.applicationId)) throw new TapjobError('REFERENCE', 'A retry chain loops back on itself.');
+      seen.add(row.applicationId);
+    }
+  }
   for (const reply of store.replies) if (reply.applicationId && !applications.has(reply.applicationId)) dangling('an application');
   return store;
 }

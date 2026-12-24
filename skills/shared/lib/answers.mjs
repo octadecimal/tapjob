@@ -7,13 +7,17 @@ export const DECLINE = '(decline to answer)';
 const normal = (s) => s.trim().replace(/\s+/g, ' ').toLowerCase();
 const choiceSet = (list) => [...new Set(list.map(normal))].sort().join('\u0000');
 
-function fits({ scope, choices }, need) {
-  const reaches = scope.recipient === 'any' || (Array.isArray(scope.recipient) && scope.recipient.includes(need.employerKey));
-  const reusable = scope.reuse === 'reusable' || (scope.reuse === 'application' && scope.applicationId === need.applicationId);
-  return scope.field === need.field
-    && (scope.jurisdiction === 'any' || scope.jurisdiction === need.jurisdiction)
-    && reaches && reusable && choiceSet(choices) === choiceSet(need.choices ?? []);
+// Whether an answer's country, recipient and reuse limits cover this use.
+export function scopeApplies(scope, { jurisdiction, employerKey, applicationId }) {
+  const reaches = scope.recipient === 'any' || (Array.isArray(scope.recipient) && scope.recipient.includes(employerKey));
+  const reusable = scope.reuse === 'reusable'
+    || (scope.reuse === 'application' && Boolean(scope.applicationId) && scope.applicationId === applicationId);
+  const country = scope.jurisdiction === 'any' || (Boolean(scope.jurisdiction) && scope.jurisdiction === jurisdiction);
+  return country && reaches && reusable;
 }
+
+const fits = ({ scope, choices }, need) => scope.field === need.field && scopeApplies(scope, need)
+  && choiceSet(choices) === choiceSet(need.choices ?? []);
 
 // need: { field, choices, jurisdiction, employerKey, applicationId }
 export function matchAnswer(answers, need) {
@@ -36,7 +40,7 @@ export function checkPermission(profile, kind, { now, jurisdiction, recipient })
   const deny = (reason) => ({ allowed: false, reason });
   if (!grant) return deny('not given');
   if (!grant.enabled) return deny('turned off');
-  if (grant.expiresAt && Date.parse(grant.expiresAt) <= Date.parse(now)) return deny('expired');
+  if (grant.expiresAt && !(Date.parse(now) < Date.parse(grant.expiresAt))) return deny('expired');
   const covers = (limit, value) => limit === 'any' || limit.includes(value);
   if (!covers(grant.scope.jurisdictions, jurisdiction)) return deny('not given for this country');
   if (!covers(grant.scope.recipients, recipient)) return deny('not given for this recipient');

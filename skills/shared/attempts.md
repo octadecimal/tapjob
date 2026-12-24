@@ -26,7 +26,9 @@ A restart never repeats an attempt silently.
 
 ## States and evidence
 
-`checkTransition` enforces this table.
+`checkTransition` enforces this table. Every new evidence entry has a `kind`, a
+time `at` and a `detail`. `queued` and `prepared` need every blocker cleared.
+Only the run that claimed an attempt can abort it, so pass its `runId`.
 
 | State | Shown as | Evidence needed |
 | --- | --- | --- |
@@ -44,7 +46,8 @@ A restart never repeats an attempt silently.
 | `rejected` | Needs you | `validationRejection`: tied to this attempt, ruling out acceptance. Not a generic error or an employer's no |
 | `failed` | Needs you | `personNotSubmitted`: the person checked and says it did not go through |
 
-A job counts once, under its latest valid attempt. Blockers are `question`,
+A job counts once, under its latest valid attempt. Two sent or unresolved
+attempts for one job are flagged, and nothing is applied until checked. Blockers are `question`,
 `signIn`, `registration`, `captcha`, `terms`, `history`, `consent`,
 `siteBlock`, `mailLimit` and `capability`; release a job only when all clear.
 
@@ -60,7 +63,10 @@ against that day even if it failed. Never retry on a timer.
 
 Never apply twice to one posting (`priorAttempt`). By default one role per
 employer is reserved while an application is selected, waiting, open or sent,
-until a recorded rejection, withdrawal or closure (`employerReservation`). Ask
+until a recorded rejection, withdrawal or closure (`employerReservation`). An
+ended history entry releases only entries dated no later than it; an ambiguous
+or unreadable one keeps the employer reserved. Removal or a cancelled batch
+releases only what was never dispatched. Ask
 once about undated history or open entries over 90 days old. Age never clears
 uncertainty. An employer exception or `onePerEmployer: false` never overrides
 the same posting or an unresolved attempt. A closed posting does not close an
@@ -71,5 +77,6 @@ application.
 Preparing hands submitting a `prepared` row and a manifest of IDs, account,
 destination, channel, field and attachment digests, answers and permission
 versions. See `fixtures/manifest.valid.json`. A permission `version` is what
-`checkPermission` returns. `validateManifest` rejects missing fields, blockers
-and changed inputs; then prepare again. It does not check the writer or lock.
+`checkPermission` returns. `validateManifest` rejects missing fields, blockers,
+uncovered history, an answer whose scope no longer applies, a title or URL that
+differs from the approval, and other changed inputs; then prepare again. It does not check the writer or lock.

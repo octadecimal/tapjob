@@ -1,8 +1,12 @@
 // Attempt states, the evidence each one needs and how a job is shown.
+import { isTime } from './values.mjs';
+
 export const SENT = ['emailed', 'delivered', 'submitted', 'confirmed'];
 export const UNRESOLVED = ['submitting', 'uncertain'];
 export const DISPATCHED = [...UNRESOLVED, ...SENT];
 export const RESOLVED_NEGATIVE = ['aborted', 'rejected', 'failed'];
+// Nothing was ever dispatched, so removal or cancellation ends these.
+export const NEVER_DISPATCHED = ['queued', 'prepared', 'parked', 'aborted'];
 
 const NEXT = {
   queued: ['prepared', 'parked', 'skipped'],
@@ -34,6 +38,9 @@ export function checkTransition(row, to, changes = {}) {
   if (!NEXT[row.state]?.includes(to)) return no(`${row.state} cannot become ${to}.`);
   const next = { ...row, ...changes };
   const added = changes.evidence ?? [];
+  if (added.some((e) => !e.kind || !isTime(e.at) || typeof e.detail !== 'string' || !e.detail.trim())) return no('Evidence needs a kind, a time and a detail.');
+  if (to === 'aborted' && (!row.runId || changes.runId !== row.runId)) return no('Only the run that claimed the attempt can abort it.');
+  if ((to === 'queued' || to === 'prepared') && next.blockers.length) return no(`${to} needs every blocker cleared.`);
   const contrary = to === 'uncertain' && row.state !== 'submitting' && row.state !== 'prepared';
   const needed = contrary ? ['contrary'] : EVIDENCE[to];
   if (needed && !added.some((e) => needed.includes(e.kind))) return no(`${to} needs ${needed.join(' or ')} evidence.`);
@@ -55,7 +62,8 @@ const latest = (rows) => rows.reduce((a, b) => (Date.parse(b.updatedAt) >= Date.
 export function currentAttempt(rows) {
   if (!rows.length) return { row: null, conflict: false };
   const superseded = new Set(rows.flatMap((r) => r.evidence.filter((e) => e.kind === 'retryOf').map((e) => e.applicationId)));
-  const live = rows.filter((r) => !(superseded.has(r.applicationId) && RESOLVED_NEGATIVE.includes(r.state)));
+  const kept = rows.filter((r) => !(superseded.has(r.applicationId) && RESOLVED_NEGATIVE.includes(r.state)));
+  const live = kept.length ? kept : rows;
   const dispatched = live.filter((r) => DISPATCHED.includes(r.state));
   if (!dispatched.length) return { row: latest(live), conflict: false };
   const unresolved = dispatched.filter((r) => UNRESOLVED.includes(r.state));
@@ -77,6 +85,6 @@ const SHOWN = {
 export function displayState(row, job) {
   let label = SHOWN[row.state];
   const removed = job.dismissed === true || job.selected === false;
-  if (removed && ['queued', 'prepared', 'parked', 'aborted'].includes(row.state)) label = 'Skipped';
+  if (removed && NEVER_DISPATCHED.includes(row.state)) label = 'Skipped';
   return LABELS.find((l) => l.label === label);
 }

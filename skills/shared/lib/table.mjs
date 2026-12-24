@@ -44,6 +44,8 @@ export function assemblePages(tab, pages) {
   pages.forEach((page, i) => {
     if (page.startRow !== next || page.more !== (i < pages.length - 1)) throw incomplete();
     const size = page.count ?? page.values.length;
+    // Rows beyond the count would be dropped unseen.
+    if (!Number.isInteger(size) || page.values.length > size) throw incomplete();
     for (let r = 0; r < size; r += 1) values.push(page.values[r] ?? []);
     next += size;
   });

@@ -2,8 +2,8 @@
 // it. It holds digests and IDs, never values, credentials or codes.
 import { isUuid, isTime, isObject } from './values.mjs';
 import { retryOf } from './store.mjs';
-import { priorAttempt, employerReservation } from './history.mjs';
-import { checkPermission } from './answers.mjs';
+import { priorAttempt, employerReservation, historyCovered } from './history.mjs';
+import { checkPermission, scopeApplies } from './answers.mjs';
 import { sha256 } from './digest.mjs';
 
 export const MANIFEST_VERSION = 1;
@@ -20,7 +20,7 @@ const listOf = (required, optional) => (v) => Array.isArray(v) && v.every((item)
 const SHAPE = {
   manifestVersion: (v) => v === MANIFEST_VERSION, profileId: isUuid, batchId: isUuid, jobId: isUuid, applicationId: isUuid,
   preparedAt: isTime, account: text, jurisdiction: (v) => typeof v === 'string', channel: (v) => v === 'web' || v === 'email',
-  destination: text, postingUrl: text,
+  destination: text, postingUrl: text, postingTitle: (v) => typeof v === 'string',
   fields: listOf({ name: text, digest: hash }, { answerId: isUuid }),
   answers: listOf({ answerId: isUuid, digest: hash }),
   attachments: listOf({ kind: (v) => v === 'resume' || v === 'letter', path: text, digest: hash }),
@@ -57,13 +57,20 @@ export function validateManifest(manifest, { store, now, fileDigests }) {
     fail('BATCH', 'The approved batch does not cover this application.');
   }
   if (!job.selected || job.dismissed) fail('SELECTION', 'The job is no longer selected.');
-  if (job.verification !== 'verified' || manifest.postingUrl !== job.url) fail('POSTING', 'The approved posting has changed or is not verified.');
+  // The approval is recorded on the first attempt of a retry chain.
+  let first = row;
+  while (retryOf(first)) first = store.applications.find((a) => a.applicationId === retryOf(first));
+  const approved = first.evidence.find((e) => e.kind === 'approved');
+  const sameRole = approved?.url === job.url && approved?.title === job.title && manifest.postingTitle === job.title;
+  if (job.verification !== 'verified' || manifest.postingUrl !== job.url || !sameRole) fail('POSTING', 'The approved posting has changed or is not verified.');
   if (manifest.channel !== row.channel || manifest.destination !== row.destination) fail('DESTINATION', 'The destination has changed.');
 
   const answers = new Map(manifest.answers.map((a) => [a.answerId, a.digest]));
   const current = (id) => store.answers.find((a) => a.answerId === id)?.value;
+  const use = { jurisdiction: manifest.jurisdiction, employerKey: job.employerKey, applicationId: row.applicationId };
+  const outOfScope = row.answerIds.some((id) => !scopeApplies(store.answers.find((a) => a.answerId === id).scope, use));
   const sameSet = answers.size === new Set(row.answerIds).size && row.answerIds.every((id) => answers.has(id));
-  if (!sameSet || [...answers].some(([id, digest]) => !current(id) || sha256(current(id)) !== digest)
+  if (!sameSet || outOfScope || [...answers].some(([id, digest]) => !current(id) || sha256(current(id)) !== digest)
     || manifest.fields.some((f) => f.answerId && !answers.has(f.answerId))) {
     fail('ANSWERS', 'The answers have changed.');
   }
@@ -80,7 +87,7 @@ export function validateManifest(manifest, { store, now, fileDigests }) {
   if (stale || needed.some((kind) => !listed.has(kind))) fail('PERMISSION', 'A permission is missing or has changed.');
 
   const ignore = [row.applicationId];
-  if (priorAttempt(store, job, { ignore }) || employerReservation(store, job, { now, ignore }).reserved) {
+  if (!historyCovered(profile) || priorAttempt(store, job, { ignore }) || employerReservation(store, job, { now, ignore }).reserved) {
     fail('HISTORY', 'Prior history or another application rules this one out.');
   }
   return result();

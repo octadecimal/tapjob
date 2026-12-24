@@ -1,3 +1,5 @@
+import { isUuid } from './values.mjs';
+
 // One designated writer. These functions decide; the caller writes the result
 // to the Sheet, then reads it back before relying on it.
 export const STALE_AFTER_MINUTES = 15;
@@ -8,6 +10,9 @@ const no = (reason) => ({ ok: false, reason });
 export function checkWriter(binding, profile) {
   if (!binding) return no('This machine is not set up as the writer.');
   if (binding.active !== true) return no('This machine has been turned off as a writer.');
+  const known = [binding.profileId, binding.deviceId, profile.profileId, profile.writerDevice].every(isUuid)
+    && Number.isInteger(binding.writerEpoch) && Number.isInteger(profile.writerEpoch);
+  if (!known) return no('The writer identity is incomplete.');
   if (binding.profileId !== profile.profileId) return no('This machine is bound to another profile.');
   if (binding.deviceId !== profile.writerDevice) return no('Another machine is the writer.');
   if (binding.writerEpoch !== profile.writerEpoch) return no('The writer has changed since this machine was bound.');
@@ -42,13 +47,14 @@ export function releaseLock(profile, owner) {
   return holdsLock(profile, owner) ? { ok: true, value: '' } : no('This run does not hold the lock.');
 }
 
+const newDevice = (profile, id) => isUuid(id) && isUuid(profile.writerDevice) && id !== profile.writerDevice;
 const moved = (profile, newDeviceId) => ({ writerDevice: newDeviceId, writerEpoch: profile.writerEpoch + 1 });
 
 export function planTransfer({ profile, applications, oldBinding, newDeviceId }) {
   if (profile.lock) return no('A run holds the lock. Transfer only when idle.');
   if (applications.some((a) => a.state === 'submitting')) return no('An attempt is still open. Reconcile it first.');
   if (oldBinding?.active !== false || oldBinding.deviceId !== profile.writerDevice) return no('Stop and turn off the old writer first.');
-  if (newDeviceId === profile.writerDevice) return no('The new machine needs its own device ID.');
+  if (!newDevice(profile, newDeviceId)) return no('The new machine needs its own device ID.');
   return { ok: true, changes: moved(profile, newDeviceId) };
 }
 
@@ -57,7 +63,7 @@ export function planTransfer({ profile, applications, oldBinding, newDeviceId })
 export function planLostWriterRecovery({ profile, applications, newDeviceId, verified }) {
   const missing = LOST_WRITER_CHECKS.filter((check) => verified?.[check] !== true);
   if (missing.length) return no(`Stay read-only. Not established: ${missing.join(', ')}.`);
-  if (newDeviceId === profile.writerDevice) return no('The new machine needs its own device ID.');
+  if (!newDevice(profile, newDeviceId)) return no('The new machine needs its own device ID.');
   return {
     ok: true,
     changes: { ...moved(profile, newDeviceId), lock: '' },
@@ -67,16 +73,23 @@ export function planLostWriterRecovery({ profile, applications, newDeviceId, ver
 
 // accounts: the addresses the connected app reports, from account metadata.
 export function checkAccount(mailbox, accounts) {
-  const matches = accounts.filter((a) => a === mailbox).length;
-  if (matches === 1 && mailbox) return { ok: true };
-  return no(matches ? 'More than one connected account matches.' : 'The connected account is not the one set up for Tapjob.');
+  if (accounts.length > 1) return no('More than one account is connected. Confirm which one Tapjob should use.');
+  if (mailbox && accounts[0] === mailbox) return { ok: true };
+  return no('The connected account is not the one set up for Tapjob.');
 }
 
 // file: { id, owner, sharedWith, trashed } from file metadata.
-export function checkSheet(binding, file, mailbox) {
-  if (file?.id !== binding.sheetId) return no('This is not the bound Sheet.');
+// The checks that need no mailbox, for a setup that has not recorded one yet.
+export function checkSheetFile(binding, file) {
+  if (typeof binding.sheetId !== 'string' || !binding.sheetId || file?.id !== binding.sheetId) return no('This is not the bound Sheet.');
   if (file.trashed !== false) return no('The Sheet is in the trash or its status is unknown.');
-  if (file.owner !== mailbox) return no('The Sheet is owned by another account.');
   if (!Array.isArray(file.sharedWith) || file.sharedWith.length) return no('The Sheet is shared, or its sharing could not be checked.');
+  return { ok: true };
+}
+
+export function checkSheet(binding, file, mailbox) {
+  const found = checkSheetFile(binding, file);
+  if (!found.ok) return found;
+  if (!mailbox || file.owner !== mailbox) return no('The Sheet is owned by another account.');
   return { ok: true };
 }

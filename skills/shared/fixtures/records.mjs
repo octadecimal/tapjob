@@ -57,6 +57,7 @@ export function jobRecord(letter, over = {}) {
 }
 
 export function applicationRecord(letter, state, over = {}) {
+  const approval = { at: then, kind: 'approved', detail: 'synthetic batch approval', title: 'Example Role', url: `https://jobs.example.test/${letter}` };
   const attempted = ['submitting', 'uncertain', 'emailed', 'delivered', 'submitted', 'confirmed'].includes(state);
   return {
     applicationId: ids.app[letter], jobId: ids.job[letter], batchId: ids.batch,
@@ -64,7 +65,8 @@ export function applicationRecord(letter, state, over = {}) {
     channel: 'web', destination: `https://jobs.example.test/${letter}`, state, blockers: [], answerIds: [],
     nextAction: '', referencesUsed: [], proofDevice: attempted ? ids.device : null,
     proofPath: attempted ? `proof/${ids.app[letter]}/` : '', letterPath: '',
-    attemptedAt: attempted ? then : null, mailDay: null, evidence: [], replyState: '', updatedAt: then, ...over,
+    attemptedAt: attempted ? then : null, mailDay: null, replyState: '', updatedAt: then, ...over,
+    evidence: [approval, ...(over.evidence ?? [])],
   };
 }
 

@@ -159,5 +159,12 @@
       ]
     },
     "code": "PERMISSION"
+  },
+  {
+    "name": "a changed role",
+    "set": {
+      "postingTitle": "Another Role"
+    },
+    "code": "POSTING"
   }
 ]

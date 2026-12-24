@@ -306,6 +306,9 @@ Rules:
   switch them together. The scripts need Node.js 24.
 - Check state changes with `checkTransition`, and prior applications with
   `priorAttempt` and `employerReservation`.
+- Record `approved` evidence, with the job's title and URL, on each batch row,
+  and record history coverage with its gaps. Without both, nothing is submitted.
+- Treat more than one connected account or any missing identifier as a refusal.
 - Run `checkWriter` and hold both the local and the Sheet lock before any write
   or external action.
 - Build every screen with `renderScreen`, and pass outside text through

@@ -1,5 +1,6 @@
 // Turns a snapshot of the Sheet into the status screen. It reads standard input
-// or one file and prints Markdown. It writes nothing and opens no connection.
+// and prints Markdown. It opens no file of records, writes nothing and opens no
+// connection.
 //
 // Input: { view?: "summary" | "needs", now?, binding, accounts: [address],
 //          file: { id, owner, sharedWith, trashed }, tabs: { <Tab>: ... } }
@@ -7,8 +8,9 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
-import { LABELS, currentAttempt, displayState } from '../../shared/lib/states.mjs';
-import { checkWriter, checkAccount, checkSheet, describeLock } from '../../shared/lib/writer.mjs';
+import { LABELS, NEVER_DISPATCHED, currentAttempt, displayState } from '../../shared/lib/states.mjs';
+import { historyCovered } from '../../shared/lib/history.mjs';
+import { checkWriter, checkAccount, checkSheet, checkSheetFile, describeLock } from '../../shared/lib/writer.mjs';
 import { renderScreen, external } from '../../shared/lib/render.mjs';
 
 const BLOCKER_NAMES = {
@@ -47,7 +49,7 @@ function collect(store) {
     const { row, conflict } = currentAttempt(rows);
     let label = row && displayState(row, job).label;
     // A cancelled batch ends the authority for whatever was never attempted.
-    const open = row && ['queued', 'prepared', 'parked'].includes(row.state);
+    const open = row && NEVER_DISPATCHED.includes(row.state);
     if (open && store.profile[`batch/${row.batchId}`].cancelledAt) label = 'Skipped';
     if (!row && job.listId) {
       if (job.dismissed) label = job.number === null ? undefined : 'Skipped';
@@ -95,6 +97,8 @@ function screen(store, input, now) {
   const needing = entries.filter((e) => e.label === 'Needs you');
   const unsure = entries.filter((e) => e.label === 'Uncertain');
   const ready = count('Queued') + count('Prepared');
+  const twice = entries.filter((e) => e.conflict);
+  const covered = historyCovered(profile);
   const lock = describeLock(profile.lock, { now });
   const writer = profile.writerDevice ? checkWriter(input.binding, profile) : { ok: true };
   const running = (row) => lock.state === 'active' && row.state === 'submitting' && row.runId === profile.lock.run;
@@ -105,6 +109,7 @@ function screen(store, input, now) {
   if (lock.state === 'active') items.push(`Run in progress · last activity ${lock.minutes} ${plural(lock.minutes, 'minute')} ago`);
   if (lock.state === 'stale') items.push(`Run lock · no activity for ${lock.minutes} minutes · someone needs to check that run has stopped`);
   if (!writer.ok) items.push(`This machine can only read · ${writer.reason.replace(/\.$/, '')}`);
+  if (twice.length) items.push(`More than one attempt on record · ${twice.length} ${plural(twice.length, 'job')} · check before anything else`);
   if (!needsView) {
     for (const { symbol, label } of LABELS) if (count(label)) items.push(`${symbol} ${label} · ${count(label)}`);
     const flagged = entries.filter((e) => e.label !== 'Needs you' && e.row?.blockers.length).length;
@@ -112,13 +117,17 @@ function screen(store, input, now) {
     if (aside) items.push(`Saved, not queued · ${aside}`);
   }
   if (!store.jobs.length) items.push('No jobs saved yet');
-  else if (profile.historyCoverage?.confirmed !== true) items.push('Earlier applications not confirmed · new job counts are provisional');
+  else if (!covered) items.push('Earlier applications not confirmed · new job counts are provisional');
   const linked = new Set(needing.flatMap((e) => e.row.answerIds));
   const unlinked = store.answers.filter((a) => a.value === '' && !linked.has(a.answerId)).length;
   if (unlinked) items.push(`Other unanswered questions · ${unlinked}`);
   if (needsView && !needing.length && !unsure.length) items.push('Nothing needs you right now');
 
   const tables = [
+    {
+      headers: ['More than one attempt', 'Shown as'],
+      rows: twice.filter((e) => e.label !== 'Uncertain').map((e) => [jobName(e), e.label]),
+    },
     needsView
       ? { headers: ['Job', 'What is needed'], rows: needing.map((e) => [jobName(e), needDetail(e)]) }
       : { headers: ['What needs you', 'Jobs waiting'], rows: needsGroups(store, needing) },
@@ -130,19 +139,23 @@ function screen(store, input, now) {
   ];
 
   const actions = [];
-  const free = writer.ok && lock.state === 'free' && profile.setupComplete;
+  // able: this machine can write now. free: it may also act on applications.
+  const able = writer.ok && lock.state === 'free';
+  const free = able && profile.setupComplete && covered && !twice.length;
   const toCheck = unsure.filter((e) => !running(e.row)).length;
-  if (!profile.setupComplete) actions.push('Say “set up Tapjob” to finish setup.');
-  if (lock.state === 'stale') actions.push('Make sure the earlier run is closed, then ask for help clearing its lock.');
+  if (!profile.setupComplete && able) actions.push('Say “set up Tapjob” to finish setup.');
+  if (able && profile.setupComplete && !covered && store.jobs.length) actions.push('Say “find jobs” to confirm your earlier applications.');
+  if (twice.length) actions.push('Check your email or the employer’s site for each job with more than one attempt.');
+  if (lock.state === 'stale' && writer.ok) actions.push('Make sure the earlier run is closed, then ask for help clearing its lock.');
   if (lock.state === 'active') actions.push(`${AGAIN} when the run has finished.`);
   if (free && needing.length) actions.push('Say “finish the rest” to answer once and continue the jobs that need you.');
-  if (toCheck) actions.push(`Check your email or the employer’s site for the uncertain ${plural(toCheck, 'application')} and say what you find.`);
+  if (able && toCheck) actions.push(`Check your email or the employer’s site for the uncertain ${plural(toCheck, 'application')} and say what you find.`);
   if (!needsView && needing.length) actions.push('Say “show what needs me” to see each job that needs you.');
   if (free && ready) actions.push(`Say “apply to all” to continue with the ${ready} ${plural(ready, 'job')} not yet sent.`);
   if (!writer.ok) actions.push('Continue applications on the machine that is set up as the writer.');
-  if (profile.setupComplete && (!store.jobs.length || (!needing.length && !ready && lock.state === 'free'))) actions.push('Say “find jobs” to look for new openings.');
+  if (able && profile.setupComplete && (!store.jobs.length || (covered && !needing.length && !ready))) actions.push('Say “find jobs” to look for new openings.');
   if (needsView) actions.push('Say “what’s my status?” for the full counts.');
-  if (actions.length < 2) actions.push(`${AGAIN} at any time.`);
+  if (actions.length < 2 && lock.state !== 'active') actions.push(`${AGAIN} at any time.`);
 
   return { blocked: false, text: renderScreen({ skill: 'Status', time: clock(now, profile.timeZone), items, tables, actions: actions.slice(0, 4) }) };
 }
@@ -163,13 +176,12 @@ export function statusScreen(input) {
     ({ timeZone } = profile);
     if (profile.mailbox) {
       const account = checkAccount(profile.mailbox, input.accounts ?? []);
-      if (!account.ok) return blocked(now, account.reason, ['Connect the Gmail and Drive account used for setup.', `${AGAIN} after that.`], timeZone);
-      const sheet = checkSheet(input.binding, input.file, profile.mailbox);
-      if (!sheet.ok) return blocked(now, sheet.reason, FIX_SHEET, timeZone);
-    } else if (!profile.setupComplete) {
-      return setupScreen(now);
+      if (!account.ok) return blocked(now, account.reason, ['Connect only the Gmail and Drive account used for setup.', `${AGAIN} after that.`], timeZone);
     }
+    const sheet = profile.mailbox ? checkSheet(input.binding, input.file, profile.mailbox) : checkSheetFile(input.binding, input.file);
+    if (!sheet.ok) return blocked(now, sheet.reason, FIX_SHEET, timeZone);
     if (profile.profileId && input.binding.profileId !== profile.profileId) return blocked(now, 'This machine is bound to another profile', FIX_SHEET, timeZone);
+    if (!profile.mailbox && !profile.setupComplete) return setupScreen(now);
     let store;
     try {
       store = loadStore(input, { tabs: ['Profile', 'Answers', 'Jobs', 'Applications'] });
@@ -180,14 +192,14 @@ export function statusScreen(input) {
     return screen(store, input, now);
   } catch (error) {
     if (!(error instanceof TapjobError)) throw error;
-    return blocked(now, error.message.replace(/\.$/, ''), FAILURES[error.code] ?? FIX_SHEET, timeZone);
+    return blocked(now, external(error.message.replace(/\.$/, '')), FAILURES[error.code] ?? FIX_SHEET, timeZone);
   }
 }
 
-function main(path) {
+function main() {
   let input;
   try {
-    input = JSON.parse(readFileSync(path ?? 0, 'utf8').replace(/^\uFEFF/, ''));
+    input = JSON.parse(readFileSync(0, 'utf8').replace(/^\uFEFF/, ''));
   } catch {
     input = null;
   }
@@ -196,4 +208,4 @@ function main(path) {
   process.exitCode = result.blocked ? 2 : 0;
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv[2]);
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) main();
