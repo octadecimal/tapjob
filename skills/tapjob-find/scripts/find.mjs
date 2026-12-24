@@ -100,9 +100,15 @@ function guard(ctx, input, env, runId = input.runId) {
 // ---- Earlier applications ----
 
 const unsettled = (h) => h.confidence === 'ambiguous' || h.outcome === 'uncertain' || !HISTORY_OUTCOMES.includes(h.outcome);
-// Records whose unsettled history holds this job: the posting or its employer.
-const holders = (jobs, job) => jobs.filter((other) => other.history.some(unsettled)
-  && (other.jobId === job.jobId || other.employerKey === job.employerKey || samePosting(other, job)));
+// Records whose unsettled history holds this job. The shared rules decide
+// whether history still holds: released history holds no one. Each record is
+// asked about alone, without its ticks and applications.
+const holders = (store, jobs, job, now) => jobs.filter((other) => {
+  if (!other.history.some(unsettled)) return false;
+  const alone = { ...store, jobs: [{ ...other, selected: false }], applications: [], replies: [] };
+  if (other.jobId === job.jobId || samePosting(other, job)) return ['history', 'unresolved'].includes(priorAttempt(alone, job)?.reason);
+  return employerReservation(alone, job, { now }).reserved;
+});
 const about = (job) => ({ jobId: job.jobId, employer: job.employer, role: job.title });
 const onHold = (job) => Boolean(job.listId) && !job.dismissed && !job.selected && job.verification !== 'closed';
 
@@ -294,7 +300,7 @@ function check(ctx, input) {
   const { criteria } = need(readCriteria(profile.search));
   // Another run's lock stops the search before it starts.
   if (profile.lock && !holdsLock(profile, { deviceId: input.binding.deviceId, runId: input.runId })) need(claimLock({ binding: input.binding, profile, runId: '', now: input.now }));
-  const waiting = new Set(store.jobs.filter((j) => onHold(j) && j.reason.startsWith('Waiting on')).flatMap((j) => holders(store.jobs, j)));
+  const waiting = new Set(store.jobs.filter((j) => onHold(j) && j.reason.startsWith('Waiting on')).flatMap((j) => holders(store, store.jobs, j, input.now)));
   const open = openLists(store);
   if (open.length > 1) refuse('More than one list is waiting to be approved. Someone needs to look at the Jobs tab.');
   const latest = new Map();
@@ -380,8 +386,11 @@ function plan(ctx, input, env) {
       for (const job of settled) {
         if (found.verification === 'unverified') continue;
         if (isTime(found.lead.checkedAt)) job.checkedAt = found.lead.checkedAt;
-        // A closed posting cannot be applied to, so it loses its tick.
-        if (found.verification === 'closed') Object.assign(job, { verification: 'closed', selected: false });
+        if (found.verification !== 'closed') continue;
+        job.verification = 'closed';
+        // The tick goes only on the list still open to change. An approved
+        // batch and its applications keep theirs.
+        if (job.listId === open[0] && !applied.has(job.jobId)) job.selected = false;
       }
       mergeAliases(settled[0], found);
       known[settled.some((j) => j.dismissed) ? 'dismissed' : 'listed'] += 1;
@@ -434,7 +443,7 @@ function plan(ctx, input, env) {
   for (const { job, lead, waiting } of listable) {
     job.listId = listId;
     job.number = number += 1;
-    const past = holders(jobs, job);
+    const past = holders(store, jobs, job, now);
     for (const other of past) ask.set(other.jobId, about(other));
     if (waiting) continue;
     if (past.length) {
@@ -528,7 +537,7 @@ function trim(ctx, input, env) {
     if (job.verification === 'closed') refuse(`Number ${number} is closed. Nothing was changed.`);
     Object.assign(job, { verification: 'verified', reason: plainReason(job.reason) });
     job.selected = free(job);
-    if (!job.selected && holders(jobs, job).length) job.reason = noted(`${WAIT_HISTORY}: confirm the earlier application`, job.reason);
+    if (!job.selected && holders(store, jobs, job, now).length) job.reason = noted(`${WAIT_HISTORY}: confirm the earlier application`, job.reason);
   }
   for (const number of list(input.keep)) {
     const job = onList.get(number);
@@ -600,10 +609,10 @@ function report(ctx, input, env) {
   const closed = listed.filter((j) => j.verification === 'closed');
   const ticked = listed.filter((j) => j.selected && j.verification !== 'closed');
   const waiting = listed.filter((j) => onHold(j) && (j.reason.startsWith(WAIT_ELIGIBILITY)
-    || (j.reason.startsWith(WAIT_HISTORY) && holders(store.jobs, j).length)));
+    || (j.reason.startsWith(WAIT_HISTORY) && holders(store, store.jobs, j, input.now).length)));
   const needed = (job) => {
     if (job.reason.startsWith(WAIT_ELIGIBILITY)) return external(job.reason.split(' · ')[0], 160);
-    const [past] = holders(store.jobs, job);
+    const [past] = holders(store, store.jobs, job, input.now);
     return `Confirm your earlier application at ${[past.employer, past.title].filter(Boolean).map((v) => external(v, 60)).join(' · ')}`;
   };
   const covered = historyCovered(profile);

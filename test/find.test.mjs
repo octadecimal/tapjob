@@ -671,3 +671,34 @@ test('a listed job that later closes loses its tick and is not counted', async (
   await m.services.sheet.updateCells([{ tab: 'Jobs', row: values.findIndex((v) => v.includes('Alpha')) + 1, column: values[0].indexOf('selected'), value: true }]);
   assertOneTicked(await report());
 });
+
+test('a closed sighting leaves the ticks of an approved batch as they were', async () => {
+  const m = await machine((r) => setProfile(r, 'search', SEARCH));
+  const before = await m.store();
+  const letters = ['A', 'C', 'E', 'F', 'H'];
+  await m.plan(letters.map((l) => lead(`Employer ${l}`, { postingId: `P-${l}`, url: `https://jobs.example.test/${l}`, destination: { trusted: true, open: false } })));
+  const after = await m.store();
+  for (const letter of letters) {
+    const job = after.jobs.find((j) => j.jobId === ids.job[letter]);
+    assert.deepEqual([job.verification, job.selected, job.dismissed], ['closed', true, false], letter);
+  }
+  assert.deepEqual(after.applications, before.applications);
+});
+
+test('released history holds no one and raises no question', async () => {
+  const entry = (outcome, date) => ({ employer: 'Alpha', postingId: 'R-old', role: 'Old role', date, disposition: outcome, evidence: `${outcome} ${date}`, confidence: 'confirmed' });
+  for (const [entries, free] of [
+    [[entry('uncertain', '2026-11-01'), entry('closed', '2026-12-01')], true],
+    [[entry('uncertain', '2026-11-01'), entry('rejected', '2026-12-01')], true],
+    [[entry('closed', '2026-11-01'), entry('uncertain', '2026-12-01')], false],
+  ]) {
+    const m = await machine();
+    const { summary } = await m.plan([lead('Alpha')], { history: inventory({ entries }) });
+    const fresh = byEmployer(await m.store(), 'Alpha').find((j) => j.listId);
+    const label = entries.map((e) => e.disposition).join(' then ');
+    assert.equal(fresh.selected, free, label);
+    assert.equal(fresh.reason.startsWith('Waiting on history'), !free, label);
+    assert.equal(summary.ask.length, free ? 0 : 1, label);
+    assert.equal((await m.call('check', { runId: m.runId })).historyQuestion?.ask ?? null, free ? null : 'unsettled', label);
+  }
+});
