@@ -472,8 +472,10 @@ function webForm(state, destination) {
     if (secret && choice) {
       // The person chooses these. No question is saved and nothing is listed.
       if (f.byPerson !== true && holds(f)) {
+        // A redacted choice has no value to compare, only the sign that it holds one.
         if (f.type === 'checkbox') uncheck(state, f, label);
-        else textField(state, f, label, '');
+        else if (f.canClear === false) state.block('capability', `An unsupported value cannot be removed: ${oneLine(label, 80)}`);
+        else act(state, f, label, { op: 'clear' });
       }
       if (f.required && !(f.byPerson === true && holds(f))) state.block('capability', `Choose this yourself: ${oneLine(label, 80)}`);
       continue;

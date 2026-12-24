@@ -605,3 +605,18 @@ test('10: a letter outside the application’s proof folder is refused', () => {
     assert.deepEqual([result.status, result.actions], ['refused', []], JSON.stringify(over));
   }
 });
+
+// Recheck of 945ef7a. The inspector withholds the value, so only hasValue shows a choice.
+test('a pre-selected secret choice is cleared, or parks when it cannot be or must be chosen', () => {
+  const secret = (type, over) => field('q', undefined, { type, label: 'Security question', secret: true, hasValue: true, required: false, canClear: type === 'select', ...over });
+  const select = prepare(input([secret('select')]));
+  assert.deepEqual([select.status, select.actions], ['fill', [{ op: 'clear', key: 'q' }]]);
+  for (const f of [secret('radio'), secret('select', { canClear: false })]) {
+    const result = prepare(input([f]));
+    assert.deepEqual([result.status, result.actions, result.changes?.blockers], ['parked', [], ['capability']], f.type);
+  }
+  const required = prepare(input([secret('select', { required: true })]));
+  assert.deepEqual([required.status, required.actions], ['parked', [{ op: 'clear', key: 'q' }]]);
+  const mine = prepare(input([secret('radio', { byPerson: true, required: true })]));
+  assert.deepEqual([mine.status, mine.actions], ['prepared', []], mine.reasons?.join());
+});

@@ -2,7 +2,7 @@
 // is escaped, self-contained and offline, in a throwaway browser profile, never
 // the person's own.
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -153,6 +153,19 @@ const write = (path, data) => {
   renameSync(`${path}.tmp`, path);
 };
 
+// Whether writes under proof/<applicationId>/ stay there: no folder or file on
+// the way may be a link or junction.
+export function contained(project, applicationId) {
+  const root = realpathSync(project);
+  const folders = ['proof', join('proof', applicationId)];
+  const files = ['letter.txt', 'letter.pdf', 'manifest.json', 'email.json'].flatMap((n) => [n, `${n}.tmp`]);
+  return [...folders, ...files.map((n) => join(folders[1], n))].every((part) => {
+    const stat = lstatSync(join(project, part), { throwIfNoEntry: false });
+    if (!stat) return true;
+    return !stat.isSymbolicLink() && (!folders.includes(part) || (stat.isDirectory() && realpathSync(join(project, part)) === join(root, part)));
+  });
+}
+
 // Writes letter.txt and letter.pdf into <project>/<folder> and returns what
 // preparation needs. The same text keeps the same file.
 export async function renderLetter({ text, project, folder, edge = findEdge(), tempRoot = tmpdir() }) {
@@ -160,6 +173,10 @@ export async function renderLetter({ text, project, folder, edge = findEdge(), t
   const path = `${folder}letter.pdf`;
   const textPath = `${folder}letter.txt`;
   const done = (bytes) => ({ text, path, textPath, digest: sha256(bytes) });
+  const stayInside = () => {
+    if (!contained(project, folder.split('/')[1])) throw new Error('The proof folder is a link to somewhere else.');
+  };
+  stayInside();
   mkdirSync(join(project, folder), { recursive: true });
   try {
     const bytes = readFileSync(join(project, path));
@@ -177,6 +194,8 @@ export async function renderLetter({ text, project, folder, edge = findEdge(), t
     await print(edge, html, out, join(temp, 'profile'));
     const bytes = readFileSync(out);
     if (!sameText(pdfText(bytes), text)) throw new Error('The PDF does not read back as the letter.');
+    // Printing takes a while, so look again before writing.
+    stayInside();
     write(join(project, textPath), text);
     write(join(project, path), bytes);
     return done(bytes);

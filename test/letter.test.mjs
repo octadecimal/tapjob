@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { findEdge, letterHtml, pdfText, renderLetter, sameText } from '../skills/tapjob-apply/prepare/letter.mjs';
@@ -65,4 +65,25 @@ test('text comparison ignores wrapping and nothing else', () => {
   assert.ok(sameText('Dear\nteam', 'Dear  team'));
   assert.equal(sameText('Dear team', 'Dear team!'), false);
   assert.equal(sameText('12/23 about:blank Dear team', 'Dear team'), false);
+});
+
+test('a linked proof folder is never written or removed through', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tapjob-test-'));
+  const id = '00000000-0000-4000-8000-000000000207';
+  try {
+    for (const linked of ['proof', join('proof', id)]) {
+      const project = mkdtempSync(join(dir, 'project-'));
+      const outside = mkdtempSync(join(dir, 'outside-'));
+      const real = linked === 'proof' ? join(outside, id) : outside;
+      mkdirSync(real, { recursive: true });
+      for (const name of ['letter.txt', 'letter.pdf']) writeFileSync(join(real, name), 'outside');
+      mkdirSync(join(project, linked, '..'), { recursive: true });
+      symlinkSync(outside, join(project, linked), 'junction');
+      await assert.rejects(renderLetter({ text: 'Dear team', project, folder: `proof/${id}/` }), /link/, linked);
+      assert.deepEqual(readdirSync(real).sort(), ['letter.pdf', 'letter.txt']);
+      for (const name of ['letter.txt', 'letter.pdf']) assert.equal(readFileSync(join(real, name), 'utf8'), 'outside');
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

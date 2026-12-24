@@ -1,7 +1,7 @@
 // Reads one preparation step as JSON on standard input and prints the result.
 // It writes only local files under proof/<applicationId>/. The caller writes
 // `append` then `update` to the Sheet and reads them back. See prepare.md.
-import { lstatSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sha256 } from '../../shared/lib/digest.mjs';
@@ -12,7 +12,7 @@ import { assemblePages, encodeRecord, parseTable } from '../../shared/lib/table.
 import { isUuid } from '../../shared/lib/values.mjs';
 import { checkSheet, checkWriter, holdsLock } from '../../shared/lib/writer.mjs';
 import { cellUpdates } from '../../shared/lib/writes.mjs';
-import { renderLetter } from './letter.mjs';
+import { contained, renderLetter } from './letter.mjs';
 import { groupQuestions, prepare } from './prepare.mjs';
 
 const answerOf = (status, reasons = []) => ({ status, reasons, actions: [], report: [], append: [], update: [] });
@@ -27,19 +27,6 @@ const write = (path, data) => {
   writeFileSync(`${path}.tmp`, data);
   renameSync(`${path}.tmp`, path);
 };
-
-// Whether writes under proof/<applicationId>/ stay there: no folder or file on
-// the way may be a link or junction.
-function contained(project, applicationId) {
-  const root = realpathSync(project);
-  const folders = ['proof', join('proof', applicationId)];
-  const files = ['letter.txt', 'letter.pdf', 'manifest.json', 'email.json'].flatMap((n) => [n, `${n}.tmp`]);
-  return [...folders, ...files.map((n) => join(folders[1], n))].every((part) => {
-    const stat = lstatSync(join(project, part), { throwIfNoEntry: false });
-    if (!stat) return true;
-    return !stat.isSymbolicLink() && (!folders.includes(part) || (stat.isDirectory() && realpathSync(join(project, part)) === join(root, part)));
-  });
-}
 
 export async function step(input) {
   try {
