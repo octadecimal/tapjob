@@ -57,7 +57,7 @@ function holds(store, other, now, ignore) {
   let held = false;
   let ask = false;
   if (!row) held = picked && other.listId !== null;
-  else if (['queued', 'prepared', 'parked'].includes(row.state)) held = !other.dismissed;
+  else if (['queued', 'prepared', 'parked'].includes(row.state)) held = picked && !store.profile[`batch/${row.batchId}`]?.cancelledAt;
   else if (UNRESOLVED.includes(row.state)) held = true;
   else if (SENT.includes(row.state)) {
     const closed = ENDED.includes(row.replyState) || store.replies.some((r) => r.applicationId === row.applicationId && r.kind === 'rejection' && r.match === 'matched');

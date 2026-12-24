@@ -46,6 +46,9 @@ function collect(store) {
     const rows = store.applications.filter((a) => a.jobId === job.jobId);
     const { row, conflict } = currentAttempt(rows);
     let label = row && displayState(row, job).label;
+    // A cancelled batch ends the authority for whatever was never attempted.
+    const open = row && ['queued', 'prepared', 'parked'].includes(row.state);
+    if (open && store.profile[`batch/${row.batchId}`].cancelledAt) label = 'Skipped';
     if (!row && job.listId) {
       if (job.dismissed) label = job.number === null ? undefined : 'Skipped';
       else if (job.selected && job.verification === 'verified') label = 'Queued';

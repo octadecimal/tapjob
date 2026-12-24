@@ -66,3 +66,17 @@ test('a new attempt follows only resolved negative ones, with or without local p
   }
   for (const state of ['aborted', 'rejected', 'failed', 'skipped', 'queued']) assert.equal(mayStartAttempt([applicationRecord('A', state)]), true, state);
 });
+
+test('unticking a job or cancelling its batch releases the employer, but not an attempt', () => {
+  const reserved = (change) => {
+    const store = loadStore(snapshot((r) => { r.Jobs.push(sibling('F')); change(r); }));
+    return employerReservation(store, store.jobs.at(-1), { now: NOW }).reserved;
+  };
+  const cancel = (r) => { const p = r.Profile.find((x) => x.key === `batch/${ids.batch}`); p.value = p.value.replace('{', `{"cancelledAt":"${NOW}",`); };
+  const untick = (r) => { r.Jobs.find((j) => j.jobId === ids.job.F).selected = false; };
+  assert.equal(reserved(() => {}), true);
+  assert.equal(reserved(untick), false);
+  assert.equal(reserved(cancel), false);
+  const unsure = loadStore(snapshot((r) => { r.Jobs.push(sibling('E')); cancel(r); }));
+  assert.equal(employerReservation(unsure, unsure.jobs.at(-1), { now: NOW }).reserved, true);
+});

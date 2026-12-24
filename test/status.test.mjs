@@ -189,3 +189,10 @@ test('the command reads standard input, prints the screen and writes no file', a
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+test('a cancelled batch leaves its unattempted jobs skipped, with attempts still shown', async () => {
+  const { text } = await screen((r) => { const p = profile(r, `batch/${ids.batch}`); p.value = p.value.replace('{', `{"cancelledAt":"${NOW}",`); });
+  assert.doesNotMatch(text, /Queued|Prepared|Needs you ·|apply to all|finish the rest/);
+  assert.match(text, /- – Skipped · 5/);
+  assert.match(text, /- \? Uncertain · 1/);
+});
