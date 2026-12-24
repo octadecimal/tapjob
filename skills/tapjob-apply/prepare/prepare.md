@@ -103,6 +103,9 @@ records on standard input only; never save them to a file.
 }
 ```
 
+Send `captcha` as `inspect.js` read it. A CAPTCHA alone does not park a form:
+[submission](../submit/guide.md) then hands the send to the person.
+
 Send `form` for the web and `email` for email. Add `interpretsInput: true` when
 the Sheet app [reads typed text as formulas](../../shared/records.md#cells).
 Count `round` up from 1 each time you read the form again for this job.

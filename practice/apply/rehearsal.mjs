@@ -201,9 +201,7 @@ async function search(world) {
   const { listId } = planned.summary;
   await find(world, 'trim', { runId, listId, remove: [Number(trimmed.number)] });
   await find(world, 'unlock', { runId });
-  const shown = world.drive.records('Jobs').filter((j) => j.listId === listId && String(j.selected) === 'true').map((j) => Number(j.number));
-  assert.equal(shown.length, JOBS.length - 1, 'every other job is on the list');
-  return { listId, shown };
+  return { listId };
 }
 
 // One step of a skill script inside the run, saved as the guide says.
@@ -248,8 +246,6 @@ async function readForm(world, job, person) {
   }
   return {
     ...page, allSectionsChecked: true,
-    // A challenge that sends the form is the final action, not a gap.
-    captcha: page.captcha && !job.solveSends,
     signIn: Boolean(job.signIn), registration: await has(world, '#register'),
   };
 }
@@ -297,10 +293,15 @@ async function submit(world, row, job, mode) {
   await run(world, 'record', common);
   await world.browser.run('tapjobForm.release()');
   const page = await readForm(world, job);
-  const action = job.solveSends ? 'handoff' : 'submit';
+  const action = page.captcha ? 'handoff' : 'submit';
   assert.equal((await run(world, 'dispatch', { ...common, action, page })).act, action);
   world.clicks.set(job.key, (world.clicks.get(job.key) ?? 0) + 1);
-  assert.equal(await world.browser.click(job.solveSends ? '#solve' : '#send'), '');
+  // Handed over, the person solves it and presses Submit if that did not send.
+  if (job.solveSends) assert.equal(await world.browser.click('#solve'), '');
+  else {
+    if (page.captcha) await world.browser.run('document.querySelector("#solve").click()');
+    assert.equal(await world.browser.click('#send'), '');
+  }
   // The worker dies here: nothing is finished or closed.
   if (job.interrupt) return undefined;
   if (mode === 'here' && await has(world, '#confirm')) {
@@ -364,11 +365,9 @@ async function handle(world, handed, mode) {
     await world.browser.run(readFileSync(join(world.skills, 'tapjob-apply', 'prepare', 'inspect.js'), 'utf8'));
     await world.browser.run('tapjobForm.guard()');
   }
-  // The person solves a challenge that does not send the form.
-  if (mode === 'here' && job.captcha) await world.browser.run('tapjobForm.release(); document.querySelector("#solve").click(); tapjobForm.guard()');
   const result = await prepare(world, row, job);
   if (result.status !== 'prepared') return undefined;
-  if (mode === 'away' && job.solveSends) return park('captcha', 'A challenge that sends the form needs you');
+  if (mode === 'away' && await has(world, '.g-recaptcha')) return park('captcha', 'A CAPTCHA needs you');
   return submit(world, row, job, mode);
 }
 
@@ -427,13 +426,15 @@ async function rehearsal(world) {
   const started = Date.now();
   const resume = await setup(world);
   world.say('Setup finished.');
-  const { listId, shown } = await search(world);
-  world.say(`Found and trimmed: ${shown.length} jobs on the list.`);
+  const { listId } = await search(world);
 
   // "Apply to all", Away.
   await start(world);
-  const approved = await apply(world, 'approve', { listId, mode: 'away', shown });
-  assert.equal(approved.count, shown.length, JSON.stringify(approved.left));
+  const offered = await apply(world, 'offer', { listId });
+  assert.equal(offered.count, JOBS.length - 1, 'every other job is offered');
+  world.say(offered.screen);
+  const approved = await apply(world, 'approve', { listId, mode: 'away' });
+  assert.equal(approved.count, offered.count, JSON.stringify(approved.left));
   assert.equal((await apply(world, 'ready', { batchId: approved.batchId })).ready, true);
   const awayOrder = await work(world, 'away');
   await receipts(world);

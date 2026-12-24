@@ -52,7 +52,10 @@ settle the attempt with `tapjob-track` before any other job.
 
 `action` is `submit`, `enter`, `upload` or `handoff` on a site and `send` for
 email. Use `handoff` when finishing a CAPTCHA or another challenge may submit the
-form: giving it to the person is the action. Then only watch. A challenge that
+form: giving it to the person is the action. Then only watch. While `page`
+shows `captcha`, `handoff` is the only action granted: nobody solves it before
+`dispatch`, and the person presses Submit once if solving did not send. A
+challenge that
 appears after Submit belongs to the same attempt: help the person finish it, and
 do not press Submit again.
 

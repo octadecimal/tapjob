@@ -454,14 +454,17 @@ agent following the skill has not been rehearsed.
 
 Rules:
 
-- Approve a batch only with the steps in `scripts/apply.mjs`, and prepare
-  nothing until `ready` answers `true`.
+- Approve a batch only with the steps in `scripts/apply.mjs`: show the list
+  `offer` returns, `approve` covers no more than it, and prepare nothing until
+  `ready` answers `true`.
+- While a form reading shows a CAPTCHA, submission grants only `handoff`.
+  Nobody solves it before the claim, so Away leaves it for the person.
 - Take each job from `next`. Away never returns to a parked job.
 - Release a preparation guard before the person touches the page.
 - A posting on `127.0.0.1` counts as the employer's page only when
   `TAPJOB_PRACTICE=1`, which only the rehearsal sets.
-- Verification mail opens a link only when its sender and the link both belong
-  to the job's site. Otherwise the person finishes it.
+- Verification mail needs exactly one From address at the job's site and the
+  page on the job's origin. A message with a code never opens a link.
 
 ## Trial boundaries
 

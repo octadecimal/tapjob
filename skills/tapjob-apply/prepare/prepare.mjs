@@ -404,6 +404,8 @@ const refused = (reason) => result('refused', { reasons: [reason] });
 
 function parked(state) {
   const { row, input } = state;
+  // A challenge alone does not park: submit hands it over after the claim.
+  if (input.channel === 'web' && input.form?.captcha) state.block('captcha', 'A CAPTCHA needs you');
   const answerIds = [...new Set([...row.answerIds, ...state.used, ...state.blocking])];
   // Nothing more is entered once the form sends itself or will not settle.
   const stop = input.form?.guardTripped || input.round > MAX_ROUNDS;
@@ -445,7 +447,6 @@ function finish(state, { channel, destination, fields, attachments, letter, emai
 function webForm(state, destination) {
   const { input } = state;
   const { form, files } = input;
-  if (form.captcha) state.block('captcha', 'A CAPTCHA needs you');
   if (form.signIn) state.block('signIn', 'Sign in on this site');
   if (form.registration) state.block('registration', 'This site needs a new account');
   if (form.guardTripped) state.block('capability', 'The form tried to send itself');

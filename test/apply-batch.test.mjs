@@ -31,7 +31,11 @@ async function inWorld(change, body, runId = ids.run) {
   }
 }
 
-const approve = (call, extra = {}) => call('approve', { listId: ids.list, mode: 'away', shown: [1, 2, 3], ...extra });
+const offer = (call) => call('offer', { listId: ids.list });
+async function approve(call, extra = {}) {
+  await offer(call);
+  return call('approve', { listId: ids.list, mode: 'away', ...extra });
+}
 async function approved(call, extra) {
   const made = await approve(call, extra);
   assert.equal(made.ok, true, made.reason);
@@ -58,16 +62,40 @@ test('“apply to all” approves exactly the trimmed list, with the role each j
   assert.equal((await rowsOf(world)).length, 3);
 }));
 
-test('a job ticked after the list was shown waits for the next batch', () => inWorld(open(), async (world, call) => {
-  const made = await approve(call, { shown: [1, 2] });
-  assert.equal(made.count, 2);
+const tick = async (world, letter, value) => {
+  const job = (await world.store()).jobs.find((j) => j.jobId === ids.job[letter]);
+  await world.services.sheet.updateCells([{ tab: 'Jobs', row: job._row, column: 21, value }]);
+};
+
+test('a job ticked after the list was offered waits for the next batch', () => inWorld(open((r) => {
+  r.Jobs[2].selected = false;
+}), async (world, call) => {
+  await offer(call);
+  await tick(world, 'C', true);
+  const made = await call('approve', { listId: ids.list, mode: 'away' });
+  assert.equal(made.count, 2, made.reason);
   assert.deepEqual(made.left.map((j) => j.number), [3]);
+}));
+
+test('the offer lists the whole queue, not the first ten, and is what gets approved', () => inWorld(open((r) => {
+  r.Jobs = Array.from({ length: 12 }, (_, i) => jobRecord('A', { jobId: ids.make(5000 + i), number: i + 1, employer: `Firm ${i + 1}`, employerKey: `e-${i}`, postingId: `P${i}`, url: `https://s${i}.example.test/j` }));
+}), async (world, call) => {
+  const offered = await offer(call);
+  assert.equal(offered.count, 12, offered.reason);
+  assert.match(offered.screen, /\| 12 \| Firm 12 /);
+  assert.equal((await call('approve', { listId: ids.list, mode: 'here' })).count, 12);
+}));
+
+test('nothing is approved that was never offered', () => inWorld(open(), async (world, call) => {
+  const made = await call('approve', { listId: ids.list, mode: 'away', shown: [1, 2, 3] });
+  assert.equal(made.ok, false);
+  assert.equal((await rowsOf(world)).length, 0);
 }));
 
 test('a list too long for one record is refused, not cut', () => inWorld(open((r) => {
   r.Jobs = Array.from({ length: 900 }, (_, i) => jobRecord('A', { jobId: ids.make(5000 + i), number: i + 1, employerKey: `e-${i}`, postingId: `P${i}`, url: `https://s${i}.example.test/j` }));
 }), async (world, call) => {
-  const made = await approve(call, { shown: Array.from({ length: 900 }, (_, i) => i + 1) });
+  const made = await offer(call);
   assert.equal(made.ok, false);
   assert.match(made.reason, /too long/);
 }));
@@ -90,7 +118,8 @@ test('a posting already applied to is left out', () => inWorld(open((r) => {
 }));
 
 test('a save cut short after the batch record is finished, never doubled or widened', () => inWorld(open(), async (world, call) => {
-  const made = await world.step('approve', { listId: ids.list, mode: 'away', shown: [1, 2, 3] });
+  await offer(call);
+  const made = await world.step('approve', { listId: ids.list, mode: 'away' });
   await world.save({ appends: made.appends.slice(0, 2) });
   const repair = await call('ready', { batchId: made.batchId });
   assert.equal(repair.ready, false);
@@ -101,7 +130,8 @@ test('a save cut short after the batch record is finished, never doubled or wide
 }));
 
 test('a role that changed before its row was saved leaves the batch', () => inWorld(open(), async (world, call) => {
-  const made = await world.step('approve', { listId: ids.list, mode: 'away', shown: [1, 2, 3] });
+  await offer(call);
+  const made = await world.step('approve', { listId: ids.list, mode: 'away' });
   await world.save({ appends: made.appends.slice(0, 1) });
   const jobs = (await world.store()).jobs;
   const row = jobs.find((j) => j.jobId === ids.job.A)._row;
@@ -138,7 +168,7 @@ test('a second visit to the same site waits', () => inWorld(open((r) => {
   r.Jobs = r.Jobs.slice(0, 2);
   r.Jobs[1].url = 'https://a.example.test/other';
 }), async (world, call) => {
-  await approved(call, { shown: [1, 2] });
+  await approved(call);
   const first = await call('next', { mode: 'away' });
   const parked = await call('park', { applicationIds: [first.job.applicationId], blocker: 'capability', nextAction: 'By hand' });
   assert.equal(parked.ok, true, parked.reason);
@@ -278,4 +308,61 @@ test('the closing screen counts each job once, groups what is needed and estimat
   assert.match(shown.screen, /Sign in.*Employer D/);
   assert.match(shown.screen, /finish the rest/);
   assert.equal(shown.questions.length, 1);
+}));
+
+test('every leftover from an earlier run is looked at again, not only the first released', () => inWorld(open((r) => {
+  r.Answers = [question('startDate')];
+}), async (world, call) => {
+  await approved(call);
+  for (const [letter, blocker, answerIds] of [['A', ['signIn']], ['B', ['siteBlock', 'signIn']], ['C', ['siteBlock', 'question'], [ids.answerStart]]]) {
+    await call('park', { applicationIds: [(await rowFor(world, letter)).applicationId], blocker, nextAction: 'Needs you', answerIds });
+  }
+  await stopRun(world);
+  world.later(1);
+  await startRun(world, ids.otherRun);
+  const seen = [];
+  for (let i = 0; i < 6; i += 1) {
+    const due = await call('next', { mode: 'here' });
+    if (due.done) break;
+    seen.push(due.job.jobId);
+    world.later(0.1);
+  }
+  assert.deepEqual(seen.sort(), [ids.job.A, ids.job.B, ids.job.C]);
+}));
+
+test('the questions asked cover only live approved jobs in the batch asked about', () => inWorld(open((r) => {
+  r.Answers = [question('startDate')];
+}), async (world, call) => {
+  const batchId = await approved(call);
+  for (const letter of ['A', 'B', 'C']) {
+    await call('park', { applicationIds: [(await rowFor(world, letter)).applicationId], blocker: 'question', nextAction: 'Answer', answerIds: [ids.answerStart] });
+  }
+  const asked = async (extra) => (await world.step('report', { mode: 'here', ...extra })).questions.flatMap((q) => q.jobIds).sort();
+  await tick(world, 'B', false);
+  const job = (await world.store()).jobs.find((j) => j.jobId === ids.job.C);
+  const dismissed = Object.keys(job).indexOf('dismissed');
+  await world.services.sheet.updateCells([{ tab: 'Jobs', row: job._row, column: dismissed, value: true }]);
+  assert.deepEqual(await asked(), [ids.job.A]);
+  assert.deepEqual(await asked({ batchId: ids.make(9) }), []);
+  await call('cancel', { batchId });
+  assert.deepEqual(await asked(), []);
+}));
+
+test('a sender must be exactly one address and the page the same origin', () => inWorld(undefined, async (world, call) => {
+  world.later(2 / 60);
+  assert.equal((await call('verify', { ...asked, message: message({ from: 'Jobs <noreply@jobs.example.test>' }) })).ok, true);
+  for (const from of [
+    'mallory@evil.example, noreply@jobs.example.test',
+    'noreply@jobs.example.test <mallory@evil.example> x@jobs.example.test',
+    '"noreply@jobs.example.test" <a@evil.example> <b@jobs.example.test>',
+    'evil.example@@jobs.example.test',
+    'jobs.example.test',
+  ]) assert.equal((await call('verify', { ...asked, message: message({ from }) })).ok, false, from);
+  assert.equal((await call('verify', { ...asked, pageUrl: 'http://jobs.example.test/F', message: message() })).ok, false, 'another scheme');
+}));
+
+test('a message with a code is never answered by opening its other link', () => inWorld(undefined, async (world, call) => {
+  world.later(2 / 60);
+  const answer = await call('verify', { ...asked, message: message({ hasCode: true, links: ['https://jobs.example.test/privacy'] }) });
+  assert.deepEqual([answer.enterCode, answer.open], [true, undefined]);
 }));

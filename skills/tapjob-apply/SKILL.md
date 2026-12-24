@@ -24,7 +24,7 @@ the jobs waiting and stop. Never work around it.
 | Script | Steps |
 | --- | --- |
 | `submit/scripts/submit.mjs` | run control and [submission](submit/guide.md) |
-| `scripts/apply.mjs` | the batch: `approve`, `ready`, `next`, `park`, `block`, `answer`, `verify`, `cancel`, `report` |
+| `scripts/apply.mjs` | the batch: `offer`, `approve`, `ready`, `next`, `park`, `block`, `answer`, `verify`, `cancel`, `report` |
 | `prepare/cli.mjs` | [preparation](prepare/prepare.md) |
 
 `scripts/apply.mjs` takes the step input of [running a step](../shared/steps.md).
@@ -33,14 +33,18 @@ Save its `appends` in order, then its `updates`. Receipts are settled with the
 
 ## Apply to all
 
-1. Ask **Away** or **Here**, once. Away saves what needs them for later. Here
-   calls for them as it comes up.
-2. `start` a run, then settle earlier attempts with `tapjob-track`.
-3. `approve` with `listId`, `mode` and `shown`, the numbers on the list they
-   last saw. Tell them what `left` holds and why.
-4. Save, then `ready` with `batchId`. Save again and repeat until `ready` is
-   `true`. Nothing is prepared before that. If `approve` says the list is
-   already approved, run `ready` with the `batchId` it gives and go on.
+1. `start` a run, then settle earlier attempts with `tapjob-track`.
+2. `offer` with `listId`. Save, then show `screen` exactly: it lists every job
+   "apply to all" would cover, and records that list.
+3. Ask **Away** or **Here**, once, unless they already said. Away saves what
+   needs them for later. Here calls for them as it comes up. `heartbeat` while
+   you wait. If they remove jobs, use `tapjob-find`'s `trim` with this run's
+   `runId`, then `offer` and show it again.
+4. `approve` with `listId` and `mode`. It takes only what the last `offer`
+   listed. Tell them what `left` holds and why.
+5. Save, then `ready` with `batchId`. Save again and repeat until `ready` is
+   `true`. Nothing is prepared before that. If `offer` or `approve` says the
+   list is already approved, run `ready` with the `batchId` it gives and go on.
 
 ## Each job
 
@@ -54,7 +58,8 @@ Save its `appends` in order, then its `updates`. Receipts are settled with the
    recipient changed, `park` it and move on.
 3. [Prepare](prepare/prepare.md) in one visible tab you opened.
 4. When `prepared`, [submit](submit/guide.md). `dispatch` grants one action,
-   once. Then `finish` with what you saw and `close`.
+   once. Then `finish` with what you saw and `close`. A form whose reading
+   shows `captcha` is never yours to send: see Away and Finish the rest.
 5. Close your tab and report progress every few jobs, such as "8 of 20 done,
    2 need you".
 
@@ -76,9 +81,9 @@ is never parked, queued or repeated. Settle it with `tapjob-track`.
 Do not wait for them. Save every gap you can reach, then close that tab.
 
 - A new account: park it as `registration` before creating anything.
-- A sign-in, CAPTCHA or terms: park it. Do not attempt them.
-- A challenge that sends the form when solved: prepare it as usual, then `park`
-  it as `captcha`.
+- A sign-in or terms: park it. Do not attempt them.
+- A CAPTCHA: do not attempt it. A form with one is prepared as usual, then
+  `park` it as `captcha` once `prepared`, without `begin`.
 - A challenge that appears **after** Submit: that attempt is uncertain. `finish`
   with `unknown`. Never treat it as an ordinary CAPTCHA.
 
@@ -99,15 +104,17 @@ before they touch the page, or the guard swallows their click, and
 - **New account:** fill what preparation allows. They type passwords, solve
   challenges and read and accept the account terms. Standard application
   consent never covers account terms.
-- **CAPTCHA before sending:** they solve it, then read the form again. Set
-  `captcha` to `true` only while one still needs them.
-- **CAPTCHA that sends when solved:** submit with `"action": "handoff"`, after
-  `begin` and `record`. Then only watch.
+- **CAPTCHA on a form:** solving it may send the form, so nobody touches it
+  before the claim. Pass `captcha` as `inspect.js` read it. Once prepared, call
+  them; when they are there, `begin`, `record`, save, `tapjobForm.release()`,
+  then `dispatch` with `"action": "handoff"`. They solve it and, if that did not
+  send the form, press Submit once. You only watch, then `finish`.
+- **A challenge page with no application form yet:** nothing can be sent. They
+  solve it, then you read the form.
 - **A box only they may decide:** they tick it or not. Mark it `byPerson: true`
   when they did.
 - **Challenge after Submit:** only while this run's claim is still open, help
-  them finish it. Never press Submit yourself again, and ask them not to: the
-  worker is the only one who submits.
+  them finish it. Never press Submit again, and ask them not to.
 
 Use the harness's question prompt, or chat if there is none. Run `heartbeat` at
 least every ten minutes. After about ten minutes without an answer, `park` what
@@ -119,8 +126,9 @@ resume on a timer or act without them, say so and pause.
 Only for the request you just made on the site in your tab. Search mail for the
 one message answering it, then `verify` with `applicationId`, `pageUrl`,
 `requestedAt`, the job's `jurisdiction` and
-`"message": {"account", "from", "receivedAt", "links": [...], "hasCode"}`. Open
-only `links[open]`, or type the code when `enterCode` is true. Never open any
+`"message": {"account", "from", "receivedAt", "links": [...], "hasCode"}`, with
+`from` as the header gives it and `pageUrl` the address in your tab. Type the
+code when `enterCode` is true, else open only `links[open]`. Never open any
 other link in it, and never save or repeat a link or code. If refused, ask them
 to finish it.
 
