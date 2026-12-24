@@ -76,8 +76,7 @@ const SHOWN = {
 
 export function displayState(row, job) {
   let label = SHOWN[row.state];
-  const removed = job.dismissed === true;
+  const removed = job.dismissed === true || job.selected === false;
   if (removed && ['queued', 'prepared', 'parked', 'aborted'].includes(row.state)) label = 'Skipped';
-  if (row.state === 'aborted' && job.selected === false) label = 'Skipped';
   return LABELS.find((l) => l.label === label);
 }

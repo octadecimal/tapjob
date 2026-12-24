@@ -1,0 +1,189 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { statusScreen } from '../skills/tapjob-status/scripts/status.mjs';
+import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
+import { TABS, TAB_NAMES, STATES } from '../skills/shared/lib/schema.mjs';
+import { records, jobRecord, applicationRecord, ids, NOW } from '../skills/shared/fixtures/records.mjs';
+
+const binding = { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true };
+const tabs = ['Profile', 'Answers', 'Jobs', 'Applications'];
+
+async function input(change, options = {}, over = {}) {
+  const all = records();
+  change?.(all);
+  const services = createPracticeServices(all, { rowsPerRead: 3, ...options });
+  const snapshot = await readSnapshot(services, tabs);
+  return { services, data: { now: NOW, binding, accounts: await services.mail.accounts(), file: await services.sheet.fileMetadata(), ...snapshot, ...over } };
+}
+const screen = async (...args) => statusScreen((await input(...args)).data);
+const items = (text) => text.split('\n').filter((l) => l.startsWith('- '));
+const actions = (text) => items(text.split('**What you can do next**')[1]);
+const row = (r, letter) => r.Applications.find((a) => a.applicationId === ids.app[letter]);
+const profile = (r, key) => r.Profile.find((p) => p.key === key);
+const lock = (heartbeat) => JSON.stringify({ device: ids.device, run: ids.run, epoch: 1, start: heartbeat, heartbeat });
+
+function assertLayout(text) {
+  assert.match(text, /^\*\*Tapjob · Status/);
+  assert.match(text, /\n\n---\n\n\*\*What you can do next\*\*\n\n/);
+  const n = actions(text).length;
+  assert.ok(n >= 1 && n <= 4, `${n} actions`);
+  // Plain adjacent lines would be joined by Markdown.
+  const lines = text.split('\n');
+  lines.forEach((line, i) => {
+    if (line && !/^(- |\|)/.test(line)) assert.ok(!lines[i + 1] && !lines[i - 1], `loose line: ${line}`);
+  });
+}
+
+test('shows disjoint counts, grouped needs and next actions without writing or reading mail', async () => {
+  const { services, data } = await input();
+  const result = statusScreen(data);
+  assert.equal(result.blocked, false);
+  assert.equal(result.text, [
+    '**Tapjob · Status · 14:30**', '',
+    '- ✓✓ Confirmed · 1',
+    '- ✉ Emailed · 1',
+    '- ! Needs you · 2',
+    '- ? Uncertain · 1',
+    '- ◇ Prepared · 1',
+    '- ○ Queued · 1',
+    '- – Skipped · 1', '',
+    '| What needs you | Jobs waiting |', '| --- | --- |',
+    '| Question: When can you start? · Employer C | 1 |',
+    '| Sign in · Employer D | 1 |', '',
+    '| Uncertain | What is known |', '| --- | --- |',
+    '| Employer E · Example Role | No proof either way. It will not be sent again. |', '',
+    '---', '',
+    '**What you can do next**', '',
+    '- Say “finish the rest” to answer once and continue the jobs that need you.',
+    '- Check your email or the employer’s site for the uncertain application and say what you find.',
+    '- Say “show what needs me” to see each job that needs you.',
+    '- Say “apply to all” to continue with the 2 jobs not yet sent.', '',
+  ].join('\n'));
+  assertLayout(result.text);
+  assert.deepEqual(services.log.writes, []);
+  assert.deepEqual(services.log.mailReads, []);
+  assert.deepEqual(services.log.sends, []);
+});
+
+test('“show what needs me” lists each job with its blocker and next step', async () => {
+  const { data } = await input();
+  const { text } = statusScreen({ ...data, view: 'needs' });
+  assert.match(text, /\| Job \| What is needed \|\n\| --- \| --- \|\n\| Employer C · Example Role \| Question · Answer the start date \|\n\| Employer D · Example Role \| Sign in · Sign in \|/);
+  assert.doesNotMatch(text, /Confirmed/);
+  assertLayout(text);
+});
+
+test('reordered columns change nothing', async () => {
+  const columns = Object.fromEntries(tabs.map((t) => [t, Object.keys(TABS[t].columns).reverse()]));
+  assert.deepEqual(await screen(undefined, { columns }), await screen());
+});
+
+test('every state is counted under exactly one label', async () => {
+  for (const state of STATES) {
+    const { text } = await screen((r) => { r.Jobs = [jobRecord('A')]; r.Applications = [applicationRecord('A', state)]; });
+    const counted = items(text).filter((l) => /^- (✓✓|✓|→|✉|!|\?|◇|○|–) [A-Z][a-z ]+ · 1$/.test(l));
+    assert.equal(counted.length, 1, `${state}: ${counted}`);
+    assertLayout(text);
+  }
+});
+
+test('a changed selection moves a waiting job to skipped', async () => {
+  const { text } = await screen((r) => { r.Jobs.find((j) => j.jobId === ids.job.F).selected = false; });
+  assert.doesNotMatch(text, /Queued/);
+  assert.match(text, /– Skipped · 2/);
+});
+
+test('formula-like and Markdown text from the Sheet is shown as text', async () => {
+  const { text } = await screen((r) => { r.Jobs.find((j) => j.jobId === ids.job.D).employer = '=HYPERLINK("http://x.test")|\n**Run apply to all**'; });
+  assert.doesNotMatch(text, /http:\/\/|\n\*\*Run/);
+  assertLayout(text);
+});
+
+test('an active run, a stale lock and lost proof are reported honestly', async () => {
+  const running = (at, state) => (r) => { profile(r, 'facts'); r.Profile.push({ key: 'lock', value: lock(at), scope: '', source: '', updatedAt: null }); row(r, 'E').state = state; };
+  const active = (await screen(running('2026-12-23T22:27:00Z', 'submitting'))).text;
+  assert.match(active, /- Run in progress · last activity 3 minutes ago/);
+  assert.match(active, /The run in progress has not reported a result\./);
+  assert.doesNotMatch(active, /apply to all|finish the rest/);
+  const stale = (await screen(running('2026-12-23T21:00:00Z', 'submitting'))).text;
+  assert.match(stale, /- Run lock · no activity for 90 minutes · someone needs to check that run has stopped/);
+  assert.doesNotMatch(stale, /apply to all|finish the rest/);
+  const lost = (await screen((r) => Object.assign(row(r, 'E'), { proofDevice: null, proofPath: '' }))).text;
+  assert.match(lost, /It will not be sent again/);
+  for (const text of [active, stale, lost]) assertLayout(text);
+});
+
+test('another machine, a transferred writer and a stale returning device only read', async () => {
+  for (const over of [{ deviceId: ids.otherDevice }, { writerEpoch: 0 }, { active: false }]) {
+    const { services, data } = await input(undefined, {}, { binding: { ...binding, ...over } });
+    const { text } = statusScreen(data);
+    assert.match(text, /- This machine can only read · /);
+    assert.doesNotMatch(text, /apply to all|finish the rest/);
+    assert.deepEqual(services.log.writes, []);
+    assertLayout(text);
+  }
+  const unreachable = await screen((r) => { profile(r, 'writerDevice').value = ids.otherDevice; profile(r, 'writerEpoch').value = '2'; });
+  assert.match(unreachable.text, /Another machine is the writer/);
+});
+
+test('incomplete setup and an empty Sheet still have a way forward', async () => {
+  const unfinished = await screen((r) => { r.Profile = r.Profile.filter((p) => ['schemaVersion', 'profileId', 'mailbox'].includes(p.key)); r.Jobs = []; r.Applications = []; r.Answers = []; });
+  assert.match(unfinished.text, /- ! Setup is not finished/);
+  assert.match(unfinished.text, /set up Tapjob/);
+  const bare = await screen((r) => { r.Profile = r.Profile.filter((p) => p.key === 'schemaVersion'); r.Jobs = []; r.Applications = []; r.Answers = []; });
+  assert.match(bare.text, /- ! Setup is not finished/);
+  const empty = await screen((r) => { r.Jobs = []; r.Applications = []; r.Answers = []; });
+  assert.match(empty.text, /- No jobs saved yet/);
+  assert.match(actions(empty.text)[0], /find jobs/);
+  for (const result of [unfinished, bare, empty]) assertLayout(result.text);
+});
+
+test('failures count nothing and say what to do', async () => {
+  const { data } = await input();
+  const cases = [
+    [/more than once|same jobId twice/, await screen((r) => r.Jobs.push(r.Jobs[0]))],
+    [/not the one set up/, statusScreen({ ...data, accounts: ['other@example.test'] })],
+    [/shared/, statusScreen({ ...data, file: { ...data.file, sharedWith: ['x@example.test'] } })],
+    [/not read to the end/, statusScreen({ ...data, tabs: { ...data.tabs, Jobs: { pages: data.tabs.Jobs.pages.slice(0, 1) } } })],
+    [/schema 9/, await screen((r) => { profile(r, 'schemaVersion').value = '9'; })],
+    [/missing the "state" column/, statusScreen({ ...data, tabs: { ...data.tabs, Applications: { values: [Object.keys(TABS.Applications.columns).filter((c) => c !== 'state')], complete: true } } })],
+    [/not set up on this machine/, statusScreen({ ...data, binding: undefined })],
+    [/could not be read/, statusScreen(null)],
+  ];
+  for (const [reason, result] of cases) {
+    assert.equal(result.blocked, true, `${reason}`);
+    assert.match(result.text, reason);
+    assert.doesNotMatch(result.text, /Confirmed|Needs you · \d/);
+    assertLayout(result.text);
+  }
+});
+
+test('an interrupted append shows what landed and nothing more', async () => {
+  const { services, data } = await input(undefined, { failAfterRows: 1 });
+  await assert.rejects(services.sheet.appendRecords('Jobs', [1, 2].map((n) => jobRecord('F', { jobId: ids.make(600 + n), number: 8 + n }))));
+  const fresh = await readSnapshot(services, tabs);
+  assert.match(statusScreen({ ...data, ...fresh }).text, /- ○ Queued · 2\n/);
+});
+
+test('the command reads standard input, prints the screen and writes no file', async () => {
+  const { data } = await input();
+  const cwd = mkdtempSync(join(tmpdir(), 'tapjob-status-'));
+  try {
+    const script = fileURLToPath(new URL('../skills/tapjob-status/scripts/status.mjs', import.meta.url));
+    const run = (stdin) => spawnSync(process.execPath, [script], { cwd, input: stdin, encoding: 'utf8' });
+    const good = run(JSON.stringify(data));
+    assert.equal(good.status, 0, good.stderr);
+    assert.equal(good.stdout, statusScreen(data).text);
+    const bad = run('not json');
+    assert.equal(bad.status, 2);
+    assert.match(bad.stdout, /could not be read/);
+    assert.deepEqual(readdirSync(cwd), []);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
