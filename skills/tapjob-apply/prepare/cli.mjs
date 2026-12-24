@@ -1,10 +1,11 @@
 // Reads one preparation step as JSON on standard input and prints the result.
 // It writes only local files under proof/<applicationId>/. The caller writes
 // `append` then `update` to the Sheet and reads them back. See prepare.md.
-import { readFileSync, realpathSync, renameSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sha256 } from '../../shared/lib/digest.mjs';
+import { localLockHolder } from '../../shared/lib/local-lock.mjs';
 import { TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
 import { assemblePages, encodeRecord, parseTable } from '../../shared/lib/table.mjs';
@@ -27,6 +28,19 @@ const write = (path, data) => {
   renameSync(`${path}.tmp`, path);
 };
 
+// Whether writes under proof/<applicationId>/ stay there: no folder or file on
+// the way may be a link or junction.
+function contained(project, applicationId) {
+  const root = realpathSync(project);
+  const folders = ['proof', join('proof', applicationId)];
+  const files = ['letter.txt', 'letter.pdf', 'manifest.json', 'email.json'].flatMap((n) => [n, `${n}.tmp`]);
+  return [...folders, ...files.map((n) => join(folders[1], n))].every((part) => {
+    const stat = lstatSync(join(project, part), { throwIfNoEntry: false });
+    if (!stat) return true;
+    return !stat.isSymbolicLink() && (!folders.includes(part) || (stat.isDirectory() && realpathSync(join(project, part)) === join(root, part)));
+  });
+}
+
 export async function step(input) {
   try {
     const { project, applicationId, runId, interpretsInput = false } = input;
@@ -37,29 +51,40 @@ export async function step(input) {
     const sheet = checkSheet(binding, input.file, store.profile.mailbox);
     if (!sheet.ok) return answerOf('refused', [sheet.reason]);
     if (!holdsLock(store.profile, { deviceId: binding.deviceId, runId })) return answerOf('refused', ['This run does not hold the lock.']);
+    const local = localLockHolder(binding.sheetId);
+    if (local?.deviceId !== binding.deviceId || local?.runId !== runId) return answerOf('refused', ['This run does not hold the lock on this machine.']);
     // The ID names a folder, so it must be one of the Sheet's.
     if (!isUuid(applicationId) || !store.applications.some((a) => a.applicationId === applicationId)) return answerOf('refused', ['No such application.']);
     const { resumeFile } = binding;
-    if (typeof resumeFile !== 'string' || !resumeFile || isAbsolute(resumeFile) || resumeFile.split(/[\\/]/).includes('..')) {
-      return answerOf('refused', ['The résumé must be a file in this project.']);
+    // Setup saves the full path of the file the person chose.
+    if (typeof resumeFile !== 'string' || !isAbsolute(resumeFile) || !statSync(resumeFile, { throwIfNoEntry: false })?.isFile()) {
+      return answerOf('refused', ['The résumé file named in the binding cannot be read. Run tapjob-setup again.']);
     }
 
     if (!Number.isInteger(input.round) || input.round < 1) return answerOf('refused', ['Count the rounds from 1.']);
 
     const folder = `proof/${applicationId}/`;
-    for (const name of ['manifest.json', 'email.json']) rmSync(join(project, folder, name), { force: true });
+    if (!contained(project, applicationId)) return answerOf('refused', ['The proof folder is a link to somewhere else.']);
 
-    const digest = sha256(readFileSync(join(project, resumeFile)));
-    const files = { resume: { path: resumeFile, digest } };
-    let failed;
-    if (typeof input.letterText === 'string') {
+    const files = { resume: { path: resumeFile, digest: sha256(readFileSync(resumeFile)) } };
+    const now = input.now ?? new Date().toISOString();
+    const decide = (letter, noLetter) => prepare({ ...input, store, files: { ...files, ...(letter && { letter }) }, noLetter, now });
+    // Decide on the draft first, so nothing is rendered or removed for a call
+    // that is refused or a letter that is not permitted or accepted.
+    const text = input.letterText;
+    const draft = typeof text === 'string'
+      ? { text, path: `${folder}letter.pdf`, textPath: `${folder}letter.txt`, digest: '0'.repeat(64) } : undefined;
+    let result = decide(draft, input.noLetter);
+    if (result.status === 'refused' || result.status === 'letter') return { ...answerOf(result.status, result.reasons), rows: [], questions: [] };
+
+    for (const name of ['manifest.json', 'email.json']) rmSync(join(project, folder, name), { force: true });
+    if (result.usesLetter) {
       try {
-        files.letter = await renderLetter({ text: input.letterText, project, folder });
+        result = decide(await renderLetter({ text, project, folder }));
       } catch (error) {
-        failed = error.message;
+        result = decide(undefined, error.message);
       }
     }
-    const result = prepare({ ...input, store, files, noLetter: failed ?? input.noLetter, now: input.now ?? new Date().toISOString() });
 
     const answers = result.save.answers;
     const append = answers.length ? [{ tab: 'Answers', records: answers }] : [];

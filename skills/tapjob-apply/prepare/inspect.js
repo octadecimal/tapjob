@@ -1,12 +1,12 @@
 // Run in the application page to read its form. It never clicks, submits or
-// reads a password. Evaluate this file, then:
+// returns what a password or other secret field holds. Evaluate this file once
+// per page load (it throws if it cannot be installed), then:
 //   tapjobForm.guard()          before the first change
 //   await tapjobForm.inspect()  after every round of changes and uploads
 //   tapjobForm.release()        when preparation is over, before handing on
 // The guard stops the page's own form submission. It cannot stop a script
 // that sends data by other means.
 (() => {
-  if (window.tapjobForm) return;
   let tripped = 0;
   let restore = null;
 
@@ -37,9 +37,24 @@
   };
 
   const text = (node) => (node?.innerText ?? '').replace(/\s+/g, ' ').trim();
-  const labelOf = (el) => text(el.labels?.[0]) || el.getAttribute('aria-label')
+  // A label that wraps a box or a list would repeat what it holds.
+  const ownText = (node) => {
+    if (!node?.querySelector?.('select, textarea')) return text(node);
+    const walk = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    const parts = [];
+    while (walk.nextNode()) if (!walk.currentNode.parentElement.closest('select, textarea')) parts.push(walk.currentNode.data);
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  };
+  const labelOf = (el) => ownText(el.labels?.[0]) || el.getAttribute('aria-label')
     || (el.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => text(document.getElementById(id))).join(' ').trim()
     || el.getAttribute('placeholder') || el.name || '';
+  const SECRET = /pass(word|code|phrase|port)|verification|one.?time|\botp\b|\bpin\b|\bssn\b|social.?(security|insurance)|national.?(id|insurance)|tax.?(payer)?.?(id|number)|government|driver.?s?.?licen[cs]e|date.?of.?birth|birth.?date|\bbank|\biban\b|routing.?number|(credit|debit).?card|card.?number|\bcvv\b|security.?(code|question|answer)|(sign|log).?in.?(link|code)|magic.?link|(recovery|backup|access|auth\w*) code|cookie|session|token|secret/i;
+  const PRIVATE_AUTOCOMPLETE = /password|one-time-code|\bcc-|\bbday/i;
+  // A value that is itself a secret, whatever the field is called.
+  const SECRET_VALUE = /^\s*\d{3}-\d{2}-\d{4}\s*$|[?&#](token|code|key|auth|otp|sig)=/i;
+  const secretField = (el, label) => el.type === 'password' || PRIVATE_AUTOCOMPLETE.test(el.getAttribute('autocomplete') ?? '')
+    || SECRET.test(`${label} ${el.name} ${el.id} ${el.getAttribute('aria-label') ?? ''} ${el.getAttribute('placeholder') ?? ''}`.replace(/[_-]+/g, ' '))
+    || (el.type !== 'checkbox' && el.type !== 'radio' && SECRET_VALUE.test(el.value));
   const visible = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
   const required = (el) => el.required || el.getAttribute('aria-required') === 'true';
   const submits = (el) => ['onchange', 'oninput', 'onblur'].some((name) => /submit/i.test(el.getAttribute(name) ?? '')
@@ -75,9 +90,13 @@
           required: all.some(required), visible: all.some(visible), submitsForm: all.some(submits),
           value: all.filter((r) => r.checked).map(labelOf)[0] ?? '', canClear: false,
         });
-      } else if (el.type === 'checkbox') field.checked = el.checked;
-      else if (el.type === 'password') Object.assign(field, { value: '', hasValue: el.value !== '' });
-      else if (el.type === 'file') {
+        if (secretField(el, field.label)) Object.assign(field, { secret: true, value: '', hasValue: all.some((r) => r.checked) });
+      } else if (el.type === 'checkbox') Object.assign(field, { checked: el.checked }, secretField(el, field.label) && { secret: true });
+      else if (el.type !== 'file' && secretField(el, field.label)) {
+        const empty = el.tagName === 'SELECT' ? [...el.selectedOptions].every((o) => o.value === '') : el.value === '';
+        Object.assign(field, { secret: true, value: '', hasValue: !empty });
+        if (el.tagName === 'SELECT') Object.assign(field, { options: [], canClear: [...el.options].some((o) => o.value === '') });
+      } else if (el.type === 'file') {
         field.accept = el.accept;
         field.files = await Promise.all([...el.files].map(async (f) => ({ name: f.name, digest: await digest(f) })));
       } else if (el.tagName === 'SELECT' && el.multiple) {
@@ -99,5 +118,12 @@
     return { url: location.href, fields, captcha, guardTripped: tripped };
   };
 
-  window.tapjobForm = { guard, inspect, release: () => restore?.() };
+  // The page may already use the name; it must not stand in for this script,
+  // and cannot replace it afterwards.
+  const api = Object.freeze({ guard, inspect, release: () => restore?.() });
+  try {
+    Object.defineProperty(window, 'tapjobForm', { value: api, writable: false, configurable: false });
+  } catch {
+    throw new Error('tapjobForm is already taken on this page. Reload it, or treat the form as unchecked.');
+  }
 })();

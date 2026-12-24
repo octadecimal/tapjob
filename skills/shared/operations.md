@@ -42,7 +42,8 @@ The data project is a private folder that is not a Git checkout. It holds only:
 
 - `.tapjob/binding.json`: `{ bindingVersion: 1, profileId, sheetId, deviceId,
   writerEpoch, active, resumeFile, installedRevision }`. One per machine; never
-  copy it to another.
+  copy it to another. `resumeFile` is the full path of the file the person
+  chose, which may be outside this folder.
 - `.tapjob/setup.json`: the IDs of a setup that has not bound a Sheet yet.
 - `proof/<applicationId>/`: `claim/`, `pending-attempt.json`, `letter.txt`,
   `letter.pdf`, `manifest.json`, `email.json`, `confirmation.txt`, as each

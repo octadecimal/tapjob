@@ -18,7 +18,7 @@ const FACT_SOURCES = { resume: FROM_RESUME, profile: [...FROM_RESUME, 'preferred
 // Answers names follow what tapjob-setup writes.
 const ELIGIBILITY = /^(workAuthorization|sponsorshipRequired|citizenship)$/;
 const BY_COUNTRY = /^(workAuthorization|sponsorshipRequired|citizenship|demographics|retentionConsent)/;
-const PERSONAL = /^(fullName|firstName|lastName|preferredName|phone|phoneCountry|location|startDate|willingToRelocate|salaryExpectation\/(?!unknown).*|\w+Link)$/;
+const PERSONAL = /^(fullName|firstName|lastName|preferredName|phone|phoneCountry|location|startDate|willingToRelocate|\w+Link)$/;
 // Setup saves these without choices, in the person's own words.
 const FROM_SETUP = /^(workAuthorization|sponsorshipRequired|citizenship|startDate|willingToRelocate|salaryExpectation\/)/;
 // Links given at setup live in Profile and go only where their placements say.
@@ -29,6 +29,8 @@ const CONSENTS = ['standardConsent', 'terms', 'payment', 'newObligation', 'other
 // Words that make a box more than a standard declaration, whatever it was called.
 const MORE_THAN_STANDARD = /\b(fees?|pay(ment)?|charges?|purchase|arbitrat\w*|non-?compete|non-?solicit\w*|exclusiv\w*|waive\w*|terms (of (service|use)|and conditions)|create an account|marketing|newsletter|text messages?|sms|retain\w*|talent (pool|community|network)|future (roles|openings|opportunities))\b|[$€£]/i;
 const PERSON_ONLY = /government|national id|passport|driver.?s licen[cs]e|date of birth|bank|credit card/i;
+// Identity numbers asked as a choice or a tick.
+const PERSON_CHOICE = /government.?(issued )?id\b|national (id|insurance)|(passport|licen[cs]e) (number|no\b)|date of birth|bank account|credit card/i;
 const DECLINE_OPTION = /decline|prefer not|not to (say|answer|disclose|identify)|do ?n.?t wish|do not wish/i;
 const ADDRESS = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 const KEYWORD = /^[\p{L}\p{N} .,#:()/_-]{1,60}$/u;
@@ -109,12 +111,14 @@ function profileLinks(state, meaning, place) {
 function save(state, { meaning, question, choices, value, source, ownWording }) {
   const { jurisdiction, now } = state.input;
   const byCountry = BY_COUNTRY.test(meaning);
+  // A one-off pay answer stays with this application: its question shows this
+  // posting's range, and only an answer the person approved for reuse travels.
   const specific = !byCountry && !PERSONAL.test(meaning);
   const scope = {
     field: meaning,
     jurisdiction: byCountry ? jurisdiction : 'any',
     recipient: specific || meaning === 'retentionConsent' ? [state.job.employerKey] : 'any',
-    reuse: specific || meaning === 'retentionConsent' || meaning.startsWith('salaryExpectation/unknown') ? 'application' : 'reusable',
+    reuse: specific || meaning === 'retentionConsent' ? 'application' : 'reusable',
   };
   if (scope.reuse === 'application') scope.applicationId = state.row.applicationId;
   const answerId = newId({ scope, choices: choices.map(norm).sort() });
@@ -134,6 +138,24 @@ function ask(state, meaning, question, choices, note = '') {
   const answer = save(state, { meaning, question: note ? `${question} (${note})` : question, choices, value: '', source: '', ownWording: false });
   state.blocking.add(answer.answerId);
   state.block('question', `Answer: ${oneLine(question, 120)}${note ? ` (${note})` : ''}`);
+}
+
+const factFor = (state, meaning, choices) => (state.input.facts ?? []).find((f) => f.meaning === meaning && FACT_SOURCES[f.source]?.includes(meaning)
+  && typeof f.value === 'string' && f.value.trim() && (!choices.length || choices.map(norm).includes(norm(f.value))));
+
+// Every link that may go in an email. Several are all sent, and one that is
+// unclear is left out: a link is never a reason to park.
+function emailLinks(state, meaning) {
+  const found = lookup(state, meaning, []);
+  if (found.status === 'answered') return [found.answer];
+  if (found.status === 'ambiguous') {
+    state.report.push(`A link was left out: saved answers disagree on ${meaning}.`);
+    return [];
+  }
+  const links = profileLinks(state, meaning, 'email');
+  if (links.length) return links.map((value) => ({ value }));
+  const answer = supported(state, meaning, meaning, [], undefined, 'email');
+  return answer && !answer.conflict ? [answer] : [];
 }
 
 // A supported value for one meaning, or null. It never guesses.
@@ -156,8 +178,7 @@ function supported(state, meaning, question, choices, draft, place = meaning) {
   }
   if (links.length) return { value: links[0], scope: { field: meaning } };
   if (found.status === 'waiting') return null;
-  const fact = (state.input.facts ?? []).find((f) => f.meaning === meaning && FACT_SOURCES[f.source]?.includes(meaning)
-    && typeof f.value === 'string' && f.value.trim() && (!choices.length || choices.map(norm).includes(norm(f.value))));
+  const fact = factFor(state, meaning, choices);
   if (fact) return save(state, { meaning, question, choices, value: fact.value, source: fact.source, ownWording: false });
   if (draft && meaning.startsWith('question.') && !choices.length && draft.value?.trim() && draft.support?.length) {
     return save(state, { meaning, question, choices, value: draft.value, source: `tapjob draft from ${draft.support.join('; ')}`, ownWording: true });
@@ -192,7 +213,9 @@ function desired(state, f, label) {
   if (answer?.conflict) return null;
   if (!answer) {
     const found = lookup(state, meaning, choices);
-    if (found.status === 'waiting' && f.required) {
+    // A blank reusable pay row is not linked: answering it would fill other employers' forms.
+    const shared = meaning.startsWith('salaryExpectation/') && found.answer?.scope.reuse === 'reusable';
+    if (found.status === 'waiting' && f.required && !shared) {
       state.blocking.add(found.answer.answerId);
       state.block('question', `Answer: ${oneLine(label, 120)}${note ? ` (${note})` : ''}`);
       return null;
@@ -238,7 +261,11 @@ const holds = (f) => Boolean(f.value) || f.checked === true || Boolean(f.files?.
 // Returns the text the field will hold, for the manifest, or null to omit it.
 function textField(state, f, label, value) {
   const current = f.value ?? '';
-  if (value === null) return null;
+  if (value === null) {
+    // With no supported answer, what the site filled in is removed.
+    if (current !== '' && f.byPerson !== true) textField(state, f, label, '');
+    return null;
+  }
   if (current === value) return value;
   if (value === '') {
     if (f.canClear === false) {
@@ -251,6 +278,8 @@ function textField(state, f, label, value) {
 }
 
 function checkbox(state, f, label) {
+  // What the person ticked themselves stays.
+  if (f.byPerson === true && f.checked) return 'true';
   const meaning = f.meaning || `question.${slug(label)}`;
   const risky = MORE_THAN_STANDARD.test(label);
   let want = false;
@@ -266,9 +295,8 @@ function checkbox(state, f, label) {
       }
     } else if (f.required) {
       // Only the person may accept this, in the browser.
-      if (f.byPerson === true && f.checked) return 'true';
       state.block(blocker, `Read and decide this yourself: ${oneLine(label, 120)}`);
-      return null;
+      return f.checked ? uncheck(state, f, label) : null;
     }
   } else {
     const found = lookup(state, meaning, []);
@@ -314,11 +342,14 @@ function checkLetter(state, text) {
   const links = found.map((u) => u.replace(/[.,;:!?]+$/, ''));
   const floor = state.input.store.profile.search?.payFloor?.amount;
   if (floor && text.replace(/(\d)[, ](?=\d{3})/g, '$1').includes(String(floor))) problems.push('The letter states the private pay floor.');
-  const approved = LINKS.flatMap((meaning) => {
-    const answer = supported(state, meaning, meaning, [], undefined, 'letter');
-    const own = answer && !answer.conflict ? [answer] : [];
-    return [...own, ...profileLinks(state, meaning, 'letter').map((value) => ({ value }))];
-  });
+  // Looking up what a link may be saves no row and asks nothing.
+  const approved = links.length ? LINKS.flatMap((meaning) => {
+    const found = lookup(state, meaning, []);
+    if (found.status === 'ambiguous') return [];
+    const own = found.status === 'answered' ? [found.answer] : [];
+    const fact = found.status === 'none' ? factFor(state, meaning, []) : undefined;
+    return [...own, ...(fact ? [{ value: fact.value }] : []), ...profileLinks(state, meaning, 'letter').map((value) => ({ value }))];
+  }) : [];
   for (const link of links) {
     const answer = approved.find((a) => a.value === link);
     if (!answer) problems.push('The letter holds a link that is not an approved reference for this employer.');
@@ -346,7 +377,9 @@ function letterFor(state, wanted) {
     return { use: false, write: true };
   }
   const problems = checkLetter(state, files.letter.text);
-  return problems.length ? { use: false, write: true, problems } : { use: true, letter: files.letter };
+  if (problems.length) return { use: false, write: true, problems };
+  state.letterAccepted = true;
+  return { use: true, letter: files.letter };
 }
 
 function eligibility(input, row, job, channel, destination) {
@@ -433,9 +466,19 @@ function webForm(state, destination) {
       if (f.required || holds(f)) state.block('capability', `A section that could not be checked holds "${oneLine(label, 80)}"`);
       continue;
     }
-    // A choice or a tick holds no secret, so it is checked like any other.
-    const typed = !['checkbox', 'radio', 'select', 'file'].includes(f.type);
-    if (f.type === 'password' || (typed && (SENSITIVE.test(label) || PERSON_ONLY.test(label)))) {
+    const choice = f.type === 'checkbox' || f.type === 'radio' || f.type === 'select';
+    const secret = f.secret === true || f.type === 'password'
+      || (f.type !== 'file' && (SENSITIVE.test(label) || (choice ? PERSON_CHOICE : PERSON_ONLY).test(label)));
+    if (secret && choice) {
+      // The person chooses these. No question is saved and nothing is listed.
+      if (f.byPerson !== true && holds(f)) {
+        if (f.type === 'checkbox') uncheck(state, f, label);
+        else textField(state, f, label, '');
+      }
+      if (f.required && !(f.byPerson === true && holds(f))) state.block('capability', `Choose this yourself: ${oneLine(label, 80)}`);
+      continue;
+    }
+    if (secret) {
       // The person enters these in the browser. Nothing is read or saved.
       if (f.type !== 'password' && holds(f) && f.byPerson !== true) {
         state.block('capability', `Check the value already filled in yourself: ${oneLine(label, 80)}`);
@@ -451,8 +494,10 @@ function webForm(state, destination) {
     }
     if (f.type === 'file') {
       if (f.meaning === 'resume') {
-        if (!accepts(f.accept, files.resume.path)) state.block('capability', 'The form does not take the résumé’s file type');
-        else upload(state, f, label, files.resume);
+        if (!accepts(f.accept, files.resume.path)) {
+          state.block('capability', 'The form does not take the résumé’s file type');
+          clearFiles(state, f, label);
+        } else upload(state, f, label, files.resume);
       } else {
         if (f.required) state.block('capability', `An unsupported upload is required: ${oneLine(label, 80)}`);
         clearFiles(state, f, label);
@@ -498,7 +543,10 @@ function webForm(state, destination) {
         else state.report.push(`Cover letter left out of "${oneLine(label, 80)}": it is too long.`);
         text = '';
       }
-      if (!text && f.required) continue;
+      if (!text && f.required) {
+        textField(state, f, label, null);
+        continue;
+      }
       if (text) {
         letter = plan.letter;
         letterText = true;
@@ -536,9 +584,8 @@ function emailApplication(state, destination) {
   state.used.add(person.answerId);
   const name = oneLine(person.value, 100);
   const links = [];
-  for (const meaning of LINKS) {
-    const answer = supported(state, meaning, meaning, [], undefined, 'email');
-    if (!answer || answer.conflict || !/^https?:\/\/\S+$/.test(answer.value)) continue;
+  for (const answer of LINKS.flatMap((meaning) => emailLinks(state, meaning))) {
+    if (!/^https?:\/\/\S+$/.test(answer.value) || links.includes(answer.value)) continue;
     if (answer.answerId) state.used.add(answer.answerId);
     state.references.push(`${answer.value} in email body`);
     links.push(answer.value);
@@ -579,13 +626,18 @@ function emailApplication(state, destination) {
 // }
 // status: 'refused' (change nothing), 'letter' (draft one), 'fill' (save, act,
 // read the form again), 'parked' or 'prepared'. Append save.answers before
-// writing changes.
+// writing changes. usesLetter says a permitted, accepted letter is in the result.
 export function prepare(input) {
   const { store, applicationId } = input;
   const account = checkAccount(store.profile.mailbox, input.accounts ?? []);
   if (!account.ok) return refused(account.reason);
   const row = store.applications.find((a) => a.applicationId === applicationId);
   if (!row) return refused('No such application.');
+  const { letter } = input.files;
+  const own = `proof/${applicationId}/`;
+  if (letter && (letter.path !== `${own}letter.pdf` || letter.textPath !== `${own}letter.txt`)) {
+    return refused('A letter belongs in this application’s proof folder.');
+  }
   if (!OPEN_STATES.includes(row.state)) return refused(`A ${row.state} application is not prepared again.`);
   const job = store.jobs.find((j) => j.jobId === row.jobId);
 
@@ -627,7 +679,8 @@ export function prepare(input) {
     }
     return parked(state);
   }
-  return channel === 'web' ? webForm(state, destination) : emailApplication(state, destination);
+  const prepared = channel === 'web' ? webForm(state, destination) : emailApplication(state, destination);
+  return { ...prepared, usesLetter: state.letterAccepted === true };
 }
 
 // Unanswered questions, once each, with every job waiting on them.

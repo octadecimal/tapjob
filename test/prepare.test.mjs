@@ -540,3 +540,68 @@ test('a letter that states the private pay floor is rewritten', () => {
   const bad = prepare(input([file('letter', 'coverLetter')], { change, files: { resume, letter: letter('I need at least $85,000.') } }));
   assert.equal(bad.status, 'letter');
 });
+
+// Independent review of 75c7f7f, numbered as in the review.
+test('4: a one-off pay question is bound to its application and never reused', () => {
+  const change = (r) => Object.assign(r.Jobs.find((j) => j.jobId === ids.job.H), { payMin: 120000, payMax: 140000, currency: 'USD', period: 'year', basis: 'base' });
+  const asked = run([pay()], { change });
+  assert.deepEqual(asked.saved[0].scope, { field: 'salaryExpectation/USD/year/base', jurisdiction: 'any', recipient: ['employer-h'], reuse: 'application', applicationId: app });
+  // Setup leaves a blank reusable row when the person chose "ask": it is not linked.
+  const retired = run([pay()], { change: (r) => r.Answers.push(answer(60, 'salaryExpectation/USD/year/base', '', { scope: { jurisdiction: 'any' } })) });
+  assert.ok(!retired.changes.answerIds.includes(ids.make(60)));
+  assert.equal(retired.saved[0].scope.reuse, 'application');
+});
+
+test('5: a required field without an answer loses its autofill, and unapproved boxes are unticked', () => {
+  const fields = [
+    field('start', 'startDate', { value: 'Yesterday' }), field('pay2', 'salaryExpectation', { value: '1', currency: 'USD', period: 'year', basis: 'base' }),
+    box('terms', 'terms', { label: 'I accept the Terms of Service', checked: true }), box('fee', 'payment', { label: 'I accept the fee', checked: true }),
+    box('std', 'standardConsent', { label: 'I agree to arbitration', checked: true }), file('other', 'transcript', { files: [{ name: 'x.pdf', digest: '1'.repeat(64) }] }),
+    file('note', 'coverLetter', { type: 'textarea', value: 'Somebody else’s letter' }),
+  ];
+  const result = prepare(input(fields, { change: off('permission/coverLetter') }));
+  assert.equal(result.status, 'parked');
+  assert.deepEqual(result.actions.map((a) => `${a.op} ${a.key}`).sort(), ['clear note', 'clear other', 'clear pay2', 'clear start', 'uncheck fee', 'uncheck std', 'uncheck terms']);
+  const mine = prepare(input([field('start', 'startDate', { value: 'Monday', byPerson: true }), box('terms', 'terms', { checked: true, byPerson: true }), box('opt', 'otherConsent', { required: false, checked: true, byPerson: true })]));
+  assert.deepEqual(mine.actions, []);
+  const unfit = prepare(input([file('cv', 'resume', { accept: '.docx', files: [{ name: 'old.docx', digest: '2'.repeat(64) }] })]));
+  assert.deepEqual(unfit.actions.map((a) => `${a.op} ${a.key}`), ['clear cv']);
+});
+
+test('8: a secret asked as a choice or a tick is the person’s and is never saved or listed', () => {
+  const choice = run([
+    field('q', undefined, { type: 'select', label: 'Security question', options: ['First pet'] }),
+    field('lic', 'question.licence', { type: 'radio', label: 'Passport number ends in', options: ['1', '2'] }),
+    box('sq', undefined, { label: 'Use my security answer' }),
+  ]);
+  assert.equal(choice.status, 'parked');
+  assert.deepEqual(choice.saved, []);
+  const cookies = run([box('ck', 'otherConsent', { label: 'Accept cookies', required: false }), field('name', 'fullName')]);
+  assert.equal(cookies.status, 'prepared', cookies.reasons?.join());
+  assert.deepEqual(cookies.manifest.fields.map((f) => f.name), ['name']);
+  const flagged = run([field('x', 'question.x', { secret: true, label: 'Your answer', hasValue: false })]);
+  assert.deepEqual([flagged.status, flagged.saved], ['parked', []]);
+});
+
+const two = links([portfolio(['cover letter', 'email']), { ...portfolio(['cover letter', 'email']), url: 'https://second.example.test' }]);
+
+test('9: several saved links park nothing that uses none, and the letter check saves no rows', () => {
+  const plain = run([file('letter', 'coverLetter')], { change: noLinkAnswer(two), files: { resume, letter: letter() }, facts: [{ meaning: 'linkedinLink', value: 'https://linkedin.example.test/sam', source: 'resume' }] });
+  assert.equal(plain.status, 'prepared', plain.reasons?.join());
+  assert.deepEqual(plain.saved, []);
+  const one = run([file('letter', 'coverLetter')], { change: noLinkAnswer(two), files: { resume, letter: letter('See https://second.example.test today.') } });
+  assert.equal(one.status, 'prepared', one.reasons?.join());
+  assert.deepEqual(one.changes.referencesUsed, ['https://second.example.test in cover letter']);
+  const mail = runEmail({ change: noLinkAnswer(two) });
+  assert.equal(mail.status, 'prepared', mail.reasons?.join());
+  assert.match(mail.email.body, /work\.example\.test[\s\S]*second\.example\.test/);
+  const none = runEmail({ change: noLinkAnswer(links([portfolio(['portfolio field']), { ...portfolio(['portfolio field']), url: 'https://second.example.test' }])) });
+  assert.equal(none.status, 'prepared', none.reasons?.join());
+});
+
+test('10: a letter outside the application’s proof folder is refused', () => {
+  for (const over of [{ path: 'proof/other/letter.pdf' }, { textPath: '../letter.txt' }, { path: `proof/${app}/../x.pdf` }]) {
+    const result = prepare(input([file('letter', 'coverLetter')], { files: { resume, letter: { ...letter(), ...over } } }));
+    assert.deepEqual([result.status, result.actions], ['refused', []], JSON.stringify(over));
+  }
+});

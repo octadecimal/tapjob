@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { findEdge, renderLetter } from '../skills/tapjob-apply/prepare/letter.mjs';
 import { prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
@@ -88,7 +88,7 @@ async function apply(action, project) {
   const el = `document.getElementById(${JSON.stringify(action.key)}) ?? document.getElementsByName(${JSON.stringify(action.key)})[0]`;
   if (action.op === 'upload') {
     const { result } = await send('Runtime.evaluate', { expression: el });
-    await send('DOM.setFileInputFiles', { files: [join(project, action.path)], objectId: result.objectId });
+    await send('DOM.setFileInputFiles', { files: [resolve(project, action.path)], objectId: result.objectId });
     return;
   }
   await evaluate(`(() => {
@@ -197,4 +197,48 @@ test('the guard stops a form that sends itself from a script, and release restor
   assert.deepEqual(sent, []);
   await evaluate('tapjobForm.release()');
   assert.match(await evaluate('String(HTMLFormElement.prototype.submit)'), /native code/);
+});
+
+test('6: a secret input reports only that it holds something, whatever its type', { skip }, async () => {
+  await open('standard');
+  await evaluate(`document.body.insertAdjacentHTML('beforeend', \`
+    <label>Social Security number <input id="s1" value="078-05-1120"></label>
+    <label>Verification code <input id="s2" type="number" value="493817"></label>
+    <label>Paste the sign-in link <input id="s3" type="url" value="https://x.example.test/verify?token=abc123"></label>
+    <label>Security answer <textarea id="s4">Rex the dog</textarea></label>
+    <label>Code <input id="s5" autocomplete="one-time-code" value="551207"></label>
+    <label>Reference <input id="s6" name="national_id" value="QQ123456C"></label>
+    <label>Anything <input id="s7" value="123-45-6789"></label>
+    <fieldset><legend>Passport country</legend><label><input type="radio" name="s8" value="a" checked> Narnia</label></fieldset>
+    <label>Security question <select id="s9"><option value="p" selected>First pet Rex</option></select></label>
+  \`)`);
+  const page = await evaluate('tapjobForm.inspect()');
+  const secrets = page.fields.filter((f) => /^s\d$/.test(f.key));
+  assert.equal(secrets.length, 9);
+  for (const f of secrets) assert.deepEqual([f.secret, f.value, f.hasValue], [true, '', true], f.key);
+  const all = JSON.stringify(secrets);
+  for (const value of ['078-05-1120', '493817', 'abc123', 'Rex', '551207', 'QQ123456C', '123-45-6789']) assert.ok(!all.includes(value), value);
+});
+
+test('7: a page cannot stand in for the inspector', { skip }, async () => {
+  const fresh = async (setUp) => {
+    await send('Page.navigate', { url: `${base}/standard.html` });
+    await wait(300);
+    await evaluate(setUp);
+  };
+  const real = 'tapjobForm.guard(), tapjobForm.inspect().then((p) => p.fields.length > 5)';
+  for (const setUp of [
+    'void (window.tapjobForm = { guard() {}, inspect: async () => ({ fields: [] }), release() {} })',
+    `void document.body.insertAdjacentHTML('beforeend', '<form id="tapjobForm"></form>')`,
+    `void (0, eval)('var tapjobForm = { inspect: async () => ({ fields: [] }) };')`,
+  ]) {
+    await fresh(setUp);
+    await evaluate(inspector);
+    assert.equal(await evaluate(real), true, setUp);
+    // Once installed, the page cannot replace it or its parts.
+    await evaluate('try { window.tapjobForm = {}; } catch {} try { tapjobForm.inspect = null; } catch {}');
+    assert.equal(await evaluate(real), true, setUp);
+  }
+  await fresh("void Object.defineProperty(window, 'tapjobForm', { value: { guard() {} } })");
+  await assert.rejects(evaluate(inspector), /tapjobForm/);
 });

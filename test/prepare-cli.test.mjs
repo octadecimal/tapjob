@@ -2,12 +2,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
 import { records, resumeDigest, ids, NOW } from '../skills/shared/fixtures/records.mjs';
+import { acquireLocalLock, releaseLocalLock } from '../skills/shared/lib/local-lock.mjs';
+import { findEdge } from '../skills/tapjob-apply/prepare/letter.mjs';
 import { validateManifest } from '../skills/shared/lib/manifest.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { groupQuestions } from '../skills/tapjob-apply/prepare/prepare.mjs';
@@ -21,9 +23,15 @@ function setup() {
   for (const name of ['shared', 'tapjob-apply']) cpSync(join(skills, name), join(root, '.agents', 'skills', name), { recursive: true });
   const project = join(root, 'data');
   mkdirSync(join(project, '.tapjob'), { recursive: true });
-  writeFileSync(join(project, 'resume.pdf'), 'synthetic resume bytes');
+  // As setup writes it: the full path of the file the person chose, outside the project.
+  const resume = join(root, 'resume.pdf');
+  writeFileSync(resume, 'synthetic resume bytes');
+  // This run's per-Sheet lock, under a home folder of its own.
+  const locks = { root: join(root, '.tapjob', 'locks') };
+  const owner = { deviceId: ids.device, runId: ids.run };
+  acquireLocalLock(ids.sheet, owner, locks);
   writeFileSync(join(project, '.tapjob', 'binding.json'), JSON.stringify({
-    bindingVersion: 1, profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true, resumeFile: 'resume.pdf',
+    bindingVersion: 1, profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true, resumeFile: resume,
   }));
   const all = records();
   Object.assign(all.Applications.find((a) => a.applicationId === app), { state: 'queued', answerIds: [] });
@@ -37,7 +45,7 @@ function setup() {
       form: { url: URL_H, allSectionsChecked: true, fields: [{ key: 'name', label: 'Full name', type: 'text', meaning: 'fullName', required: true, visible: true, value: '' }] },
       ...over,
     };
-    const child = spawnSync(process.execPath, [join(root, '.agents', 'skills', 'tapjob-apply', 'prepare', 'cli.mjs')], { input: JSON.stringify(input), encoding: 'utf8' });
+    const child = spawnSync(process.execPath, [join(root, '.agents', 'skills', 'tapjob-apply', 'prepare', 'cli.mjs')], { input: JSON.stringify(input), encoding: 'utf8', env: { ...process.env, USERPROFILE: root, HOME: root } });
     assert.ok(child.stdout, child.stderr);
     return { exit: child.status, ...JSON.parse(child.stdout) };
   };
@@ -47,11 +55,15 @@ function setup() {
     await services.sheet.updateCells(result.update);
   };
   const manifestPath = join(project, 'proof', app, 'manifest.json');
-  return { root, project, services, run, write, manifestPath };
+  const bind = (resumeFile) => {
+    const path = join(project, '.tapjob', 'binding.json');
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), resumeFile }));
+  };
+  return { root, project, services, run, write, manifestPath, resume, locks, owner, bind };
 }
 
 test('the script saves answers, fills and then writes a manifest that validates against the Sheet', async () => {
-  const { root, services, run, write, manifestPath } = setup();
+  const { root, services, run, write, manifestPath, resume } = setup();
   try {
     const first = await run();
     assert.equal(first.status, 'fill', first.reasons?.join());
@@ -64,7 +76,7 @@ test('the script saves answers, fills and then writes a manifest that validates 
     assert.deepEqual(manifest, second.manifest);
     const store = loadStore(await readSnapshot(services));
     assert.equal(store.applications.find((a) => a.applicationId === app).state, 'prepared');
-    assert.deepEqual(validateManifest(manifest, { store, now: NOW, fileDigests: { 'resume.pdf': resumeDigest } }), { ok: true, errors: [] });
+    assert.deepEqual(validateManifest(manifest, { store, now: NOW, fileDigests: { [resume]: resumeDigest } }), { ok: true, errors: [] });
     assert.deepEqual([services.log.sends, services.log.mailReads], [[], []]);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -72,7 +84,7 @@ test('the script saves answers, fills and then writes a manifest that validates 
 });
 
 test('nothing is decided or written without the writer, the Sheet, the lock and the real file', async () => {
-  const { root, project, run, manifestPath } = setup();
+  const { root, project, run, manifestPath, resume } = setup();
   try {
     const refusals = [
       { runId: ids.otherRun },
@@ -87,7 +99,7 @@ test('nothing is decided or written without the writer, the Sheet, the lock and 
     }
     mkdirSync(join(project, 'proof', app), { recursive: true });
     writeFileSync(manifestPath, '{}');
-    writeFileSync(join(project, 'resume.pdf'), 'edited');
+    writeFileSync(resume, 'edited');
     const changed = await run();
     assert.equal(changed.status, 'parked');
     assert.equal(existsSync(manifestPath), false, 'a manifest from an earlier try is removed');
@@ -107,4 +119,100 @@ test('waiting questions are grouped with their choices and every employer they h
   assert.deepEqual(groupQuestions(store), [{
     answerId: ids.answerStart, question: 'When can you start?', choices: [], employers: ['Employer C', 'Employer D'], jobIds: [ids.job.C, ids.job.D],
   }]);
+});
+
+const proofFiles = (project) => Object.fromEntries(['manifest.json', 'email.json', 'letter.txt', 'letter.pdf']
+  .filter((n) => existsSync(join(project, 'proof', app, n))).map((n) => [n, readFileSync(join(project, 'proof', app, n), 'utf8')]));
+function seed(project) {
+  mkdirSync(join(project, 'proof', app), { recursive: true });
+  for (const name of ['manifest.json', 'email.json', 'letter.txt', 'letter.pdf']) writeFileSync(join(project, 'proof', app, name), `kept ${name}`);
+}
+const letterForm = { url: URL_H, allSectionsChecked: true, fields: [{ key: 'letter', label: 'Cover letter', type: 'file', accept: '.pdf', meaning: 'coverLetter', required: true, visible: true, files: [] }] };
+
+test('1: without this run’s lock on this machine nothing is written, deleted or returned', async () => {
+  const { root, project, run, locks, owner } = setup();
+  try {
+    seed(project);
+    const before = proofFiles(project);
+    releaseLocalLock(ids.sheet, owner, locks);
+    for (const holder of [null, { ...owner, runId: ids.otherRun }]) {
+      if (holder) acquireLocalLock(ids.sheet, holder, locks);
+      const result = await run({ form: letterForm, letterText: 'Dear team' });
+      assert.deepEqual([result.status, result.append, result.update, result.actions], ['refused', [], [], []]);
+      assert.deepEqual(proofFiles(project), before);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('2: refusals and rejected drafts leave proof alone and render nothing', async () => {
+  const { root, project, run, services } = setup();
+  try {
+    seed(project);
+    const before = proofFiles(project);
+    for (const over of [{ posting: { url: URL_H, title: 'Example Role' }, applicationId: ids.app.A }, { form: letterForm, letterText: 'Dear [Name],' }, { form: letterForm }]) {
+      const result = await run(over);
+      assert.ok(['refused', 'letter'].includes(result.status), result.status);
+      assert.deepEqual(proofFiles(project), before, result.status);
+    }
+    const [row] = (await services.sheet.readRows('Profile', 1, 100)).values.map((r, i) => [i, r]).filter(([, r]) => r[0] === 'permission/coverLetter');
+    await services.sheet.updateCells([{ tab: 'Profile', row: row[0] + 1, column: 1, value: row[1][1].replace('"enabled":true', '"enabled":false') }]);
+    const denied = await run({ form: letterForm, letterText: 'Dear team' });
+    assert.equal(denied.status, 'parked');
+    assert.equal(proofFiles(project)['letter.pdf'], 'kept letter.pdf');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('2: an accepted draft is rendered and offered for upload', { skip: findEdge() ? false : 'Microsoft Edge is not installed' }, async () => {
+  const { root, project, run } = setup();
+  try {
+    const result = await run({ form: letterForm, letterText: 'Dear team,\n\nSynthetic letter.' });
+    assert.equal(result.status, 'fill', result.reasons?.join());
+    assert.equal(result.actions[0].path, `proof/${app}/letter.pdf`);
+    assert.match(proofFiles(project)['letter.pdf'], /^%PDF-/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('3: the résumé is the full path setup saved, and only an existing regular file', async () => {
+  const { root, project, run, resume, bind } = setup();
+  try {
+    assert.equal((await run()).status, 'fill');
+    for (const bad of ['resume.pdf', root, join(root, 'gone.pdf'), '']) {
+      bind(bad);
+      assert.equal((await run()).status, 'refused', bad);
+    }
+    bind(resume);
+    const upload = await run({ form: { url: URL_H, allSectionsChecked: true, fields: [{ key: 'cv', label: 'Résumé', type: 'file', accept: '.pdf', meaning: 'resume', required: true, visible: true, files: [] }] } });
+    assert.equal(upload.actions[0].path, resume);
+    assert.equal(existsSync(join(project, 'resume.pdf')), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('10: a linked proof folder is refused before anything is written or removed', async () => {
+  const { root, project, run } = setup();
+  try {
+    for (const linked of ['proof', join('proof', app)]) {
+      const outside = mkdtempSync(join(root, 'outside-'));
+      mkdirSync(join(outside, app), { recursive: true });
+      for (const dir of [outside, join(outside, app)]) writeFileSync(join(dir, 'manifest.json'), 'outside');
+      rmSync(join(project, 'proof'), { recursive: true, force: true });
+      mkdirSync(join(project, linked, '..'), { recursive: true });
+      symlinkSync(outside, join(project, linked), 'junction');
+      const result = await run({ form: letterForm, letterText: 'Dear team' });
+      assert.equal(result.status, 'refused', linked);
+      assert.deepEqual(readdirSync(outside).sort(), [app, 'manifest.json'].sort());
+      assert.equal(readFileSync(join(outside, 'manifest.json'), 'utf8'), 'outside');
+      assert.deepEqual(readdirSync(join(outside, app)), ['manifest.json']);
+      rmSync(join(project, linked), { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
