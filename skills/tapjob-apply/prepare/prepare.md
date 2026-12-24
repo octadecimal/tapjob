@@ -33,11 +33,11 @@ Work in one visible tab that you opened.
 
 | `meaning` | Field |
 | --- | --- |
-| `fullName`, `firstName`, `lastName`, `preferredName`, `email`, `phone`, `phoneCountry`, `location`, `startDate`, `relocation` | As named |
+| `fullName`, `firstName`, `lastName`, `preferredName`, `email`, `phone`, `phoneCountry`, `location`, `startDate`, `willingToRelocate` | As named |
 | `portfolioLink`, `linkedinLink`, `githubLink`, `referenceLink` | Links |
-| `workAuthorization`, `sponsorship`, `citizenship` | One topic each, never combined |
-| `salary` | Also set `currency` (ISO 4217), `period` (`year`, `month`, `week`, `day`, `hour`) and `basis` (`base`, `total`) as the form states them; leave out what it does not |
-| `demographic.<topic>` | Such as `demographic.gender` |
+| `workAuthorization`, `sponsorshipRequired`, `citizenship` | One topic each, never combined |
+| `salaryExpectation` | Also set `currency` (ISO 4217), `period` (`year`, `month`, `week`, `day`, `hour`) and `basis` (`base`, `total`) as the form states them; leave out what it does not |
+| `demographics.<topic>` | Such as `demographics.gender` |
 | `resume`, `coverLetter` | Uploads and letter text boxes |
 | `question.<short-name>` | An employer's own question |
 | `standardConsent` | An ordinary certification or privacy consent for this application |
@@ -47,14 +47,19 @@ Work in one visible tab that you opened.
 A box that mixes a standard consent with anything else is not standard. Set
 `byPerson: true` only on a box or field the person just completed themselves.
 
-Answers are matched by these names. A saved pay figure has the field
-`salary:<currency>:<period>:<basis>`, such as `salary:USD:year:base`.
+Answers are matched by these names, the ones `tapjob-setup` writes. A saved pay
+figure has the field `salaryExpectation/<currency>/<period>/<basis>`, such as
+`salaryExpectation/USD/year/base`. The standing `demographics` choice only
+blanks or declines. Portfolio and reference links come from Profile `links`,
+and go only where a placement names them: the portfolio or reference field,
+"cover letter" or "email". A saved Answers row for the link comes first.
 
 ## Facts, drafts and the letter
 
 - `facts`: `{ meaning, value, source }`, with `source` `resume` for what the
-  résumé states outright or `profile` for a confirmed fact in Profile. Never
-  pass an inference, a split name or a guessed country code. Eligibility, pay,
+  résumé states outright or `profile` for one in Profile `facts.stated`, never
+  `provisional`. Never pass an inference, a split name or a guessed country
+  code. Eligibility, pay,
   start date and demographics come only from saved answers.
 - `drafts`: for an employer's open question, `{ value, support }` by field key.
   Write only what the résumé and saved answers support, and list that support.

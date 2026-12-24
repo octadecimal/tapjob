@@ -13,11 +13,18 @@ const OPEN_STATES = ['queued', 'prepared', 'parked'];
 const LINKS = ['portfolioLink', 'linkedinLink', 'githubLink', 'referenceLink'];
 // What a résumé, or a fact the person confirmed in Profile, may fill. Anything
 // else, above all eligibility, pay, dates and demographics, needs an answer.
-const FROM_RESUME = ['fullName', 'firstName', 'lastName', 'phone', 'location', 'portfolioLink', 'linkedinLink', 'githubLink'];
+const FROM_RESUME = ['fullName', 'firstName', 'lastName', 'phone', 'location', 'linkedinLink', 'githubLink'];
 const FACT_SOURCES = { resume: FROM_RESUME, profile: [...FROM_RESUME, 'preferredName', 'phoneCountry'] };
-const ELIGIBILITY = /^(workAuthorization|sponsorship|citizenship)$/;
-const BY_COUNTRY = /^(workAuthorization|sponsorship|citizenship|relocation|salary|demographic\.|retentionConsent)/;
-const PERSONAL = /^(fullName|firstName|lastName|preferredName|phone|phoneCountry|location|startDate|\w+Link)$/;
+// Answers names follow what tapjob-setup writes.
+const ELIGIBILITY = /^(workAuthorization|sponsorshipRequired|citizenship)$/;
+const BY_COUNTRY = /^(workAuthorization|sponsorshipRequired|citizenship|demographics|retentionConsent)/;
+const PERSONAL = /^(fullName|firstName|lastName|preferredName|phone|phoneCountry|location|startDate|willingToRelocate|salaryExpectation\/(?!unknown).*|\w+Link)$/;
+// Setup saves these without choices, in the person's own words.
+const FROM_SETUP = /^(workAuthorization|sponsorshipRequired|citizenship|startDate|willingToRelocate|salaryExpectation\/)/;
+// Links given at setup live in Profile and go only where their placements say.
+const PROFILE_LINKS = { portfolioLink: 'portfolio', referenceLink: 'reference' };
+const PLACEMENT = { portfolioLink: /portfolio/i, referenceLink: /reference/i, letter: /cover|letter/i, email: /e-?mail/i };
+const NEGATED = /\b(no|not|never|except|without|don.?t)\b/i;
 const CONSENTS = ['standardConsent', 'terms', 'payment', 'newObligation', 'otherConsent'];
 // Words that make a box more than a standard declaration, whatever it was called.
 const MORE_THAN_STANDARD = /\b(fees?|pay(ment)?|charges?|purchase|arbitrat\w*|non-?compete|non-?solicit\w*|exclusiv\w*|waive\w*|terms (of (service|use)|and conditions)|create an account|marketing|newsletter|text messages?|sms|retain\w*|talent (pool|community|network)|future (roles|openings|opportunities))\b|[$€£]/i;
@@ -81,7 +88,21 @@ function need(state, meaning, choices) {
 function lookup(state, meaning, choices) {
   // Eligibility is stored per country, so an answer for "any" does not settle it.
   const answers = ELIGIBILITY.test(meaning) ? state.answers.filter((a) => a.scope.jurisdiction !== 'any') : state.answers;
-  return matchAnswer(answers, need(state, meaning, choices));
+  const exact = matchAnswer(answers, need(state, meaning, choices));
+  if (!choices.length || !FROM_SETUP.test(meaning) || exact.status === 'answered' || exact.status === 'ambiguous') return exact;
+  // A free-text answer counts only when it is one of the options.
+  const free = matchAnswer(answers, need(state, meaning, []));
+  const fits = free.status === 'answered' && [LEAVE_BLANK, DECLINE, ...choices].map(norm).includes(norm(free.answer.value));
+  return fits || free.status === 'ambiguous' ? free : exact;
+}
+
+// The setup links that may go to this place, such as a field or a letter.
+function profileLinks(state, meaning, place) {
+  const items = state.input.store.profile.links?.items;
+  if (!PROFILE_LINKS[meaning] || !Array.isArray(items)) return [];
+  return [...new Set(items.filter((link) => link.kind === PROFILE_LINKS[meaning] && /^https:\/\/\S+$/.test(link.url)
+    && Array.isArray(link.placements) && !link.placements.some((p) => NEGATED.test(p))
+    && link.placements.some((p) => PLACEMENT[place].test(p))).map((link) => link.url))];
 }
 
 // A new Answers row. The same gap gives the same ID, so jobs share it.
@@ -93,7 +114,7 @@ function save(state, { meaning, question, choices, value, source, ownWording }) 
     field: meaning,
     jurisdiction: byCountry ? jurisdiction : 'any',
     recipient: specific || meaning === 'retentionConsent' ? [state.job.employerKey] : 'any',
-    reuse: specific || meaning === 'retentionConsent' || meaning.startsWith('salary:unknown') ? 'application' : 'reusable',
+    reuse: specific || meaning === 'retentionConsent' || meaning.startsWith('salaryExpectation/unknown') ? 'application' : 'reusable',
   };
   if (scope.reuse === 'application') scope.applicationId = state.row.applicationId;
   const answerId = newId({ scope, choices: choices.map(norm).sort() });
@@ -116,13 +137,24 @@ function ask(state, meaning, question, choices, note = '') {
 }
 
 // A supported value for one meaning, or null. It never guesses.
-function supported(state, meaning, question, choices, draft) {
+function supported(state, meaning, question, choices, draft, place = meaning) {
   const found = lookup(state, meaning, choices);
   if (found.status === 'answered') return found.answer;
   if (found.status === 'ambiguous') {
     state.block('question', `Saved answers disagree: ${oneLine(question, 120)}`);
     return { conflict: true };
   }
+  // A standing demographic choice may blank or decline, never supply a value.
+  if (meaning.startsWith('demographics.')) {
+    const standing = lookup(state, 'demographics', []);
+    if (standing.status === 'answered' && [LEAVE_BLANK, DECLINE].includes(standing.answer.value)) return standing.answer;
+  }
+  const links = profileLinks(state, meaning, place);
+  if (links.length > 1) {
+    state.block('question', `Saved links disagree: ${oneLine(question, 120)}`);
+    return { conflict: true };
+  }
+  if (links.length) return { value: links[0], scope: { field: meaning } };
   if (found.status === 'waiting') return null;
   const fact = (state.input.facts ?? []).find((f) => f.meaning === meaning && FACT_SOURCES[f.source]?.includes(meaning)
     && typeof f.value === 'string' && f.value.trim() && (!choices.length || choices.map(norm).includes(norm(f.value))));
@@ -145,10 +177,10 @@ function desired(state, f, label) {
   let meaning = f.meaning || `question.${slug(label)}`;
   if (meaning === 'email') return state.input.store.profile.mailbox;
   let note = '';
-  if (meaning === 'salary') {
+  if (meaning === 'salaryExpectation') {
     if (!f.required) return '';
     const known = f.currency && f.period && f.basis;
-    meaning = known ? `salary:${f.currency}:${f.period}:${f.basis}` : `salary:unknown:${slug(label)}`;
+    meaning = known ? `salaryExpectation/${f.currency}/${f.period}/${f.basis}` : `salaryExpectation/unknown/${slug(label)}`;
     note = postedPay(state.job);
   }
   const unanswered = () => {
@@ -187,7 +219,7 @@ function desired(state, f, label) {
     if (value === null) return unanswered();
   }
   if (value !== '') {
-    state.used.add(answer.answerId);
+    if (answer.answerId) state.used.add(answer.answerId);
     if (LINKS.includes(answer.scope.field)) state.references.push(`${value} in ${label}`);
   }
   return value;
@@ -280,12 +312,18 @@ function checkLetter(state, text) {
   // Addresses with a scheme or "www.", and bare ones with a path.
   const found = text.match(/(https?:\/\/|www\.)[^\s"'<>()]+|\b[\w-]+(\.[\w-]+)*\.[a-z]{2,}\/[^\s"'<>()]*/gi) ?? [];
   const links = found.map((u) => u.replace(/[.,;:!?]+$/, ''));
-  const approved = LINKS.map((meaning) => supported(state, meaning, meaning, [])).filter((a) => a && !a.conflict);
+  const floor = state.input.store.profile.search?.payFloor?.amount;
+  if (floor && text.replace(/(\d)[, ](?=\d{3})/g, '$1').includes(String(floor))) problems.push('The letter states the private pay floor.');
+  const approved = LINKS.flatMap((meaning) => {
+    const answer = supported(state, meaning, meaning, [], undefined, 'letter');
+    const own = answer && !answer.conflict ? [answer] : [];
+    return [...own, ...profileLinks(state, meaning, 'letter').map((value) => ({ value }))];
+  });
   for (const link of links) {
     const answer = approved.find((a) => a.value === link);
     if (!answer) problems.push('The letter holds a link that is not an approved reference for this employer.');
     else {
-      state.used.add(answer.answerId);
+      if (answer.answerId) state.used.add(answer.answerId);
       state.references.push(`${link} in cover letter`);
     }
   }
@@ -499,9 +537,9 @@ function emailApplication(state, destination) {
   const name = oneLine(person.value, 100);
   const links = [];
   for (const meaning of LINKS) {
-    const answer = supported(state, meaning, meaning, []);
+    const answer = supported(state, meaning, meaning, [], undefined, 'email');
     if (!answer || answer.conflict || !/^https?:\/\/\S+$/.test(answer.value)) continue;
-    state.used.add(answer.answerId);
+    if (answer.answerId) state.used.add(answer.answerId);
     state.references.push(`${answer.value} in email body`);
     links.push(answer.value);
   }

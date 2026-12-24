@@ -135,9 +135,9 @@ test('unsupported autofill is removed, and one that cannot be removed parks', ()
 });
 
 test('names, codes, eligibility, demographics and declarations are never guessed', () => {
-  const guesses = ['fullName', 'firstName', 'preferredName', 'phoneCountry', 'workAuthorization', 'sponsorship', 'citizenship', 'startDate', 'demographic.gender'];
+  const guesses = ['fullName', 'firstName', 'preferredName', 'phoneCountry', 'workAuthorization', 'sponsorshipRequired', 'citizenship', 'startDate', 'demographic.gender'];
   const offered = guesses.map((meaning) => ({ meaning, value: 'Yes', source: 'inferred' }))
-    .concat(['workAuthorization', 'sponsorship', 'citizenship', 'startDate', 'demographic.gender', 'preferredName', 'phoneCountry'].map((meaning) => ({ meaning, value: 'Yes', source: 'resume' })));
+    .concat(['workAuthorization', 'sponsorshipRequired', 'citizenship', 'startDate', 'demographic.gender', 'preferredName', 'phoneCountry'].map((meaning) => ({ meaning, value: 'Yes', source: 'resume' })));
   const result = run(guesses.map((meaning) => field(meaning, meaning)), { facts: offered });
   assert.equal(result.status, 'parked');
   assert.deepEqual(result.trace, []);
@@ -168,8 +168,8 @@ test('saved choices to leave blank or decline are honored', () => {
   assert.equal(value(result, 'phone'), '');
 });
 
-const pay = (over = {}) => field('pay', 'salary', { label: 'Expected salary', type: 'number', currency: 'USD', period: 'year', basis: 'base', ...over });
-const approved = (r) => r.Answers.push(answer(33, 'salary:USD:year:base', '130000'));
+const pay = (over = {}) => field('pay', 'salaryExpectation', { label: 'Expected salary', type: 'number', currency: 'USD', period: 'year', basis: 'base', ...over });
+const approved = (r) => r.Answers.push(answer(33, 'salaryExpectation/USD/year/base', '130000'));
 
 test('the approved pay figure fills only a matching required field', () => {
   const matching = run([pay()], { change: approved });
@@ -471,5 +471,72 @@ test('two fields with one key cannot be acted on', () => {
 
 test('a link without a scheme is held to the same approval', () => {
   const bad = prepare(input([file('letter', 'coverLetter')], { files: { resume, letter: letter('My work is at evil.test/portfolio today.') } }));
+  assert.equal(bad.status, 'letter');
+});
+
+// The rows and Profile objects exactly as tapjob-setup writes them: no choices,
+// "any" country except for eligibility, links in Profile.
+const saved = (n, name, said, jurisdiction = 'any') => answer(n, name, said, { scope: { jurisdiction } });
+const links = (items) => (r) => { r.Profile.push({ key: 'links', value: JSON.stringify({ items }), scope: '', source: 'setup', updatedAt: NOW }); r.Profile.splice(r.Profile.findIndex((p) => p.key === 'links'), 1); };
+const portfolio = (placements) => ({ kind: 'portfolio', url: 'https://work.example.test', placements });
+const noLinkAnswer = (change) => (r) => { r.Answers = r.Answers.filter((a) => a.answerId !== ids.answerLink); change?.(r); };
+
+test('answers saved by setup fill the matching fields, including choice fields', () => {
+  const change = (r) => r.Answers.push(
+    saved(50, 'workAuthorization', 'Yes', 'US'), saved(51, 'sponsorshipRequired', 'No', 'US'), saved(52, 'citizenship', 'Synthetic citizen', 'US'),
+    saved(53, 'salaryExpectation/USD/year/base', '85000'), saved(54, 'startDate', 'January 4'), saved(55, 'willingToRelocate', 'Yes'),
+    saved(56, 'demographics', DECLINE),
+  );
+  const yesNo = { type: 'radio', options: ['Yes', 'No'] };
+  const result = run([
+    field('auth', 'workAuthorization', yesNo), field('visa', 'sponsorshipRequired', yesNo), field('cit', 'citizenship'),
+    pay(), field('start', 'startDate'), field('move', 'willingToRelocate', yesNo),
+    field('gender', 'demographics.gender', { type: 'select', options: ['Woman', 'Man', 'Prefer not to say'] }),
+  ], { change });
+  assert.equal(result.status, 'prepared', result.reasons?.join());
+  assert.deepEqual(result.form.map((f) => f.value), ['Yes', 'No', 'Synthetic citizen', '85000', 'January 4', 'Yes', 'Prefer not to say']);
+  assert.deepEqual(result.saved, []);
+});
+
+test('another country’s answer, or one that is not an option, is asked again', () => {
+  const other = run([field('auth', 'workAuthorization', { type: 'radio', options: ['Yes', 'No'] })], { change: (r) => r.Answers.push(saved(50, 'workAuthorization', 'Yes', 'CA')) });
+  assert.equal(other.status, 'parked');
+  const unfit = run([field('visa', 'sponsorshipRequired', { type: 'radio', options: ['Yes', 'No'] })], { change: (r) => r.Answers.push(saved(51, 'sponsorshipRequired', 'Only after a year', 'US')) });
+  assert.deepEqual([unfit.status, unfit.trace], ['parked', []]);
+});
+
+test('a standing demographic choice blanks or declines, and never supplies a value', () => {
+  const gender = (over) => field('gender', 'demographics.gender', { type: 'select', options: ['Woman', 'Prefer not to say'], required: false, ...over });
+  const blank = run([gender({ value: 'Woman' })], { change: (r) => r.Answers.push(saved(56, 'demographics', LEAVE_BLANK)) });
+  assert.deepEqual([blank.status, blank.form[0].value], ['prepared', '']);
+  const value = run([gender()], { change: (r) => r.Answers.push(saved(56, 'demographics', 'Woman')) });
+  assert.deepEqual([value.form[0].value, value.trace], ['', []]);
+});
+
+test('a setup link goes only where its placements allow', () => {
+  const link = () => field('link', 'portfolioLink', { label: 'Portfolio' });
+  const allowed = run([link()], { change: noLinkAnswer(links([portfolio(['portfolio field'])])) });
+  assert.equal(allowed.status, 'prepared', allowed.reasons?.join());
+  assert.equal(allowed.form[0].value, 'https://work.example.test');
+  assert.deepEqual(allowed.changes.referencesUsed, ['https://work.example.test in Portfolio']);
+  for (const placements of [['cover letter'], ['not in the portfolio field'], []]) {
+    const denied = run([link()], { change: noLinkAnswer(links([portfolio(placements)])), facts: [{ meaning: 'portfolioLink', value: 'https://work.example.test', source: 'resume' }] });
+    assert.deepEqual([denied.status, denied.trace], ['parked', []], placements.join());
+  }
+  const text = 'See https://work.example.test for samples.';
+  const inLetter = (placements) => prepare(input([file('letter', 'coverLetter')], { change: noLinkAnswer(links([portfolio(placements)])), files: { resume, letter: letter(text) } }));
+  assert.equal(inLetter(['cover letters']).status, 'fill');
+  assert.equal(inLetter(['portfolio field']).status, 'letter');
+});
+
+test('an email carries a setup link only when email is one of its placements', () => {
+  const body = (placements) => runEmail({ change: noLinkAnswer(links([portfolio(placements)])) }).email.body;
+  assert.match(body(['application email']), /work\.example\.test/);
+  assert.doesNotMatch(body(['portfolio field']), /work\.example\.test/);
+});
+
+test('a letter that states the private pay floor is rewritten', () => {
+  const change = (r) => { profileRow(r, 'search').value = JSON.stringify({ payFloor: { amount: 85000, currency: 'USD', period: 'year', basis: 'base' } }); };
+  const bad = prepare(input([file('letter', 'coverLetter')], { change, files: { resume, letter: letter('I need at least $85,000.') } }));
   assert.equal(bad.status, 'letter');
 });

@@ -106,8 +106,8 @@ async function apply(action, project) {
 
 const meanings = {
   name: { meaning: 'fullName' }, email: { meaning: 'email' }, phone: { meaning: 'phone' }, portfolio: { meaning: 'portfolioLink' },
-  pay: { meaning: 'salary', currency: 'USD', period: 'year', basis: 'base' }, start: { meaning: 'startDate' },
-  sponsorship: { meaning: 'sponsorship' }, gender: { meaning: 'demographic.gender' }, resume: { meaning: 'resume' },
+  pay: { meaning: 'salaryExpectation', currency: 'USD', period: 'year', basis: 'base' }, start: { meaning: 'startDate' },
+  sponsorship: { meaning: 'sponsorshipRequired' }, gender: { meaning: 'demographic.gender' }, resume: { meaning: 'resume' },
   letter: { meaning: 'coverLetter' }, certify: { meaning: 'standardConsent' }, retain: { meaning: 'retentionConsent' },
   marketing: { meaning: 'otherConsent' }, updates: { meaning: 'otherConsent' },
 };
@@ -117,7 +117,7 @@ const answer = (n, field, value, choices = []) => ({
   scope: { field, jurisdiction: 'US', recipient: 'any', reuse: 'reusable' },
 });
 const answers = [
-  answer(40, 'salary:USD:year:base', '130000'), answer(41, 'startDate', 'January 4'), answer(42, 'sponsorship', 'No', ['Yes', 'No']),
+  answer(40, 'salaryExpectation/USD/year/base', '130000'), answer(41, 'startDate', 'January 4'), answer(42, 'sponsorshipRequired', 'No'),
 ];
 
 async function prepareForm(name) {
