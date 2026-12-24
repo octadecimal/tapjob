@@ -1,0 +1,44 @@
+{
+  "manifestVersion": 1,
+  "profileId": "00000000-0000-4000-8000-000000000001",
+  "batchId": "00000000-0000-4000-8000-000000000006",
+  "jobId": "00000000-0000-4000-8000-000000000107",
+  "applicationId": "00000000-0000-4000-8000-000000000207",
+  "preparedAt": "2026-12-23T22:30:00Z",
+  "account": "person@example.test",
+  "jurisdiction": "US",
+  "channel": "web",
+  "destination": "https://jobs.example.test/H",
+  "postingUrl": "https://jobs.example.test/H",
+  "fields": [
+    {
+      "name": "Full name",
+      "digest": "98ae7e37bf92314dc7c380d0f7931b0afb5f066616fe00dfabf2593db2469510"
+    },
+    {
+      "name": "Portfolio link",
+      "answerId": "00000000-0000-4000-8000-000000000021",
+      "digest": "74dd00bc985b869880b3fd792849eb75cbf3947b77e326e58fbc4baee8496af3"
+    }
+  ],
+  "answers": [
+    {
+      "answerId": "00000000-0000-4000-8000-000000000021",
+      "digest": "74dd00bc985b869880b3fd792849eb75cbf3947b77e326e58fbc4baee8496af3"
+    }
+  ],
+  "attachments": [
+    {
+      "kind": "resume",
+      "path": "resume.pdf",
+      "digest": "7f23a391bf143ccb1ad04303a4e184c69e6e825269305dc8e58c68d4e1d01f83"
+    }
+  ],
+  "permissions": [
+    {
+      "kind": "standardConsent",
+      "version": "52fa2212a1ffe6860c2827e5e0658e1ccf12a4d3776c08ea5199d3a453931bde"
+    }
+  ],
+  "postingTitle": "Example Role"
+}

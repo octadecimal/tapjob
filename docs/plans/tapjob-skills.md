@@ -289,30 +289,30 @@ No app screen is being replaced.
 
 ### Slice 1: Sheet contracts, output and status
 
-- **Status:** in progress
-- **Merge:** after testing
+- **Status:** merged in #24
+- **Merge:** on green
 
-Picked for a build from merged Plan PR https://github.com/octadecimal/tapjob/pull/22 (dc982645a92b4aa76021a4f7defeb2c634e1fa50) on Dec 23, 2026.
+Added the shared contracts in `skills/shared/` for the seven tabs, attempt
+states, history, answers, permissions, the single writer and the preparation
+manifest, with synthetic fixtures and offline practice services. Added the
+read-only `tapjob-status` skill, which builds its screen from a snapshot of the
+Sheet. Entry points are listed in
+[the shared guide](../../skills/shared/README.md).
 
-**Outcome** A fresh session can answer “What's my status?” or “Show what
-needs me” without changing anything (D4–D7, D30, D33, D35–D36).
+Rules:
 
-Own `skills/shared/`, `skills/tapjob-status/` and shared synthetic records.
-Provide valid and invalid preparation manifests, state transitions,
-history, permissions, answer scopes and the offline practice bindings.
-Define the seven tabs, validation, lookup, lock and recovery procedures,
-single shared output guide and data boundaries. Describe operations by
-purpose. Keep any required local file helpers within the install.
-Show per-line counts, grouped needs, a rule and context-specific commands
-with no dead ends. Status reads Sheet records only. Show incomplete setup,
-active locks and unresolved attempts honestly.
-
-**Verify** Reorder columns, page beyond a search limit, inject duplicate
-IDs, formula-like values and interrupted writes. Exercise competing starts,
-stale locks, lost proof, writer transfer, an unreachable writer, a
-returning stale device, changed selection and wrong accounts. Render
-examples in T3 Markdown and check every line, state and
-exit, including failures. Assert zero status writes and zero mail access.
+- Read the Sheet through `loadStore` and stop on any error it throws.
+- Install `skills/shared` beside the `tapjob-*` folders, by link or copy, and
+  switch them together. The scripts need Node.js 24.
+- Check state changes with `checkTransition`, and prior applications with
+  `priorAttempt` and `employerReservation`.
+- Record `approved` evidence, with the job's title and URL, on each batch row,
+  and record history coverage with its gaps. Without both, nothing is submitted.
+- Treat more than one connected account or any missing identifier as a refusal.
+- Run `checkWriter` and hold both the local and the Sheet lock before any write
+  or external action.
+- Build every screen with `renderScreen`, and pass outside text through
+  `external`.
 
 ### Slice 2: Install, update and register a machine
 

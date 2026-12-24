@@ -1,0 +1,58 @@
+# Tapjob shared contracts
+
+Every `tapjob-` skill follows these. Read the page for the work at hand.
+
+| Page | Read it before |
+| --- | --- |
+| [Operations and data boundaries](operations.md) | Using Gmail, Drive, Sheets or any file |
+| [Records](records.md) | Reading or writing the Sheet |
+| [Writers, locks and recovery](writers.md) | Any write or external action |
+| [Attempts](attempts.md) | Preparing, submitting or reconciling an application |
+| [Output](output.md) | Showing anything to the person |
+
+## Install requirement
+
+Skills reach this folder at `../shared` beside their own folder, and the
+scripts import `../../shared/lib`. Install `skills/shared` next to the
+`tapjob-*` folders, by link or by versioned copy, and switch the set together.
+It has no `SKILL.md`, so it is not a skill. The scripts need Node.js 24 and no
+packages.
+
+## Code entry points
+
+Import from `lib/`. Loading and checks throw `TapjobError` with a `code`
+(`HEADERS`, `DUPLICATE_ID`, `MALFORMED`, `INCOMPLETE_READ`, `SCHEMA_VERSION`,
+`REFERENCE`, `NOT_FOUND`). Decisions return `{ ok, reason }` or a described
+result. Stop on either kind of refusal.
+
+| Module | Entry points |
+| --- | --- |
+| `schema.mjs` | `TABS`, `TAB_NAMES`, `SCHEMA_VERSION`, `STATES`, `BLOCKERS`, `PERMISSION_KINDS`, `TapjobError` |
+| `store.mjs` | `loadStore(snapshot, { tabs })`, `retryOf(row)` |
+| `table.mjs` | `parseTable`, `assemblePages`, `headerColumns`, `encodeCell`, `encodeRecord` (new rows) |
+| `writes.mjs` | `cellUpdates` (changes by ID), `reconcileAppend` |
+| `profile.mjs` | `parseProfile`, `profileType(key)` |
+| `answers.mjs` | `matchAnswer`, `checkPermission`, `LEAVE_BLANK`, `DECLINE` |
+| `states.mjs` | `checkTransition`, `currentAttempt`, `displayState`, `LABELS` and the state groups |
+| `history.mjs` | `samePosting`, `canonicalUrl`, `priorAttempt`, `employerReservation`, `mayStartAttempt` |
+| `manifest.mjs` | `validateManifest(manifest, { store, now, fileDigests })` |
+| `writer.mjs` | `checkWriter`, `claimLock`, `holdsLock`, `heartbeat`, `releaseLock`, `describeLock`, `planTransfer`, `planLostWriterRecovery`, `checkAccount`, `checkSheet` |
+| `local-lock.mjs` | `acquireLocalLock`, `releaseLocalLock` |
+| `digest.mjs` | `sha256`, `digestOf` |
+| `render.mjs` | `renderScreen`, `external` |
+
+## Practice data
+
+All of it is synthetic.
+
+- `fixtures/records.mjs`: `records()`, `snapshot(change)`, `ids`,
+  `applicationRecord`, `jobRecord`, `NOW`.
+- `fixtures/manifest.valid.json` matches those records.
+  `fixtures/manifest.invalid.json` lists changes to it, each with the error
+  code it must produce. A `null` removes the key.
+- `practice/services.mjs`: `createPracticeServices(records, options)` gives an
+  in-memory Sheet and a mail stand-in that log every read, write and send;
+  `readSnapshot(services, tabs)` reads them in pages.
+
+Practice services replace the connected apps in tests only. A practice run must
+also prove the live apps are unavailable before it starts.

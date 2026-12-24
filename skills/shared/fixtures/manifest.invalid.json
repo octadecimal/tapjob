@@ -1,0 +1,170 @@
+[
+  {
+    "name": "a missing field",
+    "set": {
+      "destination": null
+    },
+    "code": "SHAPE"
+  },
+  {
+    "name": "an unknown key",
+    "set": {
+      "password": "synthetic"
+    },
+    "code": "SHAPE"
+  },
+  {
+    "name": "a stored code field",
+    "set": {
+      "fields": [
+        {
+          "name": "Verification code",
+          "digest": "5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9"
+        }
+      ]
+    },
+    "code": "SENSITIVE"
+  },
+  {
+    "name": "a raw value",
+    "set": {
+      "fields": [
+        {
+          "name": "Full name",
+          "digest": "Synthetic Person"
+        }
+      ]
+    },
+    "code": "SHAPE"
+  },
+  {
+    "name": "another profile",
+    "set": {
+      "profileId": "00000000-0000-4000-8000-000000000009"
+    },
+    "code": "PROFILE"
+  },
+  {
+    "name": "another account",
+    "set": {
+      "account": "other@example.test"
+    },
+    "code": "ACCOUNT"
+  },
+  {
+    "name": "an unknown application",
+    "set": {
+      "applicationId": "00000000-0000-4000-8000-000000000009"
+    },
+    "code": "APPLICATION"
+  },
+  {
+    "name": "a parked application",
+    "set": {
+      "applicationId": "00000000-0000-4000-8000-000000000202",
+      "jobId": "00000000-0000-4000-8000-000000000102",
+      "destination": "https://jobs.example.test/C",
+      "postingUrl": "https://jobs.example.test/C",
+      "answers": [],
+      "fields": []
+    },
+    "code": "STATE"
+  },
+  {
+    "name": "another batch",
+    "set": {
+      "batchId": "00000000-0000-4000-8000-000000000009"
+    },
+    "code": "BATCH"
+  },
+  {
+    "name": "a changed recipient",
+    "set": {
+      "destination": "https://elsewhere.example.test/H"
+    },
+    "code": "DESTINATION"
+  },
+  {
+    "name": "a changed posting",
+    "set": {
+      "postingUrl": "https://jobs.example.test/H2"
+    },
+    "code": "POSTING"
+  },
+  {
+    "name": "a changed answer",
+    "set": {
+      "answers": [
+        {
+          "answerId": "00000000-0000-4000-8000-000000000021",
+          "digest": "cba06b5736faf67e54b07b561eae94395e774c517a7d910a54369e1263ccfbd4"
+        }
+      ]
+    },
+    "code": "ANSWERS"
+  },
+  {
+    "name": "an unlisted answer",
+    "set": {
+      "answers": []
+    },
+    "code": "ANSWERS"
+  },
+  {
+    "name": "no resume",
+    "set": {
+      "attachments": []
+    },
+    "code": "RESUME"
+  },
+  {
+    "name": "another resume",
+    "set": {
+      "attachments": [
+        {
+          "kind": "resume",
+          "path": "resume.pdf",
+          "digest": "d9298a10d1b0735837dc4bd85dac641b0f3cef27a47e5d53a54f2f3f5b2fcffa"
+        }
+      ]
+    },
+    "code": "RESUME"
+  },
+  {
+    "name": "an old permission",
+    "set": {
+      "permissions": [
+        {
+          "kind": "standardConsent",
+          "version": "cba06b5736faf67e54b07b561eae94395e774c517a7d910a54369e1263ccfbd4"
+        }
+      ]
+    },
+    "code": "PERMISSION"
+  },
+  {
+    "name": "a letter without permission listed",
+    "set": {
+      "attachments": [
+        {
+          "kind": "resume",
+          "path": "resume.pdf",
+          "digest": "7f23a391bf143ccb1ad04303a4e184c69e6e825269305dc8e58c68d4e1d01f83"
+        },
+        {
+          "kind": "letter",
+          "path": "letter.pdf",
+          "digest": "f80105efab6d863fd8fc243d269094469e2277e8f12e5a0a9f401e88494f7b4b"
+        }
+      ]
+    },
+    "code": "PERMISSION"
+  },
+  {
+    "name": "a changed role",
+    "set": {
+      "postingTitle": "Another Role"
+    },
+    "code": "POSTING"
+  }
+]

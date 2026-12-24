@@ -1,0 +1,101 @@
+# Records
+
+The Sheet is authoritative. It has seven tabs with exactly these headers. The
+types are in `lib/schema.mjs`.
+
+| Tab | Columns |
+| --- | --- |
+| Profile | `key, value, scope, source, updatedAt` |
+| Answers | `answerId, question, choices, scope, value, source, ownWording, answeredAt` |
+| Jobs | `jobId, employer, employerKey, title, location, postingId, url, aliases, source, checkedAt, verification, payMin, payMax, currency, period, basis, fit, reason, history, listId, number, selected, dismissed` |
+| Applications | `applicationId, jobId, batchId, runId, attemptId, channel, destination, state, blockers, answerIds, nextAction, referencesUsed, proofDevice, proofPath, letterPath, attemptedAt, mailDay, evidence, replyState, updatedAt` |
+| Replies | `replyId, applicationId, messageId, kind, receivedAt, match, evidence` |
+| Outreach | `outreachId, applicationId, contact, channel, state, occurredAt, evidence` |
+| Certifications | `certificationId, jurisdiction, weekEnding, applicationIds, outreachIds, state, evidence` |
+
+Outreach and Certifications stay empty for now.
+
+## Cells
+
+- IDs are UUIDs. Times are UTC ISO 8601 ending in `Z`. Dates are `YYYY-MM-DD`.
+- Checkboxes are booleans and are never left blank.
+- Plural values and objects are JSON text. A blank list cell means an empty list.
+- External text is written literally. If the app reads typed text as a formula,
+  number or date, pass `interpretsInput: true` so it gets a leading apostrophe,
+  then read the cell back. Never write a formula from outside text.
+- `verification` is blank, `verified`, `unverified` or `closed`. `fit` is blank,
+  `strong`, `fair` or `stretch`. `channel` is blank, `web` or `email`.
+  `replyState` is blank, `received`, `rejected`, `withdrawn`, `closed` or
+  `other`.
+- `history` entries are `{source, date, outcome, confidence}`. Outcomes are
+  `applied`, `rejected`, `withdrawn`, `closed`, `uncertain` and `notApplied`.
+  Use confidence `ambiguous` to hold a match for the person. An unknown date is
+  `""`.
+- `evidence` entries are `{at, kind, detail}`. A retry adds
+  `{kind: "retryOf", applicationId}`, at most one, never looping.
+- The first row of each job in a batch records what the person approved:
+  `{at, kind: "approved", detail, title, url}`, the job's title and URL then.
+
+## Profile values
+
+Keys are unique. A blank value means not set.
+
+| Key | Value |
+| --- | --- |
+| `schemaVersion` | `1` |
+| `profileId`, `writerDevice` | UUID |
+| `mailbox`, `resumeName` | text |
+| `resumeDigest` | SHA-256 of the résumé file, lower-case hex |
+| `timeZone` | IANA name |
+| `onePerEmployer`, `setupComplete` | `true` or `false` |
+| `writerEpoch` | integer from 1 |
+| `facts`, `links`, `alerts` | JSON object |
+| `search` | JSON object; `employerExceptions` lists employerKeys |
+| `permission/<kind>` | `{enabled, scope: {jurisdictions, recipients}, date, expiresAt?}`; each scope is `"any"` or a list |
+| `lock` | `{device, run, epoch, start, heartbeat}` |
+| `coverage/<runId>/<source>/<pass>`; source and pass use letters, digits, space, `.`, `_`, `-` | `{scope, query, date, cursor, yield, gaps, complete}` |
+| `historyCoverage` | `{confirmed, confirmedNoPriorHistory, sources, from, to, gaps}` |
+| `batch/<batchId>` | `{listId, mode: "away"\|"here", approvedAt, scope, count, ready, cancelledAt?}` |
+| `run/<runId>` | `{startedAt, blockedSites}` |
+
+`count` is the number of approved jobs. Each has one initial Applications row
+with that `batchId`; retries do not count. Set `ready` only after reading those
+rows back. Never add jobs to an approved batch.
+
+History is covered only when `confirmed` is true and `gaps` is an empty list.
+Until then counts are provisional and nothing is submitted.
+
+Permission kinds are `standardConsent`, `emailVerification`,
+`emailApplication` and `coverLetter`. A missing, disabled, expired or
+mismatched one denies the action.
+
+`setupComplete` is written last. A finished setup has every key in the first
+seven rows of the table.
+
+## Answers
+
+An answer's `scope` is `{field, jurisdiction, recipient, reuse,
+applicationId?}`: the meaning of the question, a country code or `"any"`,
+`"any"` or a list of employerKeys, and `"reusable"` or `"application"`. A blank
+`value` means waiting. Store an explicit choice to leave blank or decline as
+`(leave blank)` or `(decline to answer)`. `matchAnswer` requires the same
+meaning, choices, country, recipient and reuse.
+
+## Reading
+
+Read each tab to its end. Start at row 1, the header, and take the next range
+until one comes back with no rows. Pass every page as
+`{ startRow, count, values, more }`, with `more: false` only on the last.
+`count` is the number of rows requested. A snapshot is
+`{ tabs: { <Tab>: { pages } } }`.
+
+Find columns by header name and records by ID. A row number only says where a
+record was just seen. Stop on a missing or repeated header, a repeated ID, a
+malformed value, unclear ownership or an incomplete read; `loadStore` checks
+these.
+
+## Writing
+
+Write only owned cells, batching compatible ones, then re-read by ID. After a
+lost or partial append, run `reconcileAppend` on a complete fresh read and add
+only what is `missing`. Stop on `conflicting`.
