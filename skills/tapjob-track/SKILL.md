@@ -57,7 +57,7 @@ history page and ask what they see. If they are unsure, record nothing.
 - **It is there:** `inPortal`.
 - **It is not there and they say it did not go through:** `notSubmitted`. It is
   accepted only two days or more after the attempt, with a complete mail search
-  from the last hour. When this machine's record says it did go through, the
-  first answer only notes the doubt: save, tell the person, let them look again
-  and record it once more. A new attempt is then possible, and only through
+  from the last hour. For a job under “Check first”, it is accepted only after
+  `reconciled` printed that job there: show the screen, let the person look
+  again, and record what they say then. A new attempt is then possible, and only through
   the normal preparation and submission steps.

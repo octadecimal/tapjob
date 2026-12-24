@@ -290,3 +290,29 @@ test('at a mail provider many people share, only its postmaster speaks for the d
   assert.equal(match('postmaster@outlook.com'), 'matched');
   assert.equal(match('someone@outlook.com'), 'ambiguous');
 });
+
+test('a delivery notice that is not later than the bounce does not count, in any order', async () => {
+  const at = '2026-12-23T22:40:00Z';
+  const bounce = { messageId: 'b-1', receivedAt: at };
+  const orders = [
+    ['together, bounce first', (d) => [[bounce, d]]], ['together, delivery first', (d) => [[d, bounce]]],
+    ['bounce in an earlier check', (d) => [[bounce], [d]]], ['delivery in an earlier check', (d) => [[d], [bounce]]],
+  ];
+  for (const receivedAt of [at, '2026-12-23T22:39:00Z']) {
+    for (const [name, batches] of orders) {
+      await inWorld({}, async (world) => {
+        await send(world);
+        world.later(1 / 5);
+        for (const batch of batches({ messageId: 'd-1', kind: 'delivery', receivedAt })) {
+          await reconcileRun(world, { search: search(world), messages: batch.map((over) => notice(world, over)) });
+        }
+        assert.equal((await world.row(app)).state, 'uncertain', `${name}, ${receivedAt}`);
+        world.later(49);
+        await startRun(world, ids.otherRun, { takeover: { runId: ids.run, personConfirmedStopped: true } });
+        const done = await reconcileRun(world, { search: search(world), findings: [{ applicationId: app, finding: 'notSubmitted', statement: 'It came back to me.' }] });
+        assert.deepEqual(done.refused, [], `${name}, ${receivedAt}`);
+        assert.equal((await retry(world)).ok, true, `${name}, ${receivedAt}`);
+      });
+    }
+  }
+});

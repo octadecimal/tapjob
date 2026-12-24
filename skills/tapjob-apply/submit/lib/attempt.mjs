@@ -21,7 +21,7 @@ import { retryOf } from '../../../shared/lib/store.mjs';
 import { digestOf, sha256 } from '../../../shared/lib/digest.mjs';
 import { isObject, isUuid } from '../../../shared/lib/values.mjs';
 import { openRun, beat, refuse } from '../../../shared/lib/context.mjs';
-import { conflicts, disputed, reopened } from '../../../shared/lib/evidence.mjs';
+import { conflicts, disputed, reopened, unexplained } from '../../../shared/lib/evidence.mjs';
 import { DAMAGED, claim, closeClaim, decide, readProof, scanProof, writeConfirmation, writeOutcome, writePending } from '../../../shared/lib/proof.mjs';
 import { contained } from '../../prepare/letter.mjs';
 import { DAILY_MAIL_LIMIT, checkMailReady, checkMessage, checkSent, isAddress, localDay, mailUsed, nextDay } from './mail.mjs';
@@ -70,9 +70,7 @@ function park(context, row, blocker, reason, nextAction) {
 // Proof on this machine that the Sheet contradicts, for this posting or employer.
 function contradicts(context, proof, job) {
   const row = find(context, proof.applicationId);
-  if (!row) return true;
-  const forgotten = proof.mayHaveActed && (NEVER_DISPATCHED.includes(row.state) || row.state === 'skipped');
-  if (!forgotten && !disputed(row, proof)) return false;
+  if (!proof.mayHaveActed || !NEVER_DISPATCHED.includes(row.state)) return false;
   const other = context.store.jobs.find((j) => j.jobId === row.jobId);
   return other.jobId === job.jobId || other.employerKey === job.employerKey || samePosting(other, job);
 }
@@ -100,7 +98,7 @@ function eligible(context, input, { claimed = false } = {}) {
 
   const proofs = scanProof(root);
   const others = proofs.filter((proof) => proof.applicationId !== row.applicationId);
-  if (others.some((proof) => proof.open)) return refuse(RECONCILE, { reconcile: true });
+  if (others.some((proof) => proof.open || unexplained(find(context, proof.applicationId), proof) || disputed(find(context, proof.applicationId), proof))) return refuse(RECONCILE, { reconcile: true });
   if (others.some((proof) => contradicts(context, proof, job))) return refuse('Proof on this machine does not match the Sheet. Check it first.', { reconcile: true });
   if (!claimed && (row.attemptId || row.attemptedAt)) return refuse(RECONCILE, { reconcile: true });
   const own = proofs.find((proof) => proof.applicationId === row.applicationId);

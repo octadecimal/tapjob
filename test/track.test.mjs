@@ -448,3 +448,136 @@ test('no retry is added while another job has two attempts that may both have go
   assert.equal(retry.ok, false);
   assert.match(retry.reason, /Two attempts/);
 }));
+
+test('a dispute is shown before the person’s finding can settle it, wherever the first save stopped', async () => {
+  let halfway = 0;
+  for (let stopAt = 1, finished = false; !finished; stopAt += 1) {
+    await inWorld({}, async (world) => {
+      await disputed(world, 'rejected');
+      rmSync(closed(world));
+      await laterRun(world, 49, ids.otherRun);
+      world.boundary = 0;
+      world.stopAt = stopAt;
+      let screen = '';
+      try {
+        screen = (await check(world)).confirmed.screen;
+        finished = true;
+      } catch (error) {
+        if (!(error instanceof Interrupted)) throw error;
+      }
+      world.stopAt = Infinity;
+      const before = await world.row(app);
+      if (before.state === 'rejected' && before.evidence.at(-1).kind === 'contrary') halfway += 1;
+      // Only a screen that was printed may be answered; the last stop is after printing.
+      const printed = finished || existsSync(join(world.root, 'proof', app, 'claim', 'shown.json'));
+      const label = `stopped at ${stopAt}`;
+      if (!printed) {
+        const first = await check(world, { findings: [saysNotSent] });
+        assert.equal(first.refused.length, 1, label);
+        assert.equal((await world.row(app)).state, 'uncertain', label);
+        assert.match((await world.row(app)).nextAction, /say something else/, label);
+        assert.equal((await world.step('planRetry', { applicationId: app, manifest })).ok, false, label);
+        screen = first.confirmed.screen;
+        assert.match(screen, /Check first/, label);
+      } else if (finished) assert.match(screen, /Check first/, label);
+      assert.deepEqual((await check(world, { findings: [saysNotSent] })).refused, [], label);
+      assert.equal((await world.row(app)).state, 'failed', label);
+    });
+  }
+  assert.ok(halfway >= 1, 'the evidence landed without the state at least once');
+});
+
+test('closed proof that contradicts the Sheet is reported and blocks everything until it is settled', async () => {
+  const other = manifest.applicationId;
+  const cases = [
+    ['failed', (w) => setRow(w, 'state', 'failed')],
+    ['rejected', (w) => setRow(w, 'state', 'rejected')],
+    ['another attempt ID', (w) => setRow(w, 'attemptId', ids.make(801))],
+    ['restored to prepared', async (w) => { await setRow(w, 'state', 'prepared'); await setRow(w, 'attemptId', ''); }],
+    ['submitted, but the form refused it', async () => {}, { kind: 'validationRejection', message: 'Enter a phone number', fields: ['Phone'] }],
+  ];
+  for (const [name, change, outcome] of cases) {
+    await inWorld({}, async (world) => {
+      await startRun(world, ids.run);
+      await applyOnce(world, manifest, { site: (w) => (outcome ? (w.submits += 1, outcome) : acknowledged(w)) });
+      if (outcome) await setRow(world, 'state', 'submitted');
+      await change(world);
+      assert.equal(existsSync(closed(world)), true, name);
+      const { confirmed } = await check(world);
+      assert.equal(confirmed.ok, true, `${name}: ${confirmed.reason}`);
+      assert.deepEqual(confirmed.needsPerson, [other], name);
+      assert.match(confirmed.screen, /Employer H · Example Role[^\n]*record on this machine/, name);
+      assert.equal((await world.row(app)).state, 'uncertain', name);
+      const elsewhere = { ...manifest, applicationId: ids.app.F, jobId: ids.job.F };
+      await setRow(world, 'state', 'prepared', ids.app.F);
+      const blocked = await world.step('begin', { manifest: { ...elsewhere, destination: 'https://jobs.example.test/F', postingUrl: 'https://jobs.example.test/F', fields: [], answers: [] }, transport: world.transport });
+      assert.equal(blocked.ok, false, name);
+      assert.equal(blocked.reconcile, true, `${name}: ${blocked.reason}`);
+      await check(world, { findings: [seen] });
+      const after = await check(world);
+      assert.deepEqual(after.confirmed.needsPerson, [], name);
+      assert.doesNotMatch(after.confirmed.screen, /Check first/, name);
+    });
+  }
+});
+
+test('closed proof for a row the Sheet skipped or lost is reported', async () => {
+  await inWorld({}, async (world) => {
+    await startRun(world, ids.run);
+    await applyOnce(world, manifest, { site: acknowledged });
+    await setRow(world, 'state', 'skipped');
+    assert.deepEqual((await check(world)).confirmed.needsPerson, [app]);
+  });
+  await inWorld({}, async (world) => {
+    await startRun(world, ids.run);
+    const proof = await import('../skills/shared/lib/proof.mjs');
+    proof.claim(world.root, ids.make(900), { attemptId: ids.make(901), runId: ids.run });
+    proof.closeClaim(world.root, ids.make(900), { state: 'submitted' });
+    const done = await check(world);
+    assert.deepEqual([done.needsPerson, done.confirmed.needsPerson], [[ids.make(900)], [ids.make(900)]]);
+    assert.deepEqual((await world.step('stop')).unfinished, [ids.make(900)]);
+    assert.equal((await applyOnce(world, manifest, { site: acknowledged })).ok, false);
+  });
+});
+
+test('an application whose proof and Sheet agree is not reported', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  await applyOnce(world, manifest, { site: acknowledged });
+  const { confirmed } = await check(world);
+  assert.deepEqual(confirmed.needsPerson, []);
+  assert.equal((await world.row(app)).state, 'submitted');
+}));
+
+test('a dispute that was not saved yet is not reported as settled', () => inWorld({}, async (world) => {
+  await lostResponse(world);
+  await setRow(world, 'attemptId', ids.make(801));
+  const early = await world.step('reconciled', { search: search(world) });
+  assert.equal(early.ok, false);
+  assert.match(early.reason, /does not show the results yet/);
+  assert.match((await check(world)).confirmed.screen, /Check first/);
+}));
+
+test('a row restored to before its aborted claim is settled as uncertain, not left prepared', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  await applyOnce(world, manifest, { site: acknowledged, between: { recorded: () => edit(world, 'Jobs', 'jobId', manifest.jobId, 'selected', false) } });
+  assert.equal((await world.row(app)).state, 'aborted');
+  await setRow(world, 'state', 'prepared');
+  await setRow(world, 'attemptId', '');
+  assert.equal((await check(world)).confirmed.ok, true);
+  assert.equal((await world.row(app)).state, 'uncertain');
+  assert.equal(world.submits, 0);
+}));
+
+test('showing one dispute does not answer for a later one', () => inWorld({}, async (world) => {
+  await disputed(world, 'rejected');
+  await laterRun(world, 49, ids.otherRun);
+  await check(world);
+  await check(world, { findings: [saysNotSent] });
+  const { evidence } = await world.row(app);
+  assert.equal((await world.row(app)).state, 'failed');
+  // The Sheet is changed again, and the save that notes it stops before the state.
+  await setRow(world, 'evidence', JSON.stringify([...evidence, { at: world.now(), kind: 'contrary', detail: 'synthetic' }]));
+  assert.equal((await check(world, { findings: [saysNotSent] })).refused.length, 1);
+  assert.equal((await world.row(app)).state, 'uncertain');
+  assert.deepEqual((await check(world, { findings: [saysNotSent] })).refused, []);
+}));

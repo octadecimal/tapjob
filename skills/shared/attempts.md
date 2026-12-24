@@ -56,10 +56,10 @@ attempts for one job are flagged, and nothing is applied until checked. Blockers
 Only a resolved negative attempt (`aborted`, `rejected`, `failed`) may be
 followed. Recheck history, permissions and capacity, then add a new row with
 `retryOf`. Keep the old rows and markers. Contrary evidence turns the old
-attempt back to `uncertain`, and it counts again. So does proof on this machine
-that says something else than a `rejected` or `failed` row: its claim stays open
-until the person settles it. A mail system's delivery notice is not an
-employer's answer once the message came back. A dispatched email counts
+attempt back to `uncertain`, and it counts again. So does proof on this machine,
+open or closed, that says something else than the row. The person is shown it
+first, and nothing is applied until they settle it. A mail system's delivery
+notice is not an employer's answer unless it is later than the bounce. A dispatched email counts
 against that day even if it failed. Never retry on a timer.
 
 ## History
