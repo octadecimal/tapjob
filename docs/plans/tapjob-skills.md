@@ -1,9 +1,9 @@
 # Tapjob skills
 
-**Status:** proposed
+**Status:** active
 
-Dec 23, 2026. This is a plan-only change. No slice is authorized. The
-owner reviews the plan PR and approves its merge separately from any build.
+Dec 24, 2026. Slices 1 to 7 are built and merged on synthetic data. No
+other slice is authorized. Each gated trial needs its own approval.
 No change to the demo, accounts, permissions or real applications follows
 from approving this document.
 
@@ -47,6 +47,23 @@ These are the owner's Dec 23, 2026 decisions. References retain the
 17. Start with setup, Sheet, find and apply. LinkedIn and unemployment follow later (D3, D31).
 18. Ask the ten setup questions up front and write completion last (D32).
 19. Submit only the plan and supporting records for review (D38).
+
+Rules promoted from the build:
+
+- Install `skills/shared` beside the `tapjob-*` folders and switch them
+  together. Member machines need Node.js 24
+  ([#24](https://github.com/octadecimal/tapjob/pull/24)).
+- Unticking, removing or cancelling releases only unattempted jobs
+  ([#24](https://github.com/octadecimal/tapjob/pull/24)).
+- A prepared application leaves `proof/<applicationId>/manifest.json`, and for
+  email `email.json`, with an absolute résumé path. Answers field names follow
+  `tapjob-setup` ([#26](https://github.com/octadecimal/tapjob/pull/26)).
+- Employer email stays off until slice 8b writes `.tapjob/mail-check.json` for
+  that account, machine and mail path. Nothing else writes it
+  ([#29](https://github.com/octadecimal/tapjob/pull/29)).
+- An unfinished claim or `submitting` row blocks every application. Reconcile
+  at the start and end of every run
+  ([#29](https://github.com/octadecimal/tapjob/pull/29)).
 
 ## Proposed contracts
 
