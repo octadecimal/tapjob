@@ -651,3 +651,23 @@ test('an alert sender is exactly one address at a well-formed domain', () => {
     assert.equal(alertSender(from), false, from);
   }
 });
+
+test('a listed job that later closes loses its tick and is not counted', async () => {
+  const m = await machine();
+  const { summary } = await m.plan([lead('Alpha'), lead('Bravo')]);
+  await m.plan([lead('Alpha', { destination: { trusted: true, open: false } })]);
+  let store = await m.store();
+  assert.deepEqual([one(store, 'Alpha').selected, one(store, 'Alpha').dismissed, one(store, 'Bravo').selected], [false, false, true]);
+  const report = async () => (await m.call('report', { summary })).screen;
+  await m.write(await m.call('unlock', { runId: m.runId }));
+  const assertOneTicked = (text) => {
+    assert.match(text, /- On the list · 2\n- Ticked · 1\n- Closed since listed · 1/);
+    assert.match(text, /apply to the 1 ticked job\./);
+    assert.doesNotMatch(text, /Alpha/);
+  };
+  assertOneTicked(await report());
+  // Ticked again by hand in the Sheet: still closed, so still not counted.
+  const values = (await m.input()).tabs.Jobs.pages.flatMap((p) => p.values);
+  await m.services.sheet.updateCells([{ tab: 'Jobs', row: values.findIndex((v) => v.includes('Alpha')) + 1, column: values[0].indexOf('selected'), value: true }]);
+  assertOneTicked(await report());
+});

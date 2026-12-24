@@ -390,7 +390,8 @@ Rules:
 - A job with unknown material eligibility is saved `unverified` and unticked,
   with a `reason` starting `Waiting on eligibility`. Never prepare or submit it.
 - Find never changes the list, number or selection of a job already listed,
-  removed or attempted, except on the person's request.
+  removed or attempted, except on the person's request. A verified closure is
+  the one exception: it removes the tick.
 - Find reuses the one list no batch has approved. After approval it starts a new
   list.
 

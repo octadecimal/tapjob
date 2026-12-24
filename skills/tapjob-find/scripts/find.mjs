@@ -380,7 +380,8 @@ function plan(ctx, input, env) {
       for (const job of settled) {
         if (found.verification === 'unverified') continue;
         if (isTime(found.lead.checkedAt)) job.checkedAt = found.lead.checkedAt;
-        if (found.verification === 'closed') job.verification = 'closed';
+        // A closed posting cannot be applied to, so it loses its tick.
+        if (found.verification === 'closed') Object.assign(job, { verification: 'closed', selected: false });
       }
       mergeAliases(settled[0], found);
       known[settled.some((j) => j.dismissed) ? 'dismissed' : 'listed'] += 1;
@@ -596,7 +597,8 @@ function report(ctx, input, env) {
   const { profile } = store;
   const summary = input.summary ?? {};
   const listed = store.jobs.filter((j) => summary.listId && j.listId === summary.listId && !j.dismissed).sort((a, b) => a.number - b.number);
-  const ticked = listed.filter((j) => j.selected);
+  const closed = listed.filter((j) => j.verification === 'closed');
+  const ticked = listed.filter((j) => j.selected && j.verification !== 'closed');
   const waiting = listed.filter((j) => onHold(j) && (j.reason.startsWith(WAIT_ELIGIBILITY)
     || (j.reason.startsWith(WAIT_HISTORY) && holders(store.jobs, j).length)));
   const needed = (job) => {
@@ -617,6 +619,7 @@ function report(ctx, input, env) {
   if (summary.progress?.status === 'done') items.push('Search finished · two full passes found nothing new');
   if (summary.progress?.status === 'partial') items.push('Partial results · a source stayed blocked, so this is not everything');
   items.push(`On the list · ${listed.length}`, `Ticked · ${ticked.length}`);
+  if (closed.length) items.push(`Closed since listed · ${closed.length}`);
   if (waiting.length) items.push(`Waiting on you · ${waiting.length}`);
   if (summary.held) items.push(`Could not be verified, kept off the list · ${Number(summary.held)}`);
   if (!covered) items.push('Earlier applications not confirmed · new job counts are provisional');
