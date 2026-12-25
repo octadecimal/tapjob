@@ -2,8 +2,9 @@
 
 What Claude's Google Drive, Google Sheets and Gmail connectors offered on Dec 25,
 2026, matched to the [operations](operations.md). Where this page and another
-differ, this one holds in Claude Code. A tool that is missing, or that answers
-differently, is a missing capability: stop.
+differ, this one holds in Claude Code. It replaces the page for Codex: do not read
+that one. A tool that is missing, or that answers differently, is a missing
+capability: stop.
 
 All three must be connected to the same Google account, and the tools never say
 which. The person names it once, in setup. After that the Sheet's owner stands for
@@ -62,13 +63,20 @@ The answer also lists each tab with its numeric `sheetId`, for writing.
 Tell the person to open a new Claude Code session in this project, and stop. Never
 type rows into an input.
 
-Make the calls of one step in one message: metadata, permissions and the read.
+Make the calls of one step in one message: metadata, permissions and the read. When
+setup asks for something of the `sheet`, make all three. Of a `candidate`, read only
+what it names. Until setup answers `do`, keep `file` and `found` in the input.
 
 ## Writing
 
-Follow [cells](connected-tools.md#cells). `interpretsInput` is `false`. Give
-`addSheet` a `sheetId` of your own, a whole number no tab has, and later requests
-of the same call can use it. Put all operations of one answer in one call.
+- Give text as `userEnteredValue.stringValue`, a checkbox as `boolValue`, a number as
+  `numberValue` and a blank as an empty cell, with `fields` `userEnteredValue`. Text is
+  stored as written, so `interpretsInput` is `false`.
+- Requests name a tab by its numeric `sheetId` and count rows and columns from 0. A
+  step's `row` counts from 1 and its `column` from 0.
+- Give `addSheet` a `sheetId` of your own, a whole number no tab has, and later
+  requests of the same call can use it.
+- Put all operations of one answer in one call, in the order given. Never try one out.
 
 ## Mail
 
