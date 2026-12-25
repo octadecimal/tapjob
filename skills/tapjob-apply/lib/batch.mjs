@@ -467,11 +467,7 @@ export function report(input, env) {
   const groups = new Map();
   const handoffs = [];
   let minutes = questions.length * NEEDS.question[1];
-  // A form that is ready but needs them to send it counts as prepared, and is
-  // still theirs to finish.
-  const theirs = (e) => (e.label === 'Prepared' && e.row.nextAction === HANDOFF_WAITS ? { ...e, row: { ...e.row, blockers: ['captcha'] } } : e);
-  const forThem = entries.map(theirs).filter((e) => e.label === 'Needs you' || e.row.blockers.length);
-  for (const { row, job, label } of forThem.filter((e) => e.label !== 'Skipped')) {
+  for (const { row, job, label } of entries.filter((e) => e.label === 'Needs you')) {
     const blank = row.answerIds.map((id) => store.answers.find((a) => a.answerId === id)).filter((a) => a.value === '');
     const names = row.blockers.flatMap((blocker) => {
       if (blocker !== 'question') return [NEEDS[blocker][0]];
@@ -483,6 +479,14 @@ export function report(input, env) {
     minutes += row.blockers.filter((b) => b !== 'question').reduce((sum, b) => sum + NEEDS[b][1], 0);
     const steps = row.blockers.filter((b) => ['signIn', 'registration', 'terms', 'captcha'].includes(b));
     if (steps.length) handoffs.push({ applicationId: row.applicationId, employer: job.employer, site: siteOf(row, job), steps });
+  }
+  // A form that is ready but needs them to send it counts as prepared, and is
+  // still theirs to finish.
+  for (const { row, job } of entries.filter((e) => e.label === 'Prepared' && e.row.nextAction === HANDOFF_WAITS)) {
+    const [name, time] = NEEDS.captcha;
+    groups.set(name, [...(groups.get(name) ?? []), job]);
+    minutes += time;
+    handoffs.push({ applicationId: row.applicationId, employer: job.employer, site: siteOf(row, job), steps: ['captcha'] });
   }
   handoffs.sort((a, b) => a.site.localeCompare(b.site));
   const needing = groups.size;
