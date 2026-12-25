@@ -43,10 +43,22 @@ const kindOf = (parts) => {
 const AFTER = /\b(signatures?|sign|review|submit|consents?|certif\w+|acknowledg\w+|declaration|authori[sz]ation|agreement|terms|privacy|voluntary|self|equal|disability|veterans?)\b/;
 // What asks for the applicant's own name or email a second time.
 const AGAIN = /\b(confirm|confirmation|again|repeat|re ?enter|re ?type|verify|signature|sign|signed|signing)\b/;
+// A field that says itself that it is the applicant's.
+const OWN_FIELD = /\b(you|your|my|applicants?|candidates?|signature|signed)\b/;
 // The title of a page to apply on.
 const APPLY = /\b(apply|application|applications|applicant|applicants|candidate|candidates|jobs?|careers?|step)\b/;
 const UNCLEAR = 'Not clear about whom';
+// The heading of a part about a job somebody has.
+const JOB = /\b(employment|employer|(current|present) (position|job|role))\b/;
+// A full name and its parts ask for the same.
+const sameAsk = (a = '', b = '') => a === b || (NAME.test(a) && NAME.test(b) && [a, b].includes('fullName'));
 const within = (all, some) => some.every((one) => all.includes(one));
+
+// Whether a field asks who another person is.
+const asksWho = (label) => {
+  const said = words(label).split(' ');
+  return said.includes('name') ? aboutSomebodyElse(label) || pointsAtSomebody(label) : said.length <= 4 && aboutSomebodyElse(said.at(-1));
+};
 
 // names: what the job and its employer are called. Returns a map from each such
 // field to what its part is called or what it stands with, or '' when its own label
@@ -128,30 +140,40 @@ export function aboutOthers(fields, names) {
     const short = CONTACT.test(f.meaning ?? '') || (DEMOGRAPHIC.test(f.meaning ?? '') && said.every((one) => words(one).split(' ').length <= 8));
     if (!others.has(f) && (ABOUT_THEM.test(f.meaning ?? '') || DEMOGRAPHIC.test(f.meaning ?? '')) && said.some((one) => (short ? aboutSomebodyElse(one) || (f.meaning !== 'demographics.pronouns' && pointsAtSomebody(one)) : namesSomebodyElse(one)))) others.set(f, '');
   }
-  // Within one part: what stands right after the name of another person goes with it,
-  // and so does what is asked a second time from there on. A name that is asked twice
-  // is another person's when an email or phone follows it again, when the part asks
-  // how they know each other, or right after a question about somebody.
+  // Within one part, whatever is personal after the name of another person is theirs,
+  // until the part ends or a field plainly names the applicant. Other questions in
+  // between change nothing. A name that is asked twice, whole or in parts, is another
+  // person's when an email or phone follows it again, when the part asks how they know
+  // each other, or right after a question about somebody.
+  const isEmployer = (f) => own(f) && EMPLOYED.test(words(f.label ?? ''));
   for (const place of all.filter((one) => !one.other)) {
     const relation = (f) => relates(words(f.label ?? '')) || relates(words(f.question ?? ''));
-    const again = (f, i) => !AGAIN.test(words(f.label ?? '')) && place.fields.slice(0, i).some((one) => one.meaning === f.meaning && !others.has(one));
+    const again = (f, i) => !AGAIN.test(words(f.label ?? '')) && place.fields.slice(0, i).some((one) => sameAsk(one.meaning, f.meaning) && !others.has(one));
+    // "Supervisor name", also when it is an ordinary question to whoever read it.
+    const person = (f) => (NAME.test(f.meaning ?? '') ? others.has(f) : own(f) && !['checkbox', 'radio', 'select', 'file'].includes(f.type) && asksWho(f.label ?? ''));
     const related = place.fields.some(relation);
-    let person = false;
-    let near = '';
     let whose = '';
+    let near = false;
     place.fields.forEach((f, i) => {
       const meaning = f.meaning ?? '';
       const before = place.fields[i - 1];
-      const twice = NAME.test(meaning) && !others.has(f) && again(f, i) && (related || person
-        || place.fields.some((one, at) => at > i && /^(email|phone)$/.test(one.meaning ?? '') && again(one, at))
-        || (own(before) && [before.label, before.question].some((said) => said && (pointsAtSomebody(said) || namesSomebodyElse(said)))));
-      if (twice || (NAME.test(meaning) && others.has(f))) {
-        person = true;
-        whose = twice ? UNCLEAR : `With "${f.label}"`;
-        near = /\b(refer\w*|employees?|colleagues?)\b/.test(words(f.label ?? '')) ? 'contact' : 'person';
-      } else if (relation(f)) near ||= 'contact';
-      else if (!CONTACT.test(meaning) && !(near === 'person' && DEMOGRAPHIC.test(meaning))) near = '';
-      if (!others.has(f) && !relation(f) && (twice || near || (person && CONTACT.test(meaning) && again(f, i)))) others.set(f, whose || UNCLEAR);
+      const personal = ABOUT_THEM.test(meaning) || DEMOGRAPHIC.test(meaning);
+      if (person(f)) whose = `With "${f.label}"`;
+      else if (NAME.test(meaning) && !others.has(f) && again(f, i) && (related || whose
+        || place.fields.some((one, at) => at > i && /^(email|phone)$/.test(one.meaning ?? '') && again(one, i))
+        || (own(before) && [before.label, before.question].some((said) => said && (pointsAtSomebody(said) || namesSomebodyElse(said)))))) whose ||= UNCLEAR;
+      else if (personal && !others.has(f) && !relation(f) && OWN_FIELD.test(words(f.label ?? ''))) {
+        whose = '';
+        near = false;
+      }
+      // The way to reach a person may stand right after how they know each other.
+      if (relation(f)) near = true;
+      else if (!CONTACT.test(meaning)) near = false;
+      if (personal && !others.has(f) && !relation(f) && (whose || near)) others.set(f, whose || UNCLEAR);
+      // "Phone", then an employer, then "Phone".
+      const same = place.fields.findIndex((one) => one.meaning === meaning && words(one.label ?? '') === words(f.label ?? ''));
+      const job = place.fields.findLastIndex((one, at) => at < i && isEmployer(one));
+      if (CONTACT.test(meaning) && !NAME.test(meaning) && !others.has(f) && same < job && !AGAIN.test(words(f.label ?? ''))) others.set(f, `With "${place.fields[job].label}"`);
     });
   }
 
@@ -159,12 +181,22 @@ export function aboutOthers(fields, names) {
   const left = all.filter((place) => !place.other);
   const has = (place, test) => place.fields.some((f) => !others.has(f) && test.test(f.meaning ?? ''));
   const named = left.filter((place) => has(place, NAME));
-  if (!named.length) return others;
+  const employed = (place) => place.fields.some(isEmployer);
+  // Beside an employer, what the applicant was asked elsewhere is the employer's, and
+  // so is an address. `kind` says whether the part names the applicant.
+  const employers = (place, kind) => {
+    for (const f of place.fields.filter((one) => CONTACT.test(one.meaning ?? '') && !others.has(one) && !OWN_FIELD.test(words(one.label ?? '')))) {
+      if ((kind !== 'own' && f.meaning === 'location') || left.some((one) => one !== place && one.fields.some((it) => it.meaning === f.meaning))) others.set(f, under(place));
+    }
+  };
+  if (!named.length) {
+    for (const place of left) if (employed(place) && place.parts.some((part) => JOB.test(words(part)))) employers(place, kindOf(place.parts));
+    return others;
+  }
   const oneTitle = left.every((place) => place.title === left[0].title);
   const whole = (place) => (oneTitle ? place.parts : [...place.above, ...place.parts]);
   const common = whole(named[0]).filter((part) => named.every((place) => whole(place).includes(part)));
   const kind = (place, known = common) => kindOf(whole(place).filter((part) => !known.includes(part)));
-  const employed = (place) => place.fields.some((f) => own(f) && EMPLOYED.test(words(f.label ?? '')));
   // The applicant's part: one that names them, or else the first with a name and an
   // email. That is not one under a heading nobody knows which also asks where the
   // person works, when an ordinary part asks for a name and an email too.
@@ -178,7 +210,12 @@ export function aboutOthers(fields, names) {
   const said = home.parts.length || APPLY.test(words(title)) ? home.parts : home.above;
   if (kindOf(said) === 'unknown' && !fields.some((f) => !others.has(f) && /^(email|resume)$/.test(f.meaning ?? ''))) theirs(home);
   for (const place of left) {
-    if (place === home || place.other || kind(place, [...common, ...whole(home)]) !== 'unknown') continue;
+    if (place === home || place.other) continue;
+    const about = kind(place, [...common, ...whole(home)]);
+    if (about !== 'unknown') {
+      if (!has(place, NAME) && employed(place)) employers(place, about);
+      continue;
+    }
     // A name again is another person.
     if (!has(place, NAME)) {
       if (employed(place)) elsewhere(place);

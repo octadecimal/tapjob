@@ -20,6 +20,13 @@ export const mayTakeResume = (f) => takesResume(f) || (f.type === 'file' && !f.m
 // the whole form was there and nothing on the page speaks of one.
 export const withoutResume = (page) => page.completeForm === true && page.mentionsResume === false;
 
+// About whom a field is: `about`, by whoever read the page. Every visible field needs
+// it but files, letters, consents and what only the person enters.
+export const ABOUT = ['applicant', 'other', 'unclear'];
+const NO_ONE = /^(resume|coverLetter|standardConsent|retentionConsent|terms|payment|newObligation|otherConsent)$/;
+export const needsAbout = (f) => f.visible !== false && f.type !== 'file' && f.type !== 'password' && f.secret !== true && !NO_ONE.test(f.meaning ?? '');
+export const lacksAbout = (fields) => fields.filter((f) => needsAbout(f) && !ABOUT.includes(f.about));
+
 const text = (v) => typeof v === 'string' && v !== '';
 const hash = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 const shape = (value, required, optional = {}) => isObject(value)
@@ -32,7 +39,7 @@ const SHAPE = {
   manifestVersion: (v) => v === MANIFEST_VERSION, profileId: isUuid, batchId: isUuid, jobId: isUuid, applicationId: isUuid,
   preparedAt: isTime, account: text, jurisdiction: (v) => typeof v === 'string', channel: (v) => v === 'web' || v === 'email',
   destination: text, postingUrl: text, postingTitle: (v) => typeof v === 'string',
-  fields: listOf({ name: text, digest: hash }, { answerId: isUuid }),
+  fields: listOf({ name: text, digest: hash }, { answerId: isUuid, about: (v) => ABOUT.includes(v) }),
   answers: listOf({ answerId: isUuid, digest: hash }),
   attachments: listOf({ kind: (v) => v === 'resume' || v === 'letter', path: text, digest: hash }),
   permissions: listOf({ kind: text, version: hash }),

@@ -65,7 +65,7 @@ function fill(world, fields, actions) {
 }
 
 test('a web form that preparation filled is submitted once, as prepared', () => inWorld(async ({ world, prepare, submit, refused }) => {
-  const field = (key, label, type, more) => ({ key, label, type, required: true, visible: true, submitsForm: false, ...more });
+  const field = (key, label, type, more) => ({ key, label, type, required: true, visible: true, submitsForm: false, about: 'applicant', ...more });
   const fields = [
     field('name', ' Full  name', 'text', { meaning: 'fullName', value: '' }),
     field('sign', 'Full name', 'text', { meaning: 'fullName', value: 'Autofilled' }),
@@ -107,7 +107,7 @@ test('an equivalent demographic option is reported, accepted on the form, and no
     answerId: ids.make(880), question: 'Gender', choices: ['Man', 'Woman'], value: 'Man', source: 'person', ownWording: false, answeredAt: '2026-12-20T00:00:00Z',
     scope: { field: 'demographics.gender', jurisdiction: 'any', recipient: 'any', reuse: 'reusable' },
   }]);
-  const field = (key, label, type, more) => ({ key, label, type, required: true, visible: true, submitsForm: false, ...more });
+  const field = (key, label, type, more) => ({ key, label, type, required: true, visible: true, submitsForm: false, about: 'applicant', ...more });
   const fields = [
     field('name', 'Full name', 'text', { meaning: 'fullName', value: '' }), field('cv', 'Résumé', 'file', { meaning: 'resume', accept: '.pdf', files: [] }),
     field('gender', 'What is your gender?', 'select', { meaning: 'demographics.gender', options: ['Female', 'Male', 'Prefer not to say'], value: '' }),

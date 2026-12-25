@@ -7,6 +7,8 @@
 //   x…      nothing saved for it: left alone, or asked when the form insists
 //   others  the applicant's: filled
 // `asks` are the questions the person gets, in order. An ordinary form has none.
+// `agent` are the fields that no rule can tell from the applicant's: only whoever
+// reads the page can say so.
 const YES_NO = ['Yes', 'No'];
 const GENDERS = ['Male', 'Female', 'I do not wish to answer'];
 const RACES = ['White', 'Asian', 'Black or African American', 'Two or more races', 'Decline to self-identify'];
@@ -71,24 +73,35 @@ export const ORDINARY = {
   'a table without header cells': form(`<table><tr><td>Full name</td><td>${input('name')}</td><td>Email</td><td>${input('email')}</td></tr><tr><td>Phone</td><td>${input('phone')}</td><td>Gender</td><td><select name="gender">${options(GENDERS)}</select></td></tr></table>`, upload),
   'two phones and a signature in one part': form(text('name', 'Full name'), text('email', 'Email'), text('phone', 'Home phone'), text('phone3', 'Mobile phone'), upload, text('xsource', 'How did you hear about us?'), text('name3', 'Full name'), text('xdate', 'Date')),
   'an email to confirm': form(text('name', 'Full name'), text('email', 'Email'), text('email3', 'Confirm email'), upload, gender),
+  'the name and the phone in two parts, beside the current employer': form('<h2>Personal information</h2>', text('name', 'Full name'), text('email', 'Email'), upload, '<h2>Current Employment</h2>', text('phone', 'Phone'), text('xcompany', 'Current Employer'), text('xtitle', 'Job title')),
+  'where they work and live, in one part': form(text('name', 'Full name'), text('email', 'Email'), text('phone', 'Phone'), text('location', 'Current location'), text('xcompany', 'Current company'), upload, gender),
+  'their own phone beside the current employer': form('<h2>Personal information</h2>', person, upload, '<h2>Employment Information</h2>', text('xcompany', 'Current Employer'), text('phone3', 'Your phone')),
+  'the legal name after its parts': form('<h2>Personal information</h2>', split, upload, text('name3', 'Full legal name'), gender),
+  'the parts of a name after all of it': form(text('name', 'Full name'), text('first', 'First name'), text('last', 'Last name'), reach(), upload, gender),
+  'a bold notice about references': form(person, upload, bold('References are not required at this stage'), text('location', 'City'), gender, race),
+  'the disability form without an instruction': form(person, upload, `<h3>Voluntary Self-Identification of Disability</h3>${radios('disability', DISABILITY)}`),
+  'the same as the title of the choice': form(person, upload, `<fieldset><legend>Voluntary Self-Identification of Disability</legend>${radios('disability', DISABILITY)}</fieldset>`),
+  'the same as a label': form(person, upload, pick('disability', 'Voluntary Self-Identification of Disability', DISABILITY)),
   'in Spanish': form('<h2>Datos personales</h2>', text('name', 'Nombre completo'), text('email', 'Correo electrónico'), upload, '<h2>Firma</h2>', text('name3', 'Nombre completo')),
 };
 
+// An applicant's part without a phone, so that nothing is asked twice.
+const short = text('name', 'Full name', 'required') + text('email', 'Email', 'type="email"');
 const AWKWARD = (asks, ...parts) => ({ asks, markup: form(...parts) });
 const contact = 'Emergency contact';
 export const OTHERS = {
   // Boxes that hold a heading and a hint, but no field.
-  'a section that ends before its fields': AWKWARD([/^Emergency contact: Full name$/, /^Emergency contact: Gender$/], person, upload, `<section><h2>${contact}</h2><p>Optional.</p></section><div>${other(theirGender)}</div>`),
+  'a section that ends before its fields': AWKWARD([/^Emergency contact: Full name$/], person, upload, `<section><h2>${contact}</h2><p>Optional.</p></section><div>${other(theirGender)}</div>`),
   'the same before the applicant': AWKWARD([/^References: Full name$/], `<section><h2>References</h2><p>We call them last.</p></section><div>${other()}</div><section><h2>Your details</h2><p>As on your ID.</p></section><div>${person}</div>`, upload),
-  'a fieldset that ends before its fields': AWKWARD([/Full name$/, /Gender$/], person, upload, `<fieldset><h3>${contact}</h3><p>Optional.</p></fieldset><div>${other(theirGender)}</div>`),
-  'a legend that ends before its fields': AWKWARD([/Full name$/, /Gender$/], person, upload, `<fieldset><legend>${contact}</legend><p>Optional.</p></fieldset><div>${other(theirGender)}</div>`),
+  'a fieldset that ends before its fields': AWKWARD([/Full name$/], person, upload, `<fieldset><h3>${contact}</h3><p>Optional.</p></fieldset><div>${other(theirGender)}</div>`),
+  'a legend that ends before its fields': AWKWARD([/Full name$/], person, upload, `<fieldset><legend>${contact}</legend><p>Optional.</p></fieldset><div>${other(theirGender)}</div>`),
   'an article in an article': AWKWARD([/Full name$/], person, upload, `<article><article><h3>Reference 1</h3><p>A former colleague.</p></article><div>${other()}</div></article>`),
   // Titles that are only styled as one.
-  'a bold title': AWKWARD([/^Emergency contact: Full name$/, /Gender$/], bold('Your details'), person, upload, bold(contact), other(theirGender)),
+  'a bold title': AWKWARD([/^Emergency contact: Full name$/], bold('Your details'), person, upload, bold(contact), other(theirGender)),
   'a bold title in a paragraph': AWKWARD([/Full name$/], person, upload, `<p><strong>References</strong></p>${other()}`),
   'a bold title before a line break': AWKWARD([/Full name$/], person, upload, `<div><b>Next of kin</b><br>${other()}</div>`),
   'a bold title with a hint beside it': AWKWARD([/Full name$/], person, upload, `<p><b>${contact}</b> (optional)</p>${other()}`),
-  'a bold title by a class': AWKWARD([/Full name$/, /Gender$/], '<style>.t { font: 700 18px sans-serif; } .l { font-weight: 600; }</style>', person, upload, `<div class="t">Spouse</div><div class="l">Please complete</div>${other(theirGender)}`),
+  'a bold title by a class': AWKWARD([/Full name$/], '<style>.t { font: 700 18px sans-serif; } .l { font-weight: 600; }</style>', person, upload, `<div class="t">Spouse</div><div class="l">Please complete</div>${other(theirGender)}`),
   'a bold title above bold labels': AWKWARD([/Full name$/], person, upload, `${bold(contact)}<div>${bold('Full name')}${input('oname', 'required')}</div><div>${bold('Phone')}${input('ophone')}</div>`),
   'a bold title above bold labels in rows': AWKWARD([/Full name$/], person, upload, `${bold(contact)}${bold('Full name')}${input('oname', 'required')}${bold('Phone')}${input('ophone')}`),
   'a bold title of a second person nobody knows': AWKWARD([/^Zorblat: Full name$/], bold('Your details'), person, upload, bold('Zorblat'), other()),
@@ -99,6 +112,9 @@ export const OTHERS = {
   'a bold title above a choice': AWKWARD([], person, upload, `${bold(contact)}<div>${radios('orel', ['Spouse', 'Parent'])}</div>`, text('oname', 'Full name'), text('ophone', 'Phone')),
   'a bold title in a component': { asks: [], markup: `<form method="post" action="/submit">${person}${upload}<x-part></x-part>${send}</form><script>customElements.define('x-part', class extends HTMLElement { connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = ${JSON.stringify(`<div>${bold(contact)}${text('oname', 'Full name')}${text('ophone', 'Phone')}</div>`)}; } });</script>` },
   'a title that is only large': AWKWARD([/^Not clear about whom: Full name$/], person, upload, `<div style="font-size:22px">${contact}</div>${other()}`),
+  'a large title, and a phone alone': { ...AWKWARD([], person, upload, `<div style="font-size:22px">${contact}</div>${text('ophone', 'Phone')}`), agent: ['ophone'] },
+  'a page about somebody else, with only a large title': { ...AWKWARD([/Full name$/], `<div style="font-size:22px">${contact}</div>${other()}`), agent: ['oname', 'ophone', 'oemail'] },
+  'an unclear field': { ...AWKWARD([/Phone$/], person, upload, text('ophone', 'Phone', 'required')), agent: ['ophone'], about: 'unclear' },
   'a part that opens under a button': AWKWARD([/Full name$/], person, upload, `<button type="button" aria-expanded="true">${contact}</button><div>${other()}</div>`),
   'a name after a question about somebody': AWKWARD([], person, upload, `<p>Were you referred by an employee?</p>${radios('xref', YES_NO)}`, text('oname', 'Name'), eeo),
   // Tables.
@@ -111,11 +127,34 @@ export const OTHERS = {
   'a row header over several rows': AWKWARD([], person, upload, `<table><tr><th rowspan="2">Reference</th><th>Full name</th><td>${input('oname')}</td></tr><tr><th>Phone</th><td>${input('ophone')}</td></tr></table>`),
   'labelled cells in the row of another person': AWKWARD([], person, upload, `<table><tr><th>${contact}</th><td>${input('oname', 'placeholder="Full name"')}</td><td>${input('ophone', 'aria-label="Phone"')}</td></tr></table>`),
   // Labels that point at somebody.
-  'an employee who referred them': AWKWARD([], person, upload, text('oemployee', 'Employee name (if referred)'), gender),
+  'an employee who referred them': AWKWARD([], person, upload, text('oemployee', 'Employee name (if referred)'), eeo),
   'their name': AWKWARD([/their name$/], person, upload, `<p>Do you know anybody here?</p>${radios('xknow', YES_NO)}`, text('oname', 'If so, please provide their name', 'required'), eeo),
   'his or her email': AWKWARD([], person, upload, text('oname', 'Name of the person who told you about us'), text('oemail', 'His or her email'), eeo),
   'a phone right after their name': AWKWARD([], person, upload, text('oname', 'Emergency contact name'), text('orel', 'Relationship'), text('ophone', 'Phone'), eeo),
   'a referral with the applicant’s résumé': AWKWARD([/^Refer a friend: Full name$/], '<h2>Refer a friend</h2>', other(), text('orel', 'Relationship to you')),
+  // A header over the whole width of a table, in common words.
+  ...Object.fromEntries(['Previous employer', 'Person to contact', 'Who to call in an emergency', 'Company reference', 'To be told in an emergency'].map((one) => [`a title row "${one}" over labelled cells`,
+    AWKWARD([], short, upload, `<table><tr><th colspan="2">${one}</th></tr><tr><td><label for="ocity">City</label></td><td>${input('ocity')}</td></tr><tr><td><label for="ophone">Phone</label></td><td>${input('ophone')}</td></tr></table>`)])),
+  'a header beside labelled rows': AWKWARD([], short, upload, `<table><tr><th rowspan="2">Person to contact</th><td>${text('ocity', 'City')}</td></tr><tr><td>${text('ophone', 'Phone')}</td></tr></table>`),
+  // An ordinary question does not end what is asked about a person.
+  'a question between the name and the phone': AWKWARD([], short, upload, text('oname', 'Supervisor Name'), pick('xmay', 'May we contact?', YES_NO), text('ophone', 'Phone'), text('xteam', 'Team'), text('ocity', 'City')),
+  'a supervisor who is only a question': AWKWARD([], short, upload, text('xsupervisor', 'Supervisor'), pick('xmay', 'May we contact?', YES_NO), text('ophone', 'Phone'), text('xtitle', 'Title'), text('ocity', 'City')),
+  'a field that names the applicant after another person': AWKWARD([], text('name', 'Full name'), text('email', 'Email'), upload, text('oname', 'Emergency contact name'), text('xhow', 'How do they know you?'), text('ocity', 'City'), text('phone', 'Your own phone'), gender),
+  // A bold title that also stands right before a control without a label.
+  'a bold title that is taken for a label': AWKWARD([], short, upload, `<div>${bold(contact)}<input name="xfirst"><div>${text('ocity', 'City')}${text('ophone', 'Phone')}</div></div>`),
+  'the same, with text before every control': AWKWARD([], short, upload, `<div>${bold(contact)}<input name="xfirst"><p>City</p><input name="ocity"><p>Phone</p><input name="ophone"></div>`),
+  // An employer's part under an ordinary heading. Only what was asked before is known not to be the applicant's, and an address.
+  ...Object.fromEntries(['Employment Information', 'Current Position', 'Current Employment', 'Employment'].map((one) => [`an employer under "${one}"`,
+    AWKWARD([], '<h2>Personal information</h2>', person, upload, `<h2>${one}</h2>`, text('xcompany', 'Employer'), text('xtitle', 'Job title'), text('ophone', 'Phone'), text('ocity', 'City'), text('oaddress', 'Address'))])),
+  'an employer in the applicant’s part': AWKWARD([], person, text('xcompany', 'Current Employer'), text('ophone', 'Phone'), upload, gender),
+  'an employer on a page without a name': AWKWARD([], '<h2>Current Employment</h2>', text('xcompany', 'Employer'), text('ocity', 'City'), upload),
+  'an employer whose address comes first': AWKWARD([/Address$/], '<h2>Personal information</h2>', person, upload, '<h2>Employment</h2>', text('oaddress', 'Address', 'required'), text('xcompany', 'Company'), text('oemail', 'Email')),
+  // A name in parts, and then another whole one, or the reverse.
+  'a whole name after its parts': AWKWARD([/Name$/], split, upload, text('xwhy', 'Why us?'), text('oname', 'Name', 'required'), text('ophone', 'Phone'), text('oemail', 'Email')),
+  'a whole name after its parts, with how they know them': AWKWARD([], text('first', 'First name'), text('last', 'Last name'), text('email', 'Email'), upload, text('orel', 'Relationship to you'), text('oname', 'Name'), text('ophone', 'Phone')),
+  'the parts of a name after a whole one': AWKWARD([], person, upload, text('xwhy', 'Why us?'), text('ofirst', 'First name'), text('olast', 'Last name'), text('ophone', 'Phone')),
+  // Asked only when the form insists, also what would be a demographic question.
+  'an optional choice about somebody else': AWKWARD([], person, upload, '<h2>Spouse</h2>', theirGender, `<p>Race</p>${radios('orace', RACES)}`),
   // Other languages.
   'Spanish': AWKWARD([/Nombre completo$/], '<h2>Datos personales</h2>', text('name', 'Nombre completo'), text('email', 'Correo electrónico'), upload, '<h2>Contacto de emergencia</h2>', text('oname', 'Nombre completo', 'required'), text('orel', 'Parentesco'), text('ophone', 'Teléfono')),
   'Spanish alone': AWKWARD([/Nombre completo$/], '<h2>Contacto de emergencia</h2>', text('oname', 'Nombre completo', 'required'), text('orel', 'Parentesco'), text('ophone', 'Teléfono')),
@@ -126,6 +165,14 @@ export const OTHERS = {
   // The same word for two addresses.
   'a permanent address': AWKWARD([/^Permanent Address$/], person, upload, text('location', 'Current Address', 'required'), text('xpermanent', 'Permanent Address', 'required')),
   'permanent address as a part': AWKWARD([/^Permanent Address: City$/], person, upload, '<h3>Current Address</h3>', text('location', 'City', 'required'), '<h3>Permanent Address</h3>', text('xpermanent', 'City', 'required')),
+  ...Object.fromEntries(['Previous', 'Former', 'Prior'].flatMap((one) => [
+    [`a ${one.toLowerCase()} address`, AWKWARD([], person, upload, text('location', 'Current Address'), text('xaddress', `${one} Address`))],
+    [`a ${one.toLowerCase()} address as a part`, AWKWARD([new RegExp(`^${one} Address: City$`)], person, upload, '<h3>Current Address</h3>', text('location', 'City'), `<h3>${one} Address</h3>`, text('xcity', 'City', 'required'))],
+  ])),
+  'a bold title for a previous address': AWKWARD([/^Previous address: City$/], person, upload, bold('Previous address'), text('xcity', 'City', 'required')),
+  'a title row for a permanent address': AWKWARD([/^Permanent address: City$/], person, upload, `<table><tr><th colspan="2">Permanent address</th></tr><tr><td><label for="xcity">City</label></td><td>${input('xcity', 'required')}</td></tr></table>`),
+  'a title row that names a field of somebody': AWKWARD([], short, upload, `<table><tr><th colspan="2">Supervisor name</th></tr><tr><td><label for="ofirst">First</label></td><td>${input('ofirst')}</td></tr><tr><td><label for="ophone">Phone</label></td><td>${input('ophone')}</td></tr></table>`),
+  'the address of an employer before this one': AWKWARD([], person, upload, text('location', 'City'), text('xaddress', 'Previous Employer Address')),
   // The words of the question alone do not say what is asked.
-  'one of the boxes, about something else': AWKWARD([/one of the boxes/], person, upload, `<p>Please check one of the boxes below:</p>${radios('odisability', ['I have a disability', 'I do not have a disability'])}`),
+  'one of the boxes, about something else': AWKWARD([/one of the boxes/], person, upload, `<p>Please check one of the boxes below:</p>${radios('xdisability', ['I have a disability', 'I do not have a disability'])}`),
 };

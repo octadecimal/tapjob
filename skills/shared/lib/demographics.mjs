@@ -222,6 +222,12 @@ const AROUND = new RegExp(['(form )?cc 305', 'omb (control )?(number|no) 1250 00
 // say it all, after nothing else or the text of the US forms.
 const CHOOSE = new RegExp('(^| )(please )?((indicate by )?(checking|selecting) the appropriate (box|option)|(check|select|choose|tick|mark) (only )?(one|an option|one option|one answer'
   + '|(one (of|from) )?the (boxes|options|statements|following|following (boxes|options|statements))))( of the (boxes|options|statements|following( (boxes|options|statements))?))?( below| that applies( to you)?| that best describes you)*$');
+// Words that turn around what the options say, where the form asks to choose: in that
+// sentence or the one before. The lists of form CC-305 are "not limited to" theirs.
+const AROUND_ASKING = /(?<=[^A-Z][.!?\u2026]["\u201d)]?)\s+(?=["\u201c(]?\p{Lu})/u;
+const TURNS = /\b(not|no|never|none|nobody|neither|nor|except|excluding|unless|without|cannot|other than)\b|n['\u2019]t\b/i;
+const turned = (asks) => TURNS.test(asks.split(AROUND_ASKING).filter((one) => /\p{L}/u.test(one)).slice(-2).join(' ')
+  .replace(/\bnot (limited to|currently using drugs illegally)\b|\bno\.? ?(?=\d)/gi, ' '));
 const US_FORM = /\bcc 305\b|\b1250 0005\b|\bvevraa\b|\bvietnam era veterans\b|\bfederal contractors?\b/;
 const FIRST_PERSON = /^((yes|no) )?i (am|have|had|do|identify|belong)\b/;
 const direct = (words) => words !== '' && words.split(' ').every((word) => WORDS.has(word));
@@ -329,7 +335,7 @@ function read(topic, asks, choices) {
   }
   offers.clear = plainly && offers.known;
   // The options name the topic by themselves, in whole first-person sentences.
-  offers.told = chosen !== full && (!chosen || direct(words) || US_FORM.test(chosen)) && offers.known && offers.options.size > 1 && choices.every((one) => aside(one) || FIRST_PERSON.test(plain(one)));
+  offers.told = chosen !== full && !turned(String(asks ?? '').replace(/ #[0-9a-f]{8}$/, '')) && (!chosen || direct(words) || US_FORM.test(chosen)) && offers.known && offers.options.size > 1 && choices.every((one) => aside(one) || FIRST_PERSON.test(plain(one)));
   offers.unsure = new Set((OVERLAPS[topic] ?? []).filter((pair) => pair.every((one) => offers.options.has(one))).flat());
   return offers;
 }

@@ -6,7 +6,7 @@ import { ABOUT_OTHERS, declines, questionFor, resolveDemographic, UNNAMED } from
 import { digestOf, questionId, sha256 } from '../../shared/lib/digest.mjs';
 import { canonicalUrl, historyCovered } from '../../shared/lib/history.mjs';
 import { HANDOFF_WAITS } from '../../shared/lib/states.mjs';
-import { validateManifest, mayTakeResume, takesResume, withoutResume, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
+import { lacksAbout, needsAbout, validateManifest, mayTakeResume, takesResume, withoutResume, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { earlier, openQuestions, withWaiting } from '../../shared/lib/questions.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
 import { checkAccount } from '../../shared/lib/writer.mjs';
@@ -24,21 +24,25 @@ const ELIGIBILITY = /^(workAuthorization|sponsorshipRequired|citizenship)$/;
 const BY_COUNTRY = /^(workAuthorization|sponsorshipRequired|citizenship|retentionConsent)/;
 // One answer serves every employer in every country.
 const DEMOGRAPHIC = /^demographics(\.|$)/;
-const PERSONAL = /^(fullName|firstName|lastName|preferredName|phone|phoneCountry|location|permanentLocation(\/.+)?|startDate|willingToRelocate|\w+Link)$/;
+const PERSONAL = /^(fullName|firstName|lastName|preferredName|phone|phoneCountry|location|(permanent|previous)Location(\/.+)?|startDate|willingToRelocate|\w+Link)$/;
 // Setup saves these without choices, in the person's own words.
 const FROM_SETUP = /^(workAuthorization|sponsorshipRequired|citizenship|startDate|willingToRelocate|salaryExpectation\/)/;
 // Links given at setup live in Profile and go only where their placements say.
 const PROFILE_LINKS = { portfolioLink: 'portfolio', referenceLink: 'reference' };
 const PLACEMENT = { portfolioLink: /portfolio/i, referenceLink: /reference/i, letter: /cover|letter/i, email: /e-?mail/i };
-// Where the person lives now is not where a form calls home for good, so that is a
-// question of its own, asked once for all forms.
+// Where the person lives now is not where a form calls home for good, nor where they
+// lived before, so those are questions of their own, asked once for all forms.
 const PERMANENT = /\bpermanent\b/i;
+const OTHER_HOME = [[PERMANENT, 'permanentLocation'], [/\b(previous|former|prior)\b/i, 'previousLocation']];
 const ADDRESS_PART = /^(address|street|city|town|state|province|region|county|zip|postal|post ?code|country|apartment|apt|unit|suite)\b/i;
 const permanent = (f, label) => {
   if (f.meaning !== 'location' && !(ADDRESS_PART.test(label) && (!f.meaning || f.meaning.startsWith('question.')))) return null;
   const heading = (f.section ?? '').split(' · ').at(-1);
-  if (PERMANENT.test(label)) return { meaning: 'permanentLocation', asks: label };
-  return PERMANENT.test(heading) && /address|residence|location|home/i.test(heading) && !/\bcurrent\b/i.test(label) ? { meaning: `permanentLocation/${slug(label)}`, asks: inFull(heading, label) } : null;
+  const home = (said) => OTHER_HOME.find(([words]) => words.test(said))?.[1];
+  // Of an employer or a school, it is no home at all. "State any prior experience" is
+  // no address.
+  if (home(label) && (f.meaning === 'location' || PERMANENT.test(label) || /address|residence/i.test(label))) return { meaning: /\b(employer|company|work|job|school|college|university)\b/i.test(label) ? `question.${slug(label)}` : home(label), asks: label };
+  return home(heading) && /address|residence|location|home/i.test(heading) && !/\bcurrent\b/i.test(label) ? { meaning: `${home(heading)}/${slug(label)}`, asks: inFull(heading, label) } : null;
 };
 const NEGATED = /\b(no|not|never|except|without|don.?t)\b/i;
 const CONSENTS = ['standardConsent', 'terms', 'payment', 'newObligation', 'otherConsent'];
@@ -282,11 +286,15 @@ const questionOf = (f, label) => inFull((f.type === 'radio' && f.question) || (f
 // nor their choice to decline, is ever used for it.
 const ofOthers = (asks) => `${ABOUT_OTHERS}${slug(asks)}-${digestOf(asks).slice(0, 8)}`;
 
-// One that would be a demographic question about the applicant. It is asked like
-// those, also when the form does not insist. Returns as `demographic` does.
+// One that would be a demographic question about the applicant. It is only asked
+// when the form insists. Returns as `demographic` does.
 function aboutOther(state, f, asks, choices) {
   const meaning = ofOthers(asks);
   const found = matchAnswer(state.answers, need(state, meaning, choices));
+  if (found.status !== 'answered' && f.required !== true) {
+    state.report.push(`Left blank, as it is not clearly about the applicant: ${oneLine(asks, 120)}`);
+    return '';
+  }
   if (found.status !== 'answered') {
     const row = found.status === 'waiting' ? found.answer : save(state, { meaning, question: asks, choices, value: '', source: '', ownWording: false });
     state.wait({ answerId: row.answerId });
@@ -609,6 +617,25 @@ function finish(state, { channel, destination, fields, attachments, resumeUpload
   return result('prepared', { changes, manifest, email, report: state.report });
 }
 
+// Whose each field is: somebody else's when the rules doubt it (`doubted`, by
+// aboutOthers) or whoever read the page does. Neither can overrule the other.
+function whose(state, fields, doubted) {
+  const all = new Map(doubted);
+  const [against, own] = [new Set(), new Set()];
+  for (const f of fields.filter(needsAbout)) {
+    const place = oneLine(f.section ?? '', 200);
+    if (f.about === 'applicant') {
+      if (doubted.has(f)) against.add(oneLine(f.label, 80) || f.key);
+    } else if (!doubted.has(f)) {
+      all.set(f, `${f.about === 'other' ? 'Somebody else' : 'Not clear about whom'}${place && ` (${place})`}`);
+      if (/^your (own )?\b/i.test(f.label ?? '')) own.add(oneLine(f.label, 80));
+    }
+  }
+  if (against.size) state.report.push(`Read as the applicant's, but the form points at somebody else, so not filled from their answers: ${[...against].join(', ')}`);
+  if (own.size) state.report.push(`Read as somebody else's, but the form speaks to the applicant: ${[...own].join(', ')}`);
+  return all;
+}
+
 function webForm(state, destination) {
   const { input } = state;
   const { form, files } = input;
@@ -632,7 +659,7 @@ function webForm(state, destination) {
   const letterFields = [];
   let letterText = false;
   let resumeUpload = false;
-  state.others = aboutOthers(form.fields, [state.job.title, input.posting?.title, state.job.employer]);
+  state.others = whose(state, form.fields, aboutOthers(form.fields, [state.job.title, input.posting?.title, state.job.employer]));
   const ticks = tickGroups(state, form.fields);
   for (const f of form.fields) {
     const label = oneLine(f.label) || f.key;
@@ -693,7 +720,7 @@ function webForm(state, destination) {
     if (held === null) continue;
     const seen = (names.get(label) ?? 0) + 1;
     names.set(label, seen);
-    values.push({ name: seen > 1 ? `${label} (${seen})` : label, digest: sha256(held) });
+    values.push({ name: seen > 1 ? `${label} (${seen})` : label, digest: sha256(held), ...(needsAbout(f) && { about: f.about }) });
   }
 
   state.readAll = sawAll(form);
@@ -842,6 +869,10 @@ export function prepare(input) {
   if (!OPEN_STATES.includes(row.state)) return refused(`A ${row.state} application is not prepared again.`);
   const job = store.jobs.find((j) => j.jobId === row.jobId);
 
+  const unsaid = Array.isArray(input.form?.fields) ? lacksAbout(input.form.fields) : [];
+  if (unsaid.length) {
+    return refused(`Say in \`about\` whom these fields are about, "applicant", "other" or "unclear", from the page as a whole: ${oneLine(unsaid.map((f) => oneLine(f.label, 60) || f.key).join(', '), 400)}`);
+  }
   const channel = row.channel || input.channel;
   if (channel !== 'web' && channel !== 'email') return refused('Say whether this is a web form or an email.');
   const state = context(input, row, job);
@@ -891,8 +922,9 @@ export function groupQuestions(store) {
     const [blank, decline] = [!insists && LEAVE_BLANK, !insists && !answer.choices.some(declines) && DECLINE];
     return {
       answerId: answer.answerId, question: answer.question, choices: answer.choices,
-      // What the person may say instead of an option.
-      ...((answer.scope.field.startsWith('demographics.') || answer.scope.field.startsWith(ABOUT_OTHERS)) && { also: [blank, decline].filter(Boolean) }),
+      // What the person may say instead of an option. About somebody else, only what
+      // the form insists on is asked, so a blank is no answer.
+      ...(answer.scope.field.startsWith('demographics.') && { also: [blank, decline].filter(Boolean) }),
       ...(insists && { note: 'This form does not allow leaving it blank. The answer is for this application only, unless they say to reuse it.' }),
       // The saved answers it was asked over.
       ...(over.length > 0 && { differs: over.map(({ answerId, question, value }) => ({ answerId, question, value })) }),

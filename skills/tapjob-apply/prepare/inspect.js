@@ -19,7 +19,7 @@
 // the `section` around it: headings, bold text that stands as one, and the names of
 // groups and of table rows. A field without a label gets the headers of its table
 // cell or the text right before it. `unlabelled` says that the label is only a name
-// in the page's code.
+// in the page's code. `before` is the text between the control before and this one.
 (() => {
   let tripped = 0;
   let guarding = false;
@@ -490,26 +490,30 @@
     const rows = linesOf(scope).map((line) => {
       const said = line.map((item) => item.said).join(' ');
       const [{ el }] = line;
-      const title = line.every((item) => !item.control && !item.el.closest(NO_TITLE)) && said.length <= 80 && /\p{L}/u.test(said) && !/\.$/.test(said)
-        && Number(getComputedStyle(el).fontWeight) >= 600 && !SHOWN.test(plain(said)) && !pathOf(el).some((one) => named.has(one.id));
-      return { line, title, el, said };
+      const strong = line.every((item) => !item.control && !item.el.closest(NO_TITLE)) && said.length <= 80 && /\p{L}/u.test(said) && !/\.$/.test(said)
+        && Number(getComputedStyle(el).fontWeight) >= 600 && !pathOf(el).some((one) => named.has(one.id));
+      return { line, title: strong && !FIELD.test(plain(said)) && !NOTICE.test(said), strong, el, said };
     });
-    const items = rows.flatMap((row) => (row.title ? [row] : row.line));
-    // It is the label or question of the next control when that has none, and other
-    // text stands between that control and the one after it.
+    const items = rows.flatMap((row) => (row.strong ? [row] : row.line));
+    // It is the label or question of the next control when that has none and the
+    // fields after it cannot be under the same title.
     const labels = (at) => {
       const next = items[at + 1];
       if (!next?.control || (!isTick(next.el) && (ownLabel(next.el) || headsOf(next.el).length))) return false;
-      let last = at + 1;
-      if (isTick(next.el)) {
-        // All of one run, with the words beside the last of them.
-        for (let i = last + 1; i < items.length && (!items[i].control || items[i].el.type === next.el.type); i += 1) if (items[i].control) last = i;
-        if (items[last + 1] && !items[last + 1].control && !items[last + 1].title) last += 1;
+      // Before a control that takes text, more fields in the same block may be under it.
+      if (!isTick(next.el)) {
+        const block = pathOf(next.el).find((one) => one.contains(items[at].el));
+        return !controlsIn(block).some((one) => next.el.compareDocumentPosition(one) & Node.DOCUMENT_POSITION_FOLLOWING);
       }
+      let last = at + 1;
+      // All of one run, with the words beside the last of them.
+      for (let i = last + 1; i < items.length && (!items[i].control || items[i].el.type === next.el.type); i += 1) if (items[i].control) last = i;
+      if (items[last + 1] && !items[last + 1].control && !items[last + 1].strong) last += 1;
       const after = items[last + 1];
       return !after || (!after.control && !after.el.closest('label')) || after.el.matches('button');
     };
-    return items.map((item, at) => (item.title && !labels(at) ? item : null)).filter(Boolean);
+    // A question over tick boxes ends with the next bold text, whatever that is.
+    return items.map((item, at) => (item.title && !labels(at) ? { ...item, until: isTick(items[at + 1]?.el) ? items.find((one, i) => i > at && one.strong)?.el : null } : null)).filter(Boolean);
   });
 
   // The cells of a table by row and column, also where one spans several.
@@ -549,11 +553,13 @@
       return [...heads].reverse();
     });
   };
-  // A header over several fields, or alone in its row over the next ones, that is no
-  // name of a field says whose they are.
-  const ASKS = /\b(name|e ?mail|phone|mobile|telephone|address|street|city|state|zip|country|company|employer|title|position|relation\w*|gender|sex|race|ethnicity|date|years?|from|to)\b/;
-  const over = (el) => headsOf(el).filter((head) => !ASKS.test(plain(text(head)))
-    && (gridOf(head.closest('table')).some((row) => row.includes(head) && row.every((one) => !one || one === head || !text(one) && !holdsControl(one)))
+  // The name of a field and no more. Any other header over several fields, or alone in
+  // its row or block, says whose they are, in whatever words.
+  const FIELD = /^(your |the )?(((full|first|middle|last|legal|full legal|preferred|given|family|company) )?name|e ?mail( address)?|((home|mobile|cell|work|primary|contact) )?(phone|mobile|telephone)( number)?|((current|home|street|mailing|postal) )?address|((start|end|today s) )?date|street|city|town|state|province|zip( code)?|post(al )?code|country|(current |present |most recent )?(company|employer)|(job |current )?title|position|relation(ship)?|gender|sex|race|ethnicity|(desired |expected )?salary|website|linkedin|years?|from|to|account|signed in as)$/;
+  // A sentence that something is not asked is no title of what follows.
+  const NOTICE = /\b(is|are|will) not (be )?(required|needed|necessary|requested|checked|contacted)\b/i;
+  const over = (el) => headsOf(el).filter((head) => !FIELD.test(plain(text(head)))
+    && (head.colSpan > 1 || head.rowSpan > 1 || gridOf(head.closest('table')).some((row) => row.includes(head) && row.every((one) => !one || one === head || !text(one) && !holdsControl(one)))
       || controlsIn(head.closest('table')).filter((one) => headsOf(one).includes(head)).length > 1));
 
   // The label of a control that has none: the headers of its cell, or the text
@@ -589,6 +595,13 @@
     return say(block.contains(el) ? [last] : near.filter(({ node }) => block.contains(node)));
   };
 
+  // The text between the control before and this one, for whoever judges the page.
+  const textBefore = (el, parts) => {
+    const said = [];
+    for (let i = parts.findIndex(({ node }) => node === el) - 1; i >= 0 && !parts[i].control; i -= 1) said.unshift(parts[i].said);
+    return said.join(' ').slice(-160);
+  };
+
   // The part of the page a field is in: every heading it stands under, from the
   // widest to the nearest, then the names of the groups around it. A heading counts
   // inside its own box, and ends the ones before it of its own level or below,
@@ -612,9 +625,10 @@
     const all = remember('headings', scope, () => [
       ...shownHeadings(scope).map((one) => ({ one, said: text(one), level: levelOf(one) })),
       ...[...scope.querySelectorAll('fieldset > legend')].filter((one) => visible(one) && text(one) && !one.querySelector(HEADING) && !holdsControl(one.parentElement)).map((one) => ({ one, said: text(one), level: 6.5, near: true })),
-      ...boldTitles(scope).map(({ el: one, said }) => ({ one, said, level: 7 + 1 / (1 + parseFloat(getComputedStyle(one).fontSize)), near: true })),
+      ...boldTitles(scope).map(({ el: one, said, until }) => ({ one, said, until, level: 7 + 1 / (1 + parseFloat(getComputedStyle(one).fontSize)), near: true })),
     ].sort((a, b) => (a.one.compareDocumentPosition(b.one) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)));
-    return [...(outside ? headingsOf(outside) : []), ...all.filter(({ one, near }) => one.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING && (!near || area.contains(one)))
+    return [...(outside ? headingsOf(outside) : []), ...all.filter(({ one, near, until }) => one.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING && (!near || area.contains(one))
+      && !(until && until.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING))
       .map((heading) => ({ ...heading, box: boxOf(heading.one, heading.said, area) }))];
   };
   // The title of the page: its first heading of level 1, unless fields of the form
@@ -692,6 +706,8 @@
         required: required(el) && !off, visible: shown && visible(el) && !off, submitsForm: submits(el),
       };
       const { section, pageTitle } = placeOf(el);
+      const before = textBefore(el, around.get(scope));
+      if (before && before !== field.label) field.before = before;
       if (section) field.section = section;
       if (pageTitle.length) field.pageTitle = pageTitle;
       if (el.type === 'radio' || el.type === 'checkbox') {

@@ -74,15 +74,22 @@ test('the phone and address of an employer or a school are not the applicant’s
 // One part without a heading, by the labels alone: '*' marks what is not the
 // applicant's.
 test('labels that point at somebody, and what stands with them, are not the applicant’s', () => {
-  const MEANT = { name: 'fullName', phone: 'phone', email: 'email', gender: 'demographics.gender', resume: 'resume', city: 'location' };
+  const MEANT = { name: 'fullName', first: 'firstName', last: 'lastName', phone: 'phone', email: 'email', gender: 'demographics.gender', resume: 'resume', city: 'location' };
   const cases = [
     'Full name:name, Email:email, Employee name (if referred):name*',
     'Full name:name, Email:email, If so, please provide their name:name*, Their phone:phone*',
     'Full name:name, Email:email, His or her email:email*',
     'Full name:name, Email:email, Name of the person who referred you:name*, Why us?:',
-    'Full name:name, Email:email, Colleague’s name:name*, Phone:phone*, Why us?:, Gender:gender',
-    'Full name:name, Email:email, Spouse name:name*, Gender:gender*, Why us?:, City:city',
-    // Asked twice.
+    'Full name:name, Email:email, Colleague’s name:name*, Phone:phone*, Why us?:, Gender:gender*',
+    'Full name:name, Email:email, Spouse name:name*, Gender:gender*, Why us?:, City:city*',
+    // Questions in between do not end the other person. A field that names the applicant does.
+    'Full name:name, Email:email, Supervisor name:, May we contact?:, Phone:phone*, Notes:, Email:email*, Your gender:gender, City:city',
+    'Full name:name, Email:email, Resume:resume, Colleague’s name:name*, How do they know you?:, City:city*, Your own phone:phone',
+    // Asked twice, also in parts.
+    'First name:first, Last name:last, Email:email, Phone:phone, Why us?:, Name:name*, Phone:phone*',
+    'Full name:name, Email:email, Phone:phone, Why us?:, First name:first*, Last name:last*, Phone:phone*',
+    'First name:first, Last name:last, Full legal name:name, Email:email, Home phone:phone, Mobile phone:phone',
+    'Full name:name, Email:email, Phone:phone, Current employer:, Phone:phone*, City:city',
     'Full name:name, Email:email, Phone:phone, Full name:name*, Phone:phone*',
     'Full name:name, Email:email, Phone:phone, Resume:resume, Name:name*, Phone:phone*, Relationship:',
     'Name:name*, Phone:phone*, Email:email*, Relationship:',

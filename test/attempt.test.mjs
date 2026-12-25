@@ -310,8 +310,8 @@ const shows = async (shown, prepared = manifest, options = {}) => inWorld(option
   assert.equal(world.submits, result.ok ? 1 : 0);
   return result;
 });
-const input = (label, type, more) => ({ key: label, label, type, required: false, visible: true, ...more });
-const listed = (name, value) => ({ name, digest: sha256(value) });
+const input = (label, type, more) => ({ key: label, label, type, required: false, visible: true, about: 'applicant', ...more });
+const listed = (name, value, about = 'applicant') => ({ name, digest: sha256(value), ...(about && { about }) });
 const [name, link, resume] = FORM;
 
 test('the page must still show exactly what was prepared', async () => {
@@ -342,7 +342,7 @@ test('fields are named and compared the way preparation lists them', async () =>
   ];
   const prepared = {
     ...manifest,
-    fields: [...manifest.fields, listed('Relocate now?', 'true'), listed('News', 'false'), listed('Level', 'Senior'), listed('Notes', ''), listed('Link', 'a'), listed('Link (2)', 'b'), listed('field#9', 'c'), listed('Cover letter', 'Hello')],
+    fields: [...manifest.fields, listed('Relocate now?', 'true'), listed('News', 'false'), listed('Level', 'Senior'), listed('Notes', ''), listed('Link', 'a'), listed('Link (2)', 'b'), listed('field#9', 'c'), listed('Cover letter', 'Hello', '')],
   };
   const result = await shows({ ...page, fields }, prepared);
   assert.equal(result.ok, true, result.reason);
@@ -686,6 +686,22 @@ test('a form prepared without a résumé upload is sent only while it still has 
     const result = await applyOnce(world, without, { site: acknowledged, show: { page: { ...page, fields: [name, link] } } });
     assert.deepEqual([result.ok, result.codes, world.submits], [false, ['ATTACHMENT'], 0]);
   });
+});
+
+test('about whom each field is must be said again, as it was when it was prepared', async () => {
+  const unsaid = await shows({ ...page, fields: [name, { ...link, about: undefined }, resume] });
+  assert.deepEqual([unsaid.ok, unsaid.reason], [false, 'Say in `about` whom these fields are about: Portfolio link.']);
+  for (const about of ['other', 'unclear']) {
+    const differs = await shows({ ...page, fields: [name, { ...link, about }, resume] });
+    assert.equal(differs.ok, false);
+    assert.match(differs.reason, /Portfolio link.*Prepare this application again/);
+    const prepared = { ...manifest, fields: manifest.fields.map((f) => (f.name === 'Portfolio link' ? { ...f, about } : f)) };
+    assert.equal((await shows({ ...page, fields: [name, { ...link, about }, resume] }, prepared)).ok, true);
+    assert.equal((await shows(page, prepared)).ok, false);
+  }
+  // One prepared before this was asked.
+  const before = { ...manifest, fields: manifest.fields.map(({ about, ...f }) => f) };
+  assert.equal((await shows(page, before)).ok, false);
 });
 
 test('a form that reads with a challenge is only ever handed to the person', () => inWorld({}, async (world) => {

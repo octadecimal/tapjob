@@ -197,7 +197,7 @@ async function prepareForm(name) {
       r.Answers.push(...structuredClone([...answers, ...saved]));
     }));
     const page = await evaluate('tapjobForm.inspect()');
-    const fields = page.fields.map((f) => ({ ...f, ...meanings[f.key] }));
+    const fields = page.fields.map((f) => ({ about: 'applicant', ...f, ...meanings[f.key] }));
     const result = prepare({
       store, applicationId: app, now: NOW, accounts: ['person@example.test'], jurisdiction: 'US', channel: 'web',
       posting: { url: 'https://jobs.example.test/H', title: 'Example Role' }, facts: [{ meaning: 'fullName', value: 'Sam Example', source: 'resume' }],
@@ -447,7 +447,7 @@ const prepared = (page) => {
     store, applicationId: ids.app.H, now: NOW, accounts: ['person@example.test'], jurisdiction: 'US', channel: 'web', round: 1,
     posting: { url: 'https://jobs.example.test/H', title: 'Example Role', mentionsResume: false }, facts: [],
     files: { resume: { path: 'resume.pdf', digest: sha256('synthetic resume bytes') } },
-    form: { ...page, allSectionsChecked: true, fields: page.fields.map((f) => ({ ...f, ...meanings[f.key], ...(holds[f.key] && { value: holds[f.key] }) })) },
+    form: { ...page, allSectionsChecked: true, fields: page.fields.map((f) => ({ about: 'applicant', ...f, ...meanings[f.key], ...(holds[f.key] && { value: holds[f.key] }) })) },
   });
 };
 const from = (host, more = 'width="600" height="400"') => `<iframe src="https://${host}" ${more}></iframe>`;
@@ -989,11 +989,12 @@ test('a field comes with every heading it stands under, and the names of its gro
 // what it stands under.
 const MEANT = [
   [/disab/, 'demographics.disability'], [/veteran/, 'demographics.veteran'], [/gender/, 'demographics.gender'], [/\brace\b/, 'demographics.race'], [/first name/, 'firstName'], [/last name/, 'lastName'],
-  [/e-?mail|correo/, 'email'], [/phone|tel[eé]f/, 'phone'], [/\bname\b|nombre|\bnom\b|\bnimi\b/, 'fullName'], [/address|\bcity\b/, 'location'], [/resume/, 'resume'],
+  [/e-?mail|correo/, 'email'], [/phone|tel[eé]f/, 'phone'], [/\bname\b|nombre|\bnom\b|\bnimi\b/, 'fullName'], [/address|\bcity\b|\blocation\b/, 'location'], [/resume/, 'resume'],
 ];
 const meant = (f) => MEANT.find(([words]) => words.test([f.label, f.question, ...f.options ?? []].join(' ').toLowerCase()))?.[1];
 // Prepares one layout once: the keys that get a value, and the questions.
-const layout = async (markup) => {
+// `about` says about whom each field is, as whoever read the page would.
+const layout = async (markup, about = () => 'applicant') => {
   const page = await withPart(markup);
   const store = loadStore(snapshot((r) => {
     Object.assign(r.Applications.find((a) => a.applicationId === ids.app.H), { state: 'queued', answerIds: [], destination: page.url });
@@ -1006,7 +1007,7 @@ const layout = async (markup) => {
     store, applicationId: ids.app.H, now: NOW, accounts: ['person@example.test'], jurisdiction: 'US', channel: 'web', round: 1,
     posting: { url: 'https://jobs.example.test/H', title: 'Example Role', mentionsResume: true }, facts: [],
     files: { resume: { path: 'resume.pdf', digest: sha256('synthetic resume bytes') } },
-    form: { ...page, allSectionsChecked: true, fields: page.fields.map((f) => ({ ...f, meaning: meant(f) })) },
+    form: { ...page, allSectionsChecked: true, fields: page.fields.map((f) => ({ ...f, meaning: meant(f), about: about(f.key) })) },
   });
   return {
     page, keys: page.fields.map((f) => f.key), filled: result.actions.filter((a) => a.value || ['check', 'upload'].includes(a.op)).map((a) => a.key),
@@ -1014,11 +1015,17 @@ const layout = async (markup) => {
   };
 };
 const theirs = (key) => /^[ox]/.test(key);
-const wrongs = async (cases) => {
+// With the right `about`, or with a careless one that calls every field the
+// applicant's: then the rules alone must hold.
+const wrongs = async (cases, careless = false) => {
   const wrong = [];
   for (const [name, one] of Object.entries(cases)) {
-    const { asks = [], markup } = typeof one === 'string' ? { markup: one } : one;
-    const got = await layout(markup);
+    const { asks = [], markup, agent, about = 'other' } = typeof one === 'string' ? { markup: one } : one;
+    if (careless && agent) continue;
+    const got = await layout(markup, (key) => (!careless && key.startsWith('o') ? about : 'applicant'));
+    // Every control in the markup was read, whatever became of it.
+    const ids = [...markup.matchAll(/<(?:input|select)\b[^>]*?\b(?:id|name)="([a-z]\w*)"/g)].map(([, id]) => id);
+    for (const id of new Set(ids)) if (!got.keys.includes(id)) wrong.push(`${name}: ${id} was not read`);
     const say = (what) => wrong.push(`${name}: ${what}`);
     for (const key of got.keys) if (theirs(key) === got.filled.includes(key)) say(`${key} is ${theirs(key) ? `filled with "${got.values[key]}"` : 'not filled'}`);
     if (got.asks.length !== asks.length || !asks.every((ask, i) => ask.test(got.asks[i]))) say(`asks ${JSON.stringify(got.asks)}`);
@@ -1034,5 +1041,5 @@ test('every ordinary layout is filled without a question', { skip }, async () =>
 
 test('no layout with somebody else, or an unclear question, gets the applicant’s answer there', { skip }, async () => {
   assert.ok(Object.keys(OTHERS).length >= 20);
-  assert.deepEqual(await wrongs(OTHERS), []);
+  assert.deepEqual([await wrongs(OTHERS), await wrongs(OTHERS, true)], [[], []]);
 });

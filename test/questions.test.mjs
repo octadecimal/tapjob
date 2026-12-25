@@ -30,7 +30,7 @@ const PARTIAL = {
 // without a form, or { how, sees } for a part of it: its first `sees` fields.
 function prepared(store, letter, fields, now, wall = false, jurisdiction = COUNTRY[letter]) {
   const { how, sees = [] } = wall === true ? { how: 'signIn' } : wall || { sees: fields };
-  const form = structuredClone(sees);
+  const form = sees.map((f) => ({ about: 'applicant', ...structuredClone(f) }));
   const row = store.applications.find((r) => r.jobId === ids.job[letter]);
   const { url, title } = store.jobs.find((j) => j.jobId === ids.job[letter]);
   let answers = [...store.answers];

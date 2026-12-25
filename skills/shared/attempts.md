@@ -109,6 +109,8 @@ these.
 - The text is the value shown. A choice gives its option label, a checkbox
   `true` or `false`, and an empty field the empty text. Every visible control is
   listed, also when empty.
+- `about` says whom the field was read as about: `applicant`, `other` or
+  `unclear`. A later reading that says something else is refused.
 - Left out: file uploads, which are in `attachments`, and passwords and other
   controls marked `secret`, which only the person fills.
 - An email has exactly `Recipient`, `Subject` and `Body`.

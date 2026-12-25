@@ -57,29 +57,36 @@ Work in one visible tab that you opened.
    Without an upload, an application goes out only when a complete form was read
    and neither the page nor the posting mentions a résumé or CV. Otherwise look
    for the upload, then ask the person, who can finish by hand.
-   Keep `question`, `group`, `section`, `pageTitle`, `mixed` and `unlabelled` as read.
-   `section` is every heading and named group the field stands under, joined by
-   ` · `, also bold text that stands as a title and the name of a table row, and
-   `pageTitle` the title of the page and of its document: fill both the same way
-   for a field you add. A title that is neither a heading nor bold is not read:
-   add it to `section` yourself. Under one about somebody else, such as
-   "Emergency contact" or "References", no saved answer about the person is used.
-   A word beside it that is not known only leads to a question. The same goes for
-   a part that asks how the applicant knows a person, for one with an unknown
-   heading that asks for a name again, and for a label such as "Employee name (if
-   referred)". The part with the email and the résumé is the applicant's. So pass every field in the order of the form,
-   optional ones too, and leave out no heading. An answer about somebody else
-   serves that application only.
+   Keep `question`, `group`, `section`, `pageTitle`, `before`, `mixed` and
+   `unlabelled` as read. `section` is every heading, group name and bold title the
+   field stands under, joined by ` · `, `pageTitle` the titles of the page and of
+   its document, and `before` other text right before it. Fill them the same way
+   for a field you add. A title that only looks like one, by size or color, is not
+   read: add it to `section`. Pass every field in the order of the form, optional
+   ones too.
    For a tick box
    you add yourself, set `question` to the whole text above it.
    A field marked `secret` comes without its value. Keep the mark, never read
    the value another way, and mark `secret` any such control you add yourself.
-5. Set `signIn` or `registration` on the form when the site requires either.
+5. Say in `about` whom each field is about: `applicant`, `other` (anyone else, an
+   employer too) or `unclear`. Judge by the whole page: titles however they look,
+   the text around it, the fields beside it and the step. The label alone is not
+   enough:
+   - "Phone" under a large grey "Who should we call?" is `other`.
+   - "City" after "Company" and "Your title", with nothing that says whose, is `unclear`.
+
+   Only files, letter text, consents and `secret` fields go without it: `prepare`
+   refuses a form and names each other field that lacks it. An answer of the
+   person fills a field only when you say `applicant` and nothing on the form
+   speaks against it. Any other is asked for this application only, or left blank
+   when optional. `report` names a field where the form and you disagree. Read it
+   again, and never change `about` only to have it filled.
+6. Set `signIn` or `registration` on the form when the site requires either.
 
 | `meaning` | Field |
 | --- | --- |
 | `fullName`, `firstName`, `lastName`, `preferredName`, `email`, `phone`, `phoneCountry`, `startDate`, `willingToRelocate` | As named |
-| `location` | Also each address. A permanent one is told by its label or heading and asked once |
+| `location` | Also each address. A permanent or previous one is told by its label or heading and asked once |
 | `portfolioLink`, `linkedinLink`, `githubLink`, `referenceLink` | Links |
 | `workAuthorization`, `sponsorshipRequired`, `citizenship` | One topic each, never combined |
 | `salaryExpectation` | Also set `currency` (ISO 4217), `period` (`year`, `month`, `week`, `day`, `hour`) and `basis` (`base`, `total`) as the form states them; leave out what it does not |
@@ -141,7 +148,8 @@ the question asks, never by its options:
   them elsewhere: "White" chosen beside "Caucasian" is only ever "White". Do not translate an option yourself or add to that list.
 
 Whatever does not clearly mean the same is asked, optional questions included:
-the person wants their own answers used. The questions of one form are asked
+the person wants their own answers used. An optional one about somebody else is
+left blank and named in `report`. The questions of one form are asked
 together, and each is asked once. Boxes with one topic under one heading are one
 question, with their labels as its options. Without a heading the answer holds for
 this application only.

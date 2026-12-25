@@ -624,12 +624,17 @@ test('a question that only says to choose is known by its options, when they are
   for (const asks of ['Please check one of the boxes below:', 'Please select one', 'Select one of the following', 'Choose one option', 'Voluntary self-identification of veteran status. Please check one of the boxes below:', law, `${law} #1a2b3c4d`]) {
     assert.equal(sent(saved[0], on('veteran', asks, veteran)), veteran[0], asks);
   }
+  for (const asks of ['Form CC-305. Disabilities include, but are not limited to: Alcohol or other substance use disorder (not currently using drugs illegally), Short stature. Please check one of the boxes below:',
+    'Form CC-305 OMB Control No. 1250-0005. Your answer is not shown to anyone. It is kept apart. Please check one of the boxes below:']) assert.equal(sent(saved[1], on('disability', asks, disability)), disability[1], asks);
   assert.equal(sent(saved[1], on('disability', 'Form CC-305. Why are you being asked to complete this form? … Please check one of the boxes below:', disability)), disability[1]);
   // Another set, options that need their question, and any other question.
   assert.equal(sent(saved[0], on('veteran', 'Please select one', FORMS.veteran.three[1])), 'none');
   assert.equal(sent(row('veteran', 'Are you a veteran?', ['Yes', 'No'], 'No'), on('veteran', 'Please select one', ['Yes', 'No'])), 'none');
   assert.equal(sent(row('gender', 'Gender', ['Male', 'Female'], 'Male'), on('gender', 'Please select one', ['Male', 'Female'])), 'none');
-  for (const asks of ['Which of these is not true of you? Please select one', 'Were you a veteran in 2010? Please select one', 'Your father’s service. Please check one of the boxes below']) assert.equal(sent(saved[0], on('veteran', asks, veteran)), 'none', asks);
+  for (const asks of ['Which of these is not true of you? Please select one', 'Were you a veteran in 2010? Please select one', 'Your father’s service. Please check one of the boxes below',
+    // A negation in the sentence that says to choose, or the one before it.
+    `Veteran status under VEVRAA. Which of these is not true of you? Check one of the boxes below:`, 'VEVRAA: select the options that don’t apply. Please check one of the boxes below:',
+    'VEVRAA. Check the box for everything except your own status. Please check one.', 'Do not check one of the boxes below', 'Form CC-305. None of these describes me: check one of the boxes below']) assert.equal(sent(saved[0], on('veteran', asks, veteran)), 'none', asks);
 });
 
 test('more wordings that decline are known', () => {

@@ -14,7 +14,7 @@ import { planRetry } from '../lib/retry.mjs';
 export class Interrupted extends Error {}
 
 // The form as prepare/inspect.js reads it, filled in for the fixture manifest.
-const field = (label, type, more) => ({ key: label, label, type, required: true, visible: true, submitsForm: false, ...more });
+const field = (label, type, more) => ({ key: label, label, type, required: true, visible: true, submitsForm: false, about: 'applicant', ...more });
 export const FORM = [
   field('Full name', 'text', { value: 'Synthetic Person' }),
   field('Portfolio link', 'url', { value: 'https://portfolio.example.test' }),
