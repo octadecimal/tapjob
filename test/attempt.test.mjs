@@ -354,10 +354,8 @@ test('fields are named and compared the way preparation lists them', async () =>
 test('only explicit evidence counts as success or rejection', async () => {
   const cases = [
     [{ kind: 'unknown', detail: 'the page never answered' }, 'uncertain'],
-    [{ kind: 'nativeSuccess' }, 'uncertain'],
-    [{ kind: 'redirect', url: 'https://jobs.example.test/thanks' }, 'uncertain'],
-    [{ kind: 'sentMessage', messageId: 'm-1' }, 'uncertain'],
-    [{ kind: 'validationRejection', message: 'Something went wrong' }, 'uncertain'],
+    [{ kind: 'unknown', url: 'https://jobs.example.test/thanks' }, 'uncertain'],
+    [{ kind: 'sentMessage', messageId: 'm-1', from: 'a@example.test', to: ['b@example.test'], sentAt: '2026-12-23T22:30:10Z' }, 'uncertain'],
     [{ kind: 'validationRejection', message: 'Enter a phone number', fields: ['Phone'] }, 'rejected'],
   ];
   for (const [outcome, state] of cases) {

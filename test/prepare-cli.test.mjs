@@ -42,7 +42,7 @@ function setup() {
       project, ...(await readSnapshot(services)), accounts: await services.mail.accounts(), file: await services.sheet.fileMetadata(),
       applicationId: app, runId: ids.run, round: 1, now: NOW, jurisdiction: 'US', channel: 'web', posting: { url: URL_H, title: 'Example Role' },
       facts: [{ meaning: 'fullName', value: 'Sam Example', source: 'resume' }],
-      form: { url: URL_H, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields: [{ key: 'name', label: 'Full name', type: 'text', meaning: 'fullName', required: true, visible: true, value: '' }] },
+      form: { url: URL_H, captcha: false, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields: [{ key: 'name', label: 'Full name', type: 'text', meaning: 'fullName', required: true, visible: true, value: '' }] },
       ...over,
     };
     const child = spawnSync(process.execPath, [join(root, '.agents', 'skills', 'tapjob-apply', 'prepare', 'cli.mjs')], { input: JSON.stringify(input), encoding: 'utf8', env: { ...process.env, USERPROFILE: root, HOME: root } });
@@ -69,7 +69,7 @@ test('the script saves answers, fills and then writes a manifest that validates 
     assert.equal(first.status, 'fill', first.reasons?.join());
     assert.equal(existsSync(manifestPath), false);
     await write(first);
-    const second = await run({ round: 2, form: { url: URL_H, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields: [{ key: 'name', label: 'Full name', type: 'text', meaning: 'fullName', required: true, visible: true, value: 'Sam Example' }] } });
+    const second = await run({ round: 2, form: { url: URL_H, captcha: false, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields: [{ key: 'name', label: 'Full name', type: 'text', meaning: 'fullName', required: true, visible: true, value: 'Sam Example' }] } });
     assert.equal(second.status, 'prepared', second.reasons?.join());
     await write(second);
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
@@ -127,7 +127,7 @@ function seed(project) {
   mkdirSync(join(project, 'proof', app), { recursive: true });
   for (const name of ['manifest.json', 'email.json', 'letter.txt', 'letter.pdf']) writeFileSync(join(project, 'proof', app, name), `kept ${name}`);
 }
-const letterForm = { url: URL_H, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields: [{ key: 'letter', label: 'Cover letter', type: 'file', accept: '.pdf', meaning: 'coverLetter', required: true, visible: true, files: [] }] };
+const letterForm = { url: URL_H, captcha: false, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields: [{ key: 'letter', label: 'Cover letter', type: 'file', accept: '.pdf', meaning: 'coverLetter', required: true, visible: true, files: [] }] };
 
 test('1: without this run’s lock on this machine nothing is written, deleted or returned', async () => {
   const { root, project, run, locks, owner } = setup();
@@ -189,7 +189,7 @@ test('3: the résumé is the full path setup saved, and only an existing regular
       assert.equal((await run()).status, 'refused', bad);
     }
     bind(resume);
-    const upload = await run({ form: { url: URL_H, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields: [{ key: 'cv', label: 'Résumé', type: 'file', accept: '.pdf', meaning: 'resume', required: true, visible: true, files: [] }] } });
+    const upload = await run({ form: { url: URL_H, captcha: false, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields: [{ key: 'cv', label: 'Résumé', type: 'file', accept: '.pdf', meaning: 'resume', required: true, visible: true, files: [] }] } });
     assert.equal(upload.actions[0].path, resume);
     assert.equal(existsSync(join(project, 'resume.pdf')), false);
   } finally {
@@ -220,7 +220,7 @@ test('10: a linked proof folder is refused before anything is written or removed
 });
 
 const nameField = { key: 'name', label: 'Full name', type: 'text', meaning: 'fullName', required: true, visible: true, value: 'Sam Example' };
-const formOf = (...fields) => ({ url: URL_H, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields });
+const formOf = (...fields) => ({ url: URL_H, captcha: false, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields });
 
 test('a résumé upload that disappears after it was read is still demanded, also from a retry', async () => {
   const { root, project, services, run, write } = setup();
@@ -276,9 +276,14 @@ test('a new preparation ends the old manifest first, whatever happens next', asy
     'a letter is asked for': { form: formOf(nameField, cvField, letter) },
     'it parks': { form: { ...formOf(nameField), signIn: true } },
     'it fills': { form: formOf({ ...nameField, value: '' }) },
-    'nothing about the form can be read': { form: null },
+    'nothing about the form can be read': { form: { ...formOf(), allSectionsChecked: false, unreadable: ['the form'], completeForm: false } },
     'the page is another one': { form: { ...formOf(nameField), url: 'https://jobs.example.test/other' } },
     // Refused calls change nothing.
+    ...Object.fromEntries(['url', 'fields', 'allSectionsChecked', 'unreadable', 'captcha', 'completeForm', 'mentionsResume'].map((name) => [`form.${name} is missing`, { form: { ...formOf(nameField), [name]: undefined }, keeps: `\`form.${name}\`` }])),
+    'the form is missing': { form: null, keeps: '`form`' },
+    'the email is missing': { channel: 'email', form: undefined, keeps: '`email`' },
+    'the email says too little': { channel: 'email', form: undefined, email: { keywords: [] }, keeps: '`email.requestedByPosting`, `email.recipients`' },
+    'no channel is given': { channel: undefined, keeps: '`channel`' },
     'no posting is given': { posting: {}, keeps: true },
     'the account changed': { accounts: ['other@example.test'], keeps: true },
     'another run asks': { runId: ids.otherRun, keeps: true },
@@ -293,8 +298,10 @@ test('a new preparation ends the old manifest first, whatever happens next', asy
       writeFileSync(emailPath, '{}');
       const before = readFileSync(manifestPath, 'utf8');
       const result = await run(over);
-      assert.equal(result.status === 'refused', keeps, `${name}: ${result.status}`);
-      assert.deepEqual([existsSync(manifestPath), existsSync(emailPath)], [keeps, keeps], name);
+      const kept = Boolean(keeps);
+      assert.equal(result.status === 'refused', kept, `${name}: ${result.status}`);
+      if (typeof keeps === 'string') assert.ok(result.reasons[0].includes(keeps), `${name}: ${result.reasons}`);
+      assert.deepEqual([existsSync(manifestPath), existsSync(emailPath)], [kept, kept], name);
       if (keeps) assert.equal(readFileSync(manifestPath, 'utf8'), before, name);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -388,8 +395,8 @@ test('no marker is written through a link', { skip: process.platform !== 'win32'
   }
 });
 
-test('a form with a part that could not be read, or a reading that does not say, is not prepared', async () => {
-  for (const unreadable of [['a frame from forms.example.test'], undefined, 'none', null]) {
+test('a form with a part that could not be read is not prepared', async () => {
+  for (const unreadable of [['a frame from forms.example.test'], 'none']) {
     const { root, run, write, manifestPath } = setup();
     try {
       let result;

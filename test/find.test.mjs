@@ -1468,3 +1468,61 @@ test('a source that was blocked may be searched again with the same words', asyn
   await m.plan([], { passes: pass(1, { complete: false, gaps: ['the site did not load'] }) });
   await m.plan([], { passes: pass(2) });
 });
+
+// One source read to its very end, and one that can always be asked again.
+const THREAD = 'https://news.example.test/item?id=1';
+const readOnce = (over = {}) => [
+  { source: 'alerts', pass: 1, query: 'from:alert@indeed.com', cursor: '', complete: true, gaps: [], exhausted: 'alertMail' },
+  { source: 'thread', pass: 1, query: THREAD, cursor: '', complete: true, gaps: [], exhausted: 'thread', ...over },
+];
+const web = (pass, query) => ({ source: 'careers', pass, query, cursor: '', complete: true, gaps: [] });
+
+test('a source read to its end once needs no second pass, so a search can finish', async () => {
+  const m = await machine();
+  const first = await m.plan([lead('Alpha', { source: 'thread', sourceKind: 'thread', thread: undefined }), lead('Beta')], { passes: [...readOnce(), web(1, 'example role')] });
+  assert.equal(first.summary.progress.status, 'continue');
+  assert.equal((await m.plan([], { passes: [web(2, 'wider role')] })).summary.progress.status, 'continue', 'one empty pass is not two');
+  const done = await m.plan([], { passes: [web(3, 'widest role')] });
+  assert.equal(done.summary.progress.status, 'done');
+  await m.write(await m.call('unlock', { runId: m.runId }));
+  const { screen } = await m.call('report', { summary: done.summary });
+  assert.match(screen, /alerts · 0 new · read to the end once/);
+  assert.match(screen, /careers · 1 new · 3 passes done/);
+  assert.match(screen, /Search finished/);
+});
+
+test('when every source was read to its end there is nothing left to search', async () => {
+  const m = await machine();
+  const all = [...readOnce(), { source: 'careers', pass: 1, query: 'https://careers.example.test/all', cursor: '', complete: true, gaps: [], exhausted: 'list' }];
+  const done = await m.plan([lead('Alpha')], { passes: all });
+  assert.equal(done.summary.progress.status, 'done');
+  await m.write(await m.call('unlock', { runId: m.runId }));
+  const { screen } = await m.call('report', { summary: done.summary });
+  assert.match(screen, /Search finished · every source was read to its end/);
+  assert.doesNotMatch(screen, /two passes/);
+});
+
+test('a source read once does not hide another that stays blocked', async () => {
+  const m = await machine();
+  const blocked = (pass) => ({ source: 'careers', pass, query: 'example role', cursor: '', complete: false, gaps: ['blocked'] });
+  await m.plan([], { passes: [...readOnce(), blocked(1)] });
+  assert.equal((await m.plan([], { passes: [blocked(2)] })).summary.progress.status, 'partial');
+});
+
+test('only what can be read to its end is taken as such', async () => {
+  const m = await machine();
+  await m.lock();
+  const ask = async (passes, candidates = []) => find('plan', await m.input({ runId: m.runId, width: 'everything', candidates, sources: SOURCES, history: inventory(), passes }), m.opts);
+  for (const [name, over] of Object.entries({
+    'a web search': { exhausted: 'web' }, 'no word for what it is': { exhausted: true }, 'a query instead of a page': { query: 'who is hiring' },
+    'a search engine': { query: 'https://www.google.com/search?q=who+is+hiring' }, 'not complete': { complete: false }, 'a gap': { gaps: ['page 3 did not load'] },
+  })) {
+    const refused = await ask(readOnce(over));
+    assert.deepEqual([refused.ok, /`exhausted`/.test(refused.reason), refused.writes], [false, true, undefined], `${name}: ${refused.reason}`);
+  }
+  // Leads that came from somewhere else say it was not that kind of source.
+  assert.equal((await ask(readOnce(), [lead('Alpha', { source: 'alerts', sourceKind: 'board' })])).ok, false);
+  await m.plan([], { passes: readOnce() });
+  const again = await ask([{ ...readOnce()[0], pass: 2, query: 'from:linkedin.com', exhausted: undefined }]);
+  assert.match(again.reason, /read to its end in pass 1/);
+});

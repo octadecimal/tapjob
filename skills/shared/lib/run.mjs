@@ -48,8 +48,9 @@ export function heartbeat(input, env) {
   return context.ok ? { ok: true, updates: beat(context) } : context;
 }
 
+// A run may always end itself, also after it was quiet for too long.
 export function stop(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { late: true });
   if (!context.ok) return context;
   const { value } = releaseLock(context.profile, context.owner);
   return { ok: true, updates: context.update('Profile', 'lock', { value, updatedAt: env.now }), unfinished: unfinished(context) };

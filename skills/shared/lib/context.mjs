@@ -19,13 +19,13 @@ export const refuse = (reason, more = {}) => ({ ok: false, reason, ...more });
 // named only when `a` itself is there. A missing input is never guessed.
 export function lacks(input, names) {
   const at = (name) => name.split('.').reduce((value, key) => value?.[key], input);
-  const gone = (name) => [undefined, null, ''].includes(at(name));
+  const gone = (name) => at(name) === undefined || at(name) === null || (typeof at(name) === 'string' && !at(name).trim());
   const missing = names.filter((name) => gone(name) && !(name.includes('.') && gone(name.slice(0, name.lastIndexOf('.')))));
   if (!missing.length) return null;
   return refuse(`Missing input: ${missing.map((name) => `\`${name}\``).join(', ')}. Add it and run this step again.`, { missing });
 }
 
-const READS = ['accounts', 'file', 'tabs'];
+export const READS = ['accounts', 'file', 'tabs'];
 
 const insideGit = (folder) => existsSync(join(folder, '.git')) || (dirname(folder) !== folder && insideGit(dirname(folder)));
 
@@ -82,8 +82,10 @@ export function lastActivity(lock, { now, timeZone }) {
 
 // The locks too. `after` is the time an earlier step gave the lock refresh it
 // asked for: a Sheet that does not show it was read too early, or not saved.
-// `needs` names the inputs this step adds.
-export function openRun(input, env, { after, needs = [] } = {}) {
+// `needs` names the inputs this step adds. `late`: this step only records what
+// this run already did, so a run that was quiet for too long may still take it
+// while both locks are its own. It does not make the run active again.
+export function openRun(input, env, { after, needs = [], late = false } = {}) {
   const gap = lacks(input, ['root', 'runId', ...READS, ...needs]);
   if (gap) return gap;
   if (!isUuid(input?.runId)) return refuse('No run has been started.');
@@ -94,15 +96,18 @@ export function openRun(input, env, { after, needs = [] } = {}) {
   if (local?.deviceId !== owner.deviceId || local?.runId !== owner.runId) return refuse('This run does not hold the lock on this machine.');
   if (!holdsLock(profile, owner)) return refuse('This run does not hold the lock on the Sheet.');
   if (Date.parse(profile.lock.heartbeat) > Date.parse(env.now)) return refuse('The lock was refreshed in the future. Check this machine’s clock.');
-  if (describeLock(profile.lock, { now: env.now }).state !== 'active') {
-    return refuse(`This run was quiet for too long. A person needs to check it before it continues. ${lastActivity(profile.lock, { now: env.now, timeZone: profile.timeZone })}`);
+  const quiet = describeLock(profile.lock, { now: env.now }).state !== 'active';
+  if (quiet && !late) {
+    return refuse(`This run was quiet for too long. It can only record what it already did and stop. Then start another. ${lastActivity(profile.lock, { now: env.now, timeZone: profile.timeZone })}`);
   }
+  if (quiet) return { ...context, late: true };
   if (after && !(Date.parse(profile.lock.heartbeat) >= Date.parse(after))) return refuse('The last save is not in the Sheet yet. Read it again.');
   return context;
 }
 
-// The lock refresh that goes with every save.
+// The lock refresh that goes with every save, except in a run that is over.
 export function beat(context) {
+  if (context.late) return [];
   const { value } = heartbeat(context.profile, context.owner, context.now);
   return context.update('Profile', 'lock', { value: JSON.stringify(value), updatedAt: context.now });
 }

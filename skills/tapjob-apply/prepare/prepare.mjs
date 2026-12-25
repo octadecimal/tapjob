@@ -399,6 +399,9 @@ function eligibility(input, row, job, channel, destination) {
   return validateManifest(skeleton, { store: { ...store, applications }, now, fileDigests: { [files.resume.path]: files.resume.digest } }).errors;
 }
 
+// On a prepared row: the form is ready, and the person has to send it.
+export const HANDOFF_WAITS = 'Solve the challenge and send it';
+
 const result = (status, extra = {}) => ({ status, actions: [], save: { answers: [] }, reasons: [], report: [], ...extra });
 const refused = (reason) => result('refused', { reasons: [reason] });
 
@@ -430,7 +433,7 @@ function finish(state, { channel, destination, fields, attachments, resumeUpload
     attachments, resumeUpload, permissions: [...state.permissions].map(([kind, version]) => ({ kind, version })),
   };
   const changes = {
-    state: 'prepared', channel, destination, blockers: [], answerIds, nextAction: '',
+    state: 'prepared', channel, destination, blockers: [], answerIds, nextAction: channel === 'web' && input.form.captcha ? HANDOFF_WAITS : '',
     referencesUsed: [...new Set(state.references)], letterPath: letter ? (attachments.some((a) => a.kind === 'letter') ? letter.path : letter.textPath) : '',
     evidence, updatedAt: input.now,
   };

@@ -6,7 +6,7 @@ import { employerReservation, historyCovered, mayStartAttempt, priorAttempt } fr
 import { retryOf } from '../../../shared/lib/store.mjs';
 import { checkPermission } from '../../../shared/lib/answers.mjs';
 import { digestOf, uuidFrom } from '../../../shared/lib/digest.mjs';
-import { openRun, beat, refuse } from '../../../shared/lib/context.mjs';
+import { openRun, beat, lacks, refuse } from '../../../shared/lib/context.mjs';
 import { answered, conflicts, disputed, madeAt, reopened, unfinished } from '../../../shared/lib/evidence.mjs';
 import { readProof, scanProof } from '../../../shared/lib/proof.mjs';
 import { DAILY_MAIL_LIMIT, localDay, mailUsed, nextDay } from './mail.mjs';
@@ -45,8 +45,10 @@ export function planRetry(input, env) {
   if (made !== 'here') return refuse(`The record of that attempt on this computer is missing or cannot be trusted. ${BY_HAND}`);
 
   // The claim names its manifest, which was checked to list every permission used.
+  const gap = lacks(input, ['manifest']);
+  if (gap) return gap;
   const { manifest } = input;
-  if (!manifest || proof.begun?.manifest !== digestOf(manifest)) return refuse('The manifest of the earlier attempt is needed, unchanged.');
+  if (proof.begun?.manifest !== digestOf(manifest)) return refuse('The manifest of the earlier attempt is needed, unchanged.');
   const allowed = ({ kind }) => checkPermission(profile, kind, { now, jurisdiction: manifest.jurisdiction, recipient: job.employerKey }).allowed;
   if (!manifest.permissions.every(allowed)) return refuse('A permission this application needs is turned off or does not cover it.');
   if (last.channel === 'email') {

@@ -78,8 +78,10 @@ export function readCriteria(search) {
 // entries: {pass, source, yield, complete}. A pass counts only when every
 // planned source finished it, so a blocked or unrecorded source is never empty.
 export function progress(entries, sources) {
+  // Read to its very end once, a source has nothing for later passes.
+  const ended = (source, pass) => entries.some((e) => e.source === source && e.exhausted && e.complete && e.pass < pass);
   const passes = [...new Set(entries.map((e) => e.pass))].sort((a, b) => a - b).map((pass) => {
-    const rows = sources.map((source) => entries.find((e) => e.pass === pass && e.source === source));
+    const rows = sources.map((source) => entries.find((e) => e.pass === pass && e.source === source) ?? (ended(source, pass) ? { complete: true } : undefined));
     return {
       recorded: rows.every(Boolean),
       completed: rows.length > 0 && rows.every((r) => r?.complete),
@@ -88,10 +90,24 @@ export function progress(entries, sources) {
     };
   });
   const result = (status) => ({ status, blocked: passes.at(-1)?.blocked ?? [] });
+  if (sources.length && sources.every((source) => ended(source, Infinity))) return result('done');
   const lastTwo = passes.slice(-2);
   if (lastTwo.length === 2 && lastTwo.every((p) => p.completed && !p.found)) return result('done');
   const last = passes.at(-1);
   if (last?.recorded && last.blocked.length === sources.length) return result('partial');
   if (lastTwo.length === 2 && lastTwo.every((p) => p.recorded && !p.found && p.blocked.length)) return result('partial');
   return result('continue');
+}
+
+// What can be read to its very end, and the kinds of lead it gives. A web search
+// is not among them: it can always be asked something else.
+const ENDS = { alertMail: ['alert'], thread: ['thread'], list: ['careers', 'board'] };
+export function endFault({ exhausted, query, complete, gaps }, kinds) {
+  if (!Object.hasOwn(ENDS, String(exhausted))) return `takes only ${Object.keys(ENDS).join(', ')}, and never a web search`;
+  if (complete !== true || gaps.length) return 'needs `complete: true` and no `gaps`';
+  if (kinds.some((kind) => !ENDS[exhausted].includes(kind))) return 'does not fit the kind of leads this source gave';
+  if (exhausted === 'alertMail') return query ? null : 'needs the `query` that was run';
+  const page = URL.canParse(query) ? new URL(query) : null;
+  const engine = /(^|\.)(google|bing|yahoo|duckduckgo|ecosia|kagi|startpage|brave)\.[a-z.]+$/.test(page?.hostname ?? '') && /^\/(search|html)?\/?$/.test(page.pathname);
+  return page && /^https?:$/.test(page.protocol) && !engine ? null : 'needs the address of that one thread or list as its `query`';
 }

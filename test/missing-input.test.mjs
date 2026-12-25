@@ -2,7 +2,7 @@
 // job or records a result. The guides name the same inputs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ids } from '../skills/shared/fixtures/records.mjs';
 import { BLOCKERS } from '../skills/shared/lib/schema.mjs';
@@ -80,6 +80,58 @@ test('every later step names what it lacks and leaves the attempt as it was', ()
   names(await world.step('close', {}), 'applicationId');
   names(await world.step('planRetry', {}), 'applicationId');
   assert.equal((await world.step('close', { applicationId: app })).ok, true);
+}));
+
+test('finish and abort write nothing until every input is there', () => inWorld(async (world) => {
+  const folder = join(world.root, 'proof', app);
+  const files = () => readdirSync(folder, { recursive: true }).sort();
+  const raw = (name, extra) => world.steps[name]({ root: world.root, runId: world.runId, applicationId: app, ...extra }, { now: world.now(), lockRoot: world.lockRoot });
+  const common = { manifest, transport: world.transport };
+  await world.save(await world.step('begin', common));
+  await world.save(await world.step('record', common));
+  let before = files();
+  names(raw('abort', { reason: 'x' }), 'accounts', 'file', 'tabs');
+  assert.deepEqual(files(), before);
+  assert.equal((await world.step('dispatch', { ...common, action: 'submit', page: pageOf(manifest) })).ok, true);
+
+  before = files();
+  names(raw('finish', { outcome: acknowledged(world) }), 'accounts', 'file', 'tabs');
+  for (const [outcome, ...missing] of [
+    [{ kind: 'nativeSuccess' }, 'outcome.acknowledgement'], [{ kind: 'nativeSuccess', acknowledgement: ' ' }, 'outcome.acknowledgement'],
+    [{ kind: 'validationRejection', message: 'Enter a phone number', fields: [] }, 'outcome.fields'],
+    [{ kind: 'sentMessage', messageId: 'm-1' }, 'outcome.from', 'outcome.to', 'outcome.sentAt'],
+  ]) names(await world.step('finish', { applicationId: app, outcome }), ...missing);
+  const odd = await world.step('finish', { applicationId: app, outcome: { kind: 'success', acknowledgement: 'Thanks' } });
+  assert.equal(odd.ok, false);
+  for (const kind of ['nativeSuccess', 'validationRejection', 'sentMessage', 'unknown']) assert.ok(odd.reason.includes(kind), odd.reason);
+  assert.deepEqual(files(), before, 'nothing was written');
+
+  // What was seen is on this machine before the Sheet is touched.
+  await world.services.sheet.updateCells([{ tab: 'Profile', row: (await world.store()).profileRows.find((r) => r.key === 'writerEpoch')._row, column: 1, value: '2' }]);
+  const lost = await world.step('finish', { applicationId: app, outcome: acknowledged(world) });
+  assert.deepEqual([lost.ok, JSON.parse(readFileSync(join(folder, 'claim', 'outcome.json'), 'utf8')).state], [false, 'submitted']);
+}));
+
+test('an application ID that is none is refused by name', () => inWorld(async (world) => {
+  const { transport } = world;
+  for (const name of ['begin', 'record', 'dispatch']) names(await world.step(name, { manifest: {}, transport, action: 'submit' }), 'manifest.applicationId');
+  for (const name of ['begin', 'record', 'dispatch']) {
+    const refused = await world.step(name, { manifest: { applicationId: '../x' }, transport, action: 'submit' });
+    assert.deepEqual([refused.ok, refused.reason.includes('`manifest.applicationId`')], [false, true], `${name}: ${refused.reason}`);
+  }
+  for (const name of ['finish', 'close', 'abort']) {
+    const refused = await world.step(name, { applicationId: 'x', outcome: { kind: 'unknown' } });
+    assert.deepEqual([refused.ok, refused.reason.includes('`applicationId`')], [false, true], `${name}: ${refused.reason}`);
+  }
+}));
+
+test('a retry without its manifest names it', () => inWorld(async (world) => {
+  const common = { manifest, transport: world.transport };
+  await world.save(await world.step('begin', common));
+  await world.save(await world.step('abort', { applicationId: app, reason: 'changed' }));
+  assert.equal((await world.step('close', { applicationId: app })).ok, true);
+  names(await world.step('planRetry', { applicationId: app }), 'manifest');
+  assert.equal((await world.step('planRetry', { applicationId: app, manifest })).ok, true);
 }));
 
 test('every step names a missing run or read', () => inWorld(async (world) => {

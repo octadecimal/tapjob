@@ -33,6 +33,13 @@ const write = (path, data) => {
 
 const NEEDS = ['project', 'tabs', 'accounts', 'file', 'applicationId', 'runId', 'posting', 'posting.url', 'posting.title', 'round'];
 
+// What the reading of the form and the posting must say. "Not checked" is an
+// answer. Nothing at all is not, and is never taken for one.
+const READ = {
+  web: ['form', 'form.url', 'form.fields', 'form.captcha', 'form.allSectionsChecked', 'form.unreadable', 'form.completeForm', 'form.mentionsResume'],
+  email: ['email', 'email.requestedByPosting', 'email.recipients'],
+};
+
 export async function step(input) {
   try {
     const gap = lacks(input, NEEDS);
@@ -63,6 +70,9 @@ export async function step(input) {
     if (readProof(project, applicationId).exists) return answerOf('refused', ['An attempt was already made here. Settle it with tapjob-track instead.']);
     const { state } = store.applications.find((a) => a.applicationId === applicationId);
     if (!OPEN_STATES.includes(state)) return answerOf('refused', [`A ${state} application is not prepared again.`]);
+
+    const unread = lacks(input, ['channel', ...(READ[input.channel] ?? [])]);
+    if (unread) return answerOf('refused', [unread.reason]);
 
     const files = { resume: { path: resumeFile, digest: sha256(readFileSync(resumeFile)) } };
     const now = input.now ?? new Date().toISOString();

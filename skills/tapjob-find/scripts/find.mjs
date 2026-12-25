@@ -17,7 +17,7 @@ import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
 import { acquireLocalLock, releaseLocalLock } from '../../shared/lib/local-lock.mjs';
 import { renderScreen, external } from '../../shared/lib/render.mjs';
-import { employerKey, alertSender, webUrl, employerUrl, currentThread, belowFloor, readCriteria, progress, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
+import { employerKey, alertSender, webUrl, employerUrl, currentThread, belowFloor, readCriteria, progress, endFault, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
 
 const TAB_LIST = ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'];
 const MAIL_GAP = 'Sent mail and receipts not fully checked';
@@ -600,8 +600,16 @@ function plan(ctx, input, env) {
       yield: Math.max(yields.get(`${source}/${pass.pass}`) ?? 0, recorded[earlier]?.yield ?? 0), gaps,
       complete: pass.complete === true && !gaps.length,
     };
+    const which = `Pass ${pass.pass} of ${source}`;
+    if (pass.exhausted) {
+      const kinds = input.candidates.filter((c) => sourceName(c?.source) === source && c.pass === pass.pass).map((c) => c.sourceKind);
+      const fault = endFault({ ...value, exhausted: pass.exhausted }, kinds);
+      if (fault) refuse(`${which}: \`exhausted\` ${fault}.`);
+      value.exhausted = pass.exhausted;
+    }
     if (value.complete) {
-      const which = `Pass ${pass.pass} of ${source}`;
+      const end = recorded.find((r) => r.source === source && r.pass !== pass.pass && r.exhausted && r.complete);
+      if (end) refuse(`${which}: this source was read to its end in pass ${end.pass}. Leave it out of later passes.`);
       if (!words(value.query)) refuse(`${which} does not say what was searched. Give \`query\`, word for word.`);
       // One search is one pass. Handed in twice, it would end the search early.
       // A query cut short to fit cannot be compared.
@@ -904,9 +912,12 @@ function report(ctx, input, env) {
     const passes = rows.filter((r) => r.source === source).sort((a, b) => a.pass - b.pass);
     const found = passes.reduce((n, r) => n + r.yield, 0);
     const last = passes.at(-1);
-    items.push(`${external(source)} · ${found} new · ${last.complete ? `${passes.length} ${passes.length === 1 ? 'pass' : 'passes'} done` : `not finished${last.gaps.length ? ` · ${external(last.gaps.join('; '), 80)}` : ''}`}`);
+    items.push(`${external(source)} · ${found} new · ${last.complete && passes.some((p) => p.exhausted) ? 'read to the end once' : last.complete ? `${passes.length} ${passes.length === 1 ? 'pass' : 'passes'} done` : `not finished${last.gaps.length ? ` · ${external(last.gaps.join('; '), 80)}` : ''}`}`);
   }
-  if (summary.progress?.status === 'done') items.push('Search finished · two full passes found nothing new');
+  if (summary.progress?.status === 'done') {
+    const [ended, asked] = [rows.some((r) => r.exhausted), new Set(rows.map((r) => r.source)).size > new Set(rows.filter((r) => r.exhausted).map((r) => r.source)).size];
+    items.push(asked ? `Search finished · two full passes found nothing new${ended ? ' beyond what was read to its end' : ''}` : 'Search finished · every source was read to its end');
+  }
   if (summary.progress?.status === 'partial') items.push('Partial results · a source stayed blocked, so this is not everything');
   items.push(`On the list · ${listed.length}`, `Ticked · ${ticked.length}`);
   if (closed.length) items.push(`Closed since listed · ${closed.length}`);
