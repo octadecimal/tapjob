@@ -1144,11 +1144,21 @@ test('in Claude Code a search that found nothing at all is no sign that no recei
     await lostResponse(world);
     await laterRun(world, 49, 'd1111111-1111-4111-8111-111111111111');
     const empty = await check(world, { findings: [saysNotSent] });
-    assert.match(empty.refused[0].reason, /does not show whose mailbox/);
+    assert.match(empty.refused[0].reason, /does not show whose mailbox.*Ask the person whether a confirmation came/);
     assert.equal((await world.row(app)).state, 'uncertain');
     // Mail of this account, though about something else, shows that the search works.
     const some = await check(world, { messages: [message({ from: 'Somebody <hello@other.example.test>', subject: 'Hello', text: 'Lunch?', kind: 'other', receivedAt: world.now() })], findings: [saysNotSent] });
     assert.deepEqual(some.refused, []);
     assert.equal((await world.row(app)).state, 'failed');
+  });
+  // Or the person says it, and that is kept.
+  await inWorld({ steps }, async (world) => {
+    await lostResponse(world);
+    await laterRun(world, 49, 'd1111111-1111-4111-8111-111111111111');
+    const said = await check(world, { findings: [{ ...saysNotSent, mail: 'No, nothing came.' }] });
+    assert.deepEqual(said.refused, []);
+    const row = await world.row(app);
+    assert.equal(row.state, 'failed');
+    assert.match(JSON.stringify(row.evidence), /About their mail: No, nothing came\./);
   });
 });

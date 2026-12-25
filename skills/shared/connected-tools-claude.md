@@ -86,7 +86,10 @@ what it names. Until setup answers `do`, keep `file` and `found` in the input.
 - Mail the person sent is not found this way. Ask them about it where it matters.
 - One that finds nothing means nothing was found in this account. It never proves
   that nothing arrived: the connector may work on another mailbox. Say it that way.
-- Follow `nextPageToken` to the end. Use the smallest `view` that serves:
+  When all searches of `tapjob-track` found nothing, ask the person whether a
+  confirmation came. Their words go in `noConfirmation`, or as `mail` beside the
+  `statement` of a `notSubmitted`.
+- A search is complete only when `nextPageToken` was followed to the end. Use the smallest `view` that serves:
   `THREAD_VIEW_IDS_ONLY` to see whether there is any, `THREAD_VIEW_METADATA_ONLY`
   for senders and dates. Open only messages a guide lets you read.
 - Email applications are off, since the sending account cannot be checked.

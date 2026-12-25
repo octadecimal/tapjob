@@ -21,7 +21,7 @@ const receipt = {
 
 // Only the job of the manifest is left to do, and its first attempt was refused by
 // the form. `more` adds to the Sheet. Then a new run.
-async function afterRejection(more, body) {
+async function afterRejection(more, body, { session } = {}) {
   const change = (r) => {
     r.Applications = r.Applications.filter((row) => row.applicationId === app);
     r.Jobs = r.Jobs.filter((job) => job.jobId === manifest.jobId);
@@ -29,7 +29,7 @@ async function afterRejection(more, body) {
     const approved = r.Profile.find((row) => row.key === `batch/${ids.batch}`);
     approved.value = JSON.stringify({ ...JSON.parse(approved.value), count: r.Applications.length });
   };
-  const world = createWorld({ steps: { ...batch, ...track, searches }, change });
+  const world = createWorld({ steps: { ...batch, ...track, reconcile: (input, env) => track.reconcile(input, { ...env, session }), searches }, change });
   const save = async (name, extra) => {
     const result = await world.step(name, extra);
     await world.save(result);
@@ -271,3 +271,22 @@ test('the record of the look is this run’s, account’s and folder’s, and a 
   writeFileSync(file, '{');
   assert.equal((await retry()).ok, false, 'damaged');
 }));
+
+test('in Claude Code only mail that was found shows whose mailbox was searched, and else the person is asked', async () => {
+  const session = 'session-1';
+  await afterRejection(null, async ({ save, look, retry }) => {
+    const { confirmed } = await look();
+    assert.deepEqual(confirmed.mailFirst, [app], 'an empty search clears nothing');
+    assert.deepEqual((await retry()).mailFirst, [app]);
+    // The run goes on with what else there is.
+    assert.equal((await save('next', { mode: 'here' })).ok, true);
+    const asked = await look({ findings: [{ applicationId: app, finding: 'noConfirmation', statement: 'Nothing came.' }] });
+    assert.deepEqual([asked.found.refused, asked.confirmed.mailFirst], [[], undefined]);
+    assert.equal((await retry()).ok, true);
+  }, { session });
+  await afterRejection(null, async ({ look, retry }) => {
+    const other = { ...receipt, messageId: 'other-1', from: 'hello@other.example.test', subject: 'Hello', text: 'Lunch?', kind: 'other' };
+    assert.equal((await look({ messages: [other] })).confirmed.mailFirst, undefined);
+    assert.equal((await retry()).ok, true);
+  }, { session });
+});
