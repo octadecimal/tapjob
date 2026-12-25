@@ -7,9 +7,11 @@ import { retryOf } from '../../../shared/lib/store.mjs';
 import { checkPermission } from '../../../shared/lib/answers.mjs';
 import { digestOf, uuidFrom } from '../../../shared/lib/digest.mjs';
 import { openRun, beat, refuse } from '../../../shared/lib/context.mjs';
-import { answered, conflicts, disputed, reopened, unfinished } from '../../../shared/lib/evidence.mjs';
+import { answered, conflicts, disputed, madeAt, reopened, unfinished } from '../../../shared/lib/evidence.mjs';
 import { readProof, scanProof } from '../../../shared/lib/proof.mjs';
 import { DAILY_MAIL_LIMIT, localDay, mailUsed, nextDay } from './mail.mjs';
+
+const BY_HAND = 'Tapjob cannot send this application again. The person can apply by hand on the employer’s site and tell Tapjob, which records it.';
 
 // input adds { applicationId, manifest }: the attempt to follow and the manifest
 // it was claimed with.
@@ -37,9 +39,14 @@ export function planRetry(input, env) {
     return refuse('Prior history or another application rules this job out.');
   }
 
+  const proof = readProof(root, last.applicationId);
+  const made = madeAt(last, proof, context.owner.deviceId);
+  if (made === 'elsewhere') return refuse(`That attempt was made on another computer, so it is never repeated on this one. ${BY_HAND}`, { otherComputer: true });
+  if (made !== 'here') return refuse(`The record of that attempt on this computer is missing or cannot be trusted. ${BY_HAND}`);
+
   // The claim names its manifest, which was checked to list every permission used.
   const { manifest } = input;
-  if (!manifest || readProof(root, last.applicationId).begun?.manifest !== digestOf(manifest)) return refuse('The manifest of the earlier attempt is needed, unchanged.');
+  if (!manifest || proof.begun?.manifest !== digestOf(manifest)) return refuse('The manifest of the earlier attempt is needed, unchanged.');
   const allowed = ({ kind }) => checkPermission(profile, kind, { now, jurisdiction: manifest.jurisdiction, recipient: job.employerKey }).allowed;
   if (!manifest.permissions.every(allowed)) return refuse('A permission this application needs is turned off or does not cover it.');
   if (last.channel === 'email') {

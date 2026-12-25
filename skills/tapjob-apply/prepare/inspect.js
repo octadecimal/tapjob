@@ -1,41 +1,67 @@
 // Run in the application page to read its form. It never clicks, submits or
 // returns what a password or other secret field holds. Evaluate this file once
 // per page load (it throws if it cannot be installed), then:
-//   tapjobForm.guard()          before the first change
-//   await tapjobForm.inspect()  after every round of changes and uploads
-//   tapjobForm.release()        when preparation is over, before handing on
-// The guard stops the page's own form submission. It cannot stop a script
-// that sends data by other means.
+//   tapjobForm.guard()               before the first change
+//   await tapjobForm.inspect()       after every round of changes and uploads
+//   tapjobForm.element(key, option)  the control behind a field of that reading,
+//                                    wherever it is; `option` picks a radio button
+//   tapjobForm.release()             when preparation is over, before handing on
+// It reads open shadow roots and frames of the same origin too. The guard stops
+// the form submission of all of those. It cannot stop a script that sends data
+// by other means. A reading also says:
+//   unreadable      parts it could not look into that show a sign of belonging to
+//                   the application: such a form is for the person
+//   unreadNotes     the other parts it could not look into, to compare with the page
+//   completeForm    one form, not plainly for something else, was read with
+//                   contact fields and its button to send them
+//   mentionsResume  text on the page mentions a résumé or CV
 (() => {
   let tripped = 0;
-  let restore = null;
+  let guarding = false;
+  // What the guard changed: listeners by target, originals by form prototype.
+  const targets = new Set();
+  const originals = new Map();
+  // The controls behind the last reading, by key.
+  let found = new Map();
 
-  const guard = () => {
-    if (restore) return;
-    const proto = HTMLFormElement.prototype;
-    const { submit, requestSubmit } = proto;
-    const block = () => { tripped += 1; };
+  const block = () => { tripped += 1; };
+  const stop = (event) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    tripped += 1;
+  };
+  const enter = (event) => {
+    if (event.key === 'Enter' && event.composedPath()[0]?.tagName !== 'TEXTAREA') event.preventDefault();
+  };
+  // A submit event never leaves its shadow root, and a frame has a window of
+  // its own. Covering one twice changes nothing.
+  const cover = (scope) => {
+    const target = scope.defaultView ?? scope;
+    target.addEventListener('submit', stop, true);
+    target.addEventListener('keydown', enter, true);
+    targets.add(target);
+    const proto = scope.defaultView?.HTMLFormElement.prototype;
+    if (!proto || originals.has(proto)) return;
+    originals.set(proto, { submit: proto.submit, requestSubmit: proto.requestSubmit });
     proto.submit = block;
     proto.requestSubmit = block;
-    const stop = (event) => {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      tripped += 1;
-    };
-    const enter = (event) => {
-      if (event.key === 'Enter' && event.target.tagName !== 'TEXTAREA') event.preventDefault();
-    };
-    window.addEventListener('submit', stop, true);
-    window.addEventListener('keydown', enter, true);
-    restore = () => {
-      proto.submit = submit;
-      proto.requestSubmit = requestSubmit;
-      window.removeEventListener('submit', stop, true);
-      window.removeEventListener('keydown', enter, true);
-      restore = null;
-    };
+  };
+  const guard = () => {
+    guarding = true;
+    look().scopes.forEach(cover);
+  };
+  const release = () => {
+    guarding = false;
+    for (const target of targets) {
+      target.removeEventListener('submit', stop, true);
+      target.removeEventListener('keydown', enter, true);
+    }
+    for (const [proto, before] of originals) Object.assign(proto, before);
+    targets.clear();
+    originals.clear();
   };
 
+  const visible = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
   const text = (node) => (node?.innerText ?? '').replace(/\s+/g, ' ').trim();
   // A label that wraps a box or a list would repeat what it holds.
   const ownText = (node) => {
@@ -45,9 +71,288 @@
     while (walk.nextNode()) if (!walk.currentNode.parentElement.closest('select, textarea')) parts.push(walk.currentNode.data);
     return parts.join(' ').replace(/\s+/g, ' ').trim();
   };
-  const labelOf = (el) => ownText(el.labels?.[0]) || el.getAttribute('aria-label')
-    || (el.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => text(document.getElementById(id))).join(' ').trim()
+  const given = (el) => el.getAttribute('aria-label')
+    || (el.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => text(el.getRootNode().getElementById?.(id))).join(' ').trim();
+  // A component may carry the label for the control inside it.
+  const hostLabel = (host) => {
+    if (!host) return '';
+    const outside = host.getRootNode();
+    const named = host.id && [...outside.querySelectorAll('label[for]')].find((label) => label.htmlFor === host.id);
+    return ownText(named || host.closest('label')) || given(host) || host.getAttribute('label') || hostLabel(outside.host);
+  };
+  const labelOf = (el) => ownText(el.labels?.[0]) || given(el) || hostLabel(el.getRootNode().host)
     || el.getAttribute('placeholder') || el.name || '';
+  // Words for comparing: no accents, case, punctuation or joined-up names.
+  const plain = (...said) => said.join(' ').normalize('NFKD').replace(/\p{M}/gu, '').replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2')
+    .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const RESUME = /resume|curriculum|vitae|lebenslauf|\bcvs?\b/;
+  const FILES = /upload|attach|dropzone|\bfiles?\b|\bfile ?(drop|input|pick|select|field)/;
+  const APPLICATION = /application|applicant|\bapply|apply\b|\bjob ?app|\bcandidates?\b/;
+  const telling = (words) => [RESUME, FILES, APPLICATION].some((sign) => sign.test(words));
+  // Hosts that serve application forms, by name or by what they call themselves.
+  const APPLICANT_HOST = new RegExp(`(^|\\.)(${[
+    'greenhouse\\.io', 'lever\\.co', 'ashbyhq\\.com', 'workable\\.com', 'smartrecruiters\\.com', 'myworkday(jobs|site)?\\.com', 'icims\\.com',
+    'jobvite\\.com', 'taleo\\.net', 'bamboohr\\.com', 'breezy\\.hr', 'recruitee\\.com', 'teamtailor\\.com', 'applytojob\\.com', 'personio\\.(com|de)',
+    'successfactors\\.(com|eu)', 'oraclecloud\\.com', 'ultipro\\.com', 'adp\\.com', 'paylocity\\.com', 'rippling\\.com', 'jazz\\.co', 'pinpointhq\\.com',
+  ].join('|')})$|(^|[.-])(careers?|jobs?|recruit\w*|hiring|talent|apply)([.-]|$)`, 'i');
+
+  const up = (el) => {
+    const root = el.getRootNode();
+    return root === document ? null : root.host ?? root.defaultView?.frameElement ?? null;
+  };
+  // The form around an element, also from inside a component or frame.
+  const formAround = (el) => {
+    for (let at = el; at; at = up(at)) if (at.closest('form')) return at.closest('form');
+    return null;
+  };
+  // Some sites put the whole page in one form, menu and footer included.
+  const wholePage = (form) => ['nav, [role="navigation"]', 'footer, [role="contentinfo"]'].every((part) => form.querySelector(part));
+  const isFrame = 'iframe, frame, object, embed';
+  const CONTROLS = 'input, select, textarea';
+
+  // A frame: the document in it, or `part`, what is known of one that cannot be
+  // read. A challenge is reported as `captcha` instead.
+  const frameOf = (el) => {
+    const embedded = el.localName === 'object' || el.localName === 'embed';
+    const address = el.localName === 'object' ? el.data : el.src;
+    let url = null;
+    try { url = new URL(address, el.baseURI); } catch { /* no address */ }
+    if (!/^https?:$/.test(url?.protocol)) url = null;
+    let doc = null;
+    try { doc = el.contentDocument; } catch { /* not ours to read */ }
+    const wanted = el.hasAttribute('srcdoc') || (address && !/^(about:blank|javascript:)/i.test(address));
+    if (doc && doc.readyState === 'complete' && !(wanted && doc.URL === 'about:blank')) return { doc };
+    if (!doc && embedded && (!address || /^(image|video|audio)\/|pdf/i.test(el.type))) return {};
+    // Only the site and path: trackers carry the address of this page in the rest.
+    const from = url ? `${url.hostname} ${url.pathname}` : '';
+    const signs = telling(plain(from, el.getAttribute('name') ?? '', el.id, el.title, given(el)))
+      || (url !== null && url.host !== location.host && APPLICANT_HOST.test(url.hostname));
+    if (!signs && /captcha|challenge|turnstile/i.test(from)) return {};
+    return { part: { el, signs, pending: doc !== null, frame: true, name: `a frame${url ? ` from ${url.host}` : ''}` } };
+  };
+
+  // Whether a component without an open shadow root keeps a closed one. The
+  // browser tells once per element, and not when the component asked first. A
+  // component that asks later is given the same answer, so nothing breaks.
+  const internals = new WeakMap();
+  const keepsClosed = (el, definition) => {
+    if (definition.formAssociated === true) return true;
+    if (!internals.has(el)) {
+      let own = null;
+      try {
+        own = HTMLElement.prototype.attachInternals.call(el);
+        Object.defineProperty(el, 'attachInternals', { configurable: true, value: () => { delete el.attachInternals; return own; } });
+      } catch { /* not told */ }
+      internals.set(el, own);
+    }
+    return internals.get(el)?.shadowRoot !== null;
+  };
+  // A component whose inside cannot be read, or is not there yet.
+  const componentOf = (el) => {
+    if (!el.localName.includes('-') || el.shadowRoot || !(el instanceof el.ownerDocument.defaultView.HTMLElement)) return null;
+    const definition = el.ownerDocument.defaultView.customElements.get(el.localName);
+    if (definition && !keepsClosed(el, definition)) return null;
+    // Its own names, and its label when it holds no more than that.
+    const named = plain(el.localName, el.getAttribute('name') ?? '', el.id, el.title, given(el), el.getAttribute('label') ?? '');
+    const inside = el.textContent.trim();
+    const said = inside.length <= 200 ? plain(inside) : '';
+    const holdsControls = [...el.querySelectorAll(CONTROLS)].some((control) => control.type !== 'hidden');
+    const name = `the component <${el.localName}>`;
+    if (definition) {
+      if (holdsControls && definition.formAssociated === true) return null;
+      return { el, name, signs: !holdsControls && (telling(named) || telling(said)), beside: holdsControls };
+    }
+    // Some frameworks leave their own tags undefined for good. Another counts
+    // when it is empty, or shows nothing but a label, and names what it is for.
+    if (holdsControls || el.querySelector('button, a, [role="button"]') || el.closest('[ng-version], [ng-app], .ng-scope')) return null;
+    const signs = inside ? [RESUME, FILES].some((sign) => sign.test(`${named} ${said}`)) : telling(named);
+    return signs ? { el, name, signs, pending: true } : null;
+  };
+
+  // Everything this script can read, in the order of the page, and the parts it
+  // cannot.
+  const look = () => {
+    const seen = { scopes: [], controls: [], buttons: [], parts: [], shown: new Set() };
+    let at = 0;
+    const walk = (scope, shown) => {
+      seen.scopes.push(scope);
+      if (shown) seen.shown.add(scope);
+      for (const el of scope.querySelectorAll('*')) {
+        at += 1;
+        if (el.matches('button, input[type="submit"], input[type="image"], input[type="button"], [role="button"]')) seen.buttons.push({ el, shown, at });
+        else if (el.matches(CONTROLS)) seen.controls.push({ el, scope, shown, at });
+        const { doc, part = componentOf(el) } = el.matches(isFrame) ? frameOf(el) : {};
+        if (part) seen.parts.push({ ...part, at, shown });
+        if (el.shadowRoot) walk(el.shadowRoot, shown);
+        else if (doc) walk(doc, shown && visible(el) && el.clientWidth > 1 && el.clientHeight > 1);
+      }
+    };
+    walk(document, true);
+    return seen;
+  };
+
+  // What a button does, by its words: send this form, serve another purpose or
+  // neither.
+  const OTHER = /\b(subscribe|unsubscribe|sign ?(up|in)|log ?(in|on)|search|newsletter|alerts?|notify|refer|accept\w*|cookies?|talent (community|network|pool)|contact us|get in touch|demo)\b|\bapply (filters?|coupon|code)\b/;
+  const purpose = (el) => {
+    let words = plain(text(el) || el.value || given(el));
+    for (let host = up(el); !words && host && !host.matches(isFrame); host = up(host)) words = plain(text(host) || hostLabel(host));
+    if (OTHER.test(words) && !(APPLICATION.test(words) && !/\bapply (filters?|coupon|code)\b/.test(words))) return { words, other: true };
+    const named = /\b(submit|send|apply|next|continue|finish|complete|review|proceed)\b|application/.test(words);
+    const typed = /^(submit|image)$/.test(el.type) && (el.form ?? formAround(el)) && !FILES.test(words) && !/\b(add|remove|delete|cancel|close|back|previous|choose|browse)\b/.test(words);
+    return { words, send: named || Boolean(typed) };
+  };
+  const contact = ({ el, shown }) => {
+    if (!shown || !visible(el)) return null;
+    const words = plain(labelOf(el), el.name, el.id, el.getAttribute('autocomplete') ?? '', el.getAttribute('placeholder') ?? '');
+    if (el.type === 'file') return RESUME.test(words) ? 'resume' : null;
+    if (el.type === 'email' || /\be ?mail\b|courriel/.test(words)) return 'email';
+    if (el.type === 'tel' || /\b(phone|mobile|telephone)\b/.test(words)) return 'phone';
+    return /name\b|\bnom\b|prenom|nombre/.test(words) && !/\b(user|company|employer|school|business|file|organi[sz]ation) ?name/.test(words) ? 'name' : null;
+  };
+  const holds = (fields, kinds = new Set(fields.map((f) => f.contact))) => [['name', 'email'], ['name', 'phone'], ['resume', 'email'], ['resume', 'phone'], ['resume', 'name']]
+    .some((pair) => pair.every((kind) => kinds.has(kind)));
+  // An element and everything around it, also outside its component or frame.
+  const pathOf = (el) => {
+    const path = [];
+    for (let at = el; at; at = at.parentElement ?? up(at)) path.push(at);
+    return path;
+  };
+  const REGION = 'dialog, [role="dialog"], aside, footer, nav, [role="contentinfo"], [role="navigation"]';
+  const MARGIN = 'footer, nav, [role="contentinfo"], [role="navigation"]';
+  const regionOf = (el, kind = REGION) => pathOf(el).find((one) => one.matches(kind)) ?? null;
+
+  // Forms for something else say so in their heading or their text.
+  const NEWS = /\b(newsletters?|subscrib\w*|job alerts?|alerts|talent (community|network|pool)|refer a friend|wait ?list|mailing list|stay in touch|(request|book|get|see|schedule) (a |your )?demo)\b/;
+  const KIND = new RegExp(`${NEWS.source}|\\b(contact us|get in touch|demo|sign ?in|log ?in|search|refer)\\b`);
+  const OWN = /application|\bapply|applicant|candidate|linked ?in|git ?hub|portfolio|cover letter|salary|compensation|sponsor|authori[sz]ed to work|work authori|notice period|start date|hiring|recruit/;
+  const ticks = (el) => /^(checkbox|radio)$/.test(el.type);
+  const ownWords = (fields, buttons) => fields.some((f) => f.contact === 'resume')
+    || OWN.test(plain(...fields.filter((f) => !ticks(f.el)).map((f) => labelOf(f.el)), ...buttons.map((b) => b.words)));
+  // Whether some controls and buttons are plainly for something else than an
+  // application. `parts` are the elements with their text. Labels and the text
+  // beside a tick box are left out: an application may offer a newsletter.
+  const elsewhere = ({ fields, buttons, parts, about = '', before = null }) => {
+    const first = fields[0]?.el ?? null;
+    const margins = fields.filter((f) => f.contact).map((f) => regionOf(f.el, MARGIN));
+    const inMargin = margins.length > 0 && margins.every(Boolean);
+    const earlier = (node) => !first || first.getRootNode() !== node.getRootNode() || Boolean(node.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const headings = [];
+    const lead = [];
+    const rest = [];
+    for (const part of parts) {
+      const walk = document.createTreeWalker(part, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) {
+        const node = walk.currentNode;
+        const parent = node.parentElement;
+        if (!node.data.trim() || parent.getClientRects().length === 0 || parent.closest('label, button, script, style, option, textarea, [role="button"]')) continue;
+        const beside = parent !== part && [parent, parent.parentElement].some((one) => one !== part && one.querySelectorAll(CONTROLS).length === 1 && ticks(one.querySelector(CONTROLS)));
+        // A menu or footer inside the form speaks for itself, not for the form.
+        if (beside || (!inMargin && parent.closest(MARGIN) && part.contains(parent.closest(MARGIN)))) continue;
+        if (!earlier(node)) rest.push(node.data);
+        else if (parent.closest('h1, h2, h3, h4, h5, h6, legend, [role="heading"]')) headings.push(node.data);
+        else lead.push(node.data);
+      }
+    }
+    if (before?.matches('h2, h3, h4, h5, h6, [role="heading"]')) headings.unshift(text(before));
+    else if (before?.matches('p, div') && !before.querySelector(`${CONTROLS}, h1`)) lead.unshift(text(before));
+    const title = plain(...headings);
+    const own = ownWords(fields, buttons) || OWN.test(title);
+    if (buttons.some((b) => b.other) && !buttons.some((b) => b.send)) return true;
+    if (NEWS.test(title) && !APPLICATION.test(title)) return true;
+    if (own) return false;
+    const letter = fields.some((f) => f.el.localName === 'textarea' && /^(your )?(message|enquiry|inquiry)\b|how can we help/.test(plain(labelOf(f.el))));
+    return inMargin || letter || KIND.test(title) || KIND.test(plain(...lead)) || NEWS.test(plain(...rest)) || OTHER.test(about);
+  };
+
+  // Controls and buttons by the form they are in. Without one they belong
+  // together within a side part of the page, or else within its document.
+  // `application` is false for a form that is plainly for something else, and
+  // `complete` says that this one form asks who someone is and has the button to
+  // send it.
+  const formsOf = ({ controls, buttons }) => {
+    const forms = new Map();
+    const group = (key) => forms.get(key) ?? forms.set(key, { key, fields: [], buttons: [] }).get(key);
+    const keyOf = (el) => el.form ?? formAround(el) ?? regionOf(el) ?? el.ownerDocument;
+    for (const c of controls) if (c.el.type !== 'hidden') group(keyOf(c.el)).fields.push({ ...c, contact: contact(c) });
+    for (const b of buttons) if (b.shown && visible(b.el)) group(keyOf(b.el)).buttons.push({ ...b, ...purpose(b.el) });
+    const previous = (el) => el.previousElementSibling ?? (el.parentElement?.matches('body') ? null : el.parentElement?.previousElementSibling) ?? null;
+    for (const one of forms.values()) {
+      one.isForm = one.key.localName === 'form';
+      if (one.isForm) {
+        const about = plain(...['id', 'name', 'class', 'role', 'aria-label'].map((name) => one.key.getAttribute(name) ?? ''));
+        one.application = !elsewhere({ ...one, parts: [one.key], about, before: previous(one.key) });
+        one.complete = one.application && holds(one.fields) && one.buttons.some((b) => b.send);
+        continue;
+      }
+      // The closest container of a button that also holds the contact fields,
+      // from a little before the first of them up to the button.
+      const sets = one.buttons.filter((b) => b.send).flatMap((b) => {
+        for (const container of pathOf(b.el)) {
+          const fields = one.fields.filter((f) => f.at < b.at && pathOf(f.el).includes(container));
+          if (!holds(fields)) continue;
+          // Spread over the page itself, they may have nothing to do with each
+          // other, unless the button or a label speaks of an application.
+          if (container.matches('body, html') && !ownWords(fields, [b])) return [];
+          const parts = [...container.children];
+          const place = (el) => parts.findIndex((part) => pathOf(el).includes(part));
+          const from = Math.max(0, Math.min(...fields.filter((f) => f.contact).map((f) => place(f.el))) - 3);
+          return [{ fields, buttons: [b], parts: parts.slice(from, place(b.el) + 1) }];
+        }
+        return [];
+      });
+      one.complete = sets.some((set) => !elsewhere(set));
+      one.application = one.complete || !sets.length;
+    }
+    return forms;
+  };
+
+  // Which parts that were not read belong to the application, or may: those in
+  // its form or between its fields and its button, those that point to one, and,
+  // while no complete form was read, any with room for one.
+  const judge = (seen) => {
+    const forms = formsOf(seen);
+    const ours = [...forms.values()].filter((one) => one.application);
+    const sends = ours.flatMap((one) => one.buttons.filter((b) => b.send));
+    const complete = ours.some((one) => one.complete);
+    const spans = ours.flatMap((one) => {
+      const isForm = one.isForm && !wholePage(one.key);
+      const fields = isForm ? one.fields : one.fields.filter((f) => f.contact || f.el.type === 'file' || required(f.el));
+      if (!fields.length) return [];
+      const [first, last] = [fields[0], fields.at(-1)];
+      const own = one.buttons.filter((b) => b.send && b.at > first.at).at(-1);
+      const end = own ?? sends.find((b) => b.at > last.at);
+      return end ? [[first.at, end.at]] : [];
+    });
+    const roomy = (el) => {
+      const { width, height } = el.getBoundingClientRect();
+      // A frame may have its width before it knows its height.
+      return visible(el) && width >= 200 && (height >= 100 || (el.clientHeight <= 1 && el.matches(isFrame)));
+    };
+    const blocks = ({ el, at, signs, beside, shown }) => {
+      if (beside) return false;
+      const form = formAround(el);
+      return signs || (form && !wholePage(form) && (forms.get(form)?.application ?? true)) || spans.some(([start, end]) => start < at && at < end) || (!complete && shown && roomy(el));
+    };
+    const unreadable = new Set();
+    const unreadNotes = new Set();
+    for (const part of seen.parts) {
+      const yet = part.pending ? ` that is not ${part.frame ? 'loaded' : 'ready'} yet` : '';
+      if (blocks(part)) unreadable.add(`${part.name}${yet}${yet && ': scroll to it and read again'}`);
+      else unreadNotes.add(`${part.name}${yet}`);
+    }
+    return { unreadable: [...unreadable], unreadNotes: [...unreadNotes], completeForm: complete };
+  };
+
+  // Whether anything the person can see mentions a résumé. "Resume later" and
+  // "resume your application" do not.
+  const mentions = ({ scopes, shown, buttons, controls }) => {
+    const parts = scopes.filter((scope) => shown.has(scope)).flatMap((scope) => (scope.body ? [scope.body] : [...scope.children]).filter(visible).map((el) => el.innerText));
+    const labels = [...buttons, ...controls].filter((c) => c.shown && visible(c.el)).map(({ el }) => `${labelOf(el)} ${given(el)}`);
+    return [...parts, ...labels].some((said) => /\bresumes?\b|curriculum vitae|\bcvs?\b|lebenslauf/.test(plain(String(said)
+      .replace(/\b(save|pause|stop) (and|&) resume\b|\bresume (later|your|my|this|the|an|applying|editing|where)\b/gi, ' '))));
+  };
+
   const SECRET = /pass(word|code|phrase|port)|verification|one.?time|\botp\b|\bpin\b|\bssn\b|social.?(security|insurance)|national.?(id|insurance)|tax.?(payer)?.?(id|number)|government|driver.?s?.?licen[cs]e|date.?of.?birth|birth.?date|\bbank|\biban\b|routing.?number|(credit|debit).?card|card.?number|\bcvv\b|security.?(code|question|answer)|(sign|log).?in.?(link|code)|magic.?link|(recovery|backup|access|auth\w*) code|cookie|session|token|secret/i;
   const PRIVATE_AUTOCOMPLETE = /password|one-time-code|\bcc-|\bbday/i;
   // A value that is itself a secret, whatever the field is called.
@@ -55,7 +360,6 @@
   const secretField = (el, label) => el.type === 'password' || PRIVATE_AUTOCOMPLETE.test(el.getAttribute('autocomplete') ?? '')
     || SECRET.test(`${label} ${el.name} ${el.id} ${el.getAttribute('aria-label') ?? ''} ${el.getAttribute('placeholder') ?? ''}`.replace(/[_-]+/g, ' '))
     || (el.type !== 'checkbox' && el.type !== 'radio' && SECRET_VALUE.test(el.value));
-  const visible = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
   const CAPTCHA = 'iframe[src*="captcha" i], iframe[src*="challenge" i], .g-recaptcha, .h-captcha, .cf-turnstile, [class*="captcha" i]';
   // Badge and invisible widgets ask nothing of anyone before the send. Whatever
   // is not positively one of them counts as a challenge the person must solve.
@@ -70,8 +374,13 @@
     .map((b) => b.toString(16).padStart(2, '0')).join('');
 
   const inspect = async () => {
+    const seen = look();
+    const { scopes, controls } = seen;
+    if (guarding) scopes.forEach(cover);
+    const reading = new Map();
     const fields = [];
-    const groups = new Set();
+    // Radio buttons belong together within one document or shadow root.
+    const groups = new Map(scopes.map((scope) => [scope, new Set()]));
     const skip = ['hidden', 'submit', 'button', 'reset', 'image'];
     const keys = new Set();
     const unique = (name, index) => {
@@ -80,21 +389,25 @@
       return key;
     };
     let index = 0;
-    for (const el of document.querySelectorAll('input, select, textarea')) {
+    for (const { el, scope, shown } of controls) {
+      const known = groups.get(scope);
       index += 1;
-      if (skip.includes(el.type) || el.disabled) continue;
+      // An upload that is switched off is still there: report it as out of reach.
+      const off = el.disabled;
+      if (skip.includes(el.type) || (off && el.type !== 'file')) continue;
       const field = {
-        key: el.type === 'radio' && groups.has(el.name) ? '' : unique(el.type === 'radio' ? el.name : el.id || el.name, index), label: labelOf(el), type: el.tagName === 'SELECT' ? 'select' : el.type,
-        required: required(el), visible: visible(el), submitsForm: submits(el),
+        key: el.type === 'radio' && known.has(el.name) ? '' : unique(el.type === 'radio' ? el.name : el.id || el.name, index), label: labelOf(el), type: el.tagName === 'SELECT' ? 'select' : el.type,
+        required: required(el) && !off, visible: shown && visible(el) && !off, submitsForm: submits(el),
       };
       if (el.type === 'radio') {
         const name = el.name || field.key;
-        if (groups.has(name)) continue;
-        groups.add(name);
-        const all = el.name ? [...document.getElementsByName(el.name)] : [el];
+        if (known.has(name)) continue;
+        known.add(name);
+        const all = el.name ? controls.filter((c) => c.scope === scope && c.el.type === 'radio' && c.el.name === el.name).map((c) => c.el) : [el];
+        reading.set(field.key, all);
         Object.assign(field, {
           key: field.key, label: text(el.closest('fieldset')?.querySelector('legend')) || name, options: all.map(labelOf),
-          required: all.some(required), visible: all.some(visible), submitsForm: all.some(submits),
+          required: all.some(required), visible: shown && all.some(visible), submitsForm: all.some(submits),
           value: all.filter((r) => r.checked).map(labelOf)[0] ?? '', canClear: false,
         });
         if (secretField(el, field.label)) Object.assign(field, { secret: true, value: '', hasValue: all.some((r) => r.checked) });
@@ -119,15 +432,25 @@
         field.value = el.value;
         if (el.maxLength > 0) field.maxLength = el.maxLength;
       }
+      if (!reading.has(field.key)) reading.set(field.key, [el]);
       fields.push(field);
     }
-    const captcha = [...document.querySelectorAll(CAPTCHA)].some((el) => !unattended(el));
-    return { url: location.href, fields, captcha, guardTripped: tripped };
+    const captcha = scopes.some((scope) => [...scope.querySelectorAll(CAPTCHA)].some((el) => !unattended(el)));
+    found = reading;
+    return { url: location.href, fields, captcha, guardTripped: tripped, ...judge(seen), mentionsResume: mentions(seen) };
+  };
+
+  // Null when the control has gone since that reading: read the form again.
+  const element = (key, option) => {
+    if (guarding) look().scopes.forEach(cover);
+    const all = found.get(key) ?? [];
+    const el = option === undefined ? all[0] : all.find((one) => labelOf(one) === option);
+    return el?.isConnected && el.ownerDocument.defaultView ? el : null;
   };
 
   // The page may already use the name; it must not stand in for this script,
   // and cannot replace it afterwards.
-  const api = Object.freeze({ guard, inspect, release: () => restore?.() });
+  const api = Object.freeze({ guard, inspect, element, release });
   try {
     Object.defineProperty(window, 'tapjobForm', { value: api, writable: false, configurable: false });
   } catch {

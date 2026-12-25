@@ -70,7 +70,9 @@ Removal or unticking during a run wins: to remove jobs by number, use
 
 `next` lists under `retry` the attempts known not to have gone through. In
 Here, once what stopped one is fixed, run `retry` in `submit.mjs` once with its
-`applicationId` and manifest, save, and `next` hands out the new row.
+`applicationId` and manifest, save, and `next` hands out the new row. If it is
+refused because the attempt was made on another computer, follow
+[trying again](submit/guide.md#trying-again): the person applies by hand.
 
 `park` is for a job never acted on: `applicationIds`, `blocker`, `nextAction`,
 and `answerIds` if a saved question holds it. An attempt that may have gone out

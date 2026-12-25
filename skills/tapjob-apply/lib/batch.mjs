@@ -13,7 +13,7 @@ import { SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
 import { isTime, isUuid } from '../../shared/lib/values.mjs';
 import { openRun, openSheet, beat, refuse } from '../../shared/lib/context.mjs';
-import { conflicts, unfinished } from '../../shared/lib/evidence.mjs';
+import { conflicts, madeAt, unfinished } from '../../shared/lib/evidence.mjs';
 import { readProof } from '../../shared/lib/proof.mjs';
 import { external, renderScreen } from '../../shared/lib/render.mjs';
 import { groupQuestions } from '../prepare/prepare.mjs';
@@ -436,6 +436,9 @@ export function report(input, env) {
   // Only jobs the person can still be asked about.
   const asking = rows.filter((row) => batchOf(store, row.batchId) && live(store, row));
   const questions = groupQuestions({ ...store, applications: asking });
+  // Only an attempt made on this machine, with its record, is tried again.
+  const retryLabel = (row) => (!RESOLVED_NEGATIVE.includes(row.state) ? undefined
+    : madeAt(row, readProof(context.root, row.applicationId), context.owner.deviceId) === 'here' ? 'Ready to try again' : 'Apply by hand, then say so');
   const groups = new Map();
   const handoffs = [];
   let minutes = questions.length * NEEDS.question[1];
@@ -445,7 +448,7 @@ export function report(input, env) {
       if (blocker !== 'question') return [NEEDS[blocker][0]];
       return blank.length ? blank.map((a) => `Question: ${external(a.question, 80)}`) : ['Ready to try again'];
     });
-    for (const name of names.length ? names : [RESOLVED_NEGATIVE.includes(row.state) ? 'Ready to try again' : label]) {
+    for (const name of names.length ? names : [retryLabel(row) ?? label]) {
       groups.set(name, [...(groups.get(name) ?? []), job]);
     }
     minutes += row.blockers.filter((b) => b !== 'question').reduce((sum, b) => sum + NEEDS[b][1], 0);
