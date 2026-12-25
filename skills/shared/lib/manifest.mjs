@@ -1,9 +1,11 @@
 // The preparation manifest passed from preparing an application to submitting
 // it. It holds digests and IDs, never values, credentials or codes.
 import { isUuid, isTime, isObject } from './values.mjs';
+import { ABOUT } from './about.mjs';
 import { retryOf } from './store.mjs';
 import { priorAttempt, employerReservation, historyCovered } from './history.mjs';
 import { checkPermission, scopeApplies } from './answers.mjs';
+import { resolveDemographic } from './demographics.mjs';
 import { sha256 } from './digest.mjs';
 
 export const MANIFEST_VERSION = 1;
@@ -31,14 +33,19 @@ const SHAPE = {
   manifestVersion: (v) => v === MANIFEST_VERSION, profileId: isUuid, batchId: isUuid, jobId: isUuid, applicationId: isUuid,
   preparedAt: isTime, account: text, jurisdiction: (v) => typeof v === 'string', channel: (v) => v === 'web' || v === 'email',
   destination: text, postingUrl: text, postingTitle: (v) => typeof v === 'string',
-  fields: listOf({ name: text, digest: hash }, { answerId: isUuid }),
+  fields: listOf({ name: text, digest: hash }, { answerId: isUuid, about: (v) => ABOUT.includes(v) }),
   answers: listOf({ answerId: isUuid, digest: hash }),
   attachments: listOf({ kind: (v) => v === 'resume' || v === 'letter', path: text, digest: hash }),
   permissions: listOf({ kind: text, version: hash }),
 };
 // false: preparing read the whole form and found no résumé upload. A manifest
 // that does not say, such as an older one, needs the upload.
-const OPTIONAL = { resumeUpload: (v) => typeof v === 'boolean' };
+// Every demographic question of the form and a digest of what it got, '' included.
+// A manifest that does not say was made without that check.
+const OPTIONAL = {
+  resumeUpload: (v) => typeof v === 'boolean',
+  demographics: listOf({ field: text, question: text, choices: (v) => Array.isArray(v) && v.every((one) => typeof one === 'string'), required: (v) => typeof v === 'boolean', digest: hash }, { boxes: (v) => v === true }),
+};
 
 // context: { store, now, fileDigests: { <path>: <sha256 of the file now> } }.
 // Any error means prepare again. This does not check the writer or the lock.
@@ -81,9 +88,14 @@ export function validateManifest(manifest, { store, now, fileDigests }) {
   const answers = new Map(manifest.answers.map((a) => [a.answerId, a.digest]));
   const current = (id) => store.answers.find((a) => a.answerId === id)?.value;
   const use = { jurisdiction: manifest.jurisdiction, employerKey: job.employerKey, applicationId: row.applicationId };
+  // Worked out again: an answer that was not used, or came later, counts too.
+  const outcome = (one) => resolveDemographic(store.answers, { ...one, ...use });
+  const otherwise = manifest.demographics
+    ? manifest.demographics.some((one) => { const { status, value } = outcome(one); return status !== 'answered' || sha256(value) !== one.digest; })
+    : manifest.channel === 'web' && store.answers.some((a) => a.scope.field.startsWith('demographics'));
   const outOfScope = row.answerIds.some((id) => !scopeApplies(store.answers.find((a) => a.answerId === id).scope, use));
   const sameSet = answers.size === new Set(row.answerIds).size && row.answerIds.every((id) => answers.has(id));
-  if (!sameSet || outOfScope || [...answers].some(([id, digest]) => !current(id) || sha256(current(id)) !== digest)
+  if (!sameSet || outOfScope || otherwise || [...answers].some(([id, digest]) => !current(id) || sha256(current(id)) !== digest)
     || manifest.fields.some((f) => f.answerId && !answers.has(f.answerId))) {
     fail('ANSWERS', 'The answers have changed.');
   }

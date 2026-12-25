@@ -13,10 +13,12 @@
   "fields": [
     {
       "name": "Full name",
+      "about": "applicant",
       "digest": "98ae7e37bf92314dc7c380d0f7931b0afb5f066616fe00dfabf2593db2469510"
     },
     {
       "name": "Portfolio link",
+      "about": "applicant",
       "answerId": "00000000-0000-4000-8000-000000000021",
       "digest": "74dd00bc985b869880b3fd792849eb75cbf3947b77e326e58fbc4baee8496af3"
     }

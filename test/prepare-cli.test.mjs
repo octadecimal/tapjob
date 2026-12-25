@@ -42,7 +42,7 @@ function setup() {
       project, ...(await readSnapshot(services)), accounts: await services.mail.accounts(), file: await services.sheet.fileMetadata(),
       applicationId: app, runId: ids.run, round: 1, now: NOW, jurisdiction: 'US', channel: 'web', posting: { url: URL_H, title: 'Example Role' },
       facts: [{ meaning: 'fullName', value: 'Sam Example', source: 'resume' }],
-      form: { url: URL_H, captcha: false, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields: [{ key: 'name', label: 'Full name', type: 'text', meaning: 'fullName', required: true, visible: true, value: '' }] },
+      form: { url: URL_H, captcha: false, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields: [{ key: 'name', label: 'Full name', type: 'text', meaning: 'fullName', about: 'applicant', required: true, visible: true, value: '' }] },
       ...over,
     };
     const child = spawnSync(process.execPath, [join(root, '.agents', 'skills', 'tapjob-apply', 'prepare', 'cli.mjs')], { input: JSON.stringify(input), encoding: 'utf8', env: { ...process.env, USERPROFILE: root, HOME: root } });
@@ -69,7 +69,7 @@ test('the script saves answers, fills and then writes a manifest that validates 
     assert.equal(first.status, 'fill', first.reasons?.join());
     assert.equal(existsSync(manifestPath), false);
     await write(first);
-    const second = await run({ round: 2, form: { url: URL_H, captcha: false, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields: [{ key: 'name', label: 'Full name', type: 'text', meaning: 'fullName', required: true, visible: true, value: 'Sam Example' }] } });
+    const second = await run({ round: 2, form: { url: URL_H, captcha: false, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields: [{ key: 'name', label: 'Full name', type: 'text', meaning: 'fullName', about: 'applicant', required: true, visible: true, value: 'Sam Example' }] } });
     assert.equal(second.status, 'prepared', second.reasons?.join());
     await write(second);
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
@@ -219,7 +219,7 @@ test('10: a linked proof folder is refused before anything is written or removed
   }
 });
 
-const nameField = { key: 'name', label: 'Full name', type: 'text', meaning: 'fullName', required: true, visible: true, value: 'Sam Example' };
+const nameField = { key: 'name', label: 'Full name', type: 'text', meaning: 'fullName', about: 'applicant', required: true, visible: true, value: 'Sam Example' };
 const formOf = (...fields) => ({ url: URL_H, captcha: false, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields });
 
 test('a résumé upload that disappears after it was read is still demanded, also from a retry', async () => {

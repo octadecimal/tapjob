@@ -1695,6 +1695,26 @@ test('a search that was quiet for too long shows it is back before it writes', a
   assert.deepEqual(readdirSync(m.lockRoot), []);
 });
 
+test('a search that came back only to end plans and trims nothing, and can still let go', async () => {
+  const m = await machine();
+  const { summary } = await m.plan([lead('Alpha')]);
+  const lock = (await m.store()).profileRows.find((row) => row.key === 'lock');
+  await m.services.sheet.updateCells([{ tab: 'Profile', row: lock._row, column: 1, value: JSON.stringify({ ...JSON.parse(lock.value), ending: true }) }]);
+  for (const [step, extra] of [
+    ['plan', { width: 'everything', candidates: [lead('Beta')], sources: SOURCES, history: inventory() }],
+    ['trim', { listId: summary.listId, remove: [1] }],
+  ]) {
+    const refused = await m.call(step, { runId: m.runId, ...extra });
+    assert.deepEqual([refused.ok, refused.writes], [false, undefined], step);
+    assert.match(refused.reason, /only stop.*start another/, step);
+  }
+  const released = await m.call('unlock', { runId: m.runId });
+  assert.equal(released.ok, true, released.reason);
+  await m.write(released);
+  assert.equal((await m.store()).profile.lock, undefined);
+  assert.deepEqual(readdirSync(m.lockRoot), []);
+});
+
 test('a search whose lock on this machine was taken over leaves the Sheet alone', async () => {
   for (const minutes of [1, 40]) {
     const m = await machine();

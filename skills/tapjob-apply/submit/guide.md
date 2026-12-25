@@ -76,7 +76,9 @@ result ([waiting](../SKILL.md#waiting-for-the-person)).
 everything else from `inspect.js`, `captcha` included, joined over the sections, and
 `allSectionsChecked: true` only when every section was read again. Anything in
 `unreadable` refuses the form. Give each field the same `meaning` and `secret` marks as
-before. Read every section, then return to the one with Submit. It must match
+before, and say `about` from what the page shows now. A field that is not about
+whom it was refuses the form: `abort`, then [try again](#trying-again) and prepare
+the new row. Read every section, then return to the one with Submit. It must match
 the manifest:
 
 - The address has the approved scheme, site, path and query. Only `utm_` tags

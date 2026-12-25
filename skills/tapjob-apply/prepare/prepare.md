@@ -41,7 +41,9 @@ Work in one visible tab that you opened.
    - `unreadNotes` lists the other parts it could not look into, such as a chat
      window, a cookie frame or a video. They stop nothing. Compare the page with
      the reading: if one of them asks for anything for this application, move it
-     to `unreadable`.
+     to `unreadable`. A "sign-in or autofill button", such as Apply with
+     LinkedIn, is another company's: never press it. One without its size yet is
+     in `unreadable`: scroll to it and read again.
 
    If the page shows a control the reading lacks, add it in the same shape. If
    you cannot read one, report `allSectionsChecked: false`.
@@ -55,17 +57,43 @@ Work in one visible tab that you opened.
    Without an upload, an application goes out only when a complete form was read
    and neither the page nor the posting mentions a résumé or CV. Otherwise look
    for the upload, then ask the person, who can finish by hand.
+   Keep `question`, `group`, `section`, `pageTitle`, `before`, `mixed` and
+   `unlabelled` as read. `section` is every heading, group name and bold title the
+   field stands under, joined by ` · `, `pageTitle` the titles of the page and of
+   its document, and `before` other text right before it. Fill them the same way
+   for a field you add. A title that only looks like one, by size or color, is not
+   read: add it to `section`. Pass every field in the order of the form, optional
+   ones too.
+   For a tick box
+   you add yourself, set `question` to the whole text above it.
    A field marked `secret` comes without its value. Keep the mark, never read
    the value another way, and mark `secret` any such control you add yourself.
-5. Set `signIn` or `registration` on the form when the site requires either.
+5. Say in `about` whom each field is about: `applicant`, `other` (anyone else, an
+   employer too) or `unclear`. Judge by the whole page: titles however they look,
+   the text around it, the fields beside it and the step. The label alone is not
+   enough:
+   - "Phone" under a large grey "Who should we call?" is `other`.
+   - "City" after "Company" and "Your title", with nothing that says whose, is `unclear`.
+
+   Only files, letter text, consents and `secret` fields go without it: `prepare`
+   refuses a form and names each other field that lacks it. Said of one of those,
+   it counts too: say it when it is not the applicant's. Boxes of one question, and
+   the parts of a phone, name or date, are about one person: mixed, all are
+   `unclear`. An answer of the
+   person fills a field only when you say `applicant` and nothing on the form
+   speaks against it. Any other is asked for this application only, or left blank
+   when optional. `report` names a field where the form and you disagree. Read it
+   again, and never change `about` only to have it filled.
+6. Set `signIn` or `registration` on the form when the site requires either.
 
 | `meaning` | Field |
 | --- | --- |
-| `fullName`, `firstName`, `lastName`, `preferredName`, `email`, `phone`, `phoneCountry`, `location`, `startDate`, `willingToRelocate` | As named |
+| `fullName`, `firstName`, `lastName`, `preferredName`, `email`, `phone`, `phoneCountry`, `startDate`, `willingToRelocate` | As named |
+| `location` | Also each address. A permanent or previous one is told by its label or heading and asked once |
 | `portfolioLink`, `linkedinLink`, `githubLink`, `referenceLink` | Links |
 | `workAuthorization`, `sponsorshipRequired`, `citizenship` | One topic each, never combined |
 | `salaryExpectation` | Also set `currency` (ISO 4217), `period` (`year`, `month`, `week`, `day`, `hour`) and `basis` (`base`, `total`) as the form states them; leave out what it does not |
-| `demographics.<topic>` | Such as `demographics.gender` |
+| `demographics.<topic>` | See [Demographic questions](#demographic-questions) |
 | `resume`, `coverLetter` | Uploads and letter text boxes |
 | `question.<short-name>` | An employer's own question |
 | `standardConsent` | An ordinary certification or privacy consent for this application |
@@ -82,8 +110,7 @@ choice or box is cleared.
 
 Answers are matched by these names, the ones `tapjob-setup` writes. A saved pay
 figure has the field `salaryExpectation/<currency>/<period>/<basis>`, such as
-`salaryExpectation/USD/year/base`. The standing `demographics` choice only
-blanks or declines. Portfolio and reference links come from Profile `links`,
+`salaryExpectation/USD/year/base`. Portfolio and reference links come from Profile `links`,
 and go only where a placement names them: the portfolio or reference field,
 "cover letter" or "email". A saved Answers row for the link comes first. An
 email takes every link allowed there. A letter is checked only for the links it
@@ -93,6 +120,58 @@ A pay question with no matching approved answer is bound to this application,
 so its answer and this posting's range never reach another one. Only an answer
 the person approved for reuse, with the same currency, period and basis, fills
 other forms.
+
+### Demographic questions
+
+A saved answer serves every employer in every country, so name the topic by what
+the question asks, never by its options:
+
+| `<topic>` | Only when the question asks for |
+| --- | --- |
+| `gender` | Gender or gender identity |
+| `sex` | Sex |
+| `transgender` | Whether the person is transgender, in either sense |
+| `sexualOrientation`, `pronouns`, `disability` | As named |
+| `race` | Race alone, with no Hispanic or Latino option |
+| `ethnicity` | Whether the person is Hispanic or Latino, or an ethnic group |
+| `raceAndEthnicity` | Both in one question, or Hispanic or Latino beside races |
+| `veteran` | Veteran or protected veteran status |
+| `sexAndGender` | Sex and gender in one question |
+| `ageRange`, `religion` | As named. Being old enough to work is not an age range |
+
+- No other topic is taken. Use `question.<short-name>` for any other subject or
+  combination, and for a question about something else in the same words, such as
+  an accommodation for a disability or the gender of a partner.
+- Never derive one topic from another, or from the résumé, a name or a photo.
+- Pass the full question as `label` and every option as the form words it, signs
+  included. The same options in other words are matched against a fixed list in
+  [`demographics.mjs`](../../shared/lib/demographics.mjs), also from a narrower
+  answer to the standard category around it, such as "Black" to "Black or African
+  American", and never back. An option the person passed over is never used for
+  them elsewhere: "White" chosen beside "Caucasian" is only ever "White". Do not translate an option yourself or add to that list.
+
+Whatever does not clearly mean the same is asked, optional questions included:
+the person wants their own answers used. An optional one about somebody else is
+left blank and named in `report`. The questions of one form are asked
+together, and each is asked once. Boxes with one topic under one heading are one
+question, with their labels as its options. Without a heading the answer holds for
+this application only.
+
+A form that lists one option twice in the same words gets the first of them, and
+`report` says so: asking could not tell them apart either.
+
+Saved answers on one topic that disagree are never chosen between. The person is
+asked once more for each form, and `differs` shows them the answers.
+
+A standing `demographics` choice to blank or decline changes that. It settles
+every topic without an answer, and an optional question the saved answer does not
+clearly fit. It never supplies a value. A required question with a saved answer
+that does not fit is still asked. So is one the form does not allow to be left
+blank or declined: that question and its answer are for this application only,
+its `note` says so, and the standing choice goes on everywhere else.
+
+Show the person every `report` line that says which option was chosen, before
+that application is submitted.
 
 ## Facts, drafts and the letter
 
@@ -174,14 +253,20 @@ Always pass the same `letterText` again once written, or the step asks for it.
 Run `tapjobForm.release()`. A `prepared` application leaves
 `proof/<applicationId>/manifest.json`, and for email `email.json`, for
 submission to check again. Its `resumeUpload` says whether the form took the
-résumé. `resume-upload.json` there remembers the uploads any reading showed: if
+résumé, and `demographics` binds what every demographic question got, blank ones
+too: when a saved answer would now give anything else, prepare again.
+`resume-upload.json` there remembers the uploads any reading showed: if
 one is gone later, the job parks for the person. A `refused` call keeps the last
 `manifest.json` and `email.json`. Any other removes them before it goes on, also
 when it then stops. In Away, close a parked job's tab. Report `report`
 items, such as a letter that was left out.
 
 `questions` lists each waiting question once, with its choices, the employers
-and the jobs it holds up. Ask each once, save the answer on that Answers row,
+and the jobs it holds up. Offer what is in `also` beside the choices: to leave a
+demographic question blank or to decline it. `differs` lists saved answers that
+disagree: show them, and if one is wrong, change that one with `answer` and
+`replace`. A `note` says that the form takes no blank: pass it on, and save with
+`"reuse": true` only if they want that answer on every form. Ask each once, save the answer on that Answers row,
 then prepare the linked jobs again. Show it in
 [the shared layout](../../shared/output.md), passing outside text through
 `external()`.

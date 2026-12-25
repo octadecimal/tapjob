@@ -1,6 +1,7 @@
 // The sample forms in a real headless browser, on loopback only. Fields are
 // read with inspect.js and changed exactly as prepare() says.
 import { test, before, after } from 'node:test';
+import { aboutOthers } from '../skills/tapjob-apply/prepare/parts.mjs';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -14,6 +15,7 @@ import { prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { sha256 } from '../skills/shared/lib/digest.mjs';
 import { snapshot, ids, NOW } from '../skills/shared/fixtures/records.mjs';
+import { DISABILITY, ORDINARY as LAYOUTS, OTHERS, VETERAN } from './layouts.mjs';
 
 const edge = findEdge();
 const skip = edge ? false : 'Microsoft Edge is not installed';
@@ -195,7 +197,7 @@ async function prepareForm(name) {
       r.Answers.push(...structuredClone([...answers, ...saved]));
     }));
     const page = await evaluate('tapjobForm.inspect()');
-    const fields = page.fields.map((f) => ({ ...f, ...meanings[f.key] }));
+    const fields = page.fields.map((f) => ({ about: 'applicant', ...f, ...meanings[f.key] }));
     const result = prepare({
       store, applicationId: app, now: NOW, accounts: ['person@example.test'], jurisdiction: 'US', channel: 'web',
       posting: { url: 'https://jobs.example.test/H', title: 'Example Role' }, facts: [{ meaning: 'fullName', value: 'Sam Example', source: 'resume' }],
@@ -417,7 +419,7 @@ test('a part added after the guard started is guarded by the next reading, befor
 });
 
 const withPart = async (markup, script = '') => {
-  pages.set('/part.html', `<!doctype html><title>Part</title>${markup}`);
+  pages.set('/part.html', `<!doctype html>${/<title>/.test(markup) ? '' : '<title>Part</title>'}${markup}`);
   await open('part');
   if (script) await evaluate(script);
   return evaluate('tapjobForm.inspect()');
@@ -445,7 +447,7 @@ const prepared = (page) => {
     store, applicationId: ids.app.H, now: NOW, accounts: ['person@example.test'], jurisdiction: 'US', channel: 'web', round: 1,
     posting: { url: 'https://jobs.example.test/H', title: 'Example Role', mentionsResume: false }, facts: [],
     files: { resume: { path: 'resume.pdf', digest: sha256('synthetic resume bytes') } },
-    form: { ...page, allSectionsChecked: true, fields: page.fields.map((f) => ({ ...f, ...meanings[f.key], ...(holds[f.key] && { value: holds[f.key] }) })) },
+    form: { ...page, allSectionsChecked: true, fields: page.fields.map((f) => ({ about: 'applicant', ...f, ...meanings[f.key], ...(holds[f.key] && { value: holds[f.key] }) })) },
   });
 };
 const from = (host, more = 'width="600" height="400"') => `<iframe src="https://${host}" ${more}></iframe>`;
@@ -509,6 +511,44 @@ test('looking for a closed part does not get in the way of a component that asks
   assert.equal(await evaluate("document.querySelector('late-asker').ask()"), true);
   // A second call still fails, as it would without a reading.
   assert.match(await evaluate("(() => { try { return document.querySelector('late-asker').ask(); } catch (e) { return e.name; } })()"), /NotSupportedError/);
+});
+
+// The buttons of others to sign in or to fill the form with. The host decides.
+const BUTTON = 'width="220" height="44"';
+test('a small frame of a known sign-in or autofill provider is noted, not blocked, also inside the form', { skip }, async () => {
+  const providers = ['www.linkedin.com/talentwidgets/apply', 'apply.indeed.com/indeedapply/button', 'accounts.google.com/gsi/button', 'www.facebook.com/plugins/login_button.php', 'appleid.apple.com/auth/button', 'www.seek.com.au/apply-with', 'www.xing.com/plugins/login'];
+  const sizes = { 'a button': BUTTON, 'the largest button': 'style="border:0;width:420px;height:64px"', 'small': 'style="border:0;width:40px;height:24px"', 'titled for a résumé': `${BUTTON} title="Autofill with your résumé" name="apply"` };
+  for (const src of providers) {
+    for (const [size, more] of Object.entries(sizes)) {
+      for (const place of ['inside', 'between', 'before']) {
+        const page = await withPart(PLACES[place](from(src, more)));
+        assert.deepEqual([page.unreadable, page.unreadNotes], [[], [`a sign-in or autofill button from ${src.split('/')[0]}: never press it`]], `${src}, ${size}, ${place}`);
+        assert.equal(prepared(page).status, 'prepared');
+      }
+    }
+  }
+  const large = { 'as large as a form': 'width="600" height="400"', 'too wide': 'style="border:0;width:421px;height:44px"', 'too high': 'style="border:0;width:220px;height:65px"', 'drawn smaller than it is': 'style="border:0;width:600px;height:400px;transform:scale(.1)"' };
+  for (const [size, more] of Object.entries(large)) assert.equal((await withPart(PLACES.inside(from(providers[0], more)))).unreadable.length, 1, size);
+  // Without a size of its own on the page, nobody knows yet what it is.
+  const unknown = {
+    'not displayed': `${BUTTON} style="display:none"`, 'large but not displayed': 'width="600" height="400" style="display:none"', 'no size given, not displayed': 'style="display:none"', 'percentages, not displayed': 'style="width:50%;height:40%;display:none"',
+    'no height yet': 'width="100%" height="0" style="border:0"', 'no size': 'style="border:0;width:0;height:0"', 'one pixel': 'style="border:0;width:1px;height:1px"', 'a line': 'style="border:0;width:300px;height:2px"', 'invisible': `${BUTTON} style="visibility:hidden"`, 'see-through': `${BUTTON} style="opacity:0"`,
+  };
+  for (const [size, more] of Object.entries(unknown)) {
+    const { unreadable, unreadNotes } = await withPart(PLACES.inside(from(providers[0], more)));
+    assert.deepEqual([unreadable, unreadNotes], [['a frame from www.linkedin.com that is not loaded yet: scroll to it and read again'], []], size);
+  }
+  for (const around of ['display:none', 'visibility:hidden', 'opacity:0', 'width:0;height:0;overflow:hidden']) {
+    assert.equal((await withPart(PLACES.inside(`<div style="${around}">${from(providers[0], BUTTON)}</div>`))).unreadable.length, 1, around);
+  }
+  // Still loading: its first, empty page can be read.
+  const lazy = await withPart(PLACES.inside(`<div style="height:9000px"></div>${from(providers[0], `${BUTTON} loading="lazy"`)}`));
+  assert.match(lazy.unreadable.join(), /not loaded yet: scroll to it and read again/);
+  // Another host does not become one by its title, name, path or a similar address.
+  for (const src of ['linkedin.com.example.test/x', 'notlinkedin.com/x', 'www.example.test/www.linkedin.com', 'www.google.com/x', 'apple.com/x']) {
+    assert.equal((await withPart(PLACES.inside(from(src, `${BUTTON} title="Apply with LinkedIn" name="linkedin"`)))).unreadable.length, 1, src);
+  }
+  assert.equal((await withPart(PLACES.inside(`${custom('linkedin-button', draws('closed'))}Apply with LinkedIn</linkedin-button>`))).unreadable.length, 1, 'a component has no host');
 });
 
 // Parts that block even where a complete form can be read outside them.
@@ -782,4 +822,224 @@ test('waiting for the browser ends when it is silent, gone or disconnected', { s
   } finally {
     one.close();
   }
+});
+
+test('tick boxes come with the question they stand under, and a name in the code is not one', { skip }, async () => {
+  const boxes = (...labels) => labels.map((label, i) => `<label><input type="checkbox" id="t${i}"> ${label}</label>`).join('');
+  const PAIR = boxes('Male', 'Female');
+  const cases = [
+    [`<fieldset><legend>Gender</legend>${PAIR}</fieldset>`, 'Gender'],
+    [`<fieldset><legend>Sex assigned at birth</legend><div>${PAIR}</div></fieldset>`, 'Sex assigned at birth'],
+    [`<fieldset><legend>Gender</legend><p>of your emergency contact</p>${PAIR}</fieldset>`, 'Gender of your emergency contact'],
+    [`<div role="group" aria-label="Gender">${PAIR}</div>`, 'Gender'],
+    [`<p id="q">Gender of your spouse</p><div role="group" aria-labelledby="q">${PAIR}</div>`, 'Gender of your spouse'],
+    [`<h3>Gender</h3><div>${PAIR}</div>`, 'Gender'],
+    [`<div><p>What is your gender?</p><ul><li>${boxes('Male')}</li><li><label><input type="checkbox" id="t1"> Female</label></li></ul></div>`, 'What is your gender?'],
+    [`<div><span>Gender</span>${PAIR}</div>`, 'Gender'],
+    [`<fieldset><legend>Your emergency contact</legend><p>Gender</p><div>${PAIR}</div></fieldset>`, 'Your emergency contact Gender'],
+    [`<fieldset><legend>Your emergency contact</legend><fieldset><legend>Gender</legend>${PAIR}</fieldset></fieldset>`, 'Your emergency contact Gender'],
+    [`<div>${PAIR}</div>`, ''],
+    [`<label>Phone <input id="ph"></label><div>${PAIR}</div>`, ''],
+  ];
+  for (const [markup, question] of cases) {
+    const { fields } = await withPart(`<form>${CONTACT}<div>${markup}</div>${SUBMIT}</form>`);
+    const read = fields.filter((f) => f.type === 'checkbox');
+    assert.deepEqual(read.map((f) => [f.label, f.question ?? '']), [['Male', question], ['Female', question]], markup);
+    assert.equal(new Set(read.map((f) => f.group)).size, 1, markup);
+  }
+  // Two lists under two headings are two questions.
+  const two = await withPart(`<form>${CONTACT}<fieldset><legend>Race</legend>${boxes('White', 'Asian')}</fieldset><fieldset><legend>Veteran status</legend><label><input type="checkbox" id="v"> Veteran</label></fieldset>${SUBMIT}</form>`);
+  assert.deepEqual(two.fields.filter((f) => f.type === 'checkbox').map((f) => f.question), ['Race', 'Race', 'Veteran status']);
+  // Where a field stands, and what it is really called.
+  const LIST = '<option value=""></option><option value="m">Male</option>';
+  const other = await withPart(`<form>${CONTACT}<fieldset><legend>Emergency contact</legend><label>Gender <select id="s1">${LIST}</select></label></fieldset><select name="gender">${LIST}</select>
+    <p>Gender of your spouse</p><label><input type="radio" name="gender2" value="1"> Male</label><label><input type="radio" name="gender2" value="2"> Female</label>${SUBMIT}</form>`);
+  const by = (key) => other.fields.find((f) => f.key === key);
+  assert.deepEqual([by('s1').label, by('s1').section, by('s1').unlabelled], ['Gender', 'Emergency contact', undefined]);
+  assert.deepEqual([by('gender').label, by('gender').unlabelled], ['gender', true]);
+  assert.deepEqual([by('gender2').label, by('gender2').unlabelled], ['gender2', true]);
+});
+
+// What preparing makes of a section, for a job called Example Role.
+const partOf = async (markup) => {
+  const { fields } = await withPart(markup);
+  return Object.fromEntries(fields.map((f) => [f.key, f.section ?? '']));
+};
+const LIST = '<label>Gender <select id="g"><option value=""></option><option value="m">Male</option></select></label>';
+const IN = '<label>Name <input id="other"></label>';
+
+test('a heading counts only inside the part of the page it stands in', { skip }, async () => {
+  const closed = ['section', 'article', 'fieldset', 'details open', 'div role="region"', 'div role="group"', 'div role="tabpanel"'];
+  for (const tag of closed) {
+    const end = tag.split(' ')[0];
+    for (const inner of [`<h3>Emergency Contact</h3>${IN}`, `<div><h2>Emergency Contact</h2></div><h4>More</h4><p>${IN}</p>`]) {
+      const sections = await partOf(`<form>${CONTACT}<${tag}>${inner}</${end}>${LIST}<p><label>Phone <input id="ph" type="tel"></label></p>${SUBMIT}</form>`);
+      assert.match(sections.other, /Emergency Contact/, tag);
+      assert.deepEqual([sections.g, sections.ph], ['', ''], `${tag}: ${inner}`);
+    }
+    // Inside it, it counts for every part within, also under a heading of the same level.
+    const nested = await partOf(`<form>${CONTACT}<${tag}><h2>Emergency Contact</h2>${IN}<section><h2>Optional details</h2>${LIST}</section></${end}>${SUBMIT}</form>`);
+    assert.equal(nested.g, 'Emergency Contact · Optional details', tag);
+  }
+  const cases = [
+    // Another form, and a component.
+    [`<form><h3>Refer a friend</h3><input id="fr"><button>Send</button></form><form>${CONTACT}${LIST}${SUBMIT}</form>`, ''],
+    // A part that holds nothing but the heading is the heading of what follows.
+    [`<form>${CONTACT}<section><h2>Emergency Contact</h2></section><section>${LIST}</section>${SUBMIT}</form>`, 'Emergency Contact'],
+    [`<form>${CONTACT}<h2>Emergency Contact</h2>${IN}<section><h2>About you</h2>${LIST}</section>${SUBMIT}</form>`, 'About you'],
+    [`<form>${CONTACT}<ul><li><h2>Emergency Contact</h2></li><li>${LIST}</li></ul>${SUBMIT}</form>`, 'Emergency Contact'],
+  ];
+  for (const [markup, section] of cases) assert.equal((await partOf(markup)).g, section, markup);
+});
+
+test('the title of the page is no heading of a part of the form', { skip }, async () => {
+  const form = (inside) => `<form>${inside}${CONTACT}${LIST}${SUBMIT}</form>`;
+  const cases = [
+    [`<h1>Emergency Medicine Careers</h1>${form('')}`, ''],
+    [`<header><div role="heading" aria-level="1">Your partner in care</div></header>${form('<h2>About you</h2>')}`, 'About you'],
+    [form('<input type="hidden" name="csrf"><h1>Next of kin team</h1><h2>About you</h2>'), 'About you'],
+    [`<main><h1>Emergency Medicine Careers</h1><h2>Children’s Services</h2>${form('')}</main>`, 'Children’s Services'],
+    // A second one, or one between the fields, is a heading like any other.
+    [`<h1>Example Role</h1><h1>Emergency Contact</h1>${form('')}`, 'Emergency Contact'],
+    [`<form>${CONTACT}<h1>Emergency Contact</h1>${LIST}${SUBMIT}</form>`, 'Emergency Contact'],
+    [`<h2>Emergency Contact</h2>${form('')}`, 'Emergency Contact'],
+    [`${custom('x-page', draws('open', `<h1>Emergency Medicine Careers</h1><form>${CONTACT}${LIST}${SUBMIT}</form>`))}</x-page>`, ''],
+  ];
+  for (const [markup, section] of cases) assert.equal((await partOf(markup)).g, section, markup);
+});
+
+test('a page whose title is about somebody else gets no answer about the person', { skip }, async () => {
+  const form = (inside = '') => `<form>${inside}${CONTACT}${SUBMIT}</form>`;
+  const asks = [
+    `<h1>Emergency Contact</h1>${form()}`, `<h1>Your References</h1>${form()}`, `<h1>Next of kin</h1>${form()}`, `<h1>References</h1>${form()}`, form('<h1>Emergency Contact</h1>'),
+    // The title of the document alone, and beside the name of the employer or a step.
+    `<title>Emergency Contact</title>${form()}`, `<title>Your references | Example Co</title><h1>Step 3 of 5</h1>${form()}`, `<title>Example Co - Next of kin</title><h2>Contact</h2>${form()}`,
+    // A heading that does not say whose details follow.
+    `<h1>Emergency Contact</h1>${form('<h2>Contact details</h2>')}`, `<h1>Emergency Contact</h1>${form('<h2>Personal details</h2>')}`,
+    // Within a frame's own page, and around the text of a banner.
+    `<section><h1>Emergency Contact</h1><p>Two minutes left</p></section>${form()}`, `<h2>Your details</h2><h1>Emergency Contact</h1>${form()}`,
+  ];
+  const fills = [
+    `<h1>Emergency Medicine Careers</h1>${form()}`, `<h1>Children’s Services</h1>${form()}`, `<h1>Partner Manager</h1>${form()}`, `<title>Partner Manager - Example Co</title>${form()}`,
+    `<h1>Partner</h1>${form()}`, `<h1>Children</h1>${form()}`, `<title>Emergency | Apply</title><h1>Emergency</h1>${form()}`,
+    `<h1>Emergency Contact</h1>${form('<h2>Your details</h2>')}`, `<h1>Your References</h1>${form('<fieldset><legend>About you</legend></fieldset><h3>Applicant’s information</h3>')}`,
+    `<section><h1>Emergency Contact</h1><form><input id="other" aria-label="Name"></form></section>${form()}`, `${form()}<h1>Emergency Contact</h1>`,
+  ];
+  const outcome = async (markup) => {
+    const page = await withPart(markup);
+    // Asked where the form insists, and otherwise taken out again.
+    page.fields.find((f) => f.key === 'name').required = true;
+    const result = prepared(page);
+    const out = result.actions.filter(({ key, op }) => op === 'clear' && ['name', 'email'].includes(key));
+    assert.equal(result.reasons.some((reason) => reason.includes('Full name')), out.length > 0, markup);
+    assert.ok([0, 2].includes(out.length), markup);
+    return out.length > 0;
+  };
+  for (const markup of asks) assert.equal(await outcome(markup), true, markup);
+  for (const markup of fills) assert.equal(await outcome(markup), false, markup);
+});
+
+test('a second person on a form gets no answer about the applicant, whatever the heading is', { skip }, async () => {
+  const other = (more = '') => `<p><label>Full name <input id="n2"></label></p><p><label>Email <input id="m2" type="email"></label></p>${more}`;
+  const cases = [
+    [`<h2>Your details</h2>${CONTACT}<h2>Zorblat</h2>${other()}`, ['n2', 'm2']],
+    [`${CONTACT}<fieldset><legend>Plim</legend>${other()}</fieldset>`, ['n2', 'm2']],
+    [`<h2>Your details</h2>${CONTACT}<h2>Supervisor Information</h2>${other()}`, ['n2', 'm2']],
+    [`<h2>Zorblat</h2>${other('<p><label>Relationship to you <input id="rel"></label></p>')}`, ['n2', 'm2']],
+    [`<h2>Your details</h2>${CONTACT}<p><label>Confirm email <input id="m2" type="email"></label></p>`, []],
+  ];
+  const meanings = { n2: 'fullName', m2: 'email' };
+  for (const [inside, others] of cases) {
+    const { fields } = await withPart(`<form>${inside}${SUBMIT}</form>`);
+    const given = fields.map((f) => ({ ...f, meaning: meanings[f.key] ?? f.meaning ?? { name: 'fullName', email: 'email' }[f.key] }));
+    assert.deepEqual([...aboutOthers(given, ['Example Role', 'Example Co']).keys()].map((f) => f.key).filter((key) => key !== 'rel'), others, inside);
+  }
+});
+
+test('a field comes with every heading it stands under, and the names of its groups', { skip }, async () => {
+  const cases = [
+    [`<h2>Emergency Contact</h2><h3>Optional details</h3>${LIST}`, 'Emergency Contact · Optional details'],
+    [`<h2>Emergency Contact</h2><h3>Address</h3><p>x</p><h3>Optional details</h3>${LIST}`, 'Emergency Contact · Optional details'],
+    [`<h2>Emergency Contact</h2><h3>Details</h3><h2>About you</h2>${LIST}`, 'About you'],
+    [`<h3>Emergency Contact</h3><h2>About you</h2><h4>Voluntary</h4>${LIST}`, 'About you · Voluntary'],
+    [`<h2>Emergency Contact</h2><h4>One</h4><h3>Two</h3>${LIST}`, 'Emergency Contact · Two'],
+    [`<div role="heading" aria-level="2">Emergency Contact</div><div role="heading" aria-level="3">More</div>${LIST}`, 'Emergency Contact · More'],
+    [`<h2>Contact</h2><fieldset><legend>Your spouse</legend><div role="group" aria-label="More">${LIST}</div></fieldset>`, 'Contact · Your spouse · More'],
+    [`<section aria-label="Your references"><h3>Details</h3>${LIST}</section>`, 'Details · Your references'],
+    [`<h2>Emergency Contact</h2><h3 style="display:none">Hidden</h3>${LIST}`, 'Emergency Contact'],
+    [`<aside><h2>Refer your partner</h2></aside>${LIST}`, ''],
+    [`<details open><summary>Emergency Contact</summary><h3>More</h3>${LIST}</details>`, 'More · Emergency Contact'],
+    [`<table><caption>Emergency Contact</caption><tr><td>${LIST}</td></tr></table>`, 'Emergency Contact'],
+  ];
+  for (const [markup, section] of cases) {
+    const { fields } = await withPart(`<form>${CONTACT}${markup}${SUBMIT}</form>`);
+    assert.equal((fields.find((f) => f.key === 'g').section ?? '').replace(/^Apply[^·]*( · |$)/, ''), section, markup);
+  }
+  // Above the form, and around a component.
+  const above = await withPart(`<h2>Emergency Contact</h2><form><h3>Details</h3>${CONTACT}${LIST}${SUBMIT}</form>`);
+  assert.match(above.fields.find((f) => f.key === 'g').section, /Emergency Contact · Details$/);
+  // Entries with one name and different values behind it are named.
+  const same = await withPart(`<form>${CONTACT}<label>One <select id="one"><option value="1">Male</option><option value="2">Male</option><option value="3">Female</option></select></label>
+    <label>Two <select id="two"><option value="1">Male</option><option value="1">Male</option></select></label>
+    <fieldset><legend>Three</legend><label><input type="radio" name="three" value="1"> Male</label><label><input type="radio" name="three" value="2"> Male</label></fieldset>${SUBMIT}</form>`);
+  assert.deepEqual(['one', 'two', 'three'].map((key) => same.fields.find((f) => f.key === key).mixed), [['Male'], undefined, ['Male']]);
+});
+
+// A field gets the meaning its own label or question suggests, without a look at
+// what it stands under.
+const MEANT = [
+  [/disab/, 'demographics.disability'], [/veteran/, 'demographics.veteran'], [/gender/, 'demographics.gender'], [/\brace\b/, 'demographics.race'], [/first name/, 'firstName'], [/last name/, 'lastName'],
+  [/e-?mail|correo/, 'email'], [/phone|tel[eé]f/, 'phone'], [/\bname\b|nombre|\bnom\b|\bnimi\b/, 'fullName'], [/address|\bcity\b|\blocation\b/, 'location'], [/resume/, 'resume'],
+];
+const meant = (f) => MEANT.find(([words]) => words.test([f.label, f.question, ...f.options ?? []].join(' ').toLowerCase()))?.[1];
+// Prepares one layout once: the keys that get a value, and the questions.
+// `about` says about whom each field is, as whoever read the page would.
+const layout = async (markup, about = () => 'applicant') => {
+  const page = await withPart(markup);
+  const store = loadStore(snapshot((r) => {
+    Object.assign(r.Applications.find((a) => a.applicationId === ids.app.H), { state: 'queued', answerIds: [], destination: page.url });
+    r.Answers.push(...Object.entries({ fullName: 'Sam Example', firstName: 'Sam', lastName: 'Example', phone: '555 0100', location: 'Springfield', 'demographics.gender': ['Male', ['Male', 'Female', 'Decline to answer']],
+      'demographics.race': ['White', ['White', 'Asian', 'Black or African American', 'Two or more races', 'Decline to answer']], 'demographics.disability': [DISABILITY[1], DISABILITY], 'demographics.veteran': [VETERAN[1], VETERAN] })
+      .map(([name, said], i) => ({ ...answer(60 + i, name, [said].flat()[0], [said].flat(2).slice(1)), question: { 'demographics.gender': 'Gender', 'demographics.race': 'Race', 'demographics.disability': 'Disability status', 'demographics.veteran': 'Veteran status' }[name] ?? name,
+        scope: { field: name, jurisdiction: 'any', recipient: 'any', reuse: 'reusable' } })));
+  }));
+  const result = prepare({
+    store, applicationId: ids.app.H, now: NOW, accounts: ['person@example.test'], jurisdiction: 'US', channel: 'web', round: 1,
+    posting: { url: 'https://jobs.example.test/H', title: 'Example Role', mentionsResume: true }, facts: [],
+    files: { resume: { path: 'resume.pdf', digest: sha256('synthetic resume bytes') } },
+    form: { ...page, allSectionsChecked: true, fields: page.fields.map((f) => ({ ...f, meaning: meant(f), about: about(f.key) })) },
+  });
+  return {
+    page, keys: page.fields.map((f) => f.key), filled: result.actions.filter((a) => a.value || ['check', 'upload'].includes(a.op)).map((a) => a.key),
+    asks: result.save.answers.filter((a) => a.value === '').map((a) => a.question), values: Object.fromEntries(result.actions.map((a) => [a.key, a.value])),
+  };
+};
+const theirs = (key) => /^[ox]/.test(key);
+// With the right `about`, or with a careless one that calls every field the
+// applicant's: then the rules alone must hold.
+const wrongs = async (cases, careless = false) => {
+  const wrong = [];
+  for (const [name, one] of Object.entries(cases)) {
+    const { asks = [], markup, agent, about = 'other' } = typeof one === 'string' ? { markup: one } : one;
+    if (careless && agent) continue;
+    const got = await layout(markup, (key) => (!careless && key.startsWith('o') ? about : 'applicant'));
+    // Every control in the markup was read, whatever became of it.
+    const ids = [...markup.matchAll(/<(?:input|select)\b[^>]*?\b(?:id|name)="([a-z]\w*)"/g)].map(([, id]) => id);
+    for (const id of new Set(ids)) if (!got.keys.includes(id)) wrong.push(`${name}: ${id} was not read`);
+    const say = (what) => wrong.push(`${name}: ${what}`);
+    for (const key of got.keys) if (theirs(key) === got.filled.includes(key)) say(`${key} is ${theirs(key) ? `filled with "${got.values[key]}"` : 'not filled'}`);
+    if (got.asks.length !== asks.length || !asks.every((ask, i) => ask.test(got.asks[i]))) say(`asks ${JSON.stringify(got.asks)}`);
+    for (const [key, value] of Object.entries({ gender: 'Male', race: 'White', disability: DISABILITY[1], veteran: VETERAN[1] })) if (got.filled.includes(key) && got.values[key] !== value) say(`${key} is "${got.values[key]}"`);
+  }
+  return wrong;
+};
+
+test('every ordinary layout is filled without a question', { skip }, async () => {
+  assert.ok(Object.keys(LAYOUTS).length >= 20);
+  assert.deepEqual(await wrongs(LAYOUTS), []);
+});
+
+test('no layout with somebody else, or an unclear question, gets the applicant’s answer there', { skip }, async () => {
+  assert.ok(Object.keys(OTHERS).length >= 20);
+  assert.deepEqual([await wrongs(OTHERS), await wrongs(OTHERS, true)], [[], []]);
 });

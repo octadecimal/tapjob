@@ -4,7 +4,7 @@ import { digestOf } from './digest.mjs';
 export const LEAVE_BLANK = '(leave blank)';
 export const DECLINE = '(decline to answer)';
 
-const normal = (s) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+export const normal = (s) => s.trim().replace(/\s+/g, ' ').toLowerCase();
 const choiceSet = (list) => [...new Set(list.map(normal))].sort().join('\u0000');
 
 // Whether an answer's country, recipient and reuse limits cover this use.
@@ -19,15 +19,17 @@ export function scopeApplies(scope, { jurisdiction, employerKey, applicationId }
 const fits = ({ scope, choices }, need) => scope.field === need.field && scopeApplies(scope, need)
   && choiceSet(choices) === choiceSet(need.choices ?? []);
 
+// Whether a row holds an answer that counts: not blank, and one of its choices.
+export const usable = (a) => a.value !== '' && (!a.choices.length || [LEAVE_BLANK, DECLINE, ...a.choices].map(normal).includes(normal(a.value)));
+
 // need: { field, choices, jurisdiction, employerKey, applicationId }
 export function matchAnswer(answers, need) {
   const matches = answers.filter((a) => fits(a, need));
-  const usable = matches.filter((a) => a.value !== ''
-    && (!a.choices.length || [LEAVE_BLANK, DECLINE].includes(a.value) || a.choices.map(normal).includes(normal(a.value))));
-  if (usable.length) {
-    return new Set(usable.map((a) => normal(a.value))).size === 1
-      ? { status: 'answered', answer: usable[0] }
-      : { status: 'ambiguous' };
+  const given = matches.filter(usable);
+  if (given.length) {
+    return new Set(given.map((a) => normal(a.value))).size === 1
+      ? { status: 'answered', answer: given[0] }
+      : { status: 'ambiguous', answers: given };
   }
   const waiting = matches.find((a) => a.value === '');
   return waiting ? { status: 'waiting', answer: waiting } : { status: 'none' };

@@ -104,6 +104,8 @@ function guard(ctx, input, env, runId = input.runId) {
   const owner = { deviceId: input.binding.deviceId, runId };
   const { profile } = ctx.store;
   if (!runId || !holdsLock(profile, owner) || !same(localLockHolder(input.binding.sheetId, env.lockOptions), owner)) refuse('This run does not hold the lock.');
+  // `ending`: this run came back from a quiet time only to end (see holdLocks).
+  if (profile.lock.ending) refuse('This run was quiet for too long. It can only stop: run `unlock`, then start another.');
   // Another run may take over from one that was quiet. It searches on only after
   // it shows in both places that it is back.
   if (isQuiet(profile, input.now)) refuse('This run was quiet for too long. Run `heartbeat`, make its writes, read the Sheet again and repeat this step.');

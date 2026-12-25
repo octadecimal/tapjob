@@ -41,6 +41,10 @@ Outreach and Certifications stay empty for now.
   the number of such entries it had.
 - The first row of each job in a batch records what the person approved:
   `{at, kind: "approved", detail, title, url}`, the job's title and URL then.
+- A job parked for a question or with demographic fields keeps what its form
+  asked, until it is prepared: `{at, kind: "waiting", detail, jurisdiction, asks}`,
+  at most one. Only preparing writes it. A reading that did not see the whole form
+  keeps what it did not reach. `lib/questions.mjs` describes `asks`. No answer is copied there.
 
 ## Profile values
 
@@ -63,7 +67,7 @@ Keys are unique. A blank value means not set.
 | `historyCoverage` | `{confirmed, confirmedNoPriorHistory, sources, from, to, gaps, undated}`; `undated` names the sources whose time range is not known |
 | `offer/<listId>` | `{at, jobs: [[jobId, roleDigest]]}`: the queue last shown for "apply to all" |
 | `batch/<batchId>` | `{listId, mode: "away"\|"here", approvedAt, scope: {jobs: [[jobId, roleDigest]]}, count, ready, cancelledAt?}` |
-| `run/<runId>` | `{startedAt, blockedSites, blockedAt?, retried?, visited?, lastSite?, lastAt?, continues?}`; `continues` is the run before a short stop |
+| `run/<runId>` | `{startedAt, blockedSites, blockedAt?, retried?, visited?, marks?, lastSite?, lastAt?, continues?}`; `continues` is the run before a short stop, `marks` how the questions of a job stood when it was handed out |
 
 `count` is the number of approved jobs. Each has one initial Applications row
 with that `batchId`; retries do not count. Set `ready` only after reading those
@@ -102,7 +106,13 @@ applicationId?}`: the meaning of the question, a country code or `"any"`,
 `"any"` or a list of employerKeys, and `"reusable"` or `"application"`. A blank
 `value` means waiting. Store an explicit choice to leave blank or decline as
 `(leave blank)` or `(decline to answer)`. `matchAnswer` requires the same
-meaning, choices, country, recipient and reuse.
+meaning, choices, country, recipient and reuse. `demographics.<topic>` answers
+are saved for `"any"` country and recipient, and `matchDemographic` also accepts
+a fixed list of equivalent options. Whether one of these questions is open is
+worked out for each parked job and never saved: ask `questions.mjs`, not
+whether `value` is blank. `demographics.<topic>/asked` is a question asked
+because saved answers disagree. One with `reuse` `application` was asked because
+its form takes no blank.
 
 Find saves a yes or no to an eligibility question with `field`
 `eligibility/<whole normalized question>` and `source` `person`. The scope is

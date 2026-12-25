@@ -73,9 +73,24 @@ test('shows disjoint counts, grouped needs and next actions without writing or r
 test('“show what needs me” lists each job with its blocker and next step', async () => {
   const { data } = await input();
   const { text } = statusScreen({ ...data, view: 'needs' });
-  assert.match(text, /\| Job \| What is needed \|\n\| --- \| --- \|\n\| Employer C · Example Role \| Question · Answer the start date \|\n\| Employer D · Example Role \| Sign in · Open the employer portal \|/);
+  assert.match(text, /\| Job \| What is needed \|\n\| --- \| --- \|\n\| Employer C · Example Role \| Question: [^|]+ \|\n\| Employer D · Example Role \| Sign in · Open the employer portal \|/);
   assert.doesNotMatch(text, /Confirmed/);
   assertLayout(text);
+});
+
+test('a question stays named beside another blocker, and an answered one is not shown as open', async () => {
+  const beside = (value, blockers = ['question', 'siteBlock']) => (r) => {
+    Object.assign(row(r, 'C'), { blockers, nextAction: 'Try later' });
+    Object.assign(r.Answers.find((a) => a.answerId === ids.answerStart), { value, source: value && 'person', answeredAt: value ? NOW : null });
+  };
+  const line = async (change) => (await screen(change, {}, { view: 'needs' })).text.split('\n').find((one) => one.startsWith('| Employer C'));
+  const question = records().Answers.find((a) => a.answerId === ids.answerStart).question;
+  assert.equal(await line(beside('')), `| Employer C · Example Role | Question: ${question}, Site blocked · Try later |`);
+  assert.equal(await line(beside('Monday')), '| Employer C · Example Role | Answered, ready to continue, Site blocked · Try later |');
+  // Its answer was withdrawn after something else had stopped it.
+  assert.equal(await line(beside('', ['siteBlock'])), `| Employer C · Example Role | Question: ${question}, Site blocked · Try later |`);
+  assert.equal(await line(beside('', ['question'])), `| Employer C · Example Role | Question: ${question} |`);
+  assert.equal(await line(beside('Monday', ['question'])), '| Employer C · Example Role | Answered, ready to continue |');
 });
 
 test('a prepared form that waits for its CAPTCHA is listed as theirs, and stays counted as prepared', async () => {
@@ -90,6 +105,14 @@ test('a prepared form that waits for its CAPTCHA is listed as theirs, and stays 
   assert.doesNotMatch(text, /Nothing needs you/);
   assert.match(text, /finish the rest/);
   assertLayout(text);
+
+  // It is no longer asked anything, so a question it once had is not hidden with it.
+  const taken = (r) => {
+    const answer = r.Answers.find((a) => a.answerId === row(r, 'H').answerIds[0]);
+    Object.assign(answer, { value: '', source: '', answeredAt: null });
+  };
+  const others = async (more) => Number(/Other unanswered questions · (\d+)/.exec((await screen(waiting(more))).text)?.[1] ?? 0);
+  assert.equal(await others(taken), await others() + 1);
 
   const summary = (await screen(waiting())).text;
   assert.match(summary, /◇ Prepared · 1/);
@@ -236,4 +259,30 @@ test('a cancelled batch leaves its unattempted jobs skipped, with attempts still
   assert.doesNotMatch(text, /Queued|Prepared|Needs you ·|apply to all|finish the rest/);
   assert.match(text, /- – Skipped · 5/);
   assert.match(text, /- \? Uncertain · 1/);
+});
+
+test('a question that another answer settles is not counted as open', async () => {
+  const gender = (n, question, choices, value) => ({
+    answerId: ids.make(n), question, choices, value, source: value ? 'person' : '', ownWording: false, answeredAt: value ? NOW : null,
+    scope: { field: 'demographics.gender', jurisdiction: 'any', recipient: 'any', reuse: 'reusable' },
+  });
+  const given = gender(890, 'Gender', ['Male', 'Female'], 'Male');
+  const open = gender(891, 'What is your gender?', ['Man', 'Woman'], '');
+  const unclear = gender(892, 'Gender', ['Man', 'Woman', 'Transgender man'], '');
+  const shown = async (answers, linked) => (await screen((r) => {
+    r.Answers.push(...answers);
+    if (linked) row(r, 'C').answerIds = [linked.answerId];
+  })).text;
+
+  // On a job that waits on it.
+  assert.match(await shown([open], open), /\| Question: What is your gender\? · Employer C \| 1 \|/);
+  const ready = await shown([given, open], open);
+  assert.match(ready, /\| Answered, ready to continue · Employer C \| 1 \|/);
+  assert.doesNotMatch(ready, /What is your gender/);
+  assert.match(await shown([given, open, unclear], unclear), /\| Question: Gender · Employer C \| 1 \|/);
+
+  // On no job.
+  assert.match(await shown([open]), /^- Other unanswered questions · 1$/m);
+  assert.doesNotMatch(await shown([given, open]), /Other unanswered/);
+  assert.match(await shown([given, open, unclear]), /^- Other unanswered questions · 1$/m);
 });

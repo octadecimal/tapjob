@@ -11,6 +11,7 @@ import { loadStore } from '../../shared/lib/store.mjs';
 import { BLOCKER_NAMES, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, currentAttempt, displayState } from '../../shared/lib/states.mjs';
 import { historyCovered } from '../../shared/lib/history.mjs';
 import { checkWriter, checkAccount, checkSheet, checkSheetFile, describeLock } from '../../shared/lib/writer.mjs';
+import { isOpen, judge, needed } from '../../shared/lib/questions.mjs';
 import { renderScreen, external } from '../../shared/lib/render.mjs';
 
 const plural = (n, one, many = `${one}s`) => (n === 1 ? one : many);
@@ -65,15 +66,9 @@ function needsGroups(store, needing) {
     groups.get(name).add(entry);
   };
   for (const entry of needing) {
-    const blockers = entry.row.blockers;
-    for (const blocker of blockers) {
-      const waiting = blocker === 'question'
-        ? entry.row.answerIds.map((id) => store.answers.find((a) => a.answerId === id)).filter((a) => a.value === '')
-        : [];
-      for (const answer of waiting) add(`Question: ${external(answer.question, 80)}`, entry);
-      if (!waiting.length) add(blocker === 'question' ? 'Answered, ready to continue' : BLOCKER_NAMES[blocker], entry);
-    }
-    if (!blockers.length) add('Check the last attempt', entry);
+    const needs = needed(store, entry.row, READY);
+    for (const one of needs) add(BLOCKER_NAMES[one] ?? one, entry);
+    if (!needs.length) add('Check the last attempt', entry);
   }
   return [...groups].sort(([a], [b]) => Number(b.startsWith('Question:')) - Number(a.startsWith('Question:')))
     .map(([name, set]) => {
@@ -83,7 +78,14 @@ function needsGroups(store, needing) {
     });
 }
 
-const needDetail = ({ row }) => [row.blockers.map((b) => BLOCKER_NAMES[b]).join(', ') || 'Check the last attempt', external(row.nextAction)].filter(Boolean).join(' · ');
+const READY = 'Answered, ready to continue';
+// What the summary counts for this job. The next step is that of the last blocker,
+// so a question says its own.
+function needDetail(store, { row }) {
+  const names = needed(store, row, READY).map((one) => BLOCKER_NAMES[one] ?? one);
+  const next = names.length && row.blockers.join() === 'question' ? '' : external(row.nextAction);
+  return [names.join(', ') || 'Check the last attempt', next].filter(Boolean).join(' · ');
+}
 
 function screen(store, input, now) {
   const { profile } = store;
@@ -115,8 +117,8 @@ function screen(store, input, now) {
   }
   if (!store.jobs.length) items.push('No jobs saved yet');
   else if (!covered) items.push('Earlier applications not confirmed · new job counts are provisional');
-  const linked = new Set(needing.flatMap((e) => e.row.answerIds));
-  const unlinked = store.answers.filter((a) => a.value === '' && !linked.has(a.answerId)).length;
+  const linked = new Set(needing.filter((e) => e.row.state === 'parked').flatMap((e) => [...e.row.answerIds, ...judge(store, e.row).open.map((one) => one.answer.answerId)]));
+  const unlinked = store.answers.filter((a) => !linked.has(a.answerId) && isOpen(store.answers, a)).length;
   if (unlinked) items.push(`Other unanswered questions · ${unlinked}`);
   if (needsView && !needing.length && !unsure.length && !twice.length) items.push('Nothing needs you right now');
 
@@ -126,7 +128,7 @@ function screen(store, input, now) {
       rows: twice.filter((e) => e.label !== 'Uncertain').map((e) => [jobName(e), e.label]),
     },
     needsView
-      ? { headers: ['Job', 'What is needed'], rows: needing.map((e) => [jobName(e), needDetail(e)]) }
+      ? { headers: ['Job', 'What is needed'], rows: needing.map((e) => [jobName(e), needDetail(store, e)]) }
       : { headers: ['What needs you', 'Jobs waiting'], rows: needsGroups(store, needing) },
     {
       headers: ['Uncertain', 'What is known'],

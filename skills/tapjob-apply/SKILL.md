@@ -105,13 +105,20 @@ needs them, ask there too whether they are at the computer now. When they reply,
 start a run and settle with `tapjob-track`, whose `screen` belongs in your next
 message to them. Then `answer` with the `answerId` and their own words, and save.
 One answer serves every linked job; their other blockers remain.
+Offer what is in `also` beside the choices. Of several
+questions on one demographic topic, ask the one with the most choices first, and
+skip those that `settled` then lists. With `differs`, show those saved answers. If
+one is wrong, change that one: `answer` with its `answerId` and `"replace": true`.
+Pass on a `note`. Its answer is for that application only: add `"reuse": true` if
+they want it on every form. That replaces their choices to leave this topic blank,
+listed in `retired`: tell them. `Decide:` in the screen is for them to do, not a question.
 
 Then call `next` with `"mode": "here"` and handle one site at a time. It also
 takes:
 
 - `applicationId` for the job they just helped with, or `answerId` for the
   question they just answered: that comes first. `notDue` names a job that cannot
-  be handed out now.
+  be handed out now, such as one with an open question.
 - `continues`, after a short stop: the `runId` before it, so jobs already tried in
   this sitting do not come back.
 

@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { resolveDemographic } from '../skills/shared/lib/demographics.mjs';
 import { ids, jobRecord, applicationRecord, NOW } from '../skills/shared/fixtures/records.mjs';
 import { createWorld, startRun, stopRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
@@ -241,6 +242,65 @@ test('one answer is saved once and every linked job is looked at again, other bl
   }
   assert.deepEqual(seen.sort(), [ids.job.A, ids.job.B, ids.job.C]);
   assert.equal((await call('next', { mode: 'here' })).done, true);
+}));
+
+test('one demographic answer releases every job it clearly settles, also in other words', () => inWorld(open((r) => {
+  const row = (n, asks, choices) => ({ ...question('demographics.gender'), answerId: ids.make(n), question: asks, choices });
+  r.Answers = [row(890, 'Gender', ['Male', 'Female']), row(891, 'What is your gender?', ['Man', 'Woman', 'Non-binary']), row(892, 'Gender', ['Man', 'Woman', 'Transgender man'])];
+}), async (world, call) => {
+  await approved(call);
+  const [plain, wider, unclear] = [890, 891, 892].map(ids.make);
+  for (const [letter, answerIds] of [['A', [plain]], ['B', [wider]], ['C', [plain, unclear]]]) {
+    await call('park', { applicationIds: [(await rowFor(world, letter)).applicationId], blocker: 'question', nextAction: 'Answer', answerIds });
+  }
+  const saved = await call('answer', { answerId: plain, value: 'Male' });
+  assert.deepEqual(saved.jobs.map((j) => [j.jobId, j.stillWaiting]).sort(), [[ids.job.A, []], [ids.job.B, []], [ids.job.C, [unclear]]].sort());
+  assert.deepEqual(saved.settled, [wider]);
+  // The others are never copied: they are worked out from the one answer.
+  const values = async () => (await world.store()).answers.map((a) => a.value);
+  assert.deepEqual(await values(), ['Male', '', '']);
+  const open = async () => (await call('report', {})).questions.map((q) => q.answerId);
+  assert.deepEqual(await open(), [unclear]);
+  const seen = [];
+  for (let i = 0; i < 2; i += 1) {
+    const due = await call('next', { mode: 'here' });
+    seen.push(due.job.jobId);
+  }
+  assert.deepEqual(seen.sort(), [ids.job.A, ids.job.B]);
+  // So a changed answer is the only one there is, however its save ends.
+  const { updates } = await world.step('answer', { answerId: plain, value: 'Female', replace: true });
+  assert.equal(new Set(updates.filter((one) => one.tab === 'Answers').map((one) => one.row)).size, 1);
+  await call('answer', { answerId: plain, value: 'Female', replace: true });
+  assert.deepEqual(await values(), ['Female', '', '']);
+  const blank = await call('answer', { answerId: plain, value: '(leave blank)', replace: true });
+  assert.deepEqual([blank.settled, await open()], [[unclear], []], 'the other one was settled before');
+  // Answers that disagree are a new question, which preparing the job asks.
+  await call('answer', { answerId: plain, value: 'Male', replace: true });
+  await call('answer', { answerId: unclear, value: 'Woman' });
+  assert.deepEqual(await open(), []);
+  assert.match((await call('report', {})).screen, /Ready to try again · .*Employer B/);
+}));
+
+let disputed;
+test('correcting one of two answers that disagree releases the jobs that waited on both', () => inWorld(open((r) => {
+  const row = (n, asks, choices, value, field = 'demographics.gender') => ({ ...question(field), answerId: ids.make(n), question: asks, choices, value, answeredAt: value ? NOW : null });
+  const given = [row(890, 'Gender', ['Male', 'Female'], 'Male'), row(891, 'Gender in your passport', ['Male', 'Female'], 'Female')];
+  const need = { field: 'demographics.gender', question: 'Gender', choices: ['Man', 'Woman'], jurisdiction: 'US', employerKey: '', applicationId: '' };
+  disputed = resolveDemographic(given, need).answerId;
+  r.Answers = [...given, { ...row(892, 'Gender', ['Man', 'Woman'], '', 'demographics.gender/asked'), answerId: disputed }, row(893, 'Gender', ['Male', 'MALE'], '')];
+}), async (world, call) => {
+  await approved(call);
+  const [main, passport, spelled] = [890, 891, 893].map(ids.make);
+  const asked = disputed;
+  await call('park', { applicationIds: [(await rowFor(world, 'A')).applicationId], blocker: 'question', nextAction: 'Answer', answerIds: [main, passport, asked] });
+  const { questions } = await call('report', {});
+  assert.deepEqual(questions.map((q) => [q.answerId, q.differs.map((one) => one.value)]), [[asked, ['Male', 'Female']]]);
+  const fixed = await call('answer', { answerId: passport, value: 'male', replace: true });
+  assert.deepEqual([fixed.jobs.map((j) => [j.jobId, j.stillWaiting]), fixed.settled.includes(asked)], [[[ids.job.A, []]], true]);
+  assert.deepEqual((await world.store()).answers.map((a) => a.value), ['Male', 'Male', '', '']);
+  assert.deepEqual((await call('report', {})).questions, []);
+  assert.equal((await call('answer', { answerId: spelled, value: 'male' })).ok, false, 'two choices differ only in capitals');
+  assert.equal((await call('answer', { answerId: spelled, value: 'MALE' })).ok, true);
 }));
 
 test('Away never goes back to a parked job in the same run', () => inWorld(open(), async (world, call) => {

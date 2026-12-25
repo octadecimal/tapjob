@@ -2,12 +2,16 @@
 // sends or clicks: the only actions are set, clear, check, uncheck and upload.
 // See prepare.md.
 import { checkPermission, matchAnswer, LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
-import { digestOf, sha256 } from '../../shared/lib/digest.mjs';
+import { aboutOf, boxesOf, CONSENT, isApplicants, lacksAbout, oneAbout, setsOf } from '../../shared/lib/about.mjs';
+import { ABOUT_OTHERS, declines, questionFor, resolveDemographic, UNNAMED } from '../../shared/lib/demographics.mjs';
+import { digestOf, questionId, sha256 } from '../../shared/lib/digest.mjs';
 import { canonicalUrl, historyCovered } from '../../shared/lib/history.mjs';
 import { HANDOFF_WAITS } from '../../shared/lib/states.mjs';
 import { validateManifest, mayTakeResume, takesResume, withoutResume, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
+import { earlier, openQuestions, withWaiting } from '../../shared/lib/questions.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
 import { checkAccount } from '../../shared/lib/writer.mjs';
+import { aboutOthers } from './parts.mjs';
 
 const MAX_ROUNDS = 3;
 export const OPEN_STATES = ['queued', 'prepared', 'parked'];
@@ -18,13 +22,29 @@ const FROM_RESUME = ['fullName', 'firstName', 'lastName', 'phone', 'location', '
 const FACT_SOURCES = { resume: FROM_RESUME, profile: [...FROM_RESUME, 'preferredName', 'phoneCountry'] };
 // Answers names follow what tapjob-setup writes.
 const ELIGIBILITY = /^(workAuthorization|sponsorshipRequired|citizenship)$/;
-const BY_COUNTRY = /^(workAuthorization|sponsorshipRequired|citizenship|demographics|retentionConsent)/;
-const PERSONAL = /^(fullName|firstName|lastName|preferredName|phone|phoneCountry|location|startDate|willingToRelocate|\w+Link)$/;
+const BY_COUNTRY = /^(workAuthorization|sponsorshipRequired|citizenship|retentionConsent)/;
+// One answer serves every employer in every country.
+const DEMOGRAPHIC = /^demographics(\.|$)/;
+const PERSONAL = /^(fullName|firstName|lastName|preferredName|phone|phoneCountry|location|(permanent|previous)Location(\/.+)?|startDate|willingToRelocate|\w+Link)$/;
 // Setup saves these without choices, in the person's own words.
 const FROM_SETUP = /^(workAuthorization|sponsorshipRequired|citizenship|startDate|willingToRelocate|salaryExpectation\/)/;
 // Links given at setup live in Profile and go only where their placements say.
 const PROFILE_LINKS = { portfolioLink: 'portfolio', referenceLink: 'reference' };
 const PLACEMENT = { portfolioLink: /portfolio/i, referenceLink: /reference/i, letter: /cover|letter/i, email: /e-?mail/i };
+// Where the person lives now is not where a form calls home for good, nor where they
+// lived before, so those are questions of their own, asked once for all forms.
+const PERMANENT = /\bpermanent\b/i;
+const OTHER_HOME = [[PERMANENT, 'permanentLocation'], [/\b(previous|former|prior)\b/i, 'previousLocation']];
+const ADDRESS_PART = /^(address|street|city|town|state|province|region|county|zip|postal|post ?code|country|apartment|apt|unit|suite)\b/i;
+const permanent = (f, label) => {
+  if (f.meaning !== 'location' && !(ADDRESS_PART.test(label) && (!f.meaning || f.meaning.startsWith('question.')))) return null;
+  const heading = (f.section ?? '').split(' · ').at(-1);
+  const home = (said) => OTHER_HOME.find(([words]) => words.test(said))?.[1];
+  // Of an employer or a school, it is no home at all. "State any prior experience" is
+  // no address.
+  if (home(label) && (f.meaning === 'location' || PERMANENT.test(label) || /address|residence/i.test(label))) return { meaning: /\b(employer|company|work|job|school|college|university)\b/i.test(label) ? `question.${slug(label)}` : home(label), asks: label };
+  return home(heading) && /address|residence|location|home/i.test(heading) && !/\bcurrent\b/i.test(label) ? { meaning: `${home(heading)}/${slug(label)}`, asks: inFull(heading, label) } : null;
+};
 const NEGATED = /\b(no|not|never|except|without|don.?t)\b/i;
 const CONSENTS = ['standardConsent', 'terms', 'payment', 'newObligation', 'otherConsent'];
 // Words that make a box more than a standard declaration, whatever it was called.
@@ -40,11 +60,6 @@ const MIME = { pdf: 'application/pdf', doc: 'application/msword', docx: 'applica
 const norm = (s) => String(s ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
 const oneLine = (s, limit = 300) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
 const slug = (s) => norm(s).replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60) || 'unnamed';
-
-function newId(seed) {
-  const h = digestOf(seed);
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
-}
 
 const accepts = (accept, path) => {
   if (!accept) return true;
@@ -70,11 +85,27 @@ function context(input, row, job) {
   const blockers = new Set(row.blockers.filter((b) => b === 'siteBlock' || b === 'mailLimit'));
   const state = {
     input, row, job, blockers, reasons: [], report: [], actions: [], used: new Set(), blocking: new Set(),
-    created: [], answers: [...input.store.answers], references: [], permissions: new Map(),
+    created: [], answers: [...input.store.answers], references: [], permissions: new Map(), demographics: [], asks: [], read: new Set(), others: new Map(),
+  };
+  // The field that is looked at now, by whom and what it asks, never by the answer.
+  state.reads = (f, asks, options) => {
+    state.of = digestOf([[f.pageTitle ?? []].flat(), f.section, state.others.get(f), f.meaning, asks, options].map((one) => [one ?? ''].flat().map(norm))).slice(0, 16);
+    state.read.add(state.of);
+  };
+  state.note = (ask) => state.asks.push({ ...ask, ...(state.of && { of: state.of }) });
+  // What is missing, so that the job is looked at again once it is not.
+  state.wait = (ask) => {
+    state.note(ask);
+    for (const id of ask.answerIds ?? [ask.answerId]) if (id) state.blocking.add(id);
   };
   state.block = (blocker, reason) => {
     blockers.add(blocker);
     if (!state.reasons.includes(reason)) state.reasons.push(reason);
+  };
+  // No question to answer: the person must act in another way.
+  state.decide = (ask, say) => {
+    state.wait({ ...ask, say });
+    state.block('question', say);
   };
   state.permission = (kind) => {
     const found = checkPermission(input.store.profile, kind, { now: input.now, jurisdiction: input.jurisdiction, recipient: job.employerKey });
@@ -109,20 +140,20 @@ function profileLinks(state, meaning, place) {
 }
 
 // A new Answers row. The same gap gives the same ID, so jobs share it.
-function save(state, { meaning, question, choices, value, source, ownWording }) {
+function save(state, { meaning, question, choices, value, source, ownWording, as }) {
   const { jurisdiction, now } = state.input;
   const byCountry = BY_COUNTRY.test(meaning);
   // A one-off pay answer stays with this application: its question shows this
   // posting's range, and only an answer the person approved for reuse travels.
   const specific = !byCountry && !PERSONAL.test(meaning);
-  const scope = {
+  const scope = as?.scope ?? {
     field: meaning,
     jurisdiction: byCountry ? jurisdiction : 'any',
     recipient: specific || meaning === 'retentionConsent' ? [state.job.employerKey] : 'any',
     reuse: specific || meaning === 'retentionConsent' ? 'application' : 'reusable',
   };
   if (scope.reuse === 'application') scope.applicationId = state.row.applicationId;
-  const answerId = newId({ scope, choices: choices.map(norm).sort() });
+  const answerId = as?.answerId ?? questionId({ scope, choices: choices.map(norm).sort() });
   const existing = state.answers.find((a) => a.answerId === answerId);
   if (existing) return existing;
   const answer = { answerId, question: oneLine(question) || meaning, choices, scope, value, source, ownWording, answeredAt: value === '' ? null : now };
@@ -133,11 +164,11 @@ function save(state, { meaning, question, choices, value, source, ownWording }) 
 
 function ask(state, meaning, question, choices, note = '') {
   if (BY_COUNTRY.test(meaning) && !state.input.jurisdiction) {
-    state.block('question', `Confirm which country this job is in: ${oneLine(question, 120)}`);
+    state.decide({ still: 'decide' }, `Confirm which country this job is in: ${oneLine(question, 120)}`);
     return;
   }
   const answer = save(state, { meaning, question: note ? `${question} (${note})` : question, choices, value: '', source: '', ownWording: false });
-  state.blocking.add(answer.answerId);
+  state.wait({ answerId: answer.answerId });
   state.block('question', `Answer: ${oneLine(question, 120)}${note ? ` (${note})` : ''}`);
 }
 
@@ -164,17 +195,12 @@ function supported(state, meaning, question, choices, draft, place = meaning) {
   const found = lookup(state, meaning, choices);
   if (found.status === 'answered') return found.answer;
   if (found.status === 'ambiguous') {
-    state.block('question', `Saved answers disagree: ${oneLine(question, 120)}`);
+    state.decide({ answerIds: found.answers.map((a) => a.answerId), still: 'disagree' }, `Saved answers disagree, so say which is right: ${oneLine(question, 120)}`);
     return { conflict: true };
-  }
-  // A standing demographic choice may blank or decline, never supply a value.
-  if (meaning.startsWith('demographics.')) {
-    const standing = lookup(state, 'demographics', []);
-    if (standing.status === 'answered' && [LEAVE_BLANK, DECLINE].includes(standing.answer.value)) return standing.answer;
   }
   const links = profileLinks(state, meaning, place);
   if (links.length > 1) {
-    state.block('question', `Saved links disagree: ${oneLine(question, 120)}`);
+    state.decide({ still: 'decide' }, `Saved links disagree, so say which to use: ${oneLine(question, 120)}`);
     return { conflict: true };
   }
   if (links.length) return { value: links[0], scope: { field: meaning } };
@@ -193,11 +219,136 @@ function postedPay(job) {
   return oneLine(`posted ${range.join(' to ')} ${job.currency} ${job.period ? `per ${job.period}` : ''}${job.basis ? `, ${job.basis}` : ''}`);
 }
 
+// The text for a choice to leave a field blank or to decline, given the form's
+// options that decline: null when the person must decide.
+function without(state, f, label, answer, declining) {
+  const choice = answer.value;
+  if (choice === DECLINE && declining.length === 1) return declining[0];
+  if (!f.required) return '';
+  state.decide({ answerId: answer.answerId, still: 'blank' }, choice === DECLINE
+    ? `You chose to decline, but the form offers no clear way. Change that answer or finish by hand: ${oneLine(label, 120)}`
+    : `You chose to leave this blank, but it is required. Change that answer or finish by hand: ${oneLine(label, 120)}`);
+  return null;
+}
+
+// A demographic question: the saved answer to it, also in other words when they
+// clearly mean the same, then the standing choice to blank or decline, which
+// never supplies a value. Without either the person is asked, also when the form
+// does not require it. `f` is the field, or { required, boxes?, mustTick? } for boxes.
+// Returns the option or text, '' for nothing, or null to ask.
+function demographic(state, f, label, meaning, choices) {
+  const asked = { field: meaning, question: label, choices, required: f.required === true, ...(f.boxes && { boxes: true }) };
+  const all = { ...need(state, meaning, choices), ...asked };
+  const found = resolveDemographic(state.answers, all);
+  const { status, answer, value } = found;
+  // The form as asked, less what the Answers row says in the same words.
+  const form = (row, more) => ({
+    answerId: row.answerId, field: meaning, required: asked.required, ...(f.boxes && { boxes: true }),
+    ...(row.question !== label && { question: label }), ...(JSON.stringify(row.choices) !== JSON.stringify(choices) && { choices }), ...more,
+  });
+  if (status === 'refused') state.block('capability', `${found.reason}: ${oneLine(label, 120)}. Give it another meaning`);
+  else if (status !== 'answered') {
+    const row = save(state, { meaning, question: label, choices, value: '', source: '', ownWording: false, as: questionFor(all, found) });
+    state.wait(form(row));
+    if (status === 'disputed') for (const { answerId } of found.answers) state.blocking.add(answerId);
+    state.block('question', status === 'disputed' ? `Saved answers disagree: ${oneLine(label, 120)}`
+      : `Answer: ${oneLine(label, 120)}${status === 'insists' ? '. You chose to leave this blank or decline, which this form does not allow' : ''}`);
+  } else if (f.mustTick && value !== 'Yes') {
+    state.decide(form(answer, { still: 'unticked' }), `Your saved answer does not tick this required box, so decide it on the form or skip this job: ${oneLine(label, 120)}`);
+  } else state.note(form(answer, { met: true }));
+  if (status !== 'answered') return null;
+  // What was decided is worked out again before the form is sent.
+  state.demographics.push({ ...asked, digest: sha256(value) });
+  if (value) state.used.add(answer.answerId);
+  if (value || found.unfit) {
+    const why = found.unfit ? ', because your saved answer does not clearly fit its options'
+      : norm(value) !== norm(answer.value) ? ` for your saved answer "${oneLine(answer.value, 120)}"` : '';
+    const twice = choices.filter((one) => one === value).length < 2 ? ''
+      : `, which the form lists more than once${f.mixed?.includes(value) ? ', with different values behind the same name: the first is taken' : ''}`;
+    state.report.push(`${oneLine(label, 120)}: ${value ? `chose "${oneLine(value, 120)}"` : 'left blank'}${twice}${why}`);
+  }
+  return value;
+}
+
+// A whole question in the length that is saved. One that is cut keeps its end and a
+// mark of all of it, so it is never taken for another that begins the same.
+const inFull = (...parts) => {
+  const said = parts.map((part) => String(part ?? '').replace(/\s+/g, ' ').trim()).filter(Boolean).join(': ');
+  return said.length > 300 ? `${said.slice(0, 190)} \u2026 ${said.slice(-95)} #${digestOf(said).slice(0, 8)}` : said;
+};
+const unnamed = (title) => `${oneLine(title, 200)} (${UNNAMED})`;
+// The question a demographic field asks, which for radio buttons is all the text
+// they stand under. One the form does not give, such as a name in the page's code,
+// can only be answered for this application.
+const questionOf = (f, label) => inFull((f.type === 'radio' && f.question) || (f.unlabelled === true ? unnamed(label) : f.label || label));
+
+// About somebody else, any field is a question of its own, with the name of that
+// part. Its answer is for this application alone, and no answer about the applicant,
+// nor their choice to decline, is ever used for it.
+const ofOthers = (asks) => `${ABOUT_OTHERS}${slug(asks)}-${digestOf(asks).slice(0, 8)}`;
+
+// One that would be a demographic question about the applicant. It is only asked
+// when the form insists. Returns as `demographic` does.
+function aboutOther(state, f, asks, choices) {
+  const meaning = ofOthers(asks);
+  const found = matchAnswer(state.answers, need(state, meaning, choices));
+  if (found.status !== 'answered' && f.required !== true) {
+    state.report.push(`Left blank, as it is not clearly about the applicant: ${oneLine(asks, 120)}`);
+    return '';
+  }
+  if (found.status !== 'answered') {
+    const row = found.status === 'waiting' ? found.answer : save(state, { meaning, question: asks, choices, value: '', source: '', ownWording: false });
+    state.wait({ answerId: row.answerId });
+    state.block('question', `Answer: ${oneLine(asks, 120)}`);
+    return null;
+  }
+  const { answer } = found;
+  const value = [LEAVE_BLANK, DECLINE].includes(answer.value) ? without(state, f, asks, answer, choices.filter(declines)) : choices.find((one) => norm(one) === norm(answer.value)) ?? answer.value;
+  if (value === null) return null;
+  if (f.mustTick && value !== 'Yes') {
+    state.decide({ answerId: answer.answerId, still: 'unticked' }, `Your saved answer does not tick this required box, so decide it on the form or skip this job: ${oneLine(asks, 120)}`);
+    return null;
+  }
+  state.used.add(answer.answerId);
+  return value;
+}
+
+// Tick boxes with one demographic topic under one question are that question,
+// with their labels as its options: a map from each box to whether it is ticked,
+// or null to ask. Next to one the person ticked, the others stay empty.
+function tickGroups(state, fields) {
+  const ticks = new Map();
+  for (const group of boxesOf(fields)) {
+    const [{ meaning, question }] = group;
+    const labels = group.map((f) => oneLine(f.label) || f.key);
+    state.reads(group[0], [question], labels);
+    if (group.some((f) => f.byPerson === true && f.checked)) {
+      for (const f of group) if (!f.checked || f.byPerson !== true) ticks.set(f, false);
+      continue;
+    }
+    if (new Set(labels.map(norm)).size < labels.length) {
+      state.block('capability', `Choose this yourself, two boxes have one name: ${oneLine(question || labels.join(', '), 120)}`);
+      for (const f of group) ticks.set(f, null);
+      continue;
+    }
+    const title = meaning.replace(/^demographics\.?/, '').replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').toLowerCase();
+    const asks = oneLine(question) ? question : unnamed(`${title.slice(0, 1).toUpperCase()}${title.slice(1)}`);
+    const form = { required: group.some((f) => f.required), boxes: true };
+    // `whose` marks all of them or none.
+    const doubts = [...new Set(group.map((f) => state.others.get(f)))];
+    const under = doubts.length > 1 ? unclear(group[0]) : doubts[0];
+    const value = under === undefined ? demographic(state, form, inFull(asks), meaning, labels) : aboutOther(state, form, inFull(under, asks), labels);
+    group.forEach((f, i) => ticks.set(f, value === null ? null : value === labels[i]));
+  }
+  return ticks;
+}
+
 // The value a field should hold: a string, or null to leave the field alone.
 function desired(state, f, label) {
   const choices = f.options ?? [];
   let meaning = f.meaning || `question.${slug(label)}`;
   if (meaning === 'email') return state.input.store.profile.mailbox;
+  if (DEMOGRAPHIC.test(meaning)) return f.under === undefined ? demographic(state, f, questionOf(f, label), meaning, choices) : aboutOther(state, f, inFull(f.under, questionOf(f, label)), choices);
   let note = '';
   if (meaning === 'salaryExpectation') {
     if (!f.required) return '';
@@ -210,38 +361,26 @@ function desired(state, f, label) {
     ask(state, meaning, label, choices, note);
     return null;
   };
-  const answer = supported(state, meaning, label, choices, state.input.drafts?.[f.key]);
+  const answer = supported(state, meaning, label, choices, f.under !== undefined ? undefined : state.input.drafts?.[f.key]);
   if (answer?.conflict) return null;
   if (!answer) {
     const found = lookup(state, meaning, choices);
     // A blank reusable pay row is not linked: answering it would fill other employers' forms.
     const shared = meaning.startsWith('salaryExpectation/') && found.answer?.scope.reuse === 'reusable';
     if (found.status === 'waiting' && f.required && !shared) {
-      state.blocking.add(found.answer.answerId);
+      state.wait({ answerId: found.answer.answerId });
       state.block('question', `Answer: ${oneLine(label, 120)}${note ? ` (${note})` : ''}`);
       return null;
     }
     return unanswered();
   }
-  let value = answer.value;
-  if (value === LEAVE_BLANK) {
-    if (f.required) {
-      state.block('question', `You chose to leave this blank, but it is required: ${oneLine(label, 120)}`);
-      return null;
-    }
-    value = '';
-  } else if (value === DECLINE) {
-    const options = choices.filter((c) => DECLINE_OPTION.test(c));
-    if (options.length !== 1) {
-      if (!f.required) return '';
-      state.block('question', `You chose to decline, but the form offers no clear way: ${oneLine(label, 120)}`);
-      return null;
-    }
-    [value] = options;
-  } else if (choices.length) {
+  let { value } = answer;
+  if (value === LEAVE_BLANK || value === DECLINE) value = without(state, f, label, answer, choices.filter((c) => DECLINE_OPTION.test(c)));
+  else if (choices.length) {
     value = choices.find((c) => norm(c) === norm(value)) ?? null;
     if (value === null) return unanswered();
   }
+  if (value === null) return null;
   if (value !== '') {
     if (answer.answerId) state.used.add(answer.answerId);
     if (LINKS.includes(answer.scope.field)) state.references.push(`${value} in ${label}`);
@@ -278,15 +417,28 @@ function textField(state, f, label, value) {
   return value;
 }
 
-function checkbox(state, f, label) {
+function checkbox(state, f, label, tick) {
   // What the person ticked themselves stays.
   if (f.byPerson === true && f.checked) return 'true';
+  if (tick === null) return f.checked ? uncheck(state, f, label) : null;
+  if (tick !== undefined) {
+    if (Boolean(f.checked) !== tick) act(state, f, label, { op: tick ? 'check' : 'uncheck' });
+    return String(tick);
+  }
   const meaning = f.meaning || `question.${slug(label)}`;
   const risky = MORE_THAN_STANDARD.test(label);
   let want = false;
-  if (CONSENTS.includes(meaning) || (meaning === 'retentionConsent' && /\b(fee|payment|arbitrat)/i.test(label))) {
+  if (DEMOGRAPHIC.test(meaning)) {
+    // One box alone is a question of its own, under its heading if it has one. A
+    // single word without a heading is none.
+    const asks = f.question || /^(yes,? )?i\b|\byou\b/i.test(label) ? inFull(f.question, f.label || label) : unnamed(label);
+    const form = { required: f.required, mustTick: f.required };
+    const said = f.under === undefined ? demographic(state, form, inFull(asks), meaning, ['Yes', 'No']) : aboutOther(state, form, inFull(f.under, asks), ['Yes', 'No']);
+    want = said === 'Yes';
+    if (said === null || (f.required && !want)) return f.checked ? uncheck(state, f, label) : null;
+  } else if (CONSENTS.includes(meaning) || (meaning === 'retentionConsent' && (f.under !== undefined || /\b(fee|payment|arbitrat)/i.test(label)))) {
     const blocker = meaning === 'terms' || /terms (of|and)|create an account/i.test(label) ? 'terms' : 'consent';
-    if (meaning === 'standardConsent' && !risky) {
+    if (meaning === 'standardConsent' && !risky && f.under === undefined) {
       if (f.required) {
         if (!state.permission('standardConsent')) {
           state.block('consent', `Standard consent is not permitted here: ${oneLine(label, 120)}`);
@@ -305,8 +457,14 @@ function checkbox(state, f, label) {
     want = said === 'true' || said === 'yes';
     if (want) state.used.add(found.answer.answerId);
     if (f.required && !want) {
-      if (found.status === 'answered') state.block('question', `Your saved answer does not tick this required box: ${oneLine(label, 120)}`);
-      else ask(state, meaning, label, []);
+      if (found.status === 'answered') {
+        state.decide({ answerId: found.answer.answerId, still: 'unticked' }, `Your saved answer does not tick this required box, so decide it on the form or skip this job: ${oneLine(label, 120)}`);
+      } else if (found.status === 'ambiguous') {
+        state.decide({ answerIds: found.answers.map((a) => a.answerId), still: 'disagree' }, `Saved answers disagree, so say which is right: ${oneLine(label, 120)}`);
+      } else if (found.status === 'waiting') {
+        state.wait({ answerId: found.answer.answerId });
+        state.block('question', `Answer: ${oneLine(label, 120)}`);
+      } else ask(state, meaning, label, []);
       return f.checked ? uncheck(state, f, label) : null;
     }
     if (said === 'false' || said === 'no') state.used.add(found.answer.answerId);
@@ -393,7 +551,7 @@ function eligibility(input, row, job, channel, destination) {
   const skeleton = {
     manifestVersion: MANIFEST_VERSION, profileId: store.profile.profileId, batchId: row.batchId, jobId: row.jobId,
     applicationId: row.applicationId, preparedAt: now, account: store.profile.mailbox, jurisdiction, channel, destination,
-    postingUrl: sameUrl ? job.url : posting.url, postingTitle: posting.title, fields: [], answers: [],
+    postingUrl: sameUrl ? job.url : posting.url, postingTitle: posting.title, fields: [], demographics: [], answers: [],
     attachments: [{ kind: 'resume', path: files.resume.path, digest: files.resume.digest }], permissions,
   };
   const applications = store.applications.map((a) => (a === row ? { ...a, state: 'prepared', blockers: [], answerIds: [], channel, destination } : a));
@@ -403,11 +561,25 @@ function eligibility(input, row, job, channel, destination) {
 const result = (status, extra = {}) => ({ status, actions: [], save: { answers: [] }, reasons: [], report: [], ...extra });
 const refused = (reason) => result('refused', { reasons: [reason] });
 
+// Whether a reading saw the whole form. One that a sign-in cut short may still say
+// that every section was checked. A hidden field is there to see, so it hides nothing.
+const sawAll = (form) => form.allSectionsChecked === true && !form.signIn && !form.registration && !form.guardTripped
+  && Array.isArray(form.unreadable) && !form.unreadable.length && form.fields.length > 0;
+
 function parked(state) {
   const { row, input } = state;
   // A challenge alone does not park: submit hands it over after the claim.
   if (input.channel === 'web' && input.form?.captcha) state.block('captcha', 'A CAPTCHA needs you');
-  const answerIds = [...new Set([...row.answerIds, ...state.used, ...state.blocking])];
+  // What an earlier reading noted still counts, as it was, unless this one saw the
+  // whole form. A field that was read again counts as it is now.
+  const before = state.readAll ? { asks: [], jurisdiction: '' } : earlier(row);
+  const { again = [], unread = [] } = Object.groupBy(before.asks, (one) => (state.read.has(one.of) ? 'again' : 'unread'));
+  const asks = [...unread.map((one) => ({ ...one, unseen: true })), ...state.asks];
+  const each = [...new Map(asks.map((one) => [digestOf({ ...one, met: undefined, still: undefined, unseen: undefined, say: undefined, ...(!one.answerId && { say: one.say }) }), one])).values()];
+  // A question that was only linked for a field read again goes with it.
+  const idsOf = (list) => list.flatMap((one) => [one.answerId, ...(one.answerIds ?? [])]);
+  const settled = idsOf(again).filter((id) => !idsOf(asks).includes(id));
+  const answerIds = [...new Set([...(state.readAll ? [] : row.answerIds.filter((id) => !settled.includes(id))), ...state.used, ...state.blocking])];
   // Nothing more is entered once the form sends itself or will not settle.
   const stop = input.form?.guardTripped || input.round > MAX_ROUNDS;
   return result('parked', {
@@ -415,6 +587,7 @@ function parked(state) {
     changes: {
       state: 'parked', blockers: BLOCKERS.filter((b) => state.blockers.has(b)), answerIds,
       nextAction: oneLine(state.reasons.join('. '), 500), updatedAt: input.now,
+      evidence: withWaiting(row.evidence, { at: input.now, jurisdiction: input.jurisdiction || before.jurisdiction, asks: (each.length || state.blockers.has('question')) && each }),
     },
   });
 }
@@ -422,11 +595,11 @@ function parked(state) {
 function finish(state, { channel, destination, fields, attachments, resumeUpload, letter, email }) {
   const { input, row, job } = state;
   const answerIds = [...state.used];
-  const evidence = [...row.evidence, { at: input.now, kind: 'prepared', detail: `${channel} application prepared, nothing sent` }];
+  const evidence = [...withWaiting(row.evidence, {}), { at: input.now, kind: 'prepared', detail: `${channel} application prepared, nothing sent` }];
   const manifest = {
     manifestVersion: MANIFEST_VERSION, profileId: input.store.profile.profileId, batchId: row.batchId, jobId: row.jobId,
     applicationId: row.applicationId, preparedAt: input.now, account: input.store.profile.mailbox, jurisdiction: input.jurisdiction,
-    channel, destination, postingUrl: job.url, postingTitle: input.posting.title, fields,
+    channel, destination, postingUrl: job.url, postingTitle: input.posting.title, fields, demographics: state.demographics,
     answers: answerIds.map((id) => ({ answerId: id, digest: sha256(state.answers.find((a) => a.answerId === id).value) })),
     attachments, resumeUpload, permissions: [...state.permissions].map(([kind, version]) => ({ kind, version })),
   };
@@ -443,6 +616,28 @@ function finish(state, { channel, destination, fields, attachments, resumeUpload
     return parked(state);
   }
   return result('prepared', { changes, manifest, email, report: state.report });
+}
+
+const placeName = (f) => { const place = oneLine(f.section ?? '', 200); return place && ` (${place})`; };
+const unclear = (f) => `Not clear about whom${placeName(f)}`;
+// Whose each field is: somebody else's when the rules doubt it (`doubted`, by
+// aboutOthers) or whoever read the page does. Neither can overrule the other, and a
+// doubt about one control is a doubt about all that are one question with it.
+function whose(state, fields, doubted) {
+  const all = new Map(doubted);
+  const [against, own] = [new Set(), new Set()];
+  for (const set of setsOf(fields)) if (set.some((f) => all.has(f))) for (const f of set) if (!all.has(f)) all.set(f, unclear(f));
+  for (const f of fields.filter((one) => one.visible !== false && one.about !== undefined)) {
+    if (f.about === 'applicant') {
+      if (all.has(f)) against.add(oneLine(f.label, 80) || f.key);
+    } else if (!all.has(f)) {
+      all.set(f, f.about === 'other' ? `Somebody else${placeName(f)}` : unclear(f));
+      if (/^your (own )?\b/i.test(f.label ?? '')) own.add(oneLine(f.label, 80));
+    }
+  }
+  if (against.size) state.report.push(`Read as the applicant's, but the form points at somebody else, so not filled from their answers: ${[...against].join(', ')}`);
+  if (own.size) state.report.push(`Read as somebody else's, but the form speaks to the applicant: ${[...own].join(', ')}`);
+  return all;
 }
 
 function webForm(state, destination) {
@@ -468,6 +663,8 @@ function webForm(state, destination) {
   const letterFields = [];
   let letterText = false;
   let resumeUpload = false;
+  state.others = whose(state, form.fields, aboutOthers(form.fields, [state.job.title, input.posting?.title, state.job.employer]));
+  const ticks = tickGroups(state, form.fields);
   for (const f of form.fields) {
     const label = oneLine(f.label) || f.key;
     if (f.visible === false) {
@@ -498,6 +695,16 @@ function webForm(state, destination) {
       }
       continue;
     }
+    // Another person's résumé, letter or consent is never taken from the applicant.
+    if ((f.type === 'file' || f.meaning === 'coverLetter') && !isApplicants(f)) {
+      if (f.required) state.block('capability', `This is not clearly about the applicant, so fill it in yourself: ${oneLine(label, 80)}`);
+      if (f.type === 'file') clearFiles(state, f, label);
+      else {
+        textField(state, f, label, '');
+        values.push({ name: label, digest: sha256(''), about: aboutOf(f) });
+      }
+      continue;
+    }
     if (f.meaning === 'coverLetter') {
       letterFields.push({ f, label });
       continue;
@@ -516,13 +723,21 @@ function webForm(state, destination) {
       continue;
     }
     let held;
-    if (f.type === 'checkbox') held = checkbox(state, f, label);
-    else held = textField(state, f, label, desired(state, f, label));
+    const under = state.others.get(f);
+    const other = under !== undefined && !DEMOGRAPHIC.test(f.meaning ?? '') && !(f.type === 'checkbox' && CONSENT.test(f.meaning ?? ''));
+    const home = under === undefined && permanent(f, label);
+    const asks = other ? inFull(under, label) : home ? home.asks : label;
+    const own = under === undefined ? { ...f, ...(home && { meaning: home.meaning }) } : { ...f, under, ...(other && { meaning: ofOthers(asks) }) };
+    state.reads(f, [f.question, label], f.options ?? []);
+    if (f.type === 'checkbox') held = checkbox(state, own, asks, ticks.get(f));
+    else held = textField(state, f, label, desired(state, own, asks));
     if (held === null) continue;
     const seen = (names.get(label) ?? 0) + 1;
     names.set(label, seen);
-    values.push({ name: seen > 1 ? `${label} (${seen})` : label, digest: sha256(held) });
+    values.push({ name: seen > 1 ? `${label} (${seen})` : label, digest: sha256(held), ...(aboutOf(f) && { about: aboutOf(f) }) });
   }
+
+  state.readAll = sawAll(form);
 
   // Only a form that never showed one goes without the résumé. A control that is
   // hidden, gone since, not a file upload or of unknown use is for the person.
@@ -668,6 +883,11 @@ export function prepare(input) {
   if (!OPEN_STATES.includes(row.state)) return refused(`A ${row.state} application is not prepared again.`);
   const job = store.jobs.find((j) => j.jobId === row.jobId);
 
+  const unsaid = Array.isArray(input.form?.fields) ? lacksAbout(input.form.fields) : [];
+  if (unsaid.length) {
+    return refused(`Say in \`about\` whom these fields are about, "applicant", "other" or "unclear", from the page as a whole: ${oneLine(unsaid.map((f) => oneLine(f.label, 60) || f.key).join(', '), 400)}`);
+  }
+  if (Array.isArray(input.form?.fields)) input = { ...input, form: { ...input.form, fields: oneAbout(input.form.fields) } };
   const channel = row.channel || input.channel;
   if (channel !== 'web' && channel !== 'email') return refused('Say whether this is a web form or an email.');
   const state = context(input, row, job);
@@ -710,15 +930,20 @@ export function prepare(input) {
   return { ...prepared, usesLetter: state.letterAccepted === true, formRead: channel === 'web' };
 }
 
-// Unanswered questions, once each, with every job waiting on them.
+// Unanswered questions, once each, with the jobs that still need them.
 export function groupQuestions(store) {
-  return store.answers.filter((a) => a.value === '').flatMap((answer) => {
-    const waiting = store.applications.filter((r) => r.state === 'parked' && r.answerIds.includes(answer.answerId));
-    const jobs = [...new Set(waiting.map((r) => r.jobId))].map((id) => store.jobs.find((j) => j.jobId === id));
-    if (!jobs.length) return [];
-    return [{
+  return openQuestions(store).map(({ answer, rows, insists, over }) => {
+    const jobs = [...new Set(rows.map((r) => r.jobId))].map((id) => store.jobs.find((j) => j.jobId === id));
+    const [blank, decline] = [!insists && LEAVE_BLANK, !insists && !answer.choices.some(declines) && DECLINE];
+    return {
       answerId: answer.answerId, question: answer.question, choices: answer.choices,
+      // What the person may say instead of an option. About somebody else, only what
+      // the form insists on is asked, so a blank is no answer.
+      ...(answer.scope.field.startsWith('demographics.') && { also: [blank, decline].filter(Boolean) }),
+      ...(insists && { note: 'This form does not allow leaving it blank. The answer is for this application only, unless they say to reuse it.' }),
+      // The saved answers it was asked over.
+      ...(over.length > 0 && { differs: over.map(({ answerId, question, value }) => ({ answerId, question, value })) }),
       employers: [...new Set(jobs.map((j) => j.employer))], jobIds: jobs.map((j) => j.jobId),
-    }];
+    };
   });
 }
