@@ -1217,7 +1217,7 @@ test('no layout leaves a job stuck with nothing for the person to do', { skip },
 test('whole forms are finished, and the site gets the file only when nothing else is open', { skip }, async () => {
   assert.equal(Object.keys(SYSTEMS).length, 10);
   const wrong = [];
-  for (const [name, { markup, asks = [], then, holds = {}, reports = [], ends, parks, again, page, shows, ...how }] of Object.entries({ ...SYSTEMS, ...WHOLE })) {
+  for (const [name, { markup, asks = [], then, holds = {}, reports = [], ends, parks, again, page, shows, names = {}, ...how }] of Object.entries({ ...SYSTEMS, ...WHOLE })) {
     const say = (what) => wrong.push(`${name}: ${what}`);
     const before = asks.length ? await settle(markup, how) : { rows: [], had: [], trace: [] };
     const open = before.rows.filter((a) => a.value === '');
@@ -1234,6 +1234,7 @@ test('whole forms are finished, and the site gets the file only when nothing els
       if (got.status !== 'parked' || !parks.test(got.reasons.join('; '))) say(`${got.status}: ${got.reasons.join('; ')}`);
     } else if (ends ? got.status !== 'parked' || !ends.test(got.changes.nextAction) : got.status !== 'prepared') say(`${got.status}: ${got.reasons.join('; ')} ${got.changes?.nextAction ?? ''}`);
     if (!parks && !got.gave.includes('resume')) say('the résumé went nowhere');
+    for (const [key, called] of Object.entries(names)) { const f = got.first.fields.find((one) => one.key === key); if (f?.label !== called) say(`${key} is called "${f?.label}"`); }
     if (page && await evaluate(page) !== shows) say(`the page shows "${await evaluate(page)}"`);
     for (const [key, value] of Object.entries(holds)) if ((held(got, key)?.value ?? held(got, key)?.checked) !== value) say(`${key} holds "${held(got, key)?.value ?? held(got, key)?.checked}"`);
     for (const one of reports) if (!got.report.some((line) => one.test(line))) say(`reports ${JSON.stringify(got.report)}`);

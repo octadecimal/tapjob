@@ -869,6 +869,25 @@ const corner = (says) => `document.getElementById('corner').innerHTML = '<h2>Err
 // A flag and a code in parts, beside an input as narrow as what is typed.
 const flag = (code) => `<i style="display:inline-block;width:20px;height:12px;margin-right:8px"></i><span>+<!-- -->${code}</span>`;
 const FLAGS = [['United States', 1], ['Canada', 1], ['Barbados', 1246], ['Germany', 49]].map(([name, code]) => ({ name: `${name} +${code}`, html: flag(code) }));
+// One that is only pressed: its input stands out of sight, and nothing but the way it is
+// drawn says where it shows its choice. `mute` leaves its options without a role, and
+// `behind` has the same list as the browser draws it, out of sight.
+const pressed = (id, label, all, { mute = false, behind = false } = {}) => `<div class="group" role="group"><div><p>${label}</p></div><div class="c-1" id="${id}-box" style="position:relative;width:280px"><span id="${id}-live"></span><span aria-live="polite" role="log" class="away"></span>
+  <div class="c-2-control" style="display:flex;min-height:36px;border:1px solid #aaa"><div class="c-3" style="display:grid;flex:1;align-items:center;overflow:hidden;position:relative"><div class="says c-4-placeholder" style="grid-area:1/1/2/3">Select...</div><input id="${id}" tabindex="0" inputmode="none" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" role="combobox" aria-readonly="true" value="" style="grid-area:1/1/2/3;width:1px;border:0;padding:0;opacity:0;position:relative;left:-100px;transform:scale(.01)"></div><div><svg width="12" height="12"></svg></div></div></div>${behind ? `<select style="display:none" id="${id}-native"><option value="">Select...</option>${all.map((one) => `<option>${one}</option>`).join('')}</select>` : ''}</div>${script(`(() => {
+  const box = ${find(`${id}-box`)}; const input = ${find(id)}; let menu = null;
+  const takes = (one) => { const says = box.querySelector('.says'); says.textContent = one; says.className = 'says c-5-singleValue'; };
+  const close = () => { menu?.remove(); menu = null; input.setAttribute('aria-expanded', 'false'); };
+  box.querySelector('.c-2-control').addEventListener('mousedown', (event) => {
+    event.preventDefault(); input.focus();
+    if (menu) return close();
+    menu = Object.assign(document.createElement('div'), { className: 'c-6-menu', id: '${id}-list', style: 'position:absolute;top:100%;left:0;right:0;background:white;z-index:2' });
+    const rows = document.createElement('div'); menu.append(rows);
+    for (const one of ${list(all)}) { const row = Object.assign(document.createElement('div'), { textContent: one, tabIndex: -1, id: '${id}-option-' + rows.children.length }); ${mute ? '' : "row.setAttribute('role', 'option');"} row.addEventListener('click', () => { takes(one); close(); }); rows.append(row); }
+    ${mute ? '' : "rows.setAttribute('role', 'listbox'); rows.id = input.id + '-listbox'; input.setAttribute('aria-controls', rows.id);"} box.append(menu); input.setAttribute('aria-expanded', 'true');
+  });
+  input.addEventListener('blur', close);
+  ${behind ? `${find(`${id}-native`)}.addEventListener('change', (event) => takes(event.target.value));` : ''}
+})();`)}`;
 const SMALL = { ...FULL, input: `${FULL.input} style="width:2px;min-width:2px"` };
 export const WHOLE = {
   'a card of links, with a letter as text': {
@@ -962,6 +981,15 @@ export const WHOLE = {
   'the same that starts on another country with that code': {
     markup: real(split, text('email', 'Email *', 'type="email"'), `<fieldset><legend>Phone</legend>${search('country', 'Country', FLAGS, SMALL)}${text('phone', 'Phone *', 'type="tel"')}</fieldset>`, filed('resume', 'CV *')) + script(`document.querySelector('#country-box .shown').outerHTML = '<div class="shown single-value">${flag(1)}</div>';`) + listed('resume'),
     means: { resume: 'resume', country: 'country' }, saved: { phone: DUMMY, country: 'United States' }, holds: { country: 'United States +1', phone: DUMMY } },
+  'lists that are only pressed, in plain parts': {
+    markup: real(basics, pressed('xrace', 'Race', RACES), pressed('xsize', 'Which size? *', ['Small', 'Large']), filed('resume', 'Resume *')) + listed('resume'),
+    means: { resume: 'resume', xrace: 'demographics.race', xsize: 'question.size' }, asks: [/^Which size\?$/], then: ['Large'], holds: { xrace: 'White', xsize: 'Large' }, names: { xrace: 'Race', xsize: 'Which size?' } },
+  'the same whose options do not say what they are': {
+    markup: real(basics, pressed('xrace', 'Race', RACES, { mute: true }), filed('resume', 'Resume *')) + listed('resume'),
+    means: { resume: 'resume', xrace: 'demographics.race' }, holds: { xrace: 'White' } },
+  'the same with the list of the browser behind it': {
+    markup: real(basics, pressed('xrace', 'Race', RACES, { mute: true, behind: true }), filed('resume', 'Resume *')) + listed('resume'),
+    means: { resume: 'resume', xrace: 'demographics.race' }, holds: { xrace: 'White' }, page: "document.querySelectorAll('.says')[0].textContent", shows: 'White' },
   'a place nobody needs that takes only an offer, and offers none': {
     markup: real(basics, `<div class="field"><label for="location">Current location</label><input id="location"><input type="hidden" name="chosen"></div>`, filed('resume', 'Resume *'), text('xnote', 'What would you like to learn? *')) + on('location', "el.value = '';") + listed('resume'),
     means: { resume: 'resume' }, saved: { location: 'Springfield, Illinois' }, asks: [/^What would you like/], then: ['A trade'], holds: { location: '', xnote: 'A trade' }, reports: [/Left blank, because the form does not keep your answer: Current location/] },

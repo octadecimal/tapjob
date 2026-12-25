@@ -323,19 +323,25 @@
     let root = el;
     const box = el.getBoundingClientRect();
     const typed = el.localName === 'input';
-    // An input may be as narrow as what is typed, in a part that holds the value too.
+    // An input may be as narrow as what is typed, or put out of sight when nothing can be,
+    // in a part that holds the value too.
     let room = el;
     while (room.parentElement && room.getBoundingClientRect().width < 20) room = room.parentElement;
     const end = Math.max(box.right, box.left + 12, room.getBoundingClientRect().right);
+    // Drawn as one control.
+    const isFramed = (at) => {
+      const css = getComputedStyle(at);
+      const filled = css.backgroundColor !== 'rgba(0, 0, 0, 0)' && css.backgroundColor !== behindOf(at.parentElement);
+      return filled || parseFloat(css.borderTopWidth) > 0 || css.boxShadow !== 'none' || /control|select|combo|ctrl/i.test(at.getAttribute('class') ?? '');
+    };
+    const within = room !== el && (isFramed(room) || isFramed(room.parentElement));
     const named = (el.getAttribute('aria-labelledby') ?? '').split(' ').filter(Boolean);
     for (let at = el.parentElement; at && !at.matches('form, fieldset, li, section, article, body, td, th, [role="group"], [role="radiogroup"], [role="dialog"]'); at = at.parentElement) {
       const inside = (what) => [...at.querySelectorAll(what)].filter((one) => one !== el && !el.contains(one) && visible(one));
       if (inside('label, legend, h1, h2, h3, h4, h5, h6, [role="heading"]').length || inside('[id]').some((one) => named.includes(one.id))) break;
       if (controls.some((one) => one !== el && at.contains(one) && !spare(one)) || inside('button, [role="button"], [role="combobox"]').some((one) => !one.closest(CHIP) && one !== el.closest('[role="combobox"]') && !one.contains(el) && /[\p{L}\p{N}]/u.test(text(one)) && text(one).length > 1)) break;
       // Text before the input is its value only within what is drawn as one control.
-      const css = getComputedStyle(at);
-      const filled = css.backgroundColor !== 'rgba(0, 0, 0, 0)' && css.backgroundColor !== behindOf(at.parentElement);
-      const framed = filled || parseFloat(css.borderTopWidth) > 0 || css.boxShadow !== 'none' || /control|select|combo|ctrl/i.test(at.getAttribute('class') ?? '');
+      const framed = isFramed(at) || (within && room.contains(at));
       const own = (node) => {
         const said = rectOf(node);
         return typed && (node.parentElement.closest(CHIP) || (said.top < box.bottom && said.bottom > box.top && (framed || said.left >= box.left - 12) && said.left < end))
@@ -623,12 +629,12 @@
   };
   const optionsOf = (el) => {
     if (drawn.get(el)?.flat) return optionsIn(el);
-    if (!drawn.get(el)?.plain) return boxesOf(el).flatMap(optionsIn);
     const { panel } = known.get(el) ?? {};
-    return panel?.isConnected && inSight(panel) ? linesIn(panel) : [];
+    const rows = drawn.get(el)?.plain ? [] : boxesOf(el).flatMap(optionsIn);
+    return rows.length ? rows : panel?.isConnected && inSight(panel) ? linesIn(panel) : [];
   };
   // Open is what shows its options, whatever the code says.
-  const isOpen = (el) => (drawn.get(el)?.flat ? false : drawn.get(el)?.plain ? optionsOf(el).length > 0 : boxesOf(el).some((box) => rowsIn(box).length > 0));
+  const isOpen = (el) => (drawn.get(el)?.flat ? false : drawn.get(el)?.plain || known.get(el)?.panel ? optionsOf(el).length > 0 : boxesOf(el).some((box) => rowsIn(box).length > 0));
   const note = (el, more) => known.set(el, { ...known.get(el), ...more });
   const open = async (el) => {
     if (leads(el) || drawn.get(el)?.barred) return [];
@@ -642,6 +648,7 @@
       return rows;
     }
     note(el, { before: boxesShown(), opened: true });
+    const was = new Set(inPage().filter(inSight));
     const there = () => { const all = optionsOf(el); return all.length ? all : null; };
     press(el);
     let all = await comes(there, 400);
@@ -649,6 +656,11 @@
       el.focus();
       el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true, cancelable: true, composed: true }));
       all = await comes(there, 400);
+    }
+    // Some do not say of their options that they are any.
+    if (!all && about(el, 'aria-expanded') === 'true' && !boxesOf(el).length) {
+      all = opened(el, was, 2);
+      if (all.length) note(el, { panel: all[0].parentElement });
     }
     return all ?? [];
   };
