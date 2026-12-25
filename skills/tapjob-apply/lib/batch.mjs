@@ -4,7 +4,7 @@
 //
 // Every step but `report` needs the run that holds the lock and takes a fresh
 // read (see ../../shared/steps.md).
-import { ANSWERS, historyCovered, rulesOut, settleHistory, stopsRetry, toldApplied } from '../../shared/lib/history.mjs';
+import { ANSWERS, historyCovered, RULED_OUT, settleHistory, stopsRetry, toldApplied, UNCONFIRMED } from '../../shared/lib/history.mjs';
 import { barred, countItems, doneItems, jobStates, needsTable, nextSteps, picked } from '../../shared/lib/job-state.mjs';
 import { checkTransition, currentAttempt, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
 import { retryOf } from '../../shared/lib/store.mjs';
@@ -13,7 +13,7 @@ import { checkPermission, DECLINE, LEAVE_BLANK, severalOf, takesSeveral } from '
 import { ABOUT_OTHERS, optionFor, topicChoices, topicField, UNNAMED } from '../../shared/lib/demographics.mjs';
 import { isOpen, judge, openQuestions } from '../../shared/lib/questions.mjs';
 import { SENSITIVE } from '../../shared/lib/manifest.mjs';
-import { BLOCKERS, HISTORY_STOPS, PARKED_BY_AGENT } from '../../shared/lib/schema.mjs';
+import { BLOCKERS, HISTORY_STOPS, OWN_STOPS, PARKED_BY_AGENT } from '../../shared/lib/schema.mjs';
 import { isTime, isUuid } from '../../shared/lib/values.mjs';
 import { openRun, openSheet, beat, refuse } from '../../shared/lib/context.mjs';
 import { conflicts, madeAt, unfinished } from '../../shared/lib/evidence.mjs';
@@ -244,8 +244,8 @@ export function history(input, env) {
   };
   const covered = historyCovered(store.profile);
   const lifted = new Map(then.applications.filter((row, i) => row !== store.applications[i]).map((row) => [row.applicationId, row]));
-  const release = (row, blockers) => context.update('Applications', row.applicationId, {
-    blockers, updatedAt: now, ...(row.state === 'parked' && !blockers.length && { nextAction: '', state: 'queued' }),
+  const release = (row, blockers, note) => context.update('Applications', row.applicationId, {
+    blockers, updatedAt: now, ...(row.state === 'parked' && !blockers.length && { nextAction: '', state: 'queued' }), ...note,
   });
   const rowOf = (job) => currentAttempt(then.applications.filter((one) => one.jobId === job.jobId)).row;
   const unsent = then.jobs.filter((job) => !rowOf(job) || [...NEVER_DISPATCHED, ...RESOLVED_NEGATIVE].includes(rowOf(job).state));
@@ -263,13 +263,17 @@ export function history(input, env) {
     if (over && asked) Object.assign(job, { selected: false, reason: [without(job.reason, over), over].filter(Boolean).join(' · ') });
     const stops = row?.state === 'parked' && (lifted.has(row.applicationId) || row.blockers.some((b) => HISTORY_STOPS.includes(b)));
     // What still stops it by our own rules is on record as that.
-    const blockers = stops && BLOCKERS.filter((b) => (b === 'historyRule' ? is && (row.blockers.includes(b) || lifted.has(row.applicationId))
-      : b === 'historyCoverage' ? !covered && (row.blockers.includes(b) || lifted.has(row.applicationId)) : row.blockers.includes(b)));
-    if (stops && (lifted.delete(row.applicationId) || blockers.length < row.blockers.length)) updates.push(...release(row, blockers));
+    const still = is ? 'historyRule' : covered ? null : 'historyCoverage';
+    const blockers = stops && BLOCKERS.filter((b) => (OWN_STOPS.includes(b) ? still && (row.blockers.includes(b) || (b === still && lifted.has(row.applicationId))) : row.blockers.includes(b)));
+    if (stops && (lifted.has(row.applicationId) || blockers.length < row.blockers.length)) {
+      // The words were about what is lifted now, unless it waits for more.
+      const note = lifted.delete(row.applicationId) && blockers.length && blockers.every((b) => OWN_STOPS.includes(b)) && { nextAction: is ? RULED_OUT : UNCONFIRMED };
+      updates.push(...release(row, blockers, note));
+    }
     else if (!asked && JSON.stringify(was) === JSON.stringify(is)) continue;
     const { why = '', ask } = is ?? {};
-    const told = over && asked ? { why: over === SAID_OPEN ? why.replace('Say if it has ended.', 'It waits until that has ended.') : why } : is && said({ why, ask });
-    jobs.push({ ...placeOf(job), listId: job.listId, ...(row && { applicationId: row.applicationId }), ready: !is, ...told });
+    const told = over && asked ? { why: over === SAID_OPEN ? why.replace('Say if it has ended.', 'It waits until that has ended.') : why } : is ? said({ why, ask }) : !covered && { why: UNCONFIRMED };
+    jobs.push({ ...placeOf(job), listId: job.listId, ...(row && { applicationId: row.applicationId }), ready: !is && covered, ...told });
   }
   for (const job of then.jobs) {
     const before = store.jobs.find((one) => one.jobId === job.jobId);
@@ -365,11 +369,11 @@ export function next(input, env) {
     // limit lasts for the day it was reached. Runs come and go meanwhile. What our
     // own rules stopped goes on once they no longer do, whatever happened since. Lifting
     // one leaves `updatedAt`, so the row stays a leftover to revisit.
+    const goes = row.blockers.some((b) => OWN_STOPS.includes(b)) && !stopsRetry(store, row, now);
     const over = {
       siteBlock: sites.rested(site, row.updatedAt),
       mailLimit: localDay(row.updatedAt, profile.timeZone) < today,
-      historyRule: row.blockers.includes('historyRule') && !rulesOut(store, row, now),
-      historyCoverage: historyCovered(profile),
+      historyRule: goes, historyCoverage: goes,
     };
     const blockers = row.blockers.filter((b) => !over[b]);
     if (row.state === 'parked' && blockers.length < row.blockers.length) {

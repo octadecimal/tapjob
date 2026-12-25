@@ -95,7 +95,7 @@ export function jobState(store, job, { now, here }) {
   if (row.state === 'parked') {
     const waits = row.blockers.some(isStop) && Boolean(stopped);
     const ready = 'Answered, ready to continue';
-    const needs = needed(store, row, ready).filter((one) => !isStop(one) || waits).map((one) => (isStop(one) ? word : BLOCKER_NAMES[one] ?? one));
+    const needs = [...new Set(needed(store, row, ready).filter((one) => !isStop(one) || waits).map((one) => (isStop(one) ? word : BLOCKER_NAMES[one] ?? one)))];
     if (!needs.length && row.blockers.some(isStop)) return is(label, { needs: [ready] });
     // A question says its own next step.
     const note = external(waits && !held ? row.nextAction : withoutStops(row.nextAction));

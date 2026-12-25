@@ -22,8 +22,9 @@ export const BLOCKERS = ['question', 'signIn', 'registration', 'captcha', 'terms
 // `history`: the employer's site or the person says they applied. Older rows do not
 // say which it was, and count as this. The other two only scripts set and lift:
 // `historyRule` is our own rule, and `historyCoverage` history nobody confirmed.
-export const HISTORY_STOPS = ['history', 'historyRule', 'historyCoverage'];
-export const PARKED_BY_AGENT = BLOCKERS.filter((b) => b === 'history' || !HISTORY_STOPS.includes(b));
+export const OWN_STOPS = ['historyRule', 'historyCoverage'];
+export const HISTORY_STOPS = ['history', ...OWN_STOPS];
+export const PARKED_BY_AGENT = BLOCKERS.filter((b) => !OWN_STOPS.includes(b));
 export const PERMISSION_KINDS = ['standardConsent', 'emailVerification', 'emailApplication', 'coverLetter'];
 
 const tab = (id, columns) => ({ id, columns });

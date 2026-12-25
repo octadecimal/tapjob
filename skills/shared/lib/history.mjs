@@ -142,11 +142,12 @@ export const holders = (store, jobs, job, now) => jobs.filter((other) => {
   return employerReservation(alone, job, { now }).reserved;
 });
 
-// What preparing notes for our own rule and for history nobody confirmed. These are
-// words only: the row's blockers say why it was stopped.
+// What preparing notes on a job it stops for its history. These are words only: the
+// row's blockers say why it was stopped.
 export const RULED_OUT = 'Prior history or another application rules this one out.';
 export const UNCONFIRMED = 'Confirm your earlier applications first';
-export const withoutStops = (text) => [RULED_OUT.slice(0, -1), UNCONFIRMED].reduce((left, words) => left.replace(new RegExp(`${words}[.\\s]*`), ''), text).trim();
+export const TOLD = 'You may have applied to this before. Say whether you did';
+export const withoutStops = (text) => [RULED_OUT.slice(0, -1), UNCONFIRMED, TOLD].reduce((left, words) => left.replace(new RegExp(`${words}[.\\s]*`), ''), text).trim();
 
 // Records of this posting where the employer's site, or the person, said that they
 // applied. Only their answer about that record lifts it. A `failed` attempt has it.
@@ -170,14 +171,15 @@ export const standing = (store, jobs, job, { now, ignore = [] }) => ({
 });
 
 // Whether that, or that they are said to have applied, stops one more attempt at the
-// job of this row. Its own attempts do not count.
-export function rulesOut(store, row, now) {
-  const ignore = store.applications.filter((r) => r.jobId === row.jobId).map((r) => r.applicationId);
+// job of this row. Its own attempts do not count, or only those in `ignore`.
+export function rulesOut(store, row, now, ignore = store.applications.filter((r) => r.jobId === row.jobId).map((r) => r.applicationId)) {
   const job = store.jobs.find((j) => j.jobId === row.jobId);
   const { past, prior, taken } = standing(store, store.jobs, job, { now, ignore });
   return toldApplied(store, job).length > 0 || past.length > 0 || prior !== null || taken.reserved;
 }
-export const stopsRetry = (store, row, now) => !historyCovered(store.profile) || rulesOut(store, row, now);
+// The one rule on history: that, or history nobody confirmed. Every step that lets a
+// job go on asks this.
+export const stopsRetry = (store, row, now, ignore) => !historyCovered(store.profile) || rulesOut(store, row, now, ignore);
 
 export const ANSWERS = ['applied', 'notApplied', ...ENDED];
 // A record's history once the person said what became of it. An ending covers

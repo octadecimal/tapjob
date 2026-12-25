@@ -58,7 +58,8 @@ then `history` with `"resolutions": [{"jobId", "outcome", "date"}]`, `jobId` fro
 without another question: with an `applicationId`, `next` with it, or `retry` where
 `next` lists it there. Without one, steps 2, 4 and 5 again with its `listId`, also
 when that list is already approved. One without `ready` or `ask` is settled: it
-lost its tick, so pass on its `why` and ask nothing more. If an application they
+lost its tick, or waits until earlier applications are confirmed. Pass on its `why`
+and ask nothing more. If an application they
 called open ends later, `history` with that brings the job back.
 
 An open application without `ask` is recorded with `tapjob-track`. Of two roles

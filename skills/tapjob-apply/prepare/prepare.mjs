@@ -7,7 +7,7 @@ import { checkPermission, matchAnswer, scopeApplies, severalOf, takesSeveral, LE
 import { aboutOf, boxesOf, CONSENT, isApplicants, lacksAbout, oneAbout, setsOf } from '../../shared/lib/about.mjs';
 import { ABOUT_OTHERS, declines, questionFor, resolveDemographic, UNNAMED } from '../../shared/lib/demographics.mjs';
 import { digestOf, questionId, sha256 } from '../../shared/lib/digest.mjs';
-import { canonicalUrl, historyCovered, rulesOut, toldApplied, UNCONFIRMED } from '../../shared/lib/history.mjs';
+import { canonicalUrl, historyCovered, rulesOut, TOLD, toldApplied, UNCONFIRMED } from '../../shared/lib/history.mjs';
 import { HANDOFF_WAITS } from '../../shared/lib/states.mjs';
 import { unusedHidden, validateManifest, mayTakeResume, takesResume, withoutResume, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { earlier, openQuestions, withWaiting } from '../../shared/lib/questions.mjs';
@@ -1399,7 +1399,7 @@ export function prepare(input) {
     return parked(state);
   };
   // Whatever this reading finds, only they can say that they did not apply.
-  if (toldApplied(store, job).length) return park(row.blockers.includes('history') ? 'history' : 'historyRule', 'You may have applied to this before. Say whether you did');
+  if (toldApplied(store, job).length) return park(row.blockers.includes('history') ? 'history' : 'historyRule', TOLD);
   if (input.channel && input.channel !== channel) return park('capability', 'The way to apply has changed since it was approved. Look at the posting and apply by hand');
 
   let destination;

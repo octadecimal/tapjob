@@ -57,7 +57,7 @@ and the employer stays reserved until both have ended. Another attempt or new
 `siteBlock`, `mailLimit` and `capability`; release a job only when all clear.
 Scripts add two more. `historyRule` is a stop by our own rule on history and other
 roles, and `historyCoverage` one for history nobody confirmed. `next` and `history`
-lift each once it no longer holds. `history` says that the employer's site or the
+lift them once neither holds. `history` says that the employer's site or the
 person said they applied. Rows from before this split have only that one. The
 person lifts it by saying of that very job that they did not apply.
 

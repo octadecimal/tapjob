@@ -9,6 +9,7 @@ import { ids, jobRecord, applicationRecord, NOW } from '../skills/shared/fixture
 import { createWorld, startRun, stopRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
 import { prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
+import { jobState as stateOf } from '../skills/shared/lib/job-state.mjs';
 import { claim } from '../skills/shared/lib/proof.mjs';
 import { TABS, TAB_NAMES } from '../skills/shared/lib/schema.mjs';
 import { statusScreen } from '../skills/tapjob-status/scripts/status.mjs';
@@ -670,7 +671,7 @@ test('a closed posting says so on every screen, asks nothing, takes no time and 
 // Changes cells by hand, as the person or another skill would.
 async function cells(world, tab, id, changes) {
   const store = await world.store();
-  const record = tab === 'Jobs' ? store.jobs.find((r) => r.jobId === id) : store.applications.find((r) => r.applicationId === id);
+  const record = tab === 'Profile' ? store.profileRows.find((r) => r.key === id) : tab === 'Jobs' ? store.jobs.find((r) => r.jobId === id) : store.applications.find((r) => r.applicationId === id);
   const headers = Object.keys(TABS[tab].columns);
   await world.services.sheet.updateCells(Object.entries(changes).map(([header, value]) => ({ tab, row: record._row, column: headers.indexOf(header), header, value })));
 }
@@ -857,6 +858,10 @@ test('a job stopped for another role at its employer is ready once that role is 
   assert.match(needs, /The site says you applied before/);
 }));
 
+const jobState = async (world, letter) => {
+  const store = await world.store();
+  return stateOf(store, store.jobs.find((j) => j.jobId === ids.job[letter]), { now: world.now(), here: () => true });
+};
 // Two roles at Employer A, the second not picked, and the first approved.
 const twoRoles = open((r) => {
   r.Jobs[1] = jobRecord('B', { employer: 'Employer A', employerKey: 'employer-a', url: 'https://a.example.test/B', selected: false });
@@ -933,6 +938,49 @@ test('what they said about a job counts once nobody goes on with it, and what st
   assert.deepEqual([(await rowFor(world, 'A')).state, (await rowFor(world, 'A')).blockers], ['queued', []]);
 }));
 
+test('a stop by our own rules stays while either of them holds', () => inWorld(twoRoles, async (world, call) => {
+  await approved(call);
+  await tick(world, 'C', false);
+  const { applicationId } = await rowFor(world, 'A');
+  const { value } = (await world.store()).profileRows.find((row) => row.key === 'historyCoverage');
+  const covered = (is) => cells(world, 'Profile', 'historyCoverage', { value: is ? value : JSON.stringify({ confirmed: false, gaps: ['mail'] }) });
+  const stop = (blockers, more) => cells(world, 'Applications', applicationId, { state: 'parked', blockers: JSON.stringify(blockers), nextAction: 'Stopped', ...more });
+  const stays = async (name) => {
+    assert.deepEqual(await nextJobs(call), [undefined, undefined], name);
+    assert.equal((await rowFor(world, 'A')).state, 'parked', name);
+    const report = await call('report');
+    assert.equal(new Set((await jobState(world, 'A')).needs).size, (await jobState(world, 'A')).needs.length, name);
+    assert.ok(report.earlier.some((job) => job.applicationId === applicationId), name);
+    return report;
+  };
+  for (const blockers of [['historyRule'], ['historyCoverage'], ['historyRule', 'historyCoverage']]) {
+    await stop(blockers);
+    // Another role is picked, then only the coverage is open, then only the role.
+    await tick(world, 'B', true);
+    const { screen } = await stays(`${blockers}: another role`);
+    assert.match(screen, /\| Choose one role · Employer A \| 2 \|/);
+    assert.deepEqual((await jobState(world, 'A')).needs, ['Choose one role']);
+    await covered(false);
+    await tick(world, 'B', false);
+    await stays(`${blockers}: coverage open`);
+    await tick(world, 'B', true);
+    await covered(true);
+    await stays(`${blockers}: another role again`);
+    await tick(world, 'B', false);
+    await call('next', { mode: 'away' });
+    assert.deepEqual([(await rowFor(world, 'A')).state, (await rowFor(world, 'A')).blockers], ['queued', []], `${blockers}: over`);
+  }
+  // Their answer does not make it ready while the coverage is open.
+  await stop(['history'], { nextAction: 'The site says you applied before' });
+  await covered(false);
+  const [answered] = (await said(call, 'A')).jobs;
+  assert.deepEqual([answered.ready, answered.why], [false, 'Confirm your earlier applications first']);
+  assert.deepEqual([(await rowFor(world, 'A')).blockers, (await rowFor(world, 'A')).nextAction], [['historyCoverage'], 'Confirm your earlier applications first']);
+  await covered(true);
+  await call('next', { mode: 'away' });
+  assert.equal((await rowFor(world, 'A')).state, 'queued');
+}));
+
 test('the same posting on another record waits for the same answer', () => inWorld(open((r) => {
   r.Jobs[1] = jobRecord('B', { url: 'https://b.example.test/job', aliases: [r.Jobs[0].url], employer: 'Agency', selected: false });
 }), async (world, call) => {
@@ -973,10 +1021,7 @@ test('a job stopped for unconfirmed history goes on once it is confirmed, and on
   await tick(world, 'C', false);
   const { applicationId } = await rowFor(world, 'A');
   const { value } = (await world.store()).profileRows.find((row) => row.key === 'historyCoverage');
-  const covered = async (is) => {
-    const { _row } = (await world.store()).profileRows.find((row) => row.key === 'historyCoverage');
-    await world.services.sheet.updateCells([{ tab: 'Profile', row: _row, column: Object.keys(TABS.Profile.columns).indexOf('value'), value: is ? value : JSON.stringify({ confirmed: false, gaps: ['mail'] }) }]);
-  };
+  const covered = (is) => cells(world, 'Profile', 'historyCoverage', { value: is ? value : JSON.stringify({ confirmed: false, gaps: ['mail'] }) });
   const prepared = async () => {
     const store = await world.store();
     const { file, tabs } = await readSnapshot(world.services, TAB_NAMES);
@@ -1002,6 +1047,7 @@ test('a job stopped for unconfirmed history goes on once it is confirmed, and on
   // Preparing it anew does not forget what its site said.
   await call('park', { applicationIds: [applicationId], blocker: 'history', nextAction: 'The site says you applied before' });
   assert.deepEqual(await prepared(), ['history']);
+  assert.equal((await jobState(world, 'A')).next.match(/You may have applied/g).length, 1, 'said once');
   await covered(false);
   await covered(true);
   assert.deepEqual(await nextJobs(call), [undefined, undefined]);
