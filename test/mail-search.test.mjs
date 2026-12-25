@@ -85,6 +85,10 @@ test('finding jobs gives the searches for alerts and for earlier applications', 
   assert.equal(find('searches', { employers: 'Alpha', from: null }).ok, false);
   // The dates the person gave bound it, with a day to spare for their time zone.
   assert.deepEqual(find('searches', { employers, from: '2025-01-02' }).history, [`("Alpha" OR from:alpha.example OR to:alpha.example) after:${epoch('2025-01-01T00:00:00Z')}`]);
+  // Already tomorrow for them, east of UTC.
+  const now = '2026-12-23T11:00:00Z';
+  assert.equal(find('searches', { now, employers, from: '2026-12-24' }).ok, true);
+  assert.equal(find('searches', { now, employers, from: '2026-12-25' }).ok, false);
   for (const from of [undefined, '', 'last year', '2025-02-31', '2999-01-01']) assert.match(find('searches', { employers, from }).reason, /`from`/, String(from));
   assert.deepEqual(find('searches', { employers: [{ employer: 'On' }, { employer: 'Alpha' }], from: null }).unchecked, ['On']);
 });

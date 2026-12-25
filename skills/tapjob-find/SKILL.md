@@ -142,10 +142,11 @@ use `exhausted` for a web search or a source you could still ask for more.
 ## Earlier applications
 
 Before each `plan`, run `searches` with
-`{"employers": [{"employer": "…", "url": "…"}], "from": "2025-01-31"}`, one entry for
-each employer of this pass, always with its `url`. `from` is the first date they gave
-for earlier applications, now or as `historyFrom` from `check`, and `null` only when
-they gave none. It needs no other input. Make each search in its `history`, read-only and
+`{"employers": [{"employer": "…", "url": "…"}], "from": …, "history": {…}}`, one entry
+for each employer of this pass, always with its `url`. `from` is `historyFrom` exactly
+as `check` returned it, also when it is `null`. Leave it out only when `check` asked for
+the `inventory`. `history` is the one below, with every source and entry, whenever they
+have just told you about earlier applications. It needs no other input. Make each search in its `history`, read-only and
 as given, through every page: they are the only [mail searches](../shared/operations.md#searching-mail)
 for this. Read only sent applications and receipts. Add each match to `history.entries`. Use `confidence:
 "confirmed"` only when the posting ID or URL and what happened are certain.

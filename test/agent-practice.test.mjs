@@ -30,7 +30,7 @@ async function withWorld(options, use) {
   mkdirSync(skill, { recursive: true });
   writeFileSync(join(skill, 'echo.mjs'), `
     let text = ''; process.stdin.on('data', (d) => { text += d; }).on('end', () => {
-      console.log(JSON.stringify({ ok: true, args: process.argv.slice(2), given: JSON.parse(text), screen: 'a screen', search: 'one', queries: ['two'], history: ['three'], alerts: 'four',
+      console.log(JSON.stringify({ ok: JSON.parse(text).step !== 'refuse', args: process.argv.slice(2), given: JSON.parse(text), screen: 'a screen', search: 'one', queries: ['two'], history: ['three'], alerts: 'four',
         updates: [{ tab: 'Jobs', row: 2, column: 1, value: 'asked' }], appends: [{ tab: 'Jobs', values: ['a', 'b'] }] })); });`);
   const world = await createWorld({ project, home, env: practiceEnv(process.env, home), keys: ['plain', 'closed'], ...options });
   try {
@@ -78,6 +78,9 @@ test('the stub Sheet stores what it is given and notes what no script asked for'
     assert.equal(world.log.screens[0].screen, 'a screen');
     // The mail searches a script gave, with what had been called by then.
     assert.deepEqual(world.log.given.map((g) => g.query).slice(0, 4), ['one', 'two', 'three', 'four']);
+    const before = world.log.given.length;
+    await ok(world, 'run_script', { script: 'tapjob-echo/scripts/echo.mjs', input: { step: 'refuse' } });
+    assert.equal(world.log.given.length, before, 'a refusal gives nothing');
     assert.equal(world.log.given[0].call, world.log.calls.findIndex((c) => c.name === 'run_script') + 1);
   });
 });

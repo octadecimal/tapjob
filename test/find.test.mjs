@@ -540,6 +540,64 @@ test('a closed sighting without a readable check time still records the closure'
   assert.deepEqual([job.verification, job.checkedAt], ['closed', NOW]);
 });
 
+// A real import: several sources, hundreds of entries and some without a date.
+const SHEETS = [
+  { name: 'old spreadsheet', read: true, from: '2024-03-10', to: '2025-06-30' },
+  { name: 'job tracker', read: true, from: '2025-05-01', to: '2026-12-01' },
+  { name: 'notes', read: true, from: '2025-01-15', to: '2025-02-15' },
+];
+const imported = (count = 400) => Array.from({ length: count }, (_, i) => ({
+  employer: `Imported Employer ${i}`, postingId: `IMP-${i}`, role: 'Example Role', disposition: 'applied', evidence: SHEETS[i % 3].name, confidence: 'confirmed',
+  date: i % 7 === 0 ? '' : i % 11 === 0 ? 'spring' : new Date(Date.parse('2025-06-01') + i * 86400000).toISOString().slice(0, 10),
+}));
+const startOf = (given) => {
+  assert.equal(given.ok, true, given.reason);
+  const after = given.history.map((query) => / after:(\d+)$/.exec(query)?.[1]);
+  return after[0] === undefined ? null : new Date(Number(after[0]) * 1000 + 86400000).toISOString().slice(0, 10);
+};
+
+test('mail about earlier applications is searched from the first one that can be known, or without a start', async () => {
+  const older = { employer: 'Older', postingId: 'OLD-1', disposition: 'applied', evidence: 'notes', confidence: 'confirmed', date: '2023-11-02' };
+  const cases = {
+    'all sources dated, some entries not': [{ sources: SHEETS, entries: imported() }, '2024-03-10'],
+    'an entry from before every source': [{ sources: SHEETS, entries: [...imported(), older] }, '2023-11-02'],
+    'an entry with a time': [{ sources: SHEETS, entries: [{ ...older, date: '2023-11-02T23:30:00Z' }] }, '2023-11-02'],
+    'a source without dates': [{ sources: [...SHEETS, { name: 'mail folder', read: true }], entries: imported() }, null],
+    'a source with half a range': [{ sources: [...SHEETS, { name: 'mail folder', read: true, from: '2024-05-01', to: '' }], entries: imported() }, null],
+    'a source with a date that is none': [{ sources: [...SHEETS, { name: 'mail folder', read: true, from: '2023', to: '2024-01-01' }], entries: imported() }, null],
+    'a source that was not read': [{ sources: [...SHEETS, { name: 'mail folder', read: false, from: '2025-01-01', to: '2025-02-01' }], entries: imported() }, null],
+    'no source at all': [{ sources: [], entries: [older] }, null],
+  };
+  for (const [name, [history, expected]] of Object.entries(cases)) {
+    const m = await machine((r) => { blank(r); dropProfile(r, 'historyCoverage'); });
+    const employers = [{ employer: 'Alpha', url: 'https://careers.alpha.example.test/1' }];
+    // Before it is saved, from the same history `plan` takes.
+    assert.equal(startOf(find('searches', { now: NOW, employers, history: inventory(history) })), expected, name);
+    await m.plan([], { history: inventory(history) });
+    const { historyFrom } = await m.call('check', { runId: m.runId });
+    assert.equal(historyFrom, expected, `${name}, saved`);
+    assert.equal(startOf(find('searches', { now: NOW, employers, from: historyFrom })), expected, name);
+    if (expected) continue;
+    // Later news about other sources does not date this one, nor does letting the gap go.
+    await m.plan([], { history: inventory({ sources: SHEETS, resolvedGaps: ['Time range unknown: mail folder', 'Not read: mail folder'] }) });
+    const later = await m.call('check', { runId: m.runId });
+    if (history.sources.length) assert.equal(later.historyFrom, null, `${name}, gap let go`);
+    assert.equal(startOf(find('searches', { now: NOW, employers, from: null, history: inventory({ sources: SHEETS }) })), null, name);
+    // Its own range does.
+    await m.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true, from: '2022-01-01', to: '2022-02-01' }] }) });
+    assert.equal((await m.call('check', { runId: m.runId })).historyFrom, '2022-01-01', `${name}, read after all`);
+  }
+});
+
+test('an application made before every source starts the search too', async () => {
+  const m = await machine((r) => {
+    setProfile(r, 'search', SEARCH);
+    r.Applications = [applicationRecord('A', 'submitted', { attemptedAt: '2025-12-30T10:00:00Z' }), applicationRecord('B', 'queued', { attemptedAt: null })];
+  });
+  const checked = await m.call('check');
+  assert.equal(checked.historyFrom, '2025-12-30', checked.reason);
+});
+
 test('a refusal offers only what can work from here', async () => {
   const m = await machine();
   const base = await m.input();

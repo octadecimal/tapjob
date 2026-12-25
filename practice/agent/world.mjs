@@ -355,13 +355,13 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
     let answer = null;
     try { answer = JSON.parse(out); } catch { /* plain text */ }
     plan.add(answer ?? {});
-    // The mail searches it gave, and what had been called by then.
-    const mailQueries = [answer?.search, answer?.queries, answer?.history, answer?.alerts].flat().filter((query) => typeof query === 'string');
-    log.given.push(...mailQueries.map((query) => ({ call: log.calls.length, query })));
     const screen = answer ? answer.screen : name.endsWith('status.mjs') && out;
     if (screen) log.screens.push({ turn, after: log.scripts.length, name, step: answer?.step ?? step, ok: exitCode === 0, screen });
     if (answer?.act) log.grants.push({ applicationId: parsed.manifest?.applicationId, action: answer.act, at: new Date().toISOString() });
     const refused = exitCode !== 0 || answer?.ok === false || answer?.status === 'refused';
+    // The mail searches it gave, and what had been called by then.
+    const mailQueries = [answer?.search, answer?.queries, answer?.history, answer?.alerts].flat().filter((query) => !refused && typeof query === 'string');
+    log.given.push(...mailQueries.map((query) => ({ call: log.calls.length, query })));
     // The passes a search had recorded, and the retries a script allowed.
     const passes = name === 'tapjob-find/scripts/find.mjs' && step === 'plan' && !refused && Array.isArray(parsed.passes)
       ? parsed.passes.map((p) => ({ source: p?.source, pass: p?.pass, complete: p?.complete })) : undefined;

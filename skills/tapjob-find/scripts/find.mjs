@@ -175,16 +175,27 @@ function intake(jobs, history, env, now) {
   }
 }
 
+// The sources whose range nobody knows: not read, or without both dates.
+const hasRange = (s) => s.read === true && isDate(s.from) && isDate(s.to);
+const NO_RANGE = /^(?:Not read|Time range unknown): (.+)$/;
+const openEnded = (saved) => saved?.undated ?? list(saved?.gaps).flatMap((gap) => NO_RANGE.exec(gap)?.[1] ?? []);
+// The first day an earlier application can have been made, or null when that is
+// not known. A search of mail that starts too late would miss one.
+function firstDay({ from, undated }, dates) {
+  if (!isDate(from) || undated.length) return null;
+  return [from, ...dates.filter((d) => isDate(d) || isTime(d)).map((d) => new Date(d).toISOString().slice(0, 10))].sort()[0];
+}
+
 function coverage(previous, history, jobs, applications) {
   const given = history ?? {};
   const sources = list(given.sources).filter((s) => string(s?.name));
   const mailRead = given.mail?.checked === true && given.mail?.complete === true;
-  const read = sources.filter((s) => s.read === true && s.from && s.to).map((s) => string(s.name));
+  const read = sources.filter(hasRange).map((s) => string(s.name));
   const settled = new Set([...list(given.resolvedGaps), ...read.flatMap((n) => [`Not read: ${n}`, `Time range unknown: ${n}`]), ...(mailRead ? [MAIL_GAP] : [])]);
   const gaps = new Set(list(previous?.gaps).filter((g) => !settled.has(g)));
   for (const source of sources) {
     if (source.read !== true) gaps.add(`Not read: ${string(source.name)}`);
-    else if (!source.from || !source.to) gaps.add(`Time range unknown: ${string(source.name)}`);
+    else if (!hasRange(source)) gaps.add(`Time range unknown: ${string(source.name)}`);
   }
   if (!mailRead) gaps.add(MAIL_GAP);
   for (const gap of list(given.gaps)) if (string(gap)) gaps.add(string(gap));
@@ -196,6 +207,8 @@ function coverage(previous, history, jobs, applications) {
   return {
     confirmed, confirmedNoPriorHistory: !found && (given.noPriorHistory === true || previous?.confirmedNoPriorHistory === true),
     sources: names, from: dates('from')[0] ?? '', to: dates('to').at(-1) ?? '', gaps: [...gaps],
+    // Kept apart: the person may let a gap go, and its range is still unknown.
+    undated: [...new Set([...openEnded(previous).filter((name) => !read.includes(name)), ...sources.filter((s) => !hasRange(s)).map((s) => string(s.name))])],
   };
 }
 
@@ -422,16 +435,24 @@ function check(ctx, input) {
   }
   return {
     ok: true, criteria, openList: open[0] ?? null, resume: [...latest.values()],
-    historyQuestion: historyQuestion(profile, store.jobs, [...waiting].map(about)), historyFrom: profile.historyCoverage?.from || null,
+    historyQuestion: historyQuestion(profile, store.jobs, [...waiting].map(about)),
+    historyFrom: firstDay({ from: profile.historyCoverage?.from, undated: openEnded(profile.historyCoverage) }, [...store.jobs.flatMap((j) => j.history.map((h) => h.date)), ...store.applications.map((a) => a.attemptedAt)]),
   };
 }
 
 // The searches of the mailbox this skill makes. employers: [{ employer, url? }],
-// those of the pass whose earlier applications are looked for. from: the first
-// date the person gave for those, or null when they gave none. Needs no Sheet.
-function searches({ employers = [], from, now }) {
+// those of the pass whose earlier applications are looked for. from: `historyFrom`
+// from `check`. history: what the person has just told, as for `plan`. Needs no Sheet.
+function searches({ employers = [], from: saved, history, now }) {
   if (!Array.isArray(employers) || employers.some((e) => typeof e?.employer !== 'string')) refuse('`employers` is a list, each with its `employer` and, once known, its `url`.');
-  if (from !== null && !(isDate(from) && Date.parse(from) <= Date.parse(now))) refuse('Give in `from` the first date of the earlier applications, as the person gave it or `check` returned it in `historyFrom`, such as `2025-01-31`. Give `null` only when they gave none.');
+  if (saved === undefined && !history) refuse('Give in `from` what `check` returned in `historyFrom`, or in `history` what the person has just told about earlier applications.');
+  let from = saved;
+  if (history && saved !== null) {
+    const sources = list(history.sources);
+    from = firstDay({ from: sources.map((s) => s?.from).filter(isDate).sort()[0] ?? saved, undated: sources.filter((s) => !hasRange(s ?? {})) }, [saved, ...list(history.entries).map((e) => e?.date)]);
+  }
+  // Up to a day ahead: it may be tomorrow already where they are.
+  if (from !== null && !(isDate(from) && Date.parse(from) <= Date.parse(now) + 86400000)) refuse('`from` is `historyFrom` as `check` returned it: a date such as `2025-01-31`, not in the future, or `null`.');
   // A day earlier, for whatever time zone they meant.
   const since = from && new Date(Date.parse(from) - 86400000).toISOString();
   const { queries, unchecked } = mailSearches(employers.map(({ employer, url }) => ({ employer, urls: url ? [url] : [], since })), { sent: true });
