@@ -33,7 +33,9 @@ Never use `update_values` or `append_values`, which change what is typed, or
 ```
 
 Copy each value as answered, and the whole list of permissions. Leave out what was
-not answered. No searches are needed here. Wherever a step asks for `accounts` and
+not answered. No searches are needed here: `trashed` is plain, and a Sheet in the
+trash cannot be read ("Permission denied for document"); then send `file`, and the
+script says it. Wherever a step asks for `accounts` and
 `file`, send `file` alone.
 
 ## Reading
