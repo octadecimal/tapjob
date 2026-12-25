@@ -29,6 +29,7 @@ export const JOBS = [
   { key: 'email', site: 'o', fields: [], email: 'hiring@mail.example.test', away: 'parked', end: 'parked', posts: 0 },
   { key: 'interrupted', site: 'p', fields: [], interrupt: true, away: 'uncertain', end: 'uncertain', posts: 1 },
   { key: 'signIn', site: 'q', fields: [], signIn: true, away: 'parked', end: 'parked', posts: 0 },
+  { key: 'noUpload', site: 't', fields: [], noUpload: true, away: 'submitted', end: 'submitted', posts: 1 },
   { key: 'trimmed', site: 'r', fields: [], away: null, end: null, posts: 0 },
   { key: 'unticked', site: 's', fields: [], away: 'queued', end: 'queued', posts: 0 },
 ];
@@ -61,7 +62,7 @@ function application(job) {
   const captcha = job.captcha ? '<div class="g-recaptcha" id="challenge"><button type="button" id="solve" onclick="this.parentElement.remove()">I am human</button></div>' : '';
   return `${heading(job)}<form method="post" enctype="multipart/form-data" action="/apply/${job.key}">
     ${input('name', 'Full name', 'text', 'required')}${input('email', 'Email', 'email', 'required')}
-    ${input('resume', 'Résumé', 'file', 'accept=".pdf" required')}${job.fields.map((f) => CONTROLS[f]).join('')}${captcha}${job.badge ? BADGE : ''}${send}</form>`;
+    ${job.noUpload ? '' : input('resume', 'Résumé', 'file', 'accept=".pdf" required')}${job.fields.map((f) => CONTROLS[f]).join('')}${captcha}${job.badge ? BADGE : ''}${send}</form>`;
 }
 
 // mail: the fake mailbox the employers write to.

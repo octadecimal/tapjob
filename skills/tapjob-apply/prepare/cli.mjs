@@ -7,13 +7,15 @@ import { fileURLToPath } from 'node:url';
 import { sha256 } from '../../shared/lib/digest.mjs';
 import { localLockHolder } from '../../shared/lib/local-lock.mjs';
 import { TapjobError } from '../../shared/lib/schema.mjs';
+import { contained, LINKED, readProof } from '../../shared/lib/proof.mjs';
+import { knownUploads, saveUploads, uploadSeen, withReading } from '../../shared/lib/resume-upload.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
 import { assemblePages, encodeRecord, parseTable } from '../../shared/lib/table.mjs';
 import { isUuid } from '../../shared/lib/values.mjs';
 import { checkSheet, checkWriter, holdsLock } from '../../shared/lib/writer.mjs';
 import { cellUpdates } from '../../shared/lib/writes.mjs';
-import { contained, renderLetter } from './letter.mjs';
-import { groupQuestions, prepare } from './prepare.mjs';
+import { renderLetter } from './letter.mjs';
+import { groupQuestions, OPEN_STATES, prepare } from './prepare.mjs';
 
 const answerOf = (status, reasons = []) => ({ status, reasons, actions: [], report: [], append: [], update: [] });
 
@@ -51,20 +53,34 @@ export async function step(input) {
     if (!Number.isInteger(input.round) || input.round < 1) return answerOf('refused', ['Count the rounds from 1.']);
 
     const folder = `proof/${applicationId}/`;
-    if (!contained(project, applicationId)) return answerOf('refused', ['The proof folder is a link to somewhere else.']);
+    if (!contained(project, applicationId)) return answerOf('refused', [LINKED]);
+    // The manifest of an attempt already made is part of its record.
+    if (readProof(project, applicationId).exists) return answerOf('refused', ['An attempt was already made here. Settle it with tapjob-track instead.']);
+    const { state } = store.applications.find((a) => a.applicationId === applicationId);
+    if (!OPEN_STATES.includes(state)) return answerOf('refused', [`A ${state} application is not prepared again.`]);
 
     const files = { resume: { path: resumeFile, digest: sha256(readFileSync(resumeFile)) } };
     const now = input.now ?? new Date().toISOString();
-    const decide = (letter, noLetter) => prepare({ ...input, store, files: { ...files, ...(letter && { letter }) }, noLetter, now });
-    // Decide on the draft first, so nothing is rendered or removed for a call
-    // that is refused or a letter that is not permitted or accepted.
+    const known = knownUploads(project, store.applications, applicationId);
+    const uploads = withReading(known, Array.isArray(input.form?.fields) ? input.form.fields : []);
+    const decide = (letter, noLetter) => prepare({ ...input, store, files: { ...files, ...(letter && { letter }) }, noLetter, now, resumeSeen: uploadSeen(uploads) });
+    // Decide on the draft first, so no letter is rendered for a call that is
+    // refused or a letter that is not permitted or accepted.
     const text = input.letterText;
     const draft = typeof text === 'string'
       ? { text, path: `${folder}letter.pdf`, textPath: `${folder}letter.txt`, digest: '0'.repeat(64) } : undefined;
     let result = decide(draft, input.noLetter);
-    if (result.status === 'refused' || result.status === 'letter') return { ...answerOf(result.status, result.reasons), rows: [], questions: [] };
+    // A refused call changes nothing.
+    if (result.status === 'refused') return { ...answerOf('refused', result.reasons), rows: [], questions: [] };
+    // This preparation goes ahead. Wherever it stops, what it saw is kept and
+    // the last one is over.
+    try {
+      if (result.formRead && (uploadSeen(uploads) || uploadSeen(known))) saveUploads(project, applicationId, uploads, now);
+    } finally {
+      for (const name of ['manifest.json', 'email.json']) rmSync(join(project, folder, name), { force: true });
+    }
+    if (result.status === 'letter') return { ...answerOf('letter', result.reasons), rows: [], questions: [] };
 
-    for (const name of ['manifest.json', 'email.json']) rmSync(join(project, folder, name), { force: true });
     if (result.usesLetter) {
       try {
         result = decide(await renderLetter({ text, project, folder }));

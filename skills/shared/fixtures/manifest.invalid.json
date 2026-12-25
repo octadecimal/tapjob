@@ -131,6 +131,21 @@
     "code": "RESUME"
   },
   {
+    "name": "an unclear resume upload",
+    "set": {
+      "resumeUpload": "no"
+    },
+    "code": "SHAPE"
+  },
+  {
+    "name": "an email without the resume",
+    "set": {
+      "channel": "email",
+      "resumeUpload": false
+    },
+    "code": "RESUME"
+  },
+  {
     "name": "an old permission",
     "set": {
       "permissions": [

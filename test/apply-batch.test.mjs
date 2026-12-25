@@ -2,9 +2,12 @@
 // verification mail and the closing screen. All synthetic and offline.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { ids, jobRecord, applicationRecord, NOW } from '../skills/shared/fixtures/records.mjs';
 import { createWorld, startRun, stopRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
+import { claim } from '../skills/shared/lib/proof.mjs';
 
 // A trimmed, unapproved list: A, B and C on three sites, D removed.
 const open = (more) => (r) => {
@@ -309,6 +312,25 @@ test('the closing screen counts each job once, groups what is needed and estimat
   assert.match(shown.screen, /finish the rest/);
   assert.equal(shown.questions.length, 1);
 }));
+
+test('an attempt known not to have gone through is offered again only with its record here', async () => {
+  await inWorld((r) => {
+    r.Applications.find((a) => a.applicationId === ids.app.E).state = 'rejected';
+  }, async (world, call) => {
+    assert.match((await call('report', { mode: 'here' })).screen, /Apply by hand, then say so · Employer E/);
+    // A claim made on another computer, or one that does not say, is no record of it.
+    const { attemptId } = await rowFor(world, 'E');
+    const begun = { applicationId: ids.app.E, attemptId, runId: ids.run };
+    claim(world.root, ids.app.E, { ...begun, deviceId: ids.otherDevice });
+    const path = join(world.root, 'proof', ids.app.E, 'claim', 'begun.json');
+    for (const other of [undefined, begun, {}]) {
+      if (other) writeFileSync(path, JSON.stringify(other));
+      assert.match((await call('report', { mode: 'here' })).screen, /Apply by hand, then say so · Employer E/);
+    }
+    writeFileSync(path, JSON.stringify({ ...begun, deviceId: ids.device }));
+    assert.match((await call('report', { mode: 'here' })).screen, /Ready to try again · Employer E/);
+  });
+});
 
 test('every leftover from an earlier run is looked at again, not only the first released', () => inWorld(open((r) => {
   r.Answers = [question('startDate')];

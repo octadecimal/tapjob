@@ -4,12 +4,12 @@
 import { checkPermission, matchAnswer, LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
 import { digestOf, sha256 } from '../../shared/lib/digest.mjs';
 import { canonicalUrl, historyCovered } from '../../shared/lib/history.mjs';
-import { validateManifest, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
+import { validateManifest, mayTakeResume, takesResume, withoutResume, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
 import { checkAccount } from '../../shared/lib/writer.mjs';
 
 const MAX_ROUNDS = 3;
-const OPEN_STATES = ['queued', 'prepared', 'parked'];
+export const OPEN_STATES = ['queued', 'prepared', 'parked'];
 const LINKS = ['portfolioLink', 'linkedinLink', 'githubLink', 'referenceLink'];
 // What a résumé, or a fact the person confirmed in Profile, may fill. Anything
 // else, above all eligibility, pay, dates and demographics, needs an answer.
@@ -418,7 +418,7 @@ function parked(state) {
   });
 }
 
-function finish(state, { channel, destination, fields, attachments, letter, email }) {
+function finish(state, { channel, destination, fields, attachments, resumeUpload, letter, email }) {
   const { input, row, job } = state;
   const answerIds = [...state.used];
   const evidence = [...row.evidence, { at: input.now, kind: 'prepared', detail: `${channel} application prepared, nothing sent` }];
@@ -427,7 +427,7 @@ function finish(state, { channel, destination, fields, attachments, letter, emai
     applicationId: row.applicationId, preparedAt: input.now, account: input.store.profile.mailbox, jurisdiction: input.jurisdiction,
     channel, destination, postingUrl: job.url, postingTitle: input.posting.title, fields,
     answers: answerIds.map((id) => ({ answerId: id, digest: sha256(state.answers.find((a) => a.answerId === id).value) })),
-    attachments, permissions: [...state.permissions].map(([kind, version]) => ({ kind, version })),
+    attachments, resumeUpload, permissions: [...state.permissions].map(([kind, version]) => ({ kind, version })),
   };
   const changes = {
     state: 'prepared', channel, destination, blockers: [], answerIds, nextAction: '',
@@ -451,6 +451,11 @@ function webForm(state, destination) {
   if (form.registration) state.block('registration', 'This site needs a new account');
   if (form.guardTripped) state.block('capability', 'The form tried to send itself');
   if (form.allSectionsChecked !== true) state.block('capability', 'Not every section of the form could be checked');
+  // Read by inspect.js, never assumed: what is in there is not known.
+  if (!Array.isArray(form.unreadable) || form.unreadable.length) {
+    const parts = Array.isArray(form.unreadable) ? form.unreadable.map((part) => oneLine(part, 120)).join(', ') : 'which parts is not known';
+    state.block('capability', `Part of the form could not be read (${oneLine(parts, 300)})`);
+  }
 
   if (new Set(form.fields.map((f) => f.key)).size !== form.fields.length) {
     state.block('capability', 'Two fields on the form cannot be told apart');
@@ -461,6 +466,7 @@ function webForm(state, destination) {
   const names = new Map();
   const letterFields = [];
   let letterText = false;
+  let resumeUpload = false;
   for (const f of form.fields) {
     const label = oneLine(f.label) || f.key;
     if (f.visible === false) {
@@ -497,6 +503,7 @@ function webForm(state, destination) {
     }
     if (f.type === 'file') {
       if (f.meaning === 'resume') {
+        resumeUpload = true;
         if (!accepts(f.accept, files.resume.path)) {
           state.block('capability', 'The form does not take the résumé’s file type');
           clearFiles(state, f, label);
@@ -514,6 +521,19 @@ function webForm(state, destination) {
     const seen = (names.get(label) ?? 0) + 1;
     names.set(label, seen);
     values.push({ name: seen > 1 ? `${label} (${seen})` : label, digest: sha256(held) });
+  }
+
+  // Only a form that never showed one goes without the résumé. A control that is
+  // hidden, gone since, not a file upload or of unknown use is for the person.
+  if (!resumeUpload) {
+    const unclear = form.fields.find(mayTakeResume);
+    if (unclear && !form.fields.some(takesResume)) state.block('capability', `This upload may be for the résumé: ${oneLine(unclear.label, 80) || unclear.key}`);
+    else if (unclear || input.resumeSeen) state.block('capability', 'The form takes a résumé, or may, but it could not be uploaded or checked');
+    else if (!withoutResume(form) || input.posting.mentionsResume === true) {
+      state.block('capability', form.completeForm === true || input.posting.mentionsResume === true
+        ? 'The page or posting mentions a résumé, but no upload for it was found: look for one'
+        : 'No complete form was read, so it is not known whether it takes a résumé');
+    } else if (input.posting.mentionsResume !== false) state.report.push('This form takes no résumé, and nobody noted whether the posting asks for one.');
   }
 
   let letter;
@@ -567,7 +587,7 @@ function webForm(state, destination) {
   }
   const attachments = [{ kind: 'resume', path: files.resume.path, digest: files.resume.digest }];
   if (uploaded) attachments.push({ kind: 'letter', path: letter.path, digest: letter.digest });
-  return finish(state, { channel: 'web', destination, fields: values, attachments, letter });
+  return finish(state, { channel: 'web', destination, fields: values, attachments, resumeUpload, letter });
 }
 
 function emailApplication(state, destination) {
@@ -614,22 +634,25 @@ function emailApplication(state, destination) {
   if (plan.use) attachments.push({ kind: 'letter', path: plan.letter.path, digest: plan.letter.digest });
   const email = { to: destination, subject, body, attachments: attachments.map((a) => a.path) };
   const fields = [['Recipient', destination], ['Subject', subject], ['Body', body]].map(([n, v]) => ({ name: n, digest: sha256(v) }));
-  return finish(state, { channel: 'email', destination, fields, attachments, letter: plan.use ? plan.letter : undefined, email });
+  return finish(state, { channel: 'email', destination, fields, attachments, resumeUpload: true, letter: plan.use ? plan.letter : undefined, email });
 }
 
 // input: {
 //   store, applicationId, now, accounts, jurisdiction, channel: 'web'|'email',
-//   posting: { url, title, applyUrl? }   the approved posting as it reads now,
-//   form: { url, fields, allSectionsChecked, captcha?, signIn?, registration?, guardTripped? },
+//   posting: { url, title, applyUrl?, mentionsResume? }   the approved posting as it reads now,
+//   form: { url, fields, allSectionsChecked, unreadable, completeForm, mentionsResume, captcha?, signIn?, registration?, guardTripped? },
 //   email: { requestedByPosting, recipients, keywords? },
 //   facts: [{ meaning, value, source: 'resume'|'profile' }],
 //   drafts: { <field key>: { value, support: [...] } },
 //   files: { resume: { path, digest }, letter?: { text, path, digest, textPath } },
 //   noLetter?: why none is written,  round: 1, 2, ...
+//   resumeSeen?: a reading of this form had an upload that is, or may be, for the
+//   résumé (../../shared/lib/resume-upload.mjs),
 // }
 // status: 'refused' (change nothing), 'letter' (draft one), 'fill' (save, act,
 // read the form again), 'parked' or 'prepared'. Append save.answers before
-// writing changes. usesLetter says a permitted, accepted letter is in the result.
+// writing changes. usesLetter says a permitted, accepted letter is in the result,
+// and formRead that `form` was the approved one.
 export function prepare(input) {
   const { store, applicationId } = input;
   const account = checkAccount(store.profile.mailbox, input.accounts ?? []);
@@ -683,7 +706,7 @@ export function prepare(input) {
     return parked(state);
   }
   const prepared = channel === 'web' ? webForm(state, destination) : emailApplication(state, destination);
-  return { ...prepared, usesLetter: state.letterAccepted === true };
+  return { ...prepared, usesLetter: state.letterAccepted === true, formRead: channel === 'web' };
 }
 
 // Unanswered questions, once each, with every job waiting on them.

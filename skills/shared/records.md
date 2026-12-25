@@ -35,7 +35,10 @@ Outreach and Certifications stay empty for now.
   Use confidence `ambiguous` to hold a match for the person. An unknown date is
   `""`.
 - `evidence` entries are `{at, kind, detail}`. A retry adds
-  `{kind: "retryOf", applicationId}`, at most one, never looping.
+  `{kind: "retryOf", applicationId}`, at most one, never looping. Two attempts the
+  person accepts each get `{at, kind: "acceptedTwice", detail, attempts}`, naming
+  every attempt covered as `{applicationId, attemptId, contrary}`, with `contrary`
+  the number of such entries it had.
 - The first row of each job in a batch records what the person approved:
   `{at, kind: "approved", detail, title, url}`, the job's title and URL then.
 
@@ -100,6 +103,13 @@ applicationId?}`: the meaning of the question, a country code or `"any"`,
 `value` means waiting. Store an explicit choice to leave blank or decline as
 `(leave blank)` or `(decline to answer)`. `matchAnswer` requires the same
 meaning, choices, country, recipient and reuse.
+
+Find saves a yes or no to an eligibility question with `field`
+`eligibility/<whole normalized question>` and `source` `person`. The scope is
+`recipient` `[employerKey]`, with `jurisdiction` the posting's two-letter
+country or `""` if unknown. Only a question the posting marks `general`, in a
+known country, is saved with `recipient` `"any"`. A blank jurisdiction never
+matches `matchAnswer`.
 
 ## Reading
 

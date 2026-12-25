@@ -35,7 +35,7 @@ function input(fields, over = {}) {
   return {
     store: loadStore(snapshot(queued(change))), applicationId: app, now: NOW, accounts: ['person@example.test'], jurisdiction: 'US',
     channel: 'web', posting: { url: URL_H, title: 'Example Role' }, facts, files: { resume },
-    form: { url: URL_H, allSectionsChecked: true, fields, ...form }, ...rest,
+    form: { url: URL_H, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields, ...form }, ...rest,
   };
 }
 
@@ -336,8 +336,46 @@ test('a letter is attached beside the résumé in the manifest', () => {
   assert.deepEqual(validates(result), { ok: true, errors: [] });
 });
 
-test('every manifest carries the résumé, uploaded or not', () => {
-  assert.deepEqual(run([field('name', 'fullName')]).manifest.attachments, [{ kind: 'resume', path: 'resume.pdf', digest: resumeDigest }]);
+test('every manifest carries the résumé and says whether the form took it', () => {
+  const attachments = [{ kind: 'resume', path: 'resume.pdf', digest: resumeDigest }];
+  const without = run([field('name', 'fullName')]);
+  assert.deepEqual([without.status, without.manifest.attachments, without.manifest.resumeUpload], ['prepared', attachments, false]);
+  assert.deepEqual(validates(without), { ok: true, errors: [] });
+  const taken = run([field('name', 'fullName'), file('cv', 'resume')]);
+  assert.deepEqual([taken.status, taken.manifest.attachments, taken.manifest.resumeUpload], ['prepared', attachments, true]);
+  assert.deepEqual(validates(taken), { ok: true, errors: [] });
+  const portfolio = run([file('work', 'question.portfolio-file', { label: 'Portfolio', required: false })]);
+  assert.deepEqual([portfolio.status, portfolio.manifest.resumeUpload], ['prepared', false]);
+});
+
+test('a résumé control that is there but was not filled is left to the person', () => {
+  const cases = [
+    ['hidden behind a button', [file('cv', 'resume', { required: false, visible: false })]],
+    ['a wrong file type', [file('cv', 'resume', { required: false, accept: '.docx' })]],
+    ['not named by the worker', [file('f1', undefined, { label: 'Résumé/CV', required: false })]],
+    ['named only by its key', [file('cv-upload', 'question.portfolio-file', { label: 'Choose file', required: false })]],
+    ['taken for a letter', [file('f1', 'coverLetter', { label: 'Upload re\u0301sume\u0301 or letter', required: false, accept: '.docx' })]],
+    ['of unknown use', [file('f1', undefined, { label: 'Attachment', required: false })]],
+    ['hidden, of unknown use', [file('f1', undefined, { label: 'Choose file', required: false, visible: false })]],
+    ['a text box for it', [field('paste', 'resume', { type: 'textarea', required: false })]],
+    ['only for the person', [file('cv', 'resume', { required: false, secret: true })]],
+  ];
+  for (const [name, controls] of cases) {
+    const result = run([field('name', 'fullName'), ...controls]);
+    assert.deepEqual([result.status, result.changes?.blockers, result.manifest], ['parked', ['capability'], undefined], name);
+    const beside = run([file('real', 'resume', { label: 'Upload here' }), ...controls.filter((f) => f.accept !== '.docx')]);
+    assert.deepEqual([beside.status, beside.manifest?.resumeUpload], ['prepared', true], `${name}, beside one that was filled`);
+  }
+});
+
+test('a résumé control that was there in an earlier reading is not forgotten', () => {
+  const gone = run([field('name', 'fullName')], { resumeSeen: true });
+  assert.deepEqual([gone.status, gone.changes.blockers], ['parked', ['capability']]);
+  assert.match(gone.changes.nextAction, /résumé/);
+  // Only a reading of the approved form says anything about its uploads.
+  assert.equal(prepare(input([file('cv', 'resume')])).formRead, true);
+  assert.equal(prepare(input([file('cv', 'resume')], { form: { url: 'https://jobs.example.test/other' } })).formRead, undefined);
+  assert.equal(run([file('cv', 'resume')], { resumeSeen: true }).manifest.resumeUpload, true);
 });
 
 test('a required letter that cannot be made parks and an optional one is reported', () => {
@@ -390,6 +428,7 @@ test('an email application is prepared locally with the advertised recipient, su
   assert.equal(result.email.subject, 'Application: Example Role - Sam Example - REF-42');
   assert.match(result.email.body, /https:\/\/portfolio\.example\.test/);
   assert.deepEqual(result.email.attachments, ['resume.pdf', `proof/${app}/letter.pdf`]);
+  assert.equal(result.manifest.resumeUpload, true);
   assert.deepEqual(result.manifest.fields.map((f) => f.name), ['Recipient', 'Subject', 'Body']);
   assert.deepEqual(result.manifest.fields[2].digest, sha256(result.email.body));
   assert.deepEqual(result.manifest.permissions.map((p) => p.kind).sort(), ['coverLetter', 'emailApplication']);
@@ -623,4 +662,27 @@ test('a pre-selected secret choice is cleared, or parks when it cannot be or mus
 
 test('a challenge alone does not stop preparation, so the claim can come before anyone solves it', () => {
   assert.equal(run([], { form: { captcha: true } }).status, 'prepared');
+});
+
+test('a form goes without the résumé only when the whole form was read and nothing mentions one', () => {
+  const fields = [field('name', 'fullName')];
+  const posting = { url: URL_H, title: 'Example Role' };
+  const cases = [
+    [{}, { mentionsResume: false }, 'prepared'],
+    [{ mentionsResume: true }, { mentionsResume: false }, 'parked', /mentions a résumé/],
+    [{ mentionsResume: undefined }, { mentionsResume: false }, 'parked', /mentions a résumé/],
+    [{}, { mentionsResume: true }, 'parked', /mentions a résumé/],
+    [{ completeForm: false }, { mentionsResume: false }, 'parked', /No complete form/],
+    [{ completeForm: undefined }, { mentionsResume: false }, 'parked', /No complete form/],
+  ];
+  for (const [form, more, status, reason] of cases) {
+    const result = run(fields, { form, posting: { ...posting, ...more } });
+    assert.equal(result.status, status, JSON.stringify([form, more]));
+    if (reason) assert.match(result.reasons.join(), reason);
+    else assert.deepEqual([result.manifest.resumeUpload, result.report], [false, []]);
+    // An upload that took the résumé settles it.
+    const taken = run([...fields, file('cv', 'resume')], { form, posting: { ...posting, ...more } });
+    assert.equal(taken.status, 'prepared', JSON.stringify([form, more]));
+  }
+  assert.match(run(fields).report.join(), /whether the posting asks for one/);
 });

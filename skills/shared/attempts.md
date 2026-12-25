@@ -47,7 +47,12 @@ Only the run that claimed an attempt can abort it, so pass its `runId`.
 | `failed` | Needs you | `personNotSubmitted`: the person checked and says it did not go through |
 
 A job counts once, under its latest valid attempt. Two sent or unresolved
-attempts for one job are flagged, and nothing is applied until checked. Blockers are `question`,
+attempts for one job are flagged, and nothing is applied until the person has
+looked. A finding on either is taken only when `reconciled` printed both as they
+are now, so anything new, also in the same call, is shown first. When both did go out, their `sentTwice` finding adds `acceptedTwice` to
+each attempt and ends only that flag: no state changes, nothing may be retried
+and the employer stays reserved until both have ended. Another attempt or new
+`contrary` evidence on either flags the job again. Blockers are `question`,
 `signIn`, `registration`, `captcha`, `terms`, `history`, `consent`,
 `siteBlock`, `mailLimit` and `capability`; release a job only when all clear.
 
@@ -61,6 +66,14 @@ open or closed, that says something else than the row. The person is shown it
 first, and nothing is applied until they settle it. A mail system's delivery
 notice is not an employer's answer unless it is later than the bounce. A dispatched email counts
 against that day even if it failed. Never retry on a timer.
+
+An attempt is repeated only on the computer that made it (`madeAt`): its row and
+its own readable claim must both name this one. Otherwise `retry` is refused,
+with `otherComputer: true` when either names another computer, whatever files are
+here, and a retry already added is parked. Copying proof changes nothing. The
+person can apply by hand on the employer's site and say so once it shows there:
+`tapjob-track` records it on the attempt that was made as `inPortal`, which needs
+no local proof.
 
 ## History
 
@@ -101,4 +114,17 @@ these.
 - An email has exactly `Recipient`, `Subject` and `Body`.
 
 `attachments` holds the résumé under the full path in the binding, and a
-letter only as `proof/<applicationId>/letter.pdf`.
+letter only as `proof/<applicationId>/letter.pdf`. The résumé is always listed.
+
+`resumeUpload` is `false` only when preparing read the whole web form, no
+reading of it ever showed a control that takes, or may take, the résumé
+(`mayTakeResume`), and neither the page nor the posting mentioned one. With
+`true`, or without the field, the form must show the résumé as uploaded. An
+email always attaches it.
+
+Submitting does not take `false` on trust. It refuses when its own reading shows
+such a control or mentions a résumé; when `resume-upload.json` of this
+application or one it follows holds one that no later reading settled, cannot be
+read or belongs to another application; and when the manifest of an earlier
+attempt does not also say `false`. It takes only the manifest that is in
+`proof/<applicationId>/` now: a new preparation that is not refused removes the last one first.

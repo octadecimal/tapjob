@@ -21,9 +21,9 @@ import { retryOf } from '../../../shared/lib/store.mjs';
 import { digestOf, sha256 } from '../../../shared/lib/digest.mjs';
 import { isObject, isUuid } from '../../../shared/lib/values.mjs';
 import { openRun, beat, refuse } from '../../../shared/lib/context.mjs';
-import { conflicts, disputed, reopened, unexplained } from '../../../shared/lib/evidence.mjs';
-import { DAMAGED, claim, closeClaim, decide, readProof, scanProof, writeConfirmation, writeOutcome, writePending } from '../../../shared/lib/proof.mjs';
-import { contained } from '../../prepare/letter.mjs';
+import { conflicts, disputed, madeAt, reopened, unexplained } from '../../../shared/lib/evidence.mjs';
+import { DAMAGED, claim, closeClaim, contained, currentManifest, decide, readProof, scanProof, writeConfirmation, writeOutcome, writePending } from '../../../shared/lib/proof.mjs';
+import { knownUploads, saveUploads, uploadSeen, withReading } from '../../../shared/lib/resume-upload.mjs';
 import { DAILY_MAIL_LIMIT, checkMailReady, checkMessage, checkSent, isAddress, localDay, mailUsed, nextDay } from './mail.mjs';
 import { checkPage, hostOf } from './page.mjs';
 
@@ -85,11 +85,14 @@ function eligible(context, input, { claimed = false } = {}) {
   // Once claimed, the row says `submitting`; its identity is checked separately.
   const blocking = errors.filter((e) => !(claimed && e.code === 'STATE' && row?.state === 'submitting'));
   if (blocking.length) return refuse(blocking.map((e) => e.message).join(' '), { codes: blocking.map((e) => e.code), prepareAgain: true });
+  if (!currentManifest(root, manifest)) return refuse('This is not the last preparation of this application on this computer. Prepare it again.', { prepareAgain: true });
   const job = store.jobs.find((j) => j.jobId === row.jobId);
 
+  let elsewhere = false;
   for (let id = retryOf(row); id; id = retryOf(find(context, id))) {
     const earlier = find(context, id);
     if (!RESOLVED_NEGATIVE.includes(earlier.state) || reopened(earlier)) return refuse('The earlier attempt on this job is not resolved.', { reconcile: true });
+    elsewhere ||= madeAt(earlier, readProof(root, id), context.owner.deviceId) !== 'here';
   }
   const attempts = store.applications.filter((a) => a.jobId === row.jobId);
   if (currentAttempt(attempts).row.applicationId !== row.applicationId) return refuse('Another attempt speaks for this job.');
@@ -103,6 +106,15 @@ function eligible(context, input, { claimed = false } = {}) {
   if (!claimed && (row.attemptId || row.attemptedAt)) return refuse(RECONCILE, { reconcile: true });
   const own = proofs.find((proof) => proof.applicationId === row.applicationId);
   if (!claimed && own) return refuse(own.open ? RECONCILE : 'This application was already claimed once.', { reconcile: own.open });
+
+  if (elsewhere) {
+    const reason = 'The earlier attempt was made on another computer, or its record on this one is missing.';
+    return claimed ? refuse(reason) : park(context, row, 'capability', reason, 'Apply by hand on the employer’s site, then tell Tapjob.');
+  }
+  // What preparing says about the form is checked against what readings showed.
+  if (manifest.resumeUpload === false && uploadSeen(knownUploads(root, store.applications, row.applicationId))) {
+    return refuse('This form, or that of an earlier attempt, had an upload that is or may be for the résumé. Prepare this application again.', { prepareAgain: true });
+  }
 
   if (!transport?.name || transport.singleAction !== true || transport.automaticRetries !== false) {
     const reason = 'There is no safe way to press Submit or Send exactly once here.';
@@ -206,6 +218,11 @@ export function dispatch(input, env) {
   if (row.channel === 'web' && input.page?.captcha !== false && action !== 'handoff') return refuse('A challenge may be on this form. The only action is `handoff`, to the person.');
   if (row.channel === 'email' && checked.mailDay !== pending.mailDay) return refuse('The day changed since this email was counted.');
   const shown = row.channel === 'email' ? checkMessage(input.message, manifest) : checkPage(input.page, manifest);
+  if (shown.prepareAgain) {
+    // The next preparation, also of a retry, must not forget this reading.
+    const known = knownUploads(context.root, context.store.applications, row.applicationId);
+    saveUploads(context.root, row.applicationId, withReading(known, input.page.fields), context.now);
+  }
   if (!shown.ok) return shown;
   if (!decide(context.root, row.applicationId, { kind: 'dispatch', attemptId: pending.attemptId, action, at: context.now })) return refuse('This attempt was already decided. Never act on it again.');
   return { ok: true, act: action, once: true, attemptId: pending.attemptId };
