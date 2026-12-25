@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { planSetup, CAPABILITIES } from '../skills/tapjob-setup/scripts/setup.mjs';
+import { planSetup, CAPABILITIES, CHECK_TAB } from '../skills/tapjob-setup/scripts/setup.mjs';
 import { acquireLocalLock, releaseLocalLock } from '../skills/shared/lib/local-lock.mjs';
 import { TABS, TAB_NAMES } from '../skills/shared/lib/schema.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
@@ -156,7 +156,8 @@ test('sets up one Sheet in the approved order and writes completion last', (t) =
   for (let n = 1; n <= 10; n += 1) assert.match(result.screen, new RegExp(`- Question ${n} ·`));
   assert.equal(w.files.length, 1);
   assert.match(w.files[0].title, /^Tapjob - Sam Example \([0-9a-f]{8}\)$/);
-  assert.deepEqual(Object.keys(w.files[0].tabs).sort(), [...TAB_NAMES].sort());
+  assert.deepEqual(Object.keys(w.files[0].tabs).sort(), [...TAB_NAMES, CHECK_TAB].sort());
+  assert.ok(w.files[0].tabs[CHECK_TAB].flat().every((cell) => cell === ''), 'no check text is left');
   for (const tab of TAB_NAMES) assert.deepEqual(w.files[0].tabs[tab][0], Object.keys(TABS[tab].columns));
   assert.equal(storeOf(w).profile.setupComplete, false);
 
@@ -367,7 +368,7 @@ test('alerts are reported as they are and never inferred', (t) => {
 test('stops with a fix, and creates nothing, when a check fails', (t) => {
   const cases = {
     'a missing capability': { capabilities: CAPABILITIES.filter((c) => c !== 'createSheet') },
-    'two accounts': { accounts: { gmail: [MAILBOX, 'other@example.test'], drive: [MAILBOX] } },
+    'an account listed twice': { accounts: { gmail: [MAILBOX, MAILBOX], drive: [MAILBOX] } },
     'different accounts': { accounts: { gmail: [MAILBOX], drive: ['other@example.test'] } },
     'no account': { accounts: { gmail: [], drive: [] } },
     'no write mode': { interpretsInput: undefined },

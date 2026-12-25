@@ -2,8 +2,8 @@
 // input and prints the next step as JSON: something to read, writes to perform,
 // a question for the person, or a stop. The Sheet is the state, so a later run
 // continues from what was actually saved. The only files it writes are
-// .tapjob/setup.json and .tapjob/binding.json, which hold IDs and the résumé
-// path. It opens no connection and reads no mail.
+// .tapjob/setup.json and .tapjob/binding.json, which hold IDs, the account and
+// the résumé path. It opens no connection and reads no mail.
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
@@ -16,12 +16,24 @@ import { LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
 import { isUuid, isTime, isDate, isObject } from '../../shared/lib/values.mjs';
 import { sha256, digestOf } from '../../shared/lib/digest.mjs';
 import { acquireLocalLock, releaseLocalLock } from '../../shared/lib/local-lock.mjs';
+import { access, readSearches, trashStatus } from '../../shared/lib/sheet-file.mjs';
 import { checkWriter, claimLock, holdsLock, describeLock, checkAccount, checkSheet, STALE_AFTER_MINUTES } from '../../shared/lib/writer.mjs';
 import { renderScreen, external } from '../../shared/lib/render.mjs';
 
 // What the connected apps must be able to do before anything is created.
 export const CAPABILITIES = ['accountMetadata', 'fileMetadata', 'findFiles', 'createSheet', 'addTab', 'readRows', 'appendRows', 'updateCells'];
 export const TITLE_PREFIX = 'Tapjob - ';
+// Drive matches the start of any word, so titles are filtered here afterwards.
+const SHEETS_NAMED = "name contains 'Tapjob' and mimeType = 'application/vnd.google-apps.spreadsheet'";
+const QUERIES = { active: `${SHEETS_NAMED} and trashed = false`, trashed: `${SHEETS_NAMED} and trashed = true` };
+
+// A tab of its own for checking how the app saves text, so an interrupted check
+// never touches a record tab. It is left empty.
+export const CHECK_TAB = 'Setup check';
+const CHECKS = {
+  append: ['=1+1', '+15550100', '12345678901234567890', '2026-01-02', 'true', '{"check":["=1+1",true]}', true],
+  update: ['=2+2', '+15550199', '98765432109876543210', '2026-03-04', 'false', '{"check":["+2",false]}', false],
+};
 
 const QUESTIONS = [
   'Which job titles should we look for?',
@@ -207,12 +219,33 @@ function checkTools(input) {
   const missing = CAPABILITIES.filter((c) => !input.capabilities?.includes(c));
   if (missing.length) stop(`Gmail or Drive cannot do something setup needs here: ${missing.join(', ')}`, 'Turn on the Gmail and Google Drive apps for this session.');
   if (typeof input.interpretsInput !== 'boolean') stop('How the Sheet reads typed text is unknown, so nothing can be written safely', 'Ask for setup to check how the Drive app writes cells.');
-  const { gmail, drive } = input.accounts ?? {};
-  const one = (v) => Array.isArray(v) && v.length === 1 && typeof v[0] === 'string' && /^[^\s@]+@[^\s@]+$/.test(v[0]);
-  if (!one(gmail) || !one(drive) || gmail[0] !== drive[0]) {
-    stop('Gmail and Drive must each have the same single account connected', 'Connect only your own account to both apps.');
+}
+
+// The one account setup works with, or the question which one. `recorded` is
+// the account this machine already started with. Addresses compare exactly, and
+// with several linked only the person decides, even when one is in both apps.
+function chooseAccount(c, recorded) {
+  const { accounts, useAccount } = c.input;
+  const { gmail, drive } = accounts ?? {};
+  const read = (v) => Array.isArray(v) && v.length > 0 && new Set(v).size === v.length
+    && v.every((a) => typeof a === 'string' && /^[^\s@]+@[^\s@]+$/.test(a));
+  if (!read(gmail) || !read(drive)) stop('The accounts connected to Gmail and Drive could not be read, or one is connected twice', 'Connect your own account once to both apps.');
+  const both = gmail.filter((a) => drive.includes(a));
+  if (recorded !== undefined) {
+    if (useAccount !== undefined && useAccount !== recorded) stop('This setup already uses another account, so nothing was changed', 'Go on with the account it started with, or ask whoever set up Tapjob.');
+    if (!both.includes(recorded)) stop('The account set up for Tapjob is not connected to both Gmail and Drive', 'Connect the account used for setup.');
+    return recorded;
   }
-  return gmail[0];
+  if (!both.length) stop('Gmail and Drive have no account in common', 'Connect your own account to both apps.');
+  if (useAccount !== undefined) {
+    if (!both.includes(useAccount)) stop('That account is not connected to both Gmail and Drive', 'Give the full address of one that is, exactly as listed.');
+    return useAccount;
+  }
+  if (gmail.length === 1 && drive.length === 1) return both[0];
+  const only = (list, app) => list.filter((a) => !both.includes(a)).map((a) => [a, `${app} only`]);
+  return ask(c, 'account', 'Account', ['More than one account is connected', 'Tapjob will use only the one you choose, for Gmail and for your Sheet'],
+    ['Say which address to use. It must be connected to both Gmail and Drive.', 'Say “stop” to set up later.'],
+    [{ headers: ['Account', 'Connected to'], rows: [...both.map((a) => [a, 'Gmail and Drive']), ...only(gmail, 'Gmail'), ...only(drive, 'Drive')].map(([a, apps]) => [external(a), apps]) }]);
 }
 
 function readResume(path) {
@@ -238,6 +271,7 @@ function screen(c, context, items, actions, tables = []) {
 }
 const ask = (c, name, context, items, actions, tables) => ({ step: 'ask', ask: name, screen: screen(c, context, items, actions, tables) });
 const need = (name, more = {}) => ({ step: 'need', need: name, ...more });
+const needRows = (name, sheetId) => need(name, { sheetId, read: 'rows', tabs: [...TAB_NAMES, CHECK_TAB] });
 const perform = (ops) => ({ step: 'do', ops });
 
 // ---- Locks -------------------------------------------------------------------
@@ -280,7 +314,7 @@ const unlockLocal = (c, key, deviceId) => releaseLocalLock(key, { deviceId, runI
 
 function ownedSheet(file, mailbox, sheetId) {
   const found = checkSheet({ sheetId }, file, mailbox);
-  if (!found.ok) stop(found.reason.replace(/\.$/, ''), 'Ask whoever set up Tapjob to check the Sheet’s owner and sharing.');
+  if (!found.ok) stop(found.reason.replace(/\.$/, ''), 'Ask whoever set up Tapjob to check the Sheet’s owner, sharing and trash status in Drive.');
 }
 
 // Returns each tab's rows, or what is still to be read.
@@ -294,6 +328,30 @@ function readTabs(input) {
     rows[tab] = assemblePages(tab, tabs[tab].pages);
   }
   return rows;
+}
+
+// What a search for the account's Tapjob Sheets found: a list, or what to read
+// next. An app that reports owner and trash status may give the list itself.
+function foundSheets(c) {
+  const { found } = c.input;
+  const text = (v) => typeof v === 'string' && v !== '';
+  let list = found;
+  if (!Array.isArray(found)) {
+    if (!isObject(found)) return need('found', { titlePrefix: TITLE_PREFIX, owner: c.mailbox, queries: QUERIES });
+    const results = readSearches(found.searches);
+    const asked = Object.entries(QUERIES).every(([name, query]) => found.searches?.[name]?.query === query);
+    if (!results || !asked) stop('The two Drive searches were not the ones asked for, or were not read to the end, so no Sheet can safely be made or chosen', 'Ask for setup to search Drive again.');
+    const hits = new Map([...results.active, ...results.trashed].filter((f) => !text(f.title) || f.title.startsWith(TITLE_PREFIX)).map((f) => [f.id, f]));
+    const files = new Map((Array.isArray(found.files) ? found.files : []).map((f) => [f?.id, f]));
+    const unread = [...hits.keys()].filter((id) => !files.has(id));
+    if (unread.length) return need('found', { read: 'metadata', sheetIds: [...hits.keys()] });
+    list = [...hits.values()].map(({ id, title }) => ({ ...files.get(id), id, title, searches: found.searches }));
+  }
+  const sheets = list.map((f) => ({ id: f?.id, title: f?.title, owner: access(f).owner, trashed: trashStatus(f) }));
+  if (!sheets.every((f) => text(f.id) && text(f.title) && text(f.owner))) {
+    stop('Drive did not give the ID, title and owner of every Tapjob Sheet, so no Sheet can safely be made or chosen', 'Ask for setup to list the Sheets again.');
+  }
+  return sheets.filter((f) => f.owner === c.mailbox && f.title.startsWith(TITLE_PREFIX));
 }
 
 const blank = (row) => !row || row.every((cell) => cell === '' || cell === null || cell === undefined);
@@ -310,6 +368,33 @@ function structure(sheetId, rows) {
     ops.push({ op: 'writeHeader', sheetId, tab, header: headers(tab) });
   }
   return ops;
+}
+
+// Whether the app saves text exactly as written, shown on the new Sheet by one
+// append and one update read back. Only this run's rows count as proof: another
+// run may have written them another way. The proof is used at once, together
+// with clearing it, so nothing has to remember it.
+function checkWriting(c, sheetId) {
+  const { tabNames, tabs, interpretsInput } = c.input;
+  const tab = CHECK_TAB;
+  const write = (kind) => [`${kind} ${c.runId} ${interpretsInput}`, ...CHECKS[kind]];
+  const encoded = (kind) => write(kind).map((v) => encodeCell(typeof v === 'boolean' ? 'bool' : 'text', v, { interpretsInput }));
+  const append = { op: 'appendRows', sheetId, tab, rows: [encoded('append')] };
+  if (!tabNames.includes(tab)) return { ops: [{ op: 'addTab', sheetId, tab }, append] };
+
+  const update = (row, values) => values.map((value, column) => ({ tab, row, column, value }));
+  const same = (got, want) => got === want || (typeof want === 'boolean' && got === String(want).toUpperCase());
+  const is = (kind) => ({ row }) => write(kind).every((want, i) => same(row[i], want)) && blank(row.slice(CHECKS[kind].length + 1));
+  const rows = assemblePages(tab, tabs[tab].pages).map((row, i) => ({ row, at: i + 1 })).filter(({ row }) => !blank(row));
+  const older = rows.filter(({ row }) => /^'?(append|update) [0-9a-f-]{36} (true|false)$/.test(row[0]) && !String(row[0]).includes(`${c.runId} ${interpretsInput}`));
+  if (!rows.every((r) => older.includes(r) || is('append')(r) || is('update')(r))) {
+    stop('The Drive app did not save text exactly as it was written, so nothing else will be saved', `Ask whoever set up Tapjob to check how the app writes cells, then delete the “${tab}” tab from the Sheet.`);
+  }
+  const clear = (list) => ({ op: 'updateCells', sheetId, cells: list.flatMap(({ row, at }) => update(at, row.map(() => ''))) });
+  if (rows.some(is('update'))) return { proven: true, ops: [clear(rows)] };
+  if (older.length) return { ops: [clear(older)] };
+  const [appended] = rows;
+  return { ops: [appended ? { op: 'updateCells', sheetId, cells: update(appended.at, encoded('update')) } : append] };
 }
 
 function appendOp(c, sheetId, tab, rows, records) {
@@ -415,16 +500,12 @@ function createOrAdopt(c) {
         ['Give the full path of your résumé file and your name.', 'Say “stop” to set up later.']);
     }
   }
-  if (!Array.isArray(input.found)) return need('found', { titlePrefix: TITLE_PREFIX, owner: mailbox });
+  const owned = foundSheets(c);
+  if (!Array.isArray(owned)) return owned;
 
   const lockKey = `setup:${mailbox}`;
   const pendingPath = c.project.at('setup.json');
   let pending = c.pendingFile;
-  const read = (v) => typeof v === 'string' && v !== '';
-  if (!input.found.every((f) => read(f?.id) && read(f.title) && read(f.owner))) {
-    stop('Drive did not give the ID, title and owner of every Tapjob Sheet, so no Sheet can safely be made or chosen', 'Ask for setup to list the Sheets again.');
-  }
-  const owned = input.found.filter((f) => f.owner === mailbox && f.title.startsWith(TITLE_PREFIX));
   const marker = pending && `(${pending.profileId.slice(0, 8)})`;
   const mine = pending ? owned.filter((f) => f.title.endsWith(marker)) : [];
   const others = owned.filter((f) => !mine.includes(f) && f.trashed !== true);
@@ -438,7 +519,7 @@ function createOrAdopt(c) {
   }
 
   if (!pending) {
-    pending = { profileId: randomUUID(), deviceId: randomUUID() };
+    pending = { profileId: randomUUID(), deviceId: randomUUID(), mailbox };
     mkdirSync(dirname(pendingPath), { recursive: true });
     writeFileSync(pendingPath, `${JSON.stringify(pending)}\n`, { flag: 'wx' });
     c.pendingFile = pending;
@@ -454,7 +535,7 @@ function createOrAdopt(c) {
         ['Say “there is no Sheet” after looking, and setup will create it.', 'Restore or rename the file back, then say “set up Tapjob”.']);
     }
     // Recorded first, so a lost reply can never lead to a second Sheet unnoticed.
-    writeJson(pendingPath, { ...pending, createRequestedBy: c.runId });
+    writeJson(pendingPath, { ...pending, mailbox, createRequestedBy: c.runId });
     return perform([{ op: 'createSheet', title: `${TITLE_PREFIX}${name} (${pending.profileId.slice(0, 8)})` }]);
   }
 
@@ -462,7 +543,7 @@ function createOrAdopt(c) {
   if (input.file?.id !== file.id) return need('candidate', { sheetId: file.id, read: 'metadata' });
   ownedSheet(input.file, mailbox, file.id);
   const rows = readTabs(input);
-  if (!rows) return need('candidate', { sheetId: file.id, read: 'rows' });
+  if (!rows) return needRows('candidate', file.id);
   if (hasData(rows.Profile)) {
     const profileId = parseTable('Profile', rows.Profile).records.find((r) => r.key === 'profileId')?.value;
     if (profileId !== pending.profileId) stop('That Sheet already holds another profile’s records', 'Ask whoever set up Tapjob to look at it.');
@@ -472,7 +553,7 @@ function createOrAdopt(c) {
     return ask(c, 'resume', 'Résumé', ['Setup needs the one résumé file to apply with'], ['Give the full path of your résumé file.', 'Say “stop” to set up later.']);
   }
   writeJson(c.project.at('binding.json'), {
-    bindingVersion: 1, profileId: pending.profileId, sheetId: file.id, deviceId: pending.deviceId, writerEpoch: 1,
+    bindingVersion: 1, mailbox, profileId: pending.profileId, sheetId: file.id, deviceId: pending.deviceId, writerEpoch: 1,
     active: true, resumeFile: resume.file, installedRevision: c.project.install.revision,
   });
   rmSync(pendingPath, { force: true });
@@ -487,7 +568,7 @@ function adoptExisting(c, file) {
   if (input.file?.id !== file.id) return need('candidate', { sheetId: file.id, read: 'metadata' });
   ownedSheet(input.file, mailbox, file.id);
   const rows = readTabs(input);
-  if (!rows?.Profile) return need('candidate', { sheetId: file.id, read: 'rows' });
+  if (!rows?.Profile) return needRows('candidate', file.id);
   const profile = Object.fromEntries(parseTable('Profile', rows.Profile).records.map((r) => [r.key, r.value]));
   if (profile.mailbox !== mailbox || !isUuid(profile.profileId) || !/^[1-9]\d*$/.test(profile.writerEpoch ?? '') || profile.schemaVersion !== String(SCHEMA_VERSION)) {
     stop('That Sheet is not a Tapjob Sheet for this account that this version can read', 'Ask whoever set up Tapjob to check it.');
@@ -495,7 +576,7 @@ function adoptExisting(c, file) {
   const resume = input.resumeFile && readResume(input.resumeFile);
   if (!resume || resume.digest !== profile.resumeDigest) stop('The résumé given here does not match the one that Sheet records', 'Copy the same résumé file to this machine.');
   writeJson(c.project.at('binding.json'), {
-    bindingVersion: 1, profileId: profile.profileId, sheetId: file.id, deviceId: c.pendingFile?.deviceId ?? randomUUID(),
+    bindingVersion: 1, mailbox, profileId: profile.profileId, sheetId: file.id, deviceId: c.pendingFile?.deviceId ?? randomUUID(),
     writerEpoch: Number(profile.writerEpoch), active: true, resumeFile: resume.file, installedRevision: c.project.install.revision,
   });
   rmSync(c.project.at('setup.json'), { force: true });
@@ -511,16 +592,22 @@ function bound(c, binding) {
   if (!input.file) return need('sheet', { sheetId: binding.sheetId, read: 'metadata' });
   ownedSheet(input.file, mailbox, binding.sheetId);
   const rows = readTabs(input);
-  if (!rows) return need('sheet', { sheetId: binding.sheetId, read: 'rows' });
+  if (!rows) return needRows('sheet', binding.sheetId);
 
   if (binding.active !== true) stop('This machine has been turned off as a writer', 'Continue setup on the machine that is set up as the writer.');
 
   // Nothing is recorded yet: build the tabs, then say who the writer is.
+  // Before the first record, the app also has to show that it saves text as
+  // written. Its proof is cleared in the batch that writes that record.
+  let cleared = [];
   if (!hasData(rows.Profile)) {
+    if (input.tabNames.includes(CHECK_TAB) && !input.tabs?.[CHECK_TAB]?.pages) return needRows('sheet', binding.sheetId);
     const ops = structure(binding.sheetId, rows);
     const paused = localLock(c, binding.sheetId, binding.deviceId);
     if (paused) return paused;
-    if (ops.length) return perform(ops);
+    const check = checkWriting(c, binding.sheetId);
+    if (ops.length || !check.proven) return perform([...ops, ...(check.proven ? [] : check.ops)]);
+    cleared = check.ops;
   }
   const records = rows.Profile ? parseTable('Profile', rows.Profile).records : [];
   const raw = Object.fromEntries(records.map((r) => [r.key, r.value]));
@@ -537,7 +624,7 @@ function bound(c, binding) {
     const paused = localLock(c, binding.sheetId, binding.deviceId);
     if (paused) return paused;
     const missing = Object.entries(identity).filter(([key]) => raw[key] === undefined);
-    return perform([appendOp(c, binding.sheetId, 'Profile', rows, missing.map(([k, v]) => profileRecord(c, k, v, 'setup')))]);
+    return perform([...cleared, appendOp(c, binding.sheetId, 'Profile', rows, missing.map(([k, v]) => profileRecord(c, k, v, 'setup')))]);
   }
   const unbuilt = structure(binding.sheetId, rows);
   if (unbuilt.length) stop('The Sheet is missing a tab or its headers', 'Ask whoever set up Tapjob to restore it.');
@@ -624,8 +711,8 @@ function guided(c, binding, rows, store) {
   const nextFacts = { stated: kept.stated, provisional: kept.provisional, ...(marked.length ? { setupAnswered: marked } : {}) };
   if (!profile.facts || digestOf(nextFacts) !== digestOf(profile.facts)) plan.set('facts', nextFacts, 'résumé');
 
-  const rebind = input.confirmResume === true && binding.resumeFile !== resume.file
-    ? () => writeJson(c.project.at('binding.json'), { ...binding, resumeFile: resume.file }) : null;
+  const bindingNow = { ...binding, mailbox: c.mailbox, resumeFile: input.confirmResume === true ? resume.file : binding.resumeFile };
+  const rebind = digestOf(bindingNow) !== digestOf(binding) ? () => writeJson(c.project.at('binding.json'), bindingNow) : null;
 
   const ops = plan.ops(binding.sheetId);
   if (ops.length || rebind) return locked(c, binding, rows, store, ops, rebind);
@@ -734,7 +821,9 @@ function settled(c, binding, rows, store, answered) {
     plan.set('setupComplete', 'true', 'setup');
     return locked(c, binding, rows, store, plan.ops(binding.sheetId));
   }
-  return done(c, binding, profile);
+  // A run lost after its last write leaves only its local lock, which would stop
+  // every other skill. It is cleared here by the same rules as any other.
+  return localLock(c, binding.sheetId, binding.deviceId) ?? done(c, binding, profile);
 }
 
 function done(c, binding, profile) {
@@ -771,17 +860,20 @@ export function planSetup(input, { lockRoot } = {}) {
   try {
     if (!isObject(input) || !isTime(c.now)) stop('Setup was given no readable input');
     c.project = checkProject(input);
-    c.mailbox = checkTools(input);
+    checkTools(input);
     const binding = readJson(c.project.at('binding.json'), 'The binding');
-    let result;
-    if (binding) result = bound(c, binding);
-    else {
+    if (!binding) {
       c.pendingFile = readJson(c.project.at('setup.json'), 'The unfinished setup record');
       if (c.pendingFile && ![c.pendingFile.profileId, c.pendingFile.deviceId].every(isUuid)) stop('The unfinished setup record is incomplete', 'Ask whoever set up Tapjob to look at .tapjob/setup.json.');
-      result = createOrAdopt(c);
     }
-    if (!['do', 'need'].includes(result.step)) releaseHeld(c);
-    return { ...result, runId: c.runId };
+    let result = chooseAccount(c, (binding ?? c.pendingFile)?.mailbox);
+    if (typeof result === 'string') {
+      c.mailbox = result;
+      result = binding ? bound(c, binding) : createOrAdopt(c);
+    }
+    const goesOn = ['do', 'need'].includes(result.step);
+    if (!goesOn) releaseHeld(c);
+    return { ...result, ...(goesOn ? { account: c.mailbox } : {}), runId: c.runId };
   } catch (error) {
     let reason;
     let actions;
