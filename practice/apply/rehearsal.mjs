@@ -19,7 +19,7 @@ import { findEdge } from '../../skills/tapjob-apply/prepare/letter.mjs';
 import { openBrowser } from './browser.mjs';
 import { matches } from '../agent/mail.mjs';
 import { practiceEnv } from './env.mjs';
-import { JOBS, LETTER, MEANINGS, PERSON, TITLE, TOKEN, startSites } from './sites.mjs';
+import { JOBS, LETTER, MEANINGS, PERSON, TITLE, TOKEN, othersOf, startSites } from './sites.mjs';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const guard = pathToFileURL(join(repo, 'practice', 'apply', 'guard.mjs')).href;
@@ -246,8 +246,7 @@ const has = (world, selector) => world.browser.run(`Boolean(document.querySelect
 async function readForm(world, job, person) {
   const page = await world.browser.run('tapjobForm.inspect()');
   for (const field of page.fields) {
-    // Every field of these forms is about the applicant.
-    field.about = 'applicant';
+    field.about = othersOf(job).includes(field.key) ? 'other' : 'applicant';
     if (MEANINGS[field.key]) field.meaning = MEANINGS[field.key];
     if (person?.ticked.includes(field.key)) field.byPerson = true;
   }

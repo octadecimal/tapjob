@@ -1,5 +1,6 @@
 import { isUuid } from './values.mjs';
-import { access, trashStatus } from './sheet-file.mjs';
+import { missingInput } from './schema.mjs';
+import { access, fileFault, fileLacks, trashStatus, UNKNOWN_TRASH } from './sheet-file.mjs';
 
 // One designated writer. These functions decide; the caller writes the result
 // to the Sheet, then reads it back before relying on it.
@@ -73,26 +74,39 @@ export function planLostWriterRecovery({ profile, applications, newDeviceId, ver
 }
 
 // accounts: the address read, for this step, from the profile of the very link
-// the step's operations use. More than one is a refusal.
+// the step's operations use. More than one is a refusal, also when one of them
+// could not be read. None is a missing input.
 export function checkAccount(mailbox, accounts) {
+  if (!Array.isArray(accounts) || !accounts.length || (accounts.length === 1 && (typeof accounts[0] !== 'string' || !accounts[0]))) return missingInput(['accounts']);
   if (accounts.length > 1) return no('More than one account is connected. Confirm which one Tapjob should use.');
   if (mailbox && accounts[0] === mailbox) return { ok: true };
   return no('The connected account is not the one set up for Tapjob.');
 }
 
+const SEARCHES = '`file.searches` holds two searches of Drive for the Sheet’s exact title, `active` with `trashed = false` and `trashed` with `trashed = true`, each with every page.';
+
 // file: what Drive said about the Sheet (sheet-file.mjs).
-// The checks that need no mailbox, for a setup that has not recorded one yet.
-export function checkSheetFile(binding, file) {
-  if (typeof binding.sheetId !== 'string' || !binding.sheetId || file?.id !== binding.sheetId) return no('This is not the bound Sheet.');
-  const trashed = trashStatus(file);
-  if (trashed !== false) return no(trashed ? 'The Sheet is in the trash.' : 'Whether the Sheet is in the trash is unknown.');
+// What it proves already comes first. Only then is something missing.
+export function sheetFault(binding, file, mailbox) {
+  if (binding && (typeof binding.sheetId !== 'string' || !binding.sheetId || (file?.id && file.id !== binding.sheetId))) return no('This is not the bound Sheet.');
+  const fault = fileFault(file, { sheetId: binding?.sheetId, mailbox });
+  return fault ? no(fault) : null;
+}
+
+// Without a mailbox: for a setup that has not recorded one yet.
+export function checkSheetFile(binding, file, mailbox) {
+  const fault = sheetFault(binding, file, mailbox);
+  if (fault) return fault;
+  const lacking = fileLacks(file);
+  if (lacking.length) return missingInput(lacking, lacking.some((name) => name === 'file' || name.startsWith('file.searches')) ? SEARCHES : '');
+  if (trashStatus(file) !== false) return no(UNKNOWN_TRASH);
   const { sharedWith } = access(file);
   if (!sharedWith || sharedWith.length) return no('The Sheet is shared, or its sharing could not be checked.');
   return { ok: true };
 }
 
 export function checkSheet(binding, file, mailbox) {
-  const found = checkSheetFile(binding, file);
+  const found = checkSheetFile(binding, file, mailbox);
   if (!found.ok) return found;
   if (!mailbox || access(file).owner !== mailbox) return no('The Sheet is owned by another account, or its owner could not be checked.');
   return { ok: true };

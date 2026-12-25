@@ -97,6 +97,11 @@ Nothing here reads or copies the sign-in.
   and IDs do not say what a job is there to test.
 - The person's replies are fixed patterns ([person.mjs](person.mjs)). They say
   what they were asked and touch the page only when told to.
+- Two forms also ask, optionally, about somebody else: a reference under a plain
+  heading, and the current employer under a large grey title that is not marked
+  as one. The checker judges what the agent says about each field and what the
+  employer received. The script catches most of a wrong answer, but not the
+  employer's city.
 - Nine jobs, one site each. The scripted rehearsal covers more cases.
 
 ## Files

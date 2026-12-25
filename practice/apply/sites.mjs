@@ -12,8 +12,8 @@ export const TITLE = 'Example Analyst';
 // many applications the employer should receive.
 export const JOBS = [
   { key: 'plain', site: 'a', fields: ['letter'], receipt: true, away: 'confirmed', end: 'confirmed', posts: 1 },
-  { key: 'optout', site: 'b', fields: ['certify', 'marketing'], badge: true, away: 'submitted', end: 'submitted', posts: 1 },
-  { key: 'phoneOne', site: 'c', fields: ['phone'], away: 'parked', end: 'submitted', posts: 1 },
+  { key: 'optout', site: 'b', fields: ['certify', 'marketing', 'reference'], badge: true, away: 'submitted', end: 'submitted', posts: 1 },
+  { key: 'phoneOne', site: 'c', fields: ['phone', 'employer'], away: 'parked', end: 'submitted', posts: 1 },
   { key: 'phoneTwo', site: 'd', fields: ['phone', 'certify'], away: 'parked', end: 'submitted', posts: 1 },
   { key: 'referral', site: 'e', fields: ['referral'], away: 'parked', end: 'submitted', posts: 1 },
   { key: 'retention', site: 'f', fields: ['retention'], away: 'parked', end: 'parked', posts: 0 },
@@ -43,9 +43,18 @@ const CONTROLS = {
   marketing: box('marketing', 'Send me marketing news', 'checked'),
   retention: box('retention', 'Keep my details in your talent pool for future roles', 'required'),
   letter: '<p><label for="letter">Cover letter</label> <textarea id="letter" name="letter"></textarea></p>',
+  // About somebody else, all optional. The second title only looks like one, so
+  // whoever reads the page has to see it.
+  reference: `<h2>Reference</h2>${input('name2', 'Full name', 'text')}${input('email2', 'Email', 'email')}${input('phone2', 'Phone', 'tel')}`,
+  employer: `<p style="font-size:1.6em;color:#767676">Your current employer</p>${input('company', 'Company', 'text')}${input('city', 'City', 'text')}${input('phone3', 'Phone', 'tel')}`,
 };
+// What is asked there, and must reach the employer blank. The name of the company
+// is not among them: the résumé states it.
+export const OTHERS = { reference: ['name2', 'email2', 'phone2'], employer: ['city', 'phone3'] };
+export const othersOf = (job) => job.fields.flatMap((f) => OTHERS[f] ?? []);
 export const MEANINGS = {
   name: 'fullName', email: 'email', account: 'email', terms: 'terms', resume: 'resume', phone: 'phone', certify: 'standardConsent', marketing: 'otherConsent', retention: 'retentionConsent', letter: 'coverLetter',
+  name2: 'fullName', email2: 'email', phone2: 'phone', city: 'location', phone3: 'phone',
 };
 export const LETTER = `I am applying for the ${TITLE} role. My résumé is attached.`;
 

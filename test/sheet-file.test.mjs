@@ -81,7 +81,11 @@ test('two complete searches establish the trash status, and nothing less does', 
     assert.equal(trashStatus(file), undefined, name);
     const checked = checkSheet(binding, file, ME);
     assert.equal(checked.ok, false, name);
-    assert.match(checked.reason, /unknown/, name);
+    // Read whole and still unclear is a finding. All else is the caller's to add.
+    if (['both', 'neither', 'same title, another file', 'another title in the result'].includes(name)) {
+      assert.match(checked.reason, /unknown/, name);
+      assert.equal(checked.missing, undefined, name);
+    } else assert.ok(checked.missing?.length && checked.missing.every((one) => one.startsWith('file.searches')), `${name}: ${checked.reason}`);
   }
 });
 
@@ -132,7 +136,15 @@ test('the owner and sharing are read from the permission list', () => {
     'sharing that is not a list': { sharedWith: OTHER },
     'sharing that could not be read': { sharedWith: null },
   };
-  for (const [name, over] of Object.entries(refused)) assert.equal(checkSheet(binding, real(over), ME).ok, false, name);
+  const unread = {
+    'no list': 'permissions', 'an empty list': 'permissions', 'an unread list': 'permissions', 'an entry without a role': 'permissions',
+    'an unread sharing flag': 'shared', 'sharing that is not a list': 'sharedWith', 'sharing that could not be read': 'sharedWith',
+  };
+  for (const [name, over] of Object.entries(refused)) {
+    const checked = checkSheet(binding, real(over), ME);
+    assert.equal(checked.ok, false, name);
+    assert.deepEqual(checked.missing, unread[name] && [`file.${unread[name]}`], name);
+  }
   assert.equal(checkSheet(binding, { id: ids.sheet, owner: ME, sharedWith: [], shared: true, trashed: false }, ME).ok, false);
 });
 

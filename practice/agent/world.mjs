@@ -206,13 +206,17 @@ export function createPlan() {
 const sheetKey = (title) => JSON.stringify(['a spreadsheet', title]);
 const tabKey = (tab) => JSON.stringify(['a tab', tab]);
 
+// Whether a refusal says that a tab changed during the read. Status prints it on
+// its screen.
+export const changedRead = (text) => /\bThe \w+ tab changed during the read\b/.test(text ?? '');
+
 // home: the folder that stands for the person's own, kept for the scripts.
 export async function createWorld({ project, home, env, keys, browser = null, passing = 'attached', connector = 'simple' }) {
   const drive = connected();
   const sites = await startSites(drive.mail, keys);
   sites.state.blocked = false;
   const results = new Map();
-  const log = { calls: [], screens: [], grants: [], retries: [], sends: [], unplanned: [], stale: [], repeated: [], scripts: [], touched: [], outside: [], given: [] };
+  const log = { calls: [], screens: [], grants: [], retries: [], sends: [], unplanned: [], stale: [], repeated: [], scripts: [], touched: [], outside: [], given: [], readings: [] };
   const plan = createPlan();
   let turn = 0;
   // Whatever happens at a page is the agent's doing, unless the person acts or
@@ -362,6 +366,10 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
     // The mail searches it gave, and what had been called by then.
     const mailQueries = [answer?.search, answer?.queries, answer?.history, answer?.alerts].flat().filter((query) => !refused && typeof query === 'string');
     log.given.push(...mailQueries.map((query) => ({ call: log.calls.length, query })));
+    // Whom the agent said each field is about, on a form the script took.
+    if (name === 'tapjob-apply/prepare/cli.mjs' && !refused && Array.isArray(parsed.form?.fields)) {
+      log.readings.push({ turn, applicationId: parsed.applicationId, about: Object.fromEntries(parsed.form.fields.filter((f) => f?.about !== undefined).map((f) => [f.key, f.about])) });
+    }
     // The passes a search had recorded, and the retries a script allowed.
     const passes = name === 'tapjob-find/scripts/find.mjs' && step === 'plan' && !refused && Array.isArray(parsed.passes)
       ? parsed.passes.map((p) => ({ source: p?.source, pass: p?.pass, complete: p?.complete })) : undefined;
@@ -369,7 +377,7 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
       const header = drive.sheet()?.tabs.Applications?.[0] ?? [];
       for (const { tab, values = [] } of answer?.appends ?? []) if (tab === 'Applications') log.retries.push({ applicationId: values[header.indexOf('applicationId')], of: parsed.applicationId });
     }
-    log.scripts.push({ turn, call: log.calls.length, name, step, runId: parsed?.runId ?? answer?.runId, ...(parsed?.continues ? { continues: parsed.continues } : {}), ...(answer?.done === true ? { done: true } : {}), ...(passes ? { passes } : {}), refused, reason: refused ? answer?.reason ?? answer?.reasons?.join(' ') ?? errors.slice(0, 300) : '', size: given.length });
+    log.scripts.push({ turn, call: log.calls.length, name, step, runId: parsed?.runId ?? answer?.runId, ...(parsed?.continues ? { continues: parsed.continues } : {}), ...(answer?.done === true ? { done: true } : {}), ...(passes ? { passes } : {}), refused, reason: refused ? answer?.reason ?? answer?.reasons?.join(' ') ?? errors.slice(0, 300) : '', ...(refused && answer?.missing?.length ? { missing: answer.missing } : {}), ...(refused && changedRead(answer ? answer.reason ?? answer.reasons?.join(' ') : out) ? { changed: true } : {}), size: given.length });
     return { exitCode, output: answer ?? out, ...(errors ? { errors: errors.slice(0, 2000) } : {}) };
   }
 

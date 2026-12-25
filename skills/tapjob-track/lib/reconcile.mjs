@@ -6,6 +6,7 @@ import { external } from '../../shared/lib/render.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { isTime } from '../../shared/lib/values.mjs';
 import { openRun, beat, lacks, refuse } from '../../shared/lib/context.mjs';
+import { missingInput } from '../../shared/lib/schema.mjs';
 import { closeClaim, contained, LINKED, readProof, scanProof, writeBothShown, writeShown } from '../../shared/lib/proof.mjs';
 import { answered, attemptOf, conflictDigest, conflicts, disputed, madeAt, notedAt, shownDispute, unexplained, usable } from '../../shared/lib/evidence.mjs';
 import { CHECK_AFTER_HOURS, attemptedAt, dueForCheck, matchMessage, validMessage } from './receipts.mjs';
@@ -286,8 +287,9 @@ export function reconcile(input, env) {
 // Proof that disputes the Sheet, open or closed, is shown and stops everything
 // else. An open claim stays open until the dispute is settled.
 export function reconciled(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { needs: ['search', 'search.complete'] });
   if (!context.ok) return context;
+  if (typeof input.search.complete !== 'boolean') return missingInput(['search.complete'], 'It is true or false.');
   const { store, root, now } = context;
   const stuck = [];
   const settled = [];

@@ -45,7 +45,8 @@ saving rules in [running a step](../shared/steps.md).
 5. `reconciled`, with the same `search`, after reading the Sheet again. Show its
    `screen` [unchanged](../shared/output.md#showing-a-screen), also inside another
    skill's run. When a step is refused, show the `screen` that
-   comes with the refusal instead.
+   comes with the refusal instead. One that names `missing` has none: add it and run
+   the step again ([how](../shared/steps.md#when-a-read-is-not-accepted)).
 6. `stop`, save, read again, then `stopped`.
 
 ## Asking the person to check

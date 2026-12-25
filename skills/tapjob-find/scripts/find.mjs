@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { TABS, TapjobError } from '../../shared/lib/schema.mjs';
+import { missingInput, TABS, TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
 import { parseTable, assemblePages, encodeCell, encodeRecord } from '../../shared/lib/table.mjs';
 import { cellUpdates, reconcileAppend } from '../../shared/lib/writes.mjs';
@@ -15,7 +15,7 @@ import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
-import { COME_BACK } from '../../shared/lib/context.mjs';
+import { COME_BACK, lacks, proven } from '../../shared/lib/context.mjs';
 import { acquireLocalLock, localLockHolder, localLockState, releaseLocalLock, renewLocalLock } from '../../shared/lib/local-lock.mjs';
 import { employerKey } from '../../shared/lib/employers.mjs';
 import { ALERT_SEARCH, ALERT_SEARCHES, mailSearches } from '../../shared/lib/mail-search.mjs';
@@ -37,9 +37,14 @@ const GENERAL = ' [general]';
 const LOCAL = ' [this job only]';
 const NOT_SAVED = [LOCATION, UNCHECKED, UNCLEAR, UNSHOWN];
 
-class Refusal extends Error {}
-const refuse = (reason) => { throw new Refusal(reason); };
-const need = (check) => (check.ok ? check : refuse(check.reason));
+class Refusal extends Error {
+  constructor(reason, missing) {
+    super(reason);
+    this.missing = missing;
+  }
+}
+const refuse = (reason, missing) => { throw new Refusal(reason, missing); };
+const need = (check) => (check.ok ? check : refuse(check.reason, check.missing));
 const string = (v, limit = 500) => (typeof v === 'string' ? v.trim().slice(0, limit) : '');
 const list = (v) => (Array.isArray(v) ? v : []);
 const named = (v) => /[\p{L}\p{N}]/u.test(v);
@@ -47,7 +52,7 @@ const named = (v) => /[\p{L}\p{N}]/u.test(v);
 // ---- Reading and writing ----
 
 function read(input) {
-  if (!input?.tabs) refuse('The Sheet records could not be read.');
+  if (!input?.tabs) need(missingInput(['tabs']));
   const store = loadStore(input, { tabs: TAB_LIST });
   const tables = Object.fromEntries(TAB_LIST.map((tab) => {
     const values = assemblePages(tab, input.tabs[tab].pages);
@@ -82,7 +87,7 @@ function preflight(ctx, input, { write = true } = {}) {
   const { profile } = ctx.store;
   const { binding } = input;
   if (!binding) need(checkWriter(binding, profile));
-  need(checkAccount(profile.mailbox, list(input.accounts)));
+  need(checkAccount(profile.mailbox, input.accounts));
   need(checkSheet(binding, input.file, profile.mailbox));
   if (write) need(checkWriter(binding, profile));
   else if (!profile.profileId || binding.profileId !== profile.profileId) refuse('This machine is bound to another profile.');
@@ -447,7 +452,7 @@ function check(ctx, input) {
 // from `check`. history: what the person has just told, as for `plan`. Needs no Sheet.
 function searches({ employers = [], from: saved, history, now }) {
   if (!Array.isArray(employers) || employers.some((e) => typeof e?.employer !== 'string')) refuse('`employers` is a list, each with its `employer` and, once known, its `url`.');
-  if (saved === undefined && !history) refuse('Give in `from` what `check` returned in `historyFrom`, or in `history` what the person has just told about earlier applications.');
+  if (saved === undefined && !history) refuse('Missing input: `from`. Give in it what `check` returned in `historyFrom`, or in `history` what the person has just told about earlier applications.', ['from']);
   let from = saved;
   if (history && saved !== null) {
     const sources = list(history.sources);
@@ -498,8 +503,11 @@ function unlock(input, env) {
     const ctx = read(input);
     const { profile } = ctx.store;
     const out = writer(ctx, input, runId);
-    const allowed = holdsLock(profile, owner) && checkWriter(binding, profile).ok
-      && checkAccount(profile.mailbox, list(input.accounts)).ok && checkSheet(binding, input.file, profile.mailbox).ok;
+    const checks = [checkWriter(binding, profile), checkAccount(profile.mailbox, input.accounts), checkSheet(binding ?? {}, input.file, profile.mailbox)];
+    // Refused, it leaves the lock in the Sheet. Run again once that is put right, or
+    // with what it lacked, it still clears it.
+    if (holdsLock(profile, owner)) checks.forEach(need);
+    const allowed = holdsLock(profile, owner);
     // Free after an earlier unlock that could not read the Sheet: taken again, so
     // that no other run starts before the Sheet is cleared.
     if (allowed && (same(localLockHolder(binding.sheetId, env.lockOptions), owner) || acquireLocalLock(binding.sheetId, owner, env.lockOptions).ok)) {
@@ -1014,6 +1022,8 @@ function report(ctx, input, env) {
 }
 
 const COMMANDS = { check, lock, heartbeat: refresh, plan, trim, verify, report };
+// What each step needs beside the reads, which their own checks look at.
+const NEEDS = { heartbeat: ['runId'], unlock: ['runId'], plan: ['runId', 'width', 'sources', 'candidates'], trim: ['runId', 'listId'], verify: ['writes', 'writes.runId'], report: ['summary'] };
 const canApplyHere = () => existsSync(new URL('../../tapjob-apply/SKILL.md', import.meta.url));
 
 // What can still work when a step is refused.
@@ -1026,21 +1036,29 @@ const WAYS_ON = [
 export function find(command, input, options = {}) {
   const now = input?.now ?? new Date().toISOString();
   const env = { newId: options.newId ?? randomUUID, lockOptions: { root: options.lockRoot }, canApply: options.canApply ?? canApplyHere() };
-  const blocked = (reason) => ({
-    ok: false, reason,
-    screen: renderScreen({
-      skill: 'Find', time: clock(now), items: ['! Find cannot run', external(reason, 400), 'Nothing was changed'],
-      actions: [WAYS_ON.find(([pattern]) => pattern.test(reason))?.[1] ?? 'Fix what is described above, then say “find jobs” again.'],
-    }),
-  });
+  const blocked = (reason, missing) => {
+    // The report needs no writer, and `searches` reads no Sheet.
+    const found = missing && command !== 'searches' && proven(input, input?.binding, { writer: command !== 'report', tabs: TAB_LIST });
+    if (missing && !found) return { ok: false, reason, missing };
+    const why = found ? found.refusal.reason : reason;
+    return {
+      ok: false, reason: why,
+      screen: renderScreen({
+        skill: 'Find', time: clock(now), items: ['! Find cannot run', external(why, 400), 'Nothing was changed'],
+        actions: [WAYS_ON.find(([pattern]) => pattern.test(why))?.[1] ?? 'Fix what is described above, then say “find jobs” again.'],
+      }),
+    };
+  };
+  const gap = lacks(input, NEEDS[command] ?? []);
   try {
+    if (gap) return blocked(gap.reason, gap.missing);
     if (command === 'unlock') return unlock({ ...input, now }, env);
     if (command === 'searches') return searches({ ...input, now });
     if (!Object.hasOwn(COMMANDS, command)) return blocked('That step is not known.');
     return COMMANDS[command](read(input), { ...input, now }, env);
   } catch (error) {
     if (!(error instanceof TapjobError) && !(error instanceof Refusal)) throw error;
-    return blocked(error.message);
+    return blocked(error.message, error.missing);
   }
 }
 

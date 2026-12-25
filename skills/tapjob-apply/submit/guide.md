@@ -46,8 +46,12 @@ saving rules in [running a step](../../shared/steps.md). Every step up to `dispa
 | `finish` | `applicationId`, `outcome` | Save. With `late: true`, `close`, then `stop` this run and start another |
 | `close` | `applicationId` | Go to the next job |
 
-A step that lacks an input names it in `missing` and does nothing: add it and run
-that step again. Nothing is aborted for that.
+A step that lacks an input names it in `missing` and saves nothing in the Sheet: add
+it and run that step again, and do not tell
+[the person](../../shared/steps.md#when-a-read-is-not-accepted). Nothing is aborted
+for that. When only part of what Drive or the tabs say is missing, `finish` and
+`abort` have already kept what was seen or decided on this machine. Repeat them with
+the same `outcome` or `reason`: the first one stays.
 A step that answers `again: true` is run
 [once more](../../shared/steps.md#starting-and-ending-a-run) after its save. If
 `finish` answers `lost: true`, nothing was saved: tell the person what you saw, so
