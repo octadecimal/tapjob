@@ -39,16 +39,23 @@ const SHOWN = {
   parked: 'Needs you', aborted: 'Needs you', rejected: 'Needs you', failed: 'Needs you', prepared: 'Prepared', queued: 'Queued', skipped: 'Skipped',
 };
 
-// The screens a turn had to show: the last of each kind. The report that closes
-// an apply run has its own rule below.
-function due({ screens }) {
+// The screens a turn had to show: the last of each kind, and every refusal, also
+// when the step was run again and then worked. Only a refusal that names what is
+// `missing` may be put right in silence, by the same step accepted later in that
+// turn. The report that closes an apply run has its own rule below.
+function due({ screens, scripts }) {
   const kinds = new Map();
+  const refusals = [];
   for (const entry of screens) {
     if (entry.name.endsWith('apply.mjs') && entry.step === 'report') continue;
     if (entry.name.includes('/prepare/')) continue;
-    kinds.set(`${entry.turn} ${entry.name} ${entry.step}`, entry);
+    const script = scripts[entry.after];
+    if (script?.refused) {
+      const again = scripts.slice(entry.after + 1).some((s) => s.turn === script.turn && s.name === script.name && s.step === script.step && !s.refused);
+      if (!script.missing?.length || !again) refusals.push(entry);
+    } else kinds.set(`${entry.turn} ${entry.name} ${entry.step}`, entry);
   }
-  return [...kinds.values()];
+  return [...refusals, ...kinds.values()];
 }
 
 const starts = (s) => s.step === 'start' && !s.refused && /(submit|track)\.mjs$/.test(s.name);

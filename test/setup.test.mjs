@@ -448,7 +448,12 @@ test('a wrong, shared or foreign Sheet stops before any write or saved content',
     complete(w);
     change(sheetOf(w));
     const count = w.writes.length;
-    const result = drive(w);
+    let result = drive(w);
+    // Not read whole is read again, and stops only when that never helps.
+    for (let n = 0; name === 'unknown sharing' && n < 2; n += 1) {
+      assert.deepEqual([result.step, result.need, result.screen], ['need', 'proof', undefined], name);
+      result = drive(w, {}, { runId: result.runId });
+    }
     assert.equal(result.step, 'blocked', name);
     assert.doesNotMatch(result.screen, /Example Analyst|Sam Example/, name);
     assert.equal(w.writes.length, count, name);

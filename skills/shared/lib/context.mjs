@@ -5,7 +5,7 @@
 // env: { now, lockRoot? }
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { TAB_NAMES, TapjobError } from './schema.mjs';
+import { missingInput, TAB_NAMES, TapjobError } from './schema.mjs';
 import { assemblePages, encodeRecord, parseTable } from './table.mjs';
 import { loadStore } from './store.mjs';
 import { cellUpdates } from './writes.mjs';
@@ -21,8 +21,7 @@ export function lacks(input, names) {
   const at = (name) => name.split('.').reduce((value, key) => value?.[key], input);
   const gone = (name) => at(name) === undefined || at(name) === null || (typeof at(name) === 'string' && !at(name).trim());
   const missing = names.filter((name) => gone(name) && !(name.includes('.') && gone(name.slice(0, name.lastIndexOf('.')))));
-  if (!missing.length) return null;
-  return refuse(`Missing input: ${missing.map((name) => `\`${name}\``).join(', ')}. Add it and run this step again.`, { missing });
+  return missing.length ? missingInput(missing) : null;
 }
 
 export const READS = ['accounts', 'file', 'tabs'];
@@ -58,7 +57,7 @@ export function openSheet(input, env) {
     }
   } catch (error) {
     if (!(error instanceof TapjobError)) throw error;
-    return refuse(error.message, { code: error.code });
+    return refuse(error.message, { code: error.code, ...(error.missing && { missing: error.missing }) });
   }
   const { profile } = store;
   if (!profile.setupComplete) return refuse('Setup is not finished.');

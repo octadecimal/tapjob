@@ -1,12 +1,12 @@
 // Turns a snapshot of the Sheet into the status screen. It reads standard input
-// and prints Markdown. It opens no file of records, writes nothing and opens no
+// and prints Markdown, or JSON that names what is `missing` from its input. It opens no file of records, writes nothing and opens no
 // connection.
 //
 // Input: { view?: "summary" | "needs", now?, binding, accounts: [address],
 //          file: as in ../../shared/lib/sheet-file.mjs, tabs: { <Tab>: ... } }
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { TapjobError } from '../../shared/lib/schema.mjs';
+import { missingInput, TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
 import { BLOCKER_NAMES, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, currentAttempt, displayState } from '../../shared/lib/states.mjs';
 import { historyCovered } from '../../shared/lib/history.mjs';
@@ -25,6 +25,9 @@ function clock(now, timeZone) {
 function blocked(now, reason, actions, timeZone) {
   return { blocked: true, text: renderScreen({ skill: 'Status', time: clock(now, timeZone), items: ['! Status is not available', reason, 'Nothing was counted or changed'], actions }) };
 }
+
+// For the caller to add and run again. The person is not told.
+const lacking = ({ ok, reason, missing }) => ({ blocked: true, missing, text: `${JSON.stringify({ ok, reason, missing })}\n` });
 
 function setupScreen(now) {
   return {
@@ -163,12 +166,11 @@ const FIX_SHEET = ['Ask whoever set up Tapjob to look at the Sheet while nothing
 const FAILURES = {
   CHANGED_READ: [`${AGAIN} in a moment.`, 'If it repeats, stop editing the Sheet meanwhile.'],
   SCHEMA_VERSION: ['Ask whoever set up Tapjob to update it on this machine.', `${AGAIN} after the update.`],
-  INCOMPLETE_READ: [`${AGAIN} to read the Sheet from the start.`, 'If it repeats, ask whoever set up Tapjob to check access to the Sheet.'],
 };
 
 export function statusScreen(input) {
   const now = input?.now ?? new Date().toISOString();
-  if (!input?.tabs) return blocked(now, 'The Sheet records could not be read', FAILURES.INCOMPLETE_READ);
+  if (!input?.tabs) return lacking(missingInput(['tabs']));
   if (!input.binding) return blocked(now, 'Tapjob is not set up on this machine, so no Sheet is bound', ['Say “set up Tapjob” to bind your Sheet.', `${AGAIN} after that.`]);
   let timeZone;
   try {
@@ -176,9 +178,11 @@ export function statusScreen(input) {
     ({ timeZone } = profile);
     if (profile.mailbox) {
       const account = checkAccount(profile.mailbox, input.accounts ?? []);
+      if (account.missing) return lacking(account);
       if (!account.ok) return blocked(now, account.reason, ['Connect only the Gmail and Drive account used for setup.', `${AGAIN} after that.`], timeZone);
     }
     const sheet = profile.mailbox ? checkSheet(input.binding, input.file, profile.mailbox) : checkSheetFile(input.binding, input.file);
+    if (sheet.missing) return lacking(sheet);
     if (!sheet.ok) return blocked(now, sheet.reason, FIX_SHEET, timeZone);
     if (profile.profileId && input.binding.profileId !== profile.profileId) return blocked(now, 'This machine is bound to another profile', FIX_SHEET, timeZone);
     if (!profile.mailbox && !profile.setupComplete) return setupScreen(now);
@@ -192,6 +196,7 @@ export function statusScreen(input) {
     return screen(store, input, now);
   } catch (error) {
     if (!(error instanceof TapjobError)) throw error;
+    if (error.missing) return lacking({ ok: false, reason: error.message, missing: error.missing });
     return blocked(now, external(error.message.replace(/\.$/, '')), FAILURES[error.code] ?? FIX_SHEET, timeZone);
   }
 }

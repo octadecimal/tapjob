@@ -47,7 +47,8 @@ saving rules in [running a step](../../shared/steps.md). Every step up to `dispa
 | `close` | `applicationId` | Go to the next job |
 
 A step that lacks an input names it in `missing` and does nothing: add it and run
-that step again. Nothing is aborted for that.
+that step again. Nothing is aborted for that, and the person is
+[not told](../../shared/steps.md#when-a-read-is-not-accepted).
 A step that answers `again: true` is run
 [once more](../../shared/steps.md#starting-and-ending-a-run) after its save. If
 `finish` answers `lost: true`, nothing was saved: tell the person what you saw, so

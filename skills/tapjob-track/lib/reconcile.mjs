@@ -286,7 +286,7 @@ export function reconcile(input, env) {
 // Proof that disputes the Sheet, open or closed, is shown and stops everything
 // else. An open claim stays open until the dispute is settled.
 export function reconciled(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { needs: ['search', 'search.complete'] });
   if (!context.ok) return context;
   const { store, root, now } = context;
   const stuck = [];

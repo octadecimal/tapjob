@@ -139,11 +139,17 @@ test('a retry without its manifest names it', () => inWorld(async (world) => {
 }));
 
 test('every step names a missing run or read', () => inWorld(async (world) => {
-  for (const name of ['heartbeat', 'stop', 'reconciled']) {
-    const result = world.steps[name]({ root: world.root }, { now: world.now(), lockRoot: world.lockRoot });
-    names(result, 'runId', 'accounts', 'file', 'tabs');
-  }
+  const env = { now: world.now(), lockRoot: world.lockRoot };
+  for (const name of ['heartbeat', 'stop']) names(world.steps[name]({ root: world.root }, env), 'runId', 'accounts', 'file', 'tabs');
+  names(world.steps.reconciled({ root: world.root }, env), 'runId', 'accounts', 'file', 'tabs', 'search');
   names(world.steps.stopped({}, { now: world.now(), lockRoot: world.lockRoot }), 'root', 'runId', 'accounts', 'file', 'tabs');
+}));
+
+test('the last check of the receipts asks for its mail search instead of calling it unfinished', () => inWorld(async (world) => {
+  names(await world.step('reconciled'), 'search');
+  names(await world.step('reconciled', { search: {} }), 'search.complete');
+  const cut = await world.step('reconciled', { search: { complete: false } });
+  assert.deepEqual([cut.ok, cut.screen.includes('Mail was not checked completely')], [true, true]);
 }));
 
 test('the batch steps name what they lack', () => inWorld(async (world) => {

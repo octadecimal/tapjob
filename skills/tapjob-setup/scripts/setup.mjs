@@ -382,6 +382,8 @@ const unlockLocal = (c, key, deviceId) => releaseLocalLock(key, { deviceId, runI
 
 function ownedSheet(file, mailbox, sheetId) {
   const found = checkSheet({ sheetId }, file, mailbox);
+  // Not read whole: read again, like a tab that was not.
+  if (found.missing) throw new TapjobError('INCOMPLETE_READ', found.reason, { missing: found.missing });
   if (!found.ok) stop(found.reason.replace(/\.$/, ''), 'Ask whoever set up Tapjob to check the Sheet’s owner, sharing and trash status in Drive.');
 }
 

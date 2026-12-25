@@ -8,7 +8,8 @@ nothing else was sent. Each run is on one runtime and model. **Members use Codex
 nothing here has been run on it.**
 
 Run 4 used the skills with slice 16 of the [plan](../plans/tapjob-skills.md) merged.
-Another run is due once slices 18 and 19 are. How it works:
+The fault it found is [fixed](#fixed-after-run-4), but no agent has run the fix.
+Another run is due once slices 18 and 19 are merged. How it works:
 [practice/agent](../../practice/agent/README.md).
 
 ## Run 4: December 25, 2026
@@ -48,9 +49,26 @@ the person to fix something that only the agent could fix. Three things lead the
 - The refusal says that the trash status is unknown, not which input is missing.
 
 Status was refused for the same reason in this run, and so was a report in run 3.
-Each time the next call was right. This is not fixed here: slice 19 is changing the
-find skill. The run was not repeated, as nothing had changed. If the skill comes to
-allow the repeat, the checker has to follow, or it will fail this again.
+Each time the next call was right.
+
+### Fixed after run 4
+
+Tests cover all of this. No agent has run it yet.
+
+- **An input the agent left out is never a screen.** Find, apply, track and status
+  name it in `missing`, all in the same way: a search for the trash, the permissions,
+  the accounts, a tab or its grid count. Setup, which reads in its own loop, asks for
+  another read. The skills say to add it, run the same step again and tell the person
+  nothing. A Sheet that is in the trash or shared, or a wrong account, still shows its
+  screen and stops.
+- **The examples show what Drive reports.** A test runs each example input in the
+  skills against the scripts.
+- **`reconciled` without `search` is refused** and names it.
+- **The checker is stricter and follows the skill.** Every refusal screen now has to
+  be shown, also when the same step worked later in that turn: before, a later screen
+  of that step hid it. The one exception is a refusal that names what is `missing`,
+  when the same step is then accepted in the same turn. Run 4 would still fail, as
+  its refusal named nothing.
 
 ### Whom each field is about
 
@@ -81,8 +99,8 @@ This is the first run with those searches, and the check that run 3 failed passe
 
 ### Where it hesitated
 
-- It ran `reconciled` without `search` twice. The step does not refuse that. It
-  prints "Mail was not checked completely", which was not true. The agent noticed and
+- It ran `reconciled` without `search` twice. The step did not refuse that. It
+  printed "Mail was not checked completely", which was not true. The agent noticed and
   ran it again both times.
 - It asked for a mailbox without choosing one of the two linked accounts, once in
   each session, then chose.

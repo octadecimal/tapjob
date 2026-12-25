@@ -1,5 +1,6 @@
 import { isUuid } from './values.mjs';
-import { access, trashStatus } from './sheet-file.mjs';
+import { missingInput } from './schema.mjs';
+import { access, fileLacks, trashStatus } from './sheet-file.mjs';
 
 // One designated writer. These functions decide; the caller writes the result
 // to the Sheet, then reads it back before relying on it.
@@ -73,17 +74,23 @@ export function planLostWriterRecovery({ profile, applications, newDeviceId, ver
 }
 
 // accounts: the address read, for this step, from the profile of the very link
-// the step's operations use. More than one is a refusal.
+// the step's operations use. More than one is a refusal. None is a missing input.
 export function checkAccount(mailbox, accounts) {
+  if (!Array.isArray(accounts) || !accounts.length || !accounts.every((one) => typeof one === 'string' && one)) return missingInput(['accounts']);
   if (accounts.length > 1) return no('More than one account is connected. Confirm which one Tapjob should use.');
   if (mailbox && accounts[0] === mailbox) return { ok: true };
   return no('The connected account is not the one set up for Tapjob.');
 }
 
+const SEARCHES = '`file.searches` holds two searches of Drive for the Sheet’s exact title, `active` with `trashed = false` and `trashed` with `trashed = true`, each with every page.';
+
 // file: what Drive said about the Sheet (sheet-file.mjs).
 // The checks that need no mailbox, for a setup that has not recorded one yet.
 export function checkSheetFile(binding, file) {
-  if (typeof binding.sheetId !== 'string' || !binding.sheetId || file?.id !== binding.sheetId) return no('This is not the bound Sheet.');
+  if (typeof binding.sheetId !== 'string' || !binding.sheetId || (file?.id && file.id !== binding.sheetId)) return no('This is not the bound Sheet.');
+  // What the caller forgot is no finding about the Sheet.
+  const lacking = fileLacks(file);
+  if (lacking.length) return missingInput(lacking, lacking.some((name) => name === 'file' || name.startsWith('file.searches')) ? SEARCHES : '');
   const trashed = trashStatus(file);
   if (trashed !== false) return no(trashed ? 'The Sheet is in the trash.' : 'Whether the Sheet is in the trash is unknown.');
   const { sharedWith } = access(file);

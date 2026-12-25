@@ -12,12 +12,13 @@ import { knownUploads, saveUploads, uploadSeen, withReading } from '../../shared
 import { loadStore } from '../../shared/lib/store.mjs';
 import { assemblePages, encodeRecord, parseTable } from '../../shared/lib/table.mjs';
 import { isUuid } from '../../shared/lib/values.mjs';
-import { checkSheet, checkWriter } from '../../shared/lib/writer.mjs';
+import { checkAccount, checkSheet, checkWriter } from '../../shared/lib/writer.mjs';
 import { cellUpdates } from '../../shared/lib/writes.mjs';
 import { renderLetter } from './letter.mjs';
 import { groupQuestions, OPEN_STATES, prepare } from './prepare.mjs';
 
-const answerOf = (status, reasons = []) => ({ status, reasons, actions: [], report: [], append: [], update: [] });
+const answerOf = (status, reasons = [], missing = undefined) => ({ status, reasons, ...(missing && { missing }), actions: [], report: [], append: [], update: [] });
+const refusal = ({ reason, missing }) => answerOf('refused', [reason], missing);
 
 const read = (snapshot, tab) => parseTable(tab, assemblePages(tab, snapshot.tabs[tab].pages));
 const header = (snapshot, tab) => snapshot.tabs[tab].pages[0].values[0];
@@ -39,14 +40,13 @@ const READ = {
 export async function step(input) {
   try {
     const gap = lacks(input, NEEDS);
-    if (gap) return answerOf('refused', [gap.reason]);
+    if (gap) return refusal(gap);
     const { project, applicationId, runId, interpretsInput = false } = input;
     const binding = JSON.parse(readFileSync(join(project, '.tapjob', 'binding.json'), 'utf8').replace(/^\uFEFF/, ''));
     const store = loadStore(input);
     const writer = checkWriter(binding, store.profile);
     if (!writer.ok) return answerOf('refused', [writer.reason]);
-    const sheet = checkSheet(binding, input.file, store.profile.mailbox);
-    if (!sheet.ok) return answerOf('refused', [sheet.reason]);
+    for (const check of [checkAccount(store.profile.mailbox, input.accounts), checkSheet(binding, input.file, store.profile.mailbox)]) if (!check.ok) return refusal(check);
     const now = input.now ?? new Date().toISOString();
     const holds = holdLocks({ profile: store.profile, owner: { deviceId: binding.deviceId, runId }, sheetId: binding.sheetId }, { now });
     if (!holds.ok) return answerOf('refused', [holds.reason]);
@@ -68,7 +68,7 @@ export async function step(input) {
     if (!OPEN_STATES.includes(state)) return answerOf('refused', [`A ${state} application is not prepared again.`]);
 
     const unread = lacks(input, ['channel', ...(READ[input.channel] ?? [])]);
-    if (unread) return answerOf('refused', [unread.reason]);
+    if (unread) return refusal(unread);
 
     const files = { resume: { path: resumeFile, digest: sha256(readFileSync(resumeFile)) } };
     const known = knownUploads(project, store.applications, applicationId);
@@ -112,7 +112,7 @@ export async function step(input) {
     const questions = groupQuestions({ ...store, answers: [...store.answers, ...answers], applications });
     return { ...answerOf(result.status, result.reasons), actions: result.actions, report: result.report, append, rows, update, manifest: result.manifest, email: result.email, questions };
   } catch (error) {
-    if (error instanceof TapjobError) return answerOf('refused', [error.message]);
+    if (error instanceof TapjobError) return refusal({ reason: error.message, missing: error.missing });
     // Other messages can quote private values.
     return answerOf('refused', ['A required file or field is missing or unreadable.']);
   }

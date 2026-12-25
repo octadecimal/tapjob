@@ -44,9 +44,10 @@ export function parseTable(tab, values) {
 // is that tab's row count as the app gave it, { before, after } the ranges were
 // read. A tab that changed size meanwhile may have rows nobody read, so it is
 // refused as CHANGED_READ. Anything else unproven is INCOMPLETE_READ, and says
-// what is missing.
+// what is missing, by name in `missing` too.
+const GRID = '.pages.grid';
 export function assemblePages(tab, pages) {
-  const incomplete = (what) => new TapjobError('INCOMPLETE_READ', `The ${tab} tab was not read to the end: ${what}.`);
+  const incomplete = (what, part = '') => new TapjobError('INCOMPLETE_READ', `The ${tab} tab was not read to the end: ${what}.`, { missing: [`tabs.${tab}${part}`] });
   const changed = () => new TapjobError('CHANGED_READ', `The ${tab} tab changed during the read. Read all step inputs again, then retry.`);
   const isCount = (n) => Number.isInteger(n) && n > 0;
   if (!Array.isArray(pages) || !pages.length) throw incomplete('it has no pages');
@@ -59,7 +60,7 @@ export function assemblePages(tab, pages) {
     if (page.more !== (i < pages.length - 1)) throw incomplete(`page ${i + 1} must have more: ${i < pages.length - 1}`);
     if (page.grid !== undefined) {
       const { before, after } = page.grid ?? {};
-      if (!isCount(before) || !isCount(after)) throw incomplete(NO_GRID);
+      if (!isCount(before) || !isCount(after)) throw incomplete(NO_GRID, GRID);
       if (before !== after || (rows ?? before) !== before) throw changed();
       rows = before;
     }
@@ -68,7 +69,7 @@ export function assemblePages(tab, pages) {
     if (!isCount(size) || page.values.length > size) throw incomplete(`page ${i + 1} needs the number of rows asked for`);
     for (let r = 0; r < size; r += 1) values.push(page.values[r] ?? []);
   }
-  if (rows === undefined) throw incomplete(NO_GRID);
+  if (rows === undefined) throw incomplete(NO_GRID, GRID);
   if (values.length > rows) throw incomplete(`it asks for row ${values.length}, but the grid ends at row ${rows}`);
   if (values.length < rows) throw incomplete(`rows ${values.length + 1} to ${rows} are missing`);
   return values;

@@ -61,7 +61,8 @@ test('status runs when installed beside shared, by copy or by link', () => {
       assert.match(run.stdout, /not set up on this machine/, how);
       const track = spawnSync(process.execPath, [join(installed, 'tapjob-track', 'scripts', 'track.mjs')], { input: '{"step":"start"}', encoding: 'utf8' });
       assert.equal(track.status, 2, `${how}: ${track.stderr}`);
-      assert.match(JSON.parse(track.stdout).screen, /Receipts could not be checked/, how);
+      const told = JSON.parse(track.stdout);
+      assert.ok(told.missing.includes('tabs') && told.screen === undefined, how);
     }
   } finally {
     rmSync(root, { recursive: true, force: true });

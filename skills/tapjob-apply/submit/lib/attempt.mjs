@@ -268,7 +268,9 @@ function openLate(input, env, mine, advice) {
   const held = context.ok || context.held || (!context.lost && holdsHere(input, env));
   if (!held) return refuse(`${context.reason} Another run took over or this one was ended, so nothing was saved. ${advice}`, { lost: true });
   if (!mine.ok) return mine;
-  return context.ok || context.again ? context : { ...context, held, reconcile: true };
+  if (context.ok || context.again) return context;
+  // With what it lacks added, this same step goes on.
+  return context.missing ? { ...context, held } : { ...context, held, reconcile: true };
 }
 
 export function finish(input, env) {

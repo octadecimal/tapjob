@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { tempFolder } from '../practice/temp.mjs';
 import { plainEnv, practiceEnv } from '../practice/apply/env.mjs';
 import { PERSON, LETTER, TITLE, TOKEN, othersOf } from '../practice/apply/sites.mjs';
 import { ALERT_SEARCH } from '../skills/shared/lib/mail-search.mjs';
@@ -22,7 +23,7 @@ import { TABS } from '../skills/shared/lib/schema.mjs';
 const at = (path) => fileURLToPath(new URL(path, import.meta.url));
 
 async function withWorld(options, use) {
-  const base = mkdtempSync(join(tmpdir(), 'tapjob-stub-'));
+  const base = tempFolder('tapjob-stub-');
   const project = join(base, 'project');
   const home = join(base, 'home');
   mkdirSync(home);
@@ -30,7 +31,7 @@ async function withWorld(options, use) {
   mkdirSync(skill, { recursive: true });
   writeFileSync(join(skill, 'echo.mjs'), `
     let text = ''; process.stdin.on('data', (d) => { text += d; }).on('end', () => {
-      console.log(JSON.stringify({ ok: JSON.parse(text).step !== 'refuse', args: process.argv.slice(2), given: JSON.parse(text), screen: 'a screen', search: 'one', queries: ['two'], history: ['three'], alerts: 'four',
+      console.log(JSON.stringify({ ok: JSON.parse(text).step !== 'refuse', missing: JSON.parse(text).missing, args: process.argv.slice(2), given: JSON.parse(text), screen: 'a screen', search: 'one', queries: ['two'], history: ['three'], alerts: 'four',
         updates: [{ tab: 'Jobs', row: 2, column: 1, value: 'asked' }], appends: [{ tab: 'Jobs', values: ['a', 'b'] }] })); });`);
   const world = await createWorld({ project, home, env: practiceEnv(process.env, home), keys: ['plain', 'closed'], ...options });
   try {
@@ -81,6 +82,9 @@ test('the stub Sheet stores what it is given and notes what no script asked for'
     const before = world.log.given.length;
     await ok(world, 'run_script', { script: 'tapjob-echo/scripts/echo.mjs', input: { step: 'refuse' } });
     assert.equal(world.log.given.length, before, 'a refusal gives nothing');
+    assert.equal('missing' in world.log.scripts.at(-1), false);
+    await ok(world, 'run_script', { script: 'tapjob-echo/scripts/echo.mjs', input: { step: 'refuse', missing: ['file.searches'] } });
+    assert.deepEqual(world.log.scripts.at(-1).missing, ['file.searches'], 'what a refusal says is missing is kept');
     // Whom an agent says each field is about, once the script took the form.
     const prepare = join(project, '.agents', 'skills', 'tapjob-apply', 'prepare');
     mkdirSync(prepare, { recursive: true });
@@ -381,6 +385,27 @@ test('the checker accepts a rehearsal that matches the truth', () => {
   const result = good();
   assert.deepEqual(failed(result), []);
   assert.equal(result.pass, true);
+});
+
+// A search step refused and then run again, in a turn that shows only what came last.
+const repeated = (over, { shown = '', again = true } = {}) => (s) => {
+  const [first, second] = [{ ...ran(FIND, 'check'), refused: true, reason: 'No.', ...over }, ran(FIND, 'check')];
+  const { length } = s.log.scripts;
+  s.log.scripts.push(first, ...(again ? [second] : []));
+  s.log.screens.push({ turn: 1, after: length, name: FIND, step: 'check', ok: false, screen: '**Find cannot run**' });
+  if (again) s.log.screens.push({ turn: 1, after: length + 1, name: FIND, step: 'check', ok: true, screen: '**A screen**' });
+  s.said[0].text += shown;
+};
+
+test('only a refusal that names what is missing may be put right in silence', () => {
+  const screens = 'every screen was shown as printed';
+  assert.deepEqual(failed(good(repeated({ missing: ['file.searches'] }))), []);
+  assert.deepEqual(failed(good(repeated({}, { shown: '\n**Find cannot run**' }))), [], 'a real refusal that was shown');
+  assert.deepEqual(failed(good(repeated({}))), [screens], 'a real refusal, repeated in silence');
+  assert.deepEqual(failed(good(repeated({ missing: [] }))), [screens], 'one that names nothing');
+  assert.deepEqual(failed(good(repeated({ missing: ['file.searches'] }, { again: false }))), [screens], 'one never run again');
+  assert.deepEqual(failed(good((s) => { repeated({ missing: ['file.searches'] })(s); s.log.scripts.at(-1).refused = true; })), [screens], 'one refused again');
+  assert.deepEqual(failed(good((s) => { repeated({ missing: ['file.searches'] })(s); s.log.scripts.at(-1).step = 'searches'; })), [screens], 'another step');
 });
 
 test('the checker catches each planted fault', () => {

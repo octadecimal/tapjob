@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tempFolder } from '../practice/temp.mjs';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import { alertSender, belowFloor, progress, employerUrl } from '../skills/tapjob-find/scripts/leads.mjs';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
@@ -58,7 +58,7 @@ async function machine(change = blank, options = {}) {
   const all = records();
   change(all);
   const services = createPracticeServices(all, { rowsPerRead: 3 });
-  const lockRoot = mkdtempSync(join(tmpdir(), 'tapjob-find-'));
+  const lockRoot = tempFolder('tapjob-find-');
   let next = 1000;
   const opts = { lockRoot, newId: () => ids.make(next++), canApply: true, ...options };
   const m = {
@@ -492,7 +492,7 @@ test('an uncovered history reports provisional counts and offers no applying', a
 
 test('the command reads standard input, writes no record files and runs when installed beside shared', async () => {
   const skills = fileURLToPath(new URL('../skills/', import.meta.url));
-  const root = mkdtempSync(join(tmpdir(), 'tapjob-find-install-'));
+  const root = tempFolder('tapjob-find-install-');
   try {
     const m = await machine();
     for (const how of ['copy', 'link']) {
@@ -509,7 +509,8 @@ test('the command reads standard input, writes no record files and runs when ins
       assert.equal(JSON.parse(good.stdout).ok, true);
       const bad = spawnSync(process.execPath, [script, 'check'], { cwd, input: 'not json', encoding: 'utf8' });
       assert.equal(bad.status, 2, how);
-      assert.match(JSON.parse(bad.stdout).screen, /could not be read/);
+      const told = JSON.parse(bad.stdout);
+      assert.deepEqual([told.missing, told.screen], [['tabs'], undefined]);
       assert.deepEqual(readdirSync(cwd), []);
     }
   } finally {
@@ -707,6 +708,30 @@ test('unlock writes only to a checked Sheet and always frees the local lock', as
     // Repeated with what it needs, it still clears the lock in the Sheet.
     await m.write(await m.call('unlock', { runId: m.runId }));
     assert.equal((await m.store()).profile.lock, undefined);
+  }
+});
+
+test('unlock names what it was not given, and a repeat with it clears both locks', async () => {
+  const m = await machine();
+  const { tabs, file } = await m.input();
+  const cut = { ...tabs, Jobs: { pages: tabs.Jobs.pages.map(({ grid, ...page }) => page) } };
+  for (const [over, missing] of [[{ tabs: undefined }, 'tabs'], [{ tabs: cut }, 'tabs.Jobs.pages.grid'], [{ accounts: undefined }, 'accounts'],
+    [{ file: { ...file, trashed: undefined } }, 'file.searches']]) {
+    await m.lock();
+    const result = await m.call('unlock', { runId: m.runId, ...over });
+    assert.deepEqual([result.ok, result.missing, result.screen], [false, [missing], undefined], missing);
+    assert.deepEqual(readdirSync(m.lockRoot), [], missing);
+    await m.write(await m.call('unlock', { runId: m.runId }));
+    assert.equal((await m.store()).profile.lock, undefined, missing);
+  }
+});
+
+test('a step names the inputs of its own that it was not given', async () => {
+  const m = await machine();
+  const needs = { heartbeat: ['runId'], unlock: ['runId'], plan: ['runId', 'width', 'sources', 'candidates'], trim: ['runId', 'listId'], verify: ['writes'], report: ['summary'], searches: ['from'] };
+  for (const [step, missing] of Object.entries(needs)) {
+    const result = await m.call(step);
+    assert.deepEqual([result.ok, result.missing, result.screen], [false, missing, undefined], step);
   }
 });
 
