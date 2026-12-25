@@ -15,7 +15,7 @@ import { prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { sha256 } from '../skills/shared/lib/digest.mjs';
 import { snapshot, ids, NOW } from '../skills/shared/fixtures/records.mjs';
-import { DISABILITY, ORDINARY as LAYOUTS, OTHERS, STUCK, VETERAN } from './layouts.mjs';
+import { DISABILITY, ORDINARY as LAYOUTS, OTHERS, REAL, STUCK, VETERAN } from './layouts.mjs';
 
 const edge = findEdge();
 const skip = edge ? false : 'Microsoft Edge is not installed';
@@ -144,6 +144,8 @@ async function open(name) {
 }
 
 async function apply(action, project) {
+  if (action.op === 'open') return void await evaluate('tapjobForm.lists()');
+  if (action.op === 'choose') return void await evaluate(`tapjobForm.choose(${JSON.stringify(action.key)}, ${JSON.stringify(action.value)})`);
   const el = `tapjobForm.element(${JSON.stringify(action.key)})`;
   if (action.op === 'upload') {
     const { result } = await send('Runtime.evaluate', { expression: el });
@@ -857,7 +859,7 @@ test('tick boxes come with the question they stand under, and a name in the code
   const by = (key) => other.fields.find((f) => f.key === key);
   assert.deepEqual([by('s1').label, by('s1').section, by('s1').unlabelled], ['Gender', 'Emergency contact', undefined]);
   assert.deepEqual([by('gender').label, by('gender').unlabelled], ['gender', true]);
-  assert.deepEqual([by('gender2').label, by('gender2').unlabelled], ['gender2', true]);
+  assert.deepEqual([by('gender2').label, by('gender2').unlabelled], ['Gender of your spouse', undefined]);
 });
 
 // What preparing makes of a section, for a job called Example Role.
@@ -1057,11 +1059,14 @@ const settle = async (markup, saved, rows = [], about = undefined) => {
   const project = join(temp, 'layouts');
   mkdirSync(project, { recursive: true });
   writeFileSync(join(project, 'resume.pdf'), 'synthetic resume bytes');
-  let page = await withPart(markup);
+  await withPart(markup);
+  await evaluate('tapjobForm.lists()');
+  let page = await evaluate('tapjobForm.inspect()');
+  const first = page;
   for (let round = 1; round <= 5; round += 1) {
     const result = prepareLayout(page, { saved, rows, round, about });
     rows = [...rows, ...result.save.answers];
-    if (result.status !== 'fill' && !result.actions.length) return { ...result, page, rows };
+    if (result.status !== 'fill' && !result.actions.length) return { ...result, page, rows, first };
     for (const action of result.actions) await apply(action, project);
     page = await evaluate('tapjobForm.inspect()');
   }
@@ -1071,11 +1076,15 @@ const settle = async (markup, saved, rows = [], about = undefined) => {
 test('no layout leaves a job stuck with nothing for the person to do', { skip }, async () => {
   const wrong = [];
   // Also when everything is called the applicant's.
-  for (const careless of [false, true]) for (const [name, { markup, saved, holds = {}, asks = [], then = [], says }] of Object.entries(STUCK)) {
+  for (const careless of [false, true]) for (const [name, { markup, saved, holds = {}, asks = [], then = [], says, still, reads = {} }] of Object.entries({ ...STUCK, ...REAL })) {
     if (careless && !/ id="o\w+"/.test(markup)) continue;
     const say = (what) => wrong.push(`${name}${careless ? ', carelessly' : ''}: ${what}`);
     const fill = (rows) => settle(markup, saved, rows, (key) => (key.startsWith('o') && !careless ? 'other' : 'applicant'));
     let got = await fill([]);
+    for (const [key, wanted] of Object.entries(reads)) {
+      const read = got.first.fields.find((f) => f.key === key) ?? {};
+      for (const [what, value] of Object.entries(wanted)) if (JSON.stringify(read[what]) !== JSON.stringify(value)) say(`${key} reads ${what} ${JSON.stringify(read[what])}`);
+    }
     const open = got.rows.filter((a) => a.value === '');
     if (open.length !== asks.length || !asks.every((ask, i) => ask.test(open[i].question))) say(`asks ${JSON.stringify(open.map((a) => a.question))}`);
     if (says) {
@@ -1087,15 +1096,41 @@ test('no layout leaves a job stuck with nothing for the person to do', { skip },
       const told = got.rows.map((a) => (open.includes(a) ? { ...a, value: then[open.indexOf(a)] ?? '', source: 'person', answeredAt: NOW } : a));
       got = await fill(told);
     }
-    if (got.status !== 'prepared') say(`${got.status}: ${got.reasons.join('; ')}`);
-    for (const [key, value] of Object.entries(holds)) if (held(got, key)?.value !== value) say(`${key} holds "${held(got, key)?.value}"`);
+    if (still ? got.status !== 'parked' || !still.test(got.changes.nextAction) : got.status !== 'prepared') say(`${got.status}: ${got.reasons.join('; ')}`);
+    for (const [key, value] of Object.entries(holds)) if ((held(got, key)?.value ?? held(got, key)?.checked) !== value) say(`${key} holds "${held(got, key)?.value ?? held(got, key)?.checked}"`);
   }
   assert.deepEqual(wrong, []);
 });
 
+test('choices the page draws are opened and changed only under the guard, and read back', { skip }, async () => {
+  const { markup } = REAL['a list that searches, with a helper that insists'];
+  await withPart(markup);
+  await evaluate('tapjobForm.release()');
+  await assert.rejects(evaluate('tapjobForm.lists()'), /guard\(\) first/);
+  await assert.rejects(evaluate("tapjobForm.choose('xauth', 'Yes')"), /guard\(\) first/);
+  await evaluate('tapjobForm.guard()');
+  const closed = await evaluate('tapjobForm.inspect()');
+  assert.deepEqual([held({ page: closed }, 'xauth').closed, held({ page: closed }, 'xauth').options], [true, undefined]);
+  await evaluate('tapjobForm.lists()');
+  assert.equal(await evaluate("document.querySelectorAll('[role=listbox]').length"), 0);
+  const chosen = await evaluate("(async () => [await tapjobForm.choose('xauth', 'No'), await tapjobForm.choose('xauth', 'Perhaps'), await tapjobForm.choose('name', 'x')])()");
+  assert.deepEqual(chosen, ['No', 'No', null]);
+  // The option itself, for whoever has to click it, and the options of a list opened by hand.
+  await withPart(markup);
+  const byHand = await evaluate(`(async () => {
+    const before = tapjobForm.element('xauth', 'Yes');
+    document.querySelector('#xauth-box .control').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    await new Promise((done) => setTimeout(done, 50));
+    const { fields } = await tapjobForm.inspect();
+    const option = tapjobForm.element('xauth', 'Yes').textContent;
+    return [before, fields.find((f) => f.key === 'xauth').options, option];
+  })()`);
+  assert.deepEqual(byHand, [null, ['Yes', 'No'], 'Yes']);
+});
+
 // The rule for every layout there is.
 test('every layout is prepared, asks something, or names what the person can do by hand', { skip }, async () => {
-  for (const [name, one] of Object.entries({ ...LAYOUTS, ...OTHERS, ...STUCK })) {
+  for (const [name, one] of Object.entries({ ...LAYOUTS, ...OTHERS, ...STUCK, ...REAL })) {
     const { markup, saved, about = 'other' } = typeof one === 'string' ? { markup: one } : one;
     const got = await settle(markup, saved, [], (key) => (key.startsWith('o') ? about : 'applicant'));
     if (got.status === 'prepared') continue;

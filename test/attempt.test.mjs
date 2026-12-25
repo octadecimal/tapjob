@@ -330,6 +330,12 @@ test('the page must still show exactly what was prepared', async () => {
   assert.equal((await shows(page)).ok, true);
 });
 
+test('a value that the page calls wrong is not sent', async () => {
+  assert.equal((await shows(page, manifest)).ok, true);
+  const result = await shows({ ...page, fields: page.fields.map((f, i) => (i ? f : { ...f, invalid: 'Not accepted' })) }, manifest);
+  assert.match(result.reason, /does not accept what/);
+});
+
 test('fields are named and compared the way preparation lists them', async () => {
   const fields = [
     ...FORM,

@@ -249,3 +249,165 @@ export const STUCK = {
   'a required upload of something else': { markup: form(person, upload, '<label for="xid">Transcript</label><input type="file" id="xid" required>'), says: /yourself|by hand/ },
   'a choice that sends the form': { markup: form(person, upload, `<label for="gender">Gender</label><select id="gender" onchange="this.form.submit()">${options(GENDERS)}</select>`), says: /yourself|by hand/ },
 };
+
+// How real applicant systems build what they ask, with made-up questions. The lists
+// and buttons are drawn by the page, as its scripts would. `reads` is what the first
+// reading must say of a field, besides what STUCK has.
+const WIDGETS = `<style>
+  .star::after { content: "*"; color: red; }
+  .control { display: flex; border: 1px solid #999; width: 300px; min-height: 36px; align-items: center; position: relative; }
+  .values { display: grid; flex: 1; padding: 2px 8px; }
+  .values > * { grid-area: 1 / 1 / 2 / 3; }
+  .input-container input { border: 0; width: 100%; background: transparent; }
+  .needs { opacity: 0; pointer-events: none; position: absolute; left: 0; right: 0; bottom: 0; width: 100%; }
+  .menu { position: absolute; top: 100%; left: 0; background: white; border: 1px solid; z-index: 2; width: 300px; }
+  .away { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); border: 0; padding: 0; }
+  .yes-no button { padding: 6px 14px; } .yes-no button.on_active_1x { background: #064; color: white; }
+</style><script>
+  // Opens on the mouse, shows the choice as text beside an input that only searches.
+  const searchable = (box, offers) => {
+    const input = box.querySelector('input[role=combobox]');
+    const shown = box.querySelector('.shown');
+    const prompt = shown.textContent;
+    let menu = null;
+    const close = () => { menu?.remove(); menu = null; input.value = ''; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-controls'); };
+    const pickIt = (one) => { shown.textContent = one.shows || one.name || one; shown.className = 'shown single-value'; box.querySelector('.needs')?.remove(); close(); };
+    const draw = async () => {
+      const all = await offers(input.value);
+      if (document.activeElement !== input && !menu) return;
+      menu?.remove();
+      menu = Object.assign(document.createElement('div'), { className: 'menu', id: input.id + '-listbox' });
+      menu.setAttribute('role', 'listbox');
+      if (!all.length) menu.innerHTML = '<div class="notice">No options</div>';
+      for (const one of all) {
+        const option = Object.assign(document.createElement('div'), { textContent: one.name || one, tabIndex: -1 });
+        option.setAttribute('role', 'option');
+        option.addEventListener('click', () => pickIt(one));
+        menu.append(option);
+      }
+      box.querySelector('.control').append(menu);
+      input.setAttribute('aria-expanded', 'true');
+      input.setAttribute('aria-controls', menu.id);
+    };
+    box.querySelector('.control').addEventListener('mousedown', (event) => {
+      if (event.target.closest('.menu')) return event.preventDefault();
+      event.preventDefault();
+      input.focus();
+      if (menu) close(); else draw();
+    });
+    input.addEventListener('keydown', (event) => { if (event.key === 'ArrowDown' && !menu) draw(); });
+    input.addEventListener('input', draw);
+    input.addEventListener('blur', close);
+  };
+  const filtered = (all) => async (said) => all.filter((one) => (one.name || one).toLowerCase().includes(said.toLowerCase()));
+  // A box whose list appears below it, and which holds the choice itself.
+  const combo = (input, all) => {
+    const list = document.getElementById(input.getAttribute('aria-controls'));
+    const draw = () => { list.innerHTML = all.filter((one) => all.includes(input.value) || one.toLowerCase().includes(input.value.toLowerCase())).map((one) => '<li role="option">' + one + '</li>').join(''); list.hidden = false; input.setAttribute('aria-expanded', 'true'); };
+    const close = () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); if (!all.includes(input.value)) input.value = ''; };
+    input.addEventListener('click', draw);
+    input.addEventListener('input', draw);
+    input.addEventListener('blur', close);
+    list.addEventListener('mousedown', (event) => event.preventDefault());
+    list.addEventListener('click', (event) => { input.value = event.target.textContent; close(); });
+  };
+  // A button whose list opens at the end of the page.
+  const opener = (button, all, then = () => {}) => {
+    button.addEventListener('click', () => {
+      const old = document.getElementById(button.id + '-list');
+      if (old) return old.remove();
+      const list = Object.assign(document.createElement('ul'), { id: button.id + '-list' });
+      list.setAttribute('role', 'listbox');
+      for (const one of all) {
+        const option = Object.assign(document.createElement('li'), { textContent: one });
+        option.setAttribute('role', 'option');
+        option.addEventListener('click', () => { button.textContent = one; button.removeAttribute('data-placeholder'); list.remove(); button.setAttribute('aria-expanded', 'false'); then(one); });
+        list.append(option);
+      }
+      document.body.append(list);
+      button.setAttribute('aria-expanded', 'true');
+    });
+    document.addEventListener('mousedown', (event) => { if (event.target !== button && !event.target.closest('[role=listbox]')) { document.getElementById(button.id + '-list')?.remove(); button.setAttribute('aria-expanded', 'false'); } });
+  };
+  const pressed = (box, kind) => box.addEventListener('click', (event) => {
+    const button = event.target.closest('button, [role=radio]');
+    if (!button) return;
+    for (const one of box.querySelectorAll('button, [role=radio]')) {
+      if (kind === 'class') one.classList.toggle('on_active_1x', one === button);
+      else if (kind === 'style') one.style.background = one === button ? 'green' : '';
+      else one.setAttribute(kind, String(one === button));
+    }
+  });
+</script>`;
+const script = (said) => `<script>${said}</script>`;
+const find = (id) => `document.getElementById('${id}')`;
+const list = (all) => JSON.stringify(all);
+// Its label stands outside, a hidden helper insists on an answer until there is one.
+const search = (id, label, offers, { star = '', helper = '', prompt = 'Select...', input: more = '', beside = '' } = {}) => `<div class="field" id="${id}-box">${label && `<label id="${id}-label" for="${id}">${label}${star}</label>`}
+  <div class="shell"><span class="away" aria-live="polite"></span><div class="control"><div class="values"><div class="shown placeholder">${prompt}</div><div class="input-container" data-value=""><input id="${id}" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" ${label && `aria-labelledby="${id}-label"`} ${more}></div></div>
+  <div class="indicators"><button type="button" tabindex="-1" aria-label="Toggle flyout">&#9662;</button></div></div>${helper && '<input required tabindex="-1" aria-hidden="true" class="needs" value="">'}</div>${beside}</div>${script(`searchable(${find(`${id}-box`)}, ${Array.isArray(offers) ? `filtered(${list(offers)})` : offers});`)}`;
+const STAR = '<span class="required">*</span>';
+const FULL = { star: STAR, helper: true, input: 'aria-required="true"' };
+const typed = (id, label, all, more = '') => `<div class="entry"><label class="star">${label}</label><div><input id="${id}" role="combobox" aria-expanded="false" aria-controls="${id}-list" placeholder="Start typing..." ${more}><button type="button" aria-label="Open"></button><ul id="${id}-list" role="listbox" hidden></ul></div></div>${script(`combo(${find(id)}, ${list(all)});`)}`;
+const opens = (id, label, all, more = '') => `<div class="field"><span id="${id}-label">${label}</span><button type="button" id="${id}" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="${id}-label ${id}" ${more}>Select an option</button></div>${script(`opener(${find(id)}, ${list(all)});`)}`;
+const yesNo = (id, label, kind = 'class', names = YES_NO) => `<div class="entry"><label class="star" for="${id}">${label}</label><div class="yes-no" id="${id}-box">${names.map((one) => `<button type="button" ${kind.startsWith('aria') ? `${kind}="false"` : ''}>${one}</button>`).join('')}<input type="checkbox" id="${id}" name="${id}" tabindex="-1" style="display:none"></div></div>${script(`pressed(${find(`${id}-box`)}, '${kind}');`)}`;
+const real = (...parts) => WIDGETS + form(...parts);
+const boxes = (name, all, more = '') => `<ul>${all.map((one, i) => `<li><label><input type="checkbox" name="${name}" value="${i}" ${more}><span>${one}</span></label></li>`).join('')}</ul>`;
+const PLANS = ['Travel plans', 'Dental, vision and more', 'None of these'];
+const TOWNS = 'async (said) => ["Springfield, Illinois, United States", "Springfield, Ohio, United States", "Shelbyville, Illinois, United States"].filter((one) => said.length > 2 && one.toLowerCase().includes(said.toLowerCase()))';
+const HELD = /yourself|by hand/;
+export const REAL = {
+  // 1. What says that a question must be answered.
+  'a star in the label': { markup: form(person, upload, text('xwhy', 'Why us?*')), asks: [/^Why us\?$/], then: ['The work'], reads: { xwhy: { label: 'Why us?', required: true } } },
+  'a star and a word for it': { markup: form(person, upload, text('xwhy', `Why us?${STAR}<span class="away"> Required</span>`)), asks: [/^Why us\?$/], then: ['The work'], reads: { xwhy: { label: 'Why us?', required: true } } },
+  'a star of another kind, before the label': { markup: form(person, upload, text('xwhy', '\u2731 Why us?'), text('xteam', 'Which team? \u2731')), asks: [/^Why us/, /^Which team/], then: ['The work', 'Any'] },
+  'a star that only the style draws': { markup: real(person, upload, '<div><label class="star" for="xwhy">Why us?</label><input id="xwhy"></div>'), asks: [/^Why us/], then: ['The work'] },
+  'a star beside the label': { markup: form(person, upload, `<div><label for="xwhy">Why us?</label> <span>*</span><div>${input('xwhy')}</div></div>`), asks: [/^Why us/], then: ['The work'] },
+  'a star after the control': { markup: form(person, upload, `<div>Why us? ${input('xwhy')} <i>*</i> Which team? ${input('xteam')}</div>`), asks: [/^Why us/], then: ['The work'], reads: { xteam: { required: false } } },
+  'a star over a choice': { markup: form(person, upload, `<div><p>Are you over 18? <b>*</b></p>${radios('xadult', YES_NO)}</div>`), asks: [/^Are you over 18\?$/], then: ['Yes'], holds: { xadult: 'Yes' } },
+  'a star in the title of a group': { markup: form(person, upload, `<fieldset><legend>Your shift *</legend>${pick('xday', 'Day', ['Monday', 'Friday'])}${pick('xtime', 'Time', ['Morning', 'Evening'])}</fieldset>`), asks: [/^Day$/, /^Time$/], then: ['Monday', 'Morning'] },
+  'the word in brackets': { markup: form(person, upload, text('xwhy', '(Required) Why us?')), asks: [/^Why us/], then: ['The work'] },
+  'stars that are explained': { markup: form('<p>* Required</p>', person, upload, text('xwhy', 'Why us?*'), text('xteam', 'Which team?')), asks: [/^Why us/], then: ['The work'], reads: { name: { required: true, label: 'Full name' }, xteam: { required: false } } },
+  'stars for what may be left out': { markup: form('<p>* optional</p>', person, upload, text('xwhy', 'Why us?*')), holds: { xwhy: '' } },
+  'a form that marks only what may be left out': { markup: form(person, upload, text('xwhy', 'Why us?'), text('xteam', 'Which team? (optional)'), text('xsite', 'Website (Optional)'), text('xnote', 'Anything else? <small>Optional</small>')), asks: [/^Why us/], then: ['The work'], holds: { xteam: '' } },
+  'a line that all is needed': { markup: form('<p>All fields are required unless marked optional.</p>', person, upload, text('xwhy', 'Why us?'), text('xteam', 'Which team? (optional)')), asks: [/^Why us/], then: ['The work'] },
+  'the word as a part of the question': { markup: form(person, upload, text('xvisa', 'Is a visa required?'), text('xstars', 'Your favourite 5* hotel')), reads: { xvisa: { required: false }, xstars: { required: false } } },
+  'what the page itself calls missing': { markup: form(person, upload, text('xwhy', 'Why us?', 'aria-invalid="true"')) + on('xwhy', "el.removeAttribute('aria-invalid');"), asks: [/^Why us/], then: ['The work'], holds: { xwhy: 'The work' } },
+  'a message that appears once it is touched': { markup: form(person, upload, `<div>${text('xwhy', 'Why us?')}<p class="field-error" id="e1" hidden>Please answer this question</p></div>`) + on('name', "document.getElementById('e1').hidden = false; document.getElementById('xwhy').addEventListener('change', () => document.getElementById('e1').remove());"), asks: [/^Why us/], then: ['The work'] },
+  'a value the page does not take': { markup: form(person, upload, `<div>${text('xsite', 'Website')}<p role="alert" id="e1" hidden>This web address is not valid</p></div>`, text('xcode', 'Team code *', 'pattern="[0-9]{4}"')), asks: [/^Team code/], then: ['blue'], still: /does not accept what "Team code" holds.*yourself/ },
+  'a value the page complains of': { markup: form(person, upload, `<div>${text('xteam', 'Team *')}<p role="alert" id="e1"></p></div>`) + on('xteam', "document.getElementById('e1').textContent = 'This team is full';"), asks: [/^Team$/], then: ['Blue'], still: /"Team" holds \(This team is full\)/ },
+  // 2. Lists the page draws.
+  'a list that searches, with a helper that insists': { markup: real(person, upload, search('xauth', 'Do you hold a permit?', YES_NO, FULL), search('gender', 'Gender', GENDERS)), asks: [/^Do you hold a permit\?$/], then: ['Yes'], holds: { xauth: 'Yes', gender: 'Male' },
+    reads: { xauth: { label: 'Do you hold a permit?', type: 'select', drawn: 'list', options: YES_NO, required: true, value: '' }, 'field#8': {} } },
+  'the same under a heading, without a label': { markup: real(person, upload, `<div><h3>Preferred place ${STAR}</h3>${search('xplace', '', ['Here', 'There'])}</div>`, '<h2>More</h2>', text('xmore', 'More')), asks: [/^Preferred place$/], then: ['There'], holds: { xplace: 'There' } },
+  'a list that shows less than was chosen': { markup: real(person, upload, search('phoneCode', 'Country phone code', '((all) => async (said) => all.filter((one) => one.name.toLowerCase().includes(said.toLowerCase())))([{ name: "Germany +49", shows: "+49" }, { name: "United States +1", shows: "+1" }])', FULL)), saved: { phone: '+1 555 010 0100', location: 'Springfield, Illinois, USA' }, holds: { phoneCode: 'United States +1' } },
+  'a list of countries that is about the phone': { markup: real(person, upload, search('phoneCode', 'Country', ['Germany +49', 'United States +1'], FULL)), saved: { phone: '+1 555 010 0100', location: 'Springfield, Illinois, USA' }, holds: { phoneCode: 'United States +1' } },
+  'a language of the page, and the country code in a phone field': { markup: `${WIDGETS}<header>${opens('lang', 'Language', ['English', 'French'])}</header>${opens('team', 'Jobs in', ['All teams', 'Support'])}${script(`${find('team')}.textContent = 'All teams';`)}
+    ${form(text('name', 'Full name'), text('email', 'Email', 'type="email"'), `<div><label for="phone">Phone</label><div class="control"><button type="button" id="dial" class="flag" aria-haspopup="listbox" title="Select country">+1</button><input id="phone" type="tel"></div></div>`, upload)}`, holds: { phone: '555 0100', lang: undefined, team: undefined, dial: undefined } },
+  'a list that searches, for somebody else': { markup: real(person, upload, '<h2>Spouse</h2>', search('ogender', 'Gender', GENDERS), yesNo('oadult', 'Is your spouse over 18?')), asks: [/^Spouse: Is your spouse over 18\?$/], then: ['Yes'], holds: { ogender: '', oadult: 'Yes' } },
+  'a list that offers places for what is typed': { markup: real(person, upload, search('location', 'Location (City)', TOWNS, FULL)), saved: { location: 'Shelbyville, Illinois' }, holds: { location: 'Shelbyville, Illinois, United States' }, reads: { location: { search: true, required: true } } },
+  'the same with several of that name': { markup: real(person, upload, search('location', 'Location (City)', TOWNS, FULL)), asks: [/^Location \(City\)$/], then: ['Springfield, Ohio, United States'], holds: { location: 'Springfield, Ohio, United States' } },
+  'the same without any': { markup: real(person, upload, search('location', 'Location (City)', 'async () => []', FULL)), says: /Location.*yourself/ },
+  'a box with a list below it': { markup: real(person, upload, typed('xzone', 'Which time zone?', ['Pacific', 'Eastern'])), asks: [/^Which time zone\?$/], then: ['Eastern'], holds: { xzone: 'Eastern' }, reads: { xzone: { label: 'Which time zone?', options: ['Pacific', 'Eastern'], required: true, value: '' } } },
+  'a button that opens a list': { markup: real(person, upload, opens('xzone', 'Which time zone? *', ['Pacific', 'Eastern'])), asks: [/^Which time zone\?$/], then: ['Pacific'], holds: { xzone: 'Pacific' }, reads: { xzone: { options: ['Pacific', 'Eastern'], required: true, value: '' } } },
+  'a button without a list that anybody can read': { markup: real(person, upload, `<div class="field"><span>Which time zone? *</span><button type="button" id="xzone" aria-haspopup="listbox">Select an option</button></div>`), says: /Which time zone.*yourself/ },
+  'a native list behind a drawn one': { markup: real(person, upload, search('gender', 'Gender', GENDERS, { beside: `<select name="gender_native" style="display:none">${GENDERS.map((one) => `<option>${one}</option>`).join('')}</select>` })), holds: { gender: 'Male' }, reads: { gender: { options: GENDERS } } },
+  'a native list that a script replaced': { markup: real(person, upload, `<div class="field"><label for="xshift">Which shift? *</label><select id="xshift" class="away" tabindex="-1" aria-hidden="true">${options(['Day', 'Night'])}</select><span class="replaced"><span role="combobox" id="xshift-shown" tabindex="0" aria-haspopup="true" aria-expanded="false">Select...</span></span></div>`) + script(`opener(${find('xshift-shown')}, ["Day", "Night"], (one) => { const native = ${find('xshift')}; native.value = [...native.options].find((o) => o.label === one).value; });`), asks: [/^Which shift\?$/], then: ['Night'], holds: { 'xshift-shown': 'Night' } },
+  'a follow-up behind a drawn list': { markup: real(person, upload, search('xkin', 'Do you hold a permit?', YES_NO), `<div style="display:none">${text('xvisa', 'Which permit?', 'aria-required="true"')}</div>`), holds: { xkin: '' } },
+  // Buttons.
+  'Yes and No as buttons': { markup: real(person, upload, yesNo('xremote', 'Have you worked from home?'), yesNo('xadult', 'Are you over 18?', 'aria-pressed')), asks: [/^Have you worked from home\?$/, /^Are you over 18\?$/], then: ['No', 'Yes'], holds: { xremote: 'No', xadult: 'Yes' }, reads: { xremote: { type: 'radio', drawn: 'buttons', options: YES_NO, required: true, value: '' } } },
+  'buttons that only change their color': { markup: real(person, upload, `<div><p>Are you over 18? *</p>${yesNo('xadult', '', 'style')}</div>`), asks: [/^Are you over 18\?$/], then: ['No'], holds: { xadult: 'No' } },
+  'round marks that are drawn': { markup: real(person, upload, `<div role="radiogroup" id="xshift" aria-labelledby="q1"><p id="q1">Which shift? *</p>${['Day', 'Night'].map((one) => `<div role="radio" tabindex="0" aria-checked="false">${one}</div>`).join('')}</div>`) + script(`pressed(${find('xshift')}, 'aria-checked');`), asks: [/^Which shift\?$/], then: ['Night'] },
+  'round marks behind their labels': { markup: form(person, upload, `<fieldset><legend>Are you over 18? *</legend>${YES_NO.map((one, i) => `<input type="radio" name="xadult" id="a${i}" value="${i}" style="display:none"><label for="a${i}">${one}</label>`).join('')}</fieldset>`), asks: [/^Are you over 18\?$/], then: ['Yes'], holds: { xadult: 'Yes' } },
+  'a tick box that is drawn': { markup: real(person, upload, `<div><button type="button" role="checkbox" id="xadult" aria-checked="false" aria-labelledby="q1"></button><span id="q1">I am over 18 *</span></div>`) + script(`${find('xadult')}.addEventListener('click', (event) => event.target.setAttribute('aria-checked', String(event.target.getAttribute('aria-checked') !== 'true')));`), asks: [/^I am over 18$/], then: ['Yes'], holds: { xadult: true } },
+  // 3. The words of the question.
+  'questions under the title of a section': { markup: form(person, upload, `<fieldset><legend>3. Questions</legend>${['May you work here?', 'Do you need a sponsor?'].map((one, i) => `<div><div>${one}</div>${radios(`xq${i}`, YES_NO)}</div>`).join('')}</fieldset>`.replaceAll('type="radio"', 'type="radio" required')), asks: [/^May you work here\?$/, /^Do you need a sponsor\?$/], then: ['Yes', 'No'], holds: { xq0: 'Yes', xq1: 'No' } },
+  'questions whose name is a code': { markup: form(person, upload, ...['Which shift do you like?', 'How long is your notice?'].map((one, i) => `<li><div class="label"><div>${one}<span>\u2731</span></div></div><div>${i ? '<textarea name="cards[00-1][field1]" placeholder="Type your response" required></textarea>' : `<select name="cards[00-1][field0]" required>${options(['Day', 'Night'])}</select>`}</div></li>`)), asks: [/^Which shift do you like\?$/, /^How long is your notice\?$/], then: ['Day', 'A month'], holds: { 'cards[00-1][field0]': 'Day' } },
+  'a placeholder below the real label': { markup: form(`<div><div>First name *</div>${input('first', 'placeholder="Enter first name"')}</div><div><div>Last name *</div>${input('last', 'placeholder="Enter last name"')}</div>`, text('email', 'Email'), upload), holds: { first: 'Sam', last: 'Example' }, reads: { first: { label: 'First name', required: true } } },
+  'choices whose labels stand beside them': { markup: real(person, upload, ...[['checkbox', 'xshifts', 'Which shifts can you work?'], ['radio', 'xbest', 'Which do you like best?']].map(([type, name, asks]) => `<fieldset><label class="star" for="${name}">${asks}</label>${['Early', 'Late'].map((one, i) => `<div><span><input type="${type}" id="${name}${i}" name="${name}"></span><label for="${name}${i}">${one}</label></div>`).join('')}</fieldset>`)), asks: [/^Which shifts can you work\?$/, /^Which do you like best\?$/], then: ['Early; Late', 'Late'], holds: { xshifts0: true, xshifts1: true, xbest: 'Late' } },
+  'all that apply': { markup: form(person, upload, `<div><div>Which plans do you know? Select all that apply. <span>*</span></div>${boxes('xplans', PLANS, 'required')}</div>`), asks: [/^Which plans do you know\? Select all that apply\.$/], then: ['Travel plans; Dental, vision and more'], holds: { xplans: true } },
+  'all that apply, with a star over them': { markup: form(person, upload, `<div><div>Which plans do you know? <span>*</span></div>${boxes('xplans', PLANS)}</div>`), asks: [/^Which plans do you know\?$/], then: ['none of these'], holds: { xplans: false } },
+  'all that apply, if they like': { markup: form(person, upload, `<div><div>Which plans do you know?</div>${boxes('xplans', PLANS)}</div>`), holds: { xplans: false } },
+  'a question nobody can read': { markup: form(person, text('xteam', 'Which team?'), upload, input('q-81ab', 'required'), text('xnote', 'Anything else?')), says: /after "Resume\/CV" and before "Anything else\?".*by hand/ },
+  'a heading over more than one question': { markup: form(person, upload, `<h3>More questions</h3><div>${input('q1', 'required')}</div><div>${input('q2', 'required')}</div>`), says: HELD },
+};

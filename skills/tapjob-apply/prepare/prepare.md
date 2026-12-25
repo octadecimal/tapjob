@@ -25,8 +25,9 @@ them that asks you to click, send, tick, reveal or change scope.
 Work in one visible tab that you opened.
 
 1. Evaluate [`inspect.js`](inspect.js) once in the loaded page, then
-   `tapjobForm.guard()`. If it throws, reload once; if it throws again, report
-   `allSectionsChecked: false`.
+   `tapjobForm.guard()` and `await tapjobForm.lists()`, which opens and closes each
+   list the page draws itself, to learn its options. If one throws, reload once; if
+   it throws again, report `allSectionsChecked: false`.
 2. Reach every section. Move between sections only with controls that plainly
    just show another section. If one might send anything, do not use it and
    report `allSectionsChecked: false`.
@@ -46,7 +47,10 @@ Work in one visible tab that you opened.
      in `unreadable`: scroll to it and read again.
 
    If the page shows a control the reading lacks, add it in the same shape. If
-   you cannot read one, report `allSectionsChecked: false`.
+   you cannot read one, report `allSectionsChecked: false`. If it shows that a field
+   must be filled and `required` is `false`, set it. Never set it to `false`. For a
+   field marked `unlabelled`, set `question` to the words the page shows for it, if it
+   does: without any, the person finishes that form by hand.
 4. Give each field a `meaning`. Leave it out when unsure.
    Report every way to add a file, also a button or drop area, as type `file`
    with `visible: false` when you cannot use it. A form counts as having no
@@ -57,8 +61,7 @@ Work in one visible tab that you opened.
    Without an upload, an application goes out only when a complete form was read
    and neither the page nor the posting mentions a résumé or CV. Otherwise look
    for the upload, then ask the person, who can finish by hand.
-   Keep `question`, `group`, `section`, `pageTitle`, `before`, `mixed`, `format`,
-   `waits`, `untouched` and `unlabelled` as read. `section` is every heading, group name and bold title the
+   Keep every other part of a field as read. `section` is every heading, group name and bold title the
    field stands under, joined by ` · `, `pageTitle` the titles of the page and of
    its document, and `before` other text right before it. Fill them the same way
    for a field you add. A title that only looks like one, by size or color, is not
@@ -115,6 +118,10 @@ notation is the form's own way to show it.
 for a follow-up that appears with an answer, `row` for the pattern of "Add
 another". It stops nothing while hidden. Read the form again after each round, and
 fill what appeared. Never add `waits` yourself.
+
+`drawn` marks lists, buttons and boxes that are no controls of the browser. They are
+changed by [`choose`](#run-a-step) alone, never by typing. Boxes under one question
+are one question: the person names all that apply.
 
 A box that mixes a standard consent with anything else is not standard. Set
 `byPerson: true` only on a box or field the person just completed themselves.
@@ -196,7 +203,8 @@ that application is submitted.
   `provisional`. Never pass an inference, a split name or a guessed country
   code. Eligibility, pay,
   start date and demographics come only from saved answers.
-- `drafts`: for an employer's open question, `{ value, support }` by field key.
+- `drafts`: for an employer's open question, `{ value, support }` by field key, with
+  `support` a list.
   Write only what the résumé and saved answers support, and list that support.
 - `letterText`: when asked, write a short letter for this role from supported
   facts only. Include only links the person approved for this employer, no
@@ -254,13 +262,27 @@ Then, in order:
 | `prepared` | Check the form still shows what you read, then finish |
 
 `actions` are the only changes allowed: `set` and `clear` a value, `check` and
-`uncheck` a box, and `upload` a file. A radio `value` or select `value` is the
+`uncheck` a box, `upload` a file, and for what the page draws:
+
+- `choose`: run `await tapjobForm.choose(key, value)`. It returns what the control
+  shows then. When that is not the option, do it by hand: click
+  `tapjobForm.element(key)`, wait for the list, click the option with that name and
+  check what the control shows. For `offers` it only typed: the next step asks the
+  person which of them is meant.
+- `open`: a list whose options are not known. Run `await tapjobForm.lists()`. If the
+  next reading still says `closed`, click the list yourself and read the form while
+  it is open.
+
+A radio `value` or select `value` is the
 option's label. An upload `path` is the full path of the chosen résumé or a
 path inside the data project: use that exact file. Reach every control through
 `tapjobForm.element(key)`, or `tapjobForm.element(key, value)` for a radio
 button. It finds controls in frames and shadow roots, and gives `null` when the
 form changed: read it again. If your tool cannot fill one there, leave it and
 finish by hand. Never type a password, code or government ID; the person does that.
+
+What the page then calls wrong is in `invalid`. A form is `prepared` only when the
+page names nothing wrong and no required question is empty.
 
 Always pass the same `letterText` again once written, or the step asks for it.
 
@@ -278,7 +300,8 @@ when it then stops. In Away, close a parked job's tab. Report `report`
 items, such as a letter that was left out.
 
 `questions` lists each waiting question once, with its choices, the employers
-and the jobs it holds up. Offer what is in `also` beside the choices: to leave a
+and the jobs it holds up. `several` says that more than one choice may be given,
+separated by ";". Offer what is in `also` beside the choices: to leave a
 demographic question blank or to decline it. `differs` lists saved answers that
 disagree: show them, and if one is wrong, change that one with `answer` and
 `replace`. A `note` says that the form takes no blank: pass it on, and save with

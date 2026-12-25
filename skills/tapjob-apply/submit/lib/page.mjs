@@ -63,6 +63,8 @@ export function checkPage(page, manifest) {
   if (page.fields.some((f) => f.visible === false && (f.required || holds(f)) && !unusedHidden(f))) return no('A hidden part of the form was not checked.');
   const fields = page.fields.filter((f) => f.visible !== false);
 
+  const wrong = fields.find((f) => f.invalid);
+  if (wrong) return no(`The page does not accept what "${labelOf(wrong)}" holds.`);
   const unsaid = lacksAbout(fields);
   if (unsaid.length) return no(`Say in \`about\` whom these fields are about: ${unsaid.map(labelOf).join(', ').slice(0, 300)}.`);
 

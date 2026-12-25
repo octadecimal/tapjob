@@ -1444,3 +1444,71 @@ test('a long question is saved with its beginning and its end', () => {
   assert.ok(row.question.length <= 300);
   assert.match(row.question, /^Voluntary survey\. .* \u2026 .*Please check one of the boxes below: #[0-9a-f]{8}$/);
 });
+
+test('a choice the page draws is chosen, opened first, or left to the person', () => {
+  const list = (over = {}) => field('shift', undefined, { label: 'Which shift?', type: 'select', drawn: 'list', canClear: true, ...over });
+  const told = (value, choices = ['Day', 'Night'], meaning = 'question.which-shift') => ({ round: 1, change: (r) => r.Answers.push(answer(70, meaning, value, { choices })) });
+  const [act] = prepare(input([list({ options: ['Day', 'Night'] })], told('Night'))).actions;
+  assert.deepEqual(act, { op: 'choose', key: 'shift', value: 'Night' });
+  assert.deepEqual(prepare(input([box('fit', 'question.fit', { drawn: 'box' })], told('yes', [], 'question.fit'))).actions, [{ op: 'choose', key: 'fit', value: true }]);
+  // Nothing is asked while its options are not known.
+  const closed = prepare(input([list({ closed: true })], { round: 1 }));
+  assert.deepEqual([closed.status, closed.actions, closed.save.answers], ['fill', [{ op: 'open', key: 'shift' }], []]);
+  const never = prepare(input([list({ closed: true })], { round: 3 }));
+  assert.deepEqual([never.status, never.actions], ['parked', []]);
+  assert.match(never.changes.nextAction, /could not be opened: Which shift\?\. Choose from it yourself/);
+  const free = prepare(input([list({ closed: true, required: false })], { round: 3 }));
+  assert.equal(free.status, 'prepared');
+  assert.match(free.report.join(), /Left as it is.*Which shift/);
+  // One that offers something for what is typed.
+  const place = (over) => [field('town', 'location', { label: 'City', type: 'select', drawn: 'list', search: true, canClear: true, ...over })];
+  const lives = { round: 1, change: (r) => r.Answers.push(answer(70, 'location', 'Springfield, Illinois', { scope: { jurisdiction: 'any' } })) };
+  assert.deepEqual(prepare(input(place(), lives)).actions, [{ op: 'choose', key: 'town', value: 'Springfield, Illinois' }]);
+  assert.equal(prepare(input(place({ value: 'Springfield, Illinois, United States' }), lives)).status, 'prepared');
+  const [asked] = prepare(input(place({ offers: ['Springfield, Illinois, A', 'Springfield, Illinois, B'] }), lives)).save.answers;
+  assert.deepEqual([asked.question, asked.choices], ['City', ['Springfield, Illinois, A', 'Springfield, Illinois, B']]);
+  assert.match(prepare(input(place({ offers: [] }), lives)).changes.nextAction, /offers nothing for your answer: City\. Choose from it yourself/);
+});
+
+test('boxes under one question are one question that takes several answers', () => {
+  const plans = ['Travel', 'Dental, vision', 'None'];
+  const form = (over = {}) => plans.map((label, i) => box(`p${i}`, undefined, { label, question: 'Which plans do you know?', group: 0, ...over }));
+  const first = run(form());
+  const [open] = first.saved;
+  assert.deepEqual([first.saved.length, open.question, open.choices, open.scope.field], [1, 'Which plans do you know?', plans, 'question.which-plans-do-you-know/any']);
+  assert.equal(first.changes.nextAction, 'Answer: Which plans do you know?');
+  const waiting = loadStore(snapshot(queued((r) => { r.Answers.push(open); Object.assign(rowH(r), first.changes); })));
+  assert.deepEqual(groupQuestions(waiting).filter((one) => one.answerId === open.answerId).map((one) => one.several), [true]);
+  const after = (value, over) => run(form(over), { change: (r) => r.Answers.push({ ...open, value, source: 'person', answeredAt: NOW }) });
+  const ticked = (result) => plans.map((one, i) => isChecked(result, `p${i}`));
+  assert.deepEqual(ticked(after('travel; Dental, vision')), [true, true, false]);
+  assert.deepEqual(ticked(after('Dental, vision and Travel')), [true, true, false]);
+  assert.deepEqual(ticked(after('None', { checked: true })), [false, false, true]);
+  assert.equal(after('Travel').status, 'prepared');
+  assert.equal(after('Something else').status, 'parked');
+  assert.equal(after(LEAVE_BLANK).status, 'parked');
+  assert.deepEqual(ticked(run(form({ required: false }))), [false, false, false]);
+  // Two boxes that cannot be told apart, and statements that stand for themselves.
+  assert.match(run(form({ label: 'Same' })).changes.nextAction, /Choose this yourself/);
+  const mine = run(['I can travel', 'I can drive'].map((label, i) => box(`p${i}`, undefined, { label, question: 'About you', group: 0 })));
+  assert.deepEqual(mine.saved.map((a) => a.question), ['I can travel', 'I can drive']);
+});
+
+test('a question without words is never asked, but named by what stands around it', () => {
+  const around = (over) => [field('a', 'fullName', { label: 'Full name' }), field('f#2', undefined, { label: 'f#2', unlabelled: true, section: 'More', ...over }), field('b', 'question.b', { label: 'Team', required: false })];
+  for (const label of ['cards[0-1][field0]', 'field#5', 'q_1', 'Type your response', 'Select...', '068b56b6-95ee-42be']) {
+    const result = run(around({ label, unlabelled: undefined }));
+    assert.deepEqual([result.saved.filter((a) => a.value === '').length, result.changes.blockers], [0, ['capability']], label);
+    assert.match(result.changes.nextAction, /after "Full name" and before "Team" \(More\)\. Look at it on the page and answer it by hand/, label);
+  }
+  assert.deepEqual(run(around({ question: 'Which shift?' })).saved.filter((a) => a.value === '').map((a) => a.question), ['Which shift?']);
+  // What it is for is known, so the person can answer it.
+  assert.deepEqual(run(around({ meaning: 'sponsorshipRequired' })).saved.filter((a) => a.value === '').map((a) => a.question), ['Sponsorship required']);
+  assert.equal(run(around({ required: false })).status, 'prepared');
+});
+
+test('no form is prepared while the page calls a value wrong', () => {
+  const wrong = run([field('mail', 'email', { label: 'Email', invalid: 'This address is not accepted' })]);
+  assert.deepEqual([wrong.status, wrong.changes.blockers], ['parked', ['capability']]);
+  assert.match(wrong.changes.nextAction, /does not accept what "Email" holds \(This address is not accepted\)\. Correct it yourself/);
+});

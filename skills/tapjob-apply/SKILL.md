@@ -105,7 +105,8 @@ needs them, ask there too whether they are at the computer now. When they reply,
 start a run and settle with `tapjob-track`, whose `screen` belongs in your next
 message to them. Then `answer` with the `answerId` and their own words, and save.
 One answer serves every linked job; their other blockers remain.
-Offer what is in `also` beside the choices. Of several
+Offer what is in `also` beside the choices. With `several`, more than one may be
+given, separated by ";". Of several
 questions on one demographic topic, ask the one with the most choices first, and
 skip those that `settled` then lists. With `differs`, show those saved answers. If
 one is wrong, change that one: `answer` with its `answerId` and `"replace": true`.

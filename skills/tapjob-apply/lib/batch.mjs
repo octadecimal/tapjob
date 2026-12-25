@@ -8,7 +8,7 @@ import { historyCovered, priorAttempt } from '../../shared/lib/history.mjs';
 import { BLOCKER_NAMES, checkTransition, currentAttempt, displayState, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
 import { retryOf } from '../../shared/lib/store.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
-import { checkPermission, DECLINE, LEAVE_BLANK } from '../../shared/lib/answers.mjs';
+import { checkPermission, DECLINE, LEAVE_BLANK, severalOf, takesSeveral } from '../../shared/lib/answers.mjs';
 import { ABOUT_OTHERS, optionFor, topicChoices, topicField, UNNAMED } from '../../shared/lib/demographics.mjs';
 import { isOpen, judge, needed, openQuestions } from '../../shared/lib/questions.mjs';
 import { SENSITIVE } from '../../shared/lib/manifest.mjs';
@@ -399,7 +399,11 @@ export function answer(input, env) {
   // The write keeps it literal, so a phone number may start with "+".
   if (!value || value.length > 4000) return refuse('The answer is empty or too long.');
   const allowed = [LEAVE_BLANK, DECLINE, ...found.choices].map((c) => c.toLowerCase());
-  if (found.choices.length && !allowed.includes(value.toLowerCase())) return refuse('The answer is not one of the choices.', { choices: found.choices });
+  if (found.choices.length && !allowed.includes(value.toLowerCase())) {
+    const several = takesSeveral(found.scope.field) && severalOf(found.choices, value);
+    if (!several) return refuse(takesSeveral(found.scope.field) ? 'Give one or more of the choices as they are written, separated by ";".' : 'The answer is not one of the choices.', { choices: found.choices });
+    value = several.join('; ');
+  }
 
   const demographic = found.scope.field.startsWith('demographics.');
   // Asked for one application only, also where its last answer was given for all.
