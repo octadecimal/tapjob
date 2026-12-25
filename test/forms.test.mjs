@@ -1228,7 +1228,7 @@ test('no layout leaves a job stuck with nothing for the person to do', { skip },
 test('whole forms are finished, and the site gets the file only when nothing else is open', { skip }, async () => {
   assert.equal(Object.keys(SYSTEMS).length, 10);
   const wrong = [];
-  for (const [name, { markup, asks = [], then, holds = {}, reports = [], ends, parks, again, page, shows, names = {}, needs = [], gives = 'resume', ...how }] of Object.entries({ ...SYSTEMS, ...WHOLE })) {
+  for (const [name, { markup, asks = [], then, holds = {}, reports = [], ends, parks, again, page, shows, names = {}, needs = [], gives = 'resume', later, ...how }] of Object.entries({ ...SYSTEMS, ...WHOLE })) {
     const say = (what) => wrong.push(`${name}: ${what}`);
     const before = asks.length ? await settle(markup, how) : { rows: [], had: [], trace: [] };
     const open = before.rows.filter((a) => a.value === '');
@@ -1246,13 +1246,22 @@ test('whole forms are finished, and the site gets the file only when nothing els
     } else if (ends ? got.status !== 'parked' || !ends.test(got.changes.nextAction) : got.status !== 'prepared') say(`${got.status}: ${got.reasons.join('; ')} ${got.changes?.nextAction ?? ''}`);
     // What was recorded is what is read again before sending.
     if (got.status === 'prepared') {
-      const again = checkPage({ ...got.page, allSectionsChecked: true, fields: got.page.fields.map((f) => ({ ...f, meaning: meaningIn(f, how.means ?? {}), about: 'applicant' })) }, got.manifest, { given: got.given, now: NOW });
+      const recheck = (now) => checkPage({ ...now, allSectionsChecked: true, fields: now.fields.map((f) => ({ ...f, meaning: meaningIn(f, how.means ?? {}), about: 'applicant', ...(f.type === 'file' && { upload: got.page.fields.find(({ key }) => key === f.key).upload }) })) }, got.manifest, { given: got.given, now: NOW });
+      const again = recheck(got.page);
       if (!again.ok) say(again.reason);
+      // What changes after that is seen before it is sent, and somebody has to look again.
+      if (later) {
+        await evaluate('tapjobForm.release()');
+        await evaluate(later[0]);
+        await wait(150);
+        const then = recheck(await evaluate('tapjobForm.inspect()'));
+        if (then.ok || !later[1].test(then.reason) || !then.missing) say(`before it is sent: ${JSON.stringify(then)}`);
+      }
     }
     if (!parks && !got.gave.includes(gives)) say('the résumé went nowhere');
     for (const [key, called] of Object.entries(names)) { const f = got.first.fields.find((one) => one.key === key); if (f?.label !== called) say(`${key} is called "${f?.label}"`); }
     for (const key of needs) if (!got.first.fields.some((f) => f.key === key && f.required)) say(`${key} need not be answered`);
-    if (page && await evaluate(page) !== shows) say(`the page shows "${await evaluate(page)}"`);
+    if (page && !later && await evaluate(page) !== shows) say(`the page shows "${await evaluate(page)}"`);
     for (const [key, value] of Object.entries(holds)) if ((held(got, key)?.value ?? held(got, key)?.checked) !== value) say(`${key} holds "${held(got, key)?.value ?? held(got, key)?.checked}"`);
     for (const one of reports) if (!got.report.some((line) => one.test(line))) say(`reports ${JSON.stringify(got.report)}`);
     if (await evaluate('window.wrongly')) say(`pressed ${await evaluate('window.wrongly')}`);

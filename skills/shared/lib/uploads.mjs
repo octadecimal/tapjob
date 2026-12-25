@@ -40,9 +40,12 @@ export const kindOf = (f) => (f.type === 'file' && f.autofill !== true ? KINDS[f
 export function withGiven(given, actions, form, now) {
   const before = linesOf(form);
   const left = form.fields.filter((f) => f.visible !== false && !f.required && !f.value && !f.checked && f.type !== 'file' && typeof f.key === 'string').map(({ key }) => key);
+  // The words of its questions and choices, also of those that show later, say nothing of a
+  // file. What is not among them by now is new.
+  const own = [...new Set(form.fields.flatMap((f) => [f.label, f.question, f.section, f.before, ...(f.options ?? []), ...(f.offers ?? [])]).filter((one) => typeof one === 'string' && doubtful(one)).map(lower))];
   return [...given, ...actions.filter(({ op }) => op === 'upload').map(({ key, path, digest }) => {
     const f = form.fields.find((one) => one.key === key);
-    return { kind: kindOf(f), key, label: text(f.label), name: path.split(/[\\/]/).at(-1), digest, at: now, before, left };
+    return { kind: kindOf(f), key, label: text(f.label), name: path.split(/[\\/]/).at(-1), digest, at: now, before, own, left };
   })];
 }
 export function saveGiven(root, applicationId, given) {
@@ -174,7 +177,7 @@ export function lacksFate(form, given, ours) {
 
 // Words for an upload that failed, in the infinitive too, and for what went wrong.
 const UP = 'upload\\p{L}*|attach\\p{L}*|hochlad\\p{L}*|hochgeladen|t\u00e9l\u00e9(vers|charg)\\p{L}*|joi(ndre|nte?)|sub(ir|id[oa])|cargad?[aor]*|adjunta\\p{L}*|ge\u00fcpload|bijgevoegd';
-const FAILED = word('fail(s|ed|ure)?|reject(s|ed)|refused|unsuccessful|unable|errors?|invalid|infected|cancell?ed|aborted|interrupted|timed out|went wrong|too (large|big|long)|exceed(s|ed)|fehler|fehlgeschlagen|abgelehnt|abgebrochen|ung\u00fcltig\\p{L}*|zu gro\u00df|\u00e9chec|\u00e9chou\u00e9e?|erreur|refus\u00e9e?|trop (gros|grand|lourd|volumineux)|fall(\u00f3|id[oa])|rechazad[oa]|demasiado grande|mislukt|geweigerd|fout|te groot');
+const FAILED = word('fail(s|ed|ure)?|reject(s|ed)|refused|unsuccessful|unable|errors?|invalid|infected|cancell?ed|aborted|interrupted|timed out|went wrong|too (large|big|long)|exceed(s|ed)|fehler|fehlgeschlagen|abgelehnt|abgebrochen|ung\u00fcltig\\p{L}*|zu gro\u00df|\u00e9chec|\u00e9chou\u00e9e?|erreur|refus\u00e9e?|trop (gros|grand|lourd|volumineux)|fall(\u00f3|id[oa])|rechazad[oa]|demasiado grande|mislukt|geweigerd|fout|te groot|unsupported|incompatible|corrupt\\p{L}*|damaged|broken|unreadable|empty|virus\\p{L}*|malware|denied|blocked|disallowed|forbidden|prohibited|illegal|leer|besch\u00e4digt|vide|endommag\u00e9e?|vac\u00edo|da\u00f1ado|leeg|beschadigd');
 const DENIED = new RegExp(`((?<!\\p{L})(not|cannot|nicht|pas|niet|no (se|fue|ha|pudo|pudimos))|n['\\u2019]t)( \\S+){0,3} (${UP}|accept|support|allow|receiv|sav|process|akzept|angenommen|unterst\u00fctzt|gespeichert|empfangen|pris|enregistr|re\u00e7u|acept|admit|guarda|recib|geaccept|ondersteund|ontvangen|opgeslagen)`, 'iu');
 const UPFAILED = new RegExp(`(?<!\\p{L})(upload(s|ing)? (has |was |is )?(failed|unsuccessful|rejected|cancell?ed)|fail(ed|ure)? to upload)`, 'iu');
 // A condition, a warning, a question, or that nothing failed.
@@ -184,7 +187,12 @@ const UNREAL = new RegExp(`\\?$|${word('yet|noch nicht|pas encore|(a\u00fan|toda
 const MAYBE = word('not?|nothing|none|never|cannot|only|must|again|retry\\p{L}*|sorry|oops|problems?|issues?|wrong|unsupported|unknown|unexpected|incorrect|incomplete|incompatible|corrupt\\p{L}*|damaged|broken|unreadable|empty|blank|missing|lost|denied|blocked|disallowed|forbidden|prohibited|infected|virus\\p{L}*|malware|larger?|smaller|big|limit\\p{L}*|max(imum)?|min(imum)?|allowed|accepted|formats?|expired|timeout|stopped|stuck|bad|illegal|discarded|removed|deleted|skipped|ignored|0|nicht|kein\\p{L}*|leer|besch\u00e4digt|probleme?|non|pas|aucune?|vide|endommag\u00e9e?|probl\u00e8me|ning\u00fan|vac\u00edo|da\u00f1ado|problema|niet|geen|leeg|beschadigd|probleem');
 const doubtful = (line) => [MAYBE, FAILED, DENIED, NOT].some((words) => words.test(line));
 // One that names the file and says that it failed.
-const fails = (said, names) => names.some((name) => calls(said, name)) && !UNREAL.test(said) && !READ.test(said) && !/(?<!\p{L})read(?!\p{L})/iu.test(said) && (UPFAILED.test(said) || FAILED.test(said) || DENIED.test(said));
+const fails = (whole, names) => {
+  if (!names.some((name) => calls(whole, name))) return false;
+  // Its name may have such a word too.
+  const said = names.flatMap((name) => [name, name.replace(/\.\w+$/, '')]).filter(Boolean).reduce((rest, name) => rest.replaceAll(lower(name), ' '), lower(whole));
+  return !UNREAL.test(said) && !READ.test(said) && !/(?<!\p{L})read(?!\p{L})/iu.test(said) && (UPFAILED.test(said) || FAILED.test(said) || DENIED.test(said));
+};
 const RETRIES = /(?<!\p{L})(retrying|trying again)(?!\p{L})/iu;
 // The new lines, wherever they stand, that may be about this file: by its name or kind, or
 // by none and then for every file of the last round before it. What stands in the box of
@@ -209,11 +217,12 @@ function failure(f, record, form, given) {
   const all = newLines(f, record, form, given);
   return (all.find(({ failed }) => failed) ?? all.find(({ line }) => verdict(f, record, line) === true))?.line ?? '';
 }
-// The lines nobody judged yet. The form's own questions and choices say nothing of a file.
+// The lines nobody judged yet. A choice that is only "No" says nothing of a file.
+const BARE = /^\W*(yes|no|none|not|only|0|n\/a)?\W*$/i;
 function unjudged(f, record, form = {}, given = []) {
   if (!form.fields) return [];
-  const own = new Set(form.fields.flatMap((one) => [one.label, one.question, one.section, one.before, ...(one.options ?? []), ...(one.offers ?? [])]).map(lower));
-  return newLines(f, record, form, given).filter(({ line }) => doubtful(line) && !own.has(lower(line).replace(/\s*\*$/, '')) && !own.has(lower(line)) && verdict(f, record, line) === undefined).map(({ line }) => line);
+  const own = new Set(record.own ?? []);
+  return newLines(f, record, form, given).filter(({ line }) => doubtful(line) && !BARE.test(line) && !own.has(lower(line).replace(/\s*\*$/, '')) && !own.has(lower(line)) && verdict(f, record, line) === undefined).map(({ line }) => line);
 }
 // What was given, with what is said now of new lines, so that each is asked about once.
 export function withLines(given, form) {

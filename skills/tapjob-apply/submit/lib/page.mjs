@@ -11,6 +11,8 @@ import { fateOf, givenTo, kindOf, lacksFate } from '../../../shared/lib/uploads.
 import { mayTakeResume, unusedHidden, withoutResume } from '../../../shared/lib/manifest.mjs';
 
 const no = (reason) => ({ ok: false, reason });
+// Whoever reads the page has to look and say something first. Then it is checked again.
+const look = (reason) => ({ ...no(reason), missing: ['page.fields'] });
 const CHANGED = 'The form no longer shows what was prepared.';
 
 export const hostOf = (address) => {
@@ -69,10 +71,10 @@ export function checkPage(page, manifest, { given = [], now } = {}) {
   const wrong = fields.find((f) => f.invalid);
   if (wrong) return no(`The page does not accept what "${labelOf(wrong)}" holds.`);
   const unsaid = lacksAbout(fields);
-  if (unsaid.length) return no(`Say in \`about\` whom these fields are about: ${unsaid.map(labelOf).join(', ').slice(0, 300)}.`);
+  if (unsaid.length) return look(`Say in \`about\` whom these fields are about: ${unsaid.map(labelOf).join(', ').slice(0, 300)}.`);
 
   const silent = lacksShown(fields);
-  if (silent.length) return no(`${askShown(silent)}.`);
+  if (silent.length) return look(`${askShown(silent)}.`);
 
   const left = [...manifest.fields];
   for (const [name, text, about] of listed(oneAbout(withShown(fields)))) {
@@ -92,7 +94,7 @@ export function checkPage(page, manifest, { given = [], now } = {}) {
   // is there, as in preparing.
   if (given === null) return no('It is not known which files this form got.');
   const unknown = lacksFate(page, given, [...prepared]);
-  if (unknown) return no(unknown);
+  if (unknown) return look(unknown);
   const held = new Set(uploads.flatMap((f) => f.files.map((file) => file.digest)));
   for (const f of uploads.filter((one) => kindOf(one) && one.visible !== false)) {
     const record = givenTo(given, f, page.fields);

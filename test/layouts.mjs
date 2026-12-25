@@ -898,20 +898,21 @@ const beneath = (id, label, all, shows = '') => `<div class="field"><label for="
   el.addEventListener('blur', close); })();`)}`;
 const SMALL = { ...FULL, input: `${FULL.input} style="width:2px;min-width:2px"` };
 // A calendar that takes a day only in the order it reads, and says it in a hidden box. It
-// opens on a click, in the month of the day it holds.
-const dayFirst = (id, label) => `${text(id, label, 'class="has-datepicker" autocomplete="off"')}<input type="hidden" id="${id}-iso">${script(`(() => { const [el, iso] = [${find(id)}, ${find(`${id}-iso`)}]; let open = null;
-  el.addEventListener('change', () => { const m = /^(\\d{2})\\/(\\d{2})\\/(\\d{4})$/.exec(el.value); if (!m) { el.value = ''; return; } iso.value = m[3] + '-' + m[2] + '-' + m[1]; });
-  el.addEventListener('click', () => { if (open || !iso.value) return; const [y, m, d] = iso.value.split('-').map(Number); open = Object.assign(document.createElement('div'), { className: 'calendar' });
-    open.innerHTML = '<div><button type="button">Before</button><b>' + new Date(Date.UTC(y, m - 1, 15)).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' }) + ' ' + y + '</b></div><table>' + [0, 1, 2, 3].map((w) => '<tr>' + [1, 2, 3, 4, 5, 6, 7].map((n) => '<td' + (w * 7 + n === d ? ' class="selected"' : '') + '>' + (w * 7 + n) + '</td>').join('') + '</tr>').join('') + '</table>'; document.body.append(open); });
+// opens on a click, in the month of the day it holds, `busy` with many buttons and no name.
+const dayFirst = (id, label, { busy = false } = {}) => `${text(id, label, 'class="has-datepicker" autocomplete="off"')}<input type="hidden" id="${id}-iso">${script(`(() => { const [el, iso] = [${find(id)}, ${find(`${id}-iso`)}]; let open = null;
+  el.addEventListener('change', () => { const m = /^(\\d{2})\\/(\\d{2})\\/(\\d{4})$/.exec(el.value); if (!m || m[2] > 12) { el.value = ''; return; } iso.value = m[3] + '-' + m[2] + '-' + m[1]; });
+  el.addEventListener('click', () => { if (open || !iso.value) return; const [y, m, d] = iso.value.split('-').map(Number); open = Object.assign(document.createElement('div'), { className: '${busy ? 'popup' : 'calendar'}' });
+    open.innerHTML = '<div>${busy ? '<button type="button">Previous year</button>' : ''}<button type="button">${busy ? 'Previous month' : 'Before'}</button><b>' + new Date(Date.UTC(y, m - 1, 15)).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' }) + ' ' + y + '</b>${busy ? '<button type="button">Next month</button><button type="button">Next year</button>' : ''}</div><table>' + [0, 1, 2, 3].map((w) => '<tr>' + [1, 2, 3, 4, 5, 6, 7].map((n) => '<td' + (w * 7 + n === d ? ' class="selected"' : '') + '>' + (w * 7 + n) + '</td>').join('') + '</tr>').join('') + '</table>${busy ? '<div><button type="button">Clear</button><button type="button">Today</button></div>' : ''}'; document.body.append(open); });
   document.addEventListener('mousedown', (event) => { if (event.target !== el) { open?.remove(); open = null; } }); })();`)}`;
 // A list of codes that shows a flag and the code alone, over a hidden value. `forgets` goes
 // back to the first country once there is a file, `deaf` never takes a choice, `plain` shows no
 // flag and has no value to see, and `marks` marks the row of its choice when it is open.
-const coded = (id, label, all, { forgets = false, deaf = false, plain = false, marks = false } = {}) => `<div class="field" id="${id}-box"><label for="${id}">${label}</label><div class="control" style="position:relative;display:flex;min-height:30px;width:240px"><div class="shown"></div><input id="${id}" role="combobox" aria-expanded="false" style="width:2px;min-width:2px;border:0"></div>${plain ? '' : `<input type="hidden" id="${id}-is">`}</div>${script(`(() => { const [box, el, is, all] = [${find(`${id}-box`)}, ${find(id)}, ${find(`${id}-is`)}, ${list(all)}]; let [menu, at] = [null, 0];
+// `aloud` says what is pressed where only a screen reader hears it.
+const coded = (id, label, all, { forgets = false, deaf = false, plain = false, marks = false, aloud = false } = {}) => `<div class="field" id="${id}-box"><label for="${id}">${label}</label>${aloud ? '<span role="log" aria-live="polite" class="away"></span>' : ''}<div class="control" style="position:relative;display:flex;min-height:30px;width:240px"><div class="shown"></div><input id="${id}" role="combobox" aria-expanded="false" style="width:2px;min-width:2px;border:0"></div>${plain ? '' : `<input type="hidden" id="${id}-is">`}</div>${script(`(() => { const [box, el, is, all] = [${find(`${id}-box`)}, ${find(id)}, ${find(`${id}-is`)}, ${list(all)}]; let [menu, at] = [null, 0];
   const show = () => { if (is) is.value = all[at].split(' +')[0]; window.dialled = all[at]; box.querySelector('.shown').innerHTML = ${plain ? "''" : `'<i class="flag" style="display:inline-block;width:18px;height:12px" data-of="' + at + '"></i>'`} + '<span>+' + all[at].split(' +')[1] + '</span>'; };
   const close = () => { menu?.remove(); menu = null; el.setAttribute('aria-expanded', 'false'); };
   box.querySelector('.control').addEventListener('mousedown', (event) => { event.preventDefault(); if (event.target.closest('.menu')) { ${deaf ? 'close();' : ''} return; } el.focus(); if (menu) return close(); menu = Object.assign(document.createElement('div'), { className: 'menu', id: '${id}-list' }); menu.setAttribute('role', 'listbox');
-    all.forEach((one, i) => { const row = Object.assign(document.createElement('div'), { textContent: one }); row.setAttribute('role', 'option'); ${marks ? "row.setAttribute('aria-selected', String(i === at));" : ''} row.addEventListener('click', () => { ${deaf ? '' : 'at = i; show();'} close(); }); menu.append(row); });
+    all.forEach((one, i) => { const row = Object.assign(document.createElement('div'), { textContent: one }); row.setAttribute('role', 'option'); ${marks ? "row.setAttribute('aria-selected', String(i === at));" : ''} row.addEventListener('click', () => { ${aloud ? "box.querySelector('[role=log]').textContent = one + ' focused';" : ''} ${deaf ? '' : 'at = i; show();'} close(); }); menu.append(row); });
     box.querySelector('.control').append(menu); el.setAttribute('aria-controls', menu.id); el.setAttribute('aria-expanded', 'true'); });
   el.addEventListener('blur', close); show();
   ${forgets ? "document.addEventListener('change', (event) => { if (event.target.type === 'file') setTimeout(() => { at = 0; show(); }, 60); });" : ''} })();`)}`;
@@ -923,6 +924,27 @@ export const WHOLE = {
   'a calendar that reads the day first and does not say so': {
     markup: real(basics, dayFirst('start', 'Earliest start date *'), filed('resume', 'Resume *')) + listed('resume'),
     saved: { startDate: 'January 4, 2027' }, holds: { start: '04/01/2027' }, page: "document.getElementById('start-iso').value", shows: '2027-01-04' },
+  'the same that nobody has to fill': {
+    markup: real(basics, dayFirst('start', 'Earliest start date'), filed('resume', 'Resume *')) + listed('resume'),
+    saved: { startDate: 'January 14, 2027' }, holds: { start: '14/01/2027' }, page: "document.getElementById('start-iso').value", shows: '2027-01-14' },
+  'the same whose calendar has many buttons': {
+    markup: real(basics, dayFirst('start', 'Earliest start date *', { busy: true }), filed('resume', 'Resume *')) + listed('resume'),
+    saved: { startDate: 'January 4, 2027' }, holds: { start: '04/01/2027' }, page: "document.getElementById('start-iso').value", shows: '2027-01-04' },
+  'a box for a day that keeps what it does not take, and says so': {
+    markup: real(basics, `${text('start', 'Earliest start date *', 'class="has-datepicker"')}<p id="start-error" role="alert"></p>`, filed('resume', 'Resume *')) + script(`${find('start')}.addEventListener('change', (event) => { const ok = /^\\d{4}-\\d{2}-\\d{2}$/.test(event.target.value); event.target.setAttribute('aria-invalid', String(!ok)); ${find('start-error')}.textContent = ok ? '' : 'Please use YYYY-MM-DD'; });`) + listed('resume'),
+    saved: { startDate: 'January 4, 2027' }, holds: { start: '2027-01-04' } },
+  ...Object.fromEntries([['words', '<p>Upload failed. Please try again.</p>'], ['a title', '<h2>Upload failed</h2>']].flatMap(([what, says]) => [['over the form', true], ['before the next field', false]].map(([where, top]) => [`${what} ${where} that the upload failed`, {
+    markup: real(top ? '<div id="banner"></div>' : '', basics, filed('resume', 'Resume *'), top ? '' : `<div id="banner"></div>${text('xteam', 'Current team')}`) + listed('resume') + script(`${find('resume')}.addEventListener('change', () => { ${find('banner')}.innerHTML = '${says}'; });`),
+    ends: /file was not taken: Upload failed.*yourself/ }]))),
+  'an upload that nobody has to fill, under what a star means': {
+    markup: form('<p>* Required</p>', `<div class="field"><label for="work">Portfolio (optional)</label><input type="file" id="work"></div>`, basics, filed('resume', 'Resume *')) + listed('resume') },
+  'the same that does not say so': {
+    markup: form('<p>* = Required</p>', `<div class="field"><label for="work">Portfolio</label><input type="file" id="work"></div>`, basics, filed('resume', 'Resume *')) + listed('resume') },
+  'an upload with the word beneath its name': {
+    markup: form(basics, filed('resume', 'Resume *'), `<div class="field"><p>Academic record</p><small>* Required</small><button type="button">Choose file</button>${bare('id="record"')}</div>`) + listed('resume'), needs: ['record'], parks: /unsupported upload is required/ },
+  'a code that never changes, in a list that speaks': { markup: dialling({ deaf: true, aloud: true }), ...FROM_US, sees: { phoneCode: '' }, shows: 'Canada +1', parks: /does not show your choice for "Country code".*yourself/ },
+  'a code that goes back to another country once all is prepared': { markup: dialling({ plain: true, marks: true, forgets: true }), ...FROM_US, again: true, holds: { phoneCode: 'United States +1' }, shows: 'United States +1',
+    later: ["document.body.append(Object.assign(document.createElement('input'), { type: 'file', id: 'later', hidden: true })); document.getElementById('later').dispatchEvent(new Event('change', { bubbles: true })); document.getElementById('later').remove();", /Open these lists once.*"Country code"/] },
   'a list that goes back to what it says for nothing': {
     markup: real(basics, `<div class="field"><label for="xhow">How did you hear about us?</label><select id="xhow"><option value="0">Please select</option><option value="1">Radio</option></select></div>`, filed('resume', 'Resume *')) + on('xhow', "el.value = '0';") + listed('resume'),
     means: { xhow: 'heardAbout' }, saved: { heardAbout: 'Radio' }, holds: { xhow: 'Please select' }, reports: [/does not keep your answer: How did you hear/] },
