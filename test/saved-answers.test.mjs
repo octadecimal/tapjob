@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { groupQuestions, prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
 import { aboutOthers } from '../skills/tapjob-apply/prepare/parts.mjs';
+import { judge } from '../skills/shared/lib/questions.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { DECLINE, LEAVE_BLANK } from '../skills/shared/lib/answers.mjs';
 import { validateManifest } from '../skills/shared/lib/manifest.mjs';
@@ -35,7 +36,7 @@ function run(fields, { saved = [], letter = 'H', jurisdiction = 'US', job = {} }
     answers.push(...result.save.answers);
     if (result.status !== 'fill') return { ...result, form, answers, store: store(), asked: answers.slice(saved.length), held: form.map((f) => f.value) };
     for (const { op, key, value } of result.actions) {
-      if (['set', 'choose', 'clear'].includes(op)) Object.assign(form.find((f) => f.key === key), Array.isArray(value) ? { values: value, value: value.join(', ') } : { value: value ?? '' });
+      if (['set', 'choose', 'clear'].includes(op)) Object.assign(form.find((f) => f.key === key), Array.isArray(value) ? { values: value, value: value.join(', ') } : { value: value ?? '', ...(op === 'choose' && { ours: value }) });
       if (/check$/.test(op)) form.find((f) => f.key === key).checked = op === 'check';
     }
   }
@@ -193,9 +194,9 @@ test('what is named wrongly is refused by name', () => {
 });
 
 test('one question of several forms is asked once, and each form gets its answer', () => {
-  const park = (letter, over, job) => { const { changes, asked } = run(field(over), { letter, job }); return { changes, asked, letter }; };
-  const shown = (over, job) => {
-    const all = ['F', 'H'].map((letter) => park(letter, over, job));
+  const park = (letter, over, job, jurisdiction) => { const { changes, asked } = run(field(over), { letter, job, jurisdiction }); return { changes, asked, letter }; };
+  const shown = (over, job, countries = ['US', 'US']) => {
+    const all = ['F', 'H'].map((letter, i) => park(letter, over, job, countries[i]));
     const base = records();
     for (const letter of ['F', 'H']) Object.assign(base.Jobs.find((j) => j.jobId === ids.job[letter]), job);
     return groupQuestions({ answers: [...new Map(all.flatMap(({ asked }) => asked).map((a) => [a.answerId, a])).values()], jobs: base.Jobs, applications: all.map(({ changes, letter }) => ({ ...base.Applications.find((a) => a.applicationId === ids.app[letter]), ...changes })) });
@@ -208,6 +209,9 @@ test('one question of several forms is asked once, and each form gets its answer
   const [employerKey, employer] = ['employer-z', 'Employer Z'];
   assert.deepEqual(shown({ label: 'Are you comfortable sitting for long?' }, { employerKey, employer }).map((q) => q.answerIds?.length), [2]);
   assert.deepEqual(shown({ label: 'If yes, please explain.' }, { employerKey, employer }).map((q) => q.answerIds), [undefined, undefined]);
+  // But not in two countries, nor when some of its words are missing.
+  assert.deepEqual(shown({ label: 'Are you comfortable sitting for long?' }, { employerKey, employer }, ['US', 'CA']).map((q) => q.answerIds), [undefined, undefined]);
+  assert.deepEqual(shown({ label: `${PREAMBLE}Are you comfortable sitting for long? ${PREAMBLE}` }, { employerKey, employer }).map((q) => q.answerIds), [undefined, undefined]);
 });
 
 const LAST = 'If you answered "Yes" to having a relative currently employed at Example Co, please share who they are and what your relation to them is.';
@@ -280,6 +284,42 @@ test('a town is the one offered place that goes on after it, and anything else i
 // The safe side, from a review: what cannot be checked is asked.
 const AUTH = row(530, 'workAuthorization', 'Are you authorized to work in the US?', 'Yes', { scope: { jurisdiction: 'US' } });
 const stays = (over, saved, more) => { const result = run(field(over), { saved, ...more }); return [result.status, result.held[0], result.asked.length]; };
+
+test('what a site filled in is no answer, whatever the list looks like', () => {
+  const list = (over) => field({ type: 'select', drawn: 'list', search: true, ...over });
+  const AUTH = row(562, 'workAuthorization', 'Are you authorized to work in the US?', 'Yes', { choices: YES_NO, scope: { jurisdiction: 'US' } });
+  const NEEDS = { ...SPONSOR, choices: YES_NO };
+  const states = [row(563, 'state', 'State', 'Ohio'), row(564, 'state', 'Where do you live?', 'Tennessee', { choices: ['Arizona', 'Tennessee', 'Texas'] })];
+  const cases = {
+    'a legal question turned round': [{ label: 'Are you authorized to work without sponsorship in the US?', meaning: 'sponsorshipRequired', value: 'No' }, NEEDS],
+    'another country': [{ label: 'Are you authorized to work in Canada?', meaning: 'workAuthorization', value: 'Yes' }, AUTH],
+  };
+  for (const [name, [over, saved]] of Object.entries(cases)) for (const options of [YES_NO, undefined]) for (const ours of [undefined, over.value]) {
+    const result = run(list({ ...over, options, ours }), { saved: [saved] });
+    assert.equal(result.status, 'parked', `${name}, ${options}, ${ours}`);
+  }
+  for (const ours of [undefined, 'Tennessee']) assert.deepEqual(run(list({ label: 'Where do you live?', meaning: 'state', options: ['Ohio', 'Tennessee', 'Texas'], value: 'Tennessee', ours }), { saved: states }).held, ['Ohio']);
+});
+
+const PREAMBLE = 'Please read this notice carefully before answering the legal work authorization question below for all roles posted in the United States. Your response must accurately reflect your current and ongoing status under federal immigration regulations as of today. Additional compliance text here. ';
+test('two long questions are the same only when all of their words are', () => {
+  const ends = ['Are you authorized to work in the US?', 'Are you NOT authorized to work in the US?', 'Will you be authorized to work in the US?'];
+  const long = (at, tail = '') => `${PREAMBLE}${ends[at]}${tail}`;
+  const over = { meaning: 'workAuthorization', options: YES_NO };
+  // Also when they differ in the part that is not kept.
+  for (const tail of ['', ` ${PREAMBLE}`]) {
+    const first = run(field({ label: long(0, tail), ...over }), { saved: [] });
+    const [{ question }] = first.asked;
+    assert.ok(question.length <= 300, 'it fits its cell');
+    const saved = answered(first, 'Yes');
+    assert.deepEqual([run(field({ label: long(0, tail), ...over }), { saved }).held, run(field({ label: long(0, tail).toUpperCase().toLowerCase(), ...over }), { saved: answered(run(field({ label: long(0, tail).toLowerCase(), ...over })), 'Yes') }).held], [['Yes'], ['Yes']]);
+    for (const at of [1, 2]) assert.equal(run(field({ label: long(at, tail), ...over }), { saved }).status, 'parked', `${ends[at]} ${tail.length}`);
+    // One that setup saved whole.
+    assert.equal(run(field({ label: long(1, tail), ...over }), { saved: [row(565, 'workAuthorization', ends[0], 'Yes', { scope: { jurisdiction: 'US' } })] }).status, 'parked');
+  }
+  const two = run([0, 1].map((at) => field({ key: `q${at}`, label: long(at, ` ${PREAMBLE}`), options: YES_NO })));
+  assert.equal(new Set(two.asked.map((one) => one.answerId)).size, 2, 'two on one form are two questions');
+});
 
 test('a question with any word that turns it is never answered by another one', () => {
   const visa = (label, over) => ({ label, meaning: 'sponsorshipRequired', options: YES_NO, ...over });
@@ -356,6 +396,38 @@ test('every question that is asked is settled by its answer', () => {
   }
 });
 
+// Whatever a field means, however it is drawn and whatever was saved before.
+test('any question is asked once: its answer settles it on the next reading', () => {
+  const MEANINGS = ['fullName', 'firstName', 'lastName', 'preferredName', 'phone', 'phoneCountry', 'phoneType', 'country', 'location', 'street', 'city', 'state', 'postcode', 'startDate', 'willingToRelocate', 'heardAbout', 'portfolioLink', 'linkedinLink', 'githubLink', 'referenceLink',
+    'workAuthorization', 'sponsorshipRequired', 'citizenship', 'salaryExpectation', 'retentionConsent', 'demographics.gender', 'question.other', undefined];
+  const LABELS = ['Tell us about it, please', 'Would you never do it?', 'I am unwilling to do it', 'Is it so in Canada?', 'Does it suit you for this role?', 'If not, is it so?', `${PREAMBLE}Would you not do it?${PREAMBLE}`];
+  const SAYS = { phone: '+1 202 555 0143', phoneCountry: '+1', phoneType: 'Mobile', country: 'United States', state: 'Ohio', startDate: '2099-06-01' };
+  const drawn = { text: {}, select: { type: 'select', options: YES_NO }, radio: { type: 'radio', options: YES_NO }, checkbox: { type: 'checkbox', checked: false }, date: { type: 'date' }, search: { type: 'select', drawn: 'list', search: true, offers: YES_NO }, several: { type: 'select', options: YES_NO, several: true, values: [] } };
+  const stuck = [];
+  let n = 0;
+  for (const meaning of MEANINGS) for (const [type, over] of Object.entries(drawn)) for (const label of LABELS) for (const more of [{}, { general: true }, { about: 'other', section: 'Emergency contact' }]) for (const before of ['', 'Yes']) {
+    const own = { meaning: meaning ?? 'question.mine', ...(meaning === 'salaryExpectation' && { currency: 'USD', period: 'year', basis: 'base' }) };
+    const saved = before && meaning !== 'demographics.gender' ? [row(570, meaning === 'salaryExpectation' ? `${meaning}/USD/year/base` : own.meaning, 'Is it so?', before, { scope: { jurisdiction: /^(work|sponsor|citizen|retention)/.test(meaning) ? 'US' : 'any' } })] : [];
+    if (before && !saved.length) continue;
+    const name = JSON.stringify([meaning, type, label.slice(0, 40), more, before]);
+    let all = saved;
+    let last;
+    for (let i = 0; i < 4; i += 1) {
+      n += 1;
+      try { last = run(field({ label, ...own, ...over, ...more, ...(meaning === undefined && { meaning: undefined }) }), { saved: all }); } catch (error) { stuck.push(`${name}: ${error.message}`); last = null; break; }
+      const open = last.asked.filter(({ value }) => value === '');
+      if (last.status !== 'parked' || !open.length) break;
+      all = [...all, ...open.map((one) => ({ ...one, value: one.choices[0] ?? SAYS[meaning] ?? 'Yes', source: 'person', answeredAt: NOW }))];
+      last = null;
+    }
+    // It may still stop for something the person must do, but never for an answer they gave.
+    if (!last) stuck.push(`${name}: asked again and again`);
+    else if (last.status === 'parked' && judge(last.store, { ...last.store.applications.find((a) => a.applicationId === ids.app.H), ...last.changes }).due) stuck.push(`${name}: ${last.reasons}`);
+  }
+  assert.ok(n > 5000, `${n}`);
+  assert.deepEqual([stuck.length, stuck.slice(0, 12)], [0, []]);
+});
+
 test('an offered place must agree with the state and the country, and doubt is asked', () => {
   const place = (n, meaning, value) => row(n, meaning, meaning, value);
   const town = (offers, city, over = {}, meaning = 'city') => run(field({ label: 'Location (City)', meaning, type: 'select', drawn: 'list', search: true, canClear: true, offers: [offers].flat() }), { saved: [place(521, meaning, city), ...(over.state ? [place(522, 'state', over.state)] : []), ...(over.country ? [place(523, 'country', over.country)] : [])] });
@@ -380,8 +452,9 @@ test('a place chosen from what a list offered stays', () => {
   const first = run(list({ offers }), { saved });
   const then = [...saved, ...answered(first, offers[0])];
   assert.deepEqual(run(list({ offers }), { saved: then }).held, [offers[0]]);
-  const result = run(list({ value: offers[0] }), { saved: then });
+  const result = run(list({ value: offers[0], ours: offers[0] }), { saved: then });
   assert.deepEqual([result.status, result.held], ['prepared', [offers[0]]]);
+  for (const over of [{}, { ours: offers[1] }, { ours: offers[0], label: 'City of birth' }]) assert.notDeepEqual(run(list({ value: offers[0], ...over }), { saved: then }).held, [offers[0]], `nor what the page came with: ${JSON.stringify(over)}`);
   assert.notDeepEqual(run(list({ value: offers[1] }), { saved: then }).held, [offers[1]], 'but not one they did not choose');
   // Left blank by the person, it is not taken from anywhere else.
   assert.deepEqual(run(list({ offers: ['Springfield, Illinois, United States'], required: false }), { saved: [row(521, 'city', 'city', LEAVE_BLANK), row(520, 'location', 'location', 'Springfield, Illinois')] }).held, ['']);
@@ -399,6 +472,10 @@ test('an answer serves its own employer, unless the question is general', () => 
   }
   // A follow-up belongs to its form.
   for (const label of ['If yes, please explain.', 'If so, please explain.', 'Please explain', 'If you answered yes, give the date', 'Give details of the above']) for (const general of [undefined, true]) assert.equal(ask({ label, general }).scope.reuse, 'application', label);
+  // What is about the job or its office is for that application alone.
+  for (const label of ['Do you have any conflict of interest with this role?', 'Do you have an agreement that limits you in the position?', 'Would you be bound by an agreement in this office?']) assert.equal(ask({ label, options: YES_NO, sameAs: same }).scope.reuse, 'application', label);
+  const suits = row(533, 'question.suits', 'Does the schedule of this role suit you?', 'Yes', { scope: { recipient: ['employer-h'] } });
+  assert.deepEqual(stays({ label: 'Does our schedule suit you?', options: YES_NO, sameAs: as(533, 'Yes', true) }, [suits]), ['parked', '', 1]);
   // One that stands alone, as whoever read it says.
   const { scope, f } = ask({ label: 'Are you comfortable sitting for long?', options: YES_NO, general: true });
   assert.deepEqual([scope.recipient, scope.reuse, f.status, f.held], ['any', 'reusable', 'prepared', ['No']]);

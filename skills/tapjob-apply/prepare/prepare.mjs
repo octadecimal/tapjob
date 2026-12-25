@@ -16,7 +16,7 @@ import { askShown, isMute, lacksShown, withShown } from '../../shared/lib/shown.
 import { fateOf, givenTo, kindOf, lacksFate } from '../../shared/lib/uploads.mjs';
 import { checkAccount } from '../../shared/lib/writer.mjs';
 import { addsYear, dateKind, inWords, mayBe, monthSeen, patternOf, readDate, showsDate, twoWays, waysToWrite, wholeDate, writeDate } from './dates.mjs';
-import { compare, crowded, dependsOn, isLegal, neverGeneral, opposed, payFits } from './match.mjs';
+import { compare, crowded, dependsOn, inFull, isCut, isLegal, joined, neverGeneral, opposed, payFits, sameWords } from './match.mjs';
 import { aboutOthers } from './parts.mjs';
 import { allCountries, allStates, codeOf, countriesIn, countryIn, countryName, countryOf, countryOption, countryWith, dialOf, dialOption, numberOf, onlyAdds, phoneTypeOption, samePhone, sharedDial, stateOption, townIn, townOption, withoutCode } from './places.mjs';
 
@@ -180,7 +180,7 @@ function save(state, { meaning, question, choices, value, source, ownWording, as
   const answerId = as?.answerId ?? questionId({ scope, choices: choices.map(norm).sort() });
   const existing = state.answers.find((a) => a.answerId === answerId);
   if (existing) return existing;
-  const answer = { answerId, question: oneLine(question) || meaning, choices, scope, value, source, ownWording, answeredAt: value === '' ? null : now };
+  const answer = { answerId, question: inFull(question) || meaning, choices, scope, value, source, ownWording, answeredAt: value === '' ? null : now };
   state.answers.push(answer);
   state.created.push(answer);
   return answer;
@@ -300,12 +300,6 @@ function demographic(state, f, label, meaning, choices) {
   return value;
 }
 
-// A whole question in the length that is saved. One that is cut keeps its end and a
-// mark of all of it, so it is never taken for another that begins the same.
-const inFull = (...parts) => {
-  const said = parts.map((part) => String(part ?? '').replace(/\s+/g, ' ').trim()).filter(Boolean).join(': ');
-  return said.length > 300 ? `${said.slice(0, 190)} \u2026 ${said.slice(-95)} #${digestOf(said).slice(0, 8)}` : said;
-};
 const unnamed = (title) => `${oneLine(title, 200)} (${UNNAMED})`;
 // The question a demographic field asks, which for radio buttons is all the text
 // they stand under. One the form does not give, such as a name in the page's code,
@@ -428,7 +422,7 @@ function tellApart(fields) {
   const inGroup = new Set([...groups.values()].flat());
   const seen = fields.filter((f) => f.visible !== false && f.type !== 'file' && f.type !== 'password' && f.secret !== true && f.type !== undefined);
   const units = seen.filter((f) => groups.has(f) || !inGroup.has(f)).filter((f) => !f.meaning || f.meaning.startsWith('question.'))
-    .map((f) => ({ f, asks: oneLine(groups.has(f) ? f.question : wordsFor(f) ?? f.label) || f.key, place: (f.section ?? '').split(' \u00b7 ').filter(Boolean) }))
+    .map((f) => ({ f, asks: joined(groups.has(f) ? f.question : wordsFor(f) ?? f.label) || f.key, place: (f.section ?? '').split(' \u00b7 ').filter(Boolean) }))
     .map((one) => ({ ...one, meaning: one.f.meaning || `question.${slug(one.asks)}` }));
   const apart = new Map();
   for (const same of Map.groupBy(units, (one) => one.meaning).values()) {
@@ -447,7 +441,7 @@ function tellApart(fields) {
     const [at, way] = [...ways.entries()].find(([, tell]) => { const all = same.map((one) => norm(tell(one))); return all.every(Boolean) && new Set(all).size === all.length; });
     for (const one of same) {
       const tells = way(one);
-      apart.set(one.f, { meaning: `${one.meaning}-${digestOf([tells, one.asks]).slice(0, 8)}`, asks: at === 0 ? inFull(tells, one.asks) : `${one.asks} (${at === 1 ? `after "${tells}"` : tells})` });
+      apart.set(one.f, { meaning: `${one.meaning}-${digestOf([tells, one.asks]).slice(0, 8)}`, asks: at === 0 ? joined(tells, one.asks) : `${one.asks} (${at === 1 ? `after "${tells}"` : tells})` });
     }
   }
   return apart;
@@ -475,7 +469,7 @@ function askForGood(state, f, question, choices) {
   const { job, input } = state;
   const depends = dependsOn(question, job.employer);
   const byCountry = isLegal(f.meaning, question);
-  const scope = { field: askedAs(question), jurisdiction: byCountry ? input.jurisdiction : 'any', recipient: GENERAL(f) && !depends ? 'any' : [job.employerKey], reuse: depends === 'form' ? 'application' : 'reusable' };
+  const scope = { field: askedAs(question), jurisdiction: byCountry ? input.jurisdiction : 'any', recipient: GENERAL(f) && !depends ? 'any' : [job.employerKey], reuse: ['form', 'job'].includes(depends) ? 'application' : 'reusable' };
   if (state.wordless()) return;
   const answer = save(state, { meaning: scope.field, question, choices, value: '', source: '', ownWording: false, as: { scope } });
   state.wait({ answerId: answer.answerId });
@@ -489,10 +483,14 @@ function misread(state, answer, meaning, label, choices) {
   if (!answer.choices.length && isLegal(meaning, label) && crowded(answer.value, choices)) return true;
   return ELIGIBILITY.test(meaning) && countriesIn(label).some((one) => one !== state.input.jurisdiction);
 }
-// What was chosen from the places or names that a list offered, once it offers none.
+// What was chosen here (`ours`) from the places or names that a list offered, once it
+// offers none: only by the answer to this same list, with nothing against it.
 function chosenBefore(state, f, label) {
-  if (!f.search || f.offers?.length || !f.value) return undefined;
-  return state.answers.find((a) => [f.meaning || `question.${slug(label)}`, askedAs(label)].includes(a.scope.field) && a.choices.length && usable(a) && norm(a.value) === norm(f.value) && scopeApplies(a.scope, need(state, a.scope.field, [])));
+  if (!f.search || f.offers?.length || f.options?.length || !f.value || norm(f.ours) !== norm(f.value)) return undefined;
+  const meaning = f.meaning || `question.${slug(label)}`;
+  const here = state.answers.filter((a) => [meaning, `question.${slug(label)}`, askedAs(label)].includes(a.scope.field) && a.choices.some((one) => norm(one) === norm(f.value)) && usable(a) && sameWords(a.question, label)
+    && scopeApplies(a.scope, need(state, a.scope.field, [])) && !(ELIGIBILITY.test(meaning) && a.scope.jurisdiction === 'any'));
+  return here.length && here.every((a) => norm(a.value) === norm(f.value) && !misread(state, a, meaning, label, a.choices)) ? here[0] : undefined;
 }
 
 // What a field holds by the saved answer that whoever read the page says it asks for
@@ -507,7 +505,8 @@ function matched(state, f, label, choices) {
   if (DEMOGRAPHIC.test(field) || field.startsWith(ABOUT_OTHERS) || takesSeveral(field)) return no('it serves its own question alone');
   if (!scopeApplies(saved.scope, need(state, field, [])) || (ELIGIBILITY.test(field) && saved.scope.jurisdiction === 'any')) return no('it is not for this job');
   if (!isFact(saved)) return no('it was given for another list');
-  if (saved.scope.recipient === 'any' && (dependsOn(saved.question) === 'employer' || neverGeneral(label)) && !PERSONAL.test(field)) return no('it was not said about this employer');
+  if (saved.scope.recipient === 'any' && (['employer', 'job'].includes(dependsOn(saved.question)) || neverGeneral(label)) && !PERSONAL.test(field)) return no('it was not said about this employer');
+  if (dependsOn(saved.question) === 'job' && saved.scope.applicationId !== state.row.applicationId && !PERSONAL.test(field) && !ELIGIBILITY.test(field)) return no('it was not said about this job');
   if (state.answers.some((a) => a.scope.field === field && usable(a) && norm(a.value) !== norm(saved.value) && isFact(a) && scopeApplies(a.scope, need(state, field, [])))) return no('saved answers disagree');
   const date = field === 'startDate' && readDate(saved.value);
   if (date && (!wholeDate(date, 'date') || inOrder(date) < inOrder(readDate(state.input.now.slice(0, 10))))) return no('that date is not whole or has passed');
@@ -775,7 +774,7 @@ function desired(state, f, label) {
     note = postedPay(state.job);
   }
   // Its own answer first, then the one it was said to ask for in other words.
-  const open = f.under === undefined && (meaning.startsWith('question.') || ELIGIBILITY.test(meaning)) ? askedBefore(state, label, choices) : null;
+  const open = askedBefore(state, label, choices);
   if (open?.status === 'ambiguous') {
     state.decide({ answerIds: open.answers.map((a) => a.answerId), still: 'disagree' }, `Saved answers disagree, so say which is right: ${oneLine(label, 120)}`);
     return null;
@@ -974,7 +973,7 @@ function checkbox(state, f, label, tick) {
       return f.checked ? uncheck(state, f, label) : null;
     }
   } else {
-    const open = f.under === undefined && (meaning.startsWith('question.') || ELIGIBILITY.test(meaning)) ? askedBefore(state, label, []) : null;
+    const open = askedBefore(state, label, []);
     let found = open ?? lookup(state, meaning, []);
     if (!open && found.status === 'answered' && misread(state, found.answer, meaning, label, [])) {
       if (f.required) {
@@ -1180,8 +1179,8 @@ const CODE = /[[\]_{}]|^field#?\d*$|[0-9a-f]{8}-|^\S*\d{3}\S*$/i;
 const HINT = /^((please )?(type|enter|write)( (here|in|an?|the|your|answer|response|text|message|reply|comments?))*|(start|begin) typing.*|your (answer|response))[\s.\u2026:]*$/i;
 const readable = (said) => /\p{L}{2}/u.test(said ?? '') && !CODE.test(said) && !PROMPT.test(said) && !HINT.test(said);
 function wordsFor(f) {
-  if (!f.unlabelled && readable(f.label)) return oneLine(f.label);
-  if (readable(f.question)) return oneLine(f.question);
+  if (!f.unlabelled && readable(f.label)) return joined(f.label);
+  if (readable(f.question)) return joined(f.question);
   return f.meaning && !f.meaning.startsWith('question.') ? spell(f.meaning) : null;
 }
 const spell = (meaning) => { const said = meaning.replace(/^demographics\./, '').replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').toLowerCase(); return `${said.slice(0, 1).toUpperCase()}${said.slice(1)}`; };
@@ -1394,7 +1393,7 @@ function webForm(state, destination) {
     const under = state.others.get(f);
     const other = under !== undefined && !DEMOGRAPHIC.test(f.meaning ?? '') && !(f.type === 'checkbox' && CONSENT.test(f.meaning ?? ''));
     const home = under === undefined && permanent(f, label);
-    const called = words ?? label;
+    const called = words ?? (joined(f.label) || f.key);
     const told = under === undefined && !home ? state.apart.get(f) : undefined;
     const asks = other ? inFull(under, called) : home ? home.asks : DEMOGRAPHIC.test(f.meaning ?? '') ? label : told?.asks ?? called;
     const code = f.meaning === 'phone' && !f.code && codeFor(f);
@@ -1409,7 +1408,7 @@ function webForm(state, destination) {
     else {
       const value = desired(state, own, asks);
       if (value && !Array.isArray(value) && f.search && f.offers?.length === 0 && !shows(f, value)) {
-        if (f.required) state.block('capability', `The list offers nothing for your answer: ${called}`, 'Choose from it yourself on the page');
+        if (f.required) state.block('capability', `The list offers nothing for your answer: ${oneLine(called, 120)}`, 'Choose from it yourself on the page');
         else state.report.push(`Left blank, because its list offers nothing for your answer: ${oneLine(called, 120)}`);
         held = f.required ? null : f.value ?? '';
       } else if (value && f.unsure === value) {
@@ -1678,8 +1677,8 @@ export function groupQuestions(store) {
   const employers = (rows) => rows.map((r) => store.jobs.find((j) => j.jobId === r.jobId).employer);
   const employerOf = ({ rows }) => store.jobs.find((j) => j.jobId === rows[0].jobId).employerKey;
   const alone = ({ answer: { scope, question }, rows }) => scope.reuse !== 'application' || !scope.field.startsWith('question.') || scope.field.startsWith(ABOUT_OTHERS)
-    || employers(rows).some((one) => dependsOn(question, one));
-  const keyOf = (one) => (alone(one) ? one.answer.answerId : JSON.stringify([employerOf(one), norm(one.answer.question), one.answer.choices.map(norm).sort(), takesSeveral(one.answer.scope.field)]));
+    || isCut(question) || employers(rows).some((one) => dependsOn(question, one));
+  const keyOf = (one) => (alone(one) ? one.answer.answerId : JSON.stringify([employerOf(one), earlier(one.rows[0]).jurisdiction, norm(one.answer.question), one.answer.choices.map(norm).sort(), takesSeveral(one.answer.scope.field)]));
   return [...Map.groupBy(all, keyOf).values()].map((same) => {
     const [{ answer, insists, over }] = same;
     const rows = same.flatMap((one) => one.rows);

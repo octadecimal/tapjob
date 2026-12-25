@@ -3,10 +3,21 @@
 // held against what can be checked: numbers, currency, period, place, time zone, yes
 // and no. It never finds a match itself, and there is no list of words that mean the
 // same: what cannot be checked is only as good as whoever said it.
+import { digestOf } from '../../shared/lib/digest.mjs';
 import { countriesIn, countryOf, regionOf, townIn } from './places.mjs';
 
 const same = (one, other) => plain(one) === plain(other);
 const plain = (said) => String(said ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+// A whole question in the length that is saved. One that is cut keeps its end and a
+// mark of all of it, so it is never taken for another that begins the same.
+export const joined = (...parts) => parts.map((part) => String(part ?? '').replace(/\s+/g, ' ').trim()).filter(Boolean).join(': ');
+export const inFull = (...parts) => {
+  const said = joined(...parts);
+  return said.length > 300 ? `${said.slice(0, 190)} \u2026 ${said.slice(-95)} #${digestOf(said).slice(0, 8)}` : said;
+};
+// Whether some of it is missing. Nobody can tell what that said.
+export const isCut = (said) => / \u2026 .* #[0-9a-f]{8}$/.test(String(said ?? '')) || String(said ?? '').length === 300;
 
 // Only yes or no alone says it. "Yes, with a visa" says more, and nobody here can tell what.
 const bare = (said) => /^\W*(yes|no)\W*$/.exec(plain(said))?.[1] ?? '';
@@ -19,10 +30,11 @@ const TURNED = /\b(no|not|nor|never|none|nothing|nobody|cannot|without|except\w*
 const turned = (said) => TURNED.test(plain(said));
 // "Answer no if you need it."
 const TELLS_HOW = /\b(answer|select|choose|say|mark|tick|check)\W+(yes|no)\W+(if|when|only|unless)\b/;
-const sameWords = (one, other) => { const [a, b] = [one, other].map((said) => plain(said).replace(/[^\p{L}\p{N}]+/gu, ' ').trim().slice(0, 280)); return a === b; };
+const words = (said) => plain(said).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+export const sameWords = (one, other) => words(one) === words(other) || words(inFull(one)) === words(inFull(other));
 // Whether one of two questions may be the other turned round: any such word in either is
-// enough, unless they are the same text.
-const reversed = (one, other) => !sameWords(one, other) && [one, other].some((said) => turned(said) || TELLS_HOW.test(plain(said)));
+// enough, unless they are the same text. So is one that was cut.
+const reversed = (one, other) => !sameWords(one, other) && [one, other].some((said) => isCut(said) || turned(said) || TELLS_HOW.test(plain(said)));
 const NO_CHOICE = /^(no|not) (answer|answered|response|selection|selected)$/;
 
 // The numbers of a text, also "45k", "1M" and "45,000", or null when one is not understood.
@@ -122,7 +134,8 @@ export const isLegal = (meaning, ...said) => ELIGIBLE.test(meaning ?? '') || sai
 // What depends on who asks, on the job or on the office, and what follows on another
 // question of the form. An answer serves other employers only when the question has one
 // of the general meanings, or whoever read it says that it stands alone. These never do.
-const FOR_THEM = /\b(us|we|our|ours|here)\b|\b(this|the) (new |current )?(company|employer|organi[sz]ation|firm|business|team|role|position|job|opportunity|opening|vacancy|posting|industry|office|site|location)\b|\byour (company|organi[sz]ation|firm|business|team|office)\b/;
+const FOR_JOB = /\b(this|the) (new |current )?(role|position|job|opportunity|opening|vacancy|posting|office|site|location)\b/;
+const FOR_THEM = /\b(us|we|our|ours|here)\b|\b(this|the) (new |current )?(company|employer|organi[sz]ation|firm|business|team|industry)\b|\byour (company|organi[sz]ation|firm|business|team|office)\b/;
 const NEVER_GENERAL = /\bconflicts?\b.*\binterests?\b|\bappl(y|ied|ying|ications?)\b|\brefer(red|ral|rals|s)?\b|\bcommut\w*|\bon-?site\b|\bhybrid\b|\brelatives?\b|\bemployees?\b/;
 export const neverGeneral = (question) => NEVER_GENERAL.test(plain(question));
 const FOLLOWS = /^\W*(if|when|since when)\b|\bif (yes|no|so|not|other|applicable)\b|\b(above|below)\b|\b(previous|preceding|following|earlier|last) (question|answer|statement|response)s?\b/;
@@ -131,6 +144,7 @@ export const dependsOn = (question, employer) => {
   const text = plain(String(question ?? '').replace(/\b(US|U\.S\.)(?=\W|$)/g, ' '));
   // "Please explain." alone says nothing.
   if (FOLLOWS.test(text) || text.split(/[^\p{L}\p{N}]+/u).filter(Boolean).length < 4) return 'form';
+  if (FOR_JOB.test(text)) return 'job';
   return FOR_THEM.test(text) || NEVER_GENERAL.test(text) || (employer && text.includes(plain(employer))) ? 'employer' : '';
 };
 
