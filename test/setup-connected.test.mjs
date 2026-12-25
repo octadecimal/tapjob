@@ -3,12 +3,14 @@
 // cells, exact grids and a limit on reads. The agent below does only what the setup skill says.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { planSetup, CAPABILITIES, CHECK_TAB } from '../skills/tapjob-setup/scripts/setup.mjs';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import { statusScreen } from '../skills/tapjob-status/scripts/status.mjs';
+import { sha256 } from '../skills/shared/lib/digest.mjs';
+import { acquireLocalLock } from '../skills/shared/lib/local-lock.mjs';
 import { openSheet } from '../skills/shared/lib/context.mjs';
 import { encodeRecord } from '../skills/shared/lib/table.mjs';
 import { jobRecord, ids, wholeTab } from '../skills/shared/fixtures/records.mjs';
@@ -889,6 +891,206 @@ test('a second interruption while recovering is no worse', (t) => {
       assertFinished(w, name);
     }
   }
+});
+
+// ---- Every way a run ends ----
+
+const KEPT = /This run still holds its lock · go on in this thread, or in a new one after 15 minutes/;
+// Every name in the lock folder that this run left there, read without the code
+// under test.
+const heldBy = (lockRoot, runId) => (existsSync(lockRoot) ? readdirSync(lockRoot, { recursive: true }) : [])
+  .filter((name) => name.endsWith('.json') && readFileSync(join(lockRoot, name), 'utf8').includes(runId));
+
+test('a run stopped by the wrong account leaves nothing in the way of starting over', (t) => {
+  for (const over of [{ accounts: { gmail: [WORK], drive: [WORK] } }, { capabilities: [] }]) {
+    const w = world(t);
+    let n = 0;
+    // The second search is asked for by a run that has just taken the lock.
+    const spoil = (input) => {
+      if (heldBy(w.lockRoot, input.runId ?? 'none').length && !n) {
+        n += 1;
+        Object.assign(input, over);
+      }
+    };
+    const stopped = session(w, CHOSEN, { spoil });
+    assert.deepEqual([stopped.step, n], ['blocked', 1]);
+    assert.deepEqual(w.locks(), []);
+    assert.doesNotMatch(stopped.screen, KEPT);
+    assert.equal(session(w, { startOver: true }).ask, 'startedOver');
+  }
+});
+
+// What can end a run at any step. Each changes the step's input `i`, or files.
+const profileRows = (i) => i.tabs?.Profile?.pages[0].values ?? [];
+const cell = (i, key, value) => { const row = profileRows(i).find((r) => r[0] === key); if (row) row[1] = value; };
+const unsaved = (i, key) => { const at = profileRows(i).findIndex((r) => r[0] === key); if (at > 0) profileRows(i).splice(at, 1); };
+const edit = (path, change) => { if (existsSync(path)) writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), ...change })); };
+const damage = (path) => { if (existsSync(path)) writeFileSync(path, '{'); };
+const searches = (i, change) => { if (i.found?.searches) change(i.found.searches, i.found.files); };
+const eachFound = (i, change) => searches(i, ({ active, trashed }, files) => { for (const list of [active.pages, trashed.pages, [{ files }]]) for (const f of list.flatMap((p) => p.files)) change(f); });
+const extraFound = (i, title) => searches(i, ({ active }, files) => {
+  active.pages[0].files.push({ id: 'extra', title });
+  files.push({ id: 'extra', title, shared: false, permissions: [{ type: 'user', role: 'owner', emailAddress: ME }] });
+});
+const other = { device: '00000000-0000-4000-8000-0000000000d1', run: '00000000-0000-4000-8000-0000000000e1' };
+// Another run of this machine holds whichever lock this step needs.
+const othersLocks = (p, minutes, text) => {
+  rmSync(p.lockRoot, { recursive: true, force: true });
+  const bound = p.local('binding.json');
+  const key = bound?.sheetId ?? `setup:${ME}`;
+  const deviceId = (bound ?? p.local('setup.json'))?.deviceId ?? other.device;
+  const { dir } = acquireLocalLock(key, { deviceId, runId: other.run }, { root: p.lockRoot, now: new Date(Date.parse(p.now) - minutes * 60000).toISOString() });
+  if (text !== undefined) {
+    const { mtime } = statSync(dir);
+    writeFileSync(join(dir, 'owner.json'), text);
+    utimesSync(dir, mtime, mtime);
+  }
+};
+const lockValue = (device, at) => JSON.stringify({ device, run: other.run, epoch: 1, start: at, heartbeat: at });
+// They name a Sheet that holds these records.
+const adopt = (i, p, over) => {
+  i.useExisting = p.sheetId;
+  if (!i.tabNames) return;
+  const records = { mailbox: ME, profileId: other.run, writerEpoch: '1', schemaVersion: '1', resumeDigest: 'x', ...over };
+  i.tabNames.push('Profile');
+  i.tabs.Profile = wholeTab([['key', 'value', 'scope', 'source', 'updatedAt'], ...Object.entries(records).map(([key, value]) => [key, value, '', 'setup', p.now])]);
+};
+const EXITS = {
+  'nothing wrong': () => {},
+  'tools missing': (i) => { i.capabilities = []; },
+  'typed text unknown': (i) => { delete i.interpretsInput; },
+  'accounts unread': (i) => { i.accounts = {}; },
+  'only another account': (i) => { i.accounts = { gmail: [WORK], drive: [WORK] }; },
+  'no account in common': (i) => { i.accounts = { gmail: [WORK], drive: [ME] }; },
+  'another account chosen': (i) => { i.useAccount = WORK; },
+  'account not chosen yet': (i, p) => { delete i.useAccount; for (const name of ['binding.json', 'setup.json']) edit(p.at(name), { mailbox: undefined }); },
+  'start over': (i) => { i.startOver = true; },
+  'folder gone': (i, p) => { i.project = join(p.root, 'nowhere'); },
+  'folder in Git': (i, p) => { mkdirSync(join(p.project, '.git')); },
+  'install being changed': (i, p) => { writeFileSync(p.at('switch.json'), '{}'); },
+  'binding damaged': (i, p) => damage(p.at('binding.json')),
+  'setup record damaged': (i, p) => damage(p.at('setup.json')),
+  'waiting record damaged': (i, p) => { const dir = join(p.root, 'creating'); for (const name of existsSync(dir) ? readdirSync(dir) : []) damage(join(dir, name)); },
+  'another folder waits': (i, p) => {
+    const folder = join(p.root, 'other');
+    const profileId = '00000000-0000-4000-8000-0000000000f1';
+    mkdirSync(join(folder, '.tapjob'), { recursive: true });
+    writeFileSync(join(folder, '.tapjob', 'setup.json'), JSON.stringify({ profileId, deviceId: other.device, mailbox: ME, createRequestedBy: other.run }));
+    mkdirSync(join(p.root, 'creating'), { recursive: true });
+    writeFileSync(join(p.root, 'creating', `${sha256(ME).slice(0, 32)}.json`), JSON.stringify({ folder, profileId }));
+  },
+  'no résumé given': (i) => { delete i.resumeFile; },
+  'no name given': (i) => { i.name = ''; },
+  'no name when creating': (i, p) => { i.name = ' '; edit(p.at('setup.json'), { createRequestedBy: other.run }); i.noSheetInDrive = true; edit(p.at('setup.json'), { lookedFor: [p.local('setup.json')?.profileId] }); },
+  'résumé gone': (i, p) => edit(p.at('binding.json'), { resumeFile: join(p.root, 'gone.pdf') }),
+  'résumé changed': (i, p) => { writeFileSync(join(p.root, 'new.pdf'), 'other bytes'); edit(p.at('binding.json'), { resumeFile: join(p.root, 'new.pdf') }); },
+  'one search missing': (i) => searches(i, (s) => { delete s.trashed; }),
+  'renamed meanwhile': (i) => searches(i, (s, files) => { for (const f of files) f.title += ' x'; }),
+  'owner unread': (i) => eachFound(i, (f) => { delete f.permissions; }),
+  'in both searches': (i) => searches(i, (s) => { s.trashed.pages = structuredClone(s.active.pages); }),
+  'in the trash': (i) => searches(i, (s) => { [s.active.pages, s.trashed.pages] = [s.trashed.pages, s.active.pages]; }),
+  'two of them': (i, p) => extraFound(i, `Tapjob - Sam (${p.local('setup.json')?.profileId.slice(0, 8)})`),
+  'another Sheet': (i) => extraFound(i, 'Tapjob - Sam (0a0a0a0a)'),
+  'asked for and not found': (i, p) => { edit(p.at('setup.json'), { createRequestedBy: other.run }); searches(i, (s, files) => { s.active.pages = [{ pageToken: null, files: [], nextPageToken: null }]; files.length = 0; }); },
+  'an unknown Sheet named': (i) => { i.useExisting = 'nothing'; },
+  'its own Sheet named': (i, p) => { i.useExisting = p.sheetId; },
+  'a Sheet of another version named': (i, p) => adopt(i, p, { schemaVersion: '9' }),
+  'a finished Sheet named, another résumé': (i, p) => adopt(i, p, {}),
+  'shared': (i) => { i.file?.permissions.push({ type: 'anyone', role: 'reader' }); },
+  'turned off as writer': (i, p) => edit(p.at('binding.json'), { active: false }),
+  'writer moved': (i, p) => edit(p.at('binding.json'), { writerEpoch: 2 }),
+  'another profile': (i) => { cell(i, 'profileId', other.run); },
+  'records of another profile': (i) => { if (profileRows(i).length === 1) profileRows(i).push(['profileId', other.run, '', 'setup', '2026-12-24T18:00:00Z']); else if (i.tabs && !profileRows(i).length) { i.tabNames.push('Profile'); i.tabs.Profile = wholeTab([['key', 'value', 'scope', 'source', 'updatedAt'], ['profileId', other.run, '', 'setup', '2026-12-24T18:00:00Z']]); } },
+  'another mailbox recorded': (i) => { cell(i, 'mailbox', WORK); },
+  'identity cut': (i) => unsaved(i, 'schemaVersion'),
+  'tab removed': (i) => { if (i.tabs?.Jobs) { delete i.tabs.Jobs; i.tabNames = i.tabNames.filter((name) => name !== 'Jobs'); } },
+  'check text changed': (i) => { if (i.tabs?.[CHECK_TAB]) i.tabs[CHECK_TAB] = wholeTab([['my own note']]); },
+  'cell unreadable': (i) => { cell(i, 'search', '{'); cell(i, 'writerEpoch', 'x'); },
+  'a setting missing': (i) => { delete i.answers; const row = profileRows(i).find((r) => r[0] === 'search'); if (row) row[1] = JSON.stringify({ ...JSON.parse(row[1]), payFloor: undefined }); },
+  'third unproven read': (i, p) => { for (const tab of Object.values(i.tabs ?? {})) delete tab.pages[0].grid; writeFileSync(p.at('setup-reads.json'), JSON.stringify({ runId: i.runId, tries: 2 })); },
+  'third changed read': (i, p) => { for (const tab of Object.values(i.tabs ?? {})) tab.pages[0].grid.after += 1; writeFileSync(p.at('setup-reads.json'), JSON.stringify({ runId: i.runId, tries: 2 })); },
+  'bad answer': (i) => { i.answers = { 1: 5 }; },
+  'answer without a question': (i) => { i.answers = { 99: 'x' }; },
+  'bad facts': (i) => { i.facts = 'x'; },
+  'bad permission': (i) => { i.permissions = { other: true }; },
+  'bad alert': (i) => { i.alerts = { linkedin: 'x' }; },
+  'no answers': (i) => { delete i.answers; const row = profileRows(i).find((r) => r[0] === 'facts'); if (row) { const facts = JSON.parse(row[1]); row[1] = JSON.stringify({ ...facts, setupAnswered: facts.setupAnswered?.filter((n) => n !== 5) }); } },
+  'no permissions': (i) => { delete i.permissions; unsaved(i, 'permission/coverLetter'); },
+  'no alerts': (i) => { delete i.alerts; unsaved(i, 'alerts'); },
+  'run ID lost': (i) => { delete i.runId; },
+  'fresh lock of another run': (i, p) => othersLocks(p, 3),
+  'old lock of another run': (i, p) => othersLocks(p, 30),
+  'old lock and an open attempt': (i, p) => {
+    othersLocks(p, 30);
+    const header = i.tabs?.Applications?.pages[0].values[0];
+    if (header) i.tabs.Applications = wholeTab([header, header.map((h) => (h === 'state' ? 'submitting' : ''))]);
+  },
+  'unreadable lock': (i, p) => othersLocks(p, 30, '{'),
+  'lock of another machine in the Sheet': (i) => { cell(i, 'lock', lockValue(other.device, '2026-12-24T18:00:00Z')); },
+  'old lock of another run in the Sheet': (i, p) => { cell(i, 'lock', lockValue(p.local('binding.json')?.deviceId, '2026-12-24T17:00:00Z')); },
+};
+// Not reached here: another Node.js, two races, and a guard behind the check for
+// a tab that was removed. They end the same way as every other stop.
+const NOT_HERE = ['Tapjob needs Node.js 24', 'Another setup run has just started', 'Another run has just taken the lock', 'The Sheet is missing a tab or its headers'];
+
+test('every way a run ends leaves no lock behind, or says that it kept one and how to go on', (t) => {
+  const w = world(t);
+  const seen = new Set();
+  const shown = [];
+  const asked = new Set();
+  const ended = { released: new Set(), kept: new Set() };
+  let cells = 0;
+  const spoil = (input) => {
+    const sheet = w.connector.files[0];
+    const lockIn = (rows) => { const value = rows.find((r) => r[0] === 'lock')?.[1]; return value ? JSON.parse(value).run : null; };
+    const local = readdirSync(join(w.project, '.tapjob')).sort();
+    // Once for each different state of this machine, the Sheet and the input.
+    const state = JSON.stringify([local, Object.keys(w.local('setup.json') ?? {}), w.locks().length, sheet && [lockIn(rowsOf(w, 'Profile')), rowsOf(w, 'Profile').map((r) => r[0]), sheet.tabs.length],
+      Object.keys(input), input.found?.files.length]);
+    if (seen.has(state)) return;
+    seen.add(state);
+    for (const [name, change] of Object.entries(EXITS)) {
+      const root = join(w.root, `case-${cells += 1}`);
+      const [project, lockRoot] = [join(root, 'project'), join(root, 'locks')];
+      cpSync(w.project, project, { recursive: true });
+      for (const part of ['locks', 'creating']) if (existsSync(join(w.root, part))) cpSync(join(w.root, part), join(root, part), { recursive: true });
+      const at = (file) => join(project, '.tapjob', file);
+      const i = JSON.parse(JSON.stringify({ ...input, project }));
+      const p = { root, project, lockRoot, at, now: w.now(), sheetId: sheet?.id, local: (file) => (existsSync(at(file)) ? JSON.parse(readFileSync(at(file), 'utf8')) : null) };
+      change(i, p);
+      // Without its ID the run is a new one, which holds nothing.
+      const before = i.runId ? heldBy(lockRoot, i.runId).length : 0;
+      const others = heldBy(lockRoot, other.run).length;
+      const result = planSetup(i, { lockRoot, now: w.now() });
+      assert.equal(heldBy(lockRoot, other.run).length, others, `another run's lock, ${name}`);
+      const where = `state ${seen.size}, ${name}: ${result.screen}`;
+      const after = heldBy(lockRoot, result.runId).length;
+      rmSync(root, { recursive: true, force: true });
+      if (['need', 'do'].includes(result.step)) continue;
+      shown.push(result.screen.replaceAll('\\', ''));
+      if (result.ask) asked.add(result.ask);
+      const run = lockIn(i.tabs?.Profile ? profileRows(i) : sheet ? rowsOf(w, 'Profile') : []);
+      if (!w.local('binding.json')) assert.equal(after, 0, `kept before there is a Sheet: ${where}`);
+      if (before && run === result.runId) assert.equal(after, before, `let go beside the Sheet's: ${where}`);
+      assert.equal(KEPT.test(result.screen), after > 0, `${after ? 'not ' : ''}mentioned: ${where}`);
+      if (before) ended[after ? 'kept' : 'released'].add(name);
+    }
+  };
+  assert.equal(session(w, CHOSEN, { spoil }).step, 'done');
+  assertFinished(w);
+  // Both kinds happened, to runs that held a lock.
+  assert.ok(ended.released.size > 30 && ended.kept.size > 20, `${ended.released.size} released, ${ended.kept.size} kept`);
+
+  // The table is whole: every stop and question in the source was reached.
+  const source = readFileSync(new URL('../skills/tapjob-setup/scripts/setup.mjs', import.meta.url), 'utf8');
+  const stops = [...source.matchAll(/\bstop\(['`]([^'`$]*)/g)].map((m) => m[1]).filter(Boolean);
+  const questions = [...source.matchAll(/\bask\(c, '(\w+)'/g)].map((m) => m[1]);
+  assert.ok(stops.length > 35 && questions.length > 9, `${stops.length}, ${questions.length}`);
+  const missed = stops.filter((reason) => !NOT_HERE.some((known) => reason.startsWith(known)) && !shown.some((text) => text.includes(reason)));
+  assert.deepEqual(missed, ['Setup was given no readable input']);
+  assert.deepEqual(questions.filter((name) => !asked.has(name)), []);
+  // That one names no run, so the way on is all it can say.
+  assert.match(planSetup(null, { lockRoot: w.lockRoot, now: w.now() }).screen, /Go on in this thread, or in a new one after 15 minutes/);
 });
 
 test('setup finishes under a tight read limit, whatever the default tab is called', (t) => {

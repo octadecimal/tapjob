@@ -1,7 +1,7 @@
 // Exclusive per-Sheet lock on this machine, shared by every project folder.
 // Creating the directory is the claim. Nothing here expires it: the folder's
 // time is when its holder was last active, and the caller judges the age.
-import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -73,6 +73,9 @@ export function localLockState(sheetId, { root, now } = {}) {
   const minutes = Math.floor(((now === undefined ? Date.now() : Date.parse(now)) - found.mtimeMs) / 60000);
   return { holder: holderOf(dir), at: found.mtime.toISOString(), minutes: Math.max(0, minutes), dir };
 }
+
+// Whether this run holds any lock here, whatever it is for.
+export const holdsLocalLock = (runId, { root = LOCK_ROOT } = {}) => existsSync(root) && readdirSync(root).some((name) => holderOf(join(root, name))?.runId === runId);
 
 // Replaces a dead run's claim in one step, so that of two runs that both saw
 // it only one gets it. The caller has established that the run stopped.

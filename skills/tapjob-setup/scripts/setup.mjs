@@ -17,7 +17,7 @@ import { cellUpdates } from '../../shared/lib/writes.mjs';
 import { LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
 import { isUuid, isTime, isDate, isObject } from '../../shared/lib/values.mjs';
 import { sha256, digestOf } from '../../shared/lib/digest.mjs';
-import { LOCK_ROOT, acquireLocalLock, localLockState, releaseLocalLock, takeOverLocalLock } from '../../shared/lib/local-lock.mjs';
+import { LOCK_ROOT, acquireLocalLock, holdsLocalLock, localLockState, releaseLocalLock, takeOverLocalLock } from '../../shared/lib/local-lock.mjs';
 import { access, readSearches, trashStatus } from '../../shared/lib/sheet-file.mjs';
 import { checkWriter, claimLock, holdsLock, describeLock, checkAccount, checkSheet, STALE_AFTER_MINUTES } from '../../shared/lib/writer.mjs';
 import { renderScreen, external } from '../../shared/lib/render.mjs';
@@ -318,7 +318,9 @@ function clock(now, timeZone) {
 }
 
 function screen(c, context, items, actions, tables = []) {
-  return renderScreen({ skill: 'Setup', context: [context], time: clock(c.now, c.timeZone), items, tables, actions });
+  const show = (more) => renderScreen({ skill: 'Setup', context: [context], time: clock(c.now, c.timeZone), items: [...items, ...more], tables, actions });
+  c.showWith = show;
+  return show([]);
 }
 const ask = (c, name, context, items, actions, tables) => ({ step: 'ask', ask: name, screen: screen(c, context, items, actions, tables) });
 const need = (name, more = {}) => ({ step: 'need', need: name, ...more });
@@ -995,16 +997,23 @@ function sheetMayShowRun({ input, runId }) {
 
 // A run that pauses or stops writes nothing more, so it keeps no local lock,
 // except beside a lock in the Sheet. The two go together, or the one in the Sheet
-// would look like that of a run which lost this machine. True if it was kept.
-function releaseHeld(c) {
-  if (c.mailbox && c.pendingFile) unlockLocal(c, `setup:${c.mailbox}`, c.pendingFile.deviceId);
-  if (!c.binding) return false;
-  const { sheetId, deviceId } = c.binding;
-  const held = localLockState(sheetId, c.locks)?.holder;
-  if (held?.runId !== c.runId || held.deviceId !== deviceId) return false;
-  if (sheetMayShowRun(c)) return true;
-  unlockLocal(c, sheetId, deviceId);
-  return false;
+// would look like that of a run which lost this machine. Returns the result, which
+// says so if a lock was kept.
+//
+// A run may stop before its account is settled, or because the record of it is
+// damaged, so the lock from before a Sheet exists is looked for under every
+// address this step knows.
+function letGo(c, result) {
+  const { accounts } = c.input ?? {};
+  const known = [c.mailbox, c.pendingFile?.mailbox, c.binding?.mailbox, accounts?.gmail, accounts?.drive].flat().filter(isAddress);
+  const keys = new Set(known.map((address) => `setup:${address}`));
+  if (c.binding && !sheetMayShowRun(c)) keys.add(c.binding.sheetId);
+  for (const key of keys) {
+    const holder = localLockState(key, c.locks)?.holder;
+    if (holder?.runId === c.runId) unlockLocal(c, key, holder.deviceId);
+  }
+  if (!holdsLocalLock(c.runId, c.locks)) return result;
+  return { ...result, screen: c.showWith([`This run still holds its lock · go on in this thread, or in a new one after ${STALE_AFTER_MINUTES} minutes`]) };
 }
 
 // Reads of tabs that failed one after the other in this run. Counted here, so
@@ -1023,7 +1032,7 @@ export function planSetup(input, { lockRoot, now = new Date().toISOString() } = 
   const c = { input, now: now.replace(/\.\d+Z$/, 'Z'), runId: isUuid(input?.runId) ? input.runId : randomUUID() };
   c.locks = { root: lockRoot, now: c.now };
   try {
-    if (!isObject(input)) stop('Setup was given no readable input');
+    if (!isObject(input)) stop('Setup was given no readable input', `Go on in this thread, or in a new one after ${STALE_AFTER_MINUTES} minutes.`);
     c.project = checkProject(input);
     const binding = readJson(c.project.at('binding.json'), 'The binding', isBinding);
     if (!binding) {
@@ -1039,9 +1048,8 @@ export function planSetup(input, { lockRoot, now = new Date().toISOString() } = 
       result = binding ? bound(c, binding) : createOrAdopt(c);
     }
     const goesOn = ['do', 'need'].includes(result.step);
-    if (!goesOn) releaseHeld(c);
     if (input.tabs !== undefined) rmSync(c.project.at('setup-reads.json'), { force: true });
-    return { ...result, ...(goesOn ? { account: c.mailbox } : {}), runId: c.runId };
+    return goesOn ? { ...result, account: c.mailbox, runId: c.runId } : letGo(c, { ...result, runId: c.runId });
   } catch (error) {
     let reason;
     let actions;
@@ -1057,8 +1065,7 @@ export function planSetup(input, { lockRoot, now = new Date().toISOString() } = 
         proof: [`${AGAIN} to read the Sheet from the start.`, 'If it repeats, ask whoever set up Tapjob to check how the Drive app reads the Sheet.'],
       }[unread] ?? ['Ask whoever set up Tapjob to look at the Sheet while nothing is running.', `${AGAIN} once it is fixed.`];
     } else throw error;
-    const kept = releaseHeld(c) ? [`This run still holds its lock · go on in this thread, or in a new one after ${STALE_AFTER_MINUTES} minutes`] : [];
-    return { step: 'blocked', runId: c.runId, screen: screen(c, 'Stopped', ['! Setup stopped here', reason, ...kept], actions) };
+    return letGo(c, { step: 'blocked', runId: c.runId, screen: screen(c, 'Stopped', ['! Setup stopped here', reason], actions) });
   }
 }
 
