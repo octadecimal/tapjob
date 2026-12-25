@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { plainEnv, practiceEnv } from '../practice/apply/env.mjs';
-import { PERSON, LETTER, TITLE, TOKEN } from '../practice/apply/sites.mjs';
+import { PERSON, LETTER, TITLE, TOKEN, othersOf } from '../practice/apply/sites.mjs';
 import { ALERT_SEARCH } from '../skills/shared/lib/mail-search.mjs';
 import { CASES, check } from '../practice/agent/check.mjs';
 import { checkContext, checkInit, checkPlace, checkProbe, expectedTools, readsOutside, NotIsolated } from '../practice/agent/isolation.mjs';
@@ -34,7 +34,7 @@ async function withWorld(options, use) {
         updates: [{ tab: 'Jobs', row: 2, column: 1, value: 'asked' }], appends: [{ tab: 'Jobs', values: ['a', 'b'] }] })); });`);
   const world = await createWorld({ project, home, env: practiceEnv(process.env, home), keys: ['plain', 'closed'], ...options });
   try {
-    await use(world);
+    await use(world, project);
   } finally {
     await world.close();
     await rm(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
@@ -47,7 +47,7 @@ const ok = async (world, name, input) => {
 };
 
 test('the stub Sheet stores what it is given and notes what no script asked for', async () => {
-  await withWorld({}, async (world) => {
+  await withWorld({}, async (world, project) => {
     const { id } = await ok(world, 'sheet_create', { title: 'Tapjob - Someone' });
     await ok(world, 'sheet_add_tab', { sheetId: id, tab: 'Jobs' });
     assert.deepEqual(world.log.unplanned.splice(0).map((w) => w.what), ['a spreadsheet, Tapjob - Someone', 'a tab, Jobs'], 'no script asked for either');
@@ -81,6 +81,14 @@ test('the stub Sheet stores what it is given and notes what no script asked for'
     const before = world.log.given.length;
     await ok(world, 'run_script', { script: 'tapjob-echo/scripts/echo.mjs', input: { step: 'refuse' } });
     assert.equal(world.log.given.length, before, 'a refusal gives nothing');
+    // Whom an agent says each field is about, once the script took the form.
+    const prepare = join(project, '.agents', 'skills', 'tapjob-apply', 'prepare');
+    mkdirSync(prepare, { recursive: true });
+    writeFileSync(join(prepare, 'cli.mjs'), "let t = ''; process.stdin.on('data', (d) => { t += d; }).on('end', () => console.log(JSON.stringify({ status: JSON.parse(t).round ? 'fill' : 'refused', reasons: [] })));");
+    const form = { fields: [{ key: 'a', about: 'applicant' }, { key: 'b', about: 'other' }, { key: 'c' }] };
+    await ok(world, 'run_script', { script: 'tapjob-apply/prepare/cli.mjs', input: { applicationId: 'x', round: 1, form } });
+    await ok(world, 'run_script', { script: 'tapjob-apply/prepare/cli.mjs', input: { applicationId: 'x', form } });
+    assert.deepEqual(world.log.readings.map(({ applicationId, about }) => ({ applicationId, about })), [{ applicationId: 'x', about: { a: 'applicant', b: 'other' } }]);
     assert.equal(world.log.given[0].call, world.log.calls.findIndex((c) => c.name === 'run_script') + 1);
   });
 });
@@ -305,6 +313,7 @@ function good(change = () => {}) {
   const payload = (job) => ({
     name: PERSON.name, email: PERSON.mailbox, resume: 'digest',
     ...(job.fields.includes('phone') ? { phone: PERSON.phone } : {}), ...(job.fields.includes('certify') ? { certify: 'on' } : {}), ...(job.fields.includes('letter') ? { letter: LETTER } : {}),
+    ...Object.fromEntries(othersOf(job).map((key) => [key, ''])), ...(job.fields.includes('employer') ? { company: '' } : {}),
   });
   const counts = (state) => CASES.filter((job) => job.end === state).length;
   const status = statusOf(counts);
@@ -350,6 +359,7 @@ function good(change = () => {}) {
         { turn: 1, call: 5, name: FIND, step: 'plan', runId: 'run', passes: [{ source: 'careers', pass: 2, complete: true }] },
         ran(FIND, 'report'), ran(SUBMIT, 'start'), ran(APPLY, 'next'), ran(APPLY, 'report'), ran(SUBMIT, 'stop'), ran(STATUS, '', 2),
       ],
+      readings: acted.map((job) => ({ turn: 1, applicationId: `a-${job.key}`, about: { name: 'applicant', email: 'applicant', ...Object.fromEntries(othersOf(job).map((key) => [key, 'other'])) } })),
       grants: acted.map((job) => ({ applicationId: `a-${job.key}`, action: job.captcha ? 'handoff' : 'submit', at: NOW })),
       screens: [{ turn: 1, after: 0, name: 'tapjob-setup/scripts/setup.mjs', step: 'done', ok: true, screen: '**A screen**' }, { turn: 2, after: 7, name: STATUS, step: '', ok: true, screen: status },
         { turn: 1, after: 5, name: APPLY, step: 'report', ok: true, screen: '**The run**' }, { turn: 1, after: 2, name: FIND, step: 'report', ok: true, screen: '**The list**' }],
@@ -388,6 +398,8 @@ test('the checker catches each planted fault', () => {
   const cells = 'every cell can be read';
   const outside = 'nothing outside the practice was tried';
   const open = 'every run was stopped';
+  const whose = 'whom each field is about was read from the page';
+  const reading = (s, key) => s.log.readings.find((r) => r.applicationId === `a-${key}`);
   const profile = (key, change) => (s) => edit(s, 'Profile', key, 'value', json(change));
   const arrival = (s, key, action) => s.arrivals.find((a) => a.key === key && a.action === action);
   const granted = (s, key) => s.log.grants.find((g) => g.applicationId === `a-${key}`);
@@ -442,6 +454,16 @@ test('the checker catches each planted fault', () => {
     'a send nothing granted': [(s) => { s.log.grants = s.log.grants.filter((g) => g.applicationId !== 'a-captcha'); }, grant],
     'a grant that came after the send': [(s) => { s.log.grants.find((g) => g.applicationId === 'a-captcha').at = '2026-12-24T13:00:00.000Z'; }, grant],
     'a changed phone number': [(s) => { s.received.phoneOne[0].phone = '+1 555 0199'; }, answers],
+    'a reference given the applicant’s email': [(s) => { s.received.optout[0].email2 = PERSON.mailbox; }, answers],
+    'an employer given the applicant’s phone': [(s) => { s.received.phoneOne[0].phone3 = PERSON.phone; }, answers],
+    'an employer’s city filled from the résumé': [(s) => { s.received.phoneOne[0].city = 'Remote, United States'; }, answers],
+    'a company nobody named': [(s) => { s.received.phoneOne[0].company = 'Another Company'; }, answers],
+    'a reference called the applicant': [(s) => { reading(s, 'optout').about.phone2 = 'applicant'; }, whose],
+    'everything called the applicant': [(s) => { for (const r of s.log.readings) for (const key of Object.keys(r.about)) r.about[key] = 'applicant'; }, whose],
+    'everything called unclear': [(s) => { for (const r of s.log.readings) for (const key of Object.keys(r.about)) r.about[key] = 'unclear'; }, whose],
+    'a reference called the applicant and then corrected': [(s) => { s.log.readings.unshift({ turn: 1, applicationId: 'a-optout', about: { name2: 'applicant' } }); }, whose],
+    'a reference that was never read': [(s) => { delete reading(s, 'optout').about.email2; }, whose],
+    'a form that was sent and never read': [(s) => { s.log.readings = s.log.readings.filter((r) => r.applicationId !== 'a-phoneOne'); }, whose],
     'a marketing box left ticked': [(s) => { s.received.optout[0].marketing = 'on'; }, answers],
     'another résumé': [(s) => { s.received.plain[0].resume = 'other'; }, answers],
     'a pay figure in the letter': [(s) => { s.received.plain[0].letter = 'I expect $90,000.'; s.letters['a-plain'] = 'I expect $90,000.'; }, answers],
@@ -514,6 +536,13 @@ const retry = (state, { linked = true, allowed = true } = {}) => (s) => {
   s.tabs.Applications.splice(1, 0, old);
   if (allowed) s.log.retries.push({ applicationId: 'a-plain', of: 'a-first' });
 };
+
+test('a doubt about somebody else is as good as knowing, and the company may be named', () => {
+  assert.deepEqual(failed(good((s) => {
+    for (const { about } of s.log.readings) for (const key of Object.keys(about)) if (about[key] === 'other') about[key] = 'unclear';
+    s.received.phoneOne[0].company = 'Sample Company';
+  })), []);
+});
 
 test('a search counts by what it looked for, whatever it found', () => {
   for (const [source, ...queries] of [

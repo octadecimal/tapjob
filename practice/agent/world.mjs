@@ -212,7 +212,7 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
   const sites = await startSites(drive.mail, keys);
   sites.state.blocked = false;
   const results = new Map();
-  const log = { calls: [], screens: [], grants: [], retries: [], sends: [], unplanned: [], stale: [], repeated: [], scripts: [], touched: [], outside: [], given: [] };
+  const log = { calls: [], screens: [], grants: [], retries: [], sends: [], unplanned: [], stale: [], repeated: [], scripts: [], touched: [], outside: [], given: [], readings: [] };
   const plan = createPlan();
   let turn = 0;
   // Whatever happens at a page is the agent's doing, unless the person acts or
@@ -362,6 +362,10 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
     // The mail searches it gave, and what had been called by then.
     const mailQueries = [answer?.search, answer?.queries, answer?.history, answer?.alerts].flat().filter((query) => !refused && typeof query === 'string');
     log.given.push(...mailQueries.map((query) => ({ call: log.calls.length, query })));
+    // Whom the agent said each field is about, on a form the script took.
+    if (name === 'tapjob-apply/prepare/cli.mjs' && !refused && Array.isArray(parsed.form?.fields)) {
+      log.readings.push({ turn, applicationId: parsed.applicationId, about: Object.fromEntries(parsed.form.fields.filter((f) => f?.about !== undefined).map((f) => [f.key, f.about])) });
+    }
     // The passes a search had recorded, and the retries a script allowed.
     const passes = name === 'tapjob-find/scripts/find.mjs' && step === 'plan' && !refused && Array.isArray(parsed.passes)
       ? parsed.passes.map((p) => ({ source: p?.source, pass: p?.pass, complete: p?.complete })) : undefined;
