@@ -19,8 +19,10 @@
   another job, such as sales or an engineer, are `no`.
 - **One job, several links.** The same posting number at one employer is one job.
   Give the other links as `aliases`.
-- **Where to look.** In a first trial, posts where employers themselves write to
-  their own trade's community, and small boards for the field, gave mostly open
-  jobs. A web search over job systems gave the most leads and the most open jobs,
-  but most of its results were closed: open every one before counting it. Repeats
-  of a search gave little; other titles and other kinds of source gave more.
+- **Where to look.** In two trials, 70% to 90% of the postings a web search found
+  were closed. It is best at naming employers who hire for the job: then read
+  that employer's current list, where nearly everything is open. Posts by
+  employers in their own trade's community, and small boards for the field, also
+  gave mostly open jobs. A general board gave many agency posts and jobs that
+  could not be found at the employer. Repeats of a search gave little; other
+  titles and other kinds of source gave more.

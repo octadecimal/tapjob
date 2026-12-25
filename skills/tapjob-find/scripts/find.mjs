@@ -446,6 +446,12 @@ function weigh(lead, employerKey, answers, width) {
 
 const metAll = (lead) => Array.isArray(lead.mustHaves) && lead.mustHaves.every((m) => m?.met === 'yes');
 const qualifies = (lead, width) => width === 'everything' || (metAll(lead) && (width === 'mustHaves' || lead.fit === 'strong'));
+// The must-haves nobody has shown the person meets, by name.
+function unshown(lead) {
+  if (!Array.isArray(lead.mustHaves)) return `${NOT_TICKED}its must-haves were not compared`;
+  const missing = lead.mustHaves.filter((m) => m?.met !== 'yes').map((m) => questionOf(m?.requirement));
+  return missing.length ? `${NOT_TICKED}not shown: ${missing.join(', ')}` : '';
+}
 const noted = (prefix, reason) => (reason ? `${prefix} · ${reason}` : prefix);
 const both = (...parts) => parts.filter(Boolean).join(' · ');
 const isUnticked = (reason) => reason.split(' · ').some((part) => part.startsWith(NOT_TICKED));
@@ -674,8 +680,8 @@ function plan(ctx, input, env) {
       : prior?.reason === 'applied' ? 'already applied'
         : prior?.reason === 'unresolved' ? 'an earlier attempt is unresolved'
           : found.verification === 'closed' ? 'posting closed'
-            : found.verification === 'unverified' ? null
-              : lead.titleMatch === 'no' ? 'title'
+            : lead.titleMatch === 'no' ? 'title'
+              : found.verification === 'unverified' ? null
                 : lead.locationMatch === 'no' ? 'location'
                   : unmet ? 'you do not meet a requirement'
                     : belowFloor(lead.pay, criteria.payFloor) ? 'below your pay floor' : undefined;
@@ -693,7 +699,7 @@ function plan(ctx, input, env) {
     }
     const left = unread(lead);
     if (left.length) refuse(`${nameOf(lead)}: read the posting for what it asks and say so in \`requirements\`: ${left.join(', ')}. Give \`none\` for what it does not ask.`);
-    if (unticked) job.reason = both(job.reason, unticked);
+    if (unticked) job.reason = both(job.reason, unticked, width !== 'everything' && unshown(lead));
     const questions = unanswered(seen);
     if (questions.length) {
       // Not verified until answered, so it cannot be prepared or submitted.
@@ -729,7 +735,7 @@ function plan(ctx, input, env) {
     if (!again) count(yields, lead);
     if (unticked) continue;
     if (!qualifies(lead, width)) {
-      job.reason = both(job.reason, `${NOT_TICKED}${metAll(lead) ? 'not a strong match' : 'a must-have is not shown to be met'}`);
+      job.reason = both(job.reason, unshown(lead) || `${NOT_TICKED}not a strong match`);
       continue;
     }
     const reservation = employerReservation(reservable(store, jobs), job, { now });
@@ -1136,12 +1142,13 @@ function report(ctx, input, env) {
   for (const employer of new Set(old.map((j) => j.employer))) items.push(`Is your earlier application at ${external(employer, 40)} still open?`);
   if (/^[A-Za-z0-9_-]+$/.test(input.binding.sheetId)) items.push(`[Open your private Sheet](https://docs.google.com/spreadsheets/d/${input.binding.sheetId}/edit)`);
 
+  const capped = (all, most, cells, blank) => [...all.slice(0, most).map(cells), ...(all.length > most ? [blank(`${all.length - most} more in the Sheet`)] : [])];
   const tables = [
     { headers: ['Removed', 'Jobs', 'Examples'], rows: removedRows(summary.removed) },
     { headers: ['#', 'Job', 'What is needed'], rows: waiting.flatMap((j) => needed(j).map((text) => [String(j.number), jobName(j), text])) },
-    { headers: ['#', 'Job', 'Fit', 'Why'], rows: ticked.slice(0, 10).map((j) => [String(j.number), jobName(j), j.fit, external(j.reason, 90)]) },
-    { headers: ['#', 'Not ticked', 'Why'], rows: unticked.slice(0, 10).map((j) => [String(j.number), jobName(j), external(whyNot(j), 120)]) },
-    { headers: ['Not verified', 'Why', 'What would finish it'], rows: held.slice(0, 10).map((h) => [jobName(h), external(h.why, 160), external(h.finish, 300)]) },
+    { headers: ['#', 'Job', 'Fit', 'Why'], rows: capped(ticked, 10, (j) => [String(j.number), jobName(j), j.fit, external(j.reason, 90)], (more) => ['', more, '', '']) },
+    { headers: ['#', 'Not ticked', 'Why'], rows: capped(unticked, 10, (j) => [String(j.number), jobName(j), external(whyNot(j), 120)], (more) => ['', more, '']) },
+    { headers: ['Not verified', 'Why', 'What would finish it'], rows: capped(held, 25, (h) => [jobName(h), external(h.why, 160), external(h.finish, 300)], (more) => [more, '', '']) },
   ];
 
   const writes = checkWriter(input.binding, profile).ok;

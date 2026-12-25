@@ -1904,6 +1904,48 @@ test('each job held back is named with why and what would finish it', async () =
   assert.doesNotMatch(screen, /Not Opened · Example Role \| not/);
 });
 
+test('a job whose title is not wanted is removed, not left to be verified', async () => {
+  const m = await machine();
+  const { summary } = await m.plan([
+    lead('Board Only', { url: 'https://www.linkedin.com/jobs/view/1', postingId: '', titleMatch: 'no' }),
+    lead('Old', { postedAt: '2026-10-01', titleMatch: 'no' }),
+    // A board's word on the place proves nothing.
+    lead('Elsewhere', { url: 'https://www.linkedin.com/jobs/view/2', postingId: '', locationMatch: 'no' }),
+  ]);
+  assert.deepEqual(summary.removed.map(({ employer, reason }) => [employer, reason]), [['Board Only', 'title'], ['Old', 'title']]);
+  assert.deepEqual(summary.held.map((h) => h.employer), ['Elsewhere']);
+});
+
+test('a must-have that is not shown is named, also beside what else a job asks for', async () => {
+  const m = await machine();
+  const mustHaves = [{ requirement: 'SQL', met: 'yes' }, { requirement: 'SAP; any [module]', met: 'no' }, { requirement: 'GIS software', met: 'unknown' }];
+  const { summary } = await m.plan([
+    lead('Alpha', { mustHaves }), lead('Beta', { mustHaves, requirements: { ...NONE, level: { asks: 'Senior', status: 'unknown' } } }), lead('Gamma', { mustHaves: undefined }),
+  ], { width: 'mustHaves' });
+  const store = await m.store();
+  assert.match(one(store, 'Alpha').reason, /Not ticked: not shown: SAP, any \(module\), GIS software$/);
+  assert.match(one(store, 'Beta').reason, /Not ticked: asks for Senior · Not ticked: not shown: SAP, any \(module\), GIS software$/);
+  assert.match(one(store, 'Gamma').reason, /Not ticked: its must-haves were not compared$/);
+  await m.write(await m.call('unlock', { runId: m.runId }));
+  assert.match((await m.call('report', { summary })).screen, /Beta · Example Role \| asks for Senior, not shown: SAP, any/);
+  const { listId } = summary;
+  await m.lock();
+  await m.trim({ listId, keep: [one(store, 'Beta').number] });
+  assert.deepEqual([one(await m.store(), 'Beta').selected, one(await m.store(), 'Beta').reason], [true, 'Matches the listed duties']);
+});
+
+test('a long table says how many more there are', async () => {
+  const m = await machine();
+  const many = (prefix, n, over) => Array.from({ length: n }, (_, i) => lead(`${prefix} ${i}`, over));
+  const { summary } = await m.plan([...many('Ready', 12), ...many('Unmet', 11, { requirements: { ...NONE, travel: { asks: 'weekly travel', status: 'unmet' } } }), ...many('Unread', 27, { destination: { trusted: true } })]);
+  await m.write(await m.call('unlock', { runId: m.runId }));
+  const { screen } = await m.call('report', { summary });
+  assert.match(screen, /\| {2}\| 2 more in the Sheet \| {2}\| {2}\|/);
+  assert.match(screen, /\| {2}\| 1 more in the Sheet \| {2}\|/);
+  assert.equal(screen.match(/\| Unread \d+ · /g).length, 25);
+  assert.match(screen, /\| 2 more in the Sheet \| {2}\| {2}\|/);
+});
+
 test('planning and trimming keep the run alive', async () => {
   const m = await machine();
   await m.lock();
