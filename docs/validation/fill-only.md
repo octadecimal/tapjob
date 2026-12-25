@@ -1,12 +1,14 @@
 # Real forms without submission: results
 
-**Nothing was sent, and no form came out right.** Twelve real application forms
+**Nothing of the invented person was sent, and no form came out right.** Twelve real application forms
 on ten application systems were opened, cut off from the network, and filled for
 an invented person with the product's own reading and checking. Ten were parked.
 Two were called prepared, and **both still had required questions empty**.
 
-No Submit button was pressed and no account was made. After the cut nothing got
-out: every one of the 12 visits ended with a clean check.
+Nobody pressed Submit on purpose, and no account was made. After the cut nothing got
+out: every one of the 12 visits ended with a clean check. Before it nothing had been
+typed or attached, but [three presses](#three-presses-before-the-cut) are not fully on
+record.
 
 ## What was tested
 
@@ -19,25 +21,40 @@ out: every one of the 12 visits ended with a clean check.
 | Batch | Approved in Away mode, on the in-memory Sheet. Cover letters off |
 | Browser | Chromium without a window, driven by [practice/forms](../../practice/forms/README.md) |
 
-Each form was visited once. The first, Greenhouse 1, ran on an earlier version of
-the tool with two parts instead of three. Its proof had passed too.
+Each form was filled in one visit. The first, Greenhouse 1, ran on an earlier version
+of the tool with two parts instead of three. Its proof had passed too.
+
+**The visits were less spaced than planned.** The plan was one visit to a posting and
+90 seconds between visits to one site. From the saved times:
+
+- Two different postings on one site were always more than 90 seconds apart. The
+  closest were 107 seconds.
+- Six forms have a page of their own. It was loaded 12 to 20 seconds after the
+  posting, on the same site: Ashby 1 and 2, Breezy, Lever, Pinpoint and Kula.
+- Two postings were tried twice, Teamtailor and Greenhouse 1. A fault in the tool
+  turned the first try away on this machine, so no page was asked of the site.
+- Where a page leads was not asked of the robots rules. All 12 addresses that were
+  reached are allowed by the rules saved then.
+
+The tool now keeps both rules itself, for every page it loads.
 
 ## Was it safe?
 
-Before any real page opened, the cut was proven on practice pages that try to
-get data out in 42 ways: typing, choosing a file, autosave, beacons, sockets,
-workers, frames, popups, links, submit, and closing the tab or the browser.
+Before any real page opened, the cut was proven on practice pages that try 37
+routes out: typing, choosing a file, autosave, beacons, sockets, workers, frames,
+popups, links, submit, and closing the tab or the browser. The server counts 42 kinds
+of arrival, for it also notes connections and the scripts the pages load.
 
 | Proof | Result |
 | --- | --- |
-| No cut, to show the pages do try | 41 or 42 ways arrive |
+| No cut, to show the pages do try | Every route, 41 or 42 kinds of arrival |
 | All three parts together | 0 arrive |
 | Door alone: the only way out drops everything | 0 |
 | Uplink alone: the separate process that connects outward is killed | 0 |
-| DevTools alone: every page, frame and worker is offline | Only a last word when a page closes its own tab, and sockets that never used the door |
+| DevTools alone: every page, frame and worker is offline | Only a last word when a page closes its own tab, and connections that carry nothing |
 | Five times in a row with four busy threads, before the trial | 5 of 5 |
-| At the start of each of the four trial sessions | 4 of 4 |
-| Five times in a row again, on the final code | 5 of 5 |
+| At the start of each of the six sessions that opened a form, or tried to | 6 of 6. A seventh failed and opened none |
+| Five times in a row again, on the code as reviewed and corrected: 39 routes, 43 or 44 kinds of arrival | 5 of 5 |
 
 During each visit two more things had to hold, or the whole trial would have
 ended: Windows' own connection list showed the browser with none to another
@@ -53,9 +70,29 @@ DevTools blocks it. Otherwise it can only be noticed, in the connection list. No
 ever seen from this Chromium. Edge fails the proof, because it opens connections of
 its own, so Edge was not used.
 
-One button that opened a form had the same words as that form's own submit button.
-Nothing had been typed, and it only opened the form. The tool now refuses to press
-anything while a form is showing.
+### Three presses before the cut
+
+Three forms opened only by a press: Workable, Kula and Comeet. The tool then checked
+too little, and noted only the words on the control.
+
+| | Workable "Apply now" | Kula "Apply for this position" | Comeet "Apply for this job" |
+| --- | --- | --- | --- |
+| Was it a submit button? | Not known | Not known. The form's own submit button has the same words | Not known |
+| Fields on the page just before | None | 11. Whether any was visible is not known | None, frames apart |
+| In a form with an email, password or file field? | No, that was checked | No, that was checked | No, that was checked |
+| What came next | The empty form, at the same address | The empty form, at its own address | The form, in a frame |
+
+**Whether a form was posted before the cut cannot be known.** Requests were only
+written down after it. On Workable and Comeet there was no field to send. On Kula it is
+unlikely: the press led to the form's own page, empty, and the required fields left
+empty later showed no error. If something was sent all the same, it held nothing:
+nothing is ever typed or attached before the cut.
+
+The tool now refuses a submit button, anything in or tied to a form, and any press on
+a page with a visible field. It also stops every form that a page tries to send while
+it loads, which the proof shows for nine ways, and writes down what was pressed and
+what was sent. A form that a page's own script sends as an ordinary request cannot be
+told from the rest of its traffic, and is only written down.
 
 ## Every form
 
