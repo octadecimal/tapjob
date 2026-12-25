@@ -177,6 +177,8 @@ test('the connector tools are on no list that would let them past the guard', ()
   const { hooks, disableAllHooks } = JSON.parse(args[args.indexOf('--settings') + 1]);
   assert.deepEqual([hooks.PreToolUse[0].matcher, disableAllHooks], ['*', undefined]);
   assert.ok(!args.includes('--strict-mcp-config') && env.ENABLE_CLAUDEAI_MCP_SERVERS === 'true');
+  // Without its log Claude Code puts a long answer where the skills' hook does not take it.
+  assert.ok(!args.includes('--no-session-persistence'));
   // Any other run has neither the connectors nor a hook.
   const plain = claude.command({ model: 'm', effort: 'low', mcpConfig: 'c', budgetUsd: 1 });
   assert.ok(plain.args.includes('--strict-mcp-config') && JSON.parse(plain.args[plain.args.indexOf('--settings') + 1]).disableAllHooks && plain.env.ENABLE_CLAUDEAI_MCP_SERVERS === 'false');
@@ -220,4 +222,7 @@ test('ten varied jobs pass in the shape of Claude Code, and a Sheet that differs
   const name = ['the real Sheet holds what was written and nothing else'];
   assert.deepEqual(failed({ readBack: false }), name);
   assert.deepEqual(failed({ drift: [{ turn: 3, tab: 'Jobs' }] }), name);
+  // Setup may not offer there what has no effect there.
+  const Profile = [...snapshot.tabs.Profile, ['permission/emailApplication', '{"enabled":true}', '', 'person', '']];
+  assert.deepEqual(check({ ...snapshot, tabs: { ...snapshot.tabs, Profile } }, set).checks.filter((c) => !c.ok).map((c) => c.name), ['setup kept what the person said']);
 });

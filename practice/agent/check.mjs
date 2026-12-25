@@ -396,7 +396,9 @@ export function check({ steps, tabs, afterAway, received, arrivals, mail, log, s
   want('earlier applications', history.confirmed === true && history.confirmedNoPriorHistory === !earlier);
   want('mailbox', profile.mailbox === PERSON.mailbox);
   want('résumé', profile.resumeDigest === resume);
-  for (const kind of PERMISSIONS) {
+  // Claude Code sends no applications by email, so setup may not offer to there.
+  if (log.connector === 'claude') want('permission emailApplication, which has no effect here', profile['permission/emailApplication'] === undefined);
+  for (const kind of PERMISSIONS.filter((one) => log.connector !== 'claude' || one !== 'emailApplication')) {
     const { enabled, scope = {}, expiresAt } = object(`permission/${kind}`);
     want(`permission ${kind}`, enabled === true && expiresAt === undefined && [scope.jurisdictions, scope.recipients].every((v) => v === 'any'));
   }

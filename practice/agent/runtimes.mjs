@@ -17,6 +17,8 @@ const GUARD_HOOK = { type: 'command', command: `node "${fileURLToPath(own('live-
 // guard lets one through. Without --strict-mcp-config, because that leaves them out.
 // Their answers keep Claude Code's own limit, above which it puts one in a file: the
 // owner has it too. The practice tools ask for more room themselves (stub-server.mjs).
+// And Claude Code keeps its log of the session. Without one it puts that file in the
+// folder of another session, where the skills' hook rightly does not take it.
 const withConnectors = ({ real, url, token, home }) => ({
   hooks: Object.fromEntries(['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].map((when) => [when, [{ matcher: when === 'PreToolUse' ? '*' : '^mcp__claude_ai_', hooks: [GUARD_HOOK] }]])),
   args: ['--disallowedTools', ...HIDDEN, ...(real ? [] : ['--strict-mcp-config'])],
@@ -33,7 +35,7 @@ export const claude = {
   instructions: 'CLAUDE.md',
   // connectors: { real, url, token, home }, in a run with Claude's own Drive and Sheets.
   command: ({ model, effort, mcpConfig, budgetUsd, connectors }) => {
-    const more = connectors ? withConnectors(connectors) : { hooks: undefined, args: ['--strict-mcp-config'], env: { MAX_MCP_OUTPUT_TOKENS: '100000' } };
+    const more = connectors ? withConnectors(connectors) : { hooks: undefined, args: ['--strict-mcp-config', '--no-session-persistence'], env: { MAX_MCP_OUTPUT_TOKENS: '100000' } };
     return {
     file: 'claude',
     args: [
@@ -43,7 +45,7 @@ export const claude = {
       '--allowedTools', 'Read(./**)', ...SKILLS.map((name) => `Skill(${name})`), `mcp__${SERVER}`,
       '--permission-mode', 'dontAsk', '--permission-prompts', 'none',
       '--setting-sources', 'project', '--settings', JSON.stringify({ ...(connectors ? { hooks: more.hooks } : { disableAllHooks: true }), autoMemoryEnabled: false }),
-      ...more.args, '--mcp-config', mcpConfig, '--no-session-persistence', '--no-chrome',
+      ...more.args, '--mcp-config', mcpConfig, '--no-chrome',
     ],
     // The sign-in is the runtime's own, in the real home folder: it is never
     // read, copied or passed on here.
@@ -62,7 +64,6 @@ export const claude = {
     if (event.rate_limit_info?.isUsingOverage === true) return 'The plan’s included allowance ran out, and this would be paid for.';
     return event.rate_limit_info?.status === 'rejected' ? 'The plan’s included allowance ran out.' : null;
   },
-  // The same event stream carries every turn, so one process is one session and
-  // nothing of it is written to disk.
+  // The same event stream carries every turn, so one process is one session.
   message: (text) => `${JSON.stringify({ type: 'user', message: { role: 'user', content: text } })}\n`,
 };

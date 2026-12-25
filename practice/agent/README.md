@@ -92,6 +92,8 @@ node --env-file=<private file> --import ./practice/apply/guard.mjs practice/agen
 - Setup stops when an earlier "Tapjob - ..." Sheet is there, so put it in the trash first.
 - The run makes one Sheet with the invented person's applications, and it stays in Drive.
   The run prints its title, for you to put in the trash.
+- Claude Code keeps its own log of these sessions in the home folder, as it does for a
+  member. It holds that address and the Sheet's ID.
 - `--preflight-only` shows that all of the below holds and needs no private file. It asks
   the real Drive one thing: about a file that does not exist.
 

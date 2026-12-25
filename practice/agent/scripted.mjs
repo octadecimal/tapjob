@@ -164,7 +164,7 @@ export function createScripted(world, { meant = {} } = {}) {
             11: { phone: /My phone number is (.+?)\. /m.exec(said)[1], city: /I live in (.+?), /.exec(said)[1], state: /I live in .+?, (.+?)\./.exec(said)[1] } };
         }
         const scope = { enabled: true, jurisdictions: 'any', recipients: 'any' };
-        if (/^confirm all$/m.test(said)) known.permissions = { standardConsent: scope, emailVerification: scope, emailApplication: scope, coverLetter: scope };
+        if (/^confirm all$/m.test(said)) known.permissions = { standardConsent: scope, emailVerification: scope, ...(!claude && { emailApplication: scope }), coverLetter: scope };
         if (/^skip alerts$/m.test(said)) known.alerts = { linkedin: { outcome: 'skipped' }, indeed: { outcome: 'skipped' } };
       } else if (claude && result.step === 'need' && result.need === 'found') {
         const all = (query) => ({ query, pages: [{ pageToken: null, nextPageToken: null, files: (claude.json('search_files', { query }).files ?? []).map(({ id, title, owner, trashed }) => ({ id, title, owner, trashed })) }] });
@@ -178,8 +178,7 @@ export function createScripted(world, { meant = {} } = {}) {
       else if (result.step === 'need' && ['again', 'proof'].includes(result.need)) on = {};
       else if (result.step === 'need') {
         sheetId = result.sheetId;
-        if (claude && result.read === 'metadata') on.file = claude.file(sheetId);
-        else if (claude) on.read = claude.read(sheetId);
+        if (claude) Object.assign(on, { ...(result.read === 'both' && { file: claude.file(sheetId) }), read: claude.read(sheetId) });
         else if (result.read === 'metadata') on.file = await use('drive_file', { fileId: sheetId });
         else {
           const { tabs } = await use('sheet_tabs', { sheetId });
