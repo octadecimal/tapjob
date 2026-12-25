@@ -40,8 +40,8 @@ async function afterRejection(more, body) {
     const { _row } = (await world.store())[tab.toLowerCase()].find(find);
     await world.services.sheet.updateCells(Object.entries(changes).map(([header, value]) => ({ tab, row: _row, column: headers.indexOf(header), value })));
   };
-  const look = async ({ messages = [], complete = true, findings, saved = true } = {}) => {
-    const { search } = await world.step('searches');
+  const look = async ({ messages = [], complete = true, findings, saved = true, search: given } = {}) => {
+    const search = given ?? (await world.step('searches')).search;
     const input = { search: { ...search, complete }, messages, ...(findings && { findings }) };
     const found = await world.step('reconcile', input);
     if (saved) await world.save(found);
@@ -117,6 +117,18 @@ test('another role at the employer waits for the same look, and other employers 
     await look();
     assert.equal((await save('next', { mode: 'away' })).job.jobId, ids.job.A);
   });
+  // The same when only the person can tell: the rest goes on, and the run can end.
+  await afterRejection(roles, async ({ save, set, look }) => {
+    await set('Jobs', (job) => job.jobId === manifest.jobId, { selected: false });
+    await set('Jobs', (job) => job.jobId === ids.job.A, { selected: true });
+    await set('Applications', (row) => row.applicationId === ids.app.A, { state: 'queued', blockers: '[]', channel: '', destination: '' });
+    const { confirmed } = await look({ messages: [{ ...receipt, text: 'Thank you.' }] });
+    const done = await save('next', { mode: 'away' });
+    assert.deepEqual([done.ok, done.done, done.mailFirst, done.askAbout], [true, true, [app], confirmed.askAbout]);
+    assert.equal(done.askAbout.length, 1);
+    await look({ findings: [{ applicationId: app, finding: 'notAbout', messageId: receipt.messageId, statement: 'No, another one.' }] });
+    assert.equal((await save('next', { mode: 'away' })).job.jobId, ids.job.A);
+  });
   // With more than one role allowed there, or no retry left, nothing is searched for.
   await afterRejection(null, async ({ world, set }) => {
     await set('Jobs', (job) => job.jobId === manifest.jobId, { selected: false });
@@ -142,6 +154,108 @@ test('where mail cannot be searched, only their word that no confirmation came l
   assert.deepEqual(refused(await look({ complete: false, findings: [word] })), []);
   assert.deepEqual([(await world.row(app)).state, (await world.row(app)).evidence.at(-1).kind], ['rejected', 'personNoConfirmation']);
   assert.equal((await retry()).ok, true);
+}));
+
+test('a search that ended before the attempt did is no look for its answer', () => afterRejection(null, async ({ world, save, look, retry }) => {
+  await look();
+  await world.save(await retry());
+  const { search } = await world.step('searches');
+  const { applicationId } = (await world.store()).applications.at(-1);
+  world.later(5 / 60);
+  const row = (await world.store()).applications.at(-1);
+  const at = Object.fromEntries(Object.keys(TABS.Applications.columns).map((header, i) => [header, i]));
+  await world.services.sheet.updateCells(Object.entries({ channel: 'web', destination: manifest.destination, state: 'prepared' }).map(([header, value]) => ({ tab: 'Applications', row: row._row, column: at[header], value })));
+  await applyOnce(world, { ...manifest, applicationId }, { site: rejects });
+  assert.deepEqual([(await world.row(applicationId)).state, world.submits], ['rejected', 2]);
+  world.later(2 / 60);
+  const again = () => world.step('planRetry', { applicationId, manifest: { ...manifest, applicationId } });
+  assert.deepEqual((await look({ search })).confirmed.mailFirst, [applicationId]);
+  assert.deepEqual((await again()).mailFirst, [applicationId]);
+  // Nor one from between the attempt and its result, or their word on top of it.
+  const { attemptedAt } = await world.row(applicationId);
+  const word = { applicationId, finding: 'noConfirmation', statement: 'I got nothing.' };
+  const between = await look({ search: { ...search, through: attemptedAt }, findings: [word] });
+  assert.match(between.found.refused[0].reason, /Search mail again/);
+  assert.deepEqual(between.confirmed.mailFirst, [applicationId]);
+  assert.equal((await look()).confirmed.mailFirst, undefined);
+  assert.equal((await again()).ok, true);
+}));
+
+// A receipt that fits two attempts that were not sent, and names neither.
+const either = { ...receipt, messageId: 'either-1', text: 'Thank you for applying for Example Role.' };
+const two = (r) => {
+  r.Jobs.push(jobRecord('A', { employer: 'Other Employer', employerKey: 'otheremployer', title: 'Example Role', url: 'https://jobs.example.test/a', listId: r.Jobs[0].listId, selected: false }));
+  r.Applications.push(applicationRecord('A', 'rejected', { attemptedAt: '2026-12-23T20:00:00.000Z' }));
+};
+
+test('mail that may be about an attempt holds it until the person says it is not', () => afterRejection(two, async ({ world, save, look, retry }) => {
+  const { found, confirmed } = await look({ messages: [either] });
+  assert.deepEqual([found.appends.length, confirmed.mailFirst], [1, [app]]);
+  const question = { applicationId: app, messageId: 'either-1', from: 'example.test', receivedAt: receipt.receivedAt };
+  const asked = ({ askAbout }) => askAbout.map(({ applicationId, messageId, from, receivedAt }) => ({ applicationId, messageId, from, receivedAt }));
+  assert.deepEqual(asked(confirmed), [question]);
+  const held = await retry();
+  assert.deepEqual([held.ok, /Ask the person/.test(held.reason), asked(held)], [false, true, [question]]);
+  // Nothing else is left, and looking again would not help: the run can end.
+  const done = await save('next', { mode: 'away' });
+  assert.deepEqual([done.ok, done.done, done.retry], [true, true, [app]]);
+  // Another run looks again, finds the same mail and still asks.
+  await stopRun(world);
+  assert.deepEqual((await startRun(world, ids.make(990))).mailFirst, [app]);
+  assert.deepEqual((await look({ messages: [either] })).confirmed.mailFirst, [app]);
+  const say = async (finding) => (await look({ findings: [{ applicationId: app, messageId: 'either-1', statement: 'That was for the other one.', ...finding }] }));
+  const refusal = async (finding) => (await say(finding)).found.refused[0].reason;
+  assert.match(await refusal({ finding: 'notAbout', statement: '' }), /own words/);
+  assert.match(await refusal({ finding: 'notAbout', messageId: 'other' }), /no open question/);
+  assert.equal((await retry()).ok, false);
+  const { found: answer, confirmed: free } = await say({ finding: 'notAbout' });
+  assert.deepEqual([answer.refused, free.mailFirst, (await world.row(app)).state], [[], undefined, 'rejected']);
+  assert.equal((await retry()).ok, true);
+  assert.match(await refusal({ finding: 'notAbout' }), /no open question/, 'asked once');
+}));
+
+test('their word that it is about an attempt settles it for both', async () => {
+  await afterRejection(two, async ({ world, look, retry }) => {
+    await look({ messages: [either] });
+    const { found } = await look({ findings: [{ applicationId: app, finding: 'about', messageId: 'either-1', statement: 'Yes, that one.' }] });
+    assert.deepEqual([found.refused, (await world.row(app)).state, (await retry()).ok], [[], 'uncertain', false]);
+    await stopRun(world);
+    world.later(49);
+    await startRun(world, ids.make(990));
+    const { found: later } = await look({ findings: [{ applicationId: app, finding: 'notSubmitted', statement: 'It is not there.' }] });
+    assert.match(later.refused[0].reason, /says it did go through/);
+  });
+  await afterRejection(two, async ({ look, retry }) => {
+    await look({ messages: [either] });
+    const { confirmed } = await look({ findings: [{ applicationId: ids.app.A, finding: 'about', messageId: 'either-1', statement: 'Yes, that one.' }] });
+    assert.equal(confirmed.mailFirst, undefined);
+    assert.equal((await retry()).ok, true);
+  });
+});
+
+test('mail that names an attempt that was not sent is never taken for another one alone', async () => {
+  const { matchMessage } = await import('../skills/tapjob-track/lib/receipts.mjs');
+  const jobs = ['a', 'b'].map((id) => ({ jobId: id, employer: 'Example', title: 'Engineer', url: `https://jobs.example.test/${id}`, aliases: [], postingId: '' }));
+  const row = (id, state) => ({ applicationId: id, jobId: id, state, channel: 'web', destination: `https://jobs.example.test/${id}`, attemptedAt: '2026-12-23T20:00:00.000Z' });
+  const rows = [row('a', 'rejected'), row('b', 'submitted')];
+  const about = (text) => matchMessage({ ...receipt, subject: 'Received', text }, rows, jobs);
+  assert.deepEqual(about('Example got your application for Engineer: https://jobs.example.test/a'), { match: 'ambiguous', candidates: ['b', 'a'] });
+  assert.equal(about('Example got your application for Engineer: https://jobs.example.test/b').applicationId, 'b');
+  assert.equal(about('Example got your application for Engineer').applicationId, 'b');
+});
+
+test('no word is taken before they were asked, nor in place of that question', () => afterRejection(two, async ({ look, retry }) => {
+  const say = (finding, more) => ({ applicationId: app, finding, statement: 'Not that I know.', ...more });
+  const { found } = await look({ messages: [either], complete: false, findings: [say('notAbout', { messageId: 'either-1' }), say('noConfirmation')] });
+  assert.match(found.refused[0].reason, /no open question/);
+  assert.match(found.refused[1].reason, /Ask the person/);
+  assert.equal((await retry()).ok, false);
+}));
+
+test('their word counts only once the Sheet shows it', () => afterRejection(null, async ({ look, retry }) => {
+  const word = { applicationId: app, finding: 'noConfirmation', statement: 'I got nothing from them.' };
+  assert.deepEqual((await look({ complete: false, findings: [word], saved: false })).confirmed.mailFirst, [app]);
+  assert.equal((await retry()).ok, false);
 }));
 
 test('the record of the look is this run’s, account’s and folder’s, and a damaged one is none', () => afterRejection(null, async ({ world, look, retry }) => {

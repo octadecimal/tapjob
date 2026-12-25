@@ -23,7 +23,7 @@ import { digestOf, sha256 } from '../../../shared/lib/digest.mjs';
 import { isObject, isUuid } from '../../../shared/lib/values.mjs';
 import { openRun, beat, holdsHere, lacks, problem, READS, refuse } from '../../../shared/lib/context.mjs';
 import { conflicts, disputed, madeAt, reopened, unexplained } from '../../../shared/lib/evidence.mjs';
-import { CHECK_MAIL, mailFirst } from '../../../shared/lib/late-mail.mjs';
+import { mailFirst, refuseForMail } from '../../../shared/lib/late-mail.mjs';
 import { DAMAGED, claim, closeClaim, contained, currentManifest, decide, readProof, scanProof, writeConfirmation, writeOutcome, writePending } from '../../../shared/lib/proof.mjs';
 import { knownUploads, saveUploads, uploadSeen, withReading } from '../../../shared/lib/resume-upload.mjs';
 import { givenFiles } from '../../../shared/lib/uploads.mjs';
@@ -113,7 +113,7 @@ function eligible(context, input, { claimed = false } = {}) {
     return claimed ? refuse(reason) : park(context, row, 'capability', reason, 'Apply by hand on the employer’s site, then tell Tapjob.');
   }
   const late = mailFirst(context, [job]);
-  if (late.length) return refuse(CHECK_MAIL, { reconcile: true, mailFirst: late });
+  if (late.length) return refuseForMail(context, late);
   // What preparing says about the form is checked against what readings showed.
   if (manifest.resumeUpload === false && uploadSeen(knownUploads(root, store.applications, row.applicationId))) {
     return refuse('This form, or that of an earlier attempt, had an upload that is or may be for the résumé. Prepare this application again.', { prepareAgain: true });

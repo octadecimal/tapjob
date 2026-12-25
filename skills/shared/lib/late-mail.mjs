@@ -3,6 +3,7 @@
 // run has looked for that mail. What it looked for is kept beside the lock on this
 // machine and goes with it. The time is the script's own.
 import { realpathSync } from 'node:fs';
+import { refuse } from './context.mjs';
 import { madeAt } from './evidence.mjs';
 import { samePosting } from './history.mjs';
 import { keepWithLock, keptWithLock } from './local-lock.mjs';
@@ -10,7 +11,8 @@ import { readProof } from './proof.mjs';
 import { currentAttempt, NEVER_DISPATCHED, RESOLVED_NEGATIVE } from './states.mjs';
 
 const FILE = 'mail.json';
-export const CHECK_MAIL = 'Mail has not been checked in this run for a late answer to an earlier attempt at this employer, so nothing goes out there yet.';
+const ASK = 'A message may be about an earlier attempt at this employer. Ask the person whether it is.';
+const CHECK_MAIL = 'Mail has not been checked in this run for a late answer to an earlier attempt at this employer, so nothing goes out there yet.';
 
 const holder = ({ owner, root, profile }) => ({ deviceId: owner.deviceId, runId: owner.runId, root: realpathSync(root), mailbox: profile.mailbox });
 function kept(context) {
@@ -20,9 +22,35 @@ function kept(context) {
 }
 const keep = (context, value) => keepWithLock(context.binding.sheetId, FILE, value, { root: context.lockRoot });
 
+export const NOT_ABOUT = 'personMailNotAbout';
 export const mayHaveAnswer = (row) => RESOLVED_NEGATIVE.includes(row.state) && Boolean(row.attemptedAt);
-// Whether this run could not search all the mail it had to.
-export const mailTried = (context) => kept(context).tried;
+
+// Messages that may be about this attempt, as nobody could tell which one they are
+// about. The person says it, or said it about another attempt.
+export function openMail(replies, rows, row) {
+  return replies.filter((reply) => reply.match === 'ambiguous' && reply.kind !== 'bounce'
+    && reply.evidence.some((e) => e.applicationId === row.applicationId)
+    && !row.evidence.some((e) => e.kind === NOT_ABOUT && e.replyId === reply.replyId)
+    && !rows.some((one) => one.evidence.some((e) => e.messageId === reply.messageId)));
+}
+const openFor = ({ store }, row) => openMail(store.replies, store.applications, row);
+const rowOf = ({ store }, id) => store.applications.find((row) => row.applicationId === id);
+
+// What `mailFirst` found, with what to ask about it.
+export function heldByMail(context, ids) {
+  const askAbout = ids.flatMap((id) => openFor(context, rowOf(context, id)).map((reply) => {
+    const job = context.store.jobs.find((one) => one.jobId === rowOf(context, id).jobId);
+    return { applicationId: id, employer: job.employer, title: job.title, messageId: reply.messageId, from: reply.evidence.find((e) => e.from)?.from ?? null, receivedAt: reply.receivedAt };
+  }));
+  return ids.length ? { mailFirst: ids, ...(askAbout.length && { askAbout }) } : {};
+}
+export const refuseForMail = (context, ids) => refuse(ids.every((id) => kept(context).looked[id]) ? ASK : CHECK_MAIL, { reconcile: true, ...heldByMail(context, ids) });
+
+// Whether another search in this run would not help: only the person can tell.
+export function onlyTheyKnow(context, ids) {
+  const { tried, looked } = kept(context);
+  return tried || ids.every((id) => looked[id]);
+}
 
 // Jobs that may still go out: not sent, picked, and possible to repeat here.
 function goingOn({ store, root, owner }) {
@@ -43,19 +71,19 @@ export function mailFirst(context, jobs = goingOn(context)) {
   if (!rows.length || !jobs.length) return [];
   const { looked } = kept(context);
   const exempt = (key) => store.profile.onePerEmployer === false || store.profile.search?.employerExceptions?.includes(key);
-  return rows.filter((row) => !looked[row.applicationId] && jobs.some((job) => {
+  return rows.filter((row) => (!looked[row.applicationId] || openFor(context, row).length > 0) && jobs.some((job) => {
     const other = store.jobs.find((one) => one.jobId === row.jobId);
     return other.jobId === job.jobId || samePosting(other, job) || (other.employerKey === job.employerKey && !exempt(job.employerKey));
   })).map((row) => row.applicationId);
 }
 
-// What `reconcile` found out. It counts once the Sheet shows what it asked to save.
+// What `reconcile` found out: { applicationId: "mail" | "person" }. It counts once the Sheet shows what it asked to save.
 export function noteLook(context, { ids, failed, states, replies }) {
   const found = kept(context);
   const { pending } = found;
   keep(context, {
     ...found, tried: found.tried || failed,
-    pending: { ids: { ...pending?.ids, ...ids }, states: { ...pending?.states, ...states }, replies: [...new Set([...pending?.replies ?? [], ...replies])], at: context.now },
+    pending: { ids: { ...pending?.ids, ...Object.fromEntries(Object.entries(ids).map(([id, by]) => [id, { by, at: context.now }])) }, states: { ...pending?.states, ...states }, replies: [...new Set([...pending?.replies ?? [], ...replies])] },
   });
 }
 export function confirmLook(context) {
@@ -63,7 +91,8 @@ export function confirmLook(context) {
   if (!pending) return;
   const { applications, replies } = context.store;
   const saved = Object.entries(pending.states).every(([id, state]) => applications.some((row) => row.applicationId === id && row.state === state))
-    && pending.replies.every((id) => replies.some((reply) => reply.replyId === id));
-  const looked = saved ? Object.fromEntries(Object.entries(pending.ids).map(([id, by]) => [id, { by, at: pending.at }])) : {};
+    && pending.replies.every((id) => replies.some((reply) => reply.replyId === id))
+    && Object.entries(pending.ids).every(([id, { by, at }]) => by !== 'person' || rowOf(context, id)?.evidence.some((e) => e.kind === 'personNoConfirmation' && e.at === at));
+  const looked = saved ? pending.ids : {};
   keep(context, { ...found, looked: { ...found.looked, ...looked }, pending: null });
 }

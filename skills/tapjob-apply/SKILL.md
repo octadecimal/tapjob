@@ -34,7 +34,8 @@ only when `start` lists attempts under `unfinished` or `mailFirst`, or a step an
 `reconcile`. `mailFirst` names attempts that did not go through as far as is known. A
 late receipt may say otherwise, so until this run has looked, neither their job nor
 another role at their employer goes out. If mail cannot be searched, ask the person
-whether a confirmation came, and record that with `tapjob-track`.
+whether a confirmation came, and record that with `tapjob-track`. `askAbout` lists mail
+that may be about such an attempt: only the person can say. In Away, ask when they are back.
 
 ## Apply to all
 

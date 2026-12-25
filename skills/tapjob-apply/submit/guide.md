@@ -135,6 +135,7 @@ Append and save its answer. The new row then needs preparing and every
 step above. Never use it because time passed or a receipt is missing.
 
 - Refused with `mailFirst`: run `tapjob-track` once inside this run, then try again.
+  With `askAbout`, ask the person about that mail instead, as `tapjob-track` says.
 - Refused for the manifest: pass the one in `proof/<applicationId>/manifest.json`,
   unchanged.
 - Refused with `otherComputer: true`, or because its record is missing or cannot be
