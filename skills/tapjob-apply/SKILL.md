@@ -37,9 +37,9 @@ Save its `appends` in order, then its `updates`. Receipts are settled with the
 2. `offer` with `listId`. Save, then show `screen` exactly: it lists every job
    "apply to all" would cover, and records that list.
 3. Ask **Away** or **Here**, once, unless they already said. Away saves what
-   needs them for later. Here calls for them as it comes up. `heartbeat` while
-   you wait. If they remove jobs, use `tapjob-find`'s `trim` with this run's
-   `runId`, then `offer` and show it again.
+   needs them for later. Here calls for them once the other jobs are done.
+   See [waiting](#waiting-for-the-person). If they remove jobs, use
+   `tapjob-find`'s `trim` with this run's `runId`, then `offer` and show it again.
 4. `approve` with `listId` and `mode`. It takes only what the last `offer`
    listed. Tell them what `left` holds and why.
 5. Save, then `ready` with `batchId`. Save again and repeat until `ready` is
@@ -75,8 +75,13 @@ refused because the attempt was made on another computer, follow
 [trying again](submit/guide.md#trying-again): the person applies by hand.
 
 `park` is for a job never acted on: `applicationIds`, `blocker`, `nextAction`,
-and `answerIds` if a saved question holds it. An attempt that may have gone out
-is never parked, queued or repeated. Settle it with `tapjob-track`.
+and `answerIds` if a saved question holds it. `blocker` is one or more of
+`question`, `signIn`, `registration`, `captcha`, `terms`, `history`, `consent`,
+`siteBlock`, `mailLimit` and `capability`. Use `capability` for whatever cannot
+be done here, such as an email application while application email is off.
+
+An attempt that may have gone out is never parked, queued or repeated. Settle it
+with `tapjob-track`.
 
 ## Away
 
@@ -120,10 +125,23 @@ before they touch the page, or the guard swallows their click, and
 - **Challenge after Submit**, including one an invisible CAPTCHA raises: only
   while this run's claim is still open, help them finish it. Never press Submit again, and ask them not to.
 
-Use the harness's question prompt, or chat if there is none. Run `heartbeat` at
-least every ten minutes. After about ten minutes without an answer, `park` what
-was never acted on and `finish` anything that was as `unknown`. If you cannot
-resume on a timer or act without them, say so and pause.
+## Waiting for the person
+
+A claim cut off after `begin` is recorded as uncertain, even when nothing was
+sent. So never wait for a reply with a claim open.
+
+- Jobs that need nobody go first. During "apply to all", also in Here, `park` a
+  job that needs them and go on. At `done`, end the run, then finish the rest.
+- `begin` a job that needs them only after they answered that they are there and
+  ready, or right after they finished the one before. Go straight to `dispatch`,
+  tell them what to do, and watch the page yourself: do not wait for a message.
+- Use the harness's question prompt, or chat if there is none. If you can act
+  while you wait, run `heartbeat` at least every ten minutes. After about ten
+  minutes without an answer, `park` what was never acted on and `finish`
+  anything that was as `unknown`.
+- If you cannot act until they reply, first `finish` any granted action with what
+  you saw and [end the run](#ending-a-run), then ask. Their reply starts a new run,
+  and `next` hands the job out again.
 
 ## Email verification
 

@@ -4,6 +4,7 @@
 import { readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { lacks } from '../../shared/lib/context.mjs';
 import { sha256 } from '../../shared/lib/digest.mjs';
 import { localLockHolder } from '../../shared/lib/local-lock.mjs';
 import { TapjobError } from '../../shared/lib/schema.mjs';
@@ -19,6 +20,8 @@ import { groupQuestions, OPEN_STATES, prepare } from './prepare.mjs';
 
 const answerOf = (status, reasons = []) => ({ status, reasons, actions: [], report: [], append: [], update: [] });
 
+const NEEDS = ['project', 'tabs', 'accounts', 'file', 'applicationId', 'runId', 'posting', 'posting.url', 'posting.title', 'round'];
+
 const read = (snapshot, tab) => {
   const entry = snapshot.tabs[tab];
   return parseTable(tab, entry.pages ? assemblePages(tab, entry.pages) : entry.values);
@@ -32,6 +35,8 @@ const write = (path, data) => {
 
 export async function step(input) {
   try {
+    const gap = lacks(input, NEEDS);
+    if (gap) return answerOf('refused', [gap.reason]);
     const { project, applicationId, runId, interpretsInput = false } = input;
     const binding = JSON.parse(readFileSync(join(project, '.tapjob', 'binding.json'), 'utf8').replace(/^\uFEFF/, ''));
     const store = loadStore(input);

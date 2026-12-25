@@ -20,8 +20,8 @@ Follow [operations and data boundaries](../shared/operations.md),
 ## Running the script
 
 `scripts/find.mjs <step>` needs Node.js. Pass one JSON object on standard
-input and nothing through a file: never save records, leads or mail to disk. If
-you cannot pass standard input, say Find is unavailable on this machine.
+input, moving rows [by program](../shared/steps.md#passing-the-rows). If you
+cannot pass standard input, say Find is unavailable on this machine.
 
 Every step takes the same base:
 
@@ -40,7 +40,8 @@ again before every step. Copy cells exactly. Add
 date.
 
 The script prints JSON. When it returns a `screen` with `ok` false, show it
-exactly and stop.
+exactly and stop. If the reason is a search pass, correct the pass and run `plan`
+again instead.
 When it returns `writes`, make only those with the connected app:
 
 - `writes.appends`: add each tab's `rows` at the end of that tab.
@@ -103,6 +104,11 @@ aggregator's date, a "remote" label and estimated pay prove nothing.
 Start from each source's `resume` cursor, only as `check` returned it. A source
 that is blocked, fails or needs a sign-in is `complete: false` with the reason
 in `gaps`. It did not come up empty.
+
+A pass counts only when that source was searched again in that pass, more
+broadly than before. `query` is the search that was run, word for word. Otherwise
+send `complete: false` with the reason in `gaps`, such as `not searched again`.
+One search is never two passes: `plan` refuses it.
 
 ## Earlier applications
 

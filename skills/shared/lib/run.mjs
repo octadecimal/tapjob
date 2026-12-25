@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { acquireLocalLock, localLockHolder, releaseLocalLock } from './local-lock.mjs';
 import { claimLock, describeLock, releaseLock } from './writer.mjs';
 import { isUuid } from './values.mjs';
-import { openSheet, openRun, beat, lastActivity, refuse } from './context.mjs';
+import { openSheet, openRun, beat, lacks, lastActivity, refuse } from './context.mjs';
 import { unfinished } from './evidence.mjs';
 
 // takeover: { runId, personConfirmedStopped: true } continues after a run that
@@ -57,6 +57,8 @@ export function stop(input, env) {
 
 // The local lock goes last, once the Sheet no longer shows this run.
 export function stopped(input, env) {
+  const gap = lacks(input, ['root', 'runId', 'accounts', 'file', 'tabs']);
+  if (gap) return gap;
   const context = openSheet(input, env);
   if (!context.ok) return context;
   if (!isUuid(input.runId)) return refuse('No run has been started.');

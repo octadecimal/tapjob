@@ -153,7 +153,7 @@ test('the day is the person’s own, and a send never crosses midnight', async (
 
 test('an unverified send is uncertain and keeps its place in the day', async () => {
   const sent = { kind: 'sentMessage', messageId: 'sent-1', from: ACCOUNT, to: [TO], sentAt: '2026-12-23T22:30:10Z' };
-  for (const outcome of [undefined, { ...sent, messageId: '' }, { ...sent, to: ['x@else.test'] }, { ...sent, bcc: ['x@else.test'] }, { ...sent, sentAt: '2026-12-22T00:00:00Z' }, { kind: 'nativeSuccess', acknowledgement: 'Sent' }]) {
+  for (const outcome of [{ kind: 'unknown' }, { ...sent, messageId: '' }, { ...sent, to: ['x@else.test'] }, { ...sent, bcc: ['x@else.test'] }, { ...sent, sentAt: '2026-12-22T00:00:00Z' }, { kind: 'nativeSuccess', acknowledgement: 'Sent' }]) {
     await inWorld({}, async (world) => {
       await send(world, { site: async (w) => { await deliver(w); return outcome; } });
       const row = await world.row(app);
@@ -230,7 +230,7 @@ async function returned(world, { bounce = true } = {}) {
   if (bounce) await reconcileRun(world, { search: search(world), messages: [notice(world, { messageId: 'b-1' })] });
   world.later(49);
   await startRun(world, ids.otherRun, { takeover: { runId: ids.run, personConfirmedStopped: true } });
-  return reconcileRun(world, { search: search(world), findings: [{ applicationId: app, finding: 'notSubmitted', statement: 'It came back to me.' }] });
+  return reconcileRun(world, { search: search(world), messages: [], findings: [{ applicationId: app, finding: 'notSubmitted', statement: 'It came back to me.' }] });
 }
 const retry = (world, given = manifest) => world.step('planRetry', { applicationId: app, manifest: given });
 
@@ -309,7 +309,7 @@ test('a delivery notice that is not later than the bounce does not count, in any
         assert.equal((await world.row(app)).state, 'uncertain', `${name}, ${receivedAt}`);
         world.later(49);
         await startRun(world, ids.otherRun, { takeover: { runId: ids.run, personConfirmedStopped: true } });
-        const done = await reconcileRun(world, { search: search(world), findings: [{ applicationId: app, finding: 'notSubmitted', statement: 'It came back to me.' }] });
+        const done = await reconcileRun(world, { search: search(world), messages: [], findings: [{ applicationId: app, finding: 'notSubmitted', statement: 'It came back to me.' }] });
         assert.deepEqual(done.refused, [], `${name}, ${receivedAt}`);
         assert.equal((await retry(world)).ok, true, `${name}, ${receivedAt}`);
       });

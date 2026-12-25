@@ -40,7 +40,7 @@ result. Stop on either kind of refusal.
 | `writer.mjs` | `checkWriter`, `claimLock`, `holdsLock`, `heartbeat`, `releaseLock`, `describeLock`, `planTransfer`, `planLostWriterRecovery`, `checkAccount`, `checkSheet` |
 | `local-lock.mjs` | `acquireLocalLock`, `localLockHolder`, `releaseLocalLock` |
 | `digest.mjs` | `sha256`, `digestOf`, `uuidFrom` |
-| `context.mjs` | `openSheet`, `openRun`, `beat`, `lastActivity`, `refuse` (what every step checks first) |
+| `context.mjs` | `openSheet`, `openRun`, `beat`, `lastActivity`, `refuse`, `lacks` (what every step checks first) |
 | `run.mjs` | `start`, `heartbeat`, `stop`, `stopped` |
 | `proof.mjs` | `readProof`, `scanProof`, `contained`, `currentManifest` and the markers in `proof/` |
 | `resume-upload.mjs` | `knownUploads`, `withReading`, `saveUploads`, `uploadSeen` (uploads any reading of a form showed) |

@@ -37,7 +37,7 @@ const message = (over = {}) => ({
   text: 'Thank you for applying to Employer H for the Example Role position.', receivedAt: '2026-12-23T23:00:00Z', kind: 'receipt', ...over,
 });
 const search = (world) => ({ complete: true, from: '2026-12-20T00:00:00Z', through: world.now() });
-const check = (world, extra = {}) => reconcileRun(world, { search: search(world), ...extra });
+const check = (world, extra = {}) => reconcileRun(world, { search: search(world), messages: [], ...extra });
 
 // Leaves the application uncertain: the site took it, and the answer was lost.
 async function lostResponse(world) {

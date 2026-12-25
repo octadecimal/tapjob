@@ -110,7 +110,7 @@ other forms.
 ## Run a step
 
 Run [`cli.mjs`](cli.mjs) with Node.js, with this on standard input. Pass the
-records on standard input only; never save them to a file.
+records [by program](../../shared/steps.md#passing-the-rows).
 
 ```json
 {

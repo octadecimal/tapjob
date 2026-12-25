@@ -589,6 +589,7 @@ function plan(ctx, input, env) {
   }
 
   const recorded = coverageRows(profile).filter((r) => r.runId === input.runId);
+  const words = (text) => String(text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
   for (const pass of list(input.passes)) {
     const source = sourceName(pass?.source);
     if (!sources.includes(source) || !Number.isInteger(pass.pass) || pass.pass < 1) refuse('Each pass needs a number and one of the planned sources.');
@@ -599,6 +600,15 @@ function plan(ctx, input, env) {
       yield: Math.max(yields.get(`${source}/${pass.pass}`) ?? 0, recorded[earlier]?.yield ?? 0), gaps,
       complete: pass.complete === true && !gaps.length,
     };
+    if (value.complete) {
+      const which = `Pass ${pass.pass} of ${source}`;
+      if (!words(value.query)) refuse(`${which} does not say what was searched. Give \`query\`, word for word.`);
+      // One search is one pass. Handed in twice, it would end the search early.
+      // A query cut short to fit cannot be compared.
+      const same = value.query.length < 500 && recorded.find((r) => r.source === source && r.pass !== pass.pass && r.complete
+        && words(r.query) === words(value.query) && r.cursor === value.cursor);
+      if (same) refuse(`${which} is the same search as pass ${same.pass}. Search again more broadly, or send \`complete: false\` and say why in \`gaps\`.`);
+    }
     out.setProfile(`coverage/${input.runId}/${source}/${pass.pass}`, value, now);
     const entry = { ...value, runId: input.runId, source, pass: pass.pass };
     if (earlier < 0) recorded.push(entry);

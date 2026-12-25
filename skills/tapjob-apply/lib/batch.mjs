@@ -99,8 +99,8 @@ function queue(store, listId) {
 }
 
 // The checks `offer` and `approve` share.
-function openList(input, env) {
-  const context = openRun(input, env);
+function openList(input, env, needs = ['listId']) {
+  const context = openRun(input, env, { needs });
   if (!context.ok) return context;
   const { profile } = context;
   if (!isUuid(input.listId)) return refuse('Say which list.');
@@ -132,7 +132,7 @@ export function offer(input, env) {
 
 // input adds { listId, mode }. Approves what the last `offer` listed, and no more.
 export function approve(input, env) {
-  const context = openList(input, env);
+  const context = openList(input, env, ['listId', 'mode']);
   if (!context.ok) return context;
   const { store, profile, now } = context;
   const { listId, mode } = input;
@@ -163,7 +163,7 @@ export function approve(input, env) {
 // Run after saving `approve`, and again until `ready` is true. It finishes a
 // save that was cut short and never widens the batch.
 export function ready(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { needs: ['batchId'] });
   if (!context.ok) return context;
   const { store, now } = context;
   const { batchId } = input;
@@ -204,7 +204,7 @@ export function ready(input, env) {
 }
 
 export function cancel(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { needs: ['batchId'] });
   if (!context.ok) return context;
   const batch = batchOf(context.store, input.batchId);
   if (!batch) return refuse('There is no such batch.');
@@ -228,7 +228,7 @@ function answeredSince(store, row) {
 
 // input adds { mode, batchId? }. Hands out one job, or says how long to wait.
 export function next(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { needs: ['mode'] });
   if (!context.ok) return context;
   const { store, profile, now, owner } = context;
   const { mode, batchId } = input;
@@ -305,7 +305,7 @@ export function next(input, env) {
 
 // input adds { site }: a host or address that is blocked or rate limited.
 export function block(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { needs: ['site'] });
   if (!context.ok) return context;
   const site = hostOf(input.site) || oneLine(input.site, 200).toLowerCase();
   if (!/^[a-z0-9.\-[\]]+(:\d+)?$/.test(site) || !site.includes('.')) return refuse('Name the site that is blocked.');
@@ -318,13 +318,14 @@ export function block(input, env) {
 // input adds { applicationIds, blocker, nextAction, answerIds? }. For jobs that
 // were never acted on: a timeout, a new account in Away, terms left unread.
 export function park(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { needs: ['applicationIds', 'blocker', 'nextAction'] });
   if (!context.ok) return context;
   const { store, root, now } = context;
   const blockers = [input.blocker].flat();
   const nextAction = oneLine(input.nextAction);
   const answerIds = input.answerIds ?? [];
-  if (!blockers.length || !blockers.every((b) => BLOCKERS.includes(b)) || !nextAction) return refuse('Say what blocks the job and what is needed.');
+  if (!blockers.length || !blockers.every((b) => BLOCKERS.includes(b))) return refuse(`\`blocker\` takes only these: ${BLOCKERS.join(', ')}.`);
+  if (!nextAction) return refuse('Say in `nextAction` what is needed.');
   if (!Array.isArray(input.applicationIds) || !input.applicationIds.length) return refuse('Say which applications.');
   if (!Array.isArray(answerIds) || !answerIds.every((id) => store.answers.some((a) => a.answerId === id))) return refuse('A linked question is not in the Sheet.');
   const updates = [];
@@ -342,7 +343,7 @@ export function park(input, env) {
 
 // input adds { answerId, value, replace? }: the person's own answer.
 export function answer(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { needs: ['answerId', 'value'] });
   if (!context.ok) return context;
   const { store, now } = context;
   const found = store.answers.find((a) => a.answerId === input.answerId);
@@ -383,7 +384,7 @@ function opens(link, page) {
 // message: { account, from, receivedAt, links?, hasCode? } }. Nothing from the
 // message is saved or repeated: the answer only says which link to open.
 export function verify(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { needs: ['applicationId', 'pageUrl', 'requestedAt', 'message'] });
   if (!context.ok) return context;
   const { store, profile, now } = context;
   const { message, pageUrl, requestedAt } = input;

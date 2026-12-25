@@ -356,7 +356,6 @@ test('only explicit evidence counts as success or rejection', async () => {
     [{ kind: 'unknown', detail: 'the page never answered' }, 'uncertain'],
     [{ kind: 'nativeSuccess' }, 'uncertain'],
     [{ kind: 'redirect', url: 'https://jobs.example.test/thanks' }, 'uncertain'],
-    [undefined, 'uncertain'],
     [{ kind: 'sentMessage', messageId: 'm-1' }, 'uncertain'],
     [{ kind: 'validationRejection', message: 'Something went wrong' }, 'uncertain'],
     [{ kind: 'validationRejection', message: 'Enter a phone number', fields: ['Phone'] }, 'rejected'],

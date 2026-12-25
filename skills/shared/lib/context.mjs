@@ -15,6 +15,18 @@ import { isUuid } from './values.mjs';
 
 export const refuse = (reason, more = {}) => ({ ok: false, reason, ...more });
 
+// The refusal that names every input left out, or null. `a.b` is a part of `a`,
+// named only when `a` itself is there. A missing input is never guessed.
+export function lacks(input, names) {
+  const at = (name) => name.split('.').reduce((value, key) => value?.[key], input);
+  const gone = (name) => [undefined, null, ''].includes(at(name));
+  const missing = names.filter((name) => gone(name) && !(name.includes('.') && gone(name.slice(0, name.lastIndexOf('.')))));
+  if (!missing.length) return null;
+  return refuse(`Missing input: ${missing.map((name) => `\`${name}\``).join(', ')}. Add it and run this step again.`, { missing });
+}
+
+const READS = ['accounts', 'file', 'tabs'];
+
 const insideGit = (folder) => existsSync(join(folder, '.git')) || (dirname(folder) !== folder && insideGit(dirname(folder)));
 
 function readBinding(root) {
@@ -30,7 +42,9 @@ function readBinding(root) {
 
 // Everything except the locks.
 export function openSheet(input, env) {
-  const found = readBinding(input?.root);
+  const gap = lacks(input, ['root', ...READS]);
+  if (gap) return gap;
+  const found = readBinding(input.root);
   if (!found.ok) return found;
   const { binding } = found;
   let store;
@@ -68,7 +82,10 @@ export function lastActivity(lock, { now, timeZone }) {
 
 // The locks too. `after` is the time an earlier step gave the lock refresh it
 // asked for: a Sheet that does not show it was read too early, or not saved.
-export function openRun(input, env, { after } = {}) {
+// `needs` names the inputs this step adds.
+export function openRun(input, env, { after, needs = [] } = {}) {
+  const gap = lacks(input, ['root', 'runId', ...READS, ...needs]);
+  if (gap) return gap;
   if (!isUuid(input?.runId)) return refuse('No run has been started.');
   const context = openSheet(input, env);
   if (!context.ok) return context;

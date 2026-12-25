@@ -1,7 +1,8 @@
 # Running a step
 
 A skill that acts or settles attempts works in steps. Each step is one run of
-its script with Node.js 24. Pass JSON on standard input only, never in a file:
+its script with Node.js 24. Pass one JSON object on standard input
+([how](#passing-the-rows)):
 
 ```json
 {
@@ -40,5 +41,18 @@ uses that run.
   `"takeover": { "runId": "<staleRun>", "personConfirmedStopped": true }`. If
   the save was lost, read the Sheet again. When `lock` does not show this run,
   run `stopped`, then start again.
-- `heartbeat`: run and save it at least every ten minutes of waiting.
+- `heartbeat`: run and save it at least every ten minutes of waiting. If you
+  cannot act until the person replies, `stop` and `stopped` before you ask.
 - `stop`, save, read again, then `stopped`.
+
+## Passing the rows
+
+- Move rows between the connected app and the scripts by program, with a code or
+  orchestration tool: what one call returns goes into the next. Never retype,
+  shorten or summarize them.
+- Keep them out of files. If the script's input can only come from one, use a
+  private temporary file outside the project and delete it at once, also after a
+  failure.
+- If a call or message has a size limit, read and write in chunks and join them
+  by program. A step still takes every row in one input.
+- If you can do none of this, say so before you start on a long list.

@@ -39,11 +39,14 @@ saving rules in [running a step](../../shared/steps.md). Every step up to `dispa
 
 | Step | Add | Then |
 | --- | --- | --- |
-| `begin` | | Save. If refused with `parked`, save its `updates` and go to the next job |
-| `record` | | Save |
-| `dispatch` | `action`, and `page` or `message` | Act once, immediately |
+| `begin` | `manifest`, `transport`; for email `posting` | Save. If refused with `parked`, save its `updates` and go to the next job |
+| `record` | `manifest`, `transport`; for email `posting` | Save |
+| `dispatch` | `manifest`, `transport`, `action`, and `page`; for email `posting` and `message` | Act once, immediately |
 | `finish` | `applicationId`, `outcome` | Save |
 | `close` | `applicationId` | Go to the next job |
+
+A step that lacks an input names it in `missing` and does nothing: add it and run
+that step again.
 
 After a lost save, do not repeat `begin` or `record`. Read the Sheet again and
 take the next step: it refuses when the save is missing.
@@ -64,7 +67,7 @@ do not press Submit again.
 
 `page` is a new reading of the form, made just before acting in
 [the way preparation reads it](../prepare/prepare.md#read-the-form): `url` and
-everything else from `inspect.js`, joined over the sections, and
+everything else from `inspect.js`, `captcha` included, joined over the sections, and
 `allSectionsChecked: true` only when every section was read again. Anything in
 `unreadable` refuses the form. Give each field the same `meaning` and `secret` marks as
 before. Read every section, then return to the one with Submit. It must match

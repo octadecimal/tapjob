@@ -16,7 +16,7 @@ const BY_HAND = 'Tapjob cannot send this application again. The person can apply
 // input adds { applicationId, manifest }: the attempt to follow and the manifest
 // it was claimed with.
 export function planRetry(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { needs: ['applicationId'] });
   if (!context.ok) return context;
   const { store, profile, root, now } = context;
   if (unfinished(context).length) return refuse('An earlier attempt is not finished. Check its result first.', { reconcile: true });

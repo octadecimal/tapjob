@@ -40,7 +40,7 @@ test('the submission steps run with only shared beside them', () => {
     for (const name of ['shared', 'tapjob-apply']) cpSync(join(skills, name), join(root, name), { recursive: true });
     const run = spawnSync(process.execPath, [join(root, 'tapjob-apply', 'submit', 'scripts', 'submit.mjs')], { input: '{"step":"begin"}', encoding: 'utf8' });
     assert.equal(run.status, 2, run.stderr);
-    assert.match(JSON.parse(run.stdout).reason, /No run has been started/);
+    assert.match(JSON.parse(run.stdout).reason, /^Missing input: .*`manifest`, `transport`/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

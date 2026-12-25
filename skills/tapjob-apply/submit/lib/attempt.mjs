@@ -10,7 +10,8 @@
 //   abort     instead of dispatch, when a check failed in this same run
 //
 // Each step takes a fresh read of the Sheet (see context.mjs) and refuses with
-// { ok: false, reason }. A refusal or an error always means: do not act.
+// { ok: false, reason }. A refusal or an error always means: do not act. One for
+// a missing input names it in `missing`, and changes nothing.
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
@@ -20,7 +21,7 @@ import { samePosting } from '../../../shared/lib/history.mjs';
 import { retryOf } from '../../../shared/lib/store.mjs';
 import { digestOf, sha256 } from '../../../shared/lib/digest.mjs';
 import { isObject, isUuid } from '../../../shared/lib/values.mjs';
-import { openRun, beat, refuse } from '../../../shared/lib/context.mjs';
+import { openRun, beat, lacks, refuse } from '../../../shared/lib/context.mjs';
 import { conflicts, disputed, madeAt, reopened, unexplained } from '../../../shared/lib/evidence.mjs';
 import { DAMAGED, claim, closeClaim, contained, currentManifest, decide, readProof, scanProof, writeConfirmation, writeOutcome, writePending } from '../../../shared/lib/proof.mjs';
 import { knownUploads, saveUploads, uploadSeen, withReading } from '../../../shared/lib/resume-upload.mjs';
@@ -28,6 +29,8 @@ import { DAILY_MAIL_LIMIT, checkMailReady, checkMessage, checkSent, isAddress, l
 import { checkPage, hostOf } from './page.mjs';
 
 const RECONCILE = 'An earlier attempt is not finished. Check its result first.';
+// What every step up to `dispatch` adds.
+const PREPARED = ['manifest', 'transport', 'transport.name', 'transport.singleAction', 'transport.automaticRetries'];
 const ACTIONS = { web: ['submit', 'enter', 'upload', 'handoff'], email: ['send'] };
 const oneLine = (text, limit = 200) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
 
@@ -116,7 +119,7 @@ function eligible(context, input, { claimed = false } = {}) {
     return refuse('This form, or that of an earlier attempt, had an upload that is or may be for the résumé. Prepare this application again.', { prepareAgain: true });
   }
 
-  if (!transport?.name || transport.singleAction !== true || transport.automaticRetries !== false) {
+  if (transport.singleAction !== true || transport.automaticRetries !== false) {
     const reason = 'There is no safe way to press Submit or Send exactly once here.';
     return claimed ? refuse(reason) : park(context, row, 'capability', reason, 'Finish this application by hand.');
   }
@@ -133,9 +136,11 @@ function eligible(context, input, { claimed = false } = {}) {
 
   const ready = checkMailReady(root, { account: profile.mailbox, deviceId: context.owner.deviceId, path: transport.name });
   if (!ready.ok) return claimed ? ready : park(context, row, 'capability', ready.reason, 'Email applications are not available yet.');
+  const gap = lacks(input, ['posting', 'posting.url', 'posting.asksForEmail', 'posting.recipient']);
+  if (gap) return gap;
   const { posting } = input;
   if (!isAddress(row.destination)) return refuse('The recipient is not one plain address.');
-  if (posting?.asksForEmail !== true || posting.url !== job.url || posting.recipient !== row.destination) return refuse('The posting does not ask for email to this recipient.');
+  if (posting.asksForEmail !== true || posting.url !== job.url || posting.recipient !== row.destination) return refuse('The posting does not ask for email to this recipient.');
   const day = localDay(now, profile.timeZone);
   if (mailUsed({ store, proofs, day, except: row.applicationId }) >= DAILY_MAIL_LIMIT) {
     const reason = `${DAILY_MAIL_LIMIT} application emails are already counted today.`;
@@ -145,7 +150,7 @@ function eligible(context, input, { claimed = false } = {}) {
 }
 
 export function begin(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { needs: PREPARED });
   if (!context.ok) return context;
   const checked = eligible(context, input);
   if (!checked.ok) return checked;
@@ -157,7 +162,9 @@ export function begin(input, env) {
 }
 
 // This run's own claim, with nothing decided yet.
-function ownClaim(input, applicationId) {
+function ownClaim(input, applicationId, needs = ['applicationId']) {
+  const gap = lacks(input, ['root', 'runId', ...needs]);
+  if (gap) return gap;
   const proof = readProof(input.root, applicationId);
   if (!proof.begun || proof.begun === DAMAGED || proof.pending === DAMAGED) return refuse('This application has no readable claim.');
   if (proof.begun.runId !== input.runId) return refuse('Another run claimed this application.');
@@ -165,8 +172,8 @@ function ownClaim(input, applicationId) {
   return { ok: true, proof };
 }
 
-function undecided(input) {
-  const mine = ownClaim(input, input.manifest?.applicationId);
+function undecided(input, needs = []) {
+  const mine = ownClaim(input, input.manifest?.applicationId, [...PREPARED, ...needs]);
   if (!mine.ok) return mine;
   if (mine.proof.decision) return refuse('This attempt was already decided. Never act on it again.');
   if (mine.proof.begun.manifest !== digestOf(input.manifest)) return refuse('This is not the manifest that was claimed.');
@@ -202,10 +209,12 @@ const matchesPending = (row, pending) => row.attemptId === pending.attemptId && 
   && row.destination === pending.destination && row.channel === pending.channel && row.attemptedAt === pending.at && row.mailDay === pending.mailDay;
 
 export function dispatch(input, env) {
-  const mine = undecided(input);
+  const mine = undecided(input, ['action']);
   if (!mine.ok) return mine;
   const { pending } = mine.proof;
   if (!pending) return refuse('The attempt was not saved on this machine.');
+  const gap = lacks(input, pending.channel === 'email' ? ['message'] : ['page', 'page.captcha']);
+  if (gap) return gap;
   const context = openRun(input, env, { after: pending.at });
   if (!context.ok) return context;
   const { manifest, action } = input;
@@ -247,6 +256,8 @@ export function finish(input, env) {
   const mine = ownClaim(input, applicationId);
   if (!mine.ok) return mine;
   const { proof } = mine;
+  const gap = proof.outcome ? null : lacks(input, ['outcome', 'outcome.kind']);
+  if (gap) return gap;
   if (proof.decision?.kind !== 'dispatch' || !proof.pending) return refuse('No action was granted for this application.');
   // The result is kept on this machine first, even when the Sheet is out of reach.
   if (!proof.outcome) {

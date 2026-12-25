@@ -1,0 +1,129 @@
+// A step that lacks an input refuses and names it. It never guesses, parks the
+// job or records a result. The guides name the same inputs.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ids } from '../skills/shared/fixtures/records.mjs';
+import { BLOCKERS } from '../skills/shared/lib/schema.mjs';
+import { createWorld, startRun, acknowledged, pageOf } from '../skills/tapjob-apply/submit/practice/world.mjs';
+import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
+import { step as prepare } from '../skills/tapjob-apply/prepare/cli.mjs';
+import * as track from '../skills/tapjob-track/lib/reconcile.mjs';
+
+const read = (path) => readFileSync(new URL(`../skills/${path}`, import.meta.url), 'utf8');
+const manifest = JSON.parse(read('shared/fixtures/manifest.valid.json'));
+const app = manifest.applicationId;
+const guide = read('tapjob-apply/submit/guide.md');
+const skill = read('tapjob-apply/SKILL.md');
+
+async function inWorld(body, options = {}) {
+  const world = createWorld({ steps: { ...batch, ...track }, ...options });
+  // A manifest left out must stay out.
+  world.prepares = false;
+  world.leaveManifest(manifest);
+  try {
+    await startRun(world, ids.run);
+    await body(world);
+  } finally {
+    world.cleanup();
+  }
+}
+
+// Refused for exactly these inputs, with nothing to save.
+function names(result, ...missing) {
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.missing, missing, result.reason);
+  for (const name of missing) assert.ok(result.reason.includes(`\`${name}\``), result.reason);
+  assert.deepEqual([result.parked, result.updates, result.appends], [undefined, undefined, undefined]);
+}
+
+const PARTS = ['transport.name', 'transport.singleAction', 'transport.automaticRetries'];
+
+test('begin without the transport or manifest is refused by name and never parks the job', () => inWorld(async (world) => {
+  const { transport } = world;
+  names(await world.step('begin', { manifest }), 'transport');
+  names(await world.step('begin', { manifest, transport: {} }), ...PARTS);
+  names(await world.step('begin', { manifest, transport: { name: 'x', singleAction: true } }), 'transport.automaticRetries');
+  names(await world.step('begin', { transport }), 'manifest');
+  names(await world.step('begin', {}), 'manifest', 'transport');
+  assert.equal(existsSync(join(world.root, 'proof', app, 'claim')), false);
+
+  // A tool that says it may press twice is still no way to act.
+  const unsafe = await world.step('begin', { manifest, transport: { ...transport, automaticRetries: true } });
+  assert.deepEqual([unsafe.ok, unsafe.parked, unsafe.missing], [false, true, undefined]);
+}));
+
+test('every later step names what it lacks and leaves the attempt as it was', () => inWorld(async (world) => {
+  const common = { manifest, transport: world.transport };
+  const decided = () => existsSync(join(world.root, 'proof', app, 'claim', 'decision.json'));
+  await world.save(await world.step('begin', common));
+  names(await world.step('record', {}), 'manifest', 'transport');
+  await world.save(await world.step('record', common));
+
+  names(await world.step('dispatch', { page: pageOf(manifest) }), 'manifest', 'transport', 'action');
+  names(await world.step('dispatch', { ...common, action: 'submit' }), 'page');
+  const { captcha, ...page } = pageOf(manifest);
+  assert.equal(captcha, false);
+  names(await world.step('dispatch', { ...common, action: 'submit', page }), 'page.captcha');
+  names(await world.step('abort', { reason: 'no ID' }), 'applicationId');
+  assert.equal(decided(), false);
+  assert.equal((await world.step('dispatch', { ...common, action: 'submit', page: pageOf(manifest) })).ok, true);
+
+  // Without what was seen, no result is recorded, so the right one still can be.
+  names(await world.step('finish', { applicationId: app }), 'outcome');
+  names(await world.step('finish', { applicationId: app, outcome: { detail: 'seen' } }), 'outcome.kind');
+  names(await world.step('finish', { outcome: { kind: 'unknown' } }), 'applicationId');
+  const finished = await world.step('finish', { applicationId: app, outcome: acknowledged(world) });
+  assert.equal(finished.state, 'submitted');
+  await world.save(finished);
+  names(await world.step('close', {}), 'applicationId');
+  names(await world.step('planRetry', {}), 'applicationId');
+  assert.equal((await world.step('close', { applicationId: app })).ok, true);
+}));
+
+test('every step names a missing run or read', () => inWorld(async (world) => {
+  for (const name of ['heartbeat', 'stop', 'reconciled']) {
+    const result = world.steps[name]({ root: world.root }, { now: world.now(), lockRoot: world.lockRoot });
+    names(result, 'runId', 'accounts', 'file', 'tabs');
+  }
+  names(world.steps.stopped({}, { now: world.now(), lockRoot: world.lockRoot }), 'root', 'runId', 'accounts', 'file', 'tabs');
+}));
+
+test('the batch steps name what they lack', () => inWorld(async (world) => {
+  const cases = {
+    offer: ['listId'], approve: ['listId', 'mode'], ready: ['batchId'], cancel: ['batchId'], next: ['mode'], block: ['site'],
+    park: ['applicationIds', 'blocker', 'nextAction'], answer: ['answerId', 'value'], verify: ['applicationId', 'pageUrl', 'requestedAt', 'message'],
+  };
+  for (const [name, missing] of Object.entries(cases)) names(await world.step(name), ...missing);
+  names(await world.step('park', { applicationIds: [ids.app.F], blocker: 'captcha' }), 'nextAction');
+}));
+
+test('preparing names what it lacks', async () => {
+  const { reasons, status } = await prepare({ project: 'x', runId: ids.run });
+  assert.equal(status, 'refused');
+  for (const name of ['tabs', 'accounts', 'file', 'applicationId', 'posting', 'round']) assert.ok(reasons[0].includes(`\`${name}\``), reasons[0]);
+  assert.match((await prepare({ posting: {} })).reasons[0], /`posting.url`, `posting.title`/);
+});
+
+test('a complete mail search without its messages is not taken as no answers', () => inWorld(async (world) => {
+  const search = { complete: true, from: '2026-12-20T00:00:00Z', through: world.now() };
+  names(await world.step('reconcile', { search }), 'messages');
+  assert.equal((await world.step('reconcile', { search, messages: [] })).ok, true);
+}));
+
+test('park says which blockers it knows, and the skill lists them all', () => inWorld(async (world) => {
+  for (const blocker of ['email', [], ['captcha', 'email']]) {
+    const refused = await world.step('park', { applicationIds: [ids.app.F], blocker, nextAction: 'Later' });
+    assert.equal(refused.ok, false);
+    for (const name of BLOCKERS) assert.ok(refused.reason.includes(name), refused.reason);
+  }
+  const paragraph = skill.split(/\r?\n\r?\n/).find((text) => text.startsWith('`park` is for'));
+  for (const name of BLOCKERS) assert.ok(paragraph.includes(`\`${name}\``), name);
+}));
+
+test('the submit guide names each step’s own inputs in its table', () => {
+  const row = (name) => guide.split(/\r?\n/).find((line) => line.startsWith(`| \`${name}\` |`));
+  for (const name of ['begin', 'record', 'dispatch']) for (const input of ['manifest', 'transport', 'posting']) assert.ok(row(name).includes(`\`${input}\``), `${name}: ${input}`);
+  for (const input of ['action', 'page', 'message']) assert.ok(row('dispatch').includes(`\`${input}\``), input);
+});
