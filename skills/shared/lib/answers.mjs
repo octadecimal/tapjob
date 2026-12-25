@@ -19,8 +19,29 @@ export function scopeApplies(scope, { jurisdiction, employerKey, applicationId }
 const fits = ({ scope, choices }, need) => scope.field === need.field && scopeApplies(scope, need)
   && choiceSet(choices) === choiceSet(need.choices ?? []);
 
+// A question over several boxes takes more than one of its choices, separated by ";".
+export const takesSeveral = (field) => /^question\..*\/any$/.test(field);
+// Those of the choices that an answer names, or null when it says anything else.
+export function severalOf(choices, value) {
+  const all = [...choices].sort((a, b) => b.length - a.length);
+  const read = (rest) => {
+    const said = rest.replace(/^[\s;,]+/, '');
+    if (!said) return [];
+    for (const one of all.filter((choice) => normal(said).startsWith(normal(choice)))) {
+      const after = said.replace(/\s+/g, ' ').slice(normal(one).length);
+      if (!/^\s*([;,]|and\b|$)/i.test(after)) continue;
+      const more = read(after.replace(/^\s*[;,]?\s*(and\b)?/i, ''));
+      if (more) return [one, ...more];
+    }
+    return null;
+  };
+  const named = read(String(value));
+  return named?.length ? choices.filter((one) => named.includes(one)) : null;
+}
+
 // Whether a row holds an answer that counts: not blank, and one of its choices.
-export const usable = (a) => a.value !== '' && (!a.choices.length || [LEAVE_BLANK, DECLINE, ...a.choices].map(normal).includes(normal(a.value)));
+export const usable = (a) => a.value !== '' && (!a.choices.length || [LEAVE_BLANK, DECLINE, ...a.choices].map(normal).includes(normal(a.value))
+  || (takesSeveral(a.scope.field) && severalOf(a.choices, a.value) !== null));
 
 // need: { field, choices, jurisdiction, employerKey, applicationId }
 export function matchAnswer(answers, need) {

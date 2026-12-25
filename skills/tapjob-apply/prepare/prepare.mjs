@@ -1,17 +1,20 @@
 // Decides what one application form or email may hold. Nothing here submits,
-// sends or clicks: the only actions are set, clear, check, uncheck and upload.
+// sends or clicks: the only actions are set, clear, check, uncheck, upload, and open and
+// choose for what the page draws itself.
 // See prepare.md.
-import { checkPermission, matchAnswer, LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
+import { checkPermission, matchAnswer, scopeApplies, severalOf, takesSeveral, LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
 import { aboutOf, boxesOf, CONSENT, isApplicants, lacksAbout, oneAbout, setsOf } from '../../shared/lib/about.mjs';
 import { ABOUT_OTHERS, declines, questionFor, resolveDemographic, UNNAMED } from '../../shared/lib/demographics.mjs';
 import { digestOf, questionId, sha256 } from '../../shared/lib/digest.mjs';
 import { canonicalUrl, historyCovered } from '../../shared/lib/history.mjs';
 import { HANDOFF_WAITS } from '../../shared/lib/states.mjs';
-import { validateManifest, mayTakeResume, takesResume, withoutResume, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
+import { unusedHidden, validateManifest, mayTakeResume, takesResume, withoutResume, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { earlier, openQuestions, withWaiting } from '../../shared/lib/questions.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
 import { checkAccount } from '../../shared/lib/writer.mjs';
+import { addsYear, dateKind, inWords, patternOf, readDate, showsDate, wholeDate, writeDate } from './dates.mjs';
 import { aboutOthers } from './parts.mjs';
+import { codeOf, countryIn, countryOf, countryOption, dialOf, dialOption, numberOf, phoneTypeOption } from './places.mjs';
 
 const MAX_ROUNDS = 3;
 export const OPEN_STATES = ['queued', 'prepared', 'parked'];
@@ -25,7 +28,7 @@ const ELIGIBILITY = /^(workAuthorization|sponsorshipRequired|citizenship)$/;
 const BY_COUNTRY = /^(workAuthorization|sponsorshipRequired|citizenship|retentionConsent)/;
 // One answer serves every employer in every country.
 const DEMOGRAPHIC = /^demographics(\.|$)/;
-const PERSONAL = /^(fullName|firstName|lastName|preferredName|phone|phoneCountry|location|(permanent|previous)Location(\/.+)?|startDate|willingToRelocate|\w+Link)$/;
+const PERSONAL = /^(fullName|firstName|lastName|preferredName|phone|phoneCountry|phoneType|country|location|(permanent|previous)Location(\/.+)?|startDate(\/date)?|willingToRelocate|\w+Link)$/;
 // Setup saves these without choices, in the person's own words.
 const FROM_SETUP = /^(workAuthorization|sponsorshipRequired|citizenship|startDate|willingToRelocate|salaryExpectation\/)/;
 // Links given at setup live in Profile and go only where their placements say.
@@ -37,14 +40,15 @@ const PERMANENT = /\bpermanent\b/i;
 const OTHER_HOME = [[PERMANENT, 'permanentLocation'], [/\b(previous|former|prior)\b/i, 'previousLocation']];
 const ADDRESS_PART = /^(address|street|city|town|state|province|region|county|zip|postal|post ?code|country|apartment|apt|unit|suite)\b/i;
 const permanent = (f, label) => {
-  if (f.meaning !== 'location' && !(ADDRESS_PART.test(label) && (!f.meaning || f.meaning.startsWith('question.')))) return null;
+  if (!['location', 'country'].includes(f.meaning) && !(ADDRESS_PART.test(label) && (!f.meaning || f.meaning.startsWith('question.')))) return null;
   const heading = (f.section ?? '').split(' · ').at(-1);
   const home = (said) => OTHER_HOME.find(([words]) => words.test(said))?.[1];
   // Of an employer or a school, it is no home at all. "State any prior experience" is
   // no address.
-  if (home(label) && (f.meaning === 'location' || PERMANENT.test(label) || /address|residence/i.test(label))) return { meaning: /\b(employer|company|work|job|school|college|university)\b/i.test(label) ? `question.${slug(label)}` : home(label), asks: label };
+  if (home(label) && (/^(location|country)$/.test(f.meaning) || PERMANENT.test(label) || /address|residence/i.test(label))) return { meaning: /\b(employer|company|work|job|school|college|university)\b/i.test(label) ? `question.${slug(label)}` : home(label), asks: label };
   return home(heading) && /address|residence|location|home/i.test(heading) && !/\bcurrent\b/i.test(label) ? { meaning: `${home(heading)}/${slug(label)}`, asks: inFull(heading, label) } : null;
 };
+const BY_HAND = /\b(yourself|by hand)\b/i;
 const NEGATED = /\b(no|not|never|except|without|don.?t)\b/i;
 const CONSENTS = ['standardConsent', 'terms', 'payment', 'newObligation', 'otherConsent'];
 // Words that make a box more than a standard declaration, whatever it was called.
@@ -98,7 +102,9 @@ function context(input, row, job) {
     state.note(ask);
     for (const id of ask.answerIds ?? [ask.answerId]) if (id) state.blocking.add(id);
   };
-  state.block = (blocker, reason) => {
+  // Whatever stops the job here says what the person can do about it.
+  state.block = (blocker, said, act = 'Finish this application by hand') => {
+    const reason = blocker !== 'capability' || BY_HAND.test(said) ? said : `${said}. ${act}`;
     blockers.add(blocker);
     if (!state.reasons.includes(reason)) state.reasons.push(reason);
   };
@@ -106,6 +112,11 @@ function context(input, row, job) {
   state.decide = (ask, say) => {
     state.wait({ ...ask, say });
     state.block('question', say);
+  };
+  // Nobody can answer a question without its words, so none is asked. True when so.
+  state.wordless = () => {
+    if (state.blank) state.block('capability', state.blank, 'Look at it on the page and answer it by hand');
+    return Boolean(state.blank);
   };
   state.permission = (kind) => {
     const found = checkPermission(input.store.profile, kind, { now: input.now, jurisdiction: input.jurisdiction, recipient: job.employerKey });
@@ -163,6 +174,7 @@ function save(state, { meaning, question, choices, value, source, ownWording, as
 }
 
 function ask(state, meaning, question, choices, note = '') {
+  if (state.wordless()) return;
   if (BY_COUNTRY.test(meaning) && !state.input.jurisdiction) {
     state.decide({ still: 'decide' }, `Confirm which country this job is in: ${oneLine(question, 120)}`);
     return;
@@ -246,7 +258,7 @@ function demographic(state, f, label, meaning, choices) {
     answerId: row.answerId, field: meaning, required: asked.required, ...(f.boxes && { boxes: true }),
     ...(row.question !== label && { question: label }), ...(JSON.stringify(row.choices) !== JSON.stringify(choices) && { choices }), ...more,
   });
-  if (status === 'refused') state.block('capability', `${found.reason}: ${oneLine(label, 120)}. Give it another meaning`);
+  if (status === 'refused') state.block('capability', `${found.reason}: ${oneLine(label, 120)}. Give it another meaning, or answer it by hand on the page`);
   else if (status !== 'answered') {
     const row = save(state, { meaning, question: label, choices, value: '', source: '', ownWording: false, as: questionFor(all, found) });
     state.wait(form(row));
@@ -297,6 +309,7 @@ function aboutOther(state, f, asks, choices) {
     return '';
   }
   if (found.status !== 'answered') {
+    if (state.wordless()) return null;
     const row = found.status === 'waiting' ? found.answer : save(state, { meaning, question: asks, choices, value: '', source: '', ownWording: false });
     state.wait({ answerId: row.answerId });
     state.block('question', `Answer: ${oneLine(asks, 120)}`);
@@ -343,6 +356,185 @@ function tickGroups(state, fields) {
   return ticks;
 }
 
+// Other boxes under one question are that question too: whoever answers it names all
+// that apply. A box that says something in the first person stands for itself.
+// Unless the question asks for all that apply.
+const FIRST_PERSON = /^\W*(yes,? )?(i|we|by)\b/i;
+const ASKS_ALL = /\b(select|check|tick|choose|mark|pick) (all|any|each|every)\b|\ball that apply\b|\bwhich (of|ones)\b/i;
+function togetherOf(fields) {
+  const own = (f) => !f.meaning || f.meaning.startsWith('question.');
+  const boxes = fields.filter((f) => f.type === 'checkbox' && f.visible !== false && f.secret !== true && f.question && f.group !== undefined && f.itself !== true);
+  return [...Map.groupBy(boxes, (f) => JSON.stringify([f.pageTitle ?? '', f.section ?? '', f.question, f.group])).values()]
+    .filter((group) => group.length > 1 && group.every(own) && (ASKS_ALL.test(group[0].question) || (group.every((f) => !FIRST_PERSON.test(f.label ?? '')) && new Set(group.map((f) => f.meaning ?? '')).size === 1)));
+}
+function tickSeveral(state, fields, ticks) {
+  for (const group of togetherOf(fields)) {
+    const told = state.apart.get(group[0]);
+    const meaning = told?.meaning ?? (new Set(group.map((f) => f.meaning)).size === 1 ? group[0].meaning : undefined);
+    const question = told?.asks ?? group[0].question;
+    const labels = group.map((f) => oneLine(f.label) || f.key);
+    state.reads(group[0], [question], labels);
+    if (group.some((f) => f.byPerson === true && f.checked)) {
+      for (const f of group) if (!f.checked || f.byPerson !== true) ticks.set(f, false);
+      continue;
+    }
+    const set = (wanted) => group.forEach((f, i) => ticks.set(f, wanted && wanted.includes(labels[i])));
+    if (new Set(labels.map(norm)).size < labels.length || group.some((f) => f.unlabelled)) {
+      if (group.some((f) => f.required)) state.block('capability', `Choose this yourself, the names of its boxes do not tell them apart: ${oneLine(question, 120)}`);
+      set(group.some((f) => f.required) ? null : []);
+      continue;
+    }
+    const under = state.others.get(group[0]);
+    const asks = inFull(under, question);
+    const field = `${under === undefined ? meaning ?? `question.${slug(question)}` : ofOthers(asks)}/any`;
+    const required = group.some((f) => f.required);
+    const answer = supported(state, field, asks, labels);
+    if (answer?.conflict) set(null);
+    else if (!answer) {
+      if (required) ask(state, field, asks, labels);
+      set(required ? null : []);
+    } else {
+      const value = [LEAVE_BLANK, DECLINE].includes(answer.value) ? without(state, { required }, asks, answer, labels.filter((one) => DECLINE_OPTION.test(one))) : answer.value;
+      set(value === null ? null : value === '' ? [] : severalOf(labels, value));
+      if (value) state.used.add(answer.answerId);
+    }
+  }
+}
+
+// Two questions of one form that would share an answer because their words are the
+// same, or cut to the same, are told apart: by the title they stand under, or the
+// question before, or else by number. A question that stands alone keeps its name.
+function tellApart(fields) {
+  const groups = new Map(togetherOf(fields).map((group) => [group[0], group]));
+  const inGroup = new Set([...groups.values()].flat());
+  const seen = fields.filter((f) => f.visible !== false && f.type !== 'file' && f.type !== 'password' && f.secret !== true && f.type !== undefined);
+  const units = seen.filter((f) => groups.has(f) || !inGroup.has(f)).filter((f) => !f.meaning || f.meaning.startsWith('question.'))
+    .map((f) => ({ f, asks: oneLine(groups.has(f) ? f.question : wordsFor(f) ?? f.label) || f.key, place: (f.section ?? '').split(' \u00b7 ').filter(Boolean) }))
+    .map((one) => ({ ...one, meaning: one.f.meaning || `question.${slug(one.asks)}` }));
+  const apart = new Map();
+  for (const same of Map.groupBy(units, (one) => one.meaning).values()) {
+    if (same.length < 2) continue;
+    const words = new Set(same.map(({ asks }) => norm(asks)));
+    if (words.size === same.length) {
+      for (const { f, asks, meaning } of same) apart.set(f, { meaning: `${meaning}-${digestOf(asks).slice(0, 8)}`, asks });
+      continue;
+    }
+    const before = (f) => { const one = seen.slice(0, seen.indexOf(f)).findLast((other) => readable(other.label) && norm(other.label) !== norm(f.label)); return one ? oneLine(one.label, 120) : ''; };
+    const ways = [
+      (one) => one.place.filter((part) => !same.every((other) => other.place.includes(part))).join(': '),
+      (one) => before(one.f),
+      (one) => `${same.indexOf(one) + 1} of ${same.length}`,
+    ];
+    const [at, way] = [...ways.entries()].find(([, tell]) => { const all = same.map((one) => norm(tell(one))); return all.every(Boolean) && new Set(all).size === all.length; });
+    for (const one of same) {
+      const tells = way(one);
+      apart.set(one.f, { meaning: `${one.meaning}-${digestOf([tells, one.asks]).slice(0, 8)}`, asks: at === 0 ? inFull(tells, one.asks) : `${one.asks} (${at === 1 ? `after "${tells}"` : tells})` });
+    }
+  }
+  return apart;
+}
+
+const saidIn = (state, meaning) => state.answers.filter((a) => a.scope.field === meaning && a.value !== '' && scopeApplies(a.scope, need(state, meaning, [])));
+// A question that serves every form is asked once, whatever this form offers.
+function askOnce(state, meaning, label, choices, note) {
+  const open = state.answers.find((a) => a.scope.field === meaning && a.value === '' && scopeApplies(a.scope, need(state, meaning, choices)));
+  if (!open || state.blank) return ask(state, meaning, label, choices, note);
+  state.wait({ answerId: open.answerId });
+  state.block('question', `Answer: ${oneLine(open.question, 120)}`);
+}
+
+// Country, dialling code and type of phone, which every form words in its own way:
+// the saved answer to that, or else what the address and the number plainly say.
+// The type is only ever what the person said.
+const PLACES = ['country', 'phoneCountry', 'phoneType'];
+function placed(state, f, label, meaning, choices) {
+  const said = (one) => supported(state, one, one, []);
+  const pick = {
+    country: (value) => (choices.length ? countryOption(choices, countryOf(value)) : value),
+    phoneCountry: (value) => {
+      const { dial, country } = codeOf(value);
+      return choices.length ? dialOption(choices, dial, country) : value;
+    },
+    phoneType: (value) => (choices.length ? phoneTypeOption(choices, value) : value),
+  }[meaning];
+  const exact = lookup(state, meaning, choices);
+  const rows = exact.status === 'answered' ? [exact.answer] : saidIn(state, meaning);
+  const fits = rows.map((answer) => ({ answer, value: [LEAVE_BLANK, DECLINE].includes(answer.value) ? answer.value : choices.find((one) => norm(one) === norm(answer.value)) ?? pick(answer.value) })).filter(({ value }) => value !== undefined);
+  if (new Set(fits.map(({ value }) => value)).size > 1 || exact.status === 'ambiguous') {
+    state.decide({ answerIds: rows.map((a) => a.answerId), still: 'disagree' }, `Saved answers disagree, so say which is right: ${oneLine(label, 120)}`);
+    return null;
+  }
+  if (fits.length) {
+    const [{ answer, value }] = fits;
+    if (value === LEAVE_BLANK || value === DECLINE) return without(state, f, label, answer, choices.filter((c) => DECLINE_OPTION.test(c)));
+    state.used.add(answer.answerId);
+    return value;
+  }
+  if (meaning !== 'phoneType' && !rows.length) {
+    const fact = factFor(state, meaning, []);
+    const [phone, home, own] = [said('phone'), said('location'), saidIn(state, 'country')];
+    if (phone?.conflict || home?.conflict) return null;
+    const country = (new Set(own.map((a) => countryOf(a.value))).size === 1 && countryOf(own[0].value)) || countryIn(home?.value, phone?.value);
+    const { dial } = numberOf(phone?.value);
+    const value = fact ? pick(fact.value) : meaning === 'country' ? (choices.length ? countryOption(choices, country) : country && home.value.split(',').at(-1).trim())
+      : choices.length ? dialOption(choices, dial || dialOf(country), country) : dial && `+${dial}`;
+    if (value) {
+      for (const one of [phone, home, ...own]) if (one?.answerId && !fact) state.used.add(one.answerId);
+      return value;
+    }
+  }
+  if (!f.required) return '';
+  askOnce(state, meaning, label, choices);
+  return null;
+}
+
+// A field that takes a date, whole or in parts. A saved date without its year, or
+// one with two readings, is asked again and never completed here.
+function dated(state, f, label, meaning, how) {
+  const start = meaning === 'startDate';
+  const kind = how.kind === 'month' || how.pattern && !/dd/i.test(how.pattern) ? 'month' : 'date';
+  const saved = supported(state, meaning, label, [], f.under !== undefined ? undefined : state.input.drafts?.[f.key]);
+  if (saved?.conflict) return null;
+  const first = saved && { answer: saved, date: readDate(saved.value) };
+  if (saved && [LEAVE_BLANK, DECLINE].includes(saved.value)) return without(state, f, label, saved, []);
+  if (!saved && !f.required) return '';
+  let use = first && wholeDate(first.date, kind) ? first : null;
+  // Words such as "two weeks' notice" are no date, and no reason to ask for one nobody needs.
+  if (saved && !first.date && !f.required) return '';
+  if (saved && !use) {
+    const rows = saidIn(state, `${meaning}/date`).map((answer) => ({ answer, date: readDate(answer.value) }));
+    use = rows.find(({ date }) => wholeDate(date, kind)) ?? null;
+    // The date goes with the answer it completes.
+    const { m, d } = first.date ?? {};
+    if (use && m && (m !== use.date.m || (d && use.date.d && d !== use.date.d))) {
+      state.decide({ answerIds: [saved.answerId, use.answer.answerId], still: 'disagree' }, `Saved answers disagree, so say which is right: ${oneLine(label, 120)}`);
+      return null;
+    }
+  }
+  // Asked for that date: `once` for this application alone.
+  const request = (asked, once) => {
+    const told = saidIn(state, asked);
+    if (told.length) {
+      state.decide({ answerId: told[0].answerId, still: 'unfit', was: digestOf(norm(told[0].value)) }, `Your saved answer "${oneLine(told[0].value, 40)}" is not a full date${once ? ' to come' : ''}, so change it to one with its year: ${oneLine(label, 120)}`);
+    } else askOnce(state, asked, start ? 'When can you start?' : label, [], `${once ? 'your saved date has passed, so ' : ''}give ${kind === 'month' ? 'the month and the year, such as January 2027' : 'the full date with the year, such as 2027-01-04'}`);
+    return null;
+  };
+  if (!use) return request(saved ? `${meaning}/date` : meaning);
+  // Nobody can start in the past, and one job's new date says nothing of the next.
+  const today = readDate(state.input.now.slice(0, 10));
+  const order = ({ y, m, d = 31 }) => y * 10000 + m * 100 + (kind === 'month' ? 0 : d);
+  if (start && order(use.date) < order(today)) {
+    use = saidIn(state, 'question.startDate').map((answer) => ({ answer, date: readDate(answer.value) })).find(({ date }) => wholeDate(date, kind) && order(date) >= order(today));
+    if (!use) return request('question.startDate', true);
+  }
+  state.used.add(use.answer.answerId);
+  if (how.kind === 'words') return inWords(use.date);
+  const value = writeDate(use.date, how, f);
+  if (value !== undefined) return value;
+  state.block('capability', `The form does not offer your date: ${oneLine(label, 80)}`, 'Choose it yourself on the page');
+  return null;
+}
+
 // The value a field should hold: a string, or null to leave the field alone.
 function desired(state, f, label) {
   const choices = f.options ?? [];
@@ -350,6 +542,13 @@ function desired(state, f, label) {
   if (meaning === 'email') return state.input.store.profile.mailbox;
   if (DEMOGRAPHIC.test(meaning)) return f.under === undefined ? demographic(state, f, questionOf(f, label), meaning, choices) : aboutOther(state, f, inFull(f.under, questionOf(f, label)), choices);
   let note = '';
+  // "Country" beside a phone number, by what it offers.
+  if (meaning === 'country' && choices.length && choices.filter((one) => /\+\d{1,3}\b/.test(one)).length * 2 > choices.length) meaning = 'phoneCountry';
+  if (PLACES.includes(meaning)) return placed(state, f, label, meaning, choices);
+  const how = meaning === 'startDate' || meaning.startsWith('question.') ? dateKind({ ...f, label: f.label ?? label }, state.parts.has(f.key)) : null;
+  if (how && (how.kind !== 'part' || meaning === 'startDate')) return dated(state, f, label, meaning, how);
+  // A text box where the form made a whole date of one without its year.
+  if (meaning === 'startDate' && !choices.length && addsYear(f.value, lookup(state, meaning, choices).answer?.value)) return dated(state, f, label, meaning, { kind: 'words' });
   if (meaning === 'salaryExpectation') {
     if (!f.required) return '';
     const known = f.currency && f.period && f.basis;
@@ -361,13 +560,20 @@ function desired(state, f, label) {
     ask(state, meaning, label, choices, note);
     return null;
   };
+  // What a list offers for a place goes on after a comma, with the region and country.
+  const places = f.offers?.length && PLACE.test(meaning) ? matchAnswer(state.answers, need(state, meaning, [])) : null;
+  const longer = places?.status === 'answered' && lookup(state, meaning, choices).status !== 'answered' ? choices.filter((one) => norm(one) === norm(places.answer.value) || norm(one).startsWith(`${norm(places.answer.value)},`)) : [];
+  if (longer.length === 1) {
+    state.used.add(places.answer.answerId);
+    return longer[0];
+  }
   const answer = supported(state, meaning, label, choices, f.under !== undefined ? undefined : state.input.drafts?.[f.key]);
   if (answer?.conflict) return null;
   if (!answer) {
     const found = lookup(state, meaning, choices);
     // A blank reusable pay row is not linked: answering it would fill other employers' forms.
     const shared = meaning.startsWith('salaryExpectation/') && found.answer?.scope.reuse === 'reusable';
-    if (found.status === 'waiting' && f.required && !shared) {
+    if (found.status === 'waiting' && f.required && !shared && !state.blank) {
       state.wait({ answerId: found.answer.answerId });
       state.block('question', `Answer: ${oneLine(label, 120)}${note ? ` (${note})` : ''}`);
       return null;
@@ -390,26 +596,39 @@ function desired(state, f, label) {
 
 function act(state, f, label, action) {
   if (f.submitsForm) {
-    state.block('capability', `Changing "${oneLine(label, 80)}" would submit the form`);
+    state.block('capability', `Changing "${oneLine(label, 80)}" would submit the form`, 'Fill it in yourself on the page');
     return;
   }
-  state.actions.push({ op: action.op, key: f.key, ...action });
+  const value = { set: action.value, clear: '', check: true, uncheck: false }[action.op];
+  state.actions.push(f.drawn ? { op: 'choose', key: f.key, value } : { op: action.op, key: f.key, ...action });
 }
 
-const holds = (f) => Boolean(f.value) || f.checked === true || Boolean(f.files?.length) || f.hasValue === true;
+// A choice that stands on its instruction, such as "Select...", holds nothing.
+const PROMPT = /^[\s\-\u2013\u2014.]*((please )?(select|choose|pick)( (one( of [\p{L} ]{1,30})?|options?|(an?|your|the) [\p{L} ]{1,20}|from (the )?list|here|below))?|none selected|not selected|(select|choose|pick|search|find|type|enter)( [\p{L} ,/]{1,40})?(\.{3}|\u2026))?[\s\-\u2013\u2014.\u2026:]*$/iu;
+const isPrompt = (f) => f.type === 'select' && Boolean(f.value) && PROMPT.test(f.value);
+const holds = (f) => (Boolean(f.value) && !isPrompt(f)) || f.checked === true || Boolean(f.files?.length) || f.hasValue === true;
+
+// Whether a field shows a value. A list of places adds the rest of the name.
+const PLACE = /^(location|(permanent|previous)Location(\/.+)?)$/;
+const shows = (f, value) => (f.value ?? '') === value || (f.search === true && PLACE.test(f.meaning ?? '') && value !== '' && norm(f.value).startsWith(`${norm(value)},`));
 
 // Returns the text the field will hold, for the manifest, or null to omit it.
 function textField(state, f, label, value) {
   const current = f.value ?? '';
   if (value === null) {
     // With no supported answer, what the site filled in is removed.
-    if (current !== '' && f.byPerson !== true) textField(state, f, label, '');
+    // One without a blank keeps it while the person is asked, and so does a start date
+    // that the form completed, or it would be completed again. Nothing is sent.
+    const keeps = f.canClear === false || (f.meaning === 'startDate' && !f.options && readDate(current));
+    if (current !== '' && f.byPerson !== true && !(keeps && state.blockers.has('question'))) textField(state, f, label, '');
     return null;
   }
-  if (current === value) return value;
+  if (shows(f, value)) return current;
+  // The same date, as the form writes it, and a choice that only says to choose.
+  if (value !== '' ? !f.options && showsDate(current, value, { pattern: patternOf(f), typed: f.typed }) : isPrompt(f)) return current;
   if (value === '') {
     if (f.canClear === false) {
-      state.block('capability', `An unsupported value cannot be removed: ${oneLine(label, 80)}`);
+      state.block('capability', `An unsupported value cannot be removed: ${oneLine(label, 80)}`, 'Set it yourself on the page');
       return null;
     }
     act(state, f, label, { op: 'clear' });
@@ -441,7 +660,7 @@ function checkbox(state, f, label, tick) {
     if (meaning === 'standardConsent' && !risky && f.under === undefined) {
       if (f.required) {
         if (!state.permission('standardConsent')) {
-          state.block('consent', `Standard consent is not permitted here: ${oneLine(label, 120)}`);
+          state.block('consent', `Standard consent is not permitted here: ${oneLine(label, 120)}. Tick it yourself, or allow it in setup`);
           return f.checked ? uncheck(state, f, label) : null;
         }
         want = true;
@@ -618,6 +837,27 @@ function finish(state, { channel, destination, fields, attachments, resumeUpload
   return result('prepared', { changes, manifest, email, report: state.report });
 }
 
+// The words a person gets for a field, or null when the page shows none that anybody
+// could understand: a name in its code, or only what to do.
+const CODE = /[[\]_{}]|^field#?\d*$|[0-9a-f]{8}-|^\S*\d{3}\S*$/i;
+const HINT = /^((please )?(type|enter|write)( (here|in|an?|the|your|answer|response|text|message|reply|comments?))*|(start|begin) typing.*|your (answer|response))[\s.\u2026:]*$/i;
+const readable = (said) => /\p{L}{2}/u.test(said ?? '') && !CODE.test(said) && !PROMPT.test(said) && !HINT.test(said);
+function wordsFor(f) {
+  if (!f.unlabelled && readable(f.label)) return oneLine(f.label);
+  if (readable(f.question)) return oneLine(f.question);
+  return f.meaning && !f.meaning.startsWith('question.') ? spell(f.meaning) : null;
+}
+const spell = (meaning) => { const said = meaning.replace(/^demographics\./, '').replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').toLowerCase(); return `${said.slice(0, 1).toUpperCase()}${said.slice(1)}`; };
+// Where such a field is, by what stands around it.
+function whereabouts(fields, f) {
+  const at = fields.indexOf(f);
+  const named = (one) => one.visible !== false && one !== f && !one.unlabelled && readable(one.label);
+  const [before, after] = [fields.slice(0, at).findLast(named), fields.slice(at + 1).find(named)];
+  const said = readable(f.before) ? oneLine(f.before, 80) : '';
+  const around = [before && `after "${oneLine(before.label, 60)}"`, after && `before "${oneLine(after.label, 60)}"`].filter(Boolean).join(' and ');
+  return `The form asks something whose words could not be read${around && `, ${around}`}${said && `, near "${said}"`}${placeName(f) ?? ''}`;
+}
+
 const placeName = (f) => { const place = oneLine(f.section ?? '', 200); return place && ` (${place})`; };
 const unclear = (f) => `Not clear about whom${placeName(f)}`;
 // Whose each field is: somebody else's when the rules doubt it (`doubted`, by
@@ -640,35 +880,58 @@ function whose(state, fields, doubted) {
   return all;
 }
 
+// No form is prepared while it calls a value wrong or a required question is empty,
+// whatever was decided about it before.
+function lastLook(state, fields) {
+  const seen = fields.filter((f) => f.visible !== false && f.secret !== true && f.type !== 'password' && f.type !== 'file');
+  const name = (f) => wordsFor(f) ?? whereabouts(fields, f);
+  const mates = (f) => (f.type === 'checkbox' && f.question && !f.itself ? seen.filter((one) => one.type === 'checkbox' && one.question === f.question && one.group === f.group) : [f]);
+  for (const f of seen) {
+    if (f.invalid) state.block('capability', `The page does not accept what "${oneLine(name(f), 120)}" holds${typeof f.invalid === 'string' ? ` (${oneLine(f.invalid, 160)})` : ''}`, 'Correct it yourself on the page');
+    else if (f.required && !(f.byPerson === true && (f.unsure || f.barred)) && !mates(f).some(holds) && !state.blockers.size) state.block('capability', `This is required and still empty: ${oneLine(name(f), 160)}`, 'Fill it in yourself on the page');
+  }
+}
+
 function webForm(state, destination) {
   const { input } = state;
   const { form, files } = input;
   if (form.signIn) state.block('signIn', 'Sign in on this site');
   if (form.registration) state.block('registration', 'This site needs a new account');
-  if (form.guardTripped) state.block('capability', 'The form tried to send itself');
-  if (form.allSectionsChecked !== true) state.block('capability', 'Not every section of the form could be checked');
+  if (form.guardTripped) state.block('capability', 'The form tried to send itself', 'Check on the site whether it was sent, and if not, finish it by hand');
+  if (form.allSectionsChecked !== true) state.block('capability', 'Not every section of the form could be checked', 'Go through its steps yourself and finish it there');
   // Read by inspect.js, never assumed: what is in there is not known.
   if (!Array.isArray(form.unreadable) || form.unreadable.length) {
     const parts = Array.isArray(form.unreadable) ? form.unreadable.map((part) => oneLine(part, 120)).join(', ') : 'which parts is not known';
-    state.block('capability', `Part of the form could not be read (${oneLine(parts, 300)})`);
+    state.block('capability', `Part of the form could not be read (${oneLine(parts, 300)})`, 'Fill in that part yourself on the page');
   }
 
+  if (form.leftOpen) state.block('capability', `The list "${oneLine(form.leftOpen, 120)}" does not close again, so no other was read`, 'Close it, and choose from the lists yourself');
+
   if (new Set(form.fields.map((f) => f.key)).size !== form.fields.length) {
-    state.block('capability', 'Two fields on the form cannot be told apart');
+    state.block('capability', 'Two fields on the form cannot be told apart', 'Fill in this form by hand');
     return parked(state);
   }
 
   const values = [];
   const names = new Map();
+  const hold = (f, label, held) => {
+    const seen = (names.get(label) ?? 0) + 1;
+    names.set(label, seen);
+    values.push({ name: seen > 1 ? `${label} (${seen})` : label, digest: sha256(held), ...(aboutOf(f) && { about: aboutOf(f) }) });
+  };
   const letterFields = [];
   let letterText = false;
   let resumeUpload = false;
   state.others = whose(state, form.fields, aboutOthers(form.fields, [state.job.title, input.posting?.title, state.job.employer]));
+  state.parts = new Set(setsOf(form.fields).flat().filter((f) => f.meaning === 'startDate').map((f) => f.key));
+  state.apart = tellApart(form.fields.filter((f) => !state.others.has(f)));
   const ticks = tickGroups(state, form.fields);
+  tickSeveral(state, form.fields, ticks);
   for (const f of form.fields) {
     const label = oneLine(f.label) || f.key;
+    state.blank = '';
     if (f.visible === false) {
-      if (f.required || holds(f)) state.block('capability', `A section that could not be checked holds "${oneLine(label, 80)}"`);
+      if ((f.required || holds(f)) && !(form.allSectionsChecked === true && unusedHidden(f))) state.block('capability', `A section that could not be checked holds "${oneLine(label, 80)}"`, 'Open that part of the form and fill it in yourself');
       continue;
     }
     const choice = f.type === 'checkbox' || f.type === 'radio' || f.type === 'select';
@@ -679,7 +942,7 @@ function webForm(state, destination) {
       if (f.byPerson !== true && holds(f)) {
         // A redacted choice has no value to compare, only the sign that it holds one.
         if (f.type === 'checkbox') uncheck(state, f, label);
-        else if (f.canClear === false) state.block('capability', `An unsupported value cannot be removed: ${oneLine(label, 80)}`);
+        else if (f.canClear === false) state.block('capability', `An unsupported value cannot be removed: ${oneLine(label, 80)}`, 'Set it yourself on the page');
         else act(state, f, label, { op: 'clear' });
       }
       if (f.required && !(f.byPerson === true && holds(f))) state.block('capability', `Choose this yourself: ${oneLine(label, 80)}`);
@@ -713,29 +976,62 @@ function webForm(state, destination) {
       if (f.meaning === 'resume') {
         resumeUpload = true;
         if (!accepts(f.accept, files.resume.path)) {
-          state.block('capability', 'The form does not take the résumé’s file type');
+          state.block('capability', 'The form does not take the résumé’s file type', 'Upload it yourself in a type the form takes');
           clearFiles(state, f, label);
         } else upload(state, f, label, files.resume);
       } else {
-        if (f.required) state.block('capability', `An unsupported upload is required: ${oneLine(label, 80)}`);
+        if (f.required) state.block('capability', `An unsupported upload is required: ${oneLine(label, 80)}`, 'Upload that file yourself on the page');
         clearFiles(state, f, label);
       }
       continue;
     }
+    // A list whose options nobody saw yet.
+    if (f.closed) {
+      const last = f.barred || input.round >= MAX_ROUNDS;
+      if (!last) state.actions.push({ op: 'open', key: f.key });
+      else if (f.required && !(f.byPerson && (f.value || f.barred))) state.block('capability', `This list could not be opened: ${wordsFor(f) ?? whereabouts(form.fields, f)}`, 'Choose from it yourself on the page');
+      else if (!f.value || f.barred) state.report.push(`Left as it is, because this list could not be opened: ${oneLine(label, 120)}`);
+      if (last) hold(f, label, f.value ?? '');
+      continue;
+    }
+    // Buttons that do not say which of them is chosen, after the person chose.
+    if (f.unsure && f.byPerson === true) {
+      hold(f, label, '');
+      continue;
+    }
     let held;
+    const words = wordsFor(f);
+    if (words === null) state.blank = whereabouts(form.fields, f);
     const under = state.others.get(f);
     const other = under !== undefined && !DEMOGRAPHIC.test(f.meaning ?? '') && !(f.type === 'checkbox' && CONSENT.test(f.meaning ?? ''));
     const home = under === undefined && permanent(f, label);
-    const asks = other ? inFull(under, label) : home ? home.asks : label;
-    const own = under === undefined ? { ...f, ...(home && { meaning: home.meaning }) } : { ...f, under, ...(other && { meaning: ofOthers(asks) }) };
+    const called = words ?? label;
+    const told = under === undefined && !home ? state.apart.get(f) : undefined;
+    const asks = other ? inFull(under, called) : home ? home.asks : DEMOGRAPHIC.test(f.meaning ?? '') ? label : told?.asks ?? called;
+    const own = under === undefined ? { ...f, ...(home && { meaning: home.meaning }), ...(told && { meaning: told.meaning }) } : { ...f, under, ...(other && { meaning: ofOthers(asks) }) };
+    // What a list offered for what was typed there.
+    if (f.search && f.offers?.length) own.options = f.offers;
     state.reads(f, [f.question, label], f.options ?? []);
+    // A choice that starts on an answer and has no blank gets one from the person.
+    if (['select', 'radio'].includes(f.type) && f.canClear === false && f.value && f.byPerson !== true && !isPrompt(f)) own.required = true;
     if (f.type === 'checkbox') held = checkbox(state, own, asks, ticks.get(f));
-    else held = textField(state, f, label, desired(state, own, asks));
-    if (held === null) continue;
-    const seen = (names.get(label) ?? 0) + 1;
-    names.set(label, seen);
-    values.push({ name: seen > 1 ? `${label} (${seen})` : label, digest: sha256(held), ...(aboutOf(f) && { about: aboutOf(f) }) });
+    else {
+      const value = desired(state, own, asks);
+      if (value && f.search && f.offers?.length === 0 && !shows(f, value)) {
+        if (f.required) state.block('capability', `The list offers nothing for your answer: ${called}`, 'Choose from it yourself on the page');
+        else state.report.push(`Left blank, because its list offers nothing for your answer: ${oneLine(called, 120)}`);
+        held = f.required ? null : f.value ?? '';
+      } else if (value && f.unsure === value) {
+        state.block('capability', `It cannot be told whether "${oneLine(value, 60)}" is chosen for "${oneLine(called, 120)}"`, 'Look at it on the page and choose it yourself');
+        held = null;
+      } else {
+        if (value === '' && f.unsure) state.report.push(`Left as it is, because the page does not say which one is chosen: ${oneLine(called, 120)}`);
+        held = textField(state, f, label, value);
+      }
+    }
+    if (held !== null) hold(f, label, held);
   }
+  state.blank = '';
 
   state.readAll = sawAll(form);
 
@@ -743,12 +1039,12 @@ function webForm(state, destination) {
   // hidden, gone since, not a file upload or of unknown use is for the person.
   if (!resumeUpload) {
     const unclear = form.fields.find(mayTakeResume);
-    if (unclear && !form.fields.some(takesResume)) state.block('capability', `This upload may be for the résumé: ${oneLine(unclear.label, 80) || unclear.key}`);
-    else if (unclear || input.resumeSeen) state.block('capability', 'The form takes a résumé, or may, but it could not be uploaded or checked');
+    if (unclear && !form.fields.some(takesResume)) state.block('capability', `This upload may be for the résumé: ${oneLine(unclear.label, 80) || unclear.key}`, 'Say what it is for, or finish by hand');
+    else if (unclear || input.resumeSeen) state.block('capability', 'The form takes a résumé, or may, but it could not be uploaded or checked', 'Upload it yourself on the page');
     else if (!withoutResume(form) || input.posting.mentionsResume === true) {
       state.block('capability', form.completeForm === true || input.posting.mentionsResume === true
-        ? 'The page or posting mentions a résumé, but no upload for it was found: look for one'
-        : 'No complete form was read, so it is not known whether it takes a résumé');
+        ? 'The page or posting mentions a résumé, but no upload for it was found. Look for one, or send it by hand'
+        : 'No complete form was read, so it is not known whether it takes a résumé', 'Look on the page and finish it by hand');
     } else if (input.posting.mentionsResume !== false) state.report.push('This form takes no résumé, and nobody noted whether the posting asks for one.');
   }
 
@@ -757,7 +1053,7 @@ function webForm(state, destination) {
   if (letterFields.length) {
     const usable = letterFields.filter(({ f, label }) => {
       if (f.type !== 'file' || accepts(f.accept, 'letter.pdf')) return true;
-      if (f.required) state.block('capability', `A letter format Tapjob cannot make is required: ${oneLine(label, 80)}`);
+      if (f.required) state.block('capability', `A letter format Tapjob cannot make is required: ${oneLine(label, 80)}`, 'Upload your own letter by hand');
       else state.report.push(`Cover letter left out of "${oneLine(label, 80)}": it does not take PDF.`);
       clearFiles(state, f, label);
       return false;
@@ -778,7 +1074,7 @@ function webForm(state, destination) {
       }
       let text = plan.use ? plan.letter.text : '';
       if (text && f.maxLength > 0 && text.length > f.maxLength) {
-        if (f.required) state.block('capability', `The letter is too long for "${oneLine(label, 80)}"`);
+        if (f.required) state.block('capability', `The letter is too long for "${oneLine(label, 80)}"`, 'Shorten it and enter it yourself');
         else state.report.push(`Cover letter left out of "${oneLine(label, 80)}": it is too long.`);
         text = '';
       }
@@ -796,7 +1092,12 @@ function webForm(state, destination) {
   }
   if (!uploaded && !letterText) state.permissions.delete('coverLetter');
 
-  if (state.actions.length && input.round > MAX_ROUNDS) state.block('capability', 'The form keeps changing what was entered');
+  if (state.actions.length && input.round > MAX_ROUNDS) {
+    const changed = [...new Set(state.actions.map(({ key }) => form.fields.find((f) => f.key === key)).map((f) => wordsFor(f) ?? f.key))];
+    state.block('capability', `The form keeps changing what was entered: ${oneLine(changed.join(', '), 200)}`, 'Check every field on the page and finish it by hand');
+  }
+  // Nothing is left to do, so what the page still calls wrong or empty stands.
+  if (!state.actions.length && !state.blockers.has('question')) lastLook(state, form.fields);
   if (state.blockers.size) return parked(state);
   if (state.actions.length || state.created.length) {
     return result('fill', { actions: state.actions, save: { answers: state.created }, report: state.report });
@@ -895,7 +1196,7 @@ export function prepare(input) {
     state.block(blocker, reason);
     return parked(state);
   };
-  if (input.channel && input.channel !== channel) return park('capability', 'The way to apply has changed since it was approved');
+  if (input.channel && input.channel !== channel) return park('capability', 'The way to apply has changed since it was approved. Look at the posting and apply by hand');
 
   let destination;
   if (channel === 'web') {
@@ -903,14 +1204,14 @@ export function prepare(input) {
     // Board aliases are not destinations.
     const known = row.destination ? [row.destination] : [job.url, input.posting.applyUrl ?? ''];
     if (!secure(url) || !known.filter(Boolean).map(page).includes(page(url))) {
-      return park('capability', 'The form is not at the approved destination');
+      return park('capability', 'The form is not at the approved destination. Look at the posting and apply by hand');
     }
     destination = row.destination || url;
   } else {
     const { requestedByPosting, recipients = [] } = input.email ?? {};
     const [recipient, ...others] = [...new Set(recipients)];
     if (requestedByPosting !== true || !recipient || others.length || !ADDRESS.test(recipient) || (row.destination && recipient !== row.destination)) {
-      return park('capability', 'The posting does not ask for email at this one approved address');
+      return park('capability', 'The posting does not ask for email at this one approved address. Look at the posting and apply by hand');
     }
     destination = recipient;
   }
@@ -939,6 +1240,7 @@ export function groupQuestions(store) {
       answerId: answer.answerId, question: answer.question, choices: answer.choices,
       // What the person may say instead of an option. About somebody else, only what
       // the form insists on is asked, so a blank is no answer.
+      ...(takesSeveral(answer.scope.field) && { several: true }),
       ...(answer.scope.field.startsWith('demographics.') && { also: [blank, decline].filter(Boolean) }),
       ...(insists && { note: 'This form does not allow leaving it blank. The answer is for this application only, unless they say to reuse it.' }),
       // The saved answers it was asked over.

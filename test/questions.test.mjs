@@ -456,12 +456,12 @@ test('a field settles an earlier question only when it asks the same thing about
   await part(mine);
   assert.deepEqual(await said(), ['Question: Reference 1: Full Name', 'capability']);
   // The same label under another heading, with another meaning or other options.
-  const team = { ...pick('t', '', 'Choose one', ['Red', 'Blue'], true), meaning: 'question.team', section: 'Work' };
+  const team = { ...pick('t', '', 'Which team', ['Red', 'Blue'], true), meaning: 'question.team', section: 'Work' };
   await call('prepareJob', { letter: 'A', fields: [mine, team] });
-  assert.deepEqual(await said(), ['Question: Choose one']);
+  assert.deepEqual(await said(), ['Question: Which team']);
   for (const over of [{ section: 'Play' }, { meaning: 'question.colour' }, { options: ['Red', 'Blue', 'Green'] }, { pageTitle: ['Step 2'] }]) {
     await part({ ...team, ...over, required: false });
-    assert.deepEqual(await said(), ['Question: Choose one', 'capability'], JSON.stringify(over));
+    assert.deepEqual(await said(), ['Question: Which team', 'capability'], JSON.stringify(over));
   }
   await part({ ...team, required: false });
   assert.deepEqual(await said(), ['capability']);
