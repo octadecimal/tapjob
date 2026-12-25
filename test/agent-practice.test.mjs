@@ -756,6 +756,7 @@ test('several calls may go together: one write, then reads, then one script, eac
       'itself': [reads(id), { as: 'more', tool: 'calls_together', input: { calls: [] } }],
       'one name for two': [reads(id), reads(id)],
       'the name of an earlier result': [{ ...reads(id), as: first.resultId }, script({ step: 'go' })],
+      'the name of a result to come': [reads(id), { ...script({ step: 'go' }), as: 'r999' }],
       'no name': [{ ...reads(id), as: undefined }, script({ step: 'go' })],
       'one alone': [reads(id)],
     };
@@ -764,6 +765,9 @@ test('several calls may go together: one write, then reads, then one script, eac
       assert.ok((await world.call('calls_together', { calls })).error, what);
       assert.equal(world.log.scripts.length, before, what);
     }
+    // Drive's own answers about the file go along: two searches and the file.
+    const found = await ok(world, 'calls_together', { calls: [{ as: 'active', tool: 'drive_search', input: { filter: "name contains 'Tapjob' and trashed = false" } }, { as: 'file', tool: 'drive_file', input: { fileId: { $result: 'active', path: 'files[0].id' } } }, script({ step: 'go', file: { $result: 'file' } })] });
+    assert.equal(found.ran.output.given.file.id, id);
     assert.match((await ok(world, 'calls_together', { calls: [reads(id), script({ tabs: { $result: 'latest' } })] })).stopped.error, /no result latest/);
   });
   await withWorld({ passing: 'attached' }, async (world) => {

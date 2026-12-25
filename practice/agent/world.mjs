@@ -137,17 +137,17 @@ const ATTACHED = 'Every result has a resultId. Any argument, at any depth, may b
 // and one script at most, always last. Nothing here touches the page.
 export const TOGETHER = 'calls_together';
 const WRITES = ['sheet_create', 'sheet_add_tab', 'sheet_append', 'sheet_update', 'sheet_batch_update'];
-const READS = ['sheet_read', 'sheet_tabs', 'drive_file', 'drive_account', 'mail_account'];
+const READS = ['sheet_read', 'sheet_tabs', 'drive_file', 'drive_search', 'drive_account', 'mail_account'];
 const together = {
   name: TOGETHER,
-  description: `Make several calls in order, and stop at the first that fails. At most one write, which comes first (${WRITES.join(', ')}), then any reads (${READS.join(', ')}), then at most one run_script, which comes last. Give each call a name in "as". A later call may use an earlier one's result as {"$result": "<its name>", "path": "a.b[0]"}.`,
+  description: `Make several calls in order, and stop at the first that fails. At most one write, which comes first (${WRITES.join(', ')}), then any reads (${READS.join(', ')}), then at most one run_script, which comes last. Give each call a name in "as", not r and a number. A later call may use an earlier one's result as {"$result": "<its name>", "path": "a.b[0]"}.`,
   inputSchema: object({ calls: { type: 'array', items: object({ as: text, tool: text, input: { type: 'object' } }) } }),
 };
 // Why these calls may not go together, if they may not.
 export function togetherFault(calls, known = new Set()) {
   if (!Array.isArray(calls) || calls.length < 2) return 'calls is a list of two or more calls.';
   const names = calls.map((c) => c?.as);
-  if (names.some((name) => typeof name !== 'string' || !name || name === 'stopped' || known.has(name))) return 'Each call needs a name in "as" that no result has.';
+  if (names.some((name) => typeof name !== 'string' || !name || name === 'stopped' || /^r\d+$/.test(name) || known.has(name))) return 'Each call needs a name in "as" that no result has or can get, so not r and a number.';
   if (new Set(names).size !== names.length) return 'Two calls have the same name in "as".';
   for (const [i, { tool }] of calls.entries()) {
     if (WRITES.includes(tool) ? i > 0 : tool === 'run_script' ? i < calls.length - 1 : !READS.includes(tool)) return 'Only one write, first, then reads, then one run_script, last, go together.';
