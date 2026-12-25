@@ -128,7 +128,7 @@ test('a made-up form goes from the cut to its sheet with the real skill, and not
     const sheet = JSON.parse(readFileSync(join(base, 'trial', 'made-up-sheet.json'), 'utf8'));
     assert.deepEqual(Object.fromEntries(sheet.fields.map(({ key, read }) => [key, read.value])), { first: 'Sample', mail: 'sample.testperson@example.test', phone: '+1 202 555 0143', home: 'United States', auth: 'Yes', adult: 'Yes', shift: '', cv: ['resume.pdf'], note: '' });
     assert.deepEqual([sheet.outcome.readyBeforeFile, sheet.first.afterFile, sheet.questions], [true, 1, []]);
-    assert.deepEqual(sheet.first.uploads[0].after, ['Résumé *', 'resume.pdf']);
+    assert.deepEqual(sheet.first.uploads[0].after, ['Résumé *', 'Upload failed', 'resume.pdf']);
     assert.ok(sheet.first.newLines.includes('Upload failed'));
     assert.deepEqual((await forms.end()).pressed, []);
     assert.deepEqual(seen.filter((one) => !one.startsWith('GET /')), []);
