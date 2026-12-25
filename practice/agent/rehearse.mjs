@@ -22,7 +22,7 @@ import { check } from './check.mjs';
 import { checkBrowser, checkContext, checkLeave, checkPlace, checkProbe, checkScripts, readsOutside } from './isolation.mjs';
 import { outcome, resumePdf, snapshotOf, verdict, walk } from './journey.mjs';
 import { createLifetime } from './lifetime.mjs';
-import { NO_FILE, READ, readRequest } from './google.mjs';
+import { NO_FILE, READ, readRequest, writtenAs } from './google.mjs';
 import { SERVER, claude } from './runtimes.mjs';
 import { openSession } from './session.mjs';
 import { PERSON } from '../apply/sites.mjs';
@@ -72,7 +72,7 @@ const left = () => Math.max(0.1, (deadline - Date.now()) / 60000);
 const secret = [];
 let world;
 const say = (line) => console.log([...secret, ...[world?.google?.sheet()?.id].filter(Boolean).map((id) => [id, '(the Sheet)'])].reduce((text, [words, name]) => text.replaceAll(words, name), String(line)));
-if (real) secret.push([PERSON.mailbox, '(the owner’s address)'], [PERSON.mailbox.replace(/[@.]/g, '\\$&'), '(the owner’s address)']);
+if (real) secret.push([writtenAs(PERSON.mailbox), '(the owner’s address)']);
 const record = (event) => { if (given.log) appendFileSync(given.log, `${JSON.stringify(event)}\n`); };
 
 // Not under the home folder: the agent would read the owner's instructions.
@@ -196,7 +196,7 @@ try {
     const refused = world.log.scripts.filter((s) => s.refused);
     const total = (key) => costs.reduce((n, c) => n + c[key], 0);
     say(`\n${world.log.scripts.length} script runs, ${refused.length} refused. ${total('calls')} tool calls, ${total('output')} tokens written, ${Math.round(world.log.scripts.reduce((n, s) => n + s.size, 0) / 1000)} KB given to scripts, ${Math.round(total('seconds') / 60)} minutes, about $${total('usd').toFixed(2)} at list price.`);
-    for (const line of spendLines(spendOf(heardIn), { jobs: set.cases.length, release: set.name === 'release', byHand: byHand(world.log.calls) })) say(line);
+    for (const line of spendLines(spendOf(heardIn), { jobs: set.cases.length, release: set.name === 'release', finished: walked.steps.every((s) => s.finished), byHand: byHand(world.log.calls) })) say(line);
     for (const { name, step, reason } of refused) say(`  refused · ${name} ${step} · ${String(reason).slice(0, 200)}`);
     for (const { name, error } of world.log.calls.filter((c) => c.error && c.by !== 'harness')) say(`  tool error · ${name} · ${error}`);
     if (stopped) say(`\nStopped early · ${stopped}`);

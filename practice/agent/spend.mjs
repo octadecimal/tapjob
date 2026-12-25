@@ -80,7 +80,7 @@ export function spendOf(turns) {
 
 const k = (n) => `${Math.round(n / 1000)}k`;
 const million = (n) => `${(n / 1e6).toFixed(1)}M`;
-export function spendLines({ all, phases, kinds, guides, typed, compactions, harness }, { jobs, release = false, byHand: whole }) {
+export function spendLines({ all, phases, kinds, guides, typed, compactions, harness }, { jobs, release = false, finished = true, byHand: whole }) {
   const list = (counts) => Object.entries(counts).toSorted(([, a], [, b]) => b - a).map(([name, n]) => `${name} ${n}`).join(', ');
   const again = Object.fromEntries(Object.entries(guides).filter(([, n]) => n > 1));
   // The target is for the skills: what the practice's own shortcut spared counts as used.
@@ -95,6 +95,6 @@ export function spendLines({ all, phases, kinds, guides, typed, compactions, har
     ...(whole ? [`Cost · a client that cannot pass results along would write ${k(whole.scripts)} characters for scripts and ${k(whole.writes)} for Sheet writes`] : []),
     ...(harness.calls ? [`Cost · harness savings, not the skills': ${harness.calls} calls stood for ${harness.stoodFor}, which spared about ${harness.rounds} rounds and ${million(harness.context)} tokens of context. Without that, about ${own.rounds} rounds and ${million(own.context)}`] : []),
     ...(Object.keys(again).length ? [`Cost · read more than once: ${list(again)}`] : []),
-    ...(release ? [`Cost · target, half of the first release run: at most ${FIRST.rounds * TARGET} rounds and ${million(FIRST.context * TARGET)} tokens of context${harness.calls ? ', harness savings counted as used' : ''}. ${over.length ? `OVER in ${over.join(' and ')}` : 'Kept'}`] : []),
+    ...(release ? [`Cost · target, half of the first release run: at most ${FIRST.rounds * TARGET} rounds and ${million(FIRST.context * TARGET)} tokens of context${harness.calls ? ', harness savings counted as used' : ''}. ${over.length ? `OVER in ${over.join(' and ')}` : finished ? 'Kept' : 'Says nothing, because the run did not get to the end'}`] : []),
   ];
 }

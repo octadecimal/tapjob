@@ -722,6 +722,7 @@ test('what a run used is counted by round, phase and kind', () => {
   const lines = spendLines(spend, { jobs: 2, release: true });
   assert.ok(lines.some((line) => line.includes('for each of 2 jobs, applying alone: 1.0 rounds, 2k')));
   assert.match(lines.at(-1), /Kept$/);
+  assert.match(spendLines(spend, { jobs: 2, release: true, finished: false }).at(-1), /did not get to the end$/);
   assert.match(spendLines({ ...spend, all: { ...FIRST, calls: 1 } }, { jobs: 2, release: true }).at(-1), /OVER in rounds and context$/);
 });
 

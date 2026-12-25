@@ -221,4 +221,6 @@ export function createGoogle({ mailbox, plan, log, turn }) {
     },
   };
 }
+// An address in any of the ways a screen may write it, with a backslash before some of its characters.
+export const writtenAs = (address) => new RegExp([...address].map((c) => `\\\\?${c.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&')}`).join(''), 'gi');
 export const readRequest = (spreadsheetId) => ({ spreadsheetId, includeGridData: true, fields: READ_FIELDS });

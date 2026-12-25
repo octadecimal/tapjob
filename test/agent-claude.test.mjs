@@ -14,7 +14,7 @@ import { practiceEnv } from '../practice/apply/env.mjs';
 import { PERSON } from '../practice/apply/sites.mjs';
 import { check } from '../practice/agent/check.mjs';
 import { createGmail } from '../practice/agent/gmail.mjs';
-import { HIDDEN, LIVE_TOOLS, NO_FILE, READ, readRequest } from '../practice/agent/google.mjs';
+import { HIDDEN, LIVE_TOOLS, NO_FILE, READ, readRequest, writtenAs } from '../practice/agent/google.mjs';
 import { checkInit, checkLeave, checkProbe, expectedTools } from '../practice/agent/isolation.mjs';
 import { BUILT_IN, SERVER, SKILLS, claude } from '../practice/agent/runtimes.mjs';
 import { readBack, rehearseScripted } from '../practice/agent/scripted-run.mjs';
@@ -201,6 +201,11 @@ test('the guard has to be what refused, and what let the call through', () => {
   assert.throws(() => leave([use(LIVE_TOOLS[1], { fileId: 'another' }, '3')]), /goes through/);
   assert.throws(() => leave(asked, { answered: () => 0 }), /goes through/);
   assert.throws(() => leave(asked, { early: [{ why: 'no' }] }), /goes through/);
+});
+
+test('the owner’s address is masked however a screen writes it', () => {
+  for (const words of ['some.one+x@mail.example', 'some.one+x\\@mail.example', 'some\\.one\\+x\\@mail\\.example', 'Some.One+x@mail.example']) assert.equal(`to ${words}, now`.replaceAll(writtenAs('some.one+x@mail.example'), 'X'), 'to X, now', words);
+  assert.equal('someXone+x@mail.example'.replaceAll(writtenAs('some.one+x@mail.example'), 'X'), 'someXone+x@mail.example');
 });
 
 test('the practice mailbox answers as the Gmail connector does', () => {
