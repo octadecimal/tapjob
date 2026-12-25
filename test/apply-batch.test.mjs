@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { resolveDemographic } from '../skills/shared/lib/demographics.mjs';
 import { ids, jobRecord, applicationRecord, NOW } from '../skills/shared/fixtures/records.mjs';
 import { createWorld, startRun, stopRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
@@ -277,12 +278,17 @@ test('one demographic answer releases every job it clearly settles, also in othe
   assert.deepEqual(await open(), [wider]);
 }));
 
+let disputed;
 test('correcting one of two answers that disagree releases the jobs that waited on both', () => inWorld(open((r) => {
   const row = (n, asks, choices, value, field = 'demographics.gender') => ({ ...question(field), answerId: ids.make(n), question: asks, choices, value, answeredAt: value ? NOW : null });
-  r.Answers = [row(890, 'Gender', ['Male', 'Female'], 'Male'), row(891, 'Gender in your passport', ['Male', 'Female'], 'Female'), row(892, 'Gender', ['Man', 'Woman'], '', 'demographics.gender/asked'), row(893, 'Gender', ['Male', 'MALE'], '')];
+  const given = [row(890, 'Gender', ['Male', 'Female'], 'Male'), row(891, 'Gender in your passport', ['Male', 'Female'], 'Female')];
+  const need = { field: 'demographics.gender', question: 'Gender', choices: ['Man', 'Woman'], jurisdiction: 'US', employerKey: '', applicationId: '' };
+  disputed = resolveDemographic(given, need).answerId;
+  r.Answers = [...given, { ...row(892, 'Gender', ['Man', 'Woman'], '', 'demographics.gender/asked'), answerId: disputed }, row(893, 'Gender', ['Male', 'MALE'], '')];
 }), async (world, call) => {
   await approved(call);
-  const [main, passport, asked, spelled] = [890, 891, 892, 893].map(ids.make);
+  const [main, passport, spelled] = [890, 891, 893].map(ids.make);
+  const asked = disputed;
   await call('park', { applicationIds: [(await rowFor(world, 'A')).applicationId], blocker: 'question', nextAction: 'Answer', answerIds: [main, passport, asked] });
   const { questions } = await call('report', {});
   assert.deepEqual(questions.map((q) => [q.answerId, q.differs.map((one) => one.value)]), [[asked, ['Male', 'Female']]]);

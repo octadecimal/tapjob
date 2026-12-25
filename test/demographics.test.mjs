@@ -551,6 +551,38 @@ test('an answer given over a disagreement counts for that form, until one of the
   assert.equal(outcome([a, { ...b, value: 'Male' }, again]), 'Man');
 });
 
+test('a question asked over a disagreement stays open only while that is the disagreement', () => {
+  const BINARY = ['Male', 'Female'];
+  const need = { ...on('gender', `Gender ${'as recorded '.repeat(20)}`.trim(), ['Man', 'Woman'], { jurisdiction: 'US' }), required: false };
+  const asks = (rows) => { const found = resolveDemographic(rows, need); return { ...row('gender', need.question, need.choices, '', { field: found.field }), answerId: found.answerId }; };
+  const a = row('gender', 'Gender', BINARY, 'Male');
+  const at = (scope, value = 'Female', choices = BINARY) => row('gender', 'Gender in your passport', choices, value, scope);
+
+  // Answers that disagree in one country only are still asked.
+  for (const scope of [{ jurisdiction: 'US' }, { recipient: ['employer-z'] }, { reuse: 'application', applicationId: ids.app.A }]) {
+    const b = at(scope);
+    const open = asks([a, b]);
+    assert.equal(settledBy([a, b, open], open), null, JSON.stringify(scope));
+    assert.deepEqual(askedOver([a, b, open], open), [a, b]);
+  }
+  // So is an ordinary question that no answer fits in one country.
+  const wide = row('gender', 'Gender', ['Man', 'Woman', 'Transgender man'], '');
+  const left = row('gender', 'Gender', ['Boy', 'Girl', 'Transgender man'], LEAVE_BLANK);
+  assert.equal(settledBy([left, wide], wide), left);
+  assert.equal(settledBy([left, at({ jurisdiction: 'US' }), wide], wide), null);
+
+  // Another disagreement takes the place of the first: only the last is asked.
+  const [b, c] = [at({}), at({}, 'Other', [...BINARY, 'Other'])];
+  const [first, second] = [asks([a, b]), asks([a, c])];
+  assert.notEqual(first.answerId, second.answerId);
+  assert.deepEqual([first, second].map((one) => settledBy([a, c, first, second], one) !== null), [true, false]);
+  assert.deepEqual(askedOver([a, c, first, second], first), []);
+  // Answered, it also settles the ordinary question it was asked for.
+  const plainly = row('gender', need.question, need.choices, '');
+  const given = { ...second, value: 'Man' };
+  assert.deepEqual([settledBy([a, c, second, plainly], plainly), settledBy([a, c, given, plainly], plainly)], [null, given]);
+});
+
 test('only demographic questions are taken, by a fixed list of topics', () => {
   const refused = (topic, question, choices = ['Yes', 'No']) => resolveDemographic([], { ...on(topic, question, choices), required: true }).status === 'refused';
   for (const topic of ['workAuthorization', 'sponsorshipRequired', 'citizenship', 'salary', 'consent', '', 'Gender', 'gender.x', 'gender/asked', 'constructor', 'gender ']) assert.ok(refused(topic, 'Gender', ['Man', 'Woman']), topic);

@@ -871,6 +871,18 @@ test('saved answers that disagree are asked once for each form, and correcting o
   assert.equal(value(run(form(), { change: withAnswers(a, { ...b, value: 'Male' }, asked) }), 'gender'), 'Man');
   const [shown] = groupQuestions({ answers: [a, b, asked], jobs: records().Jobs, applications: [{ ...rowH(records()), ...first.changes }] });
   assert.deepEqual(shown.differs, [{ answerId: a.answerId, question: 'Gender', value: 'Male' }, { answerId: b.answerId, question: 'Gender in your passport', value: 'Female' }]);
+
+  // The person is asked also when only one country's answer disagrees, and only
+  // about the disagreement there is now.
+  const questions = (answers, result) => groupQuestions({ answers, jobs: records().Jobs, applications: [{ ...rowH(records()), ...result.changes }] }).map((q) => q.answerId);
+  const local = { ...b, scope: { ...b.scope, jurisdiction: 'US' } };
+  const here = run(form(), { change: withAnswers(a, local) });
+  assert.deepEqual(questions([a, local, ...here.saved], here), [here.saved[0].answerId]);
+  const other = { ...b, choices: ['Male', 'Female', 'Other'], value: 'Other' };
+  const next = run(form(), { change: (r) => { withAnswers(a, other, asked)(r); rowH(r).answerIds = first.changes.answerIds; } });
+  assert.deepEqual([next.reasons, next.saved.length], [first.reasons, 1]);
+  assert.ok(next.changes.answerIds.includes(asked.answerId));
+  assert.deepEqual(questions([a, other, asked, ...next.saved], next), [next.saved[0].answerId]);
 });
 
 test('a prepared application is refused once any demographic outcome would differ', () => {

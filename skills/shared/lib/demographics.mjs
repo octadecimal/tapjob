@@ -454,6 +454,9 @@ function without(choice, { choices = [], required }) {
   return required ? null : '';
 }
 
+// The ID of the question asked for a form because these answers disagree.
+const askedId = (need, over) => uuidFrom(JSON.stringify([need.field, normal(need.question), setOf(need.choices ?? [], tidy), over.map((a) => [a.answerId, a.value]).sort()]));
+
 // The whole outcome for one field: `need` as for matchDemographic, and
 // `required`. Preparing acts on it, and submitting works it out again.
 //   answered  `value` is what the field gets, '' for nothing. `unfit` when the
@@ -471,8 +474,7 @@ export function resolveDemographic(answers, need) {
   const found = matchDemographic(answers, need);
   let { answer, value } = found;
   if (found.status === 'ambiguous') {
-    const over = found.answers.map((a) => [a.answerId, a.value]).sort();
-    const answerId = uuidFrom(JSON.stringify([need.field, normal(need.question), setOf(need.choices ?? [], tidy), over]));
+    const answerId = askedId(need, found.answers);
     answer = answers.find((a) => a.answerId === answerId);
     const said = answer?.value ?? '';
     if (said === LEAVE_BLANK || said === DECLINE) value = said;
@@ -494,16 +496,36 @@ export function resolveDemographic(answers, need) {
   return text === null ? { status: 'insists', choice, answer } : { status: 'answered', value: text, answer };
 }
 
-// An open demographic question looked at without its form, or null.
-function reopen(answers, { value, scope, question: asks, choices }) {
-  if (value !== '' || !scope.field.startsWith('demographics.')) return null;
-  return matchDemographic(answers, { field: scope.field.replace(DISPUTED, ''), question: asks, choices, jurisdiction: '', employerKey: '', applicationId: scope.applicationId ?? '' });
+// An open demographic question looked at without its form: how it would end in
+// each country, for each employer and application that has answers of its own.
+function reopen(answers, { scope, question: asks, choices }) {
+  const field = scope.field.replace(DISPUTED, '');
+  const disputed = field !== scope.field;
+  const rows = answers.filter((a) => a.scope.field === field && a.value !== '' && (asks.includes(UNNAMED) || !a.question.includes(UNNAMED)));
+  const each = (own, others) => (own ? [own] : [...new Set(['', ...others])]);
+  const countries = each(scope.jurisdiction !== 'any' && scope.jurisdiction, rows.map((a) => a.scope.jurisdiction).filter((one) => one && one !== 'any'));
+  const employers = each(Array.isArray(scope.recipient) && scope.recipient[0], rows.flatMap((a) => (Array.isArray(a.scope.recipient) ? a.scope.recipient : [])));
+  const applications = each(scope.applicationId, rows.map((a) => a.scope.applicationId).filter(Boolean));
+  return countries.flatMap((jurisdiction) => employers.flatMap((employerKey) => applications.flatMap((applicationId) => (disputed ? [false, true] : [false]).map((boxes) => {
+    const need = { field, question: asks, choices, jurisdiction, employerKey, applicationId, boxes };
+    const found = matchDemographic(answers, need);
+    return found.status === 'ambiguous' ? { ...found, answerId: askedId(need, found.answers) } : found;
+  }))));
 }
-// The answer that settles an open question given in other words, or null. It is
+const latest = (rows) => rows.reduce((a, b) => (Date.parse(b.answeredAt ?? 0) > Date.parse(a.answeredAt ?? 0) ? b : a));
+
+// The answer because of which an open question need not be asked, or null. It is
 // worked out each time and never saved, so it cannot go stale.
 export function settledBy(answers, row) {
+  if (row.value !== '' || !row.scope.field.startsWith('demographics.')) return null;
   const found = reopen(answers, row);
-  return found?.status === 'answered' ? found.answer : null;
+  if (row.scope.field.endsWith(DISPUTED)) {
+    // Over once those answers no longer disagree, or others do.
+    const given = answers.filter((a) => a.scope.field === row.scope.field.replace(DISPUTED, '') && a.value !== '');
+    return given.length && !found.some((one) => one.answerId === row.answerId) ? latest(given) : null;
+  }
+  const by = found.map((one) => (one.status === 'answered' ? one.answer : answers.find((a) => a.answerId === one.answerId && a.value !== '')));
+  return by.every(Boolean) ? latest(by) : null;
 }
 // The answers an open question was asked over, because they disagree.
-export const askedOver = (answers, row) => (row.scope.field.endsWith(DISPUTED) ? reopen(answers, row)?.answers ?? [] : []);
+export const askedOver = (answers, row) => (row.scope.field.endsWith(DISPUTED) ? reopen(answers, row).find((one) => one.answerId === row.answerId)?.answers ?? [] : []);

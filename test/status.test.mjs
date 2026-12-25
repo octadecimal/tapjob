@@ -212,3 +212,29 @@ test('a cancelled batch leaves its unattempted jobs skipped, with attempts still
   assert.match(text, /- – Skipped · 5/);
   assert.match(text, /- \? Uncertain · 1/);
 });
+
+test('a question that another answer settles is not counted as open', async () => {
+  const gender = (n, question, choices, value) => ({
+    answerId: ids.make(n), question, choices, value, source: value ? 'person' : '', ownWording: false, answeredAt: value ? NOW : null,
+    scope: { field: 'demographics.gender', jurisdiction: 'any', recipient: 'any', reuse: 'reusable' },
+  });
+  const given = gender(890, 'Gender', ['Male', 'Female'], 'Male');
+  const open = gender(891, 'What is your gender?', ['Man', 'Woman'], '');
+  const unclear = gender(892, 'Gender', ['Man', 'Woman', 'Transgender man'], '');
+  const shown = async (answers, linked) => (await screen((r) => {
+    r.Answers.push(...answers);
+    if (linked) row(r, 'C').answerIds = [linked.answerId];
+  })).text;
+
+  // On a job that waits on it.
+  assert.match(await shown([open], open), /\| Question: What is your gender\? · Employer C \| 1 \|/);
+  const ready = await shown([given, open], open);
+  assert.match(ready, /\| Answered, ready to continue · Employer C \| 1 \|/);
+  assert.doesNotMatch(ready, /What is your gender/);
+  assert.match(await shown([given, open, unclear], unclear), /\| Question: Gender · Employer C \| 1 \|/);
+
+  // On no job.
+  assert.match(await shown([open]), /^- Other unanswered questions · 1$/m);
+  assert.doesNotMatch(await shown([given, open]), /Other unanswered/);
+  assert.match(await shown([given, open, unclear]), /^- Other unanswered questions · 1$/m);
+});
