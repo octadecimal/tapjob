@@ -102,6 +102,36 @@ test('a web form that preparation filled is submitted once, as prepared', () => 
   assert.equal(world.submits, 1);
 }));
 
+test('an equivalent demographic option is reported, accepted on the form, and nothing else is', () => inWorld(async ({ world, prepare, submit, refused }) => {
+  await world.services.sheet.appendRecords('Answers', [{
+    answerId: ids.make(880), question: 'Gender', choices: ['Man', 'Woman'], value: 'Man', source: 'person', ownWording: false, answeredAt: '2026-12-20T00:00:00Z',
+    scope: { field: 'demographics.gender', jurisdiction: 'any', recipient: 'any', reuse: 'reusable' },
+  }]);
+  const field = (key, label, type, more) => ({ key, label, type, required: true, visible: true, submitsForm: false, ...more });
+  const fields = [
+    field('name', 'Full name', 'text', { meaning: 'fullName', value: '' }), field('cv', 'Résumé', 'file', { meaning: 'resume', accept: '.pdf', files: [] }),
+    field('gender', 'What is your gender?', 'select', { meaning: 'demographics.gender', options: ['Female', 'Male', 'Prefer not to say'], value: '' }),
+  ];
+  const form = { url: 'https://jobs.example.test/H', fields, captcha: false, guardTripped: 0, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false };
+  let result;
+  for (let round = 1; round <= 4 && result?.status !== 'prepared'; round += 1) {
+    result = await prepare({ channel: 'web', form, round });
+    fill(world, fields, result.actions);
+  }
+  assert.equal(result.status, 'prepared');
+  assert.equal(fields[2].value, 'Male');
+  assert.ok(result.report.includes('What is your gender?: chose "Male" for your saved answer "Man"'), result.report.join());
+  const manifest = readJson(world, 'manifest.json');
+  const common = { manifest, transport: { name: 'browser', singleAction: true, automaticRetries: false } };
+  await submit('begin', common);
+  await submit('record', common);
+  for (const value of ['Man', 'Female', 'Prefer not to say', '']) {
+    const page = { ...form, fields: fields.map((f) => (f.key === 'gender' ? { ...f, value } : f)) };
+    assert.equal((await refused('dispatch', { ...common, action: 'submit', page })).ok, false, value);
+  }
+  assert.equal((await submit('dispatch', { ...common, action: 'submit', page: form })).act, 'submit');
+}));
+
 test('an email that preparation drafted is sent once, as prepared', () => inWorld(async ({ world, prepare, submit, refused }) => {
   // The check itself belongs to a separate, approved step. This one is invented.
   writeFileSync(join(world.root, '.tapjob', 'mail-check.json'), JSON.stringify({ checkVersion: 1, check: 'tapjob-skills/8b', result: 'passed', checkedAt: '2026-12-22T00:00:00Z', account: ACCOUNT, deviceId: ids.device, path: 'practice-mail' }));

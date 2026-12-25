@@ -99,7 +99,9 @@ applicationId?}`: the meaning of the question, a country code or `"any"`,
 `"any"` or a list of employerKeys, and `"reusable"` or `"application"`. A blank
 `value` means waiting. Store an explicit choice to leave blank or decline as
 `(leave blank)` or `(decline to answer)`. `matchAnswer` requires the same
-meaning, choices, country, recipient and reuse.
+meaning, choices, country, recipient and reuse. `demographics.<topic>` answers
+are saved for `"any"` country and recipient, and `matchDemographic` also accepts
+a fixed list of equivalent options.
 
 Find saves a yes or no to an eligibility question with `field`
 `eligibility/<whole normalized question>` and `source` `person`. The scope is

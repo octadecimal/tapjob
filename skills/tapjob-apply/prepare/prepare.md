@@ -66,7 +66,7 @@ Work in one visible tab that you opened.
 | `portfolioLink`, `linkedinLink`, `githubLink`, `referenceLink` | Links |
 | `workAuthorization`, `sponsorshipRequired`, `citizenship` | One topic each, never combined |
 | `salaryExpectation` | Also set `currency` (ISO 4217), `period` (`year`, `month`, `week`, `day`, `hour`) and `basis` (`base`, `total`) as the form states them; leave out what it does not |
-| `demographics.<topic>` | Such as `demographics.gender` |
+| `demographics.<topic>` | See [Demographic questions](#demographic-questions) |
 | `resume`, `coverLetter` | Uploads and letter text boxes |
 | `question.<short-name>` | An employer's own question |
 | `standardConsent` | An ordinary certification or privacy consent for this application |
@@ -83,8 +83,7 @@ choice or box is cleared.
 
 Answers are matched by these names, the ones `tapjob-setup` writes. A saved pay
 figure has the field `salaryExpectation/<currency>/<period>/<basis>`, such as
-`salaryExpectation/USD/year/base`. The standing `demographics` choice only
-blanks or declines. Portfolio and reference links come from Profile `links`,
+`salaryExpectation/USD/year/base`. Portfolio and reference links come from Profile `links`,
 and go only where a placement names them: the portfolio or reference field,
 "cover letter" or "email". A saved Answers row for the link comes first. An
 email takes every link allowed there. A letter is checked only for the links it
@@ -94,6 +93,40 @@ A pay question with no matching approved answer is bound to this application,
 so its answer and this posting's range never reach another one. Only an answer
 the person approved for reuse, with the same currency, period and basis, fills
 other forms.
+
+### Demographic questions
+
+A saved answer serves every employer in every country, so name the topic by what
+the question asks, never by its options:
+
+| `<topic>` | Only when the question asks for |
+| --- | --- |
+| `gender` | Gender or gender identity |
+| `sex` | Sex |
+| `transgender` | Whether the person is transgender, in either sense |
+| `sexualOrientation`, `pronouns`, `disability` | As named |
+| `race` | Race alone, with no Hispanic or Latino option |
+| `ethnicity` | Whether the person is Hispanic or Latino, or an ethnic group |
+| `raceAndEthnicity` | Both in one question, or Hispanic or Latino beside races |
+| `veteran` | Veteran or protected veteran status |
+
+- Give any other combined question a topic of its own, such as
+  `demographics.sexAndGender`, never that of one part. Name another subject the
+  same way, such as `demographics.religion`.
+- A question about something else that uses the same words is not the topic, such
+  as an accommodation for a disability or the gender of a partner. Use
+  `question.<short-name>`.
+- Never derive one topic from another, or from the résumé, a name or a photo.
+- Pass the full question as `label` and every option as the form words it. The
+  same options in other words are matched against a fixed list in
+  [`demographics.mjs`](../../shared/lib/demographics.mjs). Do not translate an
+  option yourself or add to that list.
+
+Whatever does not clearly mean the same is asked. The standing `demographics`
+choice blanks or declines a topic without an answer of its own, and never
+supplies one. Where a saved answer does not fit, a required question is asked and
+an optional one is left blank. Show the person every `report` line that says
+which option was chosen, before that application is submitted.
 
 ## Facts, drafts and the letter
 

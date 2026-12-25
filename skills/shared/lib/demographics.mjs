@@ -116,8 +116,14 @@ const MENTIONS = {
   race: /\brac(e|ial)\b/, ethnicity: /\bethnic|hispanic|latin[aox]/, veteran: /\bveteran|military|armed forces/, disability: /\bdisab/,
 };
 const PARTS = { raceAndEthnicity: ['race', 'ethnicity'] };
-// Words that make it a question about something else, or about someone else.
-const TURNED = /\b(not|no|never|without|except|unless|other than|cis(gender)?|spouse|partner|parents?|family|child(ren)?|dependents?|relatives?|manager|emergency|birth|born|assigned|registered|legal|legally|passport|previous(ly)?|former(ly)?|past|same|differ(s|ent)?|change[ds]?|accommodat\w*|interview|insurance|all|both|any|many|which of|comfortable|important|discriminat\w*|experience\w*)\b/;
+// A question plainly asks about the person only when every word of it is one of
+// these. Anything more, such as a spouse, birth or a "not", may turn it around.
+const WORDS = new Set((`gender sex sexual orientation identity pronoun pronouns transgender race racial ethnicity ethnic hispanic latino latina latinx
+  veteran veterans protected military disability status group category background origin
+  a an and are as best choose demographic demographics describe describes do for form from identification identify indicate information is
+  my of one option options or please preferred question select self specify state tell that the these following to us voluntary we what which with
+  you your yourself i am how`).split(/\s+/));
+const direct = (words) => words !== '' && words.split(' ').every((word) => WORDS.has(word));
 
 export const plain = (said) => String(said ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
   .replace(/['\u2018\u2019\u02bc`]/g, '').replace(/&/g, ' and ').replace(/[^\p{L}\p{N}]+/gu, ' ')
@@ -149,8 +155,8 @@ function read(topic, asks, choices) {
   const asked = [ASKED[topic] ?? []].flat().find(({ by }) => by.includes(words));
   const spoken = Object.keys(MENTIONS).filter((name) => MENTIONS[name].test(words));
   const own = PARTS[topic] ?? [topic];
-  const direct = asked !== undefined || (!TURNED.test(words) && spoken.every((name) => own.includes(name)));
-  const offers = { words, asked, direct, bare: choices.some(bare), declining: choices.filter(declines), options: new Map(), clear: direct && Object.hasOwn(MEANINGS, topic) };
+  const plainly = asked !== undefined || (direct(words) && spoken.length > 0 && spoken.every((name) => own.includes(name)));
+  const offers = { asked, direct: plainly, bare: choices.some(bare), declining: choices.filter(declines), options: new Map(), clear: plainly && Object.hasOwn(MEANINGS, topic) };
   if (!offers.clear) return offers;
   for (const option of choices) {
     if (declines(option) || placeholder(plain(option))) continue;
