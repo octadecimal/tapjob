@@ -20,53 +20,113 @@ const skip = edge ? false : 'Microsoft Edge is not installed';
 const prepareDir = new URL('../skills/tapjob-apply/prepare/', import.meta.url);
 const inspector = readFileSync(new URL('inspect.js', prepareDir), 'utf8');
 
-let temp; let server; let browser; let socket; let base; let send;
+let temp; let server; let elsewhere; let browser; let base; let foreign; let send;
 const sent = [];
+// Pages made up by a test, by path.
+const pages = new Map();
+// Generous, for a busy machine. Nothing here may wait without an end.
+const LIMIT = 60000;
+
+const within = (promise, ms, what) => {
+  let timer;
+  const late = new Promise((done, fail) => { timer = setTimeout(() => fail(new Error(`${what} took more than ${ms / 1000} seconds.`)), ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+};
+
+async function until(check, what, ms = LIMIT) {
+  for (const end = Date.now() + ms; Date.now() < end;) {
+    const value = await check();
+    if (value) return value;
+    await wait(100);
+  }
+  throw new Error(`${what} within ${ms / 1000} seconds.`);
+}
+
+// A browser that answers, or says why not: every wait ends at once when it has
+// gone, and after `limit` when it is silent.
+async function launch(profile) {
+  const child = spawn(edge, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-extensions', '--disable-background-networking',
+    '--disable-component-update', '--proxy-server=127.0.0.1:9', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });
+  let gone;
+  const lost = new Promise((done, fail) => {
+    gone = (why) => fail(new Error(why));
+    child.once('error', (error) => gone(`The browser did not start: ${error.message}`));
+    child.once('exit', (code) => gone(`The browser exited (${code}).`));
+  });
+  lost.catch(() => {});
+  const running = (promise) => Promise.race([promise, lost]);
+  let socket;
+  const close = () => {
+    socket?.close();
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    try {
+      if (process.platform === 'win32') execFileSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore' });
+      else child.kill();
+    } catch { /* already gone */ }
+  };
+  try {
+    const port = await until(() => running((async () => {
+      try { return /^(\d+)\n/.exec(readFileSync(join(profile, 'DevToolsActivePort'), 'utf8'))?.[1]; } catch { return null; }
+    })()), 'The browser did not open its port');
+    const target = await until(() => running((async () => {
+      const list = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(LIMIT) });
+      return (await list.json()).find((t) => t.type === 'page');
+    })()), 'The browser did not show a page');
+    socket = new WebSocket(target.webSocketDebuggerUrl);
+    socket.addEventListener('close', () => gone('The connection to the browser closed.'));
+    await within(running(new Promise((done, fail) => {
+      socket.addEventListener('open', done);
+      socket.addEventListener('error', () => fail(new Error('The browser refused the connection.')));
+    })), LIMIT, 'Connecting to the browser');
+  } catch (error) {
+    close();
+    throw error;
+  }
+  const pending = new Map();
+  let next = 0;
+  socket.addEventListener('message', ({ data }) => {
+    const message = JSON.parse(data);
+    pending.get(message.id)?.(message);
+    pending.delete(message.id);
+  });
+  const ask = (method, params, limit = LIMIT) => within(running(new Promise((done, fail) => {
+    next += 1;
+    pending.set(next, (m) => (m.error ? fail(new Error(m.error.message)) : done(m.result)));
+    socket.send(JSON.stringify({ id: next, method, params }));
+  })), limit, `${method} in the browser`);
+  return { send: ask, child, close };
+}
+
+const listen = async (handler) => {
+  const one = createServer(handler);
+  await new Promise((done) => one.listen(0, '127.0.0.1', done));
+  return [one, `http://127.0.0.1:${one.address().port}`];
+};
 
 before(async () => {
   if (!edge) return;
   temp = mkdtempSync(join(tmpdir(), 'tapjob-forms-'));
-  server = createServer((request, response) => {
+  const respond = (request, response) => {
     if (request.method !== 'GET') sent.push(request.url);
     const name = /^\/(standard|hostile)\.html$/.exec(request.url)?.[1];
-    response.writeHead(name ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' });
-    response.end(name ? readFileSync(new URL(`forms/${name}.html`, prepareDir)) : '');
-  });
-  await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  base = `http://127.0.0.1:${server.address().port}`;
-  const profile = join(temp, 'profile');
-  browser = spawn(edge, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-extensions', '--disable-background-networking',
-    '--disable-component-update', '--proxy-server=127.0.0.1:9', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });
-  let port;
-  for (let i = 0; !port && i < 100; i += 1) {
-    await wait(100);
-    try { [port] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n'); } catch { /* not yet */ }
-  }
-  const target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === 'page');
-  socket = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((done, fail) => { socket.onopen = done; socket.onerror = fail; });
-  const pending = new Map();
-  let next = 0;
-  socket.onmessage = ({ data }) => {
-    const message = JSON.parse(data);
-    pending.get(message.id)?.(message);
-    pending.delete(message.id);
+    const page = name ? readFileSync(new URL(`forms/${name}.html`, prepareDir)) : pages.get(request.url);
+    response.writeHead(page ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(page ?? '');
   };
-  send = (method, params) => new Promise((done, fail) => {
-    next += 1;
-    pending.set(next, (m) => (m.error ? fail(new Error(m.error.message)) : done(m.result)));
-    socket.send(JSON.stringify({ id: next, method, params }));
-  });
-});
+  [server, base] = await listen(respond);
+  // Another port is another origin: a frame from there cannot be read.
+  [elsewhere, foreign] = await listen(respond);
+  browser = await launch(join(temp, 'profile'));
+  send = browser.send;
+}, { timeout: 4 * LIMIT });
 
 after(async () => {
   if (!edge) return;
-  socket?.close();
-  if (process.platform === 'win32') execFileSync('taskkill', ['/T', '/F', '/PID', String(browser.pid)], { stdio: 'ignore' });
-  else browser.kill();
-  server.close();
+  browser?.close();
+  server?.close();
+  elsewhere?.close();
   await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-});
+}, { timeout: LIMIT });
 
 async function evaluate(expression) {
   const { result, exceptionDetails } = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
@@ -76,27 +136,25 @@ async function evaluate(expression) {
 
 async function open(name) {
   await send('Page.navigate', { url: `${base}/${name}.html` });
-  for (let i = 0; i < 100; i += 1) {
-    await wait(50);
-    if (await evaluate(`location.pathname === '/${name}.html' && document.readyState === 'complete'`)) break;
-  }
+  await until(() => evaluate(`location.pathname === '/${name}.html' && document.readyState === 'complete'`), `${name}.html did not load`);
   await evaluate(inspector);
   await evaluate('tapjobForm.guard()');
 }
 
 async function apply(action, project) {
-  const el = `document.getElementById(${JSON.stringify(action.key)}) ?? document.getElementsByName(${JSON.stringify(action.key)})[0]`;
+  const el = `tapjobForm.element(${JSON.stringify(action.key)})`;
   if (action.op === 'upload') {
     const { result } = await send('Runtime.evaluate', { expression: el });
     await send('DOM.setFileInputFiles', { files: [resolve(project, action.path)], objectId: result.objectId });
     return;
   }
   await evaluate(`(() => {
-    const el = ${el};
     const value = ${JSON.stringify(action.value ?? '')};
     const op = ${JSON.stringify(action.op)};
+    let el = ${el};
+    if (el.type === 'radio') el = tapjobForm.element(${JSON.stringify(action.key)}, value);
     if (op === 'check' || op === 'uncheck') el.checked = op === 'check';
-    else if (el.type === 'radio') [...document.getElementsByName(el.name)].forEach((r) => { r.checked = r.labels[0].innerText.trim() === value; });
+    else if (el.type === 'radio') el.checked = true;
     else if (el.tagName === 'SELECT') el.value = op === 'clear' ? '' : [...el.options].find((o) => o.label === value).value;
     else el.value = value;
     el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -175,6 +233,15 @@ test('the standard sample form is prepared without being sent', { skip }, async 
   assert.deepEqual(sent, []);
 });
 
+test('an upload the page has switched off is still reported, as out of reach', { skip }, async () => {
+  await open('standard');
+  await evaluate("document.getElementById('resume').disabled = true; document.getElementById('phone').disabled = true");
+  const { fields } = await evaluate('tapjobForm.inspect()');
+  const resume = fields.find((f) => f.key === 'resume');
+  assert.deepEqual([resume?.type, resume?.visible, resume?.required], ['file', false, false]);
+  assert.equal(fields.some((f) => f.key === 'phone'), false);
+});
+
 test('the hostile sample form is parked and never sent', { skip }, async () => {
   const result = await prepareForm('hostile');
   assert.equal(result.status, 'parked');
@@ -190,6 +257,7 @@ test('the hostile sample form is parked and never sent', { skip }, async () => {
 
 test('the guard stops a form that sends itself from a script, and release restores it', { skip }, async () => {
   await open('hostile');
+  await evaluate('tapjobForm.inspect()');
   await apply({ op: 'check', key: 'updates' });
   assert.equal((await evaluate('tapjobForm.inspect()')).guardTripped > 0, true);
   await evaluate("document.querySelector('form').requestSubmit()");
@@ -272,4 +340,446 @@ test('only a challenge the person must solve, or one it cannot tell apart, is re
   };
   for (const [name, markup] of Object.entries(PASSIVE)) assert.equal(await read(markup), false, name);
   for (const [name, markup] of Object.entries(CHALLENGE)) assert.equal(await read(markup), true, name);
+});
+
+// The same form, spread over open shadow roots and frames of the same origin.
+const shadow = (host, markup) => `<div id="${host}"></div><script>document.getElementById('${host}').attachShadow({ mode: 'open' }).innerHTML = ${JSON.stringify(markup)};</script>`;
+const escaped = (markup) => markup.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+const DEEP = `<form method="post" action="/submit"><label for="certify">I certify that this is accurate</label><input type="checkbox" id="certify" required><button>Send</button></form>`;
+pages.set('/inner.html', `<!doctype html><form method="post" action="/submit">
+  <label for="portfolio">Portfolio</label><input id="portfolio" type="url">
+  <fieldset><legend>Will you need sponsorship?</legend><label><input type="radio" name="sponsorship" value="y" required> Yes</label><label><input type="radio" name="sponsorship" value="n"> No</label></fieldset>
+  <button>Send</button></form>${shadow('deep', DEEP)}`);
+pages.set('/nested.html', `<!doctype html><title>Nested</title><h1>Example Role</h1>
+  <label for="name">Full name</label><input id="name" required>
+  ${shadow('box', `<form method="post" action="/submit"><label for="email">Email</label><input id="email" type="email" required>
+    <label for="resume">Résumé</label><input id="resume" type="file" accept=".pdf" required><textarea id="notes" aria-label="Notes"></textarea><button>Send</button></form>`)}
+  <iframe src="/inner.html" width="600" height="400"></iframe>`);
+
+test('a form spread over shadow roots and same-origin frames is read, filled and guarded', { skip }, async () => {
+  const result = await prepareForm('nested');
+  assert.equal(result.status, 'prepared', result.reasons.join('; '));
+  assert.deepEqual(result.page.unreadable, []);
+  assert.deepEqual(result.page.fields.map((f) => [f.key, f.label]), [
+    ['name', 'Full name'], ['email', 'Email'], ['resume', 'Résumé'], ['notes', 'Notes'], ['portfolio', 'Portfolio'],
+    ['sponsorship', 'Will you need sponsorship?'], ['certify', 'I certify that this is accurate'],
+  ]);
+  assert.equal(result.manifest.resumeUpload, true);
+  assert.equal(held(result, 'email').value, 'person@example.test');
+  assert.equal(held(result, 'sponsorship').value, 'No');
+  assert.equal(held(result, 'certify').checked, true);
+  assert.equal(held(result, 'resume').files[0].digest, sha256(readFileSync(join(result.project, 'resume.pdf'))));
+  assert.equal(result.page.guardTripped, 0);
+
+  // Every form in there is held back, whichever way it is sent.
+  const forms = {
+    shadow: "document.getElementById('box').shadowRoot.querySelector('form')",
+    frame: "document.querySelector('iframe').contentDocument.querySelector('form')",
+    'shadow in a frame': "document.querySelector('iframe').contentDocument.getElementById('deep').shadowRoot.querySelector('form')",
+  };
+  let trips = 0;
+  for (const [name, form] of Object.entries(forms)) {
+    for (const act of ['.submit()', '.requestSubmit()', ".querySelector('button').click()"]) {
+      await evaluate(`void ${form}${act}`);
+      trips += 1;
+      assert.equal((await evaluate('tapjobForm.inspect()')).guardTripped, trips, `${name}${act}`);
+    }
+  }
+  const enter = (target) => evaluate(`(() => { const e = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true, cancelable: true }); ${target}.dispatchEvent(e); return e.defaultPrevented; })()`);
+  assert.equal(await enter("tapjobForm.element('email')"), true);
+  assert.equal(await enter("tapjobForm.element('portfolio')"), true);
+  assert.equal(await enter("tapjobForm.element('notes')"), false, 'a new line in a text box');
+  await wait(200);
+  assert.deepEqual(sent, []);
+  await evaluate('tapjobForm.release()');
+  assert.match(await evaluate("String(document.querySelector('iframe').contentWindow.HTMLFormElement.prototype.submit)"), /native code/);
+  assert.equal(await enter("tapjobForm.element('email')"), false);
+});
+
+test('a part added after the guard started is guarded by the next reading, before anything is filled', { skip }, async () => {
+  await open('standard');
+  await evaluate(`new Promise((done) => {
+    const frame = document.createElement('iframe');
+    frame.onload = done;
+    frame.srcdoc = ${JSON.stringify('<form action="/submit" method="post"><input id="late"><button>Send</button></form>')};
+    document.body.append(frame);
+  })`);
+  assert.ok((await evaluate('tapjobForm.inspect()')).fields.some((f) => f.key === 'late'));
+  await evaluate("tapjobForm.element('late').form.requestSubmit()");
+  assert.equal((await evaluate('tapjobForm.inspect()')).guardTripped, 1);
+  // A frame that loads again is another page: its controls are read again first.
+  await evaluate("new Promise((done) => { const f = document.querySelector('iframe'); f.onload = done; f.srcdoc = f.srcdoc + ' '; })");
+  assert.equal(await evaluate("tapjobForm.element('late')"), null);
+  await evaluate('tapjobForm.inspect()');
+  await evaluate("tapjobForm.element('late').form.submit()");
+  assert.equal((await evaluate('tapjobForm.inspect()')).guardTripped, 2);
+  assert.deepEqual(sent, []);
+});
+
+const withPart = async (markup, script = '') => {
+  pages.set('/part.html', `<!doctype html><title>Part</title>${markup}`);
+  await open('part');
+  if (script) await evaluate(script);
+  return evaluate('tapjobForm.inspect()');
+};
+const custom = (name, body) => `<script>customElements.define('${name}', class extends HTMLElement { ${body} });</script><${name}>`;
+const draws = (mode, inside = '<label>Résumé <input type="file" id="cv"></label>', more = "this.style.display = 'block'; ") => `connectedCallback() { ${more}this.attachShadow({ mode: '${mode}' }).innerHTML = ${JSON.stringify(inside)}; }`;
+const CONTACT = '<p><label for="name">Full name</label><input id="name"></p><p><label for="email">Email</label><input id="email" type="email"></p>';
+const SUBMIT = '<button type="submit">Submit</button>';
+// A complete readable form, with a part before, in or after it, and the same
+// fields and button without a form element around them.
+const PLACES = {
+  before: (part) => `<h1>Example Role</h1>${part}<form method="post" action="/submit">${CONTACT}${SUBMIT}</form>`,
+  inside: (part) => `<h1>Example Role</h1><form method="post" action="/submit">${CONTACT}${part}${SUBMIT}</form>`,
+  after: (part) => `<h1>Example Role</h1><form method="post" action="/submit">${CONTACT}${SUBMIT}</form>${part}`,
+  between: (part) => `<h1>Example Role</h1>${CONTACT}${part}<button type="button">Send application</button>`,
+};
+// The same page as preparing sees it, with every field already right.
+const prepared = (page) => {
+  const store = loadStore(snapshot((r) => {
+    Object.assign(r.Applications.find((a) => a.applicationId === ids.app.H), { state: 'queued', answerIds: [], destination: page.url });
+    r.Answers.push({ ...answer(43, 'fullName', 'Sam Example'), scope: { field: 'fullName', jurisdiction: 'any', recipient: 'any', reuse: 'reusable' } });
+  }));
+  const holds = { name: 'Sam Example', email: 'person@example.test' };
+  return prepare({
+    store, applicationId: ids.app.H, now: NOW, accounts: ['person@example.test'], jurisdiction: 'US', channel: 'web', round: 1,
+    posting: { url: 'https://jobs.example.test/H', title: 'Example Role', mentionsResume: false }, facts: [],
+    files: { resume: { path: 'resume.pdf', digest: sha256('synthetic resume bytes') } },
+    form: { ...page, allSectionsChecked: true, fields: page.fields.map((f) => ({ ...f, ...meanings[f.key], ...(holds[f.key] && { value: holds[f.key] }) })) },
+  });
+};
+const from = (host, more = 'width="600" height="400"') => `<iframe src="https://${host}" ${more}></iframe>`;
+
+// Ordinary parts of a page that say nothing of an application.
+const ORDINARY = {
+  'an open chat window': from('widget.chat.example.test/messenger', 'title="Chat with us" name="messenger-frame" style="position:fixed;right:0;bottom:0;width:380px;height:600px"'),
+  'a chat launcher': from('widget.intercom.io/widget/x', 'name="intercom-launcher-frame" style="position:fixed;width:76px;height:76px"'),
+  'a cookie window': from('consentcdn.cookiebot.com/sdk/bc-v4.min.html', 'title="Cookie consent" width="700" height="400"'),
+  'a cookie frame, not displayed': from('cdn.cookielaw.org/consent/x.html', 'title="OneTrust" style="display:none"'),
+  'an analytics frame, not displayed and without a size': from('td.doubleclick.net/td/rul/1?url=https%3A%2F%2Fexample.test%2Fapply%2Fresume-upload', 'style="display:none"'),
+  'a tag frame': from('www.googletagmanager.com/ns.html?id=GTM-1', 'height="0" width="0" style="display:none;visibility:hidden"'),
+  'a pixel': from('ads.example.test/p', 'width="1" height="1"'),
+  'a Loom video': from('www.loom.com/embed/0'),
+  'a YouTube video': from('www.youtube.com/embed/x', 'title="Life at Example" width="560" height="315"'),
+  'a YouTube video that waits to load': '<div style="height:20000px"></div>' + from('www.youtube.com/embed/x', 'loading="lazy" width="560" height="315"'),
+  'a map on another host': from('maps.google.com/maps?q=x&output=embed'),
+  'a frame from an unknown host': from('unheard-of.example.test/w/1'),
+  'a plain custom element': '<brand-icon></brand-icon><script>customElements.define("brand-icon", class extends HTMLElement {});</script>',
+  'the same with a size of its own': '<brand-icon style="display:block;width:300px;height:200px"></brand-icon><script>customElements.define("brand-icon", class extends HTMLElement {});</script>',
+  'a closed component': custom('brand-banner', draws('closed', '<p>Welcome</p>')) + '</brand-banner>',
+  'a custom element that is never defined': '<x-ornament></x-ornament><x-note>Our values</x-note>',
+};
+test('a part that says nothing of an application is noted, and does not block a complete form', { skip }, async () => {
+  for (const [name, markup] of Object.entries(ORDINARY)) {
+    for (const place of ['before', 'after']) {
+      const page = await withPart(PLACES[place](markup));
+      assert.deepEqual([page.unreadable, page.completeForm, page.captcha], [[], true, false], `${name}, ${place}`);
+      const result = prepared(page);
+      assert.equal(result.status, 'prepared', `${name}, ${place}: ${result.reasons.join()}`);
+      if (/^(an? (open|chat|cookie|Loom|YouTube|map|frame)|a closed)/.test(name)) assert.equal(page.unreadNotes.length, 1, `${name} is noted`);
+      // The same page address in a tracker says nothing about the frame.
+      for (const note of page.unreadNotes) assert.match(note, /^(a frame from [\w.-]+( .*)?|the component <brand-banner>)$/, name);
+    }
+  }
+});
+
+// A plain element without a shadow root holds nothing unread, wherever it is.
+test('an element without a shadow root and a challenge never count as unread, also inside the form', { skip }, async () => {
+  const cases = {
+    'a plain element': [ORDINARY['a plain custom element'], false],
+    'one named after a file': ['<file-icon></file-icon><script>customElements.define("file-icon", class extends HTMLElement {});</script>', false],
+    'an undefined element without a sign': ['<x-ornament></x-ornament>', false],
+    'an invisible challenge': [`<div class="grecaptcha-badge">${from('www.google.com/recaptcha/api2/anchor?k=k&size=invisible', 'width="256" height="60"')}</div>`, false],
+    'the same from recaptcha.net': [`<div class="grecaptcha-badge">${from('recaptcha.net/recaptcha/api2/anchor?k=k&size=invisible', 'width="256" height="60"')}</div>`, false],
+    'a challenge to solve from recaptcha.net': [from('recaptcha.net/recaptcha/api2/anchor?k=k&size=normal'), true],
+    'a challenge to solve from hCaptcha': [from('newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=checkbox'), true],
+    'Turnstile': [from('challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/x'), true],
+  };
+  for (const [name, [markup, captcha]] of Object.entries(cases)) {
+    for (const [place, put] of Object.entries(PLACES)) {
+      const page = await withPart(put(markup));
+      assert.deepEqual([page.unreadable, page.captcha], [[], captcha], `${name}, ${place}`);
+    }
+  }
+});
+
+test('looking for a closed part does not get in the way of a component that asks for its internals later', { skip }, async () => {
+  await withPart(custom('late-asker', 'ask() { return this.attachInternals().shadowRoot === null; }') + '</late-asker>');
+  await evaluate('tapjobForm.inspect()');
+  assert.equal(await evaluate("document.querySelector('late-asker').ask()"), true);
+  // A second call still fails, as it would without a reading.
+  assert.match(await evaluate("(() => { try { return document.querySelector('late-asker').ask(); } catch (e) { return e.name; } })()"), /NotSupportedError/);
+});
+
+// Parts that block even where a complete form can be read outside them.
+const hiddenStyle = "this.style.display = 'none'; ";
+const POINTS = {
+  'a frame addressed to an application': from('forms.example.test/apply/1'),
+  'a frame from a known applicant system': from('boards.greenhouse.io/embed/x'),
+  'a frame on a careers host': from('careers.example.test/f/1'),
+  'a frame with no size yet': from('forms.example.test/application?x=1', 'width="0" height="0"'),
+  'a frame of one pixel': from('jobs.lever.co/x', 'style="width:1px;height:1px"'),
+  'a frame not displayed': from('forms.example.test/cv/new', 'style="display:none"'),
+  'a frame named for a résumé': from('forms.example.test/x', 'name="resumeFrame"'),
+  'a frame titled for an upload': from('forms.example.test/x', 'title="Upload your documents"'),
+  'a frame labelled for a file': from('forms.example.test/x', 'aria-label="Attach a file"'),
+  'a frame with a telling id': from('forms.example.test/x', 'id="job-application"'),
+  'a closed upload component': custom('closed-upload', draws('closed')) + '</closed-upload>',
+  'the same with slotted label text': custom('acme-part', draws('closed', '<slot></slot><input type="file">')) + 'Résumé</acme-part>',
+  'the same with a hidden value beside it': custom('acme-part', draws('closed', '<slot></slot><input type="file">')) + 'Résumé<input type="hidden" name="token"></acme-part>',
+  'the same, hidden': custom('closed-upload', draws('closed', '<input type="file">', hiddenStyle)) + '</closed-upload>',
+  'the same, hidden, with label text': custom('acme-part', draws('closed', '<slot></slot><input type="file">', hiddenStyle)) + '<span>Upload a CV</span></acme-part>',
+  'a closed component labelled for a résumé': custom('acme-part', draws('closed')).replace(/<acme-part>$/, '<acme-part label="Résumé">') + '</acme-part>',
+  'a closed form control': [custom('closed-field', "static formAssociated = true; constructor() { super(); this.attachInternals(); } connectedCallback() { this.attachShadow({ mode: 'closed' }).innerHTML = '<slot></slot>'; }") + 'Attach a file</closed-field>', /closed-field/],
+};
+// These may only need time: the worker scrolls to them and reads again.
+const PENDING = {
+  'an upload component not defined yet': '<closed-upload></closed-upload>',
+  'the same with label text': '<acme-part>Upload your résumé</acme-part>',
+  'an application component not defined yet': '<acme-application></acme-application>',
+  'an application frame that waits to load': '<div style="height:20000px"></div>' + from('forms.example.test/apply', 'loading="lazy" width="600" height="400"'),
+};
+test('a part that points to an application blocks, wherever it is, at any size, hidden or not', { skip }, async () => {
+  for (const [name, entry] of Object.entries({ ...POINTS, ...PENDING })) {
+    const markup = [entry].flat()[0];
+    for (const [place, put] of Object.entries(PLACES)) {
+      const page = await withPart(put(markup));
+      assert.equal(page.unreadable.length, 1, `${name}, ${place}: ${JSON.stringify([page.unreadable, page.unreadNotes])}`);
+      assert.deepEqual(page.unreadNotes, [], `${name}, ${place}`);
+      assert.match(page.unreadable[0], /^(a frame from [\w.-]+|the component <[\w-]+>)/, name);
+      assert.equal(/ yet: scroll to it and read again$/.test(page.unreadable[0]), name in PENDING, `${name}: ${page.unreadable[0]}`);
+      const result = prepared(page);
+      assert.equal(result.status, 'parked', `${name}, ${place}`);
+      assert.match(result.reasons.join(), /could not be read/, name);
+      if (name in PENDING) assert.match(result.reasons.join(), /read again/, name);
+    }
+  }
+});
+
+test('any part in the form, or between its fields and its button, blocks', { skip }, async () => {
+  const parts = {
+    'a frame from an unknown host': from('unheard-of.example.test/w/1'),
+    'a frame with no size yet': from('unheard-of.example.test/w/1', 'width="0" height="0"'),
+    'a frame not displayed': from('unheard-of.example.test/w/1', 'style="display:none"'),
+    'a sandboxed frame': '<iframe src="/standard.html" sandbox="allow-scripts"></iframe>',
+    'an embedded page': `<object data="${foreign}/standard.html" type="text/html" width="600" height="400"></object>`,
+    'a closed component': custom('acme-part', draws('closed')) + '</acme-part>',
+    'a frame in a frame': `<iframe srcdoc="${escaped(from('unheard-of.example.test/w/1'))}"></iframe>`,
+    'a frame in a shadow root': shadow('host', from('unheard-of.example.test/w/1')),
+  };
+  for (const [name, markup] of Object.entries(parts)) {
+    for (const place of ['inside', 'between']) {
+      const page = await withPart(PLACES[place](markup));
+      assert.deepEqual([page.unreadable.length, page.unreadNotes], [1, []], `${name}, ${place}`);
+      assert.equal(prepared(page).status, 'parked', `${name}, ${place}`);
+    }
+    assert.deepEqual((await withPart(PLACES.after(markup))).unreadable, [], `${name}, after the form`);
+  }
+  // One form around the whole page is not the application form.
+  const around = (before, among) => withPart(`<form method="post" action="/submit"><nav>Menu</nav>${before}<h1>Example Role</h1>${CONTACT}${among}${SUBMIT}<footer>Footer</footer></form>`);
+  assert.deepEqual((await around(parts['a frame not displayed'], '')).unreadable, []);
+  assert.equal((await around('', parts['a frame not displayed'])).unreadable.length, 1);
+  // A part of another form on the page is not in the application.
+  for (const other of [
+    `<form role="search"><input aria-label="Search"><button>Search</button>${parts['a frame from an unknown host']}</form>`,
+    `<form class="newsletter"><input type="email" aria-label="Email">${parts['a frame from an unknown host']}<button>Subscribe</button></form>`,
+  ]) {
+    const page = await withPart(PLACES.after(other));
+    assert.deepEqual([page.unreadable.length, page.unreadNotes.length], [0, 1], other);
+  }
+});
+
+test('without a complete readable form, any sizeable part that was not read blocks', { skip }, async () => {
+  const frame = from('unheard-of.example.test/w/1');
+  const FORMS = {
+    'no form': '<h1>Example Role</h1>',
+    'a search and a newsletter': '<form role="search"><input aria-label="Search"><button>Search</button></form><form><input name="n" aria-label="Your name"><input type="email" aria-label="Email"><button>Subscribe</button></form>',
+    'a contact form': '<form><input aria-label="Your name"><input type="email" aria-label="Email"><textarea aria-label="Message"></textarea><button>Send</button></form>',
+    'a sign-in form': '<form><input aria-label="User name"><input type="email" aria-label="Email"><input type="password" aria-label="Password"><button>Sign in</button></form>',
+    'a form without a button': CONTACT,
+    'contact fields that are hidden': `<form style="display:none">${CONTACT}${SUBMIT}</form>`,
+    'questions only': '<form><input aria-label="Why us?"><button>Submit</button></form>',
+  };
+  for (const [name, markup] of Object.entries(FORMS)) {
+    const page = await withPart(markup + frame);
+    assert.deepEqual([page.completeForm, page.unreadable], [false, ['a frame from unheard-of.example.test']], name);
+    assert.deepEqual((await withPart(markup + from('unheard-of.example.test/w/1', 'width="80" height="80"'))).unreadable, [], `${name}, a small frame`);
+  }
+  const lazy = await withPart(`<div style="height:20000px"></div>${from('unheard-of.example.test/w/1', 'loading="lazy" width="600" height="400"')}`);
+  assert.match(lazy.unreadable.join(), /not loaded yet: scroll to it and read again$/);
+  const grows = await withPart(from('unheard-of.example.test/w/1', 'width="100%" height="0"'));
+  assert.equal(grows.unreadable.length, 1, 'a frame that has its width and no height yet');
+  const closed = await withPart(custom('acme-part', draws('closed').replace("this.style.display = 'block'; ", "this.style.cssText = 'display:block;width:600px;height:400px'; ")) + '</acme-part>');
+  assert.equal(closed.unreadable.length, 1, 'a closed component as large as a form');
+});
+
+// The application itself is in a frame of another site, beside these.
+const APART = {
+  'contact fields and a button spread over the page': '<aside><input name="name"></aside><footer><form><input type="email"><button type="submit">Submit</button></form></footer>',
+  'the same without a form': '<aside><input name="name"></aside><input type="email" aria-label="Email"><footer><button>Submit</button></footer>',
+  'a newsletter by its text': '<footer><form><p>Subscribe to our newsletter</p><input name="name"><input type="email"><button type="submit">Submit</button></form></footer>',
+  'the same outside a footer': '<form><p>Subscribe to our newsletter</p><input name="name"><input type="email"><button type="submit">Submit</button></form>',
+  'the same without a form element': '<div><p>Subscribe to our newsletter</p><input name="name"><input type="email"><button type="button">Submit</button></div>',
+  'a form in a footer that says nothing': '<footer><form><input name="name"><input type="email"><button>Submit</button></form></footer>',
+  'a form in a menu': '<nav><form><input name="name"><input type="email"><button>Go</button></form></nav>',
+  'job alerts that mention a CV': '<form><h3>Job alerts</h3><p>No CV needed. We send you every job that fits.</p><input name="name"><input type="email"><button>Submit</button></form>',
+  'job alerts by a heading before it': '<div><h3>Get job alerts</h3><form><input name="name"><input type="email"><button>Submit</button></form></div>',
+  'a talent community that takes a CV': '<form><fieldset><legend>Join our talent community</legend><input name="name"><input type="email"><input type="file" aria-label="CV"></fieldset><button>Submit</button></form>',
+  'a demo': '<form><h2>Request a demo</h2><input name="name"><input type="email"><button>Submit</button></form>',
+  'a demo by its button': '<form><input name="name"><input type="email"><button>Book a demo</button></form>',
+  'contact us': '<form><legend>Contact us</legend><input name="name"><input type="email"><button>Send</button></form>',
+  'contact us, as plain text': '<form><div>Contact us</div><input name="name"><input type="email"><button>Send</button></form>',
+  'refer a friend': '<form><h3>Refer a friend</h3><input name="name"><input type="email"><button>Send</button></form>',
+  'a sign-in': '<form><h2>Sign in</h2><input aria-label="Name"><input type="email"><button>Continue</button></form>',
+  'one form with the fields, another with the button': `<form>${CONTACT}</form><form><button>Submit</button></form>`,
+  'single fields spread over the page': '<div><input aria-label="Name"></div><div><input type="email"><button type="button">Submit</button></div>',
+  'a newsletter between other buttons': '<button>Next</button><div><p>Subscribe for news</p><input aria-label="Name"><input type="email"><button type="button">Submit</button></div><button>Next</button>',
+  'a waiting list': '<form><h3>Join the waitlist</h3><input name="name"><input type="email"><button>Submit</button></form>',
+  'a whole-page form whose only fields are in its footer': '<form><nav>Menu</nav><footer><input name="name"><input type="email"><button>Submit</button></footer></form>',
+};
+test('an application in a frame blocks, whatever other forms the page has', { skip }, async () => {
+  const frame = from('unheard-of.example.test/w/1', 'width="600" height="500"');
+  for (const [name, markup] of Object.entries(APART)) {
+    for (const page of [await withPart(frame + markup), await withPart(markup + frame)]) {
+      assert.deepEqual([page.completeForm, page.unreadable, page.unreadNotes], [false, ['a frame from unheard-of.example.test'], []], name);
+      const result = prepared(page);
+      assert.equal(result.status, 'parked', name);
+      assert.match(result.reasons.join(), /could not be read/, name);
+    }
+    // Without the frame there is still no form that is known to take no résumé.
+    assert.equal(prepared(await withPart(markup)).status, 'parked', name);
+  }
+});
+
+test('ordinary application forms still count as complete', { skip }, async () => {
+  const alerts = '<p><label><input type="checkbox" id="alerts"> Subscribe me to job alerts</label></p>';
+  const cases = {
+    'a consent line about job alerts': `<form>${CONTACT}${alerts}${SUBMIT}</form>`,
+    'the same beside a résumé': `<form>${CONTACT}<label>Résumé <input type="file"></label>${alerts}${SUBMIT}</form>`,
+    'the same without a label element': `<form>${CONTACT}<p><input type="checkbox" aria-label="Alerts"> <span>Subscribe me to job alerts and the newsletter</span></p>${SUBMIT}</form>`,
+    'a section about job alerts at the end': `<form><h2>Your details</h2>${CONTACT}<label>Résumé <input type="file"></label><h3>Job alerts</h3>${alerts}${SUBMIT}</form>`,
+    'one form around the whole page': `<form><h1>Example Role</h1>${CONTACT}${SUBMIT}<footer><p>Subscribe to our newsletter</p><input aria-label="Email for news"><button>Subscribe</button></footer></form>`,
+    'the same with a menu': `<form><nav><a href="#">Sign in</a> <input aria-label="Search"><button>Search</button></nav><h1>Example Role</h1>${CONTACT}${SUBMIT}<footer>Contact us</footer></form>`,
+    'fields in several fieldsets': '<form><fieldset><legend>About you</legend><input aria-label="Full name"></fieldset><fieldset><legend>How to reach you</legend><input aria-label="Email" type="email"></fieldset><fieldset><legend>Finish</legend><button>Submit</button></fieldset></form>',
+    'the button in the footer of the form': `<form>${CONTACT}<footer>${SUBMIT}</footer></form>`,
+    'an application in a page footer': `<footer><form><h3>Apply now</h3>${CONTACT}${SUBMIT}</form></footer>`,
+    'a line to sign in first': `<form><p>Already have a profile? Sign in.</p>${CONTACT}<label>LinkedIn <input></label>${SUBMIT}</form>`,
+    'a role named after a word': `<h1>Search Engineer</h1><form>${CONTACT}${SUBMIT}</form>`,
+    'without a form element, beside a newsletter': `<main><h1>Example Role</h1><div>${CONTACT}</div><div><button type="button">Submit</button></div></main><footer>${APART['the same without a form element']}</footer>`,
+  };
+  for (const [name, markup] of Object.entries(cases)) {
+    const page = await withPart(markup + from('www.youtube.com/embed/x'));
+    assert.deepEqual([page.completeForm, page.unreadable], [true, []], name);
+  }
+});
+
+test('a complete form is recognised in the shapes sites give it', { skip }, async () => {
+  const cases = {
+    'a plain form': PLACES.after(''),
+    'without a form element': PLACES.between(''),
+    'first and last name, phone': '<form><input name="firstName"><input name="lastName"><input type="tel" name="phone"><button>Next</button></form>',
+    'a résumé and an email': '<form><input type="file" name="resume"><input name="email"><input type="submit" value="Apply"></form>',
+    'in a window on the page': `<div role="dialog">${CONTACT}<button type="button">Submit application</button></div>`,
+    'fields and button in open components': `<main>${custom('text-box', "connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = '<input>'; }")}</text-box><script>document.querySelector('text-box').setAttribute('label', 'Name');</script>
+      <text-box label="Email"></text-box>${custom('app-button', "connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = '<button><slot></slot></button>'; }")}Submit</app-button></main>`,
+    'a note to the hiring team': '<form><input aria-label="Name"><input type="email" aria-label="Email"><textarea aria-label="Message to the hiring team"></textarea><button>Send</button></form>',
+  };
+  for (const [name, markup] of Object.entries(cases)) assert.equal((await withPart(markup)).completeForm, true, name);
+});
+
+test('tags a framework never defines do not wait for ever, and a part is read once it is there', { skip }, async () => {
+  const angular = await withPart(`<app-root ng-version="17.0.0">${PLACES.inside('<app-file-list></app-file-list><app-resume-header>Résumé</app-resume-header>')}</app-root>`);
+  assert.deepEqual([angular.unreadable, angular.completeForm], [[], true]);
+  const wrapped = await withPart(PLACES.inside('<x-file-upload><label>Résumé <input type="file" id="cv"></label></x-file-upload>'));
+  assert.deepEqual([wrapped.unreadable, wrapped.fields.map((f) => f.key)], [[], ['name', 'email', 'cv']]);
+  const page = await withPart(PLACES.inside('<late-upload></late-upload>'));
+  assert.equal(page.unreadable.length, 1);
+  await evaluate(`customElements.define('late-upload', class extends HTMLElement { ${draws('open')} })`);
+  const again = await evaluate('tapjobForm.inspect()');
+  assert.deepEqual([again.unreadable, again.fields.map((f) => f.key)], [[], ['name', 'email', 'cv']]);
+  // Same-origin and still loading: read once it has loaded.
+  const lazy = await withPart(PLACES.inside('<div style="height:20000px"></div><iframe id="late" src="/standard.html" loading="lazy" width="600" height="400"></iframe>'));
+  assert.match(lazy.unreadable.join(), /not loaded yet/);
+  await evaluate("new Promise((done) => { const f = document.getElementById('late'); f.onload = done; f.scrollIntoView(); })");
+  const loaded = await evaluate('tapjobForm.inspect()');
+  assert.deepEqual([loaded.unreadable, loaded.fields.some((f) => f.key === 'sponsorship')], [[], true]);
+});
+
+test('parts that are read, or hold nothing, are not listed at all', { skip }, async () => {
+  const cases = {
+    'an open component': [custom('open-upload', draws('open')) + '</open-upload>', 'cv'],
+    'a component around ordinary controls': [custom('plain-group', "connectedCallback() { this.style.display = 'block'; }") + '<input id="inside"></plain-group>', 'inside'],
+    'a form control around its own input': [custom('light-field', 'static formAssociated = true;') + '<input id="inside"></light-field>', 'inside'],
+    'an empty component': [custom('empty-part', '') + '</empty-part>'],
+    'an empty frame': ['<iframe></iframe><iframe src="about:blank"></iframe>'],
+    'a picture': ['<object data="data:image/svg+xml,%3Csvg/%3E" type="image/svg+xml"></object>'],
+  };
+  for (const [name, [markup, key]] of Object.entries(cases)) {
+    const page = await withPart(PLACES.inside(markup));
+    assert.deepEqual([page.unreadable, page.unreadNotes, page.captcha], [[], [], false], name);
+    assert.deepEqual(page.fields.map((f) => f.key), ['name', 'email', ...(key ? [key] : [])], name);
+  }
+});
+
+test('a page that mentions a résumé without an upload for it is never sent without one', { skip }, async () => {
+  const mentions = {
+    'in the text': '<p>Please email your resume to us.</p>',
+    'with accents': '<p>Joignez votre résumé.</p>',
+    'as a CV': '<p>No CV, no interview.</p>',
+    'in a frame': '<iframe srcdoc="<p>Send your curriculum vitae</p>"></iframe>',
+    'in a shadow root': shadow('host', '<p>Résumé required</p>'),
+  };
+  for (const [name, markup] of Object.entries(mentions)) {
+    const page = await withPart(PLACES.after(markup));
+    assert.deepEqual([page.mentionsResume, page.completeForm], [true, true], name);
+    const result = prepared(page);
+    assert.equal(result.status, 'parked', name);
+    assert.match(result.reasons.join(), /mentions a résumé/, name);
+  }
+  for (const [name, markup] of Object.entries({
+    'no word of it': '<p>We are hiring.</p>', 'a verb': '<p>You can save and resume later, or resume your application.</p>',
+    'a hidden text': '<p style="display:none">resume</p>', 'part of a word': '<p>She presumed so. ACV growth.</p>',
+  })) {
+    const page = await withPart(PLACES.after(markup));
+    assert.equal(page.mentionsResume, false, name);
+    assert.equal(prepared(page).manifest?.resumeUpload, false, name);
+  }
+  // No complete form was read, so nothing shows that it takes no résumé.
+  const partial = await withPart('<label for="name">Full name</label><input id="name">');
+  assert.equal(partial.completeForm, false);
+  assert.equal(prepared(partial).status, 'parked');
+});
+
+test('controls that look alike in different parts stay apart, and take their label from the component', { skip }, async () => {
+  const group = '<fieldset><legend>Choice</legend><label><input type="radio" name="pick" value="1"> One</label><label><input type="radio" name="pick" value="2" CHECKED> Two</label></fieldset>';
+  const page = await withPart(`${CONTACT}${group.replace('CHECKED', '')}<input id="same" aria-label="First">
+    <iframe srcdoc="${escaped(`${group.replace('CHECKED', 'checked')}<input id="same" aria-label="Second">`)}" width="300" height="200"></iframe>
+    ${custom('file-box', "connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = '<input type=file id=f>'; }")}</file-box>
+    <script>document.querySelector('file-box').setAttribute('label', 'Curriculum vitae');</script>`);
+  assert.equal(new Set(page.fields.map((f) => f.key)).size, page.fields.length);
+  const picks = page.fields.filter((f) => f.type === 'radio');
+  assert.deepEqual(picks.map((f) => f.value), ['', 'Two']);
+  assert.equal(await evaluate(`tapjobForm.element(${JSON.stringify(picks[1].key)}, 'One').ownerDocument === document`), false);
+  const same = page.fields.filter((f) => ['First', 'Second'].includes(f.label));
+  assert.equal(await evaluate(`tapjobForm.element(${JSON.stringify(same[1].key)}).getAttribute('aria-label')`), 'Second');
+  assert.equal(page.fields.at(-1).label, 'Curriculum vitae');
+  // A frame that is not shown holds nothing the person could see.
+  const hidden = await withPart('<input id="name"><iframe srcdoc="<input type=file id=cv>" style="visibility:hidden"></iframe>');
+  assert.deepEqual(hidden.fields.map((f) => [f.key, f.visible]), [['name', true], ['cv', false]]);
+});
+
+test('waiting for the browser ends when it is silent, gone or disconnected', { skip }, async () => {
+  const forever = { expression: 'new Promise(() => {})', awaitPromise: true };
+  const one = await launch(join(temp, 'second'));
+  try {
+    await assert.rejects(one.send('Runtime.evaluate', forever, 300), /took more than 0\.3 seconds/);
+    const waiting = assert.rejects(one.send('Runtime.evaluate', forever), /The browser exited|connection to the browser closed/);
+    const started = Date.now();
+    one.close();
+    await waiting;
+    assert.ok(Date.now() - started < 20000);
+    await assert.rejects(one.send('Runtime.evaluate', forever), /The browser exited|connection to the browser closed/);
+  } finally {
+    one.close();
+  }
 });

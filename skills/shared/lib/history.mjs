@@ -71,7 +71,7 @@ function released(entries) {
 function holds(store, other, now, ignore) {
   const old = (time) => Number.isNaN(time) || now - time > NINETY_DAYS;
   const rows = store.applications.filter((r) => r.jobId === other.jobId && !ignore.includes(r.applicationId));
-  const { row } = currentAttempt(rows);
+  const { row, sent } = currentAttempt(rows);
   const picked = other.selected && !other.dismissed;
   let held = false;
   let ask = false;
@@ -79,9 +79,11 @@ function holds(store, other, now, ignore) {
   else if (NEVER_DISPATCHED.includes(row.state)) held = picked && !store.profile[`batch/${row.batchId}`]?.cancelledAt;
   else if (UNRESOLVED.includes(row.state)) held = true;
   else if (SENT.includes(row.state)) {
-    const closed = ENDED.includes(row.replyState) || store.replies.some((r) => r.applicationId === row.applicationId && r.kind === 'rejection' && r.match === 'matched');
-    held = !closed;
-    ask = held && old(Date.parse(row.attemptedAt));
+    // Two accepted attempts are two open applications until both have ended.
+    const closed = ({ applicationId, replyState }) => ENDED.includes(replyState) || store.replies.some((r) => r.applicationId === applicationId && r.kind === 'rejection' && r.match === 'matched');
+    const open = sent.filter((r) => !closed(r));
+    held = open.length > 0;
+    ask = open.some((r) => old(Date.parse(r.attemptedAt)));
   } else if (RESOLVED_NEGATIVE.includes(row.state)) held = picked;
 
   let unresolved = rows.some((r) => UNRESOLVED.includes(r.state));

@@ -1,6 +1,7 @@
 // What the evidence on the Sheet and the proof on this machine say together.
 // Every answer here can only stop or reopen an attempt, never permit one.
-import { currentAttempt, RESOLVED_NEGATIVE, SENT } from './states.mjs';
+import { ACCEPTED, currentAttempt, RESOLVED_NEGATIVE, SENT } from './states.mjs';
+import { digestOf } from './digest.mjs';
 import { DAMAGED, scanProof } from './proof.mjs';
 
 const RESOLVED_BY = { aborted: 'preDispatchAbort', rejected: 'validationRejection', failed: 'personNotSubmitted' };
@@ -20,11 +21,16 @@ export const unfinished = ({ root, store }) => [...new Set([
   ...store.applications.filter((row) => row.state === 'submitting').map((row) => row.applicationId),
 ])];
 
-// Jobs with two attempts that may both have gone out.
+// Jobs with two attempts that may both have gone out, and that the person has
+// not accepted.
 export function conflicts(applications) {
   const byJob = Map.groupBy(applications, (row) => row.jobId);
   return [...byJob].filter(([, rows]) => currentAttempt(rows).conflict).map(([jobId]) => jobId);
 }
+
+// What the person was shown of those attempts. Any change is shown first.
+export const conflictDigest = (rows) => digestOf(rows.map(({ applicationId, attemptId, state, evidence }) => [applicationId, attemptId, state, evidence])
+  .sort(([a], [b]) => a.localeCompare(b)));
 
 // Evidence that a row recorded as not sent did go through after all. The state
 // may still say otherwise when a save was cut short.
@@ -41,7 +47,9 @@ export const notedAt = (row) => row.evidence.findLastIndex((e) => e.kind === 'co
 export function disputed(row, proof) {
   if (!proof?.exists || !['uncertain', ...RESOLVED_NEGATIVE, 'emailed', 'delivered', 'submitted'].includes(row.state)) return false;
   const noted = notedAt(row);
-  if (row.state === 'uncertain' && noted >= 0 && noted === row.evidence.length - 1) return true;
+  // Accepting two attempts, or doubt from mail, says nothing about this proof.
+  const aside = (e) => e.kind === ACCEPTED || (e.kind === 'contrary' && e.messageId);
+  if (row.state === 'uncertain' && noted >= 0 && noted === row.evidence.findLastIndex((e) => !aside(e))) return true;
   if (row.state === 'failed' && noted >= 0 && row.evidence.findLastIndex((e) => e.kind === 'personNotSubmitted') > noted) return false;
   const outcome = usable(proof.outcome);
   const attemptId = attemptOf(proof);
@@ -61,6 +69,17 @@ export function disputed(row, proof) {
 // Whether the current dispute was printed for the person. Their answer settles
 // it only after that, also when a save was cut short in between.
 export const shownDispute = (row, proof) => notedAt(row) >= 0 && usable(proof.shown)?.at === row.evidence[notedAt(row)].at;
+
+// Where an attempt was made: 'here' only when its row and its own claim on this
+// machine both name this machine. Files copied from another one say 'elsewhere',
+// and a missing, damaged or foreign claim 'unknown'. Only 'here' can be repeated.
+export function madeAt(row, proof, deviceId) {
+  const begun = usable(proof?.begun);
+  const devices = [row.proofDevice, begun?.deviceId];
+  if ([...devices, usable(proof?.pending)?.deviceId].some((device) => device && device !== deviceId)) return 'elsewhere';
+  const own = begun?.applicationId === row.applicationId && begun.attemptId === row.attemptId;
+  return own && devices.every((device) => device === deviceId) ? 'here' : 'unknown';
+}
 
 // Whether mail says an attempt went through. A mail system's delivery notice
 // does not, unless it is later than the notice that the message came back.

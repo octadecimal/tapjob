@@ -20,7 +20,8 @@ Start the run with `scripts/submit.mjs`
 ([starting and ending a run](../../shared/steps.md#starting-and-ending-a-run)),
 then settle earlier attempts with the `tapjob-track` skill inside it, and again
 at the end. `begin` refuses every application while any attempt is unfinished,
-or while one job has two attempts that may both have gone out.
+or while one job has two attempts that may both have gone out and the person has
+not accepted them.
 
 ## Steps
 
@@ -28,7 +29,8 @@ Each step is one run of `scripts/submit.mjs`, with the input, fresh reads and
 saving rules in [running a step](../../shared/steps.md). Every step up to `dispatch` also takes:
 
 - `manifest`, unchanged from `proof/<applicationId>/manifest.json`, as
-  [preparation](../prepare/prepare.md) left it.
+  [preparation](../prepare/prepare.md) left it. A copy from an earlier
+  preparation is refused.
 - `transport`: `{ "name", "singleAction": true, "automaticRetries": false }` for
   the tool that will act. State `singleAction` only when it can press exactly
   once and does not repeat on its own.
@@ -62,8 +64,9 @@ do not press Submit again.
 
 `page` is a new reading of the form, made just before acting in
 [the way preparation reads it](../prepare/prepare.md#read-the-form): `url` and
-`fields` from `inspect.js`, and `allSectionsChecked: true` only when every
-section was read again. Give each field the same `meaning` and `secret` marks as
+everything else from `inspect.js`, joined over the sections, and
+`allSectionsChecked: true` only when every section was read again. Anything in
+`unreadable` refuses the form. Give each field the same `meaning` and `secret` marks as
 before. Read every section, then return to the one with Submit. It must match
 the manifest:
 
@@ -71,8 +74,12 @@ the manifest:
   and a plain `#` anchor may differ.
 - Every field has [the prepared name and text](../../shared/attempts.md#fields-in-the-manifest).
 - The files on the form are exactly the prepared ones, by digest. A form that
-  does not show the résumé as uploaded is refused. The person can finish that
-  one by hand.
+  took the résumé and does not show it as uploaded is refused. The person can
+  finish that one by hand.
+- A form prepared without a résumé upload (`resumeUpload: false`) still has none,
+  and no earlier reading of it, or of an earlier attempt's form, showed one. The
+  reading shows the complete form and no mention of a résumé. If that changed,
+  `abort`, then [try again](#trying-again) and prepare the new row.
 
 `message` is the draft read back: `from`, `to`, `cc`, `bcc`, `subject`, `body`
 and `attachments`, the paths in `proof/<applicationId>/email.json`.
@@ -111,3 +118,11 @@ finding. It refuses when other evidence says the attempt may have gone through,
 when a permission it used is off, or when no more email can go out that day.
 Append and save its answer. The new row then needs preparing and every
 step above. Never use it because time passed or a receipt is missing.
+
+- Refused for the manifest: pass the one in `proof/<applicationId>/manifest.json`,
+  unchanged.
+- Refused with `otherComputer: true`, or because its record is missing or cannot be
+  trusted: it is never repeated here. Never copy or recreate `proof/`. Tell the
+  person they can apply by hand on the employer's site. Once they see it there,
+  record it with `tapjob-track` as `inPortal`. Do the same when `begin` parks a
+  retry for this reason, with the `applicationId` of the attempt it follows.

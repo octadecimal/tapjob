@@ -43,6 +43,20 @@ test('one role per employer is reserved until it is released', () => {
   assert.equal(employerReservation(rejected, rejected.jobs.at(-1), { now: NOW }).reserved, false);
 });
 
+test('a job with two attempts reserves its employer until both have ended', () => {
+  const reserved = (first, second) => {
+    const store = loadStore(snapshot((r) => {
+      Object.assign(r.Applications[0], first);
+      r.Applications.push(applicationRecord('A', 'submitted', { applicationId: ids.make(720), attemptId: ids.make(721), ...second }));
+      r.Jobs.push(sibling('A'));
+    }));
+    return employerReservation(store, store.jobs.at(-1), { now: NOW }).reserved;
+  };
+  assert.equal(reserved({}, { replyState: 'rejected' }), true);
+  assert.equal(reserved({ replyState: 'rejected' }, {}), true);
+  assert.equal(reserved({ replyState: 'rejected' }, { replyState: 'closed' }), false);
+});
+
 test('undated or old open history is asked about, never cleared by age', () => {
   const check = (history, over = {}) => {
     const store = loadStore(snapshot((r) => r.Jobs.push(

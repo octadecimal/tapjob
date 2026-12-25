@@ -190,6 +190,21 @@ test('the command reads standard input, prints the screen and writes no file', a
   }
 });
 
+test('two attempts the person accepted are one application and no longer flagged', async () => {
+  const at = '2026-12-23T10:00:00Z';
+  const attempts = [{ applicationId: ids.app.A, attemptId: ids.make(300), contrary: 0 }, { applicationId: ids.make(720), attemptId: ids.make(721), contrary: 0 }];
+  const twice = (evidence) => (r) => {
+    r.Applications.push(applicationRecord('A', 'submitted', { applicationId: ids.make(720), attemptId: ids.make(721), evidence }));
+    row(r, 'A').evidence.push(...evidence);
+  };
+  assert.match((await screen(twice([]))).text, /More than one attempt on record · 1 job/);
+  const { text } = await screen(twice([{ at, kind: 'acceptedTwice', detail: 'Both are there, fine.', attempts }]));
+  assert.doesNotMatch(text, /[Mm]ore than one attempt/);
+  assert.equal(items(text).filter((l) => /^- ✓✓? (Confirmed|Submitted) · 1$/.test(l)).length, 1);
+  const other = [{ ...attempts[0] }, { ...attempts[1], applicationId: ids.make(799) }];
+  assert.match((await screen(twice([{ at, kind: 'acceptedTwice', detail: 'Another pair.', attempts: other }]))).text, /More than one attempt on record · 1 job/);
+});
+
 test('a cancelled batch leaves its unattempted jobs skipped, with attempts still shown', async () => {
   const { text } = await screen((r) => { const p = profile(r, `batch/${ids.batch}`); p.value = p.value.replace('{', `{"cancelledAt":"${NOW}",`); });
   assert.doesNotMatch(text, /Queued|Prepared|Needs you ·|apply to all|finish the rest/);

@@ -42,7 +42,7 @@ function setup() {
       project, ...(await readSnapshot(services)), accounts: await services.mail.accounts(), file: await services.sheet.fileMetadata(),
       applicationId: app, runId: ids.run, round: 1, now: NOW, jurisdiction: 'US', channel: 'web', posting: { url: URL_H, title: 'Example Role' },
       facts: [{ meaning: 'fullName', value: 'Sam Example', source: 'resume' }],
-      form: { url: URL_H, allSectionsChecked: true, fields: [{ key: 'name', label: 'Full name', type: 'text', meaning: 'fullName', required: true, visible: true, value: '' }] },
+      form: { url: URL_H, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields: [{ key: 'name', label: 'Full name', type: 'text', meaning: 'fullName', required: true, visible: true, value: '' }] },
       ...over,
     };
     const child = spawnSync(process.execPath, [join(root, '.agents', 'skills', 'tapjob-apply', 'prepare', 'cli.mjs')], { input: JSON.stringify(input), encoding: 'utf8', env: { ...process.env, USERPROFILE: root, HOME: root } });
@@ -69,7 +69,7 @@ test('the script saves answers, fills and then writes a manifest that validates 
     assert.equal(first.status, 'fill', first.reasons?.join());
     assert.equal(existsSync(manifestPath), false);
     await write(first);
-    const second = await run({ round: 2, form: { url: URL_H, allSectionsChecked: true, fields: [{ key: 'name', label: 'Full name', type: 'text', meaning: 'fullName', required: true, visible: true, value: 'Sam Example' }] } });
+    const second = await run({ round: 2, form: { url: URL_H, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields: [{ key: 'name', label: 'Full name', type: 'text', meaning: 'fullName', required: true, visible: true, value: 'Sam Example' }] } });
     assert.equal(second.status, 'prepared', second.reasons?.join());
     await write(second);
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
@@ -127,7 +127,7 @@ function seed(project) {
   mkdirSync(join(project, 'proof', app), { recursive: true });
   for (const name of ['manifest.json', 'email.json', 'letter.txt', 'letter.pdf']) writeFileSync(join(project, 'proof', app, name), `kept ${name}`);
 }
-const letterForm = { url: URL_H, allSectionsChecked: true, fields: [{ key: 'letter', label: 'Cover letter', type: 'file', accept: '.pdf', meaning: 'coverLetter', required: true, visible: true, files: [] }] };
+const letterForm = { url: URL_H, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields: [{ key: 'letter', label: 'Cover letter', type: 'file', accept: '.pdf', meaning: 'coverLetter', required: true, visible: true, files: [] }] };
 
 test('1: without this run’s lock on this machine nothing is written, deleted or returned', async () => {
   const { root, project, run, locks, owner } = setup();
@@ -154,6 +154,8 @@ test('2: refusals and rejected drafts leave proof alone and render nothing', asy
     for (const over of [{ posting: { url: URL_H, title: 'Example Role' }, applicationId: ids.app.A }, { form: letterForm, letterText: 'Dear [Name],' }, { form: letterForm }]) {
       const result = await run(over);
       assert.ok(['refused', 'letter'].includes(result.status), result.status);
+      // A new preparation that goes ahead ends the old one. Letters stay.
+      if (result.status === 'letter') for (const name of ['manifest.json', 'email.json']) delete before[name];
       assert.deepEqual(proofFiles(project), before, result.status);
     }
     const [row] = (await services.sheet.readRows('Profile', 1, 100)).values.map((r, i) => [i, r]).filter(([, r]) => r[0] === 'permission/coverLetter');
@@ -187,7 +189,7 @@ test('3: the résumé is the full path setup saved, and only an existing regular
       assert.equal((await run()).status, 'refused', bad);
     }
     bind(resume);
-    const upload = await run({ form: { url: URL_H, allSectionsChecked: true, fields: [{ key: 'cv', label: 'Résumé', type: 'file', accept: '.pdf', meaning: 'resume', required: true, visible: true, files: [] }] } });
+    const upload = await run({ form: { url: URL_H, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields: [{ key: 'cv', label: 'Résumé', type: 'file', accept: '.pdf', meaning: 'resume', required: true, visible: true, files: [] }] } });
     assert.equal(upload.actions[0].path, resume);
     assert.equal(existsSync(join(project, 'resume.pdf')), false);
   } finally {
@@ -214,5 +216,235 @@ test('10: a linked proof folder is refused before anything is written or removed
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const nameField = { key: 'name', label: 'Full name', type: 'text', meaning: 'fullName', required: true, visible: true, value: 'Sam Example' };
+const formOf = (...fields) => ({ url: URL_H, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields });
+
+test('a résumé upload that disappears after it was read is still demanded, also from a retry', async () => {
+  const { root, project, services, run, write } = setup();
+  const cv = { key: 'cv', label: 'Résumé', type: 'file', accept: '.pdf', meaning: 'resume', required: false, visible: true, files: [] };
+  try {
+    const first = await run({ form: formOf(nameField, cv) });
+    assert.deepEqual([first.status, first.actions.map((a) => a.op)], ['fill', ['upload']]);
+    await write(first);
+    // The site swaps its upload control for a file name, and the count starts over.
+    for (const round of [2, 1]) {
+      const gone = await run({ round, form: formOf(nameField) });
+      assert.equal(gone.status, 'parked', gone.reasons.join());
+      assert.equal(existsSync(join(project, 'proof', app, 'manifest.json')), false);
+    }
+    // A retry of the same job, read in the same tab.
+    const { _row, ...old } = loadStore(await readSnapshot(services)).applications.find((a) => a.applicationId === app);
+    const next = ids.make(730);
+    await services.sheet.updateCells([{ tab: 'Applications', row: _row, column: 7, value: 'aborted' }]);
+    await services.sheet.appendRecords('Applications', [{ ...old, applicationId: next, answerIds: [], evidence: [{ at: NOW, kind: 'retryOf', applicationId: app, detail: 'synthetic' }] }]);
+    assert.equal((await run({ applicationId: next, form: formOf(nameField) })).status, 'parked');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a form without a résumé upload leaves a manifest that says so', async () => {
+  const { root, services, run, write, manifestPath } = setup();
+  try {
+    let result;
+    for (let round = 1; round <= 2; round += 1) {
+      result = await run({ round, form: formOf(nameField) });
+      await write(result);
+    }
+    assert.equal(result.status, 'prepared', result.reasons.join());
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    assert.equal(manifest.resumeUpload, false);
+    assert.equal(manifest.attachments[0].digest, resumeDigest);
+    const files = Object.fromEntries(manifest.attachments.map((a) => [a.path, a.digest]));
+    assert.deepEqual(validateManifest(manifest, { store: loadStore(await readSnapshot(services)), now: NOW, fileDigests: files }).errors, []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const cvField = { key: 'cv', label: 'Résumé', type: 'file', accept: '.pdf', meaning: 'resume', required: false, visible: true, files: [] };
+const anyFile = { key: 'extra', label: 'Attachment', type: 'file', accept: '.pdf', required: false, visible: true, files: [] };
+const portfolioFile = { ...anyFile, meaning: 'question.portfolio' };
+const markerOf = (project, id = app) => join(project, 'proof', id, 'resume-upload.json');
+
+test('a new preparation ends the old manifest first, whatever happens next', async () => {
+  const letter = letterForm.fields[0];
+  const cases = {
+    'a letter is asked for': { form: formOf(nameField, cvField, letter) },
+    'it parks': { form: { ...formOf(nameField), signIn: true } },
+    'it fills': { form: formOf({ ...nameField, value: '' }) },
+    'nothing about the form can be read': { form: null },
+    'the page is another one': { form: { ...formOf(nameField), url: 'https://jobs.example.test/other' } },
+    // Refused calls change nothing.
+    'no posting is given': { posting: {}, keeps: true },
+    'the account changed': { accounts: ['other@example.test'], keeps: true },
+    'another run asks': { runId: ids.otherRun, keeps: true },
+    'no round is given': { round: 0, keeps: true },
+  };
+  for (const [name, { keeps = false, ...over }] of Object.entries(cases)) {
+    const { root, project, run, write, manifestPath } = setup();
+    try {
+      for (let round = 1; round <= 2; round += 1) await write(await run({ round, form: formOf(nameField) }));
+      assert.equal(JSON.parse(readFileSync(manifestPath, 'utf8')).resumeUpload, false, name);
+      const emailPath = join(project, 'proof', app, 'email.json');
+      writeFileSync(emailPath, '{}');
+      const before = readFileSync(manifestPath, 'utf8');
+      const result = await run(over);
+      assert.equal(result.status === 'refused', keeps, `${name}: ${result.status}`);
+      assert.deepEqual([existsSync(manifestPath), existsSync(emailPath)], [keeps, keeps], name);
+      if (keeps) assert.equal(readFileSync(manifestPath, 'utf8'), before, name);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('the manifest of an attempt already made is never removed by preparing again', async () => {
+  const { root, project, run, services } = setup();
+  try {
+    seed(project);
+    const before = proofFiles(project);
+    mkdirSync(join(project, 'proof', app, 'claim'));
+    const claimed = await run();
+    assert.deepEqual([claimed.status, proofFiles(project)], ['refused', before]);
+    rmSync(join(project, 'proof', app, 'claim'), { recursive: true });
+    const { _row } = loadStore(await readSnapshot(services)).applications.find((a) => a.applicationId === app);
+    await services.sheet.updateCells([{ tab: 'Applications', row: _row, column: 7, value: 'failed' }]);
+    assert.equal((await run()).status, 'refused');
+    assert.deepEqual(proofFiles(project), before);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an upload of unknown use that disappears is still demanded, until a reading of it says what it is for', async () => {
+  const cases = [
+    ['gone', [[anyFile], []], false],
+    ['identified while it is there', [[anyFile], [portfolioFile], []], true],
+    ['identified, then unknown again', [[anyFile], [portfolioFile], [anyFile], []], false],
+    ['another control was identified', [[anyFile], [{ ...portfolioFile, key: 'other' }], []], false],
+    ['the same key under another label', [[anyFile], [{ ...portfolioFile, label: 'Portfolio' }], []], false],
+    ['identified, but its name says résumé', [[{ ...anyFile, label: 'CV' }], [{ ...portfolioFile, label: 'CV' }], []], false],
+    ['one of two identified', [[anyFile, { ...anyFile, key: 'more' }], [portfolioFile, { ...anyFile, key: 'more' }], []], false],
+    ['the résumé upload is never settled', [[cvField], [{ ...cvField, meaning: 'question.other', label: 'Document' }], []], false],
+  ];
+  for (const [name, readings, ok] of cases) {
+    const { root, run, write } = setup();
+    try {
+      let result;
+      for (const files of [...readings, readings.at(-1)]) {
+        result = await run({ form: formOf(nameField, ...files) });
+        await write(result);
+      }
+      assert.equal(result.status, ok ? 'prepared' : 'parked', `${name}: ${result.reasons.join()}`);
+      if (ok) assert.equal(result.manifest.resumeUpload, false, name);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('a damaged, older or linked record of the form’s uploads counts as a résumé upload', async () => {
+  const damage = {
+    empty: (path) => writeFileSync(path, ''),
+    'cut short': (path) => writeFileSync(path, '{"at":"2026-12-2'),
+    'an older one': (path) => writeFileSync(path, JSON.stringify({ at: NOW })),
+    'the wrong shape': (path) => writeFileSync(path, JSON.stringify({ at: NOW, certain: false, unclear: 'none' })),
+    'a folder': (path) => mkdirSync(path),
+  };
+  for (const [name, spoil] of Object.entries(damage)) {
+    const { root, project, run, write } = setup();
+    try {
+      mkdirSync(join(project, 'proof', app), { recursive: true });
+      spoil(markerOf(project));
+      let result;
+      for (let round = 1; round <= 2; round += 1) {
+        result = await run({ round, form: formOf(nameField) });
+        await write(result);
+      }
+      assert.notEqual(result.status, 'prepared', name);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('no marker is written through a link', { skip: process.platform !== 'win32' }, async () => {
+  for (const name of ['resume-upload.json', 'resume-upload.json.tmp', 'both-shown.json', 'both-shown.json.tmp']) {
+    const { root, project, run } = setup();
+    try {
+      mkdirSync(join(root, 'outside'));
+      mkdirSync(join(project, 'proof', app), { recursive: true });
+      symlinkSync(join(root, 'outside'), join(project, 'proof', app, name), 'junction');
+      const result = await run({ form: formOf(nameField, cvField) });
+      assert.deepEqual([result.status, result.reasons], ['refused', ['The proof folder is a link to somewhere else.']], name);
+      assert.deepEqual(readdirSync(join(root, 'outside')), [], name);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('a form with a part that could not be read, or a reading that does not say, is not prepared', async () => {
+  for (const unreadable of [['a frame from forms.example.test'], undefined, 'none', null]) {
+    const { root, run, write, manifestPath } = setup();
+    try {
+      let result;
+      for (let round = 1; round <= 2; round += 1) {
+        result = await run({ round, form: { ...formOf({ ...nameField }), unreadable } });
+        await write(result);
+      }
+      assert.equal(result.status, 'parked');
+      assert.match(result.reasons.join(), /could not be read/);
+      assert.equal(existsSync(manifestPath), false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('a preparation that breaks off after it went ahead leaves no old manifest and keeps what it saw', async () => {
+  const { root, project, run, write, manifestPath } = setup();
+  try {
+    for (let round = 1; round <= 2; round += 1) await write(await run({ round, form: formOf(nameField) }));
+    assert.equal(existsSync(manifestPath), true);
+    // The letter cannot be written, so the step stops halfway.
+    mkdirSync(join(project, 'proof', app, 'letter.txt'));
+    await run({ form: formOf(nameField, cvField, letterForm.fields[0]), letterText: 'Dear team,\n\nSynthetic letter.' });
+    assert.equal(existsSync(manifestPath), false);
+    assert.equal(JSON.parse(readFileSync(markerOf(project), 'utf8')).certain, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  // The record of uploads cannot be written: the old manifest goes all the same.
+  const other = setup();
+  try {
+    for (let round = 1; round <= 2; round += 1) await other.write(await other.run({ round, form: formOf(nameField) }));
+    mkdirSync(markerOf(other.project));
+    assert.notEqual((await other.run({ form: formOf(nameField, cvField) })).status, 'prepared');
+    assert.equal(existsSync(other.manifestPath), false);
+  } finally {
+    rmSync(other.root, { recursive: true, force: true });
+  }
+});
+
+test('the record of uploads of another application counts as a résumé upload', async () => {
+  for (const applicationId of [ids.app.A, undefined]) {
+    const { root, project, run, write } = setup();
+    try {
+      mkdirSync(join(project, 'proof', app), { recursive: true });
+      writeFileSync(markerOf(project), JSON.stringify({ applicationId, at: NOW, certain: false, unclear: [], settled: [] }));
+      let result;
+      for (let round = 1; round <= 2; round += 1) {
+        result = await run({ round, form: formOf(nameField) });
+        await write(result);
+      }
+      assert.equal(result.status, 'parked', String(applicationId));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   }
 });
