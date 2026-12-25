@@ -109,6 +109,24 @@ test('a cut, stale or failed read is refused', () => {
   for (const [name, pages] of Object.entries(cases)) refused(pages, name);
 });
 
+test('a tab that changed during the read says to read again, and an unproven one does not', () => {
+  const reason = (pages) => {
+    try {
+      return assemblePages('Jobs', pages);
+    } catch (error) {
+      assert.equal(error.code, 'INCOMPLETE_READ');
+      return error.message;
+    }
+  };
+  const changed = 'The Jobs tab changed during the read. Read all step inputs again, then retry.';
+  assert.equal(reason([page(1, 1001, rowsUpTo(1001), grid(1001, 1002))]), changed);
+  assert.equal(reason([page(1, 1500, rowsUpTo(1001), grid(1001))]), changed);
+  assert.equal(reason([page(1, 1001, rowsUpTo(1001), { more: true, ...grid(1001) }), page(1002, 1, rowsUpTo(1002, 1002), grid(1002))]), changed);
+  for (const counts of [{ before: 1001 }, { after: 1001 }, { before: 0, after: 0 }, {}, null]) {
+    assert.equal(reason([page(1, 1001, rowsUpTo(1001), { grid: counts })]), 'The Jobs tab was not read to the end.');
+  }
+});
+
 test('writes external text literally, including formula-like values', () => {
   for (const value of ['=IMPORTXML("http://x.test")', '+1', '-2', '@SUM(A1)', '\tx', '00123']) {
     assert.equal(encodeCell('text', value, { interpretsInput: false }), value);

@@ -44,6 +44,8 @@ export function parseTable(tab, values) {
 // size meanwhile may have rows nobody read, so it is refused.
 export function assemblePages(tab, pages) {
   const incomplete = (what = 'was not read to the end') => new TapjobError('INCOMPLETE_READ', `The ${tab} tab ${what}.`);
+  const changed = () => incomplete('changed during the read. Read all step inputs again, then retry');
+  const isCount = (n) => Number.isInteger(n) && n > 0;
   if (!Array.isArray(pages) || !pages.length) throw incomplete();
   const values = [];
   let rows;
@@ -53,15 +55,16 @@ export function assemblePages(tab, pages) {
     if (page.startRow !== values.length + 1 || page.more !== (i < pages.length - 1)) throw incomplete();
     if (page.grid !== undefined) {
       const { before, after } = page.grid ?? {};
-      if (!Number.isInteger(before) || before < 1 || before !== after || (rows ?? before) !== before) throw incomplete('changed size while it was read, or its size is not known');
+      if (!isCount(before) || !isCount(after)) throw incomplete();
+      if (before !== after || (rows ?? before) !== before) throw changed();
       rows = before;
     }
     const size = page.count ?? page.values.length;
     // Rows beyond the count would be dropped unseen.
-    if (!Number.isInteger(size) || size < 1 || page.values.length > size) throw incomplete();
+    if (!isCount(size) || page.values.length > size) throw incomplete();
     for (let r = 0; r < size; r += 1) values.push(page.values[r] ?? []);
   }
-  if (rows !== undefined && values.length > rows) throw incomplete('changed size while it was read, or its size is not known');
+  if (rows !== undefined && values.length > rows) throw changed();
   if (values.length !== rows && !pages.at(-1).values.every(blankRow)) throw incomplete();
   return values;
 }

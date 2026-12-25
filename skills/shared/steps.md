@@ -30,6 +30,12 @@ If a step is refused, do what its reason says. Do not work around it and do not
 write to the Sheet by hand. Never delete or edit anything under `proof/` or
 `.tapjob/`.
 
+## When a tab changed during the read
+
+A step that says a tab changed during the read found nothing wrong. Read all its
+inputs again and repeat it before telling the person. If that happens three times
+in a row, show what the step says and stop.
+
 ## When a read fails
 
 Google allows 120 Sheets reads a minute for each person. Read all the tabs in one

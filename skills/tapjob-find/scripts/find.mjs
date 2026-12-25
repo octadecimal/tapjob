@@ -663,6 +663,7 @@ const canApplyHere = () => existsSync(new URL('../../tapjob-apply/SKILL.md', imp
 
 // What can still work when a step is refused.
 const WAYS_ON = [
+  [/changed during the read/, 'Say “find jobs” to read everything again.'],
   [/writer/, 'Say “find jobs” on the machine that is set up as the writer.'],
   [/lock/, 'Once the other run has stopped, try again. Until then you can untick jobs in the Sheet.'],
 ];
