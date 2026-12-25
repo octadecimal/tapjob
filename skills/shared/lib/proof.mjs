@@ -1,5 +1,5 @@
 // Local evidence for one application, in proof/<applicationId>/ of the data
-// project. Every marker but the two shown ones is written once, and none is cleared.
+// project. Everything in claim/ but shown.json is written once, and none is cleared.
 //
 //   claim/                the claim: creating this folder is exclusive
 //     begun.json          who claimed it, for which manifest
@@ -9,15 +9,33 @@
 //     shown.json          the last dispute printed for the person, by its time
 //   pending-attempt.json  the identity the Sheet's submitting row must match
 //   both-shown.json       the two attempts last printed for the person, by digest
+//   resume-upload.json    what readings of the form showed, see resume-upload.mjs
+//   manifest.json         the last complete preparation, with email.json and letter.*
 //   confirmation.txt      what the site or mailbox showed
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { digestOf } from './digest.mjs';
 import { isUuid, isObject } from './values.mjs';
 
 export const proofDir = (root, applicationId) => {
   if (!isUuid(applicationId)) throw new Error('Not an application ID.');
   return join(root, 'proof', applicationId);
 };
+// Whether writes under proof/<applicationId>/ stay there: no folder or file on
+// the way may be a link or junction.
+const REPLACED = ['letter.txt', 'letter.pdf', 'manifest.json', 'email.json', 'resume-upload.json', 'both-shown.json'];
+export const LINKED = 'The proof folder is a link to somewhere else.';
+export function contained(root, applicationId) {
+  const real = realpathSync(root);
+  const folders = ['proof', join('proof', applicationId)];
+  const files = REPLACED.flatMap((name) => [name, `${name}.tmp`]);
+  return [...folders, ...files.map((name) => join(folders[1], name))].every((part) => {
+    const stat = lstatSync(join(root, part), { throwIfNoEntry: false });
+    if (!stat) return true;
+    return !stat.isSymbolicLink() && (!folders.includes(part) || (stat.isDirectory() && realpathSync(join(root, part)) === join(real, part)));
+  });
+}
+
 const places = (root, applicationId) => {
   const dir = proofDir(root, applicationId);
   const claim = join(dir, 'claim');
@@ -30,7 +48,7 @@ const places = (root, applicationId) => {
 export const DAMAGED = Object.freeze({ damaged: true });
 
 // null: no such file. DAMAGED: it exists and cannot be trusted.
-function readMarker(path) {
+export function readMarker(path) {
   let text;
   try {
     text = readFileSync(path, 'utf8');
@@ -55,6 +73,15 @@ export function readProof(root, applicationId) {
   // Any decision that is not clearly an abort may have been a dispatch.
   proof.mayHaveActed = proof.decision !== null && proof.decision.kind !== 'abort';
   return proof;
+}
+
+// Whether this is the manifest preparing left here last. A new preparation
+// removes it first, so an older copy is not submitted.
+export function currentManifest(root, manifest) {
+  const id = manifest?.applicationId;
+  if (!isUuid(id) || !contained(root, id)) return false;
+  const saved = readMarker(join(proofDir(root, id), 'manifest.json'));
+  return saved !== null && saved !== DAMAGED && digestOf(saved) === digestOf(manifest);
 }
 
 // Every application on this machine with a claim or a pending attempt.

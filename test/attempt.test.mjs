@@ -479,16 +479,29 @@ test('the claimed manifest cannot be swapped, even for another valid one', () =>
   assert.equal((await world.step('dispatch', { ...common, manifest: swapped, action: 'submit', page })).ok, false);
 }));
 
+// The local record of an earlier attempt, made on this computer and closed.
+function earlier(world, id, { attemptId, manifest: used = { resumeUpload: false }, ...over }) {
+  const folder = join(world.root, 'proof', id);
+  mkdirSync(join(folder, 'claim'), { recursive: true });
+  const files = {
+    'manifest.json': used, 'claim/begun.json': { applicationId: id, attemptId, runId: ids.run, deviceId: ids.device, ...over },
+    'claim/decision.json': { kind: 'dispatch', attemptId }, 'claim/outcome.json': { state: 'rejected', attemptId }, 'claim/closed.json': { state: 'rejected' },
+  };
+  for (const [name, value] of Object.entries(files)) writeFileSync(join(folder, name), JSON.stringify(value));
+}
+
 test('an application may only follow attempts resolved as not sent', async () => {
   for (const [state, ok] of [['parked', false], ['skipped', false], ['rejected', true]]) {
     const change = (r) => {
-      const old = applicationRecord('H', state, { applicationId: ids.make(710), nextAction: 'x' });
+      const made = state === 'rejected' ? { attemptId: ids.make(712), proofDevice: ids.device } : {};
+      const old = applicationRecord('H', state, { applicationId: ids.make(710), nextAction: 'x', ...made });
       const row = r.Applications.find((a) => a.applicationId === app);
       row.evidence = [{ at: old.updatedAt, kind: 'retryOf', applicationId: old.applicationId }];
       r.Applications.push(old);
     };
     await inWorld({ change }, async (world) => {
       await startRun(world, ids.run);
+      if (state === 'rejected') earlier(world, ids.make(710), { attemptId: ids.make(712) });
       const result = await applyOnce(world, manifest, { site: acknowledged });
       assert.equal(result.ok, ok, `${state}: ${result.reason}`);
     });
@@ -687,3 +700,125 @@ test('a form that reads with a challenge is only ever handed to the person', () 
   }
   assert.equal((await world.step('dispatch', { ...common, action: 'handoff', page: pageOf(manifest, { captcha: true }) })).act, 'handoff');
 }));
+
+// A manifest that claims the form had no résumé upload is checked against what
+// this computer recorded of that form, and of the forms of earlier attempts.
+const bare = { ...manifest, resumeUpload: false };
+const barePage = pageOf(manifest, { fields: [name, link] });
+const record = (world, value, id = app) => {
+  mkdirSync(join(world.root, 'proof', id), { recursive: true });
+  writeFileSync(join(world.root, 'proof', id, 'resume-upload.json'), typeof value === 'string' ? value : JSON.stringify(value));
+};
+const SEEN = {
+  'a résumé upload': { at: '2026-12-23T00:00:00Z', certain: true, unclear: [] },
+  'an upload of unknown use': { at: '2026-12-23T00:00:00Z', certain: false, unclear: [{ key: 'x', label: 'Attachment' }] },
+  'a damaged record': '{"at":',
+  'an empty record': '',
+  'an older record': { at: '2026-12-23T00:00:00Z' },
+};
+
+test('submission itself refuses to leave the résumé out once an upload for it was ever seen', async () => {
+  const send = (world) => applyOnce(world, bare, { site: acknowledged, show: { page: barePage } });
+  for (const [label, value] of Object.entries(SEEN)) {
+    await inWorld({}, async (world) => {
+      await startRun(world, ids.run);
+      record(world, value);
+      const result = await send(world);
+      assert.deepEqual([result.ok, result.prepareAgain, world.submits], [false, true, 0], label);
+      assert.match(result.reason, /résumé/, label);
+      assert.equal(existsSync(proof(world, 'claim')), false, label);
+    });
+    // Recorded after the claim, or by an attempt this one follows.
+    await inWorld({}, async (world) => {
+      await startRun(world, ids.run);
+      const result = await applyOnce(world, bare, { site: acknowledged, show: { page: barePage }, between: { recorded: () => record(world, value) } });
+      assert.deepEqual([result.ok, world.submits], [false, 0], label);
+    });
+  }
+  await inWorld({}, async (world) => {
+    await startRun(world, ids.run);
+    record(world, { at: '2026-12-23T00:00:00Z', certain: false, unclear: [] });
+    assert.equal((await send(world)).ok, true, 'every upload was identified as something else');
+  });
+});
+
+test('a retry does not leave the résumé out when an earlier attempt’s form took it', async () => {
+  const first = ids.make(710);
+  const middle = ids.make(711);
+  const attempts = { [first]: ids.make(760), [middle]: ids.make(761) };
+  const follows = (id) => ({ at: '2026-12-22T17:00:00Z', kind: 'retryOf', applicationId: id });
+  const change = (r) => {
+    const old = (id, evidence) => applicationRecord('H', 'rejected', { applicationId: id, attemptId: attempts[id], proofDevice: ids.device, evidence });
+    r.Applications.push(old(first, []), old(middle, [follows(first)]));
+    r.Applications.find((a) => a.applicationId === app).evidence = [follows(middle)];
+  };
+  const cases = [
+    ['neither form had one', {}, true],
+    ['the first form took it', { [first]: { manifest: { resumeUpload: true } } }, false],
+    ['an older manifest that does not say', { [middle]: { manifest: {} } }, false],
+    ['a manifest that is gone', { [middle]: { gone: true } }, false],
+    ...Object.entries(SEEN).map(([label, value]) => [`${label} on the first form`, { [first]: { marker: value } }, false]),
+  ];
+  for (const [label, more, ok] of cases) {
+    await inWorld({ change }, async (world) => {
+      await startRun(world, ids.run);
+      for (const id of [first, middle]) {
+        const { marker, gone, ...over } = more[id] ?? {};
+        earlier(world, id, { attemptId: attempts[id], ...over });
+        if (gone) rmSync(join(world.root, 'proof', id, 'manifest.json'));
+        if (marker !== undefined) record(world, marker, id);
+      }
+      const result = await applyOnce(world, bare, { site: acknowledged, show: { page: barePage } });
+      assert.equal(result.ok, ok, `${label}: ${result.reason}`);
+      assert.equal(world.submits, ok ? 1 : 0, label);
+    });
+  }
+});
+
+test('an upload that appears on the last reading is remembered for the next try', async () => {
+  const attachment = input('Attachment', 'file', { files: [] });
+  for (const [files, certain, unclear] of [[[{ ...resume, files: [] }], true, []], [[attachment], false, [{ key: 'Attachment', label: 'Attachment' }]]]) {
+    await inWorld({}, async (world) => {
+      await startRun(world, ids.run);
+      const result = await applyOnce(world, bare, { site: acknowledged, show: { page: { ...barePage, fields: [{ ...name, value: 'changed too' }, ...files] } } });
+      assert.deepEqual([result.ok, result.prepareAgain, world.submits], [false, true, 0]);
+      const { at, ...saved } = JSON.parse(readFileSync(proof(world, 'resume-upload.json'), 'utf8'));
+      assert.deepEqual(saved, { certain, unclear });
+    });
+  }
+});
+
+test('only the manifest that preparation left on this computer is submitted', async () => {
+  const cases = {
+    'a new preparation removed it': (w) => rmSync(proof(w, 'manifest.json')),
+    'a new preparation replaced it': (w) => writeFileSync(proof(w, 'manifest.json'), JSON.stringify({ ...manifest, jurisdiction: 'CA' })),
+    'it was cut short': (w) => writeFileSync(proof(w, 'manifest.json'), '{"manifestVersion":1'),
+  };
+  for (const [label, act] of Object.entries(cases)) {
+    await inWorld({}, async (world) => {
+      await startRun(world, ids.run);
+      world.leaveManifest(manifest);
+      world.prepares = false;
+      act(world);
+      const result = await applyOnce(world, manifest, { site: acknowledged });
+      assert.deepEqual([result.ok, result.prepareAgain, world.submits], [false, true, 0], label);
+      assert.equal(existsSync(proof(world, 'claim')), false, label);
+    });
+    await inWorld({}, async (world) => {
+      await startRun(world, ids.run);
+      const result = await applyOnce(world, manifest, { site: acknowledged, between: { recorded: () => act(world) } });
+      assert.deepEqual([result.ok, world.submits], [false, 0], label);
+    });
+  }
+});
+
+test('a form with a part that could not be read is not sent', async () => {
+  for (const prepared of [manifest, bare]) {
+    const fields = prepared === bare ? barePage.fields : page.fields;
+    for (const unreadable of [['a frame from forms.example.test'], undefined, null, 'none']) {
+      const result = await shows({ ...page, fields, unreadable }, prepared);
+      assert.equal(result.ok, false);
+      assert.match(result.reason, /could not be read/);
+    }
+  }
+});

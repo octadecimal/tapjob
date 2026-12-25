@@ -70,9 +70,16 @@ export function disputed(row, proof) {
 // it only after that, also when a save was cut short in between.
 export const shownDispute = (row, proof) => notedAt(row) >= 0 && usable(proof.shown)?.at === row.evidence[notedAt(row)].at;
 
-// An attempt whose record this machine never had. It is no proof of anything,
-// so it never permits a retry here.
-export const madeElsewhere = (row, proof, deviceId) => Boolean(row.proofDevice) && row.proofDevice !== deviceId && !proof?.exists;
+// Where an attempt was made: 'here' only when its row and its own claim on this
+// machine both name this machine. Files copied from another one say 'elsewhere',
+// and a missing, damaged or foreign claim 'unknown'. Only 'here' can be repeated.
+export function madeAt(row, proof, deviceId) {
+  const begun = usable(proof?.begun);
+  const devices = [row.proofDevice, begun?.deviceId];
+  if ([...devices, usable(proof?.pending)?.deviceId].some((device) => device && device !== deviceId)) return 'elsewhere';
+  const own = begun?.applicationId === row.applicationId && begun.attemptId === row.attemptId;
+  return own && devices.every((device) => device === deviceId) ? 'here' : 'unknown';
+}
 
 // Whether mail says an attempt went through. A mail system's delivery notice
 // does not, unless it is later than the notice that the message came back.

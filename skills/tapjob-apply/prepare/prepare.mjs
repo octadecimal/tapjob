@@ -9,7 +9,7 @@ import { BLOCKERS } from '../../shared/lib/schema.mjs';
 import { checkAccount } from '../../shared/lib/writer.mjs';
 
 const MAX_ROUNDS = 3;
-const OPEN_STATES = ['queued', 'prepared', 'parked'];
+export const OPEN_STATES = ['queued', 'prepared', 'parked'];
 const LINKS = ['portfolioLink', 'linkedinLink', 'githubLink', 'referenceLink'];
 // What a résumé, or a fact the person confirmed in Profile, may fill. Anything
 // else, above all eligibility, pay, dates and demographics, needs an answer.
@@ -451,6 +451,11 @@ function webForm(state, destination) {
   if (form.registration) state.block('registration', 'This site needs a new account');
   if (form.guardTripped) state.block('capability', 'The form tried to send itself');
   if (form.allSectionsChecked !== true) state.block('capability', 'Not every section of the form could be checked');
+  // Read by inspect.js, never assumed: what is in there is not known.
+  if (!Array.isArray(form.unreadable) || form.unreadable.length) {
+    const parts = Array.isArray(form.unreadable) ? form.unreadable.map((part) => oneLine(part, 80)).join(', ') : 'which parts is not known';
+    state.block('capability', `Part of the form could not be read (${oneLine(parts, 200)})`);
+  }
 
   if (new Set(form.fields.map((f) => f.key)).size !== form.fields.length) {
     state.block('capability', 'Two fields on the form cannot be told apart');
@@ -522,8 +527,8 @@ function webForm(state, destination) {
   // hidden, gone since, not a file upload or of unknown use is for the person.
   if (!resumeUpload) {
     const unclear = form.fields.find(mayTakeResume);
-    if (input.resumeSeen || form.fields.some(takesResume)) state.block('capability', 'The form takes a résumé, but it could not be uploaded or checked');
-    else if (unclear) state.block('capability', `This upload may be for the résumé: ${oneLine(unclear.label, 80) || unclear.key}`);
+    if (unclear && !form.fields.some(takesResume)) state.block('capability', `This upload may be for the résumé: ${oneLine(unclear.label, 80) || unclear.key}`);
+    else if (unclear || input.resumeSeen) state.block('capability', 'The form takes a résumé, or may, but it could not be uploaded or checked');
   }
 
   let letter;
@@ -630,18 +635,19 @@ function emailApplication(state, destination) {
 // input: {
 //   store, applicationId, now, accounts, jurisdiction, channel: 'web'|'email',
 //   posting: { url, title, applyUrl? }   the approved posting as it reads now,
-//   form: { url, fields, allSectionsChecked, captcha?, signIn?, registration?, guardTripped? },
+//   form: { url, fields, allSectionsChecked, unreadable, captcha?, signIn?, registration?, guardTripped? },
 //   email: { requestedByPosting, recipients, keywords? },
 //   facts: [{ meaning, value, source: 'resume'|'profile' }],
 //   drafts: { <field key>: { value, support: [...] } },
 //   files: { resume: { path, digest }, letter?: { text, path, digest, textPath } },
 //   noLetter?: why none is written,  round: 1, 2, ...
-//   resumeSeen?: an earlier reading of this form had a control for the résumé,
+//   resumeSeen?: a reading of this form had an upload that is, or may be, for the
+//   résumé (../../shared/lib/resume-upload.mjs),
 // }
 // status: 'refused' (change nothing), 'letter' (draft one), 'fill' (save, act,
 // read the form again), 'parked' or 'prepared'. Append save.answers before
 // writing changes. usesLetter says a permitted, accepted letter is in the result,
-// and resumeSeen that this reading has a control for the résumé.
+// and formRead that `form` was the approved one.
 export function prepare(input) {
   const { store, applicationId } = input;
   const account = checkAccount(store.profile.mailbox, input.accounts ?? []);
@@ -695,7 +701,7 @@ export function prepare(input) {
     return parked(state);
   }
   const prepared = channel === 'web' ? webForm(state, destination) : emailApplication(state, destination);
-  return { ...prepared, usesLetter: state.letterAccepted === true, resumeSeen: channel === 'web' && input.form.fields.some(takesResume) };
+  return { ...prepared, usesLetter: state.letterAccepted === true, formRead: channel === 'web' };
 }
 
 // Unanswered questions, once each, with every job waiting on them.

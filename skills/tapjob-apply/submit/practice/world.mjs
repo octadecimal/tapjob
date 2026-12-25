@@ -20,7 +20,7 @@ export const FORM = [
   field('Portfolio link', 'url', { value: 'https://portfolio.example.test' }),
   field('Résumé', 'file', { meaning: 'resume', accept: '.pdf', files: [{ name: 'resume.pdf', digest: resumeDigest }] }),
 ];
-export const pageOf = (manifest, over = {}) => ({ url: manifest.destination, fields: FORM, captcha: false, guardTripped: 0, allSectionsChecked: true, ...over });
+export const pageOf = (manifest, over = {}) => ({ url: manifest.destination, fields: FORM, captcha: false, guardTripped: 0, allSectionsChecked: true, unreadable: [], ...over });
 // The fixtures name the résumé without its folder, which differs in every world.
 const located = (list, path) => list?.map((a) => (a === 'resume.pdf' ? path : a.path === 'resume.pdf' ? { ...a, path } : a));
 const inFolder = (path) => (key, value) => (key === 'attachments' && Array.isArray(value) ? located(value, path) : value);
@@ -44,8 +44,14 @@ export function createWorld({ steps, change, start = '2026-12-23T22:30:00.000Z',
 
   const world = {
     base, root, resumeFile, services, steps: known, lockRoot: join(base, 'locks'), time: from?.time ?? Date.parse(start), runId: undefined,
-    submits: 0, sends: 0, stopAt: Infinity, boundary: 0,
+    prepares: true, submits: 0, sends: 0, stopAt: Infinity, boundary: 0,
     transport: { name: 'practice-form', singleAction: true, automaticRetries: false },
+    // Preparing leaves its manifest here, and submission wants that same one.
+    leaveManifest(manifest) {
+      const folder = join(root, 'proof', manifest.applicationId);
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, 'manifest.json'), JSON.stringify(manifest, inFolder(resumeFile)));
+    },
     cleanup: () => rmSync(base, { recursive: true, force: true }),
     now: () => new Date(world.time).toISOString(),
     later: (hours) => { world.time += hours * 3600000; },
@@ -56,6 +62,7 @@ export function createWorld({ steps, change, start = '2026-12-23T22:30:00.000Z',
     // Reads the Sheet fresh and runs one step.
     async step(name, extra = {}) {
       world.tick(`${name}: read`);
+      if (name === 'begin' && world.prepares) world.leaveManifest(extra.manifest);
       const { tabs } = await readSnapshot(services);
       const input = { root, runId: world.runId, accounts: await services.mail.accounts(), file: await services.sheet.fileMetadata(), tabs, ...JSON.parse(JSON.stringify(extra), inFolder(resumeFile)) };
       world.time += 1000;

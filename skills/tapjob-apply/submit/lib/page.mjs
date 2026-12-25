@@ -1,6 +1,6 @@
 // The form as it is now, compared with what was prepared. `page` is a new
 // reading in the shape preparation uses (../../prepare/inspect.js): { url,
-// fields, allSectionsChecked }, with the `meaning` and `secret` marks kept.
+// fields, allSectionsChecked, unreadable }, with the `meaning` and `secret` marks kept.
 import { isObject } from '../../../shared/lib/values.mjs';
 import { sha256 } from '../../../shared/lib/digest.mjs';
 import { canonicalUrl } from '../../../shared/lib/history.mjs';
@@ -51,8 +51,12 @@ function listed(fields) {
 
 export function checkPage(page, manifest) {
   if (!isObject(page) || !Array.isArray(page.fields) || !page.fields.every(isObject)) return no('The form was not read back.');
-  if (page.allSectionsChecked !== true) return no('Not every section of the form was read back.');
   if (!hostOf(page.url) || !hostOf(manifest.destination) || pageAt(page.url) !== pageAt(manifest.destination)) return no('The form is not at the approved destination.');
+  // Prepared without the résumé, because the form had no upload for it.
+  const without = manifest.resumeUpload === false;
+  if (without && page.fields.some(mayTakeResume)) return { ...no('The form now takes a résumé. Prepare this application again.'), prepareAgain: true };
+  if (page.allSectionsChecked !== true) return no('Not every section of the form was read back.');
+  if (!Array.isArray(page.unreadable) || page.unreadable.length) return no('Part of the form could not be read, so it was not checked.');
   if (page.fields.some((f) => f.visible === false && (f.required || holds(f)))) return no('A hidden part of the form was not checked.');
   const fields = page.fields.filter((f) => f.visible !== false);
 
@@ -63,10 +67,6 @@ export function checkPage(page, manifest) {
     left.splice(at, 1);
   }
   if (left.length) return no('A prepared field is missing from the form.');
-
-  // Prepared without the résumé, because the form had no upload for it.
-  const without = manifest.resumeUpload === false;
-  if (without && page.fields.some(mayTakeResume)) return { ...no('The form now takes a résumé. Prepare this application again.'), prepareAgain: true };
 
   // What the browser would upload, by content. A file may be on the form twice.
   const uploads = page.fields.filter((f) => f.type === 'file');

@@ -28,12 +28,20 @@ Work in one visible tab that you opened.
 2. Reach every section. Move between sections only with controls that plainly
    just show another section. If one might send anything, do not use it and
    report `allSectionsChecked: false`.
-3. Run `await tapjobForm.inspect()`. It does not see inside frames or custom
-   widgets. Add any control it missed, in the same shape. If you cannot read one, report `allSectionsChecked: false`.
+3. Run `await tapjobForm.inspect()`. It reads the page, open shadow roots and
+   frames of the same origin. Pass its `unreadable` list on unchanged: the job is
+   the person's while anything is on it. For one that is "not loaded", bring it
+   into view, wait and read again. Harmless frames, such as video, maps, tags and
+   challenges, are not listed. If the page shows a control the reading lacks,
+   add it in the same shape. If you cannot read one, report
+   `allSectionsChecked: false`.
 4. Give each field a `meaning`. Leave it out when unsure.
    Report every way to add a file, also a button or drop area, as type `file`
    with `visible: false` when you cannot use it. A form counts as having no
-   résumé upload only when none of them could be for the résumé.
+   résumé upload only when no reading showed one that could be for the résumé.
+   An upload without a `meaning` could be: it is remembered, also when it goes
+   away. It is settled only while it is on the form, by reading it with the
+   `meaning` the form or the person gives it. Never guess one to get on.
    A field marked `secret` comes without its value. Keep the mark, never read
    the value another way, and mark `secret` any such control you add yourself.
 5. Set `signIn` or `registration` on the form when the site requires either.
@@ -100,7 +108,7 @@ records on standard input only; never save them to a file.
   "applicationId": "…", "runId": "this run's ID", "jurisdiction": "US",
   "channel": "web",
   "posting": { "url": "…", "title": "…", "applyUrl": "…" },
-  "form": { "url": "…", "fields": [], "captcha": false, "guardTripped": 0, "allSectionsChecked": true },
+  "form": { "url": "…", "fields": [], "captcha": false, "guardTripped": 0, "allSectionsChecked": true, "unreadable": [] },
   "email": { "requestedByPosting": true, "recipients": [], "keywords": [] },
   "facts": [], "drafts": {}, "letterText": "…", "round": 1
 }
@@ -132,7 +140,11 @@ Then, in order:
 `actions` are the only changes allowed: `set` and `clear` a value, `check` and
 `uncheck` a box, and `upload` a file. A radio `value` or select `value` is the
 option's label. An upload `path` is the full path of the chosen résumé or a
-path inside the data project: use that exact file. Never type a password, code or government ID; the person does that.
+path inside the data project: use that exact file. Reach every control through
+`tapjobForm.element(key)`, or `tapjobForm.element(key, value)` for a radio
+button. It finds controls in frames and shadow roots, and gives `null` when the
+form changed: read it again. If your tool cannot fill one there, leave it and
+finish by hand. Never type a password, code or government ID; the person does that.
 
 Always pass the same `letterText` again once written, or the step asks for it.
 
@@ -141,8 +153,9 @@ Always pass the same `letterText` again once written, or the step asks for it.
 Run `tapjobForm.release()`. A `prepared` application leaves
 `proof/<applicationId>/manifest.json`, and for email `email.json`, for
 submission to check again. Its `resumeUpload` says whether the form took the
-résumé. `resume-upload.json` there records that a reading showed an upload for
-it: if that upload is gone later, the job parks for the person. In Away, close a parked job's tab. Report `report`
+résumé. `resume-upload.json` there remembers the uploads any reading showed: if
+one is gone later, the job parks for the person. Every new preparation removes
+the last `manifest.json` and `email.json` first, also when it then stops. In Away, close a parked job's tab. Report `report`
 items, such as a letter that was left out.
 
 `questions` lists each waiting question once, with its choices, the employers

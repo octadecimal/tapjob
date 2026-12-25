@@ -29,7 +29,8 @@ Each step is one run of `scripts/submit.mjs`, with the input, fresh reads and
 saving rules in [running a step](../../shared/steps.md). Every step up to `dispatch` also takes:
 
 - `manifest`, unchanged from `proof/<applicationId>/manifest.json`, as
-  [preparation](../prepare/prepare.md) left it.
+  [preparation](../prepare/prepare.md) left it. A copy from an earlier
+  preparation is refused.
 - `transport`: `{ "name", "singleAction": true, "automaticRetries": false }` for
   the tool that will act. State `singleAction` only when it can press exactly
   once and does not repeat on its own.
@@ -63,8 +64,9 @@ do not press Submit again.
 
 `page` is a new reading of the form, made just before acting in
 [the way preparation reads it](../prepare/prepare.md#read-the-form): `url` and
-`fields` from `inspect.js`, and `allSectionsChecked: true` only when every
-section was read again. Give each field the same `meaning` and `secret` marks as
+`fields`, `captcha` and `unreadable` from `inspect.js`, and
+`allSectionsChecked: true` only when every section was read again. Anything in
+`unreadable` refuses the form. Give each field the same `meaning` and `secret` marks as
 before. Read every section, then return to the one with Submit. It must match
 the manifest:
 
@@ -74,7 +76,8 @@ the manifest:
 - The files on the form are exactly the prepared ones, by digest. A form that
   took the résumé and does not show it as uploaded is refused. The person can
   finish that one by hand.
-- A form prepared without a résumé upload (`resumeUpload: false`) still has none.
+- A form prepared without a résumé upload (`resumeUpload: false`) still has none,
+  and no earlier reading of it, or of an earlier attempt's form, showed one.
   If one has appeared, `abort`, then [try again](#trying-again) and prepare the
   new row.
 
@@ -118,7 +121,8 @@ step above. Never use it because time passed or a receipt is missing.
 
 - Refused for the manifest: pass the one in `proof/<applicationId>/manifest.json`,
   unchanged.
-- Refused with `otherComputer: true`: the attempt was made on another computer, its
-  record is not on this one, and it is never tried again here. Never copy or
-  recreate `proof/`. Tell the person they can apply by hand on the employer's
-  site. Once they see it there, record it with `tapjob-track` as `inPortal`.
+- Refused with `otherComputer: true`, or because its record is missing or cannot be
+  trusted: it is never repeated here. Never copy or recreate `proof/`. Tell the
+  person they can apply by hand on the employer's site. Once they see it there,
+  record it with `tapjob-track` as `inPortal`. Do the same when `begin` parks a
+  retry for this reason, with the `applicationId` of the attempt it follows.

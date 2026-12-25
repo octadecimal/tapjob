@@ -60,7 +60,8 @@ history page and ask what they see. If they are unsure, record nothing.
   accepted only two days or more after the attempt, with a complete mail search
   from the last hour. For a job under “Check first”, it is accepted only after
   `reconciled` printed that job there: show the screen, let the person look
-  again, and record what they say then. A new attempt is then possible, and only through
+  again, and record what they say then. With two attempts, any change since, also
+  a message in the same `reconcile`, is shown first. A new attempt is then possible, and only through
   the normal preparation and submission steps, on the computer that made this one.
 - **Two attempts both went out, or may have, and they accept that:** `sentTwice`,
   once, for either attempt. It is accepted only for a job `reconciled` printed under

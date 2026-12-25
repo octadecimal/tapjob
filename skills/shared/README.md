@@ -42,8 +42,9 @@ result. Stop on either kind of refusal.
 | `digest.mjs` | `sha256`, `digestOf`, `uuidFrom` |
 | `context.mjs` | `openSheet`, `openRun`, `beat`, `lastActivity`, `refuse` (what every step checks first) |
 | `run.mjs` | `start`, `heartbeat`, `stop`, `stopped` |
-| `proof.mjs` | `readProof`, `scanProof` and the write-once markers in `proof/` |
-| `evidence.mjs` | `unfinished`, `conflicts`, `reopened`, `disputed`, `madeElsewhere`, `answered` |
+| `proof.mjs` | `readProof`, `scanProof`, `contained`, `currentManifest` and the markers in `proof/` |
+| `resume-upload.mjs` | `knownUploads`, `withReading`, `saveUploads`, `uploadSeen` (uploads any reading of a form showed) |
+| `evidence.mjs` | `unfinished`, `conflicts`, `reopened`, `disputed`, `madeAt`, `answered` |
 | `cli.mjs` | `runCli(url, steps, decorate)` |
 | `render.mjs` | `renderScreen`, `external` |
 

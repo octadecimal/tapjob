@@ -35,7 +35,7 @@ function input(fields, over = {}) {
   return {
     store: loadStore(snapshot(queued(change))), applicationId: app, now: NOW, accounts: ['person@example.test'], jurisdiction: 'US',
     channel: 'web', posting: { url: URL_H, title: 'Example Role' }, facts, files: { resume },
-    form: { url: URL_H, allSectionsChecked: true, fields, ...form }, ...rest,
+    form: { url: URL_H, allSectionsChecked: true, unreadable: [], fields, ...form }, ...rest,
   };
 }
 
@@ -372,8 +372,9 @@ test('a résumé control that was there in an earlier reading is not forgotten',
   const gone = run([field('name', 'fullName')], { resumeSeen: true });
   assert.deepEqual([gone.status, gone.changes.blockers], ['parked', ['capability']]);
   assert.match(gone.changes.nextAction, /résumé/);
-  assert.equal(prepare(input([file('cv', 'resume')])).resumeSeen, true);
-  assert.equal(prepare(input([field('name', 'fullName')])).resumeSeen, false);
+  // Only a reading of the approved form says anything about its uploads.
+  assert.equal(prepare(input([file('cv', 'resume')])).formRead, true);
+  assert.equal(prepare(input([file('cv', 'resume')], { form: { url: 'https://jobs.example.test/other' } })).formRead, undefined);
   assert.equal(run([file('cv', 'resume')], { resumeSeen: true }).manifest.resumeUpload, true);
 });
 

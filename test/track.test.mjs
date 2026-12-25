@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ids, jobRecord, applicationRecord } from '../skills/shared/fixtures/records.mjs';
@@ -280,6 +280,7 @@ test('the scripts take steps on standard input, use this machine’s clock and r
   const submit = 'tapjob-apply/submit/scripts/submit.mjs';
   const transport = { name: 'browser', singleAction: true, automaticRetries: false };
   const prepared = { ...manifest, attachments: [{ ...manifest.attachments[0], path: world.resumeFile }] };
+  world.leaveManifest(prepared);
   const begun = await call(submit, { step: 'begin', runId: started.runId, manifest: prepared, transport });
   assert.equal(begun.status, 0, begun.reason);
   const twice = await call(submit, { step: 'begin', runId: started.runId, manifest: prepared, transport });
@@ -841,7 +842,7 @@ async function moved(world) {
   assert.equal(started.ok, true, started.reason);
   return next;
 }
-const BY_HAND = /another computer[\s\S]*not on this one[\s\S]*by hand/;
+const BY_HAND = /another computer[\s\S]*never[\s\S]*by hand/;
 // How an attempt ends as not sent, on the machine that made it.
 const ENDED = {
   failed,
@@ -934,4 +935,186 @@ test('an attempt found not sent on another computer is not announced as ready to
   assert.equal(row.state, 'failed');
   assert.match(row.nextAction, /by hand/);
   assert.doesNotMatch(row.nextAction, /tried again/);
+}));
+
+const marker = (world, ...rest) => join(world.root, 'proof', app, ...rest);
+const retried = (world) => world.step('planRetry', { applicationId: app, manifest });
+
+test('proof copied from another computer never makes its attempt repeatable', async () => {
+  for (const [state, arrange] of Object.entries(ENDED)) {
+    await inWorld({}, async (world) => {
+      await arrange(world);
+      const there = await moved(world);
+      cpSync(join(world.root, 'proof'), join(there.root, 'proof'), { recursive: true });
+      const retry = await retried(there);
+      assert.deepEqual([retry.ok, retry.otherComputer, retry.appends], [false, true, undefined], state);
+      assert.match(retry.reason, BY_HAND, state);
+      // Nor when the Sheet names this computer, or the copied claim does.
+      await setRow(there, 'proofDevice', ids.otherDevice);
+      assert.equal((await retried(there)).otherComputer, true, state);
+      await setRow(there, 'proofDevice', ids.device);
+      const begun = JSON.parse(readFileSync(marker(there, 'claim', 'begun.json'), 'utf8'));
+      writeFileSync(marker(there, 'claim', 'begun.json'), JSON.stringify({ ...begun, deviceId: ids.otherDevice }));
+      assert.equal((await retried(there)).otherComputer, true, state);
+    });
+  }
+});
+
+test('an attempt is repeatable only when the Sheet and the claim both name this computer', () => inWorld({}, async (world) => {
+  await failed(world);
+  const path = marker(world, 'claim', 'begun.json');
+  const begun = readFileSync(path, 'utf8');
+  const without = ({ deviceId, ...rest }) => rest;
+  const claims = {
+    missing: () => rmSync(path),
+    empty: () => writeFileSync(path, ''),
+    'cut short': () => writeFileSync(path, begun.slice(0, 40)),
+    'without a device': () => writeFileSync(path, JSON.stringify(without(JSON.parse(begun)))),
+    'of another application': () => writeFileSync(path, JSON.stringify({ ...JSON.parse(begun), applicationId: ids.app.E })),
+  };
+  for (const [name, damage] of Object.entries(claims)) {
+    damage();
+    const retry = await retried(world);
+    assert.deepEqual([retry.ok, retry.appends, retry.otherComputer], [false, undefined, undefined], name);
+    assert.match(retry.reason, /record[\s\S]*by hand/, name);
+  }
+  writeFileSync(path, begun);
+  await setRow(world, 'proofDevice', '');
+  const unnamed = await retried(world);
+  assert.deepEqual([unnamed.ok, unnamed.otherComputer], [false, undefined]);
+  assert.match(unnamed.reason, /record[\s\S]*by hand/);
+  await setRow(world, 'proofDevice', ids.device);
+  assert.equal((await retried(world)).ok, true);
+}));
+
+test('a finding on an attempt whose proof was copied here still points to applying by hand', () => inWorld({}, async (world) => {
+  await lostResponse(world);
+  const there = await moved(world);
+  cpSync(join(world.root, 'proof'), join(there.root, 'proof'), { recursive: true });
+  there.later(49);
+  await startRun(there, ids.otherRun, { takeover: { runId: there.runId, personConfirmedStopped: true } });
+  assert.deepEqual((await check(there, { findings: [saysNotSent] })).refused, []);
+  assert.match((await there.row(app)).nextAction, /by hand/);
+}));
+
+test('a claim abandoned before it was saved can still be tried again here once it is settled', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  await world.save(await world.step('begin', { manifest, transport: world.transport }));
+  await check(world);
+  assert.equal((await world.row(app)).proofDevice, ids.device);
+  await laterRun(world, 49, ids.otherRun);
+  assert.deepEqual((await check(world, { findings: [saysNotSent] })).refused, []);
+  assert.equal((await retried(world)).ok, true);
+}));
+
+test('a retry is not sent from another computer than the attempt it follows', () => inWorld({}, async (world) => {
+  const next = await failedThenRetried(world);
+  await edit(world, 'Applications', 'applicationId', next, 'state', 'prepared');
+  const again = { ...manifest, applicationId: next };
+  const there = await moved(world);
+  for (const copied of [false, true]) {
+    if (copied) cpSync(join(world.root, 'proof'), join(there.root, 'proof'), { recursive: true });
+    const result = await applyOnce(there, again, { site: acknowledged });
+    assert.deepEqual([result.ok, result.parked, there.submits], [false, true, 0]);
+    assert.match(result.reason, /another computer/);
+    assert.equal(result.updates.find((u) => u.header === 'state').value, 'parked');
+    assert.match(result.updates.find((u) => u.header === 'nextAction').value, /by hand/);
+  }
+  assert.equal((await applyOnce(world, again, { site: acknowledged })).ok, false, 'the old computer is no longer the writer');
+  // Applied by hand instead, which is recorded on the attempt that was made.
+  await there.save({ updates: (await applyOnce(there, again, { site: acknowledged })).updates });
+  assert.deepEqual((await check(there, { findings: [seen] })).refused, []);
+  const rows = (await there.store()).applications.filter((row) => row.jobId === manifest.jobId);
+  assert.deepEqual([currentAttempt(rows).row.applicationId, currentAttempt(rows).row.state, currentAttempt(rows).conflict], [app, 'confirmed', false]);
+}));
+
+// Settling one of two attempts that may both have gone out also ends the conflict.
+const notThere = { ...saysNotSent, applicationId: SECOND };
+const mailed = { channel: 'email', destination: 'hiring@employer-a.example.test', mailDay: '2026-12-22' };
+const cameBack = (world) => message({ from: 'mailer-daemon@example.test', subject: 'Undelivered', text: 'Your message to hiring@employer-a.example.test was not delivered.', kind: 'bounce', receivedAt: world.now() });
+
+test('one of two attempts is recorded as not sent only after the person was shown both', () => inWorld({ change: doubled('uncertain') }, async (world) => {
+  await startRun(world, ids.run);
+  world.later(49);
+  await startRun(world, ids.otherRun, { takeover: { runId: ids.run, personConfirmedStopped: true } });
+  const early = await check(world, { findings: [notThere] });
+  assert.match(early.refused[0]?.reason ?? '', /Check first/);
+  assert.equal((await world.row(SECOND)).state, 'uncertain');
+  assert.deepEqual(await flagged(world), [ids.job.A]);
+  // Shown now, but one of the two then changes.
+  const { evidence } = await world.row(ids.app.A);
+  await setRow(world, 'evidence', JSON.stringify([...evidence, { at: world.now(), kind: 'contrary', detail: 'synthetic' }]), ids.app.A);
+  assert.match((await check(world, { findings: [notThere] })).refused[0]?.reason ?? '', /Check first/);
+  assert.deepEqual((await check(world, { findings: [notThere] })).refused, []);
+  assert.equal((await world.row(SECOND)).state, 'failed');
+  assert.deepEqual(await flagged(world), []);
+}));
+
+test('new doubt is shown before a finding in the same call can settle it', async () => {
+  for (const state of ['uncertain', 'emailed']) {
+    await inWorld({ change: doubled(state, mailed) }, async (world) => {
+      await accepted(world);
+      await laterRun(world, 49, ids.otherRun);
+      const together = await check(world, { messages: [cameBack(world)], findings: [notThere] });
+      assert.match(together.refused[0]?.reason ?? '', /Check first/, state);
+      assert.equal((await world.row(SECOND)).state, 'uncertain', state);
+      assert.deepEqual(await flagged(world), [ids.job.A], state);
+      assert.match(together.confirmed.screen, /Check first[\s\S]*Employer A/, state);
+      assert.deepEqual((await check(world, { findings: [notThere] })).refused, [], state);
+      assert.equal((await world.row(SECOND)).state, 'failed', state);
+    });
+  }
+  // The same for a job shown before, whose message arrives with the finding.
+  await inWorld({ change: doubled('uncertain', mailed) }, async (world) => {
+    await startRun(world, ids.run);
+    await check(world);
+    await laterRun(world, 49, ids.otherRun);
+    assert.equal((await check(world, { messages: [cameBack(world)], findings: [notThere] })).refused.length, 1);
+    assert.deepEqual(await flagged(world), [ids.job.A]);
+  });
+});
+
+test('one look can find one attempt there and the other not, in one call', () => inWorld({
+  change: (r) => { doubled('uncertain')(r); r.Applications.find((a) => a.applicationId === ids.app.A).state = 'uncertain'; },
+}, async (world) => {
+  await startRun(world, ids.run);
+  await laterRun(world, 49, ids.otherRun);
+  await check(world);
+  const done = await check(world, { findings: [{ applicationId: ids.app.A, finding: 'inPortal', statement: 'This one is there.' }, notThere] });
+  assert.deepEqual(done.refused, []);
+  assert.deepEqual((await pair(world)).map((row) => row.state), ['confirmed', 'failed']);
+}));
+
+test('what was shown of two attempts counts only when it is readable on both', async () => {
+  const shownAt = (world, id) => join(world.root, 'proof', id, 'both-shown.json');
+  const damage = {
+    missing: (path) => rmSync(path),
+    empty: (path) => writeFileSync(path, ''),
+    'cut short': (path) => writeFileSync(path, readFileSync(path, 'utf8').slice(0, 30)),
+    'of another state': (path) => writeFileSync(path, JSON.stringify({ digest: '0'.repeat(64), at: '2026-12-23T00:00:00Z' })),
+  };
+  for (const [name, spoil] of Object.entries(damage)) {
+    for (const finding of [notThere, accepts]) {
+      await inWorld({ change: doubled('uncertain') }, async (world) => {
+        await startRun(world, ids.run);
+        await laterRun(world, 49, ids.otherRun);
+        await check(world);
+        spoil(shownAt(world, ids.app.A));
+        assert.equal((await check(world, { findings: [finding] })).refused.length, 1, name);
+        assert.deepEqual((await check(world, { findings: [finding] })).refused, [], name);
+      });
+    }
+  }
+});
+
+test('what was shown is not written through a link', { skip: process.platform !== 'win32' }, () => inWorld({ change: doubled('uncertain') }, async (world) => {
+  await startRun(world, ids.run);
+  const outside = join(world.base, 'outside');
+  mkdirSync(outside);
+  mkdirSync(join(world.root, 'proof'), { recursive: true });
+  symlinkSync(outside, join(world.root, 'proof', SECOND), 'junction');
+  const { confirmed } = await check(world);
+  assert.equal(confirmed.ok, false);
+  assert.match(confirmed.reason, /link/);
+  assert.equal(existsSync(join(outside, 'both-shown.json')), false);
 }));

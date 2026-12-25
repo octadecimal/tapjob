@@ -7,7 +7,7 @@ import { retryOf } from '../../../shared/lib/store.mjs';
 import { checkPermission } from '../../../shared/lib/answers.mjs';
 import { digestOf, uuidFrom } from '../../../shared/lib/digest.mjs';
 import { openRun, beat, refuse } from '../../../shared/lib/context.mjs';
-import { answered, conflicts, disputed, madeElsewhere, reopened, unfinished } from '../../../shared/lib/evidence.mjs';
+import { answered, conflicts, disputed, madeAt, reopened, unfinished } from '../../../shared/lib/evidence.mjs';
 import { readProof, scanProof } from '../../../shared/lib/proof.mjs';
 import { DAILY_MAIL_LIMIT, localDay, mailUsed, nextDay } from './mail.mjs';
 
@@ -40,10 +40,9 @@ export function planRetry(input, env) {
   }
 
   const proof = readProof(root, last.applicationId);
-  if (madeElsewhere(last, proof, context.owner.deviceId)) {
-    return refuse(`That attempt was made on another computer, and its record is not on this one. ${BY_HAND}`, { otherComputer: true });
-  }
-  if (!proof.exists) return refuse(`The record of that attempt is missing from this computer. ${BY_HAND}`);
+  const made = madeAt(last, proof, context.owner.deviceId);
+  if (made === 'elsewhere') return refuse(`That attempt was made on another computer, so it is never repeated on this one. ${BY_HAND}`, { otherComputer: true });
+  if (made !== 'here') return refuse(`The record of that attempt on this computer is missing or cannot be trusted. ${BY_HAND}`);
 
   // The claim names its manifest, which was checked to list every permission used.
   const { manifest } = input;

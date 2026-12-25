@@ -20,53 +20,113 @@ const skip = edge ? false : 'Microsoft Edge is not installed';
 const prepareDir = new URL('../skills/tapjob-apply/prepare/', import.meta.url);
 const inspector = readFileSync(new URL('inspect.js', prepareDir), 'utf8');
 
-let temp; let server; let browser; let socket; let base; let send;
+let temp; let server; let elsewhere; let browser; let base; let foreign; let send;
 const sent = [];
+// Pages made up by a test, by path.
+const pages = new Map();
+// Generous, for a busy machine. Nothing here may wait without an end.
+const LIMIT = 60000;
+
+const within = (promise, ms, what) => {
+  let timer;
+  const late = new Promise((done, fail) => { timer = setTimeout(() => fail(new Error(`${what} took more than ${ms / 1000} seconds.`)), ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+};
+
+async function until(check, what, ms = LIMIT) {
+  for (const end = Date.now() + ms; Date.now() < end;) {
+    const value = await check();
+    if (value) return value;
+    await wait(100);
+  }
+  throw new Error(`${what} within ${ms / 1000} seconds.`);
+}
+
+// A browser that answers, or says why not: every wait ends at once when it has
+// gone, and after `limit` when it is silent.
+async function launch(profile) {
+  const child = spawn(edge, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-extensions', '--disable-background-networking',
+    '--disable-component-update', '--proxy-server=127.0.0.1:9', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });
+  let gone;
+  const lost = new Promise((done, fail) => {
+    gone = (why) => fail(new Error(why));
+    child.once('error', (error) => gone(`The browser did not start: ${error.message}`));
+    child.once('exit', (code) => gone(`The browser exited (${code}).`));
+  });
+  lost.catch(() => {});
+  const running = (promise) => Promise.race([promise, lost]);
+  let socket;
+  const close = () => {
+    socket?.close();
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    try {
+      if (process.platform === 'win32') execFileSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore' });
+      else child.kill();
+    } catch { /* already gone */ }
+  };
+  try {
+    const port = await until(() => running((async () => {
+      try { return /^(\d+)\n/.exec(readFileSync(join(profile, 'DevToolsActivePort'), 'utf8'))?.[1]; } catch { return null; }
+    })()), 'The browser did not open its port');
+    const target = await until(() => running((async () => {
+      const list = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(LIMIT) });
+      return (await list.json()).find((t) => t.type === 'page');
+    })()), 'The browser did not show a page');
+    socket = new WebSocket(target.webSocketDebuggerUrl);
+    socket.addEventListener('close', () => gone('The connection to the browser closed.'));
+    await within(running(new Promise((done, fail) => {
+      socket.addEventListener('open', done);
+      socket.addEventListener('error', () => fail(new Error('The browser refused the connection.')));
+    })), LIMIT, 'Connecting to the browser');
+  } catch (error) {
+    close();
+    throw error;
+  }
+  const pending = new Map();
+  let next = 0;
+  socket.addEventListener('message', ({ data }) => {
+    const message = JSON.parse(data);
+    pending.get(message.id)?.(message);
+    pending.delete(message.id);
+  });
+  const ask = (method, params, limit = LIMIT) => within(running(new Promise((done, fail) => {
+    next += 1;
+    pending.set(next, (m) => (m.error ? fail(new Error(m.error.message)) : done(m.result)));
+    socket.send(JSON.stringify({ id: next, method, params }));
+  })), limit, `${method} in the browser`);
+  return { send: ask, child, close };
+}
+
+const listen = async (handler) => {
+  const one = createServer(handler);
+  await new Promise((done) => one.listen(0, '127.0.0.1', done));
+  return [one, `http://127.0.0.1:${one.address().port}`];
+};
 
 before(async () => {
   if (!edge) return;
   temp = mkdtempSync(join(tmpdir(), 'tapjob-forms-'));
-  server = createServer((request, response) => {
+  const respond = (request, response) => {
     if (request.method !== 'GET') sent.push(request.url);
     const name = /^\/(standard|hostile)\.html$/.exec(request.url)?.[1];
-    response.writeHead(name ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' });
-    response.end(name ? readFileSync(new URL(`forms/${name}.html`, prepareDir)) : '');
-  });
-  await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  base = `http://127.0.0.1:${server.address().port}`;
-  const profile = join(temp, 'profile');
-  browser = spawn(edge, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-extensions', '--disable-background-networking',
-    '--disable-component-update', '--proxy-server=127.0.0.1:9', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });
-  let port;
-  for (let i = 0; !port && i < 100; i += 1) {
-    await wait(100);
-    try { [port] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n'); } catch { /* not yet */ }
-  }
-  const target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === 'page');
-  socket = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((done, fail) => { socket.onopen = done; socket.onerror = fail; });
-  const pending = new Map();
-  let next = 0;
-  socket.onmessage = ({ data }) => {
-    const message = JSON.parse(data);
-    pending.get(message.id)?.(message);
-    pending.delete(message.id);
+    const page = name ? readFileSync(new URL(`forms/${name}.html`, prepareDir)) : pages.get(request.url);
+    response.writeHead(page ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(page ?? '');
   };
-  send = (method, params) => new Promise((done, fail) => {
-    next += 1;
-    pending.set(next, (m) => (m.error ? fail(new Error(m.error.message)) : done(m.result)));
-    socket.send(JSON.stringify({ id: next, method, params }));
-  });
-});
+  [server, base] = await listen(respond);
+  // Another port is another origin: a frame from there cannot be read.
+  [elsewhere, foreign] = await listen(respond);
+  browser = await launch(join(temp, 'profile'));
+  send = browser.send;
+}, { timeout: 4 * LIMIT });
 
 after(async () => {
   if (!edge) return;
-  socket?.close();
-  if (process.platform === 'win32') execFileSync('taskkill', ['/T', '/F', '/PID', String(browser.pid)], { stdio: 'ignore' });
-  else browser.kill();
-  server.close();
+  browser?.close();
+  server?.close();
+  elsewhere?.close();
   await rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-});
+}, { timeout: LIMIT });
 
 async function evaluate(expression) {
   const { result, exceptionDetails } = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
@@ -76,27 +136,25 @@ async function evaluate(expression) {
 
 async function open(name) {
   await send('Page.navigate', { url: `${base}/${name}.html` });
-  for (let i = 0; i < 100; i += 1) {
-    await wait(50);
-    if (await evaluate(`location.pathname === '/${name}.html' && document.readyState === 'complete'`)) break;
-  }
+  await until(() => evaluate(`location.pathname === '/${name}.html' && document.readyState === 'complete'`), `${name}.html did not load`);
   await evaluate(inspector);
   await evaluate('tapjobForm.guard()');
 }
 
 async function apply(action, project) {
-  const el = `document.getElementById(${JSON.stringify(action.key)}) ?? document.getElementsByName(${JSON.stringify(action.key)})[0]`;
+  const el = `tapjobForm.element(${JSON.stringify(action.key)})`;
   if (action.op === 'upload') {
     const { result } = await send('Runtime.evaluate', { expression: el });
     await send('DOM.setFileInputFiles', { files: [resolve(project, action.path)], objectId: result.objectId });
     return;
   }
   await evaluate(`(() => {
-    const el = ${el};
     const value = ${JSON.stringify(action.value ?? '')};
     const op = ${JSON.stringify(action.op)};
+    let el = ${el};
+    if (el.type === 'radio') el = tapjobForm.element(${JSON.stringify(action.key)}, value);
     if (op === 'check' || op === 'uncheck') el.checked = op === 'check';
-    else if (el.type === 'radio') [...document.getElementsByName(el.name)].forEach((r) => { r.checked = r.labels[0].innerText.trim() === value; });
+    else if (el.type === 'radio') el.checked = true;
     else if (el.tagName === 'SELECT') el.value = op === 'clear' ? '' : [...el.options].find((o) => o.label === value).value;
     else el.value = value;
     el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -199,6 +257,7 @@ test('the hostile sample form is parked and never sent', { skip }, async () => {
 
 test('the guard stops a form that sends itself from a script, and release restores it', { skip }, async () => {
   await open('hostile');
+  await evaluate('tapjobForm.inspect()');
   await apply({ op: 'check', key: 'updates' });
   assert.equal((await evaluate('tapjobForm.inspect()')).guardTripped > 0, true);
   await evaluate("document.querySelector('form').requestSubmit()");
@@ -281,4 +340,177 @@ test('only a challenge the person must solve, or one it cannot tell apart, is re
   };
   for (const [name, markup] of Object.entries(PASSIVE)) assert.equal(await read(markup), false, name);
   for (const [name, markup] of Object.entries(CHALLENGE)) assert.equal(await read(markup), true, name);
+});
+
+// The same form, spread over open shadow roots and frames of the same origin.
+const shadow = (host, markup) => `<div id="${host}"></div><script>document.getElementById('${host}').attachShadow({ mode: 'open' }).innerHTML = ${JSON.stringify(markup)};</script>`;
+const escaped = (markup) => markup.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+const DEEP = `<form method="post" action="/submit"><label for="certify">I certify that this is accurate</label><input type="checkbox" id="certify" required><button>Send</button></form>`;
+pages.set('/inner.html', `<!doctype html><form method="post" action="/submit">
+  <label for="portfolio">Portfolio</label><input id="portfolio" type="url">
+  <fieldset><legend>Will you need sponsorship?</legend><label><input type="radio" name="sponsorship" value="y" required> Yes</label><label><input type="radio" name="sponsorship" value="n"> No</label></fieldset>
+  <button>Send</button></form>${shadow('deep', DEEP)}`);
+pages.set('/nested.html', `<!doctype html><title>Nested</title><h1>Example Role</h1>
+  <label for="name">Full name</label><input id="name" required>
+  ${shadow('box', `<form method="post" action="/submit"><label for="email">Email</label><input id="email" type="email" required>
+    <label for="resume">Résumé</label><input id="resume" type="file" accept=".pdf" required><textarea id="notes" aria-label="Notes"></textarea><button>Send</button></form>`)}
+  <iframe src="/inner.html" width="600" height="400"></iframe>`);
+
+test('a form spread over shadow roots and same-origin frames is read, filled and guarded', { skip }, async () => {
+  const result = await prepareForm('nested');
+  assert.equal(result.status, 'prepared', result.reasons.join('; '));
+  assert.deepEqual(result.page.unreadable, []);
+  assert.deepEqual(result.page.fields.map((f) => [f.key, f.label]), [
+    ['name', 'Full name'], ['email', 'Email'], ['resume', 'Résumé'], ['notes', 'Notes'], ['portfolio', 'Portfolio'],
+    ['sponsorship', 'Will you need sponsorship?'], ['certify', 'I certify that this is accurate'],
+  ]);
+  assert.equal(result.manifest.resumeUpload, true);
+  assert.equal(held(result, 'email').value, 'person@example.test');
+  assert.equal(held(result, 'sponsorship').value, 'No');
+  assert.equal(held(result, 'certify').checked, true);
+  assert.equal(held(result, 'resume').files[0].digest, sha256(readFileSync(join(result.project, 'resume.pdf'))));
+  assert.equal(result.page.guardTripped, 0);
+
+  // Every form in there is held back, whichever way it is sent.
+  const forms = {
+    shadow: "document.getElementById('box').shadowRoot.querySelector('form')",
+    frame: "document.querySelector('iframe').contentDocument.querySelector('form')",
+    'shadow in a frame': "document.querySelector('iframe').contentDocument.getElementById('deep').shadowRoot.querySelector('form')",
+  };
+  let trips = 0;
+  for (const [name, form] of Object.entries(forms)) {
+    for (const act of ['.submit()', '.requestSubmit()', ".querySelector('button').click()"]) {
+      await evaluate(`void ${form}${act}`);
+      trips += 1;
+      assert.equal((await evaluate('tapjobForm.inspect()')).guardTripped, trips, `${name}${act}`);
+    }
+  }
+  const enter = (target) => evaluate(`(() => { const e = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true, cancelable: true }); ${target}.dispatchEvent(e); return e.defaultPrevented; })()`);
+  assert.equal(await enter("tapjobForm.element('email')"), true);
+  assert.equal(await enter("tapjobForm.element('portfolio')"), true);
+  assert.equal(await enter("tapjobForm.element('notes')"), false, 'a new line in a text box');
+  await wait(200);
+  assert.deepEqual(sent, []);
+  await evaluate('tapjobForm.release()');
+  assert.match(await evaluate("String(document.querySelector('iframe').contentWindow.HTMLFormElement.prototype.submit)"), /native code/);
+  assert.equal(await enter("tapjobForm.element('email')"), false);
+});
+
+test('a part added after the guard started is guarded by the next reading, before anything is filled', { skip }, async () => {
+  await open('standard');
+  await evaluate(`new Promise((done) => {
+    const frame = document.createElement('iframe');
+    frame.onload = done;
+    frame.srcdoc = ${JSON.stringify('<form action="/submit" method="post"><input id="late"><button>Send</button></form>')};
+    document.body.append(frame);
+  })`);
+  assert.ok((await evaluate('tapjobForm.inspect()')).fields.some((f) => f.key === 'late'));
+  await evaluate("tapjobForm.element('late').form.requestSubmit()");
+  assert.equal((await evaluate('tapjobForm.inspect()')).guardTripped, 1);
+  // A frame that loads again is another page: its controls are read again first.
+  await evaluate("new Promise((done) => { const f = document.querySelector('iframe'); f.onload = done; f.srcdoc = f.srcdoc + ' '; })");
+  assert.equal(await evaluate("tapjobForm.element('late')"), null);
+  await evaluate('tapjobForm.inspect()');
+  await evaluate("tapjobForm.element('late').form.submit()");
+  assert.equal((await evaluate('tapjobForm.inspect()')).guardTripped, 2);
+  assert.deepEqual(sent, []);
+});
+
+const withPart = async (markup) => {
+  pages.set('/part.html', `<!doctype html><title>Part</title><label for="name">Full name</label><input id="name">${markup}`);
+  await open('part');
+  return evaluate('tapjobForm.inspect()');
+};
+const custom = (name, body) => `<script>customElements.define('${name}', class extends HTMLElement { ${body} });</script><${name}>`;
+const draws = (mode) => `connectedCallback() { this.style.display = 'block'; this.attachShadow({ mode: '${mode}' }).innerHTML = '<label>Résumé <input type="file" id="cv"></label>'; }`;
+
+test('a part of the page that cannot be read is reported', { skip }, async () => {
+  const cases = {
+    'a frame from another site': [`<iframe src="${'FOREIGN'}/standard.html" width="600" height="400"></iframe>`, /^a frame from 127\.0\.0\.1:\d+$/],
+    'the same, hidden': [`<iframe src="${'FOREIGN'}/standard.html" style="display:none"></iframe>`, /frame/],
+    'the same, no height yet': [`<iframe src="${'FOREIGN'}/standard.html" width="100%" height="0"></iframe>`, /frame/],
+    'the same, inside a frame': [`<iframe srcdoc="${escaped(`<iframe src='${'FOREIGN'}/standard.html'></iframe>`)}"></iframe>`, /frame/],
+    'the same, inside a shadow root': [shadow('host', `<iframe src="${'FOREIGN'}/standard.html"></iframe>`), /frame/],
+    'a sandboxed frame': ['<iframe src="/standard.html" sandbox="allow-scripts"></iframe>', /frame/],
+    'a frame that has not loaded': ['<div style="height:20000px"></div><iframe src="/standard.html" loading="lazy"></iframe>', /not loaded/],
+    'an embedded page': [`<object data="${'FOREIGN'}/standard.html" type="text/html" width="600" height="400"></object>`, /frame/],
+    'a closed component': [custom('closed-upload', draws('closed')) + '</closed-upload>', /closed-upload/],
+    'a closed form control': [custom('closed-field', "static formAssociated = true; connectedCallback() { this.attachShadow({ mode: 'closed' }).innerHTML = '<slot></slot>'; }") + 'Attach a file</closed-field>', /closed-field/],
+  };
+  for (const [name, [markup, said]] of Object.entries(cases)) {
+    const page = await withPart(markup.replaceAll('FOREIGN', foreign));
+    assert.equal(page.unreadable.length, 1, name);
+    assert.match(page.unreadable[0], said, name);
+    // Such a form is never prepared, with or without a résumé upload.
+    const store = loadStore(snapshot((r) => {
+      Object.assign(r.Applications.find((a) => a.applicationId === ids.app.H), { state: 'queued', answerIds: [], destination: page.url });
+    }));
+    const result = prepare({
+      store, applicationId: ids.app.H, now: NOW, accounts: ['person@example.test'], jurisdiction: 'US', channel: 'web', round: 1,
+      posting: { url: 'https://jobs.example.test/H', title: 'Example Role' }, facts: [{ meaning: 'fullName', value: 'Sam Example', source: 'resume' }],
+      files: { resume: { path: 'resume.pdf', digest: sha256('synthetic resume bytes') } },
+      form: { ...page, allSectionsChecked: true, fields: page.fields.map((f) => ({ ...f, ...meanings[f.key], value: 'Sam Example' })) },
+    });
+    assert.equal(result.status, 'parked', name);
+    assert.match(result.reasons.join(), /could not be read/, name);
+  }
+});
+
+test('parts that hold no form do not count as unread', { skip }, async () => {
+  const cases = {
+    'an open component': [custom('open-upload', draws('open')) + '</open-upload>', 'cv'],
+    'a component around ordinary controls': [custom('plain-group', "connectedCallback() { this.style.display = 'block'; }") + '<input id="inside"></plain-group>', 'inside'],
+    'an empty component': [custom('empty-part', '') + '</empty-part>'],
+    'a tag frame': ['<iframe src="https://tags.example.test/ns.html" height="0" width="0" style="display:none;visibility:hidden"></iframe>'],
+    'a pixel': ['<iframe src="https://ads.example.test/p" width="1" height="1" frameborder="0"></iframe>'],
+    'a video': ['<iframe src="https://www.youtube.com/embed/x" width="560" height="315"></iframe>'],
+    'a map': ['<iframe src="https://www.google.com/maps/embed?pb=x" width="400" height="300"></iframe>'],
+    'an invisible challenge': ['<div class="grecaptcha-badge"><iframe src="https://www.google.com/recaptcha/api2/anchor?k=k&size=invisible" width="256" height="60"></iframe></div>'],
+    'an empty frame': ['<iframe></iframe><iframe src="about:blank"></iframe>'],
+    'a picture': ['<object data="data:image/svg+xml,%3Csvg/%3E" type="image/svg+xml"></object>'],
+  };
+  for (const [name, [markup, key]] of Object.entries(cases)) {
+    const page = await withPart(markup);
+    assert.deepEqual(page.unreadable, [], name);
+    assert.deepEqual(page.fields.map((f) => f.key), ['name', ...(key ? [key] : [])], name);
+    assert.equal(page.captcha, false, name);
+  }
+  // A known address elsewhere in the link does not make a frame harmless.
+  for (const src of ['https://forms.example.test/www.youtube.com/embed/x', 'https://www.youtube.com.example.test/embed/x', 'https://docs.google.com/forms/x']) {
+    assert.equal((await withPart(`<iframe src="${src}" width="560" height="315"></iframe>`)).unreadable.length, 1, src);
+  }
+});
+
+test('controls that look alike in different parts stay apart, and take their label from the component', { skip }, async () => {
+  const group = '<fieldset><legend>Choice</legend><label><input type="radio" name="pick" value="1"> One</label><label><input type="radio" name="pick" value="2" CHECKED> Two</label></fieldset>';
+  const page = await withPart(`${group.replace('CHECKED', '')}<input id="same" aria-label="First">
+    <iframe srcdoc="${escaped(`${group.replace('CHECKED', 'checked')}<input id="same" aria-label="Second">`)}" width="300" height="200"></iframe>
+    ${custom('file-box', "connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = '<input type=file id=f>'; }")}</file-box>
+    <script>document.querySelector('file-box').setAttribute('label', 'Curriculum vitae');</script>`);
+  assert.equal(new Set(page.fields.map((f) => f.key)).size, page.fields.length);
+  const picks = page.fields.filter((f) => f.type === 'radio');
+  assert.deepEqual(picks.map((f) => f.value), ['', 'Two']);
+  assert.equal(await evaluate(`tapjobForm.element(${JSON.stringify(picks[1].key)}, 'One').ownerDocument === document`), false);
+  const same = page.fields.filter((f) => ['First', 'Second'].includes(f.label));
+  assert.equal(await evaluate(`tapjobForm.element(${JSON.stringify(same[1].key)}).getAttribute('aria-label')`), 'Second');
+  assert.equal(page.fields.at(-1).label, 'Curriculum vitae');
+  // A frame that is not shown holds nothing the person could see.
+  const hidden = await withPart('<iframe srcdoc="<input type=file id=cv>" style="visibility:hidden"></iframe>');
+  assert.deepEqual(hidden.fields.map((f) => [f.key, f.visible]), [['name', true], ['cv', false]]);
+});
+
+test('waiting for the browser ends when it is silent, gone or disconnected', { skip }, async () => {
+  const forever = { expression: 'new Promise(() => {})', awaitPromise: true };
+  const one = await launch(join(temp, 'second'));
+  try {
+    await assert.rejects(one.send('Runtime.evaluate', forever, 300), /took more than 0\.3 seconds/);
+    const waiting = assert.rejects(one.send('Runtime.evaluate', forever), /The browser exited|connection to the browser closed/);
+    const started = Date.now();
+    one.close();
+    await waiting;
+    assert.ok(Date.now() - started < 20000);
+    await assert.rejects(one.send('Runtime.evaluate', forever), /The browser exited|connection to the browser closed/);
+  } finally {
+    one.close();
+  }
 });

@@ -6,8 +6,8 @@ import { external } from '../../shared/lib/render.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { isTime } from '../../shared/lib/values.mjs';
 import { openRun, beat, refuse } from '../../shared/lib/context.mjs';
-import { closeClaim, readProof, scanProof, writeBothShown, writeShown } from '../../shared/lib/proof.mjs';
-import { answered, attemptOf, conflictDigest, conflicts, disputed, madeElsewhere, notedAt, shownDispute, unexplained, usable } from '../../shared/lib/evidence.mjs';
+import { closeClaim, contained, LINKED, readProof, scanProof, writeBothShown, writeShown } from '../../shared/lib/proof.mjs';
+import { answered, attemptOf, conflictDigest, conflicts, disputed, madeAt, notedAt, shownDispute, unexplained, usable } from '../../shared/lib/evidence.mjs';
 import { CHECK_AFTER_HOURS, attemptedAt, dueForCheck, matchMessage, validMessage } from './receipts.mjs';
 import { trackScreen } from './screen.mjs';
 
@@ -96,7 +96,7 @@ function settle(entry, proof, now) {
     const pending = usable(proof?.pending);
     const begun = usable(proof?.begun);
     const moved = uncertain('interrupted', 'A claim was found without a recorded result', {
-      attemptId: attemptId ?? row.attemptId, runId: begun?.runId ?? row.runId, attemptedAt: pending?.at ?? begun?.at ?? row.attemptedAt ?? now, mailDay: pending?.mailDay ?? row.mailDay,
+      proofDevice: begun?.deviceId ?? row.proofDevice, proofPath: begun ? `proof/${row.applicationId}/` : row.proofPath, attemptId: attemptId ?? row.attemptId, runId: begun?.runId ?? row.runId, attemptedAt: pending?.at ?? begun?.at ?? row.attemptedAt ?? now, mailDay: pending?.mailDay ?? row.mailDay,
     });
     row.blockers = blockers;
     return moved;
@@ -138,6 +138,16 @@ function applyMessage(entry, { kind, messageId, receivedAt, from }, { twice, now
 
 const attemptsFor = (entries, jobId) => currentAttempt([...entries.values()].map((entry) => entry.row).filter((row) => row.jobId === jobId));
 
+// Whether the person was shown a job's attempts as they are now. `before` is how
+// they were read, so anything this call adds is shown first. One attempt needs
+// no showing.
+function shownBoth(before, now, root) {
+  if (before.length < 2 && now.length < 2) return true;
+  const digest = conflictDigest(now);
+  return digest === conflictDigest(before) && now.every((row) => usable(readProof(root, row.applicationId).bothShown)?.digest === digest);
+}
+const SHOW_FIRST = 'Show the person this job under “Check first”, let them look, then record what they say.';
+
 // Finishes accepting two attempts when the save stopped before the last of them.
 function finishAcceptances(entries) {
   for (const jobId of new Set([...entries.values()].map((entry) => entry.row.jobId))) {
@@ -151,7 +161,7 @@ function finishAcceptances(entries) {
 // finding: { applicationId, finding: "sentTwice", statement }, for a job whose
 // attempts both went out. It only ends that conflict: no state changes, and
 // nothing becomes repeatable. Answers why it was not recorded, or null.
-function acceptBoth(entries, { applicationId, statement }, { root, now }) {
+function acceptBoth(entries, { applicationId, statement }, { shown, root, now }) {
   const said = oneLine(statement);
   if (!said) return NO_WORDS;
   const entry = entries.get(applicationId);
@@ -160,7 +170,7 @@ function acceptBoth(entries, { applicationId, statement }, { root, now }) {
   if (!conflict || !sent.includes(entry.row)) return 'This is not one of two attempts waiting to be accepted.';
   const proofs = sent.map((row) => readProof(root, row.applicationId));
   if (sent.some((row, i) => proofs[i].open || disputed(row, proofs[i]))) return 'The record of one of these attempts on this machine is not settled. Settle that first.';
-  if (proofs.some((proof) => usable(proof.bothShown)?.digest !== conflictDigest(sent))) return 'Show the person this job under “Check first”, let them look, then record what they say.';
+  if (!shown) return SHOW_FIRST;
   const evidence = { at: now, kind: ACCEPTED, detail: `The person looked and accepts both attempts: ${said}`, attempts: namedAttempts(sent) };
   for (const row of sent) entries.get(row.applicationId).accept(evidence);
   return null;
@@ -168,7 +178,7 @@ function acceptBoth(entries, { applicationId, statement }, { root, now }) {
 
 // finding: { applicationId, finding: "notSubmitted" | "inPortal", statement },
 // after the person looked. Answers why it was not recorded, or null.
-function applyFinding(entry, { finding, statement }, { search, saysSent, proof, twice, deviceId, now }) {
+function applyFinding(entry, { finding, statement }, { search, saysSent, proof, twice, shown, deviceId, now }) {
   const said = oneLine(statement);
   if (!FINDINGS.includes(finding) || !said) return NO_WORDS;
   if (!entry) return 'There is no such application.';
@@ -180,13 +190,15 @@ function applyFinding(entry, { finding, statement }, { search, saysSent, proof, 
   }
   if (row.state !== 'uncertain') return 'This application is not waiting for a check.';
   if (twice) return 'The person accepted that both attempts on this job may have gone out.';
+  // Ending one of two attempts ends their conflict, so it needs the same look.
+  if (!shown) return SHOW_FIRST;
   if (!dueForCheck(row, now)) return `A receipt can still arrive. Check again ${CHECK_AFTER_HOURS} hours after the attempt.`;
   const searched = search?.complete === true && isTime(search.from) && isTime(search.through)
     && Date.parse(search.from) <= attemptedAt(row) && Date.parse(search.through) <= Date.parse(now) && Date.parse(now) - Date.parse(search.through) <= HOUR;
   if (!searched) return 'Mail has not been checked completely since the attempt.';
   if (saysSent) return 'Mail from the employer says it did go through.';
   if (disputed(row, proof) && !shownDispute(row, proof)) return 'Records on this machine say something else. Ask the person to look once more, then record it.';
-  const next = madeElsewhere(row, proof, deviceId) ? 'It was tried on another computer, so apply by hand on the employer’s site.' : 'It can be tried again.';
+  const next = madeAt(row, proof, deviceId) === 'here' ? 'It can be tried again.' : 'This computer cannot repeat it, so apply by hand on the employer’s site.';
   entry.move('failed', { evidence: { at: now, kind: 'personNotSubmitted', detail: said }, nextAction: `Known not to have gone through. ${next}` });
   return null;
 }
@@ -239,12 +251,16 @@ export function reconcile(input, env) {
   const refused = [];
   // Accepting goes first: it needs the attempts exactly as they were shown.
   const isAcceptance = (item) => item?.finding === 'sentTwice';
+  // Compared once, so that several findings from one look can go together.
+  const shown = new Map([...Map.groupBy(store.applications, (row) => row.jobId)].map(([jobId, rows]) => (
+    [jobId, shownBoth(currentAttempt(rows).sent, attemptsFor(entries, jobId).sent, root)]
+  )));
   for (const item of [...findings.filter(isAcceptance), ...findings.filter((other) => !isAcceptance(other))]) {
     const entry = entries.get(item?.applicationId);
     const pair = entry && attemptsFor(entries, entry.row.jobId);
-    const reason = isAcceptance(item) ? acceptBoth(entries, item, { root, now }) : applyFinding(entry, item ?? {}, {
+    const reason = isAcceptance(item) ? acceptBoth(entries, item, { shown: shown.get(entry?.row.jobId), root, now }) : applyFinding(entry, item ?? {}, {
       search, saysSent: answered(replies, item?.applicationId), proof: proofs.find((p) => p.applicationId === item?.applicationId),
-      twice: Boolean(pair) && pair.sent.length > 1 && !pair.conflict, deviceId: context.owner.deviceId, now,
+      twice: Boolean(pair) && pair.sent.length > 1 && !pair.conflict, shown: shown.get(entry?.row.jobId), deviceId: context.owner.deviceId, now,
     });
     if (reason) refused.push({ applicationId: item?.applicationId, reason });
   }
@@ -284,16 +300,17 @@ export function reconciled(input, env) {
     } else if (proof.open) settled.push([proof.applicationId, row.state]);
   }
   if (store.applications.some((row) => row.state === 'submitting')) return unsaved();
-  for (const [id, state] of settled) closeClaim(root, id, { state, at: now });
-  for (const row of disputes) writeShown(root, row.applicationId, { at: row.evidence[notedAt(row)].at });
   const twice = conflicts(store.applications);
-  for (const jobId of twice) {
-    const { sent } = currentAttempt(store.applications.filter((row) => row.jobId === jobId));
-    for (const { applicationId } of sent) writeBothShown(root, applicationId, { digest: conflictDigest(sent), at: now });
-  }
+  const pairs = twice.map((jobId) => currentAttempt(store.applications.filter((row) => row.jobId === jobId)).sent);
+  if ([...disputes, ...pairs.flat()].some((row) => !contained(root, row.applicationId))) return refuse(LINKED);
+  for (const [id, state] of settled) closeClaim(root, id, { state, at: now });
   const first = [
     ...twice.map((jobId) => ({ jobId, why: 'Two attempts may both have gone out' })),
     ...disputes.map(({ jobId }) => ({ jobId, why: 'The record on this machine says something else' })),
   ];
-  return { ok: true, needsPerson: [...stuck, ...disputes.map((row) => row.applicationId)], screen: trackScreen(context, { search: input.search, stuck: stuck.length, first }) };
+  // Made before it is marked as shown, so a failure here leaves no such mark.
+  const screen = trackScreen(context, { search: input.search, stuck: stuck.length, first });
+  for (const row of disputes) writeShown(root, row.applicationId, { at: row.evidence[notedAt(row)].at });
+  for (const sent of pairs) for (const { applicationId } of sent) writeBothShown(root, applicationId, { digest: conflictDigest(sent), at: now });
+  return { ok: true, needsPerson: [...stuck, ...disputes.map((row) => row.applicationId)], screen };
 }
