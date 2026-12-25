@@ -9,7 +9,7 @@ not used: it opens connections of its own that a proxy setting does not stop.
 
 1. **Load.** A fresh browser with no sign-ins opens the posting and its form.
    Nothing is typed or attached. Only a control that plainly opens a form is
-   pressed.
+   pressed, and none while a form is showing.
 2. **Cut.** The browser loses the network for good, in three ways that each hold
    without the others:
 
@@ -40,12 +40,14 @@ node practice/forms/desk.mjs <private folder> <skill script> [command] < step.js
 The first command proves the cut on practice pages, all parts together and each
 alone, and opens no real page unless the proof passes. Before a trial on a new
 machine, `node practice/forms/leaks.mjs 5 4` must pass: five times in a row, with
-four busy threads. `node --test test/forms-cut.test.mjs` runs the proof once. Its commands are listed in [forms.mjs](forms.mjs). The
-second and third keep the in-memory Sheet, mailbox and invented person.
+four busy threads. `node --test test/forms-cut.test.mjs` runs the proof once.
+Its commands are listed in [forms.mjs](forms.mjs). The second and third keep the
+in-memory Sheet, mailbox and invented person.
 
 Keep the folder outside the repository. Reports in `docs/validation/` hold
-totals only. Each posting is visited once, after its site's robots rules, with
-at least 90 seconds between visits to one site.
+totals only. The first are [search](../../docs/validation/search.md) and
+[filling](../../docs/validation/fill-only.md). Each posting is visited once, after
+its site's robots rules, with at least 90 seconds between visits to one site.
 
 What needs the network after the cut cannot be tried: address suggestions,
 résumé parsing, later pages of a form, and whatever a site checks on submit.
