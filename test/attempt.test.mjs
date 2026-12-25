@@ -512,6 +512,24 @@ test('an application may only follow attempts resolved as not sent', async () =>
   }
 });
 
+test('no retry follows while the same posting on another record is said to be applied to', async () => {
+  for (const [blocker, ok] of [['history', false], ['signIn', true]]) {
+    await inWorld({}, async (world) => {
+      await startRun(world, ids.run);
+      await applyOnce(world, manifest, { site: acknowledged, between: { recorded: () => editJob(world, 'selected', false) } });
+      await editJob(world, 'selected', true);
+      const { row, job } = await world.store().then((store) => ({ row: store.applications.find((r) => r.applicationId === app), job: store.jobs.find((j) => j.jobId === store.applications.find((r) => r.applicationId === app).jobId) }));
+      assert.equal(row.state, 'aborted');
+      const twin = ids.make(7710);
+      await world.services.sheet.appendRecords('Jobs', [jobRecord('Z', { jobId: twin, employer: 'Agency', employerKey: 'agency', url: 'https://agency.example.test/z', aliases: [job.url], selected: false })]);
+      await world.services.sheet.appendRecords('Applications', [applicationRecord('Z', 'parked', { applicationId: ids.make(7711), jobId: twin, batchId: row.batchId, blockers: [blocker], nextAction: 'The site says you applied before' })]);
+      const planned = await world.step('planRetry', { applicationId: app, manifest });
+      assert.equal(planned.ok, ok, `${blocker}: ${planned.reason}`);
+      if (!ok) assert.match(planned.reason, /rules this job out/);
+    });
+  }
+});
+
 test('an unreadable decision counts as an action that may have happened', () => inWorld({}, async (world) => {
   await startRun(world, ids.run);
   await applyOnce(world, manifest, { site: acknowledged, between: { recorded: () => editJob(world, 'selected', false) } });

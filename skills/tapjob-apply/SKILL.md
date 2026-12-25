@@ -58,7 +58,8 @@ then `history` with `"resolutions": [{"jobId", "outcome", "date"}]`, `jobId` fro
 without another question: with an `applicationId`, `next` with it, or `retry` where
 `next` lists it there. Without one, steps 2, 4 and 5 again with its `listId`, also
 when that list is already approved. One without `ready` or `ask` is settled: it
-lost its tick, so pass on its `why` and ask nothing more. If an application they
+lost its tick, or waits until earlier applications are confirmed. Pass on its `why`
+and ask nothing more. If an application they
 called open ends later, `history` with that brings the job back.
 
 An open application without `ask` is recorded with `tapjob-track`. Of two roles
@@ -98,7 +99,9 @@ refused because the attempt was made on another computer, follow
 and `answerIds` if a saved question holds it. `blocker` is one or more of
 `question`, `signIn`, `registration`, `captcha`, `terms`, `history`, `consent`,
 `siteBlock`, `mailLimit` and `capability`, or `closed` alone for a posting that
-closed, only for the attempt `next` gave you. Use `capability` for whatever cannot
+closed, only for the attempt `next` gave you. `history` is for one thing: the
+employer's site, or the person, says they applied to this job before. Only
+`history` with `notApplied` for that job lifts it. Use `capability` for whatever cannot
 be done here, such as an email application while application email is off.
 
 An attempt that may have gone out is never parked, queued or repeated. Settle it

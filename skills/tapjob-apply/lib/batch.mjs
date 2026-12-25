@@ -4,7 +4,7 @@
 //
 // Every step but `report` needs the run that holds the lock and takes a fresh
 // read (see ../../shared/steps.md).
-import { ANSWERS, historyCovered, settleHistory, stopsRetry } from '../../shared/lib/history.mjs';
+import { ANSWERS, historyCovered, RULED_OUT, settleHistory, stopsRetry, toldApplied, UNCONFIRMED } from '../../shared/lib/history.mjs';
 import { barred, countItems, doneItems, jobStates, needsTable, nextSteps, picked } from '../../shared/lib/job-state.mjs';
 import { checkTransition, currentAttempt, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
 import { retryOf } from '../../shared/lib/store.mjs';
@@ -13,7 +13,7 @@ import { checkPermission, DECLINE, LEAVE_BLANK, severalOf, takesSeveral } from '
 import { ABOUT_OTHERS, optionFor, topicChoices, topicField, UNNAMED } from '../../shared/lib/demographics.mjs';
 import { isOpen, judge, openQuestions } from '../../shared/lib/questions.mjs';
 import { SENSITIVE } from '../../shared/lib/manifest.mjs';
-import { BLOCKERS } from '../../shared/lib/schema.mjs';
+import { BLOCKERS, HISTORY_STOPS, OWN_STOPS, PARKED_BY_AGENT } from '../../shared/lib/schema.mjs';
 import { isTime, isUuid } from '../../shared/lib/values.mjs';
 import { openRun, openSheet, beat, refuse } from '../../shared/lib/context.mjs';
 import { conflicts, madeAt, unfinished } from '../../shared/lib/evidence.mjs';
@@ -226,17 +226,28 @@ const without = (reason, part) => reason.split(' · ').filter((one) => one && on
 // about the applications in `ask`. `jobs` lists the approved or ticked jobs this
 // changes, and whether each can go ahead. One that their answer rules out loses its
 // tick, so nobody is asked again, and one that waited for an ending gets it back.
+// A stop because the employer's site or the person said they applied is lifted by
+// `notApplied` about that very job, and by nothing else.
 export function history(input, env) {
   const context = openRun(input, env, { needs: ['resolutions'] });
   if (!context.ok) return context;
   const { store, now } = context;
   const given = Array.isArray(input.resolutions) ? input.resolutions : [];
-  const found = new Map(store.jobs.filter((job) => job.history.length).map((job) => [job.jobId, job]));
+  const found = new Map(store.jobs.filter((job) => job.history.length || toldApplied(store, job).includes(job)).map((job) => [job.jobId, job]));
   if (!given.length || new Set(given.map((one) => one?.jobId)).size !== given.length || !given.every((one) => found.has(one?.jobId))) return refuse('Give each earlier application in `ask` once, by its `jobId`.');
   if (!given.every((one) => ANSWERS.includes(one.outcome))) return refuse(`\`outcome\` takes only these: ${ANSWERS.join(', ')}.`);
   const settled = new Map(given.map((one) => [one.jobId, settleHistory(found.get(one.jobId).history, one, now)]));
-  const then = { ...store, jobs: store.jobs.map((job) => ({ ...job, history: settled.get(job.jobId) ?? job.history })) };
-  const rowOf = (job) => currentAttempt(store.applications.filter((one) => one.jobId === job.jobId)).row;
+  const denied = new Set(given.filter((one) => one.outcome === 'notApplied').map((one) => one.jobId));
+  const then = {
+    ...store, jobs: store.jobs.map((job) => ({ ...job, history: settled.get(job.jobId) ?? job.history })),
+    applications: store.applications.map((row) => (denied.has(row.jobId) && row.blockers.includes('history') ? { ...row, blockers: row.blockers.filter((b) => b !== 'history') } : row)),
+  };
+  const covered = historyCovered(store.profile);
+  const lifted = new Map(then.applications.filter((row, i) => row !== store.applications[i]).map((row) => [row.applicationId, row]));
+  const release = (row, blockers, note) => context.update('Applications', row.applicationId, {
+    blockers, updatedAt: now, ...(row.state === 'parked' && !blockers.length && { nextAction: '', state: 'queued' }), ...note,
+  });
+  const rowOf = (job) => currentAttempt(then.applications.filter((one) => one.jobId === job.jobId)).row;
   const unsent = then.jobs.filter((job) => !rowOf(job) || [...NEVER_DISPATCHED, ...RESOLVED_NEGATIVE].includes(rowOf(job).state));
   const back = unsent.filter((job) => !job.selected && !job.dismissed && job.verification === 'verified' && job.reason.split(' · ').includes(SAID_OPEN) && [undefined, 'choose'].includes(barred(then, job, now)?.kind));
   for (const job of back) Object.assign(job, { selected: true, reason: without(job.reason, SAID_OPEN) });
@@ -250,18 +261,26 @@ export function history(input, env) {
     const was = before.selected ? barred(store, before, now) : undefined;
     const asked = was?.ask?.some((one) => settled.has(one.jobId));
     if (over && asked) Object.assign(job, { selected: false, reason: [without(job.reason, over), over].filter(Boolean).join(' · ') });
-    if (!is && row?.state === 'parked' && row.blockers.includes('history') && historyCovered(store.profile)) {
-      const blockers = row.blockers.filter((b) => b !== 'history');
-      updates.push(...context.update('Applications', row.applicationId, { blockers, nextAction: '', updatedAt: now, state: blockers.length ? 'parked' : 'queued' }));
-    } else if (!asked && JSON.stringify(was) === JSON.stringify(is)) continue;
+    const stops = row?.state === 'parked' && (lifted.has(row.applicationId) || row.blockers.some((b) => HISTORY_STOPS.includes(b)));
+    // What still stops it by our own rules is on record as that.
+    const still = is ? 'historyRule' : covered ? null : 'historyCoverage';
+    const blockers = stops && BLOCKERS.filter((b) => (OWN_STOPS.includes(b) ? still && (row.blockers.includes(b) || (b === still && lifted.has(row.applicationId))) : row.blockers.includes(b)));
+    if (stops && (lifted.has(row.applicationId) || blockers.length < row.blockers.length)) {
+      // The words were about what is lifted now, unless it waits for more.
+      const note = lifted.delete(row.applicationId) && blockers.length && blockers.every((b) => OWN_STOPS.includes(b)) && { nextAction: is ? RULED_OUT : UNCONFIRMED };
+      updates.push(...release(row, blockers, note));
+    }
+    else if (!asked && JSON.stringify(was) === JSON.stringify(is)) continue;
     const { why = '', ask } = is ?? {};
-    const told = over && asked ? { why: over === SAID_OPEN ? why.replace('Say if it has ended.', 'It waits until that has ended.') : why } : is && said({ why, ask });
-    jobs.push({ ...placeOf(job), listId: job.listId, ...(row && { applicationId: row.applicationId }), ready: !is, ...told });
+    const told = over && asked ? { why: over === SAID_OPEN ? why.replace('Say if it has ended.', 'It waits until that has ended.') : why } : is ? said({ why, ask }) : !covered && { why: UNCONFIRMED };
+    jobs.push({ ...placeOf(job), listId: job.listId, ...(row && { applicationId: row.applicationId }), ready: !is && covered, ...told });
   }
   for (const job of then.jobs) {
     const before = store.jobs.find((one) => one.jobId === job.jobId);
     if (before.selected !== job.selected) updates.push(...context.update('Jobs', job.jobId, { selected: job.selected, reason: job.reason }));
   }
+  // Jobs that nobody goes on with now may be ticked again later.
+  for (const row of lifted.values()) updates.push(...release(row, row.blockers));
   return { ok: true, jobs, updates: [...updates, ...beat(context)] };
 }
 
@@ -347,11 +366,14 @@ export function next(input, env) {
       continue;
     }
     // A blocked site rests for a day, or until the person asks, and an email
-    // limit lasts for the day it was reached. Runs come and go meanwhile. Lifting
+    // limit lasts for the day it was reached. Runs come and go meanwhile. What our
+    // own rules stopped goes on once they no longer do, whatever happened since. Lifting
     // one leaves `updatedAt`, so the row stays a leftover to revisit.
+    const goes = row.blockers.some((b) => OWN_STOPS.includes(b)) && !stopsRetry(store, row, now);
     const over = {
       siteBlock: sites.rested(site, row.updatedAt),
       mailLimit: localDay(row.updatedAt, profile.timeZone) < today,
+      historyRule: goes, historyCoverage: goes,
     };
     const blockers = row.blockers.filter((b) => !over[b]);
     if (row.state === 'parked' && blockers.length < row.blockers.length) {
@@ -362,7 +384,7 @@ export function next(input, env) {
       if (state === 'queued') waiting.push({ row, job, site });
     } else if (row.state !== 'parked') waiting.push({ row, job, site });
     else if (input.retrySite && covers(namedSite(input.retrySite), site)) again(row);
-    if (row.state !== 'parked' || mode !== 'here' || row.blockers.some((b) => b in over)) continue;
+    if (row.state !== 'parked' || mode !== 'here' || row.blockers.some((b) => b in over || b === 'history')) continue;
     // A leftover is looked at once. So is a job whenever what it waited for is
     // there, or has changed so that it must be asked anew. One with an open
     // demographic question would only stop on it again, also when it is asked for,
@@ -431,7 +453,7 @@ export function park(input, env) {
   if (closed && blockers.length > 1) return refuse('`closed` goes alone: a posting that closed waits for nothing.');
   const nextAction = oneLine(input.nextAction);
   const answerIds = input.answerIds ?? [];
-  if (!blockers.length || !(closed || blockers.every((b) => BLOCKERS.includes(b)))) return refuse(`\`blocker\` takes only these: ${[...BLOCKERS, 'closed'].join(', ')}.`);
+  if (!blockers.length || !(closed || blockers.every((b) => PARKED_BY_AGENT.includes(b)))) return refuse(`\`blocker\` takes only these: ${[...PARKED_BY_AGENT, 'closed'].join(', ')}.`);
   if (!nextAction) return refuse('Say in `nextAction` what is needed.');
   if (!Array.isArray(input.applicationIds) || !input.applicationIds.length) return refuse('Say which applications.');
   if (!Array.isArray(answerIds) || !answerIds.every((id) => store.answers.some((a) => a.answerId === id))) return refuse('A linked question is not in the Sheet.');
@@ -588,7 +610,7 @@ export function report(input, env) {
   const stepsOf = ({ row, label }) => (label === 'Prepared' ? ['captcha'] : row.blockers.filter((b) => ['signIn', 'registration', 'terms', 'captcha'].includes(b)));
   const handoffs = needing.filter((e) => e.row && stepsOf(e).length)
     .map((e) => ({ applicationId: e.row.applicationId, employer: e.job.employer, site: siteOf(e.row, e.job), steps: stepsOf(e) }));
-  const earlier = needing.filter((e) => e.held || e.row?.blockers.includes('history'))
+  const earlier = needing.filter((e) => e.held || e.waits)
     .map(({ job, row, next, held }) => ({ ...placeOf(job), listId: job.listId, ...(row && { applicationId: row.applicationId }), why: next, ...(held?.ask && { ask: held.ask }) }));
   handoffs.sort((a, b) => a.site.localeCompare(b.site));
   if (needing.length) items.push(`Estimated time with you · about ${Math.max(1, minutes)} ${minutes > 1 ? 'minutes' : 'minute'}`);
