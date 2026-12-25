@@ -182,14 +182,14 @@ test('a second visit to the same site waits', () => inWorld(open((r) => {
   assert.equal(new URL((await call('next', { mode: 'away' })).job.url).pathname, '/other');
 }));
 
-test('a blocked site stops for this run only and the others go on', () => inWorld(open(), async (world, call) => {
+test('a blocked site rests for a day and the others go on', () => inWorld(open(), async (world, call) => {
   await approved(call);
   assert.equal((await call('block', { site: 'a.example.test' })).ok, true);
   const next = await call('next', { mode: 'away' });
   assert.equal(new URL(next.job.url).host, 'b.example.test');
   assert.deepEqual((await rowFor(world, 'A')).blockers, ['siteBlock']);
   await stopRun(world);
-  world.later(1);
+  world.later(24);
   await startRun(world, ids.otherRun);
   await call('next', { mode: 'away' });
   const row = await rowFor(world, 'A');
@@ -340,7 +340,7 @@ test('every leftover from an earlier run is looked at again, not only the first 
     await call('park', { applicationIds: [(await rowFor(world, letter)).applicationId], blocker, nextAction: 'Needs you', answerIds });
   }
   await stopRun(world);
-  world.later(1);
+  world.later(24);
   await startRun(world, ids.otherRun);
   const seen = [];
   for (let i = 0; i < 6; i += 1) {

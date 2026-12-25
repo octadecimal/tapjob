@@ -37,7 +37,7 @@ const message = (over = {}) => ({
   text: 'Thank you for applying to Employer H for the Example Role position.', receivedAt: '2026-12-23T23:00:00Z', kind: 'receipt', ...over,
 });
 const search = (world) => ({ complete: true, from: '2026-12-20T00:00:00Z', through: world.now() });
-const check = (world, extra = {}) => reconcileRun(world, { search: search(world), ...extra });
+const check = (world, extra = {}) => reconcileRun(world, { search: search(world), messages: [], ...extra });
 
 // Leaves the application uncertain: the site took it, and the answer was lost.
 async function lostResponse(world) {
@@ -305,16 +305,29 @@ test('a person who later finds a failed attempt in the portal stops its retry', 
 
 test('proof kept while the Sheet was out of reach settles the attempt later', () => inWorld({}, async (world) => {
   await startRun(world, ids.run);
-  const lock = JSON.stringify((await world.store()).profile.lock);
-  await applyOnce(world, manifest, { site: async (w) => { await edit(w, 'Profile', 'key', 'lock', 'value', ''); return acknowledged(w); } });
-  assert.equal((await world.row(app)).state, 'submitting', 'nothing is written without the lock');
-  await edit(world, 'Profile', 'key', 'lock', 'value', lock);
+  const { sheet } = world.services;
+  const { fileMetadata } = sheet;
+  const finished = await applyOnce(world, manifest, { site: async (w) => { sheet.fileMetadata = async () => ({ id: ids.sheet }); return acknowledged(w); } });
+  sheet.fileMetadata = fileMetadata;
+  assert.deepEqual([finished.ok, finished.updates, finished.reconcile], [false, undefined, true]);
+  assert.equal((await world.row(app)).state, 'submitting');
   await laterRun(world, 1, ids.otherRun);
   await check(world);
   const row = await world.row(app);
   assert.equal(row.state, 'submitted');
   assert.equal(row.evidence.at(-1).kind, 'nativeSuccess');
   assert.equal(world.submits, 1);
+}));
+
+test('a result seen without the lock in the Sheet is not kept as proof', () => inWorld({}, async (world) => {
+  await startRun(world, ids.run);
+  const lock = JSON.stringify((await world.store()).profile.lock);
+  await applyOnce(world, manifest, { site: async (w) => { await edit(w, 'Profile', 'key', 'lock', 'value', ''); return acknowledged(w); } });
+  assert.equal(existsSync(join(world.root, 'proof', app, 'claim', 'outcome.json')), false);
+  await edit(world, 'Profile', 'key', 'lock', 'value', lock);
+  await laterRun(world, 1, ids.otherRun);
+  await check(world);
+  assert.equal((await world.row(app)).state, 'uncertain');
 }));
 
 const seen = { applicationId: app, finding: 'inPortal', statement: 'It is there after all.' };

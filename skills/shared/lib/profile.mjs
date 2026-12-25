@@ -29,7 +29,7 @@ const scalars = {
   resumeDigest: (s) => (/^[0-9a-f]{64}$/.test(s) ? s : undefined),
   timeZone, onePerEmployer: bool, writerDevice: uuid, writerEpoch: int(1), setupComplete: bool,
   facts: object(), search: object(), links: object(), alerts: object(), historyCoverage: object(),
-  lock: object((v) => isUuid(v.device) && isUuid(v.run) && Number.isInteger(v.epoch) && isTime(v.start) && isTime(v.heartbeat)),
+  lock: object((v) => isUuid(v.device) && isUuid(v.run) && Number.isInteger(v.epoch) && isTime(v.start) && isTime(v.heartbeat) && [undefined, true].includes(v.ending)),
 };
 
 const families = [

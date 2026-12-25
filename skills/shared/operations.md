@@ -15,7 +15,7 @@ browser session, a token, a script or a second account.
 | Search files by title | IDs and titles, page by page. Only setup and the trash check use it |
 | Create a Sheet, add a tab | Only for setup |
 | Read tab and grid metadata | Each tab's title, numeric ID and number of grid rows |
-| Read ranges of rows | Cell values of one or more tabs from a starting row |
+| Read ranges of rows | Cell values of every tab a step needs, all in one call ([reading](records.md#reading)) |
 | Append rows | New rows at the end of one tab |
 | Update cells | Named cells of rows already found by ID |
 

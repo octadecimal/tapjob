@@ -8,7 +8,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
-import { LABELS, NEVER_DISPATCHED, currentAttempt, displayState } from '../../shared/lib/states.mjs';
+import { HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, currentAttempt, displayState } from '../../shared/lib/states.mjs';
 import { historyCovered } from '../../shared/lib/history.mjs';
 import { checkWriter, checkAccount, checkSheet, checkSheetFile, describeLock } from '../../shared/lib/writer.mjs';
 import { renderScreen, external } from '../../shared/lib/render.mjs';
@@ -94,9 +94,11 @@ function screen(store, input, now) {
   const { profile } = store;
   const { entries, aside } = collect(store);
   const count = (label) => entries.filter((e) => e.label === label).length;
-  const needing = entries.filter((e) => e.label === 'Needs you');
+  // Counted as prepared, and still the person's to send.
+  const toSend = entries.filter((e) => e.label === 'Prepared' && e.row?.nextAction === HANDOFF_WAITS).map((e) => ({ ...e, row: { ...e.row, blockers: ['captcha'] } }));
+  const needing = [...entries.filter((e) => e.label === 'Needs you'), ...toSend];
   const unsure = entries.filter((e) => e.label === 'Uncertain');
-  const ready = count('Queued') + count('Prepared');
+  const ready = count('Queued') + count('Prepared') - toSend.length;
   const twice = entries.filter((e) => e.conflict);
   const covered = historyCovered(profile);
   const lock = describeLock(profile.lock, { now });

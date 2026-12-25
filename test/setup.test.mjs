@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { planSetup, CAPABILITIES, CHECK_TAB } from '../skills/tapjob-setup/scripts/setup.mjs';
-import { acquireLocalLock, localLockHolder, releaseLocalLock } from '../skills/shared/lib/local-lock.mjs';
+import { acquireLocalLock, localLockHolder, releaseLocalLock, takeOverLocalLock } from '../skills/shared/lib/local-lock.mjs';
 import { TABS, TAB_NAMES } from '../skills/shared/lib/schema.mjs';
 import { encodeRecord } from '../skills/shared/lib/table.mjs';
 import { applicationRecord, jobRecord, records, wholeTab } from '../skills/shared/fixtures/records.mjs';
@@ -933,4 +933,31 @@ test('a run that waited for the lock reads again before it writes', (t) => {
 test('the setup skill declares its name and links only to files that exist', () => {
   const skill = readFileSync(new URL('../skills/tapjob-setup/SKILL.md', import.meta.url), 'utf8');
   assert.match(skill, /^---\r?\nname: tapjob-setup\r?\ndescription: Use when /);
+});
+
+test('a setup run that was quiet for too long shows it is back before it writes or lets go', (t) => {
+  for (const [name, person] of [['answers still to save', answered], ['nothing to save', {}]]) {
+    const w = world(t);
+    interrupted(w);
+    const { sheetId, deviceId } = bindingOf(w);
+    const [{ runId }] = localLocks(w);
+    w.tick(20);
+    const heartbeat = () => storeOf(w).profile.lock?.heartbeat;
+    const saved = sheetOf(w).tabs.Profile.length;
+    const first = planSetup(boundInput(w, { runId, ...person }), env(w));
+    assert.equal(first.step, 'do', name);
+    for (const op of first.ops) perform(w, op);
+    assert.deepEqual([heartbeat(), sheetOf(w).tabs.Profile.length], [w.now(), saved], `${name}: only the lock`);
+    assert.equal(planSetup(boundInput(w, { oldRunStopped: true }), env(w)).step, 'blocked', `${name}: nobody can take over now`);
+    assert.equal(drive(w, answered, { runId }).step, 'done', name);
+
+    // Taken over before it came back, it touches nothing.
+    const other = world(t);
+    interrupted(other);
+    const old = localLocks(other)[0];
+    other.tick(20);
+    takeOverLocalLock(bindingOf(other).sheetId, old, { deviceId: old.deviceId, runId: OTHER_RUN }, locks(other));
+    assert.notEqual(planSetup(boundInput(other, { runId: old.runId, ...person }), env(other)).step, 'do', name);
+    assert.ok(sheetId && deviceId);
+  }
 });

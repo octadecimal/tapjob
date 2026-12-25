@@ -5,7 +5,7 @@ import { ACCEPTED, checkTransition, covers, currentAttempt, namedAttempts, NEVER
 import { external } from '../../shared/lib/render.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { isTime } from '../../shared/lib/values.mjs';
-import { openRun, beat, refuse } from '../../shared/lib/context.mjs';
+import { openRun, beat, lacks, refuse } from '../../shared/lib/context.mjs';
 import { closeClaim, contained, LINKED, readProof, scanProof, writeBothShown, writeShown } from '../../shared/lib/proof.mjs';
 import { answered, attemptOf, conflictDigest, conflicts, disputed, madeAt, notedAt, shownDispute, unexplained, usable } from '../../shared/lib/evidence.mjs';
 import { CHECK_AFTER_HOURS, attemptedAt, dueForCheck, matchMessage, validMessage } from './receipts.mjs';
@@ -208,6 +208,9 @@ export function reconcile(input, env) {
   const context = openRun(input, env);
   if (!context.ok) return context;
   const { store, profile, root, now } = context;
+  // Mail that was searched to the end has an answer, even an empty one.
+  const gap = input.search?.complete === true ? lacks(input, ['messages']) : null;
+  if (gap) return gap;
   const { messages = [], findings = [], search } = input;
   if (!Array.isArray(messages) || !messages.every(validMessage)) return refuse('A message is incomplete. Read it again.');
   if (messages.some((m) => m.account !== profile.mailbox)) return refuse('A message comes from another account.');

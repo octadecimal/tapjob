@@ -78,6 +78,31 @@ test('“show what needs me” lists each job with its blocker and next step', a
   assertLayout(text);
 });
 
+test('a prepared form that waits for its CAPTCHA is listed as theirs, and stays counted as prepared', async () => {
+  // Nothing else needs the person, so an empty answer would show here.
+  const waiting = (more) => (r) => {
+    for (const letter of ['C', 'D']) Object.assign(row(r, letter), { state: 'queued', blockers: [], answerIds: [], nextAction: '' });
+    row(r, 'H').nextAction = 'Solve the challenge and send it';
+    more?.(r);
+  };
+  const { text } = await screen(waiting(), {}, { view: 'needs' });
+  assert.match(text, /\| Employer H · Example Role \| CAPTCHA · Solve the challenge and send it \|/);
+  assert.doesNotMatch(text, /Nothing needs you/);
+  assert.match(text, /finish the rest/);
+  assertLayout(text);
+
+  const summary = (await screen(waiting())).text;
+  assert.match(summary, /◇ Prepared · 1/);
+  assert.doesNotMatch(summary, /Needs you ·/);
+  assert.match(summary, /\| CAPTCHA · Employer H \| 1 \|/);
+  // “Apply to all” does not send that one.
+  assert.match(summary, /continue with the 3 jobs not yet sent/);
+
+  // Unticked, it is skipped and nobody has to solve anything.
+  const off = await screen(waiting((r) => { r.Jobs.find((j) => j.jobId === ids.job.H).selected = false; }), {}, { view: 'needs' });
+  assert.doesNotMatch(off.text, /CAPTCHA/);
+});
+
 test('reordered columns change nothing', async () => {
   const columns = Object.fromEntries(tabs.map((t) => [t, Object.keys(TABS[t].columns).reverse()]));
   assert.deepEqual(await screen(undefined, { columns }), await screen());

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { acquireLocalLock, localLockState, releaseLocalLock, takeOverLocalLock } from './local-lock.mjs';
 import { claimLock, describeLock, releaseLock, STALE_AFTER_MINUTES } from './writer.mjs';
 import { isUuid } from './values.mjs';
-import { openSheet, openRun, beat, lastActivity, refuse } from './context.mjs';
+import { openSheet, openRun, beat, lacks, lastActivity, refuse } from './context.mjs';
 import { unfinished } from './evidence.mjs';
 
 // takeover: { runId, personConfirmedStopped: true } continues after a run that
@@ -37,7 +37,7 @@ export function start(input, env) {
     if (takeover?.runId !== staleRun) return refuse(`A stale lock needs a person to check it. ${active}`, { staleRun });
   }
   if (lock?.run === runId || held?.holder.runId === runId) return refuse('A new run needs its own ID.');
-  const local = held ? takeOverLocalLock(binding.sheetId, held.holder, owner, options) : acquireLocalLock(binding.sheetId, owner, options);
+  const local = held ? takeOverLocalLock(binding.sheetId, held.holder, owner, { ...options, step: held.step }) : acquireLocalLock(binding.sheetId, owner, options);
   if (!local.ok) return refuse('Another run has just taken the lock on this machine. Let it finish.');
 
   const claimed = claimLock({ binding, profile: { ...profile, lock: undefined }, runId, now: env.now });
@@ -56,8 +56,9 @@ export function heartbeat(input, env) {
   return context.ok ? { ok: true, updates: beat(context) } : context;
 }
 
+// A run may always end itself, also after it was quiet for too long.
 export function stop(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { late: true });
   if (!context.ok) return context;
   const { value } = releaseLock(context.profile, context.owner);
   return { ok: true, updates: context.update('Profile', 'lock', { value, updatedAt: env.now }), unfinished: unfinished(context) };
@@ -65,6 +66,8 @@ export function stop(input, env) {
 
 // The local lock goes last, once the Sheet no longer shows this run.
 export function stopped(input, env) {
+  const gap = lacks(input, ['root', 'runId', 'accounts', 'file', 'tabs']);
+  if (gap) return gap;
   const context = openSheet(input, env);
   if (!context.ok) return context;
   if (!isUuid(input.runId)) return refuse('No run has been started.');

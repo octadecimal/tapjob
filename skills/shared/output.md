@@ -11,6 +11,12 @@ Every Tapjob skill shows results in this order:
 5. **What you can do next**, with two to four actions, the most likely first.
    One is enough only when nothing else is possible.
 
+## Showing a `screen`
+
+Paste a script's `screen` unchanged, then add anything else below it. Never
+reword, shorten or merge it. This also holds when tracking runs inside another
+skill: show its screen too, unless the outer screen already contains it.
+
 ## Never rely on line breaks
 
 Markdown joins plain adjacent lines into one paragraph.

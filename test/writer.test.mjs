@@ -133,7 +133,7 @@ test('the local lock tells when its holder was last active', (t) => {
   const mine = { deviceId: ids.device, runId: ids.run };
   assert.equal(localLockState(ids.sheet, at(0)), null);
   const { dir } = acquireLocalLock(ids.sheet, mine, at(0));
-  assert.deepEqual(localLockState(ids.sheet, at(20)), { holder: mine, at: at(0).now, minutes: 20, dir });
+  assert.deepEqual(localLockState(ids.sheet, at(20)), { holder: mine, at: at(0).now, step: 1, minutes: 20, dir });
   acquireLocalLock(ids.sheet, { ...mine, runId: ids.otherRun }, at(20));
   assert.equal(localLockState(ids.sheet, at(20)).minutes, 20, 'another run asking is not activity');
   acquireLocalLock(ids.sheet, mine, at(20));
