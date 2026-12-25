@@ -51,8 +51,8 @@ the person did not claim, and three for a must-have that was not shown. Those ar
 the kinds of job that were ticked wrongly in the first trial. With the width
 `everything`, six of them would have been questions and three would have been ticked.
 
-Two ready jobs are too few for a batch of ten. For this person that needs the width
-`everything`, or an answer about senior jobs.
+Two ready jobs are too few for a batch of ten. The rules were changed afterwards for
+that reason: see [the replay](#offline-replay-of-the-same-leads).
 
 ### Sources
 
@@ -80,7 +80,45 @@ Every posting opened, handed in or not:
 One needs its script, one is closed to readers, and for one the author had not
 decided whether the title fits.
 Finding the employer's own page for them is the most useful work left, and the
-search ended without doing it: held jobs do not count as new.
+search ended without doing it: held jobs did not count as new.
+
+Looked at one by one afterwards, the 20 that did not have the wrong title were:
+
+| Held because | Jobs | Right to hold? |
+| --- | --- | --- |
+| Employer named, seen only on a board, never looked up at the employer | 6 | Yes, but the work was left undone |
+| Agency copy, the client not named, seen only on an aggregator | 5 | Yes |
+| The employer's site is closed to readers | 2 | Yes |
+| Old copy on an investor's board | 2 | Yes |
+| Missing from the employer's own list | 1 | Yes |
+| The page needs its script and was not opened in a browser | 1 | Yes, also undone |
+| In another city | 1 | No: it should have been removed |
+| The employer's own advert on the universities' job service | 1 | No |
+| The author had not decided whether the title fits | 1 | The author's omission |
+
+Of the nine listed but not ticked, five said "Senior", which the person had never
+spoken about, and for three of those it was the only reason. One had a wish of the
+employer entered as a must-have. The other reasons were right.
+
+## Offline replay of the same leads
+
+**This is not a live result.** The 53 saved leads were handed to the changed script
+again, without the web. It shows what the rules do, not what a new search finds.
+
+| | Removed | Held | Listed | Ticked, `mustHaves` | Ticked, `everything` |
+| --- | --- | --- | --- | --- | --- |
+| Before, at `8860c98` | 22 | 20 | 11 | 2 | 5, and 6 waiting |
+| After: an unspoken level is a note, a wrong place removes | 23 | 19 | 11 | 5 | 9, and 1 waiting |
+| And a wish is no must-have | 23 | 19 | 11 | 6 | 9, and 1 waiting |
+| And an employer's own advert on an official job service counts | 23 | 18 | 12 | 6 | 10, and 1 waiting |
+| And the one open title decided | 23 | 17 | 13 | 6 | 10, and 1 waiting |
+
+The last three rows are leads corrected by hand, as the guide now asks. The
+trial itself used `mustHaves`; `everything` is the default. In both, one role per
+employer leaves jobs unticked: one and two of the 13. A held job now counts as
+something new the first time, so the search goes on until each was looked up at the
+employer or its 30 minutes are over. What that would have added is not known: at most
+the seven left undone.
 
 ## Faults found, and fixed in the same slice
 
