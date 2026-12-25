@@ -685,8 +685,11 @@ Rules:
 
 ## Trial results
 
-All trials so far used an invented person. Nothing was submitted or sent, and
-nobody signed in. None of them passes slice 8, 9 or 10.
+All trials so far used an invented person. Nothing of that person's was sent, and
+nobody signed in. In the form trial three forms were opened by a press whose control
+and requests were not recorded, so
+[an empty form post cannot be ruled out](../validation/fill-only.md#three-presses-before-the-cut).
+None of the trials passes slice 8, 9 or 10.
 
 | Trial | Result | Report |
 | --- | --- | --- |
