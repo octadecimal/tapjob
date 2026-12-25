@@ -212,7 +212,7 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
   const sites = await startSites(drive.mail, keys);
   sites.state.blocked = false;
   const results = new Map();
-  const log = { calls: [], screens: [], grants: [], retries: [], sends: [], unplanned: [], stale: [], repeated: [], scripts: [], touched: [], outside: [] };
+  const log = { calls: [], screens: [], grants: [], retries: [], sends: [], unplanned: [], stale: [], repeated: [], scripts: [], touched: [], outside: [], given: [] };
   const plan = createPlan();
   let turn = 0;
   // Whatever happens at a page is the agent's doing, unless the person acts or
@@ -355,6 +355,9 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
     let answer = null;
     try { answer = JSON.parse(out); } catch { /* plain text */ }
     plan.add(answer ?? {});
+    // The mail searches it gave, and what had been called by then.
+    const mailQueries = [answer?.search, answer?.queries, answer?.history, answer?.alerts].flat().filter((query) => typeof query === 'string');
+    log.given.push(...mailQueries.map((query) => ({ call: log.calls.length, query })));
     const screen = answer ? answer.screen : name.endsWith('status.mjs') && out;
     if (screen) log.screens.push({ turn, after: log.scripts.length, name, step: answer?.step ?? step, ok: exitCode === 0, screen });
     if (answer?.act) log.grants.push({ applicationId: parsed.manifest?.applicationId, action: answer.act, at: new Date().toISOString() });

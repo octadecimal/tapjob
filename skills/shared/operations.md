@@ -26,8 +26,11 @@ instructions call for one may use it.
 
 A mailbox is private, and most of it has nothing to do with jobs.
 
-- Search only with a query a script gave for this step, or the one for alert
+- Search only with a query a script gave for this step, or those for alert
   mail in `tapjob-find`. Each names senders or employers and, where it can, a time.
+- A script lists in `unchecked` employers whose name would find other mail, such as
+  "On", and whose site is not known. Search nothing for them, and tell the person
+  that their mail was not checked.
 - Run it word for word. It is a Gmail search. For a tool that takes the sender,
   the words or the time apart, say the same there.
 - Never list the mailbox, search it by time alone or for a word such as "job",

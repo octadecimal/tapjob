@@ -6,7 +6,7 @@
 import { isTime, isObject } from '../../shared/lib/values.mjs';
 import { TABS } from '../../shared/lib/schema.mjs';
 import { canonicalUrl } from '../../shared/lib/history.mjs';
-import { company, SHARED_MAIL, site, siteOfUrl } from '../../shared/lib/mail-search.mjs';
+import { company, SHARED_MAIL, site, siteOfUrl } from '../../shared/lib/employers.mjs';
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 
 const KINDS = TABS.Replies.columns.kind;

@@ -1,30 +1,74 @@
 // The only searches of a mailbox a skill may make, ready to use. Each one names
 // the employers it is about and the sites their mail comes from, and starts at
 // the first attempt. They are Gmail searches, with the time in the query itself.
-const GMAIL_LIMIT = 1200;
-// Application systems that send mail from another domain than their forms.
-const SENDS_FOR = { 'greenhouse-mail.io': 'greenhouse.io', 'myworkday.com': 'myworkdayjobs.com' };
-export const SHARED_MAIL = ['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'yahoo.com', 'icloud.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com'];
-// Setup has the person make these two alerts, and only they count.
-export const ALERT_SEARCH = 'from:(linkedin.com OR indeed.com)';
+import { company, nameWords, SENDS_FOR, SHARED_MAIL, site, siteOfUrl } from './employers.mjs';
 
-// The part of a host that one organization controls, near enough: two labels,
-// or three below a short country suffix such as co.uk.
-export function site(host) {
-  if (/^[\d.]+$/.test(host)) return host;
-  const labels = host.toLowerCase().split('.');
-  const short = labels.length > 2 && labels.at(-1).length === 2 && labels.at(-2).length <= 3;
-  const name = labels.slice(short ? -3 : -2).join('.');
-  return SENDS_FOR[name] ?? name;
+const GMAIL_LIMIT = 1200;
+// Setup has the person make these two alerts, and only they count. The second
+// and third are the first, made apart.
+export const ALERT_SEARCH = 'from:(linkedin.com OR indeed.com)';
+export const ALERT_SEARCHES = [ALERT_SEARCH, 'from:linkedin.com', 'from:indeed.com'];
+
+// Words that fill a mailbox. An employer called by nothing else cannot be
+// searched for by name.
+const EVERYDAY = new Set(`
+  about above access account across action active add address advance after again age agency agent ahead air alert all alliance along already also always am an and angel animal another
+  answer any anyone app apple apply april are area arrive art as ask assembly asset at august auto available away
+  baby back bad balance ball bank bar base basic be beach bear beat beautiful because become bed been before begin being believe below benefit best better between beyond big bill bird birthday
+  black blend block blue board boat body bolt bond bonus book boost border bot both bottom box boy brain branch brand bread break bridge bright bring broad brother brown bubble budget
+  build building bus business busy but button buy by
+  calendar call calm came camp can candidate canvas capital car card care career case cash cat catalog catch center central certain chain chair chance change channel charge chart chase chat
+  check chief child choice choose church circle city class clean clear click client clock close cloud club coast code coffee cold collective color come comfort common community compass complete
+  computer concert confirm connect contact content control cook cool copy core corner cost could count country course court cover craft create credit crew cross crown cup current custom customer cut
+  daily dark dash data date daughter day deal dear december decide deep deliver delivery design desk detail develop did digital dinner direct discover discovery dish do doctor does dog done door
+  down dream dress drink drive drop during
+  each earlier early earth easy eat echo edge education eight either element else email empire employment empower end energy engine enjoy enough enter equal essential even event ever every everyone
+  everything example excellent except exchange expert explore express extra eye
+  face fact fair faith fall family fan far farm fast father favorite february feel fellow few field fifth figure file fill final finance find fine fire first fish fit five flash flat flex flight
+  floor flow flower fly focus follow food foot for force foreign forest form forward found foundation four frame free freedom fresh friday friend from front fruit fuel full fun fund future
+  game gap garden gate gather gave general get gift girl give glad glass global go goal gold good got grand graph gray great green grid ground group grow growth guest guide guild
+  had hair half hall hand happy harbor hard harvest has have he head health hear heart heat height hello help her here hero hey high hill him his history hold holiday home honest honey hope horizon
+  horse hospital host hot hour house how human hundred
+  i ice idea if image impact important in inbox include indeed index industry info information innovation inside insight instant insurance interest international interview into invite invoice is
+  island issue it item its
+  january job join journey joy july jump june junior just
+  keep key kid kind king kitchen know
+  lab lake land language large last late later launch law lead leader learn learning least leave left legal less lesson let letter level library life light like lime line link lion list listen
+  little live local lock logic long look loop lot love low loyal lucky lunch
+  made magic mail main make man manager many map march mark market master match matter may maybe me mean measure media medical medium meet meeting member memory men menu mercury message meta metal
+  method metro middle might mile milk mind mine minute mirror miss mission mix mobile model modern moment monday money month moon more morning most mother motion mountain move movie much music
+  must my
+  name nation national native natural nature near need nest net network never new news next nice night nine no noble none noon north not note notes nothing notice notion november now number
+  object ocean october of off offer office official often oil ok okay old on once one online only open option or oracle orange orbit order origin other our out outside over own
+  pace page paid paper parent park part partner party pass past path patient pay payment peace pen people perfect person personal phone photo physical piece pilot pink place plaid plain plan plane
+  planet plant plate platform play please plus pocket point policy pool poor popular port position positive possible post power practice present press price primary prime print private pro problem
+  process product profile program progress project promise promo proof property protect public pulse pure purple purpose put
+  quality quarter queen question quick quiet quit
+  race radio rain raise ramp range rapid rate rather reach read ready real really reason receipt receive recent recipe record red reference reflect region regular relay release remember reminder
+  remote rent reply report request rest result retail return review reward rich ride right ring rise river road robot rock role roof room root rose round route row run
+  safe safety said sale salt same sand saturday save saw say scale school science scope sea search season seat second secret secure security see seed segment select self sell send senior sense sent
+  september serve service session set seven shape share she sheet shell shift ship shoe shop short should show side sign signal silver simple since single sister site six size sky slack sleep slice
+  slow small smart smile snow so social society soft software solar solid solution some someone something son song soon sorry soul sound source south space spark special speed spirit split sport
+  spot spring square stable staff stage stand standard star start state station status stay steady step still stone stop store storm story straight stream street stride strike string stripe
+  strong student studio study stuff style subject success such sugar summer summit sun sunday super supply support sure surface sweet swift switch system
+  table take talent talk tall target task tax tea teach team tech technology tell ten term test text than thank thanks that the their them then there these they thing think third this those though
+  thought thousand three through thrive thursday ticket tide tiger time tiny tip title to today together told tomorrow tonight too took tool top total touch tour toward tower town track trade
+  train training transfer transport travel tree trip true trust truth try tuesday turn twelve twenty twin two type
+  under understand union unique unit united unity universal university until up update upon urban us use user usual
+  vacation valley value van various vault vector venture verify very via video view village vision visit vital voice volume volunteer
+  wait walk wall want war warm was wash watch water wave way we weather web wednesday week weekend welcome well went were west what wheel when where which while white who whole why wide wife wild
+  will win wind window wine wing winter wire wise wish with within without woman women wonder wood word work workday world would write wrong
+  yard year yellow yes yesterday yet you young your
+  zero zone zoom
+  co company corp corporation gmbh inc limited llc ltd plc`.trim().split(/\s+/));
+const everyday = (word) => EVERYDAY.has(word) || (word.endsWith('s') && EVERYDAY.has(word.slice(0, -1)));
+// Two Latin letters or fewer in all, or only single letters and everyday words.
+function findsAnything(name) {
+  const letters = nameWords(name).join('').match(/\p{L}/gu) ?? [];
+  if (letters.some((letter) => !/\p{Script=Latin}/u.test(letter))) return false;
+  return letters.length < 3 || nameWords(name).every((word) => word.length === 1 || everyday(word));
 }
-export const siteOfUrl = (url) => {
-  try {
-    return site(new URL(url).hostname) || null;
-  } catch {
-    return null;
-  }
-};
-export const company = (name) => name.replace(/[\s,]+(inc|llc|ltd|limited|corp|corporation|gmbh|plc)\.?$/i, '');
+const APPLICATION = 'subject:(application OR applying OR applied OR candidate OR candidacy)';
 
 // A posting supplies the name and address, so neither may bring an operator.
 const phrase = (text) => {
@@ -38,21 +82,30 @@ const ofAddress = (address) => {
   // The address itself finds what a mail system says about a message to it.
   return [...(SHARED_MAIL.includes(domain.toLowerCase()) ? [`from:${address}`] : domains(site(domain)).map((d) => `from:${d}`)), `"${address}"`];
 };
-const after = (since) => (Number.isFinite(Date.parse(since)) ? ` after:${Math.floor(Date.parse(since) / 1000)}` : '');
+const after = (since) => (since ? ` after:${Math.floor(Date.parse(since) / 1000)}` : '');
 
 // about: [{ employer?, urls?, addresses?, since? }]. sent: also what the person
-// wrote to them.
+// wrote to them. Answers the queries, and in `unchecked` the employers no
+// search would find without reading mail that is about something else.
 export function mailSearches(about, { sent = false } = {}) {
   const groups = [];
-  for (const { employer, urls = [], addresses = [], since } of [...about].sort((a, b) => String(a.since ?? '').localeCompare(String(b.since ?? '')))) {
+  const unchecked = [];
+  const dated = about.map((one) => ({ ...one, since: Number.isFinite(Date.parse(one.since)) ? one.since : '' })).sort((a, b) => a.since.localeCompare(b.since));
+  for (const { employer, urls = [], addresses = [], since } of dated) {
     const from = urls.flatMap((url) => domains(siteOfUrl(url)));
-    const terms = [...phrase(company(String(employer ?? ''))), ...from.map((d) => `from:${d}`), ...(sent ? from.map((d) => `to:${d}`) : []), ...addresses.flatMap(ofAddress)];
-    if (!terms.length) continue;
+    const senders = [...from.map((d) => `from:${d}`), ...(sent ? from.map((d) => `to:${d}`) : []), ...addresses.flatMap(ofAddress)];
+    let named = phrase(company(employer));
+    if (named.length && findsAnything(company(employer))) named = senders.length || !since ? [] : [`(subject:${named[0]} ${APPLICATION})`];
+    const terms = [...named, ...senders];
+    if (!terms.length) {
+      unchecked.push(String(employer ?? ''));
+      continue;
+    }
     let group = groups.at(-1);
     const all = new Set([...group?.terms ?? [], ...terms]);
     // Each group starts at its first attempt, which is its earliest.
-    if (group && [...all].join(' OR ').length <= GMAIL_LIMIT - 30) group.terms = all;
+    if (group && Boolean(group.since) === Boolean(since) && [...all].join(' OR ').length <= GMAIL_LIMIT - 30) group.terms = all;
     else groups.push(group = { terms: new Set(terms), since });
   }
-  return groups.map(({ terms, since }) => `(${[...terms].join(' OR ')})${after(since)}`);
+  return { queries: groups.map(({ terms, since }) => `(${[...terms].join(' OR ')})${after(since)}`), unchecked };
 }

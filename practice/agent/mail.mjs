@@ -1,7 +1,6 @@
-// A mail search as Gmail reads it, for the practice mailbox and the checker:
-// words and "phrases" that all have to match, OR, { either }, ( groups ), -not
-// and fields such as from:.
-import { company } from '../../skills/shared/lib/mail-search.mjs';
+// A mail search as Gmail reads it, for the practice mailbox: words
+// and "phrases" that all have to match, OR, { either }, ( groups ), -not and
+// fields such as from:.
 
 const TOKEN = /\s+|"([^"]*)"|([(){}])|(-)(?=\S)|([a-z_]+):|([^\s(){}"]+)/giy;
 const FIELDS = ['from', 'to', 'cc', 'bcc', 'subject'];
@@ -68,25 +67,4 @@ export function matches(query, mail) {
   };
   const tree = parse(query);
   return tree === null || fits(tree);
-}
-
-// Whether a search can only reach mail about somebody: every way to match names a
-// sender, one of these employers or a subject. The person's own address is none.
-export function bounded(query, { employers, own }) {
-  const names = employers.map((name) => words(company(name))).filter((name) => name.trim());
-  const named = (text) => names.some((name) => words(text).includes(name));
-  const address = (text) => /^[^\s@*]+@[^\s@*]+\.[^\s@.*]+$/.test(text) || /^[\p{L}\p{N}-]+(\.[\p{L}\p{N}-]+)+$/u.test(text);
-  const holds = (node) => {
-    // Words without quotes all have to be there, so together they name one too.
-    if (node.all) return node.all.some(holds) || named(node.all.filter((n) => n.text && !n.field).map((n) => n.text).join(' '));
-    if (node.any) return node.any.length > 0 && node.any.every(holds);
-    if (node.not) return false;
-    const { field, text } = node;
-    if (text.toLowerCase() === own.toLowerCase()) return false;
-    if (field === 'subject') return words(text).trim().length > 2;
-    if (!field || FIELDS.includes(field)) return named(text) || address(text) || (field === 'from' && /^(linkedin|indeed)$/i.test(text));
-    return false;
-  };
-  const tree = parse(query);
-  return tree !== null && holds(tree);
 }

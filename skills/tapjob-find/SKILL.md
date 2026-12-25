@@ -100,8 +100,9 @@ In order:
 1. Job alert mail. Only LinkedIn and Indeed alerts are read. Leave `alerts` out when
    the person has neither: setup saved both as `skipped`, or they say so. Make the
    one [search](../shared/operations.md#searching-mail)
-   `from:(linkedin.com OR indeed.com)`, to the end of every result page. Read only
-   alert messages, and pass each one's exact sender.
+   `from:(linkedin.com OR indeed.com)`, to the end of every result page. If the app
+   cannot take both at once, make `from:linkedin.com` and `from:indeed.com` a pass
+   each. Read only alert messages, and pass each one's exact sender.
 2. The current monthly hiring thread, where it fits the person's field. Find it
    now and check its author and date. Never reuse a remembered link.
 3. Official career pages and application systems.
@@ -127,7 +128,8 @@ One search is never two passes: `plan` refuses it. Then correct that pass and ru
 Some sources end. Once one was read to its very end and no broader query is left,
 add `exhausted` to that complete pass, with an empty `cursor`:
 
-- `alertMail`, only for the source named `alerts`. `query` is the mail search.
+- `alertMail`, only for the source named `alerts`. `query` is the mail search. Made
+  apart, only the second of the two takes it.
 - `thread`, only for the source named `thread`. `query` is its address, and
   `thread` its `{"author", "postedAt", "verified"}`.
 - `list`, for a source that is one employer's own careers list or board. `query` is
@@ -140,8 +142,10 @@ use `exhausted` for a web search or a source you could still ask for more.
 ## Earlier applications
 
 Before each `plan`, run `searches` with
-`{"employers": [{"employer": "…", "url": "…"}]}`, one for each employer of this
-pass. It needs no other input. Make each search in its `history`, read-only and
+`{"employers": [{"employer": "…", "url": "…"}], "from": "2025-01-31"}`, one entry for
+each employer of this pass, always with its `url`. `from` is the first date they gave
+for earlier applications, now or as `historyFrom` from `check`, and `null` only when
+they gave none. It needs no other input. Make each search in its `history`, read-only and
 as given, through every page: they are the only [mail searches](../shared/operations.md#searching-mail)
 for this. Read only sent applications and receipts. Add each match to `history.entries`. Use `confidence:
 "confirmed"` only when the posting ID or URL and what happened are certain.
@@ -161,7 +165,8 @@ for this. Read only sent applications and receipts. Add each match to `history.e
 - `answered` and `noPriorHistory` are only what the person said.
 - Outcomes are `applied`, `rejected`, `withdrawn`, `closed`, `uncertain` and
   `notApplied`. `resolutions` records the person's answer about one `jobId`.
-- `mail.complete` is true only if every search was read to the end.
+- `mail.complete` is true only if every search was read to the end and `unchecked`
+  named nobody. Tell the person which employers it named: their mail was not checked.
 
 ## Plan input
 

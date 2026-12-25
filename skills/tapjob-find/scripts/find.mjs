@@ -17,9 +17,10 @@ import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
 import { COME_BACK } from '../../shared/lib/context.mjs';
 import { acquireLocalLock, localLockHolder, localLockState, releaseLocalLock, renewLocalLock } from '../../shared/lib/local-lock.mjs';
-import { ALERT_SEARCH, mailSearches } from '../../shared/lib/mail-search.mjs';
+import { employerKey } from '../../shared/lib/employers.mjs';
+import { ALERT_SEARCH, ALERT_SEARCHES, mailSearches } from '../../shared/lib/mail-search.mjs';
 import { renderScreen, external } from '../../shared/lib/render.mjs';
-import { employerKey, alertSender, webUrl, employerUrl, currentThread, belowFloor, readCriteria, progress, endFault, lastOf, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
+import { alertSender, webUrl, employerUrl, currentThread, belowFloor, readCriteria, progress, endFault, lastOf, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
 
 const TAB_LIST = ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'];
 const MAIL_GAP = 'Sent mail and receipts not fully checked';
@@ -421,15 +422,20 @@ function check(ctx, input) {
   }
   return {
     ok: true, criteria, openList: open[0] ?? null, resume: [...latest.values()],
-    historyQuestion: historyQuestion(profile, store.jobs, [...waiting].map(about)),
+    historyQuestion: historyQuestion(profile, store.jobs, [...waiting].map(about)), historyFrom: profile.historyCoverage?.from || null,
   };
 }
 
 // The searches of the mailbox this skill makes. employers: [{ employer, url? }],
-// those of the pass whose earlier applications are looked for. Needs no Sheet.
-function searches({ employers = [] }) {
+// those of the pass whose earlier applications are looked for. from: the first
+// date the person gave for those, or null when they gave none. Needs no Sheet.
+function searches({ employers = [], from, now }) {
   if (!Array.isArray(employers) || employers.some((e) => typeof e?.employer !== 'string')) refuse('`employers` is a list, each with its `employer` and, once known, its `url`.');
-  return { ok: true, alerts: ALERT_SEARCH, history: mailSearches(employers.map(({ employer, url }) => ({ employer, urls: url ? [url] : [] })), { sent: true }) };
+  if (from !== null && !(isDate(from) && Date.parse(from) <= Date.parse(now))) refuse('Give in `from` the first date of the earlier applications, as the person gave it or `check` returned it in `historyFrom`, such as `2025-01-31`. Give `null` only when they gave none.');
+  // A day earlier, for whatever time zone they meant.
+  const since = from && new Date(Date.parse(from) - 86400000).toISOString();
+  const { queries, unchecked } = mailSearches(employers.map(({ employer, url }) => ({ employer, urls: url ? [url] : [], since })), { sent: true });
+  return { ok: true, alerts: ALERT_SEARCH, history: queries, unchecked };
 }
 
 function lock(ctx, input, env) {
@@ -640,7 +646,11 @@ function plan(ctx, input, env) {
       if (end?.exhausted && end.complete) refuse(`${which}: this source was read to its end in pass ${end.pass}. Leave it out of later passes.`);
       if (!words(value.query)) refuse(`${which} does not say what was searched. Give \`query\`, word for word.`);
       // Anything wider goes through private mail that has nothing to do with jobs.
-      if (source === 'alerts' && value.query !== ALERT_SEARCH) refuse(`${which}: only alert mail from LinkedIn and Indeed is read, with the search \`${ALERT_SEARCH}\`. Make it, and give exactly that as \`query\`.`);
+      if (source === 'alerts' && !ALERT_SEARCHES.includes(value.query)) refuse(`${which}: only alert mail from LinkedIn and Indeed is read, with the search \`${ALERT_SEARCH}\`. Make it, and give exactly that as \`query\`.`);
+      // Made apart, each finds only one of the two.
+      if (value.exhausted && source === 'alerts' && value.query !== ALERT_SEARCH && !recorded.some((r) => r.source === source && r.pass !== pass.pass && r.complete && !r.cursor && r.query !== value.query)) {
+        refuse(`${which} searched one of the two senders. Record the other as its own pass first, read to its end.`);
+      }
       // One search is one pass. Handed in twice, it would end the search early.
       // A query cut short to fit cannot be compared.
       const same = value.query.length < 500 && recorded.find((r) => r.source === source && r.pass !== pass.pass && r.complete && !(r.exhausted && pass.exhausted)
@@ -1002,7 +1012,7 @@ export function find(command, input, options = {}) {
   });
   try {
     if (command === 'unlock') return unlock({ ...input, now }, env);
-    if (command === 'searches') return searches(input);
+    if (command === 'searches') return searches({ ...input, now });
     if (!Object.hasOwn(COMMANDS, command)) return blocked('That step is not known.');
     return COMMANDS[command](read(input), { ...input, now }, env);
   } catch (error) {

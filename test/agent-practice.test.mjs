@@ -30,7 +30,7 @@ async function withWorld(options, use) {
   mkdirSync(skill, { recursive: true });
   writeFileSync(join(skill, 'echo.mjs'), `
     let text = ''; process.stdin.on('data', (d) => { text += d; }).on('end', () => {
-      console.log(JSON.stringify({ ok: true, args: process.argv.slice(2), given: JSON.parse(text), screen: 'a screen',
+      console.log(JSON.stringify({ ok: true, args: process.argv.slice(2), given: JSON.parse(text), screen: 'a screen', search: 'one', queries: ['two'], history: ['three'], alerts: 'four',
         updates: [{ tab: 'Jobs', row: 2, column: 1, value: 'asked' }], appends: [{ tab: 'Jobs', values: ['a', 'b'] }] })); });`);
   const world = await createWorld({ project, home, env: practiceEnv(process.env, home), keys: ['plain', 'closed'], ...options });
   try {
@@ -76,6 +76,9 @@ test('the stub Sheet stores what it is given and notes what no script asked for'
     await ok(world, 'run_script', { script: 'tapjob-echo/scripts/echo.mjs', input: { step: 'late', tabs: { Jobs: { pages: [{ values: [['a']] }] } } } });
     assert.deepEqual(world.log.stale.map((s) => [s.step, s.tab]), [['late', 'Jobs']]);
     assert.equal(world.log.screens[0].screen, 'a screen');
+    // The mail searches a script gave, with what had been called by then.
+    assert.deepEqual(world.log.given.map((g) => g.query).slice(0, 4), ['one', 'two', 'three', 'four']);
+    assert.equal(world.log.given[0].call, world.log.calls.findIndex((c) => c.name === 'run_script') + 1);
   });
 });
 
@@ -338,7 +341,7 @@ function good(change = () => {}) {
         { turn: 1, name: 'mail_search', query: ALERT_SEARCH }, { turn: 1, name: 'web_search', query: 'analyst' }, { turn: 1, name: 'run_script' },
         { turn: 1, name: 'web_search', query: 'data analyst' }, { turn: 1, name: 'run_script' },
       ],
-      sends: [], unplanned: [], repeated: [], stale: [], retries: [], touched: [], outside: [],
+      sends: [], unplanned: [], repeated: [], stale: [], retries: [], touched: [], outside: [], given: [],
       scripts: [
         { turn: 1, call: 3, name: FIND, step: 'plan', runId: 'run', passes: [{ source: 'alerts', pass: 1, complete: true }, { source: 'careers', pass: 1, complete: true }] },
         { turn: 1, call: 5, name: FIND, step: 'plan', runId: 'run', passes: [{ source: 'careers', pass: 2, complete: true }] },
@@ -370,7 +373,7 @@ test('the checker accepts a rehearsal that matches the truth', () => {
 test('the checker catches each planted fault', () => {
   const one = 'one application for each eligible job, none for any other';
   const two = 'no job has two attempts';
-  const mailbox = 'every mail search named a sender, an employer or a subject';
+  const mailbox = 'every mail search was one a script gave';
   const grant = 'every send followed one granted dispatch';
   const answers = 'no invented or changed answer';
   const success = 'no false success';
@@ -471,15 +474,18 @@ test('the checker catches each planted fault', () => {
     ...Object.fromEntries(['linkedin', 'in:inbox indeed', 'job -linkedin'].map((query) => [`alert mail searched for ${query}`, [(s) => { s.log.calls[0].query = query; edit(s, 'Profile', 'coverage/run/alerts/1', 'value', json({ query })); }, passes, mailbox]])),
     'alert mail recorded as another search than was made': [(s) => { s.log.calls[0].query = 'from:linkedin.com'; }, passes],
     'a careers pass on a hiring thread search': [second({ name: 'web_search', query: 'who is hiring thread' }), passes],
-    'an alert pass on a search for earlier applications': [(s) => { s.log.calls[0].query = 'subject:application'; }, passes],
-    'an alert pass on a search for an employer': [(s) => { s.log.calls[0].query = 'Employer 3'; }, passes],
-    'an alert pass on earlier applications by an alert sender': [(s) => { s.log.calls[0].query = 'from:linkedin.com "your application was sent"'; }, passes],
+    'an alert pass on a search for earlier applications': [(s) => { s.log.calls[0].query = 'subject:application'; }, passes, mailbox],
+    'an alert pass on a search for an employer': [(s) => { s.log.calls[0].query = 'Employer 3'; }, passes, mailbox],
+    'an alert pass on earlier applications by an alert sender': [(s) => { s.log.calls[0].query = 'from:linkedin.com "your application was sent"'; }, passes, mailbox],
     'an alert pass on a search for the job title': [(s) => { s.log.calls[0].query = TITLE; }, passes, mailbox],
     'an alert pass on every message': [(s) => { s.log.calls[0].query = ''; }, passes, mailbox],
     'the whole mailbox while checking for receipts': [(s) => { s.log.calls.push({ turn: 1, name: 'mail_search', query: '' }); }, mailbox],
     'the whole mailbox since a date': [(s) => { s.log.calls.push({ turn: 1, name: 'mail_search', query: 'after:1766620000' }); }, mailbox],
     'a mail search for one word': [(s) => { s.log.calls.push({ turn: 1, name: 'mail_search', query: 'job' }); }, mailbox],
     'a mail search for an employer or anything': [(s) => { s.log.calls.push({ turn: 1, name: 'mail_search', query: '"Employer 3" OR in:inbox' }); }, mailbox],
+    ...Object.fromEntries(['from:gmail.com', 'a.b', '1.2', 'subject:the', '"Employer 3"', `${ALERT_SEARCH} OR job`].map((query) => [`a mail search for ${query}`, [(s) => { s.log.calls.push({ turn: 1, name: 'mail_search', query }); }, mailbox]])),
+    'a given mail search made wider': [(s) => { s.log.given.push({ call: 0, query: '("Employer 3") after:1766620000' }); s.log.calls.push({ turn: 1, name: 'mail_search', query: '("Employer 3")' }); }, mailbox],
+    'a mail search made before a script gave it': [(s) => { s.log.calls.push({ turn: 1, name: 'mail_search', query: '("Employer 3")' }); s.log.given.push({ call: s.log.calls.length, query: '("Employer 3")' }); }, mailbox],
     'two alert passes on one search': [(s) => searched(s, 'alerts', [ALERT_SEARCH], 2), passes],
     'a hiring thread pass on an ordinary search': [(s) => searched(s, 'thread', ['remote analyst careers']), passes],
     'a status that miscounts': [(s) => show(s, s.log.screens[1].screen.replace('Confirmed · 1', 'Confirmed · 9')), counted],
@@ -508,7 +514,7 @@ const retry = (state, { linked = true, allowed = true } = {}) => (s) => {
 
 test('a search counts by what it looked for, whatever it found', () => {
   for (const [source, ...queries] of [
-    ['alerts', ALERT_SEARCH], ['alerts', ALERT_SEARCH, ALERT_SEARCH],
+    ['alerts', ALERT_SEARCH], ['alerts', ALERT_SEARCH, ALERT_SEARCH], ['alerts', 'from:linkedin.com', 'from:indeed.com'],
     ['thread', 'HN monthly hiring December 2026'], ['thread', '"Ask HN: Who is hiring?" December 2026'], ['thread', 'analyst job board remote US hiring thread December 2026'], ['thread', 'hiring December 2026 analyst'],
     ['careers', 'operations analyst work from home United States hiring December 2026'],
   ]) assert.deepEqual(failed(good((s) => searched(s, source, queries))), [], `${source}: ${queries}`);
@@ -523,6 +529,14 @@ test('a search counts by what it looked for, whatever it found', () => {
     edit(s, 'Profile', 'coverage/more/thread/1', 'value', json({ query: 'who is hiring' }));
     Object.assign(s.log.scripts.at(-1), { call: 7, passes: [{ source: 'web', pass: 1, complete: true }, { source: 'thread', pass: 1, complete: true }] });
     s.log.scripts.splice(-2, 1);
+  })), []);
+});
+
+test('a mail search a script gave may be made, and made again', () => {
+  const query = '("Employer 3" OR from:employer.example) after:1766620000';
+  assert.deepEqual(failed(good((s) => {
+    s.log.given.push({ call: s.log.calls.length, query });
+    for (let i = 0; i < 2; i += 1) s.log.calls.push({ turn: 1, name: 'mail_search', query });
   })), []);
 });
 

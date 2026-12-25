@@ -6,7 +6,7 @@ import { readProof } from '../../shared/lib/proof.mjs';
 import { DISPATCHED, RESOLVED_NEGATIVE } from '../../shared/lib/states.mjs';
 import { attemptedAt } from './receipts.mjs';
 
-// Answers { queries, search: { from, through } } for `reconcile`.
+// Answers { queries, unchecked, search: { from, through } } for `reconcile`.
 export function searches(input, env) {
   const context = openSheet(input, env);
   if (!context.ok) return context;
@@ -23,5 +23,5 @@ export function searches(input, env) {
       return { employer: job.employer, urls: [job.url, ...(byMail ? [] : [row.destination])], addresses: byMail ? [row.destination] : [], since: new Date(Math.min(...times)).toISOString() };
     });
   const from = about.map((one) => one.since).sort()[0]?.replace('.000Z', 'Z') ?? now;
-  return { ok: true, queries: mailSearches(about), search: { from, through: now } };
+  return { ok: true, ...mailSearches(about), search: { from, through: now } };
 }

@@ -46,7 +46,8 @@ result. Stop on either kind of refusal.
 | `run.mjs` | `start`, `heartbeat`, `stop`, `stopped` |
 | `proof.mjs` | `readProof`, `scanProof`, `contained`, `currentManifest` and the markers in `proof/` |
 | `resume-upload.mjs` | `knownUploads`, `withReading`, `saveUploads`, `uploadSeen` (uploads any reading of a form showed) |
-| `mail-search.mjs` | `mailSearches`, `ALERT_SEARCH` (the only mail searches a skill may make), `site`, `siteOfUrl`, `company` |
+| `mail-search.mjs` | `mailSearches`, `ALERT_SEARCHES` (the only mail searches a skill may make) |
+| `employers.mjs` | `employerKey`, `company` (a name without endings such as Inc.), `site`, `siteOfUrl`, `isSuffix` (which part of a host is one organization’s), `SHARED_MAIL` |
 | `evidence.mjs` | `unfinished`, `conflicts`, `reopened`, `disputed`, `madeAt`, `answered` |
 | `cli.mjs` | `runCli(url, steps, decorate)` |
 | `render.mjs` | `renderScreen`, `external` |

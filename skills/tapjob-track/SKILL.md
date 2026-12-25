@@ -29,9 +29,11 @@ saving rules in [running a step](../shared/steps.md).
    to make: the employers, their sites and the time since the attempts still
    open. Run each as given, through every page of results. With none, search
    nothing. Read only messages that look like an answer to an application.
+   `unchecked` names employers without a safe search: tell the person their mail
+   was not checked, and send `"complete": false` in step 3.
 3. `reconcile`, adding:
    - `"search"`: its `search` and `"complete": true`. Use `false` when any page
-     or search failed, or mail is unavailable.
+     or search failed, `unchecked` named an employer, or mail is unavailable.
    - `"messages"`: for each one `messageId`, `account`, `from`, `subject`,
      `text`, `receivedAt` and `kind`. `account` is the mailbox it was read from.
      `kind` is `receipt` only when it says an application was received,

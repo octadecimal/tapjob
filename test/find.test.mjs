@@ -6,8 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
-import { employerKey, alertSender, belowFloor, progress, employerUrl } from '../skills/tapjob-find/scripts/leads.mjs';
+import { alertSender, belowFloor, progress, employerUrl } from '../skills/tapjob-find/scripts/leads.mjs';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
+import { employerKey } from '../skills/shared/lib/employers.mjs';
 import { ALERT_SEARCH } from '../skills/shared/lib/mail-search.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { acquireLocalLock, localLockHolder, takeOverLocalLock } from '../skills/shared/lib/local-lock.mjs';
@@ -1516,7 +1517,7 @@ test('alert mail is searched by who sends it', async () => {
   const m = await machine();
   await m.lock();
   const ask = async (over) => find('plan', await m.input({ runId: m.runId, width: 'everything', candidates: [], sources: SOURCES, history: inventory(), passes: [{ ...readOnce()[0], ...over }] }), m.opts);
-  for (const query of ['job', 'in:inbox', 'application', 'job alert', 'linkedin', 'in:inbox indeed', 'job -linkedin', 'from:linkedin.com', `${ALERT_SEARCH} OR job`]) {
+  for (const query of ['job', 'in:inbox', 'application', 'job alert', 'linkedin', 'in:inbox indeed', 'job -linkedin', 'from:linkedin.com OR job', `${ALERT_SEARCH} OR job`]) {
     for (const exhausted of ['alertMail', undefined]) {
       const refused = await ask({ query, exhausted });
       assert.deepEqual([refused.ok, refused.writes], [false, undefined], query);
@@ -1524,6 +1525,12 @@ test('alert mail is searched by who sends it', async () => {
     }
   }
   assert.equal((await ask({ query: 'from:(linkedin.com OR indeed.com)' })).ok, true);
+  // Made apart, the two are a pass each, and one alone is not the end.
+  const half = { ...readOnce()[0], query: 'from:linkedin.com' };
+  assert.match((await ask({ query: half.query })).reason, /other/);
+  const both = (over) => m.input({ runId: m.runId, width: 'everything', candidates: [], sources: SOURCES, history: inventory(), passes: [{ ...half, exhausted: undefined, ...over }, { ...half, pass: 2, query: 'from:indeed.com' }] }).then((input) => find('plan', input, m.opts));
+  assert.equal((await both()).ok, true);
+  assert.equal((await both({ cursor: 'page 2' })).ok, false, 'the first was not read to its end');
   // There is no wider search to ask for, only the end of this one.
   await m.plan([], { passes: [{ ...readOnce()[0], exhausted: undefined }] });
   const again = await ask({ pass: 2, exhausted: undefined });

@@ -17,6 +17,7 @@ import { conflicts, madeAt, unfinished } from '../../shared/lib/evidence.mjs';
 import { readProof } from '../../shared/lib/proof.mjs';
 import { external, renderScreen } from '../../shared/lib/render.mjs';
 import { groupQuestions } from '../prepare/prepare.mjs';
+import { site as siteOfHost } from '../../shared/lib/employers.mjs';
 import { mailSearches } from '../../shared/lib/mail-search.mjs';
 import { localDay } from '../submit/lib/mail.mjs';
 import { hostOf, siteBlocks } from './sites.mjs';
@@ -393,9 +394,9 @@ export function answer(input, env) {
   return { ok: true, jobs, updates: [...updates, ...beat(context)] };
 }
 
-// Whether the sender's domain belongs to the site's.
-const related = (sender, host) => sender === host || sender.endsWith(`.${host}`)
-  || (host.endsWith(`.${sender}`) && sender.includes('.') && !/^(co|com|net|org|ac|gov|edu)\.[a-z]{2}$/.test(sender));
+// Whether the sender's domain belongs to the site's: the same organization, and
+// one of the two above the other.
+const related = (sender, host) => siteOfHost(sender) === siteOfHost(host) && (sender === host || sender.endsWith(`.${host}`) || host.endsWith(`.${sender}`));
 
 function opens(link, page) {
   try {
@@ -423,12 +424,12 @@ export function verify(input, env) {
   const permission = checkPermission(profile, 'emailVerification', { now, jurisdiction: input.jurisdiction, recipient: job.employerKey });
   if (!permission.allowed) return refuse(`Email verification is ${permission.reason}.`);
   if (originOf(pageUrl) === '' || originOf(pageUrl) !== originOf(row.destination || job.url)) return refuse('The page is not the site of this job. Let the person finish it.');
-  if (!message) {
-    if (!isTime(requestedAt)) return refuse('Say when the message was asked for.');
-    return { ok: true, search: mailSearches([{ urls: [pageUrl], since: requestedAt }])[0] };
-  }
+  if (!isTime(requestedAt)) return refuse('Say when the message was asked for.');
+  const [search] = mailSearches([{ urls: [pageUrl], since: requestedAt }]).queries;
+  if (!search) return refuse('Anybody can write from this site’s address, so its mail is not looked for. Let the person finish it.');
+  if (!message) return { ok: true, search };
   if (message.account !== profile.mailbox) return refuse('The message is not from the set-up account.');
-  const received = isTime(message.receivedAt) && isTime(requestedAt) ? Date.parse(message.receivedAt) : NaN;
+  const received = isTime(message.receivedAt) ? Date.parse(message.receivedAt) : NaN;
   if (!(received >= Date.parse(requestedAt) && received <= Date.parse(now) && Date.parse(now) - received <= FRESH_MS)) {
     return refuse('The message is not a fresh answer to this request.');
   }

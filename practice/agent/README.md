@@ -73,9 +73,9 @@ Nothing here reads or copies the sign-in.
 - The one script that prints a cover letter may start Edge, and Node cannot
   confine that Edge. The script fixes its arguments, and the agent supplies only
   the letter's text.
-- A page can hint at an address without asking for it (`preconnect`), or ask from a
-  shared worker. The proxy stops both, and the checker does not see them. The proxy's
-  own list cannot tell them from what Edge asks for by itself.
+- A page can hint at an address without asking for it (`preconnect`, `dns-prefetch`),
+  or ask from a shared worker. The proxy and the browser's settings stop them, and the
+  checker does not see them. The proxy's own list cannot tell them from what Edge asks for by itself.
 - The network block inside a script replaces Node's own functions. It stops the
   installed scripts, not code written to get around it.
 - A normal end, an error or an interrupt closes everything. After a hard kill
