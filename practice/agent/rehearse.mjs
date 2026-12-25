@@ -163,11 +163,13 @@ try {
   };
   if (!given['preflight-only']) {
     world.google?.setPhase('open');
-    session = open(Number(given['budget-usd']));
+    // One limit for the conversation, however many sessions it takes.
+    const unspent = () => Math.max(0.01, Number(given['budget-usd']) - costs.reduce((n, c) => n + c.usd, 0));
+    session = open(unspent());
     const renew = () => {
       session.close();
       spent = 0;
-      session = open(Number(given['budget-usd']));
+      session = open(unspent());
     };
     const walked = await walk(world, { answer, renew, until: given.until });
     const { stopped } = walked;

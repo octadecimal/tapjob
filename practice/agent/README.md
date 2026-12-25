@@ -24,7 +24,7 @@ node --import ./practice/apply/guard.mjs practice/agent/rehearse.mjs
 | --- | --- | --- |
 | `--set` | `nine` | `nine` jobs, one behavior each, or the ten of the [`release`](#release-rehearsal) |
 | `--model`, `--effort` | `claude-sonnet-5-6`, `medium` | The exact model must be the one that answers |
-| `--budget-usd` | 15 | Limit for each of the two sessions, at list price |
+| `--budget-usd` | 15 | Limit for the conversation, at list price. The checks before it and the last read take up to 1 each |
 | `--minutes` | 120 | Limit for the whole conversation |
 | `--until` | the last | Last step: `setup`, `find`, `trim`, `away`, `here`, `receipts`, `status` or `needs`. A run that stops short is never a pass |
 | `--passing` | `attached` | How records get from one tool to the next, below |
