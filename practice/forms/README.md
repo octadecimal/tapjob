@@ -11,8 +11,8 @@ not used: it opens connections of its own that a proxy setting does not stop.
    Nothing is typed or attached. Only a control that plainly opens a form is
    pressed: never a submit button, one in or tied to a form, or one on a page with a
    visible field. A form that a page tries to send meanwhile is stopped, and so is a
-   new window. What was pressed, and every request that was not a plain page load,
-   is in the visit's record.
+   new window. What was pressed, and every request other than a GET, is in the
+   visit's record. A GET is not recorded, and a page can send statistics that way.
 2. **Cut.** The browser loses the network for good, in three ways that each hold
    without the others, the door first:
 
@@ -38,20 +38,51 @@ Any sign that something could have left ends the whole trial.
 ```text
 node practice/forms/forms.mjs <private folder>
 node practice/forms/desk.mjs <private folder> new
+node practice/forms/desk.mjs <private folder> jobs < jobs.json
 node practice/forms/desk.mjs <private folder> <skill script> [command] < step.json
+node practice/forms/trial.mjs <private folder> <port> <name>
+node practice/forms/trial.mjs <private folder> count
 ```
 
 The first command proves the cut on practice pages, all parts together and each
 alone, and that no form leaves while a page loads. It opens no real page unless the proof passes. Before a trial on a new
 machine, `node practice/forms/leaks.mjs 5 4` must pass: five times in a row, with
 four busy threads. `node --test test/forms-cut.test.mjs` runs the proof once.
-Its commands are listed in [forms.mjs](forms.mjs). The second and third keep the
-in-memory Sheet, mailbox and invented person.
+Its commands are listed in [forms.mjs](forms.mjs). The `desk.mjs` ones keep the
+in-memory Sheet, mailbox and invented person, who has already answered the usual
+questions ([person.mjs](person.mjs)). `jobs` puts postings on the approved list as
+they are.
+
+## Judging a form
+
+After the cut, read the form and write `<private folder>/trial/<name>.json`: what each
+field means, whom it is about, and `system`. Then run `trial.mjs` until it says
+`Ended`. It stops once the form has a file: look at the page and say in `uploads` that
+it was `refused`, is `working` or is `unclear`. Nothing arrives from a browser that is
+cut off, so `taken` is not accepted. What the page claims goes in `pageSays`.
+
+`<name>-sheet.json` lists what to compare with the screenshots, from before, during
+and after filling:
+
+- `fields`: put `"same"` in `seen`, or the parts of `read` that a person sees
+  otherwise. `"hidden": ""` says that they can see a field the reading calls hidden.
+- `missed`: a line for each field the reading lacks.
+- `questions`: whether each was `needless`, because the person had already answered it.
+- `stops` and `outcome`: whether each was `right`. A form that was ready but for its
+  file has `readyBeforeFile` and counts as prepared: it is wrong when a required field
+  is empty then.
+- `first` needs no judging: the text beside each upload, fields read as hidden, phone
+  codes, and how many fields came only after the file.
+
+`count` adds the sheets up. Its `toJudge` must be 0 before anything is reported.
+
+## The folder and the pages
 
 Keep the folder outside the repository. Reports in `docs/validation/` hold
 totals only. So far: [search](../../docs/validation/search.md), a
-[second search](../../docs/validation/search-2.md) and
-[filling](../../docs/validation/fill-only.md). Each page is visited once, after
+[second search](../../docs/validation/search-2.md),
+[filling](../../docs/validation/fill-only.md) and a
+[second filling](../../docs/validation/fill-only-2.md). Each page is visited once, after
 its site's robots rules, with at least 90 seconds between two loads from one
 site, or longer where those rules ask for it.
 The tool keeps to this itself, also where a link or a redirect leads, and only one
