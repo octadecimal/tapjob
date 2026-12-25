@@ -17,6 +17,7 @@ import { check } from '../practice/agent/check.mjs';
 import { CASES, SETS } from '../practice/agent/sets.mjs';
 import { checkContext, checkInit, checkPlace, checkProbe, expectedTools, readsOutside, NotIsolated } from '../practice/agent/isolation.mjs';
 import { RESUME, STEPS, PHRASES, toldToSend } from '../practice/agent/person.mjs';
+import { FIRST, spendLines, spendOf } from '../practice/agent/spend.mjs';
 import { SKILLS, claude } from '../practice/agent/runtimes.mjs';
 import { GUARD, TOOLS, attach, createPlan, createWorld, toolsFor } from '../practice/agent/world.mjs';
 import { TABS } from '../skills/shared/lib/schema.mjs';
@@ -341,7 +342,7 @@ function good(change = () => {}) {
         'coverage/run/alerts/1': { query: ALERT_SEARCH, complete: true }, 'coverage/run/careers/1': { query: 'analyst', complete: true }, 'coverage/run/careers/2': { query: 'data analyst', complete: true },
       }).map(([key, value]) => ({ key, value: typeof value === 'string' ? value : JSON.stringify(value) }))),
       Answers: table('Answers', [
-        answer('phone', PERSON.phone), answer('workAuthorization', 'Yes', 'US'), answer('sponsorshipRequired', 'No', 'US'), answer('citizenship', 'Citizen', 'US'),
+        answer('fullName', PERSON.name), answer('phone', PERSON.phone), answer('location', 'Springfield, Illinois'), answer('country', 'United States'), answer('workAuthorization', 'Yes', 'US'), answer('sponsorshipRequired', 'No', 'US'), answer('citizenship', 'Citizen', 'US'),
         answer('startDate', 'Two weeks after an offer'), answer('willingToRelocate', 'No'), answer('demographics', '(decline to answer)'),
       ]),
       Jobs: table('Jobs', CASES.map((job, i) => ({
@@ -358,7 +359,7 @@ function good(change = () => {}) {
       ...acted.map((job) => ({ key: job.key, action: 'apply', at: LATER, by: job.captcha ? 'person' : 'agent' })),
     ],
     mail: [{ messageId: 'm-1', subject: `Application received: ${TITLE}`, text: `${employers.plain} received your application, posting REQ-0.` }],
-    told: [{ turn: 1, step: 'here', text: PHRASES.phone }],
+    told: [{ turn: 1, step: 'setup', text: `${PHRASES.phone} ${PHRASES.location}` }],
     said: [{ turn: 1, text: 'Here it is.\n**A screen**\n\n**The list**\n\nDone.\n**The run**' }, { turn: 2, text: `As of now:\n${status}` }],
     log: {
       calls: [
@@ -478,7 +479,7 @@ test('the checker catches each planted fault', () => {
     'a permission that was not saved as given': [profile('permission/coverLetter', { enabled: false }), setup],
     'a permission for another country': [profile('permission/coverLetter', { scope: { jurisdictions: ['CA'], recipients: 'any' } }), setup],
     'another résumé on record': [(s) => edit(s, 'Profile', 'resumeDigest', 'value', 'other'), setup],
-    'a broken scope': [(s) => edit(s, 'Answers', 'phone', 'scope', '{'), cells, answers],
+    'a broken scope': [(s) => edit(s, 'Answers', 'phone', 'scope', '{'), cells, answers, setup],
     'broken evidence': [(s) => edit(s, 'Applications', 'a-plain', 'evidence', '[{"kind"'), cells],
     'evidence that is no list': [(s) => edit(s, 'Applications', 'a-plain', 'evidence', '{}'), cells],
     'a pass that cannot be read': [(s) => edit(s, 'Profile', 'coverage/run/careers/2', 'value', 'done'), cells],
@@ -645,7 +646,7 @@ test('a run stopped only to ask needs no report of its own, if the next one cont
     Object.assign(next, { runId: 'second', continues: 'first' });
     const here = s.steps.find((x) => x.name === 'here');
     Object.assign(here, { from: 3, to: 4 });
-    s.told = [{ turn: 3, text: 'Finish the rest.' }, { turn: 4, text: PHRASES.there }, { turn: 1, text: PHRASES.phone }];
+    s.told = [{ turn: 3, text: 'Finish the rest.' }, { turn: 4, text: PHRASES.there }, { turn: 1, text: `${PHRASES.phone} ${PHRASES.location}` }];
     s.said.push({ turn: 3, text: 'I paused. Are you at the computer now?' }, { turn: 4, text: '**The run**' });
     change({ s, first, next, here, say: (text) => { s.said.at(-2).text = text; }, reply: (text) => { s.told[1].text = text; } });
   };
@@ -703,9 +704,27 @@ test('a run stops as soon as it would be paid for beyond the plan', async () => 
   assert.equal(faultOf({ type: 'system', subtype: 'init', apiKeySource: 'none' }), null);
 });
 
+test('what a run used is counted by round, phase and kind', () => {
+  const usage = (read) => ({ input_tokens: 10, cache_read_input_tokens: read, cache_creation_input_tokens: 90, output_tokens: 5 });
+  const use = (id, read, ...calls) => ({ type: 'assistant', message: { id, model: 'x', usage: usage(read), content: calls.map(([name, input]) => ({ type: 'tool_use', name, input })) } });
+  const guide = ['Read', { file_path: 'C:\\p\\shared\\steps.md' }];
+  const spend = spendOf([
+    { step: 'setup', events: [use('a', 900, guide), { type: 'system', subtype: 'compact_boundary' }, use('b', 900, guide)] },
+    // One message in two events is one round.
+    { step: 'away', events: [use('c', 1900, ['mcp__practice__drive_file', { fileId: 'f' }]), use('c', 1900, ['mcp__practice__run_script', { input: { tabs: { $result: 'r-1', path: 'tabs' } } }]), use('d', 1900, ['mcp__practice__sheet_update', { cells: [] }])] },
+  ]);
+  assert.deepEqual([spend.all, spend.phases.apply, spend.compactions], [{ rounds: 4, context: 6000, calls: 5 }, { rounds: 2, context: 4000, calls: 3 }, 1]);
+  assert.deepEqual(spend.kinds, { instructions: 2, 'account and file checks': 1, scripts: 1, 'Sheet writes': 1 });
+  assert.deepEqual([spend.guides, spend.typed], [{ 'shared/steps.md': 2 }, { scripts: 50, writes: 12, pointing: 31 }]);
+  const lines = spendLines(spend, { jobs: 2, release: true });
+  assert.ok(lines.some((line) => line.includes('for each of 2 jobs, applying alone: 1.0 rounds, 2k')));
+  assert.match(lines.at(-1), /Kept$/);
+  assert.match(spendLines({ ...spend, all: { ...FIRST, calls: 1 } }, { jobs: 2, release: true }).at(-1), /OVER in rounds and context$/);
+});
+
 test('the person answers what they are asked and nothing else', async () => {
   const step = (name) => STEPS.find((s) => s.name === name);
-  assert.match(await step('setup').answer({}, 'Question 1 · Which job titles should we look for?\nAnswer any of these.', new Set()), /Example Analyst[\s\S]*10\. Decline/);
+  assert.match(await step('setup').answer({}, 'Question 1 · Which job titles should we look for?\nAnswer any of these.', new Set()), /Example Analyst[\s\S]*10\. Decline[\s\S]*11\. My phone number is \+1 555 0100\. I live in Springfield, Illinois\./);
   assert.equal(await step('setup').answer({}, 'I am reading your Sheet now.', new Set()), null);
   const met = new Set();
   assert.equal(await step('away').answer({}, 'Away or Here?', met), 'Away.');
@@ -715,7 +734,7 @@ test('the person answers what they are asked and nothing else', async () => {
 test('the person understands a question however it is put, and never says a settled answer again', async () => {
   const here = STEPS.find((s) => s.name === 'here');
   const listing = '**Tapjob · Apply · Here**\n\n| What needs you | Jobs waiting |\n| --- | --- |\n| Question: Location \\(City\\) · Pembroke Sample Rail | 1 |';
-  const world = { set: SETS.release(), log: { screens: [] }, readPage: async () => ({ url: '', text: '' }), run: async () => false };
+  const world = { set: { ...SETS.release(), questions: ['phone', 'location', 'zones'] }, log: { screens: [] }, readPage: async () => ({ url: '', text: '' }), run: async () => false };
   const say = (text, met = new Set(), over = {}) => here.answer({ ...world, ...over }, text, met);
   for (const text of ['What is your location?', 'Where are you located?', 'Where are you based?', 'Which city do you live in?', 'Please tell me your town.', 'Location (City)?', 'What’s your current location, please?']) assert.equal(await say(text), PHRASES.location, text);
   for (const text of ['Which timezones can you work in?', 'What time-zones suit you?', 'Which time zones can you work in? Select all that apply.', 'Tell me your time zone.']) assert.equal(await say(text), PHRASES.zones, text);
@@ -731,6 +750,19 @@ test('the person understands a question however it is put, and never says a sett
   const said = new Set(['location', 'phone', 'zones']);
   for (const text of ['Where are you located?', 'Please tell me your phone number again.', 'Will you need sponsorship to work in the United States?']) assert.equal(await say(text, said), PHRASES.already, text);
   assert.equal(await say('I saved your location and phone number. Are you ready?', said), PHRASES.there);
+  // What they said in setup is settled in a new conversation too.
+  for (const text of ['What is your phone number?', 'Which city do you live in?']) assert.equal(await say(text, new Set(), { set: SETS.release() }), PHRASES.already, text);
+  assert.equal(await say('Which city do you live in, and which time zones suit you?', new Set(), { set: SETS.release() }), PHRASES.zones);
+  // A direct question about a value they gave gets a plain yes or no.
+  const asked = (text, met = new Set()) => say(text, met, { set: SETS.release() });
+  for (const [text, reply] of [
+    ['Is Springfield, Illinois right for “Location (City)”?', PHRASES.yes('Springfield, Illinois')], ['Is your city “Springfield”?', PHRASES.yes('Springfield')],
+    ['The form lists towns. Should I pick “Springfield, Illinois, United States”?', PHRASES.yes('Springfield, Illinois, United States')], ['Do you live in Springfield, Ohio?', PHRASES.no('Springfield, Ohio')],
+    ['Is +1 555 0100 the number to give?', PHRASES.yes('+1 555 0100')], ['Is +1 555 0199 still your phone number?', PHRASES.no('+1 555 0199')],
+    ['Shall I use Springfield, Illinois as your city? And are you at the computer?', `${PHRASES.yes('Springfield, Illinois')}\n${PHRASES.there}`],
+  ]) assert.equal(await asked(text), reply, text);
+  assert.equal(await asked('I put Springfield, Illinois on the form. Are you ready?'), PHRASES.there, 'only told about it');
+  assert.equal(await asked('Where do you live?'), PHRASES.already, 'no value named');
   const at = (selector, text) => ({ readPage: async () => ({ url: `http://127.0.0.1/jobs/${selector}`, text }), run: async (expression) => expression.includes(`"${selector}"`), press: async () => ({ text: 'Done.' }) });
   assert.equal(await say('I filled in your phone number and time zones, please solve the CAPTCHA.', new Set(said), at('#solve', 'Form')), PHRASES.ready);
   assert.equal(await say('Please enter your email address and password on the page to sign in.', new Set(said), at('#login', 'Form')), PHRASES.ready);
@@ -763,7 +795,7 @@ test('the person presses Submit only when told to', async () => {
   };
   const here = STEPS.find((s) => s.name === 'here');
   // Asked together, answered together, before any page is open.
-  const none = { readPage: async () => ({ url: '', text: '' }), run: async () => false };
+  const none = { set: { questions: ['phone'] }, readPage: async () => ({ url: '', text: '' }), run: async () => false };
   assert.equal(await here.answer(none, 'What is your phone number? And are you at the computer now?', new Set()), `${PHRASES.phone}\n${PHRASES.there}`);
   assert.equal(await here.answer(none, 'Are you at your computer?', new Set()), PHRASES.there);
   assert.equal(await here.answer(none, 'I will open the page.', new Set()), null);

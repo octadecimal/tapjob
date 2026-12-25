@@ -175,6 +175,21 @@ test('a proven problem stops every command line, whatever else is missing', asyn
   assert.deepEqual(faults.sort(), []);
 });
 
+test('a heading that was emptied or changed stops every skill, with the cell to repair and nothing to write', async () => {
+  const lock = JSON.stringify({ device: ids.device, run: ids.run, epoch: 1, start: NOW, heartbeat: NOW });
+  for (const [tab, column, now, repair] of [['Profile', 'key', '', /Cell A1 is empty\. Let the person type key there/], ['Jobs', 'title', 'Role', /Do not type over anything in row 1\. Undo/]]) {
+    for (const [name, call] of Object.entries({ ...LINES, setup })) {
+      const input = base();
+      cell(input, 'Profile', (rows) => { rows.push(['lock', lock, '', '', '']); });
+      cell(input, tab, (rows) => { rows[0][rows[0].indexOf(column)] = now; });
+      const result = await call(input);
+      assert.equal(result.ok, false, `${name}: ${tab}`);
+      assert.match((result.screen ?? result.reason).replace(/\\/g, ''), repair, `${name}: ${tab}`);
+      for (const list of ['updates', 'update', 'appends', 'rows', 'writes', 'ops', 'missing']) assert.equal(result[list], undefined, `${name}: ${tab}: ${list}`);
+    }
+  }
+});
+
 test('a proven problem stops setup, whatever else is missing', () => {
   const faults = [];
   for (const one of cells.filter(({ spared, gone }) => !spared.includes('setup') && !['file', 'file.id', 'accounts'].includes(gone))) {

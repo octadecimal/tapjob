@@ -29,12 +29,18 @@ the jobs waiting and stop. Never work around it.
 
 `scripts/apply.mjs` takes the step input of [running a step](../shared/steps.md).
 Save its `appends` in order, then its `updates`. Receipts are settled with the
-`tapjob-track` skill inside this run.
+`tapjob-track` skill inside this run, once, [at its end](#ending-a-run). Do it earlier
+only when `start` lists attempts under `unfinished` or `mailFirst`, or a step answers
+`reconcile`. `mailFirst` names attempts that did not go through as far as is known. A
+late receipt may say otherwise, so until this run has looked, neither their job nor
+another role at their employer goes out. If mail cannot be searched, ask the person
+whether a confirmation came, and record that with `tapjob-track`. `askAbout` lists mail
+that may be about such an attempt: only the person can say. In Away, ask when they are back.
 
 ## Apply to all
 
-1. `start` a run, then settle earlier attempts with `tapjob-track` and show its
-   `screen` in your next message.
+1. `start` a run. Only if it lists `unfinished` or `mailFirst`, settle those with `tapjob-track`
+   and show its `screen` in your next message.
 2. `offer` with `listId`. Save, then show `screen` exactly: it lists every job
    "apply to all" would cover, and records that list. Jobs in `left` are not
    covered. Where one has `ask`, ask that along with step 3, without waiting for it:
@@ -83,7 +89,7 @@ picked at one employer, `trim` the one they do not want.
 5. Close your tab and report progress every few jobs, such as "8 of 20 done,
    2 need you".
 
-A site that blocks or rate limits you: `block` with its address and save. Its
+A site that blocks or rate limits you: `block` with its address as `site`, and save. Its
 other jobs rest for a day, or until the person asks to try it again: then pass its
 address once to `next` as `retrySite`. Keep going elsewhere, and take sites in turn.
 Removal or unticking during a run wins: to remove jobs by number, use
@@ -124,8 +130,8 @@ Do not wait for them. Save every gap you can reach, then close that tab.
 `report` first, which needs no run. Ask its questions in one message, each once,
 with its choices, the employers and how many jobs it unlocks. If anything else
 needs them, ask there too whether they are at the computer now. When they reply,
-start a run and settle with `tapjob-track`, whose `screen` belongs in your next
-message to them. `earlier` lists the jobs that wait for an answer about
+start a run. If it lists `unfinished` or `mailFirst`, settle those with `tapjob-track`, whose
+`screen` belongs in your next message to them. `earlier` lists the jobs that wait for an answer about
 [earlier applications](#earlier-applications): ask those here too. Then `answer`
 with the `answerId` and their own words, and save.
 One answer serves every linked job; their other blockers remain.
@@ -185,7 +191,7 @@ Use the harness's question prompt, or chat if there is none.
   - If you cannot, `park` the job, make a
     [short stop](../shared/steps.md#starting-and-ending-a-run) and ask. Their reply
     starts a new run ([tracking first](submit/guide.md#before-the-first-application-of-a-run)
-    only when `start` lists `unfinished`): `next` with that job or answer, and
+    only when `start` lists `unfinished` or `mailFirst`): `next` with that job or answer, and
     `continues`.
 - **After a hand-off**, or a challenge after Submit in Here, only they can finish it.
   Tell them what to do and to write when it is done. The claim and the run stay

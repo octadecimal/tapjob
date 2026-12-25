@@ -35,7 +35,9 @@ apps. `need` always means a new read, also of something you read before.
 | `ask` | Show `screen` exactly as printed, then wait |
 | `done`, `blocked` | Show `screen` exactly as printed and stop |
 
-Never write a cell, create a file or edit `.tapjob/` except as `ops` says.
+Never write a cell, create a file or edit `.tapjob/` except as `ops` says, and never
+try a write out first. The replies say all you need: do not open the script
+([few rounds](../shared/steps.md#using-few-rounds)).
 
 In a new thread, or when you no longer have the `runId`, leave it out and use the
 one the script returns. Never guess it or look for it in `.tapjob/`, a lock or
@@ -85,6 +87,8 @@ For `need`:
 - `facts`: read the résumé file and send
   `facts: {"stated": {...}, "provisional": {...}}`. `stated` holds only what it
   says directly. Inferred roles, seniority and industry go in `provisional`.
+  Put in `stated.contact` what the header gives of `name`, `phone`, `email`, `city`,
+  `state` and `country`. Question 11 shows it and asks only for what is missing.
   Take locality from the header only, never a street address, and never infer
   where someone can live or work from past employers. Leave out government
   IDs, birth date, passwords and security answers.
@@ -122,6 +126,7 @@ turn. Partial replies are fine. Never fill in an answer they did not give.
 | 8 | `{startDate, relocate, excluded: [employer, …]}`; `null` leaves a part as saved. `excluded: []` means skip no employer and clears a saved list. The question stays open until `excluded` has been given once |
 | 9 | `[{kind: "reference" or "portfolio", url, placements: ["where it may go"]}]`, or `[]` |
 | 10 | `"decline"`, `"blank"` or `"ask"` |
+| 11 | `{name, phone, city, state, country}` with only what they add or correct, or `{}` when all shown is right. `null` for one they do not want saved: it is not asked for again. The question stays open while one is missing. `state` is needed only for the United States and Canada |
 
 Countries are two-letter ISO codes (`GB`, not `UK`). For 5 to 7 each reply adds
 to what is saved: a country left out keeps its answer, and `null` drops one.
@@ -162,6 +167,8 @@ names:
 - `workAuthorization`, `sponsorshipRequired`, `citizenship`, each by country
 - `salaryExpectation/<currency>/<period>/<basis>`, the figure only
 - `startDate`, `willingToRelocate`, `demographics`
+- `fullName`, `phone`, `country`, `location` (city with its state, or its country
+  outside the United States and Canada), and `state` where that is not in `location`
 
 A second machine can bind to the existing Sheet but only read it. Moving the
 writer is [a separate owner step](../shared/writers.md#moving-the-writer).

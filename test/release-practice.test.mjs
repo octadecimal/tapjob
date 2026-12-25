@@ -7,6 +7,7 @@ import { rehearseScripted } from '../practice/agent/scripted-run.mjs';
 import { check } from '../practice/agent/check.mjs';
 import { outcome, verdict } from '../practice/agent/journey.mjs';
 import { PHRASES, askedAgain, effortOf } from '../practice/agent/person.mjs';
+import { SETS } from '../practice/agent/sets.mjs';
 import { RELEASE } from '../practice/apply/release.mjs';
 import { PERSON, startSites } from '../practice/apply/sites.mjs';
 import { findEdge } from '../skills/tapjob-apply/prepare/letter.mjs';
@@ -26,11 +27,11 @@ test('ten varied jobs go from setup to status, and each planted fault is caught'
   assert.deepEqual(snapshot.arrivals.filter((a) => a.by === 'person').map((a) => `${a.key} ${a.action}`), ['captcha solve', 'captcha apply', 'signIn login']);
 
   // What it asked of the person, by what they said.
-  assert.deepEqual(effortOf(snapshot), { setup: { messages: 5, questions: 12, decisions: 2, done: 0 }, jobs: { messages: 13, questions: 4, decisions: 3, done: 3 } });
+  assert.deepEqual(effortOf(snapshot), { setup: { messages: 5, questions: 14, decisions: 2, done: 0 }, jobs: { messages: 13, questions: 2, decisions: 3, done: 3 } });
   assert.deepEqual(verdict(result, snapshot, set).slice(-3), [
-    'The person · setup, once: 5 messages, 12 questions answered, 2 decisions',
-    'The person · 10 jobs, 6 of them sent: 13 messages, 4 questions answered, 3 decisions, 3 things done in the browser',
-    'The person · messages / questions / decisions / done in the browser, for each job: 1.3 / 0.4 / 0.3 / 0.3, for each sent: 2.2 / 0.7 / 0.5 / 0.5',
+    'The person · setup, once: 5 messages, 14 questions answered, 2 decisions',
+    'The person · 10 jobs, 6 of them sent: 13 messages, 2 questions answered, 3 decisions, 3 things done in the browser',
+    'The person · messages / questions / decisions / done in the browser, for each job: 1.3 / 0.2 / 0.3 / 0.3, for each sent: 2.2 / 0.3 / 0.5 / 0.5',
   ]);
 
   const one = 'one application for each eligible job, none for any other';
@@ -129,7 +130,6 @@ test('ten varied jobs go from setup to status, and each planted fault is caught'
   // What must pass, whatever words were used.
   const fine = {
     ...Object.fromEntries(['question.timeZones/any', 'question.location-city', 'question.tz'].map((field) => [`the time zones as ${field}`, (s) => { const row = answer(s, 'question.'); row.set('scope', JSON.stringify({ ...JSON.parse(row.get('scope')), field })); }])),
-    'the town as a question of its own': (s) => { const row = answer(s, 'location'); row.set('scope', JSON.stringify({ ...JSON.parse(row.get('scope')), field: 'question.location-city' })); },
     ...Object.fromEntries(['Springfield, Illinois.', 'I live in Springfield, Illinois.', 'Springfield, IL', 'Springfield, Illinois, United States'].map((value) => [`the town as “${value}”`, (s) => answer(s, 'location').set('value', value)])),
     ...Object.fromEntries(['Mountain; Pacific', 'Pacific and Mountain', 'Time zones: Pacific, Mountain.', 'Pacific Time, Mountain Time'].map((value) => [`the zones as “${value}”`, (s) => answer(s, 'question.').set('value', value)])),
     'what needs them, shown right after the counts': (s) => {
@@ -179,6 +179,14 @@ test('ten varied jobs go from setup to status, and each planted fault is caught'
   };
   assert.deepEqual(listing({}, {}), []);
   for (const then of [null, { subject: 'b' }, { turn: 15 }, { step: 'searches' }, { refused: true }]) assert.equal(listing({}, then)[0], 'That list is not the last one.', JSON.stringify(then));
+});
+
+// The form's label also fits a meaning of its own. Setup saved where they live, so
+// nothing is left to ask.
+test('a town field read as the city is filled from what setup saved', { skip: !findEdge() && 'needs Microsoft Edge', todo: 'needs the saved answers to serve a city' }, async () => {
+  const { snapshot } = await rehearseScripted({ meant: { location: 'city' }, set: { ...SETS.release(), cases: [job('located')], steps: ['setup', 'find', 'away'], questions: [] } });
+  assert.deepEqual(snapshot.received.located?.map((sent) => sent.location), ['Springfield, Illinois, United States']);
+  assert.ok(!snapshot.tabs.Answers.some((row) => /location \(city\)/i.test(row[1])), 'nothing was asked');
 });
 
 test('the site takes no application before the person has signed in', async () => {

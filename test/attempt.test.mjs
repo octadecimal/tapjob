@@ -523,6 +523,9 @@ test('no retry follows while the same posting on another record is said to be ap
       const twin = ids.make(7710);
       await world.services.sheet.appendRecords('Jobs', [jobRecord('Z', { jobId: twin, employer: 'Agency', employerKey: 'agency', url: 'https://agency.example.test/z', aliases: [job.url], selected: false })]);
       await world.services.sheet.appendRecords('Applications', [applicationRecord('Z', 'parked', { applicationId: ids.make(7711), jobId: twin, batchId: row.batchId, blockers: [blocker], nextAction: 'The site says you applied before' })]);
+      // This run looked for a late receipt, so only the other record decides.
+      const looked = await reconcileRun(world, { search: { complete: true, from: row.attemptedAt, through: new Date(world.time).toISOString() }, messages: [] });
+      assert.deepEqual([looked.confirmed.ok, looked.confirmed.mailFirst], [true, undefined]);
       const planned = await world.step('planRetry', { applicationId: app, manifest });
       assert.equal(planned.ok, ok, `${blocker}: ${planned.reason}`);
       if (!ok) assert.match(planned.reason, /rules this job out/);

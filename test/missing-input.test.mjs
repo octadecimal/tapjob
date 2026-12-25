@@ -146,7 +146,8 @@ test('a retry without its manifest names it', () => inWorld(async (world) => {
   await world.save(await world.step('abort', { applicationId: app, reason: 'changed' }));
   assert.equal((await world.step('close', { applicationId: app })).ok, true);
   names(await world.step('planRetry', { applicationId: app }), 'manifest');
-  assert.equal((await world.step('planRetry', { applicationId: app, manifest })).ok, true);
+  const { reason, mailFirst } = await world.step('planRetry', { applicationId: app, manifest });
+  assert.deepEqual([/Mail has not been checked/.test(reason), mailFirst], [true, [app]]);
 }));
 
 test('every step names a missing run or read', () => inWorld(async (world) => {
@@ -218,7 +219,7 @@ test('the skills say which alerts are read, that there may be none, and where th
   const part = (path, from) => read(path).split(from)[1].split('\n## ')[0].replace(/\s+/g, ' ');
   for (const [path, from] of [['tapjob-find/SKILL.md', '## Sources'], ['tapjob-setup/SKILL.md', '`alerts`: `']]) assert.match(part(path, from), /[Oo]nly LinkedIn and Indeed alerts are read/, path);
   assert.match(part('tapjob-find/SKILL.md', '## Sources'), /[Ll]eave `alerts` out when/);
-  assert.match(part('tapjob-apply/SKILL.md', '## Apply to all'), /1\. `start`[^.]*`tapjob-track`[^.]*\.? [^2]*show its `screen`/);
+  assert.match(part('tapjob-apply/SKILL.md', '## Apply to all'), /1\. `start` a run\. Only if it lists `unfinished` or `mailFirst`, settle those with `tapjob-track` and show its `screen`/);
 });
 
 test('the submit guide names each step’s own inputs in its table', () => {

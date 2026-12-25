@@ -175,7 +175,7 @@ that application is submitted.
   résumé states outright or `profile` for one in Profile `facts.stated`, never
   `provisional`. Never pass an inference, a split name or a guessed country
   code. Eligibility, pay, start date and demographics come only from saved
-  answers.
+  answers. Leave out what setup saved as an answer too: name, phone and where they live.
 - `drafts`: for an employer's open question, `{ value, support }` by field key, with
   `support` a list, such as `["resume: project list"]`. Write only what the
   résumé and saved answers support.

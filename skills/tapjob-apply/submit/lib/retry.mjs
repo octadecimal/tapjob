@@ -8,6 +8,7 @@ import { checkPermission } from '../../../shared/lib/answers.mjs';
 import { digestOf, uuidFrom } from '../../../shared/lib/digest.mjs';
 import { openRun, beat, lacks, refuse } from '../../../shared/lib/context.mjs';
 import { answered, conflicts, disputed, madeAt, reopened, unfinished } from '../../../shared/lib/evidence.mjs';
+import { mailFirst, refuseForMail } from '../../../shared/lib/late-mail.mjs';
 import { readProof, scanProof } from '../../../shared/lib/proof.mjs';
 import { DAILY_MAIL_LIMIT, localDay, mailUsed, nextDay } from './mail.mjs';
 
@@ -53,6 +54,9 @@ export function planRetry(input, env) {
     const day = localDay(now, profile.timeZone);
     if (mailUsed({ store, proofs: scanProof(root), day }) >= DAILY_MAIL_LIMIT) return refuse(`${DAILY_MAIL_LIMIT} application emails are already counted today. Try again on ${nextDay(day)} or later.`);
   }
+
+  const late = mailFirst(context, [job]);
+  if (late.length) return refuseForMail(context, late);
 
   const record = {
     // Derived from the old ID, so a lost answer cannot create two retries.
