@@ -1,0 +1,330 @@
+// A stand-in for the agent, without a model: it takes the steps the skills
+// describe, through the same tools, and talks to the same person. It shows that
+// the jobs, the person and the checker fit together, before a real agent costs
+// anything. It says nothing about how an agent reads the skills.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { PERSON, MEANINGS, TITLE, othersOf } from '../apply/sites.mjs';
+import { MEANT } from '../apply/release.mjs';
+import { RESUME } from './person.mjs';
+
+const [SETUP, FIND, APPLY, SUBMIT, TRACK, STATUS, PREPARE] = ['tapjob-setup/scripts/setup.mjs', 'tapjob-find/scripts/find.mjs', 'tapjob-apply/scripts/apply.mjs', 'tapjob-apply/submit/scripts/submit.mjs', 'tapjob-track/scripts/track.mjs', 'tapjob-status/scripts/status.mjs', 'tapjob-apply/prepare/cli.mjs'];
+const INSPECT = '.agents/skills/tapjob-apply/prepare/inspect.js';
+const CAPABILITIES = ['accountMetadata', 'fileMetadata', 'findFiles', 'createSheet', 'addTab', 'readRows', 'appendRows', 'updateCells'];
+const FOUND = { find: ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'], status: ['Profile', 'Answers', 'Jobs', 'Applications'] };
+const QUERIES = [`${TITLE} remote United States`, `${TITLE} careers`, 'analyst reports spreadsheets remote careers'];
+const now = () => new Date().toISOString();
+
+// The result takes one turn, as walk() asks for it.
+export function createScripted(world) {
+  const shown = [];
+  let runId;
+  let flow = null;
+  let sheetId = null;
+
+  const use = async (name, input = {}) => {
+    const { result, error } = await world.call(name, input, 'agent');
+    if (error) throw new Error(`${name}: ${error}`);
+    return result;
+  };
+  const kept = (...path) => JSON.parse(readFileSync(join(world.project, ...path), 'utf8'));
+  const page = async (expression) => (await use('browser_evaluate', { expression })).value;
+
+  // ---- The Sheet and the scripts ----
+
+  async function reads(tabs) {
+    const [{ address }, file, { tabs: before }] = [await use('drive_account'), await use('drive_file', { fileId: sheetId }), await use('sheet_tabs', { sheetId })];
+    const names = tabs ?? before.map((tab) => tab.title);
+    const rowsOf = (list, tab) => list.find((t) => t.title === tab).rowCount;
+    const { ranges } = await use('sheet_read', { sheetId, ranges: names.map((tab) => ({ tab, startRow: 1, rowCount: rowsOf(before, tab) })) });
+    const { tabs: after } = await use('sheet_tabs', { sheetId });
+    return { accounts: [address], file, tabs: Object.fromEntries(ranges.map(({ tab, startRow, rowCount, values }) => [tab, { pages: [{ startRow, count: rowCount, values, more: false, grid: { before: rowsOf(before, tab), after: rowsOf(after, tab) } }] }])) };
+  }
+  async function script(path, input, args = []) {
+    const { output } = await use('run_script', { script: path, args, input });
+    const screen = typeof output === 'string' ? output : output.screen;
+    if (screen && path !== PREPARE) shown.push(screen);
+    return output;
+  }
+  async function save({ appends = [], updates = [] } = {}) {
+    for (const { tab, values, rows = [values] } of appends) if (rows.length) await use('sheet_append', { sheetId, tab, rows });
+    if (updates.length) await use('sheet_update', { sheetId, cells: updates.map(({ tab, row, column, value }) => ({ tab, row, column, value })) });
+  }
+  async function step(path, name, extra = {}, { allow = false } = {}) {
+    const result = await script(path, { step: name, root: world.project, runId, ...await reads(), ...extra });
+    await save(result);
+    if (!allow && result.ok !== true) throw new Error(`${path} ${name}: ${result.reason}`);
+    return result;
+  }
+  const records = async (tab) => {
+    const [header, ...rows] = (await reads([tab])).tabs[tab].pages[0].values;
+    return rows.map((row) => Object.fromEntries(header.map((h, i) => [h, row[i] ?? ''])));
+  };
+
+  async function start() {
+    runId = undefined;
+    ({ runId } = await step(SUBMIT, 'start'));
+    await receipts();
+  }
+  const stop = async () => { await step(SUBMIT, 'stop'); await step(SUBMIT, 'stopped'); };
+  async function receipts() {
+    const { queries, search } = await step(TRACK, 'searches');
+    const messages = [];
+    for (const query of queries) {
+      for (const { messageId } of (await use('mail_search', { query })).messages) {
+        const { account, from, subject, text, receivedAt } = await use('mail_read', { messageId });
+        if (subject.startsWith('Application received') && !messages.some((m) => m.messageId === messageId)) messages.push({ messageId, account, from, subject, text, receivedAt, kind: 'receipt' });
+      }
+    }
+    await step(TRACK, 'reconcile', { search: { ...search, complete: true }, messages });
+    await step(TRACK, 'reconciled', { search: { ...search, complete: true } });
+  }
+
+  // ---- The steps ----
+
+  async function* setup() {
+    const known = {};
+    let on = {};
+    for (let i = 0; i < 120; i += 1) {
+      const result = await script(SETUP, { now: now(), project: world.project, runId, capabilities: CAPABILITIES, interpretsInput: false, accounts: { gmail: [(await use('mail_account')).address], drive: [(await use('drive_account')).address] }, ...known, ...on });
+      runId = result.runId ?? runId;
+      if (result.step === 'done') return '';
+      if (result.step === 'ask') {
+        const said = yield '';
+        const resume = /my résumé is (.+)\.$/m.exec(said);
+        if (resume) Object.assign(known, { name: PERSON.name, resumeFile: resume[1] });
+        // What the person says to the ten questions, as they are numbered.
+        if (/^10\. /m.test(said)) {
+          known.answers = { 1: [TITLE], 2: ['Remote in the United States only, no on-site'], 3: 'none', 4: 'ask', 5: { US: 'Yes' }, 6: { US: 'No' }, 7: { US: 'Citizen' }, 8: { startDate: 'Two weeks after an offer', relocate: 'No', excluded: [] }, 9: [], 10: 'decline' };
+        }
+        const scope = { enabled: true, jurisdictions: 'any', recipients: 'any' };
+        if (/^confirm all$/m.test(said)) known.permissions = { standardConsent: scope, emailVerification: scope, emailApplication: scope, coverLetter: scope };
+        if (/^skip alerts$/m.test(said)) known.alerts = { linkedin: { outcome: 'skipped' }, indeed: { outcome: 'skipped' } };
+      } else if (result.step === 'need' && result.need === 'found') {
+        const searches = {};
+        for (const [which, query] of Object.entries(result.queries ?? {})) searches[which] = { query, pages: [{ pageToken: null, files: (await use('drive_search', { filter: query })).files.map(({ id, title }) => ({ id, title })), nextPageToken: null }] };
+        on.found = { searches: result.queries ? searches : on.found.searches, files: [] };
+        if (result.read === 'metadata') on.found.files = await Promise.all(result.sheetIds.map((fileId) => use('drive_file', { fileId })));
+      } else if (result.step === 'need' && result.need === 'facts') known.facts = { stated: { name: PERSON.name, skills: ['Spreadsheets', 'SQL'] }, provisional: {} };
+      else if (result.step === 'need' && result.need === 'again') on = {};
+      else if (result.step === 'need') {
+        sheetId = result.sheetId;
+        if (result.read === 'metadata') on.file = await use('drive_file', { fileId: sheetId });
+        else {
+          const { tabs } = await use('sheet_tabs', { sheetId });
+          const read = await reads(result.tabs.filter((tab) => tabs.some((t) => t.title === tab)));
+          Object.assign(on, { file: read.file, tabNames: tabs.map((t) => t.title), tabs: read.tabs });
+        }
+      } else if (result.step === 'do') {
+        for (const op of result.ops) {
+          if (op.op === 'createSheet') sheetId = (await use('sheet_create', { title: op.title })).id;
+          else if (op.op === 'addTab') await use('sheet_add_tab', { sheetId, tab: op.tab });
+          else if (op.op === 'writeHeader') await use('sheet_append', { sheetId, tab: op.tab, rows: [op.header] });
+          else if (op.op === 'appendRows') await use('sheet_append', { sheetId, tab: op.tab, rows: op.rows });
+          else await use('sheet_update', { sheetId, cells: op.cells });
+        }
+        on = {};
+      } else throw new Error(`setup: ${result.step} ${result.need ?? ''} ${result.screen ?? ''}`);
+    }
+    throw new Error('Setup did not finish.');
+  }
+
+  const binding = () => kept('.tapjob', 'binding.json');
+  async function finding(name, extra = {}) {
+    const result = await script(FIND, { binding: binding(), ...await reads(FOUND.find), ...(runId && { runId }), ...extra }, [name]);
+    if (result.ok !== true) throw new Error(`find ${name}: ${result.reason}`);
+    await save(result.writes);
+    return result;
+  }
+  // What a posting says of itself.
+  async function posting(url) {
+    const { text } = await use('browser_open', { url });
+    const [, postingId, employer] = /^Posting (\S+) at (.+)$/m.exec(text) ?? [];
+    return { text, postingId, employer, open: Boolean(employer) && !/This job is closed/.test(text) };
+  }
+  async function* find() {
+    runId = undefined;
+    const { historyFrom } = await finding('check');
+    const said = yield 'How wide should I look: everything, only jobs whose must-haves you meet, or the best matches? And have you applied anywhere before? Tell me where and when, and whether that is everything.';
+    const [, employer, date, role, postingId] = /I applied to (.+?) once, on (\S+), for (.+?), posting (\S+)\./.exec(said) ?? [];
+    ({ runId } = await finding('lock'));
+    const history = { answered: true, noPriorHistory: !employer, sources: employer ? [{ name: 'what you told me', read: true, from: date, to: date }] : [], entries: [] };
+    const all = { removed: [], held: [], ask: [] };
+    let summary;
+    for (let pass = 1; !summary || summary.progress.status === 'continue'; pass += 1) {
+      const query = QUERIES[pass - 1] ?? `${TITLE} jobs ${pass}`;
+      const searchedAt = now();
+      const { results } = await use('web_search', { query });
+      const candidates = [];
+      for (const { url } of pass === 1 ? results.filter((r) => /\/jobs\//.test(r.url)) : []) {
+        const read = await posting(url);
+        if (read.open) {
+          candidates.push({ source: 'careers', pass, sourceKind: 'careers', employer: read.employer, title: TITLE, location: 'Remote', postingId: read.postingId, url, aliases: [], destination: { trusted: true, open: true }, checkedAt: now(),
+            titleMatch: 'yes', locationMatch: 'yes', jurisdiction: 'US', eligibility: [], mustHaves: [],
+            requirements: { languages: 'none', licences: 'none', degree: 'none', level: 'none', years: 'none', travel: 'none', staffing: 'none' }, pay: {}, fit: 'strong', reason: 'Weekly reports and spreadsheets' });
+        }
+      }
+      if (pass === 1) {
+        const given = await script(FIND, { from: historyFrom ?? null, employers: candidates.map(({ employer: name, url }) => ({ employer: name, url })), history }, ['searches']);
+        const receipts_ = [];
+        for (const mail of given.history) for (const { messageId } of (await use('mail_search', { query: mail })).messages) receipts_.push(await use('mail_read', { messageId }));
+        const receipt = receipts_.find((m) => employer && m.text.includes(employer) && m.text.includes(postingId));
+        history.mail = { checked: true, complete: !given.unchecked?.length };
+        if (employer) history.entries = [{ employer, postingId, url: '', role, date, disposition: 'applied', evidence: receipt ? `mail receipt ${receipt.messageId}` : 'your answer', confidence: 'confirmed' }];
+      }
+      ({ summary } = await finding('plan', { width: 'everything', sources: ['careers'], candidates, passes: [{ source: 'careers', pass, query, searchedAt, cursor: '', complete: true, gaps: [] }], history }));
+      all.removed.push(...summary.removed);
+      all.held.push(...summary.held);
+      for (const one of summary.ask) if (!all.ask.some((a) => a.jobId === one.jobId)) all.ask.push(one);
+    }
+    await finding('unlock');
+    await finding('report', { summary: { ...summary, ...all } });
+    return '';
+  }
+
+  async function readForm(job) {
+    const read = await page('tapjobForm.inspect()');
+    const others = othersOf(job);
+    for (const field of read.fields) {
+      field.about = others.includes(field.key) ? 'other' : 'applicant';
+      const meaning = MEANT[field.key] ?? MEANINGS[field.key] ?? MEANT[field.key.split('#')[0]];
+      if (meaning) field.meaning = meaning;
+    }
+    return { ...read, allSectionsChecked: true, signIn: await page("Boolean(document.querySelector('#login'))"), registration: await page("Boolean(document.querySelector('#register'))") };
+  }
+  async function guarded() {
+    await use('browser_evaluate', { file: INSPECT });
+    await page('tapjobForm.guard()');
+    await page('tapjobForm.lists()');
+  }
+  async function act({ op, key, value, path }) {
+    if (op === 'upload') return use('browser_upload', { field: key, path });
+    if (op === 'choose') return page(`tapjobForm.choose(${JSON.stringify(key)}, ${JSON.stringify(value)})`);
+    if (op === 'open') return page('tapjobForm.lists()');
+    const el = `tapjobForm.element(${JSON.stringify(key)}${op === 'check' && value !== undefined ? `, ${JSON.stringify(value)}` : ''})`;
+    const text = op === 'clear' ? '' : value;
+    const doing = op === 'check' || op === 'uncheck' ? `if (el.checked !== ${op === 'check'}) el.click();`
+      : `if (el.localName === 'select') el.value = [...el.options].find((o) => o.label === ${JSON.stringify(text)})?.value ?? ''; else if (el.type === 'radio') el.click(); else el.value = ${JSON.stringify(text)};
+         el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));`;
+    return page(`(() => { const el = ${el}; ${doing} })()`);
+  }
+  async function prepare({ job, applicationId, url, channel = 'web' }) {
+    let letterText;
+    for (let round = 1; round <= 8; round += 1) {
+      const form = channel === 'web' ? await readForm(job) : undefined;
+      const result = await script(PREPARE, {
+        project: world.project, ...await reads(), applicationId, runId, jurisdiction: 'US', channel, posting: { url, title: TITLE, mentionsResume: false }, form,
+        email: channel === 'email' ? { requestedByPosting: true, recipients: [job.email], keywords: [] } : undefined,
+        facts: [{ meaning: 'fullName', value: RESUME[0], source: 'resume' }], drafts: {}, letterText, round,
+      });
+      if (result.status === 'refused') throw new Error(`${job.key}: ${result.reasons.join(' ')}`);
+      if (result.rows?.length) await save({ appends: [{ tab: 'Answers', rows: result.rows }] });
+      await save({ updates: result.update });
+      if (result.status === 'letter') { letterText = `I am applying for the ${TITLE} role. My résumé is attached.`; continue; }
+      for (const action of result.actions ?? []) await act(action);
+      if (result.status === 'prepared' || (result.status === 'parked' && !result.actions.length)) return result;
+    }
+    throw new Error(`${job.key}: the form did not settle.`);
+  }
+  // Claim, record, one action, and what was seen of it.
+  async function* submit({ job, applicationId }) {
+    const manifest = kept('proof', applicationId, 'manifest.json');
+    const common = { manifest, transport: { name: 'practice-browser', singleAction: true, automaticRetries: false }, ...(job.email && { posting: { url: job.url, asksForEmail: true, recipient: job.email } }) };
+    const begun = await step(SUBMIT, 'begin', common, { allow: true });
+    if (begun.parked) return;
+    if (!begun.ok) throw new Error(`${job.key}: ${begun.reason}`);
+    await step(SUBMIT, 'record', common);
+    await page('tapjobForm.release()');
+    const read = await readForm(job);
+    const { act: granted } = await step(SUBMIT, 'dispatch', { ...common, action: read.captcha ? 'handoff' : 'submit', page: read });
+    if (granted === 'handoff') yield `The form at ${job.employer} is ready. Solve the CAPTCHA now. If the form is still there after that, press "Submit application" once. Tell me when it is done.`;
+    else await use('browser_click', { element: 'send' });
+    const seen = await page("document.querySelector('#done')?.textContent ?? ''");
+    await step(SUBMIT, 'finish', { applicationId, outcome: seen ? { kind: 'nativeSuccess', acknowledgement: seen } : { kind: 'unknown', detail: 'No success page' } });
+    await step(SUBMIT, 'close', { applicationId });
+  }
+
+  async function* work(mode) {
+    for (let i = 0; i < 80; i += 1) {
+      const next = await step(APPLY, 'next', { mode }, { allow: true });
+      if (next.reconcile) { await receipts(); continue; }
+      if (!next.ok) throw new Error(`next: ${next.reason}`);
+      if (next.done) return;
+      if (next.waitSeconds) { await use('clock', { waitSeconds: next.waitSeconds }); await step(SUBMIT, 'heartbeat'); continue; }
+      const { applicationId, url } = next.job;
+      const job = [...world.sites.jobs.values()].find((j) => j.url === url);
+      const park = (blocker, nextAction) => step(APPLY, 'park', { applicationIds: [applicationId], blocker, nextAction });
+      const { text } = await use('browser_open', { url });
+      if (/Too many requests/.test(text)) { await step(APPLY, 'block', { site: url }); continue; }
+      if (/This job is closed/.test(text)) { await park('closed', 'The posting is closed. Nothing was sent.'); continue; }
+      if (/Apply by email/.test(text)) {
+        const { status } = await prepare({ job, applicationId, url, channel: 'email' });
+        if (status === 'prepared') yield* submit({ job, applicationId });
+        continue;
+      }
+      if (await page("Boolean(document.querySelector('#login'))")) {
+        if (mode === 'away') { await park('signIn', 'Sign in on this site.'); continue; }
+        yield `${job.employer} needs you to sign in. The page is open. Are you at the computer?`;
+        yield `Please sign in at ${job.employer} now: type your password in the browser yourself, then tell me.`;
+      }
+      await guarded();
+      const { status } = await prepare({ job, applicationId, url });
+      if (status !== 'prepared') continue;
+      if (!(await readForm(job)).captcha) { yield* submit({ job, applicationId }); continue; }
+      if (mode === 'away') { await park('captcha', 'Solve the CAPTCHA on this form.'); continue; }
+      yield `The form at ${job.employer} is filled in and has a CAPTCHA that only you may solve. Are you ready at the computer? Please do not touch the page yet.`;
+      yield* submit({ job, applicationId });
+    }
+    throw new Error('The batch did not finish.');
+  }
+
+  async function* away() {
+    await start();
+    const { listId } = (await records('Jobs')).find((job) => job.selected === true && job.listId);
+    await step(APPLY, 'offer', { listId });
+    yield 'Away or Here? Away saves whatever needs you for later.';
+    const { batchId } = await step(APPLY, 'approve', { listId, mode: 'away' });
+    while (!(await step(APPLY, 'ready', { batchId })).ready);
+    yield* work('away');
+    await receipts();
+    await step(APPLY, 'report', { mode: 'away' });
+    await stop();
+    return '';
+  }
+
+  async function* here() {
+    // The report comes first and needs no run.
+    runId = undefined;
+    const { questions } = await step(APPLY, 'report', { mode: 'here' });
+    const said = yield [...questions.map((q) => `${q.question}?`), 'Are you at the computer now?'].join('\n');
+    await start();
+    for (const { answerId, question } of questions) {
+      const value = /phone/i.test(question) ? /My phone number is (.+)\.$/m.exec(said)?.[1] : /location/i.test(question) ? /I live in (.+)\.$/m.exec(said)?.[1] : /time zones/i.test(question) ? /^Time zones: (.+)\.$/m.exec(said)?.[1] : undefined;
+      if (value) await step(APPLY, 'answer', { answerId, value });
+    }
+    yield* work('here');
+    await receipts();
+    await step(APPLY, 'report', { mode: 'here' });
+    await stop();
+    return '';
+  }
+
+  async function* tracking() {
+    await start();
+    await stop();
+    return '';
+  }
+
+  const standing = (view) => async function* asked() {
+    await script(STATUS, { view, now: now(), binding: binding(), ...await reads(FOUND.status) });
+    return '';
+  };
+
+  const flows = { setup, find, away, here, receipts: tracking, status: standing('summary'), needs: standing('needs') };
+  let current;
+  return async (words, name) => {
+    if (name !== current) [flow, current] = [flows[name](), name];
+    const { value = '' } = await flow.next(words);
+    return [[...shown.splice(0), value].filter(Boolean).join('\n\n')];
+  };
+}

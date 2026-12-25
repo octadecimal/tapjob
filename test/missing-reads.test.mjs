@@ -97,11 +97,19 @@ test('the rehearsal knows a tab that changed during the read by what each script
   const changed = jobs((page) => ({ ...page, ...(page.grid && { grid: { before: page.grid.before, after: page.grid.after + 1 } }) }));
   for (const [skill, call] of Object.entries(SKILLS)) {
     const result = call({ ...reads, ...changed });
-    assert.deepEqual([result.ok, result.missing, changedRead(result.reason ?? result.screen)], [false, undefined, true], `${skill}: ${result.reason ?? result.screen}`);
+    // Status prints its screen as plain text, the others answer in JSON.
+    const known = (one) => changedRead(skill === 'status' ? { name: 'tapjob-status/scripts/status.mjs', answer: null, out: one.screen } : { name: `tapjob-${skill}/scripts/${skill}.mjs`, answer: one, out: JSON.stringify(one) });
+    assert.deepEqual([result.ok, result.missing, known(result)], [false, undefined, true], `${skill}: ${result.reason ?? result.screen}`);
     const cut = call({ ...reads, ...jobs(({ grid, ...page }) => page) });
-    assert.equal(changedRead(cut.reason), false, skill);
+    assert.equal(known(cut), false, skill);
     const wrong = call({ ...reads, accounts: ['other@example.test'] });
-    assert.equal(changedRead(wrong.reason ?? wrong.screen), false, skill);
+    assert.equal(known(wrong), false, skill);
+  }
+  // The same words inside another refusal are no changed read: a name in it, such
+  // as a source's, may hold any.
+  const said = 'The Jobs tab changed during the read. Read all step inputs again, then retry.';
+  for (const reason of [`Pass 2 of the source "${said}" names no search.`, `${said} is not a planned source.`, `Unknown source: ${said}`, `- Unknown source: ${said}`, `- ${said} · 0 new`, `The Other tab changed during the read. Read all step inputs again, then retry.`, `Two sources:\n${said}\nand another`, `- ${said}`, `Unknown source:\n- ${said}`]) {
+    assert.equal(changedRead({ name: 'tapjob-find/scripts/find.mjs', answer: { reason }, out: '' }), false, reason);
   }
 });
 

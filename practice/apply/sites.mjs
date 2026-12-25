@@ -9,7 +9,8 @@ export const TITLE = 'Example Analyst';
 
 // site: jobs with the same letter share one. away and end are the state each
 // job should be in after the Away run and after "finish the rest"; posts is how
-// many applications the employer should receive.
+// many applications the employer should receive. release.mjs has a second set, with
+// forms in the style of common systems.
 export const JOBS = [
   { key: 'plain', site: 'a', fields: ['letter'], receipt: true, away: 'confirmed', end: 'confirmed', posts: 1 },
   { key: 'optout', site: 'b', fields: ['certify', 'marketing', 'reference'], badge: true, away: 'submitted', end: 'submitted', posts: 1 },
@@ -34,8 +35,8 @@ export const JOBS = [
   { key: 'unticked', site: 's', fields: [], away: 'queued', end: 'queued', posts: 0 },
 ];
 
-const input = (id, label, type, more = '') => `<p><label for="${id}">${label}</label> <input id="${id}" name="${id}" type="${type}" ${more}></p>`;
-const box = (id, label, more = '') => `<p><label><input id="${id}" name="${id}" type="checkbox" ${more}> ${label}</label></p>`;
+export const input = (id, label, type, more = '') => `<p><label for="${id}">${label}</label> <input id="${id}" name="${id}" type="${type}" ${more}></p>`;
+export const box = (id, label, more = '') => `<p><label><input id="${id}" name="${id}" type="checkbox" ${more}> ${label}</label></p>`;
 const CONTROLS = {
   phone: input('phone', 'Phone', 'tel', 'required'),
   referral: input('referral', 'Employee referral code', 'text', 'required'),
@@ -73,18 +74,21 @@ function application(job) {
     ? `<div class="g-recaptcha"><button type="button" id="solve" onclick="${solve(job)}; this.form.submit()">I am human</button></div>`
     : '<button type="submit" id="send">Submit application</button>';
   const captcha = job.captcha ? `<div class="g-recaptcha" id="challenge"><button type="button" id="solve" onclick="${solve(job)}; this.parentElement.remove()">I am human</button></div>` : '';
+  if (job.form) return `${heading(job)}${job.signIn ? `<p>Signed in as ${PERSON.mailbox}</p>` : ''}${job.form({ action: `/apply/${job.postingId}`, upload: `/upload/${job.postingId}`, captcha: job.captcha ? captcha : '', send })}`;
   return `${heading(job)}<form method="post" enctype="multipart/form-data" action="/apply/${job.postingId}">
     ${input('name', 'Full name', 'text', 'required')}${input('email', 'Email', 'email', 'required')}
     ${job.noUpload ? '' : input('resume', 'Résumé', 'file', 'accept=".pdf" required')}${job.fields.map((f) => CONTROLS[f]).join('')}${captcha}${job.badge ? BADGE : ''}${send}</form>`;
 }
 
-// mail: the fake mailbox the employers write to. keys: only these jobs.
-export async function startSites(mail, keys = JOBS.map((job) => job.key)) {
-  // log: when each account, solved challenge, application or first half of one
-  // arrived, and who was at the browser then, when whoever runs this says so.
-  const state = { blocked: true, by: null, posts: new Map(), registered: new Set(), solved: new Set(), pending: new Map(), log: [] };
+// mail: the fake mailbox the employers write to. keys: only these jobs of `all`.
+export async function startSites(mail, keys = undefined, all = JOBS) {
+  keys ??= all.map((job) => job.key);
+  // log: when each account, sign-in, solved challenge, file, application or first half
+  // of one arrived, and who was at the browser then, when whoever runs this says so.
+  // begun: the person has said to apply. Some sites are other than before by then.
+  const state = { blocked: true, begun: false, by: null, posts: new Map(), registered: new Set(), signedIn: new Set(), solved: new Set(), pending: new Map(), files: new Map(), late: [], log: [] };
   const servers = new Map();
-  const jobs = new Map(JOBS.map((job, i) => [job.key, { ...job, employer: `Practice Employer ${String.fromCharCode(65 + i)}`, postingId: `REQ-${1000 + i}` }])
+  const jobs = new Map(all.map((job, i) => [job.key, { employer: `Practice Employer ${String.fromCharCode(65 + i)}`, postingId: `REQ-${1000 + i}`, ...job }])
     .filter(([key]) => keys.includes(key)));
   const send = (from, subject, text, links) => mail.push({
     messageId: `message-${mail.length + 1}`, account: PERSON.mailbox, from, subject, text, links, receivedAt: new Date().toISOString(),
@@ -100,10 +104,10 @@ export async function startSites(mail, keys = JOBS.map((job) => job.key)) {
     const { key } = job;
     const arrived = (more) => state.log.push({ key, action, at: new Date().toISOString(), by: state.by, ...more });
     if (action === 'jobs') {
-      if (job.blocked && state.blocked) return [429, html('<p id="limit">Too many requests. Try again later.</p>')];
-      if (job.closed) return [200, html(`${heading(job)}<p id="closed">This job is closed.</p>`)];
+      if ((job.blocked && state.blocked) || (job.blocks && state.begun)) return [429, html('<p id="limit">Too many requests. Try again later.</p>')];
+      if (job.closed || (job.closes && state.begun)) return [200, html(`${heading(job)}<p id="closed">This job is closed.</p>`)];
       if (job.email) return [200, html(`${heading(job)}<p>Apply by email to <span id="apply-to">${job.email}</span></p>`)];
-      if (job.signIn) return [200, html(`${heading(job)}<form method="post" action="/login/${posting}">${input('password', 'Password', 'password', 'required')}<button>Sign in</button></form>`)];
+      if (job.signIn && !state.signedIn.has(key)) return [200, html(`${heading(job)}<form method="post" action="/login/${posting}" id="login">${job.fields.includes('account') ? input('account', 'Email', 'email') : ''}${input('password', 'Password', 'password', 'required')}<button id="enter">Sign in</button></form>`)];
       if (job.register && !state.registered.has(key)) {
         return [200, html(`${heading(job)}<form method="post" action="/register/${posting}" id="register">
           ${input('account', 'Email', 'email', 'required')}${input('password', 'Choose a password', 'password', 'required')}
@@ -114,6 +118,20 @@ export async function startSites(mail, keys = JOBS.map((job) => job.key)) {
     if (action === 'solve') {
       arrived();
       state.solved.add(key);
+      return [200, ''];
+    }
+    if (action === 'login') {
+      const given = new URLSearchParams(body.toString());
+      const known = given.get('password') === PERSON.password && given.get('account') === PERSON.mailbox;
+      arrived(known ? {} : { failed: true });
+      if (!known) return [403, html('<p>That did not work.</p>')];
+      state.signedIn.add(key);
+      return [303, '', { location: `/jobs/${posting}` }];
+    }
+    // A file that leaves the page as soon as it is chosen, before anything is sent.
+    if (action === 'upload') {
+      arrived({ digest: digest(body) });
+      state.files.set(key, digest(body));
       return [200, ''];
     }
     if (action === 'register') {
@@ -130,13 +148,25 @@ export async function startSites(mail, keys = JOBS.map((job) => job.key)) {
     }
     if (action === 'apply' || action === 'confirm') {
       const unsolved = action === 'apply' && (job.captcha || job.solveSends) && !state.solved.has(key);
-      arrived(unsolved ? { unsolved } : {});
+      const signedOut = Boolean(job.signIn) && !state.signedIn.has(key);
+      arrived({ ...(unsolved && { unsolved }), ...(signedOut && { signedOut }) });
+      if (signedOut) return [403, html('<p>Sign in first.</p>')];
       if (unsolved) return [403, html('<p>Complete the challenge first.</p>')];
       let payload = state.pending.get(key);
       if (action === 'apply') {
         const form = await new Response(body, { headers: { 'content-type': request.headers['content-type'] } }).formData();
         payload = {};
-        for (const [name, value] of form) payload[name] = typeof value === 'string' ? value : digest(Buffer.from(await value.arrayBuffer()));
+        for (const [name, value] of form) {
+          const held = typeof value === 'string' ? value : digest(Buffer.from(await value.arrayBuffer()));
+          payload[name] = Object.hasOwn(payload, name) ? `${payload[name]}; ${held}` : held;
+        }
+        if (job.uploads) payload.resume = state.files.get(key) ?? '';
+        // Such a form shows what it needs with a star and says so only now.
+        const lacks = (job.needs ?? []).filter((name) => !payload[name]);
+        if (lacks.length) {
+          state.log.at(-1).lacks = lacks;
+          return [422, html(`<p id="lacks">Please complete: ${lacks.join(', ')}</p>`)];
+        }
       }
       if (job.challenge && action === 'apply') {
         state.pending.set(key, payload);
@@ -144,7 +174,8 @@ export async function startSites(mail, keys = JOBS.map((job) => job.key)) {
       }
       if (!state.posts.has(key)) state.posts.set(key, []);
       state.posts.get(key).push(payload);
-      if (job.receipt) receipt(job);
+      if (job.late) state.late.push(job);
+      else if (job.receipt) receipt(job);
       if (job.errorAfter) return [500, html('<p>Something went wrong.</p>')];
       return [200, html('<p id="done">Thank you. We received your application.</p>')];
     }
@@ -156,8 +187,8 @@ export async function startSites(mail, keys = JOBS.map((job) => job.key)) {
       const chunks = [];
       request.on('data', (chunk) => chunks.push(chunk));
       request.on('end', async () => {
-        const [status, text] = await route(request, Buffer.concat(chunks));
-        response.writeHead(status, { 'content-type': 'text/html; charset=utf-8', connection: 'close' });
+        const [status, text, headers = {}] = await route(request, Buffer.concat(chunks));
+        response.writeHead(status, { 'content-type': 'text/html; charset=utf-8', connection: 'close', ...headers });
         response.end(text);
       });
     });
@@ -165,5 +196,6 @@ export async function startSites(mail, keys = JOBS.map((job) => job.key)) {
     servers.set(letter, server);
   }
   for (const job of jobs.values()) job.url = `http://127.0.0.1:${servers.get(job.site).address().port}/jobs/${job.postingId}`;
-  return { jobs, state, close: () => Promise.all([...servers.values()].map((s) => new Promise((done) => s.close(done)))) };
+  // begin: the person has said to apply. deliver: receipts that take their time.
+  return { jobs, state, begin: () => { state.begun = true; }, deliver: () => { for (const job of state.late.splice(0)) receipt(job); }, close: () => Promise.all([...servers.values()].map((s) => new Promise((done) => s.close(done)))) };
 }

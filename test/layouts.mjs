@@ -341,6 +341,8 @@ const WIDGETS = `<style>
   });
 </script>`;
 const script = (said) => `<script>${said}</script>`;
+// The practice employers draw theirs the same way (practice/apply/release.mjs).
+export const drawnParts = () => ({ WIDGETS, STAR, FULL, search, opens, yesNo });
 const find = (id) => `document.getElementById('${id}')`;
 const list = (all) => JSON.stringify(all);
 // Its label stands outside, a hidden helper insists on an answer until there is one.
