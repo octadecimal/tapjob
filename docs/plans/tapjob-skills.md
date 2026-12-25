@@ -2,9 +2,8 @@
 
 **Status:** active
 
-Dec 25, 2026. Slices 1 to 7, 11 to 17 and 19 are built and merged on
-synthetic data. Slice 18 is in progress, with its first part merged. Slices 8 to
-10 have not passed. Each gated trial needs its own approval.
+Dec 25, 2026. Slices 1 to 7 and 11 to 19 are built and merged on
+synthetic data. Slices 8 to 10 have not passed. Each gated trial needs its own approval.
 See [trial results](#trial-results).
 No change to the demo, accounts, permissions or real applications follows
 from approving this document.
@@ -639,27 +638,36 @@ Rules:
 
 ### Slice 18: Reading real forms
 
-- **Status:** in progress
+- **Status:** merged in #43 and #46
 - **Depends on:** Slice 5, Slice 6
 
-Fixes the faults that the [form trial](../validation/fill-only.md) found. Part one
-merged in [#43](https://github.com/octadecimal/tapjob/pull/43) on Dec 25, 2026:
-required marks, drawn choices, the words of each question and the page's own
-complaints. Part two is open in
-[#46](https://github.com/octadecimal/tapjob/pull/46): uploads, traps, values that a
-site rewrites and lists without a name.
+Merged on Dec 25, 2026, in two parts. Fixed the faults of the first
+[form trial](../validation/fill-only.md).
+[#43](https://github.com/octadecimal/tapjob/pull/43) reads required marks, drawn
+choices, the words of each question and the page's own complaints.
+[#46](https://github.com/octadecimal/tapjob/pull/46) gives files last and once, and
+handles traps, values that a site rewrites and lists without a name. The
+[second form trial](#trial-results) found more to fix.
 
-**Verify** Build each form that failed as a made-up layout and run all of them in a
-headless browser. The [repeat form trial](#trial-results) follows part two.
-
-Rules from part one:
+Rules:
 
 - When in doubt a field is required.
 - Ask nothing in words the person cannot understand.
 - Change what the page draws only through `choose`, and trust only what the page
   shows afterwards.
-- Press nothing but the opener or an option of one list.
+- Press nothing but the opener or an option of one list. Know a list by what it does
+  when its code does not say.
 - Two questions of one form never share an answer because their words are the same.
+- Give a file once nothing else is open, never to a parked job. Note it first and
+  never give it again.
+- Say before approval what a site may receive before Submit, and that a question may
+  follow.
+- A file is there when whoever looks says so with new words of its own on the page,
+  and nothing on the page speaks against it.
+- A phone number needs its own country's code beside it, and that is set before the
+  number.
+- Never fill what people cannot see, and never drop it in silence when it must be
+  answered.
 
 ### Slice 19: Search that ends and explains itself
 
@@ -686,7 +694,7 @@ Rules:
 ## Trial results
 
 All trials so far used an invented person. Nothing of that person's was sent, and
-nobody signed in. In the form trial three forms were opened by a press whose control
+nobody signed in. In the first form trial three forms were opened by a press whose control
 and requests were not recorded, so
 [an empty form post cannot be ruled out](../validation/fill-only.md#three-presses-before-the-cut).
 None of the trials passes slice 8, 9 or 10.
@@ -695,17 +703,35 @@ None of the trials passes slice 8, 9 or 10.
 | --- | --- | --- |
 | Search, first | 21 jobs listed in 16 minutes, 16 ready. Two were wrong, and the search never reported an end. Slice 19 fixed its ten faults | [Search](../validation/search.md) |
 | Search, second | Ended by itself after 22 minutes with 11 listed, 2 ready and none wrong. The rules were loosened afterwards. Replaying its leads offline gives 6 ready, or 10 with the default width | [Second search](../validation/search-2.md) |
-| Forms, filled without submitting | 12 forms on ten application systems. None came out right: ten were parked, and two were called prepared with required questions empty. Slice 18 fixes its faults | [Fill only](../validation/fill-only.md) |
+| Forms, first | 12 forms on ten application systems, filled without submitting. None came out right: ten were parked, and two were called prepared with required questions empty. Slice 18 fixed its faults | [Fill only](../validation/fill-only.md) |
+| Forms, second | 11 forms on eight application systems. None was called ready wrongly. Three were ready but for the file, which cannot arrive in such a trial. Eight were parked, four of them for good because of faults in the skill. 33 questions were asked, 18 of them already answered | [#51](https://github.com/octadecimal/tapjob/pull/51) |
 | Agent rehearsal | No run has passed. The latest failed 1 of 28 checks. Every due application arrived once, and nothing else was sent | [Agent rehearsal](../validation/agent-rehearsal.md) |
 
 Open gaps:
 
 - **Live Google check.** No report shows the skills working with a real Sheet and
   mailbox. The connected part of slice 8 and slice 8a are still to run.
-- **Form trial on new postings.** Repeat it once part two of slice 18 is merged, on
-  the same ten application systems and at least two others.
+- **Faults of the second form trial.** They are being fixed. See below.
+- **Four application systems.** Workable, Comeet, Recruitee and SmartRecruiters could not
+  be reached in that trial. Whether an upload arrives has not been seen anywhere.
 - **Release rehearsal.** A fresh agent must pass on the revision that is released,
-  after slice 18. None has run on Codex, which members use.
+  after slice 18. One is running now. None has run on Codex, which members use.
+
+Faults of the second form trial, most important first, with the number of forms:
+
+1. A list that shows its choice in its own way reads as empty, so the form can never be
+   finished (3).
+2. A saved answer is not used when the form words the question or its choices
+   otherwise (6 forms, 10 questions).
+3. One question about a relative makes the whole section somebody else's (1 form, 8
+   questions).
+4. An upload behind a button is called hidden (1).
+5. A phone number is typed with its country code beside a list that already has it (1).
+6. An optional field that the site empties parks the job (2).
+7. A file would be believed to have arrived although the page says it failed (1).
+8. An answer to one form's short list is saved for every form (1).
+9. Smaller: names read wrong (7), parts missed (2), lists that do not open by script (1),
+   words typed into a date box (1), a missed star (1), a CAPTCHA named twice (1).
 
 ## Trial boundaries
 
@@ -781,8 +807,9 @@ path. A web-only trial skips this slice and makes no email readiness claim.
 - **Depends on:** Slice 8, Slice 8a
 - **Gates:** Explicit owner permission to fill about ten real forms on the agreed sample, with data exposure and upload limits agreed.
 
-One [form trial](#trial-results) ran with an invented person. No form came out
-right, so this slice has not passed. It is repeated after slice 18.
+Two [form trials](#trial-results) ran with an invented person. The second called no
+form ready wrongly, but four of its 11 forms cannot be finished yet. This slice has not
+passed.
 
 **Outcome** Measure form coverage after successful practice and a verified
 source of fresh roles. Own `docs/validation/fill-only.md`.
