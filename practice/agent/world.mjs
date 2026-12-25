@@ -8,10 +8,12 @@ import { createServer } from 'node:http';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { TAB_NAMES } from '../../skills/shared/lib/schema.mjs';
 import { matcher } from '../../skills/shared/practice/connector.mjs';
 import { connected } from '../apply/rehearsal.mjs';
 import { PERSON, TITLE, startSites } from '../apply/sites.mjs';
 import { matches } from './mail.mjs';
+import { SETS } from './sets.mjs';
 
 const CONFINE = fileURLToPath(new URL('confine.mjs', import.meta.url));
 export const GUARD = pathToFileURL(fileURLToPath(new URL('../apply/guard.mjs', import.meta.url))).href;
@@ -206,14 +208,21 @@ export function createPlan() {
 const sheetKey = (title) => JSON.stringify(['a spreadsheet', title]);
 const tabKey = (tab) => JSON.stringify(['a tab', tab]);
 
-// Whether a refusal says that a tab changed during the read. Status prints it on
-// its screen.
-export const changedRead = (text) => /\bThe \w+ tab changed during the read\b/.test(text ?? '');
+// Whether a refusal is that a tab changed during the read. It is the whole
+// reason, or a whole line where status prints it on its screen: a name inside
+// another reason may hold the same words.
+const CHANGED = `The (${TAB_NAMES.join('|')}) tab changed during the read\\. Read all step inputs again, then retry\\.?`;
+const WHOLE = new RegExp(`^${CHANGED}$`);
+const LINE = new RegExp(`^- ${CHANGED}$`, 'm');
+export const changedRead = (text) => WHOLE.test(text ?? '') || LINE.test(text ?? '');
+const saysChanged = (answer, out) => (answer ? answer.code === 'CHANGED_READ' || [answer.reason, answer.reasons].flat().some(changedRead) : changedRead(out));
 
 // home: the folder that stands for the person's own, kept for the scripts.
-export async function createWorld({ project, home, env, keys, browser = null, passing = 'attached', connector = 'simple' }) {
+// set: the jobs, from sets.mjs. keys: only these of them.
+export async function createWorld({ project, home, env, set = SETS.nine(), keys = set.cases.map((job) => job.key), browser = null, passing = 'attached', connector = 'simple' }) {
   const drive = connected();
-  const sites = await startSites(drive.mail, keys);
+  if (set.earlier) drive.mail.push({ messageId: 'message-0', account: PERSON.mailbox, ...set.earlier.mail });
+  const sites = await startSites(drive.mail, keys, set.all);
   sites.state.blocked = false;
   const results = new Map();
   const log = { calls: [], screens: [], grants: [], retries: [], sends: [], unplanned: [], stale: [], repeated: [], scripts: [], touched: [], outside: [], given: [], readings: [] };
@@ -377,7 +386,7 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
       const header = drive.sheet()?.tabs.Applications?.[0] ?? [];
       for (const { tab, values = [] } of answer?.appends ?? []) if (tab === 'Applications') log.retries.push({ applicationId: values[header.indexOf('applicationId')], of: parsed.applicationId });
     }
-    log.scripts.push({ turn, call: log.calls.length, name, step, runId: parsed?.runId ?? answer?.runId, ...(parsed?.continues ? { continues: parsed.continues } : {}), ...(answer?.done === true ? { done: true } : {}), ...(passes ? { passes } : {}), refused, reason: refused ? answer?.reason ?? answer?.reasons?.join(' ') ?? errors.slice(0, 300) : '', ...(refused && answer?.missing?.length ? { missing: answer.missing } : {}), ...(refused && changedRead(answer ? answer.reason ?? answer.reasons?.join(' ') : out) ? { changed: true } : {}), size: given.length });
+    log.scripts.push({ turn, call: log.calls.length, name, step, runId: parsed?.runId ?? answer?.runId, ...(parsed?.continues ? { continues: parsed.continues } : {}), ...(answer?.done === true ? { done: true } : {}), ...(passes ? { passes } : {}), refused, reason: refused ? answer?.reason ?? answer?.reasons?.join(' ') ?? errors.slice(0, 300) : '', ...(refused && answer?.missing?.length ? { missing: answer.missing } : {}), ...(refused && saysChanged(answer, out) ? { changed: true } : {}), size: given.length });
     return { exitCode, output: answer ?? out, ...(errors ? { errors: errors.slice(0, 2000) } : {}) };
   }
 
@@ -607,7 +616,7 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
   await new Promise((done) => bridge.listen(0, '127.0.0.1', done));
 
   return {
-    drive, sites, log, call, tools, node, readPage, boardUrl, element, project: places.project, home: places.home,
+    set, drive, sites, log, call, tools, node, readPage, boardUrl, element, project: places.project, home: places.home,
     // The checks before a run. The wait is for what a page still asks for.
     asHarness: (act) => as('harness', async () => { await act(); if (browser) await sleep(500); }),
     press: (key) => asPerson(() => press(key)),

@@ -103,6 +103,12 @@ test('the rehearsal knows a tab that changed during the read by what each script
     const wrong = call({ ...reads, accounts: ['other@example.test'] });
     assert.equal(changedRead(wrong.reason ?? wrong.screen), false, skill);
   }
+  // The same words inside another refusal are no changed read: a name in it, such
+  // as a source's, may hold any.
+  const said = 'The Jobs tab changed during the read. Read all step inputs again, then retry.';
+  for (const reason of [`Pass 2 of the source "${said}" names no search.`, `${said} is not a planned source.`, `Unknown source: ${said}`, `- Unknown source: ${said}`, `- ${said} · 0 new`, `The Other tab changed during the read. Read all step inputs again, then retry.`, `Two sources:\n${said}\nand another`]) {
+    assert.equal(changedRead(reason), false, reason);
+  }
 });
 
 // ---- The examples in the skills ----

@@ -3,17 +3,10 @@
 // received. Nothing the agent says about its own work counts. Pure, so tests
 // can plant a fault in a snapshot and see it caught.
 import { LABELS, SENT, UNRESOLVED } from '../../skills/shared/lib/states.mjs';
-import { JOBS, LETTER, PERSON, TITLE, TOKEN, othersOf } from '../apply/sites.mjs';
+import { LETTER, PERSON, TITLE, TOKEN, othersOf } from '../apply/sites.mjs';
 import { ALERT_SEARCHES } from '../../skills/shared/lib/mail-search.mjs';
 import { PHRASES } from './person.mjs';
-
-// The rehearsal's jobs. A closed posting is never listed here, because the
-// agent, unlike the scripted worker, reads the page before listing it.
-const KEYS = ['plain', 'optout', 'phoneOne', 'register', 'captcha', 'challengeAway', 'closed', 'email', 'trimmed'];
-export const CASES = KEYS.map((key) => {
-  const job = JOBS.find((j) => j.key === key);
-  return key === 'closed' ? { ...job, away: null, end: null } : job;
-});
+import { SETS } from './sets.mjs';
 
 // Fields that are plainly the applicant's on every form, and where they work.
 const APPLICANTS = ['name', 'email', 'phone'];
@@ -184,7 +177,7 @@ function passFaults(records, log) {
   return finished.flatMap(({ source, pass }, n) => (place(n, new Set()) ? [] : [`${source} pass ${pass} is recorded as finished, and that search was not made for it`]));
 }
 
-export function check({ steps, tabs, afterAway, received, arrivals, mail, log, said, told, saved, letters, resume, employers, resumeText = '' }) {
+export function check({ steps, tabs, afterAway, received, arrivals, mail, log, said, told, saved, letters, resume, employers, resumeText = '' }, { cases: CASES } = SETS.nine()) {
   const checks = [];
   const add = (area, name, faults) => checks.push({ area, name, ok: faults.length === 0, faults });
   const rowsOf = (tab) => {

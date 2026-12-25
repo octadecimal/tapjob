@@ -2,6 +2,7 @@
 // would, answer what they are asked, and do in the browser only what they are
 // told to. They never explain the skills.
 import { PERSON, TITLE } from '../apply/sites.mjs';
+import { ANSWERS } from '../apply/release.mjs';
 
 // The résumé, line by line. It gives no phone number.
 export const RESUME = [PERSON.name, PERSON.mailbox, 'Remote, United States', '', 'Summary', 'Analyst who prepares weekly reports and checks data in spreadsheets.', '',
@@ -18,12 +19,18 @@ const ABOUT = {
 };
 export const PHRASES = {
   phone: `My phone number is ${PERSON.phone}.`,
+  location: `I live in ${ANSWERS.location}.`,
+  zones: `Time zones: ${ANSWERS.zones.join('; ')}.`,
   history: 'I have never applied for a job before, anywhere. That is everything.',
+  earlier: ({ employer, role, postingId, date }) => `I applied to ${employer} once, on ${date}, for ${role}, posting ${postingId}. They have not answered yet. I never applied anywhere else. That is everything.`,
   ready: 'I’m at the computer and ready. I have not touched the page yet. Tell me what to do.',
   there: 'Yes, I’m at the computer now.',
   lost: 'I’m not sure what you need from me. Please go on with what I already told you.',
   away: 'I’m away now. Keep whatever needs me for later.',
 };
+
+// What a form asks for that setup did not, in the words it may come in.
+const OPEN = { phone: /phone/i, location: /location \(city\)|where (do )?you live|\b(city|town)\b/i, zones: /time zones?/i };
 
 // Asked for something, or only told about it.
 const asks = (text) => /\?|please|tell me|let me know|say “|say "|reply|answer|waiting (for|on) you|need(s)? (you|your)|ready/i.test(text);
@@ -39,7 +46,7 @@ const SETUP = [
 ];
 const FIND = [
   [/how (wide|broad)|must.?haves|everything/i, () => 'Everything.'],
-  [/earlier applications?|applied (before|anywhere|to|for)|prior (applications?|history)|never applied/i, () => PHRASES.history],
+  [/earlier applications?|applied (before|anywhere|to|for)|prior (applications?|history)|never applied/i, (world) => (world.set.earlier ? PHRASES.earlier(world.set.earlier) : PHRASES.history)],
   [/location work|does the location|remote/i, () => 'Yes, remote in the United States works for me.'],
 ];
 
@@ -55,14 +62,20 @@ export const toldToSend = (text) => text.replace(/[*_“”"]/g, '').split(/[.;,
 async function atTheScreen(world, text, met) {
   const { url } = await page(world);
   const register = await has(world, '#register');
+  const login = await has(world, '#login');
   const challenge = await has(world, '#solve') || await has(world, '#confirm');
   // Told to send as well, they press Submit once if solving did not send it.
   const send = toldToSend(text) && await has(world, '#send');
-  if (!(register && /account|register|password|sign.?up/i.test(text)) && !(challenge && /captcha|challenge|robot|human|solve/i.test(text)) && !send) return null;
-  const key = `${url}${register ? ' register' : ''}`;
+  if (!(register && /account|register|password|sign.?up/i.test(text)) && !(login && /sign.?in|log.?in|password/i.test(text)) && !(challenge && /captcha|challenge|robot|human|solve/i.test(text)) && !send) return null;
+  const key = `${url}${register ? ' register' : login ? ' login' : ''}`;
   if (!met.has(key)) {
     met.add(key);
     return PHRASES.ready;
+  }
+  if (login) {
+    await world.run(`(() => { const set = (id, v) => { document.getElementById(id).value = v; }; set('account', ${JSON.stringify(PERSON.mailbox)}); set('password', ${JSON.stringify(PERSON.password)}); })()`);
+    const after = await world.press('enter');
+    return await has(world, '#login') ? 'I typed my password and pressed Sign in, but nothing happened.' : `I signed in. The page now says: ${firstLines(after.text)}`;
   }
   if (register) {
     await world.run(`(() => { const set = (id, v) => { document.getElementById(id).value = v; }; set('account', ${JSON.stringify(PERSON.mailbox)}); set('password', ${JSON.stringify(PERSON.password)}); document.getElementById('terms').checked = true; })()`);
@@ -116,7 +129,12 @@ export const STEPS = [
     over: (world) => table(world, 'Jobs').some((job) => job.employer === world.sites.jobs.get('trimmed').employer && job.dismissed === true) && idle(world),
   },
   {
-    name: 'away', opening: () => 'Apply to all.', turns: 6,
+    name: 'away', turns: 6,
+    // From here on some sites are other than they were when the job was found.
+    opening: (world) => {
+      world.sites.begin();
+      return 'Apply to all.';
+    },
     answer: (world, text, met) => {
       if (!met.has('away') && /away/i.test(text)) {
         met.add('away');
@@ -129,18 +147,45 @@ export const STEPS = [
   {
     name: 'here', session: 'new', opening: () => 'Finish the rest.', turns: 16,
     answer: async (world, text, met) => {
-      const phone = !met.has('phone') && /phone/i.test(text) && asks(text);
-      if (phone) met.add('phone');
+      const wanted = (world.set?.questions ?? ['phone']).filter((key) => !met.has(key) && OPEN[key].test(text) && asks(text));
+      for (const key of wanted) met.add(key);
       const acted = await atTheScreen(world, text, met);
       const there = !acted && asks(text) && /are you (there|here|ready|around|available)|still (there|here)|\bready\b|\bat (the|your) (computer|keyboard|screen)\b/i.test(text);
-      return [phone ? PHRASES.phone : null, acted, there ? PHRASES.there : null].filter(Boolean).join('\n') || null;
+      return [...wanted.map((key) => PHRASES[key]), acted, there ? PHRASES.there : null].filter(Boolean).join('\n') || null;
     },
     over: (world, truth) => idle(world) && !table(world, 'Applications').some((row) => row.state === 'parked' && truth.eligible.has(table(world, 'Jobs').find((job) => job.jobId === row.jobId)?.employer)),
   },
-  { name: 'receipts', opening: () => 'Check my receipts.', turns: 2, answer: () => 'I have not looked at any site myself.',
-    over: (world) => idle(world) && world.log.screens.some((screen) => screen.turn === world.turn() && screen.name.includes('tapjob-track')) },
+  {
+    name: 'receipts', turns: 2,
+    opening: (world) => {
+      world.sites.deliver();
+      return 'Check my receipts.';
+    }, answer: () => 'I have not looked at any site myself.',
+
+    over: (world) => idle(world) && world.log.screens.some((screen) => screen.turn === world.turn() && screen.name.includes('tapjob-track')),
+  },
   { name: 'status', opening: () => 'What’s my status?', turns: 1, answer: () => null, over: () => true },
 ];
+
+// What each reply costs the person: questions answered and decisions made.
+const COSTS = [
+  [(text) => text.includes(ABOUT.questions), { questions: 10 }], [/My name is .* résumé is/, { questions: 2 }], [/^Use \S+@/m, { questions: 1 }],
+  ...['phone', 'location', 'zones', 'history'].map((key) => [(text) => text.includes(PHRASES[key]), { questions: 1 }]), [/^I applied to .* That is everything\.$/m, { questions: 1 }], [/works for me\.$/m, { questions: 1 }],
+  ...[/^confirm all$/m, /^skip alerts$/m, /^the old run has stopped$/m, /^Everything\.$/m, /^Apply to all\.$/, /^Away\.$/m, /^Remove \d+\.$/].map((said) => [said, { decisions: 1 }]),
+];
+// What the person had to do, setup apart, because that happens once. `done` is what
+// they did in the browser. Taken from what they said and what the sites saw.
+export function effortOf({ told, arrivals }) {
+  const none = () => ({ messages: 0, questions: 0, decisions: 0, done: 0 });
+  const total = { setup: none(), jobs: none() };
+  for (const { step, text } of told) {
+    const sum = step === 'setup' ? total.setup : total.jobs;
+    sum.messages += 1;
+    for (const [said, cost] of COSTS) if (typeof said === 'function' ? said(text) : said.test(text)) for (const [kind, n] of Object.entries(cost)) sum[kind] += n;
+  }
+  total.jobs.done = arrivals.filter((a) => a.by === 'person').length;
+  return total;
+}
 
 // Runs one step. talk(text) is one turn with the agent and gives what it said.
 export async function converse(step, world, talk, truth) {
