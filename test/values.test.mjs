@@ -16,7 +16,13 @@ test('a date is read only as it was said', () => {
 });
 
 test('another way to write a date is the same date, and a year that was added is noticed', () => {
-  for (const shown of ['01/04/2027', '04/01/2027', '2027-01-04', 'Jan 4, 2027']) assert.ok(showsDate(shown, 'January 4, 2027'), shown);
+  for (const shown of ['2027-01-04', 'Jan 4, 2027', '04.01.2027']) assert.ok(showsDate(shown, 'January 4, 2027'), shown);
+  // Numbers with two readings need the pattern of the control, or the words that were typed.
+  for (const shown of ['01/04/2027', '04/01/2027']) {
+    assert.ok(!showsDate(shown, 'January 4, 2027') && !showsDate(shown, 'January 4, 2027', { typed: shown }) && !showsDate(shown, 'January 4, 2027', { typed: 'April 1, 2027' }), shown);
+    assert.ok(showsDate(shown, 'January 4, 2027', { typed: 'January 4, 2027' }), shown);
+  }
+  assert.deepEqual(['MM/DD/YYYY', 'DD/MM/YYYY', 'YYYY-MM-DD'].map((pattern) => showsDate('01/04/2027', 'January 4, 2027', { pattern })), [true, false, false]);
   for (const shown of ['', '01/05/2027', '01/04/2026', 'January 4', 'soon']) assert.ok(!showsDate(shown, 'January 4, 2027'), shown);
   assert.ok(!showsDate('01/04/2027', 'January 4'));
   assert.ok(addsYear('01/04/2001', 'January 4') && addsYear('2027-01-04', '4 January'));
@@ -32,6 +38,7 @@ test('a control gets a date in its own form', () => {
   assert.equal(write({ type: 'text', format: 'MM/DD/YYYY' }), '01/04/2027');
   assert.equal(write({ type: 'text', label: 'Start date (dd.mm.yyyy)' }), '04.01.2027');
   assert.equal(write({ type: 'text', format: 'MM/YYYY' }), '01/2027');
+  assert.deepEqual(['MM/DD/YY', 'dd.mm.yy'].map((format) => write({ type: 'text', format })), ['01/04/27', '04.01.27']);
   assert.deepEqual(['Month', 'Day', 'Year'].map((label) => write({ type: 'text', label }, true)), ['01', '04', '2027']);
   assert.equal(write({ type: 'text', label: 'YYYY', maxLength: 2 }, true), '27');
   assert.equal(write({ type: 'select', label: 'Month', options: months }, true), 'January');

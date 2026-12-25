@@ -35,10 +35,15 @@ export function readDate(said) {
 }
 export const wholeDate = (date, kind = 'date') => Boolean(date?.y && date.m && (date.d || kind === 'month'));
 const same = (a, b) => a.y === b.y && a.m === b.m && a.d === b.d;
-// Whether what a control shows is that date, in any way of writing it.
-export const showsDate = (shown, value) => {
+// Whether what a control shows is that date, in any way of writing it. One in numbers
+// with two readings is none, unless the pattern of the control says which part is which,
+// or the form made it of that date when it was `typed` in words.
+export const showsDate = (shown, value, { pattern = '', typed = '' } = {}) => {
   const [now, wanted] = [readDate(shown), readDate(value)];
-  return wholeDate(wanted) && Boolean(now) && (now.either ?? [now]).some((one) => same(one, wanted));
+  if (!wholeDate(wanted) || !now) return false;
+  const order = /^(mm|dd)\W+(mm|dd)\W+yyyy$/i.exec(pattern);
+  if (now.either && !order) return Boolean(readDate(typed) && !readDate(typed).either) && same(readDate(typed), wanted) && now.either.some((one) => same(one, wanted));
+  return same(now.either ? now.either[/^mm/i.test(pattern) ? 0 : 1] : now, wanted);
 };
 
 // Whether a form made a whole date of one that was given without its year.
@@ -50,13 +55,14 @@ export const addsYear = (shown, value) => {
 // How a control wants a date: a native one by its type, a text box by the pattern
 // it shows, or one part of it: one of several `together`, or a list of months, days or
 // years. Null when it takes any text.
-const PATTERN = /\b(mm|dd|yyyy)([/.\- ]+)(mm|dd|yyyy)(?:\2(mm|dd|yyyy))?\b/i;
+const PATTERN = /\b(mm|dd|yyyy|yy)([/.\- ]+)(mm|dd|yyyy|yy)(?:\2(mm|dd|yyyy|yy))?\b/i;
+export const patternOf = (f) => PATTERN.exec(f.format ?? '')?.[0] ?? PATTERN.exec(f.label ?? '')?.[0];
 const PART = [['month', /\b(month|mm)$/i], ['day', /\b(day|dd)$/i], ['year', /\b(year|yyyy)$/i]];
 export function dateKind(f, together = false) {
   if (f.type === 'date' || f.type === 'month') return { kind: f.type };
   if (['checkbox', 'radio', 'file'].includes(f.type)) return null;
-  const pattern = PATTERN.exec(f.format ?? '') ?? PATTERN.exec(f.label ?? '');
-  if (pattern && f.type !== 'select') return { kind: /dd/i.test(pattern[0]) ? 'date' : 'month', pattern: pattern[0] };
+  const pattern = patternOf(f);
+  if (pattern && f.type !== 'select') return { kind: /dd/i.test(pattern) ? 'date' : 'month', pattern };
   const label = String(f.label ?? '').replace(/[*:\s]+$/, '');
   const part = PART.find(([, words]) => words.test(label))?.[0];
   const listed = f.options?.length > 1 && f.options.every((one) => (part === 'month' && monthOf(/\p{L}+/u.exec(one)?.[0] ?? '') > 0) || /^\s*\d+(st|nd|rd|th)?\s*$/i.test(one));
@@ -66,7 +72,7 @@ export function dateKind(f, together = false) {
 const two = (n) => String(n).padStart(2, '0');
 // The text or option for a whole date, or undefined when the control has none.
 export function writeDate({ y, m, d }, { kind, part, pattern }, f) {
-  if (pattern) return pattern.replace(/yyyy/i, y).replace(/mm/i, two(m)).replace(/dd/i, two(d));
+  if (pattern) return pattern.replace(/yyyy|yy/i, (one) => (one.length === 2 ? two(y % 100) : y)).replace(/mm/i, two(m)).replace(/dd/i, two(d));
   if (kind !== 'part') return kind === 'month' ? `${y}-${two(m)}` : `${y}-${two(m)}-${two(d)}`;
   const value = { month: m, day: d, year: y }[part];
   if (!f.options) return part === 'year' ? (f.maxLength === 2 ? two(y % 100) : String(y)) : two(value);

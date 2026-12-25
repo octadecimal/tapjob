@@ -73,9 +73,9 @@ Work in one visible tab that you opened.
    the value another way, and mark `secret` any such control you add yourself.
 5. Say in `about` whom each field is about: `applicant`, `other` (anyone else, an
    employer too) or `unclear`. Judge by the whole page: titles however they look,
-   the text around it, the fields beside it and the step. The label alone is not
-   enough:
-   - "Phone" under a large grey "Who should we call?" is `other`.
+   the text around it, the fields beside it and the step, not by the label alone.
+   The script sees no title that only looks like one: there `about` alone protects.
+   - "City" under a large grey "Current employer" is `other`.
    - "City" after "Company" and "Your title", with nothing that says whose, is `unclear`.
 
    Only files, letter text, consents and `secret` fields go without it: `prepare`
@@ -111,8 +111,8 @@ and code come from the saved ones, or else from the address and number, when the
 allow only one. The type of phone is only what the person said.
 
 A saved date is written the way the control takes it. One without its year, or one
-that reads two ways, is asked and never completed. The same date in another
-notation is the form's own way to show it.
+that reads two ways, is asked and never completed. The form may show it in another
+notation, but `01/04/2027` counts only when the form says which part is the month.
 
 `inspect.js` marks in `waits` a hidden control that nobody has to look at: `answer`
 for a follow-up that appears with an answer, `row` for the pattern of "Add
@@ -121,7 +121,7 @@ fill what appeared. Never add `waits` yourself.
 
 `drawn` marks lists, buttons and boxes that are no controls of the browser. They are
 changed by [`choose`](#run-a-step) alone, never by typing. Boxes under one question
-are one question: the person names all that apply.
+are one question: give all of them the same `meaning`, or none.
 
 A box that mixes a standard consent with anything else is not standard. Set
 `byPerson: true` only on a box or field the person just completed themselves.
@@ -265,10 +265,10 @@ Then, in order:
 `uncheck` a box, `upload` a file, and for what the page draws:
 
 - `choose`: run `await tapjobForm.choose(key, value)`. It returns what the control
-  shows then. When that is not the option, do it by hand: click
-  `tapjobForm.element(key)`, wait for the list, click the option with that name and
-  check what the control shows. For `offers` it only typed: the next step asks the
-  person which of them is meant.
+  shows then. When that is not the option, read the form again. With `offers` on the
+  field, go on: the next step asks which is meant. Otherwise click the option
+  yourself, for `drawn: "buttons"` `tapjobForm.element(key, value)`, for a list after
+  a click on `tapjobForm.element(key)`, and check what the control shows.
 - `open`: a list whose options are not known. Run `await tapjobForm.lists()`. If the
   next reading still says `closed`, click the list yourself and read the form while
   it is open.

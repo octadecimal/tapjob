@@ -49,10 +49,17 @@
   };
   // A submit event never leaves its shadow root, and a frame has a window of
   // its own. Covering one twice changes nothing.
+  // What was last typed in a control, before the page made something else of it.
+  const typing = new WeakMap();
+  const typed = (event) => {
+    const el = event.composedPath()[0];
+    if (el?.localName === 'input' && el.type === 'text') typing.set(el, el.value);
+  };
   const cover = (scope) => {
     const target = scope.defaultView ?? scope;
     target.addEventListener('submit', stop, true);
     target.addEventListener('keydown', enter, true);
+    target.addEventListener('input', typed, true);
     targets.add(target);
     const proto = scope.defaultView?.HTMLFormElement.prototype;
     if (!proto || originals.has(proto)) return;
@@ -69,6 +76,7 @@
     for (const target of targets) {
       target.removeEventListener('submit', stop, true);
       target.removeEventListener('keydown', enter, true);
+      target.removeEventListener('input', typed, true);
     }
     for (const [proto, before] of originals) Object.assign(proto, before);
     targets.clear();
@@ -151,18 +159,29 @@
   let roots = new Map(); // what is drawn for it → the control, or null for what adds nothing
   let helpers = new Set(); // hidden controls that only carry what the drawn one shows
   let dials = new Map(); // a phone field → the list of country codes inside it
-  const known = new WeakMap(); // a list → { options, search, offers, tried }
-  const picked = new WeakMap(); // a choice → { option, shows, look }
+  const known = new WeakMap(); // a list → { options, search, offers, tried, before, boxes }
+  const picked = new WeakMap(); // a choice → { option, shows, look }, from what the page showed after it
+  let leftOpen = null; // a list that would not close
   const typeOf = (el) => drawn.get(el)?.type ?? (el.localName === 'select' ? 'select' : el.type);
   const inOrder = (a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
   const LIST = '[role="combobox"], [aria-haspopup="listbox"], input[aria-autocomplete="list"], input[aria-autocomplete="both"]';
   const TICKED = '[role="checkbox"], [role="switch"]';
   const DRAWABLE = `${LIST}, ${TICKED}, [role="radio"]`;
   // What stands in a control only to say what to do with it.
-  const PROMPT = /^[\s\-\u2013\u2014.]*((please )?(select|choose|pick|search)( (one|an? [\p{L} ]{1,20}|all that apply|from .{1,20}|here|below))?|(start|begin) typing( .{1,30})?|type to search|(please )?(type|enter|write)( (here|in|an?|the|your|answer|response|text|message|reply|comments?))*|your (answer|response)|(none|not|nothing) selected)?[\s\-\u2013\u2014.\u2026:]*$/iu;
+  const PROMPT = /^[\s\-\u2013\u2014.]*((please )?(select|choose|pick|search)( (one( of [\p{L} ]{1,30})?|options?|(an?|your|the) [\p{L} ]{1,20}|all that apply|from .{1,20}|here|below))?|(start|begin) typing( .{1,30})?|type to search|(please )?(type|enter|write)( (here|in|an?|the|your|answer|response|text|message|reply|comments?))*|your (answer|response)|(none|not|nothing) selected)?[\s\-\u2013\u2014.\u2026:]*$/iu;
   const CHIP = '[class*="multi-value" i], [class*="multivalue" i], [class*="chip" i]';
   const YES_NO = /^(yes|no|n\/?a|not sure|unsure|maybe|ja|nein|nee|oui|non|s[i\u00ed]|sim|n[a\u00e3]o)$/i;
   const STATES = ['aria-checked', 'aria-pressed', 'aria-selected'];
+  // What the code says of a list, on its control or, in the older way, on a part around it.
+  const about = (el, name) => el.getAttribute(name) ?? (el.localName === 'input' ? el.parentElement?.closest('[role="combobox"]')?.getAttribute(name) : null) ?? '';
+  // A button that sends the form, or a link that leads away: never pressed here.
+  const leads = (el) => {
+    const link = el.closest('a[href]');
+    const button = el.closest('button, input');
+    return Boolean(link && !/^(#|javascript:)/i.test(link.getAttribute('href'))) || Boolean(button && /^(submit|image|reset)$/.test(button.type) && formAround(button));
+  };
+  // One whose words are for sending, accepting or signing in is no question at all.
+  const serves = (el) => el.localName !== 'input' && !el.querySelector('input') && (({ send, other }) => send && /\b(submit|send|apply|finish|continue|next)\b/.test(plain(text(el))) || other)(purpose(el));
   // Whether a person can see a control, which one of no size, clipped away or clear
   // is not.
   const inSight = (el) => {
@@ -195,10 +214,14 @@
     for (let at = el.parentElement; at && !at.matches('form, fieldset, li, section, article, body, td, th, [role="group"], [role="radiogroup"], [role="dialog"]'); at = at.parentElement) {
       const inside = (what) => [...at.querySelectorAll(what)].filter((one) => one !== el && !el.contains(one) && visible(one));
       if (inside('label, legend, h1, h2, h3, h4, h5, h6, [role="heading"]').length || inside('[id]').some((one) => named.includes(one.id))) break;
-      if (controls.some((one) => one !== el && at.contains(one) && !spare(one)) || inside('button, [role="button"], [role="combobox"]').some((one) => !one.closest(CHIP) && /[\p{L}\p{N}]/u.test(text(one)))) break;
+      if (controls.some((one) => one !== el && at.contains(one) && !spare(one)) || inside('button, [role="button"], [role="combobox"]').some((one) => !one.closest(CHIP) && one !== el.closest('[role="combobox"]') && !one.contains(el) && /[\p{L}\p{N}]/u.test(text(one)) && text(one).length > 1)) break;
+      // Text before the input is its value only within what is drawn as one control.
+      const css = getComputedStyle(at);
+      const framed = parseFloat(css.borderTopWidth) > 0 || css.boxShadow !== 'none' || /control|select|combo|ctrl/i.test(at.getAttribute('class') ?? '');
       const own = (node) => {
         const said = rectOf(node);
-        return typed && (node.parentElement.closest(CHIP) || (said.top < box.bottom && said.bottom > box.top && said.left >= box.left - 12 && said.left < Math.max(box.right, box.left + 12)));
+        return typed && (node.parentElement.closest(CHIP) || (said.top < box.bottom && said.bottom > box.top && (framed || said.left >= box.left - 12) && said.left < Math.max(box.right, box.left + 12)))
+          || (text(node.parentElement.closest('button, [role="button"]')).length === 1);
       };
       if (!textsIn(at).every((node) => el.contains(node) || node.parentElement.closest(OUTSIDE) || rectOf(node).width <= 1 || own(node))) break;
       root = at;
@@ -216,6 +239,17 @@
     return [...found];
   };
   const optionName = (el) => labelsOf(el) || given(el) || text(el);
+  // The box or mark behind buttons that a page draws for it, also one with a label.
+  const behind = (one) => spare(one) || (/^(checkbox|radio)$/.test(one.type) && !visible(one));
+  const ACTION = /\b(add|remove|upload|attach|browse|dropbox|drive|paste|manually|next|back|cancel|save|submit|send|apply|edit|delete|close|clear|sign|log|start|continue|view|open|download|copy|share|more|menu|show|hide|accept|reject|with|linkedin|indeed|google|search|ok)\b/i;
+  // A question right above that must be answered, or ends as one.
+  const asksAbove = (box) => {
+    for (let at = box, i = 0; at && i < 3 && !at.matches('form, body'); at = at.parentElement, i += 1) {
+      const said = at.previousElementSibling;
+      if (said) return !said.matches(`${CONTROLS}, button`) && !said.querySelector(`${CONTROLS}, button`) && (/\?\s*$/.test(unmarked(text(said))) || markOfLabel(said) === 'must');
+    }
+    return false;
+  };
   // Buttons that are the answers to one question.
   const pairs = (seen, controls, taken) => {
     const all = [...seen.choices.filter(({ el }) => el.matches('[role="radio"]') && el.localName !== 'input'), ...seen.buttons.filter(({ el }) => el.localName !== 'input' && !el.matches(DRAWABLE))]
@@ -228,11 +262,11 @@
     return [...boxes].flatMap(([box, group]) => {
       const names = group.map(({ el }) => optionName(el));
       const inside = controls.filter((one) => box.contains(one));
-      if (group.length < 2 || names.some((name) => !name || name.length > 200) || new Set(names).size < names.length || !inside.every(spare)) return [];
+      if (group.length < 2 || names.some((name) => !name || name.length > 200) || new Set(names).size < names.length || !inside.every(behind)) return [];
       const own = group.map(({ el }) => el);
       const spares = sparesOf(box, own, controls);
       const answers = own.every((el) => el.matches('[role="radio"]')) || own.every((el) => STATES.some((state) => el.hasAttribute(state))) || names.every((name) => YES_NO.test(name))
-        || (spares.some((one) => ['checkbox', 'radio'].includes(one.type)) && !names.some((name) => /\b(add|remove|upload|attach|browse|next|back|cancel|save|submit|send|apply|edit|delete|close|clear)\b/i.test(name)));
+        || ((spares.some((one) => ['checkbox', 'radio'].includes(one.type)) || (group.length <= 8 && asksAbove(box))) && !own.some(leads) && !names.some((name) => ACTION.test(name)));
       return answers ? [{ ...group[0], box, own, spares }] : [];
     });
   };
@@ -252,7 +286,7 @@
     const menu = (el) => el.localName !== 'input' && !formAround(el) && (forms || el.closest('header, [role="banner"]'));
     for (const one of seen.choices.filter(({ el, shown }) => shown && el.matches(LIST) && !el.matches('select, textarea') && visible(el) && !regionOf(el, MARGIN) && !menu(el))) {
       const el = one.el.localName === 'input' ? one.el : [...one.el.querySelectorAll('input')].find((inner) => !spare(inner)) ?? one.el;
-      if (drawn.has(el) || el.disabled) continue;
+      if (drawn.has(el) || el.disabled || serves(el) || el.closest('a[href]:not([href^="#"])')) continue;
       const root = rootOf(el, controls);
       // The country code within a phone field goes with the number.
       if (el.localName !== 'input' && !labelsOf(el)) {
@@ -287,7 +321,6 @@
 
   // What a drawn choice shows as chosen.
   const isOn = (el) => STATES.some((state) => el.getAttribute(state) === 'true') || /^(on|checked|active)$/.test(el.dataset.state ?? '');
-  const looks = (el) => { const css = getComputedStyle(el); return [css.backgroundColor, css.borderColor, css.color, css.boxShadow, el.className].join(); };
   const shownIn = (el, { root }) => {
     if (el.localName !== 'input') return el.hasAttribute('data-placeholder') || PROMPT.test(text(el)) ? '' : text(el);
     const chips = [...root.querySelectorAll(CHIP)].filter((one) => visible(one) && !one.parentElement.closest(CHIP)).map(text).filter(Boolean);
@@ -298,6 +331,9 @@
     // Some keep there only what is typed to search.
     return el.closest('[data-value], [class*="input-container" i]') ? '' : el.value;
   };
+  // Whether buttons look so that one may be chosen, with nothing to say which.
+  const css = (el) => { const one = getComputedStyle(el); return [one.backgroundColor, one.backgroundImage, one.borderTopColor, one.color, one.boxShadow, one.opacity, one.fontWeight].join(); };
+  const unsure = (el, info = drawn.get(el)) => info.kind === 'buttons' && chosenIn(el, info) === '' && !info.all.some((one) => STATES.some((state) => one.hasAttribute(state))) && new Set(info.all.map(css)).size > 1;
   const chosenIn = (el, info = drawn.get(el)) => {
     const last = picked.get(el);
     if (info.kind === 'list') {
@@ -309,7 +345,7 @@
     if (byName || info.all.some((one) => STATES.some((state) => one.hasAttribute(state)))) return byName;
     // Without a sign of its own, the one that changed when it was chosen here.
     const mine = last && info.all.find((one) => optionName(one) === last.option);
-    return mine && looks(mine) === last.look ? last.option : '';
+    return mine && css(mine) === last.look ? last.option : '';
   };
 
   // Opening and choosing, as a click of the mouse does it.
@@ -322,6 +358,7 @@
     }
   };
   const press = (el) => {
+    if (leads(el)) return;
     const view = el.ownerDocument.defaultView;
     const more = { bubbles: true, cancelable: true, composed: true, view, button: 0 };
     el.scrollIntoView({ block: 'nearest' });
@@ -332,25 +369,29 @@
     }
     el.click();
   };
-  const optionsIn = (box) => [...box.querySelectorAll('[role="option"]')].filter((one) => visible(one) && text(one) && one.getAttribute('aria-disabled') !== 'true');
+  const optionsIn = (box) => [...box.querySelectorAll('[role="option"]')].filter((one) => visible(one) && text(one) && !one.disabled && !one.closest('[aria-disabled="true"]'));
   const boxesShown = () => look().scopes.flatMap((scope) => [...scope.querySelectorAll('[role="listbox"]')]).filter(visible);
-  // The options that belong to a list: in the part it names, or else in what opened.
-  const optionsOf = (el, before = null) => {
+  // The options that belong to a list: in the part it names, or else in what was not
+  // there before it was opened. Never those of another list.
+  const boxesOf = (el) => {
     const root = el.getRootNode();
-    const ids = `${el.getAttribute('aria-controls') ?? ''} ${el.getAttribute('aria-owns') ?? ''}`.split(' ').filter(Boolean);
+    const ids = `${about(el, 'aria-controls')} ${about(el, 'aria-owns')}`.split(' ').filter(Boolean);
     const named = ids.map((id) => root.getElementById?.(id) ?? document.getElementById(id)).filter((one) => one && visible(one));
-    const boxes = named.length ? named : before ? boxesShown().filter((one) => !before.includes(one)) : [];
-    return boxes.flatMap(optionsIn);
+    const { before } = known.get(el) ?? {};
+    return named.length ? named : before ? boxesShown().filter((one) => !before.includes(one)) : [];
   };
+  const optionsOf = (el) => boxesOf(el).flatMap(optionsIn);
+  const isOpen = (el) => about(el, 'aria-expanded') === 'true' || optionsOf(el).length > 0;
   const note = (el, more) => known.set(el, { ...known.get(el), ...more });
   const open = async (el) => {
+    if (leads(el)) return [];
     const now = optionsOf(el);
     if (now.length) return now;
-    const before = boxesShown();
-    const there = () => { const all = optionsOf(el, before); return all.length ? all : null; };
+    note(el, { before: boxesShown() });
+    const there = () => { const all = optionsOf(el); return all.length ? all : null; };
     press(el);
     let all = await comes(there, 400);
-    if (!all && el.getAttribute('aria-expanded') !== 'true') {
+    if (!all && about(el, 'aria-expanded') !== 'true') {
       el.focus();
       el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true, cancelable: true, composed: true }));
       all = await comes(there, 400);
@@ -358,15 +399,27 @@
     return all ?? [];
   };
   const shut = async (el) => {
+    // A window without the focus sends no event of its own.
+    let left = false;
+    el.addEventListener('blur', () => { left = true; }, { once: true });
     el.blur();
+    if (!left) el.dispatchEvent(new FocusEvent('blur', { composed: true }));
     el.dispatchEvent(new FocusEvent('focusout', { bubbles: true, composed: true }));
     await pause(30);
-    const isOpen = () => el.getAttribute('aria-expanded') === 'true' || optionsOf(el).length > 0;
-    if (isOpen()) for (const name of ['pointerdown', 'mousedown', 'mouseup', 'click']) el.ownerDocument.body.dispatchEvent(new MouseEvent(name, { bubbles: true, cancelable: true }));
+    if (isOpen(el)) for (const name of ['pointerdown', 'mousedown', 'mouseup', 'click']) el.ownerDocument.body.dispatchEvent(new MouseEvent(name, { bubbles: true, cancelable: true }));
     await pause(30);
-    if (isOpen()) press(el);
+    if (isOpen(el)) press(el);
     await pause(30);
+    if (isOpen(el)) for (const name of ['keydown', 'keyup']) el.dispatchEvent(new KeyboardEvent(name, { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true, composed: true }));
+    await comes(() => !isOpen(el), 300);
+    if (isOpen(el)) leftOpen = el;
+    else note(el, { before: undefined });
     el.blur();
+  };
+  // A list that stays open stands in the way of every other.
+  const stuck = () => {
+    if (leftOpen && !(leftOpen.isConnected && isOpen(leftOpen))) leftOpen = null;
+    return leftOpen !== null;
   };
   const canType = (el) => el.localName === 'input' && !el.readOnly && el.inputMode !== 'none';
   const closedLists = () => [...drawn].filter(([el, one]) => one.kind === 'list' && !one.twin && !known.get(el)?.options);
@@ -378,6 +431,7 @@
   const lists = async () => {
     ready();
     for (const [el] of closedLists().filter(([one]) => !known.get(one)?.tried)) {
+      if (stuck()) return;
       if (!el.isConnected) continue;
       const all = await open(el);
       if (all.length) note(el, { options: all.map(optionName) });
@@ -386,14 +440,7 @@
     }
   };
   const same = (a, b) => a.trim().replace(/\s+/g, ' ').toLowerCase() === b.trim().replace(/\s+/g, ' ').toLowerCase();
-  // The option with that name, or the only one that begins with it and goes on after a
-  // comma: "Springfield, Illinois" and "Springfield, Illinois, United States".
-  const fitting = (all, value) => {
-    const exact = all.filter((one) => same(optionName(one), value));
-    if (exact.length) return exact[0];
-    const longer = all.filter((one) => optionName(one).toLowerCase().startsWith(`${value.trim().toLowerCase()},`));
-    return longer.length === 1 ? longer[0] : null;
-  };
+  const fitting = (all, value) => all.find((one) => same(optionName(one), value)) ?? null;
   const type = (el, value) => {
     el.focus();
     Object.getOwnPropertyDescriptor(el.ownerDocument.defaultView.HTMLInputElement.prototype, 'value').set.call(el, value);
@@ -407,22 +454,30 @@
     }
     let all = await open(el);
     let option = fitting(all, value);
-    if (!option && canType(el)) {
+    // An offer may only come again for the words it came for.
+    const words = [value, ...(known.get(el)?.offers?.some((one) => same(one, value)) ? [known.get(el).query] : [])];
+    for (let i = 0; !option && canType(el) && i < words.length; i += 1) {
       const before = all.map(optionName).join('\n');
-      type(el, value);
+      type(el, words[i]);
       // What was there may be from before it was typed.
-      await comes(() => { all = optionsOf(el, []); return fitting(all, value) || (all.length && all.map(optionName).join('\n') !== before); }, 3000);
+      await comes(() => { all = optionsOf(el); return fitting(all, value) || (all.length && all.map(optionName).join('\n') !== before); }, 3000);
       await pause(50);
-      all = optionsOf(el, []);
+      all = optionsOf(el);
       option = fitting(all, value);
-      if (!option) note(el, { offers: all.map(optionName).slice(0, 30) });
+      if (!option && i === 0 && words.length === 1) note(el, { offers: all.map(optionName).slice(0, 30), query: value });
     }
     if (option) {
-      const name = optionName(option);
+      // What it is called there counts for what the page shows only when the page changed
+      // to that, or says itself that this one is chosen.
+      const [name, was] = [optionName(option), shownIn(el, info)];
+      picked.delete(el);
       press(option);
-      await comes(() => shownIn(el, info), 500);
-      picked.set(el, { option: name, shows: shownIn(el, info) });
-      if (known.get(el)?.offers) note(el, { offers: undefined });
+      await comes(() => shownIn(el, info) !== was, 500);
+      await pause(30);
+      const now = shownIn(el, info);
+      const part = now !== '' && (plain(name).includes(plain(now)) || plain(now).includes(plain(name)));
+      const says = async () => (await open(el)).filter((one) => isOn(one)).map(optionName).join() === name;
+      if (now && !same(now, name) && ((now !== was && part) || (info.twin && same(info.twin.selectedOptions[0]?.label ?? '', name)) || await says())) picked.set(el, { option: name, shows: now });
     }
     const native = info.twin && [...info.twin.options].find((one) => same(one.label, value));
     if (!option && native) {
@@ -431,13 +486,20 @@
     }
     await shut(el);
   };
+  // Presses a button and waits until it looks as it will.
+  const pressed = async (el) => {
+    press(el);
+    el.blur();
+    await pause(80);
+    for (let i = 0, was = ''; i < 10 && was !== css(el); i += 1) { was = css(el); await pause(50); }
+  };
   // Makes one choice in a drawn field and says what that shows afterwards: the name of
   // an option, '' for none, or for a box whether it is ticked.
   const choose = async (key, value) => {
     ready();
     const [el] = found.get(key) ?? [];
     const info = drawn.get(el);
-    if (!info || !el.isConnected) return null;
+    if (!info || !el.isConnected || stuck()) return null;
     if (info.kind === 'box') {
       if (isOn(el) !== (value === true)) press(el);
       await pause(50);
@@ -447,12 +509,15 @@
     else {
       const now = chosenIn(el, info);
       const option = info.all.find((one) => optionName(one) === (value || now));
-      if (option && now !== value) {
-        const was = looks(option);
-        press(option);
-        await pause(80);
-        if (value && looks(option) !== was) picked.set(el, { option: value, look: looks(option) });
-        else picked.delete(el);
+      if (option && now !== value && !leads(option)) {
+        // Where one may be chosen and nothing says which, another is pressed first: then
+        // this one is not chosen, and the change shows what chosen looks like.
+        const other = unsure(el, info) && info.all.find((one) => one !== option && !leads(one));
+        if (other) await pressed(other);
+        const was = css(option);
+        await pressed(option);
+        picked.delete(el);
+        if (value && css(option) !== was) picked.set(el, { option: value, look: css(option) });
       }
     }
     await pause(30);
@@ -728,13 +793,16 @@
   const STARS = '*\uff0a\u2217\u204e\u2731\u2732\u2733\u273b\u273d\ufe61\u066d';
   const NEEDED = '(?:required|mandatory|obligatoire|erforderlich|pflichtfeld|obligatori[oa]|obbligatorio|obrigat[o\u00f3]rio|verplicht)';
   const SPARED = '(?:optional|if applicable|facultati[fv]e?|freiwillig|opcional|facoltativo|optioneel)';
-  const MUST = new RegExp(`^\\s*[${STARS}]|[${STARS}]\\s*[:.]?\\s*$|[${STARS}]\\s*[(\\[]?\\s*${NEEDED}|[(\\[]\\s*${NEEDED}\\s*[)\\]]|^\\W*${NEEDED}\\s*([.:\\u2013\\u2014-]|\\W*$)`, 'i');
+  const MUST = new RegExp(`^\\s*[${STARS}]|[${STARS}]\\s*[:.?!]?\\s*(?:\\([^)]*\\)\\s*)?$|[:,\\u2013\\u2014-]\\s*${NEEDED}\\W*$|[${STARS}]\\s*[(\\[]?\\s*${NEEDED}|[(\\[]\\s*${NEEDED}\\s*[)\\]]|^\\W*${NEEDED}\\s*([.:\\u2013\\u2014-]|\\W*$)`, 'i');
   const MAY = new RegExp(`[(\\[]\\s*${SPARED}\\b[^)\\]]*[)\\]]|[,:\\u2013\\u2014-]\\s*${SPARED}\\W*$|^\\W*${SPARED}\\W*$`, 'i');
-  const ONLY_MARK = new RegExp(`^[\\s(\\[]*(?:[${STARS}]\\s*)*${NEEDED}?[\\s)\\]${STARS}:]*$`, 'i');
-  const markIn = (said) => (MAY.test(said) ? 'may' : MUST.test(said) ? 'must' : '');
+  const ONLY_MARK = new RegExp(`^[\\s(\\[]*(?:[${STARS}]\\s*)*(?:[${STARS}]|${NEEDED})[\\s)\\]${STARS}:]*$`, 'i');
+  const ONLY_MAY = new RegExp(`^\\W*${SPARED}\\W*$`, 'i');
+  // A mark that a field must be filled beats any that it may be left out.
+  const markIn = (said) => (ONLY_MAY.test(said) ? 'may' : MUST.test(said) ? 'must' : MAY.test(said) ? 'may' : '');
+  const strongest = (marks) => (marks.includes('must') ? 'must' : marks.includes('may') ? 'may' : '');
   // The same words without the mark.
-  const unmarked = (said) => said.replace(new RegExp(`[${STARS}]\\s*[(\\[]?\\s*${NEEDED}\\s*[)\\]]?|[(\\[]\\s*${NEEDED}\\s*[)\\]]`, 'gi'), ' ')
-    .replace(new RegExp(`^[\\s${STARS}]+|[\\s${STARS}]+$|\\s*[${STARS}]+(?=\\s*:?$)`, 'g'), '').replace(/\s+/g, ' ').trim();
+  const unmarked = (said) => said.replace(new RegExp(`[${STARS}]\\s*[(\\[]?\\s*${NEEDED}\\s*[)\\]]?|[(\\[]\\s*${NEEDED}\\s*[)\\]]|\\s*[,:\\u2013\\u2014-]\\s*${NEEDED}\\W*$`, 'gi'), ' ')
+    .replace(new RegExp(`^[\\s${STARS}]+|[\\s${STARS}]+$|\\s*[${STARS}]+(?=\\s*[:?!.]?$)|\\s*[${STARS}]+(?=\\s*\\([^)]*\\)\\s*$)`, 'g'), '').replace(/\s+/g, ' ').trim();
   // Also a star that only the style of the page draws.
   const drawnMark = (one) => ['::before', '::after'].some((part) => { const { content } = getComputedStyle(one, part); return content && content !== 'none' && content !== 'normal' && markIn(content.replace(/^"|"$/g, '')) === 'must'; });
   const markOf = (nodes) => {
@@ -743,9 +811,9 @@
       marks.add(markIn(node.data));
       if (drawnMark(node.parentElement)) marks.add('must');
     }
-    return marks.has('may') ? 'may' : marks.has('must') ? 'must' : '';
+    return strongest([...marks]);
   };
-  const markOfLabel = (one) => (visible(one) ? markOf(textsIn(one).filter((node) => !node.parentElement.closest('select, textarea, button, [role="option"]'))) || markIn(ownText(one)) || (drawnMark(one) ? 'must' : '') : '');
+  const markOfLabel = (one) => (visible(one) ? ([...one.querySelectorAll('*')].some((inner) => !inner.childElementCount && !text(inner) && visible(inner) && drawnMark(inner)) && 'must') || markOf(textsIn(one).filter((node) => !node.parentElement.closest('select, textarea, button, [role="option"]'))) || markIn(ownText(one)) || (drawnMark(one) ? 'must' : '') : '');
   // The largest part of the page with this question and no other.
   const boxAround = (all) => {
     const area = areaOf(all[0]);
@@ -788,7 +856,7 @@
     const title = group?.querySelector(':scope > legend');
     if (title && visible(title)) marks.push(markOfLabel(title));
     else if (group) marks.push(markIn(nameOf(group)));
-    return marks.includes('may') ? 'may' : marks.includes('must') ? 'must' : '';
+    return strongest(marks);
   };
   // Whether two texts stand on one line.
   const near = (a, b) => {
@@ -837,12 +905,16 @@
     const area = groups[0] ?? formOf(el) ?? el.getRootNode();
     const same = ({ node }) => typeOf(node) === typeOf(el) && (typeOf(el) === 'checkbox' || (node.name === el.name && !drawn.has(el)));
     let at = parts.findIndex(({ node }) => node === el);
-    while (at > 0 && parts[at - 1].control && same(parts[at - 1]) && area.contains(parts[at - 1].node)) at -= 1;
+    // A word about one option stands between it and the next.
+    const aside = (i, a, b) => !parts[i].control && (parts[i].node.parentElement.closest('small, [class*="desc" i], [class*="hint" i], [class*="help" i]') !== null || (Boolean(a?.name) && a.name === b?.name));
+    const controlBefore = (i) => { let j = i - 1; while (j >= 0 && !parts[j].control) j -= 1; return j; };
+    for (let to = controlBefore(at); to >= 0 && same(parts[to]) && area.contains(parts[to].node) && parts.slice(to + 1, at).every((one, i) => aside(to + 1 + i, parts[to].node, parts[at].node)); to = controlBefore(at)) at = to;
     const first = parts[at]?.node;
     const run = [];
     for (let i = at; i < parts.length && (!parts[i].control || (same(parts[i]) && area.contains(parts[i].node))); i += 1) if (parts[i].control) run.push(parts[i].node);
     const said = [];
-    while (at > 0 && !parts[at - 1].control && area.contains(parts[at - 1].node)) said.unshift(parts[at -= 1].said);
+    const other = partOf(parts[controlBefore(at)]?.node, el);
+    while (at > 0 && !parts[at - 1].control && area.contains(parts[at - 1].node) && !other?.contains(parts[at - 1].node)) said.unshift(parts[at -= 1].said);
     const before = said.join(' ');
     return { first, run, question: short([...groups.map(nameOf).filter((name) => name && !before.includes(name)).reverse(), before].join(' ').trim()) };
   };
@@ -1023,6 +1095,12 @@
     const mark = other && markAfter(other, parts);
     return { before: before.filter(({ node }) => node !== mark), other };
   };
+  // What stands in a part around the control before is not about this one.
+  const partOf = (other, el) => {
+    let at = other ?? null;
+    while (at?.parentElement && !at.parentElement.contains(el)) at = at.parentElement;
+    return at;
+  };
   const foundLabel = (el, parts, near = false) => {
     const heads = headsOf(el);
     if (heads.length && !near) {
@@ -1032,12 +1110,13 @@
     }
     const { before, other: last } = textsBefore(el, parts);
     const area = formOf(el) ?? el.getRootNode();
-    // What stands in a part around the control before is not about this one.
-    let other = last;
-    while (other?.parentElement && !other.parentElement.contains(el)) other = other.parentElement;
+    const other = partOf(last, el);
     const close = before.filter(({ node }) => area.contains(node) && !other?.contains(node));
     for (let box = (drawn.get(el)?.root ?? el).parentElement; box && box !== area && controlsIn(box).length === 1; box = box.parentElement) {
-      const inside = close.filter(({ node }) => box.contains(node) && !node.parentElement.closest(HEADING));
+      // A heading in a part with nothing but this control and its hint is its title.
+      const inside = close.filter(({ node }) => box.contains(node) && (!node.parentElement.closest(HEADING) || !box.matches(BOX)));
+      const title = inside.filter(({ node }) => node.parentElement.closest(HEADING));
+      if (title.length) return sayAll(title);
       if (inside.some(({ said }) => !ONLY_MARK.test(said))) return sayAll(inside);
     }
     if (near) return NOTHING;
@@ -1064,7 +1143,9 @@
     const carried = (drawn.get(el)?.spares ?? []).filter(labelsOf);
     if (carried.length) return { said: carried.map(labelsOf).join(' '), nodes: carried.flatMap((one) => [...one.labels]).flatMap(textsIn) };
     const area = formOf(el) ?? el.getRootNode();
-    const before = textsBefore(el, parts).before.filter(({ node }) => area.contains(node));
+    const { before: texts, other: last } = textsBefore(el, parts);
+    const other = partOf(last, el);
+    const before = texts.filter(({ node }) => area.contains(node) && !other?.contains(node));
     const says = (some) => some.some(({ said }) => !ONLY_MARK.test(said) && !TELLS.test(said));
     for (let box = el.parentElement; box && box !== area && only(box); box = box.parentElement) {
       const inside = before.filter(({ node }) => box.contains(node));
@@ -1074,7 +1155,8 @@
       return sayAll(inside.filter(({ node }) => block.contains(node)));
     }
     let from = before.findLastIndex(({ said }) => !ONLY_MARK.test(said) && !TELLS.test(said));
-    if (from < 0) return NOTHING;
+    // Only what says how to answer may still carry the mark.
+    if (from < 0) return { said: '', nodes: before.map(({ node }) => node) };
     const block = blockOf(before[from].node);
     while (from > 0 && block.contains(before[from - 1].node)) from -= 1;
     const got = sayAll(before.slice(from));
@@ -1199,21 +1281,21 @@
   const untouched = (el) => (el.localName === 'select' ? [...el.options].every((o, i, all) => o.selected === (all.some((one) => one.defaultSelected) ? o.defaultSelected : i === 0))
     : isTick(el) ? el.checked === el.defaultChecked : el.value === el.defaultValue);
   // The pattern of a date that a text box shows inside.
-  const DATES = /\b(mm|dd|yyyy)[/.\- ]+(mm|dd|yyyy)\b/i;
+  const DATES = /\b(mm|dd|yyyy)[/.\- ]+(mm|dd|yyyy|yy)\b/i;
   // A round or square mark that is drawn instead of the control has a label that shows.
   const shows = (el) => visible(el) || (isTick(el) && [...el.labels ?? []].some((one) => one.control === el && visible(one) && text(one)));
   // Marks that stand for all fields: stars that mean "optional", a line that says that
   // all are needed, and a form that marks only what may be left out.
   const settleMarks = (fields, marks, scopes) => {
     const said = scopes.map((scope) => (scope.body ?? scope.host)?.innerText ?? '').join('\n');
-    if (new RegExp(`[${STARS}]\\s*(=|[-:\\u2013])?\\s*(indicates?|denotes?|means?|marks?)?\\s*(an? )?${SPARED}`, 'i').test(said)) {
+    if (new RegExp(`[${STARS}]\\W{0,3}(=|(indicates?|denotes?|means?|marks?|signif(?:y|ies))\\b)\\s*(that )?(an? |the )?(field |question |it )?(is |are )?${SPARED}`, 'i').test(said)) {
       for (const f of fields) if (marks.get(f).mark === 'must' && !marks.get(f).byCode) [f.required, marks.get(f).mark] = [false, 'may'];
     }
     const asked = fields.filter((f) => f.visible && !['file', 'checkbox'].includes(f.type));
     const may = asked.filter((f) => marks.get(f).mark === 'may');
-    const rest = !fields.some((f) => marks.get(f).mark === 'must') && may.length >= 2 && may.length * 3 >= asked.length;
-    if (!rest && !/\ball (of )?(the |these )?(fields|questions|items)( below| here| on this (page|form))? (are|is) (required|mandatory)/i.test(said)) return;
-    for (const f of fields) if (f.visible && f.type !== 'checkbox' && marks.get(f).mark !== 'may' && !/\b(optional|voluntar(y|ily))\b/i.test(f.section ?? '')) f.required = true;
+    const rest = !fields.some((f) => marks.get(f).mark === 'must' || marks.get(f).byCode) && may.length >= 2 && may.length * 3 >= asked.length;
+    if (!rest && !/(?<!\bnot )\ball (of )?(the |these )?(fields|questions|items)( below| here| on this (page|form))? (are|is) (required|mandatory)/i.test(said)) return;
+    for (const f of fields) if (f.visible && !['checkbox', 'file'].includes(f.type) && marks.get(f).mark !== 'may' && !/\b(optional|voluntar(y|ily))\b/i.test(f.section ?? '')) f.required = true;
   };
   const submits = (el) => ['onchange', 'oninput', 'onblur'].some((name) => /submit/i.test(el.getAttribute(name) ?? '')
     || /submit/i.test(el.form?.getAttribute(name) ?? ''));
@@ -1261,6 +1343,7 @@
       };
       if (unlabelled) field.unlabelled = true;
       if (info) field.drawn = info.kind;
+      if (info && unsure(el, info)) field.unsure = true;
       // Every heading any of them stands under.
       const places = all.map(placeOf);
       const section = [...new Set(places.map((one) => one.section).filter(Boolean))].join(' · ');
@@ -1282,6 +1365,8 @@
       const mark = off ? '' : demand(all, parts, nodes) || (type === 'checkbox' && demand(whole, parts, setLabel(whole, parts).nodes));
       marks.set(field, { mark, byCode });
       field.required = !off && (byCode || mark === 'must');
+      // A box that itself must be ticked, whatever the others under its question are.
+      if (type === 'checkbox' && field.required && (whole.length < 2 || [...el.labels ?? []].some((one) => markOfLabel(one) === 'must') || (required(el) && !whole.every(required)))) field.itself = true;
       if (!field.visible && !off && el.type !== 'file' && !(shown && visible(el))) {
         field.waits = waits(el, seen);
         if (!field.waits) delete field.waits;
@@ -1327,6 +1412,7 @@
         mixed(field, [...el.options].filter((o) => o.value !== '').map((o) => [o.label, o.value]));
       } else {
         field.value = el.value;
+        if (el.value && typing.has(el) && typing.get(el) !== el.value) field.typed = typing.get(el);
         if (el.maxLength > 0) field.maxLength = el.maxLength;
       }
       if (field.visible && !field.secret && el.type !== 'file') {
@@ -1340,7 +1426,8 @@
     settleMarks(fields, marks, scopes);
     const captcha = scopes.some((scope) => [...scope.querySelectorAll(CAPTCHA)].some((el) => !unattended(el)));
     found = reading;
-    return { url: location.href, fields, captcha, guardTripped: tripped, ...judge(seen), mentionsResume: mentions(seen) };
+    const open = stuck() ? fields.find((f) => reading.get(f.key)[0] === leftOpen)?.label || 'a list' : '';
+    return { url: location.href, fields, captcha, guardTripped: tripped, ...judge(seen), ...(open && { leftOpen: open }), mentionsResume: mentions(seen) };
   };
 
   // Null when the control has gone since that reading: read the form again.
