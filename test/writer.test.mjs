@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkWriter, describeLock, claimLock, heartbeat, releaseLock, holdsLock, planTransfer, planLostWriterRecovery, checkAccount, checkSheet } from '../skills/shared/lib/writer.mjs';
@@ -87,6 +87,29 @@ test('the local lock admits one holder per Sheet across projects', () => {
     assert.equal(localLockHolder(ids.sheet, { root }), null);
     assert.equal(existsSync(first.dir), false, 'looking does not claim');
     assert.equal(acquireLocalLock(ids.sheet, { deviceId: ids.device, runId: ids.otherRun }, { root }).ok, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a lock release without identifiers or a readable holder is refused', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tapjob-lock-'));
+  try {
+    const held = acquireLocalLock(ids.sheet, { deviceId: ids.device, runId: ids.run }, { root });
+    for (const who of [undefined, null, {}, { deviceId: ids.device }, { runId: ids.run }, { deviceId: '', runId: '' }, { deviceId: ids.device, runId: '' }]) {
+      assert.equal(releaseLocalLock(ids.sheet, who, { root }).ok, false, JSON.stringify(who));
+      assert.equal(existsSync(held.dir), true);
+    }
+    // An unreadable owner file is never cleared, with or without identifiers.
+    writeFileSync(join(held.dir, 'owner.json'), 'not json');
+    for (const who of [undefined, {}, { deviceId: ids.device, runId: ids.run }]) {
+      assert.equal(releaseLocalLock(ids.sheet, who, { root }).ok, false);
+      assert.equal(existsSync(held.dir), true);
+    }
+    rmSync(join(held.dir, 'owner.json'));
+    assert.equal(releaseLocalLock(ids.sheet, {}, { root }).ok, false, 'no owner file, no identifiers');
+    assert.equal(releaseLocalLock(ids.sheet, undefined, { root }).ok, false);
+    assert.equal(existsSync(held.dir), true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
