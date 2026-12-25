@@ -15,6 +15,7 @@ import { plainEnv, practiceEnv } from '../practice/apply/env.mjs';
 import { install } from '../practice/apply/rehearsal.mjs';
 import { JOBS, PERSON, startSites } from '../practice/apply/sites.mjs';
 import { checkBrowser, checkScripts, NotIsolated } from '../practice/agent/isolation.mjs';
+import { STEPS } from '../practice/agent/person.mjs';
 import { createLifetime } from '../practice/agent/lifetime.mjs';
 import { openSession } from '../practice/agent/session.mjs';
 import { GUARD, createWorld } from '../practice/agent/world.mjs';
@@ -190,7 +191,12 @@ async function setUp(world, project) {
       alerts: { linkedin: { outcome: 'skipped' }, indeed: { outcome: 'skipped' } }, ...(useAccount ? { useAccount } : {}), ...known,
     } });
     runId = output.runId;
-    if (output.ask === 'account' && !useAccount) useAccount = PERSON.mailbox;
+    // The scripted person is shown the screen, and must say which one.
+    if (output.ask === 'account' && !useAccount) {
+      const said = await STEPS.find((step) => step.name === 'setup').answer(world, output.screen, new Set());
+      useAccount = mailboxes.find((address) => said?.includes(address));
+      assert.equal(useAccount, PERSON.mailbox, `they said: ${said}`);
+    }
     else if (output.step === 'need' && output.need === 'found') {
       if (output.sheetIds) for (const fileId of output.sheetIds) known.found.files.push(await ok(world, 'drive_file', { fileId }));
       else known.found = { searches: await searches(output.queries), files: [] };
@@ -234,7 +240,7 @@ test('the installed skills hold up inside the confinement', { skip }, async () =
     const finished = await setUp(world, project);
     assert.equal(finished.step, 'done', finished.screen ?? JSON.stringify(finished));
     assert.equal(world.drive.files.length, 1, 'one Sheet');
-    assert.deepEqual([world.log.unplanned, world.log.stale], [[], []], 'nothing setup did not ask for');
+    assert.deepEqual([world.log.unplanned, world.log.stale, world.log.repeated], [[], [], []], 'nothing setup did not ask for');
     assert.ok(existsSync(join(project, '.tapjob')), 'it kept its own file');
     // The one script that starts Edge still can.
     const letter = `import { renderLetter } from ${JSON.stringify(pathToFileURL(join(project, '.agents', 'skills', 'tapjob-apply', 'prepare', 'letter.mjs')).href)};
