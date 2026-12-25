@@ -202,7 +202,8 @@ export const STUCK = {
   'a preset country of somebody else': { markup: form(person, upload, preset('country', 'Country', COUNTRIES)), saved: { country: 'Canada' }, holds: { country: 'Canada' } },
   'a preset country in other words': { markup: form(person, upload, preset('country', 'Country', ['Afghanistan', 'USA', 'Canada'])), saved: { country: 'United States of America' }, holds: { country: 'USA' } },
   'a preset country, and a location that names it': { markup: form(person, upload, preset('country', 'Country', COUNTRIES, 2, 'required')), saved: { location: 'Springfield, Illinois, United States' }, holds: { country: 'United States' } },
-  'a preset country, and a state beside a phone number of that country': { markup: form(person, upload, preset('country', 'Country', COUNTRIES, 2, 'required')), saved: { location: 'Springfield, IL', phone: '+1 555 010 0100' }, holds: { country: 'United States' } },
+  'a preset country, and a state beside a phone number of that country': { markup: form(person, upload, preset('country', 'Country', COUNTRIES, 2, 'required')), saved: { location: 'Springfield, OH', phone: '+1 555 010 0100' }, holds: { country: 'United States' } },
+  'the same with letters that are also a country': { markup: form(person, upload, preset('country', 'Country', COUNTRIES, 2, 'required')), saved: { location: 'Springfield, IL', phone: '+1 555 010 0100' }, asks: [/^Country$/], then: ['United States'], holds: { country: 'United States' } },
   'a preset country and nothing saved': { markup: form(person, upload, preset('country', 'Country', COUNTRIES)), asks: [/^Country$/], then: ['Germany'], holds: { country: 'Germany' } },
   'a location that may be in two countries': { markup: form(person, upload, preset('country', 'Country', COUNTRIES)), saved: { location: 'Berlin, DE' }, asks: [/^Country$/], then: ['Germany'], holds: { country: 'Germany' } },
   'a preset question nobody answered': { markup: form(person, upload, preset('xhow', 'How did you hear about us?', ['LinkedIn', 'Friend'])), asks: [/^How did you hear/], then: ['Friend'], holds: { xhow: 'Friend' } },
@@ -383,7 +384,7 @@ export const REAL = {
   'a list that shows less than was chosen': { markup: real(person, upload, search('phoneCode', 'Country phone code', '((all) => async (said) => all.filter((one) => one.name.toLowerCase().includes(said.toLowerCase())))([{ name: "Germany +49", shows: "+49" }, { name: "United States +1", shows: "+1" }])', FULL)), saved: { phone: '+1 555 010 0100', location: 'Springfield, Illinois, USA' }, holds: { phoneCode: 'United States +1' } },
   'a list of countries that is about the phone': { markup: real(person, upload, search('phoneCode', 'Country', ['Germany +49', 'United States +1'], FULL)), saved: { phone: '+1 555 010 0100', location: 'Springfield, Illinois, USA' }, holds: { phoneCode: 'United States +1' } },
   'a language of the page, and the country code in a phone field': { markup: `${WIDGETS}<header>${opens('lang', 'Language', ['English', 'French'])}</header>${opens('team', 'Jobs in', ['All teams', 'Support'])}${script(`${find('team')}.textContent = 'All teams';`)}
-    ${form(text('name', 'Full name'), text('email', 'Email', 'type="email"'), `<div><label for="phone">Phone</label><div class="control"><button type="button" id="dial" class="flag" aria-haspopup="listbox" title="Select country">+1</button><input id="phone" type="tel"></div></div>`, upload)}`, holds: { phone: '555 0100', lang: undefined, team: undefined, dial: undefined } },
+    ${form(text('name', 'Full name'), text('email', 'Email', 'type="email"'), `<div><label for="phone">Phone</label><div class="control"><button type="button" id="dial" class="flag" aria-haspopup="listbox" title="Select country">+1</button><input id="phone" type="tel"></div></div>`, upload)}`, saved: { phoneCountry: '+1' }, holds: { phone: '555 0100', lang: undefined, team: undefined, dial: undefined } },
   'a list that searches, for somebody else': { markup: real(person, upload, '<h2>Spouse</h2>', search('ogender', 'Gender', GENDERS), yesNo('oadult', 'Is your spouse over 18?')), asks: [/^Spouse: Is your spouse over 18\?$/], then: ['Yes'], holds: { ogender: '', oadult: 'Yes' } },
   'a list that offers places for what is typed': { markup: real(person, upload, search('location', 'Location (City)', TOWNS, FULL)), saved: { location: 'Shelbyville, Illinois' }, holds: { location: 'Shelbyville, Illinois, United States' }, reads: { location: { search: true, required: true } } },
   'the same with several of that name': { markup: real(person, upload, search('location', 'Location (City)', TOWNS, FULL)), asks: [/^Location \(City\)$/], then: ['Springfield, Ohio, United States'], holds: { location: 'Springfield, Ohio, United States' } },
@@ -549,7 +550,7 @@ export const REVIEWED = {
 // write in their own way, fields for robots, parts to add, and lists that say in no
 // way that they are lists. As STUCK, and:
 //   means    the meaning of a field, where its label does not tell the test
-//   files    the controls that hold the résumé in the end
+//   files    the uploads that got a file
 //   sent     the résumé reached the page although the job is parked in the end
 //   reports  what the person is told besides
 // A page notes in `window.wrongly` what must never be pressed, and in `window.took` how
@@ -606,8 +607,9 @@ export const SITES = {
   'a message in its box that it failed': { markup: real(person, `<div class="field"><span>* Resume</span><div id="resume-box"><label for="resume">Choose a file</label><input type="file" id="resume" class="away"><p id="said"></p></div></div>`) + taken('resume', find('said'), "box.textContent = 'Something went wrong with this file. Please try again.'; el.value = '';"), reads: { resume: { label: 'Resume', required: true } }, says: /Something went wrong.*yourself/, sent: true },
   'a warning that was there before': { markup: real(person, `<div class="field"><label for="resume">Resume</label><p>Files over 5 MB will fail to upload.</p><input type="file" id="resume"></div>`), files: ['resume'] },
   'an upload behind a link': { markup: real(person, `<div class="field" id="resume-box"><label for="resume">Resume *</label><div><a href="#" class="btn">Upload resume</a> or <a href="#">Paste resume</a></div>${bare('id="resume"')}</div><textarea name="resumetext-value" style="display:none"></textarea>`) + taken('resume', find('resume-box'), "el.insertAdjacentHTML('beforebegin', '<p>' + file.name + '</p>');"), reads: { resume: { required: true, visible: true } }, files: ['resume'] },
-  'an upload behind a button under a heading': { markup: real(person, `<section><h3>Resume *</h3><div><button type="button">Upload Resume</button><div>${bare('id="attachment" name="cResume" required')}</div></div></section>`), means: { attachment: 'resume' }, reads: { attachment: { label: 'Resume', required: true, visible: true } }, files: ['attachment'] },
-  'an area to drop a file': { markup: real(person, `<section><div class="dropzone" tabindex="0">Drag and drop your resume here or browse${bare('id="attachment"')}</div></section>`), means: { attachment: 'resume' }, files: ['attachment'] },
+  'an upload behind a button under a heading': { markup: real(person, `<section><h3>Resume *</h3><div><button type="button">Upload Resume</button><div>${bare('id="attachment" name="cResume" required')}</div><p id="said"></p></div></section>`) + taken('attachment', find('said'), 'box.textContent = file.name;'), means: { attachment: 'resume' }, reads: { attachment: { label: 'Resume', required: true, visible: true } }, files: ['attachment'] },
+  'an area to drop a file': { markup: real(person, `<section><div class="dropzone" tabindex="0">Drag and drop your resume here or browse${bare('id="attachment"')}</div></section>`) + taken('attachment', "document.querySelector('.dropzone')", "el.insertAdjacentHTML('beforebegin', '<b>' + file.name + '</b>');"), means: { attachment: 'resume' }, files: ['attachment'] },
+  'the same that shows nothing of a file': { markup: real(person, `<section><div class="dropzone" tabindex="0">Drag and drop your resume here or browse${bare('id="attachment"')}</div></section>`), means: { attachment: 'resume' }, files: ['attachment'], says: /does not show.*yourself/, sent: true },
   'a button that makes its input when it is pressed': { markup: real(person, `<div class="field"><span>Resume *</span><button type="button">Upload resume</button></div>`), says: /r.sum. upload|Upload.*yourself/i },
   'a label around it all': { markup: real(person, `<label><div>Resume/CV ✱</div><div><a class="btn">ATTACH RESUME/CV</a><input type="file" id="resume" class="away"><span id="said"></span></div></label>`) + taken('resume', find('said'), "box.textContent = file.name.toUpperCase() + ' Couldn\\'t auto-read resume.';"), files: ['resume'] },
   'an upload that takes its time': { markup: real(person, `<div class="field"><label for="resume">Resume</label><div id="resume-box"><input type="file" id="resume"></div></div>`) + taken('resume', find('resume-box'), "box.innerHTML = '<p>Uploading…</p>'; setTimeout(() => { box.innerHTML = '<p>' + file.name + '</p>'; }, 700);"), files: ['resume'] },
@@ -617,7 +619,7 @@ export const SITES = {
   // 5. Phone numbers the site writes in its own way.
   'a number in the form’s own notation': { markup: form(person, upload) + on('phone', "el.value = '(202) 555-0143';"), saved: { phone: DUMMY }, holds: { phone: '(202) 555-0143' } },
   'a number whose code stands beside it': { markup: `${WIDGETS}${form(text('name', 'Full name'), text('email', 'Email', 'type="email"'), `<div><label for="phone">Phone</label><div class="control"><button type="button" id="dial" class="flag" aria-haspopup="listbox" title="Germany: +49">+49</button><input id="phone" type="tel"></div></div>`, upload)}` + on('phone', "el.value = '030 1234567';"), saved: { phone: '+49 30 1234567' }, holds: { phone: '030 1234567' } },
-  'a number under the code of another country': { markup: `${WIDGETS}${form(text('name', 'Full name'), text('email', 'Email', 'type="email"'), `<div><label for="phone">Phone</label><div class="control"><button type="button" id="dial" class="flag" aria-haspopup="listbox" title="Germany: +49">+49</button><input id="phone" type="tel"></div></div>`, upload)}` + on('phone', "el.value = '202-555-0143';"), saved: { phone: DUMMY }, says: /Phone.*(yourself|by hand)/ },
+  'a number under the code of another country': { markup: `${WIDGETS}${form(text('name', 'Full name'), text('email', 'Email', 'type="email"'), `<div><label for="phone">Phone</label><div class="control"><button type="button" id="dial" class="flag" aria-haspopup="listbox" title="Germany: +49">+49</button><input id="phone" type="tel"></div></div>`, upload)}` + on('phone', "el.value = '202-555-0143';"), saved: { phone: DUMMY, country: 'United States' }, says: /Phone.*(yourself|by hand)/ },
   'a number that lost its last digit': { markup: form(person, upload) + on('phone', "el.value = '1 (202) 555-014';"), saved: { phone: DUMMY }, says: /Phone.*(yourself|by hand)/ },
   'a number without its code': { markup: form(person, upload) + on('phone', "el.value = '30 1234567';"), saved: { phone: '+49 30 1234567' }, says: /Phone.*(yourself|by hand)/ },
   'a link with its scheme added': { markup: form(person, upload, text('site', 'LinkedIn *')) + on('site', "el.value = 'https://' + el.value + '/';"), means: { site: 'linkedinLink' }, saved: { linkedinLink: 'linkedin.example/in/sam' }, holds: { site: 'https://linkedin.example/in/sam/' } },
@@ -678,7 +680,7 @@ export const SYSTEMS = {
     markup: real('<h4>Submit your application</h4>', `<ul><li><label><div>Resume/CV ✱</div><div><a class="btn">ATTACH RESUME/CV</a><input type="file" id="resume" class="away"><span id="said"></span></div></label></li></ul>`, text('name', 'Full name ✱'), text('email', 'Email ✱', 'type="email"'), text('phone', 'Phone ✱', 'type="tel"'), text('xorg', 'Current company'),
       `<h4>Links</h4>${text('site', 'LinkedIn URL')}`, `<h4>Example questions</h4><div><div>Can you work on Sundays?<span>✱</span></div>${radios('cards[a1][field0]', YES_NO)}</div>`, surveyBrowser, '<textarea name="comments" placeholder="Add anything else"></textarea>')
       + posts('resume', find('said'), { busy: "box.textContent = 'Reading your resume...';", shows: "el.value = ''; box.textContent = 'Success! ' + name;" }),
-    means: { site: 'linkedinLink' }, saved: { linkedinLink: 'https://linkedin.example/in/sam' }, asks: [/^Can you work on Sundays\?$/], then: ['No'], holds: { 'cards[a1][field0]': 'No', gender: 'Male', site: 'https://linkedin.example/in/sam' }, reports: [/lists the file.*Resume_Sam-7f2b\.pdf/] },
+    means: { site: 'linkedinLink' }, saved: { linkedinLink: 'https://linkedin.example/in/sam' }, asks: [/^Can you work on Sundays\?$/], then: ['No'], holds: { 'cards[a1][field0]': 'No', gender: 'Male', site: 'https://linkedin.example/in/sam' }, reports: [/shows the file.*Resume_Sam-7f2b\.pdf/] },
   'buttons for yes and no, and a panel that fills in the form': {
     markup: real(`<div id="auto"><h3>Autofill from resume</h3><p>Upload your resume here to fill in the fields below.</p><button type="button">Upload file</button>${bare()}</div>`, `<div class="entry"><label class="star" for="name">Name</label>${input('name')}</div>`, `<div class="entry"><label class="star" for="email">Email</label>${input('email', 'type="email"')}</div>`,
       `<div class="entry"><label class="star" for="resume">Resume</label><div id="resume-box"><button type="button">Upload File</button><p>or drag and drop here</p>${bare('id="resume"')}</div></div>`, yesNo('xremote', 'Have you worked from home?'), typed('xzone', 'Which time zone?', ['Pacific', 'Eastern']), `<div class="entry"><p>Gender</p>${radios('gender', MORE)}</div>`)
@@ -692,7 +694,7 @@ export const SYSTEMS = {
   'lists that say nowhere what they are': {
     markup: real(basics, `<section><p>Résumé *</p><div id="resume-box"><div class="dropzone" tabindex="0">Drag your file here or browse${bare('id="resume" required')}</div></div></section>`, plainList('xzone', 'Which time zone? *', ['Pacific', 'Eastern']), plainList('gender', 'Gender', MORE), `<div style="position:absolute;left:-5000px" aria-hidden="true"><label>Website <input id="trap" name="website" tabindex="-1" autocomplete="off"></label></div>`)
       + posts('resume', find('resume-box'), { shows: RENAMED }),
-    means: { resume: 'resume', trap: 'portfolioLink' }, saved: { portfolioLink: 'https://sam.example' }, asks: [/^Which time zone\?$/], then: ['Pacific'], holds: { xzone: 'Pacific', gender: 'Male', trap: '' }, reports: [/lists the file.*Resume_Sam-7f2b\.pdf/] },
+    means: { resume: 'resume', trap: 'portfolioLink' }, saved: { portfolioLink: 'https://sam.example' }, asks: [/^Which time zone\?$/], then: ['Pacific'], holds: { xzone: 'Pacific', gender: 'Male', trap: '' }, reports: [/shows the file.*Resume_Sam-7f2b\.pdf/] },
   'a plain form of the browser': {
     markup: form('<h1>Application</h1>', `<fieldset><legend>About you</legend>${basics}${text('street', 'Street address *')}${text('city', 'City *')}${pick('state', 'State *', ['Illinois', 'Ohio'])}${text('zip', 'Zip code *')}</fieldset>`, `<div id="cv"><label for="resume">Resume *</label><input type="file" id="resume" required><span id="said"></span></div>`, pick('xhow', 'How did you hear about us? *', ['A friend', 'Radio']), `<fieldset><legend>Are you over 18? *</legend>${radios('xadult', YES_NO)}</fieldset>`, surveyBrowser)
       + posts('resume', find('said'), { shows: "box.textContent = 'Saved as ' + name;" }),
@@ -700,7 +702,7 @@ export const SYSTEMS = {
   'lists of which all that apply are taken': {
     markup: real(basics, `<div class="field" id="resume-box"><label for="resume">Resume *</label><div><a href="#" class="btn">Upload resume</a></div>${bare('id="resume"')}</div>`, several('xplans', 'Which plans do you know? *', 'Select all that apply', PLANS, true), chips('xtools', 'Which tools do you use? *', ['Saw', 'Drill', 'Lathe']), `<div><div>Which days suit you? Select all that apply. <span>*</span></div>${boxes('xdays', ['Monday', 'Friday'])}</div>`)
       + posts('resume', find('resume-box'), { shows: "box.innerHTML = '<p>Resume</p><p>' + name + ' · 12 KB</p>';" }),
-    asks: [/^Which days suit you\?/, /^Which plans do you know\?$/, /^Which tools do you use\?$/], then: ['Monday; Friday', 'Travel plans; None of these', 'Saw; Lathe'], holds: { xplans: 'Travel plans, None of these', xtools: 'Saw, Lathe', xdays: true }, reports: [/lists the file.*Resume_Sam-7f2b\.pdf/] },
+    asks: [/^Which days suit you\?/, /^Which plans do you know\?$/, /^Which tools do you use\?$/], then: ['Monday; Friday', 'Travel plans; None of these', 'Saw; Lathe'], holds: { xplans: 'Travel plans, None of these', xtools: 'Saw, Lathe', xdays: true }, reports: [/shows the file.*Resume_Sam-7f2b\.pdf/] },
   'an upload that the server refuses, said beside it': {
     markup: real(basics, `<div class="field"><span>Resume *</span><div id="resume-box"><button type="button">Upload resume</button>${bare('id="resume"')}<p id="said"></p></div></div>`, search('xauth', 'Do you hold a forklift permit?', YES_NO, FULL), surveyLists)
       + posts('resume', find('said'), { to: 'refused', busy: "box.textContent = file.name + ' 10%';", shows: "box.innerHTML = file.name + ' <button type=\"button\">Retry</button>';" }),
@@ -713,4 +715,182 @@ export const SYSTEMS = {
     markup: real(basics, `<section><h3>Resume *</h3><div id="resume-box"><button type="button">Upload Resume</button><div>${bare('id="resume" name="cResume"')}</div></div></section>`, yesNo('xadult', 'Are you over 18?', 'aria-pressed'))
       + posts('resume', find('resume-box'), { to: 'refused', busy: '', shows: "el.value = '';", wait: 200 }),
     asks: [/^Are you over 18\?$/], then: ['Yes'], ends: /does not show the file.*yourself/ },
+};
+
+// Found in the review of the second part. As SITES.
+const flagged = (id, label, code, all, more = '') => `<div class="field"><label for="${id}">${label}</label><div class="control" style="display:flex;border:1px solid"><button type="button" id="${id}-dial" class="flag" aria-haspopup="listbox" aria-expanded="false" title="${code}">${/\+\d+/.exec(code)[0]}</button><input id="${id}" type="tel" ${more}></div></div>${all ? script(`opener(${find(`${id}-dial`)}, ${list(all)}, (one) => { const el = ${find(`${id}-dial`)}; el.title = one; el.textContent = /\\+\\d+/.exec(one)[0]; });`) : ''}`;
+const DIALS = ['Canada (+1)', 'Germany (+49)', 'United Kingdom (+44)', 'United States (+1)'];
+const reachOut = text('name', 'Full name', 'required') + text('email', 'Email', 'type="email" required');
+const TOWN = text('city', 'City', 'required') + pick('state', 'State', ['California', 'Delaware', 'Illinois', 'Indiana'], 'required');
+// Several choices whose code marks them in the way of `mark`.
+const marked = (id, label, all, on, mark = 'aria-checked') => {
+  const [yes, no] = mark === 'data-state' ? ['checked', 'unchecked'] : ['true', 'false'];
+  return several(id, label, 'Select...', all, true).replace('Select...</button>', `${on.join(', ')}</button>`).replaceAll('aria-selected', mark)
+    .replaceAll(`${mark}="false">`, `${mark}="${no}">`).replaceAll(new RegExp(`${mark}="${no}">(${on.join('|')})<`, 'g'), `${mark}="${yes}">$1<`)
+    .replace(`String(one.getAttribute('${mark}') !== 'true')`, `one.getAttribute('${mark}') === '${yes}' ? '${no}' : '${yes}'`).replace(`[${mark}=true]`, `[${mark}=${yes}]`);
+};
+const holding = (id, on) => script(`(() => { const input = ${find(id)}; const box = ${find(`${id}-box`)}; for (const one of ${list(on)}) { input.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })); [...box.querySelectorAll('[role=option]')].find((row) => row.textContent === one).click(); } })();`);
+const TOOLS = ['Bazel', 'Docker', 'Git', 'Make'];
+const addTo = (title, words = 'Add education') => `<section>${title}<div class="row"><button type="button">${words}</button></div></section>`;
+const zone = pick('xzone', 'Time zone', ['Pacific', 'Eastern']);
+const away = (how, inside) => `<div style="${how}">${inside}</div>`;
+export const AGAIN = {
+  // 8. The country code beside a phone number.
+  'the code of another country beside a number, in a list': { markup: real(reachOut, flagged('phone', 'Phone', 'Germany: +49', DIALS), upload) + on('phone', "el.value = '(202) 555-0143';"), saved: { phone: DUMMY, country: 'United States' }, holds: { phone: '(202) 555-0143' }, page: 'document.getElementById("phone-dial").title', shows: 'United States (+1)' },
+  'the same that nothing can change': { markup: real(reachOut, flagged('phone', 'Phone', 'Germany: +49'), upload) + on('phone', "el.value = '1 (202) 555-0143';"), saved: { phone: DUMMY }, says: /country code.*Phone.*yourself/i },
+  'the same with a number just as it was saved': { markup: real(reachOut, flagged('phone', 'Phone', 'Germany: +49'), upload), saved: { phone: '+12025550143', country: 'United States' }, says: /country code.*Phone.*yourself/i },
+  'the code of another country beside a number without one': { markup: real(reachOut, flagged('phone', 'Phone', 'Germany: +49'), upload), saved: { phone: '555 0100', country: 'United States' }, says: /country code.*Phone.*yourself/i },
+  'the same when nobody knows the country': { markup: real(reachOut, flagged('phone', 'Phone', 'Germany: +49', DIALS), upload), saved: { phone: '555 0100' }, asks: [/country code.*phone/i], then: ['+44'], page: 'document.getElementById("phone-dial").title', shows: 'United Kingdom (+44)' },
+  'the same for a code of several countries': { markup: real(reachOut, flagged('phone', 'Phone', 'Germany: +49', DIALS), upload), saved: { phone: DUMMY }, asks: [/^Which country do you live in\?$/], then: ['Canada'], page: 'document.getElementById("phone-dial").title', shows: 'Canada (+1)' },
+  'a code that follows the number': { markup: real(reachOut, flagged('phone', 'Phone', 'Germany: +49'), upload) + on('phone', `if (el.value.startsWith('+1')) { const dial = ${find('phone-dial')}; dial.title = 'United States: +1'; dial.textContent = '+1'; el.value = el.value.slice(3); }`), saved: { phone: DUMMY }, holds: { phone: '202 555 0143' } },
+  'a code that several countries share': { markup: form(reachOut, pick('phoneCode', 'Phone code', DIALS, 'required'), text('phone', 'Phone', 'type="tel"'), upload), saved: { phone: '(202) 555-0143', phoneCountry: '+1', country: 'United States' }, holds: { phoneCode: 'United States (+1)' } },
+  // 9. Two letters after a town.
+  ...Object.fromEntries([['Berlin, DE', 'Berlin'], ['Mumbai, IN', 'Mumbai'], ['Tel Aviv, IL', 'Tel Aviv'], ['Springfield, IL', 'Springfield']].map(([said, city]) => [`a town and two letters: ${said}`, { markup: form(person, TOWN, upload), means: HOME, saved: { location: said }, asks: [/^State$/], then: ['Indiana'], holds: { city, state: 'Indiana' } }])),
+  'a town in a country that is known, and two letters': { markup: form(person, TOWN, upload), means: HOME, saved: { location: 'Springfield, IL', country: 'United States' }, holds: { city: 'Springfield', state: 'Illinois' } },
+  'a town in another country that is known, and two letters': { markup: form(person, TOWN, upload), means: HOME, saved: { location: 'Berlin, DE', country: 'Germany' }, asks: [/^State$/], then: ['Indiana'], holds: { city: 'Berlin' } },
+  'a town in Canada, and its country': { markup: form(person, text('city', 'City', 'required'), pick('state', 'Province', ['California', 'Ontario'], 'required'), upload), means: HOME, saved: { location: 'Toronto, CA', country: 'Canada' }, asks: [/^Province$/], then: ['Ontario'], holds: { city: 'Toronto', state: 'Ontario' } },
+  // 10. What nobody can see.
+  ...Object.fromEntries([['off the page', 'position:absolute;left:-9999px'], ['above the page', 'position:absolute;top:-4000px'], ['clear and without a size', 'opacity:0;width:0;height:0'], ['clear', 'opacity:0'], ['folded to nothing', 'height:0;overflow:hidden'], ['cut off', 'position:absolute;clip:rect(0 0 0 0)'], ['pushed out of its box', 'width:200px;overflow:hidden;text-indent:0;white-space:nowrap']]
+    .map(([name, how]) => [`fields that are ${name}`, { markup: form(person, away(how, (name.startsWith('pushed') ? '<span style="display:inline-block;width:400px"></span>' : '') + `<label for="website">Website</label>${input('website')}<label for="hp">Email</label>${input('hp', 'type="email"')}`), upload), means: { website: 'portfolioLink', hp: 'email' }, saved: { portfolioLink: 'https://sam.example' }, holds: { website: '', hp: '' } }])),
+  'a box that only its label shows': { markup: form(person, `<div>${away('position:absolute;opacity:0;width:0;height:0', '<input type="checkbox" id="xadult" required>')}<label for="xadult">I am over 18</label></div>`, upload), asks: [/^I am over 18$/], then: ['Yes'], holds: { xadult: true } },
+  'a list behind its label, clear': { markup: form(person, `<div><label for="xshift">Shift *</label><div style="position:relative;height:30px;border:1px solid"><span>Choose</span><select id="xshift" style="opacity:0;position:absolute;inset:0;width:100%">${options(['Day', 'Night'])}</select></div></div>`, upload), asks: [/^Shift$/], then: ['Day'], holds: { xshift: 'Day' } },
+  // 11. One that must be answered, where nobody can see it.
+  'a step that is folded up': { markup: form(person, upload, `<div class="step-2" aria-hidden="true" style="height:0;overflow:hidden"><label for="xwhy">Why us? *</label>${input('xwhy')}</div>`), opens: { xwhy: true }, says: /Why us.*yourself/, reads: { xwhy: { visible: false, required: true, look: true } } },
+  'the same that is read once it is open': { markup: form(person, upload, `<button type="button" onclick="this.nextElementSibling.style.height = 'auto'">More</button><div style="height:0;overflow:hidden"><label for="xwhy">Why us? *</label>${input('xwhy')}</div>`), unfold: "document.querySelector('button').click()", asks: [/^Why us\?$/], then: ['The work'], holds: { xwhy: 'The work' } },
+  'one that nobody can open': { markup: form(person, upload, away('position:absolute;left:-9999px', `<label for="hp">Your fax *</label>${input('hp')}`)), opens: { hp: false }, holds: { hp: '' }, reports: [/Your fax/] },
+  // 12. Parts to add.
+  'a school that must be added, with its star apart': { markup: form(person, addTo('<h3>Education <span class="req">*</span></h3>'), zone, upload), says: /Education.*yourself/, reads: { xzone: { section: undefined } } },
+  'the same in words, beside others': { markup: form(person, addTo('<h3>Work experience</h3>', '+ Add experience'), addTo('<h3>Education (required)</h3>', 'Add'), zone, upload), says: /Education.*yourself/ },
+  'the same without a part of its own': { markup: form(person, '<h3>Education<b> *</b></h3><button type="button">Add education</button>', zone, upload), says: /Education.*yourself/, reads: { xzone: { section: undefined } } },
+  'the same with a star that only the style draws': { markup: real(person, addTo('<h3 class="star">Education</h3>'), zone, upload), says: /Education.*yourself/ },
+  'a school that may be added, before another question': { markup: form(person, addTo('<h3>Education</h3>'), zone, upload), reports: [/Education/], reads: { xzone: { section: undefined } } },
+  'a school with its first row there': { markup: form(person, `<section><h3>Education *</h3>${text('xschool', 'School *')}<button type="button">Add another</button></section>`, zone, upload), asks: [/School$/], then: ['Example School'], reads: { xschool: { section: 'Education *' }, xzone: { section: undefined } } },
+  // 13. Lists of which several are taken.
+  ...Object.fromEntries(['aria-checked', 'data-state'].map((mark) => [`choices that are on already, by ${mark}`, { markup: real(person, upload, marked('xtools', 'Which tools? *', TOOLS, ['Docker'], mark)), saved: { 'question.xtools/any': ['Docker; Git', TOOLS] }, means: { xtools: 'question.xtools' }, holds: { xtools: 'Docker, Git' } }])),
+  'options that hold a comma': { markup: form(person, upload, `<div class="field"><label for="xplans">Which plans? *</label><select id="xplans" multiple>${['Dental', 'Vision', 'Dental, vision'].map((one) => `<option>${one}</option>`).join('')}</select></div>`), asks: [/^Which plans\?$/], then: ['Dental; Vision'], page: "[...document.getElementById('xplans').selectedOptions].map((one) => one.label).join('|')", shows: 'Dental|Vision' },
+  'the same as chips': { markup: real(person, upload, chips('xplans', 'Which plans? *', ['Dental', 'Vision', 'Dental, vision'])), asks: [/^Which plans\?$/], then: ['Dental; Vision'], page: "[...document.querySelectorAll('.select__multi-value > span:first-child')].map((one) => one.textContent).join('|')", shows: 'Dental|Vision' },
+  'chips that are drawn again after each change': { markup: real(person, upload, chips('xtools', 'Which tools? *', TOOLS)) + holding('xtools', ['Docker', 'Make']), asks: [/^Which tools\?$/], then: ['Bazel; Git'], holds: { xtools: 'Bazel, Git' } },
+  'a button that leads to a login': { markup: real(person, upload, `<p>Have an account?</p><button type="button" ${note('login')}>Select your login</button><div style="cursor:pointer" ${note('sign in')}>Choose your sign in</div>`) },
+  'a list for it that must be answered': { markup: real(person, upload, `<div><p>Your account *</p><button type="button" ${note('login')}>Select your login</button></div>`), says: /Your account.*yourself/ },
+  // Follow-ups.
+  'a list above the part of a window that shows': { markup: `<div role="dialog" id="box" style="height:220px;overflow-y:auto">${real(plainList('xzone', 'Which time zone? *', ['Pacific', 'Eastern']), person, upload, '<div style="height:500px"></div>')}</div>` + script("document.getElementById('box').scrollTop = 300;"), asks: [/^Which time zone\?$/], then: ['Eastern'], holds: { xzone: 'Eastern' } },
+  'another town of that name, filled in before': { markup: real(person, upload, search('location', 'Location (City)', TOWNS, FULL)) + script(`(() => { const box = ${find('location-box')}; box.querySelector('.shown').className = 'shown'; box.querySelector('.shown').textContent = 'Springfield, Ohio, United States'; })();`), saved: { location: 'Springfield' }, asks: [/^Location \(City\)$/], then: ['Springfield, Illinois, United States'], holds: { location: 'Springfield, Illinois, United States' } },
+};
+
+// The same for uploads. Both files of one form may stand in one part, `docs`, with their
+// controls hidden.
+const alone = (inner = '') => `<div class="field"><p>Resume *</p><div id="resume-box"><button type="button">Upload resume</button>${bare('id="resume"')}<div id="said">${inner}</div></div></div>`;
+const beside = (id, more = '') => `<div class="field"><p>${id === 'resume' ? 'Resume *' : 'Cover letter'}</p><button type="button">Upload ${id}</button>${bare(`id="${id}" ${more}`)}<div id="${id}-said"></div></div>`;
+const both = (more = '', apart = false) => `<section class="documents" id="docs"><h3>Documents</h3><p>Resume *</p><button type="button">Upload resume</button>${apart ? '' : bare('id="resume"')}<p>Cover letter</p><button type="button">Upload letter</button>${apart ? bare('id="resume"') : ''}${bare(`id="letter" ${more}`)}<ul id="files"></ul></section>`;
+const LETTERS = { letter: 'coverLetter' };
+const gets = (id, how, box = find('files')) => posts(id, box, { busy: '', ...how });
+const row1 = "box.insertAdjacentHTML('beforeend', '<li>' + name + '</li>');";
+const bar = (more) => `box.innerHTML = '<p>' + file.name + '</p><div ${more} style="height:4px;width:40px;background:green"></div>';`;
+const TAKEN = { state: 'taken', says: 'resume.pdf' };
+const KEEPS = `document.addEventListener('DOMContentLoaded', () => { const name = sessionStorage.getItem('file'); sessionStorage.removeItem('file'); if (name) ${find('said')}.textContent = name; });`;
+const next = (from, to) => `<button type="button" id="next" hidden onclick="${find(from)}.hidden = true; ${find(to)}.hidden = false; this.hidden = true;">Next</button>`;
+const goOn = `(() => { const el = ${find('next')}; if (el.hidden) return false; el.click(); return true; })()`;
+const stepped = (first, ...then) => real(`<div id="first">${first}${alone()}</div>`, next('first', 'two'), `<div id="two" hidden>${then.join('')}</div>`);
+const READY = `box.textContent = file.name; ${find('next')}.hidden = false;`;
+Object.assign(AGAIN, {
+  // 1. On its way for ever, whatever is said of it.
+  ...Object.fromEntries([['a bar', bar('role="progressbar" aria-valuenow="40" aria-valuemax="100"')], ['a bar without an end', bar('role="progressbar"')], ['a spinner', bar('class="upload-spinner"')], ['a part that is busy', bar('aria-busy="true"')], ['a bar of the browser', "box.innerHTML = '<p>' + file.name + '</p><progress value=\"4\" max=\"10\"></progress>';"]]
+    .map(([name, run]) => [`the name of a file beside ${name} that never ends`, { markup: real(person, alone()) + taken('resume', find('said'), run), sees: { resume: TAKEN }, says: /does not finish.*yourself/, sent: true }])),
+  'the name of a file beside a bar that ends': { markup: real(person, alone()) + gets('resume', { busy: bar('role="progressbar" aria-valuenow="40"'), shows: 'box.textContent = file.name;', wait: 900 }, find('said')), sees: { resume: TAKEN }, files: ['resume'] },
+  'an upload that takes longer than a look': { markup: real(person, alone()) + gets('resume', { busy: bar('class="spinner"'), shows: 'box.textContent = file.name;', wait: 5600 }, find('said')), files: ['resume'] },
+  'something that turns beside an upload all the time': { markup: real(person, alone('<i class="loading-dots" style="display:inline-block;width:9px;height:9px"></i><b></b>')) + taken('resume', "document.querySelector('#said b')", 'box.textContent = file.name;'), files: ['resume'] },
+  // 2. Done, and it says how far it is.
+  ...Object.fromEntries([['in words', "box.textContent = file.name + ' \u2014 100% uploaded';"], ['as a full bar', bar('role="progressbar" aria-valuenow="100" aria-valuemax="100"')], ['for the whole form', "box.textContent = file.name; document.getElementById('all').innerHTML = '<div role=\"progressbar\" aria-valuenow=\"100\">100% complete</div>';"], ['with half of the form still to do', "box.textContent = file.name; document.getElementById('all').innerHTML = '<div role=\"progressbar\" aria-valuenow=\"50\" style=\"height:4px;width:40px\"></div>';"]]
+    .map(([name, run]) => [`a file that is there, ${name}`, { markup: `<div id="all"></div>${real(person, alone())}` + taken('resume', find('said'), run), files: ['resume'] }])),
+  // 3. Two files in one part.
+  'two files, and only the letter is taken': { markup: real(person, both()) + gets('resume', { to: 'refused', shows: "el.value = '';" }) + gets('letter', { shows: `el.value = ''; ${row1}` }), means: LETTERS, says: /does not show.*[Rr]esume.*yourself/, sent: true },
+  'two files that both get a new name': { markup: real(person, both()) + gets('resume', { shows: `el.value = ''; ${row1}` }) + gets('letter', { shows: `el.value = ''; ${row1}` }), means: LETTERS, files: ['resume', 'letter'], reads: { resume: { label: 'Resume' }, letter: { label: 'Cover letter' } }, reports: [/Resume" as "Resume_Sam-7f2b\.pdf"/, /Cover letter" as "CL_Sam-22\.pdf"/] },
+  'the same with both controls at the end': { markup: real(person, both('', true)) + gets('resume', { shows: `el.value = ''; ${row1}` }) + gets('letter', { shows: `el.value = ''; ${row1}` }), means: { resume: 'resume', ...LETTERS }, files: ['resume', 'letter'] },
+  'the same whose controls go away': { markup: real(person, both()) + gets('resume', { shows: `el.remove(); ${row1}` }) + gets('letter', { shows: `el.remove(); ${row1}`, wait: 700 }), means: LETTERS, files: ['resume', 'letter'] },
+  'the same with a part of their own': { markup: real(person, `<section class="documents"><h3>Documents</h3>${beside('resume')}${beside('letter')}</section>`) + gets('resume', { shows: "el.value = ''; box.textContent = name;" }, find('resume-said')) + gets('letter', { shows: "el.value = ''; box.textContent = name;" }, find('letter-said')), means: LETTERS, files: ['resume', 'letter'] },
+  'two files, and the letter hangs': { markup: real(person, `<section class="documents"><h3>Documents</h3>${beside('resume')}${beside('letter')}</section>`) + taken('resume', find('resume-said'), 'box.textContent = file.name;') + taken('letter', find('letter-said'), bar('class="spinner"')), means: LETTERS, says: /does not finish: [^.]*[Ll]etter.*yourself/, sent: true },
+  // 4. Refused a while later, with nothing before that.
+  'an upload that fails a second later': { markup: real(person, `<div class="field"><span>Resume *</span><label for="resume">Choose a file</label><input type="file" id="resume" class="away"><p id="said"></p></div>`) + gets('resume', { to: 'refused', shows: "el.value = ''; box.textContent = 'Upload failed. Please try again.';", wait: 900 }, find('said')), says: /Upload failed.*yourself/, sent: true },
+  'an upload that shows its file a second later': { markup: real(person, `<div class="field"><span>Resume *</span><label for="resume">Choose a file</label><input type="file" id="resume" class="away"><p id="said"></p></div>`) + gets('resume', { shows: "el.value = ''; box.textContent = file.name;", wait: 1400 }, find('said')), files: ['resume'] },
+  // 5. A page that loads again.
+  'a page that loads again with the file': { markup: real(person, alone()) + script(KEEPS) + taken('resume', find('said'), "sessionStorage.setItem('file', file.name); location.reload();"), files: ['resume'] },
+  'the same that shows nothing of it': { markup: real(person, alone()) + taken('resume', find('said'), 'location.reload();'), says: /does not show.*yourself/, sent: true },
+  'a page that is opened anew after the file': { markup: real(person, alone()) + taken('resume', find('said'), 'box.textContent = file.name;'), away: true, says: /does not show.*yourself/, sent: true },
+  'the same that kept the file': { markup: real(person, alone()) + script(KEEPS) + taken('resume', find('said'), "sessionStorage.setItem('file', file.name);"), away: true, files: ['resume'] },
+  // 6. A letter that sends the form: then no file goes at all.
+  'a letter whose upload sends the form': { markup: real(person, both('onchange="this.form.submit()"')) + taken('resume', find('files'), 'box.textContent = file.name;'), means: LETTERS, says: /submit the form.*yourself/ },
+  // 7. Refused in words of its own, or with an example.
+  'a file that is too large, in other words': { markup: real(person, `<div class="field"><label for="resume">Resume *</label><input type="file" id="resume" aria-describedby="said"><div id="said"></div></div>`) + taken('resume', find('said'), "el.setAttribute('aria-invalid', 'true'); box.innerHTML = '<div role=\"alert\">Maximum file size is 2 MB.</div>';"), sees: { resume: TAKEN }, says: /Maximum file size is 2 MB.*yourself/, sent: true },
+  'the same without a word': { markup: real(person, `<div class="field"><label for="resume">Resume *</label><input type="file" id="resume"></div>`) + taken('resume', 'document.body', "el.setAttribute('aria-invalid', 'true');"), sees: { resume: TAKEN }, says: /not taken.*yourself/, sent: true },
+  'an example of a file name': { markup: real(person, alone()) + taken('resume', find('said'), "el.value = ''; box.textContent = 'Please attach a document (e.g. cv.pdf)';"), says: /does not show.*yourself/, sent: true },
+  'a file from before that stands there still': { markup: real(person, alone('sam-2025.pdf')) + taken('resume', find('said'), "el.value = '';"), says: /does not show.*yourself/, sent: true },
+  // Forms that go on only once they have the file.
+  'a file first, then questions that are saved': { markup: stepped(person, gender) + taken('resume', find('said'), READY), steps: [goOn], files: ['resume'], holds: { gender: 'Male' } },
+  'the same that takes its time': { markup: stepped(person, gender) + gets('resume', { busy: bar('class="spinner"'), shows: READY, wait: 5600 }, find('said')), steps: [goOn], files: ['resume'], holds: { gender: 'Male' } },
+  'a file first, with a question before it': { markup: stepped(person + text('xwhy', 'Why us? *'), gender) + taken('resume', find('said'), READY), steps: [goOn], asks: [/^Why us\?$/], then: ['The work'], files: ['resume'], holds: { xwhy: 'The work' } },
+  // It has the file by then, and never gets it again.
+  'a file first, with a question after it': { markup: stepped(person, text('xwhy', 'Why us? *')) + taken('resume', find('said'), READY), steps: [goOn], sent: true, asks: [/^Why us\?$/], then: ['The work'], still: /does not show.*yourself/ },
+});
+
+// Sixteen more whole forms: ten in the kinds the reviewer tried, and six of our own. As
+// SYSTEMS, and:
+//   parks   why the job is parked, with no file on the site at all
+//   form    what is said of the form besides, `mode` whether the person is there
+const filed = (id, label, more = '') => `<div class="field"><p>${label}</p><button type="button">Choose file</button>${bare(`id="${id}" ${more}`)}<div id="${id}-said"></div></div>`;
+const listed = (id, wait = 300) => posts(id, find(`${id}-said`), { busy: bar('role="progressbar" aria-valuenow="20" aria-valuemax="100"'), shows: "el.value = ''; box.innerHTML = '<b>' + name + '</b> <button type=\"button\">Remove</button>';", wait });
+const YEARS = ['0 to 2', '3 to 5', 'More than 5'];
+export const WHOLE = {
+  'a card of links, with a letter as text': {
+    markup: real(`<label><div>Résumé/CV ✱</div><a class="btn">Attach</a><input type="file" id="resume" class="away" name="resume"><span id="resume-said"></span></label>`, basics, text('xorg', 'Current company'), text('links', 'LinkedIn URL'), `<div><div>Will you travel?<span>✱</span></div>${radios('cards[b7][field0]', YES_NO)}</div>`, surveyBrowser, '<textarea id="letter" name="comments" aria-label="Additional information"></textarea>') + listed('resume'),
+    means: { links: 'linkedinLink', resume: 'resume', letter: 'coverLetter' }, saved: { linkedinLink: 'https://linkedin.example/in/sam' }, asks: [/^Will you travel\?$/], then: ['Yes'], holds: { links: 'https://linkedin.example/in/sam', gender: 'Male' }, reports: [/as "Resume_Sam-7f2b\.pdf/] },
+  'yes and no as buttons, under a name beside a bar': {
+    markup: real(`<div class="entry"><label class="star" for="name">Full name</label>${input('name')}</div>`, `<div class="entry"><label class="star" for="email">Email</label>${input('email', 'type="email"')}</div>`, `<div class="entry"><label class="star" for="resume">Resume</label><div id="resume-said"><button type="button">Upload File</button>${bare('id="resume"')}</div></div>`, yesNo('xnights', 'Can you work nights?'), typed('xhub', 'Which hub is nearest?', ['Harbor', 'Hill']), surveyBrowser)
+      + posts('resume', find('resume-said'), { busy: bar('role="progressbar" aria-valuenow="40" aria-valuemax="100"'), shows: "box.innerHTML = '<p>' + file.name + '</p>';", wait: 1100 }),
+    asks: [/^Can you work nights\?$/, /^Which hub is nearest\?$/], then: ['No', 'Hill'], holds: { xnights: 'No', xhub: 'Hill', race: 'White' } },
+  'an account form in parts, with rows to add': {
+    markup: real('<h2>My information</h2>', opens('country', 'Country *', ['Canada', 'United States of America']), split, text('email', 'Email *', 'type="email"'), pick('phoneCode', 'Country phone code *', DIALS), text('phone', 'Phone number *', 'type="tel"'), '<h2>My experience</h2>', addTo('<h3>Work experience</h3>', 'Add'), addTo('<h3>Education</h3>', 'Add'),
+      `<section><h3>Resume *</h3><div id="drop"><div class="dropzone" tabindex="0">Drop files here or <button type="button">Select files</button>${bare('id="resume"')}</div></div></section>`, '<h2>Questions</h2>', opens('xshift', 'Which shift? *', ['Day', 'Night']), '<h2>Voluntary disclosures</h2>', opens('veteran', 'Veteran status', VETERAN))
+      + posts('resume', find('drop'), { busy: "box.insertAdjacentHTML('beforeend', '<i class=\"loading\" style=\"display:inline-block;width:9px;height:9px\"></i>');", shows: "box.querySelector('i').outerHTML = '<div><b>' + file.name + '</b><span>Successfully uploaded</span></div>'; el.value = '';", wait: 900 }),
+    saved: { phone: '(202) 555-0143', location: 'Springfield, Illinois, United States', country: 'United States' }, asks: [/^Which shift\?$/], then: ['Day'], holds: { phoneCode: 'United States (+1)', xshift: 'Day', veteran: VETERAN[1] }, reports: [/Work experience/, /Education/] },
+  'two files in one part, and chips': {
+    markup: real(split, text('email', 'Email *', 'type="email"'), text('phone', 'Phone *', 'type="tel"'), both(), chips('xtools', 'Which tools do you use? *', TOOLS), `<p>${'About you '.repeat(3)}</p>`, text('site', 'LinkedIn')) + gets('resume', { shows: `el.value = ''; ${row1}`, wait: 700 }) + gets('letter', { shows: `el.value = ''; ${row1}` }),
+    means: { ...LETTERS, site: 'linkedinLink' }, saved: { linkedinLink: 'https://linkedin.example/in/sam' }, asks: [/^Which tools do you use\?$/], then: ['Git; Make'], holds: { xtools: 'Git, Make' }, reports: [/Resume" as "Resume_Sam/, /Cover letter" as "CL_Sam/] },
+  'a challenge while nobody is there, and a list that holds something': {
+    markup: form(basics, upload, `<div class="field"><label for="xdays">Which days suit you? *</label><select id="xdays" multiple>${['Monday', 'Tuesday', 'Friday'].map((one, i) => `<option ${i === 1 ? 'selected' : ''}>${one}</option>`).join('')}</select></div>`, surveyBrowser) + listed('resume').replaceAll("getElementById('resume-said')", 'body'),
+    form: { captcha: true }, mode: 'away', asks: [/^Which days suit you\?$/], then: ['Monday; Friday'], holds: { xdays: 'Monday, Friday' }, parks: /CAPTCHA/ },
+  'a school that must be added, before one more question': {
+    markup: real(basics, filed('resume', 'Resume *'), addTo('<h3>Education <span class="req">*</span></h3>'), addTo('<h3>Experience</h3>', 'Add experience'), zone, pick('xyears', 'Years of experience', YEARS)) + listed('resume'),
+    parks: /one entry under "Education".*yourself/, reports: [/Experience/] },
+  'a number under the flag of another country': {
+    markup: real(reachOut, flagged('phone', 'Phone *', 'United Kingdom: +44', DIALS), filed('resume', 'CV *'), `<div><p>Which team? *</p>${radios('xteam', ['Lab', 'Field'])}</div>`) + listed('resume'),
+    means: { resume: 'resume' }, saved: { phone: DUMMY, country: 'United States' }, asks: [/^Which team\?$/], then: ['Lab'], holds: { phone: DUMMY }, page: "document.getElementById('phone-dial').title", shows: 'United States (+1)' },
+  'the same that keeps its flag': {
+    markup: real(reachOut, flagged('phone', 'Phone *', 'United Kingdom: +44'), filed('resume', 'CV *')) + listed('resume'),
+    means: { resume: 'resume' }, saved: { phone: DUMMY, country: 'United States' }, parks: /country code beside "Phone".*yourself/ },
+  'a decoy with an ordinary label': {
+    markup: form(basics, away('position:absolute;left:-9999px', text('website', 'Website')), `<div id="resume-said"><label for="resume">Resume *</label><input type="file" id="resume" required></div>`, text('xpay', 'What drew you to us? *'), surveyBrowser) + listed('resume'),
+    means: { website: 'portfolioLink' }, saved: { portfolioLink: 'https://sam.example' }, asks: [/^What drew you to us\?$/], then: ['The work'], holds: { website: '', xpay: 'The work' } },
+  'a country code that several countries have': {
+    markup: real(split, text('email', 'Email *', 'type="email"'), search('phoneCode', 'Country Code', DIALS.slice(0, 2).concat(DIALS[3]), FULL), text('phone', 'Phone *', 'type="tel"'), attach('resume', 'Resume/CV', STAR), attach('xletter', 'Cover Letter'), search('xpermit', 'Do you hold a boat permit?', YES_NO, FULL), surveyLists)
+      + posts('resume', find('resume-box'), { shows: "box.innerHTML = '<p>' + file.name + '</p>';" }),
+    means: { phoneCode: 'phoneCountry' }, saved: { phone: '(202) 555-0143', phoneCountry: '+1', country: 'United States' }, asks: [/^Do you hold a boat permit\?$/], then: ['No'], holds: { phoneCode: 'United States (+1)', xpermit: 'No' } },
+  'a form that says how much of it is done': {
+    markup: `<div id="all"><div role="progressbar" aria-valuenow="60" aria-valuemax="100" style="height:4px;background:green">60% complete</div></div>` + real(basics, filed('resume', 'CV *'), text('xhope', 'What do you hope to learn? *')) + posts('resume', find('resume-said'), { busy: "box.textContent = 'Uploading…';", shows: "el.value = ''; box.textContent = file.name + ' \u2014 100%'; document.querySelector('#all div').textContent = '100% complete';" }),
+    means: { resume: 'resume' }, asks: [/^What do you hope to learn\?$/], then: ['A trade'], holds: { xhope: 'A trade' } },
+  // Our own.
+  'steps of which the second comes after the file': {
+    markup: stepped(basics, surveyBrowser, pick('xhow', 'How did you hear about us? *', ['A friend', 'Radio'])) + posts('resume', find('said'), { busy: bar('class="spinner"'), shows: READY, wait: 800 }),
+    steps: [goOn], saved: { heardAbout: 'Radio' }, holds: { gender: 'Male', xhow: 'Radio' } },
+  'an old form that loads again with each file': {
+    markup: form(`<h1>Application</h1>`, basics, alone(), pick('xhow', 'How did you hear about us? *', ['A friend', 'Radio'])) + script(KEEPS) + taken('resume', find('said'), "sessionStorage.setItem('file', file.name); location.reload();"),
+    saved: { heardAbout: 'Radio' }, holds: { xhow: 'Radio', email: 'person@example.test' }, again: true },
+  'a window that scrolls, over the page': {
+    markup: `<main><h1>Example Role</h1><p>Work with us.</p></main><div role="dialog" aria-modal="true" id="box" style="position:fixed;inset:20px;background:white;overflow-y:auto">${real(plainList('xzone', 'Which time zone? *', ['Pacific', 'Eastern']), basics, filed('resume', 'Resume *'), '<div style="height:900px"></div>', marked('xtools', 'Which tools? *', TOOLS, ['Docker']))}</div>` + script("document.getElementById('box').scrollTop = 500;") + listed('resume'),
+    asks: [/^Which time zone\?$/, /^Which tools\?$/], then: ['Eastern', 'Docker; Git'], holds: { xzone: 'Eastern', xtools: 'Docker, Git' } },
+  'a letter that is refused, beside a file that is taken': {
+    markup: real(basics, filed('resume', 'Resume *'), filed('letter', 'Cover letter')) + listed('resume') + posts('letter', find('letter-said'), { to: 'refused', busy: '', shows: "el.value = ''; box.innerHTML = '<p role=\"alert\">This document exceeds what we take.</p>';" }),
+    means: LETTERS, ends: /exceeds what we take\. \(Cover letter\).*yourself/ },
+  'a part that is folded up and must be answered': {
+    markup: real(basics, filed('resume', 'Resume *'), `<div class="panel" aria-hidden="true" style="height:0;overflow:hidden">${text('xwhy', 'Why us? *')}</div>`) + listed('resume'),
+    opens: { xwhy: true }, parks: /Why us.*yourself/ },
 };

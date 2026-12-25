@@ -29,6 +29,9 @@
 // `drawn` marks a choice that is no control of the browser: a `list`, `buttons` or a
 // `box`. One that opens has its `options` once these were seen, or else is `closed`, or
 // a `search` that offers some only for what is typed (`offers`).
+// An upload comes with the text `beside` it and `nearby`, in a part it shares with other
+// uploads, and is `working` while a bar or spinner there is not done. What the text means
+// is for whoever reads the page. `look` marks a field that nobody can see.
 (() => {
   let tripped = 0;
   let guarding = false;
@@ -47,15 +50,12 @@
   const enter = (event) => {
     if (event.key === 'Enter' && event.composedPath()[0]?.tagName !== 'TEXTAREA') event.preventDefault();
   };
-  // Files chosen here: the page may take them out of their control at once.
-  const chosenFiles = new Map(); // the control → { files, names, at, before }
+  // Files chosen here: the page may take them out of their control, or the control away.
+  const chosenFiles = new Map(); // the control → { at, was }: when, and what turned beside it before
   const uploadsRead = new WeakMap(); // an upload → what the last reading that had it said, and what is around it
-  const linesNow = () => new Set(look().scopes.flatMap((scope) => (scope.body ?? scope.host)?.innerText.split('\n') ?? []).map((one) => one.replace(/\s+/g, ' ').trim()).filter(Boolean));
   const takes = (event) => {
     const el = event.composedPath()[0];
-    if (el?.type !== 'file' || !el.files?.length || (chosenFiles.get(el)?.names.join() === [...el.files].map((one) => one.name).join() && Date.now() - chosenFiles.get(el).at < 500)) return;
-    const files = [...el.files];
-    chosenFiles.set(el, { files: Promise.all(files.map(async (one) => ({ name: one.name, digest: await digest(one) }))), names: files.map((one) => one.name), at: Date.now(), before: linesNow() });
+    if (el?.type === 'file' && el.files?.length) chosenFiles.set(el, { at: Date.now(), was: turning(el) });
   };
   // What was last typed in a control, before the page made something else of it, and all
   // that it held before words were typed there.
@@ -238,19 +238,39 @@
   // "All that apply" sends nothing.
   const toServe = (said) => SERVES.test(plain(said).replace(/\b(that|which|as|may|to you) apply\b/g, ' '));
   const serves = (el) => el.localName !== 'input' && !el.querySelector('input') && toServe(text(el) || given(el));
-  // Whether a person can see a control, which one of no size, clipped away or clear
-  // is not.
+  // Whether a person can see an element, if need be after scrolling. One of no size, clear,
+  // cut off by a part around it or off the page is not to be seen.
   const inSight = (el) => {
-    const box = el.getBoundingClientRect();
-    const { clip, clipPath } = getComputedStyle(el);
-    return visible(el) && !/^rect\((0(px)?[, ]*){4}\)$/.test(clip) && !/^inset\((50|100)%/.test(clipPath) && box.width > 1 && box.height > 1 && box.right + scrollX > 0 && box.bottom + scrollY > 0
-      && el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
-  };
-  // The same for what stands in a part that may be folded up.
-  const inView = (el) => {
-    if (!inSight(el)) return false;
-    for (let at = el.parentElement; at && at.localName !== 'body'; at = at.parentElement) if ((at.clientHeight <= 1 || at.clientWidth <= 1) && getComputedStyle(at).overflow !== 'visible' && getComputedStyle(at).display !== 'inline') return false;
-    return true;
+    if (!visible(el) || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    const view = el.ownerDocument.defaultView;
+    let { left, top, right, bottom } = el.getBoundingClientRect();
+    if (right - left <= 1 || bottom - top <= 1) return false;
+    let opacity = 1;
+    let { position } = getComputedStyle(el);
+    for (let at = el; at && at !== el.ownerDocument.documentElement; at = at.parentElement ?? at.getRootNode().host) {
+      const css = getComputedStyle(at);
+      opacity *= Number(css.opacity);
+      if (/^rect\((0(px)?[, ]*){4}\)$/.test(css.clip) || /^inset\((50|100)%/.test(css.clipPath) || opacity < 0.05) return false;
+      if (at === el || at.localName === 'body' || css.display === 'inline' || css.display === 'contents') continue;
+      // A part cuts off what it holds, but not what is placed by a part further out.
+      const holds = css.position !== 'static' || css.transform !== 'none';
+      if ((position === 'absolute' && !holds) || (position === 'fixed' && css.transform === 'none')) continue;
+      if (holds) position = css.position;
+      const box = at.getBoundingClientRect();
+      for (const [flow, across] of [[css.overflowX, true], [css.overflowY, false]]) {
+        if (flow === 'visible') continue;
+        const [from, to, start, end] = across ? [left, right, box.left, box.right] : [top, bottom, box.top, box.bottom];
+        const scrolls = /auto|scroll/.test(flow);
+        if (end - start <= 1 || (!scrolls && Math.min(to, end) - Math.max(from, start) <= 1)) return false;
+        if (scrolls && to - start + (across ? at.scrollLeft : at.scrollTop) <= 1) return false;
+        // What can be scrolled there is to be seen where that part is.
+        if (across) [left, right] = [Math.max(left, box.left), Math.max(Math.min(right, box.right), Math.max(left, box.left) + 2)];
+        else [top, bottom] = [Math.max(top, box.top), Math.max(Math.min(bottom, box.bottom), Math.max(top, box.top) + 2)];
+        if (scrolls && across && left > box.right) [left, right] = [box.left, box.right];
+        if (scrolls && !across && top > box.bottom) [top, bottom] = [box.top, box.bottom];
+      }
+    }
+    return right + view.scrollX > 0 && bottom + view.scrollY > 0;
   };
   // A hidden control without words of its own, or that says that it is not for people.
   const spare = (el) => {
@@ -309,7 +329,7 @@
   };
   const optionName = (el) => labelsOf(el) || given(el) || text(el);
   // The box or mark behind buttons that a page draws for it, also one with a label.
-  const behind = (one) => spare(one) || (/^(checkbox|radio)$/.test(one.type) && !inView(one));
+  const behind = (one) => spare(one) || (/^(checkbox|radio)$/.test(one.type) && !inSight(one));
   const ACTION = /\b(add|remove|upload|attach|browse|dropbox|drive|paste|manually|next|back|cancel|save|submit|send|apply|edit|delete|close|clear|sign|log|start|continue|view|open|download|copy|share|more|menu|show|hide|accept|reject|with|linkedin|indeed|google|search|ok)\b/i;
   // Words for what a button does beside the questions, and the few that make it one when
   // the question above has to be answered.
@@ -405,9 +425,12 @@
       const wider = el.parentElement;
       if (!pointed || (el.localName !== 'input' && !plainLists.has(el) && wider?.matches('div, span, button') && looksLikeList(wider) && getComputedStyle(wider).cursor === 'pointer')) continue;
       plainLists.add(el);
+      // One for sending or signing in is never pressed, and left out unless it must be answered.
+      const barred = serves(el) ? 'must' : '';
+      if (barred && asksAbove(el) !== 'must') continue;
       const root = el.localName === 'input' ? el : rootOf(el, controls);
       roots.set(root, el);
-      add(one, el, { kind: 'list', type: 'select', plain: true, root, spares: el.localName === 'input' ? [] : sparesOf(root, [el], controls) });
+      add(one, el, { kind: 'list', type: 'select', plain: true, root, barred, spares: el.localName === 'input' ? [] : sparesOf(root, [el], controls) });
     }
     for (const { box, own, spares, barred, ...one } of pairs(seen, controls, taken)) {
       const first = own.find((el) => !el.disabled) ?? own[0];
@@ -456,6 +479,17 @@
   // The choices of a list that takes several, in the order it offers them.
   const severalIn = (el, info = drawn.get(el)) => Boolean(el.multiple || info?.twin?.multiple || known.get(el)?.several || (info && info.root.querySelector('[class*="multi-value" i], [class*="multivalue" i], [class*="is-multi" i], [class*="--multi" i]')));
   const inOrderOf = (el, names) => { const all = known.get(el)?.options ?? []; return [...names].sort((a, b) => all.indexOf(a) - all.indexOf(b)); };
+  // The same as they are, for one that takes several.
+  const allChosen = (el, info = drawn.get(el)) => {
+    if (el.multiple) return [...el.selectedOptions].map((one) => one.label);
+    const last = picked.get(el);
+    const own = chipsIn(info).map(chipName);
+    if (own.length) return inOrderOf(el, own);
+    const shows = shownIn(el, info);
+    if (last?.all && shows && last.shows === shows) return last.all;
+    const { on } = known.get(el) ?? {};
+    return on?.all.length && on.shows === shows ? on.all : shows ? [shows] : [];
+  };
   const chosenIn = (el, info = drawn.get(el)) => {
     const last = picked.get(el);
     if (info.kind === 'list') {
@@ -493,16 +527,16 @@
     }
     el.click();
   };
-  const rowsIn = (box) => [...box.querySelectorAll('[role="option"]')].filter((one) => inView(one) && text(one));
+  const rowsIn = (box) => [...box.querySelectorAll('[role="option"]')].filter((one) => inSight(one) && text(one));
   const optionsIn = (box) => rowsIn(box).filter((one) => !one.disabled && !one.closest('[aria-disabled="true"]'));
   // What opened near a plain list: rows of one kind with short words, in one part.
   const inPage = () => look().scopes.flatMap((scope) => [...scope.querySelectorAll('*')]);
-  const linesIn = (panel) => [...panel.children].filter((one) => inView(one) && text(one) && text(one).length <= 120 && !one.matches(`${CONTROLS}, script, style`) && !one.querySelector(CONTROLS) && !leads(one) && !one.querySelector('a[href]:not([href^="#"])'));
+  const linesIn = (panel) => [...panel.children].filter((one) => inSight(one) && text(one) && text(one).length <= 120 && !one.matches(`${CONTROLS}, script, style`) && !one.querySelector(CONTROLS) && !leads(one) && !one.querySelector('a[href]:not([href^="#"])'));
   const opened = (el, before, least) => {
     const own = drawn.get(el).root.getBoundingClientRect();
-    const fresh = inPage().filter((one) => !before.has(one) && inView(one));
+    const fresh = inPage().filter((one) => !before.has(one) && inSight(one));
     const near = (panel) => { const box = panel.getBoundingClientRect(); return box.left < own.right && box.right > own.left && box.top < own.bottom + 80 && box.bottom > own.top - 80; };
-    const panels = [...new Set(fresh.map((one) => one.parentElement).filter(Boolean))].filter((one) => !one.closest('dialog, [role="dialog"], table') && !el.contains(one) && near(one));
+    const panels = [...new Set(fresh.map((one) => one.parentElement).filter(Boolean))].filter((one) => { const pops = one.closest('dialog, [role="dialog"], table'); return (!pops || pops.contains(el)) && !el.contains(one) && near(one); });
     const rows = panels.map((panel) => linesIn(panel).filter((one) => fresh.includes(one))).filter((all) => all.length >= least && all.every((one) => one.localName === all[0].localName) && !all.some((one) => /^(ok|okay|cancel|close|done|accept|submit|send|save|continue)$/i.test(text(one))));
     return rows.sort((a, b) => b.length - a.length || (a[0].contains(b[0]) ? 1 : b[0].contains(a[0]) ? -1 : 0))[0] ?? [];
   };
@@ -519,7 +553,7 @@
   const optionsOf = (el) => {
     if (!drawn.get(el)?.plain) return boxesOf(el).flatMap(optionsIn);
     const { panel } = known.get(el) ?? {};
-    return panel?.isConnected && inView(panel) ? linesIn(panel) : [];
+    return panel?.isConnected && inSight(panel) ? linesIn(panel) : [];
   };
   // Open is what shows its options, whatever the code says.
   const isOpen = (el) => (drawn.get(el)?.plain ? optionsOf(el).length > 0 : boxesOf(el).some((box) => rowsIn(box).length > 0));
@@ -529,7 +563,7 @@
     const now = optionsOf(el);
     if (now.length) return now;
     if (drawn.get(el)?.plain) {
-      const was = new Set(inPage().filter(inView));
+      const was = new Set(inPage().filter(inSight));
       press(el);
       const rows = await comes(() => { const all = opened(el, was, 2); return all.length ? all : null; }, 500) ?? [];
       if (rows.length) note(el, { panel: rows[0].parentElement, opened: true });
@@ -584,7 +618,9 @@
       if (stuck()) return;
       if (!el.isConnected) continue;
       const all = await open(el);
-      if (all.length) note(el, { options: all.map(optionName), several: all[0].closest('[role="listbox"]')?.getAttribute('aria-multiselectable') === 'true' });
+      // Some leave out of the list what is chosen already.
+      const left = all.length ? chipsIn(drawn.get(el)).map(chipName).filter((one) => one && !all.some((other) => optionName(other) === one)) : [];
+      if (all.length) note(el, { options: [...left, ...all.map(optionName)], several: all[0].closest('[role="listbox"]')?.getAttribute('aria-multiselectable') === 'true', on: { all: all.filter(isOn).map(optionName), shows: shownIn(el, drawn.get(el)) } });
       else note(el, { tried: true, search: canType(el) });
       await shut(el);
     }
@@ -598,7 +634,7 @@
   };
   // The offers for what is typed, once they are there.
   const offered = async (el, info, words, before, value) => {
-    const was = info.plain && new Set(inPage().filter(inView));
+    const was = info.plain && new Set(inPage().filter(inSight));
     const now = () => (info.plain ? opened(el, was, 1) : optionsOf(el));
     type(el, words);
     // What was there may be from before it was typed.
@@ -616,13 +652,17 @@
       return;
     }
     const names = () => chipsIn(info).map(chipName);
-    for (const chip of chipsIn(info).filter((one) => !wanted.some((name) => same(name, chipName(one))))) press(chip.querySelector(REMOVES) ?? chip.lastElementChild ?? chip);
-    const done = [];
+    // The page may draw them all again after each.
+    const extra = () => chipsIn(info).find((one) => !wanted.some((name) => same(name, chipName(one))));
+    for (let i = chipsIn(info).length, chip = extra(); chip && i > 0; i -= 1, chip = extra()) {
+      const was = names().length;
+      press(chip.querySelector(REMOVES) ?? chip.lastElementChild ?? chip);
+      await comes(() => names().length < was, 400);
+    }
     for (const value of wanted.filter((name) => !names().some((one) => same(one, name)))) {
       const option = fitting(await open(el), value);
       if (!option) break;
-      if (option.getAttribute('aria-selected') !== 'true') press(option);
-      done.push(value);
+      if (!isOn(option)) press(option);
       await pause(50);
     }
     // Without a mark for each, the list itself has to say which are chosen, and what is
@@ -630,7 +670,7 @@
     picked.delete(el);
     if (!chipsIn(info).length) for (const one of (await open(el)).filter((other) => isOn(other) && !wanted.some((name) => same(name, optionName(other))))) { press(one); await pause(50); }
     const says = async () => (await open(el)).filter((one) => isOn(one)).map(optionName).sort().join('\n') === [...wanted].sort().join('\n');
-    if (!chipsIn(info).length && await says()) picked.set(el, { option: inOrderOf(el, wanted).join(', '), shows: shownIn(el, info) });
+    if (!chipsIn(info).length && await says()) picked.set(el, { option: inOrderOf(el, wanted).join(', '), all: inOrderOf(el, wanted), shows: shownIn(el, info) });
     await shut(el);
   };
   const chooseInList = async (el, info, value) => {
@@ -679,6 +719,20 @@
       await shut(el);
     }
   };
+  // The code beside a phone number, such as "+1 United States".
+  const dialShown = (dial) => `${text(dial)} ${given(dial)} ${dial.title} ${/iti__([a-z]{2})\b/.exec(dial.innerHTML)?.[1]?.toUpperCase() ?? ''}`.replace(/\s+/g, ' ').trim();
+  const chooseDial = async (dial, value) => {
+    const [, code, country] = /^\+?(\d*)\s*(.*)$/.exec(value);
+    const names = (one) => country && ` ${plain(optionName(one))} `.includes(` ${plain(country)} `);
+    const coded = (one) => new RegExp(`\\+\\s?${code}(?!\\d)`).test(optionName(one));
+    const all = await open(dial);
+    const fits = all.filter(all.some((one) => /\+\s?\d/.test(optionName(one))) ? coded : names);
+    const option = fits.length === 1 ? fits[0] : fits.filter(names).length === 1 ? fits.find(names) : null;
+    if (option) { press(option); await pause(80); }
+    await shut(dial);
+    ready();
+    return dialShown(dial);
+  };
   // Presses a button and waits until it looks as it will.
   const pressed = async (el) => {
     press(el);
@@ -691,10 +745,11 @@
   const choose = async (key, value) => {
     ready();
     const [el] = found.get(key) ?? [];
+    if (dials.has(el)) return stuck() ? null : chooseDial(dials.get(el), value);
     const info = drawn.get(el);
     if (el?.multiple && el.isConnected && !stuck()) {
       await chooseSeveral(el, null, [value].flat());
-      return [...el.selectedOptions].map((one) => one.label).join(', ');
+      return allChosen(el);
     }
     if (!info || !el.isConnected || stuck()) return null;
     if (info.barred && !info.twin) return chosenIn(el, info);
@@ -732,7 +787,7 @@
     }
     await pause(30);
     ready();
-    return drawn.has(el) ? chosenIn(el) : null;
+    return !drawn.has(el) ? null : Array.isArray(value) ? allChosen(el) : chosenIn(el);
   };
 
   // A frame: the document in it, or `part`, what is known of one that cannot be
@@ -1384,11 +1439,12 @@
   const ATTACHES = /\b(attach(ed)?|upload(ed)?|choose|browse|select|add|pick|drag|drop|replace|change|new|an?|the|your|or|and|to|here|files?|documents?|from|computer|device|click|dropbox|google drive|onedrive|enter manually|paste|accepted|supported|types?|formats?|max(imum)?|size|\d+ ?[mk]b|pdf|docx?|txt|rtf|odt|pages|it|this|no|chosen|selected|yet)\b/gi;
   const says = (said) => /\p{L}{2}/u.test(said.replace(ATTACHES, ' '));
   const AUTOFILL = /\bauto ?(fill|complete)|pre ?fill|\bfill (in|out)\b|\bimport\b|save (you )?time|apply faster/;
-  // The part of the page around an upload with no other control that shows.
+  // The part of the page around an upload with no other control that shows. Another
+  // upload counts also when it is hidden, unless `shared`.
   const counts = (one) => visible(one) || drawn.has(one);
-  const spotOf = (el, from = el) => {
+  const spotOf = (el, from = el, shared = false) => {
     let box = from;
-    while (box.parentElement && !box.parentElement.matches('form, body') && !controlsIn(box.parentElement).some((one) => one !== el && counts(one))) box = box.parentElement;
+    while (box.parentElement && !box.parentElement.matches('form, body') && !controlsIn(box.parentElement).some((one) => one !== el && (one.type === 'file' ? !shared : counts(one)))) box = box.parentElement;
     return box;
   };
   // An upload named only by its button has its name above: a title, or else the words
@@ -1396,7 +1452,7 @@
   const uploadLabel = (el, parts) => {
     const own = labelsOf(el) || given(el) || hostLabel(el.getRootNode().host);
     if (says(own)) return { said: own, nodes: [] };
-    const spot = spotOf(el);
+    const spot = spotOf(el, el, spotOf(el) === el);
     const group = groupsOf(el)[0];
     if (group && spot.contains(group) && says(nameOf(group))) return { said: nameOf(group), nodes: [] };
     const at = parts.findIndex(({ node }) => node === el);
@@ -1412,68 +1468,50 @@
   };
   // Whether a person can reach an upload: by itself, or by the button, label or area
   // for it when the control itself is hidden.
-  const reachable = (el) => visible(el) || [...el.labels ?? []].some((one) => visible(one) && text(one))
-    || [...spotOf(el).querySelectorAll('button, a, [role="button"], [tabindex], [class*="drop" i], [class*="upload" i]')].some((one) => visible(one) && /attach|upload|browse|choose|select|drag|drop|resume|\bcv\b|file/.test(plain(text(one) || given(one))));
-  const BUSY = /\b(uploading|processing|scanning|analy[sz]ing|parsing|loading|sending|please wait)\b|\b\d{1,3} ?%/i;
-  const FAILED = /\b(fail(ed|ure)?|could ?n[o'\u2019]t|could not|can(not|['\u2019]t| not)|unable|error|(went )?wrong|retry|invalid|unsupported|not (supported|accepted|allowed|valid)|too (large|big)|try again|reject(ed)?|corrupt(ed)?|fehler|fehlgeschlagen|\u00e9chec|erreur)(?!\w)/i;
-  const PARSING = /auto-?\s?(read|fill|complete)|\bpars(e|ing)\b|\bextract|\bread (your |the )?(resume|r\u00e9sum\u00e9|cv)|pre-?fill/i;
-  const newLines = ({ before }) => [...linesNow()].filter((one) => !before.has(one));
-  // Sites cut long names in the middle.
-  const showsName = (lines, name) => lines.some((line) => {
-    const [said, one] = [line.toLowerCase(), name.toLowerCase()];
-    if (said.includes(one)) return true;
-    const cut = /^(.*?)\s?(?:\u2026|\.\.\.)\s?(\S*)/.exec(said);
-    // "Reading resume..." is no name: a cut one still ends in its kind.
-    if (!cut || cut[2].length < 2 || !one.endsWith(cut[2])) return false;
-    for (let n = one.length; n >= 6; n -= 1) if (cut[1].endsWith(one.slice(0, n))) return true;
-    return false;
-  });
-  // The part of the page around an upload, also once the page took the control away.
-  const besideFile = (el) => {
+  const reachable = (el) => inSight(el) || [...el.labels ?? []].some((one) => visible(one) && text(one))
+    || [...spotOf(el, el, true).querySelectorAll('button, a, [role="button"], [tabindex], [class*="drop" i], [class*="upload" i]')].some((one) => visible(one) && /attach|upload|browse|choose|select|drag|drop|resume|\bcv\b|file/.test(plain(text(one) || given(one))));
+  // The part around an upload, also once the page took the control away.
+  const besideFile = (el, shared) => {
     const left = el.isConnected ? el : uploadsRead.get(el)?.path.find((one) => one !== el && one.isConnected);
-    return left && (left.matches('form, body') ? left : spotOf(el, left));
+    return left && (left.matches('form, body') ? left : spotOf(el, left, shared));
   };
-  // The one new line beside an upload that is a file name of the same kind: some sites
-  // give a file a name of their own.
-  const renamed = (el, last) => {
-    const kind = /\.\w{2,5}$/.exec(last.names[0])?.[0].toLowerCase();
-    const near = besideFile(el) ? text(besideFile(el)) : '';
-    if (!kind || last.names.length > 1) return '';
-    const others = [...chosenFiles.values()].filter((one) => one !== last).flatMap(({ names }) => names);
-    const named = newLines(last).filter((line) => {
-      const at = line.toLowerCase().indexOf(kind);
-      return near.includes(line) && /[\p{L}\d_)\]-]$/u.test(line.slice(0, Math.max(at, 0))) && !/^\w/.test(line.slice(at + kind.length)) && !others.some((name) => line.includes(name));
-    });
-    return named.length === 1 && !FAILED.test(named[0]) ? named[0].slice(0, 120) : '';
+  const splitLines = (said) => said.split('\n').map((one) => one.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  // What the page says beside an upload: `beside` in its own part, with the name the
+  // browser shows in the control, and `nearby` in one it shares with other uploads. What
+  // it means is for whoever looks at the page.
+  const linesBeside = (el, uploads) => {
+    const wide = besideFile(el, true);
+    // A part that has taken in that of another upload is shared.
+    const own = uploads.some((one) => one !== el && besideFile(one) && besideFile(el)?.contains(besideFile(one))) ? null : besideFile(el);
+    const lines = (one) => (one?.isConnected ? splitLines(one.innerText ?? '') : []);
+    const nearby = own === wide ? [] : lines(wide);
+    for (const said of [own, ...uploads.filter((one) => one !== el && wide?.contains(one)).map((one) => besideFile(one)).filter((one) => one !== wide)].flatMap(lines)) if (nearby.includes(said)) nearby.splice(nearby.indexOf(said), 1);
+    return { beside: [...lines(own), ...(el.isConnected && inSight(el) ? [...el.files].map((one) => one.name) : [])].slice(0, 60), ...(nearby.length && { nearby: nearby.slice(0, 60) }) };
   };
+  // What shows that a file is still on its way: a bar below its end, or a spinner.
   const WORKING = 'progress, [role="progressbar"], [aria-busy="true"], [class*="spinner" i], [class*="loading" i]';
-  const done = (one) => Number(one.getAttribute('aria-valuenow') ?? one.value) >= Number(one.getAttribute('aria-valuemax') ?? one.max ?? 100);
-  const busy = (el, last) => newLines(last).some((line) => BUSY.test(line)) || [...besideFile(el)?.querySelectorAll(WORKING) ?? []].some((one) => visible(one) && !done(one));
-  const failed = (el, last) => {
-    const near = besideFile(el) ? text(besideFile(el)) : '';
-    return newLines(last).find((line) => FAILED.test(line) && !PARSING.test(line) && (last.names.some((name) => line.toLowerCase().includes(name.toLowerCase())) || /\b(files?|upload\w*|attach\w*|documents?|resume|r\u00e9sum\u00e9|cv)\b/i.test(line) || near.includes(line)));
+  const full = (one) => Number(one.getAttribute('aria-valuenow') ?? one.getAttribute('value') ?? NaN) >= Number(one.getAttribute('aria-valuemax') ?? (one.localName === 'progress' ? one.max : 100));
+  const turning = (el) => new Map([...besideFile(el, true)?.querySelectorAll(WORKING) ?? []].filter((one) => inSight(one) && !full(one)).map((one) => [one, one.cloneNode().outerHTML]));
+  // Not so what turned there already before the file.
+  const working = (el, uploads = []) => [...turning(el)].some(([one, looks]) => chosenFiles.get(el)?.was.get(one) !== looks && !uploads.some((other) => other !== el && besideFile(other)?.contains(one)));
+  // What the page marks as wrong with an upload.
+  const refuses = (el) => {
+    if (el.isConnected) return complaint([el]);
+    const said = [...besideFile(el)?.querySelectorAll('[role="alert"], [class*="error" i], [aria-invalid="true"]') ?? []].find((one) => visible(one) && text(one));
+    return said ? text(said).slice(0, 300) : '';
   };
-  // Waits for the page to be done with a file that was just chosen. One it neither shows
-  // nor calls wrong may still be on its way, with nothing that says so.
+  // Gives the page a moment with a file that was just chosen.
   const settled = async () => {
-    const last = Math.max(0, ...[...chosenFiles.values()].map((one) => one.at));
-    if (!last || Date.now() - last > 60000) return;
-    const waits = (el, one) => { const near = text(besideFile(el) ?? el); return newLines(one).some((line) => /(\u2026|\.\.\.)$/.test(line) && near.includes(line) && !showsName([line], one.names[0])); };
-    const open = ([el, one]) => busy(el, one) || waits(el, one) || (Date.now() - one.at < 3000 && !(visible(el) && el.files.length) && !failed(el, one) && !one.names.every((name) => showsName(newLines(one), name)) && !renamed(el, one));
-    for (const end = Date.now() + 20000; Date.now() < end && (Date.now() - last < 300 || [...chosenFiles].some(open));) await pause(100);
+    const last = Math.max(0, ...[...chosenFiles.values()].map(({ at }) => at));
+    for (const end = last + 5000; Date.now() < end && (Date.now() - last < 300 || [...chosenFiles.keys()].some((el) => working(el)));) await pause(100);
   };
-  // What became of the files chosen in a control: whether the page still has them, and
-  // what it says went wrong.
-  const fateOf = async (el) => {
-    const last = chosenFiles.get(el);
-    const now = el.isConnected ? await Promise.all([...el.files].map(async (one) => ({ name: one.name, digest: await digest(one) }))) : [];
-    if (!last) return { files: now };
-    const lines = newLines(last);
-    const named = last.names.every((name) => showsName(lines, name));
-    const other = named ? '' : renamed(el, last);
-    const wrong = failed(el, last) ?? (busy(el, last) && (!named || lines.some((line) => BUSY.test(line))) ? 'The upload does not finish' : '');
-    const kept = now.length > 0 || named || other !== '';
-    return { files: now.length ? now : kept ? await last.files : [], ...(!kept && { gone: true }), ...(other && { shownAs: other }), ...(wrong && { invalid: wrong.slice(0, 300) }) };
+  const fateOf = async (el, uploads) => {
+    const files = el.isConnected ? await Promise.all([...el.files].map(async (one) => ({ name: one.name, digest: await digest(one) }))) : [];
+    const wrong = refuses(el);
+    return {
+      files, ...linesBeside(el, uploads), ...(working(el, uploads) && { working: true }),
+      ...(wrong && { [chosenFiles.has(el) || files.length ? 'invalid' : 'complaint']: wrong }),
+    };
   };
   // What a field is called, less its mark, and the texts that was found in.
   // `unlabelled` when the page shows no words for it.
@@ -1512,6 +1550,17 @@
   // may follow it. Not so away from the form, and where it shows a value, such as
   // "Email address" with the address of the account.
   const SHOWN = /^(your |the )?((full |first |last |legal |user )?name|e ?mail( address)?|(phone|mobile|telephone)( number)?|address|account|signed in as)$/;
+  // A title over an "Add" button with no field yet ends with that button, or with the
+  // part that holds both.
+  const fieldless = (one) => remember('fieldless', one, () => {
+    if (!TOPIC.test(plain(text(one)))) return null;
+    const after = [...one.getRootNode().querySelectorAll(`${CONTROLS}, button, [role="button"], ${HEADING}`)].filter((other) => other !== one && other.type !== 'hidden' && !one.contains(other) && visible(other)
+      && one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING)[0];
+    if (!after?.matches('button, [role="button"], input[type="button"]') || !addsRow(after)) return null;
+    let both = one;
+    while (!both.contains(after)) both = both.parentElement;
+    return { button: after, part: both.matches('form, body') ? null : both };
+  });
   const boxOf = (heading, said, area) => pathOf(heading).slice(1).find((one) => one.matches(REGION)
     || (one.matches(BOX) && (holdsControl(one) || (text(one) !== said && (!area.contains(one) || SHOWN.test(plain(said))))))) ?? null;
   const shownHeadings = (scope) => [...scope.querySelectorAll(HEADING)].filter((one) => visible(one) && text(one));
@@ -1525,7 +1574,8 @@
       ...boldTitles(scope).map(({ el: one, said, until }) => ({ one, said, until, level: 7 + 1 / (1 + parseFloat(getComputedStyle(one).fontSize)), near: true })),
     ].sort((a, b) => (a.one.compareDocumentPosition(b.one) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)));
     return [...(outside ? headingsOf(outside) : []), ...all.filter(({ one, near, until }) => one.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING && (!near || area.contains(one))
-      && !(until && until.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING))
+      && !(until && until.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)
+      && !(fieldless(one) && el !== fieldless(one).button && !fieldless(one).part?.contains(el)))
       .map((heading) => ({ ...heading, box: boxOf(heading.one, heading.said, area) }))];
   };
   // The title of the page: its first heading of level 1, unless fields of the form
@@ -1623,12 +1673,11 @@
     if (NOT_FOR_PEOPLE.test(said) || /honey-?_?pot/i.test(`${el.name} ${el.id} ${el.getAttribute('class') ?? ''}`)) return true;
     return unlabelled === true && /(^|[_-])hp([_-]|$)/i.test(`${el.name} ${el.id}`.trim());
   };
-  const outOfSight = (el, unlabelled) => {
-    const closed = pathOf(el).slice(1).filter((one) => one.matches('[aria-hidden="true"]') || (one.matches('div, span, p, fieldset, section, li') && getComputedStyle(one).overflow !== 'visible' && (one.clientWidth <= 1 || one.clientHeight <= 1)));
-    if (inSight(el) && !closed.length) return false;
-    // One with words may be on a step that comes later.
-    return unlabelled === true || (visible(el) && !required(el) && (el.tabIndex < 0 || el.closest('[aria-hidden="true"]') !== null) && controlsIn(closed.at(-1) ?? el.parentElement).length <= 2);
-  };
+  // A control that nobody can see still counts when it stands behind something a person
+  // presses for it: its label, what is drawn for it, or a part of its own.
+  const stands = (el) => drawn.has(el) || [...el.labels ?? []].some((one) => inSight(one) && text(one))
+    || ((isTick(el) || el.localName === 'select') && [el.parentElement, el.parentElement?.parentElement].some((one) => one && !one.matches('form, body') && inSight(one) && one.clientHeight >= 8 && controlsIn(one).every((other) => other === el)));
+  const outOfSight = (el, unlabelled) => (visible(el) ? !inSight(el) && !stands(el) : unlabelled === true && !isTick(el) && el.localName !== 'select');
   // A résumé button whose control only exists once it is pressed, which is for the
   // person, and the sections whose rows an "Add" button makes.
   const uploadButtons = (seen, fields) => {
@@ -1637,17 +1686,27 @@
       .filter(({ el }) => { const said = plain(text(el) || given(el)); return RESUME.test(said) && /attach|upload|browse|choose|select|add/.test(said); }).slice(0, 1);
   };
   const TOPIC = /experience|employment|work history|education|school|degree|certificat|licen[cs]e|qualification|language|reference|skill|project|position|\bjobs?\b/;
-  const sectionsToAdd = (seen, fields) => seen.buttons.filter(({ el, shown }) => shown && visible(el) && formAround(el)).flatMap(({ el }) => {
+  const ADDS = /^(add|new)\b/;
+  const addsRow = (el) => {
     const said = text(el) || el.value || given(el);
-    if (!/^(add|new)\b/.test(plain(said)) && said.trim() !== '+') return [];
-    if (/file|attach|document|resume|\bcv\b|letter|upload/.test(plain(said))) return [];
-    const section = placeOf(el).section.split(' \u00b7 ').at(-1);
+    return (ADDS.test(plain(said)) || said.trim() === '+') && !/file|attach|document|resume|\bcv\b|letter|upload/.test(plain(said));
+  };
+  const sectionsToAdd = (seen, fields) => seen.buttons.filter(({ el, shown }) => shown && visible(el) && formAround(el) && addsRow(el)).flatMap(({ el }) => {
+    const said = text(el) || el.value || given(el);
+    const path = pathOf(el);
+    const about = (one) => one && TOPIC.test(plain(text(one)));
+    // The heading it stands under, and the words beside it.
+    const heading = headingsOf(el).filter(({ box }) => !box || path.includes(box)).at(-1)?.one;
     const block = blockOf(el.firstChild ?? el);
-    const beside = [...block.querySelectorAll('*')].filter((one) => !one.contains(el) && !el.contains(one) && visible(one) && !one.children.length).map(text).find((one) => TOPIC.test(plain(one)));
+    const beside = [...block.querySelectorAll('*')].find((one) => !one.contains(el) && !el.contains(one) && visible(one) && about(one) && text(one).length <= 120 && !holdsControl(one));
     const words = said.replace(/^\W*(add|new)\b\s*(an?|another|new|more)?\s*/i, '');
-    const title = [beside, words, section].find((one) => one && TOPIC.test(plain(one)));
-    if (!title || fields.some((f) => f.visible && f.type !== 'file' && section && f.section?.endsWith(section) && TOPIC.test(plain(section)))) return [];
-    return [{ label: unmarked(title).slice(0, 120), required: markIn(title) === 'must' }];
+    const parts = [beside, about(heading) && heading].filter(Boolean);
+    const title = parts.length ? text(parts[0]) : TOPIC.test(plain(words)) ? words : '';
+    if (!title) return [];
+    // Not once a row is there.
+    const under = (one) => { const at = pathOf(one); return headingsOf(one).some(({ one: other, box }) => other === heading && (!box || at.includes(box))); };
+    if (heading && fields.some((f) => f.visible && f.type !== 'file' && under(found.get(f.key)[0]))) return [];
+    return [{ label: unmarked(title).slice(0, 120), required: parts.some((one) => markOfLabel(one) === 'must') || markIn(words) === 'must' }];
   }).filter((one, i, all) => all.findIndex((other) => other.label === one.label) === i);
 
   const inspect = async () => {
@@ -1672,6 +1731,7 @@
     // Boxes of one run have one `group`.
     const around = new Map(scopes.map((scope) => [scope, partsOf(scope)]));
     const runs = [];
+    const uploads = [...new Set([...controls.map(({ el }) => el).filter((el) => el.type === 'file'), ...chosenFiles.keys()])];
     let index = 0;
     // How the page marks each: `must`, `may` or not at all, and what the code says.
     const marks = new Map();
@@ -1694,7 +1754,7 @@
       // Nobody is asked to look at what only the page or a robot fills in.
       const forText = !info && !['radio', 'checkbox', 'file'].includes(type);
       if (forText && forRobots(el, `${field.label} ${text([...el.labels ?? []][0])}`, unlabelled)) Object.assign(field, { visible: false, waits: 'trap' });
-      else if (forText && outOfSight(el, unlabelled)) Object.assign(field, { visible: false, ...((!unlabelled || !required(el) || el.value) && { waits: 'trap' }) });
+      else if (!info && type !== 'file' && all.every((one) => outOfSight(one, unlabelled))) Object.assign(field, { visible: false, look: true });
       if (unlabelled) field.unlabelled = true;
       if (info) field.drawn = info.kind;
       if (info && unsure(el, info)) field.unsure = vague.get(el) ?? true;
@@ -1721,8 +1781,11 @@
       field.required = !off && (byCode || mark === 'must' || info?.barred === 'must');
       // A box that itself must be ticked, whatever the others under its question are.
       if (type === 'checkbox' && field.required && (whole.length < 2 || [...el.labels ?? []].some((one) => markOfLabel(one) === 'must') || (required(el) && !whole.every(required)))) field.itself = true;
+      // One that must be answered is no trap until somebody looked whether it can be opened.
+      if (field.look && !(unlabelled ? byCode && !el.value : field.required)) { delete field.look; field.waits = 'trap'; }
+      if (field.look && !visible(el)) delete field.look;
       if (field.waits === 'trap') field.required = false;
-      else if (!field.visible && !off && el.type !== 'file' && !(shown && visible(el))) {
+      else if (!field.visible && !field.look && !off && el.type !== 'file' && !(shown && visible(el))) {
         field.waits = waits(el, seen);
         if (!field.waits) delete field.waits;
         // A follow-up keeps what stands in a list. Its other defaults may matter.
@@ -1735,7 +1798,7 @@
         const native = info.twin && [...info.twin.options].filter((o) => o.value !== '' && !PROMPT.test(o.label)).map((o) => o.label);
         const open = optionsOf(el).map(optionName);
         if (open.length && !options && !search) note(el, { options: open });
-        if (severalIn(el, info)) field.several = true;
+        if (severalIn(el, info)) Object.assign(field, { several: true, values: allChosen(el, info) });
         // Some leave out of the list what is chosen already.
         const held = field.several ? chipsIn(info).map(chipName).filter((one) => options && !options.includes(one)) : [];
         const list = native?.length ? native : options ? [...held, ...options] : search ? undefined : open.length ? open : undefined;
@@ -1758,11 +1821,10 @@
         if (el.tagName === 'SELECT') Object.assign(field, { options: [], canClear: [...el.options].some((o) => o.value === '') });
       } else if (el.type === 'file') {
         field.accept = el.accept;
-        // Words the page adds once it has the file are not its name.
+        // Words the page adds once it has the file are not its name, and one it switched off
+        // or hid because it has the file is no obstacle.
         if (chosenFiles.has(el) && uploadsRead.has(el)) field.label = uploadsRead.get(el).field.label;
-        Object.assign(field, await fateOf(el));
-        // One the page switched off or hid because it has the file is no obstacle.
-        if (field.files.length && chosenFiles.has(el) && shown) field.visible = true;
+        Object.assign(field, await fateOf(el, uploads), chosenFiles.has(el) && shown && { visible: true });
         const about = plain(text(spotOf(el)).slice(0, 400));
         if (AUTOFILL.test(about)) field.autofill = true;
         uploadsRead.set(el, { field: { ...field }, path: pathOf(el) });
@@ -1770,7 +1832,8 @@
         field.several = true;
         field.canClear = true;
         field.options = [...el.options].filter((o) => o.value !== '' || !PROMPT.test(o.label)).map((o) => o.label);
-        field.value = [...el.selectedOptions].map((o) => o.label).join(', ');
+        field.values = allChosen(el);
+        field.value = field.values.join(', ');
       } else if (el.tagName === 'SELECT') {
         Object.assign(field, {
           options: [...el.options].filter((o) => o.value !== '').map((o) => o.label),
@@ -1785,12 +1848,12 @@
         if (el.value && inWords(el) && typing.get(el) !== el.value && !earlier.get(el)?.has(el.value)) field.typed = typing.get(el);
         if (el.maxLength > 0) field.maxLength = el.maxLength;
       }
-      if (field.visible && !field.secret) {
-        const wrong = el.type === 'file' && (chosenFiles.has(el) || field.files.length) ? '' : complaint(whole);
+      if (field.visible && !field.secret && !field.invalid) {
+        const wrong = complaint(whole);
         if (wrong && el.type !== 'file' && (field.value || (type === 'checkbox' && whole.some((one) => (drawn.has(one) ? isOn(one) : one.checked))))) field.invalid = wrong;
         else if (wrong && /marked as wrong|required|must|missing|please|select|choose|enter|provide|blank|empty/i.test(wrong)) field.required = true;
       }
-      if (dials.has(el)) { const dial = dials.get(el); field.code = `${text(dial)} ${given(dial)} ${dial.title} ${/iti__([a-z]{2})\b/.exec(dial.innerHTML)?.[1]?.toUpperCase() ?? ''}`.replace(/\s+/g, ' ').trim(); }
+      if (dials.has(el)) { const dial = dials.get(el); Object.assign(field, { code: dialShown(dial), dial: true }); }
       reading.set(field.key, all);
       fields.push(field);
     }
@@ -1799,7 +1862,7 @@
     for (const el of [...chosenFiles.keys()].reverse()) {
       if (controls.some((one) => one.el === el) || !uploadsRead.has(el)) continue;
       const { field } = uploadsRead.get(el);
-      const fate = await fateOf(el);
+      const fate = await fateOf(el, uploads);
       const next = fields.find((f) => f.type === 'file' && !f.files.length && !chosenFiles.has(reading.get(f.key)[0]) && (f.key === field.key || f.label === field.label));
       if (next) Object.assign(next, { visible: true }, fate);
       else if (!fields.some((f) => f.key === field.key)) {

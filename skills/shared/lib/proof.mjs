@@ -10,6 +10,7 @@
 //   pending-attempt.json  the identity the Sheet's submitting row must match
 //   both-shown.json       the two attempts last printed for the person, by digest
 //   resume-upload.json    what readings of the form showed, see resume-upload.mjs
+//   uploads.json          the files given to the form, see uploads.mjs
 //   manifest.json         the last complete preparation, with email.json and letter.*
 //   confirmation.txt      what the site or mailbox showed
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
@@ -23,7 +24,7 @@ export const proofDir = (root, applicationId) => {
 };
 // Whether writes under proof/<applicationId>/ stay there: no folder or file on
 // the way may be a link or junction.
-const REPLACED = ['letter.txt', 'letter.pdf', 'manifest.json', 'email.json', 'resume-upload.json', 'both-shown.json'];
+const REPLACED = ['letter.txt', 'letter.pdf', 'manifest.json', 'email.json', 'resume-upload.json', 'uploads.json', 'both-shown.json'];
 export const LINKED = 'The proof folder is a link to somewhere else.';
 export function contained(root, applicationId) {
   const real = realpathSync(root);

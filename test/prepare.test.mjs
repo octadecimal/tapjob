@@ -4,6 +4,7 @@ import { groupQuestions, prepare } from '../skills/tapjob-apply/prepare/prepare.
 import { judge, needed } from '../skills/shared/lib/questions.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { validateManifest } from '../skills/shared/lib/manifest.mjs';
+import { withGiven } from '../skills/shared/lib/uploads.mjs';
 import { checkTransition } from '../skills/shared/lib/states.mjs';
 import { sha256 } from '../skills/shared/lib/digest.mjs';
 import { LEAVE_BLANK, DECLINE } from '../skills/shared/lib/answers.mjs';
@@ -40,15 +41,20 @@ function input(fields, over = {}) {
   };
 }
 
+// What an upload shows once it took a file, and what whoever looks at the page says of it.
+const showing = (name, digest) => ({ files: [{ name, digest }], beside: [name], upload: { state: 'taken', says: name } });
+
 // Does what the actions say, then applies `save` to the Sheet, until nothing is left.
 function run(fields, over = {}) {
   let saved = [];
+  let given = over.given ?? [];
   const form = structuredClone(fields);
   const trace = [];
   for (let round = 1; round <= 5; round += 1) {
     const change = (r) => { over.change?.(r); r.Answers.push(...structuredClone(saved)); };
-    const args = input(form, { ...over, change, round });
+    const args = input(form, { ...over, given, change, round });
     const result = prepare(args);
+    given = withGiven(given, result.actions, form, NOW);
     trace.push(...result.actions);
     saved = [...saved, ...result.save.answers];
     if (result.status !== 'fill') return { ...result, form, trace, saved, args: { ...args, change: over.change } };
@@ -58,7 +64,7 @@ function run(fields, over = {}) {
       if (action.op === 'clear') { f.value = ''; if (f.files) f.files = []; }
       if (action.op === 'check') f.checked = true;
       if (action.op === 'uncheck') f.checked = false;
-      if (action.op === 'upload') f.files = [{ name: action.path.split('/').at(-1), digest: action.digest }];
+      if (action.op === 'upload') Object.assign(f, showing(action.path.split('/').at(-1), action.digest));
     }
   }
   throw new Error('did not settle');
@@ -267,6 +273,42 @@ test('the résumé is attached last, and not by a job that waits for the person'
   assert.deepEqual([challenged('here').status, challenged('here').trace.length, challenged('away').status, challenged('away').trace.length], ['prepared', 2, 'parked', 1]);
   assert.deepEqual(challenged('away').changes.blockers, ['captcha']);
   assert.match(challenged().reasons.join(), /Say in `mode`/);
+});
+
+test('no parked job gives a file away, also when only the second upload stops it', () => {
+  const letterFile = letter();
+  for (const more of [{ submitsForm: true }, { visible: true, submitsForm: true, required: true }]) {
+    const got = run([file('cv', 'resume'), file('note', 'coverLetter', { required: false, ...more })], { files: { resume, letter: letterFile } });
+    if (got.status === 'parked') assert.deepEqual(got.trace.filter(({ op }) => op === 'upload'), []);
+    else assert.deepEqual(got.trace.map(({ key }) => key), ['cv']);
+  }
+  const two = run([file('cv', 'resume'), file('note', 'coverLetter')], { files: { resume, letter: letterFile } });
+  assert.deepEqual([two.status, two.trace.map(({ op, key }) => `${op} ${key}`)], ['prepared', ['upload cv', 'upload note']]);
+});
+
+test('a form that goes on only once it has the file gets it when all that shows is answered', () => {
+  const ask = (fields, over = {}) => prepare(input(fields, { ...over, form: { allSectionsChecked: false, moreAfterFile: true, ...over.form } }));
+  assert.deepEqual(ask([file('cv', 'resume')]).actions.map(({ op }) => op), ['upload']);
+  assert.deepEqual(ask([field('why', 'question.why'), file('cv', 'resume')]).actions, []);
+  assert.deepEqual([ask([]).status, ask([file('cv', 'resume')], { form: { moreAfterFile: undefined } }).status], ['parked', 'parked']);
+  const given = withGiven([], [{ op: 'upload', key: 'cv', digest: resumeDigest }], [file('cv', 'resume')], NOW);
+  const has = (state, says = '') => ask([file('cv', 'resume', { beside: ['resume.pdf'], upload: { state, says } })], { given });
+  assert.deepEqual([has('working').status, has('taken', 'resume.pdf').status], ['wait', 'parked']);
+  assert.match(has('taken', 'resume.pdf').reasons.join(), /Not every section/);
+});
+
+test('a field nobody can see is looked at before a form is called complete', () => {
+  const hidden = (more) => prepare(input([field('why', undefined, { label: 'Why us?', visible: false, look: true, ...more })]));
+  assert.match(hidden({}).reasons.join(), /Nobody can see "Why us\?".*`"opens": false`/s);
+  assert.deepEqual([hidden({}).status, hidden({ opens: true }).status, hidden({ opens: false }).status], ['refused', 'parked', 'prepared']);
+  assert.match(hidden({ opens: true }).changes.nextAction, /Why us.*yourself/);
+  assert.match(hidden({ opens: false }).report.join(), /Why us/);
+  assert.equal(hidden({ required: false, look: undefined, waits: 'trap' }).status, 'prepared');
+});
+
+test('one part of an address about somebody else holds back the others', () => {
+  const got = run([field('street', 'street', { about: 'other', required: false }), field('city', 'city', { required: false })], { change: (r) => r.Answers.push(answer(70, 'city', 'Springfield')) });
+  assert.deepEqual(got.trace, []);
 });
 
 test('a title that only gained or lost a place or level is the same job when its number is', () => {

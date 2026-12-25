@@ -58,7 +58,11 @@ Work in one visible tab that you opened.
    `visible: false`. An upload without a `meaning` may be for the résumé and holds
    the job until it is read with the `meaning` the form or the person gives it.
    Never guess one to get on. When the script misses an upload, look for it, then
-   ask the person, who can finish by hand.
+   ask the person, who can finish by hand. Once a file was attached, say in `upload` on
+   that field what the page shows of it now: `{ "state": "taken", "says": "Sam_CV.pdf" }`.
+   `says` is the name or words beside that upload, each file's own, and `state` is
+   `taken`, `refused`, `working` (still on its way) or `unclear`. Never say `taken` of
+   what you do not see.
    Keep every other part of a field as read. `section` is every heading, group
    name and bold title the field stands under, joined by ` · `, `pageTitle` the
    titles of the page and of its document, and `before` other text right before it.
@@ -80,7 +84,9 @@ Work in one visible tab that you opened.
    a phone, name or date, are about one person: mixed, all are `unclear`. `report`
    names a field where the form and you disagree. Read it again, and never change
    `about` only to have it filled.
-6. Set `signIn` or `registration` on the form when the site requires either.
+6. Set `signIn` or `registration` on the form when the site requires either. When every
+   section you can reach is read and the page shows more only once it has the résumé, send
+   `allSectionsChecked: false` with `moreAfterFile: true`.
 
 | `meaning` | Field |
 | --- | --- |
@@ -101,7 +107,9 @@ Work in one visible tab that you opened.
 | `terms`, `payment`, `newObligation`, `otherConsent` | Account terms, fees, legal commitments, marketing and the rest |
 
 `waits` marks a hidden control that stops nothing. Never fill one marked `trap`: it
-is there for robots. Never add `waits` yourself.
+is there for robots. Never add `waits` yourself. `look` marks one nobody can see: when it
+is `required`, try to open that part as a person would and read again. Otherwise say in
+`opens` whether a person could, `true` or `false`.
 
 `drawn` marks lists, buttons and boxes that are no controls of the browser. They are
 changed by [`choose`](#run-a-step) alone, never by typing. Boxes under one question
@@ -189,7 +197,7 @@ records [by program](../../shared/steps.md#passing-the-rows).
     }
   },
   "applicationId": "…", "runId": "this run's ID", "jurisdiction": "US",
-  "channel": "web",
+  "channel": "web", "mode": "away",
   "posting": { "url": "…", "title": "…", "applyUrl": "…", "mentionsResume": true },
   "form": { "url": "…", "fields": [], "captcha": false, "guardTripped": 0, "allSectionsChecked": true, "unreadable": [], "unreadNotes": [], "completeForm": true, "mentionsResume": true },
   "email": { "requestedByPosting": true, "recipients": [], "keywords": [] },
@@ -202,7 +210,7 @@ after it ([reading](../../shared/records.md#reading)). `file` is
 [what Drive said](../../shared/connected-tools.md#the-file), with both searches made
 for this step.
 
-Send `captcha` as `inspect.js` read it. When it is `true`, say in `mode` whether the
+Send `captcha` as `inspect.js` read it. When it is `true`, `mode` must say whether the
 person is `here`, ready to solve it now, or `away`. [Submission](../submit/guide.md)
 hands the send to them.
 
@@ -211,7 +219,7 @@ the reading or the posting gives. A part left out is refused and changes nothing
 Say what you did not check, such as `allSectionsChecked: false`: that parks the
 job. Add `interpretsInput: true` when the Sheet app
 [reads typed text as formulas](../../shared/records.md#cells).
-Count `round` up from 1 each time you read the form again for this job.
+Count `round` up from 1 each time you read the form again for this job, but not after `wait`.
 
 Then, in order:
 
@@ -225,15 +233,18 @@ Then, in order:
 | `refused` | Change nothing. With `missing`, [add it](../../shared/steps.md#when-a-read-is-not-accepted) and run again, silently. Otherwise tell the person why |
 | `letter` | Write `letterText`, fixing what `reasons` says, and run again |
 | `fill` | Do the `actions`, read the form again with what appeared, run again |
+| `wait` | A file is still on its way. Wait half a minute, read the form again, run again |
 | `parked` | If there are `actions`, do them, read again and run again, so every gap is found. When there are none, stop on this job |
 | `prepared` | Check the form still shows what you read, then finish |
 
-Files go last, once nothing else holds the job, because many sites take them at
-once. Never attach one earlier, by hand either. `actions` are the only changes
+Many sites take a file at once, so files go as late as the form allows, and each upload
+gets its file one time: `upload` is recorded before you do it and never given again, on a
+new page or in a new run either. Never attach one yourself. `actions` are the only changes
 allowed: `set` and `clear` a value, `check` and `uncheck` a box, `upload` a file,
 and for what the page draws:
 
-- `choose`: run `await tapjobForm.choose(key, value)`. It returns what the control
+- `choose`: run `await tapjobForm.choose(key, value)`, with the array as it is for a list
+  that takes several, also one of the browser (`<select multiple>`). It returns what the control
   shows then. When that is not the option, read the form again. With `offers` on the
   field, go on: the next step asks which is meant. Otherwise click the option
   yourself, for `drawn: "buttons"` `tapjobForm.element(key, value)`, for a list after

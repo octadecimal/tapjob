@@ -250,6 +250,8 @@ async function readForm(world, job, person) {
     field.about = othersOf(job).includes(field.key) ? 'other' : 'applicant';
     if (MEANINGS[field.key]) field.meaning = MEANINGS[field.key];
     if (person?.ticked.includes(field.key)) field.byPerson = true;
+    // Every form there shows the file in its own control.
+    if (field.type === 'file') field.upload = field.files.length ? { state: 'taken', says: field.files[0].name } : { state: 'unclear', says: '' };
   }
   return {
     ...page, allSectionsChecked: true,

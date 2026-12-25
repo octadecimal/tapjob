@@ -246,6 +246,45 @@ test('a résumé upload that disappears after it was read is still demanded, als
   }
 });
 
+test('a file is given to an upload once, whatever happens to the page, the run or the computer after that', async () => {
+  const { root, project, run, write } = setup();
+  const cv = { key: 'cv', label: 'Résumé', type: 'file', accept: '.pdf', meaning: 'resume', required: true, visible: true, files: [], beside: ['Résumé'] };
+  const says = (state, words = '', more = {}) => formOf(nameField, { ...cv, ...more, upload: { state, says: words } });
+  const later = new Date(Date.parse(NOW) + 60000).toISOString();
+  const path = join(project, 'proof', app, 'uploads.json');
+  const ops = (result) => [result.status, result.actions.map((a) => a.op)];
+  try {
+    // Nothing is noted by a run that gives nothing.
+    const waiting = await run({ form: formOf({ ...nameField, value: '' }, cv) });
+    assert.deepEqual([...ops(waiting), existsSync(path)], ['fill', ['set'], false]);
+    const first = await run({ round: 2, form: formOf(nameField, cv) });
+    assert.deepEqual(ops(first), ['fill', ['upload']]);
+    // It is noted before the page has it: the run may end here.
+    const noted = JSON.parse(readFileSync(path, 'utf8'));
+    assert.deepEqual([noted.applicationId, noted.given.map((one) => [one.kind, one.key, one.digest])], [app, [['resume', 'cv', resumeDigest]]]);
+    // A new page, with the count starting over, that shows nothing of it.
+    for (const more of [{}, { key: 'cv2' }, { key: 'cv2', label: 'Upload your CV' }]) {
+      assert.equal((await run({ now: later, form: formOf(nameField, { ...cv, ...more }) })).status, 'refused');
+      const gone = await run({ now: later, form: says('unclear', '', more) });
+      assert.deepEqual(ops(gone), ['parked', []]);
+      assert.match(gone.reasons.join(), /does not show the file it was given.*upload it yourself/i);
+    }
+    const early = await run({ form: says('unclear') });
+    await write(early);
+    assert.deepEqual([...ops(early), (await run({ form: says('unclear') })).status], ['fill', [], 'wait']);
+    assert.equal(JSON.stringify(JSON.parse(readFileSync(path, 'utf8'))), JSON.stringify(noted));
+    assert.equal((await run({ now: later, form: says('taken', 'resume.pdf', { beside: ['Résumé', 'resume.pdf'] }) })).status, 'prepared');
+    // Nobody knows any more what the form got.
+    writeFileSync(path, '{');
+    const damaged = await run({ now: later, form: formOf(nameField, cv) });
+    assert.deepEqual(ops(damaged), ['parked', []]);
+    assert.match(damaged.reasons.join(), /not known whether this form got its files/);
+    assert.equal(readFileSync(path, 'utf8'), '{');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('a form without a résumé upload leaves a manifest that says so', async () => {
   const { root, services, run, write, manifestPath } = setup();
   try {

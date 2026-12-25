@@ -120,7 +120,7 @@ export function offer(input, env) {
   const saved = setProfile(context, `offer/${input.listId}`, record);
 
   const tables = [{ headers: ['#', 'Job'], rows: chosen.map((job) => [String(job.number), [job.employer, job.title].map((v) => external(v, 60)).join(' · ')]) }];
-  const items = [`Jobs to apply to · ${chosen.length}`, 'Before Submit · Many sites get your details as they are filled in and your résumé as it is attached. Files go last, and not to a job that still waits for you.', ...left.map((job) => `Not included · ${job.number} ${external(job.employer, 40)} · ${job.why}`)];
+  const items = [`Jobs to apply to · ${chosen.length}`, 'Before Submit · Many sites get your details as they are filled in and your résumé as it is attached. Files go as late as the form allows. Some forms ask more only once they have the file, so a job may still wait for you after that.', ...left.map((job) => `Not included · ${job.number} ${external(job.employer, 40)} · ${job.why}`)];
   const screen = renderScreen({
     skill: 'Apply', time: screenTime(now, profile.timeZone), items, tables,
     actions: ['Answer “Away” or “Here” to apply to all of these.', 'Say “remove 4, 9” to drop jobs by number first.'],

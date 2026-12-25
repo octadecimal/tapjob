@@ -52,6 +52,11 @@ async function approved(call, extra) {
 const rowsOf = async (world) => (await world.store()).applications;
 const rowFor = async (world, letter) => (await rowsOf(world)).find((r) => r.jobId === ids.job[letter]);
 
+test('the offer says that a file goes as late as the form allows, and that a job may still wait after it', () => inWorld(open(), async (world, call) => {
+  const { screen } = await offer(call);
+  assert.match(screen.replace(/\s+/g, ' '), /Files go as late as the form allows\. Some forms ask more only once they have the file, so a job may still wait for you after that\./);
+}));
+
 test('“apply to all” approves exactly the trimmed list, with the role each job had', () => inWorld(open(), async (world, call) => {
   const batchId = await approved(call);
   const store = await world.store();

@@ -6,6 +6,7 @@ import { isObject } from '../../../shared/lib/values.mjs';
 import { sha256 } from '../../../shared/lib/digest.mjs';
 import { canonicalUrl } from '../../../shared/lib/history.mjs';
 import { aboutOf, isApplicants, lacksAbout, oneAbout } from '../../../shared/lib/about.mjs';
+import { fateOf, givenTo, kindOf, lacksFate } from '../../../shared/lib/uploads.mjs';
 import { mayTakeResume, unusedHidden, withoutResume } from '../../../shared/lib/manifest.mjs';
 
 const no = (reason) => ({ ok: false, reason });
@@ -51,7 +52,8 @@ function listed(fields) {
   return names;
 }
 
-export function checkPage(page, manifest) {
+// `given` is what preparing gave this form (../../../shared/lib/uploads.mjs).
+export function checkPage(page, manifest, { given = [], now } = {}) {
   if (!isObject(page) || !Array.isArray(page.fields) || !page.fields.every(isObject)) return no('The form was not read back.');
   if (!hostOf(page.url) || !hostOf(manifest.destination) || pageAt(page.url) !== pageAt(manifest.destination)) return no('The form is not at the approved destination.');
   // Prepared without the résumé, because the form had no upload for it.
@@ -81,7 +83,18 @@ export function checkPage(page, manifest) {
   const uploads = page.fields.filter((f) => f.type === 'file');
   if (!uploads.every((f) => Array.isArray(f.files) && f.files.every((file) => typeof file?.digest === 'string'))) return no('The files on the form were not read back.');
   if (uploads.some((f) => f.visible !== false && f.files.length && !isApplicants(f))) return { ...no('A file is on an upload that is not clearly about the applicant. Prepare this application again.'), prepareAgain: true };
-  const held = new Set(uploads.flatMap((f) => f.files.map((file) => file.digest)));
   const prepared = new Set(manifest.attachments.filter((a) => !(without && a.kind === 'resume')).map((a) => a.digest));
+  // Many sites take a file out of its control. Then whoever reads the page says whether it
+  // is there, as in preparing.
+  if (given === null) return no('It is not known which files this form got.');
+  const unknown = lacksFate(page.fields, given, [...prepared]);
+  if (unknown) return no(unknown);
+  const held = new Set(uploads.flatMap((f) => f.files.map((file) => file.digest)));
+  for (const f of uploads.filter((one) => kindOf(one) && one.visible !== false)) {
+    const record = givenTo(given, f, page.fields);
+    if (!record && !f.files.some((file) => prepared.has(file.digest))) continue;
+    if (fateOf(f, record, now).state !== 'taken') return no(`The page does not show that it took the file for "${labelOf(f)}".`);
+    if (record && !f.files.length) held.add(record.digest);
+  }
   return held.symmetricDifference(prepared).size ? no('The files on the form are not the prepared ones.') : { ok: true };
 }

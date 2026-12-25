@@ -59,7 +59,7 @@ function fill(world, fields, actions) {
     if (op === 'set') field.value = value;
     else if (op === 'clear') field.value = '';
     else if (op === 'check' || op === 'uncheck') field.checked = op === 'check';
-    else if (op === 'upload') field.files = [{ name: 'resume.pdf', digest: sha256(readFileSync(resolve(world.root, path))) }];
+    else if (op === 'upload') Object.assign(field, { files: [{ name: 'resume.pdf', digest: sha256(readFileSync(resolve(world.root, path))) }], beside: ['resume.pdf'], upload: { state: 'taken', says: 'resume.pdf' } });
     else assert.fail(`unknown action ${op}`);
   }
 }

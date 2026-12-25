@@ -55,7 +55,7 @@ test('a control gets a date in its own form', () => {
 test('a country is taken from an address only when it can be no other', () => {
   for (const [said, code] of [['United States', 'US'], ['the USA', 'US'], ['U.S.', 'US'], ['Côte d’Ivoire', 'CI'], ['Germany', 'DE'], ['Korea, Republic of', 'KR'], ['CA', ''], ['Springfield', ''], ['', '']]) assert.equal(countryOf(said), code, said);
   const cases = [
-    ['Springfield, Illinois, United States', '', 'US'], ['Springfield, IL', '', ''], ['Springfield, IL', '+1 217 555 0100', 'US'], ['Springfield, IL 62701', '', 'US'], ['Springfield, Illinois', '', 'US'],
+    ['Springfield, Illinois, United States', '', 'US'], ['Springfield, IL', '', ''], ['Springfield, IL', '+1 217 555 0100', ''], ['Springfield, OH', '+1 217 555 0100', 'US'], ['Springfield, IL 62701', '', 'US'], ['Springfield, Illinois', '', 'US'],
     ['Toronto, ON M5V 2T6', '', 'CA'], ['Toronto, ON', '+1 416 555 0100', 'CA'], ['Toronto, ON', '+1 217 555 0100', ''], ['Toronto, Ontario', '', 'CA'], ['Berlin, DE', '', ''], ['Berlin, DE', '+49 30 0100100', ''],
     ['Tbilisi, Georgia', '', ''], ['Atlanta, Georgia', '+1 404 555 0100', 'US'], ['London, UK', '', 'GB'], ['Springfield', '+1 217 555 0100', ''], ['San Francisco, CA', '', ''], ['', '+49 30 0100100', ''],
   ];
@@ -77,11 +77,17 @@ test('a phone number is the same in another notation, and never with a digit les
   for (const [shown, beside] of [['(217) 555-0100', '+1'], ['+12175550100'], ['1 217-555-0100'], ['217 555 0100', 'United States (+1)']]) assert.ok(samePhone(shown, said, beside), shown);
   for (const [shown, beside] of [['217 555 010', '+1'], ['217 555 0100', '+49'], ['30 0100100'], ['', '+1']]) assert.ok(!samePhone(shown, said, beside), shown);
   assert.ok(samePhone('030 0100100', '+49 30 0100100', 'Germany (+49)'));
+  // The code beside it is that of another country, also when the digits are all there.
+  for (const [shown, other, beside, own] of [['(202) 555-0143', '202-555-0143', 'Germany (+49)', '1'], ['+49 555 0100', '555 0100', 'Germany (+49)', ''], ['555 0100', '555 0100', 'Germany (+49)', ''], ['1 (202) 555-0143', '+1 202 555 0143', 'Germany: +49', '']]) assert.ok(!samePhone(shown, other, beside, own), shown);
+  assert.ok(samePhone('(202) 555-0143', '202-555-0143', 'United States (+1)', '1'));
 });
 
 test('the parts of an address are used only when they are plain', () => {
   assert.deepEqual([townIn('Springfield, Illinois'), townIn('Springfield, IL, United States'), townIn('Berlin, Germany')], [{ city: 'Springfield', state: 'Illinois' }, { city: 'Springfield', state: 'IL' }, { city: 'Berlin', state: '' }]);
   for (const said of ['Springfield', '1 Main Street, Springfield, IL', '']) assert.deepEqual(townIn(said), { city: '', state: '' }, said);
+  // Letters that are also a country are a state only in a country known to have it.
+  for (const said of ['Berlin, DE', 'Mumbai, IN', 'Tel Aviv, IL', 'Toronto, CA', 'Amsterdam, NL', 'Springfield, IL']) assert.equal(townIn(said).state, '', said);
+  assert.deepEqual([townIn('Springfield, IL', 'US').state, townIn('Berlin, DE', 'DE').state, townIn('Toronto, CA', 'CA').state, townIn('Toronto, ON', 'CA').state, townIn('Toronto, ON', 'US').state, townIn('Portland, OR').state], ['IL', '', '', 'ON', '', '']);
   assert.deepEqual([stateOption(['IL - Illinois', 'IN - Indiana'], 'Illinois'), stateOption(['Illinois', 'Indiana'], 'IL'), stateOption(['Ohio'], 'IL')], ['IL - Illinois', 'Illinois', undefined]);
 });
 

@@ -80,17 +80,17 @@ result ([waiting](../SKILL.md#waiting-for-the-person)).
 everything else from `inspect.js`, `captcha` included, joined over the sections, and
 `allSectionsChecked: true` only when every section was read again. Anything in
 `unreadable` refuses the form. Give each field the same `meaning` and `secret` marks as
-before, and say `about` from what the page shows now. A field that is not about
-whom it was refuses the form: `abort`, then [try again](#trying-again) and prepare
+before, and say `about`, and `upload` for each file, from what the page shows now. A
+field that is not about whom it was refuses the form: `abort`, then [try again](#trying-again) and prepare
 the new row. Read every section, then return to the one with Submit. It must match
 the manifest:
 
 - The address has the approved scheme, site, path and query. Only `utm_` tags
   and a plain `#` anchor may differ.
 - Every field has [the prepared name and text](../../shared/attempts.md#fields-in-the-manifest).
-- The files on the form are exactly the prepared ones, by digest. A form that
-  took the résumé and does not show it as uploaded is refused. The person can
-  finish that one by hand.
+- The files on the form are exactly the prepared ones, by digest or, once the site took
+  them, by `upload`. A form that does not show the résumé as uploaded is refused. The
+  person can finish that one by hand.
 - A form prepared without a résumé upload (`resumeUpload: false`) still has none,
   and no earlier reading of it, or of an earlier attempt's form, showed one. The
   reading shows the complete form and no mention of a résumé. If that changed,
