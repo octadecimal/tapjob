@@ -9,15 +9,7 @@ its script with Node.js 24. Pass one JSON object on standard input
   "step": "heartbeat",
   "root": "absolute path of this data project",
   "runId": "the one start returned",
-  "accounts": ["address of the link these operations use"],
-  "file": {
-    "id": "…", "title": "…", "shared": false,
-    "permissions": [{ "type": "user", "role": "owner", "emailAddress": "…" }],
-    "searches": {
-      "active": { "query": "name = '…' and trashed = false", "pages": [{ "pageToken": null, "files": [{ "id": "…", "title": "…" }], "nextPageToken": null }] },
-      "trashed": { "query": "name = '…' and trashed = true", "pages": [{ "pageToken": null, "files": [], "nextPageToken": null }] }
-    }
-  },
+  "sheetId": "the ID you read the tabs from",
   "tabs": { "Profile": { "pages": [{ "startRow": 1, "count": 1000, "values": [], "more": false, "grid": { "before": 1000, "after": 1000 } }] } }
 }
 ```
@@ -25,10 +17,19 @@ its script with Node.js 24. Pass one JSON object on standard input
 `start` takes no `runId`: it makes one and returns it. Never send an empty one or
 make one up.
 
-`accounts`, `file` and all seven `tabs` are read again for every step, whole and
-unchanged ([reading](records.md#reading), [operations](operations.md#before-use)).
-`file` is [what Drive said](connected-tools.md#the-file), with both searches made
-for this step. Add
+Every step reads the tabs Profile, Answers, Jobs, Applications and Replies again,
+whole and unchanged ([reading](records.md#reading)). `heartbeat` and `stopped` need
+only Profile.
+
+`start` and `begin` also ask Drive in full: instead of `sheetId` they take `accounts`,
+a list with the address of the link these operations use, and `file`,
+[what Drive said](connected-tools.md#the-file), with both searches made for this step
+([why](operations.md#before-use)). So does any step that names them in `missing`:
+the scripts keep the time of the last full check and ask for one after 15 minutes and
+after every refusal. Give both by yourself after an app failed, when you changed
+the account or link, and when you no longer have this run's last steps before you.
+
+Add
 `"interpretsInput": true` if the Sheet app turns typed text into formulas or
 dates.
 

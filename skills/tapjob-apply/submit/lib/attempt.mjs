@@ -21,10 +21,10 @@ import { samePosting } from '../../../shared/lib/history.mjs';
 import { retryOf } from '../../../shared/lib/store.mjs';
 import { digestOf, sha256 } from '../../../shared/lib/digest.mjs';
 import { isObject, isUuid } from '../../../shared/lib/values.mjs';
-import { openRun, beat, holdsHere, lacks, problem, READS, refuse } from '../../../shared/lib/context.mjs';
+import { openRun, beat, holdsHere, lacks, problem, readsFor, refuse } from '../../../shared/lib/context.mjs';
 import { conflicts, disputed, madeAt, reopened, unexplained } from '../../../shared/lib/evidence.mjs';
 import { mailFirst, refuseForMail } from '../../../shared/lib/late-mail.mjs';
-import { DAMAGED, claim, closeClaim, contained, currentManifest, decide, readProof, scanProof, writeConfirmation, writeOutcome, writePending } from '../../../shared/lib/proof.mjs';
+import { DAMAGED, claim, closeClaim, contained, currentManifest, decide, readProof, savedManifest, scanProof, writeConfirmation, writeOutcome, writePending } from '../../../shared/lib/proof.mjs';
 import { knownUploads, saveUploads, uploadSeen, withReading } from '../../../shared/lib/resume-upload.mjs';
 import { givenFiles } from '../../../shared/lib/uploads.mjs';
 import { DAILY_MAIL_LIMIT, checkMailReady, checkMessage, checkSent, isAddress, localDay, mailUsed, nextDay } from './mail.mjs';
@@ -33,9 +33,14 @@ import { siteBlocks } from '../../lib/sites.mjs';
 
 const RECONCILE = 'An earlier attempt is not finished. Check its result first.';
 // What every step up to `dispatch` adds.
-const PREPARED = ['manifest', 'manifest.applicationId', 'transport', 'transport.name', 'transport.singleAction', 'transport.automaticRetries'];
+const TRANSPORT = ['transport', 'transport.name', 'transport.singleAction', 'transport.automaticRetries'];
+const needsOf = (input) => (input.manifest === undefined ? ['applicationId', ...TRANSPORT] : ['manifest', 'manifest.applicationId', ...TRANSPORT]);
+const UNPREPARED = 'No preparation of this application is on this computer. Prepare it again.';
 const ACTIONS = { web: ['submit', 'enter', 'upload', 'handoff'], email: ['send'] };
 const oneLine = (text, limit = 200) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
+
+// The manifest as preparation left it, for a step that only names the application.
+const prepared = (input) => (input?.manifest === undefined ? { ...input, manifest: savedManifest(input?.root, input?.applicationId) } : input);
 
 const find = (context, applicationId) => context.store.applications.find((row) => row.applicationId === applicationId);
 
@@ -146,9 +151,11 @@ function eligible(context, input, { claimed = false } = {}) {
   return { ok: true, row, job, mailDay: day };
 }
 
-export function begin(input, env) {
-  const context = openRun(input, env, { needs: PREPARED });
+export function begin(given, env) {
+  const input = prepared(given);
+  const context = openRun(input, env, { needs: needsOf(input), full: true });
   if (!context.ok) return context;
+  if (!input.manifest) return refuse(UNPREPARED, { prepareAgain: true });
   if (!isUuid(input.manifest.applicationId)) return refuse('`manifest.applicationId` is not the ID of an application.');
   const checked = eligible(context, input);
   if (!checked.ok) return checked;
@@ -160,8 +167,8 @@ export function begin(input, env) {
 }
 
 // This run's own claim, with nothing decided yet.
-function ownClaim(input, applicationId, needs = ['applicationId']) {
-  const gap = lacks(input, ['root', 'runId', ...READS, ...needs]);
+function ownClaim(input, env, applicationId, needs = ['applicationId']) {
+  const gap = lacks(input, ['root', 'runId', ...readsFor(input, env), ...needs]);
   if (gap) {
     // Over a real problem the step stops by itself when it opens the Sheet. What
     // `finish` saw is kept here first.
@@ -177,16 +184,18 @@ function ownClaim(input, applicationId, needs = ['applicationId']) {
   return { ok: true, proof };
 }
 
-function undecided(input, needs = []) {
-  const mine = ownClaim(input, input.manifest?.applicationId, [...PREPARED, ...needs]);
+function undecided(input, env, needs = []) {
+  const mine = ownClaim(input, env, input.manifest ? input.manifest.applicationId : input.applicationId, [...needsOf(input), ...needs]);
   if (!mine.ok) return mine;
+  if (!input.manifest) return refuse(UNPREPARED);
   if (mine.proof.decision) return refuse('This attempt was already decided. Never act on it again.');
   if (mine.proof.begun.manifest !== digestOf(input.manifest)) return refuse('This is not the manifest that was claimed.');
   return mine;
 }
 
-export function record(input, env) {
-  const mine = undecided(input);
+export function record(given, env) {
+  const input = prepared(given);
+  const mine = undecided(input, env);
   if (!mine.ok) return mine;
   const { begun, pending: earlier } = mine.proof;
   if (earlier) return refuse('This attempt was already saved once.');
@@ -213,8 +222,9 @@ const withEvidence = (row, entry) => (row.evidence.some((e) => digestOf(e) === d
 const matchesPending = (row, pending) => row.attemptId === pending.attemptId && row.runId === pending.runId && row.proofDevice === pending.deviceId
   && row.destination === pending.destination && row.channel === pending.channel && row.attemptedAt === pending.at && row.mailDay === pending.mailDay;
 
-export function dispatch(input, env) {
-  const mine = undecided(input, ['action']);
+export function dispatch(given, env) {
+  const input = prepared(given);
+  const mine = undecided(input, env, ['action']);
   if (!mine.ok) return mine;
   const { pending } = mine.proof;
   if (!pending) return refuse('The attempt was not saved on this machine.');
@@ -285,7 +295,7 @@ function openLate(input, env, mine, advice) {
 
 export function finish(input, env) {
   const { applicationId, outcome } = input;
-  const mine = ownClaim(input, applicationId);
+  const mine = ownClaim(input, env, applicationId);
   if (!mine.ok && !mine.closed) return mine;
   const { proof } = mine;
   const gap = !proof || proof.outcome ? null : incomplete(input);
@@ -317,7 +327,7 @@ export function finish(input, env) {
 
 export function abort(input, env) {
   const { applicationId, root } = input;
-  const mine = ownClaim(input, applicationId);
+  const mine = ownClaim(input, env, applicationId);
   const context = openLate(input, env, mine, 'Do not act. The run that goes on settles this attempt with `tapjob-track`.');
   if (!context.ok && !context.held) return context;
   const { begun, pending } = mine.proof;
@@ -355,7 +365,7 @@ export function abort(input, env) {
 
 export function close(input, env) {
   const { applicationId, root } = input;
-  const mine = ownClaim(input, applicationId);
+  const mine = ownClaim(input, env, applicationId);
   if (!mine.ok) return mine;
   const { outcome } = mine.proof;
   if (!outcome || outcome === DAMAGED) return refuse('This attempt has no result to close.');

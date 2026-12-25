@@ -98,6 +98,31 @@ export function keptWithLock(sheetId, name, options = {}) {
 // Whether this run holds any lock here, whatever it is for.
 export const holdsLocalLock = (runId, { root = LOCK_ROOT } = {}) => existsSync(root) && readdirSync(root).some((name) => holderOf(join(root, name))?.runId === runId);
 
+// What this run last found out about the Sheet's file, kept in its lock: it goes
+// with the lock, and another run never sees it. A full check notes it, and it is
+// emptied in place, so that forgetting does not count as activity.
+const noted = (dir) => join(dir, 'checked.json');
+export function noteChecked(sheetId, owner, found, options = {}) {
+  const { dir } = place(sheetId, options.root);
+  if (!same(holderOf(dir), owner)) return;
+  writeFileSync(noted(dir), JSON.stringify({ deviceId: owner.deviceId, runId: owner.runId, ...found }));
+  touch(dir, options.now);
+}
+export function lastChecked(sheetId, owner, options = {}) {
+  const { dir } = place(sheetId, options.root);
+  if (!same(holderOf(dir), owner)) return null;
+  try {
+    const found = JSON.parse(readFileSync(noted(dir), 'utf8'));
+    return same(found, owner) ? found : null;
+  } catch {
+    return null;
+  }
+}
+export function forgetChecked(sheetId, owner, options = {}) {
+  const { dir } = place(sheetId, options.root);
+  if (same(holderOf(dir), owner) && existsSync(noted(dir))) writeFileSync(noted(dir), '{}');
+}
+
 // Replaces a dead run's claim in one step, so that of two runs that both saw
 // it only one gets it. The caller has established that the run stopped, and
 // passes the `step` it saw, so a run that came back since keeps its lock.

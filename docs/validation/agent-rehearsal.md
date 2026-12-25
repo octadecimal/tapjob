@@ -57,7 +57,11 @@ Every round sends the whole context again, so rounds times context is the cost.
   points at earlier results, which is the practice's own.
 
 The skills now say to make a step's reads in one go, to leave scripts closed, to reuse
-a reading when nothing happened since, and to look for receipts once in a run. The
+a reading when nothing happened since, and to look for receipts once in a run. Drive is
+asked in full only when a run starts, before each application, after 15 minutes and
+after a refusal, which the scripts enforce. `next` closes the attempt before it, and a
+step reads the manifest by itself. With the scripted worker that takes the ten jobs from
+1,357 calls to 1,067, and what scripts are given from 2.5 to 2.1 million characters. The
 rehearsal prints these figures from now on, against a target of half. **No agent has run
 the changes.**
 

@@ -11,7 +11,9 @@ import { records, resumeDigest, ids, NOW } from '../skills/shared/fixtures/recor
 import { acquireLocalLock, localLockState, releaseLocalLock } from '../skills/shared/lib/local-lock.mjs';
 import { findEdge } from '../skills/tapjob-apply/prepare/letter.mjs';
 import { validateManifest } from '../skills/shared/lib/manifest.mjs';
+import { TABS } from '../skills/shared/lib/schema.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
+import { parseTable } from '../skills/shared/lib/table.mjs';
 import { groupQuestions } from '../skills/tapjob-apply/prepare/prepare.mjs';
 
 const skills = fileURLToPath(new URL('../skills/', import.meta.url));
@@ -51,7 +53,7 @@ function setup() {
   };
   // What the worker does with the answer: append, then update cells.
   const write = async (result) => {
-    for (const { tab, records: added } of result.append) await services.sheet.appendRecords(tab, added);
+    if (result.rows?.length) await services.sheet.appendRecords('Answers', parseTable('Answers', [Object.keys(TABS.Answers.columns), ...result.rows]).records);
     await services.sheet.updateCells(result.update);
   };
   const manifestPath = join(project, 'proof', app, 'manifest.json');
@@ -95,7 +97,7 @@ test('nothing is decided or written without the writer, the Sheet, the lock and 
     ];
     for (const over of refusals) {
       const result = await run(over);
-      assert.deepEqual([result.status, result.exit, result.append, result.update], ['refused', 2, [], []], JSON.stringify(over));
+      assert.deepEqual([result.status, result.exit, result.rows, result.update], ['refused', 2, [], []], JSON.stringify(over));
     }
     mkdirSync(join(project, 'proof', app), { recursive: true });
     writeFileSync(manifestPath, '{}');
@@ -138,7 +140,7 @@ test('1: without this run’s lock on this machine nothing is written, deleted o
     for (const holder of [null, { ...owner, runId: ids.otherRun }]) {
       if (holder) acquireLocalLock(ids.sheet, holder, locks);
       const result = await run({ form: letterForm, letterText: 'Dear team' });
-      assert.deepEqual([result.status, result.append, result.update, result.actions], ['refused', [], [], []]);
+      assert.deepEqual([result.status, result.rows, result.update, result.actions], ['refused', [], [], []]);
       assert.deepEqual(proofFiles(project), before);
     }
   } finally {

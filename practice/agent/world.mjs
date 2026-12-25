@@ -387,7 +387,7 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
     // With what the Sheet had answers to by then, so that no screen asks for it again.
     const answered = screen && drive.sheet()?.tabs.Answers?.length ? drive.records('Answers').filter((row) => row.value !== '' && row.value !== undefined).map(({ question, scope }) => ({ question, field: fieldOf(scope) })) : [];
     if (screen) log.screens.push({ turn, after: log.scripts.length, name, step: answer?.step ?? step, ok: exitCode === 0, screen, answered });
-    if (answer?.act) log.grants.push({ applicationId: parsed.manifest?.applicationId, action: answer.act, at: new Date().toISOString() });
+    if (answer?.act) log.grants.push({ applicationId: parsed.manifest?.applicationId ?? parsed.applicationId, action: answer.act, at: new Date().toISOString() });
     const refused = exitCode !== 0 || answer?.ok === false || answer?.status === 'refused';
     // The mail searches it gave, and what had been called by then.
     const mailQueries = [answer?.search, answer?.queries, answer?.history, answer?.alerts].flat().filter((query) => !refused && typeof query === 'string');

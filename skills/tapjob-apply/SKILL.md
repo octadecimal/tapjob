@@ -73,7 +73,9 @@ picked at one employer, `trim` the one they do not want.
 
 ## Each job
 
-1. `next` with `mode`. Save.
+1. `next` with `mode`, and after a `finish` with that `applicationId` as `closes`. It
+   closes that attempt first. If the Sheet does not show the result, it hands out
+   nothing: do what its reason says. Save.
    - `job`: do it, below.
    - `waitSeconds`: the only site left was just visited. Wait, `heartbeat`,
      then ask again.
@@ -84,7 +86,7 @@ picked at one employer, `trim` the one they do not want.
    brings it back. If its role or recipient changed, `park` it as `capability`. Then move on.
 3. [Prepare](prepare/prepare.md) in one visible tab you opened.
 4. When `prepared`, [submit](submit/guide.md). `dispatch` grants one action,
-   once. Then `finish` with what you saw and `close`. A form whose reading
+   once. Then `finish` with what you saw, and go to step 1. A form whose reading
    shows `captcha` is never yours to send: see Away and Finish the rest.
 5. Close your tab and report progress every few jobs, such as "8 of 20 done,
    2 need you".
@@ -97,7 +99,7 @@ Removal or unticking during a run wins: to remove jobs by number, use
 
 `next` lists under `retry` the attempts known not to have gone through. In
 Here, once what stopped one is fixed, run `retry` in `submit.mjs` once with its
-`applicationId` and manifest, save, and `next` hands out the new row. If it is
+`applicationId`, save, and `next` hands out the new row. If it is
 refused because the attempt was made on another computer, follow
 [trying again](submit/guide.md#trying-again): the person applies by hand.
 

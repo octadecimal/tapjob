@@ -15,7 +15,7 @@ import { isOpen, judge, openQuestions } from '../../shared/lib/questions.mjs';
 import { SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { BLOCKERS, HISTORY_STOPS, OWN_STOPS, PARKED_BY_AGENT } from '../../shared/lib/schema.mjs';
 import { isTime, isUuid } from '../../shared/lib/values.mjs';
-import { openRun, openSheet, beat, refuse } from '../../shared/lib/context.mjs';
+import { openRun, openSheet, beat, lacks, problem, refuse } from '../../shared/lib/context.mjs';
 import { conflicts, madeAt, unfinished } from '../../shared/lib/evidence.mjs';
 import { readProof } from '../../shared/lib/proof.mjs';
 import { heldByMail, mailFirst, onlyTheyKnow, refuseForMail } from '../../shared/lib/late-mail.mjs';
@@ -23,6 +23,7 @@ import { external, renderScreen, screenTime } from '../../shared/lib/render.mjs'
 import { groupQuestions } from '../prepare/prepare.mjs';
 import { site as siteOfHost } from '../../shared/lib/employers.mjs';
 import { mailSearches } from '../../shared/lib/mail-search.mjs';
+import { close } from '../submit/lib/attempt.mjs';
 import { localDay } from '../submit/lib/mail.mjs';
 import { covers, hostOf, siteBlocks } from './sites.mjs';
 
@@ -305,8 +306,18 @@ const live = (store, row) => {
 // applicationId or answerId: hand out this job, or the ones that waited on this
 // answer, first. continues: the run before a short stop in the same sitting, so
 // what it visited does not come back. retrySite: a blocked site the person asked
-// to try again.
+// to try again. closes: the attempt whose result was just saved. It is closed first,
+// by the same checks as `close`, and without that nothing is handed out.
 export function next(input, env) {
+  if (input.closes !== undefined) {
+    // Nothing is closed for a call that could not hand out a job anyway.
+    const gap = lacks(input, ['closes', 'mode']);
+    if (gap) return problem(input) ?? gap;
+    if (!MODES.includes(input.mode)) return refuse('Say Away or Here.');
+    const closed = close({ ...input, applicationId: input.closes }, env);
+    if (!closed.ok && !closed.closed) return closed;
+    if (closed.late) return refuse('This attempt is closed. Its run was quiet for too long: stop it and start another.');
+  }
   const context = openRun(input, env, { needs: ['mode'] });
   if (!context.ok) return context;
   const { store, profile, now, owner } = context;

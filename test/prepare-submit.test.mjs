@@ -39,8 +39,7 @@ async function inWorld(body) {
   const prepare = async (extra) => {
     const result = await run('prepare/cli.mjs', { project: world.root, applicationId: app, jurisdiction: 'US', posting: POSTING, facts, ...extra });
     assert.ok(['fill', 'prepared'].includes(result.status), `${result.status}: ${result.reasons.join(' ')}`);
-    for (const { tab, records } of result.append) await world.services.sheet.appendRecords(tab, records);
-    await world.services.sheet.updateCells(result.update);
+    await world.save({ appends: result.rows.map((values) => ({ tab: 'Answers', values })), updates: result.update });
     return result;
   };
   try {

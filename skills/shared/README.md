@@ -45,7 +45,7 @@ result. Stop on either kind of refusal.
 | `sheet-file.mjs` | `access`, `trashStatus`, `readSearches` (what Drive said about a file; `checkSheet` uses them) |
 | `local-lock.mjs` | `acquireLocalLock`, `localLockHolder`, `localLockState`, `takeOverLocalLock`, `releaseLocalLock` |
 | `digest.mjs` | `sha256`, `digestOf`, `questionId`, `uuidFrom` |
-| `context.mjs` | `openSheet`, `openRun`, `beat`, `lastActivity`, `refuse`, `lacks` (what every step checks first) |
+| `context.mjs` | `openSheet`, `openRun`, `readsFor` (whether a step needs Drive's own word), `beat`, `lastActivity`, `refuse`, `lacks` (what every step checks first) |
 | `run.mjs` | `start`, `heartbeat`, `stop`, `stopped` |
 | `proof.mjs` | `readProof`, `scanProof`, `contained`, `currentManifest` and the markers in `proof/` |
 | `resume-upload.mjs` | `knownUploads`, `withReading`, `saveUploads`, `uploadSeen` (uploads any reading of a form showed) |
