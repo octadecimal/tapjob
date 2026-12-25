@@ -1,6 +1,8 @@
 // The lock on this machine during a run, and taking over from a dead one.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { ids } from '../skills/shared/fixtures/records.mjs';
 import { acquireLocalLock, localLockHolder, localLockState } from '../skills/shared/lib/local-lock.mjs';
 import { createWorld, startRun, stopRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
@@ -39,8 +41,8 @@ test('a run whose last save was lost is not taken for a dead one', async (t) => 
   minutes(world, 6);
   const refused = await world.step('start', { runId: ids.otherRun, takeover });
   assert.equal(refused.ok, false);
-  assert.match(refused.reason, /active 6 minutes ago\. Start again in 9 minutes/);
-  assert.equal(refused.staleRun, ids.run);
+  assert.match(refused.reason, /6 minutes ago\. .*Start again in 9 minutes/);
+  assert.equal(refused.staleRun, undefined, 'a fresh lock is not offered for takeover');
   minutes(world, 10);
   assert.equal((await startRun(world, ids.otherRun, { takeover })).ok, true);
 });
@@ -66,4 +68,46 @@ test('of two sessions that both take over, one wins, and a lost takeover can be 
   minutes(world, 20);
   assert.equal((await world.step('start', { runId: ids.otherRun, takeover })).ok, false);
   assert.equal((await world.step('start', { runId: ids.otherRun, takeover: { ...takeover, runId: first } })).ok, true);
+});
+
+test('a lock left only on this machine says how old it is and is offered only once it is old', async (t) => {
+  const world = await started(t);
+  await world.save(await world.step('stop'));
+  // The run died before its last step, 'stopped'.
+  minutes(world, 5);
+  const start = (over) => world.step('start', { runId: ids.otherRun, ...over });
+  for (const over of [{}, { takeover }]) {
+    const fresh = await start(over);
+    assert.equal(fresh.ok, false);
+    assert.match(fresh.reason, /last active .*, 5 minutes ago\. .*Start again in 10 minutes/);
+    assert.equal(fresh.staleRun, undefined);
+  }
+  minutes(world, 15);
+  const old = await start();
+  assert.match(old.reason, /needs a person to check it.*, 20 minutes ago/);
+  assert.equal(old.staleRun, ids.run);
+  assert.equal((await start({ takeover: { ...takeover, runId: ids.make(77) } })).ok, false);
+  assert.equal((await start({ takeover })).ok, true);
+});
+
+test('a lock that cannot be read, or is another machine’s, says what to do and is not offered', async (t) => {
+  const world = await started(t);
+  minutes(world, 60);
+  const { dir } = localLockState(ids.sheet, locks(world));
+  for (const text of ['not json', '{}', 'null', JSON.stringify({ deviceId: ids.device })]) {
+    writeFileSync(join(dir, 'owner.json'), text);
+    const refused = await world.step('start', { runId: ids.otherRun, takeover });
+    assert.equal(refused.ok, false, text);
+    assert.ok(refused.reason.includes(dir), text);
+    assert.match(refused.reason, /delete/);
+    assert.equal(refused.staleRun, undefined);
+  }
+  rmSync(dir, { recursive: true });
+  const store = await world.store();
+  const row = store.profileRows.find((r) => r.key === 'lock');
+  await world.services.sheet.updateCells([{ tab: 'Profile', row: row._row, column: 1, value: JSON.stringify({ ...store.profile.lock, device: ids.otherDevice }) }]);
+  const refused = await world.step('start', { runId: ids.otherRun, takeover });
+  assert.match(refused.reason, /another machine/);
+  assert.match(refused.reason, /recover the writer/);
+  assert.equal(refused.staleRun, undefined);
 });

@@ -10,6 +10,8 @@ import { sha256 } from './digest.mjs';
 export const LOCK_ROOT = join(homedir(), '.tapjob', 'locks');
 const place = (sheetId, root = LOCK_ROOT) => ({ root, dir: join(root, sha256(sheetId).slice(0, 32)) });
 
+const named = (value) => typeof value === 'string' && value !== '';
+
 const same = (a, b) => Boolean(a && b) && a.deviceId === b.deviceId && a.runId === b.runId;
 
 // owner.json names the first holder. A later file takes over from the one before
@@ -17,11 +19,16 @@ const same = (a, b) => Boolean(a && b) && a.deviceId === b.deviceId && a.runId =
 const successor = (dir, step, holder) => join(dir, `${step}-${sha256(`${holder.deviceId}\u0000${holder.runId}`).slice(0, 32)}.json`);
 
 function lastOwner(dir) {
+  const read = (path) => {
+    const owner = JSON.parse(readFileSync(path, 'utf8'));
+    if (!named(owner?.deviceId) || !named(owner.runId)) throw new Error('No owner');
+    return owner;
+  };
   try {
-    let holder = JSON.parse(readFileSync(join(dir, 'owner.json'), 'utf8'));
+    let holder = read(join(dir, 'owner.json'));
     let step = 1;
     for (let next = successor(dir, step, holder); existsSync(next); next = successor(dir, step, holder)) {
-      holder = JSON.parse(readFileSync(next, 'utf8'));
+      holder = read(next);
       step += 1;
     }
     return { holder, step };
@@ -57,16 +64,15 @@ export function acquireLocalLock(sheetId, { deviceId, runId }, options = {}) {
 // cannot be read.
 export const localLockHolder = (sheetId, options = {}) => holderOf(place(sheetId, options.root).dir);
 
-// The same with its age: { holder, minutes, dir }, or null when it is free.
+// The same with its last activity: { holder, at, minutes, dir }, or null when it
+// is free. No holder means its owner cannot be read.
 export function localLockState(sheetId, { root, now } = {}) {
   const { dir } = place(sheetId, root);
   const found = statSync(dir, { throwIfNoEntry: false });
   if (!found) return null;
   const minutes = Math.floor(((now === undefined ? Date.now() : Date.parse(now)) - found.mtimeMs) / 60000);
-  return { holder: holderOf(dir), minutes: Math.max(0, minutes), dir };
+  return { holder: holderOf(dir), at: found.mtime.toISOString(), minutes: Math.max(0, minutes), dir };
 }
-
-const named = (value) => typeof value === 'string' && value !== '';
 
 // Replaces a dead run's claim in one step, so that of two runs that both saw
 // it only one gets it. The caller has established that the run stopped.
