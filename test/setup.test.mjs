@@ -13,6 +13,7 @@ import { applicationRecord, jobRecord, records, wholeTab } from '../skills/share
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { searched } from '../skills/shared/practice/connector.mjs';
 import { matchAnswer, checkPermission } from '../skills/shared/lib/answers.mjs';
+import { resolveDemographic } from '../skills/shared/lib/demographics.mjs';
 
 // Everything here is synthetic: an invented person, a fake Drive and Sheet.
 const MAILBOX = 'person@example.test';
@@ -250,6 +251,35 @@ test('optional disclosures can be declined and salary left to ask each time', (t
   assert.equal(answerValue(store, 'demographics', 'any'), '(leave blank)');
   assert.ok(!store.answers.some((a) => a.scope.field.startsWith('salaryExpectation') && a.value !== ''));
   assert.ok(!store.answers.some((a) => a.scope.field === 'startDate'), 'a skipped detail is asked later, not invented');
+});
+
+test('the demographic question says what each choice does, and each does it', (t) => {
+  const w = world(t);
+  const shown = drive(w).screen;
+  assert.ok(items(shown).includes('- Question 10 · How should I handle optional demographic questions? '
+    + 'If you choose decline or leave blank, I do that for every demographic question you have not answered yourself. '
+    + 'If you choose ask, I ask you even when the question is optional, then reuse your answer for every employer and country, '
+    + 'and ask again only when no option clearly fits.'), shown);
+  assertLayout(shown);
+
+  // An optional question, as a form in each country would ask it.
+  const asked = (over) => ({ field: 'demographics.gender', question: 'Gender', choices: ['Male', 'Female', 'Prefer not to say'], recipient: 'employer-z', required: false, ...over });
+  const own = { ...records().Answers[0], answerId: '00000000-0000-4000-8000-00000000d001', question: 'What is your gender?', choices: ['Man', 'Woman', 'Decline to answer'], scope: { field: 'demographics.gender', jurisdiction: 'any', recipient: 'any', reuse: 'reusable' }, value: 'Man' };
+  const outcome = (answers, jurisdiction, over) => {
+    const found = resolveDemographic(answers, asked({ jurisdiction, ...over }));
+    return found.status === 'answered' ? found.value : found.status;
+  };
+  drive(w, answered);
+  // The last choice replaces the one before it.
+  for (const [choice, unanswered] of [['decline', 'Prefer not to say'], ['blank', ''], ['ask', 'none']]) {
+    assert.equal(drive(w, { answers: { 10: choice } }).step, 'done', choice);
+    const { answers } = storeOf(w);
+    for (const country of ['US', 'CA', 'GB']) {
+      assert.equal(outcome(answers, country), unanswered, `${choice}, ${country}`);
+      assert.equal(outcome([...answers, own], country), 'Male', `${choice}, ${country}: an own answer wins`);
+    }
+  }
+  assert.equal(outcome([...storeOf(w).answers, own], 'US', { choices: ['Cis man', 'Trans man', 'Woman'] }), 'none', 'no option clearly fits');
 });
 
 test('resumes after an interruption at creation with one Sheet', (t) => {

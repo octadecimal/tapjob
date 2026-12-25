@@ -47,7 +47,8 @@ const QUESTIONS = [
   'What citizenship answer applies for each country?',
   'When can you start, would you relocate, and which employers should I skip?',
   'Which reference or portfolio links may I use, and where?',
-  'How should I handle optional demographic questions?',
+  'How should I handle optional demographic questions? If you choose decline or leave blank, I do that for every demographic question you have not answered yourself. '
+    + 'If you choose ask, I ask you even when the question is optional, then reuse your answer for every employer and country, and ask again only when no option clearly fits.',
 ];
 
 const PERMISSIONS = {
