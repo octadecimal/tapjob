@@ -20,6 +20,7 @@ import { createManners } from './web.mjs';
 
 const INSPECT = readFileSync(new URL('../../skills/tapjob-apply/prepare/inspect.js', import.meta.url), 'utf8');
 const BETWEEN = 90;
+const TYPED = /testperson|555.{0,3}0143|exampleville/i;
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 const plain = (text) => text.replace(/\s+/g, ' ').trim();
 
@@ -91,19 +92,37 @@ export function createForms({ program, folder }) {
       return page.run(`(() => { const el = ${control(key)}; const o = [...el.options].find((x) => ${op === 'clear' ? "x.value === ''" : `x.label === ${JSON.stringify(value)}`}); if (!o) return 'no such option';
         el.value = o.value; for (const e of ['input', 'change']) el.dispatchEvent(new Event(e, { bubbles: true })); return 'done'; })()`);
     }
-    await page.run(`(() => { const el = ${control(key)}; el.scrollIntoView({ block: 'center' }); el.focus(); el.select?.(); })()`);
-    if (op === 'clear') await page.run('void document.execCommand("delete")');
-    else await page.type(value);
+    const spot = await page.run(`(() => { const el = ${control(key)}; el.scrollIntoView({ block: 'center' }); el.focus(); el.select?.();
+      const r = el.getBoundingClientRect(); const x = r.left + r.width / 2; const y = r.top + r.height / 2; const top = document.elementFromPoint(x, y);
+      return top && (top === el || top.contains(el) || el.parentElement.parentElement.contains(top)) && !top.closest('a, button') ? { x, y } : null; })()`);
     let result = 'done';
     if (kind.list && op === 'set') {
-      await wait(900);
-      result = await page.run(`(() => { const norm = (s) => s.replace(/\\s+/g, ' ').trim().toLowerCase(); const shown = [...document.querySelectorAll('[role="option"]')].filter((o) => o.getClientRects().length);
-        const one = shown.find((o) => norm(o.innerText) === norm(${JSON.stringify(value)})); if (!one) return 'typed, but its list offered ' + (shown.length ? shown.length + ' others: ' + shown.slice(0, 6).map((o) => o.innerText.trim()).join(' / ') : 'nothing');
+      // Many lists open only on a press of the box itself, not on typing.
+      const choose = () => page.run(`(() => { const norm = (s) => s.replace(/\\s+/g, ' ').trim().toLowerCase(); const shown = [...document.querySelectorAll('[role="option"]')].filter((o) => o.getClientRects().length);
+        const one = shown.find((o) => norm(o.innerText) === norm(${JSON.stringify(value)})); if (!one) return 'its list offered ' + (shown.length ? shown.length + ' others: ' + shown.slice(0, 6).map((o) => o.innerText.trim()).join(' / ') : 'nothing');
         for (const e of ['mousedown', 'mouseup', 'click']) one.dispatchEvent(new MouseEvent(e, { bubbles: true, cancelable: true })); return 'chosen from its list'; })()`);
+      if (spot) await page.click(spot);
+      await wait(600);
+      result = await choose();
+      if (result !== 'chosen from its list') {
+        await page.type(value);
+        await wait(900);
+        result = await choose();
+      }
+      if (result !== 'chosen from its list') result = `typed, but ${result}`;
+    } else if (op === 'clear') await page.run('void document.execCommand("delete")');
+    else {
+      // Some sites rewrite a phone number when its box is entered.
+      await page.run('void document.activeElement?.select?.()');
+      await page.type(value);
     }
     await page.run('void document.activeElement?.blur()');
     return result;
   };
+
+  // What the page tried to send after the cut, and whether it held anything of the
+  // invented person: a site that sends before anyone presses Submit.
+  const tried = () => [...new Set(browser.blocked.map(({ to, body }) => `${to}${TYPED.test(body) ? ' WITH TYPED TEXT' : ''}`))];
 
   return {
     get stopped() { return stopped; },
@@ -132,7 +151,7 @@ export function createForms({ program, folder }) {
       if (!mayPress(text)) throw new Error('That control is not known to only open a form.');
       const found = await browser.page.run(`(() => { const said = (el) => (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
         const el = [...document.querySelectorAll('a, button, [role="button"], [role="tab"]')].find((e) => e.getClientRects().length && said(e) === ${JSON.stringify(plain(text))});
-        if (!el) return 'none'; if (el.closest('form')?.querySelector('input[type=email], input[type=file], input[type=password]')) return 'form'; setTimeout(() => el.click(), 0); return ''; })()`);
+        if (!el) return 'none'; const own = 'input[type=email], input[type=file], input[type=password]'; if (el.closest('form')?.querySelector(own) || [...document.querySelectorAll(own)].some((e) => e.getClientRects().length)) return 'form'; setTimeout(() => el.click(), 0); return ''; })()`);
       if (found) throw new Error(found === 'none' ? 'There is no such control.' : 'That control belongs to an application form.');
       log.pressed.push(plain(text));
       await wait(4000);
@@ -159,7 +178,7 @@ export function createForms({ program, folder }) {
       for (const action of actions) done.push({ key: action.key, op: action.op, result: await act(action).catch((error) => error.message.slice(0, 200)) });
       await wait(800);
       await check('while filling');
-      return { done, blocked: browser.blocked.length, refused: browser.refused() };
+      return { done, blocked: browser.blocked.length, refused: browser.refused(), tried: tried() };
     },
     async shot({ name }) {
       offline();
@@ -170,7 +189,7 @@ export function createForms({ program, folder }) {
     async end() {
       if (!browser) return { ended: true };
       const wasCut = browser.isCut();
-      const sent = wasCut ? { blocked: browser.blocked.length, refused: browser.refused() } : {};
+      const sent = wasCut ? { blocked: browser.blocked.length, refused: browser.refused(), tried: tried() } : {};
       if (wasCut) await check('at the end');
       await browser.close();
       browser = null;

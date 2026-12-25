@@ -96,7 +96,7 @@ const NO_PEERS = 'for (const name of ["RTCPeerConnection", "webkitRTCPeerConnect
 // Asking for a new service worker is the browser's own request, not the page's.
 const NO_NEW_WORKERS = 'for (const [kind, name] of [["ServiceWorkerContainer", "register"], ["ServiceWorkerRegistration", "update"]]) if (globalThis[kind]) globalThis[kind].prototype[name] = () => Promise.reject(new TypeError("offline"));';
 const SWITCHES = [
-  '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-sync', '--disable-background-networking',
+  '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-component-extensions-with-background-pages', '--disable-sync', '--disable-background-networking',
   '--disable-component-update', '--disable-domain-reliability', '--disable-breakpad', '--disable-crash-reporter', '--no-pings', '--disable-quic', '--disable-spell-checking',
   '--disable-features=MediaRouter,DialMediaRouteProvider,WebTransport,AutofillServerCommunication,OptimizationHints',
   '--media-router=0', '--auth-server-allowlist=_', '--proxy-bypass-list=<-loopback>', '--webrtc-ip-handling-policy=disable_non_proxied_udp', '--force-webrtc-ip-handling-policy',
@@ -242,7 +242,7 @@ export async function openBrowser({ program, profile, env, local = [], open = fa
     'Page.loadEventFired': (_, sessionId) => loads.get(sessionId)?.(),
     'Fetch.requestPaused': ({ requestId, request, resourceType }, sessionId) => {
       if (/^(https?|wss?|ftp):/i.test(request.url)) {
-        blocked.push(resourceType);
+        blocked.push({ kind: resourceType, to: `${request.method} ${request.url.split('?')[0]}`, body: `${request.url} ${request.postData ?? ''}` });
         send('Fetch.failRequest', { requestId, errorReason: 'InternetDisconnected' }, sessionId).catch(() => {});
       } else send('Fetch.continueRequest', { requestId }, sessionId).catch(() => {});
     },
@@ -305,6 +305,8 @@ export async function openBrowser({ program, profile, env, local = [], open = fa
       goto: (url) => navigating(() => send('Page.navigate', { url }, sessionId)),
       // Typing as a person's keyboard would, but without Enter or any other key.
       type: (text) => send('Input.insertText', { text }, sessionId),
+      // One press of the pointer at a place in the window.
+      click: async ({ x, y }) => { for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }, sessionId); },
       upload: async (expression, path) => send('DOM.setFileInputFiles', { objectId: await run(expression, false), files: [path] }, sessionId),
       front: () => send('Page.bringToFront', {}, sessionId),
       leave: () => send('Page.navigate', { url: 'about:blank' }, sessionId),
