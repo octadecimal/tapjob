@@ -73,15 +73,18 @@ Profile back and check that `lock` is blank.
 ## A search
 
 1. `check`. It returns the saved search settings, what to ask about earlier
-   applications, the open list, its jobs that wait on an answer (`waiting`) and
-   where earlier searches of the same settings stopped.
+   applications, the open list, its jobs that wait on an answer (`waiting`), jobs an
+   earlier search never looked up at the employer (`lookUp`) and where earlier
+   searches of the same settings stopped.
 2. Ask how wide to queue. Default to `everything`.
    - `everything`: title, location and pay filters.
    - `mustHaves`: also evidence for every listed hard requirement.
    - `best`: the strongest matches among those.
 
    What a posting asks and the person never claimed becomes a question in
-   `everything`, and leaves the job unticked with the reason in the others.
+   `everything`, and leaves the job unticked with the reason in the others. A level
+   they never spoke of, unstated pay and, in `everything`, a must-have that is not
+   shown are only notes on the job.
 3. When `historyQuestion` is set, ask it once, then carry on.
    - `inventory`: which places hold earlier applications, over what dates?
      Accept a private table of employer, posting ID or URL, role, date,
@@ -96,21 +99,24 @@ Profile back and check that `lock` is blank.
    step asks for it before it goes on. `unlock` then answers `again: true`: make its
    writes, read again and run it once more. When done, or after any failure, run `unlock`
    and make its writes.
-5. Search one pass over every planned source, then `plan`. Repeat with broader
-   queries while `summary.progress.status` is `continue`. The search stops at:
-   - `done`: two passes in a row found nothing new, or every source was read to
+5. Search one pass over every planned source, then `plan`. Before the next pass, look
+   up each job in `summary.held` that has `lookUp`, first those from `check`: read it on
+   the employer's own list and hand it in again. If it is not there or the site keeps
+   you out, hand it in with `lookedUp`, such as `not on the employer's list`. Then
+   repeat with broader queries while `summary.progress.status` is `continue`. The
+   search stops at:
+   - `done`: two passes in a row found nothing new, not even a job to look up, or every source was read to
      its end. `partial`: the same, with a source blocked.
    - `enough`: 25 jobs are ready to approve. When the person asked for another
      number, give it as `enough` in every `plan`.
-   - `time`: it ran for 30 minutes.
+   - `time`: it ran for 30 minutes. This also ends the looking up.
 
    Never go on by yourself. The report says what is left to search: offer it, and
    only when they say so start again at `check`.
 6. `unlock`, read again, then `report` with `{"summary": <last summary>}`. Show
    `screen` exactly. Across passes, add each pass's lists `removed`, `held` and
    `ask` into the summary you pass. `held` names each job that could not be
-   verified, `why`, and what would `finish` it: do that and hand it in again while
-   the search runs. Ask about everything in the waiting table and in
+   verified, `why`, and what would `finish` it. Ask about everything in the waiting table and in
    `summary.ask`, and record each answer as a resolution for its `jobId`.
 
 ## Sources
@@ -227,27 +233,39 @@ Judge honestly. Anything you did not check is left out or `unknown`; the script
 holds it back.
 
 - `trusted`: it is the employer's own page or application system, not a board,
-  a look-alike or a suspicious destination. `open`: it says so now.
+  a look-alike or a suspicious destination. An advert on an official job service
+  (health service, civil service, universities) counts too, but only when it names
+  the employer itself as the advertiser and leads to the employer's application.
+  `open`: it says so now. `openSign`, for a posting older than 60 days: what showed
+  today that it is open ([old dates](pages.md)).
 - `eligibility`: every other material requirement, such as work authorization or
   clearance, judged from saved answers. `[]` only if the posting has none.
   `status` is `met`, `unmet` or `unknown`. Give `"topic": "workAuthorization"`
-  when it asks for permission to work in that country, and `"noSponsorship"` when
-  it offers none: setup's answers then settle it and nobody is asked again.
+  when it asks only for permission to work in that country, and `"noSponsorship"` when
+  it only offers none: setup's answers then settle what is `unknown`. The script
+  reads nothing from the words, so without a `topic` the person is asked. A question
+  that asks two things gets no `topic`: split it, or leave it whole.
 - `requirements`: look for each of the seven in every posting on the list, and
   say `none` for what it does not ask. `status` as above: `met` only when the
   résumé or an answer shows it. `asks` is short and in the posting's words.
-  `level` is a seniority the person may not want, `years` the experience asked
-  for. `staffing` is `none`, or says that an agency posted it or that it copies
+  `level` is a seniority above or below what they do. When the person named a level
+  they want or do not want, judge it `met` or `unmet`; `unknown` is only noted.
+  `years` is the experience asked for. `staffing` is `none`, or says that an agency posted it or that it copies
   another posting: such a job is never ticked for them.
-- `mustHaves`: the listed hard requirements, judged from the résumé and saved
-  answers. `met` is `yes`, `no` or `unknown`.
+- `mustHaves`: only what the posting says is required, judged from the résumé and
+  saved answers. `met` is `yes`, `no` or `unknown`. What it calls a plus, desirable or
+  the mark of a strong candidate is no must-have: leave it out or put it in `reason`.
 - `fit`: `strong`, `fair` or `stretch`, by responsibilities, not title.
 - Pay is numbers as posted, with basis `base` or `total` only when it says so.
   Leave out what is not posted.
+- `locationMatch`: `no` only when the place clearly fails. It removes the job.
 - `aliases` are links to this exact posting, never a general careers page.
 
-A listed job that waits may be handed in again once you know more. `met` clears
-its question, and `unmet` removes the job.
+Hand a listed job in again once you know more, with everything the posting says: it
+is judged again in full. `met` clears its question and `unmet` removes it. What the
+person answered or added stays. Give the several links or readings of one posting
+as they are: the newest one from the employer counts, and when they disagree the
+job is not ticked.
 
 ## Trimming
 

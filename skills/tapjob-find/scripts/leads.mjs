@@ -46,11 +46,13 @@ const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a !== '
 
 // Only comparable pay can rule a job out: same currency and period, and a
 // posted top figure under the floor on the same basis. A posted total also
-// counts against any basis, since base pay is no higher. Unknown pay is kept.
+// counts against any basis, since base pay is no higher, and so does pay on an
+// unsaid basis against a floor for base pay: it is base pay, or a total that is
+// under the floor too. Unknown pay is kept.
 export function belowFloor(pay, floor) {
   if (!floor || !Number.isFinite(pay?.max)) return false;
   return same(pay.currency, floor.currency) && same(pay.period, floor.period)
-    && (same(pay.basis, 'total') || same(pay.basis, floor.basis) || (!pay.basis && !floor.basis)) && pay.max < floor.amount;
+    && (same(pay.basis, 'total') || same(pay.basis, floor.basis) || (!pay.basis && (!floor.basis || same(floor.basis, 'base')))) && pay.max < floor.amount;
 }
 
 const texts = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string' && /[\p{L}\p{N}]/u.test(x));
@@ -81,7 +83,7 @@ function judge(entries, sources) {
     return {
       recorded: rows.every(Boolean),
       completed: rows.length > 0 && rows.every((r) => r?.complete),
-      found: entries.filter((e) => e.pass === pass).reduce((n, e) => n + e.yield, 0),
+      found: entries.filter((e) => e.pass === pass).reduce((n, e) => n + e.yield + (e.held ?? 0), 0),
       blocked: sources.filter((_, i) => rows[i] && !rows[i].complete),
     };
   });
@@ -95,7 +97,8 @@ function judge(entries, sources) {
   return result('continue');
 }
 
-// entries: {pass, source, yield, complete, exhausted?}. A pass counts only when
+// entries: {pass, source, yield, held?, complete, exhausted?}. `held` are the jobs
+// a pass found first and that are still to be looked up. A pass counts only when
 // every planned source finished it, so a blocked or unrecorded source is never
 // empty. A source that ended and could not be read later is open again: when all
 // others are finished, the search is partial.
@@ -195,6 +198,8 @@ export function wordFault(lead) {
       if (!has(item?.asks)) return `\`requirements\`: \`${name}\` takes \`none\`, or what the posting asks for in \`asks\` with a \`status\``;
       const fault = takes(`\`requirements\`: \`${name}\`: \`status\``, STATUSES, item.status);
       if (fault) return fault;
+      // Setup answers nothing about a language or a licence.
+      if (item.topic !== undefined) return `\`requirements\`: \`${name}\` takes no \`topic\`. It belongs to \`eligibility\``;
     }
   }
   return null;
@@ -209,7 +214,7 @@ export const unread = (lead) => [...Object.keys(REQUIREMENTS), 'staffing'].filte
 // What the posting asks of the person, as questions with a status.
 export const asked = (lead) => Object.entries(REQUIREMENTS).flatMap(([name, { ask, general }]) => {
   const value = lead.requirements?.[name];
-  return value === undefined || value === 'none' ? [] : [value].flat().map(({ asks, status }) => ({ question: ask(asks.trim()), status, general, asks: asks.trim() }));
+  return value === undefined || value === 'none' ? [] : [value].flat().map(({ asks, status }) => ({ name, question: ask(asks.trim()), status, general, asks: asks.trim() }));
 });
 
 // A posting this old often stays up after the job is filled.
