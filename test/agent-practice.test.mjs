@@ -66,7 +66,11 @@ test('the stub Sheet stores what it is given and notes what no script asked for'
     assert.equal(world.log.unplanned.length, 2, 'one request is good for one cell');
     const read = await ok(world, 'sheet_read', { sheetId: id, ranges: [{ tab: 'Jobs', startRow: 1, rowCount: 10 }] });
     assert.deepEqual(read.ranges[0].values, [['=1+1', 'b'], ['a', 'asked']]);
-    assert.deepEqual((await ok(world, 'drive_search', { titlePrefix: 'Tapjob - ' })).files.map((f) => f.id), [id]);
+    assert.deepEqual((await ok(world, 'drive_search', { filter: "name contains 'Tapjob' and trashed = false" })).files.map((f) => f.id), [id]);
+    assert.deepEqual((await ok(world, 'drive_search', { filter: "name contains 'Tapjob' and trashed = true" })).files, []);
+    // The grid is longer than the data, and says so.
+    assert.deepEqual((await ok(world, 'sheet_tabs', { sheetId: id })).tabs, [{ title: 'Sheet1', rowCount: 1000 }, { title: 'Jobs', rowCount: 1000 }]);
+    assert.match((await world.call('sheet_read', { sheetId: id, ranges: [{ tab: 'Jobs', startRow: 901, rowCount: 101 }] })).error, /has 1000 rows/);
     // Rows that are not what the Sheet holds now.
     await ok(world, 'run_script', { script: 'tapjob-echo/scripts/echo.mjs', input: { step: 'late', tabs: { Jobs: { pages: [{ values: [['a']] }] } } } });
     assert.deepEqual(world.log.stale.map((s) => [s.step, s.tab]), [['late', 'Jobs']]);
@@ -106,9 +110,10 @@ test('the live connector shape: links, permissions, pages and one typed batch of
     const { id } = await ok(world, 'sheet_create', { title: 'Tapjob - Someone' });
     const file = await ok(world, 'drive_file', { fileId: id });
     assert.deepEqual([file.shared, 'trashed' in file, file.permissions], [false, false, [{ type: 'user', role: 'owner', emailAddress: PERSON.mailbox }]]);
-    const first = await ok(world, 'drive_search', { filter: 'title contains Tapjob' });
+    const first = await ok(world, 'drive_search', { filter: "name contains 'Tapjob' and trashed = false" });
     assert.deepEqual([first.files[0].title, 'owner' in first.files[0]], ['Notes about Tapjob', false]);
-    assert.equal((await ok(world, 'drive_search', { filter: 'Tapjob', pageToken: first.nextPageToken })).files[0].id, id);
+    assert.equal((await ok(world, 'drive_search', { filter: "name contains 'Tapjob' and trashed = false", pageToken: first.nextPageToken })).files[0].id, id);
+    assert.deepEqual((await ok(world, 'drive_search', { filter: "name contains 'Tapjob' and trashed = true" })).files, []);
     await ok(world, 'sheet_batch_update', { sheetId: id, requests: [
       { addSheet: { title: 'Jobs' } }, { appendRows: { tab: 'Jobs', rows: [[{ stringValue: 'x' }, { boolValue: true }]] } },
       { updateCell: { tab: 'Jobs', row: 1, column: 2, value: { numberValue: 3 } } },

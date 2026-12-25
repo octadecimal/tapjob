@@ -490,6 +490,19 @@ test('a found Sheet is judged by its own metadata and by exactly one search', (t
   }
 });
 
+test('a bare list of Sheets is no search, so nothing is made on it', (t) => {
+  for (const title of [undefined, 'Tapjob - Sam (0a0a0a0a)']) {
+    const w = world(t);
+    if (title) w.connector.add(ME, title);
+    for (const found of [[], title ? [{ id: 'practice-file-1', title, owner: ME, sharedWith: [], trashed: false }] : []]) {
+      const results = [];
+      assert.throws(() => session(w, CHOSEN, { override: { found }, onResult: (r) => results.push(r) }));
+      assert.deepEqual([...new Set(results.slice(-20).map((r) => `${r.step} ${r.need}`))], ['need found']);
+      assert.equal(w.writes, 0);
+    }
+  }
+});
+
 test('a tab that changed during the read is read again before the person hears of it', (t) => {
   const w = world(t);
   assert.equal(session(w, { ...CHOSEN, alerts: {} }).ask, 'alerts');

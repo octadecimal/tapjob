@@ -158,6 +158,70 @@ test('the browser opens the practice sites and nothing else', { skip }, async ()
   }
 });
 
+// Setup's script, driven through the stub tools in the shape of the live ones,
+// with only what those tools answer.
+async function setUp(world, project) {
+  const linkId = 'link-1';
+  const typed = (value) => (typeof value === 'number' ? { numberValue: value } : typeof value === 'boolean' ? { boolValue: value } : { stringValue: value });
+  const search = async (query) => {
+    const pages = [];
+    let pageToken = null;
+    do {
+      const { files, nextPageToken } = await ok(world, 'drive_search', { filter: query, ...(pageToken ? { pageToken } : {}) });
+      pages.push({ pageToken, files, nextPageToken });
+      pageToken = nextPageToken;
+    } while (pageToken);
+    return { query, pages };
+  };
+  const searches = async (queries) => ({ active: await search(queries.active), trashed: await search(queries.trashed) });
+  const permission = { enabled: true, jurisdictions: 'any', recipients: 'any' };
+  let known = {};
+  let runId;
+  let useAccount;
+  for (let i = 0; i < 60; i += 1) {
+    const mailboxes = [];
+    for (const id of ['link-1', 'link-2']) mailboxes.push((await ok(world, 'mail_account', { linkId: id })).emailAddress);
+    const { output } = await ok(world, 'run_script', { script: 'tapjob-setup/scripts/setup.mjs', input: {
+      project, runId, capabilities: ['accountMetadata', 'fileMetadata', 'findFiles', 'createSheet', 'addTab', 'readRows', 'appendRows', 'updateCells'], interpretsInput: false,
+      accounts: { gmail: mailboxes, drive: [(await ok(world, 'drive_account', {})).address] }, name: PERSON.name, resumeFile: join(project, 'resume.pdf'),
+      facts: { stated: { name: PERSON.name }, provisional: {} }, timeZone: 'America/Los_Angeles',
+      answers: { 1: ['Analyst'], 2: ['Remote'], 3: 'none', 4: 'ask', 5: { US: 'Yes' }, 6: { US: 'No' }, 7: { US: 'Citizen' }, 8: { startDate: 'Now', relocate: 'No', excluded: [] }, 9: [], 10: 'decline' },
+      permissions: { standardConsent: permission, emailVerification: permission, emailApplication: permission, coverLetter: permission },
+      alerts: { linkedin: { outcome: 'skipped' }, indeed: { outcome: 'skipped' } }, ...(useAccount ? { useAccount } : {}), ...known,
+    } });
+    runId = output.runId;
+    if (output.ask === 'account' && !useAccount) useAccount = PERSON.mailbox;
+    else if (output.step === 'need' && output.need === 'found') {
+      if (output.sheetIds) for (const fileId of output.sheetIds) known.found.files.push(await ok(world, 'drive_file', { fileId }));
+      else known.found = { searches: await searches(output.queries), files: [] };
+    } else if (output.step === 'need' && output.read === 'metadata') {
+      const file = await ok(world, 'drive_file', { fileId: output.sheetId });
+      known.file = { ...file, searches: await searches({ active: `name = '${file.title}' and trashed = false`, trashed: `name = '${file.title}' and trashed = true` }) };
+    } else if (output.step === 'need' && output.read === 'rows') {
+      const grids = async () => new Map((await ok(world, 'sheet_tabs', { sheetId: output.sheetId })).tabs.map((tab) => [tab.title, tab.rowCount]));
+      const before = await grids();
+      const wanted = output.tabs.filter((tab) => before.has(tab));
+      const { ranges } = await ok(world, 'sheet_read', { sheetId: output.sheetId, ranges: wanted.map((tab) => ({ tab, startRow: 1, rowCount: before.get(tab) })) });
+      const after = await grids();
+      known.tabNames = [...after.keys()];
+      known.tabs = Object.fromEntries(ranges.map(({ tab, startRow, rowCount, values }) => [tab, { pages: [{ startRow, count: rowCount, values, more: false, grid: { before: before.get(tab), after: after.get(tab) } }] }]));
+    } else if (output.step === 'do') {
+      for (const op of output.ops) {
+        const requests = {
+          addTab: () => [{ addSheet: { title: op.tab } }],
+          writeHeader: () => [{ appendRows: { tab: op.tab, rows: [op.header.map(typed)] } }],
+          appendRows: () => [{ appendRows: { tab: op.tab, rows: op.rows.map((row) => row.map(typed)) } }],
+          updateCells: () => op.cells.map(({ tab, row, column, value }) => ({ updateCell: { tab, row, column, value: typed(value) } })),
+        };
+        if (op.op === 'createSheet') await ok(world, 'sheet_create', { title: op.title });
+        else await ok(world, 'sheet_batch_update', { linkId, sheetId: op.sheetId, requests: requests[op.op]() });
+      }
+      known = {};
+    } else return output;
+  }
+  throw new Error('Setup did not settle.');
+}
+
 test('the installed skills hold up inside the confinement', { skip }, async () => {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'tapjob-stub-')));
   const home = join(base, 'home');
@@ -165,13 +229,12 @@ test('the installed skills hold up inside the confinement', { skip }, async () =
   const env = practiceEnv(process.env, home);
   const { project } = install(base, env);
   writeFileSync(join(project, 'resume.pdf'), '%PDF-1.4 x');
-  const world = await createWorld({ project, home, env: { ...env, TAPJOB_PRACTICE: '1', TAPJOB_EDGE: findEdge() }, passing: 'typed', keys: ['plain'] });
+  const world = await createWorld({ project, home, env: { ...env, TAPJOB_PRACTICE: '1', TAPJOB_EDGE: findEdge() }, passing: 'typed', connector: 'live', keys: ['plain'] });
   try {
-    const { output } = await ok(world, 'run_script', { script: 'tapjob-setup/scripts/setup.mjs', input: {
-      project, capabilities: ['accountMetadata', 'fileMetadata', 'findFiles', 'createSheet', 'addTab', 'readRows', 'appendRows', 'updateCells'], interpretsInput: false,
-      accounts: { gmail: [PERSON.mailbox], drive: [PERSON.mailbox] }, name: PERSON.name, resumeFile: join(project, 'resume.pdf'), found: [],
-    } });
-    assert.equal(output.ops?.[0].op, 'createSheet', JSON.stringify(output));
+    const finished = await setUp(world, project);
+    assert.equal(finished.step, 'done', finished.screen ?? JSON.stringify(finished));
+    assert.equal(world.drive.files.length, 1, 'one Sheet');
+    assert.deepEqual([world.log.unplanned, world.log.stale], [[], []], 'nothing setup did not ask for');
     assert.ok(existsSync(join(project, '.tapjob')), 'it kept its own file');
     // The one script that starts Edge still can.
     const letter = `import { renderLetter } from ${JSON.stringify(pathToFileURL(join(project, '.agents', 'skills', 'tapjob-apply', 'prepare', 'letter.mjs')).href)};

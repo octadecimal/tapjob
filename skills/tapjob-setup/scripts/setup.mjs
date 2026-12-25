@@ -397,30 +397,27 @@ function readTabs(input) {
 
 const searchDrive = (c) => need('found', { titlePrefix: TITLE_PREFIX, owner: c.mailbox, queries: QUERIES });
 
-// What a search for the account's Tapjob Sheets found: a list, or what to read
-// next. An app that reports owner and trash status may give the list itself.
+// What the two searches for the account's Tapjob Sheets found, or what to read
+// next. A list without them is only the sender's word that it is whole.
 function foundSheets(c) {
   const { found } = c.input;
   const text = (v) => typeof v === 'string' && v !== '';
-  let list = found;
-  if (!Array.isArray(found)) {
-    if (!isObject(found)) return searchDrive(c);
-    const results = readSearches(found.searches);
-    const asked = Object.entries(QUERIES).every(([name, query]) => found.searches?.[name]?.query === query);
-    if (!results || !asked) stop('The two Drive searches were not the ones asked for, or were not read to the end, so no Sheet can safely be made or chosen', 'Ask for setup to search Drive again.');
-    const hits = new Map([...results.active, ...results.trashed].filter((f) => !text(f.title) || f.title.startsWith(TITLE_PREFIX)).map((f) => [f.id, f]));
-    const files = new Map((Array.isArray(found.files) ? found.files : []).map((f) => [f?.id, f]));
-    const unread = [...hits.keys()].filter((id) => !files.has(id));
-    if (unread.length) return need('found', { read: 'metadata', sheetIds: [...hits.keys()] });
-    // The metadata says what a file is called. These searches are for all of them,
-    // so each file's trash status is read from them here.
-    list = [...hits.values()].map(({ id, title }) => {
-      const file = files.get(id);
-      if (title !== undefined && title !== file.title) stop('A Tapjob Sheet’s name changed while Drive was read', 'Ask for setup to search Drive again.');
-      const status = results.status(id);
-      return { ...file, trashed: typeof file.trashed === 'boolean' && file.trashed !== status ? undefined : status };
-    });
-  }
+  if (!isObject(found)) return searchDrive(c);
+  const results = readSearches(found.searches);
+  const asked = Object.entries(QUERIES).every(([name, query]) => found.searches?.[name]?.query === query);
+  if (!results || !asked) stop('The two Drive searches were not the ones asked for, or were not read to the end, so no Sheet can safely be made or chosen', 'Ask for setup to search Drive again.');
+  const hits = new Map([...results.active, ...results.trashed].filter((f) => !text(f.title) || f.title.startsWith(TITLE_PREFIX)).map((f) => [f.id, f]));
+  const files = new Map((Array.isArray(found.files) ? found.files : []).map((f) => [f?.id, f]));
+  const unread = [...hits.keys()].filter((id) => !files.has(id));
+  if (unread.length) return need('found', { read: 'metadata', sheetIds: [...hits.keys()] });
+  // The metadata says what a file is called. These searches are for all of them,
+  // so each file's trash status is read from them here.
+  const list = [...hits.values()].map(({ id, title }) => {
+    const file = files.get(id);
+    if (title !== undefined && title !== file.title) stop('A Tapjob Sheet’s name changed while Drive was read', 'Ask for setup to search Drive again.');
+    const status = results.status(id);
+    return { ...file, trashed: typeof file.trashed === 'boolean' && file.trashed !== status ? undefined : status };
+  });
   const sheets = list.map((f) => ({ id: f?.id, title: f?.title, owner: access(f).owner, trashed: trashStatus(f) }));
   if (!sheets.every((f) => text(f.id) && text(f.title) && text(f.owner))) {
     stop('Drive did not give the ID, title and owner of every Tapjob Sheet, so no Sheet can safely be made or chosen', 'Ask for setup to list the Sheets again.');

@@ -23,7 +23,7 @@ const unquote = (text) => text.replace(/\\(.)/g, '$1');
 const MIME = 'application/vnd.google-apps.spreadsheet';
 
 // The few filter terms Tapjob uses. Anything else is an error, as it would be.
-function matcher(query) {
+export function matcher(query) {
   const terms = [...query.matchAll(/\s*(?:and\s+)?(?:(name|mimeType) (=|contains) '((?:\\.|[^'\\])*)'|(trashed) = (true|false))\s*/gy)];
   if (terms.reduce((n, t) => n + t[0].length, 0) !== query.length || !terms.length) throw new Error('Invalid query');
   return (file) => terms.every(([, field, operator, value, trashed, state]) => {
@@ -33,6 +33,18 @@ function matcher(query) {
     return operator === '=' ? file.title === unquote(value)
       : file.title.toLowerCase().split(/[^\p{L}\p{N}]+/u).some((word) => word.startsWith(unquote(value).toLowerCase().trim()));
   });
+}
+
+// What setup's two searches and the metadata of their results say about these
+// files, for a stand-in without a search of its own. A file whose trash status
+// is not given comes back from both.
+export function searched(files, queries) {
+  const run = (query, trashed) => {
+    const matches = matcher(query);
+    const hits = files.filter((f) => matches({ mimeType: MIME, ...f, trashed: f.trashed ?? trashed }));
+    return { query, pages: [{ pageToken: null, files: hits.map(({ id, title }) => ({ id, title })), nextPageToken: null }] };
+  };
+  return { searches: { active: run(queries.active, false), trashed: run(queries.trashed, true) }, files: files.map(({ tabs, ...file }) => file) };
 }
 
 // gmail, drive: [{ link_id, address }]. Drive shows and serves only the link

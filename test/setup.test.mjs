@@ -11,6 +11,7 @@ import { TABS, TAB_NAMES } from '../skills/shared/lib/schema.mjs';
 import { encodeRecord } from '../skills/shared/lib/table.mjs';
 import { applicationRecord, jobRecord, records, wholeTab } from '../skills/shared/fixtures/records.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
+import { searched } from '../skills/shared/practice/connector.mjs';
 import { matchAnswer, checkPermission } from '../skills/shared/lib/answers.mjs';
 
 // Everything here is synthetic: an invented person, a fake Drive and Sheet.
@@ -110,7 +111,7 @@ function drive(w, person = {}, { runId, crash, limit = 60, override = {} } = {})
       continue;
     }
     if (result.step === 'need') {
-      if (result.need === 'found') known.found = w.files.map(meta);
+      if (result.need === 'found') known.found = searched(w.files, result.queries);
       else if (result.need === 'candidate') {
         const file = w.files.find((f) => f.id === result.sheetId);
         Object.assign(known, { file: meta(file), tabNames: Object.keys(file.tabs), tabs: pages(file) });
@@ -123,7 +124,6 @@ function drive(w, person = {}, { runId, crash, limit = 60, override = {} } = {})
     for (const [n, op] of result.ops.entries()) {
       if (crash?.(op, n)) return { ...result, step: 'crashed' };
       const file = perform(w, op);
-      if (op.op === 'createSheet') known.found = w.files.map(meta);
       if (op.op === 'createSheet' && crash?.({ op: 'afterCreate' })) return { ...result, step: 'crashed' };
       assert.ok(file);
     }
@@ -560,22 +560,25 @@ const OTHER_RUN = '00000000-0000-4000-8000-000000000555';
 
 test('1: a found Sheet with an unread owner or trash status never leads to a second one', (t) => {
   const found = { id: 'file-x', title: 'Tapjob - Sam Example (11111111)', owner: MAILBOX, sharedWith: [], trashed: false };
-  for (const key of ['owner', 'title', 'id']) {
+  const asked = world(t);
+  const { queries } = planSetup(baseInput(asked), env(asked));
+  const answer = (files) => searched(files, queries);
+  for (const [key, step] of [['owner', 'blocked'], ['title', 'blocked'], ['id', 'need']]) {
     const w = world(t);
-    const entry = { ...found };
-    delete entry[key];
-    const result = planSetup(baseInput(w, { found: [entry] }), env(w));
-    assert.equal(result.step, 'blocked', key);
+    const entry = answer([found]);
+    delete entry.files[0][key];
+    const result = planSetup(baseInput(w, { found: entry }), env(w));
+    assert.equal(result.step, step, key);
   }
   const w = world(t);
   const { trashed, ...unknown } = found;
   for (const over of [{}, { useExisting: 'file-x' }]) {
-    const listed = planSetup(baseInput(w, { found: [unknown], ...over }), env(w));
+    const listed = planSetup(baseInput(w, { found: answer([unknown]), ...over }), env(w));
     assert.equal(listed.step, 'blocked');
     assert.match(listed.screen, /in the trash/);
   }
   // Another person's Sheet is not in the way.
-  assert.notEqual(planSetup(baseInput(w, { found: [{ ...unknown, owner: 'other@example.test' }] }), env(w)).step, 'blocked');
+  assert.notEqual(planSetup(baseInput(w, { found: answer([{ ...unknown, owner: 'other@example.test' }]) }), env(w)).step, 'blocked');
 
   const own = world(t);
   drive(own, {}, { crash: (op) => op.op === 'afterCreate' });
