@@ -15,7 +15,7 @@ import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
-import { COME_BACK, lacks } from '../../shared/lib/context.mjs';
+import { COME_BACK, lacks, proven } from '../../shared/lib/context.mjs';
 import { acquireLocalLock, localLockHolder, localLockState, releaseLocalLock, renewLocalLock } from '../../shared/lib/local-lock.mjs';
 import { employerKey } from '../../shared/lib/employers.mjs';
 import { ALERT_SEARCH, ALERT_SEARCHES, mailSearches } from '../../shared/lib/mail-search.mjs';
@@ -504,9 +504,10 @@ function unlock(input, env) {
     const { profile } = ctx.store;
     const out = writer(ctx, input, runId);
     const checks = [checkWriter(binding, profile), checkAccount(profile.mailbox, input.accounts), checkSheet(binding ?? {}, input.file, profile.mailbox)];
-    // Run again with what it lacks, it still clears the lock in the Sheet.
-    if (holdsLock(profile, owner)) for (const one of checks) if (one.missing) need(one);
-    const allowed = holdsLock(profile, owner) && checks.every((one) => one.ok);
+    // Refused, it leaves the lock in the Sheet. Run again once that is put right, or
+    // with what it lacked, it still clears it.
+    if (holdsLock(profile, owner)) checks.forEach(need);
+    const allowed = holdsLock(profile, owner);
     // Free after an earlier unlock that could not read the Sheet: taken again, so
     // that no other run starts before the Sheet is cleared.
     if (allowed && (same(localLockHolder(binding.sheetId, env.lockOptions), owner) || acquireLocalLock(binding.sheetId, owner, env.lockOptions).ok)) {
@@ -1035,16 +1036,22 @@ const WAYS_ON = [
 export function find(command, input, options = {}) {
   const now = input?.now ?? new Date().toISOString();
   const env = { newId: options.newId ?? randomUUID, lockOptions: { root: options.lockRoot }, canApply: options.canApply ?? canApplyHere() };
-  const blocked = (reason, missing) => (missing ? { ok: false, reason, missing } : {
-    ok: false, reason,
-    screen: renderScreen({
-      skill: 'Find', time: clock(now), items: ['! Find cannot run', external(reason, 400), 'Nothing was changed'],
-      actions: [WAYS_ON.find(([pattern]) => pattern.test(reason))?.[1] ?? 'Fix what is described above, then say “find jobs” again.'],
-    }),
-  });
+  const blocked = (reason, missing) => {
+    // The report needs no writer, and `searches` reads no Sheet.
+    const found = missing && command !== 'searches' && proven(input, input?.binding, { writer: command !== 'report', tabs: TAB_LIST });
+    if (missing && !found) return { ok: false, reason, missing };
+    const why = found ? found.refusal.reason : reason;
+    return {
+      ok: false, reason: why,
+      screen: renderScreen({
+        skill: 'Find', time: clock(now), items: ['! Find cannot run', external(why, 400), 'Nothing was changed'],
+        actions: [WAYS_ON.find(([pattern]) => pattern.test(why))?.[1] ?? 'Fix what is described above, then say “find jobs” again.'],
+      }),
+    };
+  };
   const gap = lacks(input, NEEDS[command] ?? []);
-  if (gap) return gap;
   try {
+    if (gap) return blocked(gap.reason, gap.missing);
     if (command === 'unlock') return unlock({ ...input, now }, env);
     if (command === 'searches') return searches({ ...input, now });
     if (!Object.hasOwn(COMMANDS, command)) return blocked('That step is not known.');

@@ -4,7 +4,7 @@
 import { readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { holdLocks, lacks } from '../../shared/lib/context.mjs';
+import { holdLocks, lacks, proven } from '../../shared/lib/context.mjs';
 import { sha256 } from '../../shared/lib/digest.mjs';
 import { TapjobError } from '../../shared/lib/schema.mjs';
 import { contained, LINKED, readProof } from '../../shared/lib/proof.mjs';
@@ -37,12 +37,27 @@ const READ = {
   email: ['email', 'email.requestedByPosting', 'email.recipients'],
 };
 
+const bindingOf = (project) => JSON.parse(readFileSync(join(project, '.tapjob', 'binding.json'), 'utf8').replace(/^\uFEFF/, ''));
+
+// Setup need not be finished here: the lock already says so.
+function problem(input) {
+  let binding;
+  try { binding = bindingOf(input.project); } catch { /* the step says so once nothing is missing */ }
+  return proven(input, binding, { setup: false });
+}
+
 export async function step(input) {
+  const result = await run(input);
+  const found = result.missing && problem(input);
+  return found ? refusal(found.refusal) : result;
+}
+
+async function run(input) {
   try {
     const gap = lacks(input, NEEDS);
     if (gap) return refusal(gap);
     const { project, applicationId, runId, interpretsInput = false } = input;
-    const binding = JSON.parse(readFileSync(join(project, '.tapjob', 'binding.json'), 'utf8').replace(/^\uFEFF/, ''));
+    const binding = bindingOf(project);
     const store = loadStore(input);
     const writer = checkWriter(binding, store.profile);
     if (!writer.ok) return answerOf('refused', [writer.reason]);

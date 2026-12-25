@@ -21,7 +21,7 @@ import { samePosting } from '../../../shared/lib/history.mjs';
 import { retryOf } from '../../../shared/lib/store.mjs';
 import { digestOf, sha256 } from '../../../shared/lib/digest.mjs';
 import { isObject, isUuid } from '../../../shared/lib/values.mjs';
-import { openRun, beat, holdsHere, lacks, READS, refuse } from '../../../shared/lib/context.mjs';
+import { openRun, beat, holdsHere, lacks, problem, READS, refuse } from '../../../shared/lib/context.mjs';
 import { conflicts, disputed, madeAt, reopened, unexplained } from '../../../shared/lib/evidence.mjs';
 import { DAMAGED, claim, closeClaim, contained, currentManifest, decide, readProof, scanProof, writeConfirmation, writeOutcome, writePending } from '../../../shared/lib/proof.mjs';
 import { knownUploads, saveUploads, uploadSeen, withReading } from '../../../shared/lib/resume-upload.mjs';
@@ -158,7 +158,13 @@ export function begin(input, env) {
 // This run's own claim, with nothing decided yet.
 function ownClaim(input, applicationId, needs = ['applicationId']) {
   const gap = lacks(input, ['root', 'runId', ...READS, ...needs]);
-  if (gap) return gap;
+  if (gap) {
+    // Over a real problem the step stops by itself when it opens the Sheet. What
+    // `finish` saw is kept here first.
+    const found = problem(input);
+    if (!found) return gap;
+    if (lacks(input, ['root', 'runId', ...needs])) return found;
+  }
   if (!isUuid(applicationId)) return refuse(`\`${needs.includes('manifest') ? 'manifest.' : ''}applicationId\` is not the ID of an application.`);
   const proof = readProof(input.root, applicationId);
   if (!proof.begun || proof.begun === DAMAGED || proof.pending === DAMAGED) return refuse('This application has no readable claim.');

@@ -116,6 +116,17 @@ test('finish and abort write nothing until every input is there', () => inWorld(
   assert.deepEqual([lost.ok, JSON.parse(readFileSync(join(folder, 'claim', 'outcome.json'), 'utf8')).state], [false, 'submitted']);
 }));
 
+test('what was seen is kept over a real problem too, also when something is missing beside it', () => inWorld(async (world) => {
+  const common = { manifest, transport: world.transport };
+  await world.save(await world.step('begin', common));
+  await world.save(await world.step('record', common));
+  assert.equal((await world.step('dispatch', { ...common, action: 'submit', page: pageOf(manifest) })).ok, true);
+  const finished = await world.step('finish', { applicationId: app, outcome: acknowledged(world), accounts: ['other@example.test'], file: null });
+  assert.deepEqual([finished.ok, finished.missing, finished.reconcile], [false, undefined, true], finished.reason);
+  assert.match(finished.reason, /not the one set up/);
+  assert.equal(JSON.parse(readFileSync(join(world.root, 'proof', app, 'claim', 'outcome.json'), 'utf8')).state, 'submitted');
+}));
+
 test('an application ID that is none is refused by name', () => inWorld(async (world) => {
   const { transport } = world;
   for (const name of ['begin', 'record', 'dispatch']) names(await world.step(name, { manifest: {}, transport, action: 'submit' }), 'manifest.applicationId');
@@ -148,6 +159,8 @@ test('every step names a missing run or read', () => inWorld(async (world) => {
 test('the last check of the receipts asks for its mail search instead of calling it unfinished', () => inWorld(async (world) => {
   names(await world.step('reconciled'), 'search');
   names(await world.step('reconciled', { search: {} }), 'search.complete');
+  for (const complete of ['true', 'false', 1, 0, {}, []]) names(await world.step('reconciled', { search: { complete } }), 'search.complete');
+  assert.equal((await world.step('reconciled', { search: { complete: true } })).ok, true);
   const cut = await world.step('reconciled', { search: { complete: false } });
   assert.deepEqual([cut.ok, cut.screen.includes('Mail was not checked completely')], [true, true]);
 }));

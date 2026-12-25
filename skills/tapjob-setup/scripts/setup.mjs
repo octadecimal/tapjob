@@ -12,6 +12,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TABS, TAB_NAMES, PERMISSION_KINDS, SCHEMA_VERSION, TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
+import { proven } from '../../shared/lib/context.mjs';
 import { assemblePages, parseTable, encodeCell, encodeRecord } from '../../shared/lib/table.mjs';
 import { cellUpdates } from '../../shared/lib/writes.mjs';
 import { LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
@@ -380,16 +381,26 @@ const unlockLocal = (c, key, deviceId) => releaseLocalLock(key, { deviceId, runI
 
 // ---- Sheet -------------------------------------------------------------------
 
-function ownedSheet(file, mailbox, sheetId) {
-  const found = checkSheet({ sheetId }, file, mailbox);
-  // Not read whole: read again, like a tab that was not.
+// Stops over a Sheet that is not theirs alone, or that `whose` refuses by what its
+// Profile says. Only then is anything not read whole read again.
+function ownedSheet(c, sheetId, whose) {
+  const { file, tabs } = c.input;
+  const found = checkSheet({ sheetId }, file, c.mailbox);
+  if (!found.ok && !found.missing) stop(found.reason.replace(/\.$/, ''), 'Ask whoever set up Tapjob to check the Sheet’s owner, sharing and trash status in Drive.');
+  if (tabs?.Profile?.pages) {
+    try {
+      whose(profileOf(assemblePages('Profile', tabs.Profile.pages)));
+    } catch (error) {
+      // `readTabs` comes upon it again.
+      if (!['INCOMPLETE_READ', 'CHANGED_READ'].includes(error.code)) throw error;
+    }
+  }
   if (found.missing) throw new TapjobError('INCOMPLETE_READ', found.reason, { missing: found.missing });
-  if (!found.ok) stop(found.reason.replace(/\.$/, ''), 'Ask whoever set up Tapjob to check the Sheet’s owner, sharing and trash status in Drive.');
 }
 
-// Returns each tab's rows, or what is still to be read.
-function readTabs(input) {
-  const { tabNames, tabs } = input;
+// Returns each tab's rows, or null when some are still to be read.
+function readTabs(c) {
+  const { tabNames, tabs } = c.input;
   if (!Array.isArray(tabNames)) return null;
   const rows = {};
   for (const tab of TAB_NAMES) {
@@ -397,8 +408,11 @@ function readTabs(input) {
     if (!tabs?.[tab]?.pages) return null;
     rows[tab] = assemblePages(tab, tabs[tab].pages);
   }
+  c.readWhole = true;
   return rows;
 }
+
+const profileOf = (rows) => (hasData(rows) ? Object.fromEntries(parseTable('Profile', rows).records.map((r) => [r.key, r.value])) : {});
 
 const searchDrive = (c) => need('found', { titlePrefix: TITLE_PREFIX, owner: c.mailbox, queries: QUERIES });
 
@@ -680,13 +694,11 @@ function createOrAdopt(c) {
 
   const [file] = mine;
   if (input.file?.id !== file.id) return need('candidate', { sheetId: file.id, read: 'metadata' });
-  ownedSheet(input.file, mailbox, file.id);
-  const rows = readTabs(input);
+  ownedSheet(c, file.id, (raw) => {
+    if (Object.keys(raw).length && raw.profileId !== pending.profileId) stop('That Sheet already holds another profile’s records', 'Ask whoever set up Tapjob to look at it.');
+  });
+  const rows = readTabs(c);
   if (!rows) return needRows('candidate', file.id);
-  if (hasData(rows.Profile)) {
-    const profileId = parseTable('Profile', rows.Profile).records.find((r) => r.key === 'profileId')?.value;
-    if (profileId !== pending.profileId) stop('That Sheet already holds another profile’s records', 'Ask whoever set up Tapjob to look at it.');
-  }
   const resume = input.resumeFile && readResume(input.resumeFile);
   if (!resume) {
     return ask(c, 'resume', 'Résumé', ['Setup needs the one résumé file to apply with'], ['Give the full path of your résumé file.', 'Say “stop” to set up later.']);
@@ -705,13 +717,15 @@ function adoptExisting(c, file) {
   const { input, mailbox } = c;
   if (!file || file.trashed === true) stop('That Sheet was not found among your own Tapjob Sheets', 'Name one of the listed Sheets.');
   if (input.file?.id !== file.id) return need('candidate', { sheetId: file.id, read: 'metadata' });
-  ownedSheet(input.file, mailbox, file.id);
-  const rows = readTabs(input);
+  let profile;
+  ownedSheet(c, file.id, (raw) => {
+    profile = raw;
+    if (profile.mailbox !== mailbox || !isUuid(profile.profileId) || !/^[1-9]\d*$/.test(profile.writerEpoch ?? '') || profile.schemaVersion !== String(SCHEMA_VERSION)) {
+      stop('That Sheet is not a Tapjob Sheet for this account that this version can read', 'Ask whoever set up Tapjob to check it.');
+    }
+  });
+  const rows = readTabs(c);
   if (!rows?.Profile) return needRows('candidate', file.id);
-  const profile = Object.fromEntries(parseTable('Profile', rows.Profile).records.map((r) => [r.key, r.value]));
-  if (profile.mailbox !== mailbox || !isUuid(profile.profileId) || !/^[1-9]\d*$/.test(profile.writerEpoch ?? '') || profile.schemaVersion !== String(SCHEMA_VERSION)) {
-    stop('That Sheet is not a Tapjob Sheet for this account that this version can read', 'Ask whoever set up Tapjob to check it.');
-  }
   const resume = input.resumeFile && readResume(input.resumeFile);
   if (!resume || resume.digest !== profile.resumeDigest) stop('The résumé given here does not match the one that Sheet records', 'Copy the same résumé file to this machine.');
   // A Sheet this folder asked for is given up with this, and so is its lock.
@@ -729,16 +743,48 @@ function adoptExisting(c, file) {
   return need('sheet', { sheetId: file.id, read: 'metadata' });
 }
 
+function mayWrite(binding, profile) {
+  const writer = checkWriter(binding, profile);
+  if (!writer.ok) throw new Stop(writer.reason.replace(/\.$/, ''), ['Continue setup on the machine that is set up as the writer.', 'Ask whoever set up Tapjob if the writer should move here.']);
+}
+
+const IDENTITY = ['schemaVersion', 'profileId', 'mailbox', 'writerDevice', 'writerEpoch', 'setupComplete'];
+
+// Setup asks for a read again only when nothing given shows a real problem. The
+// accounts were judged before.
+function checkBound(c, binding) {
+  const real = () => {
+    const found = c.built && proven({ ...c.input, accounts: undefined }, binding, { setup: false, mailbox: c.mailbox });
+    if (found) throw new TapjobError(found.refusal.code, found.refusal.reason);
+  };
+  let result;
+  try {
+    result = bound(c, binding);
+  } catch (error) {
+    if (['INCOMPLETE_READ', 'CHANGED_READ'].includes(error.code)) real();
+    throw error;
+  }
+  if (result.step === 'need') real();
+  return result;
+}
+
 function bound(c, binding) {
   const { input, mailbox } = c;
   if (!input.file) return need('sheet', { sheetId: binding.sheetId, read: 'metadata' });
-  ownedSheet(input.file, mailbox, binding.sheetId);
-  const rows = readTabs(input);
+  if (binding.active !== true) stop('This machine has been turned off as a writer', 'Continue setup on the machine that is set up as the writer.');
+  let raw = {};
+  ownedSheet(c, binding.sheetId, (seen) => {
+    raw = seen;
+    if (raw.profileId && raw.profileId !== binding.profileId) stop('This Sheet belongs to another profile', 'Ask whoever set up Tapjob to check which Sheet this machine uses.');
+    if (raw.mailbox && raw.mailbox !== mailbox) stop('The connected account is not the one set up for Tapjob', 'Connect the account used for setup.');
+    // From here on the Sheet is held to what every other skill asks of it.
+    c.built = IDENTITY.every((key) => raw[key] !== undefined);
+    if (c.built) mayWrite(binding, { ...raw, writerEpoch: Number(raw.writerEpoch) });
+  });
+  const rows = readTabs(c);
   if (!rows) return needRows('sheet', binding.sheetId);
 
   const reread = needRows('sheet', binding.sheetId);
-
-  if (binding.active !== true) stop('This machine has been turned off as a writer', 'Continue setup on the machine that is set up as the writer.');
 
   // Nothing is recorded yet: build the tabs, then say who the writer is.
   // Before the first record, the app also has to show that it saves text as
@@ -754,9 +800,6 @@ function bound(c, binding) {
     cleared = check.ops;
   }
   const records = rows.Profile ? parseTable('Profile', rows.Profile).records : [];
-  const raw = Object.fromEntries(records.map((r) => [r.key, r.value]));
-  if (raw.profileId && raw.profileId !== binding.profileId) stop('This Sheet belongs to another profile', 'Ask whoever set up Tapjob to check which Sheet this machine uses.');
-  if (raw.mailbox && raw.mailbox !== mailbox) stop('The connected account is not the one set up for Tapjob', 'Connect the account used for setup.');
   const identity = {
     schemaVersion: String(SCHEMA_VERSION), profileId: binding.profileId, mailbox, writerDevice: binding.deviceId,
     writerEpoch: String(binding.writerEpoch), setupComplete: 'false',
@@ -778,10 +821,7 @@ function bound(c, binding) {
   c.timeZone = profile.timeZone;
   const account = checkAccount(profile.mailbox, [mailbox]);
   if (!account.ok) stop(account.reason.replace(/\.$/, ''), 'Connect the account used for setup.');
-  const writer = checkWriter(binding, profile);
-  if (!writer.ok) {
-    throw new Stop(writer.reason.replace(/\.$/, ''), ['Continue setup on the machine that is set up as the writer.', 'Ask whoever set up Tapjob if the writer should move here.']);
-  }
+  mayWrite(binding, profile);
   return guided(c, binding, rows, store);
 }
 
@@ -1065,10 +1105,11 @@ export function planSetup(input, { lockRoot, now = new Date().toISOString() } = 
     if (typeof result === 'string') {
       c.mailbox = result;
       if (!binding) saveAccount(c);
-      result = binding ? bound(c, binding) : createOrAdopt(c);
+      result = binding ? checkBound(c, binding) : createOrAdopt(c);
     }
     const goesOn = ['do', 'need'].includes(result.step);
-    if (input.tabs !== undefined) rmSync(c.project.at('setup-reads.json'), { force: true });
+    // Only a read that was used ends the count. Tabs that nobody looked at yet do not.
+    if (c.readWhole) rmSync(c.project.at('setup-reads.json'), { force: true });
     return goesOn ? { ...result, account: c.mailbox, runId: c.runId } : letGo(c, { ...result, runId: c.runId });
   } catch (error) {
     let reason;

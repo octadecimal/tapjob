@@ -8,6 +8,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { missingInput, TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
+import { proven } from '../../shared/lib/context.mjs';
 import { BLOCKER_NAMES, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, currentAttempt, displayState } from '../../shared/lib/states.mjs';
 import { historyCovered } from '../../shared/lib/history.mjs';
 import { checkWriter, checkAccount, checkSheet, checkSheetFile, describeLock } from '../../shared/lib/writer.mjs';
@@ -26,8 +27,13 @@ function blocked(now, reason, actions, timeZone) {
   return { blocked: true, text: renderScreen({ skill: 'Status', time: clock(now, timeZone), items: ['! Status is not available', reason, 'Nothing was counted or changed'], actions }) };
 }
 
-// For the caller to add and run again. The person is not told.
-const lacking = ({ ok, reason, missing }) => ({ blocked: true, missing, text: `${JSON.stringify({ ok, reason, missing })}\n` });
+// For the caller to add and run again. The person is not told, unless something
+// is wrong already.
+function lacking(input, now, timeZone, { ok, reason, missing }) {
+  const found = proven(input, input?.binding, { writer: false, setup: false, tabs: TABS_READ });
+  if (found) return refused(now, found, timeZone);
+  return { blocked: true, missing, text: `${JSON.stringify({ ok, reason, missing })}\n` };
+}
 
 function setupScreen(now) {
   return {
@@ -168,9 +174,16 @@ const FAILURES = {
   SCHEMA_VERSION: ['Ask whoever set up Tapjob to update it on this machine.', `${AGAIN} after the update.`],
 };
 
+const TABS_READ = ['Profile', 'Answers', 'Jobs', 'Applications'];
+
+function refused(now, { about, refusal }, timeZone) {
+  const actions = about === 'account' ? ['Connect only the Gmail and Drive account used for setup.', `${AGAIN} after that.`] : FAILURES[refusal.code] ?? FIX_SHEET;
+  return blocked(now, external(refusal.reason.replace(/\.$/, '')), actions, timeZone);
+}
+
 export function statusScreen(input) {
   const now = input?.now ?? new Date().toISOString();
-  if (!input?.tabs) return lacking(missingInput(['tabs']));
+  if (!input?.tabs) return lacking(input, now, undefined, missingInput(['tabs']));
   if (!input.binding) return blocked(now, 'Tapjob is not set up on this machine, so no Sheet is bound', ['Say “set up Tapjob” to bind your Sheet.', `${AGAIN} after that.`]);
   let timeZone;
   try {
@@ -178,17 +191,17 @@ export function statusScreen(input) {
     ({ timeZone } = profile);
     if (profile.mailbox) {
       const account = checkAccount(profile.mailbox, input.accounts ?? []);
-      if (account.missing) return lacking(account);
-      if (!account.ok) return blocked(now, account.reason, ['Connect only the Gmail and Drive account used for setup.', `${AGAIN} after that.`], timeZone);
+      if (account.missing) return lacking(input, now, timeZone, account);
+      if (!account.ok) return refused(now, { about: 'account', refusal: account }, timeZone);
     }
     const sheet = profile.mailbox ? checkSheet(input.binding, input.file, profile.mailbox) : checkSheetFile(input.binding, input.file);
-    if (sheet.missing) return lacking(sheet);
-    if (!sheet.ok) return blocked(now, sheet.reason, FIX_SHEET, timeZone);
+    if (sheet.missing) return lacking(input, now, timeZone, sheet);
+    if (!sheet.ok) return refused(now, { about: 'sheet', refusal: sheet }, timeZone);
     if (profile.profileId && input.binding.profileId !== profile.profileId) return blocked(now, 'This machine is bound to another profile', FIX_SHEET, timeZone);
     if (!profile.mailbox && !profile.setupComplete) return setupScreen(now);
     let store;
     try {
-      store = loadStore(input, { tabs: ['Profile', 'Answers', 'Jobs', 'Applications'] });
+      store = loadStore(input, { tabs: TABS_READ });
     } catch (error) {
       if (!profile.setupComplete && ['HEADERS', 'INCOMPLETE_READ', 'CHANGED_READ'].includes(error.code)) return setupScreen(now);
       throw error;
@@ -196,8 +209,8 @@ export function statusScreen(input) {
     return screen(store, input, now);
   } catch (error) {
     if (!(error instanceof TapjobError)) throw error;
-    if (error.missing) return lacking({ ok: false, reason: error.message, missing: error.missing });
-    return blocked(now, external(error.message.replace(/\.$/, '')), FAILURES[error.code] ?? FIX_SHEET, timeZone);
+    if (error.missing) return lacking(input, now, timeZone, { ok: false, reason: error.message, missing: error.missing });
+    return refused(now, { about: 'tabs', refusal: { reason: error.message, code: error.code } }, timeZone);
   }
 }
 

@@ -52,8 +52,9 @@ Nothing is wrong with the Sheet, so do not tell the person yet.
   the same step again.
 - **A tab changed during the read:** read all the step's inputs again and repeat it.
 
-A refusal that names neither, such as a Sheet in the trash or the wrong account,
-is for the person: show it and stop.
+A refusal that names neither, such as a shared Sheet, one in the trash or the wrong
+account, is for the person: show it and stop. It comes first, also when something was
+missing too.
 
 After three in a row, say what could not be read, or show the `screen` if there is
 one, and stop. Both locks stay. Go on

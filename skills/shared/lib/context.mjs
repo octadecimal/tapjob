@@ -9,7 +9,7 @@ import { missingInput, TAB_NAMES, TapjobError } from './schema.mjs';
 import { assemblePages, encodeRecord, parseTable } from './table.mjs';
 import { loadStore } from './store.mjs';
 import { cellUpdates } from './writes.mjs';
-import { checkWriter, checkAccount, checkSheet, holdsLock, heartbeat, describeLock } from './writer.mjs';
+import { checkWriter, checkAccount, checkSheet, sheetFault, holdsLock, heartbeat, describeLock } from './writer.mjs';
 import { acquireLocalLock, localLockHolder, renewLocalLock } from './local-lock.mjs';
 import { isUuid } from './values.mjs';
 
@@ -39,8 +39,62 @@ function readBinding(root) {
   }
 }
 
+// The first problem already proven by what a step was given, however much else
+// it lacks: { about, refusal }, or null. Whoever is about to answer `missing`
+// asks here first, because a real problem is for the person and never waits for
+// the agent to add something. `about` is account, sheet, writer, setup or tabs.
+//
+// What needs a tab that is not there, such as which account is the right one, is
+// not proven. mailbox: for a setup that knows it without the Sheet. A skill that
+// does not need this machine to be the writer, or setup to be finished, says so.
+export function proven(input, binding, { writer = true, setup = true, tabs = TAB_NAMES, mailbox } = {}) {
+  const wrong = (about, check) => (check && !check.ok && !check.missing ? { about, refusal: check } : null);
+  // Loads these tabs, or says what is wrong in them. Not read whole, or changed
+  // meanwhile, is nothing wrong.
+  const load = (names) => {
+    try {
+      return { store: loadStore(input, { tabs: names }) };
+    } catch (error) {
+      if (!(error instanceof TapjobError)) throw error;
+      return error.missing || error.code === 'CHANGED_READ' ? { unread: true } : { fault: wrong('tabs', refuse(error.message, { code: error.code })) };
+    }
+  };
+  const { store, fault } = load(['Profile']);
+  if (fault) return fault;
+  const profile = store?.profile;
+  const right = mailbox ?? profile?.mailbox;
+  const accounts = Array.isArray(input?.accounts) ? input.accounts : [];
+  const found = (right || accounts.length > 1 ? wrong('account', checkAccount(right, accounts)) : null) ?? wrong('sheet', sheetFault(binding, input?.file, right));
+  if (found || !profile) return found;
+  if (binding && writer && !checkWriter(binding, profile).ok) return wrong('writer', checkWriter(binding, profile));
+  if (binding && profile.profileId && binding.profileId !== profile.profileId) return wrong('sheet', refuse('This machine is bound to another profile.'));
+  if (!profile.setupComplete) return setup ? wrong('setup', refuse('Setup is not finished.')) : null;
+  const read = {};
+  for (const tab of tabs) {
+    try {
+      parseTable(tab, assemblePages(tab, input.tabs[tab]?.pages));
+      read[tab] = true;
+    } catch (error) {
+      if (!(error instanceof TapjobError)) throw error;
+      if (!error.missing && error.code !== 'CHANGED_READ') return wrong('tabs', refuse(error.message, { code: error.code }));
+    }
+  }
+  return tabs.every((tab) => read[tab]) ? load(tabs).fault ?? null : null;
+}
+
+// The same for a step that finds its binding in the data project.
+export function problem(input) {
+  if (typeof input?.root !== 'string' || !input.root.trim()) return proven(input)?.refusal ?? null;
+  const found = readBinding(input.root);
+  return found.ok ? proven(input, found.binding)?.refusal ?? null : found;
+}
+// A result as it is, unless it names something missing beside a real problem.
+const provenFirst = (input, result) => (result.missing ? problem(input) ?? result : result);
+
 // Everything except the locks.
-export function openSheet(input, env) {
+export const openSheet = (input, env) => provenFirst(input, readSheet(input, env));
+
+function readSheet(input, env) {
   const gap = lacks(input, ['root', ...READS]);
   if (gap) return gap;
   const found = readBinding(input.root);
@@ -115,7 +169,7 @@ export const COME_BACK = 'This run was quiet for too long and first has to show 
 // `held: true` on a refusal says that both locks are this run's all the same.
 export function openRun(input, env, { after, needs = [], late = false } = {}) {
   const gap = lacks(input, ['root', 'runId', ...READS, ...needs]);
-  if (gap) return gap;
+  if (gap) return provenFirst(input, gap);
   if (!isUuid(input?.runId)) return refuse('No run has been started.');
   const context = openSheet(input, env);
   if (!context.ok) return context;

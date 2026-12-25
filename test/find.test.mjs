@@ -726,6 +726,25 @@ test('unlock names what it was not given, and a repeat with it clears both locks
   }
 });
 
+test('unlock stops over a real problem, whatever is missing beside it, and frees the lock on this machine', async () => {
+  const m = await machine();
+  const { file } = await m.input();
+  const cases = [
+    [{ accounts: ['other@example.test'] }, /not the one set up/], [{ accounts: ['other@example.test'], file: undefined }, /not the one set up/],
+    [{ accounts: ['person@example.test', 'other@example.test'], tabs: undefined }, /More than one account/],
+    [{ file: { ...file, sharedWith: ['x@example.test'], trashed: undefined } }, /shared/],
+  ];
+  for (const [over, reason] of cases) {
+    await m.lock();
+    const result = await m.call('unlock', { runId: m.runId, ...over });
+    assert.deepEqual([result.ok, result.missing, result.writes], [false, undefined, undefined], `${reason}`);
+    assert.match(result.screen, reason);
+    assert.deepEqual(readdirSync(m.lockRoot), [], `${reason}`);
+    await m.write(await m.call('unlock', { runId: m.runId }));
+    assert.equal((await m.store()).profile.lock, undefined);
+  }
+});
+
 test('a step names the inputs of its own that it was not given', async () => {
   const m = await machine();
   const needs = { heartbeat: ['runId'], unlock: ['runId'], plan: ['runId', 'width', 'sources', 'candidates'], trim: ['runId', 'listId'], verify: ['writes'], report: ['summary'], searches: ['from'] };

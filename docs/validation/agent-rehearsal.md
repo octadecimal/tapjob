@@ -60,7 +60,8 @@ Tests cover all of this. No agent has run it yet.
   the accounts, a tab or its grid count. Setup, which reads in its own loop, asks for
   another read. The skills say to add it, run the same step again and tell the person
   nothing. A Sheet that is in the trash or shared, or a wrong account, still shows its
-  screen and stops.
+  screen and stops, however much is missing beside it. A test crosses every such
+  problem with every missing input, for each skill.
 - **The examples show what Drive reports.** A test runs each example input in the
   skills against the scripts.
 - **`reconciled` without `search` is refused** and names it.
