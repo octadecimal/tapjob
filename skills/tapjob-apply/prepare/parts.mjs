@@ -17,6 +17,9 @@ const NAME = /^(fullName|firstName|lastName)$/;
 const own = (f) => !f.meaning || f.meaning.startsWith('question.');
 const RELATION = /^((what is|please state|state) )?((your|the|their|his|her) )?relation(ship)?( type)?$|\brelation(ship)? (to|with) (you|me|yourself|((the|this|your) )?(applicant|candidate|person|contact|referee|reference|him|her|them)|him|her|them)\b|\bhow (do|did|long have|have) (you|they) know(n)? (this|the|him|her|them|you|your|each)\b|\bhow (are|were) you (related|connected|acquainted)\b/;
 const relates = (said) => RELATION.test(said) || RELATION_ABROAD.test(said);
+// "Relationship to you" stands beside the name of that person. A whole question with it,
+// such as "If you have a relative here, what is your relation to them?", stands for itself.
+const besideName = (said) => relates(said) && said.split(' ').length <= 7 && !/^(if|do|does|are|is|have|has)\b/.test(said);
 const EMPLOYED = /^((current|present|their|his|her|most recent|previous) )?(company|employer|organi[sz]ation|job title|position|occupation|job role|school|college|university|institution)( name)?$/;
 
 // Words that say nothing about whose part it is, and those of the parts where an
@@ -97,9 +100,9 @@ export function aboutOthers(fields, names) {
     const named = (place.section && !twin ? place.headings : [title, ...place.headings]).filter(Boolean);
     return kindOf(named) === 'unknown' ? named.join(' · ') : `${UNCLEAR} (${named.join(' · ') || 'no heading'})`;
   };
-  const theirs = (place, name = under(place)) => {
+  const theirs = (place, name = under(place), which = counts) => {
     place.other = true;
-    for (const f of place.fields) if (counts(f)) others.set(f, name);
+    for (const f of place.fields) if (which(f)) others.set(f, name);
   };
   // An employer or a school is no person. What else such a part asks is about the
   // applicant, but its phone and address are not theirs.
@@ -122,9 +125,9 @@ export function aboutOthers(fields, names) {
   // Where the applicant's résumé goes in with their email, a question about how they
   // know somebody is only one more question.
   const applicants = (place) => ['email', 'resume'].every((what) => place.fields.some((f) => f.meaning === what));
-  const mark = (parts, title) => {
+  const mark = (parts, title, which) => {
     for (const place of all) {
-      if (!place.other && inside(place, parts, title)) theirs(place);
+      if (!place.other && inside(place, parts, title)) theirs(place, undefined, which);
     }
   };
   for (const place of all) {
@@ -132,7 +135,12 @@ export function aboutOthers(fields, names) {
     // The question may be a heading of its own.
     const asks = (part) => relates(words(part));
     if (applicants(place)) continue;
-    if (labels.some(([, label, question]) => relates(label) || relates(question)) || place.parts.some(asks)) mark(place.parts.filter((part) => !asks(part)), place.title);
+    const near = labels.filter(([, ...said]) => said.some(besideName)).map(([f]) => f);
+    if (place.parts.some(asks)) mark(place.parts.filter((part) => !asks(part)), place.title);
+    // How to reach that person and who they are is theirs. Any other question beside it is
+    // the applicant's until it says something else.
+    else if (near.length) mark(place.parts, place.title, (f) => near.includes(f) || CONTACT.test(f.meaning ?? '') || DEMOGRAPHIC.test(f.meaning ?? ''));
+    for (const [f, ...said] of labels) if (own(f) && !near.includes(f) && !others.has(f) && said.some(relates)) others.set(f, '');
   }
   // The label or question of a field may name another person by itself.
   for (const f of placeOf.keys()) {
@@ -167,7 +175,7 @@ export function aboutOthers(fields, names) {
         near = false;
       }
       // The way to reach a person may stand right after how they know each other.
-      if (relation(f)) near = true;
+      if (besideName(words(f.label ?? '')) || besideName(words(f.question ?? ''))) near = true;
       else if (!CONTACT.test(meaning)) near = false;
       if (personal && !others.has(f) && !relation(f) && (whose || near)) others.set(f, whose || UNCLEAR);
       // "Phone", then an employer, then "Phone".

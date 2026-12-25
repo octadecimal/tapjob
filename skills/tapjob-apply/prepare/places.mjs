@@ -31,6 +31,14 @@ export const sharedDial = (dial) => withDial(dial).length > 1;
 export const countryWith = (dial) => (withDial(dial).length === 1 ? withDial(dial)[0] : '');
 export const countryOf = (said) => COUNTRIES.get(plain(said).replace(/^the (?=\p{L})/u, '')) ?? '';
 
+// Those that a text names. "US" in capitals alone is no "us".
+const NAMED = [...COUNTRIES].filter(([name]) => name.length > 3).map(([name, code]) => [new RegExp(`(^| )(${name})( |$)`), code]);
+export function countriesIn(said) {
+  const text = plain(said);
+  const short = [...String(said ?? '').matchAll(/(?<![\p{L}.])(U\.?S\.?A?|U\.?K)(?![\p{L}])/gu)].map(([one]) => countryOf(one));
+  return [...new Set([...NAMED.filter(([name]) => name.test(text)).map(([, code]) => code), ...short])].filter(Boolean);
+}
+
 // { dial, area } of a phone number, with '' for what it does not say.
 export function numberOf(phone) {
   const said = String(phone ?? '').trim();
@@ -67,7 +75,7 @@ export function countryIn(location, phone) {
 }
 
 // The state or province a text names, as its code, or ''.
-const regionOf = (said) => REGIONS.map(([, regions]) => regions.get(String(said ?? '').trim()) ?? regions.get(plain(said))).find(Boolean) ?? '';
+export const regionOf = (said) => REGIONS.map(([, regions]) => regions.get(String(said ?? '').trim()) ?? regions.get(plain(said))).find(Boolean) ?? '';
 // The one option for a state, such as "IL", "Illinois" or "IL - Illinois".
 export const stateOption = (options, said) => {
   const code = regionOf(said);
@@ -125,6 +133,20 @@ function codeOption(option) {
   const dial = /\+\s?(\d{1,3})(?!\d)/.exec(option)?.[1] ?? /^\(?(\d{1,3})\)?$/.exec(option.trim())?.[1] ?? '';
   const country = countryOf(option.replace(/\(?\+?\s?\d[\d\s-]*\)?/g, ' ')) || (dial && [...DIAL.keys()].find((one) => new RegExp(`(^|[^A-Z])${one}([^A-Z]|$)`).test(option))) || '';
   return { dial: dial || DIAL.get(country) || '', country };
+}
+// Whether a list has them all, so that nobody has to take one that is not theirs.
+export const allCountries = (options) => new Set(options.map((one) => countryOf(one) || codeOption(one).country).filter(Boolean)).size >= 150;
+export const allStates = (options) => { const has = new Set(options.flatMap((one) => [one, ...one.split(/\s*[-\u2013(),]\s*/)].map(regionOf))); return REGIONS.some(([, regions]) => [...new Set(regions.values())].filter((one) => !['DC', 'PR', 'NT', 'NU', 'YT'].includes(one)).every((one) => has.has(one))); };
+// The one offered place that is this town with more behind it, such as its country, in
+// the state the person lives in, as far as that is known.
+export function townOption(options, town, state) {
+  const said = (text) => text.split(',').map(plain);
+  const [mine, home] = [said(town), regionOf(town.split(',')[1]) || regionOf(state)];
+  return only(options.filter((one) => {
+    const [theirs, there] = [said(one), regionOf(one.split(',')[1])];
+    if (theirs[0] !== mine[0] || (home && there && home !== there)) return false;
+    return mine.every((part, i) => part === theirs[i]) || (home !== '' && home === there);
+  }));
 }
 const only = (all) => (new Set(all).size === 1 ? all[0] : undefined);
 

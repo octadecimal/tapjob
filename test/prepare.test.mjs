@@ -1484,7 +1484,7 @@ test('a choice that starts on an answer and has no blank is the person’s, or i
   const asked = country();
   assert.deepEqual([asked.status, asked.trace, asked.changes.blockers], ['parked', [], ['question']], 'nothing is said that cannot be done');
   const [question] = asked.saved;
-  assert.deepEqual([question.scope.field, question.scope.reuse, question.choices], ['country', 'reusable', COUNTRIES]);
+  assert.deepEqual([question.scope.field, question.scope.reuse, question.choices], ['country', 'reusable', []], 'the plain fact, not one of these three');
   // Answered once, it serves a form that words it in another way.
   const reply = { ...question, value: 'United States', source: 'person', answeredAt: NOW };
   const other = run([listOf('c', 'country', ['Afghanistan', 'United States of America'], { label: 'Country of residence' })], { change: withAnswers(reply) });
