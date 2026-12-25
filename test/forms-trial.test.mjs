@@ -57,8 +57,12 @@ test('a trial stops for whoever looks at the page, waits without counting a roun
   const uploads = { cv: { state: 'refused', says: 'Failed', pageSays: 'resume.pdf' } };
   const run = await go(second, { uploads });
   assert.equal(run.ended, 'parked');
-  assert.deepEqual([rounds, waits.length], [[1, 2, 3, 3, 3], 1]);
-  assert.deepEqual(run.shots.map(({ when }) => when), ['empty', 'before-file', 'with-file', 'end']);
+  assert.deepEqual([[...rounds], waits.length], [[1, 2, 3, 3, 3], 1]);
+  answers.push({ status: 'parked', reasons: ['Something else'], report: [], actions: [] });
+  const later = await go(run, { uploads });
+  assert.equal(rounds.at(-1), 1, 'prepared again from the start');
+  assert.deepEqual(sheetOf(later).stops.map(({ reason }) => reason), ['The page does not show the file it was given', 'Something else']);
+  assert.deepEqual(run.shots.slice(0, 4).map(({ when }) => when), ['empty', 'before-file', 'with-file', 'end']);
 
   const sheet = sheetOf(run, { ...notes, uploads, system: 'One' });
   assert.deepEqual(sheet.first, {

@@ -41,7 +41,8 @@ export function joined({ lists, ...reading }, notes) {
 // Goes on until the form is done, or until somebody has to look. Give back what it
 // returned to go on from there.
 export async function runTrial({ forms, step, notes, name, saved, pause = () => new Promise((done) => setTimeout(done, 30000)) }) {
-  const run = { name, round: 1, steps: [], shots: [], ...saved, needs: '', ended: '' };
+  // One that ended is prepared again, once the person answered what it asked.
+  const run = { ...saved, name, steps: [...saved?.steps ?? []], shots: [...saved?.shots ?? []], round: (!saved?.ended && saved?.round) || 1, needs: '', ended: '' };
   const shot = async (when) => run.shots.push({ when, step: run.steps.length, path: (await forms.shot({ name: `${name}-${run.shots.length + 1}-${when}` })).path });
   if (!run.shots.length) await shot('empty');
   for (let i = 0; i < STEPS; i += 1) {
@@ -105,7 +106,7 @@ export function sheetOf(run, notes = {}, old = {}) {
     fields: fields.map((f) => ({ ...f, seen: kept('fields', f.key, 'key')?.seen ?? null })),
     missed: old.missed ?? [],
     questions: [...new Map(run.steps.flatMap(({ asked }) => asked).map((one) => [one.question, one])).values()].map((one) => ({ ...one, needless: kept('questions', one.question, 'question')?.needless ?? null })),
-    stops: (last.status === 'parked' ? last.reasons : []).map((reason) => ({ reason, afterFile: file >= 0 && !before.has(reason), right: kept('stops', reason, 'reason')?.right ?? null })),
+    stops: [...new Set(run.steps.filter(({ status, actions }) => status === 'parked' && !actions.length).flatMap(({ reasons }) => reasons))].map((reason) => ({ reason, afterFile: file >= 0 && !before.has(reason), right: kept('stops', reason, 'reason')?.right ?? null })),
     outcome: { status: last.status, readyBeforeFile: ready, right: old.outcome?.right ?? null },
   };
 }

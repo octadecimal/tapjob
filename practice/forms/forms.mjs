@@ -280,6 +280,8 @@ export async function createForms({ program, folder, launch = openBrowser, fetch
       offline();
       const path = join(folder, `${basename(name)}.png`);
       writeFileSync(path, await browser.page.screenshot());
+      // What the page is made of, to find out later why it was read as it was.
+      writeFileSync(path.replace(/png$/, 'html'), await browser.page.run('document.documentElement.getHTML({ serializableShadowRoots: true, shadowRoots: [...document.querySelectorAll("*")].map((el) => el.shadowRoot).filter(Boolean) })'));
       return { path };
     },
     async end() {
