@@ -11,7 +11,7 @@ import { createPracticeServices, readSnapshot } from '../skills/shared/practice/
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { priorAttempt } from '../skills/shared/lib/history.mjs';
 import { validateManifest } from '../skills/shared/lib/manifest.mjs';
-import { records, ids, NOW, applicationRecord } from '../skills/shared/fixtures/records.mjs';
+import { records, ids, NOW, applicationRecord, jobRecord } from '../skills/shared/fixtures/records.mjs';
 
 const binding = { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true };
 const TABS = ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'];
@@ -211,7 +211,7 @@ test('a seeded search keeps the right jobs, ticks the right ones and contacts no
   assert.deepEqual(names(ticked), ['Alpha', 'Hourly Pay', 'No Pay', 'Twin']);
   assert.deepEqual(names(listed(store).filter((j) => !j.selected)), ['Clearance', 'Twin']);
   assert.equal(one(store, 'Clearance').verification, 'unverified');
-  assert.match(one(store, 'Clearance').reason, /^Waiting on eligibility: Do you hold an active clearance\?/);
+  assert.match(one(store, 'Clearance').reason, /^Waiting on eligibility \(-\): Do you hold an active clearance\?/);
   assert.equal(byEmployer(store, 'Twin').find((j) => j.selected).fit, 'strong');
   assert.deepEqual(one(store, 'Alpha').aliases, ['https://www.indeed.com/viewjob?jk=alpha']);
   assert.match(one(store, 'Old Receipt').reason, /^Removed: already applied/);
@@ -719,6 +719,7 @@ test('a loopback posting counts only in the offline rehearsal', () => {
 
 // ---- Eligibility answers: add-back, saving and reuse ----
 
+const generally = (...questions) => ({ eligibility: questions.map((question) => ({ question, status: 'unknown', general: true })) });
 const asks = (...questions) => ({ eligibility: questions.map((question) => ({ question, status: 'unknown' })) });
 const eligibilityRows = (store) => store.answers.filter((a) => String(a.scope.field).startsWith('eligibility/'));
 const answerRows = (store) => eligibilityRows(store).map((a) => [a.question, a.value]);
@@ -735,8 +736,8 @@ test('a job removed while waiting comes back still waiting, never ticked, and th
   assert.match(back.message, /still needs an answer.*Licensed\?/s);
   const job = one(await m.store(), 'Alpha');
   assert.deepEqual([job.dismissed, job.selected, job.verification], [false, false, 'unverified']);
-  assert.match(job.reason, /^Waiting on eligibility: Licensed\?/);
-  assert.match(await reportOf(m, summary), /Waiting on you · 1[\s\S]*Waiting on eligibility: Licensed\?/);
+  assert.match(job.reason, /^Waiting on eligibility \(-\): Licensed\?/);
+  assert.match(await reportOf(m, summary), /Waiting on you · 1[\s\S]*Alpha · Example Role \| Licensed\? \|/);
   // A plain add-back of a job still waiting stays refused.
   assert.match((await m.trim({ listId: summary.listId, keep: [alpha.number] })).reason, /not answered/);
   assert.deepEqual(answerRows(await m.store()), []);
@@ -832,7 +833,7 @@ test('a person’s answer is saved with its question, scope, source and time', a
   const m = await machine();
   const { summary } = await m.plan([
     lead('Alpha', asks('Licensed?')),
-    lead('Bravo', { jurisdiction: 'US', ...asks('Authorized to work here?') }),
+    lead('Bravo', { jurisdiction: 'US', ...generally('Authorized to work here?') }),
   ]);
   const stored = await m.store();
   const [a, b] = ['Alpha', 'Bravo'].map((n) => one(stored, n));
@@ -851,12 +852,12 @@ test('a person’s answer is saved with its question, scope, source and time', a
 
 test('later searches reuse a saved answer only for the same question and place', async () => {
   const m = await machine();
-  const first = await m.plan([lead('Alpha', { jurisdiction: 'US', ...asks('Licensed?') }), lead('Bravo', asks('Cleared?'))]);
+  const first = await m.plan([lead('Alpha', { jurisdiction: 'US', ...generally('Licensed?') }), lead('Bravo', asks('Cleared?'))]);
   const store0 = await m.store();
   await m.trim({ listId: first.summary.listId, eligibility: { [one(store0, 'Alpha').number]: 'yes', [one(store0, 'Bravo').number]: 'yes' } });
   const waitingOn = async (name) => one(await m.store(), name).reason.startsWith('Waiting on eligibility');
   await m.plan([
-    lead('Charlie', { jurisdiction: ' us ', ...asks('  licensed?  ') }), // same question and country
+    lead('Charlie', { jurisdiction: ' us ', ...generally('  licensed?  ') }), // same question and country
     lead('Delta', { jurisdiction: 'CA', ...asks('Licensed?') }), // another country
     lead('Echo', asks('Licensed?')), // country unknown
     lead('Foxtrot', { jurisdiction: 'US', ...asks('Licensed in a second state?') }), // another question
@@ -873,19 +874,19 @@ test('later searches reuse a saved answer only for the same question and place',
 
 test('a saved no removes a matching posting, and a changed or conflicting answer asks again', async () => {
   const m = await machine();
-  const first = await m.plan([lead('Alpha', { jurisdiction: 'US', ...asks('Licensed?') })]);
+  const first = await m.plan([lead('Alpha', { jurisdiction: 'US', ...generally('Licensed?') })]);
   await m.trim({ listId: first.summary.listId, eligibility: { [one(await m.store(), 'Alpha').number]: 'no' } });
-  const second = await m.plan([lead('Bravo', { jurisdiction: 'US', ...asks('Licensed?') })]);
+  const second = await m.plan([lead('Bravo', { jurisdiction: 'US', ...generally('Licensed?') })]);
   assert.deepEqual(second.summary.removed.map((r) => [r.employer, r.reason]), [['Bravo', 'you do not meet a requirement']]);
   // The posting says it is met, but the person once said no: ask.
-  const third = await m.plan([lead('Charlie', { jurisdiction: 'US', eligibility: [{ question: 'Licensed?', status: 'met' }] })]);
+  const third = await m.plan([lead('Charlie', { jurisdiction: 'US', eligibility: [{ question: 'Licensed?', status: 'met', general: true }] })]);
   assert.deepEqual(third.summary.removed, []);
   assert.match(one(await m.store(), 'Charlie').reason, /^Waiting on eligibility \(US\): Licensed\?/);
   // Two saved rows that disagree are never settled by picking one.
   const store = await m.store();
   const [saved] = eligibilityRows(store);
   await m.services.sheet.appendRecords('Answers', [{ ...saved, answerId: ids.make(777), value: 'yes' }]);
-  const fourth = await m.plan([lead('Delta', { jurisdiction: 'US', ...asks('Licensed?') })]);
+  const fourth = await m.plan([lead('Delta', { jurisdiction: 'US', ...generally('Licensed?') })]);
   assert.deepEqual(fourth.summary.removed, []);
   assert.equal(one(await m.store(), 'Delta').selected, false);
   assert.match(one(await m.store(), 'Delta').reason, /^Waiting on eligibility/);
@@ -897,7 +898,7 @@ test('several questions: a yes covers all of them, a no covers none, named answe
   const { summary } = await m.plan([lead('Alpha', questions), lead('Bravo', questions), lead('Charlie', { ...questions, locationMatch: 'unknown' })]);
   const store = await m.store();
   const [a, b, c] = ['Alpha', 'Bravo', 'Charlie'].map((n) => one(store, n).number);
-  assert.match(one(store, 'Alpha').reason, /^Waiting on eligibility: Licensed\?; Cleared\?; Over 18\?/);
+  assert.match(one(store, 'Alpha').reason, /^Waiting on eligibility \(-\): Licensed\?; Cleared\?; Over 18\?/);
 
   // A plain no says one requirement fails, not which: nothing is saved.
   const no = await m.trim({ listId: summary.listId, eligibility: { [a]: 'no' } });
@@ -911,7 +912,7 @@ test('several questions: a yes covers all of them, a no covers none, named answe
   assert.deepEqual(some.waiting, [{ number: b, questions: ['Over 18?'] }]);
   let now = await m.store();
   assert.deepEqual([one(now, 'Bravo').selected, one(now, 'Bravo').verification], [false, 'unverified']);
-  assert.match(one(now, 'Bravo').reason, /^Waiting on eligibility: Over 18\?/);
+  assert.match(one(now, 'Bravo').reason, /^Waiting on eligibility \(-\): Over 18\?/);
   assert.deepEqual(answerRows(now).sort(), [['Cleared?', 'yes'], ['Licensed?', 'yes']]);
   const rest = await m.trim({ listId: summary.listId, eligibility: { [b]: { 'Over 18?': 'yes' } } });
   assert.equal(rest.ok, true, rest.reason);
@@ -947,8 +948,7 @@ test('answers about location or an unchecked eligibility are not saved', async (
 
 test('two answers to one question in the same call must agree', async () => {
   const m = await machine();
-  const same = asks('Licensed?');
-  const { summary } = await m.plan([lead('Alpha', { jurisdiction: 'US', ...same }), lead('Bravo', { jurisdiction: 'US', ...same })]);
+  const { summary } = await m.plan([lead('Alpha', { jurisdiction: 'US', ...generally('Licensed?') }), lead('Bravo', { jurisdiction: 'US', ...generally('Licensed?') })]);
   const store = await m.store();
   const [a, b] = ['Alpha', 'Bravo'].map((n) => one(store, n).number);
   const clash = await m.trim({ listId: summary.listId, eligibility: { [a]: 'yes', [b]: 'no' } });
@@ -969,7 +969,7 @@ test('a save cut short leaves no ticked job without its answer, and repeating ad
   assert.equal(result.ok, true, result.reason);
   // The answer is written before the job, and the tick is the last cell.
   assert.deepEqual(result.writes.appends.map((a) => a.tab), ['Answers']);
-  assert.deepEqual(result.writes.updates.map((u) => u.header), ['verification', 'reason', 'selected']);
+  assert.deepEqual(result.writes.updates.map((u) => u.header), ['verification', 'selected', 'reason']);
   // Only the answer lands.
   for (const { tab, records: added } of result.writes.appends) await m.services.sheet.appendRecords(tab, added);
   let store = await m.store();
@@ -989,7 +989,7 @@ test('a save cut short leaves no ticked job without its answer, and repeating ad
 
 test('a changed answer updates its one row, and the updates are ordered before the job', async () => {
   const m = await machine();
-  const { summary } = await m.plan([lead('Alpha', { jurisdiction: 'US', ...asks('Licensed?') }), lead('Bravo', { jurisdiction: 'US', ...asks('Licensed?') })]);
+  const { summary } = await m.plan([lead('Alpha', { jurisdiction: 'US', ...generally('Licensed?') }), lead('Bravo', { jurisdiction: 'US', ...generally('Licensed?') })]);
   let store = await m.store();
   await m.trim({ listId: summary.listId, eligibility: { [one(store, 'Alpha').number]: 'no' } });
   const result = await m.call('trim', { runId: m.runId, listId: summary.listId, eligibility: { [one(store, 'Bravo').number]: 'yes' } });
@@ -1000,4 +1000,250 @@ test('a changed answer updates its one row, and the updates are ordered before t
   await m.write(result);
   store = await m.store();
   assert.deepEqual(answerRows(store), [['Licensed?', 'yes']]);
+});
+
+// ---- Review fixes: what is shown, how it is keyed, scope and interrupted saves ----
+
+const padded = (tail, size) => `${'Are you able to confirm requirement '.repeat(8)}`.slice(0, size - tail.length) + tail;
+const approve = (m, listId) => m.services.sheet.appendRecords('Profile', [{ key: `batch/${ids.make(555)}`, value: JSON.stringify({ listId, mode: 'here', approvedAt: NOW, scope: { jobs: [] }, count: 0, ready: true }), scope: '', source: 'synthetic', updatedAt: null }]);
+const snapshotOf = async (m) => {
+  const store = await m.store();
+  return JSON.stringify({
+    jobs: store.jobs.map((j) => [j.jobId, j.selected, j.dismissed, j.verification, j.reason]).sort(),
+    answers: store.answers.map((a) => [a.answerId, a.value, a.scope]).sort(),
+  });
+};
+
+test('the screen shows every waiting question in full, and a plain yes never covers one it did not show', async () => {
+  const m = await machine();
+  const three = [padded('A', 190), padded('B', 190), padded('C', 190)];
+  const many = Array.from({ length: 12 }, (_, i) => `Requirement number ${i + 1}?`);
+  const { summary } = await m.plan([lead('Alpha', asks(...three)), lead('Bravo', asks(...many))]);
+  const screen = await reportOf(m, summary);
+  for (const q of three) assert.ok(screen.includes(q), 'a long question is shown whole');
+  assert.equal(screen.split('\n').filter((l) => l.includes('Are you able to confirm')).length, 3, 'each question has its own row');
+  const bravo = one(await m.store(), 'Bravo');
+  const plain = await m.trim({ listId: summary.listId, eligibility: { [bravo.number]: 'yes' } });
+  assert.equal(plain.ok, false);
+  assert.match(plain.reason, /too long to show|more than can be shown/);
+  assert.deepEqual((await m.store()).answers, []);
+  assert.equal(one(await m.store(), 'Bravo').selected, false);
+  assert.equal((await m.trim({ listId: summary.listId, remove: [bravo.number] })).ok, true);
+});
+
+test('long questions never share a key, and an over-long one is never saved or covered', async () => {
+  const m = await machine();
+  const a = padded('A', 200);
+  const b = padded('B', 200);
+  const { summary } = await m.plan([lead('Alpha', asks(a)), lead('Alpha', { postingId: 'R-alpha-2', url: 'https://careers.alpha.example.test/jobs/2', ...asks(b) })]);
+  const first = (await m.store()).jobs.find((j) => j.postingId === 'R-alpha');
+  await m.trim({ listId: summary.listId, eligibility: { [first.number]: 'yes' } });
+  const after = await m.store();
+  assert.equal(after.jobs.find((j) => j.postingId === 'R-alpha-2').selected, false, 'one answer does not tick the other');
+  assert.deepEqual(answerRows(after), [[a, 'yes']]);
+
+  const m2 = await machine();
+  const p = await m2.plan([lead('Charlie', asks(`${padded('x', 200)}A`)), lead('Delta', asks(`${padded('x', 200)}B`))]);
+  const store = await m2.store();
+  const [c, d] = ['Charlie', 'Delta'].map((n) => one(store, n));
+  for (const job of [c, d]) {
+    const refused = await m2.trim({ listId: p.summary.listId, eligibility: { [job.number]: 'yes' } });
+    assert.equal(refused.ok, false);
+    assert.match(refused.reason, /too long to show/);
+  }
+  assert.deepEqual((await m2.store()).answers, []);
+  assert.equal((await m2.trim({ listId: p.summary.listId, eligibility: { [c.number]: 'no' } })).ok, true);
+  assert.deepEqual((await m2.store()).answers, []);
+});
+
+test('no tick or restore on an approved list, on any path, but removing still works', async () => {
+  const m = await machine();
+  const { summary } = await m.plan([lead('Alpha', asks('Licensed?')), lead('Bravo', asks('Cleared?')), lead('Charlie')]);
+  const store = await m.store();
+  const [a, b, c] = ['Alpha', 'Bravo', 'Charlie'].map((n) => one(store, n).number);
+  await m.trim({ listId: summary.listId, remove: [b, c] });
+  await approve(m, summary.listId);
+  const before = await snapshotOf(m);
+  for (const args of [{ eligibility: { [a]: 'yes' } }, { keep: [b] }, { keep: [c] }, { keep: [b], eligibility: { [b]: 'yes' } }, { eligibility: { [a]: { 'Licensed?': 'yes' } } }]) {
+    const result = await m.trim({ listId: summary.listId, ...args });
+    assert.equal(result.ok, false, JSON.stringify(args));
+    assert.match(result.reason, /approved/);
+    assert.equal(await snapshotOf(m), before);
+  }
+  assert.equal((await m.trim({ listId: summary.listId, eligibility: { [a]: 'no' } })).ok, true);
+  assert.equal(one(await m.store(), 'Alpha').dismissed, true);
+});
+
+test('an answer is kept for one employer unless the posting marks it a general fact in a known country', async () => {
+  const m = await machine();
+  const ask = (question, over = {}) => ({ eligibility: [{ question, status: 'unknown', ...over }] });
+  const first = await m.plan([
+    lead('Alpha', { jurisdiction: 'US', ...ask('Worked here before?') }),
+    lead('Bravo', { jurisdiction: 'US', ...ask('Authorized to work?', { general: true }) }),
+    lead('Charlie', { jurisdiction: 'Canada', ...ask('Authorized in your country?', { general: true }) }),
+    lead('Delta', { jurisdiction: 'any', ...ask('Cleared?', { general: true }) }),
+  ]);
+  const store = await m.store();
+  const yes = Object.fromEntries(['Alpha', 'Bravo', 'Charlie', 'Delta'].map((n) => [one(store, n).number, 'yes']));
+  await m.trim({ listId: first.summary.listId, eligibility: yes });
+  const rows = Object.fromEntries(eligibilityRows(await m.store()).map((r) => [r.question, r.scope]));
+  assert.deepEqual(rows['Worked here before?'], { field: 'eligibility/worked here before?', jurisdiction: 'US', recipient: [one(store, 'Alpha').employerKey], reuse: 'reusable' });
+  assert.deepEqual(rows['Authorized to work?'], { field: 'eligibility/authorized to work?', jurisdiction: 'US', recipient: 'any', reuse: 'reusable' });
+  for (const q of ['Authorized in your country?', 'Cleared?']) assert.deepEqual(rows[q].recipient, [one(store, q === 'Cleared?' ? 'Delta' : 'Charlie').employerKey], q);
+  for (const q of ['Authorized in your country?', 'Cleared?']) assert.equal(rows[q].jurisdiction, '', 'only a two-letter country code counts');
+
+  await m.plan([
+    lead('Echo', { jurisdiction: 'US', ...ask('Worked here before?') }), // another employer
+    lead('Foxtrot', { jurisdiction: 'US', ...ask('Authorized to work?', { general: true }) }), // general, same country
+    lead('Golf', { jurisdiction: 'US', ...ask('Authorized to work?') }), // not marked general
+    lead('Hotel', { jurisdiction: 'GB', ...ask('Authorized to work?', { general: true }) }), // another country
+    lead('Alpha', { postingId: 'R-alpha-2', url: 'https://careers.alpha.example.test/jobs/2', jurisdiction: 'US', ...ask('Worked here before?') }), // same employer
+  ]);
+  const now = await m.store();
+  const waits = (n) => now.jobs.filter((j) => j.employer === n).some((j) => j.reason.startsWith('Waiting on eligibility'));
+  assert.deepEqual(['Echo', 'Foxtrot', 'Golf', 'Hotel', 'Alpha'].map(waits), [true, false, true, true, false]);
+  // The marker is in the saved job, so a posting that lost the flag still asks for one employer only.
+  const waitingGeneral = await machine();
+  const w = await waitingGeneral.plan([lead('Bravo', { jurisdiction: 'US', ...ask('Authorized to work?', { general: true }) })]);
+  assert.match(one(await waitingGeneral.store(), 'Bravo').reason, /general/);
+  void w;
+});
+
+// The writes of one call, one at a time.
+const steps = (result) => [
+  ...result.writes.appends.flatMap(({ tab, records: rows }) => rows.map((record) => ({ append: [tab, [record]] }))),
+  ...result.writes.updates.map((update) => ({ update })),
+];
+async function applyStep(m, step) {
+  if (step.append) await m.services.sheet.appendRecords(...step.append);
+  else await m.services.sheet.updateCells([step.update]);
+}
+
+async function oldWorld() {
+  const m = await machine((r) => { blank(r); r.Jobs = [jobRecord('A', { listId: ids.list, number: 1, selected: false, verification: 'unverified', reason: 'Waiting on eligibility: Cleared; or not? · Matches the duties' })]; });
+  await m.lock();
+  return m;
+}
+
+const forms = {
+  'plain yes': async () => { const m = await machine(); const { summary } = await m.plan([lead('Alpha', asks('Licensed?'))]); return { m, args: { listId: summary.listId, eligibility: { 1: 'yes' } } }; },
+  'plain no': async () => { const m = await machine(); const { summary } = await m.plan([lead('Alpha', asks('Licensed?'))]); return { m, args: { listId: summary.listId, eligibility: { 1: 'no' } }, guarded: true }; },
+  'named some': async () => { const m = await machine(); const { summary } = await m.plan([lead('Alpha', asks('One?', 'Two?', 'Three?'))]); return { m, args: { listId: summary.listId, eligibility: { 1: { 'One?': 'yes' } } } }; },
+  'named mixed': async () => { const m = await machine(); const { summary } = await m.plan([lead('Alpha', asks('One?', 'Two?', 'Three?'))]); return { m, args: { listId: summary.listId, eligibility: { 1: { 'One?': 'yes', 'Two?': 'no' } } }, guarded: true }; },
+  'named all': async () => { const m = await machine(); const { summary } = await m.plan([lead('Alpha', asks('One?', 'Two?'))]); return { m, args: { listId: summary.listId, eligibility: { 1: { 'One?': 'yes', 'Two?': 'yes' } } } }; },
+  'restore': async () => { const m = await machine(); const { summary } = await m.plan([lead('Alpha', asks('Licensed?'))]); await m.trim({ listId: summary.listId, remove: [1] }); return { m, args: { listId: summary.listId, keep: [1] } }; },
+  'restore after no': async () => { const m = await machine(); const { summary } = await m.plan([lead('Alpha', asks('Licensed?'))]); await m.trim({ listId: summary.listId, eligibility: { 1: 'no' } }); return { m, args: { listId: summary.listId, keep: [1] } }; },
+  'restore and yes': async () => { const m = await machine(); const { summary } = await m.plan([lead('Alpha', asks('Licensed?'))]); await m.trim({ listId: summary.listId, remove: [1] }); return { m, args: { listId: summary.listId, keep: [1], eligibility: { 1: 'yes' } } }; },
+  'remove': async () => { const m = await machine(); const { summary } = await m.plan([lead('Alpha')]); return { m, args: { listId: summary.listId, remove: [1] } }; },
+  'keep a removed job': async () => { const m = await machine(); const { summary } = await m.plan([lead('Alpha')]); await m.trim({ listId: summary.listId, remove: [1] }); return { m, args: { listId: summary.listId, keep: [1] } }; },
+  'old reason yes': async () => { const m = await oldWorld(); return { m, args: { listId: ids.list, eligibility: { 1: 'yes' } } }; },
+  'old reason no': async () => { const m = await oldWorld(); return { m, args: { listId: ids.list, eligibility: { 1: 'no' } }, guarded: true }; },
+  'old reason restore after no': async () => { const m = await oldWorld(); await m.trim({ listId: ids.list, eligibility: { 1: 'no' } }); return { m, args: { listId: ids.list, keep: [1] } }; },
+  'general answers': async () => {
+    const m = await machine();
+    const { summary } = await m.plan([lead('Alpha', { jurisdiction: 'US', ...generally('One?', 'Two?') })]);
+    return { m, args: { listId: summary.listId, eligibility: { 1: { 'One?': 'yes', 'Two?': 'yes' } } } };
+  },
+  'changed answer': async () => {
+    const m = await machine();
+    const { summary } = await m.plan([lead('Alpha', asks('Licensed?')), lead('Alpha', { postingId: 'R-alpha-2', url: 'https://careers.alpha.example.test/jobs/2', ...asks('Licensed?') })]);
+    await m.trim({ listId: summary.listId, eligibility: { 1: 'no' } });
+    return { m, args: { listId: summary.listId, eligibility: { 2: 'yes' } } };
+  },
+};
+
+test('a save cut short after any single write is safe and finished by repeating the same call', async () => {
+  for (const [name, form] of Object.entries(forms)) {
+    const base = await form();
+    const startJobs = (await base.m.store()).jobs.map((j) => [j.jobId, j.selected]);
+    const full = await base.m.call('trim', { runId: base.m.runId, ...base.args });
+    assert.equal(full.ok, true, `${name}: ${full.reason}`);
+    const all = steps(full);
+    for (const step of all) await applyStep(base.m, step);
+    const wanted = await snapshotOf(base.m);
+    const wantedAnswers = new Map((await base.m.store()).answers.map((a) => [a.answerId, a.value]));
+    for (let k = 0; k < all.length; k += 1) {
+      const { m, args, guarded } = await form();
+      const result = await m.call('trim', { runId: m.runId, ...args });
+      for (const step of steps(result).slice(0, k)) await applyStep(m, step);
+      const state = await m.store();
+      for (const job of state.jobs) {
+        const was = startJobs.find(([id]) => id === job.jobId);
+        if (job.selected && !was[1]) for (const [id, value] of wantedAnswers) assert.equal(state.answers.find((a) => a.answerId === id)?.value, value, `${name} @${k}: ticked without its answer`);
+        if (guarded && job.dismissed) assert.match(job.reason, /^Removed: you do not meet a requirement/, `${name} @${k}: the no was lost`);
+      }
+      const again = await m.call('trim', { runId: m.runId, ...args });
+      if (again.ok) await m.write(again);
+      else assert.equal(await snapshotOf(m), wanted, `${name} @${k}: refused before it was finished: ${again.reason}`);
+      assert.equal(await snapshotOf(m), wanted, `${name} @${k}: end state differs`);
+    }
+  }
+});
+
+test('every answer form checks closed, removed and attempted jobs before anything is saved', async () => {
+  const m = await machine((r) => { blank(r); setProfile(r, `batch/${ids.batch}`, { listId: ids.list, mode: 'here', approvedAt: NOW, scope: { jobs: [] }, count: 0, ready: true }); });
+  const { summary } = await m.plan([lead('Alpha', asks('Licensed?', 'Cleared?')), lead('Bravo', asks('Licensed?')), lead('Charlie', asks('Licensed?'))]);
+  const store = await m.store();
+  const [a, b, c] = ['Alpha', 'Bravo', 'Charlie'].map((n) => one(store, n).number);
+  await m.plan([lead('Alpha', { destination: { trusted: true, open: false } })]);
+  await m.trim({ listId: summary.listId, remove: [b] });
+  await m.services.sheet.appendRecords('Applications', [applicationRecord('A', 'confirmed', { jobId: one(store, 'Charlie').jobId })]);
+  const before = await snapshotOf(m);
+  const forms2 = [(n) => 'no', (n) => 'yes', () => ({ 'Licensed?': 'yes', 'Cleared?': 'no' }), () => ({ 'Licensed?': 'yes' })];
+  for (const number of [a, b, c]) for (const form of forms2) {
+    const result = await m.trim({ listId: summary.listId, eligibility: { [number]: form() } });
+    assert.equal(result.ok, false, `${number} ${JSON.stringify(form())}`);
+    assert.equal(await snapshotOf(m), before);
+  }
+});
+
+test('waiting reasons written before this change can be answered for the one job and save nothing reusable', async () => {
+  const legacy = (letter, number, reason) => jobRecord(letter, { listId: ids.list, number, selected: false, verification: 'unverified', reason });
+  const m = await machine((r) => {
+    blank(r);
+    r.Jobs = [
+      legacy('A', 1, 'Waiting on eligibility: Do you hold a licence; or a permit? · Matches the duties'),
+      legacy('B', 2, 'Waiting on eligibility · Matches the duties'),
+      legacy('C', 3, 'Waiting on eligibility: Cleared?'),
+      legacy('D', 4, 'Waiting on eligibility: '),
+    ];
+  });
+  await m.lock();
+  const listId = ids.list;
+  const screen = await reportOf(m, { listId });
+  assert.ok(screen.includes('Do you hold a licence; or a permit?'.replace(/[?]/g, '?')), 'the text is shown whole');
+  assert.match(screen, /Waiting on you · 4/);
+  assert.equal((await m.trim({ listId, eligibility: { 1: { 'Do you hold a licence': 'yes' } } })).ok, false, 'no named answers for an old reason');
+  const yes = await m.trim({ listId, eligibility: { 1: 'yes', 2: 'yes', 4: 'yes' } });
+  assert.equal(yes.ok, true, yes.reason);
+  assert.deepEqual((await m.store()).answers, []);
+  const jobs = (await m.store()).jobs;
+  assert.deepEqual(jobs.filter((j) => [1, 2, 4].includes(j.number)).map((j) => [j.selected, j.verification]), [[true, 'verified'], [true, 'verified'], [true, 'verified']]);
+  assert.equal(jobs.find((j) => j.number === 1).reason, 'Matches the duties');
+  const no = await m.trim({ listId, eligibility: { 3: 'no' } });
+  assert.equal(no.ok, true, no.reason);
+  assert.deepEqual((await m.store()).answers, []);
+  const back = await m.trim({ listId, keep: [3] });
+  assert.equal(back.ok, true, back.reason);
+  assert.equal((await m.store()).jobs.find((j) => j.number === 3).reason, 'Waiting on eligibility: Cleared?');
+});
+
+test('placeholder questions are recognised whatever their case', async () => {
+  const m = await machine();
+  const { summary } = await m.plan([lead('Alpha', asks('DOES THE LOCATION WORK FOR YOU?', 'an unclear  requirement'))]);
+  const { number } = one(await m.store(), 'Alpha');
+  const done = await m.trim({ listId: summary.listId, eligibility: { [number]: 'yes' } });
+  assert.equal(done.ok, true, done.reason);
+  assert.deepEqual((await m.store()).answers, []);
+});
+
+test('numbers must be plain and are never counted twice', async () => {
+  const m = await machine();
+  const { summary } = await m.plan([lead('Alpha', asks('Licensed?'))]);
+  const before = await snapshotOf(m);
+  for (const args of [{ keep: [1], eligibility: { '01': 'yes' } }, { keep: [1], eligibility: { 1: 'yes', '01': 'no' } }, { eligibility: { '1.0': 'yes' } }, { eligibility: { ' 1': 'yes' } }, { remove: [1], eligibility: { '01': 'no' } }, { keep: ['1'] }]) {
+    const result = await m.trim({ listId: summary.listId, ...args });
+    assert.equal(result.ok, false, JSON.stringify(args));
+    assert.equal(await snapshotOf(m), before);
+  }
 });

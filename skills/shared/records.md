@@ -99,9 +99,11 @@ applicationId?}`: the meaning of the question, a country code or `"any"`,
 meaning, choices, country, recipient and reuse.
 
 Find saves a yes or no to an eligibility question with `field`
-`eligibility/<normalized question>`, `source` `person`, and `jurisdiction` the
-posting's country, or `""` with `recipient` `[employerKey]` when it is
-unknown. A blank jurisdiction never matches `matchAnswer`.
+`eligibility/<whole normalized question>` and `source` `person`. The scope is
+`recipient` `[employerKey]`, with `jurisdiction` the posting's two-letter
+country or `""` if unknown. Only a question the posting marks `general`, in a
+known country, is saved with `recipient` `"any"`. A blank jurisdiction never
+matches `matchAnswer`.
 
 ## Reading
 

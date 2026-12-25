@@ -29,7 +29,9 @@ const LOCATION = 'Does the location work for you?';
 const UNCHECKED = 'Eligibility was not checked';
 const UNCLEAR = 'An unclear requirement';
 // Not requirements the person's answer can stand for on another posting.
-const NOT_SAVED = [LOCATION, UNCHECKED, UNCLEAR];
+const UNSHOWN = 'A requirement too long to show here';
+const GENERAL = ' [general]';
+const NOT_SAVED = [LOCATION, UNCHECKED, UNCLEAR, UNSHOWN];
 
 class Refusal extends Error {}
 const refuse = (reason) => { throw new Refusal(reason); };
@@ -257,41 +259,69 @@ function facts(job, found) {
   });
 }
 
-// Question text as it is kept in a reason: no separators that would split it.
-const clean = (v, limit = 200) => string(v, limit).replace(/·/g, '-').replace(/;/g, ',').replace(/\s+/g, ' ');
+// What a person is asked, as kept in a reason. A question is shown whole or not
+// at all: one too long to show, or beyond the most shown, becomes UNSHOWN, which
+// is never saved and never covered by a plain yes.
+const MAX_QUESTION = 200;
+const MAX_QUESTIONS = 10;
 const normal = (v) => v.trim().replace(/\s+/g, ' ').toLowerCase();
-const place = (v) => clean(v, 40).replace(/[():]/g, ' ').replace(/\s+/g, ' ').trim();
+const placeholder = (question) => NOT_SAVED.some((p) => normal(p) === normal(question));
+const country = (v) => (typeof v === 'string' && /^[A-Za-z]{2}$/.test(v.trim()) ? v.trim().toUpperCase() : '');
+
+function questionOf(raw) {
+  if (typeof raw !== 'string') return UNCLEAR;
+  const flat = raw.replace(/\s+/g, ' ').trim().replace(/·/g, '-').replace(/;/g, ',').replace(/\[/g, '(').replace(/\]/g, ')');
+  if (!flat) return UNCLEAR;
+  return flat.length > MAX_QUESTION ? UNSHOWN : flat;
+}
+// The key of a saved answer is the whole normalized question.
 const fieldOf = (question) => `eligibility/${normal(question)}`;
 
 function unanswered(lead) {
-  const questions = [];
-  if (lead.locationMatch !== 'yes') questions.push(LOCATION);
-  if (!Array.isArray(lead.eligibility)) return [...questions, UNCHECKED];
-  for (const item of lead.eligibility) {
-    if (item?.status !== 'met') questions.push(clean(item?.question) || UNCLEAR);
+  const items = [];
+  const add = (question, general = false) => {
+    if (!items.some((i) => normal(i.question) === normal(question))) items.push({ question, general });
+  };
+  if (lead.locationMatch !== 'yes') add(LOCATION);
+  if (!Array.isArray(lead.eligibility)) add(UNCHECKED);
+  else {
+    const where = country(lead.jurisdiction);
+    for (const item of lead.eligibility) {
+      if (item?.status === 'met') continue;
+      const question = questionOf(item?.question);
+      add(question, Boolean(where) && item?.general === true && !placeholder(question));
+    }
   }
-  return questions;
+  return items.length > MAX_QUESTIONS ? [...items.slice(0, MAX_QUESTIONS - 1), { question: UNSHOWN, general: false }] : items;
 }
 
-const waitReason = (jurisdiction, questions) => `${WAIT_ELIGIBILITY}${jurisdiction ? ` (${jurisdiction})` : ''}: ${questions.join('; ')}`;
-const WAITING = /^Waiting on eligibility(?: \(([^()]*)\))?: (.*?)(?: · (.*))?$/s;
-// What a job waits on, from its reason. A job removed after a no keeps the same
-// trail behind its removal.
+const waitReason = (jurisdiction, items) => `${WAIT_ELIGIBILITY} (${jurisdiction || '-'}): ${items.map((i) => i.question + (i.general ? GENERAL : '')).join('; ')}`;
+const WAITING = /^Waiting on eligibility \(([A-Z]{2}|-)\): (.*?)(?: · (.*))?$/s;
+// What a job waits on, from its reason. A reason from before this format keeps
+// its text whole: it can be answered for that one job and nothing more. A job
+// removed after a no keeps its questions behind its removal.
 function heldFor(reason) {
   const refused = reason.startsWith(REFUSED);
-  const found = WAITING.exec(refused ? reason.slice(REFUSED.length) : reason);
-  return found ? { jurisdiction: found[1] ?? '', questions: found[2].split('; '), note: found[3] ?? '', refused } : null;
+  const text = refused ? reason.slice(REFUSED.length) : reason;
+  const found = WAITING.exec(text);
+  const items = found?.[2].split('; ').map((q) => (q.endsWith(GENERAL) ? { question: q.slice(0, -GENERAL.length), general: true } : { question: q, general: false }));
+  if (found && items.every((i) => i.question.trim())) return { legacy: false, jurisdiction: found[1] === '-' ? '' : found[1], items, note: found[3] ?? '', refused };
+  if (!text.startsWith(WAIT_ELIGIBILITY)) return null;
+  const [first, ...rest] = text.split(' · ');
+  return { legacy: true, jurisdiction: '', items: [], text: first, note: rest.join(' · '), refused };
 }
-const withNote = (held, questions) => noted(waitReason(held.jurisdiction, questions), held.note);
+const withNote = (held, items) => noted(waitReason(held.jurisdiction, items), held.note);
+const questionsOf = (held) => (held.legacy ? [held.text] : held.items.map((i) => i.question));
 
 // What the person has already said about this question here: yes, no, or
-// 'ask' when the saved rows disagree. Another country, another employer where
-// the country is unknown and another wording never match.
-function savedAnswer(answers, question, where, employerKey) {
+// 'ask' when the saved rows disagree. Another country, another employer, an
+// unknown country and another wording never match. A row kept for every
+// employer in a country serves only a posting that marks the question general.
+function savedAnswer(answers, { question, general }, where, employerKey) {
   const field = fieldOf(question);
   const rows = answers.filter(({ scope, choices }) => scope.field === field && !choices.length && scope.reuse === 'reusable'
     && (where
-      ? normal(String(scope.jurisdiction ?? '')) === normal(where) && (scope.recipient === 'any' || (Array.isArray(scope.recipient) && scope.recipient.includes(employerKey)))
+      ? scope.jurisdiction === where && ((Array.isArray(scope.recipient) && scope.recipient.includes(employerKey)) || (general && scope.recipient === 'any'))
       : scope.jurisdiction === '' && Array.isArray(scope.recipient) && scope.recipient.includes(employerKey)));
   const values = new Set(rows.map((a) => normal(a.value)).filter(Boolean));
   if (!values.size) return null;
@@ -303,11 +333,11 @@ function savedAnswer(answers, question, where, employerKey) {
 // A saved answer that disagrees with the posting asks again.
 function settle(lead, employerKey, answers) {
   if (!Array.isArray(lead.eligibility)) return lead.eligibility;
-  const where = place(lead.jurisdiction);
+  const where = country(lead.jurisdiction);
   return lead.eligibility.map((item) => {
-    const question = clean(item?.question);
-    if (!question || NOT_SAVED.includes(question)) return item;
-    const saved = savedAnswer(answers, question, where, employerKey);
+    const question = questionOf(item?.question);
+    if (placeholder(question)) return item;
+    const saved = savedAnswer(answers, { question, general: Boolean(where) && item?.general === true }, where, employerKey);
     if (saved === null) return item;
     if (saved === 'ask') return item.status === 'met' ? { ...item, status: 'unknown' } : item;
     if (saved === 'yes') return { ...item, status: item.status === 'unmet' ? 'unknown' : 'met' };
@@ -481,7 +511,7 @@ function plan(ctx, input, env) {
     if (questions.length) {
       // Not verified until answered, so it cannot be prepared or submitted.
       job.verification = 'unverified';
-      job.reason = noted(waitReason(place(lead.jurisdiction), questions), job.reason);
+      job.reason = noted(waitReason(country(lead.jurisdiction), questions), job.reason);
     }
     listable.push({ job, lead, found, waiting: questions.length > 0 });
   }
@@ -563,28 +593,44 @@ function plan(ctx, input, env) {
 }
 
 const isAnswer = (v) => v === 'yes' || v === 'no';
+const plainNumber = (key) => /^[1-9]\d*$/.test(key);
+const LEGACY_SHOWN = 1000;
 
 // One answer for a waiting job: what it settles and what is left.
-// A plain yes covers every question the job waits on. A plain no says only that
-// some requirement fails, so it settles a question only when there is one.
-// Named answers settle exactly the questions they name.
-function verdict(number, answer, pending) {
+// A plain yes covers every question the job waits on, so every one must have
+// been shown whole. A plain no says only that some requirement fails, so it
+// settles a question only when there is one. Named answers settle exactly the
+// questions they name.
+function verdict(number, answer, held) {
+  const wrong = () => refuse(`Number ${number} is not waiting on that answer. Nothing was changed.`);
+  if (held.legacy) {
+    if (!isAnswer(answer)) wrong();
+    if (answer === 'yes' && held.text.length > LEGACY_SHOWN) refuse(`Number ${number} waits on text too long to show. Remove it instead. Nothing was changed.`);
+    return { yes: [], no: [], rest: [], plain: answer, removing: answer === 'no' };
+  }
+  const pending = held.items;
   const sorted = { yes: [], no: [], rest: [...pending], plain: null };
+  const hidden = pending.some((i) => normal(i.question) === normal(UNSHOWN));
   if (isAnswer(answer)) {
     sorted.plain = answer;
-    if (answer === 'yes') Object.assign(sorted, { yes: [...pending], rest: [] });
-    else if (pending.length === 1) Object.assign(sorted, { no: [...pending], rest: [] });
-    return sorted;
+    if (answer === 'yes') {
+      if (hidden) refuse(`Number ${number} waits on a requirement too long to show, or on more than can be shown. Remove it instead. Nothing was changed.`);
+      Object.assign(sorted, { yes: [...pending], rest: [] });
+    } else if (pending.length === 1) Object.assign(sorted, { no: [...pending], rest: [] });
+  } else {
+    if (!answer || typeof answer !== 'object' || Array.isArray(answer) || !Object.keys(answer).length) wrong();
+    const seen = new Set();
+    for (const [question, value] of Object.entries(answer)) {
+      const found = pending.find((i) => normal(i.question) === normal(questionOf(question)));
+      if (!found || !isAnswer(value) || seen.has(normal(found.question)) || normal(found.question) === normal(UNSHOWN)) {
+        refuse(`Number ${number} is not waiting on that question, or it was answered twice. Nothing was changed.`);
+      }
+      seen.add(normal(found.question));
+      sorted[value].push(found);
+      sorted.rest = sorted.rest.filter((i) => i !== found);
+    }
   }
-  if (!answer || typeof answer !== 'object' || Array.isArray(answer) || !Object.keys(answer).length) refuse(`Number ${number} is not waiting on that answer. Nothing was changed.`);
-  const seen = new Set();
-  for (const [question, value] of Object.entries(answer)) {
-    const found = pending.find((q) => normal(q) === normal(clean(question)));
-    if (!found || !isAnswer(value) || seen.has(normal(found))) refuse(`Number ${number} is not waiting on that question, or it was answered twice. Nothing was changed.`);
-    seen.add(normal(found));
-    sorted[value].push(found);
-    sorted.rest = sorted.rest.filter((q) => q !== found);
-  }
+  sorted.removing = sorted.no.length > 0 || sorted.plain === 'no';
   return sorted;
 }
 
@@ -595,16 +641,22 @@ function trim(ctx, input, env) {
   const { listId, now } = input;
   const jobs = store.jobs.map((j) => structuredClone(j));
   const onList = new Map(jobs.filter((j) => listId && j.listId === listId).map((j) => [j.number, j]));
-  const answers = Object.entries(input.eligibility ?? {}).map(([n, answer]) => [Number(n), answer]);
+  const keys = Object.keys(input.eligibility ?? {});
+  if (!keys.every(plainNumber)) refuse('Some of those numbers are not on that list. Nothing was changed.');
+  const answers = keys.map((n) => [Number(n), input.eligibility[n]]);
   const keeping = list(input.keep);
   // Adding a job back and answering it may come in one call.
   const numbers = [...list(input.remove), ...keeping, ...answers.map(([n]) => n).filter((n) => !keeping.includes(n))];
-  if (!numbers.length || !numbers.every((n) => onList.has(n))) refuse('Some of those numbers are not on that list. Nothing was changed.');
+  if (!numbers.length || !numbers.every((n) => Number.isInteger(n) && onList.has(n))) refuse('Some of those numbers are not on that list. Nothing was changed.');
   if (new Set(numbers).size !== numbers.length) refuse('A number was given more than once. Nothing was changed.');
   const answered = new Set(answers.map(([n]) => n));
   const approved = new Set(Object.entries(store.profile).filter(([k]) => k.startsWith('batch/')).map(([, b]) => b.listId));
+  const settled = (number, job) => {
+    if (approved.has(job.listId)) refuse(`Number ${number} is on a list that was already approved. Nothing was changed.`);
+  };
 
   const skipped = [];
+  const attempted = (job) => store.applications.some((a) => a.jobId === job.jobId);
   const free = (job) => !priorAttempt(store, job) && !employerReservation(reservable(store, jobs), job, { now }).reserved;
   const blocked = (number) => refuse(`Number ${number} has an earlier application, or its employer already has a role picked or open. Nothing was changed.`);
   for (const number of list(input.remove)) {
@@ -617,54 +669,60 @@ function trim(ctx, input, env) {
   const touched = new Set();
   for (const number of keeping) {
     const job = onList.get(number);
-    const held = job.dismissed ? heldFor(job.reason) : null;
-    if (!held) continue;
-    if (approved.has(job.listId)) refuse(`Number ${number} is on a list that was already approved. Nothing was changed.`);
+    const held = heldFor(job.reason);
+    if (!held || !(job.dismissed || held.refused)) continue;
+    settled(number, job);
     if (job.verification === 'closed') refuse(`Number ${number} is closed. Nothing was changed.`);
-    if (store.applications.some((a) => a.jobId === job.jobId) || !free(job)) blocked(number);
+    if (attempted(job) || !free(job)) blocked(number);
     if (held.refused && answered.has(number)) refuse(`Number ${number} was removed after you said no. Add it back first, then answer the question again. Nothing was changed.`);
-    Object.assign(job, { dismissed: false, selected: false, verification: 'unverified', reason: withNote(held, held.questions) });
+    const reason = held.refused ? (held.legacy ? job.reason.slice(REFUSED.length) : withNote(held, held.items)) : job.reason;
+    Object.assign(job, { dismissed: false, selected: false, verification: 'unverified', reason });
     touched.add(number);
   }
 
   const decided = new Map();
   const unsaved = [];
-  const record = (job, held, question, value) => {
-    if (NOT_SAVED.includes(question)) return;
-    const field = fieldOf(question);
-    const scope = held.jurisdiction
-      ? { field, jurisdiction: held.jurisdiction, recipient: 'any', reuse: 'reusable' }
-      : { field, jurisdiction: '', recipient: [job.employerKey], reuse: 'reusable' };
-    const answerId = uuidFrom(`${store.profile.profileId}\u0000find-eligibility\u0000${field}\u0000${normal(held.jurisdiction)}\u0000${held.jurisdiction ? '' : job.employerKey}`);
+  const record = (job, held, item, value) => {
+    if (placeholder(item.question)) return;
+    const field = fieldOf(item.question);
+    const everyone = item.general && held.jurisdiction;
+    const scope = { field, jurisdiction: held.jurisdiction, recipient: everyone ? 'any' : [job.employerKey], reuse: 'reusable' };
+    const answerId = uuidFrom(`${store.profile.profileId}\u0000find-eligibility\u0000${field}\u0000${held.jurisdiction}\u0000${everyone ? '' : job.employerKey}`);
     const earlier = decided.get(answerId);
     if (earlier && earlier.value !== value) refuse('Two numbers were given different answers to the same question. Nothing was changed.');
-    if (!earlier) decided.set(answerId, { answerId, question, scope, value });
+    if (!earlier) decided.set(answerId, { answerId, question: item.question, scope, value });
   };
 
-  for (const [number, answer] of answers) {
+  // Every check comes before anything is changed or saved.
+  const plans = answers.map(([number, answer]) => {
     const job = onList.get(number);
     const held = heldFor(job.reason);
-    if (held?.refused) refuse(`Number ${number} was removed after you said no. Add it back first, then answer the question again. Nothing was changed.`);
     if (!held) refuse(`Number ${number} is not waiting on that answer. Nothing was changed.`);
-    const sorted = verdict(number, answer, held.questions);
-    if (sorted.no.length || sorted.plain === 'no') {
-      const trail = [...sorted.no, ...sorted.rest];
-      Object.assign(job, { dismissed: true, selected: false, reason: `${REFUSED}${withNote(held, trail)}` });
+    if (job.dismissed) refuse(`Number ${number} was removed. Nothing was changed.`);
+    if (job.verification === 'closed') refuse(`Number ${number} is closed. Nothing was changed.`);
+    if (attempted(job)) refuse(`Number ${number} has an application. Nothing was changed.`);
+    const sorted = verdict(number, answer, held);
+    // An unfinished removal can only be finished.
+    if (held.refused && !sorted.removing) refuse(`Number ${number} was removed after you said no. Add it back first, then answer the question again. Nothing was changed.`);
+    if (!sorted.removing) settled(number, job);
+    return { number, job, held, sorted };
+  });
+  for (const { number, job, held, sorted } of plans) {
+    if (sorted.removing) {
+      // The record of the no is the questions kept in the reason.
+      const reason = held.refused ? job.reason : `${REFUSED}${held.legacy ? job.reason : withNote(held, held.items)}`;
+      Object.assign(job, { dismissed: true, selected: false, reason });
       if (sorted.plain === 'no' && !sorted.no.length) unsaved.push(number);
+    } else if (sorted.rest.length) {
+      job.reason = withNote(held, sorted.rest);
+      touched.add(number);
     } else {
-      if (job.dismissed) refuse(`Number ${number} was removed. Nothing was changed.`);
-      if (job.verification === 'closed') refuse(`Number ${number} is closed. Nothing was changed.`);
-      if (sorted.rest.length) {
-        job.reason = withNote(held, sorted.rest);
-        touched.add(number);
-      } else {
-        Object.assign(job, { verification: 'verified', reason: held.note });
-        job.selected = free(job);
-        if (!job.selected && holders(store, jobs, job, now).length) job.reason = noted(`${WAIT_HISTORY}: confirm the earlier application`, job.reason);
-      }
+      Object.assign(job, { verification: 'verified', reason: held.note });
+      job.selected = free(job);
+      if (!job.selected && holders(store, jobs, job, now).length) job.reason = noted(`${WAIT_HISTORY}: confirm the earlier application`, job.reason);
     }
-    for (const question of sorted.yes) record(job, held, question, 'yes');
-    for (const question of sorted.no) record(job, held, question, 'no');
+    for (const item of sorted.yes) record(job, held, item, 'yes');
+    for (const item of sorted.no) record(job, held, item, 'no');
   }
 
   for (const number of keeping) {
@@ -672,17 +730,20 @@ function trim(ctx, input, env) {
     const job = onList.get(number);
     if (job.reason.startsWith(WAIT_ELIGIBILITY)) refuse(`The eligibility question for number ${number} is not answered. Nothing was changed.`);
     if (job.verification !== 'verified') refuse(`Number ${number} is not verified as open. Nothing was changed.`);
+    settled(number, job);
     if (!free(job)) blocked(number);
     Object.assign(job, { selected: true, dismissed: false, reason: plainReason(job.reason) });
   }
 
   // The answers go first, so a save cut short never leaves a ticked job without
-  // its answer. Repeating the call finds the rows already there.
+  // its answer. Each job's reason is its record of intent: written last when the
+  // job is finished and first when it goes back to waiting, so repeating the
+  // same call always finds what it needs.
   const out = writer(ctx, input, input.runId);
   const saved = [];
   for (const { answerId, question, scope, value } of decided.values()) {
     const same = store.answers.filter((a) => !a.choices.length && (a.answerId === answerId
-      || (a.scope.field === scope.field && normal(String(a.scope.jurisdiction ?? '')) === normal(scope.jurisdiction)
+      || (a.scope.field === scope.field && a.scope.jurisdiction === scope.jurisdiction
         && JSON.stringify(a.scope.recipient) === JSON.stringify(scope.recipient) && a.scope.reuse === 'reusable')));
     const change = { value, source: 'person', ownWording: false, answeredAt: now };
     if (!same.length) {
@@ -696,14 +757,16 @@ function trim(ctx, input, env) {
   }
   for (const job of jobs) {
     const before = store.jobs.find((j) => j.jobId === job.jobId);
-    // Ticking is last and unticking first, so a cut-short save stays safe.
-    const order = job.selected ? ['verification', 'reason', 'dismissed', 'selected'] : ['selected', 'dismissed', 'verification', 'reason'];
+    let order = ['reason', 'dismissed', 'verification', 'selected'];
+    if ((job.selected && !before.selected) || (job.verification === 'verified' && before.verification !== 'verified')) order = ['dismissed', 'verification', 'selected', 'reason'];
+    else if (job.dismissed && !before.dismissed) order = ['selected', 'reason', 'dismissed', 'verification'];
     const changes = Object.fromEntries(order.filter((key) => before[key] !== job[key]).map((key) => [key, job[key]]));
     if (Object.keys(changes).length) out.update('Jobs', job.jobId, changes);
   }
 
-  const waiting = [...touched].filter((n) => !onList.get(n).dismissed && heldFor(onList.get(n).reason))
-    .map((number) => ({ number, questions: heldFor(onList.get(number).reason).questions }));
+  const waiting = [...touched].map((number) => ({ number, job: onList.get(number) }))
+    .filter(({ job }) => !job.dismissed && heldFor(job.reason))
+    .map(({ number, job }) => ({ number, questions: questionsOf(heldFor(job.reason)) }));
   const message = [
     ...waiting.map(({ number, questions }) => `Number ${number} still needs an answer to: ${questions.join('; ')}. It is not ticked.`),
     ...unsaved.map((number) => `Number ${number} was removed. Your no was not saved because it waited on several questions.`),
@@ -762,12 +825,15 @@ function report(ctx, input, env) {
   const listed = store.jobs.filter((j) => summary.listId && j.listId === summary.listId && !j.dismissed).sort((a, b) => a.number - b.number);
   const closed = listed.filter((j) => j.verification === 'closed');
   const ticked = listed.filter((j) => j.selected && j.verification !== 'closed');
-  const waiting = listed.filter((j) => onHold(j) && (j.reason.startsWith(WAIT_ELIGIBILITY)
+  const waiting = listed.filter((j) => onHold(j) && (heldFor(j.reason)
     || (j.reason.startsWith(WAIT_HISTORY) && holders(store, store.jobs, j, input.now).length)));
+  // One row for each question, shown whole.
   const needed = (job) => {
-    if (job.reason.startsWith(WAIT_ELIGIBILITY)) return external(job.reason.split(' · ')[0], 160);
+    const held = heldFor(job.reason);
+    if (held?.legacy) return [external(held.text, LEGACY_SHOWN)];
+    if (held) return held.items.map((i) => external(i.question, MAX_QUESTION) + (i.general ? ` (for every employer in ${held.jurisdiction})` : ''));
     const [past] = holders(store, store.jobs, job, input.now);
-    return `Confirm your earlier application at ${[past.employer, past.title].filter(Boolean).map((v) => external(v, 60)).join(' · ')}`;
+    return [`Confirm your earlier application at ${[past.employer, past.title].filter(Boolean).map((v) => external(v, 60)).join(' · ')}`];
   };
   const covered = historyCovered(profile);
   const rows = coverageRows(profile).filter((r) => r.runId === summary.runId);
@@ -794,7 +860,7 @@ function report(ctx, input, env) {
 
   const tables = [
     { headers: ['Removed', 'Jobs', 'Examples'], rows: removedRows(summary.removed) },
-    { headers: ['#', 'Job', 'What is needed'], rows: waiting.map((j) => [String(j.number), jobName(j), needed(j)]) },
+    { headers: ['#', 'Job', 'What is needed'], rows: waiting.flatMap((j) => needed(j).map((text) => [String(j.number), jobName(j), text])) },
     { headers: ['#', 'Job', 'Fit', 'Why'], rows: ticked.slice(0, 10).map((j) => [String(j.number), jobName(j), j.fit, external(j.reason, 90)]) },
   ];
 
