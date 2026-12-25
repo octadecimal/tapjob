@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ids } from '../skills/shared/fixtures/records.mjs';
-import { BLOCKERS, TABS } from '../skills/shared/lib/schema.mjs';
+import { PARKED_BY_AGENT, TABS } from '../skills/shared/lib/schema.mjs';
 import { createWorld, startRun, acknowledged, pageOf } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
 import { step as prepare } from '../skills/tapjob-apply/prepare/cli.mjs';
@@ -189,13 +189,13 @@ test('a complete mail search without its messages is not taken as no answers', (
 }));
 
 test('park says which blockers it knows, and the skill lists them all', () => inWorld(async (world) => {
-  for (const blocker of ['email', [], ['captcha', 'email']]) {
+  for (const blocker of ['email', [], ['captcha', 'email'], 'historyRule', 'historyCoverage']) {
     const refused = await world.step('park', { applicationIds: [ids.app.F], blocker, nextAction: 'Later' });
     assert.equal(refused.ok, false);
-    for (const name of BLOCKERS) assert.ok(refused.reason.includes(name), refused.reason);
+    for (const name of PARKED_BY_AGENT) assert.ok(refused.reason.includes(name), refused.reason);
   }
   const paragraph = skill.split(/\r?\n\r?\n/).find((text) => text.startsWith('`park` is for'));
-  for (const name of BLOCKERS) assert.ok(paragraph.includes(`\`${name}\``), name);
+  for (const name of PARKED_BY_AGENT) assert.ok(paragraph.includes(`\`${name}\``), name);
 }));
 
 test('every skill links to the one rule on showing a screen', () => {

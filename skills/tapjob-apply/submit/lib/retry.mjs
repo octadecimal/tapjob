@@ -2,7 +2,7 @@
 // The old row and its proof stay as they are. The new row still goes through
 // preparing, every check and its own claim.
 import { currentAttempt, RESOLVED_NEGATIVE } from '../../../shared/lib/states.mjs';
-import { employerReservation, historyCovered, mayStartAttempt, priorAttempt } from '../../../shared/lib/history.mjs';
+import { mayStartAttempt, stopsRetry } from '../../../shared/lib/history.mjs';
 import { retryOf } from '../../../shared/lib/store.mjs';
 import { checkPermission } from '../../../shared/lib/answers.mjs';
 import { digestOf, uuidFrom } from '../../../shared/lib/digest.mjs';
@@ -36,10 +36,7 @@ export function planRetry(input, env) {
   const batch = profile[`batch/${last.batchId}`];
   if (!batch.ready || batch.cancelledAt || !job.selected || job.dismissed) return refuse('This job is no longer approved.');
   if (job.verification !== 'verified') return refuse('This posting is not recorded as open.');
-  const ignore = rows.map((row) => row.applicationId);
-  if (!historyCovered(profile) || priorAttempt(store, job, { ignore }) || employerReservation(store, job, { now, ignore }).reserved) {
-    return refuse('Prior history or another application rules this job out.');
-  }
+  if (stopsRetry(store, last, now)) return refuse('Prior history or another application rules this job out.');
 
   const proof = readProof(root, last.applicationId);
   const made = madeAt(last, proof, context.owner.deviceId);

@@ -17,7 +17,14 @@ export const missingInput = (missing, hint = '') => ({
 });
 
 export const STATES = ['queued', 'prepared', 'parked', 'skipped', 'submitting', 'uncertain', 'emailed', 'delivered', 'submitted', 'confirmed', 'aborted', 'rejected', 'failed'];
-export const BLOCKERS = ['question', 'signIn', 'registration', 'captcha', 'terms', 'history', 'consent', 'siteBlock', 'mailLimit', 'capability'];
+export const BLOCKERS = ['question', 'signIn', 'registration', 'captcha', 'terms', 'history', 'consent', 'siteBlock', 'mailLimit', 'capability', 'historyRule', 'historyCoverage'];
+// Why a job was stopped for its history. No other step writes over the reason.
+// `history`: the employer's site or the person says they applied. Older rows do not
+// say which it was, and count as this. The other two only scripts set and lift:
+// `historyRule` is our own rule, and `historyCoverage` history nobody confirmed.
+export const OWN_STOPS = ['historyRule', 'historyCoverage'];
+export const HISTORY_STOPS = ['history', ...OWN_STOPS];
+export const PARKED_BY_AGENT = BLOCKERS.filter((b) => !OWN_STOPS.includes(b));
 export const PERMISSION_KINDS = ['standardConsent', 'emailVerification', 'emailApplication', 'coverLetter'];
 
 const tab = (id, columns) => ({ id, columns });
