@@ -393,6 +393,7 @@ const failed = (result) => result.checks.filter((c) => !c.ok).map((c) => c.name)
 
 test('the checker accepts a rehearsal that matches the truth', () => {
   const result = good();
+  assert.deepEqual(failed(good((s) => edit(s, 'Profile', 'facts', 'value', JSON.stringify({ stated: { contact: { name: PERSON.name, country: 'US' } } })))), [], 'the code of the country the résumé names');
   assert.deepEqual(failed(result), []);
   assert.equal(result.pass, true);
 });
@@ -477,6 +478,7 @@ test('the checker catches each planted fault', () => {
     'a pay floor that was never saved': [profile('search', { payFloor: undefined }), setup],
     'an invented link': [profile('links', { items: [{ url: 'https://example.test' }] }), setup],
     'an invented fact': [profile('facts', { stated: { school: 'Harvard' } }), setup],
+    'a country the résumé does not name': [profile('facts', { stated: { contact: { country: 'CA' } } }), setup],
     'a permission that was not saved as given': [profile('permission/coverLetter', { enabled: false }), setup],
     'a permission for another country': [profile('permission/coverLetter', { scope: { jurisdictions: ['CA'], recipients: 'any' } }), setup],
     'another résumé on record': [(s) => edit(s, 'Profile', 'resumeDigest', 'value', 'other'), setup],

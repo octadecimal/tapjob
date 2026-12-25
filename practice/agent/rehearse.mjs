@@ -184,7 +184,7 @@ try {
         say(`The Sheet could not be read at the end: ${error.message}`);
       }
       world.log.readBack = world.google.readBack();
-      say(`The Sheet of this run is still in Drive: ${made.title}`);
+      if (real) say(`The Sheet of this run is still in Drive: ${made.title}`);
     }
     const snapshot = snapshotOf(world, walked);
     const result = check(snapshot, set);

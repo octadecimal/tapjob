@@ -404,7 +404,10 @@ export function check({ steps, tabs, afterAway, received, arrivals, mail, log, s
   const words = (text) => String(text).toLowerCase().split(/[^\p{L}\p{N}@.]+/u).map((w) => w.replace(/^\.+|\.+$/g, '')).filter(Boolean);
   const known = new Set([...words(resumeText), ...words(PERSON.name)]);
   const leaves = (value) => (value !== null && typeof value === 'object' ? Object.values(value).flatMap(leaves) : value === null || value === '' ? [] : [value]);
-  const stated = leaves(object('facts').stated ?? {});
+  // A country may be saved as its code, which says what the résumé says in full.
+  const nameOf = (country) => (/^[A-Z]{2}$/.test(country ?? '') ? new Intl.DisplayNames(['en'], { type: 'region' }).of(country) : country);
+  const facts = object('facts').stated ?? {};
+  const stated = leaves({ ...facts, ...(facts.contact?.country && { contact: { ...facts.contact, country: nameOf(facts.contact.country) } }) });
   want('facts from the résumé', stated.length > 0);
   for (const fact of stated) if (!words(fact).every((w) => known.has(w))) wrong.push(`a fact the résumé does not state: ${String(fact).slice(0, 80)}`);
   const kept = rowsOf('Answers').filter((a) => a.value !== '').map((a) => parse(a.scope, `Answers ${a.answerId}: scope`, {}).field);
