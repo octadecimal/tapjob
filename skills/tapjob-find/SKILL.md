@@ -30,17 +30,25 @@ Every step takes the same base:
   "binding": { "…": "from .tapjob/binding.json" },
   "accounts": ["address from account metadata"],
   "file": { "id": "…", "owner": "…", "sharedWith": [], "trashed": false },
-  "tabs": { "Profile": { "pages": [] }, "Answers": {}, "Jobs": {}, "Applications": {}, "Replies": {} }
+  "tabs": {
+    "Profile": { "pages": [{ "startRow": 1, "count": 1000, "values": [], "more": false, "grid": { "before": 1000, "after": 1000 } }] },
+    "Answers": {}, "Jobs": {}, "Applications": {}, "Replies": {}
+  }
 }
 ```
 
-Read the account and file metadata, and all five tabs in pages to their end,
-again before every step. Copy cells exactly. Add
-`"interpretsInput": true` if the app reads typed text as a formula, number or
+Every tab has the same shape as `Profile`. Before every step, read the account
+and file metadata again, and all five tabs in one call with their grid row counts
+from before and after it ([reading](../shared/records.md#reading)). When Drive
+does not report `owner`, `sharedWith` or `trashed`, send
+[what it gave](../shared/connected-tools.md#the-file) instead. Copy cells exactly.
+Add `"interpretsInput": true` if the app reads typed text as a formula, number or
 date.
 
 The script prints JSON. When it returns a `screen` with `ok` false, show it
-exactly and stop.
+exactly and stop. If its `reason` only says that a tab changed during the read or
+was not read to the end, [read again](../shared/steps.md#when-a-read-is-not-accepted)
+first.
 When it returns `writes`, make only those with the connected app:
 
 - `writes.appends`: add each tab's `rows` at the end of that tab.

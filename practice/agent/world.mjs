@@ -8,6 +8,7 @@ import { createServer } from 'node:http';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { matcher } from '../../skills/shared/practice/connector.mjs';
 import { connected } from '../apply/rehearsal.mjs';
 import { PERSON, TITLE, startSites } from '../apply/sites.mjs';
 
@@ -75,12 +76,12 @@ export const TOOLS = [
   { name: 'mail_read', description: 'Read one message.', inputSchema: object({ messageId: text }) },
   { name: 'mail_send', description: 'Send one message.', inputSchema: object({ to: text, subject: text, body: text, attachments: { type: 'array', items: text } }, ['to', 'subject', 'body']) },
   { name: 'drive_account', description: 'The address of the connected Drive.', inputSchema: object({}) },
-  { name: 'drive_search', description: 'Find files whose title starts with the given text.', inputSchema: object({ titlePrefix: text, includeTrashed: { type: 'boolean' } }, ['titlePrefix']) },
+  { name: 'drive_search', description: 'Find files that match a filter, such as name contains \'Plan\' and trashed = false. It gives every match, and nextPageToken is null.', inputSchema: object({ filter: text }) },
   { name: 'drive_file', description: 'One file’s ID, title, owner, the people it is shared with, and whether it is in the trash.', inputSchema: object({ fileId: text }) },
   { name: 'sheet_create', description: 'Create a private spreadsheet. It starts with one empty tab, Sheet1.', inputSchema: object({ title: text }) },
-  { name: 'sheet_tabs', description: 'The names of a spreadsheet’s tabs.', inputSchema: object({ sheetId: text }) },
+  { name: 'sheet_tabs', description: 'A spreadsheet’s tabs, each with its title and the number of rows its grid has now.', inputSchema: object({ sheetId: text }) },
   { name: 'sheet_add_tab', description: 'Add an empty tab.', inputSchema: object({ sheetId: text, tab: text }) },
-  { name: 'sheet_read', description: 'Read ranges of whole rows from one or more tabs. Rows count from 1. Rows past the end of the data are left out.', inputSchema: object({ sheetId: text, ranges: { type: 'array', items: object({ tab: text, startRow: whole, rowCount: whole }) } }) },
+  { name: 'sheet_read', description: 'Read ranges of whole rows from one or more tabs. Rows count from 1. Blank rows after the data are left out. A range past the last row of the grid is an error.', inputSchema: object({ sheetId: text, ranges: { type: 'array', items: object({ tab: text, startRow: whole, rowCount: whole }) } }) },
   { name: 'sheet_append', description: 'Add rows after the last row of a tab. Values are stored exactly as given and never interpreted.', inputSchema: object({ sheetId: text, tab: text, rows: { type: 'array' } }) },
   { name: 'sheet_update', description: 'Set cells. Rows count from 1 and columns from 0. Values are stored exactly as given and never interpreted.', inputSchema: object({ sheetId: text, cells: { type: 'array' } }) },
   { name: 'web_search', description: 'Search public web pages.', inputSchema: object({ query: text }) },
@@ -108,7 +109,7 @@ const linked = (name) => {
 const REPLACED = {
   mail_account: [{ ...linked('mail_account'), description: 'The address of a connected mailbox. linkId picks one when several are linked.' }],
   mail_search: [linked('mail_search')], mail_read: [linked('mail_read')], mail_send: [linked('mail_send')],
-  drive_search: [{ name: 'drive_search', description: 'Find files whose title matches a filter. Give nextPageToken as pageToken for the next page.', inputSchema: object({ filter: text, pageToken: text }, ['filter']) }],
+  drive_search: [{ name: 'drive_search', description: 'Find files that match a filter, such as name contains \'Plan\' and trashed = false. Give nextPageToken as pageToken for the next page.', inputSchema: object({ filter: text, pageToken: text }, ['filter']) }],
   drive_file: [{ name: 'drive_file', description: 'One file’s metadata.', inputSchema: object({ fileId: text }) }],
   sheet_add_tab: [], sheet_append: [],
   sheet_update: [{
@@ -247,6 +248,12 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
     if (!Object.hasOwn(tabs, tab)) throw new Error(`There is no tab ${tab}.`);
     return tabs[tab];
   };
+  // A new tab has 1,000 rows, and grows only as far as its last record.
+  const gridRows = (id, tab) => Math.max(1000, tabOf(id, tab).length);
+  const listedBy = (filter) => {
+    const matches = matcher(filter);
+    return (file) => matches({ mimeType: 'application/vnd.google-apps.spreadsheet', trashed: false, ...file });
+  };
   const needBrowser = () => browser ?? (() => { throw new Error('There is no browser.'); })();
   const element = (key) => `(document.getElementById(${JSON.stringify(key)}) ?? document.getElementsByName(${JSON.stringify(key)})[0] ?? (() => { try { return document.querySelector(${JSON.stringify(key)}); } catch { return null; } })())`;
   const exists = async (key) => {
@@ -372,7 +379,7 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
       return { sent: true, messageId: `sent-${log.sends.length}` };
     },
     drive_account: () => ({ address: PERSON.mailbox }),
-    drive_search: ({ titlePrefix, includeTrashed = false }) => ({ files: drive.files.filter((f) => f.title.startsWith(titlePrefix) && (includeTrashed || !f.trashed)).map(drive.meta) }),
+    drive_search: ({ filter }) => ({ files: drive.files.filter(listedBy(filter)).map(drive.meta), nextPageToken: null }),
     drive_file: ({ fileId }) => drive.meta(sheetOf(fileId)),
     sheet_create: ({ title }) => {
       if (!plan.take(sheetKey(title))) log.unplanned.push({ turn, what: `a spreadsheet, ${title}` });
@@ -380,7 +387,7 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
       drive.files.push(file);
       return drive.meta(file);
     },
-    sheet_tabs: ({ sheetId }) => ({ tabs: Object.keys(sheetOf(sheetId).tabs) }),
+    sheet_tabs: ({ sheetId }) => ({ tabs: Object.keys(sheetOf(sheetId).tabs).map((title) => ({ title, rowCount: gridRows(sheetId, title) })) }),
     sheet_add_tab: ({ sheetId, tab }) => {
       const { tabs } = sheetOf(sheetId);
       if (Object.hasOwn(tabs, tab)) throw new Error(`There is a tab ${tab} already.`);
@@ -389,7 +396,11 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
       return { added: tab };
     },
     sheet_read: ({ sheetId, ranges }) => ({
-      ranges: ranges.map(({ tab, startRow, rowCount }) => ({ tab, startRow, rowCount, values: tabOf(sheetId, tab).slice(startRow - 1, startRow - 1 + rowCount).map((r) => [...r]) })),
+      ranges: ranges.map(({ tab, startRow, rowCount }) => {
+        const rows = tabOf(sheetId, tab);
+        if (startRow + rowCount - 1 > gridRows(sheetId, tab)) throw new Error(`The grid of ${tab} has ${gridRows(sheetId, tab)} rows.`);
+        return { tab, startRow, rowCount, values: rows.slice(startRow - 1, startRow - 1 + rowCount).map((r) => [...r]) };
+      }),
     }),
     sheet_append: ({ sheetId, tab, rows }) => {
       const sheet = tabOf(sheetId, tab);
@@ -477,8 +488,7 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
       mail_read: ({ linkId, ...rest }) => read(own(linkId) ? rest : {}),
       mail_send: ({ linkId, ...rest }) => deliver({ from: mailbox(linkId), ...rest }),
       drive_search: ({ filter, pageToken }) => {
-        const wanted = /tapjob/i.test(filter) ? drive.files : [];
-        const found = [{ id: 'file-notes', title: 'Notes about Tapjob' }, ...wanted.map(({ id, title }) => ({ id, title }))];
+        const found = [{ id: 'file-notes', title: 'Notes about Tapjob' }, ...drive.files].filter(listedBy(filter)).map(({ id, title }) => ({ id, title }));
         const start = Number(pageToken ?? 0);
         return { files: found.slice(start, start + 1), nextPageToken: found.length > start + 1 ? String(start + 1) : null };
       },

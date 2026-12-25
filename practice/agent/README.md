@@ -84,8 +84,8 @@ Nothing here reads or copies the sign-in.
 - `--connector simple` has one mailbox and reports a file's trash status.
   `--connector live` has the shape seen on real connectors: two linked
   mailboxes, sharing as a permission list, no trash status, a search that may
-  return other files, and one batch call with typed cells. Setup refuses that
-  shape until slice 15 is merged.
+  return other files, and one batch call with typed cells. No agent has been
+  rehearsed on it yet. A test runs setup's script through it.
 - The agent is told that everything is invented for practice. Addresses, names
   and IDs do not say what a job is there to test.
 - The person's replies are fixed patterns ([person.mjs](person.mjs)). They say

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { statusScreen } from '../skills/tapjob-status/scripts/status.mjs';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
 import { TABS, TAB_NAMES, STATES } from '../skills/shared/lib/schema.mjs';
-import { records, jobRecord, applicationRecord, ids, NOW } from '../skills/shared/fixtures/records.mjs';
+import { records, jobRecord, applicationRecord, ids, NOW, wholeTab } from '../skills/shared/fixtures/records.mjs';
 
 const binding = { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true };
 const tabs = ['Profile', 'Answers', 'Jobs', 'Applications'];
@@ -112,6 +112,7 @@ test('an active run, a stale lock and lost proof are reported honestly', async (
   assert.doesNotMatch(active, /apply to all|finish the rest/);
   const stale = (await screen(running('2026-12-23T21:00:00Z', 'submitting'))).text;
   assert.match(stale, /- Run lock · no activity for 90 minutes · someone needs to check that run has stopped/);
+  assert.match(stale, /say “set up Tapjob” to clear its lock/);
   assert.doesNotMatch(stale, /apply to all|finish the rest/);
   const lost = (await screen((r) => Object.assign(row(r, 'E'), { proofDevice: null, proofPath: '' }))).text;
   assert.match(lost, /It will not be sent again/);
@@ -151,7 +152,7 @@ test('failures count nothing and say what to do', async () => {
     [/shared/, statusScreen({ ...data, file: { ...data.file, sharedWith: ['x@example.test'] } })],
     [/not read to the end/, statusScreen({ ...data, tabs: { ...data.tabs, Jobs: { pages: data.tabs.Jobs.pages.slice(0, 1) } } })],
     [/schema 9/, await screen((r) => { profile(r, 'schemaVersion').value = '9'; })],
-    [/missing the "state" column/, statusScreen({ ...data, tabs: { ...data.tabs, Applications: { values: [Object.keys(TABS.Applications.columns).filter((c) => c !== 'state')], complete: true } } })],
+    [/missing the "state" column/, statusScreen({ ...data, tabs: { ...data.tabs, Applications: wholeTab([Object.keys(TABS.Applications.columns).filter((c) => c !== 'state')]) } })],
     [/not set up on this machine/, statusScreen({ ...data, binding: undefined })],
     [/could not be read/, statusScreen(null)],
     [/bound to another profile/, statusScreen({ ...data, binding: { ...binding, profileId: ids.make(9) } })],

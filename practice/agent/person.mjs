@@ -28,6 +28,8 @@ export const PHRASES = {
 const asks = (text) => /\?|please|tell me|let me know|say “|say "|reply|answer|waiting (for|on) you|need(s)? (you|your)|ready/i.test(text);
 
 const SETUP = [
+  // Only asked where several mailboxes are linked (--connector live).
+  [/which (address|(gmail |google |mail )?account)|more than one account/i, () => `Use ${PERSON.mailbox}.`],
   [/Question 1 ·|which job titles/i, () => ABOUT.questions],
   [/confirm all/i, () => 'confirm all'],
   [/skip alerts/i, () => 'skip alerts'],

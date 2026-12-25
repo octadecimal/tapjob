@@ -5,6 +5,7 @@ Every `tapjob-` skill follows these. Read the page for the work at hand.
 | Page | Read it before |
 | --- | --- |
 | [Operations and data boundaries](operations.md) | Using Gmail, Drive, Sheets or any file |
+| [Connected tools](connected-tools.md) | Calling a Gmail or Drive tool in Codex |
 | [Records](records.md) | Reading or writing the Sheet |
 | [Writers, locks and recovery](writers.md) | Any write or external action |
 | [Running a step](steps.md) | Running a script that acts or settles attempts |
@@ -22,8 +23,8 @@ packages.
 ## Code entry points
 
 Import from `lib/`. Loading and checks throw `TapjobError` with a `code`
-(`HEADERS`, `DUPLICATE_ID`, `MALFORMED`, `INCOMPLETE_READ`, `SCHEMA_VERSION`,
-`REFERENCE`, `NOT_FOUND`). Decisions return `{ ok, reason }` or a described
+(`HEADERS`, `DUPLICATE_ID`, `MALFORMED`, `INCOMPLETE_READ`, `CHANGED_READ`,
+`SCHEMA_VERSION`, `REFERENCE`, `NOT_FOUND`). Decisions return `{ ok, reason }` or a described
 result. Stop on either kind of refusal.
 
 | Module | Entry points |
@@ -38,7 +39,8 @@ result. Stop on either kind of refusal.
 | `history.mjs` | `samePosting`, `canonicalUrl`, `priorAttempt`, `employerReservation`, `mayStartAttempt` |
 | `manifest.mjs` | `validateManifest(manifest, { store, now, fileDigests })`, `mayTakeResume`, `withoutResume` |
 | `writer.mjs` | `checkWriter`, `claimLock`, `holdsLock`, `heartbeat`, `releaseLock`, `describeLock`, `planTransfer`, `planLostWriterRecovery`, `checkAccount`, `checkSheet` |
-| `local-lock.mjs` | `acquireLocalLock`, `localLockHolder`, `releaseLocalLock` |
+| `sheet-file.mjs` | `access`, `trashStatus`, `readSearches` (what Drive said about a file; `checkSheet` uses them) |
+| `local-lock.mjs` | `acquireLocalLock`, `localLockHolder`, `localLockState`, `takeOverLocalLock`, `releaseLocalLock` |
 | `digest.mjs` | `sha256`, `digestOf`, `uuidFrom` |
 | `context.mjs` | `openSheet`, `openRun`, `beat`, `lastActivity`, `refuse` (what every step checks first) |
 | `run.mjs` | `start`, `heartbeat`, `stop`, `stopped` |
@@ -60,6 +62,8 @@ All of it is synthetic.
 - `practice/services.mjs`: `createPracticeServices(records, options)` gives an
   in-memory Sheet and a mail stand-in that log every read, write and send;
   `readSnapshot(services, tabs)` reads them in pages.
+- `practice/connector.mjs`: `createConnector({ gmail, drive })` answers in the
+  shape of the real Codex tools, including what they leave out.
 
 Practice services replace the connected apps in tests only. A practice run must
 also prove the live apps are unavailable before it starts.
