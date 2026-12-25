@@ -99,6 +99,15 @@ const OVERLAPS = {
   disability: [['now', 'nowOrBefore'], ['notNow', 'never']],
 };
 
+// Options a form may add to those the person chose from, without describing them
+// more exactly than their answer does. Topics that are not here have none: "Two
+// or more races", or a kind of veteran, may be the better answer.
+const ADDED = {
+  gender: { woman: ['man', 'nonBinary'], man: ['woman', 'nonBinary'], nonBinary: ['woman', 'man'] },
+  sexualOrientation: { heterosexual: ['gay', 'lesbian', 'gayOrLesbian', 'bisexual', 'pansexual', 'queer'] },
+  pronouns: { she: ['he', 'they', 'heThey'], he: ['she', 'they', 'sheThey'], they: ['she', 'he'] },
+};
+
 // What a bare "Yes" and "No" say, by the exact question.
 const ASKED = {
   transgender: { yes: 'yes', no: 'no', by: ['do you identify as transgender', 'are you transgender'] },
@@ -149,7 +158,8 @@ const meaningOf = (topic, option, asked) => {
 };
 
 // What one question with its options, or none, offers. `clear` when every option
-// is known, no two fit the same person, and it plainly asks about this topic.
+// is known and it plainly asks about this topic. `unsure` holds the meanings that
+// another option beside them fits too.
 function read(topic, asks, choices) {
   const words = question(asks);
   const asked = [ASKED[topic] ?? []].flat().find(({ by }) => by.includes(words));
@@ -164,13 +174,27 @@ function read(topic, asks, choices) {
     if (meaning && !offers.options.has(meaning)) offers.options.set(meaning, option);
     else if (meaning || !other(plain(option))) offers.clear = false;
   }
-  if ((OVERLAPS[topic] ?? []).some((pair) => pair.every((one) => offers.options.has(one)))) offers.clear = false;
+  offers.unsure = new Set((OVERLAPS[topic] ?? []).filter((pair) => pair.every((one) => offers.options.has(one))).flat());
   return offers;
 }
 
 const normal = (s) => String(s).trim().replace(/\s+/g, ' ').toLowerCase();
 const setOf = (choices) => [...new Set(choices.map(normal))].sort().join('\u0000');
 export const sameQuestion = (a, b) => normal(a) === normal(b) || (question(a) !== '' && question(a) === question(b));
+
+// The answers that follow the person's answer to one question, as { answer,
+// value }: open questions it settles, and those it settled before, with '' for
+// one it no longer does. `value` is that question's own option.
+export const followsFrom = (answerId) => `same as answer ${answerId}`;
+export function followers(answers, given) {
+  return answers.filter((a) => a.answerId !== given.answerId && a.scope.field === given.scope.field && (a.value === '' || a.source === followsFrom(given.answerId))
+    && [a, given].every(({ scope }) => scope.jurisdiction === 'any' && scope.recipient === 'any' && scope.reuse === 'reusable')).flatMap((answer) => {
+    const others = answers.filter((a) => a.answerId !== answer.answerId && a.answerId !== given.answerId && a.source !== followsFrom(given.answerId));
+    const found = matchDemographic([given, ...others], { field: given.scope.field, question: answer.question, choices: answer.choices, jurisdiction: '', employerKey: '', applicationId: '' });
+    const value = found.status === 'answered' ? found.value : '';
+    return value === answer.value ? [] : [{ answer, value }];
+  });
+}
 
 // Whether a new question needs its wording kept to tell it from others.
 export function dependsOnWording(field, asks, choices) {
@@ -204,8 +228,9 @@ export function matchDemographic(answers, need) {
   const real = [];
   for (const row of usable) {
     const { answer: { value, choices: from }, offers, same } = row;
-    if (value === LEAVE_BLANK || value === DECLINE) row.value = value;
-    else if (from.length && declines(value)) row.value = DECLINE;
+    if (value === LEAVE_BLANK || value === DECLINE) row.choice = value;
+    else if (from.length && declines(value)) row.choice = DECLINE;
+    if (row.choice) row.value = same ? row.choice : undefined;
     else {
       row.said = meaningOf(topic, value, offers.asked);
       if (same) row.value = choices.length ? choices.find((c) => normal(c) === normal(value)) : value;
@@ -215,9 +240,10 @@ export function matchDemographic(answers, need) {
   }
   const offered = ({ answer, offers }, meaning) => !answer.choices.length || offers.options.has(meaning);
   for (const row of real) {
-    // The saved question must have offered everything this one does, and no
+    // What this form offers more must not describe the person better, and no
     // other answer may have passed over what this one says.
-    if (row.same || !row.said || !row.offers.clear || !form.clear || ![...form.options.keys()].every((one) => offered(row, one))) continue;
+    if (row.same || !row.said || !row.offers.clear || !form.clear || form.unsure.has(row.said) || row.offers.unsure.has(row.said)) continue;
+    if (![...form.options.keys()].every((one) => offered(row, one) || ADDED[topic]?.[row.said]?.includes(one))) continue;
     if (real.some((one) => one.said !== row.said && offered(one, row.said))) continue;
     row.value = choices.length ? form.options.get(row.said) : row.answer.value;
   }
@@ -229,10 +255,16 @@ export function matchDemographic(answers, need) {
   const clash = usable.flatMap((a, i) => usable.slice(i + 1).filter((b) => differ(a, b)).flatMap((b) => [a.answer, b.answer]));
   if (clash.length) return { status: 'ambiguous', answers: [...new Set(clash)] };
   if (fitting.length) {
+    // Its own form first, then the same meaning.
     const best = fitting.find((row) => row.same) ?? fitting[0];
     return { status: 'answered', answer: best.answer, value: best.value };
   }
   const open = rows.find(({ answer, offers, same }) => answer.value === '' && (same
-    || (offers.clear && form.clear && answer.choices.length > 0 && [...form.options.keys()].every((one) => offers.options.has(one)))));
-  return { status: open ? 'waiting' : 'none', answer: open?.answer, real: usable.length > 0 };
+    || (offers.clear && form.clear && !form.unsure.size && answer.choices.length > 0 && [...form.options.keys()].every((one) => offers.options.has(one)))));
+  const given = usable.some((row) => !row.choice && !(bare(row.answer.value) && !row.offers.asked));
+  // A choice to decline or leave blank, made on another form, is for the topic
+  // while there is no answer to it.
+  const [choice, ...more] = given ? [] : usable.filter((row) => row.choice);
+  if (choice && more.every((row) => row.choice === choice.choice)) return { status: 'answered', answer: choice.answer, value: choice.choice };
+  return { status: open ? 'waiting' : 'none', answer: open?.answer, real: given };
 }

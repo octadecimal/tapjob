@@ -9,6 +9,7 @@ import { checkTransition, currentAttempt, displayState, LABELS, NEVER_DISPATCHED
 import { retryOf } from '../../shared/lib/store.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { checkPermission, DECLINE, LEAVE_BLANK } from '../../shared/lib/answers.mjs';
+import { followers, followsFrom } from '../../shared/lib/demographics.mjs';
 import { SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
 import { isTime, isUuid } from '../../shared/lib/values.mjs';
@@ -355,13 +356,22 @@ export function answer(input, env) {
   const allowed = [LEAVE_BLANK, DECLINE, ...found.choices].map((c) => c.toLowerCase());
   if (found.choices.length && !allowed.includes(value.toLowerCase())) return refuse('The answer is not one of the choices.', { choices: found.choices });
 
-  const jobs = store.applications.filter((row) => row.state === 'parked' && row.answerIds.includes(found.answerId) && live(store, row)).map((row) => ({
+  // The same demographic answer may settle open questions in other words. When it
+  // changes, those it settled follow, or are asked again.
+  const same = found.scope.field.startsWith('demographics.') ? followers(store.answers, { ...found, value }) : [];
+  const settled = same.filter((one) => one.value !== '').map((one) => one.answer.answerId);
+  const reopened = same.filter((one) => one.value === '').map((one) => one.answer.answerId);
+  const done = [found.answerId, ...settled];
+  const jobs = store.applications.filter((row) => row.state === 'parked' && row.answerIds.some((id) => done.includes(id)) && live(store, row)).map((row) => ({
     applicationId: row.applicationId, jobId: row.jobId, employer: jobOf(store, row).employer, blockers: row.blockers,
-    stillWaiting: row.answerIds.filter((id) => id !== found.answerId && store.answers.find((a) => a.answerId === id).value === ''),
+    stillWaiting: row.answerIds.filter((id) => !done.includes(id) && (reopened.includes(id) || store.answers.find((a) => a.answerId === id).value === '')),
   }));
   // The value goes last: a save cut short leaves the question open.
   const updates = context.update('Answers', found.answerId, { source: 'person', ownWording: false, answeredAt: now, value });
-  return { ok: true, jobs, updates: [...updates, ...beat(context)] };
+  const others = same.flatMap((one) => context.update('Answers', one.answer.answerId, one.value === ''
+    ? { value: '', source: '', answeredAt: null }
+    : { source: followsFrom(found.answerId), ownWording: false, answeredAt: now, value: one.value }));
+  return { ok: true, jobs, settled, updates: [...updates, ...others, ...beat(context)] };
 }
 
 // Whether the sender's domain belongs to the site's.

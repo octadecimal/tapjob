@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
+import { groupQuestions, prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { validateManifest } from '../skills/shared/lib/manifest.mjs';
 import { checkTransition } from '../skills/shared/lib/states.mjs';
 import { sha256 } from '../skills/shared/lib/digest.mjs';
 import { LEAVE_BLANK, DECLINE } from '../skills/shared/lib/answers.mjs';
-import { snapshot, resumeDigest, ids, NOW } from '../skills/shared/fixtures/records.mjs';
+import { records, snapshot, resumeDigest, ids, NOW } from '../skills/shared/fixtures/records.mjs';
 
 const app = ids.app.H;
 const URL_H = 'https://jobs.example.test/H';
@@ -719,8 +719,9 @@ test('a real demographic answer wins over the standing choice, also when it does
     const required = run([pick('Gender', unclear)], { change });
     assert.deepEqual([required.status, value(required, 'gender'), required.saved[0].choices], ['parked', '', unclear], standing);
     const optional = run([pick('Gender', unclear, { required: false, value: 'Female' })], { change });
-    assert.deepEqual([optional.status, value(optional, 'gender')], ['prepared', ''], standing);
-    assert.match(optional.report.join(), /left blank, because your saved answer does not clearly fit/);
+    const instead = standing === DECLINE ? 'Prefer not to say' : '';
+    assert.deepEqual([optional.status, value(optional, 'gender')], ['prepared', instead], standing);
+    assert.ok(optional.report.includes(`Gender: ${instead ? 'chose "Prefer not to say"' : 'left blank'}, because your saved answer does not clearly fit its options`), optional.report.join());
     // Another topic still takes the standing choice.
     const race = run([field('race', 'demographics.race', { label: 'Race', type: 'select', options: ['White', 'Asian', 'Prefer not to say'], required: false })], { change });
     assert.equal(value(race, 'race'), standing === DECLINE ? 'Prefer not to say' : '');
@@ -751,11 +752,55 @@ test('a demographic tick box follows only an answer to that box', () => {
   const result = run(boxes(), { change: withAnswers({ ...tick, question: 'White' }) });
   assert.deepEqual([isChecked(result, 'w'), isChecked(result, 'b')], [true, false]);
   assert.ok(result.report.includes('Ticked "White"'));
+  // Without one the boxes are a single question, with their labels to choose from.
+  const asked = run([...boxes(), box('n', 'demographics.race', { label: 'Decline to answer', required: false, checked: true })]);
+  assert.deepEqual([asked.status, asked.saved.map((a) => [a.question, a.choices])], ['parked', [['Race', ['White', 'Black or African American', 'Decline to answer']]]]);
+  const answered = (value, options = {}) => run(boxes(), { ...options, change: withAnswers({ ...asked.saved[0], value, source: 'person', answeredAt: NOW }) });
+  assert.deepEqual(['w', 'b'].map((key) => isChecked(answered('Black or African American'), key)), [false, true]);
+  for (const choice of [LEAVE_BLANK, DECLINE]) assert.deepEqual([answered(choice).status, ...['w', 'b'].map((key) => isChecked(answered(choice), key))], ['prepared', false, false]);
+  // A general "yes" ticks nothing.
   const general = run(boxes(), { change: withAnswers({ ...tick, question: 'Race' }) });
-  assert.deepEqual([isChecked(general, 'w'), isChecked(general, 'b')], [false, false]);
-  // Two required boxes are two questions, and neither shares one with a list.
-  const asked = run([...boxes().map((f) => ({ ...f, required: true })), field('race', 'demographics.race', { label: 'Race', type: 'text' })]);
-  assert.equal(new Set(asked.saved.map((a) => a.answerId)).size, 3);
+  assert.deepEqual([general.status, isChecked(general, 'w'), isChecked(general, 'b')], ['parked', false, false]);
+  // The boxes of a list answered elsewhere.
+  const listed = run(boxes(), { change: withAnswers({ ...tick, question: 'Race', choices: ['White', 'Black', 'Asian'], value: 'Black' }) });
+  assert.deepEqual([listed.status, isChecked(listed, 'w'), isChecked(listed, 'b')], ['prepared', false, true]);
+  // One box alone is a question of its own.
+  const alone = (change) => run([box('v', 'demographics.veteran', { label: 'I am a protected veteran', required: false })], { change });
+  const [question] = alone().saved;
+  assert.deepEqual([question.question, question.choices], ['I am a protected veteran', ['Yes', 'No']]);
+  for (const [value, ticked] of [['Yes', true], ['No', false], [LEAVE_BLANK, false]]) {
+    const done = alone(withAnswers({ ...question, value, source: 'person', answeredAt: NOW }));
+    assert.deepEqual([done.status, isChecked(done, 'v')], ['prepared', ticked], value);
+  }
+  assert.deepEqual(alone(withAnswers(saved(56, 'demographics', LEAVE_BLANK))).saved, []);
+});
+
+test('without a standing choice every demographic question is asked, together, and once', () => {
+  const EEO = [
+    pick('Gender', ['Male', 'Female', 'Decline To Self Identify'], { required: false }),
+    field('hisp', 'demographics.ethnicity', { label: 'Are you Hispanic/Latino?', type: 'radio', options: ['Yes', 'No'], required: false }),
+    field('race', 'demographics.race', { label: 'Race', type: 'select', options: ['White', 'Asian', 'Two or More Races'], required: false }),
+    field('pro', 'demographics.pronouns', { label: 'Pronouns', required: false }),
+  ];
+  const other = field('hear', 'question.source', { label: 'How did you hear of us?', required: false });
+  const first = run([...EEO, other]);
+  assert.equal(first.status, 'parked');
+  assert.deepEqual(first.saved.map((a) => a.question), ['Gender', 'Are you Hispanic/Latino?', 'Race', 'Pronouns'], 'the other optional question is not asked');
+  assert.equal(first.changes.answerIds.length, 4);
+  // The next form with these questions adds none.
+  const second = run(EEO, { jurisdiction: 'CA', change: withAnswers(...first.saved) });
+  assert.deepEqual([second.saved, second.changes.answerIds], [[], first.changes.answerIds]);
+  const also = groupQuestions({ answers: first.saved, jobs: records().Jobs, applications: [{ ...rowH(records()), ...first.changes }] }).map((q) => q.also);
+  assert.deepEqual(also, [[LEAVE_BLANK], [LEAVE_BLANK, DECLINE], [LEAVE_BLANK, DECLINE], [LEAVE_BLANK, DECLINE]]);
+  // Leaving them blank is an answer too, for other forms as well.
+  const change = withAnswers(...first.saved.map((a) => ({ ...a, value: LEAVE_BLANK, source: 'person', answeredAt: NOW })));
+  const blank = run([...EEO, other], { change });
+  assert.deepEqual([blank.status, ...blank.form.map((f) => f.value)], ['prepared', '', '', '', '', '']);
+  assert.equal(run([pick('What is your gender?', ['Man', 'Woman', 'Non-binary'], { required: false })], { change }).status, 'prepared');
+  // Where the form insists, only a plain way to decline will do.
+  assert.equal(value(run([pick('Gender', ['Man', 'Woman', 'Prefer not to say'])], { change }), 'gender'), 'Prefer not to say');
+  const insists = run([pick('Gender', ['Man', 'Woman'])], { change });
+  assert.deepEqual([insists.status, insists.changes.answerIds], ['parked', [first.saved[0].answerId]]);
 });
 
 test('no other answer is matched more loosely than before', () => {

@@ -241,6 +241,33 @@ test('one answer is saved once and every linked job is looked at again, other bl
   assert.equal((await call('next', { mode: 'here' })).done, true);
 }));
 
+test('one demographic answer releases every job it clearly settles, also in other words', () => inWorld(open((r) => {
+  const row = (n, asks, choices) => ({ ...question('demographics.gender'), answerId: ids.make(n), question: asks, choices });
+  r.Answers = [row(890, 'Gender', ['Male', 'Female']), row(891, 'What is your gender?', ['Man', 'Woman', 'Non-binary']), row(892, 'Gender', ['Man', 'Woman', 'Transgender man'])];
+}), async (world, call) => {
+  await approved(call);
+  const [plain, wider, unclear] = [890, 891, 892].map(ids.make);
+  for (const [letter, answerIds] of [['A', [plain]], ['B', [wider]], ['C', [plain, unclear]]]) {
+    await call('park', { applicationIds: [(await rowFor(world, letter)).applicationId], blocker: 'question', nextAction: 'Answer', answerIds });
+  }
+  const saved = await call('answer', { answerId: plain, value: 'Male' });
+  assert.deepEqual(saved.jobs.map((j) => [j.jobId, j.stillWaiting]).sort(), [[ids.job.A, []], [ids.job.B, []], [ids.job.C, [unclear]]].sort());
+  assert.deepEqual(saved.settled, [wider]);
+  const values = async () => (await world.store()).answers.map((a) => a.value);
+  assert.deepEqual(await values(), ['Male', 'Man', '']);
+  const seen = [];
+  for (let i = 0; i < 2; i += 1) {
+    const due = await call('next', { mode: 'here' });
+    seen.push(due.job.jobId);
+  }
+  assert.deepEqual(seen.sort(), [ids.job.A, ids.job.B]);
+  // A changed answer takes the others along, or asks them again.
+  await call('answer', { answerId: plain, value: 'Female', replace: true });
+  assert.deepEqual(await values(), ['Female', 'Woman', '']);
+  await call('answer', { answerId: plain, value: '(leave blank)', replace: true });
+  assert.deepEqual(await values(), ['(leave blank)', '(leave blank)', '(leave blank)']);
+}));
+
 test('Away never goes back to a parked job in the same run', () => inWorld(open(), async (world, call) => {
   await approved(call);
   for (const letter of ['A', 'B', 'C']) {

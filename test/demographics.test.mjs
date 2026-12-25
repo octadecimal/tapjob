@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DECLINE, LEAVE_BLANK } from '../skills/shared/lib/answers.mjs';
-import { MEANINGS, declines, dependsOnWording, matchDemographic, plain } from '../skills/shared/lib/demographics.mjs';
+import { MEANINGS, declines, dependsOnWording, followers, followsFrom, matchDemographic, plain } from '../skills/shared/lib/demographics.mjs';
 import { ids } from '../skills/shared/fixtures/records.mjs';
 
 let next = 500;
@@ -115,8 +115,7 @@ test('an equivalent option is chosen, in the form’s own words', () => [
 ].forEach(check));
 
 test('what is split, combined, unclear or newly offered is asked', () => [
-  // The form offers something the person has never been offered.
-  ['gender', 'us', 'Male', 'startup', 'none'],
+  // The form offers something new that may describe the person better.
   ['race', 'us', 'White', 'mena', 'none'],
   ['race', 'short', 'White', 'us', 'none'],
   ['sexualOrientation', 'us', 'Gay', 'queer', 'none'],
@@ -154,6 +153,58 @@ test('what is split, combined, unclear or newly offered is asked', () => [
   ['gender', 'ca', 'Another gender identity', 'uk', 'none'],
   ['gender', 'uk', 'Prefer to self-describe', 'ca', 'none'],
 ].forEach(check));
+
+test('an option that a form merely adds does not reopen a clear answer', () => {
+  const plus = (...more) => ['Gender', ['Woman', 'Man', ...more]];
+  const pair = ['Gender', ['Male', 'Female']];
+  for (const more of [['Non-binary'], ['Other'], ['Prefer not to say'], ['Non-binary', 'Another gender', 'Decline to answer']]) {
+    assert.equal(sent(row('gender', ...pair, 'Male'), on('gender', ...plus(...more))), 'Man', more.join());
+    assert.equal(sent(row('gender', ...pair, 'Female'), on('gender', ...plus(...more))), 'Woman', more.join());
+  }
+  // An option that may be the same person, more exactly.
+  for (const more of [['Transgender man'], ['Transgender'], ['Cisgender man'], ['Genderqueer'], ['Male']]) assert.equal(sent(row('gender', ...pair, 'Male'), on('gender', ...plus(...more))), 'none', more.join());
+  const two = ['Race', ['White', 'Black', 'Asian']];
+  for (const more of [['Two or more races'], ['Middle Eastern or North African'], ['White (not Hispanic or Latino)'], ['Hispanic or Latino'], ['Native Hawaiian or Other Pacific Islander']]) {
+    for (const value of two[1]) assert.equal(sent(row('race', ...two, value), on('race', 'What is your race?', [...two[1], ...more])), 'none', `${value} beside ${more}`);
+  }
+  const few = ['Sexual orientation', ['Straight', 'Gay or Lesbian']];
+  assert.equal(sent(row('sexualOrientation', ...few, 'Straight'), on('sexualOrientation', ...FORMS.sexualOrientation.queer)), 'Straight');
+  assert.equal(sent(row('sexualOrientation', ...few, 'Straight'), on('sexualOrientation', 'Sexual orientation', ['Heterosexual', 'Gay', 'Asexual'])), 'none');
+  assert.equal(sent(row('sexualOrientation', 'Sexual orientation', ['Straight', 'Gay'], 'Gay'), on('sexualOrientation', ...FORMS.sexualOrientation.us)), 'none');
+  assert.equal(sent(row('pronouns', 'Pronouns', ['She/Her', 'He/Him'], 'He/Him'), on('pronouns', ...FORMS.pronouns.b)), 'he/him/his');
+  assert.equal(sent(row('sex', 'Sex', ['Male', 'Female'], 'Male'), on('sex', 'Sex', ['M', 'F', 'Intersex'])), 'none');
+});
+
+test('a choice to decline or leave blank is for its own options, and for the topic while there is no answer', () => {
+  const unclear = ['Gender', ['Man', 'Woman', 'Transgender man']];
+  const real = row('gender', ...FORMS.gender.startup, 'Man');
+  for (const choice of [LEAVE_BLANK, DECLINE]) {
+    const left = row('gender', ...unclear, choice);
+    assert.equal(sent(left, on('gender', ...FORMS.gender.us)), choice);
+    assert.equal(sent([left, real], on('gender', ...unclear)), choice, 'the form it was given for');
+    assert.equal(sent([left, real], on('gender', ...FORMS.gender.us)), 'Male', 'an answer goes before it');
+    assert.equal(sent([left, real], on('gender', 'Gender', ['Man', 'Woman', 'Transgender woman'])), 'none');
+  }
+  const both = [row('gender', ...unclear, LEAVE_BLANK), row('gender', ...FORMS.gender.ca, DECLINE)];
+  assert.equal(sent(both, on('gender', ...FORMS.gender.us)), 'none');
+});
+
+test('one answer settles the open questions it clearly fits, and they follow when it changes', () => {
+  const given = row('gender', ...FORMS.gender.us, 'Male');
+  const open = row('gender', ...FORMS.gender.startup, '');
+  const unclear = row('gender', 'Gender', ['Man', 'Woman', 'Transgender man'], '');
+  const race = row('race', ...FORMS.race.us, '');
+  const own = row('gender', ...FORMS.gender.startup, '', { recipient: ['employer-a'], reuse: 'application', applicationId: ids.app.A });
+  const all = [given, open, unclear, race, own];
+  assert.deepEqual(followers(all, given), [{ answer: open, value: 'Man' }]);
+  Object.assign(open, { value: 'Man', source: followsFrom(given.answerId) });
+  assert.deepEqual(followers(all, given), []);
+  assert.deepEqual(followers(all, { ...given, value: 'Female' }), [{ answer: open, value: 'Woman' }]);
+  assert.deepEqual(followers(all, { ...given, value: DECLINE }).find((one) => one.answer === open).value, DECLINE);
+  // What the person said themselves is never changed.
+  open.source = 'person';
+  assert.deepEqual(followers(all, { ...given, value: 'Female' }), []);
+});
 
 test('the same question with the same options takes the saved answer, whatever its options', () => {
   for (const [topic, forms] of Object.entries(FORMS)) {

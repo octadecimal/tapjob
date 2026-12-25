@@ -122,11 +122,18 @@ the question asks, never by its options:
   [`demographics.mjs`](../../shared/lib/demographics.mjs). Do not translate an
   option yourself or add to that list.
 
-Whatever does not clearly mean the same is asked. The standing `demographics`
-choice blanks or declines a topic without an answer of its own, and never
-supplies one. Where a saved answer does not fit, a required question is asked and
-an optional one is left blank. Show the person every `report` line that says
-which option was chosen, before that application is submitted.
+Whatever does not clearly mean the same is asked, optional questions included:
+the person wants their own answers used. The questions of one form are asked
+together, and each is asked once. Boxes with one topic are one question, with
+their labels as its options.
+
+A standing `demographics` choice to blank or decline changes that. It settles
+every topic without an answer, and an optional question the saved answer does not
+clearly fit. It never supplies a value. A required question with a saved answer
+that does not fit is still asked.
+
+Show the person every `report` line that says which option was chosen, before
+that application is submitted.
 
 ## Facts, drafts and the letter
 
@@ -207,7 +214,8 @@ when it then stops. In Away, close a parked job's tab. Report `report`
 items, such as a letter that was left out.
 
 `questions` lists each waiting question once, with its choices, the employers
-and the jobs it holds up. Ask each once, save the answer on that Answers row,
+and the jobs it holds up. Offer what is in `also` beside the choices: to leave a
+demographic question blank or to decline it. Ask each once, save the answer on that Answers row,
 then prepare the linked jobs again. Show it in
 [the shared layout](../../shared/output.md), passing outside text through
 `external()`.
