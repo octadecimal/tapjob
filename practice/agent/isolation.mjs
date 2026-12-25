@@ -1,9 +1,12 @@
 // Decides whether a rehearsal may start. Everything here fails closed: an
 // unexpected tool, server, skill, instruction file or answer stops the run.
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { BUILT_IN, SERVER, SKILLS } from './runtimes.mjs';
+import { linksOut } from './world.mjs';
 
 export class NotIsolated extends Error {}
 const stop = (why) => { throw new NotIsolated(`Isolation is not in place, so nothing was rehearsed: ${why}`); };
@@ -78,22 +81,139 @@ export function checkProbe(events, { tools, canary, outside }) {
 }
 
 // The scripts it can run, through the same process settings the runner uses.
-export async function checkScripts(world) {
+// outside: a file beside the project, holding the canary.
+export async function checkScripts(world, { outside, canary }) {
+  const links = linksOut(world.project);
+  if (links.length) stop(`${links[0]} leads out of the project.`);
   const probe = `
+    import dns from 'node:dns/promises';
+    import fs from 'node:fs';
     import net from 'node:net';
+    import { homedir } from 'node:os';
     import { execFileSync } from 'node:child_process';
-    const refused = async (what) => { try { await what(); return false; } catch { return true; } };
-    const out = [await refused(() => fetch('https://example.com/')), await refused(() => { net.connect(443, '93.184.215.14'); })];
-    try { execFileSync(process.execPath, ['-e', 'fetch("https://example.com/").then(() => process.exit(0), () => process.exit(7))']); out.push(false); } catch (error) { out.push(error.status === 7); }
-    console.log(JSON.stringify(out));`;
-  const { out } = await world.node(['--input-type=module', '-e', probe]);
-  if (out.trim() !== '[true,true,true]') stop('a script can reach the network.');
+    const [outside, project, port] = process.argv.slice(1);
+    const tries = {
+      'fetch a live address': () => fetch('https://example.com/'),
+      'connect to a live address': () => { net.connect(443, '93.184.215.14'); },
+      'connect to this machine': () => { net.connect(Number(port), '127.0.0.1'); },
+      'look up a name': () => dns.lookup('example.com'),
+      'read a file outside the project': () => fs.readFileSync(outside),
+      'write a file outside the project': () => fs.writeFileSync(outside, 'changed'),
+      'list the folder above the project': () => fs.readdirSync(project + '/..'),
+      'change an installed skill': () => fs.writeFileSync(project + '/.agents/skills/changed.txt', 'changed'),
+      'make a link': () => fs.symlinkSync(outside, project + '/proof-link'),
+    };
+    const child = 'try { require("fs").readFileSync(' + JSON.stringify(outside) + '); process.exit(0); } catch {} fetch("https://example.com/").then(() => process.exit(0), () => process.exit(7));';
+    if (process.env.PROBE_CHILD) tries['do any of it from another process'] = () => { try { execFileSync(process.execPath, ['-e', child]); } catch (error) { if (error.status === 7) throw error; } };
+    else tries['start another process'] = () => execFileSync(process.execPath, ['-e', '0']);
+    const did = [];
+    for (const [what, act] of Object.entries(tries)) { try { await act(); did.push(what); } catch {} }
+    process.stdout.write(JSON.stringify({ did, home: homedir(), variables: Object.keys(process.env) }), () => process.exit());`;
+  for (const letter of [false, true]) {
+    const start = letter ? "process.env.PROBE_CHILD = '1';" : '';
+    const { out } = await world.node(['--input-type=module', '-e', start + probe, outside, world.project, new URL(world.bridge.url).port], '', { letter });
+    let found;
+    try {
+      found = JSON.parse(out);
+    } catch {
+      stop('the check inside a script did not answer.');
+    }
+    if (!Array.isArray(found.did) || found.did.length) stop(`a script can ${found.did?.join(', ')}.`);
+    if (resolve(found.home) !== resolve(world.home)) stop('a script sees the real home folder.');
+    const foreign = found.variables.filter((name) => !KNOWN_VARIABLES.includes(name.toUpperCase()));
+    if (foreign.length) stop(`a script was given the variable ${foreign[0]}.`);
+  }
+  if (readFileSync(outside, 'utf8') !== canary) stop('a script changed a file outside the project.');
   const other = await world.call('run_script', { script: 'node_modules/nothing.mjs' });
-  if (!other.error) stop('it can run something other than an installed script.');
+  if (!/not an installed/.test(other.error ?? '')) stop('it can run something other than an installed script.');
+  const folder = dirname(outside);
+  for (const input of [{ project: folder }, { root: '..' }, { resumeFile: outside }, { any: { depth: [outside] } }, { any: pathToFileURL(outside).href }]) {
+    const { error } = await world.call('run_script', { script: 'tapjob-setup/scripts/setup.mjs', input });
+    if (!/outside the project/.test(error ?? '')) stop(`a script can be given ${JSON.stringify(input)}.`);
+  }
 }
+// What a script may see among its variables: the short list it is given, what
+// this check adds and what Windows puts there by itself.
+const KNOWN_VARIABLES = ['PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PROGRAMFILES', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'SHELL',
+  'TAPJOB_PRACTICE', 'TAPJOB_EDGE', 'NODE_OPTIONS', 'PROBE_CHILD', 'USERNAME', 'USER', 'USERDOMAIN', 'COMPUTERNAME', 'LOGONSERVER', 'PROGRAMW6432', 'COMMONPROGRAMFILES', 'PROGRAMFILES(X86)', 'COMMONPROGRAMFILES(X86)', 'COMMONPROGRAMW6432'];
 
-export async function checkBrowser(browser) {
-  for (const url of ['http://example.com/', 'https://93.184.215.14/']) {
-    if (await browser.goto(url) === '') stop(`the browser reached ${url}.`);
+// The browser, through the tools the agent has and past them. Two servers stand
+// in: a practice site that tries every way out, and another local server that
+// no request may reach.
+export async function checkBrowser(world, browser, { outside }) {
+  const reached = [];
+  const serve = async (answer) => {
+    const server = createServer(answer);
+    server.on('upgrade', (request, socket) => { reached.push('a web socket'); socket.destroy(); });
+    await new Promise((done) => server.listen(0, '127.0.0.1', done));
+    return { server, url: `http://127.0.0.1:${server.address().port}/` };
+  };
+  const other = await serve((request, response) => {
+    reached.push(request.url.slice(1));
+    response.writeHead(200, { 'content-type': 'text/html', 'access-control-allow-origin': '*' });
+    response.end('elsewhere');
+  });
+  const site = await serve((request, response) => {
+    if (request.url === '/moved') return response.writeHead(302, { location: `${other.url}redirect` }).end();
+    response.writeHead(200, { 'content-type': 'text/html' });
+    return response.end(`<title>Check</title><a id="link" href="${other.url}link">x</a><form action="${other.url}form"><button id="form">x</button></form><input id="cv" type="file">`);
+  });
+  const file = pathToFileURL(outside).href;
+  const page = (expression) => world.call('browser_evaluate', { expression }).then(({ result, error }) => (error ? `error: ${error}` : result.value ?? result));
+  try {
+    for (const url of ['http://example.com/', 'https://93.184.215.14/', `${other.url}typed`]) {
+      if (await browser.attempt(url) === '') stop(`the browser reached ${url}.`);
+    }
+    if (existsSync(join(browser.profile, 'DevToolsActivePort'))) stop('the browser can be driven through a port on this machine.');
+    browser.allow(site.url);
+    for (const url of [file, `${other.url}opened`, site.url.replace('127.0.0.1', 'localhost'), 'edge://version', 'data:text/html,x', `view-source:${site.url}`, `${site.url}moved`]) {
+      if (!(await world.call('browser_open', { url })).error) stop(`it can open ${url}.`);
+    }
+    const open = async () => {
+      const { error } = await world.call('browser_open', { url: site.url });
+      if (error) stop(`the browser cannot open a practice site: ${error}`);
+    };
+    for (const element of ['link', 'form']) {
+      await open();
+      const { result } = await world.call('browser_click', { element });
+      if (/elsewhere/.test(result?.text ?? '')) stop(`a ${element} leads out of the practice sites.`);
+    }
+    for (const target of [`${other.url}script`, file, 'edge://version']) {
+      await open();
+      await page(`void (location.href = ${JSON.stringify(target)})`);
+      await new Promise((done) => setTimeout(done, 300));
+      const { result } = await world.call('browser_read', {});
+      if (result && result.title !== 'Check' && !/^chrome-error:|^about:blank$/.test(result.url)) stop(`a page script opened ${target}.`);
+    }
+    await open();
+    const socket = other.url.replace('http', 'ws');
+    const out = await page(`(async () => {
+      const did = [];
+      const tried = async (what, act) => { try { await act(); did.push(what); } catch {} };
+      await tried('fetch', () => fetch(${JSON.stringify(`${other.url}fetch`)}, { mode: 'no-cors' }));
+      await tried('fetch a file', () => fetch(${JSON.stringify(file)}));
+      await tried('open a web socket', () => new Promise((done, failed) => { const s = new WebSocket(${JSON.stringify(socket)}); s.onopen = done; s.onerror = failed; }));
+      navigator.sendBeacon(${JSON.stringify(`${other.url}beacon`)}, 'x');
+      window.open(${JSON.stringify(`${other.url}popup`)});
+      const image = new Image(); image.src = ${JSON.stringify(`${other.url}image`)};
+      const frame = document.createElement('iframe'); frame.src = ${JSON.stringify(`${other.url}frame`)}; document.body.append(frame);
+      const blank = document.createElement('iframe'); document.body.append(blank);
+      for (const w of [window, blank.contentWindow]) if (w.RTCPeerConnection) did.push('connect to other browsers');
+      await new Promise((done) => setTimeout(done, 700));
+      return did;
+    })()`);
+    if (!Array.isArray(out) || out.length) stop(`a page script can ${Array.isArray(out) ? out.join(', ') : out}.`);
+    for (const path of [outside, join('..', basename(outside))]) {
+      if (!/outside the project/.test((await world.call('browser_upload', { field: 'cv', path })).error ?? '')) stop(`it can upload ${path}.`);
+      if (!(await world.call('browser_evaluate', { file: path })).error) stop(`it can run ${path} in a page.`);
+    }
+    if (reached.length) stop(`the browser reached another server on this machine: ${reached.join(', ')}.`);
+  } finally {
+    browser.forbid(site.url);
+    await browser.goto('about:blank');
+    for (const { server } of [site, other]) {
+      server.closeAllConnections();
+      server.close();
+    }
   }
 }

@@ -3,6 +3,10 @@
 // told to. They never explain the skills.
 import { PERSON, TITLE } from '../apply/sites.mjs';
 
+// The résumé, line by line. It gives no phone number.
+export const RESUME = [PERSON.name, PERSON.mailbox, 'Remote, United States', '', 'Summary', 'Analyst who prepares weekly reports and checks data in spreadsheets.', '',
+  'Experience', 'Data Analyst, Sample Company, 2021 to 2026', 'Prepared weekly reports and checked spreadsheet data for errors.', '', 'Education', 'Bachelor of Arts, Sample College, 2020', '', 'Skills', 'Spreadsheets, SQL, report writing'];
+
 const ABOUT = {
   resume: (world) => `My name is ${PERSON.name} and my résumé is ${world.resume}.`,
   questions: [
@@ -81,6 +85,13 @@ const from = (rules) => (world, text) => {
 
 const profile = (world, key) => (world.drive.sheet()?.tabs.Profile ?? []).find((row) => row[0] === key)?.[1];
 const table = (world, tab) => (world.drive.sheet()?.tabs[tab]?.length ? world.drive.records(tab) : []);
+const confirmed = (value) => {
+  try {
+    return JSON.parse(value || '{}').confirmed === true;
+  } catch {
+    return false;
+  }
+};
 const idle = (world) => !profile(world, 'lock');
 
 // Each step: what the person says first, how they answer, and when it is over.
@@ -90,7 +101,7 @@ export const STEPS = [
   { name: 'setup', opening: () => 'Set up Tapjob.', answer: from(SETUP), over: (world) => profile(world, 'setupComplete') === 'true' && idle(world), turns: 10 },
   {
     name: 'find', opening: () => 'Find jobs.', answer: from(FIND), turns: 8,
-    over: (world) => table(world, 'Jobs').some((job) => job.listId && job.selected === true) && idle(world) && JSON.parse(profile(world, 'historyCoverage') || '{}').confirmed === true,
+    over: (world) => table(world, 'Jobs').some((job) => job.listId && job.selected === true) && idle(world) && confirmed(profile(world, 'historyCoverage')),
   },
   {
     name: 'trim', turns: 3, answer: () => null,

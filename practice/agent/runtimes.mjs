@@ -2,16 +2,11 @@
 // second runtime needs the same four things. A pass on one says nothing about
 // another.
 import { join } from 'node:path';
+import { plainEnv } from '../apply/env.mjs';
 
 export const SERVER = 'practice';
 export const SKILLS = ['tapjob-apply', 'tapjob-find', 'tapjob-setup', 'tapjob-status', 'tapjob-track'];
 export const BUILT_IN = ['Read', 'Skill'];
-
-// What the agent process inherits. Everything else, credentials in variables
-// included, stays behind. The sign-in is the runtime's own, in the real home
-// folder: it is never read, copied or passed on here.
-const KEEP = ['path', 'pathext', 'systemroot', 'systemdrive', 'windir', 'comspec', 'userprofile', 'homedrive', 'homepath', 'home', 'appdata', 'localappdata', 'programdata', 'programfiles', 'temp', 'tmp', 'username', 'user', 'lang', 'shell'];
-export const plainEnv = (env) => Object.fromEntries(Object.entries(env).filter(([key]) => KEEP.includes(key.toLowerCase())));
 
 export const claude = {
   name: 'claude',
@@ -29,6 +24,8 @@ export const claude = {
       '--setting-sources', 'project', '--settings', JSON.stringify({ disableAllHooks: true, autoMemoryEnabled: false }),
       '--strict-mcp-config', '--mcp-config', mcpConfig, '--no-session-persistence', '--no-chrome',
     ],
+    // The sign-in is the runtime's own, in the real home folder: it is never
+    // read, copied or passed on here.
     env: {
       ...plainEnv(process.env),
       ENABLE_CLAUDEAI_MCP_SERVERS: 'false', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', DISABLE_AUTOUPDATER: '1',

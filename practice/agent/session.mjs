@@ -10,6 +10,7 @@ export function openSession({ runtime, options, cwd, tools, record = () => {} })
   const allowed = expectedTools(tools);
   let current = null;
   let ended = null;
+  let timer;
   let errors = '';
   const close = () => {
     if (child.exitCode !== null) return;
@@ -20,6 +21,7 @@ export function openSession({ runtime, options, cwd, tools, record = () => {} })
   };
   const fail = (error) => {
     ended ??= error;
+    clearTimeout(timer);
     current?.failed(ended);
     current = null;
     close();
@@ -57,7 +59,6 @@ export function openSession({ runtime, options, cwd, tools, record = () => {} })
     if (!checked) return void fail(new Error('The agent answered without saying what it was given.'));
     done({ events, said, uses, result: event });
   });
-  let timer;
   return {
     say: (text, minutes) => new Promise((done, failed) => {
       if (ended) return void failed(ended);

@@ -16,6 +16,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { findEdge } from '../../skills/tapjob-apply/prepare/letter.mjs';
 import { openBrowser } from './browser.mjs';
+import { practiceEnv } from './env.mjs';
 import { JOBS, LETTER, MEANINGS, PERSON, TITLE, TOKEN, startSites } from './sites.mjs';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
@@ -33,7 +34,7 @@ async function proveIsolated(browser, run) {
   const probe = 'await fetch("https://example.com/").then(() => process.exit(1), () => {});';
   execFileSync(process.execPath, ['--import', guard, '--input-type=module', '-e', probe], { env: run.env });
   for (const url of ['http://example.com/', 'https://93.184.215.14/']) {
-    assert.notEqual(await browser.goto(url), '', `the browser reached ${url}`);
+    assert.notEqual(await browser.attempt(url), '', `the browser reached ${url}`);
   }
 }
 
@@ -79,14 +80,15 @@ export async function rehearse({ promptMinutes = 0, say = () => {} } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'tapjob-practice-'));
   const home = join(base, 'home');
   mkdirSync(home);
-  const env = { ...process.env, USERPROFILE: home, HOME: home, TAPJOB_PRACTICE: '1', TAPJOB_EDGE: edge };
+  const env = { ...practiceEnv(process.env, home), TAPJOB_PRACTICE: '1', TAPJOB_EDGE: edge };
   const drive = connected();
   let sites;
   let browser;
   try {
     const { project, skills } = install(base, env);
     sites = await startSites(drive.mail);
-    browser = await openBrowser({ edge, profile: join(base, 'browser') });
+    browser = await openBrowser({ edge, profile: join(base, 'browser'), env });
+    browser.allow(...[...sites.jobs.values()].map((job) => job.url));
     await proveIsolated(browser, { env });
     say('Isolation checked: no live request can leave this machine.');
     const world = { base, project, skills, env, drive, sites, browser, say, promptMinutes, clicks: new Map(), handoffs: [], prompts: [], verified: null };
@@ -268,7 +270,7 @@ async function prepare(world, row, job, { channel = 'web', person } = {}) {
     const form = channel === 'web' ? await readForm(world, job, person) : undefined;
     const input = {
       project: world.project, ...reads(world), applicationId: row.applicationId, runId: world.runId, jurisdiction: 'US', channel,
-      posting: { url: job.url, title }, form, email: job.email ? { requestedByPosting: true, recipients: [job.email], keywords: [] } : undefined,
+      posting: { url: job.url, title, mentionsResume: false }, form, email: job.email ? { requestedByPosting: true, recipients: [job.email], keywords: [] } : undefined,
       facts: [{ meaning: 'fullName', value: PERSON.name, source: 'resume' }], drafts: {}, letterText, round,
     };
     result = await script(world, 'tapjob-apply/prepare/cli.mjs', input);

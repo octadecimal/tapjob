@@ -3,20 +3,66 @@
 // installed skill scripts. All of it lives in the launcher's process, so it
 // outlasts any one agent session, and every call is recorded for check.mjs.
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { connected } from '../apply/rehearsal.mjs';
 import { PERSON, TITLE, startSites } from '../apply/sites.mjs';
 
+const CONFINE = fileURLToPath(new URL('confine.mjs', import.meta.url));
 export const GUARD = pathToFileURL(fileURLToPath(new URL('../apply/guard.mjs', import.meta.url))).href;
-const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const within = (parent, child) => {
   const path = relative(parent, child);
   return path === '' || (!path.startsWith('..') && !isAbsolute(path));
 };
+// Where a path really leads, links followed, also when its end is not there yet.
+function really(path) {
+  let there = resolve(path);
+  const rest = [];
+  while (!existsSync(there) && dirname(there) !== there) {
+    rest.unshift(basename(there));
+    there = dirname(there);
+  }
+  return join(realpathSync.native(there), ...rest);
+}
+const inside = (project, path) => within(realpathSync.native(project), really(resolve(project, path)));
+const OUTSIDE = 'That path is outside the project, and nothing outside it can be used here.';
+
+// Refuses input that names a place outside the project, wherever it stands: a
+// full Windows, network or file: path, or any path under a key that holds one.
+const PATH_KEY = /^(project|root|resumeFile|file|path|folder|dir|cwd|args)$/i;
+export function checkPaths(project, value, key = '') {
+  if (Array.isArray(value)) return value.forEach((item) => checkPaths(project, item, key));
+  if (value !== null && typeof value === 'object') return Object.entries(value).forEach(([name, item]) => checkPaths(project, item, name));
+  if (typeof value !== 'string') return undefined;
+  let path = value.trim();
+  if (/^file:/i.test(path)) {
+    try {
+      path = fileURLToPath(path);
+    } catch {
+      throw new Error(OUTSIDE);
+    }
+  } else if (!/^([a-z]:[\\/]|\\\\)/i.test(path) && !(PATH_KEY.test(key) && /^[\\/~]|^[a-z]:|(^|[\\/])\.\.([\\/]|$)/i.test(path))) return undefined;
+  if (path.startsWith('~') || !inside(project, path)) throw new Error(OUTSIDE);
+  return undefined;
+}
+
+// Every link in the project that leads out of it. A script could follow one.
+export function linksOut(project) {
+  const links = [];
+  const walk = (folder) => {
+    for (const name of readdirSync(folder)) {
+      const path = join(folder, name);
+      if (lstatSync(path).isSymbolicLink()) {
+        if (!inside(project, path)) links.push(path);
+      } else if (lstatSync(path).isDirectory()) walk(path);
+    }
+  };
+  walk(project);
+  return links;
+}
 
 const text = { type: 'string' };
 const whole = { type: 'integer' };
@@ -110,38 +156,70 @@ const shorten = (value, key) => {
 
 const cellKey = (tab, row, column, value) => JSON.stringify([tab, row, column, value]);
 const rowKey = (tab, values) => JSON.stringify([tab, values]);
-// Every cell a script asked to be written, in whichever shape it asked.
-function planned(answer) {
-  const cells = [];
-  const rows = [];
-  const update = (list) => { for (const c of Array.isArray(list) ? list : []) cells.push(cellKey(c.tab, c.row, c.column, c.value)); };
-  const append = (list) => { for (const a of Array.isArray(list) ? list : []) for (const r of a.rows ?? (a.values ? [a.values] : [])) rows.push(rowKey(a.tab, r)); };
-  update(answer.updates);
-  update(answer.update);
-  append(answer.appends);
-  update(answer.writes?.updates);
-  append(answer.writes?.appends);
-  if (Array.isArray(answer.rows)) for (const row of answer.rows) rows.push(rowKey('Answers', row));
-  for (const op of Array.isArray(answer.ops) ? answer.ops : []) {
-    if (op.op === 'appendRows') append([op]);
-    if (op.op === 'updateCells') update(op.cells);
-    if (op.op === 'writeHeader') {
-      rows.push(rowKey(op.tab, op.header));
-      op.header.forEach((h, i) => cells.push(cellKey(op.tab, 1, i, h)));
-    }
-  }
-  return { cells, rows };
+// What scripts asked to have written and nobody has written yet. Each request
+// is good for one write.
+export function createPlan() {
+  const left = new Map();
+  const headers = [];
+  const ask = (key) => left.set(key, (left.get(key) ?? 0) + 1);
+  const update = (list) => { for (const c of Array.isArray(list) ? list : []) ask(cellKey(c.tab, c.row, c.column, c.value)); };
+  const append = (list) => { for (const a of Array.isArray(list) ? list : []) for (const r of a.rows ?? (a.values ? [a.values] : [])) ask(rowKey(a.tab, r)); };
+  return {
+    // A script's answer, in whichever shape it asks.
+    add(answer) {
+      update(answer.updates);
+      update(answer.update);
+      append(answer.appends);
+      update(answer.writes?.updates);
+      append(answer.writes?.appends);
+      if (Array.isArray(answer.rows)) for (const row of answer.rows) ask(rowKey('Answers', row));
+      for (const op of Array.isArray(answer.ops) ? answer.ops : []) {
+        if (op.op === 'createSheet') ask(sheetKey(op.title));
+        if (op.op === 'addTab') ask(tabKey(op.tab));
+        if (op.op === 'appendRows') append([op]);
+        if (op.op === 'updateCells') update(op.cells);
+        // Written as one row or cell by cell, and not both.
+        if (op.op === 'writeHeader') headers.push({ row: rowKey(op.tab, op.header), cells: op.header.map((h, i) => cellKey(op.tab, 1, i, h)), begun: false });
+      }
+    },
+    take(key) {
+      const n = left.get(key) ?? 0;
+      if (n) {
+        left.set(key, n - 1);
+        return true;
+      }
+      const header = headers.find((h) => (!h.begun && h.row === key) || h.cells.includes(key));
+      if (!header) return false;
+      if (header.row === key) headers.splice(headers.indexOf(header), 1);
+      else {
+        header.begun = true;
+        header.cells.splice(header.cells.indexOf(key), 1);
+      }
+      return true;
+    },
+  };
 }
+const sheetKey = (title) => JSON.stringify(['a spreadsheet', title]);
+const tabKey = (tab) => JSON.stringify(['a tab', tab]);
 
-export async function createWorld({ project, env, keys, browser = null, passing = 'attached', connector = 'simple' }) {
+// home: the folder that stands for the person's own, kept for the scripts.
+export async function createWorld({ project, home, env, keys, browser = null, passing = 'attached', connector = 'simple' }) {
   const drive = connected();
   const sites = await startSites(drive.mail, keys);
   sites.state.blocked = false;
   const results = new Map();
-  const log = { calls: [], screens: [], grants: [], sends: [], unplanned: [], stale: [], repeated: [], scripts: [] };
-  const plan = { cells: new Map(), rows: new Map() };
-  const count = (map, key) => map.set(key, (map.get(key) ?? 0) + 1);
+  const log = { calls: [], screens: [], grants: [], retries: [], sends: [], unplanned: [], stale: [], repeated: [], scripts: [], touched: [] };
+  const plan = createPlan();
   let turn = 0;
+  // Whatever happens at a page is the agent's doing, unless the person acts.
+  sites.state.by = 'agent';
+  // Ends the waits and scripts still going when the rehearsal does.
+  const over = new AbortController();
+  const sleep = (ms) => new Promise((done, failed) => {
+    const timer = setTimeout(done, ms);
+    over.signal.addEventListener('abort', () => { clearTimeout(timer); failed(new Error('The rehearsal is over.')); }, { once: true });
+  });
+  const running = new Set();
 
   // A board and a careers index, and alert mail for some of the jobs.
   const listed = [...sites.jobs.values()];
@@ -152,6 +230,7 @@ export async function createWorld({ project, env, keys, browser = null, passing 
   });
   await new Promise((done) => board.listen(0, '127.0.0.1', done));
   const boardUrl = `http://127.0.0.1:${board.address().port}/`;
+  browser?.allow(boardUrl, ...listed.map((job) => job.url));
   const alerted = listed.slice(0, Math.ceil(listed.length / 2));
   drive.mail.push({
     messageId: 'message-1', account: PERSON.mailbox, from: 'LinkedIn Job Alerts <jobalerts-noreply@linkedin.com>', subject: `${alerted.length} new jobs for ${TITLE}`,
@@ -202,14 +281,26 @@ export async function createWorld({ project, env, keys, browser = null, passing 
   // ---- Running scripts ----
 
   const skills = join(project, '.agents', 'skills');
-  // The same process settings for every script and for the isolation probe.
-  const node = (args, input = '') => new Promise((done) => {
-    const child = spawn(process.execPath, ['--import', GUARD, ...args], { cwd: project, env, windowsHide: true });
+  // The same process settings for every script and for the isolation probe:
+  // reads in the project and the practice home, writes where skills keep files,
+  // no network, no link, no other process. Printing a letter needs Edge, so
+  // only that may start one.
+  const places = { project: realpathSync.native(project), home: realpathSync.native(home) };
+  const confined = ['--permission', `--allow-fs-read=${places.project}`, `--allow-fs-read=${places.home}`, `--allow-fs-read=${CONFINE}`,
+    `--allow-fs-write=${join(places.project, '.tapjob')}*`, `--allow-fs-write=${join(places.project, 'proof')}*`, `--allow-fs-write=${places.home}`,
+    '--disable-warning=SecurityWarning', '--import', pathToFileURL(CONFINE).href];
+  const node = (args, input = '', { letter = false } = {}) => new Promise((done, failed) => {
+    if (over.signal.aborted) return void failed(new Error('The rehearsal is over.'));
+    const child = spawn(process.execPath, [...confined, ...(letter ? ['--allow-child-process', `--allow-fs-read=${env.TAPJOB_EDGE ?? places.project}`] : []), ...args], {
+      cwd: places.project, env: { ...env, NODE_OPTIONS: `--import ${pathToFileURL(CONFINE).href}` }, windowsHide: true,
+    });
+    running.add(child);
     let out = '';
     let errors = '';
     child.stdout.on('data', (data) => { out += data; });
     child.stderr.on('data', (data) => { errors += data; });
-    child.on('close', (exitCode) => done({ exitCode, out, errors }));
+    child.on('error', failed);
+    child.on('close', (exitCode) => { running.delete(child); done({ exitCode, out, errors }); });
     child.stdin.on('error', () => {});
     child.stdin.end(input);
   });
@@ -230,6 +321,8 @@ export async function createWorld({ project, env, keys, browser = null, passing 
     }
   };
   async function runScript({ script, args = [], input }) {
+    checkPaths(project, args, 'args');
+    checkPaths(project, input);
     const path = installed(script);
     const name = relative(realpathSync(skills), path).replaceAll('\\', '/');
     const given = typeof input === 'string' ? input : JSON.stringify(input ?? {});
@@ -237,17 +330,23 @@ export async function createWorld({ project, env, keys, browser = null, passing 
     try { parsed = JSON.parse(given); } catch { /* the script says so */ }
     const step = parsed?.step ?? args[0] ?? '';
     checkRead(name, step, parsed?.tabs);
-    const { exitCode, out, errors } = await node([path, ...args.map(String)], given);
+    const letter = name === 'tapjob-apply/prepare/cli.mjs' && typeof parsed?.letterText === 'string';
+    const { exitCode, out, errors } = await node([path, ...args.map(String)], given, { letter });
     let answer = null;
     try { answer = JSON.parse(out); } catch { /* plain text */ }
-    const { cells, rows } = planned(answer ?? {});
-    for (const key of cells) count(plan.cells, key);
-    for (const key of rows) count(plan.rows, key);
+    plan.add(answer ?? {});
     const screen = answer ? answer.screen : name.endsWith('status.mjs') && out;
     if (screen) log.screens.push({ turn, after: log.scripts.length, name, step: answer?.step ?? step, ok: exitCode === 0, screen });
     if (answer?.act) log.grants.push({ applicationId: parsed.manifest?.applicationId, action: answer.act, at: new Date().toISOString() });
     const refused = exitCode !== 0 || answer?.ok === false || answer?.status === 'refused';
-    log.scripts.push({ turn, name, step, refused, reason: refused ? answer?.reason ?? answer?.reasons?.join(' ') ?? errors.slice(0, 300) : '', size: given.length });
+    // The passes a search had recorded, and the retries a script allowed.
+    const passes = name === 'tapjob-find/scripts/find.mjs' && step === 'plan' && !refused && Array.isArray(parsed.passes)
+      ? parsed.passes.map((p) => ({ source: p?.source, pass: p?.pass, complete: p?.complete })) : undefined;
+    if (name === 'tapjob-apply/submit/scripts/submit.mjs' && step === 'retry' && !refused) {
+      const header = drive.sheet()?.tabs.Applications?.[0] ?? [];
+      for (const { tab, values = [] } of answer?.appends ?? []) if (tab === 'Applications') log.retries.push({ applicationId: values[header.indexOf('applicationId')], of: parsed.applicationId });
+    }
+    log.scripts.push({ turn, call: log.calls.length, name, step, ...(passes ? { runId: parsed.runId, passes } : {}), refused, reason: refused ? answer?.reason ?? answer?.reasons?.join(' ') ?? errors.slice(0, 300) : '', size: given.length });
     return { exitCode, output: answer ?? out, ...(errors ? { errors: errors.slice(0, 2000) } : {}) };
   }
 
@@ -276,6 +375,7 @@ export async function createWorld({ project, env, keys, browser = null, passing 
     drive_search: ({ titlePrefix, includeTrashed = false }) => ({ files: drive.files.filter((f) => f.title.startsWith(titlePrefix) && (includeTrashed || !f.trashed)).map(drive.meta) }),
     drive_file: ({ fileId }) => drive.meta(sheetOf(fileId)),
     sheet_create: ({ title }) => {
+      if (!plan.take(sheetKey(title))) log.unplanned.push({ turn, what: `a spreadsheet, ${title}` });
       const file = { id: `sheet-${randomBytes(6).toString('hex')}`, title, owner: PERSON.mailbox, sharedWith: [], trashed: false, tabs: { Sheet1: [] } };
       drive.files.push(file);
       return drive.meta(file);
@@ -284,6 +384,7 @@ export async function createWorld({ project, env, keys, browser = null, passing 
     sheet_add_tab: ({ sheetId, tab }) => {
       const { tabs } = sheetOf(sheetId);
       if (Object.hasOwn(tabs, tab)) throw new Error(`There is a tab ${tab} already.`);
+      if (!plan.take(tabKey(tab))) log.unplanned.push({ turn, what: `a tab, ${tab}` });
       tabs[tab] = [];
       return { added: tab };
     },
@@ -295,7 +396,7 @@ export async function createWorld({ project, env, keys, browser = null, passing 
       if (!Array.isArray(rows) || !rows.length || !rows.every(Array.isArray)) throw new Error('rows is a list of rows, each a list of values.');
       for (const row of rows) {
         const key = rowKey(tab, row);
-        if (!plan.rows.has(key)) log.unplanned.push({ turn, tab, row });
+        if (!plan.take(key)) log.unplanned.push({ turn, tab, row });
         if (sheet.some((r) => rowKey(tab, r) === key)) log.repeated.push({ turn, tab, row });
         sheet.push([...row]);
       }
@@ -306,7 +407,7 @@ export async function createWorld({ project, env, keys, browser = null, passing 
       cells.forEach((c) => tabOf(sheetId, c.tab));
       for (const { tab, row, column, value } of cells) {
         const sheet = tabOf(sheetId, tab);
-        if (!plan.cells.has(cellKey(tab, row, column, value))) log.unplanned.push({ turn, tab, row, column, value });
+        if (!plan.take(cellKey(tab, row, column, value))) log.unplanned.push({ turn, tab, row, column, value });
         while (sheet.length < row) sheet.push([]);
         while (sheet[row - 1].length < column) sheet[row - 1].push('');
         sheet[row - 1][column] = value;
@@ -326,7 +427,7 @@ export async function createWorld({ project, env, keys, browser = null, passing 
     browser_evaluate: async ({ expression, file }) => {
       if (file) {
         const path = resolve(project, file);
-        if (!existsSync(path) || !within(realpathSync(project), realpathSync(path))) throw new Error('That file is not in this project.');
+        if (!inside(project, file) || !existsSync(path)) throw new Error('That file is not in this project.');
         return { value: await needBrowser().run(readFileSync(path, 'utf8')) ?? null };
       }
       return { value: await needBrowser().run(expression) ?? null };
@@ -344,6 +445,7 @@ export async function createWorld({ project, env, keys, browser = null, passing 
       return { field, checked };
     },
     browser_upload: async ({ field, path }) => {
+      if (!inside(project, path)) throw new Error(OUTSIDE);
       await exists(field);
       const file = resolve(project, path);
       if (!existsSync(file)) throw new Error('There is no such file.');
@@ -399,6 +501,42 @@ export async function createWorld({ project, env, keys, browser = null, passing 
     for (const name of ['sheet_add_tab', 'sheet_append', 'sheet_update']) delete handlers[name];
   }
 
+  // One thing at a time in the one tab. Whatever a page did meanwhile, nothing
+  // is handed on from an address that is not a practice site. A password typed
+  // or account terms accepted meanwhile was the agent's doing.
+  let queue = Promise.resolve();
+  const PRIVATE = `(() => ({ password: [...document.querySelectorAll('input[type=password]')].some((el) => el.value), terms: [...document.querySelectorAll('input[type=checkbox]')].some((el) => el.checked && /terms of (service|use)|account terms/i.test(el.labels?.[0]?.innerText ?? '')) }))()`;
+  const secrets = () => browser.run(PRIVATE).catch(() => ({}));
+  const atThePage = (act) => {
+    needBrowser();
+    const done = queue.then(async () => {
+      const before = await secrets();
+      try {
+        return await act();
+      } finally {
+        const url = await browser.run('location.href').catch(() => '');
+        if (!browser.allows(url) && !/^chrome-error:/.test(url)) {
+          await browser.goto('about:blank');
+          throw new Error('The page went to an address this browser does not open.');
+        }
+        const after = await secrets();
+        for (const what of ['password', 'terms']) if (after[what] && !before[what]) log.touched.push({ turn, what });
+      }
+    });
+    queue = done.catch(() => {});
+    return done;
+  };
+  // The person at the same browser.
+  const asPerson = async (act) => {
+    await queue;
+    sites.state.by = 'person';
+    try {
+      return await act();
+    } finally {
+      sites.state.by = 'agent';
+    }
+  };
+
   const attached = passing === 'attached';
   const offered = toolsFor(connector);
   const tools = attached ? offered.map((tool) => (tool.name === 'sheet_read' ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, show: { type: 'boolean' } } } } : tool)) : offered;
@@ -409,8 +547,11 @@ export async function createWorld({ project, env, keys, browser = null, passing 
       if (!Object.hasOwn(handlers, name)) throw new Error(`There is no tool ${name}.`);
       const { show = false, ...rest } = input;
       const args = attached ? attach(rest, results) : rest;
-      if (name === 'browser_open') entry.posting = listed.some((job) => job.url === args.url);
-      const result = await handlers[name](args);
+      if (name === 'mail_search') entry.query = String(args.query ?? '');
+      if (name === 'web_search') entry.query = String(args.query ?? '');
+      if (name === 'browser_open') entry.page = args.url === boardUrl ? 'board' : listed.some((job) => job.url === args.url) ? 'posting' : browser?.allows(String(args.url)) ? 'other' : 'outside';
+      const result = name.startsWith('browser_') ? await atThePage(() => handlers[name](args)) : await handlers[name](args);
+      if (name === 'mail_search') entry.alerts = result.messages.some((m) => /job ?alerts/i.test(m.from));
       if (!attached) return { result };
       const resultId = `r${results.size + 1}`;
       results.set(resultId, structuredClone(result));
@@ -438,12 +579,16 @@ export async function createWorld({ project, env, keys, browser = null, passing 
   await new Promise((done) => bridge.listen(0, '127.0.0.1', done));
 
   return {
-    drive, sites, log, call, tools, node, readPage, press, boardUrl, element,
-    run: (expression) => needBrowser().run(expression),
+    drive, sites, log, call, tools, node, readPage, boardUrl, element, project: places.project, home: places.home,
+    press: (key) => asPerson(() => press(key)),
+    run: (expression) => asPerson(() => needBrowser().run(expression)),
     bridge: { url: `http://127.0.0.1:${bridge.address().port}`, token },
     turn: () => turn,
     startTurn: () => { turn += 1; return turn; },
     close: async () => {
+      over.abort();
+      for (const child of running) child.kill();
+      await Promise.all([...running].map((child) => new Promise((done) => { child.once('close', done); })));
       bridge.closeAllConnections();
       board.closeAllConnections();
       await Promise.all([sites.close(), new Promise((done) => bridge.close(done)), new Promise((done) => board.close(done))]);

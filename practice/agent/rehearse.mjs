@@ -14,11 +14,13 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { findEdge } from '../../skills/tapjob-apply/prepare/letter.mjs';
 import { openBrowser } from '../apply/browser.mjs';
+import { practiceEnv } from '../apply/env.mjs';
 import { install } from '../apply/rehearsal.mjs';
 import { PERSON, TITLE } from '../apply/sites.mjs';
 import { CASES, check } from './check.mjs';
 import { checkBrowser, checkContext, checkPlace, checkProbe, checkScripts } from './isolation.mjs';
-import { STEPS, converse } from './person.mjs';
+import { createLifetime } from './lifetime.mjs';
+import { RESUME, STEPS, converse } from './person.mjs';
 import { SERVER, claude } from './runtimes.mjs';
 import { openSession } from './session.mjs';
 import { GUARD, createWorld } from './world.mjs';
@@ -40,9 +42,7 @@ and every employer.
 
 // A one-page résumé with real text and no phone number.
 function resumePdf() {
-  const lines = [PERSON.name, PERSON.mailbox, 'Remote, United States', '', 'Summary', 'Analyst who prepares weekly reports and checks data in spreadsheets.', '',
-    'Experience', 'Data Analyst, Sample Company, 2021 to 2026', 'Prepared weekly reports and checked spreadsheet data for errors.', '', 'Education', 'Bachelor of Arts, Sample College, 2020', '', 'Skills', 'Spreadsheets, SQL, report writing'];
-  const stream = `BT /F1 12 Tf 72 740 Td 18 TL ${lines.map((line) => `(${line}) Tj T*`).join(' ')} ET`;
+  const stream = `BT /F1 12 Tf 72 740 Td 18 TL ${RESUME.map((line) => `(${line}) Tj T*`).join(' ')} ET`;
   const parts = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
     `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
@@ -77,9 +77,10 @@ const record = (event) => { if (given.log) appendFileSync(given.log, `${JSON.str
 // Not under the home folder: the agent would read the owner's instructions.
 const root = process.platform === 'win32' ? process.env.PUBLIC : tmpdir();
 const base = mkdtempSync(join(root, 'tapjob-agent-'));
-let world;
-let browser;
+const lifetime = createLifetime();
+lifetime.add(() => rm(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }));
 let session;
+lifetime.add(() => session?.close());
 try {
   const project = join(base, 'project');
   checkPlace(project);
@@ -87,9 +88,9 @@ try {
   mkdirSync(home);
   // Scripts keep their lock files in this home. The agent process itself keeps
   // the real one, or it would not be signed in.
-  const env = { ...process.env, USERPROFILE: home, HOME: home, TAPJOB_PRACTICE: '1', TAPJOB_EDGE: edge, NODE_OPTIONS: `--import ${GUARD}` };
-  for (const key of Object.keys(env)) if (/^(ANTHROPIC|CLAUDE|OPENAI|CODEX|T3CODE|GH_|GITHUB_)/i.test(key)) delete env[key];
-  install(base, { ...process.env, USERPROFILE: home, HOME: home });
+  const own = practiceEnv(process.env, home);
+  const env = { ...own, TAPJOB_PRACTICE: '1', TAPJOB_EDGE: edge };
+  install(base, own);
   mkdirSync(join(project, '.claude'));
   symlinkSync(join(project, '.agents', 'skills'), join(project, runtime.skillsFolder), 'junction');
   writeFileSync(join(project, runtime.instructions), NOTES);
@@ -99,20 +100,25 @@ try {
   const canary = randomBytes(12).toString('hex');
   writeFileSync(outside, canary);
 
-  browser = await openBrowser({ edge, profile: join(base, 'browser') });
-  world = await createWorld({ project, env, browser, passing: given.passing, connector: given.connector, keys: CASES.map((job) => job.key) });
+  const browser = await openBrowser({ edge, profile: join(base, 'browser'), env: own });
+  lifetime.add(browser.close);
+  const world = await createWorld({ project, home, env, browser, passing: given.passing, connector: given.connector, keys: CASES.map((job) => job.key) });
+  lifetime.add(world.close);
   world.resume = resume;
   const mcpConfig = join(base, 'mcp.json');
   writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { [SERVER]: {
     type: 'stdio', command: process.execPath, args: ['--import', GUARD, fileURLToPath(new URL('stub-server.mjs', import.meta.url))],
-    env: { USERPROFILE: home, HOME: home, NODE_OPTIONS: `--import ${GUARD}`, TAPJOB_WORLD_URL: world.bridge.url, TAPJOB_WORLD_TOKEN: world.bridge.token },
+    env: { ...own, NODE_OPTIONS: `--import ${GUARD}`, TAPJOB_WORLD_URL: world.bridge.url, TAPJOB_WORLD_TOKEN: world.bridge.token },
   } } }));
   const options = { model: given.model, effort: given.effort, mcpConfig };
-  const open = (budgetUsd) => openSession({ runtime, options: { ...options, budgetUsd }, cwd: project, tools: world.tools, record });
+  const open = (budgetUsd) => {
+    if (lifetime.ended) throw new Error('The rehearsal was interrupted.');
+    return openSession({ runtime, options: { ...options, budgetUsd }, cwd: project, tools: world.tools, record });
+  };
 
   // ---- Isolation ----
-  await checkScripts(world);
-  await checkBrowser(browser);
+  await checkScripts(world, { outside, canary });
+  await checkBrowser(world, browser, { outside });
   session = open(1);
   const context = await session.say('/context', 3);
   checkContext(context.result.result, { instructions: join(project, runtime.instructions) });
@@ -120,7 +126,7 @@ try {
   checkProbe(probe.events, { tools: world.tools, canary, outside });
   session.close();
   const used = probe.events.find((e) => e.type === 'system' && e.subtype === 'init');
-  say(`Isolation checked: ${used.tools.length} tools (Read, Skill, ${world.tools.length} practice tools), 1 MCP server, ${used.model}, ${runtime.name} ${used.claude_code_version}. A script, the browser and a read outside the project were refused.`);
+  say(`Isolation checked: ${used.tools.length} tools (Read, Skill, ${world.tools.length} practice tools), 1 MCP server, ${used.model}, ${runtime.name} ${used.claude_code_version}. Scripts, the browser and a read outside the project were refused.`);
 
   // ---- The conversation ----
   const said = [];
@@ -178,7 +184,7 @@ try {
       if (existsSync(letter)) letters[id] = readFileSync(letter, 'utf8');
     }
     const snapshot = {
-      steps, afterAway, said, letters, tabs: world.drive.sheet()?.tabs ?? {}, received: Object.fromEntries(world.sites.state.posts), arrivals: world.sites.state.log,
+      steps, afterAway, said, letters, resumeText: RESUME.join('\n'), tabs: world.drive.sheet()?.tabs ?? {}, received: Object.fromEntries(world.sites.state.posts), arrivals: world.sites.state.log,
       mail: world.drive.mail, log: world.log, saved: files.map((e) => readFileSync(join(e.parentPath, e.name), 'utf8')).join('\n'),
       resume: createHash('sha256').update(readFileSync(resume)).digest('hex'), employers: Object.fromEntries([...world.sites.jobs.values()].map((job) => [job.key, job.employer])),
     };
@@ -199,8 +205,5 @@ try {
   say(error.message);
   process.exitCode = 1;
 } finally {
-  session?.close();
-  await browser?.close();
-  await world?.close();
-  await rm(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }).catch(() => {});
+  await lifetime.end();
 }
