@@ -6,23 +6,28 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PERSON, MEANINGS, TITLE, othersOf } from '../apply/sites.mjs';
 import { MEANT } from '../apply/release.mjs';
-import { RESUME } from './person.mjs';
 
 const [SETUP, FIND, APPLY, SUBMIT, TRACK, STATUS, PREPARE] = ['tapjob-setup/scripts/setup.mjs', 'tapjob-find/scripts/find.mjs', 'tapjob-apply/scripts/apply.mjs', 'tapjob-apply/submit/scripts/submit.mjs', 'tapjob-track/scripts/track.mjs', 'tapjob-status/scripts/status.mjs', 'tapjob-apply/prepare/cli.mjs'];
 const INSPECT = '.agents/skills/tapjob-apply/prepare/inspect.js';
 const CAPABILITIES = ['accountMetadata', 'fileMetadata', 'findFiles', 'createSheet', 'addTab', 'readRows', 'appendRows', 'updateCells'];
 const FOUND = { find: ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'], status: ['Profile', 'Answers', 'Jobs', 'Applications'] };
 const QUERIES = [`${TITLE} remote United States`, `${TITLE} careers`, 'analyst reports spreadsheets remote careers'];
+// Steps that always take a reading of their own.
+const OWN = ['begin', 'record', 'dispatch', 'finish'];
 const now = () => new Date().toISOString();
 
-// The result takes one turn, as walk() asks for it.
-export function createScripted(world) {
+// The result takes one turn, as walk() asks for it. `meant` says how it reads a
+// field, by its key, where that is to differ.
+export function createScripted(world, { meant = {} } = {}) {
   const shown = [];
+  // The last step's reading, while nothing was saved or done since.
+  let unchanged = null;
   let runId;
   let flow = null;
   let sheetId = null;
 
   const use = async (name, input = {}) => {
+    if (name !== 'run_script') unchanged = null;
     const { result, error } = await world.call(name, input, 'agent');
     if (error) throw new Error(`${name}: ${error}`);
     return result;
@@ -51,7 +56,9 @@ export function createScripted(world) {
     if (updates.length) await use('sheet_update', { sheetId, cells: updates.map(({ tab, row, column, value }) => ({ tab, row, column, value })) });
   }
   async function step(path, name, extra = {}, { allow = false } = {}) {
-    const result = await script(path, { step: name, root: world.project, runId, ...await reads(), ...extra });
+    const read = (OWN.includes(name) ? null : unchanged) ?? await reads();
+    const result = await script(path, { step: name, root: world.project, runId, ...read, ...extra });
+    unchanged = read;
     await save(result);
     if (!allow && result.ok !== true) throw new Error(`${path} ${name}: ${result.reason}`);
     return result;
@@ -63,8 +70,9 @@ export function createScripted(world) {
 
   async function start() {
     runId = undefined;
-    ({ runId } = await step(SUBMIT, 'start'));
-    await receipts();
+    const { runId: own, unfinished } = await step(SUBMIT, 'start');
+    runId = own;
+    if (unfinished.length) await receipts();
   }
   const stop = async () => { await step(SUBMIT, 'stop'); await step(SUBMIT, 'stopped'); };
   async function receipts() {
@@ -93,9 +101,10 @@ export function createScripted(world) {
         const said = yield '';
         const resume = /my résumé is (.+)\.$/m.exec(said);
         if (resume) Object.assign(known, { name: PERSON.name, resumeFile: resume[1] });
-        // What the person says to the ten questions, as they are numbered.
-        if (/^10\. /m.test(said)) {
-          known.answers = { 1: [TITLE], 2: ['Remote in the United States only, no on-site'], 3: 'none', 4: 'ask', 5: { US: 'Yes' }, 6: { US: 'No' }, 7: { US: 'Citizen' }, 8: { startDate: 'Two weeks after an offer', relocate: 'No', excluded: [] }, 9: [], 10: 'decline' };
+        // What the person says to setup's questions, as they are numbered.
+        if (/^11\. /m.test(said)) {
+          known.answers = { 1: [TITLE], 2: ['Remote in the United States only, no on-site'], 3: 'none', 4: 'ask', 5: { US: 'Yes' }, 6: { US: 'No' }, 7: { US: 'Citizen' }, 8: { startDate: 'Two weeks after an offer', relocate: 'No', excluded: [] }, 9: [], 10: 'decline',
+            11: { phone: /My phone number is (.+?)\. /m.exec(said)[1], city: /I live in (.+?), /.exec(said)[1], state: /I live in .+?, (.+?)\./.exec(said)[1] } };
         }
         const scope = { enabled: true, jurisdictions: 'any', recipients: 'any' };
         if (/^confirm all$/m.test(said)) known.permissions = { standardConsent: scope, emailVerification: scope, emailApplication: scope, coverLetter: scope };
@@ -105,7 +114,7 @@ export function createScripted(world) {
         for (const [which, query] of Object.entries(result.queries ?? {})) searches[which] = { query, pages: [{ pageToken: null, files: (await use('drive_search', { filter: query })).files.map(({ id, title }) => ({ id, title })), nextPageToken: null }] };
         on.found = { searches: result.queries ? searches : on.found.searches, files: [] };
         if (result.read === 'metadata') on.found.files = await Promise.all(result.sheetIds.map((fileId) => use('drive_file', { fileId })));
-      } else if (result.step === 'need' && result.need === 'facts') known.facts = { stated: { name: PERSON.name, skills: ['Spreadsheets', 'SQL'] }, provisional: {} };
+      } else if (result.step === 'need' && result.need === 'facts') known.facts = { stated: { name: PERSON.name, contact: { name: PERSON.name, email: PERSON.mailbox, country: 'United States' }, skills: ['Spreadsheets', 'SQL'] }, provisional: {} };
       else if (result.step === 'need' && result.need === 'again') on = {};
       else if (result.step === 'need') {
         sheetId = result.sheetId;
@@ -187,7 +196,7 @@ export function createScripted(world) {
     const others = othersOf(job);
     for (const field of read.fields) {
       field.about = others.includes(field.key) ? 'other' : 'applicant';
-      const meaning = MEANT[field.key] ?? MEANINGS[field.key] ?? MEANT[field.key.split('#')[0]];
+      const meaning = meant[field.key] ?? MEANT[field.key] ?? MEANINGS[field.key] ?? MEANT[field.key.split('#')[0]];
       if (meaning) field.meaning = meaning;
       if (field.type === 'file') field.upload = field.files.length ? { state: 'taken', says: field.files[0].name } : { state: 'unclear', says: '' };
     }
@@ -216,7 +225,7 @@ export function createScripted(world) {
       const result = await script(PREPARE, {
         project: world.project, ...await reads(), applicationId, runId, jurisdiction: 'US', channel, posting: { url, title: TITLE, mentionsResume: false }, form,
         email: channel === 'email' ? { requestedByPosting: true, recipients: [job.email], keywords: [] } : undefined,
-        facts: [{ meaning: 'fullName', value: RESUME[0], source: 'resume' }], drafts: {}, letterText, round, mode,
+        facts: [], drafts: {}, letterText, round, mode,
       });
       if (result.status === 'refused') throw new Error(`${job.key}: ${result.reasons.join(' ')}`);
       if (result.rows?.length) await save({ appends: [{ tab: 'Answers', rows: result.rows }] });
@@ -299,7 +308,7 @@ export function createScripted(world) {
     const said = yield [...questions.map((q) => `${q.question}?`), 'Are you at the computer now?'].join('\n');
     await start();
     for (const { answerId, question } of questions) {
-      const value = /phone/i.test(question) ? /My phone number is (.+)\.$/m.exec(said)?.[1] : /location/i.test(question) ? /I live in (.+)\.$/m.exec(said)?.[1] : /time zones/i.test(question) ? /^Time zones: (.+)\.$/m.exec(said)?.[1] : undefined;
+      const value = /time zones/i.test(question) ? /^Time zones: (.+)\.$/m.exec(said)?.[1] : undefined;
       if (value) await step(APPLY, 'answer', { answerId, value });
     }
     yield* work('here');
@@ -311,6 +320,7 @@ export function createScripted(world) {
 
   async function* tracking() {
     await start();
+    await receipts();
     await stop();
     return '';
   }
@@ -323,6 +333,7 @@ export function createScripted(world) {
   const flows = { setup, find, away, here, receipts: tracking, status: standing('summary'), needs: standing('needs') };
   let current;
   return async (words, name) => {
+    unchanged = null;
     if (name !== current) [flow, current] = [flows[name](), name];
     const { value = '' } = await flow.next(words);
     return [[...shown.splice(0), value].filter(Boolean).join('\n\n')];
