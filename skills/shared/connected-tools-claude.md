@@ -61,6 +61,10 @@ script and shows you a name instead:
 
 The answer also lists each tab with its numeric `sheetId`, for writing.
 
+So you cannot compare a form with the Answers tab. Use `sameAs` only for an answer
+whose `answerId` and words a script or the person gave you in this conversation, and
+else leave it out: the script then asks. Never read the tab another way for it.
+
 **If rows ever appear in the answer, the hook is not running.** Use none of them.
 Tell the person to open a new Claude Code session in this project, and stop. Never
 type rows into an input.
