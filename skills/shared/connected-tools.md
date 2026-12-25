@@ -1,5 +1,7 @@
 # Connected tools in Codex
 
+In Claude Code, use [its own page](connected-tools-claude.md) instead.
+
 What the Codex Gmail and Google Drive apps offered on Dec 24, 2026, matched to
 the [operations](operations.md). Tools change: check that a tool still does
 exactly this. If one is missing, or its answer lacks what is needed here, that

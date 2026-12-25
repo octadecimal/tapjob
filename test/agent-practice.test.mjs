@@ -1,5 +1,6 @@
 // The parts of the agent rehearsal that need no agent: the stub connectors, the
 // isolation checks and the checker. The rehearsal itself is never run here.
+import './plain-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

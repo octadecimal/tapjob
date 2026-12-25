@@ -22,7 +22,7 @@ import { heldByMail, mailFirst, onlyTheyKnow, refuseForMail } from '../../shared
 import { external, renderScreen, screenTime } from '../../shared/lib/render.mjs';
 import { groupQuestions } from '../prepare/prepare.mjs';
 import { site as siteOfHost } from '../../shared/lib/employers.mjs';
-import { mailSearches } from '../../shared/lib/mail-search.mjs';
+import { inMailbox, mailSearches } from '../../shared/lib/mail-search.mjs';
 import { close } from '../submit/lib/attempt.mjs';
 import { localDay } from '../submit/lib/mail.mjs';
 import { covers, hostOf, siteBlocks } from './sites.mjs';
@@ -584,7 +584,7 @@ export function verify(input, env) {
   if (!isTime(requestedAt)) return refuse('Say when the message was asked for.');
   const [search] = mailSearches([{ urls: [pageUrl], since: requestedAt }]).queries;
   if (!search) return refuse('Anybody can write from this site’s address, so its mail is not looked for. Let the person finish it.');
-  if (!message) return { ok: true, search };
+  if (!message) return { ok: true, search: inMailbox(search, profile.mailbox, context.session) };
   if (message.account !== profile.mailbox) return refuse('The message is not from the set-up account.');
   const received = isTime(message.receivedAt) ? Date.parse(message.receivedAt) : NaN;
   if (!(received >= Date.parse(requestedAt) && received <= Date.parse(now) && Date.parse(now) - received <= FRESH_MS)) {

@@ -4,6 +4,7 @@
 import { readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { checkIdentity, forget, holdLocks, lacks, proven, readsFor, remember } from '../../shared/lib/context.mjs';
 import { sha256 } from '../../shared/lib/digest.mjs';
 import { TapjobError, WORK_TABS } from '../../shared/lib/schema.mjs';
@@ -47,11 +48,16 @@ function problem(input) {
   return proven(input, binding, { setup: false });
 }
 
-export async function step(input) {
+export async function step(given, { session } = {}) {
+  const { input, refusal: unread } = takeRead(given, { session }, { project: given.project });
+  if (unread) return refusal(unread);
   const result = await run(input);
   const found = result.missing && problem(input);
   if (result.status === 'refused' && (found || !result.missing)) forget({ ...input, root: input.project }, {});
-  return found ? refusal(found.refusal) : result;
+  if (found) return refusal(found.refusal);
+  if (!session || !result.missing) return result;
+  const told = forClaude({ reason: result.reasons[0], missing: result.missing }, input);
+  return { ...result, reasons: [told.reason], missing: told.missing };
 }
 
 async function run(input) {
@@ -153,7 +159,7 @@ async function main() {
   } catch {
     // Reported below.
   }
-  const { append, ...result } = await step(input ?? {});
+  const { append, ...result } = await step(input ?? {}, { session: claudeSession() });
   // `rows` holds the same answers, ready to save.
   process.stdout.write(JSON.stringify(result));
   process.exitCode = result.status === 'refused' ? 2 : 0;

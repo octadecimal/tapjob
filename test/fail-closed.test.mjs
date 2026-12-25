@@ -1,4 +1,5 @@
 // Cases where the reader must refuse, hold or warn rather than proceed.
+import './plain-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

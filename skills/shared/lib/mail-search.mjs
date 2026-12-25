@@ -4,6 +4,10 @@
 import { company, nameWords, SENDS_FOR, SHARED_MAIL, site, siteOfUrl } from './employers.mjs';
 
 const GMAIL_LIMIT = 1200;
+// Claude does not say whose mailbox its Gmail tool searches. There every query is
+// held to mail delivered to the account setup recorded: another mailbox then has
+// nothing to show. Finding nothing never proves that nothing arrived.
+export const inMailbox = (query, mailbox, session) => (session ? `deliveredto:${mailbox} ${query}` : query);
 // Setup has the person make these two alerts, and only they count. The second
 // and third are the first, made apart.
 export const ALERT_SEARCH = 'from:(linkedin.com OR indeed.com)';

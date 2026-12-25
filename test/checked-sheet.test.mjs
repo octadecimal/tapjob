@@ -1,4 +1,5 @@
 // Asking Drive about the Sheet in full, and what stands for that in between.
+import './plain-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

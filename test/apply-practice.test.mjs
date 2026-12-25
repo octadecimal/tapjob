@@ -1,4 +1,5 @@
 // The offline rehearsal, compared with fixture truth: see practice/apply/.
+import './plain-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';

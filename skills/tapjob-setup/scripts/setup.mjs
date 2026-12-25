@@ -12,6 +12,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TABS, TAB_NAMES, PERMISSION_KINDS, SCHEMA_VERSION, TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
+import { claudeSession, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { proven } from '../../shared/lib/context.mjs';
 import { assemblePages, parseTable, encodeCell, encodeRecord } from '../../shared/lib/table.mjs';
 import { cellUpdates } from '../../shared/lib/writes.mjs';
@@ -29,6 +30,8 @@ export const TITLE_PREFIX = 'Tapjob - ';
 // Drive matches the start of any word, so titles are filtered here afterwards.
 const SHEETS_NAMED = "name contains 'Tapjob' and mimeType = 'application/vnd.google-apps.spreadsheet'";
 const QUERIES = { active: `${SHEETS_NAMED} and trashed = false`, trashed: `${SHEETS_NAMED} and trashed = true` };
+// Claude's Drive tool calls the same field `title`.
+const queriesFor = (c) => (c.session ? Object.fromEntries(Object.entries(QUERIES).map(([name, query]) => [name, query.replace(/^name /, 'title ')])) : QUERIES);
 
 // A tab of its own for checking how the app saves text, so an interrupted check
 // never touches a record tab. It is left empty.
@@ -254,7 +257,7 @@ const isAddress = (v) => typeof v === 'string' && /^[^\s@]+@[^\s@]+$/.test(v);
 const isBinding = (b) => [b.profileId, b.deviceId].every(isUuid) && typeof b.sheetId === 'string' && b.sheetId !== ''
   && Number.isInteger(b.writerEpoch) && b.writerEpoch > 0 && (b.mailbox === undefined || isAddress(b.mailbox));
 const isPending = (p) => [p.profileId, p.deviceId].every(isUuid) && (p.mailbox === undefined || isAddress(p.mailbox))
-  && (p.createRequestedBy === undefined || isUuid(p.createRequestedBy)) && (p.lookedFor === undefined || (Array.isArray(p.lookedFor) && p.lookedFor.every(isUuid)));
+  && (p.reading === undefined || typeof p.reading === 'string') && (p.createRequestedBy === undefined || isUuid(p.createRequestedBy)) && (p.lookedFor === undefined || (Array.isArray(p.lookedFor) && p.lookedFor.every(isUuid)));
 
 function writeJson(file, value) {
   mkdirSync(dirname(file), { recursive: true });
@@ -284,8 +287,9 @@ function checkProject(input) {
   return { at, install, has: (name) => Boolean(install.entries[name]) };
 }
 
-function checkTools(input) {
-  const missing = CAPABILITIES.filter((c) => !input.capabilities?.includes(c));
+function checkTools(c, input) {
+  // Claude shows no account. There the person names it, and the Sheet's owner proves it.
+  const missing = CAPABILITIES.filter((name) => !input.capabilities?.includes(name) && !(c.session && name === 'accountMetadata'));
   if (missing.length) stop(`Gmail or Drive cannot do something setup needs here: ${missing.join(', ')}`, 'Turn on the Gmail and Google Drive apps for this session.');
   if (typeof input.interpretsInput !== 'boolean') stop('How the Sheet reads typed text is unknown, so nothing can be written safely', 'Ask for setup to check how the Drive app writes cells.');
 }
@@ -323,6 +327,25 @@ function chooseAccount(c, recorded) {
     ['Say which address to use.', 'If yours is not connected to both apps, connect it in the Drive app first.', 'Say “stop” to set up later.'],
     [{ headers: ['Account', 'Connected to'], rows: [...both.map((a) => [a, 'Gmail and Drive']), ...only(gmail, 'Gmail'), ...only(drive, 'Drive')].map(([a, apps]) => [external(a), apps]) }]);
 }
+
+// The same in Claude, whose tools do not say which account they work for. The
+// person says it, once they were asked to look, and it is held against the owner of
+// the new Sheet before anything is written.
+function namedAccount(c, recorded) {
+  const { connectedAccount: told } = c.input;
+  if (recorded !== undefined) {
+    if (told !== undefined && told !== recorded) stop('This setup already uses another account, so nothing was changed', 'Go on with the account it started with.', ...(c.binding ? [] : [START_OVER]));
+    return recorded;
+  }
+  const path = c.project.at('accounts-shown.json');
+  if (told !== undefined && tryJson(path)?.lists === CLAUDE_ASKED) return isAddress(told) ? told : stop('That is not a whole email address', 'Give the full address, exactly as Google shows it.');
+  writeJson(path, { lists: CLAUDE_ASKED });
+  const { resumeFile, name } = c.input;
+  const rest = readResume(resumeFile) && typeof name === 'string' && name.trim() ? [] : ['Also give the full path of the one résumé file to apply with, and your name.'];
+  return ask(c, 'account', 'Account', ['Claude does not show Tapjob which Google account it uses', 'Gmail, Google Drive and Google Sheets must all be connected to the same one', 'Nothing has been created yet'],
+    ['Look in Claude’s settings, under Connectors, and connect all three to your own account.', 'Then give its full address, exactly as Google shows it, and say that all three use it.', ...rest, 'Say “stop” to set up later.']);
+}
+const CLAUDE_ASKED = 'claude-code';
 
 // Saved before Drive is first searched, so that no later step, thread or change of
 // the connected accounts can move setup to another one.
@@ -365,6 +388,15 @@ function screen(c, context, items, actions, tables = []) {
 const ask = (c, name, context, items, actions, tables) => ({ step: 'ask', ask: name, screen: screen(c, context, items, actions, tables) });
 const need = (name, more = {}) => ({ step: 'need', need: name, ...more });
 const needRows = (name, sheetId) => need(name, { sheetId, read: 'rows', tabs: [...TAB_NAMES, CHECK_TAB] });
+// A Sheet that is not bound yet. The hook of Claude Code keeps the rows only of the
+// one named here (claude-reads.mjs).
+function needCandidate(c, sheetId, read) {
+  if (c.session && c.pendingFile.reading !== sheetId) {
+    c.pendingFile = { ...c.pendingFile, reading: sheetId };
+    writeJson(c.project.at('setup.json'), c.pendingFile);
+  }
+  return read === 'rows' ? needRows('candidate', sheetId) : need('candidate', { sheetId, read });
+}
 const perform = (ops) => ({ step: 'do', ops });
 
 // ---- Locks -------------------------------------------------------------------
@@ -452,7 +484,7 @@ function readTabs(c) {
 
 const profileOf = (rows) => (hasData(rows) ? Object.fromEntries(parseTable('Profile', rows).records.map((r) => [r.key, r.value])) : {});
 
-const searchDrive = (c) => need('found', { titlePrefix: TITLE_PREFIX, owner: c.mailbox, queries: QUERIES });
+const searchDrive = (c) => need('found', { titlePrefix: TITLE_PREFIX, owner: c.mailbox, queries: queriesFor(c) });
 
 // What the two searches for the account's Tapjob Sheets found, or what to read
 // next. A list without them is only the sender's word that it is whole.
@@ -461,10 +493,12 @@ function foundSheets(c) {
   const text = (v) => typeof v === 'string' && v !== '';
   if (!isObject(found)) return searchDrive(c);
   const results = readSearches(found.searches);
-  const asked = Object.entries(QUERIES).every(([name, query]) => found.searches?.[name]?.query === query);
+  const asked = Object.entries(queriesFor(c)).every(([name, query]) => found.searches?.[name]?.query === query);
   if (!results || !asked) stop('The two Drive searches were not the ones asked for, or were not read to the end, so no Sheet can safely be made or chosen', 'Ask for setup to search Drive again.');
   const hits = new Map([...results.active, ...results.trashed].filter((f) => !text(f.title) || f.title.startsWith(TITLE_PREFIX)).map((f) => [f.id, f]));
-  const files = new Map((Array.isArray(found.files) ? found.files : []).map((f) => [f?.id, f]));
+  // Claude's search says of each file what its metadata would.
+  const told = c.session ? [...results.active, ...results.trashed].filter((f) => text(f.owner)) : [];
+  const files = new Map([...told, ...(Array.isArray(found.files) ? found.files : [])].map((f) => [f?.id, f]));
   const unread = [...hits.keys()].filter((id) => !files.has(id));
   if (unread.length) return need('found', { read: 'metadata', sheetIds: [...hits.keys()] });
   // The metadata says what a file is called. These searches are for all of them,
@@ -478,6 +512,12 @@ function foundSheets(c) {
   const sheets = list.map((f) => ({ id: f?.id, title: f?.title, owner: access(f).owner, trashed: trashStatus(f) }));
   if (!sheets.every((f) => text(f.id) && text(f.title) && text(f.owner))) {
     stop('Drive did not give the ID, title and owner of every Tapjob Sheet, so no Sheet can safely be made or chosen', 'Ask for setup to list the Sheets again.');
+  }
+  // Made by this setup, for somebody else than the person named.
+  const strange = c.session && c.pendingFile && sheets.find((f) => f.owner !== c.mailbox && f.title.endsWith(markerOf(c.pendingFile)));
+  if (strange) {
+    stop(`Claude’s Google Drive is connected to ${external(strange.owner)}, not to ${external(c.mailbox)}, so nothing was written to the new Sheet`,
+      `Delete the empty Sheet “${external(strange.title, 100)}” in that account’s Drive.`, 'Connect Gmail, Google Drive and Google Sheets in Claude to one account.', START_OVER);
   }
   const own = sheets.filter((f) => f.owner === c.mailbox && f.title.startsWith(TITLE_PREFIX));
   if (own.some((f) => f.trashed === undefined)) {
@@ -684,6 +724,9 @@ function startOver(c) {
     ['Connect the account you want in both Gmail and Drive.', `${AGAIN}.`]);
 }
 
+// Which setup a Sheet was made by, at the end of its title.
+const markerOf = ({ profileId }) => `(${profileId.slice(0, 8)})`;
+
 function createOrAdopt(c) {
   const { input, mailbox } = c;
   const pending = c.pendingFile;
@@ -699,7 +742,7 @@ function createOrAdopt(c) {
 
   const lockKey = `setup:${mailbox}`;
   const pendingPath = c.project.at('setup.json');
-  const marker = `(${pending.profileId.slice(0, 8)})`;
+  const marker = markerOf(pending);
   const mine = owned.filter((f) => f.title.endsWith(marker));
   const others = owned.filter((f) => !mine.includes(f) && f.trashed !== true);
 
@@ -732,12 +775,12 @@ function createOrAdopt(c) {
   forgetCreating(c);
 
   const [file] = mine;
-  if (input.file?.id !== file.id) return need('candidate', { sheetId: file.id, read: 'metadata' });
+  if (input.file?.id !== file.id) return needCandidate(c, file.id, 'metadata');
   ownedSheet(c, file.id, (raw) => {
     if (Object.keys(raw).length && raw.profileId !== pending.profileId) stop('That Sheet already holds another profile’s records', 'Ask whoever set up Tapjob to look at it.');
   });
   const rows = readTabs(c);
-  if (!rows) return needRows('candidate', file.id);
+  if (!rows) return needCandidate(c, file.id, 'rows');
   const resume = input.resumeFile && readResume(input.resumeFile);
   if (!resume) {
     return ask(c, 'resume', 'Résumé', ['Setup needs the one résumé file to apply with'], ['Give the full path of your résumé file.', 'Say “stop” to set up later.']);
@@ -755,7 +798,7 @@ function createOrAdopt(c) {
 function adoptExisting(c, file) {
   const { input, mailbox } = c;
   if (!file || file.trashed === true) stop('That Sheet was not found among your own Tapjob Sheets', 'Name one of the listed Sheets.');
-  if (input.file?.id !== file.id) return need('candidate', { sheetId: file.id, read: 'metadata' });
+  if (input.file?.id !== file.id) return needCandidate(c, file.id, 'metadata');
   let profile;
   ownedSheet(c, file.id, (raw) => {
     profile = raw;
@@ -764,7 +807,7 @@ function adoptExisting(c, file) {
     }
   });
   const rows = readTabs(c);
-  if (!rows?.Profile) return needRows('candidate', file.id);
+  if (!rows?.Profile) return needCandidate(c, file.id, 'rows');
   const resume = input.resumeFile && readResume(input.resumeFile);
   if (!resume || resume.digest !== profile.resumeDigest) stop('The résumé given here does not match the one that Sheet records', 'Copy the same résumé file to this machine.');
   // A Sheet this folder asked for is given up with this, and so is its lock.
@@ -1138,21 +1181,24 @@ function failedReads(c) {
   return tries;
 }
 
-export function planSetup(input, { lockRoot, now = new Date().toISOString() } = {}) {
-  const c = { input, now: now.replace(/\.\d+Z$/, 'Z'), runId: isUuid(input?.runId) ? input.runId : randomUUID() };
+export function planSetup(given, { lockRoot, session, now = new Date().toISOString() } = {}) {
+  const { input, refusal } = takeRead(given, { session, now, lockRoot }, { project: given?.project, partial: true });
+  const c = { input: input ?? { ...given, tabs: undefined, tabNames: undefined }, session, now: now.replace(/\.\d+Z$/, 'Z'), runId: isUuid(given?.runId) ? given.runId : randomUUID() };
   c.locks = { root: lockRoot, now: c.now };
-  c.timeZone = savedZone(input?.tabs) ?? input?.timeZone;
+  c.timeZone = savedZone(c.input?.tabs) ?? given?.timeZone;
   try {
-    if (!isObject(input)) stop('Setup was given no readable input', `Go on in this thread, or in a new one after ${STALE_AFTER_MINUTES} minutes.`);
-    c.project = checkProject(input);
+    if (!isObject(given)) stop('Setup was given no readable input', `Go on in this thread, or in a new one after ${STALE_AFTER_MINUTES} minutes.`);
+    c.project = checkProject(c.input);
+    if (refusal && !refusal.missing) stop(refusal.reason.replace(/\.$/, ''));
+    if (refusal) throw new TapjobError('INCOMPLETE_READ', refusal.reason, { missing: refusal.missing });
     const binding = readJson(c.project.at('binding.json'), 'The binding', isBinding);
     if (!binding) {
       c.pendingFile = readJson(c.project.at('setup.json'), 'The unfinished setup record', isPending,
         (path) => `Ask whoever set up Tapjob to repair ${path}, or to delete it after looking in Drive for a Sheet that setup asked for.`);
     }
     c.binding = binding;
-    checkTools(input);
-    let result = input.startOver === true ? startOver(c) : chooseAccount(c, (binding ?? c.pendingFile)?.mailbox);
+    checkTools(c, input);
+    let result = input.startOver === true ? startOver(c) : (session ? namedAccount : chooseAccount)(c, (binding ?? c.pendingFile)?.mailbox);
     if (typeof result === 'string') {
       c.mailbox = result;
       if (!binding) saveAccount(c);
@@ -1188,7 +1234,7 @@ function main() {
   } catch {
     input = null;
   }
-  const result = planSetup(input);
+  const result = planSetup(input, { session: claudeSession() });
   process.stdout.write(`${JSON.stringify(result)}\n`);
   process.exitCode = result.step === 'blocked' ? 2 : 0;
 }

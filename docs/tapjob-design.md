@@ -54,7 +54,7 @@ including the approved text walkthroughs. Later decisions prevail.
 | ID | Decision |
 | --- | --- |
 | D19 | Replace A4 with Git pull. Roll back to a known tag or commit. No update server, release archives or checksum service. |
-| D20 | Target Codex in T3 Code first. Consider Claude only if it adds negligible overhead. |
+| D20 | Target Codex in T3 Code first. Consider Claude only if it adds negligible overhead. On Dec 25, 2026 the owner asked for Claude Code too: see [its tools](../skills/shared/connected-tools-claude.md). |
 | D21 | Disable deployment with `TAPJOB_DEPLOY_ENABLED=false`. Recorded as done. |
 | D22 | Stay private. The owner registers one revocable read-only repository key per machine at setup. Pull can be a step in another skill. |
 | D23 | An owner-only skill adds a machine key on request through the GitHub API with browser fallback. List and remove commands remain proposals. |

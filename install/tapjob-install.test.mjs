@@ -354,3 +354,29 @@ test('a folder that Windows holds for a moment is retried', () => {
   assert.equal(install({ ...f.options, link: noLinks, rename }).revision, f.first);
   assert.deepEqual(discovered(f.data), ['tapjob-find', 'tapjob-status']);
 });
+
+test('Claude Code gets one link to the installed set, and only when asked', () => {
+  const f = fixture();
+  assert.equal(install(f.options).claudeCode, false);
+  const claude = path.join(f.data, '.claude', 'skills');
+  assert.equal(fs.existsSync(path.dirname(claude)), false);
+
+  assert.equal(install({ ...f.options, claudeCode: true, idle: true }).claudeCode, true);
+  assert.equal(text(path.join(claude, 'shared', 'output.md')), 'shared v1\n');
+  // Again, and through an update, it stays one link to the same place.
+  assert.equal(install({ ...f.options, claudeCode: true, idle: true }).claudeCode, true);
+  commit(f.source, { 'skills/shared/output.md': 'shared v2\n' });
+  update({ clone: f.clone, data: f.data, sheetSchema: 1, idle: true });
+  assert.equal(text(path.join(claude, 'shared', 'output.md')), 'shared v2\n');
+  assert.equal(verify({ clone: f.clone, data: f.data }).claudeCode, true);
+  fs.unlinkSync(claude);
+  assert.equal(verify({ clone: f.clone, data: f.data }).claudeCode, false);
+});
+
+test('a skills folder of somebody else in .claude is left alone', () => {
+  const f = fixture();
+  write(f.data, { '.claude/skills/own/SKILL.md': 'mine' });
+  assert.throws(() => install({ ...f.options, claudeCode: true }), /was not made by Tapjob/);
+  assert.equal(text(path.join(f.data, '.claude', 'skills', 'own', 'SKILL.md')), 'mine');
+  assert.equal(fs.existsSync(path.join(f.data, '.tapjob', 'install.json')), false);
+});

@@ -15,11 +15,12 @@ import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, holders, reservable, settleHistory, standing, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
+import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { COME_BACK, lacks, proven } from '../../shared/lib/context.mjs';
 import { acquireLocalLock, localLockHolder, localLockState, releaseLocalLock, renewLocalLock } from '../../shared/lib/local-lock.mjs';
 import { scopeApplies } from '../../shared/lib/answers.mjs';
 import { employerKey } from '../../shared/lib/employers.mjs';
-import { ALERT_SEARCH, ALERT_SEARCHES, mailSearches } from '../../shared/lib/mail-search.mjs';
+import { ALERT_SEARCH, ALERT_SEARCHES, inMailbox, mailSearches } from '../../shared/lib/mail-search.mjs';
 import { renderScreen, external, screenTime, savedZone } from '../../shared/lib/render.mjs';
 import { alertSender, webUrl, employerUrl, currentThread, belowFloor, readCriteria, ending, endFault, lastOf, wordFault, unread, asked, isOld, REQUIREMENTS, ENOUGH, MINUTES, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
 
@@ -626,7 +627,8 @@ function check(ctx, input) {
 // The searches of the mailbox this skill makes. employers: [{ employer, url? }],
 // those of the pass whose earlier applications are looked for. from: `historyFrom`
 // from `check`. history: what the person has just told, as for `plan`. Needs no Sheet.
-function searches({ employers = [], from: saved, history, now }) {
+function searches({ employers = [], from: saved, history, now }, { mailbox, session } = {}) {
+  if (session && !mailbox) refuse('This project has no Tapjob Sheet yet, so its mailbox is not known.');
   if (!Array.isArray(employers) || employers.some((e) => typeof e?.employer !== 'string')) refuse('`employers` is a list, each with its `employer` and, once known, its `url`.');
   if (saved === undefined && !history) refuse('Missing input: `from`. Give in it what `check` returned in `historyFrom`, or in `history` what the person has just told about earlier applications.', ['from']);
   let from = saved;
@@ -639,7 +641,8 @@ function searches({ employers = [], from: saved, history, now }) {
   // A day earlier, for whatever time zone they meant.
   const since = from && new Date(Date.parse(from) - 86400000).toISOString();
   const { queries, unchecked } = mailSearches(employers.map(({ employer, url }) => ({ employer, urls: url ? [url] : [], since })), { sent: true });
-  return { ok: true, alerts: ALERT_SEARCH, history: queries, unchecked };
+  const own = (query) => inMailbox(query, mailbox, session);
+  return { ok: true, alerts: own(ALERT_SEARCH), history: queries.map(own), unchecked };
 }
 
 function lock(ctx, input, env) {
@@ -961,7 +964,7 @@ function plan(ctx, input, env) {
       if (end?.exhausted && end.complete) refuse(`${which}: this source was read to its end in pass ${end.pass}. Leave it out of later passes.`);
       if (!queries.length || queries.length > MOST_QUERIES || ![pass.query].flat().every((q) => string(q))) refuse(`${which} does not say what was searched. Give \`query\`, word for word, or a list of up to ${MOST_QUERIES}.`);
       // Anything wider goes through private mail that has nothing to do with jobs.
-      if (source === 'alerts' && !queries.every((q) => ALERT_SEARCHES.includes(q))) refuse(`${which}: only alert mail from LinkedIn and Indeed is read, with the search \`${ALERT_SEARCH}\`. Make it, and give exactly that as \`query\`.`);
+      if (source === 'alerts' && !queries.every((q) => ALERT_SEARCHES.includes(q))) refuse(`${which}: only alert mail from LinkedIn and Indeed is read, with the search \`${inMailbox(ALERT_SEARCH, input.binding?.mailbox, env.session)}\`. Make it, and give exactly that as \`query\`.`);
       const others = recorded.filter((r) => r.source === source && r.pass !== pass.pass && r.complete);
       // Made apart, each finds only one of the two.
       const mail = [...queries, ...others.filter((r) => !r.cursor).flatMap((r) => queriesOf(r.query))];
@@ -1351,9 +1354,27 @@ const WAYS_ON = [
   [/lock/, 'Once the other run has stopped, say “set up Tapjob” to clear its lock. Until then you can untick jobs in the Sheet.'],
 ];
 
-export function find(command, input, options = {}) {
+// options: { newId?, lockRoot?, canApply?, session?, project? }. In Claude Code the
+// binding and the rows come from the project, and every mail search names the mailbox.
+export function find(command, given, options = {}) {
+  const { session, project = process.cwd() } = options;
+  const taken = takeRead(given, { session, lockRoot: options.lockRoot }, { project: given?.root ?? project, bound: true });
+  if (taken.refusal?.missing) return taken.refusal;
+  let { input } = taken;
+  const mailbox = session && input?.binding?.mailbox;
+  // Inside, an alert search goes by its plain name. One made without the account is none.
+  const plain = (query) => ALERT_SEARCHES.find((search) => inMailbox(search, mailbox, session) === query) ?? (ALERT_SEARCHES.includes(query) ? `${query}, in no known mailbox` : query);
+  if (session && Array.isArray(input?.passes)) {
+    input = { ...input, passes: input.passes.map((pass) => (sourceName(pass?.source) === 'alerts' && pass.query !== undefined
+      ? { ...pass, query: Array.isArray(pass.query) ? pass.query.map(plain) : plain(pass.query) } : pass)) };
+  }
+  const result = steps(command, taken.refusal ? {} : input, { ...options, mailbox }, taken.refusal?.reason);
+  return session ? forClaude(result, input) : result;
+}
+
+function steps(command, input, options, refused) {
   const now = input?.now ?? new Date().toISOString();
-  const env = { newId: options.newId ?? randomUUID, lockOptions: { root: options.lockRoot }, canApply: options.canApply ?? canApplyHere() };
+  const env = { mailbox: options.mailbox, session: options.session, newId: options.newId ?? randomUUID, lockOptions: { root: options.lockRoot }, canApply: options.canApply ?? canApplyHere() };
   const blocked = (reason, missing) => {
     // The report needs no writer, and `searches` reads no Sheet.
     const found = missing && command !== 'searches' && proven(input, input?.binding, { writer: command !== 'report', tabs: TAB_LIST });
@@ -1367,11 +1388,12 @@ export function find(command, input, options = {}) {
       }),
     };
   };
+  if (refused) return blocked(refused);
   const gap = lacks(input, NEEDS[command] ?? []);
   try {
     if (gap) return blocked(gap.reason, gap.missing);
     if (command === 'unlock') return unlock({ ...input, now }, env);
-    if (command === 'searches') return searches({ ...input, now });
+    if (command === 'searches') return searches({ ...input, now }, env);
     if (!Object.hasOwn(COMMANDS, command)) return blocked('That step is not known.');
     return COMMANDS[command](read(input), { ...input, now }, env);
   } catch (error) {
@@ -1387,7 +1409,7 @@ function main() {
   } catch {
     input = null;
   }
-  const result = find(process.argv[2], input);
+  const result = find(process.argv[2], input, { session: claudeSession() });
   process.stdout.write(`${JSON.stringify(result)}\n`);
   process.exitCode = result.ok ? 0 : 2;
 }

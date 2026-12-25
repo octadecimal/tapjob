@@ -189,8 +189,9 @@ const searchedAfter = (row, search, now) => searchedFor(row, search, now) && Dat
 
 // finding: { applicationId, finding: "notSubmitted" | "inPortal" | "noConfirmation",
 // statement }, after the person looked, or "about" | "notAbout" with the messageId of
-// mail that may be about it. Answers why it was not recorded, or null.
-function applyFinding(entry, { finding, statement, messageId }, { mail, search, searchable, saysSent, proof, twice, shown, deviceId, now }) {
+// mail that may be about it. `noMail` is their word that no confirmation came, for where a
+// search proves nothing. Answers why it was not recorded, or null.
+function applyFinding(entry, { finding, statement, messageId, noMail }, { mail, search, blind, searchable, saysSent, proof, twice, shown, deviceId, now }) {
   const said = oneLine(statement);
   if (!FINDINGS.includes(finding) || !said) return NO_WORDS;
   if (!entry) return 'There is no such application.';
@@ -205,7 +206,7 @@ function applyFinding(entry, { finding, statement, messageId }, { mail, search, 
     if (!mayHaveAnswer(row)) return 'This application is not one that is known not to have gone through.';
     if (saysSent) return 'Mail from the employer says it did go through.';
     if (mail().length) return 'A message may be about this one. Ask the person about that message first.';
-    if (search?.complete === true && searchable) return searchedAfter(row, search, now) ? 'Mail was searched for this one, and that search counts.' : 'That search does not cover this attempt. Search mail again.';
+    if (search?.complete === true && searchable && !blind) return searchedAfter(row, search, now) ? 'Mail was searched for this one, and that search counts.' : 'That search does not cover this attempt. Search mail again.';
     if (typeof search?.complete !== 'boolean') return 'Search mail first. Their word counts only where it cannot be searched.';
     entry.note({ at: now, kind: 'personNoConfirmation', detail: said });
     return null;
@@ -224,10 +225,11 @@ function applyFinding(entry, { finding, statement, messageId }, { mail, search, 
   if (!shown) return SHOW_FIRST;
   if (!dueForCheck(row, now)) return `A receipt can still arrive. Check again ${CHECK_AFTER_HOURS} hours after the attempt.`;
   if (!searchedFor(row, search, now)) return 'Mail has not been checked completely since the attempt.';
-  if (saysSent) return 'Mail from the employer says it did go through.';
+  if (blind && !oneLine(noMail)) return 'The mail search found nothing, and Claude does not show whose mailbox it searched. Ask the person whether a confirmation came, and add what they say as `noMail` beside `statement`.';
+    if (saysSent) return 'Mail from the employer says it did go through.';
   if (disputed(row, proof) && !shownDispute(row, proof)) return 'Records on this machine say something else. Ask the person to look once more, then record it.';
   const next = madeAt(row, proof, deviceId) === 'here' ? 'It can be tried again.' : 'This computer cannot repeat it, so apply by hand on the employer’s site.';
-  entry.move('failed', { evidence: { at: now, kind: 'personNotSubmitted', detail: said }, nextAction: `Known not to have gone through. ${next}` });
+  entry.move('failed', { evidence: { at: now, kind: 'personNotSubmitted', detail: blind ? `${said} About their mail: ${oneLine(noMail)}` : said }, nextAction: `Known not to have gone through. ${next}` });
   return null;
 }
 
@@ -283,6 +285,8 @@ export function reconcile(input, env) {
   // Mail nobody could tell was about this one, and what they said is.
   const mailFor = ({ row }) => openMail(replies, [...entries.values()].map((entry) => entry.row), row).map((reply) => ({ ...reply, isNew: added.includes(reply) }));
   const saidAbout = ({ row }) => replies.some((reply) => reply.match === 'ambiguous' && row.evidence.some((e) => e.kind === 'contrary' && e.messageId === reply.messageId));
+  // Nothing found, in a mailbox no tool names, is no sign that nothing came.
+  const blind = Boolean(context.session) && search?.complete === true && !messages.length;
   const looked = {};
   const refused = [];
   // Accepting goes first: it needs the attempts exactly as they were shown.
@@ -295,7 +299,7 @@ export function reconcile(input, env) {
     const entry = entries.get(item?.applicationId);
     const pair = entry && attemptsFor(entries, entry.row.jobId);
     const reason = isAcceptance(item) ? acceptBoth(entries, item, { shown: shown.get(entry?.row.jobId), root, now }) : applyFinding(entry, item ?? {}, {
-      search, searchable: Boolean(entry) && searchable(entry), saysSent: answered(replies, item?.applicationId) || (Boolean(entry) && saidAbout(entry)), mail: () => mailFor(entry), proof: proofs.find((p) => p.applicationId === item?.applicationId),
+      search, blind, searchable: Boolean(entry) && searchable(entry), saysSent: answered(replies, item?.applicationId) || (Boolean(entry) && saidAbout(entry)), mail: () => mailFor(entry), proof: proofs.find((p) => p.applicationId === item?.applicationId),
       twice: Boolean(pair) && pair.sent.length > 1 && !pair.conflict, shown: shown.get(entry?.row.jobId), deviceId: context.owner.deviceId, now,
     });
     if (reason) refused.push({ applicationId: item?.applicationId, reason });
@@ -314,9 +318,9 @@ export function reconcile(input, env) {
     changed.push({ applicationId: id, from: before.state, to: state });
   }
   for (const [id, entry] of entries) {
-    if (mayHaveAnswer(entry.row) && searchedAfter(entry.row, search, now) && searchable(entry)) looked[id] ??= 'mail';
+    if (mayHaveAnswer(entry.row) && searchedAfter(entry.row, search, now) && searchable(entry) && !blind) looked[id] ??= 'mail';
   }
-  noteLook(context, { ids: looked, failed: search?.complete === false, states: Object.fromEntries(changed.map(({ applicationId, to }) => [applicationId, to])), replies: added.map((one) => one.replyId) });
+  noteLook(context, { ids: looked, failed: search?.complete === false || blind, states: Object.fromEntries(changed.map(({ applicationId, to }) => [applicationId, to])), replies: added.map((one) => one.replyId) });
   return { ok: true, updates: [...updates, ...beat(context)], appends: added.map((record) => context.append('Replies', record)), changed, refused, needsPerson: stuck };
 }
 

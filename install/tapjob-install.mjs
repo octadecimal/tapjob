@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Installs, updates and rolls back the Tapjob member skills in a personal project.
-// The only places it writes in that project are .agents/skills/ and .tapjob/.
+// The only places it writes in that project are .agents/skills/, .tapjob/ and, for
+// Claude Code, the link .claude/skills.
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -49,6 +50,7 @@ function paths(clone, data) {
     data,
     state,
     skills: path.join(data, '.agents', 'skills'),
+    claude: path.join(data, '.claude', 'skills'),
     manifest: path.join(state, 'install.json'),
     journal: path.join(state, 'switch.json'),
     previous: path.join(state, 'previous'),
@@ -224,6 +226,18 @@ function stage(at, folders, forceCopy, link) {
 
 const junction = (target, at) => fs.symlinkSync(target, at, 'junction');
 
+// Claude Code looks for skills in .claude/skills: one link to the installed set, so
+// that every switch counts for both.
+const offeredToClaude = (at) => Boolean(lstat(at.claude)?.isSymbolicLink()) && pointsAt(at.claude, at.skills);
+
+function offerToClaude(at) {
+  if (offeredToClaude(at)) return;
+  if (lstat(at.claude)) fail(`${at.claude} was not made by Tapjob. Move it, then retry.`);
+  fs.mkdirSync(at.skills, { recursive: true });
+  fs.mkdirSync(path.dirname(at.claude), { recursive: true });
+  junction(at.skills, at.claude);
+}
+
 // Replaces the installed set as a whole, or leaves the earlier one in place.
 function switchSet(at, origin, { copy = false, link = junction, rename, sheetSchema }) {
   recover(at);
@@ -304,9 +318,10 @@ export function install(options) {
   refuseOwnerSkills(at);
   requireStatedSchema(at, options);
   checkSchema(at.clone, 'HEAD', options);
+  if (options.claudeCode) offerToClaude(at);
   const result = switchSet(at, origin, options);
   check(at);
-  return result;
+  return { ...result, claudeCode: offeredToClaude(at) };
 }
 
 export function verify(options) {
@@ -314,7 +329,7 @@ export function verify(options) {
   requireClean(at.clone);
   const { revision, mode, entries, origin } = check(at);
   requireOrigin(at.clone, origin);
-  return { revision, mode, skills: Object.keys(entries).filter((name) => name !== 'shared') };
+  return { revision, mode, skills: Object.keys(entries).filter((name) => name !== 'shared'), claudeCode: offeredToClaude(at) };
 }
 
 // Shared by update and rollback: move the checkout, then switch the set, or undo both.
@@ -392,12 +407,14 @@ function main(argv) {
       'no-sheet': { type: 'boolean' },
       idle: { type: 'boolean' },
       copy: { type: 'boolean' },
+      'claude-code': { type: 'boolean' },
     },
   });
   const command = { install, verify, update, rollback }[positionals[0]];
   if (!command || positionals.length !== 1) fail('Use install, verify, update or rollback. See docs/installation.md.');
-  const { 'sheet-schema': sheetSchema, 'no-sheet': noSheet, ...rest } = values;
-  console.log(JSON.stringify(command({ ...rest, sheetSchema, noSheet }), null, 2));
+  const { 'sheet-schema': sheetSchema, 'no-sheet': noSheet, 'claude-code': claudeCode, ...rest } = values;
+  if (claudeCode && command !== install) fail('--claude-code belongs to install. Later updates keep it.');
+  console.log(JSON.stringify(command({ ...rest, sheetSchema, noSheet, claudeCode }), null, 2));
 }
 
 if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) {

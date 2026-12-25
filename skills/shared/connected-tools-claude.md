@@ -1,0 +1,84 @@
+# Connected tools in Claude Code
+
+What Claude's Google Drive, Google Sheets and Gmail connectors offered on Dec 25,
+2026, matched to the [operations](operations.md). Where this page and another
+differ, this one holds in Claude Code. A tool that is missing, or that answers
+differently, is a missing capability: stop.
+
+All three must be connected to the same Google account, and the tools never say
+which. The person names it once, in setup. After that the Sheet's owner stands for
+it, so never send `accounts`.
+
+| Operation | Tool | Notes |
+| --- | --- | --- |
+| Read account metadata | None | Leave `accountMetadata` out of `capabilities`, and never look for the address yourself |
+| Read file metadata | Drive `get_file_metadata` with `includeRichMetadata`, and `get_file_permissions` | See [the file](#the-file) |
+| Search files by title | Drive `search_files` | Its title field is `title`. Give each file's `id`, `title`, `owner` and `trashed` as answered. `{}` is an answer without files: write `"files": []` |
+| Create a Sheet | Drive `create_file` | `title` and `contentMimeType` `application/vnd.google-apps.spreadsheet`, nothing else |
+| Read every tab | Sheets `get_spreadsheet` | Only as in [reading](#reading) |
+| Add a tab, append rows, update cells | Sheets `update_spreadsheet` | Ordered requests: `addSheet`, `appendCells`, `updateCells`. All of one call is saved, or nothing |
+| Search and read mail | Gmail `search_threads`, `get_thread`, `get_message` | See [mail](#mail) |
+
+Never use `update_values` or `append_values`, which change what is typed, or
+`get_values`, which cuts a range short without saying so.
+
+## The file
+
+```json
+{
+  "id": "…", "title": "…", "owner": "…", "trashed": false, "visibility": "PRIVATE",
+  "permissions": [{ "type": "user", "role": "owner", "emailAddress": "…" }]
+}
+```
+
+Copy each value as answered, and the whole list of permissions. Leave out what was
+not answered. No searches are needed here. Wherever a step asks for `accounts` and
+`file`, send `file` alone.
+
+## Reading
+
+The rows never pass through you. A hook of these skills keeps the answer for the
+script and shows you a name instead:
+
+1. Call `get_spreadsheet` with exactly this and the `spreadsheetId`:
+
+   ```json
+   {
+     "includeGridData": true,
+     "fields": ["sheets.properties.sheetId", "sheets.properties.title", "sheets.properties.gridProperties.rowCount", "sheets.data.startRow", "sheets.data.startColumn", "sheets.data.rowMetadata.pixelSize", "sheets.data.rowData.values.effectiveValue"]
+   }
+   ```
+
+   It is one read of every tab, so no other read or grid count is needed.
+2. Send the name it answers with as `"read"`, in place of `tabs`, `tabNames`,
+   `sheetId` and `binding`. It serves one step, of this session, for ten minutes. A
+   step after it takes a new read, also where a guide lets one reading serve twice.
+3. Send `root`, the full path of this data project, with every script. Setup and
+   preparing call it `project`.
+
+The answer also lists each tab with its numeric `sheetId`, for writing.
+
+**If rows ever appear in the answer, the hook is not running.** Use none of them.
+Tell the person to open a new Claude Code session in this project, and stop. Never
+type rows into an input.
+
+Make the calls of one step in one message: metadata, permissions and the read.
+
+## Writing
+
+Follow [cells](connected-tools.md#cells). `interpretsInput` is `false`. Give
+`addSheet` a `sheetId` of your own, a whole number no tab has, and later requests
+of the same call can use it. Put all operations of one answer in one call.
+
+## Mail
+
+- Every search a script gives begins with `deliveredto:` and the person's address.
+  Run it word for word, never without that part. For job alerts, take `alerts` from
+  what `tapjob-find`'s `searches` returns for `{"employers": [], "from": null}`.
+- Mail the person sent is not found this way. Ask them about it where it matters.
+- One that finds nothing means nothing was found in this account. It never proves
+  that nothing arrived: the connector may work on another mailbox. Say it that way.
+- Follow `nextPageToken` to the end. Use the smallest `view` that serves:
+  `THREAD_VIEW_IDS_ONLY` to see whether there is any, `THREAD_VIEW_METADATA_ONLY`
+  for senders and dates. Open only messages a guide lets you read.
+- Email applications are off, since the sending account cannot be checked.

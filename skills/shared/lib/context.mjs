@@ -4,7 +4,8 @@
 // read from the Sheet after the previous step's updates were saved. Between full
 // checks, a run gives `sheetId`, the ID it read the tabs from, instead of
 // `accounts` and `file` (see readsFor).
-// env: { now, lockRoot? }
+// env: { now, lockRoot?, session? }, with the session of Claude Code when that is what
+// runs this (claude-reads.mjs).
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { missingInput, WORK_TABS, TapjobError } from './schema.mjs';
@@ -167,7 +168,7 @@ function readSheet(input, env, { full, released, tabs = WORK_TABS } = {}) {
   if (!identity.ok) return identity;
   const options = { interpretsInput: input.interpretsInput === true };
   return {
-    ok: true, checked: identity.full === true, root: input.root, lockRoot: env.lockRoot, binding, store, profile, now: env.now, owner: { deviceId: binding.deviceId, runId: input.runId },
+    ok: true, session: env.session, checked: identity.full === true, root: input.root, lockRoot: env.lockRoot, binding, store, profile, now: env.now, owner: { deviceId: binding.deviceId, runId: input.runId },
     update: (tab, id, changes) => cellUpdates(tab, tables[tab], id, changes, options),
     append: (tab, record) => ({ tab, record, values: encodeRecord(tab, record, values[tab][0], options) }),
   };

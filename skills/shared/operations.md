@@ -4,7 +4,8 @@ Use only the Gmail and Drive apps the person has connected. Each operation is
 named by what it does; use whichever connected tool does exactly that. If none
 does, report the missing capability and stop that action. Never substitute a
 browser session, a token, a script or a second account.
-[Connected tools](connected-tools.md) lists the ones known in Codex.
+[Connected tools](connected-tools.md) lists the ones known in Codex, and
+[another page](connected-tools-claude.md) those in Claude Code.
 
 ## Operations
 
@@ -82,6 +83,8 @@ The data project is a private folder that is not a Git checkout. It holds only:
   application email is sent.
 - `.tapjob/setup.json`: the IDs and the account of a setup that has not bound a
   Sheet yet. The account is saved before Drive is first searched.
+- `.tapjob/reads/`: only in Claude Code, one read of the Sheet on its way to a script.
+  The script deletes it when it takes it. Never open one.
 - `.tapjob/accounts-shown.json`: a digest of the accounts setup last asked about.
   Gone once one is chosen.
 - `.tapjob/setup-reads.json`: how many reads of the tabs failed in a row in one

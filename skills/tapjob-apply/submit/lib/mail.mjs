@@ -36,7 +36,8 @@ export function mailUsed({ store, proofs, day, except }) {
 // Employer mail stays off until the separately approved mail check (plan slice
 // 8b) has passed for this account, machine and mail path. That check is the
 // only thing that may write this record. Nothing here creates it.
-export function checkMailReady(root, { account, deviceId, path }) {
+export function checkMailReady(root, { account, deviceId, path, session }) {
+  if (session) return { ok: false, reason: 'Email applications are off in Claude Code, which does not show the account it would send from.' };
   const off = { ok: false, reason: 'Email applications are off. The mail check for this account has not been recorded.' };
   let record;
   try {

@@ -1,5 +1,6 @@
 // From preparation's own output into one submission, through the installed
 // scripts: one web form and one email. Submit and Send are fakes that count.
+import './plain-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

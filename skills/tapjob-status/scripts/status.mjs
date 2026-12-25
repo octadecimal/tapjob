@@ -8,6 +8,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { missingInput, TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
+import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { proven } from '../../shared/lib/context.mjs';
 import { askedBy, countItems, doneItems, jobStates, needsTable, nextSteps } from '../../shared/lib/job-state.mjs';
 import { historyCovered } from '../../shared/lib/history.mjs';
@@ -125,11 +126,25 @@ function refused(now, { about, refusal }, timeZone) {
   return blocked(now, external(refusal.reason.replace(/\.$/, ''), 400), actions, timeZone);
 }
 
-export function statusScreen(input) {
-  const now = input?.now ?? new Date().toISOString();
+// project: the data project, from which Claude Code takes the binding and the rows.
+export function statusScreen(given, { session, project = process.cwd() } = {}) {
+  const now = given?.now ?? new Date().toISOString();
+  const { input, refusal } = takeRead(given, { session }, { project: given?.root ?? project, partial: true, bound: true });
+  if (refusal?.missing) return { blocked: true, missing: refusal.missing, text: `${JSON.stringify(refusal)}\n` };
+  if (refusal) return blocked(now, external(refusal.reason.replace(/\.$/, ''), 400), [`${AGAIN} in a new session.`]);
+  if (session && !input?.tabs && !input?.binding) return blocked(now, NO_SHEET, FIRST);
+  const result = stateOf(input, now);
+  if (!session || !result.missing) return result;
+  const told = forClaude({ ok: false, reason: '', missing: result.missing }, input);
+  return { blocked: true, missing: told.missing, text: `${JSON.stringify(told)}\n` };
+}
+const NO_SHEET = 'Tapjob is not set up on this machine, so no Sheet is bound';
+const FIRST = ['Say “set up Tapjob” to bind your Sheet.', `${AGAIN} after that.`];
+
+function stateOf(input, now) {
   if (!input?.tabs) return lacking(input, now, undefined, missingInput(['tabs']));
   const timeZone = savedZone(input.tabs);
-  if (!input.binding) return blocked(now, 'Tapjob is not set up on this machine, so no Sheet is bound', ['Say “set up Tapjob” to bind your Sheet.', `${AGAIN} after that.`], timeZone);
+  if (!input.binding) return blocked(now, NO_SHEET, FIRST, timeZone);
   try {
     const { profile } = loadStore(input, { tabs: ['Profile'] });
     if (profile.mailbox) {
@@ -164,7 +179,7 @@ function main() {
   } catch {
     input = null;
   }
-  const result = statusScreen(input);
+  const result = statusScreen(input, { session: claudeSession() });
   process.stdout.write(result.text);
   process.exitCode = result.blocked ? 2 : 0;
 }

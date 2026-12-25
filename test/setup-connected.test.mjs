@@ -1031,7 +1031,9 @@ const EXITS = {
 };
 // Not reached here: another Node.js, two races, and a guard behind the check for
 // a tab that was removed. They end the same way as every other stop.
-const NOT_HERE = ['Tapjob needs Node.js 24', 'Another setup run has just started', 'Another run has just taken the lock', 'The Sheet is missing a tab or its headers'];
+const NOT_HERE = ['Tapjob needs Node.js 24', 'Another setup run has just started', 'Another run has just taken the lock', 'The Sheet is missing a tab or its headers',
+  // Only in Claude Code: claude.test.mjs.
+  'That is not a whole email address', 'Claude’s Google Drive is connected to '];
 
 test('every way a run ends leaves no lock behind, or says that it kept one and how to go on', (t) => {
   const w = world(t);
