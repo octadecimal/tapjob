@@ -15,6 +15,7 @@ import { prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { sha256 } from '../skills/shared/lib/digest.mjs';
 import { snapshot, ids, NOW } from '../skills/shared/fixtures/records.mjs';
+import { withShown } from '../skills/shared/lib/shown.mjs';
 import { withGiven } from '../skills/shared/lib/uploads.mjs';
 import { AGAIN, DISABILITY, ORDINARY as LAYOUTS, OTHERS, REAL, REVIEWED, SITES, STUCK, SYSTEMS, VETERAN, WAYS, WHOLE, keeping } from './layouts.mjs';
 
@@ -1082,7 +1083,7 @@ const looksAt = async (page, given, was, sees, looks) => {
   const news = (await evaluate('document.body.innerText')).split('\n').map((one) => one.trim()).filter((one) => one && !was.includes(one));
   const claimed = [];
   return fields.map((f) => {
-    if (f.type !== 'file') return f;
+    if (f.type !== 'file') return f.near ? { ...f, shown: sees[f.key] ?? '' } : f;
     const fixed = [sees[f.key]].flat();
     if (fixed[0]) return { ...f, upload: fixed[Math.min(looks, fixed.length - 1)] };
     const got = given.findLast((one) => one.key === f.key);
@@ -1142,7 +1143,7 @@ const settle = async (markup, { saved, rows = [], about, means = {}, sees = {}, 
       looks += 1;
       await wait(700);
     } else if (result.status !== 'fill' && !result.actions.length) {
-      return { ...result, page, rows, first, trace, gave, had, looks, given, took: await evaluate('window.took ?? 0'), wrongly: await evaluate('window.wrongly') };
+      return { ...result, page: { ...page, fields: withShown(fields) }, rows, first, trace, gave, had, looks, given, took: await evaluate('window.took ?? 0'), wrongly: await evaluate('window.wrongly') };
     } else {
       round += 1;
       const files = result.actions.filter(({ op }) => op === 'upload');
@@ -1217,7 +1218,7 @@ test('no layout leaves a job stuck with nothing for the person to do', { skip },
 test('whole forms are finished, and the site gets the file only when nothing else is open', { skip }, async () => {
   assert.equal(Object.keys(SYSTEMS).length, 10);
   const wrong = [];
-  for (const [name, { markup, asks = [], then, holds = {}, reports = [], ends, parks, again, page, shows, ...how }] of Object.entries({ ...SYSTEMS, ...WHOLE })) {
+  for (const [name, { markup, asks = [], then, holds = {}, reports = [], ends, parks, again, page, shows, names = {}, needs = [], gives = 'resume', ...how }] of Object.entries({ ...SYSTEMS, ...WHOLE })) {
     const say = (what) => wrong.push(`${name}: ${what}`);
     const before = asks.length ? await settle(markup, how) : { rows: [], had: [], trace: [] };
     const open = before.rows.filter((a) => a.value === '');
@@ -1233,7 +1234,9 @@ test('whole forms are finished, and the site gets the file only when nothing els
     if (parks) {
       if (got.status !== 'parked' || !parks.test(got.reasons.join('; '))) say(`${got.status}: ${got.reasons.join('; ')}`);
     } else if (ends ? got.status !== 'parked' || !ends.test(got.changes.nextAction) : got.status !== 'prepared') say(`${got.status}: ${got.reasons.join('; ')} ${got.changes?.nextAction ?? ''}`);
-    if (!parks && !got.gave.includes('resume')) say('the résumé went nowhere');
+    if (!parks && !got.gave.includes(gives)) say('the résumé went nowhere');
+    for (const [key, called] of Object.entries(names)) { const f = got.first.fields.find((one) => one.key === key); if (f?.label !== called) say(`${key} is called "${f?.label}"`); }
+    for (const key of needs) if (!got.first.fields.some((f) => f.key === key && f.required)) say(`${key} need not be answered`);
     if (page && await evaluate(page) !== shows) say(`the page shows "${await evaluate(page)}"`);
     for (const [key, value] of Object.entries(holds)) if ((held(got, key)?.value ?? held(got, key)?.checked) !== value) say(`${key} holds "${held(got, key)?.value ?? held(got, key)?.checked}"`);
     for (const one of reports) if (!got.report.some((line) => one.test(line))) say(`reports ${JSON.stringify(got.report)}`);

@@ -274,7 +274,7 @@ const WIDGETS = `<style>
     const prompt = shown.textContent;
     let menu = null;
     const close = () => { menu?.remove(); menu = null; input.value = ''; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-controls'); };
-    const pickIt = (one) => { shown.textContent = one.shows || one.name || one; shown.className = 'shown single-value'; box.querySelector('.needs')?.remove(); close(); };
+    const pickIt = (one) => { if (one.html) shown.innerHTML = one.html; else shown.textContent = one.shows || one.name || one; shown.className = 'shown single-value'; box.querySelector('.needs')?.remove(); close(); };
     const draw = async () => {
       const all = await offers(input.value);
       if (document.activeElement !== input && !menu) return;
@@ -864,6 +864,40 @@ const YEARS = ['0 to 2', '3 to 5', 'More than 5'];
 const says2 = () => ['resume', 'letter'].map((id) => posts(id, find(`${id}-said`), { busy: '', shows: "el.value = ''; box.textContent = 'Uploaded ' + name;" })).join('');
 const STRIPS = "el.value = el.value.replace(/^\\+49 ?/, '0').replace(/^\\+1 ?/, '');";
 const ADDED = [{ state: 'unclear', says: '' }, { state: 'taken', says: 'Fichier ajouté' }];
+const NAMES = text('first', 'First name', 'required') + text('last', 'Last name', 'required') + text('email', 'Email *', 'type="email"');
+const NAMED = { state: 'taken', says: 'resume.pdf' };
+const CORNER = '<div id="corner" style="position:fixed;right:0;bottom:0"></div>';
+const corner = (says) => `document.getElementById('corner').innerHTML = '<h2>Error</h2><p>' + ${says} + '</p>';`;
+// A flag and a code in parts, beside an input as narrow as what is typed.
+const flag = (code) => `<i style="display:inline-block;width:20px;height:12px;margin-right:8px"></i><span>+<!-- -->${code}</span>`;
+const FLAGS = [['United States', 1], ['Canada', 1], ['Barbados', 1246], ['Germany', 49]].map(([name, code]) => ({ name: `${name} +${code}`, html: flag(code) }));
+// One that is only pressed: its input stands out of sight, and nothing but the way it is
+// drawn says where it shows its choice. `mute` leaves its options without a role, and
+// `behind` has the same list as the browser draws it, out of sight.
+const pressed = (id, label, all, { mute = false, behind = false } = {}) => `<div class="group" role="group"><div><p>${label}</p></div><div class="c-1" id="${id}-box" style="position:relative;width:280px"><span id="${id}-live"></span><span aria-live="polite" role="log" class="away"></span>
+  <div class="c-2-control" style="display:flex;min-height:36px;border:1px solid #aaa"><div class="c-3" style="display:grid;flex:1;align-items:center;overflow:hidden;position:relative"><div class="says c-4-placeholder" style="grid-area:1/1/2/3">Select...</div><input id="${id}" tabindex="0" inputmode="none" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" role="combobox" aria-readonly="true" value="" style="grid-area:1/1/2/3;width:1px;border:0;padding:0;opacity:0;position:relative;left:-100px;transform:scale(.01)"></div><div><svg width="12" height="12"></svg></div></div></div>${behind ? `<select style="display:none" id="${id}-native"><option value="">Select...</option>${all.map((one) => `<option>${one}</option>`).join('')}</select>` : ''}</div>${script(`(() => {
+  const box = ${find(`${id}-box`)}; const input = ${find(id)}; let menu = null;
+  const takes = (one) => { const says = box.querySelector('.says'); says.textContent = one; says.className = 'says c-5-singleValue'; };
+  const close = () => { menu?.remove(); menu = null; input.setAttribute('aria-expanded', 'false'); };
+  box.querySelector('.c-2-control').addEventListener('mousedown', (event) => {
+    event.preventDefault(); input.focus();
+    if (menu) return close();
+    menu = Object.assign(document.createElement('div'), { className: 'c-6-menu', id: '${id}-list', style: 'position:absolute;top:100%;left:0;right:0;background:white;z-index:2' });
+    const rows = document.createElement('div'); menu.append(rows);
+    for (const one of ${list(all)}) { const row = Object.assign(document.createElement('div'), { textContent: one, tabIndex: -1, id: '${id}-option-' + rows.children.length }); ${mute ? '' : "row.setAttribute('role', 'option');"} row.addEventListener('click', () => { takes(one); close(); }); rows.append(row); }
+    ${mute ? '' : "rows.setAttribute('role', 'listbox'); rows.id = input.id + '-listbox'; input.setAttribute('aria-controls', rows.id);"} box.append(menu); input.setAttribute('aria-expanded', 'true');
+  });
+  input.addEventListener('blur', close);
+  ${behind ? `${find(`${id}-native`)}.addEventListener('change', (event) => takes(event.target.value));` : ''}
+})();`)}`;
+// One that shows its choice in a line under it, which nothing ties to it.
+const beneath = (id, label, all, shows = '') => `<div class="field"><label for="${id}">${label}</label><div class="control" id="${id}-box" style="position:relative"><input id="${id}" role="combobox" readonly inputmode="none" aria-haspopup="listbox" aria-expanded="false" placeholder="Search zones"></div><p id="${id}-under"></p></div>${script(`(() => { const [el, box] = [${find(id)}, ${find(`${id}-box`)}]; let menu = null;
+  const close = () => { menu?.remove(); menu = null; el.setAttribute('aria-expanded', 'false'); };
+  el.addEventListener('mousedown', () => { if (menu) return close(); menu = Object.assign(document.createElement('div'), { className: 'menu', id: '${id}-list' }); menu.setAttribute('role', 'listbox');
+    for (const one of ${list(all)}) { const row = Object.assign(document.createElement('div'), { textContent: one }); row.setAttribute('role', 'option'); row.addEventListener('click', () => { ${find(`${id}-under`)}.textContent = ${shows ? `'${shows}'` : 'one'}; close(); }); menu.append(row); }
+    box.append(menu); el.setAttribute('aria-controls', menu.id); el.setAttribute('aria-expanded', 'true'); });
+  el.addEventListener('blur', close); })();`)}`;
+const SMALL = { ...FULL, input: `${FULL.input} style="width:2px;min-width:2px"` };
 export const WHOLE = {
   'a card of links, with a letter as text': {
     markup: real(`<label><div>Résumé/CV ✱</div><a class="btn">Attach</a><input type="file" id="resume" class="away" name="resume"><span id="resume-said"></span></label>`, basics, text('xorg', 'Current company'), text('links', 'LinkedIn URL'), `<div><div>Will you travel?<span>✱</span></div>${radios('cards[b7][field0]', YES_NO)}</div>`, surveyBrowser, '<textarea id="letter" name="comments" aria-label="Additional information"></textarea>') + listed('resume'),
@@ -934,8 +968,83 @@ export const WHOLE = {
     means: { resume: 'resume' }, saved: { phone: '+49 30 1234567', country: 'Germany' }, holds: { phone: '030 1234567' }, page: "document.getElementById('phone-dial').title", shows: 'Germany (+49)' },
   'countries by name beside a number': {
     markup: real(split, text('email', 'Email *', 'type="email"'), `<div class="field"><label for="phoneCode">Phone country</label><select id="phoneCode">${['United States', 'Canada', 'Germany'].map((one) => `<option>${one}</option>`).join('')}</select></div>`, text('phone', 'Phone *', 'type="tel"'), filed('resume', 'CV *')) + on('phone', STRIPS) + listed('resume'),
-    means: { resume: 'resume', phoneCode: 'phoneCountry' }, saved: { phone: '+49 30 1234567', country: 'Germany' }, holds: { phoneCode: 'Germany', phone: '030 1234567' } },
+    means: { resume: 'resume', phoneCode: 'phoneCountry' }, saved: { phone: '+49 30 1234567', country: 'Germany' }, holds: { phoneCode: 'Germany', phone: '30 1234567' } },
   // Our own.
+  // What a page says of a file in a corner only, lists that show a code, and boxes that
+  // take nothing but an offer.
+  'a file that failed, said in a corner while its name stays': {
+    markup: real(basics, filed('resume', 'Resume *'), surveyBrowser) + CORNER + posts('resume', find('resume-said'), { to: 'refused', wait: 0, busy: '', shows: `box.innerHTML = '<b>' + file.name + '</b> <button type="button">Replace</button>'; ${corner("file.name + ' failed to upload'")}` }),
+    means: { resume: 'resume' }, sees: { resume: NAMED }, ends: /not taken: \S+ failed to upload \(Resume\).*yourself/ },
+  'the same for the second of two files': {
+    markup: real(basics, filed('resume', 'Resume *'), filed('letter', 'Cover letter')) + CORNER + posts('resume', find('resume-said'), { busy: '', wait: 0, shows: "box.innerHTML = '<b>' + file.name + '</b>';" }) + posts('letter', find('letter-said'), { to: 'refused', wait: 0, busy: '', shows: `box.innerHTML = '<b>' + file.name + '</b>'; ${corner("file.name + ' failed to upload'")}` }),
+    means: LETTERS, sees: { resume: NAMED, letter: { state: 'taken', says: 'letter.pdf' } }, ends: /^(?!.*\(Resume\)).*not taken: \S+ failed to upload \(Cover letter\).*yourself/ },
+  'the same with no name in it': {
+    markup: real(basics, filed('resume', 'Resume *')) + CORNER + posts('resume', find('resume-said'), { to: 'refused', wait: 0, busy: '', shows: `box.innerHTML = '<b>' + file.name + '</b>'; ${corner("'Your file could not be uploaded.'")}` }),
+    means: { resume: 'resume' }, sees: { resume: NAMED }, ends: /not taken: Your file could not be uploaded\. \(Resume\).*yourself/ },
+  'the same that shows for a moment only': {
+    markup: real(basics, filed('resume', 'Resume *')) + CORNER + posts('resume', find('resume-said'), { to: 'refused', wait: 0, busy: '', shows: `box.innerHTML = '<b>' + file.name + '</b>'; ${corner("file.name + ' failed to upload'")} setTimeout(() => { document.getElementById('corner').innerHTML = ''; }, 450);` }),
+    means: { resume: 'resume' }, sees: { resume: [{ state: 'working', says: '' }, NAMED] }, ends: /not taken: \S+ failed to upload \(Resume\).*yourself/ },
+  'a list of countries that shows a flag and a code': {
+    markup: real(NAMES, `<fieldset><legend>Phone</legend>${search('country', 'Country', FLAGS, SMALL)}${text('phone', 'Phone *', 'type="tel"')}</fieldset>`, filed('resume', 'CV *')) + listed('resume'),
+    means: { resume: 'resume', country: 'country' }, saved: { phone: DUMMY, country: 'United States' }, holds: { country: 'United States +1', phone: DUMMY } },
+  'the same that starts on another country with that code': {
+    markup: real(NAMES, `<fieldset><legend>Phone</legend>${search('country', 'Country', FLAGS, SMALL)}${text('phone', 'Phone *', 'type="tel"')}</fieldset>`, filed('resume', 'CV *')) + script(`document.querySelector('#country-box .shown').outerHTML = '<div class="shown single-value">${flag(1)}</div>';`) + listed('resume'),
+    means: { resume: 'resume', country: 'country' }, saved: { phone: DUMMY, country: 'United States' }, holds: { country: 'United States +1', phone: '202 555 0143' } },
+  'lists that are only pressed, in plain parts': {
+    markup: real(basics, pressed('xrace', 'Race', RACES), pressed('xsize', 'Which size? *', ['Small', 'Large']), filed('resume', 'Resume *')) + listed('resume'),
+    means: { resume: 'resume', xrace: 'demographics.race', xsize: 'question.size' }, asks: [/^Which size\?$/], then: ['Large'], holds: { xrace: 'White', xsize: 'Large' }, names: { xrace: 'Race', xsize: 'Which size?' } },
+  'the same whose options do not say what they are': {
+    markup: real(basics, pressed('xrace', 'Race', RACES, { mute: true }), filed('resume', 'Resume *')) + listed('resume'),
+    means: { resume: 'resume', xrace: 'demographics.race' }, holds: { xrace: 'White' } },
+  'the same with the list of the browser behind it': {
+    markup: real(basics, pressed('xrace', 'Race', RACES, { mute: true, behind: true }), filed('resume', 'Resume *')) + listed('resume'),
+    means: { resume: 'resume', xrace: 'demographics.race' }, holds: { xrace: 'White' }, page: "document.querySelectorAll('.says')[0].textContent", shows: 'White' },
+  // A button in one part and what it opens in another, names with more in them, and a box
+  // for a day.
+  'an upload whose button stands in another part': {
+    markup: real(`<ul class="ways"><li><a class="button" href="#"><i></i><span>Upload Resume</span><span class="required" title="Required">*</span></a></li><li><a class="button" href="https://network.example/apply">Apply Using Network</a></li></ul>
+      <div class="head"><div>${bare('id="main-attachment" name="cResume" required')}<div style="display:none">A resume is required</div></div></div>`, basics,
+    `<h2>Experience</h2><h3>Work History</h3><ul></ul><div><a class="blue" href=""><i>+</i> <span>Add Position</span></a></div><h3>Education</h3><ul></ul><div><a class="blue" href=""><i>+</i> <span>Add Education</span></a></div><h3>Experience Summary</h3><textarea id="xsum"></textarea>`)
+      + posts('main-attachment', "document.querySelector('.ways a')", { busy: '', shows: "box.textContent = name;" }),
+    means: { 'main-attachment': 'resume' }, names: { 'main-attachment': 'Upload Resume', xsum: 'Experience Summary' }, holds: { xsum: '' }, reports: [/Work History/, /Education/], gives: 'main-attachment' },
+  'a box that cuts a number written with its code': {
+    markup: real(NAMES, `<div class="field"><label for="phone">Phone *</label><div class="control"><button type="button" id="dial" aria-haspopup="listbox"><span>+1</span><span class="away">Select country. Currently United States</span></button><input id="phone" type="tel" required></div></div>`, filed('resume', 'CV *'))
+      + on('phone', "const all = el.value.replace(/\\D/g, '').slice(0, 10); el.value = all.startsWith('1') ? '1 (' + all.slice(1, 4) + ') ' + all.slice(4, 7) + '-' + all.slice(7) : '(' + all.slice(0, 3) + ') ' + all.slice(3, 6) + '-' + all.slice(6);") + listed('resume'),
+    means: { resume: 'resume' }, saved: { phone: DUMMY, country: 'United States' }, holds: { phone: '(202) 555-0143' } },
+  'an upload whose star stands over it, drawn by the style': {
+    markup: `<style>.must::after { content: "*"; color: red; }</style>` + real(basics, `<div class="col"><div class="name"><div class="must"> R\u00e9sum\u00e9 / CV </div><span> Accepted file formats are .pdf and .docx </span></div><div>${bare('id="resume"')}<label for="resume"><div>Attach R\u00e9sum\u00e9 / CV</div></label><p id="resume-said"></p></div></div>`) + listed('resume'),
+    means: { resume: 'resume' }, names: { resume: 'R\u00e9sum\u00e9 / CV' }, needs: ['resume'] },
+  'a label with the button in it': {
+    markup: real(basics, `<li><label><div>Resume/CV <span class="required">\u2731</span></div><div><a href="#" class="btn"><span>ATTACH RESUME/CV</span><input type="file" id="resume" class="away" tabindex="-1"></a><span id="resume-said"></span></div></label></li>`) + listed('resume'),
+    means: { resume: 'resume' }, names: { resume: 'Resume/CV' }, needs: ['resume'] },
+  'tabs over an upload that only fills in the form': {
+    markup: real('<p>Some of our roles are part-time.</p><nav role="tablist"><a role="tab" href="/about">Overview</a><a role="tab" href="/apply">Application</a></nav>', `<div class="pane"><div>${bare('id="auto"')}<h2>Autofill from resume</h2><p>Upload your resume here to fill in key fields.</p><button type="button">Upload file</button></div></div>`, basics, filed('resume', 'Resume *')) + listed('resume'),
+    means: { resume: 'resume', auto: undefined }, names: { auto: 'Autofill from resume', resume: 'Resume' } },
+  'a challenge with a box for its answer': {
+    markup: form(basics, filed('resume', 'Resume *'), `<div><div id="h-label">Human Check<i>*</i></div><div><div class="g-recaptcha" data-sitekey="none"><div style="width:304px;height:78px;border:1px solid"></div><textarea id="g-recaptcha-response" name="g-recaptcha-response" style="display:none"></textarea></div></div></div>`),
+    means: { resume: 'resume' }, mode: 'away', parks: /^A CAPTCHA needs you$/ },
+  'names with a word for the reader of a screen': {
+    markup: real(basics, `<fieldset><legend><span>Locations<sup aria-hidden="true">*</sup><span class="away">Required</span></span></legend>${['Macon', 'Houston'].map((one, i) => `<div><input type="checkbox" id="xl${i}" name="places" value="${i}"><label for="xl${i}">${one}</label></div>`).join('')}</fieldset>`, `<div><input type="checkbox" id="xterms"><label for="xterms"><span class="away">Required.</span>By sending this application, I agree that you store my details to process it.<sup aria-hidden="true">*</sup></label></div>`, filed('resume', 'Resume *')) + listed('resume'),
+    means: { resume: 'resume', xterms: 'standardConsent', xl0: 'question.locations', xl1: 'question.locations' }, asks: [/^Locations$/], then: ['Houston'], holds: { xl0: false, xl1: true }, names: { xterms: 'By sending this application, I agree that you store my details to process it.' } },
+  'a box for a day, and an answer in words': {
+    markup: real(basics, text('xstart', 'Earliest start date? *', 'class="form-control has-datepicker"'), filed('resume', 'Resume *')) + listed('resume'),
+    means: { resume: 'resume', xstart: 'startDate' }, saved: { startDate: 'Two weeks after an offer' }, asks: [/When can you start/], then: ['2027-01-18'], holds: { xstart: '01/18/2027' } },
+  // Where the script cannot read what a list shows, whoever looks at the page says it.
+  'a list that says its choice under it': {
+    markup: real(basics, beneath('xzone', 'Which time zone? *', ['Pacific Time', 'Eastern Time']), filed('resume', 'Resume *')) + listed('resume'),
+    means: { resume: 'resume', xzone: 'question.zone' }, asks: [/^Which time zone\?$/], then: ['Eastern Time'], sees: { xzone: 'Eastern Time' }, holds: { xzone: 'Eastern Time' } },
+  'the same that says another': {
+    markup: real(basics, beneath('xzone', 'Which time zone? *', ['Pacific Time', 'Eastern Time'], 'Pacific Time'), filed('resume', 'Resume *')) + listed('resume'),
+    means: { resume: 'resume', xzone: 'question.zone' }, asks: [/^Which time zone\?$/], then: ['Eastern Time'], sees: { xzone: 'Pacific Time' }, parks: /Which time zone.*yourself/ },
+  'a place nobody needs that takes only an offer, and offers none': {
+    markup: real(basics, `<div class="field"><label for="location">Current location</label><input id="location"><input type="hidden" name="chosen"></div>`, filed('resume', 'Resume *'), text('xnote', 'What would you like to learn? *')) + on('location', "el.value = '';") + listed('resume'),
+    means: { resume: 'resume' }, saved: { location: 'Springfield, Illinois' }, asks: [/^What would you like/], then: ['A trade'], holds: { location: '', xnote: 'A trade' }, reports: [/Left blank, because the form does not keep your answer: Current location/] },
+  'the same that must be answered': {
+    markup: real(basics, `<div class="field"><label for="location">Current location *</label><input id="location"></div>`, filed('resume', 'Resume *')) + on('location', "el.value = '';") + listed('resume'),
+    means: { resume: 'resume' }, saved: { location: 'Springfield, Illinois' }, parks: /keeps changing what was entered: Current location.*by hand/ },
+  'a box nobody needs that writes something else': {
+    markup: real(basics, text('site', 'Website'), filed('resume', 'Resume *')) + on('site', "if (el.value) el.value = 'www.example.test/you';") + listed('resume'),
+    means: { resume: 'resume', site: 'linkedinLink' }, saved: { linkedinLink: 'https://linkedin.example/in/sam' }, holds: { site: '' }, reports: [/does not keep your answer: Website/] },
   'a note at the edge of the window': {
     markup: real(basics, filed('resume', 'Resume *'), surveyBrowser) + '<div id="notes" role="status" style="position:fixed;right:0;bottom:0"></div>' + posts('resume', find('notes'), { busy: '', shows: "el.value = ''; box.innerHTML = '<p>' + name + ' was added to your application</p>';" }),
     means: { resume: 'resume' }, holds: { race: 'White' }, reports: [/was added to your application/] },

@@ -65,9 +65,9 @@ Work in one visible tab that you opened.
    arrived. They may stand anywhere on the page, but look beside the upload first, and
    they must be new since the file was attached. Away from it they must speak of a file:
    "Uploaded", not "Saved" or "Done". That a résumé was parsed or filled in the form is
-   no sign. Never use one name or line for two files: when only one shows, the other is
-   `unclear`. Never say `taken` of what you do
-   not see. When only a card of the file is left, give the field the script asks for.
+   no sign. A new line that it failed, wherever it stands or in `passed`, which has what
+   showed for a moment, makes it `refused`. Never use one name or line for two files: when
+   only one shows, the other is `unclear`. Never say `taken` of what you do not see. When only a card of the file is left, give the field the script asks for.
    Keep every other part of a field as read. `section` is every heading, group
    name and bold title the field stands under, joined by ` · `, `pageTitle` the
    titles of the page and of its document, and `before` other text right before it.
@@ -273,7 +273,8 @@ Then, in order:
 
 Many sites take a file at once, so files go as late as the form allows, and each upload
 gets its file one time: `upload` is recorded before you do it and never given again, on a
-new page or in a new run either. Never attach one yourself. `actions` are the only changes
+new page or in a new run either. Never attach one yourself. An optional field that does
+not keep its answer ends up empty, and `report` says so. `actions` are the only changes
 allowed: `set` and `clear` a value, `check` and `uncheck` a box, `upload` a file,
 and for what the page draws:
 
@@ -282,10 +283,12 @@ and for what the page draws:
   shows then. When that is not the option, read the form again. With `offers` on the
   field, go on: the next step asks which is meant. Otherwise click the option
   yourself, for `drawn: "buttons"` `tapjobForm.element(key, value)`, for a list after
-  a click on `tapjobForm.element(key)`, and check what the control shows.
+  a click on `tapjobForm.element(key)`, and check what the control shows. A field with
+  `near` still reads empty, and `near` has what is new beside it: say in `shown` what the
+  list shows now, in those words, or `""` for nothing.
 - `open`: a list whose options are not known. Run `await tapjobForm.lists()`. If the
   next reading still says `closed`, click the list yourself and read the form while
-  it is open.
+  it is open. If that fails too, give all its `options` in the words it shows.
 
 A radio `value` or select `value` is the option's label. An upload `path` is the
 full path of the chosen résumé or a path inside the data project: use that exact

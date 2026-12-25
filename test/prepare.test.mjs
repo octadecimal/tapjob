@@ -319,14 +319,14 @@ test('the code beside a phone number is set before the number, which is typed on
   // Whatever stands there, it is not typed again under the wrong code.
   for (const value of ['030 1234567', '+49 30 1234567', '301-234-567']) for (const round of [1, 2, 3]) assert.deepEqual(ops({ value }, [], round), ['fill', ['choose +49 Germany']], `${value}, ${round}`);
   assert.equal(ops({ value: '030 1234567' }, [], 4)[0], 'parked');
-  assert.deepEqual(ops({ value: '301-234-56', code: 'Germany (+49)' }), ['fill', ['set +49 30 1234567']]);
+  assert.deepEqual(ops({ value: '301-234-56', code: 'Germany (+49)' }), ['fill', ['set 30 1234567']]);
   assert.deepEqual(ops({ value: '030 1234567', code: 'Germany (+49)' }), ['prepared', []]);
   // A list of names alone, set first.
   const list = (value) => field('from', 'phoneCountry', { label: 'Phone country', type: 'select', value, options: ['United States', 'Canada', 'Germany'], canClear: false });
   const plain = { code: undefined, dial: undefined };
   const home = answer(72, 'country', 'Germany');
   assert.deepEqual(ops({ ...plain, value: '' }, [home], 1, [list('United States')]), ['fill', ['set Germany']]);
-  assert.deepEqual(ops({ ...plain, value: '' }, [home], 2, [list('Germany')]), ['fill', ['set +49 30 1234567']]);
+  assert.deepEqual(ops({ ...plain, value: '' }, [home], 2, [list('Germany')]), ['fill', ['set 30 1234567']]);
   assert.deepEqual(ops({ ...plain, value: '030 1234567' }, [home], 3, [list('Germany')]), ['prepared', []]);
   // It stands after the number, and nothing says which to choose.
   assert.match(prepare(input([field('phone', 'phone', { value: '030 1234567' }), list('United States')].map((f) => (f.key === 'from' ? { ...f, options: ['United States', 'Canada'], required: false } : f)), { change: change([]) })).reasons.join(), /country code|Phone country/);
@@ -592,6 +592,31 @@ test('a parked form stops being filled once it keeps changing or sends itself', 
   assert.deepEqual([late.status, late.actions], ['parked', []]);
   const tripped = prepare(input(fields, { form: { guardTripped: 1 } }));
   assert.deepEqual([tripped.status, tripped.actions], ['parked', []]);
+});
+
+test('a field nobody has to answer that does not keep its answer is left empty and never stops a job', () => {
+  const change = (r) => r.Answers.push(answer(34, 'fullName', 'Sam Example'), answer(35, 'location', 'Springfield, Illinois'), answer(36, 'workAuthorization', 'Yes'));
+  const at = (more, round, over = {}) => prepare(input([field('name', 'fullName', { value: 'Sam Example' }), field('place', 'location', { label: 'Current location', required: false, value: '', ...more }), ...(over.others ?? [])], { change, round, ...over }));
+  const told = (got) => got.report.filter((one) => /does not keep your answer/.test(one));
+  assert.deepEqual([at({}, 3).status, at({}, 3).actions.map(({ op }) => op), told(at({}, 3))], ['fill', ['set'], []]);
+  const got = at({}, 4);
+  assert.deepEqual([got.status, told(got)], ['prepared', ['Left blank, because the form does not keep your answer: Current location']]);
+  assert.equal(got.manifest.fields.find(({ name }) => name === 'Current location').digest, sha256(''));
+  // One that shows something else is emptied, once.
+  const other = at({ value: 'Spring' }, 4);
+  assert.deepEqual([other.status, other.actions, told(other).length], ['fill', [{ op: 'clear', key: 'place' }], 1]);
+  assert.match(at({ value: 'Spring' }, 5).reasons.join(), /keeps changing what was entered: Current location/);
+  assert.match(at({ value: 'Spring', canClear: false }, 4).reasons.join(), /keeps changing/);
+  const tick = at({}, 4, { others: [box('auth', 'workAuthorization', { label: 'I am authorized to work here', required: false })] });
+  assert.deepEqual([tick.status, tick.manifest.fields.at(-1).digest, told(tick).length], ['prepared', sha256('false'), 2]);
+  // Never what must be answered, or who applies.
+  assert.match(at({ required: true }, 4).reasons.join(), /keeps changing what was entered: Current location/);
+  assert.match(at({}, 4, { others: [field('mail', 'email', { required: false })] }).reasons.join(), /keeps changing what was entered: mail\./);
+  // A file does not start it over, and it is tried again when the job is taken up later.
+  const cv = file('cv', 'resume', { beside: ['resume.pdf'], upload: { state: 'taken', says: 'resume.pdf' } });
+  const given = withGiven([], [{ op: 'upload', key: 'cv', path: 'resume.pdf', digest: resumeDigest }], { fields: [field('place', 'location', { required: false }), file('cv', 'resume')] }, '2026-12-01T00:00:00Z');
+  assert.deepEqual([2, 5].map((round) => at({}, round, { others: [cv], given }).status), ['prepared', 'prepared']);
+  assert.deepEqual(at({}, 1, { others: [cv], given }).actions.map(({ key }) => key), ['place']);
 });
 
 test('a checkbox follows the saved answer, and a required one is never left unticked', () => {
@@ -1643,4 +1668,50 @@ test('no form is prepared while the page calls a value wrong', () => {
   const wrong = run([field('mail', 'email', { label: 'Email', invalid: 'This address is not accepted' })]);
   assert.deepEqual([wrong.status, wrong.changes.blockers], ['parked', ['capability']]);
   assert.match(wrong.changes.nextAction, /does not accept what "Email" holds \(This address is not accepted\)\. Correct it yourself/);
+});
+
+test('a list a script cannot read is chosen from again once, and then the person looks', () => {
+  const zone = (over) => field('zone', 'question.zone', { label: 'Time zone', type: 'select', options: ['Pacific', 'Eastern'], canClear: true, ...over });
+  const change = (r) => r.Answers.push(answer(91, 'question.zone', 'Eastern', { choices: ['Pacific', 'Eastern'] }));
+  const got = (over) => prepare(input([zone(over)], { change, round: 2 }));
+  const near = ['Eastern'];
+  assert.match(got({ near, chose: 1 }).reasons[0], /say in `shown` what these lists show now.*"Time zone"/);
+  assert.equal(got({ near, chose: 1, shown: 'Eastern' }).status, 'prepared');
+  // Something else, or nothing that can be made out.
+  for (const over of [{ near: ['Pacific'], shown: 'Pacific' }, { near: ['Not taken'], shown: '' }]) {
+    assert.deepEqual(got({ ...over, chose: 1 }).actions, [{ op: 'choose', key: 'zone', value: 'Eastern' }].map((one) => ({ ...one, op: 'set' })));
+    const last = got({ ...over, chose: 2 });
+    assert.deepEqual([last.status, last.actions], ['parked', []]);
+    assert.match(last.changes.nextAction, /does not show your choice for "Time zone"\. Look at it on the page and choose it yourself/);
+  }
+});
+
+test('a list opened by hand is chosen from by the options that were seen', () => {
+  const change = (r) => r.Answers.push(answer(91, 'question.zone', 'Eastern', { choices: ['Pacific', 'Eastern'] }));
+  const list = (over) => prepare(input([field('zone', 'question.zone', { label: 'Time zone', type: 'select', drawn: 'list', closed: true, canClear: true, ...over })], { change, round: 2 })).actions;
+  assert.deepEqual(list(), [{ op: 'open', key: 'zone' }]);
+  assert.deepEqual(list({ options: ['Pacific', 'Eastern'] }), [{ op: 'choose', key: 'zone', value: 'Eastern' }]);
+});
+
+test('beside its own code a phone number goes without it, and one cut short is never taken', () => {
+  const change = (number, country = 'United States') => (r) => r.Answers.push(answer(91, 'phone', number, { scope: { jurisdiction: 'any' } }), answer(92, 'country', country, { scope: { jurisdiction: 'any' } }));
+  const typed = (number, over, country) => prepare(input([field('tel', 'phone', { label: 'Phone', code: '+1 United States', dial: true, ...over })], { change: change(number, country) })).actions;
+  const set = (value) => [{ op: 'set', key: 'tel', value }];
+  assert.deepEqual(typed('+1 202 555 0143'), set('202 555 0143'));
+  assert.deepEqual(typed('+1 (202) 555-0143'), set('(202) 555-0143'));
+  assert.deepEqual(typed('202-555-0143'), set('202-555-0143'));
+  assert.deepEqual(typed('+44 20 7946 0018', { code: '+44 United Kingdom' }, 'United Kingdom'), set('20 7946 0018'));
+  // As it stands, in either way, or without its last digit.
+  for (const value of ['(202) 555-0143', '1 (202) 555-0143', '+12025550143']) assert.deepEqual(typed('+1 202 555 0143', { value }), [], value);
+  assert.deepEqual(typed('+1 202 555 0143', { value: '1 (202) 555-014' }), set('202 555 0143'));
+  assert.deepEqual(typed('+1 202 555 0143', { code: undefined, dial: undefined }), set('+1 202 555 0143'));
+});
+
+test('a box with a calendar gets a whole date and never words', () => {
+  const start = (value, over = {}) => prepare(input([field('start', 'startDate', { label: 'Earliest start date?', calendar: true, ...over })], { change: (r) => Object.assign(r.Answers.find((a) => a.answerId === ids.answerStart), { value, source: 'person', answeredAt: NOW }) }));
+  const words = start('Two weeks after an offer');
+  assert.deepEqual([words.actions, words.save.answers.map((a) => a.question)], [[], ['When can you start? (give the full date with the year, such as 2027-01-04)']]);
+  assert.deepEqual(start('Two weeks after an offer', { required: false }).actions, []);
+  assert.deepEqual(start('January 18, 2099').actions, [{ op: 'set', key: 'start', value: '01/18/2099' }]);
+  assert.deepEqual(start('January 4, 2099', { value: '01/04/2099' }).actions, []);
 });

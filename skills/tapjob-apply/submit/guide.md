@@ -80,7 +80,8 @@ result ([waiting](../SKILL.md#waiting-for-the-person)).
 everything else from `inspect.js`, `captcha` included, joined over the sections, and
 `allSectionsChecked: true` only when every section was read again. Anything in
 `unreadable` refuses the form. Give each field the same `meaning` and `secret` marks as
-before, and say `about`, and `upload` for each file, from what the page shows now. A
+before, and say `about`, `upload` for each file and `shown` for a list with `near`, from
+what the page shows now. A
 field that is not about whom it was refuses the form: `abort`, then [try again](#trying-again) and prepare
 the new row. Read every section, then return to the one with Submit. It must match
 the manifest:
