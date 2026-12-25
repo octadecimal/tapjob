@@ -180,6 +180,10 @@ test('park says which blockers it knows, and the skill lists them all', () => in
 
 test('every skill links to the one rule on showing a screen', () => {
   assert.match(read('shared/output.md'), /^## Showing a `screen`$/m);
+  // The check for receipts prints one of its own, wherever a run asks for it.
+  for (const part of ['## Finish the rest', '## Ending a run']) {
+    assert.match(skill.split(part)[1].split('\n## ')[0].replace(/\s+/g, ' '), /`tapjob-track`[^.]*`screen`/, part);
+  }
   for (const name of ['setup', 'find', 'apply', 'track', 'status']) assert.ok(read(`tapjob-${name}/SKILL.md`).includes('](../shared/output.md'), name);
 });
 

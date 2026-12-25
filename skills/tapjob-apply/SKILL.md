@@ -101,9 +101,9 @@ Do not wait for them. Save every gap you can reach, then close that tab.
 `report` first, which needs no run. Ask its questions in one message, each once,
 with its choices, the employers and how many jobs it unlocks. If anything else
 needs them, ask there too whether they are at the computer now. When they reply,
-start a run, settle with `tapjob-track`, and `answer` with the
-`answerId` and their own words, then save. One answer serves every linked job;
-their other blockers remain.
+start a run and settle with `tapjob-track`, whose `screen` belongs in your next
+message to them. Then `answer` with the `answerId` and their own words, and save.
+One answer serves every linked job; their other blockers remain.
 
 Then call `next` with `"mode": "here"` and handle one site at a time. It also
 takes:
@@ -179,7 +179,7 @@ to finish it.
 
 ## Ending a run
 
-1. Check mail again with `tapjob-track`.
+1. Check mail again with `tapjob-track` and show its `screen` too.
 2. `report` with `mode` and show `screen` exactly. It counts each job once,
    groups what needs them and estimates their time.
 3. `stop`, save, read again, then `stopped`.

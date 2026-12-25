@@ -97,9 +97,11 @@ Name each planned source (letters, digits, spaces, `.`, `_`, `-`) and keep the
 names for the whole search. Always name the first two `alerts` and `thread`. In
 order:
 
-1. Job alert mail. Search and read only alert messages, to the end of every
-   result page. Pass each message's exact sender; only LinkedIn and Indeed
-   addresses count.
+1. Job alert mail. Search it by sender, such as
+   `from:(linkedin.com OR indeed.com)`, to the end of every result page. Never
+   list the mailbox or search it for a word like "job": that shows private mail.
+   Read only alert messages. Pass each one's exact sender; only LinkedIn and
+   Indeed addresses count.
 2. The current monthly hiring thread, where it fits the person's field. Find it
    now and check its author and date. Never reuse a remembered link.
 3. Official career pages and application systems.

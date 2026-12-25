@@ -631,6 +631,8 @@ function plan(ctx, input, env) {
       const end = lastOf(recorded.filter((r) => r.pass !== pass.pass), source);
       if (end?.exhausted && end.complete) refuse(`${which}: this source was read to its end in pass ${end.pass}. Leave it out of later passes.`);
       if (!words(value.query)) refuse(`${which} does not say what was searched. Give \`query\`, word for word.`);
+      // Anything wider goes through private mail that has nothing to do with jobs.
+      if (source === 'alerts' && !/linkedin|indeed/i.test(value.query)) refuse(`${which}: search alert mail by who sends it, LinkedIn and Indeed, such as \`from:(linkedin.com OR indeed.com)\`, and give that as \`query\`.`);
       // One search is one pass. Handed in twice, it would end the search early.
       // A query cut short to fit cannot be compared.
       const same = value.query.length < 500 && recorded.find((r) => r.source === source && r.pass !== pass.pass && r.complete && !(r.exhausted && pass.exhausted)
