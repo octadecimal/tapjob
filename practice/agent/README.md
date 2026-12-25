@@ -33,7 +33,8 @@ node --import ./practice/apply/guard.mjs practice/agent/rehearse.mjs
 | `--preflight-only` | | Prove the isolation and stop |
 | `--log <file>` | | Keep every event. Holds the whole transcript, so keep it out of Git |
 
-Record results in [the validation report](../../docs/validation/agent-rehearsal.md).
+Record results in [the validation report](../../docs/validation/agent-rehearsal.md), or
+[the one with the real Google Sheet](../../docs/validation/agent-rehearsal-live.md).
 Never put a transcript there.
 
 ## Release rehearsal

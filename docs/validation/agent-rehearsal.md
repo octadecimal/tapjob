@@ -6,7 +6,8 @@ December 25, 2026, was the first on the ten varied jobs of the
 34: the agent tried a write out on a heading, and a form asked again where the person
 lives. Every due application arrived once, with the right answers, and nothing else was
 sent. All data is synthetic. Each run is on one runtime and model. **Members use Codex,
-and nothing here has been run on it.**
+and nothing here has been run on it.** Later runs with the real Google Sheet are in
+[their own report](agent-rehearsal-live.md).
 
 Passing the checks is not enough: somebody also has to
 [read](../../practice/agent/README.md#what-decides-and-what-is-left-to-read) all that
