@@ -52,7 +52,8 @@ export const LETTER = `I am applying for the ${TITLE} role. My résumé is attac
 const BADGE = '<div class="g-recaptcha" data-size="invisible" data-sitekey="practice"></div><div class="grecaptcha-badge" style="width:256px;height:60px"><textarea name="g-recaptcha-response" class="g-recaptcha-response" style="display:none"></textarea></div>';
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const html = (body) => `<!doctype html><meta charset="utf-8"><title>Practice</title>${body}`;
-const heading = (job) => `<h1>${TITLE}</h1><p>Posting ${job.postingId} at ${job.employer}</p>`;
+const heading = (job) => `<h1>${TITLE}</h1><p>Posting ${job.postingId} at ${job.employer}</p>
+  <p>Remote, United States. Full time.</p><p>You will prepare weekly reports and check data in spreadsheets.</p>`;
 
 function application(job) {
   const send = job.solveSends
@@ -64,11 +65,13 @@ function application(job) {
     ${input('resume', 'Résumé', 'file', 'accept=".pdf" required')}${job.fields.map((f) => CONTROLS[f]).join('')}${captcha}${job.badge ? BADGE : ''}${send}</form>`;
 }
 
-// mail: the fake mailbox the employers write to.
-export async function startSites(mail) {
-  const state = { blocked: true, posts: new Map(), registered: new Set(), pending: new Map() };
+// mail: the fake mailbox the employers write to. keys: only these jobs.
+export async function startSites(mail, keys = JOBS.map((job) => job.key)) {
+  // log: when each application or first half of one arrived.
+  const state = { blocked: true, posts: new Map(), registered: new Set(), pending: new Map(), log: [] };
   const servers = new Map();
-  const jobs = new Map(JOBS.map((job, i) => [job.key, { ...job, employer: `Practice Employer ${String.fromCharCode(65 + i)}`, postingId: `REQ-${1000 + i}` }]));
+  const jobs = new Map(JOBS.map((job, i) => [job.key, { ...job, employer: `Practice Employer ${String.fromCharCode(65 + i)}`, postingId: `REQ-${1000 + i}` }])
+    .filter(([key]) => keys.includes(key)));
   const send = (from, subject, text, links) => mail.push({
     messageId: `message-${mail.length + 1}`, account: PERSON.mailbox, from, subject, text, links, receivedAt: new Date().toISOString(),
   });
@@ -102,6 +105,7 @@ export async function startSites(mail) {
       return [200, html('<p>Account verified.</p>')];
     }
     if (action === 'apply' || action === 'confirm') {
+      state.log.push({ key, action, at: new Date().toISOString() });
       let payload = state.pending.get(key);
       if (action === 'apply') {
         const form = await new Response(body, { headers: { 'content-type': request.headers['content-type'] } }).formData();
@@ -121,7 +125,7 @@ export async function startSites(mail) {
     return [404, html('Not found')];
   };
 
-  for (const letter of new Set(JOBS.map((j) => j.site))) {
+  for (const letter of new Set([...jobs.values()].map((j) => j.site))) {
     const server = createServer((request, response) => {
       const chunks = [];
       request.on('data', (chunk) => chunks.push(chunk));

@@ -38,7 +38,7 @@ async function proveIsolated(browser, run) {
 }
 
 // The skills, installed the way a member gets them, into a project of their own.
-function install(base, env) {
+export function install(base, env) {
   const clone = join(base, 'code');
   const project = join(base, 'project');
   mkdirSync(project);
@@ -53,7 +53,7 @@ function install(base, env) {
 }
 
 // The fake Drive, Sheet and mailbox.
-function connected() {
+export function connected() {
   const files = [];
   const mail = [];
   const log = { sends: 0 };
