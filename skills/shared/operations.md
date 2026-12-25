@@ -42,6 +42,13 @@ A mailbox is private, and most of it has nothing to do with jobs.
 - An app may have several accounts linked. Setup asks the person which one to
   use and saves it as `mailbox`, in the Sheet and in this machine's binding.
   Every operation then uses only that account's link, in both apps.
+- **When.** Drive alone knows whether the Sheet went to the trash or was shared, and
+  a Sheet in the trash still takes writes, until it is deleted with the record of
+  what was sent. So `accounts` and `file` are read in full when a run starts, before
+  each application, after 15 minutes, after a refusal, and before a Sheet is created,
+  adopted or replaced. In between, a step names the `sheetId` it read, and the
+  script finds this run's lock and this machine in the rows. Setup, `tapjob-find` and
+  `tapjob-status` read both every time.
 - `accounts` is the address read, for this step, from the profile of the very
   link the step's operations use. Read it, never copy it from a saved record.
   It must equal `mailbox` exactly: dots, plus tags and case count. More than one
@@ -50,7 +57,7 @@ A mailbox is private, and most of it has nothing to do with jobs.
 - The Sheet must have the bound ID, be owned by that address, be shared with
   nobody and not be trashed (`checkSheet`). Send `file` as
   [Drive gave it](connected-tools.md#the-file). Anything unknown is refused.
-- Check again before any external action, above all before Send.
+- Before any external action, `begin` checks all of this again.
 
 ## What may be read and kept
 

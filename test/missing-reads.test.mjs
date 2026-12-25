@@ -44,7 +44,7 @@ const SKILLS = {
   status: (reads) => run('tapjob-status/scripts/status.mjs', [], reads),
   track: (reads) => run('tapjob-track/scripts/track.mjs', [], { ...reads, ...steps, step: 'searches' }),
   batch: (reads) => run('tapjob-apply/scripts/apply.mjs', [], { ...reads, ...steps, step: 'next' }),
-  submit: (reads) => run('tapjob-apply/submit/scripts/submit.mjs', [], { ...reads, ...steps, step: 'heartbeat' }),
+  submit: (reads) => run('tapjob-apply/submit/scripts/submit.mjs', [], { ...reads, ...steps, step: 'stop' }),
   prepare: (reads) => {
     const { status, reasons, missing } = run('tapjob-apply/prepare/cli.mjs', [], { ...reads, project: root, runId: ids.run, applicationId: ids.app.F, posting: { url: 'x', title: 'x' }, round: 1 });
     return { ok: status !== 'refused', reason: reasons[0], missing };
@@ -133,7 +133,7 @@ const every = (value, name, found = []) => {
 
 test('each example of `file` is what Drive reports, and passes the check', () => {
   const files = examples.flatMap(({ guide, value }) => [...every(value, 'file'), ...(value.permissions ? [value] : [])].map((one) => [guide, one]));
-  assert.deepEqual([...new Set(files.map(([guide]) => guide))].sort(), ['shared/connected-tools.md', 'shared/steps.md', 'tapjob-apply/prepare/prepare.md', 'tapjob-find/SKILL.md', 'tapjob-status/SKILL.md']);
+  assert.deepEqual([...new Set(files.map(([guide]) => guide))].sort(), ['shared/connected-tools.md', 'tapjob-find/SKILL.md', 'tapjob-status/SKILL.md']);
   for (const [guide, one] of files) {
     assert.deepEqual([fileLacks(one), trashStatus(one)], [[], false], guide);
     for (const name of ['owner', 'sharedWith', 'trashed']) assert.equal(name in one, false, `${guide}: Drive reports no ${name}`);
@@ -154,19 +154,19 @@ test('each example of a tab is a whole read', () => {
 test('each example of an input holds what its script asks for', () => {
   const shown = (guide, key) => examples.find((one) => one.guide === guide && key in one.value).value;
   const own = (guide, key) => {
-    const { binding: _, accounts, file: seen, tabs: read, ...rest } = shown(guide, key);
+    const { binding: _, accounts, sheetId, file: seen, tabs: read, ...rest } = shown(guide, key);
     return rest;
   };
   const find = shown('tapjob-find/SKILL.md', 'accounts');
   assert.deepEqual(Object.keys(find), ['binding', 'accounts', 'file', 'tabs']);
   assert.deepEqual(Object.keys(find.tabs), ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies']);
-  for (const guide of ['shared/steps.md', 'tapjob-status/SKILL.md', 'tapjob-find/SKILL.md']) for (const tab of Object.keys(shown(guide, 'accounts').tabs)) assert.ok(Object.hasOwn(TABS, tab), guide);
+  for (const [guide, key] of [['shared/steps.md', 'sheetId'], ['tapjob-status/SKILL.md', 'accounts'], ['tapjob-find/SKILL.md', 'accounts']]) for (const tab of Object.keys(shown(guide, key).tabs)) assert.ok(Object.hasOwn(TABS, tab), guide);
   // Each is refused for something other than an input it lacks: its values are no real ones.
   const refused = (result, name) => assert.deepEqual([result.missing, /not JSON|Unknown step/.test(result.reason)], [undefined, false], `${name}: ${result.reason}`);
   refused(run('tapjob-find/scripts/find.mjs', ['plan'], { ...reads, ...own('tapjob-find/SKILL.md', 'candidates') }), 'plan');
   refused(run('tapjob-find/scripts/find.mjs', ['plan'], { ...reads, ...own('tapjob-find/SKILL.md', 'candidates'), history: shown('tapjob-find/SKILL.md', 'history').history }), 'plan with history');
-  const started = run('tapjob-track/scripts/track.mjs', [], { ...reads, ...own('shared/steps.md', 'step'), root });
-  refused(started, 'start');
+  const beaten = run('tapjob-track/scripts/track.mjs', [], { ...reads, ...own('shared/steps.md', 'step'), root });
+  refused(beaten, 'heartbeat');
   refused({ ...run('tapjob-apply/prepare/cli.mjs', [], { ...reads, ...own('tapjob-apply/prepare/prepare.md', 'posting'), project: root }), reason: 'x' }, 'prepare');
   assert.equal(run('tapjob-status/scripts/status.mjs', [], { ...reads, ...own('tapjob-status/SKILL.md', 'view') }).missing, undefined);
 });

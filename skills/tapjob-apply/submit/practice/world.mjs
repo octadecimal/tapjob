@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPracticeServices, readSnapshot } from '../../../shared/practice/services.mjs';
 import { records, ids, resumeDigest } from '../../../shared/fixtures/records.mjs';
+import { TABS } from '../../../shared/lib/schema.mjs';
 import { loadStore } from '../../../shared/lib/store.mjs';
+import { parseTable } from '../../../shared/lib/table.mjs';
 import * as run from '../../../shared/lib/run.mjs';
 import * as attempt from '../lib/attempt.mjs';
 import { planRetry } from '../lib/retry.mjs';
@@ -35,7 +37,7 @@ export function createWorld({ steps, change, start = '2026-12-23T22:30:00.000Z',
   // As setup saves it: the full path of the file the person chose.
   const resumeFile = join(base, 'resume.pdf');
   writeFileSync(resumeFile, 'synthetic resume bytes');
-  const binding = { bindingVersion: 1, profileId: ids.profile, sheetId: ids.sheet, deviceId, writerEpoch, active: true, resumeFile, installedRevision: 'practice' };
+  const binding = { bindingVersion: 1, profileId: ids.profile, sheetId: ids.sheet, deviceId, writerEpoch, active: true, mailbox: 'person@example.test', resumeFile, installedRevision: 'practice' };
   writeFileSync(join(root, '.tapjob', 'binding.json'), JSON.stringify(binding));
   const all = records();
   change?.(all);
@@ -59,12 +61,12 @@ export function createWorld({ steps, change, start = '2026-12-23T22:30:00.000Z',
       world.boundary += 1;
       if (world.boundary === world.stopAt) throw new Interrupted(name);
     },
-    // Reads the Sheet fresh and runs one step.
-    async step(name, extra = {}) {
+    // Reads the Sheet fresh and runs one step. `bare`: without asking Drive.
+    async step(name, { bare, ...extra } = {}) {
       world.tick(`${name}: read`);
       if (name === 'begin' && world.prepares) world.leaveManifest(extra.manifest);
       const { tabs } = await readSnapshot(services);
-      const input = { root, runId: world.runId, accounts: await services.mail.accounts(), file: await services.sheet.fileMetadata(), tabs, ...JSON.parse(JSON.stringify(extra), inFolder(resumeFile)) };
+      const input = { root, runId: world.runId, ...(!bare && { accounts: await services.mail.accounts(), file: await services.sheet.fileMetadata() }), tabs, ...JSON.parse(JSON.stringify(extra), inFolder(resumeFile)) };
       world.time += 1000;
       const result = known[name](input, { now: world.now(), lockRoot: world.lockRoot });
       world.tick(`${name}: answered`);
@@ -72,8 +74,9 @@ export function createWorld({ steps, change, start = '2026-12-23T22:30:00.000Z',
     },
     // Saves cell by cell, so a run can stop halfway through a save.
     async save({ updates = [], appends = [] }) {
-      for (const { tab, record } of appends) {
-        await services.sheet.appendRecords(tab, [record]);
+      for (const { tab, record, values } of appends) {
+        // A script prints the cells alone.
+        await services.sheet.appendRecords(tab, record ? [record] : parseTable(tab, [Object.keys(TABS[tab].columns), values]).records);
         world.tick(`added to ${tab}`);
       }
       for (const update of updates) {

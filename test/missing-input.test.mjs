@@ -2,7 +2,7 @@
 // job or records a result. The guides name the same inputs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ids } from '../skills/shared/fixtures/records.mjs';
 import { PARKED_BY_AGENT, TABS } from '../skills/shared/lib/schema.mjs';
@@ -45,8 +45,8 @@ test('begin without the transport or manifest is refused by name and never parks
   names(await world.step('begin', { manifest }), 'transport');
   names(await world.step('begin', { manifest, transport: {} }), ...PARTS);
   names(await world.step('begin', { manifest, transport: { name: 'x', singleAction: true } }), 'transport.automaticRetries');
-  names(await world.step('begin', { transport }), 'manifest');
-  names(await world.step('begin', {}), 'manifest', 'transport');
+  names(await world.step('begin', { transport }), 'applicationId');
+  names(await world.step('begin', {}), 'applicationId', 'transport');
   assert.equal(existsSync(join(world.root, 'proof', app, 'claim')), false);
 
   // A tool that says it may press twice is still no way to act.
@@ -58,10 +58,10 @@ test('every later step names what it lacks and leaves the attempt as it was', ()
   const common = { manifest, transport: world.transport };
   const decided = () => existsSync(join(world.root, 'proof', app, 'claim', 'decision.json'));
   await world.save(await world.step('begin', common));
-  names(await world.step('record', {}), 'manifest', 'transport');
+  names(await world.step('record', {}), 'applicationId', 'transport');
   await world.save(await world.step('record', common));
 
-  names(await world.step('dispatch', { page: pageOf(manifest) }), 'manifest', 'transport', 'action');
+  names(await world.step('dispatch', { page: pageOf(manifest) }), 'applicationId', 'transport', 'action');
   names(await world.step('dispatch', { ...common, action: 'submit' }), 'page');
   const { captcha, ...page } = pageOf(manifest);
   assert.equal(captcha, false);
@@ -90,12 +90,12 @@ test('finish and abort write nothing until every input is there', () => inWorld(
   await world.save(await world.step('begin', common));
   await world.save(await world.step('record', common));
   let before = files();
-  names(raw('abort', { reason: 'x' }), 'accounts', 'file', 'tabs');
+  names(raw('abort', { reason: 'x' }), 'sheetId', 'tabs');
   assert.deepEqual(files(), before);
   assert.equal((await world.step('dispatch', { ...common, action: 'submit', page: pageOf(manifest) })).ok, true);
 
   before = files();
-  names(raw('finish', { outcome: acknowledged(world) }), 'accounts', 'file', 'tabs');
+  names(raw('finish', { outcome: acknowledged(world) }), 'sheetId', 'tabs');
   for (const [outcome, ...missing] of [
     [{ kind: 'nativeSuccess' }, 'outcome.acknowledgement'], [{ kind: 'nativeSuccess', acknowledgement: ' ' }, 'outcome.acknowledgement'],
     [{ kind: 'validationRejection', message: 'Enter a phone number', fields: [] }, 'outcome.fields'],
@@ -140,14 +140,17 @@ test('an application ID that is none is refused by name', () => inWorld(async (w
   }
 }));
 
-test('a retry without its manifest names it', () => inWorld(async (world) => {
+test('a retry takes the manifest from where it was left, and refuses without one', () => inWorld(async (world) => {
   const common = { manifest, transport: world.transport };
   await world.save(await world.step('begin', common));
   await world.save(await world.step('abort', { applicationId: app, reason: 'changed' }));
   assert.equal((await world.step('close', { applicationId: app })).ok, true);
-  names(await world.step('planRetry', { applicationId: app }), 'manifest');
-  const { reason, mailFirst } = await world.step('planRetry', { applicationId: app, manifest });
-  assert.deepEqual([/Mail has not been checked/.test(reason), mailFirst], [true, [app]]);
+  const { reason, mailFirst } = await world.step('planRetry', { applicationId: app });
+  assert.deepEqual([/Mail has not been checked/.test(reason), mailFirst], [true, [app]], 'nothing about the manifest');
+  rmSync(join(world.root, 'proof', app, 'manifest.json'));
+  const gone = await world.step('planRetry', { applicationId: app });
+  assert.deepEqual([gone.ok, gone.missing], [false, undefined]);
+  assert.match(gone.reason, /not on this computer any more/);
 }));
 
 test('every step names a missing run or read', () => inWorld(async (world) => {
@@ -224,7 +227,7 @@ test('the skills say which alerts are read, that there may be none, and where th
 
 test('the submit guide names each step’s own inputs in its table', () => {
   const row = (name) => guide.split(/\r?\n/).find((line) => line.startsWith(`| \`${name}\` |`));
-  for (const name of ['begin', 'record', 'dispatch']) for (const input of ['manifest', 'transport', 'posting']) assert.ok(row(name).includes(`\`${input}\``), `${name}: ${input}`);
+  for (const name of ['begin', 'record', 'dispatch']) for (const input of ['applicationId', 'transport', 'posting']) assert.ok(row(name).includes(`\`${input}\``), `${name}: ${input}`);
   for (const input of ['action', 'page', 'message']) assert.ok(row('dispatch').includes(`\`${input}\``), input);
 });
 

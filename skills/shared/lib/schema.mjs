@@ -65,3 +65,5 @@ export const TABS = {
 };
 
 export const TAB_NAMES = Object.keys(TABS);
+// What applying and tracking read. Nothing uses the other two yet.
+export const WORK_TABS = TAB_NAMES.filter((tab) => !['Outreach', 'Certifications'].includes(tab));

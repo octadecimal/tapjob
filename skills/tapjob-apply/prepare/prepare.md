@@ -191,16 +191,8 @@ records [by program](../../shared/steps.md#passing-the-rows).
 ```json
 {
   "project": "the data project folder",
-  "tabs": { "…": "Profile, Answers, Jobs, Applications, Replies, Outreach and Certifications, as read" },
-  "accounts": ["from account metadata"],
-  "file": {
-    "id": "…", "title": "…", "shared": false,
-    "permissions": [{ "type": "user", "role": "owner", "emailAddress": "…" }],
-    "searches": {
-      "active": { "query": "name = '…' and trashed = false", "pages": [{ "pageToken": null, "files": [{ "id": "…", "title": "…" }], "nextPageToken": null }] },
-      "trashed": { "query": "name = '…' and trashed = true", "pages": [{ "pageToken": null, "files": [], "nextPageToken": null }] }
-    }
-  },
+  "tabs": { "…": "Profile, Answers, Jobs, Applications and Replies, as read" },
+  "sheetId": "the ID you read them from",
   "applicationId": "…", "runId": "this run's ID", "jurisdiction": "US",
   "channel": "web", "mode": "away",
   "posting": { "url": "…", "title": "…", "applyUrl": "…", "mentionsResume": true },
@@ -218,9 +210,9 @@ records [by program](../../shared/steps.md#passing-the-rows).
 ```
 
 Read `tabs` in one call, each as pages with the grid row counts from before and
-after it ([reading](../../shared/records.md#reading)). `file` is
-[what Drive said](../../shared/connected-tools.md#the-file), with both searches made
-for this step.
+after it ([reading](../../shared/records.md#reading)). When the answer names
+`accounts` and `file` in `missing`, give those
+[instead of `sheetId`](../../shared/steps.md#running-a-step).
 
 Send `captcha` as `inspect.js` read it. When it is `true`, `mode` must say whether the
 person is `here`, ready to solve it now, or `away`. [Submission](../submit/guide.md)
@@ -238,9 +230,10 @@ Count `round` up from 1 each time you read the form again for this job, but not 
 
 Then, in order:
 
-1. Append the `append` rows to Answers (`rows` holds them as cells), read them
-   back and [reconcile](../../shared/records.md#writing).
-2. Write the `update` cells in Applications and read the row back by ID.
+1. Append `rows` to Answers.
+2. Write the `update` cells in Applications, in the same call where the tool can. The
+   next step's reading shows whether both landed. After a lost or unclear save, read
+   first and [reconcile](../../shared/records.md#writing).
 3. Act on `status`:
 
 | `status` | Do |

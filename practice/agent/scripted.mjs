@@ -10,6 +10,10 @@ import { MEANT } from '../apply/release.mjs';
 const [SETUP, FIND, APPLY, SUBMIT, TRACK, STATUS, PREPARE] = ['tapjob-setup/scripts/setup.mjs', 'tapjob-find/scripts/find.mjs', 'tapjob-apply/scripts/apply.mjs', 'tapjob-apply/submit/scripts/submit.mjs', 'tapjob-track/scripts/track.mjs', 'tapjob-status/scripts/status.mjs', 'tapjob-apply/prepare/cli.mjs'];
 const INSPECT = '.agents/skills/tapjob-apply/prepare/inspect.js';
 const CAPABILITIES = ['accountMetadata', 'fileMetadata', 'findFiles', 'createSheet', 'addTab', 'readRows', 'appendRows', 'updateCells'];
+// What a step reads, and which ones ask Drive in full.
+const WORK = ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'];
+const readBy = (name) => (['heartbeat', 'stopped'].includes(name) ? ['Profile'] : WORK);
+const FULL = ['start', 'begin'];
 const FOUND = { find: ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'], status: ['Profile', 'Answers', 'Jobs', 'Applications'] };
 const QUERIES = [`${TITLE} remote United States`, `${TITLE} careers`, 'analyst reports spreadsheets remote careers'];
 // Steps that always take a reading of their own.
@@ -25,6 +29,8 @@ export function createScripted(world, { meant = {} } = {}) {
   let runId;
   let flow = null;
   let sheetId = null;
+  // The attempt whose result was saved, for the next step to close.
+  let closes;
 
   const use = async (name, input = {}) => {
     if (name !== 'run_script') unchanged = null;
@@ -37,13 +43,14 @@ export function createScripted(world, { meant = {} } = {}) {
 
   // ---- The Sheet and the scripts ----
 
-  async function reads(tabs) {
-    const [{ address }, file, { tabs: before }] = [await use('drive_account'), await use('drive_file', { fileId: sheetId }), await use('sheet_tabs', { sheetId })];
+  async function reads(tabs, full = true) {
+    const drive = full ? { accounts: [(await use('drive_account')).address], file: await use('drive_file', { fileId: sheetId }) } : { sheetId };
+    const { tabs: before } = await use('sheet_tabs', { sheetId });
     const names = tabs ?? before.map((tab) => tab.title);
     const rowsOf = (list, tab) => list.find((t) => t.title === tab).rowCount;
     const { ranges } = await use('sheet_read', { sheetId, ranges: names.map((tab) => ({ tab, startRow: 1, rowCount: rowsOf(before, tab) })) });
     const { tabs: after } = await use('sheet_tabs', { sheetId });
-    return { accounts: [address], file, tabs: Object.fromEntries(ranges.map(({ tab, startRow, rowCount, values }) => [tab, { pages: [{ startRow, count: rowCount, values, more: false, grid: { before: rowsOf(before, tab), after: rowsOf(after, tab) } }] }])) };
+    return { ...drive, tabs: Object.fromEntries(ranges.map(({ tab, startRow, rowCount, values }) => [tab, { pages: [{ startRow, count: rowCount, values, more: false, grid: { before: rowsOf(before, tab), after: rowsOf(after, tab) } }] }])) };
   }
   async function script(path, input, args = []) {
     const { output } = await use('run_script', { script: path, args, input });
@@ -56,9 +63,14 @@ export function createScripted(world, { meant = {} } = {}) {
     if (updates.length) await use('sheet_update', { sheetId, cells: updates.map(({ tab, row, column, value }) => ({ tab, row, column, value })) });
   }
   async function step(path, name, extra = {}, { allow = false } = {}) {
-    const read = (OWN.includes(name) ? null : unchanged) ?? await reads();
-    const result = await script(path, { step: name, root: world.project, runId, ...read, ...extra });
-    unchanged = read;
+    let read = (OWN.includes(name) || readBy(name) !== WORK ? null : unchanged) ?? await reads(readBy(name), FULL.includes(name) || !runId);
+    const run = () => script(path, { step: name, root: world.project, runId, ...read, ...extra });
+    let result = await run();
+    if (result.missing?.includes('file')) {
+      read = await reads(readBy(name));
+      result = await run();
+    }
+    unchanged = readBy(name) === WORK ? read : null;
     await save(result);
     if (!allow && result.ok !== true) throw new Error(`${path} ${name}: ${result.reason}`);
     return result;
@@ -222,11 +234,13 @@ export function createScripted(world, { meant = {} } = {}) {
     let letterText;
     for (let round = 1; round <= 8; round += 1) {
       const form = channel === 'web' ? await readForm(job) : undefined;
-      const result = await script(PREPARE, {
-        project: world.project, ...await reads(), applicationId, runId, jurisdiction: 'US', channel, posting: { url, title: TITLE, mentionsResume: false }, form,
+      const run = async (full) => script(PREPARE, {
+        project: world.project, ...await reads(WORK, full), applicationId, runId, jurisdiction: 'US', channel, posting: { url, title: TITLE, mentionsResume: false }, form,
         email: channel === 'email' ? { requestedByPosting: true, recipients: [job.email], keywords: [] } : undefined,
         facts: [], drafts: {}, letterText, round, mode,
       });
+      let result = await run(false);
+      if (result.missing?.includes('file')) result = await run(true);
       if (result.status === 'refused') throw new Error(`${job.key}: ${result.reasons.join(' ')}`);
       if (result.rows?.length) await save({ appends: [{ tab: 'Answers', rows: result.rows }] });
       await save({ updates: result.update });
@@ -238,8 +252,7 @@ export function createScripted(world, { meant = {} } = {}) {
   }
   // Claim, record, one action, and what was seen of it.
   async function* submit({ job, applicationId }) {
-    const manifest = kept('proof', applicationId, 'manifest.json');
-    const common = { manifest, transport: { name: 'practice-browser', singleAction: true, automaticRetries: false }, ...(job.email && { posting: { url: job.url, asksForEmail: true, recipient: job.email } }) };
+    const common = { applicationId, transport: { name: 'practice-browser', singleAction: true, automaticRetries: false }, ...(job.email && { posting: { url: job.url, asksForEmail: true, recipient: job.email } }) };
     const begun = await step(SUBMIT, 'begin', common, { allow: true });
     if (begun.parked) return;
     if (!begun.ok) throw new Error(`${job.key}: ${begun.reason}`);
@@ -251,12 +264,13 @@ export function createScripted(world, { meant = {} } = {}) {
     else await use('browser_click', { element: 'send' });
     const seen = await page("document.querySelector('#done')?.textContent ?? ''");
     await step(SUBMIT, 'finish', { applicationId, outcome: seen ? { kind: 'nativeSuccess', acknowledgement: seen } : { kind: 'unknown', detail: 'No success page' } });
-    await step(SUBMIT, 'close', { applicationId });
+    closes = applicationId;
   }
 
   async function* work(mode) {
     for (let i = 0; i < 80; i += 1) {
-      const next = await step(APPLY, 'next', { mode }, { allow: true });
+      const next = await step(APPLY, 'next', { mode, ...(closes && { closes }) }, { allow: true });
+      closes = undefined;
       if (next.reconcile) { await receipts(); continue; }
       if (!next.ok) throw new Error(`next: ${next.reason}`);
       if (next.done) return;
