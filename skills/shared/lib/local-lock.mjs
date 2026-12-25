@@ -32,10 +32,15 @@ export function acquireLocalLock(sheetId, { deviceId, runId }, options = {}) {
 // cannot be read.
 export const localLockHolder = (sheetId, options = {}) => holderOf(place(sheetId, options.root).dir);
 
-export function releaseLocalLock(sheetId, { deviceId, runId }, options = {}) {
+const named = (value) => typeof value === 'string' && value !== '';
+
+// Only a named owner releases, and only a lock whose holder can be read and
+// matches. A folder with no readable owner is never cleared here.
+export function releaseLocalLock(sheetId, owner, options = {}) {
   const { dir } = place(sheetId, options.root);
   const holder = holderOf(dir);
-  if (holder?.deviceId !== deviceId || holder?.runId !== runId) return { ok: false, holder, dir };
+  const { deviceId, runId } = owner ?? {};
+  if (!named(deviceId) || !named(runId) || holder?.deviceId !== deviceId || holder?.runId !== runId) return { ok: false, holder, dir };
   rmSync(dir, { recursive: true });
   return { ok: true, dir };
 }
