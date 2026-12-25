@@ -150,7 +150,6 @@ test('the guard’s process refuses whatever goes wrong', async () => {
 // Every skill registers the hook for itself, so a session that used two of them runs it
 // twice for one read, at the same time. The live run of December 25, 2026 lost half of
 // its reads that way.
-const TWICE = 'the hook does not bear a second one at the same time yet';
 for (const [size, long] of [['short', Infinity], ['long', 0]]) {
   const reads = (skills, options) => withWorld(async (world, { make, project, home }) => {
     world.google.setPhase('open');
@@ -165,15 +164,16 @@ for (const [size, long] of [['short', Infinity], ['long', 0]]) {
     for (let i = 0; i < 8; i += 1) {
       const name = await client.read(id);
       const folder = join(project, '.tapjob', 'reads');
-      assert.deepEqual(readdirSync(folder), [`${name}.json`], 'the one read that was named, whole, and nothing else');
+      // Beside it are notes of what the agent was told, without rows.
+      assert.deepEqual(readdirSync(folder).filter((file) => file.endsWith('.json')), [`${name}.json`], 'the one read that was named, whole, and nothing else');
       assert.deepEqual(JSON.parse(JSON.parse(readFileSync(join(folder, `${name}.json`), 'utf8')).answer), JSON.parse(world.stand.call('get_spreadsheet', readRequest(id))));
       const saved = join(home, 'claude', 'projects', 'practice', 'scripted-session', 'tool-results');
       assert.deepEqual(existsSync(saved) ? readdirSync(saved) : [], [], 'a file of Claude’s that nobody needs any more');
     }
   });
   test(`a ${size} read is kept with one skill in the session`, () => reads(['tapjob-find']));
-  test(`a ${size} read is kept with two skills in the session`, { todo: TWICE }, () => reads(['tapjob-setup', 'tapjob-find']));
-  test(`a ${size} read is kept with all five skills in the session`, { todo: TWICE }, () => reads(SKILLS));
+  test(`a ${size} read is kept with two skills in the session`, () => reads(['tapjob-setup', 'tapjob-find']));
+  test(`a ${size} read is kept with all five skills in the session`, () => reads(SKILLS));
 }
 
 const TOOLS = [{ name: 'run_script' }];
@@ -249,14 +249,8 @@ test('the practice mailbox answers as the Gmail connector does', () => {
   assert.throws(() => gmail.get_thread({ threadId: 'none' }), /not found/);
 });
 
-test('ten varied jobs pass in one session of Claude Code, with the hook of every skill used', { todo: TWICE, skip: !findEdge() && 'needs Microsoft Edge' }, async () => {
-  const { result, stopped } = await rehearseScripted({ connector: 'claude' });
-  assert.deepEqual([stopped, result.checks.filter((c) => !c.ok)], [null, []]);
-});
-
 test('ten varied jobs pass in the shape of Claude Code, and a Sheet that differs does not', { skip: !findEdge() && 'needs Microsoft Edge' }, async () => {
-  // One hook at a time, until the test above passes.
-  const { set, snapshot, result, stopped } = await rehearseScripted({ connector: 'claude', hooks: 1 });
+  const { set, snapshot, result, stopped } = await rehearseScripted({ connector: 'claude' });
   assert.deepEqual([stopped, result.checks.filter((c) => !c.ok)], [null, []]);
   assert.equal(result.checks.length, 35);
   const failed = (log) => check({ ...snapshot, log: { ...snapshot.log, ...log } }, set).checks.filter((c) => !c.ok).map((c) => c.name);

@@ -23,7 +23,7 @@ const now = () => new Date().toISOString();
 
 // The result takes one turn, as walk() asks for it. `meant` says how it reads a
 // field, by its key, where that is to differ.
-export function createScripted(world, { meant = {}, hooks } = {}) {
+export function createScripted(world, { meant = {} } = {}) {
   const shown = [];
   // The last step's reading, while nothing was saved or done since.
   let unchanged = null;
@@ -34,7 +34,7 @@ export function createScripted(world, { meant = {}, hooks } = {}) {
   let closes;
   // In Claude Code the rows never pass through the worker, no account is shown, and
   // the project goes with every script.
-  const claude = world.google ? createClaudeClient(world, { hooks }) : null;
+  const claude = world.google ? createClaudeClient(world) : null;
 
   const use = async (name, input = {}) => {
     if (name !== 'run_script') unchanged = null;

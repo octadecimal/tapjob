@@ -23,8 +23,8 @@ export function hookOf(project, skill) {
 }
 
 // long: from how many characters an answer goes to a file, as a long one does in Claude
-// Code. hooks: how many run at once at most.
-export function createClaudeClient(world, { session = 'scripted-session', long = 100000, hooks = Infinity } = {}) {
+// Code.
+export function createClaudeClient(world, { session = 'scripted-session', long = 100000 } = {}) {
   world.setSession(session);
   let calls = 0;
   const loaded = new Map();
@@ -68,8 +68,9 @@ export function createClaudeClient(world, { session = 'scripted-session', long =
     world.hook(after);
     if (tool !== READ) return response;
     after.tool_response = given(response);
-    const said = (await Promise.all([...loaded.values()].slice(0, hooks).map((command) => hooked(command, after)))).filter((one) => one !== undefined);
-    // Which of them Claude Code shows is not known, so they all have to be right.
+    const said = (await Promise.all([...loaded.values()].map((command) => hooked(command, after)))).filter((one) => one !== undefined);
+    // Claude Code shows what the last one to end said. That can be any of them, so they
+    // all have to be right.
     return said.find((one) => one !== said[0] || !one.startsWith('Kept')) ?? said[0] ?? after.tool_response;
   }
   const json = async (name, input) => JSON.parse(await use(name, input));
