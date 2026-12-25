@@ -41,7 +41,8 @@ Work in one visible tab that you opened.
    - `unreadNotes` lists the other parts it could not look into, such as a chat
      window, a cookie frame or a video. They stop nothing. Compare the page with
      the reading: if one of them asks for anything for this application, move it
-     to `unreadable`.
+     to `unreadable`. A "sign-in or autofill button", such as Apply with
+     LinkedIn, is another company's: never press it.
 
    If the page shows a control the reading lacks, add it in the same shape. If
    you cannot read one, report `allSectionsChecked: false`.

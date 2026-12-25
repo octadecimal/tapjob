@@ -511,6 +511,29 @@ test('looking for a closed part does not get in the way of a component that asks
   assert.match(await evaluate("(() => { try { return document.querySelector('late-asker').ask(); } catch (e) { return e.name; } })()"), /NotSupportedError/);
 });
 
+// The buttons of others to sign in or to fill the form with. The host decides.
+const BUTTON = 'width="220" height="44"';
+test('a small frame of a known sign-in or autofill provider is noted, not blocked, also inside the form', { skip }, async () => {
+  const providers = ['www.linkedin.com/talentwidgets/apply', 'apply.indeed.com/indeedapply/button', 'accounts.google.com/gsi/button', 'www.facebook.com/plugins/login_button.php', 'appleid.apple.com/auth/button', 'www.seek.com.au/apply-with', 'www.xing.com/plugins/login'];
+  const sizes = { 'a button': BUTTON, 'the largest button': 'style="border:0;width:420px;height:64px"', 'not displayed': `${BUTTON} style="display:none"`, 'titled for a résumé': `${BUTTON} title="Autofill with your résumé" name="apply"` };
+  for (const src of providers) {
+    for (const [size, more] of Object.entries(sizes)) {
+      for (const place of ['inside', 'between', 'before']) {
+        const page = await withPart(PLACES[place](from(src, more)));
+        assert.deepEqual([page.unreadable, page.unreadNotes], [[], [`a sign-in or autofill button from ${src.split('/')[0]}: never press it`]], `${src}, ${size}, ${place}`);
+        assert.equal(prepared(page).status, 'prepared');
+      }
+    }
+  }
+  const large = { 'as large as a form': 'width="600" height="400"', 'too wide': 'style="border:0;width:421px;height:44px"', 'too high': 'style="border:0;width:220px;height:65px"', 'large but not displayed': 'width="600" height="400" style="display:none"', 'no size given, not displayed': 'style="display:none"', 'no height yet': 'width="100%" height="0"' };
+  for (const [size, more] of Object.entries(large)) assert.equal((await withPart(PLACES.inside(from(providers[0], more)))).unreadable.length, 1, size);
+  // Another host does not become one by its title, name, path or a similar address.
+  for (const src of ['linkedin.com.example.test/x', 'notlinkedin.com/x', 'www.example.test/www.linkedin.com', 'www.google.com/x', 'apple.com/x']) {
+    assert.equal((await withPart(PLACES.inside(from(src, `${BUTTON} title="Apply with LinkedIn" name="linkedin"`)))).unreadable.length, 1, src);
+  }
+  assert.equal((await withPart(PLACES.inside(`${custom('linkedin-button', draws('closed'))}Apply with LinkedIn</linkedin-button>`))).unreadable.length, 1, 'a component has no host');
+});
+
 // Parts that block even where a complete form can be read outside them.
 const hiddenStyle = "this.style.display = 'none'; ";
 const POINTS = {

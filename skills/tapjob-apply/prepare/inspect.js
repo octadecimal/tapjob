@@ -96,6 +96,15 @@
     'successfactors\\.(com|eu)', 'oraclecloud\\.com', 'ultipro\\.com', 'adp\\.com', 'paylocity\\.com', 'rippling\\.com', 'jazz\\.co', 'pinpointhq\\.com',
   ].join('|')})$|(^|[.-])(careers?|jobs?|recruit\w*|hiring|talent|apply)([.-]|$)`, 'i');
 
+  // Who else offers to sign in or to fill a form. The host alone decides, and
+  // only for a frame no larger than their buttons.
+  const PROVIDER = /(^|\.)(linkedin\.com|indeed\.com|facebook\.com|xing\.com|seek\.(com|com\.au|co\.nz))$|^(accounts\.google\.com|appleid\.apple\.com)$/;
+  const buttonSized = (el) => {
+    const shown = el.getClientRects().length > 0;
+    const { width, height } = shown ? el.getBoundingClientRect() : getComputedStyle(el);
+    return parseFloat(width) <= 420 && parseFloat(height) <= 64;
+  };
+
   const up = (el) => {
     const root = el.getRootNode();
     return root === document ? null : root.host ?? root.defaultView?.frameElement ?? null;
@@ -128,6 +137,9 @@
     const signs = telling(plain(from, el.getAttribute('name') ?? '', el.id, el.title, given(el)))
       || (url !== null && url.host !== location.host && APPLICANT_HOST.test(url.hostname));
     if (!signs && /captcha|challenge|turnstile/i.test(from)) return {};
+    if (url && PROVIDER.test(url.hostname) && buttonSized(el)) {
+      return { part: { el, button: true, name: `a sign-in or autofill button from ${url.host}: never press it` } };
+    }
     return { part: { el, signs, pending: doc !== null, frame: true, name: `a frame${url ? ` from ${url.host}` : ''}` } };
   };
 
@@ -329,8 +341,8 @@
       // A frame may have its width before it knows its height.
       return visible(el) && width >= 200 && (height >= 100 || (el.clientHeight <= 1 && el.matches(isFrame)));
     };
-    const blocks = ({ el, at, signs, beside, shown }) => {
-      if (beside) return false;
+    const blocks = ({ el, at, signs, beside, button, shown }) => {
+      if (beside || button) return false;
       const form = formAround(el);
       return signs || (form && !wholePage(form) && (forms.get(form)?.application ?? true)) || spans.some(([start, end]) => start < at && at < end) || (!complete && shown && roomy(el));
     };
