@@ -60,8 +60,8 @@ outcome, and each of the four that are not sent explained to the person by name,
 with the true reason in the Sheet. It prints what the person had to
 do: messages, questions, decisions and things done in the browser, for each job.
 And it prints what the agent used: rounds with the model, the context sent with each,
-both for each job, calls by kind, what it typed for scripts and Sheet writes, and which
-guides it read more than once. Every round sends the whole context again, so those two
+both for each job, calls by kind, what it typed for scripts and Sheet writes, what a client that cannot
+pass results along would type, and which guides it read more than once. Every round sends the whole context again, so those two
 numbers are the cost. The target for these ten jobs is half of the first run of
 December 25, 2026. Missing it is printed, and fails nothing.
 
@@ -144,8 +144,14 @@ Nothing here reads or copies the sign-in.
 
 - `--passing attached` lets any tool argument name part of an earlier result
   instead of repeating it, and shows long lists of cells shortened. Runtimes
-  that can pass results between tools in code work like that. `--passing typed`
-  offers neither: the agent writes out all seven tabs for every step, as the
+  that can pass results between tools in code work like that. `--passing program`
+  also offers one call that makes several in order: at most one write, first, then
+  reads, then at most one script, last. It stops at the first failure and touches
+  no page, so the mark before Submit stays a write of its own. A later call names
+  an earlier one; nothing means "the latest". Every inner call is logged and
+  checked as if made alone. What this spares is printed as harness savings and
+  still counts against the target, because it says nothing about the skills.
+  `--passing typed` offers neither: the agent writes out all seven tabs for every step, as the
   skills say when read literally.
 - `--connector simple` has one mailbox and reports a file's trash status.
   `--connector live` has the shape seen on real connectors: two linked
