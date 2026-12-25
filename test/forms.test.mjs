@@ -858,8 +858,55 @@ test('tick boxes come with the question they stand under, and a name in the code
   assert.deepEqual([by('gender2').label, by('gender2').unlabelled], ['gender2', true]);
 });
 
+// What preparing makes of a section, for a job called Example Role.
+const partOf = async (markup) => {
+  const { fields } = await withPart(markup);
+  return Object.fromEntries(fields.map((f) => [f.key, f.section ?? '']));
+};
+const LIST = '<label>Gender <select id="g"><option value=""></option><option value="m">Male</option></select></label>';
+const IN = '<label>Name <input id="other"></label>';
+
+test('a heading counts only inside the part of the page it stands in', { skip }, async () => {
+  const closed = ['section', 'article', 'fieldset', 'details open', 'div role="region"', 'div role="group"', 'div role="tabpanel"'];
+  for (const tag of closed) {
+    const end = tag.split(' ')[0];
+    for (const inner of [`<h3>Emergency Contact</h3>${IN}`, `<div><h2>Emergency Contact</h2></div><h4>More</h4><p>${IN}</p>`]) {
+      const sections = await partOf(`<form>${CONTACT}<${tag}>${inner}</${end}>${LIST}<p><label>Phone <input id="ph" type="tel"></label></p>${SUBMIT}</form>`);
+      assert.match(sections.other, /Emergency Contact/, tag);
+      assert.deepEqual([sections.g, sections.ph], ['', ''], `${tag}: ${inner}`);
+    }
+    // Inside it, it counts for every part within, also under a heading of the same level.
+    const nested = await partOf(`<form>${CONTACT}<${tag}><h2>Emergency Contact</h2>${IN}<section><h2>Optional details</h2>${LIST}</section></${end}>${SUBMIT}</form>`);
+    assert.equal(nested.g, 'Emergency Contact · Optional details', tag);
+  }
+  const cases = [
+    // Another form, and a component.
+    [`<form><h3>Refer a friend</h3><input id="fr"><button>Send</button></form><form>${CONTACT}${LIST}${SUBMIT}</form>`, ''],
+    // A part that holds nothing but the heading is the heading of what follows.
+    [`<form>${CONTACT}<section><h2>Emergency Contact</h2></section><section>${LIST}</section>${SUBMIT}</form>`, 'Emergency Contact'],
+    [`<form>${CONTACT}<h2>Emergency Contact</h2>${IN}<section><h2>About you</h2>${LIST}</section>${SUBMIT}</form>`, 'About you'],
+    [`<form>${CONTACT}<ul><li><h2>Emergency Contact</h2></li><li>${LIST}</li></ul>${SUBMIT}</form>`, 'Emergency Contact'],
+  ];
+  for (const [markup, section] of cases) assert.equal((await partOf(markup)).g, section, markup);
+});
+
+test('the title of the page is no part of the form', { skip }, async () => {
+  const form = (inside) => `<form>${inside}${CONTACT}${LIST}${SUBMIT}</form>`;
+  const cases = [
+    [`<h1>Emergency Medicine Careers</h1>${form('')}`, ''],
+    [`<header><div role="heading" aria-level="1">Your partner in care</div></header>${form('<h2>About you</h2>')}`, 'About you'],
+    [form('<input type="hidden" name="csrf"><h1>Next of kin team</h1><h2>About you</h2>'), 'About you'],
+    [`<main><h1>Emergency Medicine Careers</h1><h2>Children’s Services</h2>${form('')}</main>`, 'Children’s Services'],
+    // A second one, or one between the fields, is a heading like any other.
+    [`<h1>Example Role</h1><h1>Emergency Contact</h1>${form('')}`, 'Emergency Contact'],
+    [`<form>${CONTACT}<h1>Emergency Contact</h1>${LIST}${SUBMIT}</form>`, 'Emergency Contact'],
+    [`<h2>Emergency Contact</h2>${form('')}`, 'Emergency Contact'],
+    [`${custom('x-page', draws('open', `<h1>Emergency Medicine Careers</h1><form>${CONTACT}${LIST}${SUBMIT}</form>`))}</x-page>`, ''],
+  ];
+  for (const [markup, section] of cases) assert.equal((await partOf(markup)).g, section, markup);
+});
+
 test('a field comes with every heading it stands under, and the names of its groups', { skip }, async () => {
-  const LIST = '<label>Gender <select id="g"><option value=""></option><option value="m">Male</option></select></label>';
   const cases = [
     [`<h2>Emergency Contact</h2><h3>Optional details</h3>${LIST}`, 'Emergency Contact · Optional details'],
     [`<h2>Emergency Contact</h2><h3>Address</h3><p>x</p><h3>Optional details</h3>${LIST}`, 'Emergency Contact · Optional details'],

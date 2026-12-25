@@ -519,5 +519,10 @@ export function questionFor(need, found) {
   const worded = dependsOnWording(need.field, asks, choices);
   return { answerId: questionId({ scope, choices: choices.map(worded ? String : normal).sort(), ...(worded && { question: normal(asks) }) }), scope };
 }
+// The saved choices to leave a topic blank or to decline it, which an answer the
+// person gives for every form takes the place of. The standing choice for all
+// topics is none of them, nor is one for a single application.
+export const topicChoices = (answers, field) => answers.filter((a) => a.scope.field === field && a.scope.reuse !== 'application' && counts(a)
+  && ([LEAVE_BLANK, DECLINE].includes(a.value) || (a.choices.length > 0 && declines(a.value))));
 // The topic of a saved question, also of one asked over a disagreement.
 export const topicField = (field) => field.replace(DISPUTED, '');

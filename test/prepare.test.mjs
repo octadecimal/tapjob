@@ -882,7 +882,7 @@ test('saved answers that disagree are asked once for each form, and correcting o
   const other = { ...b, choices: ['Male', 'Female', 'Other'], value: 'Other' };
   const next = run(form(), { change: (r) => { withAnswers(a, other, asked)(r); rowH(r).answerIds = first.changes.answerIds; } });
   assert.deepEqual([next.reasons, next.saved.length], [first.reasons, 1]);
-  assert.ok(next.changes.answerIds.includes(asked.answerId));
+  assert.ok(!next.changes.answerIds.includes(asked.answerId), 'the whole form was read, and does not ask that any more');
   assert.deepEqual(questions([a, other, asked, ...next.saved], next), [next.saved[0].answerId]);
 });
 
@@ -1039,6 +1039,9 @@ test('no job is parked on a question without an open question or something to do
     else assert.equal(open.open.length, 1, name);
     const [shown] = needed(all, row, 'Ready');
     assert.match(shown, act ? /^Decide: / : /^Question: /, name);
+    // Parked again for something else, it still says so.
+    const [later] = needed(all, { ...row, blockers: ['question', 'siteBlock'], nextAction: 'Try later' }, 'Ready');
+    assert.equal(later, shown, name);
   }
 });
 
@@ -1062,6 +1065,20 @@ test('a part about somebody else is known by every heading above it, for every p
     const result = run(FIELDS.map((f) => ({ ...f, section: own })), { change });
     assert.deepEqual([result.status, value(result, 'gender'), value(result, 'mail')], ['prepared', 'Male', 'person@example.test'], `${own}: ${result.reasons}`);
   }
+  // Nor is an ordinary heading that holds one of the words.
+  for (const own of ['Emergency Medicine Careers', 'Children’s Services', 'Partner Manager', 'Parental leave cover', 'Your partner in hiring · Your details', 'Family name']) {
+    const result = run(FIELDS.map((f) => ({ ...f, section: own })), { change });
+    assert.deepEqual([result.status, value(result, 'gender'), value(result, 'mail')], ['prepared', 'Male', 'person@example.test'], `${own}: ${result.reasons}`);
+  }
+  for (const other of ['Next of kin', 'Your spouse', 'Dependants', 'References', 'Referred by', 'Children’s Services · Children']) {
+    const result = run(FIELDS.map((f) => ({ ...f, section: other })), { change });
+    assert.deepEqual([result.status, value(result, 'gender'), value(result, 'mail')], ['parked', '', ''], other);
+  }
+  // A job called "Partner" does not hide the applicant's own.
+  const called = (title, section) => run([field('mail', 'email', { section })], { change: (r) => {
+    for (const row of [r.Jobs.find((j) => j.jobId === ids.job.H), rowH(r).evidence[0]]) row.title = title;
+  }, posting: { url: URL_H, title } }).status;
+  assert.deepEqual([called('Partner', 'Partner'), called('Partner', 'Your partner'), called('Emergency Contact Lead', 'Emergency Contact Lead, Kent · You')], ['prepared', 'parked', 'prepared']);
   const partner = (title) => run([field('mail', 'email', { section: `${title} · Your details` })], { change: (r) => {
     for (const row of [r.Jobs.find((j) => j.jobId === ids.job.H), rowH(r).evidence[0]]) row.title = 'Partner Manager';
   }, posting: { url: URL_H, title: 'Partner Manager' } });

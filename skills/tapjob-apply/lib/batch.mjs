@@ -9,8 +9,8 @@ import { checkTransition, currentAttempt, displayState, HANDOFF_WAITS, LABELS, N
 import { retryOf } from '../../shared/lib/store.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { checkPermission, DECLINE, LEAVE_BLANK } from '../../shared/lib/answers.mjs';
-import { optionFor, topicField, UNNAMED } from '../../shared/lib/demographics.mjs';
-import { isOpen, judge, needed, openQuestions, withWaiting } from '../../shared/lib/questions.mjs';
+import { optionFor, topicChoices, topicField, UNNAMED } from '../../shared/lib/demographics.mjs';
+import { isOpen, judge, needed, openQuestions } from '../../shared/lib/questions.mjs';
 import { SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
 import { isTime, isUuid } from '../../shared/lib/values.mjs';
@@ -20,7 +20,7 @@ import { readProof } from '../../shared/lib/proof.mjs';
 import { external, renderScreen } from '../../shared/lib/render.mjs';
 import { groupQuestions } from '../prepare/prepare.mjs';
 import { localDay } from '../submit/lib/mail.mjs';
-import { hostOf, siteBlocks } from './sites.mjs';
+import { covers, hostOf, siteBlocks } from './sites.mjs';
 
 const MODES = ['away', 'here'];
 // Between two visits to a site when no other site is waiting.
@@ -243,6 +243,13 @@ export function next(input, env) {
     if (!site) return refuse('Name the site to try again in `retrySite`.');
     run.retried = { ...run.retried, [site]: now };
   }
+  let lifted = false;
+  // Handed out before the site stopped it, so it counts as not handed out yet.
+  const again = (row) => {
+    const { [row.applicationId]: was, ...marks } = run.marks;
+    if (was) Object.assign(run, { marks });
+    lifted ||= Boolean(was);
+  };
   const sites = siteBlocks({ ...profile, [key]: run }, { now, runId: owner.runId });
   const today = localDay(now, profile.timeZone);
   const started = Date.parse(profile.lock.start);
@@ -283,17 +290,19 @@ export function next(input, env) {
       const state = blockers.length ? 'parked' : 'queued';
       updates.push(...context.update('Applications', row.applicationId, { blockers, ...(blockers.length ? {} : { nextAction: '' }), state }));
       row = { ...row, blockers, state };
+      again(row);
       if (state === 'queued') waiting.push({ row, job, site });
     } else if (row.state !== 'parked') waiting.push({ row, job, site });
+    else if (input.retrySite && covers(namedSite(input.retrySite), site)) again(row);
     if (row.state !== 'parked' || mode !== 'here' || row.blockers.some((b) => b in over)) continue;
     // A leftover is looked at once. So is a job whenever what it waited for is
     // there, or has changed so that it must be asked anew. One with an open
     // demographic question would only stop on it again, also when it is asked for.
     const stands = judge(store, row);
     const asking = stands.open.some(({ answer }) => answer.scope.field.startsWith('demographics.'));
-    const again = stands.due && run.marks[row.applicationId] !== stands.mark;
+    const changed = stands.due && run.marks[row.applicationId] !== stands.mark;
     const wanted = row.applicationId === input.applicationId || (earlier && !run.visited[row.applicationId]);
-    if (again || (wanted && !asking)) waiting.push({ row, job, site, mark: stands.mark });
+    if (changed || (wanted && !asking)) waiting.push({ row, job, site, mark: stands.mark });
   }
 
   const first = (w) => w.row.applicationId === input.applicationId || w.row.answerIds.includes(input.answerId);
@@ -301,7 +310,7 @@ export function next(input, env) {
   const notDue = input.applicationId && !waiting.some((w) => w.row.applicationId === input.applicationId);
   const answer = { ok: true, retry, blocked, remaining: waiting.length, ...(notDue && { notDue: input.applicationId }) };
   // Without a job to hand out, only what was asked for is worth a row.
-  const kept = before || input.retrySite ? setProfile(context, key, run) : { updates: [], appends: [] };
+  const kept = before || lifted || input.retrySite ? setProfile(context, key, run) : { updates: [], appends: [] };
   const rest = () => ({ updates: [...updates, ...kept.updates, ...beat(context)], appends: kept.appends });
   if (!waiting.length) return { ...answer, done: true, ...rest() };
 
@@ -362,17 +371,15 @@ export function park(input, env) {
     }
     const all = BLOCKERS.filter((b) => row.blockers.includes(b) || blockers.includes(b));
     const linked = [...new Set([...row.answerIds, ...answerIds])];
-    const { asks } = judge(store, { ...row, answerIds: linked });
-    const jurisdiction = row.evidence.findLast((e) => e.kind === 'waiting')?.jurisdiction;
-    updates.push(...context.update('Applications', id, {
-      blockers: all, answerIds: linked, nextAction, evidence: withWaiting(row.evidence, { at: now, jurisdiction, asks: (asks.length || all.includes('question')) && asks }), updatedAt: now, state: 'parked',
-    }));
+    // What its form asked stays as preparing noted it.
+    updates.push(...context.update('Applications', id, { blockers: all, answerIds: linked, nextAction, updatedAt: now, state: 'parked' }));
   }
   return { ok: true, updates: [...updates, ...beat(context)] };
 }
 
 // input adds { answerId, value, replace?, reuse? }: the person's own answer. With
-// `reuse`, one asked for a single application serves every form from now on.
+// `reuse`, one asked for a single application serves every form from now on, and
+// `retired` lists the choices to leave its topic blank that it replaces.
 export function answer(input, env) {
   const context = openRun(input, env, { needs: ['answerId', 'value'] });
   if (!context.ok) return context;
@@ -399,9 +406,12 @@ export function answer(input, env) {
     if (!value) return refuse('Two choices differ only in capitals. Give one exactly as it is written.', { choices: found.choices });
   }
 
-  // What this changes, for every job that waits. Only this row is written.
+  // What this changes, for every job that waits. Given for every form, it takes
+  // the place of what they chose for this topic before.
   const scope = input.reuse === true ? { field: topicField(found.scope.field), jurisdiction: 'any', recipient: 'any', reuse: 'reusable' } : own;
-  const then = { ...store, answers: store.answers.map((a) => (a === found ? { ...a, scope, value, answeredAt: now } : a)) };
+  const retired = input.reuse === true ? topicChoices(store.answers, scope.field).filter((a) => a !== found) : [];
+  const unanswered = { source: '', answeredAt: null, value: '' };
+  const then = { ...store, answers: store.answers.map((a) => (a === found ? { ...a, scope, value, answeredAt: now } : retired.includes(a) ? { ...a, ...unanswered } : a)) };
   const parked = store.applications.filter((row) => row.state === 'parked' && live(store, row));
   const jobs = parked.map((row) => [row, judge(store, row), judge(then, row)]).filter(([, before, after]) => before.mark !== after.mark).map(([row, , after]) => ({
     applicationId: row.applicationId, jobId: row.jobId, employer: jobOf(store, row).employer, blockers: row.blockers,
@@ -415,7 +425,7 @@ export function answer(input, env) {
   const left = isAsked(then);
   const settled = demographic ? isAsked(store).filter((id) => id !== found.answerId && !left.includes(id)) : [];
   // The value goes last: a save cut short leaves the question open.
-  return { ok: true, jobs, settled, updates: [...context.update('Answers', found.answerId, { ...(scope !== found.scope && { scope }), source: 'person', ownWording: false, answeredAt: now, value }), ...beat(context)] };
+  return { ok: true, jobs, settled, ...(retired.length && { retired: retired.map((a) => ({ answerId: a.answerId, question: a.question, value: a.value })) }), updates: [...retired.flatMap((a) => context.update('Answers', a.answerId, unanswered)), ...context.update('Answers', found.answerId, { ...(scope !== found.scope && { scope }), source: 'person', ownWording: false, answeredAt: now, value }), ...beat(context)] };
 }
 
 // Whether the sender's domain belongs to the site's.

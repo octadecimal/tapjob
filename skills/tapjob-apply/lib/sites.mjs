@@ -14,7 +14,7 @@ export const blockOver = (since, now) => Date.parse(now) - Date.parse(since) >= 
 
 // A site is a host or an address, and covers the hosts below it. One that
 // cannot be read covers everything.
-const covers = (site, host) => {
+export const covers = (site, host) => {
   if (typeof site !== 'string') return true;
   const name = hostOf(site) || site.trim().toLowerCase();
   return host === name || host.endsWith(`.${name}`);

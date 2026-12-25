@@ -71,7 +71,7 @@ function needsGroups(store, needing) {
     groups.get(name).add(entry);
   };
   for (const entry of needing) {
-    const needs = needed(store, entry.row, 'Answered, ready to continue');
+    const needs = needed(store, entry.row, READY);
     for (const one of needs) add(BLOCKER_NAMES[one] ?? one, entry);
     if (!needs.length) add('Check the last attempt', entry);
   }
@@ -83,7 +83,15 @@ function needsGroups(store, needing) {
     });
 }
 
-const needDetail = ({ row }) => [row.blockers.map((b) => BLOCKER_NAMES[b]).join(', ') || 'Check the last attempt', external(row.nextAction)].filter(Boolean).join(' · ');
+const READY = 'Answered, ready to continue';
+// The next step is that of the last blocker, so a question beside others is named.
+function needDetail(store, { row }) {
+  const needs = needed(store, row, READY).map((one) => BLOCKER_NAMES[one] ?? one);
+  const alone = row.blockers.join() === 'question';
+  if (alone && needs.includes(READY)) return READY;
+  const names = alone || !row.blockers.includes('question') ? row.blockers.map((b) => BLOCKER_NAMES[b]) : needs;
+  return [names.join(', ') || 'Check the last attempt', external(row.nextAction)].filter(Boolean).join(' · ');
+}
 
 function screen(store, input, now) {
   const { profile } = store;
@@ -126,7 +134,7 @@ function screen(store, input, now) {
       rows: twice.filter((e) => e.label !== 'Uncertain').map((e) => [jobName(e), e.label]),
     },
     needsView
-      ? { headers: ['Job', 'What is needed'], rows: needing.map((e) => [jobName(e), needDetail(e)]) }
+      ? { headers: ['Job', 'What is needed'], rows: needing.map((e) => [jobName(e), needDetail(store, e)]) }
       : { headers: ['What needs you', 'Jobs waiting'], rows: needsGroups(store, needing) },
     {
       headers: ['Uncertain', 'What is known'],

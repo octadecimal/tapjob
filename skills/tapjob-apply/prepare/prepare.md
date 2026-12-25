@@ -59,8 +59,10 @@ Work in one visible tab that you opened.
    for the upload, then ask the person, who can finish by hand.
    Keep `question`, `group`, `section`, `mixed` and `unlabelled` as read.
    `section` is every heading and named group the field stands under, joined by
-   ` · `: fill it the same way for a field you add. Under one about somebody
-   else, such as an emergency contact, no saved answer about the person is used.
+   ` · `, without the title of the page: fill it the same way for a field you
+   add. Under one about somebody else, such as "Emergency contact" or
+   "References", no saved answer about the person is used. If the page's title is
+   the only sign that a step is about somebody else, add it to `section`.
    For a tick box
    you add yourself, set `question` to the whole text above it.
    A field marked `secret` comes without its value. Keep the mark, never read

@@ -108,7 +108,8 @@ questions on one demographic topic, ask the one with the most choices first, and
 skip those that `settled` then lists. With `differs`, show those saved answers. If
 one is wrong, change that one: `answer` with its `answerId` and `"replace": true`.
 Pass on a `note`. Its answer is for that application only: add `"reuse": true` if
-they want it on every form. `Decide:` in the screen is for them to do, not a question.
+they want it on every form. That replaces their choices to leave this topic blank,
+listed in `retired`: tell them. `Decide:` in the screen is for them to do, not a question.
 
 Then call `next` with `"mode": "here"` and handle one site at a time. It also
 takes:

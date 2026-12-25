@@ -78,6 +78,18 @@ test('“show what needs me” lists each job with its blocker and next step', a
   assertLayout(text);
 });
 
+test('a question stays named beside another blocker, and an answered one is not shown as open', async () => {
+  const beside = (value, blockers = ['question', 'siteBlock']) => (r) => {
+    Object.assign(row(r, 'C'), { blockers, nextAction: 'Try later' });
+    Object.assign(r.Answers.find((a) => a.answerId === ids.answerStart), { value, source: value && 'person', answeredAt: value ? NOW : null });
+  };
+  const line = async (change) => (await screen(change, {}, { view: 'needs' })).text.split('\n').find((one) => one.startsWith('| Employer C'));
+  const question = records().Answers.find((a) => a.answerId === ids.answerStart).question;
+  assert.equal(await line(beside('')), `| Employer C · Example Role | Question: ${question}, Site blocked · Try later |`);
+  assert.equal(await line(beside('Monday')), '| Employer C · Example Role | Answered, ready to continue, Site blocked · Try later |');
+  assert.equal(await line(beside('Monday', ['question'])), '| Employer C · Example Role | Answered, ready to continue |');
+});
+
 test('a prepared form that waits for its CAPTCHA is listed as theirs, and stays counted as prepared', async () => {
   // Nothing else needs the person, so an empty answer would show here.
   const waiting = (more) => (r) => {

@@ -35,8 +35,8 @@ result. Stop on either kind of refusal.
 | `writes.mjs` | `cellUpdates` (changes by ID), `reconcileAppend` |
 | `profile.mjs` | `parseProfile`, `profileType(key)` |
 | `answers.mjs` | `matchAnswer`, `usable`, `checkPermission`, `LEAVE_BLANK`, `DECLINE` |
-| `demographics.mjs` | `resolveDemographic` (what one form field gets from the saved answers), `questionFor` (the question to ask when it gets none), `matchDemographic`, `TOPICS`, `declines` |
-| `questions.mjs` | `judge` (what one parked job still waits for), `openQuestions`, `isOpen`, `needed` (use these wherever open questions are counted, listed or waited for), `withWaiting` |
+| `demographics.mjs` | `resolveDemographic` (what one form field gets from the saved answers), `questionFor` (the question to ask when it gets none), `topicChoices`, `matchDemographic`, `TOPICS`, `declines` |
+| `questions.mjs` | `judge` (what one parked job still waits for), `openQuestions`, `isOpen`, `needed` (use these wherever open questions are counted, listed or waited for), `withWaiting` and `earlier` (for preparing alone) |
 | `states.mjs` | `checkTransition`, `currentAttempt`, `displayState`, `LABELS` and the state groups |
 | `history.mjs` | `samePosting`, `canonicalUrl`, `priorAttempt`, `employerReservation`, `mayStartAttempt` |
 | `manifest.mjs` | `validateManifest(manifest, { store, now, fileDigests })`, `mayTakeResume`, `withoutResume` |

@@ -426,27 +426,46 @@
     return { first, question: short([...groups.map(nameOf).filter((name) => name && !before.includes(name)).reverse(), before].join(' ').trim()) };
   };
   // The part of the page a field is in: every heading it stands under, from the
-  // widest to the nearest, then the names of the groups around it. A heading ends
-  // the ones before it of its own level or below. A shadow root or frame goes on
-  // where its element stands.
+  // widest to the nearest, then the names of the groups around it. A heading counts
+  // inside its own box, and ends the ones before it of its own level or below,
+  // except one of a box around its own. A shadow root or frame goes on where its
+  // element stands.
   const HEADING = 'h1, h2, h3, h4, h5, h6, [role="heading"]';
+  const BOX = `${GROUP}, section, article, details, form, [role="region"], [role="tabpanel"]`;
   const levelOf = (one) => Number(one.getAttribute('aria-level')) || Number(/^H([1-6])$/.exec(one.tagName)?.[1]) || 2;
+  // A box with nothing but the heading in it only draws that heading.
+  const boxOf = (heading) => pathOf(heading).slice(1).find((one) => one.matches(REGION)
+    || (one.matches(BOX) && (text(one) !== text(heading) || one.querySelector(CONTROLS)))) ?? null;
+  const shownHeadings = (scope) => [...scope.querySelectorAll(HEADING)].filter((one) => visible(one) && text(one));
   const headingsOf = (el) => {
     const outside = up(el);
-    // One in a menu, a side panel or a dialog is about that alone.
-    const about = (one) => { const region = regionOf(one); return !region || pathOf(el).includes(region); };
-    return [...(outside ? headingsOf(outside) : []), ...[...el.getRootNode().querySelectorAll(HEADING)]
-      .filter((one) => visible(one) && text(one) && about(one) && one.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)];
+    return [...(outside ? headingsOf(outside) : []), ...shownHeadings(el.getRootNode())
+      .filter((one) => one.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)];
+  };
+  // The title of the page: its first heading of level 1, unless fields of the form
+  // stand before it. It names the page, not a part of the form.
+  const titleOf = (el, headings) => {
+    const doc = el.ownerDocument;
+    const all = [...shownHeadings(doc), ...headings.filter((one) => one.ownerDocument === doc)];
+    const title = all.find((one) => levelOf(one) === 1 && !regionOf(one));
+    const first = [...el.form?.elements ?? []].find((one) => one.matches(CONTROLS) && one.type !== 'hidden' && visible(one));
+    return title && first && first.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING ? null : title;
   };
   const NAMED = `${GROUP}, [role="region"], section, details, table, [aria-label], [aria-labelledby]`;
   const sectionOf = (el) => {
+    const path = pathOf(el);
+    const headings = headingsOf(el);
+    const titles = new Set(path.filter((one) => one === el || one.matches('iframe, frame')).map((one) => titleOf(one, headings)));
     const open = [];
-    for (const one of headingsOf(el)) {
-      while (open.length && levelOf(open.at(-1)) >= levelOf(one)) open.pop();
-      open.push(one);
+    for (const one of headings) {
+      const box = boxOf(one);
+      if (titles.has(one) || (box && !path.includes(box))) continue;
+      const around = pathOf(one);
+      const ended = (was) => levelOf(was.one) >= levelOf(one) && !(was.box && was.box !== box && !was.box.matches('form') && around.includes(was.box));
+      open.splice(0, open.length, ...open.filter((was) => !ended(was)), { one, box });
     }
-    const around = pathOf(el).filter((one) => one !== el && one.matches(NAMED)).map(nameOf).reverse();
-    return [...new Set([...open.map(text), ...around].filter(Boolean).map((said) => said.slice(0, 1000)))].join(' · ');
+    const names = path.filter((one) => one !== el && one.matches(NAMED)).map(nameOf).reverse();
+    return [...new Set([...open.map(({ one }) => text(one)), ...names].filter(Boolean).map((said) => said.slice(0, 1000)))].join(' · ');
   };
   // Options with one name and different values behind it: `mixed` names them.
   const mixed = (field, options) => {

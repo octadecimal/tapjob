@@ -3,11 +3,12 @@
 // form. `resolveDemographic`, which preparing uses, decides. Nothing here is
 // saved, so no answer given, corrected or withdrawn can leave it out of date.
 //
-// The Sheet has no column for what a form asked, so parking keeps that, and only
-// that, in one `waiting` entry of the application's `evidence`:
+// The Sheet has no column for what a form asked, so preparing keeps that, and only
+// that, in one `waiting` entry of the application's `evidence`. No other step
+// writes it, so parking a job again for something else leaves it as it is:
 //   { at, kind: 'waiting', detail, jurisdiction, asks: [ask] }
 // An ask is one thing the form could not get. Its demographic fields are all there,
-// with `met` where an answer was found, because that answer may be withdrawn:
+// with `met` where an answer was found then, because it may be withdrawn:
 //   { answerId }                       a question of its own
 //   { answerId, field, required, met?, boxes?, question?, choices? }
 //                                      a demographic field. The wording is left
@@ -15,8 +16,10 @@
 //   { answerId, still: 'unticked' }    the answer does not tick a required box
 //   { answerId, still: 'blank' }       the answer is to leave a required field blank
 //   { answerIds, still: 'disagree' }   other answers that disagree
-import { DECLINE, LEAVE_BLANK, usable } from './answers.mjs';
-import { questionFor, resolveDemographic, topicField } from './demographics.mjs';
+//   { still: 'decide' }                something no answer settles
+// `say` is what the person must do about one with `still`.
+import { DECLINE, LEAVE_BLANK, matchAnswer, usable } from './answers.mjs';
+import { questionFor, resolveDemographic, topicField, UNNAMED } from './demographics.mjs';
 import { digestOf } from './digest.mjs';
 import { external } from './render.mjs';
 
@@ -33,12 +36,20 @@ export function withWaiting(evidence, { at, jurisdiction, asks }) {
   return asks ? [...rest, { at, kind: WAITING, detail: 'What the form asked', jurisdiction: jurisdiction || '', asks }] : rest;
 }
 
-// A saved question as an ask, without the form it was asked for.
-const askOf = (a) => ({ answerId: a.answerId, ...(demographic(a) && { field: topicField(a.scope.field), required: false }) });
+// What an earlier reading of the form noted, and the country then.
+export const earlier = (row) => ({ asks: noted(row)?.asks ?? [], jurisdiction: noted(row)?.jurisdiction ?? '' });
+
+// A saved question as an ask, without the form it was asked for. One that names
+// its question and is for one application was asked because its form takes no blank.
+const askOf = (a) => ({
+  answerId: a.answerId,
+  ...(demographic(a) && { field: topicField(a.scope.field), required: a.scope.reuse === 'application' && !a.question.includes(UNNAMED) }),
+});
 
 // How one ask stands: `open` with its question, `held` while the person must act
 // in another way, `anew` when preparing has to ask it in new words, or `over`.
 function stand(answers, row, employerKey, jurisdiction, ask) {
+  if (ask.still === 'decide') return { is: 'held' };
   const find = (id) => answers.find((a) => a.answerId === id);
   const saved = find(ask.answerId);
   if (ask.still === 'disagree') {
@@ -46,10 +57,17 @@ function stand(answers, row, employerKey, jurisdiction, ask) {
     return new Set(said).size > 1 ? { is: 'held', now: said } : { is: 'over', now: said };
   }
   if (!ask.field) {
-    if (!saved || !usable(saved)) return saved ? { is: 'open', answer: saved } : { is: 'over' };
-    const blank = [LEAVE_BLANK, DECLINE].includes(saved.value);
-    const held = (ask.still === 'unticked' && !ticks(saved.value)) || (ask.still === 'blank' && blank);
-    return { is: held ? 'held' : 'over', now: saved.value };
+    if (!saved) return { is: 'over' };
+    // Another row may answer the same question by now, or disagree, as preparing
+    // would see.
+    const { field, jurisdiction: country } = saved.scope;
+    const rows = country === 'any' ? answers : answers.filter((a) => a.scope.jurisdiction === country);
+    const found = matchAnswer(rows, { field, choices: saved.choices, jurisdiction, employerKey, applicationId: row.applicationId });
+    if (found.status === 'ambiguous') return { is: 'anew', now: found.answers.map((a) => a.value) };
+    if (found.status !== 'answered' && !usable(saved)) return { is: 'open', answer: found.answer ?? saved };
+    const { value } = found.status === 'answered' ? found.answer : saved;
+    const held = (ask.still === 'unticked' && !ticks(value)) || (ask.still === 'blank' && [LEAVE_BLANK, DECLINE].includes(value));
+    return { is: held ? 'held' : 'over', now: value };
   }
   const need = {
     field: ask.field, question: ask.question ?? saved?.question, choices: ask.choices ?? saved?.choices, required: ask.required, ...(ask.boxes && { boxes: true }),
@@ -64,29 +82,44 @@ function stand(answers, row, employerKey, jurisdiction, ask) {
   return { is: 'open', answer, insists: found.status === 'insists' && scope, ...(found.status === 'disputed' && { over: found.answers }) };
 }
 
-// { open, held, due, asks, mark } of one parked application. `open` lists its
-// questions as { answer, insists?, over? }: `insists` is the scope of the answer
-// when the form takes no blank, and `over` the answers that disagree. It is `due`
-// once preparing it again would get further. `asks` is what stays to be noted when it is parked again without
-// reading its form, and `mark` changes with every change in how it stands.
-export function judge({ answers, jobs }, row) {
-  const note = noted(row);
+// What preparing noted, and the open questions an application is linked to besides:
+// by hand, or by a version that kept no note.
+function asksOf(answers, row) {
+  const { asks } = earlier(row);
+  const known = (a) => asks.some((ask) => ask.answerId === a.answerId || ask.answerIds?.includes(a.answerId) || (demographic(a) && ask.field === topicField(a.scope.field)));
   const linked = row.answerIds.map((id) => answers.find((a) => a.answerId === id));
-  const known = (id) => note?.asks.some((ask) => ask.answerId === id);
-  const asks = [
-    ...(note?.asks ?? []),
-    // A question somebody linked by hand, or that an earlier form asked.
-    ...linked.filter((a) => a.value === '' && !standing(a) && !known(a.answerId) && !(note && demographic(a))).map(askOf),
-  ];
+  return [...asks, ...linked.filter((a) => a.value === '' && !standing(a) && !known(a)).map(askOf)];
+}
+
+// Where the job is, or '' when unknown. Without a note the answers it is linked
+// to may say so, if they name one country.
+function countryOf(answers, row) {
+  const note = noted(row);
+  if (note) return note.jurisdiction;
+  const named = new Set(row.answerIds.map((id) => answers.find((a) => a.answerId === id).scope.jurisdiction).filter((one) => one && one !== 'any'));
+  return named.size === 1 ? [...named][0] : '';
+}
+
+// { open, held, due, mark } of one parked application. `open` lists its questions
+// as { answer, insists?, over? }: `insists` is the scope of the answer when the
+// form takes no blank, and `over` the answers that disagree. `held` lists what the
+// person must do instead. It is `due` once preparing it again would get further,
+// and `mark` changes with every change in how it stands.
+export function judge({ answers, jobs }, row) {
   const { employerKey } = jobs.find((j) => j.jobId === row.jobId);
-  const all = asks.map((ask) => ({ ask, ...stand(answers, row, employerKey, note?.jurisdiction ?? '', ask) }));
+  const country = countryOf(answers, row);
+  const all = asksOf(answers, row).map((ask) => ({ ask, ...stand(answers, row, employerKey, country, ask) }));
   const open = [...new Map(all.filter((one) => one.is === 'open').map((one) => [one.answer.answerId, one])).values()];
   const held = all.filter((one) => one.is === 'held');
   return {
-    open, held, asks: all.map((one) => (one.is === 'over' ? { ...one.ask, met: true } : one.ask)).filter((ask) => !ask.met || ask.field),
-    // Without a note nobody knows what stopped it, so it is looked at again.
-    due: open.length === 0 && held.length === 0 && (note ? all.some((one) => one.is === 'anew' || !one.ask.met) : row.blockers.includes('question')),
-    mark: digestOf(all.map((one) => [one.ask, one.is, one.now ?? null, one.answer?.answerId ?? null])).slice(0, 16),
+    open, held,
+    // A question that stopped it and is neither open nor held is answered.
+    due: open.length === 0 && held.length === 0 && (row.blockers.includes('question') || all.some((one) => one.is === 'anew' || !one.ask.met)),
+    mark: digestOf([
+      all.map((one) => [one.ask, one.is, one.now ?? null, one.answer?.answerId ?? null]),
+      // An answered question that was only linked is no longer among them.
+      row.answerIds.map((id) => [id, answers.find((a) => a.answerId === id).value]),
+    ]).slice(0, 16),
   };
 }
 
@@ -113,13 +146,14 @@ export function isOpen(answers, a) {
 }
 
 // What a parked job needs, for a screen: its open questions in words, then its
-// other blockers by name. A `question` blocker without one is `ready` to go on,
-// or is what the person must do instead, as parking said.
+// what they must do instead, then its other blockers by name. A `question` blocker
+// without either is `ready` to go on.
 export function needed(store, row, ready) {
   if (row.state !== 'parked') return row.blockers;
-  const { open, due } = judge(store, row);
+  const { open, held, due } = judge(store, row);
   const asked = open.map(({ answer, insists }) => `Question: ${external(answer.question, 80)}${insists ? ' (cannot be left blank)' : ''}`);
   const others = row.blockers.filter((b) => b !== 'question');
-  const act = row.blockers.includes('question') && !open.length ? [due ? ready : `Decide: ${external(row.nextAction, 160)}`] : [];
+  const act = held.map(({ ask }) => `Decide: ${external(ask.say ?? row.nextAction, 200)}`);
+  if (due && row.blockers.includes('question')) act.push(ready);
   return [...asked, ...act, ...others];
 }
