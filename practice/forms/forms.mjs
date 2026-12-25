@@ -9,7 +9,7 @@
 // time uses a folder, and each posting is visited once. Then it takes
 // commands, one JSON object to each POST on the local port it prints:
 //   visit {url} · open {url} · press {text} · look      while online
-//   cut · read · fill {actions} · shot {name} · end     after that
+//   cut · read · fill {actions} · list {key} · shot {name} · end     after that
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { basename, isAbsolute, join, resolve } from 'node:path';
@@ -200,6 +200,12 @@ export async function createForms({ program, folder, launch = openBrowser, fetch
     return result;
   };
 
+  const picture = async (name, whole) => {
+    const path = join(folder, `${basename(name)}.png`);
+    writeFileSync(path, await browser.page.screenshot(whole));
+    return path;
+  };
+
   // What the page tried to send after the cut, and whether it held anything of the
   // invented person: a site that sends before anyone presses Submit.
   const tried = () => [...new Set(browser.blocked.map(({ to, body }) => `${to}${TYPED.test(body) ? ' WITH TYPED TEXT' : ''}`))];
@@ -276,10 +282,30 @@ export async function createForms({ program, folder, launch = openBrowser, fetch
       await check('while filling');
       return { done, blocked: browser.blocked.length, refused: browser.refused(), tried: tried() };
     },
+    // Opens one list or calendar with a press of the pointer, as a person would, reads the
+    // form while it is open and presses again to close it. Never a link, or a submit button
+    // that does not say it opens a list.
+    async list({ key }) {
+      offline();
+      const { page } = browser;
+      const spot = await page.run(`(() => {${PARTS} const el = ${control(key)}; if (!el) return null; el.scrollIntoView({ block: 'center' });
+        const r = el.getBoundingClientRect(); const [x, y] = [r.left + r.width / 2, r.top + r.height / 2]; const top = el.getRootNode().elementFromPoint(x, y);
+        return el.ownerDocument === document && top && !chain(top).some((one) => !(one === el && el.matches('[aria-haspopup], [role="combobox"]')) && one.matches('a[href], button[type=submit], input[type=submit], input[type=image]')) ? { x, y } : null; })()`);
+      if (!spot) throw new Error('That is not a list that can be pressed.');
+      await page.click(spot);
+      await wait(900);
+      const { fields } = await page.run('tapjobForm.inspect()');
+      const path = await picture(`list-${key.replace(/\W+/g, '-').slice(-40)}-${Date.now()}`, false);
+      await page.click(spot);
+      await wait(400);
+      await check('while a list was open');
+      return { field: fields.find((one) => one.key === key), path };
+    },
     async shot({ name }) {
       offline();
-      const path = join(folder, `${basename(name)}.png`);
-      writeFileSync(path, await browser.page.screenshot());
+      const path = await picture(name);
+      // A message in a corner is only on a picture of the window.
+      await picture(`${name}-window`, false);
       // What the page is made of, to find out later why it was read as it was.
       writeFileSync(path.replace(/png$/, 'html'), await browser.page.run('document.documentElement.getHTML({ serializableShadowRoots: true, shadowRoots: [...document.querySelectorAll("*")].map((el) => el.shadowRoot).filter(Boolean) })'));
       return { path };
@@ -308,7 +334,7 @@ export async function createForms({ program, folder, launch = openBrowser, fetch
 // Answers one command. After quit the program leaves, however the last visit ends.
 export const answering = (forms, leave) => async (name, input) => {
   try {
-    if (!['visit', 'open', 'press', 'look', 'cut', 'read', 'fill', 'shot', 'end', 'quit'].includes(name)) throw new Error('No such command.');
+    if (!['visit', 'open', 'press', 'look', 'cut', 'read', 'fill', 'list', 'shot', 'end', 'quit'].includes(name)) throw new Error('No such command.');
     return await forms[name === 'quit' ? 'end' : name](input);
   } catch (error) {
     return { error: error.message };

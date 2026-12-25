@@ -50,7 +50,7 @@ export async function runTrial({ forms, step, notes, name, saved, pause = () => 
     const form = joined(reading, notes);
     const answer = await step(PREPARE, { applicationId: notes.applicationId, jurisdiction: 'US', channel: 'web', mode: 'away', posting: notes.posting, form, facts: notes.facts ?? [], drafts: notes.drafts ?? {}, round: run.round });
     const { status, reasons, report, actions } = answer;
-    const one = { round: run.round, at: new Date().toISOString(), form, status, reasons, report, actions, asked: (answer.append ?? []).flatMap(({ records }) => records).filter(({ value }) => value === '').map(({ question, choices, scope }) => ({ question, choices, field: scope.field })) };
+    const one = { round: run.round, at: new Date().toISOString(), form, status, reasons, report, actions, asked: (answer.asked ?? []).filter(({ value }) => value === '').map(({ question, choices, field }) => ({ question, choices, field })) };
     run.steps.push(one);
     if (status === 'refused' || status === 'letter') return { ...run, needs: reasons.join(' ') };
     if (status === 'wait') { await pause(); continue; }
