@@ -137,7 +137,8 @@ Save only what the person confirmed after seeing the scope and date.
 `alerts`: `{"linkedin": {outcome, seenInList?}, "indeed": {…}}`, where
 `outcome` is `verified`, `skipped` or `incomplete`. The person creates alerts
 themselves. Use `verified` with `seenInList: true` only when they say they see
-the alert in that site's saved alerts.
+the alert in that site's saved alerts. Only LinkedIn and Indeed alerts are read:
+say so if they name another site.
 
 Other fields, only after the person says so:
 

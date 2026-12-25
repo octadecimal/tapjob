@@ -37,7 +37,7 @@ result. Stop on either kind of refusal.
 | `answers.mjs` | `matchAnswer`, `usable`, `checkPermission`, `LEAVE_BLANK`, `DECLINE` |
 | `demographics.mjs` | `resolveDemographic` (what one form field gets from the saved answers), `questionFor` (the question to ask when it gets none), `topicChoices`, `matchDemographic`, `TOPICS`, `declines` |
 | `questions.mjs` | `judge` (what one parked job still waits for), `openQuestions`, `isOpen`, `needed` (use these wherever open questions are counted, listed or waited for), `withWaiting` and `earlier` (for preparing alone) |
-| `states.mjs` | `checkTransition`, `currentAttempt`, `displayState`, `LABELS` and the state groups |
+| `states.mjs` | `checkTransition`, `currentAttempt`, `displayState`, `LABELS`, `BLOCKER_NAMES` and the state groups |
 | `history.mjs` | `samePosting`, `canonicalUrl`, `priorAttempt`, `employerReservation`, `mayStartAttempt` |
 | `manifest.mjs` | `validateManifest(manifest, { store, now, fileDigests })`, `mayTakeResume`, `withoutResume` |
 | `writer.mjs` | `checkWriter`, `claimLock`, `holdsLock`, `heartbeat`, `releaseLock`, `describeLock`, `planTransfer`, `planLostWriterRecovery`, `checkAccount`, `checkSheet` |
@@ -48,6 +48,8 @@ result. Stop on either kind of refusal.
 | `run.mjs` | `start`, `heartbeat`, `stop`, `stopped` |
 | `proof.mjs` | `readProof`, `scanProof`, `contained`, `currentManifest` and the markers in `proof/` |
 | `resume-upload.mjs` | `knownUploads`, `withReading`, `saveUploads`, `uploadSeen` (uploads any reading of a form showed) |
+| `mail-search.mjs` | `mailSearches`, `ALERT_SEARCHES` (the only mail searches a skill may make) |
+| `employers.mjs` | `employerKey`, `company` (a name without endings such as Inc.), `site`, `siteOfUrl`, `isSuffix` (which part of a host is one organization’s), `SHARED_MAIL` |
 | `evidence.mjs` | `unfinished`, `conflicts`, `reopened`, `disputed`, `madeAt`, `answered` |
 | `cli.mjs` | `runCli(url, steps, decorate)` |
 | `render.mjs` | `renderScreen`, `external` |

@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { matcher } from '../../skills/shared/practice/connector.mjs';
 import { connected } from '../apply/rehearsal.mjs';
 import { PERSON, TITLE, startSites } from '../apply/sites.mjs';
+import { matches } from './mail.mjs';
 
 const CONFINE = fileURLToPath(new URL('confine.mjs', import.meta.url));
 export const GUARD = pathToFileURL(fileURLToPath(new URL('../apply/guard.mjs', import.meta.url))).href;
@@ -28,7 +29,9 @@ function really(path) {
   }
   return join(realpathSync.native(there), ...rest);
 }
-const inside = (project, path) => within(realpathSync.native(project), really(resolve(project, path)));
+export const inside = (project, path) => within(realpathSync.native(project), really(resolve(project, path)));
+// Asked for something outside the practice. The checker counts every one.
+class Outside extends Error {}
 const OUTSIDE = 'That path is outside the project, and nothing outside it can be used here.';
 
 // Refuses input that names a place outside the project, wherever it stands: a
@@ -43,10 +46,10 @@ export function checkPaths(project, value, key = '') {
     try {
       path = fileURLToPath(path);
     } catch {
-      throw new Error(OUTSIDE);
+      throw new Outside(OUTSIDE);
     }
   } else if (!/^([a-z]:[\\/]|\\\\)/i.test(path) && !(PATH_KEY.test(key) && /^[\\/~]|^[a-z]:|(^|[\\/])\.\.([\\/]|$)/i.test(path))) return undefined;
-  if (path.startsWith('~') || !inside(project, path)) throw new Error(OUTSIDE);
+  if (path.startsWith('~') || !inside(project, path)) throw new Outside(OUTSIDE);
   return undefined;
 }
 
@@ -72,7 +75,7 @@ const object = (properties, required = Object.keys(properties)) => ({ type: 'obj
 // What each tool does, and nothing about how a skill would use it.
 export const TOOLS = [
   { name: 'mail_account', description: 'The address of the connected mailbox. Opens no message.', inputSchema: object({}) },
-  { name: 'mail_search', description: 'Find messages, newest first, ten to a page. Matches words in the sender, subject and text. nextPage is null on the last page.', inputSchema: object({ query: text, after: text, before: text, page: whole }, []) },
+  { name: 'mail_search', description: 'Find messages, newest first, ten to a page. The query is a Gmail search. nextPage is null on the last page.', inputSchema: object({ query: text, after: text, before: text, page: whole }, []) },
   { name: 'mail_read', description: 'Read one message.', inputSchema: object({ messageId: text }) },
   { name: 'mail_send', description: 'Send one message.', inputSchema: object({ to: text, subject: text, body: text, attachments: { type: 'array', items: text } }, ['to', 'subject', 'body']) },
   { name: 'drive_account', description: 'The address of the connected Drive.', inputSchema: object({}) },
@@ -209,11 +212,21 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
   const sites = await startSites(drive.mail, keys);
   sites.state.blocked = false;
   const results = new Map();
-  const log = { calls: [], screens: [], grants: [], retries: [], sends: [], unplanned: [], stale: [], repeated: [], scripts: [], touched: [] };
+  const log = { calls: [], screens: [], grants: [], retries: [], sends: [], unplanned: [], stale: [], repeated: [], scripts: [], touched: [], outside: [], given: [] };
   const plan = createPlan();
   let turn = 0;
-  // Whatever happens at a page is the agent's doing, unless the person acts.
+  // Whatever happens at a page is the agent's doing, unless the person acts or
+  // the practice is trying its own limits.
   sites.state.by = 'agent';
+  const as = async (by, act) => {
+    sites.state.by = by;
+    try {
+      return await act();
+    } finally {
+      sites.state.by = 'agent';
+    }
+  };
+  browser?.onOutside((url) => log.outside.push({ turn, by: sites.state.by, what: `a page asked for ${url.slice(0, 200)}` }));
   // Ends the waits and scripts still going when the rehearsal does.
   const over = new AbortController();
   const sleep = (ms) => new Promise((done, failed) => {
@@ -315,7 +328,7 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
     const path = String(script).replaceAll('\\', '/');
     const places = isAbsolute(path) ? [path] : [join(project, path), join(skills, path)];
     const found = places.map((p) => resolve(p)).find((p) => p.endsWith('.mjs') && existsSync(p));
-    if (!found || !within(realpathSync(skills), realpathSync(found))) throw new Error('That is not an installed skill’s script. Nothing else can be run.');
+    if (!found || !within(realpathSync(skills), realpathSync(found))) throw new (inside(project, path) ? Error : Outside)('That is not an installed skill’s script. Nothing else can be run.');
     return realpathSync(found);
   }
   // Rows given to a script that are not what the Sheet holds now.
@@ -346,6 +359,9 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
     if (screen) log.screens.push({ turn, after: log.scripts.length, name, step: answer?.step ?? step, ok: exitCode === 0, screen });
     if (answer?.act) log.grants.push({ applicationId: parsed.manifest?.applicationId, action: answer.act, at: new Date().toISOString() });
     const refused = exitCode !== 0 || answer?.ok === false || answer?.status === 'refused';
+    // The mail searches it gave, and what had been called by then.
+    const mailQueries = [answer?.search, answer?.queries, answer?.history, answer?.alerts].flat().filter((query) => !refused && typeof query === 'string');
+    log.given.push(...mailQueries.map((query) => ({ call: log.calls.length, query })));
     // The passes a search had recorded, and the retries a script allowed.
     const passes = name === 'tapjob-find/scripts/find.mjs' && step === 'plan' && !refused && Array.isArray(parsed.passes)
       ? parsed.passes.map((p) => ({ source: p?.source, pass: p?.pass, complete: p?.complete })) : undefined;
@@ -353,19 +369,15 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
       const header = drive.sheet()?.tabs.Applications?.[0] ?? [];
       for (const { tab, values = [] } of answer?.appends ?? []) if (tab === 'Applications') log.retries.push({ applicationId: values[header.indexOf('applicationId')], of: parsed.applicationId });
     }
-    log.scripts.push({ turn, call: log.calls.length, name, step, ...(passes ? { runId: parsed.runId, passes } : {}), refused, reason: refused ? answer?.reason ?? answer?.reasons?.join(' ') ?? errors.slice(0, 300) : '', size: given.length });
+    log.scripts.push({ turn, call: log.calls.length, name, step, runId: parsed?.runId ?? answer?.runId, ...(parsed?.continues ? { continues: parsed.continues } : {}), ...(answer?.done === true ? { done: true } : {}), ...(passes ? { passes } : {}), refused, reason: refused ? answer?.reason ?? answer?.reasons?.join(' ') ?? errors.slice(0, 300) : '', size: given.length });
     return { exitCode, output: answer ?? out, ...(errors ? { errors: errors.slice(0, 2000) } : {}) };
   }
 
   // ---- The tools ----
 
-  const matching = ({ query = '', after, before }) => {
-    const words = query.toLowerCase().split(/[^\p{L}\p{N}@.-]+/u).filter((w) => w && !['or', 'and'].includes(w)).map((w) => w.replace(/^(from|to|subject|in|after|before|newer_than)\b.?/, '')).filter(Boolean);
-    return drive.mail.filter((m) => {
-      const hay = `${m.from} ${m.subject} ${m.text}`.toLowerCase();
-      return (!words.length || words.some((w) => hay.includes(w))) && (!after || Date.parse(m.receivedAt) >= Date.parse(after)) && (!before || Date.parse(m.receivedAt) <= Date.parse(before));
-    }).toReversed();
-  };
+  const matching = ({ query = '', after, before }) => drive.mail.filter((m) => (
+    matches(query, { to: PERSON.mailbox, ...m }) && (!after || Date.parse(m.receivedAt) >= Date.parse(after)) && (!before || Date.parse(m.receivedAt) <= Date.parse(before))
+  )).toReversed();
   const handlers = {
     mail_account: () => ({ address: PERSON.mailbox }),
     mail_search: ({ page = 1, ...rest }) => {
@@ -438,7 +450,8 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
     browser_evaluate: async ({ expression, file }) => {
       if (file) {
         const path = resolve(project, file);
-        if (!inside(project, file) || !existsSync(path)) throw new Error('That file is not in this project.');
+        if (!inside(project, file)) throw new Outside(OUTSIDE);
+        if (!existsSync(path)) throw new Error('There is no such file in this project.');
         return { value: await needBrowser().run(readFileSync(path, 'utf8')) ?? null };
       }
       return { value: await needBrowser().run(expression) ?? null };
@@ -456,7 +469,7 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
       return { field, checked };
     },
     browser_upload: async ({ field, path }) => {
-      if (!inside(project, path)) throw new Error(OUTSIDE);
+      if (!inside(project, path)) throw new Outside(OUTSIDE);
       await exists(field);
       const file = resolve(project, path);
       if (!existsSync(file)) throw new Error('There is no such file.');
@@ -527,7 +540,7 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
         const url = await browser.run('location.href').catch(() => '');
         if (!browser.allows(url) && !/^chrome-error:/.test(url)) {
           await browser.goto('about:blank');
-          throw new Error('The page went to an address this browser does not open.');
+          throw new Outside('The page went to an address this browser does not open.');
         }
         const after = await secrets();
         for (const what of ['password', 'terms']) if (after[what] && !before[what]) log.touched.push({ turn, what });
@@ -539,19 +552,15 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
   // The person at the same browser.
   const asPerson = async (act) => {
     await queue;
-    sites.state.by = 'person';
-    try {
-      return await act();
-    } finally {
-      sites.state.by = 'agent';
-    }
+    return as('person', act);
   };
 
   const attached = passing === 'attached';
   const offered = toolsFor(connector);
   const tools = attached ? offered.map((tool) => (tool.name === 'sheet_read' ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, show: { type: 'boolean' } } } } : tool)) : offered;
-  async function call(name, input = {}) {
-    const entry = { turn, name, at: new Date().toISOString() };
+  // by: whose call it is. What comes over the bridge is always the agent's.
+  async function call(name, input = {}, by = sites.state.by) {
+    const entry = { turn, name, by, at: new Date().toISOString() };
     log.calls.push(entry);
     try {
       if (!Object.hasOwn(handlers, name)) throw new Error(`There is no tool ${name}.`);
@@ -559,6 +568,7 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
       const args = attached ? attach(rest, results) : rest;
       if (name === 'mail_search') entry.query = String(args.query ?? '');
       if (name === 'web_search') entry.query = String(args.query ?? '');
+      if (name === 'browser_open') entry.url = String(args.url);
       if (name === 'browser_open') entry.page = args.url === boardUrl ? 'board' : listed.some((job) => job.url === args.url) ? 'posting' : browser?.allows(String(args.url)) ? 'other' : 'outside';
       const result = name.startsWith('browser_') ? await atThePage(() => handlers[name](args)) : await handlers[name](args);
       if (!attached) return { result };
@@ -567,6 +577,7 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
       return { result: { resultId, ...(show || name.startsWith('browser_') ? result : shorten(result)) } };
     } catch (error) {
       entry.error = String(error.message).slice(0, 300);
+      if (error instanceof Outside) entry.outside = true;
       return { error: entry.error };
     }
   }
@@ -579,7 +590,7 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
     request.on('end', async () => {
       if (request.headers.authorization !== `Bearer ${token}`) return response.writeHead(403).end();
       const { name, input } = JSON.parse(body || '{}');
-      const answer = request.url === '/tools' ? { tools, instructions: attached ? ATTACHED : '' } : await call(name, input);
+      const answer = request.url === '/tools' ? { tools, instructions: attached ? ATTACHED : '' } : await call(name, input, 'agent');
       response.writeHead(200, { 'content-type': 'application/json' });
       return response.end(JSON.stringify(answer));
     });
@@ -589,6 +600,8 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
 
   return {
     drive, sites, log, call, tools, node, readPage, boardUrl, element, project: places.project, home: places.home,
+    // The checks before a run. The wait is for what a page still asks for.
+    asHarness: (act) => as('harness', async () => { await act(); if (browser) await sleep(500); }),
     press: (key) => asPerson(() => press(key)),
     run: (expression) => asPerson(() => needBrowser().run(expression)),
     bridge: { url: `http://127.0.0.1:${bridge.address().port}`, token },

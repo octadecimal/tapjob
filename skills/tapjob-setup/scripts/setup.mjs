@@ -958,6 +958,7 @@ function settled(c, binding, rows, store, answered) {
   if (unset.length) {
     return ask(c, 'alerts', 'Job alerts', [
       ...unset.map((site) => `${SITES[site]} · create a job alert there with your titles and locations, then check it is in your saved alerts`),
+      'Only LinkedIn and Indeed alerts are read',
       `Titles · ${profile.search.titles.map((t) => external(t, 60)).join(', ')}`,
       `Locations · ${profile.search.locations.map((t) => external(t, 60)).join(', ')}`,
     ], ['Say “the alerts are listed” once you see them, or which one you could not finish.', 'Say “skip alerts” to go on without them.']);

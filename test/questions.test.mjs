@@ -835,7 +835,9 @@ test('reports, the next job and preparing always agree, whatever happens to the 
           else await world.services.sheet.appendRecords('Answers', [row('', 'Optional demographic questions', [], value)]);
         },
         async newRun() {
-          before = roll() < 0.5 ? world.runId : undefined;
+          // A run that handed nothing out left nothing to go on from.
+          const { profile } = await world.store();
+          before = roll() < 0.5 && profile[`run/${world.runId}`] ? world.runId : undefined;
           await stopRun(world);
           world.later(1);
           await startRun(world, ids.make(7000 + trail.length));

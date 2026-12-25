@@ -12,6 +12,13 @@ export const NEVER_DISPATCHED = ['queued', 'prepared', 'parked', 'aborted'];
 // the person has to send it.
 export const HANDOFF_WAITS = 'Solve the challenge and send it';
 
+// What a job waits for, as every screen says it.
+export const BLOCKER_NAMES = {
+  question: 'Question', signIn: 'Sign in', registration: 'Create an account', captcha: 'CAPTCHA', terms: 'Account terms',
+  history: 'Confirm earlier applications', consent: 'New consent', siteBlock: 'Site blocked', mailLimit: 'Email limit reached',
+  capability: 'Finish by hand',
+};
+
 const NEXT = {
   queued: ['prepared', 'parked', 'skipped'],
   prepared: ['queued', 'parked', 'skipped', 'submitting', 'uncertain'],

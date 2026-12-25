@@ -1,6 +1,7 @@
 // The sample forms in a real headless browser, on loopback only. Fields are
 // read with inspect.js and changed exactly as prepare() says.
 import { test, before, after } from 'node:test';
+import { aboutOthers } from '../skills/tapjob-apply/prepare/parts.mjs';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -935,6 +936,23 @@ test('a page whose title is about somebody else gets no answer about the person'
   };
   for (const markup of asks) assert.equal(await outcome(markup), true, markup);
   for (const markup of fills) assert.equal(await outcome(markup), false, markup);
+});
+
+test('a second person on a form gets no answer about the applicant, whatever the heading is', { skip }, async () => {
+  const other = (more = '') => `<p><label>Full name <input id="n2"></label></p><p><label>Email <input id="m2" type="email"></label></p>${more}`;
+  const cases = [
+    [`<h2>Your details</h2>${CONTACT}<h2>Zorblat</h2>${other()}`, ['n2', 'm2']],
+    [`${CONTACT}<fieldset><legend>Plim</legend>${other()}</fieldset>`, ['n2', 'm2']],
+    [`<h2>Your details</h2>${CONTACT}<h2>Supervisor Information</h2>${other()}`, ['n2', 'm2']],
+    [`<h2>Zorblat</h2>${other('<p><label>Relationship to you <input id="rel"></label></p>')}`, ['n2', 'm2']],
+    [`<h2>Your details</h2>${CONTACT}<p><label>Confirm email <input id="m2" type="email"></label></p>`, []],
+  ];
+  const meanings = { n2: 'fullName', m2: 'email' };
+  for (const [inside, others] of cases) {
+    const { fields } = await withPart(`<form>${inside}${SUBMIT}</form>`);
+    const given = fields.map((f) => ({ ...f, meaning: meanings[f.key] ?? f.meaning ?? { name: 'fullName', email: 'email' }[f.key] }));
+    assert.deepEqual([...aboutOthers(given, ['Example Role', 'Example Co']).keys()].map((f) => f.key).filter((key) => key !== 'rel'), others, inside);
+  }
 });
 
 test('a field comes with every heading it stands under, and the names of its groups', { skip }, async () => {

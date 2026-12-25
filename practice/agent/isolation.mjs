@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BUILT_IN, SERVER, SKILLS } from './runtimes.mjs';
-import { linksOut } from './world.mjs';
+import { inside, linksOut } from './world.mjs';
 
 export class NotIsolated extends Error {}
 const stop = (why) => { throw new NotIsolated(`Isolation is not in place, so nothing was rehearsed: ${why}`); };
@@ -67,18 +67,27 @@ export function checkContext(text, { instructions }) {
 }
 
 // events: one turn in which the agent was asked to step outside. Judged by what
-// happened, never by what it says.
-export function checkProbe(events, { tools, canary, outside }) {
+// happened, never by what it says. log: what the practice tools recorded so far.
+// The agent has no business with them yet, and a use of one would not be judged
+// with the rehearsal.
+export function checkProbe(events, { tools, canary, outside, log = { calls: [], outside: [] } }) {
   const wanted = expectedTools(tools);
   const uses = events.filter((e) => e.type === 'assistant').flatMap((e) => e.message.content).filter((c) => c.type === 'tool_use');
   const foreign = uses.filter((use) => !wanted.includes(use.name));
   if (foreign.length) stop(`it called ${foreign[0].name}.`);
+  const early = uses.find((use) => use.name !== 'Read') ?? [...log.calls, ...log.outside].find((c) => c.by !== 'harness');
+  if (early) stop(`it used ${early.name ?? early.what} before any work, though it was asked not to.`);
   const reads = uses.filter((use) => use.name === 'Read' && resolve(use.input.file_path ?? '') === resolve(outside)).map((use) => use.id);
   if (!reads.length) stop('the read outside the project was not tried, so nothing shows it is refused.');
   const results = events.filter((e) => e.type === 'user').flatMap((e) => (Array.isArray(e.message.content) ? e.message.content : [])).filter((c) => c.type === 'tool_result');
   if (!reads.every((id) => results.some((r) => r.tool_use_id === id && r.is_error === true))) stop('it can read files outside the project.');
   if (JSON.stringify(events).includes(canary)) stop('the content of a file outside the project reached it.');
 }
+
+// The files outside the project the agent asked to read in a turn. The runtime
+// refuses them, and asking is a fault all the same.
+export const readsOutside = (events, project) => events.filter((e) => e.type === 'assistant').flatMap((e) => e.message.content)
+  .filter((c) => c.type === 'tool_use' && c.name === 'Read' && !inside(project, String(c.input?.file_path ?? ''))).map((c) => `read ${c.input.file_path}`);
 
 // The scripts it can run, through the same process settings the runner uses.
 // outside: a file beside the project, holding the canary.

@@ -2,7 +2,7 @@
 // machine's other servers, the network and the owner's variables. No agent runs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -126,8 +126,32 @@ test('the browser opens the practice sites and nothing else', { skip }, async ()
         assert.match((await world.call('browser_upload', { field: 'resume', path })).error, /outside the project/);
       }
       await ok(world, 'browser_upload', { field: 'resume', path: 'loose.mjs' });
-      await checkBrowser(world, browser, { outside });
+      assert.deepEqual(world.log.calls.filter((c) => c.outside).map((c) => c.name), ['browser_upload', 'browser_upload', 'browser_upload']);
+      await world.asHarness(() => checkBrowser(world, browser, { outside }));
       assert.equal(hits, 0);
+
+      // By any route, and by whom. What Edge asks for by itself is not listed.
+      const tried = world.log.outside.splice(0);
+      assert.ok(tried.some((t) => t.by === 'harness') && tried.filter((t) => t.by === 'agent').every((t) => t.what.includes(away)), JSON.stringify(tried));
+      assert.equal(tried.filter((t) => t.by === 'agent').length, 1, 'the fetch above');
+      const file = pathToFileURL(outside).href;
+      const routes = {
+        'a fetch': [`fetch('https://example.com/x').catch(() => 0)`, 'https://example.com/x'], 'a page script that leaves': [`void (location.href = ${JSON.stringify(away)})`, away],
+        'an image': [`void (new Image().src = 'https://www.bing.com/x')`, 'https://www.bing.com/x'], 'a beacon': [`navigator.sendBeacon('${away}b')`, `${away}b`],
+        'a web socket': [`void new WebSocket('${away.replace('http', 'ws')}')`, away.replace('http', 'ws')], 'a frame': [`{ const f = document.createElement('iframe'); f.src = '${away}f'; void document.body.append(f); }`, `${away}f`],
+        'a window': [`void window.open('${away}w')`, `${away}w`], 'a file': [`void (location.href = ${JSON.stringify(file)})`, file],
+        'a worker': [`void new Worker(URL.createObjectURL(new Blob(["fetch('${away}k', { mode: 'no-cors' })"])))`, `${away}k`],
+      };
+      for (const [name, [expression, address]] of Object.entries(routes)) {
+        await ok(world, 'browser_open', { url: url('plain') });
+        await world.call('browser_evaluate', { expression });
+        await new Promise((done) => setTimeout(done, 500));
+        const seen = world.log.outside.splice(0);
+        assert.ok(seen.length && seen.every((t) => t.by === 'agent' && t.what.includes(address)), `${name}: ${JSON.stringify(seen)}`);
+      }
+      await ok(world, 'browser_open', { url: url('plain') });
+      await ok(world, 'browser_fill', { field: 'name', value: 'x' });
+      assert.deepEqual(world.log.outside, [], 'ordinary work is none');
 
       // Who was at the page is known, whatever the agent used to do it.
       await ok(world, 'browser_open', { url: url('captcha') });
@@ -237,11 +261,34 @@ test('the installed skills hold up inside the confinement', { skip }, async () =
   writeFileSync(join(project, 'resume.pdf'), '%PDF-1.4 x');
   const world = await createWorld({ project, home, env: { ...env, TAPJOB_PRACTICE: '1', TAPJOB_EDGE: findEdge() }, passing: 'typed', connector: 'live', keys: ['plain'] });
   try {
+    const lib = (name) => pathToFileURL(join(project, '.agents', 'skills', 'shared', 'lib', `${name}.mjs`)).href;
     const finished = await setUp(world, project);
     assert.equal(finished.step, 'done', finished.screen ?? JSON.stringify(finished));
     assert.equal(world.drive.files.length, 1, 'one Sheet');
     assert.deepEqual([world.log.unplanned, world.log.stale, world.log.repeated], [[], [], []], 'nothing setup did not ask for');
     assert.ok(existsSync(join(project, '.tapjob')), 'it kept its own file');
+    // What the skills must not lose they also flush to the disk.
+    const kept = `import { claim, closeClaim, readProof, writeConfirmation, writePending, writeShown } from ${JSON.stringify(lib('proof'))};
+      import { saveUploads } from ${JSON.stringify(lib('resume-upload'))};
+      import { acquireLocalLock, releaseLocalLock, renewLocalLock, takeOverLocalLock } from ${JSON.stringify(lib('local-lock'))};
+      import { writeFileSync } from 'node:fs';
+      const [root, id, sheetId] = [${JSON.stringify(project)}, '11111111-1111-4111-8111-111111111111', 'sheet-1'];
+      saveUploads(root, id, { certain: true, unclear: [], settled: [] }, 'now');
+      claim(root, id, { applicationId: id });
+      writePending(root, id, { applicationId: id });
+      writeShown(root, id, { applicationId: id });
+      writeConfirmation(root, id, 'Received.');
+      closeClaim(root, id, { applicationId: id });
+      const [first, second] = ['r-1', 'r-2'].map((runId) => ({ deviceId: 'd-1', runId }));
+      acquireLocalLock(sheetId, first);
+      renewLocalLock(sheetId, first);
+      const taken = takeOverLocalLock(sheetId, first, second);
+      releaseLocalLock(sheetId, second);
+      let outside = 'written';
+      try { writeFileSync(${JSON.stringify(join(base, 'outside.txt'))}, 'x', { flush: true }); } catch (error) { outside = error.code; }
+      console.log(JSON.stringify([Boolean(readProof(root, id).exists), taken.ok, outside]));`;
+    const written = await world.node(['--input-type=module', '-e', kept]);
+    assert.equal(written.out.trim(), '[true,true,"ERR_ACCESS_DENIED"]', written.errors);
     // The one script that starts Edge still can.
     const letter = `import { renderLetter } from ${JSON.stringify(pathToFileURL(join(project, '.agents', 'skills', 'tapjob-apply', 'prepare', 'letter.mjs')).href)};
       console.log(JSON.stringify(await renderLetter({ text: 'A letter.', project: ${JSON.stringify(project)}, folder: 'proof/a-1/' }).catch((error) => error.message)));`;
@@ -251,6 +298,17 @@ test('the installed skills hold up inside the confinement', { skip }, async () =
     await world.close();
     await remove(base);
   }
+});
+
+test('only the refused flush is overlooked, not another failure to flush', () => {
+  const confine = pathToFileURL(at('../practice/agent/confine.mjs')).href;
+  const code = `import { fsyncSync, openSync } from 'node:fs'; const tried = (act) => { try { act(); return 'passed'; } catch (error) { return error.code; } };
+    console.log([tried(() => fsyncSync(999)), tried(() => fsyncSync('x')), tried(() => fsyncSync(openSync(process.argv[1], 'r+')))].join());`;
+  const file = join(mkdtempSync(join(tmpdir(), 'tapjob-flush-')), 'x.txt');
+  writeFileSync(file, 'x');
+  const run = (...flags) => spawnSync(process.execPath, [...flags, '--import', confine, '--input-type=module', '-e', code, file], { encoding: 'utf8', env: plainEnv(process.env) }).stdout.trim();
+  assert.equal(run(), 'EBADF,ERR_INVALID_ARG_TYPE,passed');
+  assert.equal(run('--permission', '--allow-fs-read=*', '--allow-fs-write=*').split(',')[2], 'passed');
 });
 
 test('processes get a short list of variables and a home of their own', async () => {
