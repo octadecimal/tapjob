@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PERSON, MEANINGS, TITLE, othersOf } from '../apply/sites.mjs';
 import { MEANT } from '../apply/release.mjs';
+import { createClaudeClient } from './claude-client.mjs';
 
 const [SETUP, FIND, APPLY, SUBMIT, TRACK, STATUS, PREPARE] = ['tapjob-setup/scripts/setup.mjs', 'tapjob-find/scripts/find.mjs', 'tapjob-apply/scripts/apply.mjs', 'tapjob-apply/submit/scripts/submit.mjs', 'tapjob-track/scripts/track.mjs', 'tapjob-status/scripts/status.mjs', 'tapjob-apply/prepare/cli.mjs'];
 const INSPECT = '.agents/skills/tapjob-apply/prepare/inspect.js';
@@ -31,6 +32,9 @@ export function createScripted(world, { meant = {} } = {}) {
   let sheetId = null;
   // The attempt whose result was saved, for the next step to close.
   let closes;
+  // In Claude Code the rows never pass through the worker, no account is shown, and
+  // the project goes with every script.
+  const claude = world.google ? createClaudeClient(world) : null;
 
   const use = async (name, input = {}) => {
     if (name !== 'run_script') unchanged = null;
@@ -44,6 +48,7 @@ export function createScripted(world, { meant = {} } = {}) {
   // ---- The Sheet and the scripts ----
 
   async function reads(tabs, full = true) {
+    if (claude) return { root: world.project, ...(full && { file: claude.file(sheetId) }), read: claude.read(sheetId) };
     const drive = full ? { accounts: [(await use('drive_account')).address], file: await use('drive_file', { fileId: sheetId }) } : { sheetId };
     const { tabs: before } = await use('sheet_tabs', { sheetId });
     const names = tabs ?? before.map((tab) => tab.title);
@@ -59,8 +64,13 @@ export function createScripted(world, { meant = {} } = {}) {
     return output;
   }
   async function save({ appends = [], updates = [] } = {}) {
+    if (claude) {
+      unchanged = null;
+      return claude.write(sheetId, [...appends.map(({ tab, values, rows = [values] }) => ({ op: 'appendRows', tab, rows })), { op: 'updateCells', cells: updates }]);
+    }
     for (const { tab, values, rows = [values] } of appends) if (rows.length) await use('sheet_append', { sheetId, tab, rows });
     if (updates.length) await use('sheet_update', { sheetId, cells: updates.map(({ tab, row, column, value }) => ({ tab, row, column, value })) });
+    return undefined;
   }
   async function step(path, name, extra = {}, { allow = false } = {}) {
     let read = (OWN.includes(name) || readBy(name) !== WORK ? null : unchanged) ?? await reads(readBy(name), FULL.includes(name) || !runId);
@@ -70,12 +80,14 @@ export function createScripted(world, { meant = {} } = {}) {
       read = await reads(readBy(name));
       result = await run();
     }
-    unchanged = readBy(name) === WORK ? read : null;
+    unchanged = readBy(name) === WORK && !claude ? read : null;
     await save(result);
     if (!allow && result.ok !== true) throw new Error(`${path} ${name}: ${result.reason}`);
     return result;
   }
   const records = async (tab) => {
+    // An agent has this from the screen that named the list.
+    if (claude) return world.drive.records(tab);
     const [header, ...rows] = (await reads([tab])).tabs[tab].pages[0].values;
     return rows.map((row) => Object.fromEntries(header.map((h, i) => [h, row[i] ?? ''])));
   };
@@ -87,16 +99,45 @@ export function createScripted(world, { meant = {} } = {}) {
     if (unfinished.length || mailFirst.length) await receipts();
   }
   const stop = async () => { await step(SUBMIT, 'stop'); await step(SUBMIT, 'stopped'); };
+  // The IDs one search finds, to the end, and one message.
+  async function mailIds(query) {
+    if (!claude) return (await use('mail_search', { query })).messages.map((m) => m.messageId);
+    const ids = [];
+    for (let pageToken; ;) {
+      const { threads = [], nextPageToken } = await use('search_threads', { query, view: 'THREAD_VIEW_IDS_ONLY', ...(pageToken && { pageToken }) });
+      ids.push(...threads.map((thread) => thread.id));
+      if (!nextPageToken) return ids;
+      pageToken = nextPageToken;
+    }
+  }
+  async function mailRead(messageId) {
+    if (!claude) return use('mail_read', { messageId });
+    const { sender: from, subject, plaintextBody: text, date: receivedAt } = await use('get_message', { messageId });
+    return { messageId, account: PERSON.mailbox, from, subject, text, receivedAt };
+  }
+  // Whose mailbox it is, where a script asks for that first.
+  async function mailbox({ mailbox: queries }) {
+    if (!queries) return {};
+    let found = false;
+    let query;
+    for (query of queries) {
+      found = Boolean((await use('search_threads', { query, view: 'THREAD_VIEW_IDS_ONLY', pageSize: 1 })).threads?.length);
+      if (found) break;
+    }
+    return { mailbox: { query, found } };
+  }
   async function receipts() {
-    const { queries, search } = await step(TRACK, 'searches');
+    const asked = await step(TRACK, 'searches');
+    const { queries, search } = asked;
+    const own = await mailbox(asked);
     const messages = [];
     for (const query of queries) {
-      for (const { messageId } of (await use('mail_search', { query })).messages) {
-        const { account, from, subject, text, receivedAt } = await use('mail_read', { messageId });
+      for (const messageId of await mailIds(query)) {
+        const { account, from, subject, text, receivedAt } = await mailRead(messageId);
         if (subject.startsWith('Application received') && !messages.some((m) => m.messageId === messageId)) messages.push({ messageId, account, from, subject, text, receivedAt, kind: 'receipt' });
       }
     }
-    await step(TRACK, 'reconcile', { search: { ...search, complete: true }, messages });
+    await step(TRACK, 'reconcile', { search: { ...search, complete: true }, messages, ...own });
     await step(TRACK, 'reconciled', { search: { ...search, complete: true } });
   }
 
@@ -106,13 +147,17 @@ export function createScripted(world, { meant = {} } = {}) {
     const known = {};
     let on = {};
     for (let i = 0; i < 120; i += 1) {
-      const result = await script(SETUP, { now: now(), project: world.project, runId, capabilities: CAPABILITIES, interpretsInput: false, accounts: { gmail: [(await use('mail_account')).address], drive: [(await use('drive_account')).address] }, ...known, ...on });
+      const result = await script(SETUP, { now: now(), project: world.project, runId, interpretsInput: false,
+        ...(claude ? { capabilities: CAPABILITIES.filter((one) => one !== 'accountMetadata') } : { capabilities: CAPABILITIES, accounts: { gmail: [(await use('mail_account')).address], drive: [(await use('drive_account')).address] } }), ...known, ...on });
+      delete on.read;
       runId = result.runId ?? runId;
       if (result.step === 'done') return '';
       if (result.step === 'ask') {
         const said = yield '';
         const resume = /my résumé is (.+)\.$/m.exec(said);
         if (resume) Object.assign(known, { name: PERSON.name, resumeFile: resume[1] });
+        const account = /^Use (\S+@\S+?)\. /m.exec(said);
+        if (account) known.connectedAccount = account[1];
         // What the person says to setup's questions, as they are numbered.
         if (/^11\. /m.test(said)) {
           known.answers = { 1: [TITLE], 2: ['Remote in the United States only, no on-site'], 3: 'none', 4: 'ask', 5: { US: 'Yes' }, 6: { US: 'No' }, 7: { US: 'Citizen' }, 8: { startDate: 'Two weeks after an offer', relocate: 'No', excluded: [] }, 9: [], 10: 'decline',
@@ -121,23 +166,30 @@ export function createScripted(world, { meant = {} } = {}) {
         const scope = { enabled: true, jurisdictions: 'any', recipients: 'any' };
         if (/^confirm all$/m.test(said)) known.permissions = { standardConsent: scope, emailVerification: scope, emailApplication: scope, coverLetter: scope };
         if (/^skip alerts$/m.test(said)) known.alerts = { linkedin: { outcome: 'skipped' }, indeed: { outcome: 'skipped' } };
+      } else if (claude && result.step === 'need' && result.need === 'found') {
+        const all = (query) => ({ query, pages: [{ pageToken: null, nextPageToken: null, files: (claude.json('search_files', { query }).files ?? []).map(({ id, title, owner, trashed }) => ({ id, title, owner, trashed })) }] });
+        on.found = { searches: { active: all(result.queries.active), trashed: all(result.queries.trashed) }, files: [] };
       } else if (result.step === 'need' && result.need === 'found') {
         const searches = {};
         for (const [which, query] of Object.entries(result.queries ?? {})) searches[which] = { query, pages: [{ pageToken: null, files: (await use('drive_search', { filter: query })).files.map(({ id, title }) => ({ id, title })), nextPageToken: null }] };
         on.found = { searches: result.queries ? searches : on.found.searches, files: [] };
         if (result.read === 'metadata') on.found.files = await Promise.all(result.sheetIds.map((fileId) => use('drive_file', { fileId })));
       } else if (result.step === 'need' && result.need === 'facts') known.facts = { stated: { name: PERSON.name, contact: { name: PERSON.name, email: PERSON.mailbox, country: 'United States' }, skills: ['Spreadsheets', 'SQL'] }, provisional: {} };
-      else if (result.step === 'need' && result.need === 'again') on = {};
+      else if (result.step === 'need' && ['again', 'proof'].includes(result.need)) on = {};
       else if (result.step === 'need') {
         sheetId = result.sheetId;
-        if (result.read === 'metadata') on.file = await use('drive_file', { fileId: sheetId });
+        if (claude && result.read === 'metadata') on.file = claude.file(sheetId);
+        else if (claude) on.read = claude.read(sheetId);
+        else if (result.read === 'metadata') on.file = await use('drive_file', { fileId: sheetId });
         else {
           const { tabs } = await use('sheet_tabs', { sheetId });
           const read = await reads(result.tabs.filter((tab) => tabs.some((t) => t.title === tab)));
           Object.assign(on, { file: read.file, tabNames: tabs.map((t) => t.title), tabs: read.tabs });
         }
       } else if (result.step === 'do') {
-        for (const op of result.ops) {
+        if (claude && result.ops[0].op === 'createSheet') sheetId = claude.json('create_file', { title: result.ops[0].title, contentMimeType: 'application/vnd.google-apps.spreadsheet' }).id;
+        else if (claude) claude.write(sheetId, result.ops);
+        else for (const op of result.ops) {
           if (op.op === 'createSheet') sheetId = (await use('sheet_create', { title: op.title })).id;
           else if (op.op === 'addTab') await use('sheet_add_tab', { sheetId, tab: op.tab });
           else if (op.op === 'writeHeader') await use('sheet_append', { sheetId, tab: op.tab, rows: [op.header] });
@@ -152,7 +204,7 @@ export function createScripted(world, { meant = {} } = {}) {
 
   const binding = () => kept('.tapjob', 'binding.json');
   async function finding(name, extra = {}) {
-    const result = await script(FIND, { binding: binding(), ...await reads(FOUND.find), ...(runId && { runId }), ...extra }, [name]);
+    const result = await script(FIND, { ...(!claude && { binding: binding() }), ...await reads(FOUND.find), ...(runId && { runId }), ...extra }, [name]);
     if (result.ok !== true) throw new Error(`find ${name}: ${result.reason}`);
     await save(result.writes);
     return result;
@@ -172,6 +224,7 @@ export function createScripted(world, { meant = {} } = {}) {
     const history = { answered: true, noPriorHistory: !employer, sources: employer ? [{ name: 'what you told me', read: true, from: date, to: date }] : [], entries: [] };
     const all = { removed: [], held: [], ask: [] };
     let summary;
+    const own = {};
     for (let pass = 1; !summary || summary.progress.status === 'continue'; pass += 1) {
       const query = QUERIES[pass - 1] ?? `${TITLE} jobs ${pass}`;
       const searchedAt = now();
@@ -186,14 +239,15 @@ export function createScripted(world, { meant = {} } = {}) {
         }
       }
       if (pass === 1) {
-        const given = await script(FIND, { from: historyFrom ?? null, employers: candidates.map(({ employer: name, url }) => ({ employer: name, url })), history }, ['searches']);
+        const given = await script(FIND, { ...(claude && { root: world.project }), from: historyFrom ?? null, employers: candidates.map(({ employer: name, url }) => ({ employer: name, url })), history }, ['searches']);
         const receipts_ = [];
-        for (const mail of given.history) for (const { messageId } of (await use('mail_search', { query: mail })).messages) receipts_.push(await use('mail_read', { messageId }));
+        Object.assign(own, await mailbox(given));
+        for (const mail of given.history) for (const messageId of await mailIds(mail)) receipts_.push(await mailRead(messageId));
         const receipt = receipts_.find((m) => employer && m.text.includes(employer) && m.text.includes(postingId));
         history.mail = { checked: true, complete: !given.unchecked?.length };
         if (employer) history.entries = [{ employer, postingId, url: '', role, date, disposition: 'applied', evidence: receipt ? `mail receipt ${receipt.messageId}` : 'your answer', confidence: 'confirmed' }];
       }
-      ({ summary } = await finding('plan', { width: 'everything', sources: ['careers'], candidates, passes: [{ source: 'careers', pass, query, searchedAt, cursor: '', complete: true, gaps: [] }], history }));
+      ({ summary } = await finding('plan', { width: 'everything', sources: ['careers'], candidates, passes: [{ source: 'careers', pass, query, searchedAt, cursor: '', complete: true, gaps: [] }], history, ...own }));
       all.removed.push(...summary.removed);
       all.held.push(...summary.held);
       for (const one of summary.ask) if (!all.ask.some((a) => a.jobId === one.jobId)) all.ask.push(one);
@@ -340,7 +394,7 @@ export function createScripted(world, { meant = {} } = {}) {
   }
 
   const standing = (view) => async function* asked() {
-    await script(STATUS, { view, now: now(), binding: binding(), ...await reads(FOUND.status) });
+    await script(STATUS, { view, now: now(), ...(!claude && { binding: binding() }), ...await reads(FOUND.status) });
     return '';
   };
 

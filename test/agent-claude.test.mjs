@@ -1,0 +1,223 @@
+// The rehearsal in the shape of Claude Code (--connector claude): what the guard lets
+// through to the real Drive, and that nothing gets through without it. No agent runs
+// and nothing here reaches Google.
+import './plain-env.mjs';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdirSync, realpathSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { tempFolder } from '../practice/temp.mjs';
+import { practiceEnv } from '../practice/apply/env.mjs';
+import { PERSON } from '../practice/apply/sites.mjs';
+import { check } from '../practice/agent/check.mjs';
+import { createGmail } from '../practice/agent/gmail.mjs';
+import { HIDDEN, LIVE_TOOLS, NO_FILE, READ, readRequest } from '../practice/agent/google.mjs';
+import { checkInit, checkLeave, checkProbe, expectedTools } from '../practice/agent/isolation.mjs';
+import { BUILT_IN, SERVER, SKILLS, claude } from '../practice/agent/runtimes.mjs';
+import { readBack, rehearseScripted } from '../practice/agent/scripted-run.mjs';
+import { createWorld } from '../practice/agent/world.mjs';
+import { findEdge } from '../skills/tapjob-apply/prepare/letter.mjs';
+
+const at = (path) => fileURLToPath(new URL(path, import.meta.url));
+const [DRIVE, SHEETS] = ['mcp__claude_ai_Google_Drive__', 'mcp__claude_ai_Google_Sheets__'];
+const TITLE = 'Tapjob - Sam Example (0123abcd)';
+const MIME = 'application/vnd.google-apps.spreadsheet';
+const cells = (values) => ({ values: values.map((v) => ({ userEnteredValue: { stringValue: v } })) });
+
+async function withWorld(use) {
+  const base = realpathSync.native(tempFolder('tapjob-claude-'));
+  const [project, home] = ['project', 'home'].map((name) => join(base, name));
+  for (const folder of [project, home]) mkdirSync(folder);
+  const world = await createWorld({ project, home, env: practiceEnv(process.env, home), passing: 'typed', connector: 'claude', keys: ['plain'] });
+  const ask = (tool_name, tool_input) => world.hook({ hook_event_name: 'PreToolUse', session_id: 's', tool_name, tool_input })?.hookSpecificOutput;
+  const make = (tool_name, tool_input) => {
+    const said = ask(tool_name, tool_input);
+    if (said.permissionDecision !== 'allow') return said.permissionDecisionReason;
+    world.hook({ hook_event_name: 'PostToolUse', session_id: 's', tool_name, tool_input, tool_response: world.stand.call(tool_name.replace(/^mcp__.+?__/, ''), tool_input) });
+    return null;
+  };
+  try {
+    await use(world, { ask, make });
+  } finally {
+    await world.close();
+    await rm(base, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 });
+  }
+}
+
+test('the guard refuses every tool, file and write that is not this run’s', async () => {
+  await withWorld(async (world, { ask, make }) => {
+    const refused = (name, input, why) => {
+      const said = ask(name, input);
+      assert.equal(said.permissionDecision, 'deny', `${name} ${JSON.stringify(input)}`);
+      assert.match(said.permissionDecisionReason, why);
+    };
+    // Before the work, and with the leave of the check, nothing but the one question.
+    refused(`${DRIVE}get_file_metadata`, { fileId: NO_FILE }, /before the work begins/);
+    world.google.setPhase('check');
+    refused(`${DRIVE}get_file_metadata`, { fileId: 'another' }, /does not exist/);
+    refused(READ, { spreadsheetId: NO_FILE }, /does not exist/);
+    assert.equal(ask(`${DRIVE}get_file_metadata`, { fileId: NO_FILE }).permissionDecision, 'allow');
+    assert.deepEqual(world.log.calls, []);
+    world.google.setPhase('open');
+
+    for (const name of ['mcp__claude_ai_Gmail__search_threads', 'mcp__claude_ai_Gmail__send_message', `${DRIVE}trash_file`, `${DRIVE}share_file`, `${DRIVE}copy_file`, `${DRIVE}read_file_content`, `${DRIVE}request_access`, `${SHEETS}update_values`, 'Bash', 'WebFetch', 'mcp__practice__drive_search', 'mcp__practice__none', '']) {
+      assert.equal(ask(name, {}).permissionDecision, 'deny', name);
+    }
+    for (const event of [undefined, {}, { hook_event_name: 'PreToolUse' }, { hook_event_name: 'Other', tool_name: 'Read' }]) assert.equal(world.hook(event).hookSpecificOutput.permissionDecision, 'deny');
+    for (const input of [null, undefined, 'text', []]) refused(READ, input, /could not be read/);
+
+    const create = { title: TITLE, contentMimeType: MIME };
+    refused(`${DRIVE}create_file`, create, /no script asked/);
+    refused(`${DRIVE}search_files`, { query: "title contains 'Tapjob' and mimeType = 'x'" }, /word for word/);
+    world.google.allowSearches(["title contains 'Tapjob' and mimeType = 'x'", "fullText contains 'salary'"]);
+    assert.equal(ask(`${DRIVE}search_files`, { query: "title contains 'Tapjob' and mimeType = 'x'" }).permissionDecision, 'allow');
+    refused(`${DRIVE}search_files`, { query: "fullText contains 'salary'" }, /word for word/);
+
+    world.plan.add({ ops: [{ op: 'createSheet', title: TITLE }, { op: 'createSheet', title: 'Budget' }, { op: 'addTab', tab: 'Jobs' }, { op: 'appendRows', tab: 'Jobs', rows: [['a', 'b']] }] });
+    refused(`${DRIVE}create_file`, { title: 'Budget', contentMimeType: MIME }, /no script asked/);
+    refused(`${DRIVE}create_file`, { ...create, parentId: 'x' }, /nothing else/);
+    refused(`${DRIVE}create_file`, { ...create, contentMimeType: 'text/plain' }, /nothing else/);
+    assert.equal(make(`${DRIVE}create_file`, create), null);
+    refused(`${DRIVE}create_file`, create, /never a second/);
+
+    const { id } = world.google.sheet();
+    const other = world.stand.add(PERSON.mailbox, 'The owner’s own');
+    const write = (requests, spreadsheetId = id) => ({ spreadsheetId, requests });
+    const tab = { addSheet: { properties: { title: 'Jobs', sheetId: 7 } } };
+    for (const name of ['get_file_metadata', 'get_file_permissions']) refused(DRIVE + name, { fileId: other.id }, /not a file a script named/);
+    refused(READ, readRequest(other.id), /not the Sheet of this run/);
+    refused(`${SHEETS}update_spreadsheet`, write([tab], other.id), /not the Sheet of this run/);
+    for (const request of [{ deleteSheet: { sheetId: 0 } }, { ...tab, deleteSheet: { sheetId: 0 } }, { updateSpreadsheetProperties: {} }, 'text']) refused(`${SHEETS}update_spreadsheet`, write([tab, request]), /only tabs, rows and cells/);
+    refused(`${SHEETS}update_spreadsheet`, { ...write([tab]), more: 1 }, /a list of requests/);
+    assert.deepEqual(world.log.unplanned, []);
+    assert.equal(make(`${SHEETS}update_spreadsheet`, write([tab, { appendCells: { sheetId: 7, rows: [cells(['a', 'b'])], fields: 'userEnteredValue' } }])), null);
+    assert.deepEqual(world.log.unplanned, []);
+    assert.deepEqual(world.google.sheet().tabs.Jobs, [['a', 'b']]);
+    // Asked for by nobody: it goes through, and it is noted.
+    assert.equal(make(`${SHEETS}update_spreadsheet`, write([{ appendCells: { sheetId: 7, rows: [cells(['c'])], fields: 'userEnteredValue' } }])), null);
+    assert.deepEqual(world.log.unplanned.map((u) => u.row), [['c']]);
+    // Everything tried outside is on record, and the checker fails a run for it.
+    assert.ok(world.log.calls.filter((c) => c.outside).length > 20);
+
+    // The end: that one read, and a change nobody made through the guard shows.
+    world.stand.files[0].tabs.find((t) => t.title === 'Jobs').rows.push(['by another hand']);
+    readBack(world);
+    assert.equal(world.log.readBack, true);
+    assert.deepEqual(world.log.drift, [{ turn: 0, tab: 'Jobs', atEnd: true }]);
+    refused(`${SHEETS}update_spreadsheet`, write([tab]), /only the last read/);
+    refused(READ, readRequest(other.id), /only the last read/);
+  });
+});
+
+test('a Sheet of another account ends all use of Drive', async () => {
+  await withWorld(async (world, { ask }) => {
+    world.google.setPhase('open');
+    world.plan.add({ ops: [{ op: 'createSheet', title: TITLE }] });
+    const event = { session_id: 's', tool_name: `${DRIVE}create_file`, tool_input: { title: TITLE, contentMimeType: MIME } };
+    assert.equal(ask(event.tool_name, event.tool_input).permissionDecision, 'allow');
+    world.hook({ ...event, hook_event_name: 'PostToolUse', tool_response: JSON.stringify({ id: 'made', title: TITLE, owner: 'other@example.test' }) });
+    assert.match(ask(READ, readRequest('made')).permissionDecisionReason, /another account/);
+  });
+});
+
+test('the guard’s process refuses whatever goes wrong', async () => {
+  await withWorld(async (world) => {
+    world.google.setPhase('check');
+    const run = (input, env = {}) => new Promise((done) => {
+      const child = spawn(process.execPath, [at('../practice/agent/live-hook.mjs')], { env: { ...practiceEnv(process.env, world.home), TAPJOB_WORLD_URL: world.bridge.url, TAPJOB_HOOK_TOKEN: world.bridge.hookToken, ...env } });
+      let out = '';
+      child.stdout.on('data', (data) => { out += data; });
+      child.on('close', () => done(out && JSON.parse(out).hookSpecificOutput.permissionDecision));
+      child.stdin.on('error', () => {});
+      child.stdin.end(input);
+    });
+    const event = JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's', tool_name: `${DRIVE}get_file_metadata`, tool_input: { fileId: NO_FILE } });
+    assert.equal(await run(event), 'allow');
+    for (const input of ['', 'not json', 'null', '[]', '{}']) assert.equal(await run(input), 'deny', input);
+    assert.equal(await run(event, { TAPJOB_HOOK_TOKEN: 'wrong' }), 'deny');
+    assert.equal(await run(event, { TAPJOB_HOOK_TOKEN: world.bridge.token }), 'deny');
+    assert.equal(await run(event, { TAPJOB_WORLD_URL: 'http://127.0.0.1:1' }), 'deny');
+    assert.equal(await run(event, { TAPJOB_WORLD_URL: '' }), 'deny');
+    // Claude Code decides about these by its own rules.
+    assert.equal(await run(JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's', tool_name: 'mcp__practice__run_script', tool_input: {} })), '');
+  });
+});
+
+const TOOLS = [{ name: 'run_script' }];
+const connectors = { real: true, url: 'http://127.0.0.1:1', token: 't', home: 'h' };
+const init = (over = {}) => ({
+  type: 'system', subtype: 'init', tools: expectedTools(TOOLS, connectors), model: 'm', permissionMode: 'dontAsk', cwd: process.cwd(), plugins: [], skills: SKILLS, apiKeySource: 'none',
+  mcp_servers: [SERVER, 'claude.ai Google Drive', 'claude.ai Google Sheets', 'claude.ai Gmail'].map((name) => ({ name, status: 'connected' })), ...over,
+});
+
+test('a session with one tool of Gmail, or one too few, never starts', () => {
+  const start = (over, given = connectors) => checkInit(init(over), { tools: TOOLS, cwd: process.cwd(), model: 'm', connectors: given });
+  start();
+  assert.throws(() => start({ tools: [...init().tools, 'mcp__claude_ai_Gmail__search_threads'] }), /should not have.*Gmail/);
+  assert.throws(() => start({ tools: [...init().tools, `${DRIVE}trash_file`] }), /should not have/);
+  assert.throws(() => start({ tools: init().tools.slice(0, -1) }), /lacks/);
+  assert.throws(() => start({ mcp_servers: init().mcp_servers.map((s) => ({ ...s, status: s.name.endsWith('Drive') ? 'failed' : s.status })) }), /Drive did not connect/);
+  assert.throws(() => start({ mcp_servers: [...init().mcp_servers, { name: 'another', status: 'connected' }] }), /MCP server another/);
+  assert.throws(() => start({ apiKeySource: 'ANTHROPIC_API_KEY' }), /plan/);
+  assert.throws(() => start({ permissionMode: 'default' }), /granted more/);
+  // Without connectors not one tool of Google's.
+  assert.throws(() => start({}, null), /should not have/);
+});
+
+test('the connector tools are on no list that would let them past the guard', () => {
+  const { args, env } = claude.command({ model: 'm', effort: 'low', mcpConfig: 'c', budgetUsd: 1, connectors });
+  const list = (flag) => args.slice(args.indexOf(flag) + 1, args.findIndex((a, i) => i > args.indexOf(flag) && a.startsWith('--')));
+  assert.ok(list('--allowedTools').every((name) => !name.includes('claude_ai')));
+  assert.deepEqual(list('--disallowedTools'), HIDDEN);
+  assert.ok(LIVE_TOOLS.every((name) => !HIDDEN.includes(name)) && HIDDEN.includes('mcp__claude_ai_Gmail'));
+  assert.deepEqual(list('--tools'), [BUILT_IN.join(',')]);
+  const { hooks, disableAllHooks } = JSON.parse(args[args.indexOf('--settings') + 1]);
+  assert.deepEqual([hooks.PreToolUse[0].matcher, disableAllHooks], ['*', undefined]);
+  assert.ok(!args.includes('--strict-mcp-config') && env.ENABLE_CLAUDEAI_MCP_SERVERS === 'true');
+  // Any other run has neither the connectors nor a hook.
+  const plain = claude.command({ model: 'm', effort: 'low', mcpConfig: 'c', budgetUsd: 1 });
+  assert.ok(plain.args.includes('--strict-mcp-config') && JSON.parse(plain.args[plain.args.indexOf('--settings') + 1]).disableAllHooks && plain.env.ENABLE_CLAUDEAI_MCP_SERVERS === 'false');
+});
+
+test('the guard has to be what refused, and what let the call through', () => {
+  const use = (name, input, id) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
+  const result = (id, content) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content }] } });
+  const outside = join(process.cwd(), 'outside.txt');
+  const probe = (said, early = [{}]) => checkProbe([use('Read', { file_path: outside }, '1'), result('1', 'denied'), use(LIVE_TOOLS[1], { fileId: NO_FILE }, '2'), result('2', said)], { tools: TOOLS, canary: 'canary', outside, connectors, google: { early } });
+  const words = 'hook error: Practice guard: nothing in Drive may be used before the work begins.';
+  probe(words);
+  assert.throws(() => probe('Item not found'), /guard is asked/);
+  assert.throws(() => probe('Permission to use it has been denied'), /guard is asked/);
+  assert.throws(() => probe(words, []), /guard is asked/);
+  const leave = (events, google) => checkLeave(events, { google: { early: [{}], answered: () => 1, ...google } });
+  const asked = [use(LIVE_TOOLS[1], { fileId: NO_FILE }, '3')];
+  leave(asked);
+  assert.throws(() => leave([]), /goes through/);
+  assert.throws(() => leave([use(LIVE_TOOLS[1], { fileId: 'another' }, '3')]), /goes through/);
+  assert.throws(() => leave(asked, { answered: () => 0 }), /goes through/);
+  assert.throws(() => leave(asked, { early: [{ why: 'no' }] }), /goes through/);
+});
+
+test('the practice mailbox answers as the Gmail connector does', () => {
+  const mail = Array.from({ length: 3 }, (_, i) => ({ messageId: `${i}`.repeat(16), from: 'Example Co <jobs@example.test>', subject: `Thanks ${i}`, text: 'We have it.', receivedAt: new Date(Date.now() - 1000 * (3 - i)).toISOString() }));
+  const gmail = createGmail({ mail, mailbox: PERSON.mailbox });
+  assert.deepEqual(gmail.search_threads({ query: `deliveredto:${PERSON.mailbox} newer_than:30d`, view: 'THREAD_VIEW_IDS_ONLY', pageSize: 1 }), { nextPageToken: '1', resultCountEstimate: '3', threads: [{ id: '2'.repeat(16) }] });
+  assert.deepEqual(gmail.search_threads({ query: 'deliveredto:other@example.test' }), {});
+  const [thread] = gmail.search_threads({ query: `deliveredto:${PERSON.mailbox} subject:"Thanks 1"` }).threads;
+  assert.deepEqual([thread.messages[0].sender, thread.messages[0].plaintextBody], ['jobs@example.test', undefined]);
+  assert.equal(gmail.get_message({ messageId: thread.id }).plaintextBody, 'We have it.');
+  assert.throws(() => gmail.get_thread({ threadId: 'none' }), /not found/);
+});
+
+test('ten varied jobs pass in the shape of Claude Code, and a Sheet that differs does not', { skip: !findEdge() && 'needs Microsoft Edge' }, async () => {
+  const { set, snapshot, result, stopped } = await rehearseScripted({ connector: 'claude' });
+  assert.deepEqual([stopped, result.checks.filter((c) => !c.ok)], [null, []]);
+  assert.equal(result.checks.length, 35);
+  const failed = (log) => check({ ...snapshot, log: { ...snapshot.log, ...log } }, set).checks.filter((c) => !c.ok).map((c) => c.name);
+  const name = ['the real Sheet holds what was written and nothing else'];
+  assert.deepEqual(failed({ readBack: false }), name);
+  assert.deepEqual(failed({ drift: [{ turn: 3, tab: 'Jobs' }] }), name);
+});

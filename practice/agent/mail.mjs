@@ -62,6 +62,8 @@ export function matches(query, mail) {
     if (FIELDS.includes(field)) return has(mail[field], text);
     if (field === 'after') return Date.parse(mail.receivedAt) >= timeOf(text);
     if (field === 'before') return Date.parse(mail.receivedAt) < timeOf(text);
+    if (field === 'deliveredto') return String(mail.to ?? '').toLowerCase() === text.toLowerCase();
+    if (field === 'newer_than') return Date.now() - Date.parse(mail.receivedAt) < parseInt(text, 10) * ({ d: 1, m: 30, y: 365 }[text.at(-1)] ?? 1) * 86400000;
     // Folders and labels: the practice has none.
     return true;
   };

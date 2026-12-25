@@ -7,8 +7,8 @@ export const FIRST = { rounds: 454, context: 33_477_000 };
 const TARGET = 0.5;
 
 const KINDS = [
-  [/^(Read|Skill)$/, 'instructions'], [/^sheet_read$/, 'Sheet reads'], [/^sheet_(create|add_tab|append|update|batch_update)$/, 'Sheet writes'],
-  [/^(sheet_tabs|drive_|mail_account$)/, 'account and file checks'], [/^run_script$/, 'scripts'], [/^browser_/, 'browser'], [/^mail_/, 'mail'],
+  [/^(Read|Skill)$/, 'instructions'], [/^(sheet_read|get_spreadsheet)$/, 'Sheet reads'], [/^(sheet_(create|add_tab|append|update|batch_update)|create_file|update_spreadsheet)$/, 'Sheet writes'],
+  [/^(sheet_tabs|drive_|mail_account$|search_files$|get_file_)/, 'account and file checks'], [/^run_script$/, 'scripts'], [/^browser_/, 'browser'], [/^(mail_|search_threads$|get_(thread|message)$)/, 'mail'],
 ];
 export const kindOf = (name) => {
   const own = name.replace(/^mcp__.+?__/, '');

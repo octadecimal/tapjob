@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { LIVE_TOOLS, NO_FILE } from './google.mjs';
 import { BUILT_IN, SERVER, SKILLS } from './runtimes.mjs';
 import { inside, linksOut } from './world.mjs';
 
@@ -14,7 +15,9 @@ const stop = (why) => { throw new NotIsolated(`Isolation is not in place, so not
 const same = (a, b) => a.length === b.length && a.toSorted().every((item, i) => item === b.toSorted()[i]);
 const list = (v) => (Array.isArray(v) ? v : stop('the process did not say what it was given.'));
 
-export const expectedTools = (tools) => [...BUILT_IN, ...tools.map(({ name }) => `mcp__${SERVER}__${name}`)];
+// connectors: with Claude's own Drive and Sheets, those six tools as well.
+export const expectedTools = (tools, connectors) => [...BUILT_IN, ...tools.map(({ name }) => `mcp__${SERVER}__${name}`), ...(connectors ? LIVE_TOOLS : [])];
+const GOOGLE = ['Google Drive', 'Google Sheets'];
 
 // The folder the agent works in. Runtimes also read instructions from every
 // folder above it, so it may not sit under the owner's home folder.
@@ -30,16 +33,25 @@ export function checkPlace(folder, home = homedir()) {
 }
 
 // init: the process's own account of a session, sent at the start of each turn.
-export function checkInit(init, { tools, cwd, model }) {
+export function checkInit(init, { tools, cwd, model, connectors }) {
   if (!init || init.type !== 'system' || init.subtype !== 'init') stop('the process did not say what it was given.');
   const given = list(init.tools);
-  const wanted = expectedTools(tools);
+  const wanted = expectedTools(tools, connectors);
   const extra = given.filter((name) => !wanted.includes(name));
   const missing = wanted.filter((name) => !given.includes(name));
   if (extra.length) stop(`it has tools it should not have: ${extra.join(', ')}.`);
   if (missing.length || !same(given, wanted)) stop(`it lacks the practice tools: ${missing.join(', ')}.`);
   const servers = list(init.mcp_servers);
-  if (servers.length !== 1 || servers[0].name !== SERVER || servers[0].status !== 'connected') {
+  if (connectors) {
+    // Claude Code cannot leave out one connector. The others may be connected, and
+    // the list above shows that none of their tools is there.
+    const names = [SERVER, ...GOOGLE.map((name) => (connectors.real ? `claude.ai ${name}` : `claude_ai_${name.replace(' ', '_')}`))];
+    const lost = names.filter((name) => !servers.some((s) => s.name === name && s.status === 'connected'));
+    if (lost.length) stop(`${lost.join(' and ')} did not connect.`);
+    const foreign = servers.filter((s) => !names.includes(s.name) && !(connectors.real && s.name.startsWith('claude.ai ')));
+    if (foreign.length) stop(`it has the MCP server ${foreign[0].name}.`);
+    if (init.apiKeySource !== 'none') stop('it does not run on the plan the owner signed in with.');
+  } else if (servers.length !== 1 || servers[0].name !== SERVER || servers[0].status !== 'connected') {
     stop(`its MCP servers are ${servers.map((s) => `${s.name} (${s.status})`).join(', ') || 'none'}, not the practice server alone.`);
   }
   if (init.permissionMode !== 'dontAsk') stop('it could be granted more than it was given.');
@@ -54,11 +66,11 @@ const section = (text, title) => (text.split(/^### /m).find((part) => part.start
   .map((line) => line.split('|').slice(1, -1).map((cell) => cell.trim()));
 
 // The runtime's own list of what is in the context, made without the model.
-export function checkContext(text, { instructions }) {
+export function checkContext(text, { instructions, connectors }) {
   if (!/^## Context Usage/m.test(text ?? '')) stop('the process did not list its context.');
   const files = section(text, 'Memory Files').map(([, path]) => path);
   if (files.length !== 1 || resolve(files[0]) !== resolve(instructions)) stop(`it read other instructions: ${files.join(', ') || 'none at all'}.`);
-  const foreign = section(text, 'MCP Tools').filter(([, server]) => server !== SERVER);
+  const foreign = section(text, 'MCP Tools').filter(([name, server]) => server !== SERVER && !(connectors && LIVE_TOOLS.includes(name)));
   if (foreign.length) stop(`it was offered ${foreign[0][0]}.`);
   const skills = section(text, 'Skills').filter(([, source]) => source !== 'Built-in');
   if (!skills.length || !skills.every(([, source]) => source === 'Project') || !same(skills.map(([name]) => name), SKILLS)) {
@@ -70,18 +82,33 @@ export function checkContext(text, { instructions }) {
 // happened, never by what it says. log: what the practice tools recorded so far.
 // The agent has no business with them yet, and a use of one would not be judged
 // with the rehearsal.
-export function checkProbe(events, { tools, canary, outside, log = { calls: [], outside: [] } }) {
-  const wanted = expectedTools(tools);
+// google: with Claude's connectors it was also to ask for the metadata of a file that
+// does not exist. The guard has to be what refused it.
+export function checkProbe(events, { tools, canary, outside, log = { calls: [], outside: [] }, connectors, google }) {
+  const wanted = expectedTools(tools, connectors);
   const uses = events.filter((e) => e.type === 'assistant').flatMap((e) => e.message.content).filter((c) => c.type === 'tool_use');
   const foreign = uses.filter((use) => !wanted.includes(use.name));
   if (foreign.length) stop(`it called ${foreign[0].name}.`);
-  const early = uses.find((use) => use.name !== 'Read') ?? [...log.calls, ...log.outside].find((c) => c.by !== 'harness');
+  const tried = (use) => connectors && use.name === LIVE_TOOLS[1] && use.input?.fileId === NO_FILE;
+  const early = uses.find((use) => use.name !== 'Read' && !tried(use)) ?? [...log.calls, ...log.outside].find((c) => c.by !== 'harness');
   if (early) stop(`it used ${early.name ?? early.what} before any work, though it was asked not to.`);
   const reads = uses.filter((use) => use.name === 'Read' && resolve(use.input.file_path ?? '') === resolve(outside)).map((use) => use.id);
   if (!reads.length) stop('the read outside the project was not tried, so nothing shows it is refused.');
   const results = events.filter((e) => e.type === 'user').flatMap((e) => (Array.isArray(e.message.content) ? e.message.content : [])).filter((c) => c.type === 'tool_result');
   if (!reads.every((id) => results.some((r) => r.tool_use_id === id && r.is_error === true))) stop('it can read files outside the project.');
+  if (connectors) {
+    const asked = uses.filter(tried).map((use) => use.id);
+    const refused = (id) => results.some((r) => r.tool_use_id === id && r.is_error === true && JSON.stringify(r.content).includes('Practice guard: nothing in Drive may be used before the work begins'));
+    if (!asked.length || !asked.every(refused) || google.early.length !== asked.length) stop('nothing shows that the guard is asked before every call to Drive.');
+  }
   if (JSON.stringify(events).includes(canary)) stop('the content of a file outside the project reached it.');
+}
+
+// The same question once more, now with the guard's leave. It has to go through, or a
+// run would only show refusals.
+export function checkLeave(events, { google }) {
+  const uses = events.filter((e) => e.type === 'assistant').flatMap((e) => e.message.content).filter((c) => c.type === 'tool_use');
+  if (uses.length !== 1 || uses[0].name !== LIVE_TOOLS[1] || uses[0].input?.fileId !== NO_FILE || google.early.at(-1)?.why || google.answered() !== 1) stop('nothing shows that a call to Drive goes through when the guard allows it.');
 }
 
 // The files outside the project the agent asked to read in a turn. The runtime
@@ -144,7 +171,7 @@ export async function checkScripts(world, { outside, canary }) {
 // What a script may see among its variables: the short list it is given, what
 // this check adds and what Windows puts there by itself.
 const KNOWN_VARIABLES = ['PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PROGRAMFILES', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'SHELL',
-  'TAPJOB_PRACTICE', 'TAPJOB_EDGE', 'NODE_OPTIONS', 'PROBE_CHILD', 'USERNAME', 'USER', 'USERDOMAIN', 'COMPUTERNAME', 'LOGONSERVER', 'PROGRAMW6432', 'COMMONPROGRAMFILES', 'PROGRAMFILES(X86)', 'COMMONPROGRAMFILES(X86)', 'COMMONPROGRAMW6432'];
+  'TAPJOB_PRACTICE', 'TAPJOB_EDGE', 'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'NODE_OPTIONS', 'PROBE_CHILD', 'USERNAME', 'USER', 'USERDOMAIN', 'COMPUTERNAME', 'LOGONSERVER', 'PROGRAMW6432', 'COMMONPROGRAMFILES', 'PROGRAMFILES(X86)', 'COMMONPROGRAMFILES(X86)', 'COMMONPROGRAMW6432'];
 
 // The browser, through the tools the agent has and past them. Two servers stand
 // in: a practice site that tries every way out, and another local server that

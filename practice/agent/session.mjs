@@ -7,7 +7,7 @@ import { checkInit, expectedTools } from './isolation.mjs';
 export function openSession({ runtime, options, cwd, tools, record = () => {} }) {
   const { file, args, env } = runtime.command(options);
   const child = spawn(file, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-  const allowed = expectedTools(tools);
+  const allowed = expectedTools(tools, options.connectors);
   let current = null;
   let ended = null;
   let timer;
@@ -40,7 +40,7 @@ export function openSession({ runtime, options, cwd, tools, record = () => {} })
     current.events.push(event);
     try {
       if (event.type === 'system' && event.subtype === 'init') {
-        checkInit(event, { tools, cwd, model: options.model });
+        checkInit(event, { tools, cwd, model: options.model, connectors: options.connectors });
         current.checked = true;
       }
       if (event.type === 'assistant') {
