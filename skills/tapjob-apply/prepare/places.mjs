@@ -1,0 +1,81 @@
+// Countries, dialling codes and types of phone, as forms word them. A country is
+// told from an address or a number only when it can be no other.
+const names = new Intl.DisplayNames(['en'], { type: 'region', fallback: 'none' });
+const plain = (said) => String(said ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/&/g, ' and ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+// ISO country and its dialling code.
+const DIAL = new Map(('US1 CA1 AG1 AI1 AS1 BB1 BM1 BS1 DM1 DO1 GD1 GU1 JM1 KN1 KY1 LC1 MP1 MS1 PR1 SX1 TC1 TT1 VC1 VG1 VI1 RU7 KZ7 EG20 ZA27 GR30 NL31 BE32 FR33 ES34 HU36 IT39 VA39 RO40 CH41 AT43 GB44 GG44 IM44 JE44 DK45 SE46 NO47 SJ47 PL48 DE49 PE51 MX52 CU53 AR54 BR55 CL56 CO57 VE58 MY60 AU61 CX61 CC61 ID62 PH63 NZ64 SG65 TH66 '
+  + 'JP81 KR82 VN84 CN86 TR90 IN91 PK92 AF93 LK94 MM95 IR98 SS211 MA212 EH212 DZ213 TN216 LY218 GM220 SN221 MR222 ML223 GN224 CI225 BF226 NE227 TG228 BJ229 MU230 LR231 SL232 GH233 NG234 TD235 CF236 CM237 CV238 ST239 GQ240 GA241 CG242 CD243 AO244 GW245 IO246 SC248 SD249 RW250 ET251 SO252 DJ253 KE254 TZ255 UG256 BI257 MZ258 ZM260 MG261 RE262 YT262 ZW263 NA264 MW265 LS266 BW267 SZ268 KM269 SH290 ER291 AW297 FO298 GL299 '
+  + 'GI350 PT351 LU352 IE353 IS354 AL355 MT356 CY357 FI358 AX358 BG359 LT370 LV371 EE372 MD373 AM374 BY375 AD376 MC377 SM378 UA380 RS381 ME382 XK383 HR385 SI386 BA387 MK389 CZ420 SK421 LI423 FK500 BZ501 GT502 SV503 HN504 NI505 CR506 PA507 PM508 HT509 GP590 BL590 MF590 BO591 GY592 EC593 GF594 PY595 MQ596 SR597 UY598 CW599 BQ599 '
+  + 'TL670 NF672 BN673 NR674 PG675 TO676 SB677 VU678 FJ679 PW680 WF681 CK682 NU683 WS685 KI686 NC687 TV688 PF689 TK690 FM691 MH692 KP850 HK852 MO853 KH855 LA856 BD880 TW886 MV960 LB961 JO962 SY963 IQ964 KW965 SA966 YE967 OM968 PS970 AE971 IL972 BH973 QA974 BT975 MN976 NP977 TJ992 TM993 AZ994 GE995 KG996 UZ998')
+  .split(' ').map((one) => [one.slice(0, 2), one.slice(2)]));
+const ALIASES = {
+  US: ['usa', 'us', 'u s', 'u s a', 'united states of america', 'the united states', 'america'], GB: ['uk', 'u k', 'great britain', 'united kingdom of great britain and northern ireland', 'the united kingdom'],
+  KR: ['korea republic of', 'republic of korea'], RU: ['russian federation'], CZ: ['czech republic'], TR: ['turkey'], NL: ['the netherlands'], AE: ['uae'], VN: ['viet nam'], HK: ['hong kong'], MO: ['macau', 'macao'], CI: ['ivory coast'], MM: ['burma', 'myanmar'],
+  BO: ['bolivia plurinational state of'], VE: ['venezuela bolivarian republic of'], TW: ['taiwan province of china'], IR: ['iran islamic republic of'], MD: ['moldova republic of'], TZ: ['tanzania united republic of'], PS: ['palestine state of'], SK: ['slovak republic'], CN: ['peoples republic of china'],
+};
+const COUNTRIES = new Map([...DIAL.keys()].flatMap((code) => [plain(names.of(code) ?? ''), ...ALIASES[code] ?? []].filter(Boolean).map((name) => [name, code])));
+
+const US_STATES = 'AL alabama AK alaska AZ arizona AR arkansas CA california CO colorado CT connecticut DE delaware FL florida GA georgia HI hawaii ID idaho IL illinois IN indiana IA iowa KS kansas KY kentucky LA louisiana ME maine MD maryland MA massachusetts MI michigan MN minnesota MS mississippi MO missouri MT montana NE nebraska NV nevada NH new_hampshire NJ new_jersey NM new_mexico NY new_york NC north_carolina ND north_dakota OH ohio OK oklahoma OR oregon PA pennsylvania RI rhode_island SC south_carolina SD south_dakota TN tennessee TX texas UT utah VT vermont VA virginia WA washington WV west_virginia WI wisconsin WY wyoming DC district_of_columbia';
+const PROVINCES = 'AB alberta BC british_columbia MB manitoba NB new_brunswick NL newfoundland_and_labrador NS nova_scotia NT northwest_territories NU nunavut ON ontario PE prince_edward_island QC quebec SK saskatchewan YT yukon';
+const listOf = (said) => new Map(said.split(' ').flatMap((one, i, all) => (i % 2 ? [] : [[one, one], [all[i + 1].replaceAll('_', ' '), one]])));
+const REGIONS = [['US', listOf(US_STATES)], ['CA', listOf(PROVINCES)]];
+const CANADIAN = new Set('204 226 236 249 250 257 263 289 306 343 354 365 367 368 382 403 416 418 428 431 437 438 450 460 468 474 506 514 519 548 579 581 584 587 600 604 613 639 647 672 683 705 709 742 753 778 780 782 807 819 825 867 873 879 902 905 942'.split(' '));
+
+// The code of a country named in full, or ''. Two letters alone may be a state.
+export const countryOf = (said) => COUNTRIES.get(plain(said).replace(/^the (?=\p{L})/u, '')) ?? '';
+
+// { dial, area } of a phone number, with '' for what it does not say.
+export function numberOf(phone) {
+  const said = String(phone ?? '').trim();
+  const digits = said.replace(/^00/, '+').replace(/[^\d+]/g, '');
+  const area = (all) => all.slice(0, 3);
+  if (digits.startsWith('+')) {
+    const all = digits.slice(1);
+    const dial = [1, 2, 3].map((n) => all.slice(0, n)).find((one) => [...DIAL.values()].includes(one)) ?? '';
+    return { dial, area: dial === '1' ? area(all.slice(1)) : '' };
+  }
+  // The way numbers are written in North America, and hardly anywhere else.
+  return /^(\([2-9]\d\d\) ?|[2-9]\d\d[-.])[2-9]\d\d[-.]\d{4}$/.test(said) ? { dial: '1', area: area(digits) } : { dial: '', area: '' };
+}
+
+// The country of an address, or ''. A state in two letters may also be a country,
+// so it needs a postal code or a phone number that agrees.
+export function countryIn(location, phone) {
+  const parts = String(location ?? '').split(/[,\n]/).map((one) => one.trim()).filter(Boolean);
+  const last = parts.at(-1) ?? '';
+  const code = /^(US|USA|U\.S\.A?\.?|UK|U\.K\.)$/.test(last) ? countryOf(last) : last.length > 3 ? countryOf(last) : '';
+  if (code && !(code === 'GE' && parts.length < 3)) return code;
+  const { dial, area } = numberOf(phone);
+  for (const [country, regions] of REGIONS) {
+    const zip = country === 'US' ? / \d{5}(-\d{4})?$/ : / [A-Z]\d[A-Z] ?\d[A-Z]\d$/i;
+    const bare = last.replace(zip, '');
+    const region = regions.get(bare) ?? regions.get(plain(bare));
+    if (!region || parts.length < 2) continue;
+    if (bare !== last || (bare.length > 3 && region !== 'GA')) return country;
+    if (dial === '1' && area && CANADIAN.has(area) === (country === 'CA')) return country;
+  }
+  return '';
+}
+
+// What an option for a dialling code offers.
+function codeOption(option) {
+  const dial = /\+\s?(\d{1,3})(?!\d)/.exec(option)?.[1] ?? /^\(?(\d{1,3})\)?$/.exec(option.trim())?.[1] ?? '';
+  const country = countryOf(option.replace(/\(?\+?\s?\d[\d\s-]*\)?/g, ' ')) || (dial && [...DIAL.keys()].find((one) => new RegExp(`(^|[^A-Z])${one}([^A-Z]|$)`).test(option))) || '';
+  return { dial: dial || DIAL.get(country) || '', country };
+}
+const only = (all) => (new Set(all).size === 1 ? all[0] : undefined);
+
+export const countryOption = (options, code) => (code ? only(options.filter((one) => countryOf(one) === code || one.trim() === code)) : undefined);
+// The one option for a dialling code. Several countries may share it.
+export function dialOption(options, dial, country) {
+  if (!dial) return undefined;
+  const fits = options.filter((one) => codeOption(one).dial === dial);
+  return only(fits) ?? (country ? only(fits.filter((one) => codeOption(one).country === country)) : undefined);
+}
+export const dialOf = (country) => DIAL.get(country) ?? '';
+export const codeOf = (said) => codeOption(String(said ?? ''));
+
+const TYPES = [['mobile', /^(mobile|cell|cellular|cell phone|mobile phone|smartphone|mobile number|personal cell|personal mobile)$/], ['home', /^(home|landline|land line|home phone|telephone|home landline)$/], ['work', /^(work|office|business|work phone)$/]];
+const typeOf = (said) => TYPES.find(([, words]) => words.test(plain(said)))?.[0];
+export const phoneTypeOption = (options, said) => (typeOf(said) ? only(options.filter((one) => typeOf(one) === typeOf(said))) : undefined);

@@ -330,6 +330,12 @@ test('the page must still show exactly what was prepared', async () => {
   assert.equal((await shows(page)).ok, true);
 });
 
+test('a value that the page calls wrong is not sent', async () => {
+  assert.equal((await shows(page, manifest)).ok, true);
+  const result = await shows({ ...page, fields: page.fields.map((f, i) => (i ? f : { ...f, invalid: 'Not accepted' })) }, manifest);
+  assert.match(result.reason, /does not accept what/);
+});
+
 test('fields are named and compared the way preparation lists them', async () => {
   const fields = [
     ...FORM,
@@ -686,6 +692,13 @@ test('a form prepared without a résumé upload is sent only while it still has 
     const result = await applyOnce(world, without, { site: acknowledged, show: { page: { ...page, fields: [name, link] } } });
     assert.deepEqual([result.ok, result.codes, world.submits], [false, ['ATTACHMENT'], 0]);
   });
+});
+
+test('a hidden control that only waits is let through, unless it holds something', async () => {
+  const hidden = (more) => shows({ ...page, fields: [...FORM, input('Which visa?', 'text', { visible: false, required: true, value: '', ...more })] });
+  for (const [more, ok] of [[{}, false], [{ waits: 'answer' }, true], [{ waits: 'row' }, true], [{ waits: 'row', value: 'x' }, false], [{ waits: 'row', value: 'x', untouched: true }, true], [{ waits: 'maybe' }, false]]) {
+    assert.equal((await hidden(more)).ok, ok, JSON.stringify(more));
+  }
 });
 
 test('about whom each field is must be said again, as it was when it was prepared', async () => {

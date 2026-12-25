@@ -6,7 +6,7 @@ import { isObject } from '../../../shared/lib/values.mjs';
 import { sha256 } from '../../../shared/lib/digest.mjs';
 import { canonicalUrl } from '../../../shared/lib/history.mjs';
 import { aboutOf, isApplicants, lacksAbout, oneAbout } from '../../../shared/lib/about.mjs';
-import { mayTakeResume, withoutResume } from '../../../shared/lib/manifest.mjs';
+import { mayTakeResume, unusedHidden, withoutResume } from '../../../shared/lib/manifest.mjs';
 
 const no = (reason) => ({ ok: false, reason });
 const CHANGED = 'The form no longer shows what was prepared.';
@@ -60,9 +60,11 @@ export function checkPage(page, manifest) {
   if (without && !withoutResume(page)) return { ...no('The page mentions a résumé, or does not show the whole form. Prepare this application again.'), prepareAgain: true };
   if (page.allSectionsChecked !== true) return no('Not every section of the form was read back.');
   if (!Array.isArray(page.unreadable) || page.unreadable.length) return no('Part of the form could not be read, so it was not checked.');
-  if (page.fields.some((f) => f.visible === false && (f.required || holds(f)))) return no('A hidden part of the form was not checked.');
+  if (page.fields.some((f) => f.visible === false && (f.required || holds(f)) && !unusedHidden(f))) return no('A hidden part of the form was not checked.');
   const fields = page.fields.filter((f) => f.visible !== false);
 
+  const wrong = fields.find((f) => f.invalid);
+  if (wrong) return no(`The page does not accept what "${labelOf(wrong)}" holds.`);
   const unsaid = lacksAbout(fields);
   if (unsaid.length) return no(`Say in \`about\` whom these fields are about: ${unsaid.map(labelOf).join(', ').slice(0, 300)}.`);
 

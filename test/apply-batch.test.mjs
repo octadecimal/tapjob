@@ -219,6 +219,16 @@ test('nothing is handed out while an earlier attempt is unfinished', () => inWor
 
 const question = (field, value = '') => ({ answerId: ids.answerStart, question: 'When can you start?', choices: [], scope: { field, jurisdiction: 'any', recipient: 'any', reuse: 'reusable' }, value, source: '', ownWording: false, answeredAt: null });
 
+test('a question over boxes takes several of its choices, and only that one', () => inWorld(open((r) => {
+  r.Answers = [{ ...question('question.plans/any'), question: 'Which plans?', choices: ['Travel', 'Dental', 'None'] }, { ...question('question.shift'), answerId: ids.make(901), question: 'Which shift?', choices: ['Day', 'Night'] }];
+}), async (world, call) => {
+  await approved(call);
+  assert.match((await call('answer', { answerId: ids.answerStart, value: 'Travel; Sailing' })).reason, /one or more of the choices/);
+  assert.equal((await call('answer', { answerId: ids.make(901), value: 'Day; Night' })).ok, false);
+  assert.equal((await call('answer', { answerId: ids.answerStart, value: 'dental, travel' })).ok, true);
+  assert.equal((await world.store()).answers[0].value, 'Travel; Dental');
+}));
+
 test('one answer is saved once and every linked job is looked at again, other blockers kept', () => inWorld(open((r) => {
   r.Answers = [question('startDate')];
 }), async (world, call) => {

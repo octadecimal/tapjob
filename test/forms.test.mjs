@@ -15,7 +15,7 @@ import { prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { sha256 } from '../skills/shared/lib/digest.mjs';
 import { snapshot, ids, NOW } from '../skills/shared/fixtures/records.mjs';
-import { DISABILITY, ORDINARY as LAYOUTS, OTHERS, VETERAN } from './layouts.mjs';
+import { DISABILITY, ORDINARY as LAYOUTS, OTHERS, REAL, REVIEWED, STUCK, VETERAN, WAYS, keeping } from './layouts.mjs';
 
 const edge = findEdge();
 const skip = edge ? false : 'Microsoft Edge is not installed';
@@ -144,6 +144,8 @@ async function open(name) {
 }
 
 async function apply(action, project) {
+  if (action.op === 'open') return void await evaluate('tapjobForm.lists()');
+  if (action.op === 'choose') return void await evaluate(`tapjobForm.choose(${JSON.stringify(action.key)}, ${JSON.stringify(action.value)})`);
   const el = `tapjobForm.element(${JSON.stringify(action.key)})`;
   if (action.op === 'upload') {
     const { result } = await send('Runtime.evaluate', { expression: el });
@@ -857,7 +859,7 @@ test('tick boxes come with the question they stand under, and a name in the code
   const by = (key) => other.fields.find((f) => f.key === key);
   assert.deepEqual([by('s1').label, by('s1').section, by('s1').unlabelled], ['Gender', 'Emergency contact', undefined]);
   assert.deepEqual([by('gender').label, by('gender').unlabelled], ['gender', true]);
-  assert.deepEqual([by('gender2').label, by('gender2').unlabelled], ['gender2', true]);
+  assert.deepEqual([by('gender2').label, by('gender2').unlabelled], ['Gender of your spouse', undefined]);
 });
 
 // What preparing makes of a section, for a job called Example Role.
@@ -988,27 +990,34 @@ test('a field comes with every heading it stands under, and the names of its gro
 // A field gets the meaning its own label or question suggests, without a look at
 // what it stands under.
 const MEANT = [
+  [/phone code/, 'phoneCountry'], [/device type/, 'phoneType'], [/^country\b/, 'country'], [/start date/, 'startDate'],
   [/disab/, 'demographics.disability'], [/veteran/, 'demographics.veteran'], [/gender/, 'demographics.gender'], [/\brace\b/, 'demographics.race'], [/first name/, 'firstName'], [/last name/, 'lastName'],
   [/e-?mail|correo/, 'email'], [/phone|tel[eé]f/, 'phone'], [/\bname\b|nombre|\bnom\b|\bnimi\b/, 'fullName'], [/address|\bcity\b|\blocation\b/, 'location'], [/resume/, 'resume'],
 ];
-const meant = (f) => MEANT.find(([words]) => words.test([f.label, f.question, ...f.options ?? []].join(' ').toLowerCase()))?.[1];
+// Parts of a date go by the group they stand in.
+const meant = (f) => (/^(month|day|year|mm|dd|yyyy)$/i.test(f.label) && /start date/i.test(f.section) ? 'startDate'
+  : MEANT.find(([words]) => words.test([f.label, f.question, ...f.options ?? []].join(' ').toLowerCase()))?.[1]);
 // Prepares one layout once: the keys that get a value, and the questions.
 // `about` says about whom each field is, as whoever read the page would.
-const layout = async (markup, about = () => 'applicant') => {
-  const page = await withPart(markup);
+const prepareLayout = (page, { saved = {}, rows = [], round = 1, about = () => 'applicant', means = {} } = {}) => {
   const store = loadStore(snapshot((r) => {
     Object.assign(r.Applications.find((a) => a.applicationId === ids.app.H), { state: 'queued', answerIds: [], destination: page.url });
-    r.Answers.push(...Object.entries({ fullName: 'Sam Example', firstName: 'Sam', lastName: 'Example', phone: '555 0100', location: 'Springfield', 'demographics.gender': ['Male', ['Male', 'Female', 'Decline to answer']],
-      'demographics.race': ['White', ['White', 'Asian', 'Black or African American', 'Two or more races', 'Decline to answer']], 'demographics.disability': [DISABILITY[1], DISABILITY], 'demographics.veteran': [VETERAN[1], VETERAN] })
+    r.Answers.find((a) => a.scope.field === 'startDate').scope.field = 'question.elsewhere';
+    r.Answers.push(...structuredClone(rows), ...Object.entries({ fullName: 'Sam Example', firstName: 'Sam', lastName: 'Example', phone: '555 0100', location: 'Springfield', 'demographics.gender': ['Male', ['Male', 'Female', 'Decline to answer']],
+      'demographics.race': ['White', ['White', 'Asian', 'Black or African American', 'Two or more races', 'Decline to answer']], 'demographics.disability': [DISABILITY[1], DISABILITY], 'demographics.veteran': [VETERAN[1], VETERAN], ...saved })
       .map(([name, said], i) => ({ ...answer(60 + i, name, [said].flat()[0], [said].flat(2).slice(1)), question: { 'demographics.gender': 'Gender', 'demographics.race': 'Race', 'demographics.disability': 'Disability status', 'demographics.veteran': 'Veteran status' }[name] ?? name,
-        scope: { field: name, jurisdiction: 'any', recipient: 'any', reuse: 'reusable' } })));
+        scope: { field: name, jurisdiction: /^workAuth/.test(name) ? 'US' : 'any', recipient: 'any', reuse: 'reusable' } })));
   }));
-  const result = prepare({
-    store, applicationId: ids.app.H, now: NOW, accounts: ['person@example.test'], jurisdiction: 'US', channel: 'web', round: 1,
+  return prepare({
+    store, applicationId: ids.app.H, now: NOW, accounts: ['person@example.test'], jurisdiction: 'US', channel: 'web', round,
     posting: { url: 'https://jobs.example.test/H', title: 'Example Role', mentionsResume: true }, facts: [],
     files: { resume: { path: 'resume.pdf', digest: sha256('synthetic resume bytes') } },
-    form: { ...page, allSectionsChecked: true, fields: page.fields.map((f) => ({ ...f, meaning: meant(f), about: about(f.key) })) },
+    form: { ...page, allSectionsChecked: true, fields: page.fields.map((f) => ({ ...f, meaning: means[f.key] ?? means[f.label] ?? meant(f), about: about(f.key) })) },
   });
+};
+const layout = async (markup, about) => {
+  const page = await withPart(markup);
+  const result = prepareLayout(page, { about });
   return {
     page, keys: page.fields.map((f) => f.key), filled: result.actions.filter((a) => a.value || ['check', 'upload'].includes(a.op)).map((a) => a.key),
     asks: result.save.answers.filter((a) => a.value === '').map((a) => a.question), values: Object.fromEntries(result.actions.map((a) => [a.key, a.value])),
@@ -1042,4 +1051,133 @@ test('every ordinary layout is filled without a question', { skip }, async () =>
 test('no layout with somebody else, or an unclear question, gets the applicant’s answer there', { skip }, async () => {
   assert.ok(Object.keys(OTHERS).length >= 20);
   assert.deepEqual([await wrongs(OTHERS), await wrongs(OTHERS, true)], [[], []]);
+});
+
+// Fills one layout for real, reading it again after every change. `rows` are the
+// Answers rows this made, with the answers the person gave to them.
+const settle = async (markup, saved, rows = [], about = undefined, means = {}) => {
+  const project = join(temp, 'layouts');
+  mkdirSync(project, { recursive: true });
+  writeFileSync(join(project, 'resume.pdf'), 'synthetic resume bytes');
+  await withPart(markup);
+  await evaluate('tapjobForm.lists()');
+  let page = await evaluate('tapjobForm.inspect()');
+  const first = page;
+  for (let round = 1; round <= 5; round += 1) {
+    const result = prepareLayout(page, { saved, rows, round, about, means });
+    rows = [...rows, ...result.save.answers];
+    if (result.status !== 'fill' && !result.actions.length) return { ...result, page, rows, first };
+    for (const action of result.actions) await apply(action, project);
+    page = await evaluate('tapjobForm.inspect()');
+  }
+  throw new Error('did not settle');
+};
+
+test('no layout leaves a job stuck with nothing for the person to do', { skip }, async () => {
+  const wrong = [];
+  // Also when everything is called the applicant's.
+  for (const careless of [false, true]) for (const [name, { markup, saved, holds = {}, asks = [], then = [], says, still, reads = {}, means, page, shows, reports = [] }] of Object.entries({ ...STUCK, ...REAL, ...REVIEWED })) {
+    if (careless && !/ id="o\w+"/.test(markup)) continue;
+    const say = (what) => wrong.push(`${name}${careless ? ', carelessly' : ''}: ${what}`);
+    const fill = (rows) => settle(markup, saved, rows, (key) => (key.startsWith('o') && !careless ? 'other' : 'applicant'), means);
+    const shown = async () => {
+      if (await evaluate('window.wrongly')) say(`pressed ${await evaluate('window.wrongly')}`);
+      if (page && await evaluate(page) !== shows) say(`the page shows "${await evaluate(page)}"`);
+    };
+    let got = await fill([]);
+    for (const [key, wanted] of Object.entries(reads)) {
+      const read = got.first.fields.find((f) => f.key === key) ?? {};
+      for (const [what, value] of Object.entries(wanted)) if (JSON.stringify(read[what]) !== JSON.stringify(value)) say(`${key} reads ${what} ${JSON.stringify(read[what])}`);
+    }
+    const open = got.rows.filter((a) => a.value === '');
+    if (open.length !== asks.length || !asks.every((ask, i) => ask.test(open[i].question))) say(`asks ${JSON.stringify(open.map((a) => a.question))}`);
+    if (says) {
+      await shown();
+      if (got.status !== 'parked' || !says.test(got.changes.nextAction)) say(`${got.status}: ${got.reasons.join('; ')}`);
+      continue;
+    }
+    if (asks.length) {
+      if (got.status !== 'parked' || got.changes.blockers.join() !== 'question') say(`${got.status}: ${got.reasons.join('; ')}`);
+      const told = got.rows.map((a) => (open.includes(a) ? { ...a, value: then[open.indexOf(a)] ?? '', source: 'person', answeredAt: NOW } : a));
+      got = await fill(told);
+    }
+    if (still ? got.status !== 'parked' || !still.test(got.changes.nextAction) : got.status !== 'prepared') say(`${got.status}: ${got.reasons.join('; ')}`);
+    for (const [key, value] of Object.entries(holds)) if ((held(got, key)?.value ?? held(got, key)?.checked) !== value) say(`${key} holds "${held(got, key)?.value ?? held(got, key)?.checked}"`);
+    for (const one of reports) if (!got.report.some((line) => one.test(line))) say(`reports ${JSON.stringify(got.report)}`);
+    await shown();
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('choices the page draws are opened and changed only under the guard, and read back', { skip }, async () => {
+  const { markup } = REAL['a list that searches, with a helper that insists'];
+  await withPart(markup);
+  await evaluate('tapjobForm.release()');
+  await assert.rejects(evaluate('tapjobForm.lists()'), /guard\(\) first/);
+  await assert.rejects(evaluate("tapjobForm.choose('xauth', 'Yes')"), /guard\(\) first/);
+  await evaluate('tapjobForm.guard()');
+  const closed = await evaluate('tapjobForm.inspect()');
+  assert.deepEqual([held({ page: closed }, 'xauth').closed, held({ page: closed }, 'xauth').options], [true, undefined]);
+  await evaluate('tapjobForm.lists()');
+  assert.equal(await evaluate("document.querySelectorAll('[role=listbox]').length"), 0);
+  const chosen = await evaluate("(async () => [await tapjobForm.choose('xauth', 'No'), await tapjobForm.choose('xauth', 'Perhaps'), await tapjobForm.choose('name', 'x')])()");
+  assert.deepEqual(chosen, ['No', 'No', null]);
+  // The option itself, for whoever has to click it, and the options of a list opened by hand.
+  await withPart(markup);
+  const byHand = await evaluate(`(async () => {
+    const before = tapjobForm.element('xauth', 'Yes');
+    document.querySelector('#xauth-box .control').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    await new Promise((done) => setTimeout(done, 50));
+    const { fields } = await tapjobForm.inspect();
+    const option = tapjobForm.element('xauth', 'Yes').textContent;
+    return [before, fields.find((f) => f.key === 'xauth').options, option];
+  })()`);
+  assert.deepEqual(byHand, [null, ['Yes', 'No'], 'Yes']);
+  // What is only typed is no answer until an option is taken for it, by whoever does it.
+  await withPart(REVIEWED['a list that keeps what was typed'].markup);
+  await evaluate('tapjobForm.lists()');
+  const byKey = await evaluate(`(async () => {
+    const el = document.getElementById('xteam');
+    const read = async () => (await tapjobForm.inspect()).fields.find((f) => f.key === 'xteam').value;
+    const all = [];
+    for (const said of ['Blue', 'Blue team']) {
+      el.value = said;
+      el.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      all.push(await read());
+    }
+    document.querySelector('#xteam-menu [role=option]').click();
+    return [...all, await read()];
+  })()`);
+  assert.deepEqual(byKey, ['', '', 'Blue team']);
+  // The same with a real mouse, whichever of its events the page listens to.
+  for (const by of WAYS) for (const deaf of [false, true]) {
+    await withPart(`<form>${keeping('xteam', 'Which team? *', ['Blue team', 'Red team'], { by, deaf })}</form>`);
+    await evaluate('tapjobForm.lists()');
+    await evaluate('tapjobForm.inspect()');
+    const [x, y] = await evaluate(`(() => {
+      const el = document.getElementById('xteam');
+      el.focus();
+      el.value = 'Blue team';
+      el.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      const box = document.querySelector('#xteam-menu [role=option]').getBoundingClientRect();
+      return [box.left + 5, box.top + 5];
+    })()`);
+    for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+    assert.equal((await evaluate('tapjobForm.inspect()')).fields.find((f) => f.key === 'xteam').value, deaf ? '' : 'Blue team', `${by}, ${deaf ? 'ignored' : 'taken'}`);
+    await evaluate("document.getElementById('xteam').blur()");
+    assert.equal((await evaluate('tapjobForm.inspect()')).fields.find((f) => f.key === 'xteam').value, deaf ? '' : 'Blue team', `${by}, ${deaf ? 'ignored' : 'taken'}, after leaving it`);
+  }
+});
+
+// The rule for every layout there is.
+test('every layout is prepared, asks something, or names what the person can do by hand', { skip }, async () => {
+  for (const [name, one] of Object.entries({ ...LAYOUTS, ...OTHERS, ...STUCK, ...REAL, ...REVIEWED })) {
+    const { markup, saved, means, about = 'other' } = typeof one === 'string' ? { markup: one } : one;
+    const got = await settle(markup, saved, [], (key) => (key.startsWith('o') ? about : 'applicant'), means);
+    if (got.status === 'prepared') continue;
+    assert.equal(got.status, 'parked', name);
+    const open = got.rows.some((a) => a.value === '');
+    if (!got.changes.blockers.includes('capability')) assert.ok(open || got.reasons.length > 0, name);
+    else assert.match(got.changes.nextAction, /\b(yourself|by hand)\b/, name);
+  }
 });
