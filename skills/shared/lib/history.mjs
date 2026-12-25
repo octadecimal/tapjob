@@ -142,6 +142,11 @@ export const holders = (store, jobs, job, now) => jobs.filter((other) => {
   return employerReservation(alone, job, { now }).reserved;
 });
 
+// What preparing notes on a job it stops for its history. Only that note can be
+// checked against the Sheet again: a site may have said something else.
+export const RULED_OUT = 'Prior history or another application rules this one out.';
+export const ruledOut = (row) => row.nextAction.includes(RULED_OUT.slice(0, -1));
+
 // Closed postings nobody applied to hold no employer.
 export function reservable(store, jobs) {
   const applied = new Set(store.applications.map((a) => a.jobId));

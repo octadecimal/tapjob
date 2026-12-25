@@ -822,13 +822,37 @@ test('an answer about an earlier application clears a stopped job at once', () =
   const [a, b] = [await rowFor(world, 'A'), await rowFor(world, 'B')];
   for (const [letter, row, blockers] of [['A', a, '["history"]'], ['B', b, '["signIn","history"]']]) {
     await cells(world, 'Jobs', ids.job[letter], { history: JSON.stringify([past()]) });
-    await cells(world, 'Applications', row.applicationId, { state: 'parked', blockers, nextAction: 'Say whether you applied' });
+    await cells(world, 'Applications', row.applicationId, { state: 'parked', blockers, nextAction: letter === 'A' ? 'Say whether you applied' : 'Sign in on their site' });
   }
   await call('history', { resolutions: ['A', 'B'].map((l) => ({ jobId: ids.job[l], outcome: 'notApplied' })) });
   assert.deepEqual([(await rowFor(world, 'A')).state, (await rowFor(world, 'A')).blockers, (await rowFor(world, 'A')).nextAction], ['queued', [], '']);
-  assert.deepEqual([(await rowFor(world, 'B')).state, (await rowFor(world, 'B')).blockers], ['parked', ['signIn']]);
+  assert.deepEqual([(await rowFor(world, 'B')).state, (await rowFor(world, 'B')).blockers, (await rowFor(world, 'B')).nextAction], ['parked', ['signIn'], 'Sign in on their site']);
   assert.deepEqual((await agree(world, call, 'cleared')).needed, ['| Sign in · Employer B | 1 |']);
   assert.equal((await call('next', { mode: 'away' })).job.jobId, ids.job.A);
+}));
+
+test('a job stopped for another role at its employer is ready once that role is unticked', () => inWorld(open((r) => {
+  r.Jobs[1] = jobRecord('B', { employer: 'Employer A', employerKey: 'employer-a', url: 'https://a.example.test/B', selected: false });
+}), async (world, call) => {
+  await approved(call);
+  const { applicationId } = await rowFor(world, 'A');
+  for (const [blockers, after] of [[['history'], 'Answered, ready to continue'], [['signIn', 'history'], 'Sign in']]) {
+    await cells(world, 'Applications', applicationId, { state: 'parked', blockers: JSON.stringify(blockers), nextAction: 'Prior history or another application rules this one out.' });
+    await tick(world, 'B', true);
+    assert.ok((await agree(world, call, 'picked')).needed.includes('| Choose one role · Employer A | 2 |'));
+    await tick(world, 'B', false);
+    const { needed, report, needs } = await agree(world, call, 'unticked');
+    assert.deepEqual([needed, report.earlier], [[`| ${after} · Employer A | 1 |`], []]);
+    if (blockers.length === 1) assert.match(needs, /\| Answered, ready to continue \|/);
+  }
+  // Stopped by what its site says, which no record here can settle.
+  await cells(world, 'Applications', applicationId, { blockers: '["history"]', nextAction: 'The site says you applied before' });
+  await cells(world, 'Jobs', ids.job.C, { history: JSON.stringify([past()]) });
+  await call('history', { resolutions: [{ jobId: ids.job.C, outcome: 'notApplied' }] });
+  assert.equal((await rowFor(world, 'A')).state, 'parked');
+  const { needed, needs } = await agree(world, call, 'the site');
+  assert.deepEqual(needed, ['| Confirm earlier applications · Employer A | 1 |']);
+  assert.match(needs, /The site says you applied before/);
 }));
 
 test('only the current attempt is parked as closed, for that alone, and it waits as it was', () => inWorld(open(), async (world, call) => {

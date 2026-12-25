@@ -1,6 +1,6 @@
 // Where each job stands and what comes next, decided here only: the report, the
 // status and "show what needs me" all show this. It reads the Sheet and nothing else.
-import { historyCovered, openHistory, priorAttempt, samePosting, standing } from './history.mjs';
+import { historyCovered, openHistory, priorAttempt, ruledOut, samePosting, standing } from './history.mjs';
 import { judge, needed } from './questions.mjs';
 import { external } from './render.mjs';
 import { BLOCKER_NAMES, closedUnsent, currentAttempt, DISPATCHED, displayState, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, RESOLVED_NEGATIVE } from './states.mjs';
@@ -60,10 +60,11 @@ export function barred(store, job, now) {
 // `label` is one of LABELS, or null for a job that is only saved. `done` says why
 // nothing is left to do although nothing was sent. `needs` names what the person has
 // to do, `next` says it in words and `minutes` how long it takes, without questions.
+// `held` is what `barred` says and `waits` whether a stopped job waits for its history.
 // `here` says whether an attempt was made on this machine and can be tried again.
 export function jobState(store, job, { now, here }) {
   const { row, conflict } = currentAttempt(rowsOf(store, job));
-  const is = (label, more) => ({ job, row, conflict, label, done: null, needs: [], minutes: 0, next: '', held: null, ...more });
+  const is = (label, more) => ({ job, row, conflict, label, done: null, needs: [], minutes: 0, next: '', held: null, waits: false, ...more });
   const label = row && displayState(row, job).label;
   const tried = row && RESOLVED_NEGATIVE.includes(row.state);
   if (row && !tried && !NEVER_DISPATCHED.includes(row.state)) return is(label);
@@ -78,9 +79,10 @@ export function jobState(store, job, { now, here }) {
   if (held?.kind === 'twin') return is('Skipped', { done: 'twin' });
   const [word, time] = HELD[held?.kind ?? 'history'];
   if (!row) return held ? is('Needs you', { needs: [word], minutes: time, next: held.why, held }) : is('Queued');
+  // What stopped it for its history may be over, such as another role unticked since.
+  const stopped = held || !historyCovered(store.profile);
+  const others = row.blockers.filter((b) => b !== 'history');
   if (tried) {
-    const stopped = held || !historyCovered(store.profile);
-    const others = row.blockers.filter((b) => b !== 'history');
     const names = [...(stopped ? [word] : []), ...others.map((b) => BLOCKER_NAMES[b])];
     return is(label, {
       needs: names.length ? names : [here(row) ? 'Ready to try again' : 'Apply by hand, then say so'],
@@ -88,10 +90,13 @@ export function jobState(store, job, { now, here }) {
     });
   }
   if (row.state === 'parked') {
-    const needs = needed(store, row, 'Answered, ready to continue').map((one) => (one === 'history' ? word : BLOCKER_NAMES[one] ?? one));
+    const waits = row.blockers.includes('history') && (stopped || !ruledOut(row));
+    const ready = 'Answered, ready to continue';
+    const needs = needed(store, row, ready).filter((one) => one !== 'history' || waits).map((one) => (one === 'history' ? word : BLOCKER_NAMES[one] ?? one));
+    if (!needs.length && row.blockers.includes('history')) return is(label, { needs: [ready] });
     // A question says its own next step.
     const next = held?.why ?? (needs.length && row.blockers.join() === 'question' ? '' : external(row.nextAction));
-    return is(label, { needs: needs.length ? needs : ['Check the last attempt'], minutes: minutesOf(row.blockers), next, held });
+    return is(label, { needs: needs.length ? needs : ['Check the last attempt'], minutes: (waits ? time : 0) + minutesOf(others), next, held, waits });
   }
   // Ready, and still theirs to send.
   if (row.state === 'prepared' && row.nextAction === HANDOFF_WAITS) return is(label, { needs: [BLOCKER_NAMES.captcha], minutes: MINUTES.captcha, next: external(row.nextAction) });

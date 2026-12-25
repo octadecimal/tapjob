@@ -4,7 +4,7 @@
 //
 // Every step but `report` needs the run that holds the lock and takes a fresh
 // read (see ../../shared/steps.md).
-import { ANSWERS, historyCovered, settleHistory, stopsRetry } from '../../shared/lib/history.mjs';
+import { ANSWERS, historyCovered, ruledOut, settleHistory, stopsRetry } from '../../shared/lib/history.mjs';
 import { barred, countItems, doneItems, jobStates, needsTable, nextSteps, picked } from '../../shared/lib/job-state.mjs';
 import { checkTransition, currentAttempt, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
 import { retryOf } from '../../shared/lib/store.mjs';
@@ -250,9 +250,9 @@ export function history(input, env) {
     const was = before.selected ? barred(store, before, now) : undefined;
     const asked = was?.ask?.some((one) => settled.has(one.jobId));
     if (over && asked) Object.assign(job, { selected: false, reason: [without(job.reason, over), over].filter(Boolean).join(' · ') });
-    if (!is && row?.state === 'parked' && row.blockers.includes('history') && historyCovered(store.profile)) {
+    if (!is && row?.state === 'parked' && row.blockers.includes('history') && (asked || ruledOut(row)) && historyCovered(store.profile)) {
       const blockers = row.blockers.filter((b) => b !== 'history');
-      updates.push(...context.update('Applications', row.applicationId, { blockers, nextAction: '', updatedAt: now, state: blockers.length ? 'parked' : 'queued' }));
+      updates.push(...context.update('Applications', row.applicationId, { blockers, ...(!blockers.length && { nextAction: '' }), updatedAt: now, state: blockers.length ? 'parked' : 'queued' }));
     } else if (!asked && JSON.stringify(was) === JSON.stringify(is)) continue;
     const { why = '', ask } = is ?? {};
     const told = over && asked ? { why: over === SAID_OPEN ? why.replace('Say if it has ended.', 'It waits until that has ended.') : why } : is && said({ why, ask });
@@ -588,7 +588,7 @@ export function report(input, env) {
   const stepsOf = ({ row, label }) => (label === 'Prepared' ? ['captcha'] : row.blockers.filter((b) => ['signIn', 'registration', 'terms', 'captcha'].includes(b)));
   const handoffs = needing.filter((e) => e.row && stepsOf(e).length)
     .map((e) => ({ applicationId: e.row.applicationId, employer: e.job.employer, site: siteOf(e.row, e.job), steps: stepsOf(e) }));
-  const earlier = needing.filter((e) => e.held || e.row?.blockers.includes('history'))
+  const earlier = needing.filter((e) => e.held || e.waits)
     .map(({ job, row, next, held }) => ({ ...placeOf(job), listId: job.listId, ...(row && { applicationId: row.applicationId }), why: next, ...(held?.ask && { ask: held.ask }) }));
   handoffs.sort((a, b) => a.site.localeCompare(b.site));
   if (needing.length) items.push(`Estimated time with you · about ${Math.max(1, minutes)} ${minutes > 1 ? 'minutes' : 'minute'}`);
