@@ -15,9 +15,10 @@ import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
-import { acquireLocalLock, localLockState, releaseLocalLock } from '../../shared/lib/local-lock.mjs';
+import { COME_BACK } from '../../shared/lib/context.mjs';
+import { acquireLocalLock, localLockHolder, localLockState, releaseLocalLock, renewLocalLock } from '../../shared/lib/local-lock.mjs';
 import { renderScreen, external } from '../../shared/lib/render.mjs';
-import { employerKey, alertSender, webUrl, employerUrl, currentThread, belowFloor, readCriteria, progress, endFault, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
+import { employerKey, alertSender, webUrl, employerUrl, currentThread, belowFloor, readCriteria, progress, endFault, lastOf, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
 
 const TAB_LIST = ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'];
 const MAIL_GAP = 'Sent mail and receipts not fully checked';
@@ -86,22 +87,25 @@ function preflight(ctx, input, { write = true } = {}) {
   if (!profile.setupComplete) refuse('Setup is not finished.');
 }
 
-// Held already, never taken here: a lock this run lost is not taken back.
+const same = (a, b) => a?.deviceId === b.deviceId && a?.runId === b.runId;
+// Held already, never taken here: a lock this run lost is not taken back. Asking
+// for it as its holder counts as activity.
 function holdsLocal(sheetId, owner, options) {
-  const found = acquireLocalLock(sheetId, owner, options);
-  if (found.ok) {
-    releaseLocalLock(sheetId, owner, options);
-    return false;
-  }
-  return found.holder?.deviceId === owner.deviceId && found.holder?.runId === owner.runId;
+  if (!same(localLockHolder(sheetId, options), owner)) return false;
+  acquireLocalLock(sheetId, owner, options);
+  return same(localLockHolder(sheetId, options), owner);
 }
+const isQuiet = (profile, now) => describeLock(profile.lock, { now }).state !== 'active';
 
 function guard(ctx, input, env, runId = input.runId) {
   preflight(ctx, input);
   const owner = { deviceId: input.binding.deviceId, runId };
-  if (!runId || !holdsLock(ctx.store.profile, owner) || !holdsLocal(input.binding.sheetId, owner, env.lockOptions)) {
-    refuse('This run does not hold the lock.');
-  }
+  const { profile } = ctx.store;
+  if (!runId || !holdsLock(profile, owner) || !same(localLockHolder(input.binding.sheetId, env.lockOptions), owner)) refuse('This run does not hold the lock.');
+  // Another run may take over from one that was quiet. It searches on only after
+  // it shows in both places that it is back.
+  if (isQuiet(profile, input.now)) refuse('This run was quiet for too long. Run `heartbeat`, make its writes, read the Sheet again and repeat this step.');
+  if (!holdsLocal(input.binding.sheetId, owner, env.lockOptions)) refuse('This run does not hold the lock.');
   return owner;
 }
 
@@ -435,29 +439,43 @@ function lock(ctx, input, env) {
   return { ok: true, runId, writes: out.writes };
 }
 
+// Also brings back a run that was quiet, if nobody has taken over from it.
 function refresh(ctx, input, env) {
-  const owner = guard(ctx, input, env);
+  preflight(ctx, input);
+  const owner = { deviceId: input.binding.deviceId, runId: input.runId };
+  if (!input.runId || !holdsLock(ctx.store.profile, owner) || !renewLocalLock(input.binding.sheetId, owner, env.lockOptions).ok) refuse('This run does not hold the lock.');
   const out = writer(ctx, input, input.runId);
   out.setProfile('lock', need(heartbeat(ctx.store.profile, owner, input.now)).value, input.now);
   return { ok: true, writes: out.writes };
 }
 
 // Releases only this run's locks. The Sheet is written only after the writer,
-// account and Sheet checks pass. The local lock goes in every case, even when
-// the Sheet cannot be read.
+// account and Sheet checks pass, and never once another run holds the local
+// lock. That one goes in every case, even when the Sheet cannot be read, except
+// after a quiet time: then this run is brought back first, and unlocks after it.
 function unlock(input, env) {
   const { binding, runId } = input;
   const owner = { deviceId: binding?.deviceId, runId };
+  let keep = false;
   try {
     const ctx = read(input);
     const { profile } = ctx.store;
     const out = writer(ctx, input, runId);
     const allowed = holdsLock(profile, owner) && checkWriter(binding, profile).ok
       && checkAccount(profile.mailbox, list(input.accounts)).ok && checkSheet(binding, input.file, profile.mailbox).ok;
-    if (allowed) out.setProfile('lock', '', input.now);
+    // Free after an earlier unlock that could not read the Sheet: taken again, so
+    // that no other run starts before the Sheet is cleared.
+    if (allowed && (same(localLockHolder(binding.sheetId, env.lockOptions), owner) || acquireLocalLock(binding.sheetId, owner, env.lockOptions).ok)) {
+      if (!isQuiet(profile, input.now)) out.setProfile('lock', '', input.now);
+      else if (renewLocalLock(binding.sheetId, owner, env.lockOptions).ok) {
+        keep = true;
+        out.setProfile('lock', need(heartbeat(profile, owner, input.now)).value, input.now);
+        return { ok: false, again: true, reason: `${COME_BACK} Make these writes, read the Sheet again and run \`unlock\` again.`, writes: out.writes };
+      }
+    }
     return { ok: true, writes: out.writes };
   } finally {
-    if (binding?.sheetId) releaseLocalLock(binding.sheetId, owner, env.lockOptions);
+    if (binding?.sheetId && !keep) releaseLocalLock(binding.sheetId, owner, env.lockOptions);
   }
 }
 
@@ -604,18 +622,18 @@ function plan(ctx, input, env) {
     };
     const which = `Pass ${pass.pass} of ${source}`;
     if (pass.exhausted) {
-      const kinds = input.candidates.filter((c) => sourceName(c?.source) === source && c.pass === pass.pass).map((c) => c.sourceKind);
-      const fault = endFault({ ...value, exhausted: pass.exhausted }, kinds);
+      const leads = input.candidates.filter((c) => sourceName(c?.source) === source && c.pass === pass.pass);
+      const fault = endFault({ ...pass, ...value, exhausted: pass.exhausted, source }, leads, now);
       if (fault) refuse(`${which}: \`exhausted\` ${fault}.`);
       value.exhausted = pass.exhausted;
     }
     if (value.complete) {
-      const end = recorded.find((r) => r.source === source && r.pass !== pass.pass && r.exhausted && r.complete);
-      if (end) refuse(`${which}: this source was read to its end in pass ${end.pass}. Leave it out of later passes.`);
+      const end = lastOf(recorded.filter((r) => r.pass !== pass.pass), source);
+      if (end?.exhausted && end.complete) refuse(`${which}: this source was read to its end in pass ${end.pass}. Leave it out of later passes.`);
       if (!words(value.query)) refuse(`${which} does not say what was searched. Give \`query\`, word for word.`);
       // One search is one pass. Handed in twice, it would end the search early.
       // A query cut short to fit cannot be compared.
-      const same = value.query.length < 500 && recorded.find((r) => r.source === source && r.pass !== pass.pass && r.complete
+      const same = value.query.length < 500 && recorded.find((r) => r.source === source && r.pass !== pass.pass && r.complete && !(r.exhausted && pass.exhausted)
         && words(r.query) === words(value.query) && r.cursor === value.cursor);
       if (same) refuse(`${which} is the same search as pass ${same.pass}. Search again more broadly, or send \`complete: false\` and say why in \`gaps\`.`);
     }

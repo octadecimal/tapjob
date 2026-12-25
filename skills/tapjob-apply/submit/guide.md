@@ -19,7 +19,8 @@ If any step is refused or stops, do not act.
 Start the run with `scripts/submit.mjs`
 ([starting and ending a run](../../shared/steps.md#starting-and-ending-a-run)),
 then settle earlier attempts with the `tapjob-track` skill inside it, and again
-at the end. `begin` refuses every application while any attempt is unfinished,
+at the end. After a [short stop](../../shared/steps.md#starting-and-ending-a-run)
+this is needed only when `start` lists attempts under `unfinished`. `begin` refuses every application while any attempt is unfinished,
 or while one job has two attempts that may both have gone out and the person has
 not accepted them.
 
@@ -47,6 +48,10 @@ saving rules in [running a step](../../shared/steps.md). Every step up to `dispa
 
 A step that lacks an input names it in `missing` and does nothing: add it and run
 that step again. Nothing is aborted for that.
+A step that answers `again: true` is run
+[once more](../../shared/steps.md#starting-and-ending-a-run) after its save. If
+`finish` answers `lost: true`, nothing was saved: tell the person what you saw, so
+that `tapjob-track` can settle it in the run that goes on.
 
 After a lost save, do not repeat `begin` or `record`. Read the Sheet again and
 take the next step: it refuses when the save is missing.

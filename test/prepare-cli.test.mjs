@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
 import { records, resumeDigest, ids, NOW } from '../skills/shared/fixtures/records.mjs';
-import { acquireLocalLock, releaseLocalLock } from '../skills/shared/lib/local-lock.mjs';
+import { acquireLocalLock, localLockState, releaseLocalLock } from '../skills/shared/lib/local-lock.mjs';
 import { findEdge } from '../skills/tapjob-apply/prepare/letter.mjs';
 import { validateManifest } from '../skills/shared/lib/manifest.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
@@ -453,5 +453,22 @@ test('the record of uploads of another application counts as a résumé upload',
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  }
+});
+
+test('a run that was quiet for too long prepares nothing, and a live one keeps its lock on this machine recent', async () => {
+  const { root, run, write, manifestPath, locks } = setup();
+  try {
+    for (let round = 1; round <= 2; round += 1) await write(await run({ round, form: formOf(nameField) }));
+    const before = readFileSync(manifestPath, 'utf8');
+    const at = (minutes) => new Date(Date.parse(NOW) + minutes * 60000).toISOString();
+    const quiet = await run({ round: 3, now: at(15), form: formOf(nameField) });
+    assert.deepEqual([quiet.status, quiet.update, readFileSync(manifestPath, 'utf8')], ['refused', [], before]);
+    assert.match(quiet.reasons[0], /quiet for too long/);
+    assert.notEqual(localLockState(ids.sheet, { ...locks, now: at(15) }).minutes, 0, 'it does not look active again');
+    assert.equal((await run({ round: 3, now: at(14), form: formOf(nameField) })).status, 'prepared');
+    assert.equal(localLockState(ids.sheet, { ...locks, now: at(14) }).minutes, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

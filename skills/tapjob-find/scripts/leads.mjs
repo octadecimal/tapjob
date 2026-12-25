@@ -75,11 +75,16 @@ export function readCriteria(search) {
   return { ok: true, criteria: { titles, locations, payFloor, skipEmployers } };
 }
 
-// entries: {pass, source, yield, complete}. A pass counts only when every
-// planned source finished it, so a blocked or unrecorded source is never empty.
-export function progress(entries, sources) {
-  // Read to its very end once, a source has nothing for later passes.
-  const ended = (source, pass) => entries.some((e) => e.source === source && e.exhausted && e.complete && e.pass < pass);
+// The latest pass over a source, before a given one.
+export const lastOf = (entries, source, before = Infinity) => entries.filter((e) => e.source === source && e.pass < before)
+  .reduce((last, e) => (last && last.pass > e.pass ? last : e), undefined);
+
+function judge(entries, sources) {
+  // Read to its very end, a source has nothing for later passes.
+  const ended = (source, pass) => {
+    const last = lastOf(entries, source, pass);
+    return Boolean(last?.exhausted && last.complete);
+  };
   const passes = [...new Set(entries.map((e) => e.pass))].sort((a, b) => a - b).map((pass) => {
     const rows = sources.map((source) => entries.find((e) => e.pass === pass && e.source === source) ?? (ended(source, pass) ? { complete: true } : undefined));
     return {
@@ -90,7 +95,7 @@ export function progress(entries, sources) {
     };
   });
   const result = (status) => ({ status, blocked: passes.at(-1)?.blocked ?? [] });
-  if (sources.length && sources.every((source) => ended(source, Infinity))) return result('done');
+  if (sources.length && sources.every((source) => ended(source))) return result('done');
   const lastTwo = passes.slice(-2);
   if (lastTwo.length === 2 && lastTwo.every((p) => p.completed && !p.found)) return result('done');
   const last = passes.at(-1);
@@ -99,15 +104,42 @@ export function progress(entries, sources) {
   return result('continue');
 }
 
-// What can be read to its very end, and the kinds of lead it gives. A web search
-// is not among them: it can always be asked something else.
+// entries: {pass, source, yield, complete, exhausted?}. A pass counts only when
+// every planned source finished it, so a blocked or unrecorded source is never
+// empty. A source that ended and could not be read later is open again: when all
+// others are finished, the search is partial.
+export function progress(entries, sources) {
+  const reopened = sources.filter((source) => entries.some((e) => e.source === source && e.exhausted) && lastOf(entries, source).complete !== true);
+  const without = entries.filter((e) => e.complete || !reopened.includes(e.source));
+  if (reopened.length && judge(without, sources).status === 'done') return { status: 'partial', blocked: reopened };
+  return judge(entries, sources);
+}
+
+// What can be read to its very end: the alert mail, one hiring thread, or one
+// employer's own list. A web search and a job site are not among them: they can
+// always be asked something else. The names of the first two sources are fixed,
+// so that no other source passes for them.
 const ENDS = { alertMail: ['alert'], thread: ['thread'], list: ['careers', 'board'] };
-export function endFault({ exhausted, query, complete, gaps }, kinds) {
+const NAMED = { alertMail: 'alerts', thread: 'thread' };
+const ENGINES = /(^|\.)(google|bing|yahoo|duckduckgo|ecosia|kagi|startpage|brave|baidu|yandex)\.[a-z.]+$/;
+const JOB_SITES = /(^|\.)(linkedin|indeed|glassdoor|ziprecruiter|monster|simplyhired|careerbuilder|dice|wellfound|builtin|jooble|adzuna|stepstone|seek|reed|talent|jobs)\.[a-z.]+$/;
+export function endFault({ exhausted, source, query, cursor, complete, gaps, employer, thread }, leads, now) {
   if (!Object.hasOwn(ENDS, String(exhausted))) return `takes only ${Object.keys(ENDS).join(', ')}, and never a web search`;
   if (complete !== true || gaps.length) return 'needs `complete: true` and no `gaps`';
-  if (kinds.some((kind) => !ENDS[exhausted].includes(kind))) return 'does not fit the kind of leads this source gave';
-  if (exhausted === 'alertMail') return query ? null : 'needs the `query` that was run';
+  if (cursor) return 'needs an empty `cursor`: with one, there is more to read';
+  const name = Object.values(NAMED).includes(source) ? source : undefined;
+  if (NAMED[exhausted] !== name) return `\`${exhausted}\` is not for the source ${source}. ${name ? 'It is only for what that name says' : 'The alert mail is named `alerts` and the hiring thread `thread`'}`;
+  if (leads.some((lead) => !ENDS[exhausted].includes(lead.sourceKind))) return 'does not fit the kind of leads this source gave';
   const page = URL.canParse(query) ? new URL(query) : null;
-  const engine = /(^|\.)(google|bing|yahoo|duckduckgo|ecosia|kagi|startpage|brave)\.[a-z.]+$/.test(page?.hostname ?? '') && /^\/(search|html)?\/?$/.test(page.pathname);
-  return page && /^https?:$/.test(page.protocol) && !engine ? null : 'needs the address of that one thread or list as its `query`';
+  const web = Boolean(page) && /^https?:$/.test(page.protocol);
+  if (exhausted === 'alertMail') return query && !web ? null : 'needs the mail search that was run as its `query`';
+  const host = page?.hostname.toLowerCase() ?? '';
+  if (!web || JOB_SITES.test(host) || (ENGINES.test(host) && /^\/$|search|^\/html/.test(page.pathname))) return 'needs the address of that one thread or of the employer’s own list as its `query`, never a search or a job site';
+  if (exhausted === 'thread') {
+    if (under(host, 'news.ycombinator.com') && !(page.pathname === '/item' && page.searchParams.get('id'))) return 'needs the address of the thread itself';
+    return currentThread(thread, now) ? null : 'needs the `thread` it read: `author`, `postedAt` and `verified`, and not an old one';
+  }
+  if (!employerUrl(query)) return 'needs the employer’s own list as its `query`';
+  const key = /[\p{L}\p{N}]/u.test(String(employer ?? '')) ? employerKey(employer) : null;
+  return key && leads.every((lead) => lead.employer && employerKey(lead.employer) === key) ? null : 'needs the one `employer` whose list it is, and only leads of that employer';
 }

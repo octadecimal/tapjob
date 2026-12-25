@@ -10,7 +10,7 @@ import { assemblePages, encodeRecord, parseTable } from './table.mjs';
 import { loadStore } from './store.mjs';
 import { cellUpdates } from './writes.mjs';
 import { checkWriter, checkAccount, checkSheet, holdsLock, heartbeat, describeLock } from './writer.mjs';
-import { acquireLocalLock, localLockHolder } from './local-lock.mjs';
+import { acquireLocalLock, localLockHolder, renewLocalLock } from './local-lock.mjs';
 import { isUuid } from './values.mjs';
 
 export const refuse = (reason, more = {}) => ({ ok: false, reason, ...more });
@@ -79,11 +79,41 @@ export function lastActivity(lock, { now, timeZone }) {
   return `It was last active ${at}, ${describeLock(lock, { now }).minutes} minutes ago.`;
 }
 
+// Whether this run holds both locks and may go on. `lost: true` when it does not
+// hold one of them: then it writes nothing any more, here or in the Sheet.
+//
+// A run that was quiet for too long, or that is `ending` because it was, only
+// takes a `late` step, one that records what it already did or ends it. Such a
+// step first claims the lock on this machine anew and answers with the `revival`
+// to save in the Sheet. Nobody can take over from then on.
+export function holdLocks({ profile, owner, sheetId }, env, { late = false } = {}) {
+  const options = { root: env.lockRoot, now: env.now };
+  const lost = () => refuse('This run does not hold the lock on this machine.', { lost: true });
+  const mine = () => {
+    const local = localLockHolder(sheetId, options);
+    return local?.deviceId === owner.deviceId && local?.runId === owner.runId;
+  };
+  if (!mine()) return lost();
+  if (!holdsLock(profile, owner)) return refuse('This run does not hold the lock on the Sheet.', { lost: true });
+  const { lock } = profile;
+  if (Date.parse(lock.heartbeat) > Date.parse(env.now)) return refuse('The lock was refreshed in the future. Check this machine’s clock.');
+  const quiet = describeLock(lock, { now: env.now }).state !== 'active';
+  if ((quiet || lock.ending) && !late) {
+    return refuse(`This run was quiet for too long. It can only record what it already did and stop. Then start another. ${lastActivity(lock, { now: env.now, timeZone: profile.timeZone })}`);
+  }
+  if (quiet) return renewLocalLock(sheetId, owner, options).ok ? { ok: true, revival: { ...lock, heartbeat: env.now, ending: true } } : lost();
+  // Every step counts as activity, so another run never takes this for a dead one.
+  acquireLocalLock(sheetId, owner, options);
+  return mine() ? { ok: true } : lost();
+}
+
+export const COME_BACK = 'This run was quiet for too long and first has to show that it is back.';
+
 // The locks too. `after` is the time an earlier step gave the lock refresh it
 // asked for: a Sheet that does not show it was read too early, or not saved.
-// `needs` names the inputs this step adds. `late`: this step only records what
-// this run already did, so a run that was quiet for too long may still take it
-// while both locks are its own. It does not make the run active again.
+// `needs` names the inputs this step adds. `late`: see holdLocks. Such a step is
+// refused with `again: true` once: it is run again when its `updates` are saved.
+// `held: true` on a refusal says that both locks are this run's all the same.
 export function openRun(input, env, { after, needs = [], late = false } = {}) {
   const gap = lacks(input, ['root', 'runId', ...READS, ...needs]);
   if (gap) return gap;
@@ -91,24 +121,34 @@ export function openRun(input, env, { after, needs = [], late = false } = {}) {
   const context = openSheet(input, env);
   if (!context.ok) return context;
   const { profile, owner, binding } = context;
-  const local = localLockHolder(binding.sheetId, { root: env.lockRoot });
-  if (local?.deviceId !== owner.deviceId || local?.runId !== owner.runId) return refuse('This run does not hold the lock on this machine.');
-  if (!holdsLock(profile, owner)) return refuse('This run does not hold the lock on the Sheet.');
-  if (Date.parse(profile.lock.heartbeat) > Date.parse(env.now)) return refuse('The lock was refreshed in the future. Check this machine’s clock.');
-  const quiet = describeLock(profile.lock, { now: env.now }).state !== 'active';
-  if (quiet && !late) {
-    return refuse(`This run was quiet for too long. It can only record what it already did and stop. Then start another. ${lastActivity(profile.lock, { now: env.now, timeZone: profile.timeZone })}`);
+  const holds = holdLocks({ profile, owner, sheetId: binding.sheetId }, env, { late });
+  if (!holds.ok) return holds;
+  if (holds.revival) {
+    return refuse(`${COME_BACK} Save \`updates\`, read everything again and run this same step again.`, {
+      again: true, held: true, updates: context.update('Profile', 'lock', { value: JSON.stringify(holds.revival), updatedAt: env.now }),
+    });
   }
-  if (quiet) return { ...context, late: true };
-  // Every step counts as activity, so another run never takes this for a dead one.
-  acquireLocalLock(binding.sheetId, owner, { root: env.lockRoot, now: env.now });
-  if (after && !(Date.parse(profile.lock.heartbeat) >= Date.parse(after))) return refuse('The last save is not in the Sheet yet. Read it again.');
-  return context;
+  if (after && !(Date.parse(profile.lock.heartbeat) >= Date.parse(after))) return refuse('The last save is not in the Sheet yet. Read it again.', { held: true });
+  return { ...context, late: profile.lock.ending };
 }
 
-// The lock refresh that goes with every save, except in a run that is over.
+// Whether proof may still be added on this machine when `openRun` could not open
+// the Sheet: the lock here is this run's, claimed anew, and the Sheet, if it can
+// be read at all, shows no other holder.
+export function holdsHere(input, env) {
+  const { binding } = readBinding(input.root);
+  if (!binding) return false;
+  const owner = { deviceId: binding.deviceId, runId: input.runId };
+  try {
+    if (!holdsLock(loadStore({ tabs: input.tabs }, { tabs: ['Profile'] }).profile, owner)) return false;
+  } catch (error) {
+    if (!(error instanceof TapjobError)) throw error;
+  }
+  return renewLocalLock(binding.sheetId, owner, { root: env.lockRoot, now: env.now }).ok;
+}
+
+// The lock refresh that goes with every save.
 export function beat(context) {
-  if (context.late) return [];
   const { value } = heartbeat(context.profile, context.owner, context.now);
   return context.update('Profile', 'lock', { value: JSON.stringify(value), updatedAt: context.now });
 }

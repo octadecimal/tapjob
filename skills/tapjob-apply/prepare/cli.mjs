@@ -4,16 +4,15 @@
 import { readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { lacks } from '../../shared/lib/context.mjs';
+import { holdLocks, lacks } from '../../shared/lib/context.mjs';
 import { sha256 } from '../../shared/lib/digest.mjs';
-import { localLockHolder } from '../../shared/lib/local-lock.mjs';
 import { TapjobError } from '../../shared/lib/schema.mjs';
 import { contained, LINKED, readProof } from '../../shared/lib/proof.mjs';
 import { knownUploads, saveUploads, uploadSeen, withReading } from '../../shared/lib/resume-upload.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
 import { assemblePages, encodeRecord, parseTable } from '../../shared/lib/table.mjs';
 import { isUuid } from '../../shared/lib/values.mjs';
-import { checkSheet, checkWriter, holdsLock } from '../../shared/lib/writer.mjs';
+import { checkSheet, checkWriter } from '../../shared/lib/writer.mjs';
 import { cellUpdates } from '../../shared/lib/writes.mjs';
 import { renderLetter } from './letter.mjs';
 import { groupQuestions, OPEN_STATES, prepare } from './prepare.mjs';
@@ -48,9 +47,9 @@ export async function step(input) {
     if (!writer.ok) return answerOf('refused', [writer.reason]);
     const sheet = checkSheet(binding, input.file, store.profile.mailbox);
     if (!sheet.ok) return answerOf('refused', [sheet.reason]);
-    if (!holdsLock(store.profile, { deviceId: binding.deviceId, runId })) return answerOf('refused', ['This run does not hold the lock.']);
-    const local = localLockHolder(binding.sheetId);
-    if (local?.deviceId !== binding.deviceId || local?.runId !== runId) return answerOf('refused', ['This run does not hold the lock on this machine.']);
+    const now = input.now ?? new Date().toISOString();
+    const holds = holdLocks({ profile: store.profile, owner: { deviceId: binding.deviceId, runId }, sheetId: binding.sheetId }, { now });
+    if (!holds.ok) return answerOf('refused', [holds.reason]);
     // The ID names a folder, so it must be one of the Sheet's.
     if (!isUuid(applicationId) || !store.applications.some((a) => a.applicationId === applicationId)) return answerOf('refused', ['No such application.']);
     const { resumeFile } = binding;
@@ -72,7 +71,6 @@ export async function step(input) {
     if (unread) return answerOf('refused', [unread.reason]);
 
     const files = { resume: { path: resumeFile, digest: sha256(readFileSync(resumeFile)) } };
-    const now = input.now ?? new Date().toISOString();
     const known = knownUploads(project, store.applications, applicationId);
     const uploads = withReading(known, Array.isArray(input.form?.fields) ? input.form.fields : []);
     const decide = (letter, noLetter) => prepare({ ...input, store, files: { ...files, ...(letter && { letter }) }, noLetter, now, resumeSeen: uploadSeen(uploads) });

@@ -21,8 +21,8 @@ const covers = (site, host) => {
 };
 
 // blocked(host): whether to keep off it now. rested(host, since): whether a row
-// parked for it then may go on, because the block behind it is over or the person
-// asked to try the site again. Ask it only of a site that is not blocked.
+// parked for it then may go on: a day later, or once the person asked to try the
+// site again. No block that is over counts for it, since another may have come.
 export function siteBlocks(profile, { now, runId }) {
   const runs = Object.entries(profile).filter(([key]) => key.startsWith('run/')).map(([key, run]) => ({ own: key === `run/${runId}`, ...run }));
   const retried = (host, since) => runs.some((run) => Object.entries(run.retried ?? {}).some(([site, at]) => covers(site, host) && !(Date.parse(at) < Date.parse(since))));
@@ -30,6 +30,6 @@ export function siteBlocks(profile, { now, runId }) {
   return {
     // A block of this run holds to its end, also when its time is not known.
     blocked: (host) => blocks.some(({ site, at, own }) => covers(site, host) && (own || (at && !blockOver(at, now))) && !(at && retried(host, at))),
-    rested: (host, since) => blockOver(since, now) || retried(host, since) || blocks.some(({ site, at }) => covers(site, host) && at && !blockOver(at, since)),
+    rested: (host, since) => blockOver(since, now) || retried(host, since),
   };
 }

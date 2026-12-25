@@ -151,7 +151,9 @@ Use the harness's question prompt, or chat if there is none.
     about ten without an answer, `park` the job and go on.
   - If you cannot, `park` the job, make a
     [short stop](../shared/steps.md#starting-and-ending-a-run) and ask. Their reply
-    starts a new run: `next` with that job or answer, and `continues`.
+    starts a new run ([tracking first](submit/guide.md#before-the-first-application-of-a-run)
+    only when `start` lists `unfinished`): `next` with that job or answer, and
+    `continues`.
 - **After a hand-off**, or a challenge after Submit in Here, only they can finish it.
   Tell them what to do and to write when it is done. The claim and the run stay
   open until they reply or the page shows the result, however long that takes.

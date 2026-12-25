@@ -37,7 +37,7 @@ export function start(input, env) {
     if (takeover?.runId !== staleRun) return refuse(`A stale lock needs a person to check it. ${active}`, { staleRun });
   }
   if (lock?.run === runId || held?.holder.runId === runId) return refuse('A new run needs its own ID.');
-  const local = held ? takeOverLocalLock(binding.sheetId, held.holder, owner, options) : acquireLocalLock(binding.sheetId, owner, options);
+  const local = held ? takeOverLocalLock(binding.sheetId, held.holder, owner, { ...options, step: held.step }) : acquireLocalLock(binding.sheetId, owner, options);
   if (!local.ok) return refuse('Another run has just taken the lock on this machine. Let it finish.');
 
   const claimed = claimLock({ binding, profile: { ...profile, lock: undefined }, runId, now: env.now });

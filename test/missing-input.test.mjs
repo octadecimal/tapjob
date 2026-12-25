@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ids } from '../skills/shared/fixtures/records.mjs';
-import { BLOCKERS } from '../skills/shared/lib/schema.mjs';
+import { BLOCKERS, TABS } from '../skills/shared/lib/schema.mjs';
 import { createWorld, startRun, acknowledged, pageOf } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
 import { step as prepare } from '../skills/tapjob-apply/prepare/cli.mjs';
@@ -106,8 +106,12 @@ test('finish and abort write nothing until every input is there', () => inWorld(
   for (const kind of ['nativeSuccess', 'validationRejection', 'sentMessage', 'unknown']) assert.ok(odd.reason.includes(kind), odd.reason);
   assert.deepEqual(files(), before, 'nothing was written');
 
-  // What was seen is on this machine before the Sheet is touched.
-  await world.services.sheet.updateCells([{ tab: 'Profile', row: (await world.store()).profileRows.find((r) => r.key === 'writerEpoch')._row, column: 1, value: '2' }]);
+  names(await world.step('finish', { applicationId: app, outcome: acknowledged(world), file: '' }), 'file');
+  assert.deepEqual(files(), before);
+
+  // Both locks are this run's: what was seen is kept, also when the row is not as expected.
+  const { _row } = await world.row(app);
+  await world.services.sheet.updateCells([{ tab: 'Applications', row: _row, column: Object.keys(TABS.Applications.columns).indexOf('destination'), value: 'https://jobs.example.test/other' }]);
   const lost = await world.step('finish', { applicationId: app, outcome: acknowledged(world) });
   assert.deepEqual([lost.ok, JSON.parse(readFileSync(join(folder, 'claim', 'outcome.json'), 'utf8')).state], [false, 'submitted']);
 }));

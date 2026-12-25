@@ -25,7 +25,9 @@ dates.
 The answer is JSON. When it has `appends`, add each one's `values` as a new row
 of its `tab`. Then save every entry of `updates`: `row` counts from 1, `column`
 from 0. Save them in the order given. After a lost or unclear save, never save the
-same answer again: read the Sheet again and repeat the step.
+same answer again: read the Sheet again and repeat the step. Save at once. An
+answer you could not save within ten minutes is out of date: leave it and repeat
+the step.
 
 If a step is refused, do what its reason says. Do not work around it and do not
 write to the Sheet by hand. Never delete or edit anything under `proof/` or
@@ -78,8 +80,12 @@ uses that run.
   starts a new run. The one exception is an application form
   already handed to them: that claim stays open (`tapjob-apply`).
 - After 15 minutes without a heartbeat a run is over. While both locks are still
-  its own it can `finish` and `close` its own attempt and `stop`. For anything
-  else, stop it and start another. Only another session needs a takeover.
+  its own it can `finish`, `abort` and `close` its own attempt and `stop`. The
+  first of these answers `again: true`, which shows that the run is back: save its
+  `updates`, read everything again and run the same step again with the same
+  input. For anything else, stop the run and start another. Only another session
+  needs a takeover. A step refused with `lost: true` saved nothing, because the
+  run no longer holds a lock: save nothing more, and do what the reason says.
 
 ## Passing the rows
 

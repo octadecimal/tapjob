@@ -15,7 +15,8 @@ const named = (value) => typeof value === 'string' && value !== '';
 const same = (a, b) => Boolean(a && b) && a.deviceId === b.deviceId && a.runId === b.runId;
 
 // owner.json names the first holder. A later file takes over from the one before
-// it and carries that holder's name, so each holder is followed at most once.
+// it and carries that holder's name, so each step is followed at most once: by
+// another run, by the same one renewing its claim, or by the mark that it let go.
 const successor = (dir, step, holder) => join(dir, `${step}-${sha256(`${holder.deviceId}\u0000${holder.runId}`).slice(0, 32)}.json`);
 
 function lastOwner(dir) {
@@ -64,27 +65,30 @@ export function acquireLocalLock(sheetId, { deviceId, runId }, options = {}) {
 // cannot be read.
 export const localLockHolder = (sheetId, options = {}) => holderOf(place(sheetId, options.root).dir);
 
-// The same with its last activity: { holder, at, minutes, dir }, or null when it
-// is free. No holder means its owner cannot be read.
+// The same with its last activity: { holder, step, at, minutes, dir }, or null
+// when it is free. No holder means its owner cannot be read. The step is read
+// before the time, so a takeover that passes it never acts on an outdated time.
 export function localLockState(sheetId, { root, now } = {}) {
   const { dir } = place(sheetId, root);
+  const { holder, step } = lastOwner(dir);
   const found = statSync(dir, { throwIfNoEntry: false });
   if (!found) return null;
   const minutes = Math.floor(((now === undefined ? Date.now() : Date.parse(now)) - found.mtimeMs) / 60000);
-  return { holder: holderOf(dir), at: found.mtime.toISOString(), minutes: Math.max(0, minutes), dir };
+  return { holder, step, at: found.mtime.toISOString(), minutes: Math.max(0, minutes), dir };
 }
 
 // Whether this run holds any lock here, whatever it is for.
 export const holdsLocalLock = (runId, { root = LOCK_ROOT } = {}) => existsSync(root) && readdirSync(root).some((name) => holderOf(join(root, name))?.runId === runId);
 
 // Replaces a dead run's claim in one step, so that of two runs that both saw
-// it only one gets it. The caller has established that the run stopped.
+// it only one gets it. The caller has established that the run stopped, and
+// passes the `step` it saw, so a run that came back since keeps its lock.
 export function takeOverLocalLock(sheetId, from, { deviceId, runId }, options = {}) {
   const { root, dir } = place(sheetId, options.root);
   const owner = { deviceId, runId };
   const lost = () => ({ ok: false, holder: holderOf(dir), dir });
   const { holder, step } = lastOwner(dir);
-  if (![deviceId, runId].every(named) || !holder || !same(holder, from)) return lost();
+  if (![deviceId, runId].every(named) || !holder || !same(holder, from) || (options.step ?? step) !== step) return lost();
   const draft = join(root, `${randomUUID()}.tmp`);
   writeFileSync(draft, JSON.stringify(owner), { flag: 'wx' });
   try {
@@ -103,6 +107,17 @@ export function takeOverLocalLock(sheetId, from, { deviceId, runId }, options = 
   return { ok: true, dir };
 }
 
+// A run that was quiet long enough to be taken over claims its own lock anew, in
+// competition with whoever takes it over. The time goes first: from then on
+// nobody finds the lock old.
+export function renewLocalLock(sheetId, owner, options = {}) {
+  const { dir } = place(sheetId, options.root);
+  const { holder, step } = lastOwner(dir);
+  if (!same(holder, owner)) return { ok: false, holder, dir };
+  touch(dir, options.now);
+  return takeOverLocalLock(sheetId, holder, owner, { ...options, step });
+}
+
 // Only a named owner releases, and only a lock whose holder can be read and
 // matches. A folder with no readable owner is never cleared here.
 export function releaseLocalLock(sheetId, owner, options = {}) {
@@ -110,6 +125,9 @@ export function releaseLocalLock(sheetId, owner, options = {}) {
   const holder = holderOf(dir);
   const { deviceId, runId } = owner ?? {};
   if (!named(deviceId) || !named(runId) || !same(holder, { deviceId, runId })) return { ok: false, holder, dir };
+  // Marked as let go first. A run that has just taken over keeps its lock.
+  const gone = takeOverLocalLock(sheetId, holder, { deviceId, runId: randomUUID() }, options);
+  if (!gone.ok) return gone;
   rmSync(dir, { recursive: true, maxRetries: 10, retryDelay: 25 });
   return { ok: true, dir };
 }

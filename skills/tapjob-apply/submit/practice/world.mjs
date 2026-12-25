@@ -97,7 +97,11 @@ export async function startRun(world, runId, extra = {}) {
 }
 
 export async function stopRun(world) {
-  const stopping = await world.step('stop');
+  let stopping = await world.step('stop');
+  if (stopping.again) {
+    await world.save(stopping);
+    stopping = await world.step('stop');
+  }
   if (!stopping.ok) return stopping;
   await world.save(stopping);
   return world.step('stopped');
