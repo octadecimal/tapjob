@@ -1177,6 +1177,65 @@ test('a field is filled only when the reader says it is the applicant’s and no
   assert.ok(strange.report.includes("Read as somebody else's, but the form speaks to the applicant: Your phone"), strange.report.join());
 });
 
+test('several controls that are one question are about one person, or it is unclear', () => {
+  const change = withAnswers(given('Gender', ['Male', 'Female'], 'Male'), saved(83, 'phone', '+1 555 0100'), saved(84, 'phoneCountry', '+1'), saved(85, 'firstName', 'Sam'), saved(86, 'lastName', 'Example'));
+  const own = [field('mail', 'email', { label: 'Email' })];
+  const boxes = (...about) => tickBoxes('Gender', ['Male', 'Female'], 'demographics.gender').map((f, i) => ({ ...f, about: about[i] }));
+  assert.deepEqual(ticked(run([...own, ...boxes('applicant', 'applicant')], { change })), ['Male']);
+  for (const about of [['applicant', 'other'], ['other', 'applicant'], ['applicant', 'unclear'], ['unclear', 'other'], ['other', 'other']]) {
+    const result = run([...own, ...boxes(...about)], { change });
+    assert.deepEqual([result.status, ticked(result)], ['prepared', []], about.join());
+    const one = about[0] === about[1] ? about[0] : 'unclear';
+    assert.deepEqual(result.manifest.fields.map((f) => f.about), ['applicant', one, one]);
+    const must = run([...own, ...boxes(...about).map((f) => ({ ...f, required: true }))], { change });
+    assert.deepEqual([must.status, ticked(must), must.saved.length], ['parked', [], 1]);
+    assert.match(must.saved[0].question, one === 'other' ? /^Somebody else: Gender$/ : /^Not clear about whom: Gender$/);
+  }
+  // A doubt about one box is a doubt about all.
+  const doubted = run([...own, ...tickBoxes('', ['Male', 'Gender of my spouse: female'], 'demographics.gender')], { change });
+  assert.deepEqual([doubted.status, ticked(doubted)], ['prepared', []]);
+  // So it is for the parts of a phone, of a name and of a date.
+  const sets = [
+    [field('c', 'phoneCountry', { label: 'Code' }), field('p', 'phone', { label: 'Phone' })],
+    [field('f', 'firstName', { label: 'First name' }), field('l', 'lastName', { label: 'Last name' })],
+    [field('m', 'startDate', { label: 'Month' }), field('d', 'startDate', { label: 'Day' }), field('y', 'startDate', { label: 'Year' })],
+  ];
+  for (const set of sets) for (const [at, odd] of set.entries()) for (const about of ['other', 'unclear']) {
+    const result = run([...own, ...set.map((f) => ({ ...f, required: false, about: f === odd ? about : 'applicant' }))], { change });
+    assert.deepEqual([result.status, ...set.map((f) => filled(result, f.key))], ['prepared', ...set.map(() => '')], `${odd.label} ${at} ${about}`);
+    assert.deepEqual(result.manifest.fields.map((f) => f.about), ['applicant', ...set.map(() => 'unclear')]);
+  }
+  // Two whole phones after each other are two questions.
+  const two = run([...own, ...sets[0], ...sets[0].map((f) => ({ ...f, key: `${f.key}2`, required: false, about: 'other' }))], { change });
+  assert.deepEqual([two.status, ...['c', 'p', 'c2', 'p2'].map((key) => filled(two, key))], ['prepared', '+1', '+1 555 0100', '', '']);
+});
+
+test('what is said about whom a field is counts also where it need not be said', () => {
+  const own = [field('mail', 'email', { label: 'Email' })];
+  const consent = (over) => box('c', 'standardConsent', { label: 'I certify that this is accurate', ...over });
+  assert.deepEqual(ticked(run([...own, consent({ about: undefined })])), ['I certify that this is accurate']);
+  assert.deepEqual(ticked(run([...own, consent({ about: 'applicant' })])), ['I certify that this is accurate']);
+  for (const about of ['other', 'unclear']) {
+    const must = run([...own, consent({ about })]);
+    assert.deepEqual([must.status, ticked(must), must.saved], ['parked', [], []], 'no question is made of it');
+    assert.match(must.reasons.join(), /Read and decide this yourself: I certify/);
+    for (const meaning of ['standardConsent', 'retentionConsent', 'terms', 'otherConsent']) {
+      const free = run([...own, consent({ about, meaning, required: false, checked: true })], { change: withAnswers(saved(83, 'retentionConsent', 'Yes', 'US')) });
+      assert.deepEqual([free.status, ticked(free), free.manifest.fields.map((f) => f.about)], ['prepared', [], ['applicant', about]], meaning);
+      assert.equal(run([...own, consent({ about, meaning })], { change: withAnswers(saved(83, 'retentionConsent', 'Yes', 'US')) }).status, 'parked', meaning);
+    }
+    // Another person's résumé or letter is not the applicant's.
+    const files = run([...own, file('cv', 'resume'), file('theirs', 'resume', { about, required: false }), file('letter', 'coverLetter', { about, required: false }), field('text', 'coverLetter', { type: 'textarea', about, required: false })]);
+    assert.deepEqual([files.status, files.trace.map((a) => a.key)], ['prepared', ['mail', 'cv']], files.reasons?.join());
+    assert.equal(run([...own, file('cv', 'resume', { about })]).status, 'parked');
+    const letter = run([...own, file('cv', 'resume'), field('text', 'coverLetter', { type: 'textarea', about, required: true })]);
+    assert.deepEqual([letter.status, filled(letter, 'text')], ['parked', '']);
+  }
+  const strange = prepare(input([...own, consent({ about: 'me' })]));
+  assert.equal(strange.status, 'refused');
+  assert.match(strange.reasons.join(), /I certify/);
+});
+
 test('a part that asks how the applicant knows a person is about that person', () => {
   const change = withAnswers(given('Gender', ['Male', 'Female'], 'Male'), saved(83, 'phone', '+1 555 0100'));
   const part = (section, label, over = {}) => run([

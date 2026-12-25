@@ -76,7 +76,10 @@ Work in one visible tab that you opened.
    - "City" after "Company" and "Your title", with nothing that says whose, is `unclear`.
 
    Only files, letter text, consents and `secret` fields go without it: `prepare`
-   refuses a form and names each other field that lacks it. An answer of the
+   refuses a form and names each other field that lacks it. Said of one of those,
+   it counts too: say it when it is not the applicant's. Boxes of one question, and
+   the parts of a phone, name or date, are about one person: mixed, all are
+   `unclear`. An answer of the
    person fills a field only when you say `applicant` and nothing on the form
    speaks against it. Any other is asked for this application only, or left blank
    when optional. `report` names a field where the form and you disagree. Read it

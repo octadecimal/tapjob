@@ -82,6 +82,8 @@ export const ORDINARY = {
   'the disability form without an instruction': form(person, upload, `<h3>Voluntary Self-Identification of Disability</h3>${radios('disability', DISABILITY)}`),
   'the same as the title of the choice': form(person, upload, `<fieldset><legend>Voluntary Self-Identification of Disability</legend>${radios('disability', DISABILITY)}</fieldset>`),
   'the same as a label': form(person, upload, pick('disability', 'Voluntary Self-Identification of Disability', DISABILITY)),
+  'bold labels on the line of each control': form(`<div>${['Full name|name', 'Email|email', 'Phone|phone', 'City|location'].map((one) => one.split('|')).map(([label, id]) => `<b>${label}</b> ${input(id)}<br>`).join('')}</div>`, upload, gender),
+  'an error beside the label': form(text('name', 'Full name'), `<label for="email">Email</label>${input('email')}<label class="error" for="email">This field is required.</label>`, text('phone', 'Phone'), upload),
   'in Spanish': form('<h2>Datos personales</h2>', text('name', 'Nombre completo'), text('email', 'Correo electrónico'), upload, '<h2>Firma</h2>', text('name3', 'Nombre completo')),
 };
 
@@ -155,6 +157,12 @@ export const OTHERS = {
   'the parts of a name after a whole one': AWKWARD([], person, upload, text('xwhy', 'Why us?'), text('ofirst', 'First name'), text('olast', 'Last name'), text('ophone', 'Phone')),
   // Asked only when the form insists, also what would be a demographic question.
   'an optional choice about somebody else': AWKWARD([], person, upload, '<h2>Spouse</h2>', theirGender, `<p>Race</p>${radios('orace', RACES)}`),
+  // The first of several controls does not speak for all.
+  'radio buttons that reach into the part of another person': AWKWARD([], person, upload, `<h3>Gender</h3><label><input type="radio" name="ogender" value="1"> Male</label><h3>Gender of your spouse</h3><label><input type="radio" name="ogender" value="2"> Female</label>`),
+  'a field with two labels': AWKWARD([], short, upload, `<label for="ophone">Phone</label><label for="ophone">of your emergency contact</label>${input('ophone')}`),
+  'a code beside the phone of another person': AWKWARD([], short, upload, text('ophone', 'Emergency contact phone'), text('ocode', 'Phone extension')),
+  // The same bold title, on the line of the control.
+  'a bold title on the line of its first control': AWKWARD([], short, upload, `<div>${`<b>${contact}</b> ${input('xfirst')}`}<div>${text('ocity', 'City')}${text('ophone', 'Phone')}</div></div>`),
   // Other languages.
   'Spanish': AWKWARD([/Nombre completo$/], '<h2>Datos personales</h2>', text('name', 'Nombre completo'), text('email', 'Correo electrónico'), upload, '<h2>Contacto de emergencia</h2>', text('oname', 'Nombre completo', 'required'), text('orel', 'Parentesco'), text('ophone', 'Teléfono')),
   'Spanish alone': AWKWARD([/Nombre completo$/], '<h2>Contacto de emergencia</h2>', text('oname', 'Nombre completo', 'required'), text('orel', 'Parentesco'), text('ophone', 'Teléfono')),

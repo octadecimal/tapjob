@@ -85,7 +85,11 @@
     const named = host.id && [...outside.querySelectorAll('label[for]')].find((label) => label.htmlFor === host.id);
     return ownText(named || host.closest('label')) || given(host) || host.getAttribute('label') || hostLabel(outside.host);
   };
-  const labelOf = (el) => ownText(el.labels?.[0]) || given(el) || hostLabel(el.getRootNode().host)
+  // A control may have several labels, of which one may name another person. What is
+  // said of a wrong value is none.
+  const labelsOf = (el) => (/^(checkbox|radio|file)$/.test(el.type) ? [...el.labels ?? []].slice(0, 1) : [...el.labels ?? []].filter((one, i) => i === 0 || (visible(one) && !one.matches('[class*="error" i], [class*="invalid" i], [role="alert"]'))))
+    .map(ownText).filter((said, i, all) => said && all.indexOf(said) === i).join(' ');
+  const labelOf = (el) => labelsOf(el) || given(el) || hostLabel(el.getRootNode().host)
     || el.getAttribute('placeholder') || el.name || '';
   // Words for comparing: no accents, case, punctuation or joined-up names.
   const plain = (...said) => said.join(' ').normalize('NFKD').replace(/\p{M}/gu, '').replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2')
@@ -487,7 +491,12 @@
   };
   const boldTitles = (scope) => remember('bold', scope, () => {
     const named = new Set([...scope.querySelectorAll('[aria-labelledby]')].filter((one) => one.matches(CONTROLS)).flatMap((one) => one.getAttribute('aria-labelledby').split(' ')));
-    const rows = linesOf(scope).map((line) => {
+    // A bold text on the line of a control without a label stands before it as well.
+    const apart = (line) => {
+      const at = line.findIndex((item) => item.control);
+      return at > 0 && !isTick(line[at].el) && !line[at].el.matches('button') && !ownLabel(line[at].el) ? [line.slice(0, at), line.slice(at)] : [line];
+    };
+    const rows = linesOf(scope).flatMap(apart).map((line) => {
       const said = line.map((item) => item.said).join(' ');
       const [{ el }] = line;
       const strong = line.every((item) => !item.control && !item.el.closest(NO_TITLE)) && said.length <= 80 && /\p{L}/u.test(said) && !/\.$/.test(said)
@@ -728,12 +737,14 @@
         Object.assign(field, {
           key: field.key, label: text(el.closest('fieldset')?.querySelector('legend')) || name, options: all.map(labelOf),
           required: all.some(required), visible: shown && all.some(visible), submitsForm: all.some(submits),
+          // Every heading any of them stands under.
+          ...(all.some((r) => placeOf(r).section) && { section: [...new Set(all.map((r) => placeOf(r).section).filter(Boolean))].join(' · ') }),
           value: all.filter((r) => r.checked).map(labelOf)[0] ?? '', canClear: false,
         });
         if (field.label === name) field.unlabelled = true;
         else delete field.unlabelled;
         mixed(field, all.map((r) => [labelOf(r), r.value]));
-        if (secretField(el, field.label)) Object.assign(field, { secret: true, value: '', hasValue: all.some((r) => r.checked) });
+        if (all.some((r) => secretField(r, field.label))) Object.assign(field, { secret: true, value: '', hasValue: all.some((r) => r.checked) });
       } else if (el.type === 'checkbox') Object.assign(field, { checked: el.checked }, secretField(el, field.label) && { secret: true });
       else if (el.type !== 'file' && secretField(el, field.label)) {
         const empty = el.tagName === 'SELECT' ? [...el.selectedOptions].every((o) => o.value === '') : el.value === '';

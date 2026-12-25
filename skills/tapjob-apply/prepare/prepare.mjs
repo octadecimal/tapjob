@@ -2,11 +2,12 @@
 // sends or clicks: the only actions are set, clear, check, uncheck and upload.
 // See prepare.md.
 import { checkPermission, matchAnswer, LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
+import { aboutOf, boxesOf, CONSENT, isApplicants, lacksAbout, oneAbout, setsOf } from '../../shared/lib/about.mjs';
 import { ABOUT_OTHERS, declines, questionFor, resolveDemographic, UNNAMED } from '../../shared/lib/demographics.mjs';
 import { digestOf, questionId, sha256 } from '../../shared/lib/digest.mjs';
 import { canonicalUrl, historyCovered } from '../../shared/lib/history.mjs';
 import { HANDOFF_WAITS } from '../../shared/lib/states.mjs';
-import { lacksAbout, needsAbout, validateManifest, mayTakeResume, takesResume, withoutResume, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
+import { validateManifest, mayTakeResume, takesResume, withoutResume, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { earlier, openQuestions, withWaiting } from '../../shared/lib/questions.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
 import { checkAccount } from '../../shared/lib/writer.mjs';
@@ -316,12 +317,10 @@ function aboutOther(state, f, asks, choices) {
 // with their labels as its options: a map from each box to whether it is ticked,
 // or null to ask. Next to one the person ticked, the others stay empty.
 function tickGroups(state, fields) {
-  const boxes = fields.filter((f) => f.type === 'checkbox' && f.visible !== false && f.secret !== true && DEMOGRAPHIC.test(f.meaning ?? ''));
   const ticks = new Map();
-  for (const group of Map.groupBy(boxes, (f) => JSON.stringify([f.pageTitle ?? '', f.section ?? '', f.meaning, norm(f.question), f.group ?? ''])).values()) {
+  for (const group of boxesOf(fields)) {
     const [{ meaning, question }] = group;
     const labels = group.map((f) => oneLine(f.label) || f.key);
-    if (group.length < 2) continue;
     state.reads(group[0], [question], labels);
     if (group.some((f) => f.byPerson === true && f.checked)) {
       for (const f of group) if (!f.checked || f.byPerson !== true) ticks.set(f, false);
@@ -335,7 +334,9 @@ function tickGroups(state, fields) {
     const title = meaning.replace(/^demographics\.?/, '').replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').toLowerCase();
     const asks = oneLine(question) ? question : unnamed(`${title.slice(0, 1).toUpperCase()}${title.slice(1)}`);
     const form = { required: group.some((f) => f.required), boxes: true };
-    const under = state.others.get(group[0]);
+    // `whose` marks all of them or none.
+    const doubts = [...new Set(group.map((f) => state.others.get(f)))];
+    const under = doubts.length > 1 ? unclear(group[0]) : doubts[0];
     const value = under === undefined ? demographic(state, form, inFull(asks), meaning, labels) : aboutOther(state, form, inFull(under, asks), labels);
     group.forEach((f, i) => ticks.set(f, value === null ? null : value === labels[i]));
   }
@@ -435,9 +436,9 @@ function checkbox(state, f, label, tick) {
     const said = f.under === undefined ? demographic(state, form, inFull(asks), meaning, ['Yes', 'No']) : aboutOther(state, form, inFull(f.under, asks), ['Yes', 'No']);
     want = said === 'Yes';
     if (said === null || (f.required && !want)) return f.checked ? uncheck(state, f, label) : null;
-  } else if (CONSENTS.includes(meaning) || (meaning === 'retentionConsent' && /\b(fee|payment|arbitrat)/i.test(label))) {
+  } else if (CONSENTS.includes(meaning) || (meaning === 'retentionConsent' && (f.under !== undefined || /\b(fee|payment|arbitrat)/i.test(label)))) {
     const blocker = meaning === 'terms' || /terms (of|and)|create an account/i.test(label) ? 'terms' : 'consent';
-    if (meaning === 'standardConsent' && !risky) {
+    if (meaning === 'standardConsent' && !risky && f.under === undefined) {
       if (f.required) {
         if (!state.permission('standardConsent')) {
           state.block('consent', `Standard consent is not permitted here: ${oneLine(label, 120)}`);
@@ -617,17 +618,20 @@ function finish(state, { channel, destination, fields, attachments, resumeUpload
   return result('prepared', { changes, manifest, email, report: state.report });
 }
 
+const placeName = (f) => { const place = oneLine(f.section ?? '', 200); return place && ` (${place})`; };
+const unclear = (f) => `Not clear about whom${placeName(f)}`;
 // Whose each field is: somebody else's when the rules doubt it (`doubted`, by
-// aboutOthers) or whoever read the page does. Neither can overrule the other.
+// aboutOthers) or whoever read the page does. Neither can overrule the other, and a
+// doubt about one control is a doubt about all that are one question with it.
 function whose(state, fields, doubted) {
   const all = new Map(doubted);
   const [against, own] = [new Set(), new Set()];
-  for (const f of fields.filter(needsAbout)) {
-    const place = oneLine(f.section ?? '', 200);
+  for (const set of setsOf(fields)) if (set.some((f) => all.has(f))) for (const f of set) if (!all.has(f)) all.set(f, unclear(f));
+  for (const f of fields.filter((one) => one.visible !== false && one.about !== undefined)) {
     if (f.about === 'applicant') {
-      if (doubted.has(f)) against.add(oneLine(f.label, 80) || f.key);
-    } else if (!doubted.has(f)) {
-      all.set(f, `${f.about === 'other' ? 'Somebody else' : 'Not clear about whom'}${place && ` (${place})`}`);
+      if (all.has(f)) against.add(oneLine(f.label, 80) || f.key);
+    } else if (!all.has(f)) {
+      all.set(f, f.about === 'other' ? `Somebody else${placeName(f)}` : unclear(f));
       if (/^your (own )?\b/i.test(f.label ?? '')) own.add(oneLine(f.label, 80));
     }
   }
@@ -691,6 +695,16 @@ function webForm(state, destination) {
       }
       continue;
     }
+    // Another person's résumé, letter or consent is never taken from the applicant.
+    if ((f.type === 'file' || f.meaning === 'coverLetter') && !isApplicants(f)) {
+      if (f.required) state.block('capability', `This is not clearly about the applicant, so fill it in yourself: ${oneLine(label, 80)}`);
+      if (f.type === 'file') clearFiles(state, f, label);
+      else {
+        textField(state, f, label, '');
+        values.push({ name: label, digest: sha256(''), about: aboutOf(f) });
+      }
+      continue;
+    }
     if (f.meaning === 'coverLetter') {
       letterFields.push({ f, label });
       continue;
@@ -710,7 +724,7 @@ function webForm(state, destination) {
     }
     let held;
     const under = state.others.get(f);
-    const other = under !== undefined && !DEMOGRAPHIC.test(f.meaning ?? '');
+    const other = under !== undefined && !DEMOGRAPHIC.test(f.meaning ?? '') && !(f.type === 'checkbox' && CONSENT.test(f.meaning ?? ''));
     const home = under === undefined && permanent(f, label);
     const asks = other ? inFull(under, label) : home ? home.asks : label;
     const own = under === undefined ? { ...f, ...(home && { meaning: home.meaning }) } : { ...f, under, ...(other && { meaning: ofOthers(asks) }) };
@@ -720,7 +734,7 @@ function webForm(state, destination) {
     if (held === null) continue;
     const seen = (names.get(label) ?? 0) + 1;
     names.set(label, seen);
-    values.push({ name: seen > 1 ? `${label} (${seen})` : label, digest: sha256(held), ...(needsAbout(f) && { about: f.about }) });
+    values.push({ name: seen > 1 ? `${label} (${seen})` : label, digest: sha256(held), ...(aboutOf(f) && { about: aboutOf(f) }) });
   }
 
   state.readAll = sawAll(form);
@@ -873,6 +887,7 @@ export function prepare(input) {
   if (unsaid.length) {
     return refused(`Say in \`about\` whom these fields are about, "applicant", "other" or "unclear", from the page as a whole: ${oneLine(unsaid.map((f) => oneLine(f.label, 60) || f.key).join(', '), 400)}`);
   }
+  if (Array.isArray(input.form?.fields)) input = { ...input, form: { ...input.form, fields: oneAbout(input.form.fields) } };
   const channel = row.channel || input.channel;
   if (channel !== 'web' && channel !== 'email') return refused('Say whether this is a web form or an email.');
   const state = context(input, row, job);

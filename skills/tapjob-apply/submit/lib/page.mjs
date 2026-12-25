@@ -5,7 +5,8 @@
 import { isObject } from '../../../shared/lib/values.mjs';
 import { sha256 } from '../../../shared/lib/digest.mjs';
 import { canonicalUrl } from '../../../shared/lib/history.mjs';
-import { lacksAbout, mayTakeResume, needsAbout, withoutResume } from '../../../shared/lib/manifest.mjs';
+import { aboutOf, isApplicants, lacksAbout, oneAbout } from '../../../shared/lib/about.mjs';
+import { mayTakeResume, withoutResume } from '../../../shared/lib/manifest.mjs';
 
 const no = (reason) => ({ ok: false, reason });
 const CHANGED = 'The form no longer shows what was prepared.';
@@ -40,12 +41,12 @@ function listed(fields) {
     if (f.type === 'file' || f.secret === true || f.type === 'password') continue;
     const label = labelOf(f);
     if (f.meaning === 'coverLetter') {
-      names.push([label, textOf(f), undefined]);
+      names.push([label, textOf(f), aboutOf(f)]);
       continue;
     }
     const count = (seen.get(label) ?? 0) + 1;
     seen.set(label, count);
-    names.push([count > 1 ? `${label} (${count})` : label, textOf(f), needsAbout(f) ? f.about : undefined]);
+    names.push([count > 1 ? `${label} (${count})` : label, textOf(f), aboutOf(f)]);
   }
   return names;
 }
@@ -66,7 +67,7 @@ export function checkPage(page, manifest) {
   if (unsaid.length) return no(`Say in \`about\` whom these fields are about: ${unsaid.map(labelOf).join(', ').slice(0, 300)}.`);
 
   const left = [...manifest.fields];
-  for (const [name, text, about] of listed(fields)) {
+  for (const [name, text, about] of listed(oneAbout(fields))) {
     const at = text === null ? -1 : left.findIndex((f) => f.name === name && f.digest === sha256(text));
     if (at < 0) return no(CHANGED);
     if (left[at].about !== about) return { ...no(`This field was read as about somebody else before, or is now: ${name}. Prepare this application again.`), prepareAgain: true };
@@ -77,6 +78,7 @@ export function checkPage(page, manifest) {
   // What the browser would upload, by content. A file may be on the form twice.
   const uploads = page.fields.filter((f) => f.type === 'file');
   if (!uploads.every((f) => Array.isArray(f.files) && f.files.every((file) => typeof file?.digest === 'string'))) return no('The files on the form were not read back.');
+  if (uploads.some((f) => f.visible !== false && f.files.length && !isApplicants(f))) return { ...no('A file is on an upload that is not clearly about the applicant. Prepare this application again.'), prepareAgain: true };
   const held = new Set(uploads.flatMap((f) => f.files.map((file) => file.digest)));
   const prepared = new Set(manifest.attachments.filter((a) => !(without && a.kind === 'resume')).map((a) => a.digest));
   return held.symmetricDifference(prepared).size ? no('The files on the form are not the prepared ones.') : { ok: true };

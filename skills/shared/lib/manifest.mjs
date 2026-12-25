@@ -1,6 +1,7 @@
 // The preparation manifest passed from preparing an application to submitting
 // it. It holds digests and IDs, never values, credentials or codes.
 import { isUuid, isTime, isObject } from './values.mjs';
+import { ABOUT } from './about.mjs';
 import { retryOf } from './store.mjs';
 import { priorAttempt, employerReservation, historyCovered } from './history.mjs';
 import { checkPermission, scopeApplies } from './answers.mjs';
@@ -19,13 +20,6 @@ export const mayTakeResume = (f) => takesResume(f) || (f.type === 'file' && !f.m
 // Whether a reading without such a control shows that the form takes no résumé:
 // the whole form was there and nothing on the page speaks of one.
 export const withoutResume = (page) => page.completeForm === true && page.mentionsResume === false;
-
-// About whom a field is: `about`, by whoever read the page. Every visible field needs
-// it but files, letters, consents and what only the person enters.
-export const ABOUT = ['applicant', 'other', 'unclear'];
-const NO_ONE = /^(resume|coverLetter|standardConsent|retentionConsent|terms|payment|newObligation|otherConsent)$/;
-export const needsAbout = (f) => f.visible !== false && f.type !== 'file' && f.type !== 'password' && f.secret !== true && !NO_ONE.test(f.meaning ?? '');
-export const lacksAbout = (fields) => fields.filter((f) => needsAbout(f) && !ABOUT.includes(f.about));
 
 const text = (v) => typeof v === 'string' && v !== '';
 const hash = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);

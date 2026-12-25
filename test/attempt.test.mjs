@@ -699,6 +699,19 @@ test('about whom each field is must be said again, as it was when it was prepare
     assert.equal((await shows({ ...page, fields: [name, { ...link, about }, resume] }, prepared)).ok, true);
     assert.equal((await shows(page, prepared)).ok, false);
   }
+  // Said of a consent or a file, it counts as well. To say nothing there means the applicant.
+  const consent = input('I certify that this is accurate', 'checkbox', { meaning: 'standardConsent', checked: true, about: undefined });
+  const agreed = { ...manifest, fields: [...manifest.fields, listed(consent.label, 'true', '')] };
+  for (const [about, ok] of [[undefined, true], ['applicant', true], ['other', false], ['unclear', false], ['me', false]]) {
+    assert.equal((await shows({ ...page, fields: [...FORM, { ...consent, about }] }, agreed)).ok, ok, `consent ${about}`);
+    assert.equal((await shows({ ...page, fields: [name, link, { ...resume, about }] })).ok, ok, `file ${about}`);
+  }
+  // Boxes of one question have one answer to it.
+  const boxes = ['Male', 'Female'].map((label) => input(label, 'checkbox', { meaning: 'demographics.gender', question: 'Gender', group: 0, checked: false }));
+  const asked = { ...manifest, fields: [...manifest.fields, ...boxes.map((f) => listed(f.label, 'false', 'unclear'))] };
+  for (const [first, second, ok] of [['applicant', 'other', true], ['unclear', 'unclear', true], ['applicant', 'applicant', false], ['other', 'other', false]]) {
+    assert.equal((await shows({ ...page, fields: [...FORM, { ...boxes[0], about: first }, { ...boxes[1], about: second }] }, asked)).ok, ok, `${first} ${second}`);
+  }
   // One prepared before this was asked.
   const before = { ...manifest, fields: manifest.fields.map(({ about, ...f }) => f) };
   assert.equal((await shows(page, before)).ok, false);
