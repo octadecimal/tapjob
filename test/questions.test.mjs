@@ -121,7 +121,7 @@ async function drain(world, call, forms, wall = () => false, wish = () => ({}), 
     const letter = letterOf(given.job.jobId);
     const before = await world.store();
     // Another question may be settled by a fact since, so its job is looked at once.
-    const asked = rowOf(before, letter).state === 'parked' ? visible(before, letter).map((id) => before.answers.find((a) => a.answerId === id).scope.field) : [];
+    const asked = rowOf(before, letter).state === 'parked' ? judge(before, rowOf(before, letter)).open.filter((one) => !one.unseen).map(({ answer }) => answer.scope.field) : [];
     assert.deepEqual(asked.filter((field) => field.startsWith('demographics.')), [], 'released with an open question');
     seen.push(letter);
     const { status } = await call('prepareJob', { letter, fields: forms[letter], wall: await wall(letter, before) });
@@ -375,6 +375,81 @@ test('a disagreement stays shown when one side is withdrawn and another answer d
   assert.deepEqual(await said(), ['Ready']);
 }));
 
+test('a question of a part that is gone keeps no job back: the next run reads the form again', () => inWorld([], async (world, call) => {
+  const forms = { A: [pick('g', 'gender', 'Gender', GENDER, true), pick('r', 'race', 'Race', ['White', 'Asian'], true)], B: [], C: [] };
+  const again = async (n) => {
+    await stopRun(world);
+    world.later(1);
+    await startRun(world, ids.make(n));
+  };
+  await drain(world, call, forms);
+  await again(7820);
+  assert.ok(!(await drain(world, call, forms)).includes('A'), 'it would only ask the same again');
+  await call('prepareJob', { letter: 'A', fields: forms.A, wall: true });
+  forms.A = [forms.A[1]];
+  assert.equal(visible(await world.store(), 'A').length, 2);
+  await again(7821);
+  // Once for each run, also when it still cannot be read.
+  assert.deepEqual((await drain(world, call, forms, () => true)).filter((l) => l === 'A'), ['A']);
+  assert.equal(visible(await world.store(), 'A').length, 2);
+  await again(7822);
+  assert.deepEqual((await drain(world, call, forms)).filter((l) => l === 'A'), ['A']);
+  assert.deepEqual(openQuestions(await world.store()).map(({ answer }) => answer.question), ['Race']);
+  await again(7823);
+  assert.ok(!(await drain(world, call, forms)).includes('A'));
+}));
+
+test('a hidden field that is required or filled in keeps no earlier question', () => inWorld([], async (world, call) => {
+  const gender = pick('g', 'gender', 'Gender', GENDER, true);
+  const start = { key: 's', label: 'Start date', type: 'text', meaning: 'startDate', required: true, visible: true, value: '' };
+  const said = async () => {
+    const store = await world.store();
+    return needed(store, rowOf(store, 'A'), 'Ready');
+  };
+  for (const hidden of [{ required: true, value: '' }, { required: false, value: 'prefilled' }]) {
+    const extra = { key: 'h', label: 'More', type: 'text', meaning: 'question.more', visible: false, ...hidden };
+    await call('prepareJob', { letter: 'A', fields: [gender, start, extra] });
+    assert.deepEqual(await said(), ['Question: Gender', 'Question: Start date', 'capability']);
+    await call('prepareJob', { letter: 'A', fields: [start, extra] });
+    assert.deepEqual(await said(), ['Question: Start date', 'capability']);
+    // The field that asked is hidden now.
+    await call('prepareJob', { letter: 'A', fields: [{ ...gender, required: false, visible: false }, { ...start, required: false, visible: false }, extra] });
+    assert.deepEqual(await said(), ['capability']);
+  }
+}));
+
+test('a field that is read again is known by what it asks and where, not by its answer', () => inWorld([], async (world, call) => {
+  const boxes = ['White', 'Black', 'Asian'].map((label, i) => ({ key: `b${i}`, label, type: 'checkbox', meaning: 'demographics.race', question: 'Race', group: 1, required: i === 0, visible: true, checked: false }));
+  const travel = { key: 't', label: 'I can travel', type: 'checkbox', meaning: 'question.travel', required: true, visible: true, checked: false };
+  const start = { key: 's', label: 'Start date', type: 'text', meaning: 'startDate', required: true, visible: true, value: '' };
+  const said = async () => {
+    const store = await world.store();
+    return needed(store, rowOf(store, 'A'), 'Ready').sort();
+  };
+  const part = async (sees) => call('prepareJob', { letter: 'A', fields: [], wall: { how: 'unreadable', sees } });
+  await call('prepareJob', { letter: 'A', fields: [...boxes, travel, start] });
+  assert.deepEqual(await said(), ['Question: I can travel', 'Question: Race', 'Question: Start date']);
+  // The person ticked these on the form. The rest was not seen, so it stays.
+  await part([{ ...boxes[0], checked: true, byPerson: true }, boxes[1], boxes[2], { ...travel, checked: true, byPerson: true }]);
+  assert.deepEqual(await said(), ['Question: Start date', 'capability']);
+  // Another row holds the answer to this one.
+  await world.services.sheet.appendRecords('Answers', [{ ...row('', 'When can you start?', [], 'Monday'), scope: { field: 'startDate', jurisdiction: 'any', recipient: 'any', reuse: 'reusable' } }]);
+  await part([start]);
+  assert.deepEqual(await said(), ['capability']);
+  const [{ asks }] = rowOf(await world.store(), 'A').evidence.filter((e) => e.kind === 'waiting').concat({ asks: [] });
+  assert.deepEqual(asks, []);
+}));
+
+test('answers that differ only in their spaces do not disagree', () => inWorld([], async (world, call) => {
+  const start = (value) => ({ ...row('', 'Start date', [], value), scope: { field: 'startDate', jurisdiction: 'any', recipient: 'any', reuse: 'reusable' } });
+  const [one, two] = [start('In May'), start('In June')];
+  await world.services.sheet.appendRecords('Answers', [one, two]);
+  await call('prepareJob', { letter: 'A', fields: [{ key: 's', label: 'Start date', type: 'text', meaning: 'startDate', required: true, visible: true, value: '' }] });
+  await write(world, two.answerId, ' in  may');
+  const store = await world.store();
+  assert.deepEqual(needed(store, rowOf(store, 'A'), 'Ready'), ['Ready']);
+}));
+
 test('a question linked by hand is asked, whatever its form was noted to ask', () => inWorld([row('veteran', 'Are you a veteran?', ['Yes', 'No'], '')], async (world, call) => {
   const forms = { A: [pick('g', 'gender', 'Gender', GENDER, true)], B: [], C: [] };
   await drain(world, call, forms);
@@ -425,8 +500,8 @@ test('a sign-in in the way does not make up what an earlier version left unsaid'
 test('a sign-in in the way, with no country known, keeps what the form asked and where', () => inWorld([row('gender', 'Gender', GENDER, 'Male', { jurisdiction: 'US' }), row('gender', 'Gender', GENDER, 'Female', { jurisdiction: 'US' })], async (world, call) => {
   await drain(world, call, { A: [pick('g', 'gender', 'Gender', GENDER, true)], B: [], C: [] });
   const note = async () => {
-    const { at, ...rest } = rowOf(await world.store(), 'A').evidence.findLast((e) => e.kind === 'waiting');
-    return at && rest;
+    const { at, asks, ...rest } = rowOf(await world.store(), 'A').evidence.findLast((e) => e.kind === 'waiting');
+    return at && { ...rest, asks: asks.map(({ unseen, ...ask }) => ask) };
   };
   const before = await note();
   await call('prepareJob', { letter: 'A', fields: [], wall: true, jurisdiction: '' });
@@ -515,16 +590,26 @@ test('reports, the next job and preparing always agree, whatever happens to the 
     // version left questions linked to it that no note knows.
     const read = {};
     const loose = {};
-    const seenOf = (l) => forms[l].filter((f) => read[l]?.has(f.group ?? f.key));
+    const seenOf = (l) => [...read[l]?.values() ?? []].flat();
+    // The parts of a form as it is now, and a copy as it was read.
+    const partsOf = (l) => new Map([...Map.groupBy(forms[l], (f) => f.group ?? f.key)].map(([key, fields]) => [key, structuredClone(fields)]));
+    let made = 0;
+    const another = (l) => {
+      made += 1;
+      const part = structuredClone(one(MORE)(`n${made}`, roll() < 0.8));
+      for (const f of part) if (f.group) f.group = `g${made}`;
+      forms[l].push(...part);
+    };
     // Mostly the whole form. Otherwise any of its parts, or steps, in any way.
     const reading = (l, store, whole = roll() < 0.7) => {
       const noted = rowOf(store, l).evidence.some((e) => e.kind === 'waiting');
-      const parts = [...new Set(forms[l].map((f) => f.group ?? f.key))];
+      const now = partsOf(l);
+      const parts = [...now.keys()];
       const how = one(Object.keys(PARTIAL));
       const some = whole ? parts : how === 'empty' ? [] : parts.filter(() => roll() < 0.5);
       if (whole) loose[l] = false;
       else if (!noted) loose[l] = rowOf(store, l).answerIds.length > 0;
-      read[l] = new Set([...(noted && !whole ? read[l] ?? [] : []), ...some]);
+      read[l] = new Map([...(noted && !whole ? read[l] ?? [] : []), ...some.map((key) => [key, now.get(key)])]);
       if (whole) return false;
       count(`partial: ${how}`);
       if (some.length && noted) count('a step after others');
@@ -549,7 +634,7 @@ test('reports, the next job and preparing always agree, whatever happens to the 
               continue;
             }
             const result = prepared(all, letter, seenOf(letter), world.now());
-            const asks = result.status === 'parked' ? (result.changes.evidence.findLast((e) => e.kind === 'waiting')?.asks ?? []).filter((ask) => !ask.met) : [];
+            const asks = result.status === 'parked' ? (result.changes.evidence.findLast((e) => e.kind === 'waiting')?.asks ?? []).filter((ask) => !ask.met && !ask.unseen) : [];
             // What preparing has to say for the first time is not there to be seen yet.
             const fieldOf = (id) => answers.find((a) => a.answerId === id)?.scope.field;
             const key = (ask) => JSON.stringify([fieldOf(ask.answerId ?? ask.answerIds?.[0]), ask.still]);
@@ -659,15 +744,78 @@ test('reports, the next job and preparing always agree, whatever happens to the 
           const row = rowOf(store, letter);
           if (row.state !== 'parked') return;
           const was = visible(store, letter);
-          await call('prepareJob', { letter, fields: forms[letter], wall: reading(letter, store, false) });
+          const wall = reading(letter, store, false);
+          const { sees } = wall;
+          await call('prepareJob', { letter, fields: forms[letter], wall });
           const after = await world.store();
-          const { answerIds: left } = rowOf(after, letter);
-          assert.deepEqual(row.answerIds.filter((id) => !left.includes(id)), [], `seed ${seed}, ${letter} after ${trail.join(', ')}`);
+          const asksOf = (r) => r.evidence.findLast((e) => e.kind === 'waiting')?.asks ?? [];
+          // Only what a field that was read again asked may go. `agree` checks that
+          // nothing which is still asked went with it.
+          const still = new Set(asksOf(rowOf(after, letter)).filter((ask) => ask.unseen).map((ask) => ask.of));
+          const reached = new Set(sees.map((f) => f.key));
+          const settled = asksOf(row).filter((ask) => !still.has(ask.of)).flatMap((ask) => [ask.answerId, ...(ask.answerIds ?? [])]);
+          const why = `seed ${seed}, ${letter} after ${trail.join(', ')}`;
+          if (!reached.size) assert.deepEqual(settled, [], why);
+          assert.deepEqual(row.answerIds.filter((id) => !rowOf(after, letter).answerIds.includes(id) && !settled.includes(id)), [], why);
           // Without a note its country was not known. A reading says it, and an answer
           // for that country may settle the question.
           if (!row.evidence.some((e) => e.kind === 'waiting')) return;
-          assert.deepEqual(was.filter((id) => !visible(after, letter).includes(id)), [], `seed ${seed}, ${letter} after ${trail.join(', ')}`);
+          const kept = judge(store, row).open.filter(({ ask }) => !ask.of || still.has(ask.of)).map(({ answer }) => answer.answerId);
+          assert.deepEqual(kept.filter((id) => !visible(after, letter).includes(id)), [], why);
           if (was.length) count('kept through a partial reading');
+        },
+        // The whole form is read. The job then waits for what it asks, as if it had
+        // never been read before.
+        async wholly() {
+          const letter = one(LETTERS);
+          const store = await world.store();
+          if (rowOf(store, letter).state !== 'parked') return;
+          await call('prepareJob', { letter, fields: forms[letter], wall: reading(letter, store, true) });
+          const after = await world.store();
+          const row = rowOf(after, letter);
+          if (row.state !== 'parked') return;
+          const fresh = { ...row, answerIds: [], evidence: row.evidence.filter((e) => e.kind !== 'waiting') };
+          const result = prepared({ ...after, applications: after.applications.map((r) => (r === row ? fresh : r)) }, letter, forms[letter], world.now());
+          const asks = (result.changes.evidence.findLast((e) => e.kind === 'waiting')?.asks ?? []).filter((ask) => !ask.met);
+          const why = `seed ${seed}, ${letter} after ${trail.join(', ')}`;
+          assert.deepEqual(result.saved, [], why);
+          assert.deepEqual(visible(after, letter).sort(), [...new Set(asks.filter((ask) => !ask.still).map((ask) => ask.answerId))].sort(), why);
+          assert.deepEqual(needed(after, row, 'Ready').filter((said) => said.startsWith('Decide: ')), [...new Set(asks.filter((ask) => ask.still).map((ask) => `Decide: ${ask.say}`))], why);
+          assert.ok(!row.evidence.some((e) => e.asks?.some((ask) => ask.unseen)), why);
+          count('waits for what the whole form asks');
+        },
+        async appears() {
+          another(one(LETTERS));
+        },
+        async disappears() {
+          const letter = one(LETTERS);
+          const gone = one([...partsOf(letter).keys()]);
+          forms[letter] = forms[letter].filter((f) => (f.group ?? f.key) !== gone);
+          if (!forms[letter].length) another(letter);
+        },
+        // A field that nobody can see, required or filled in, until it goes.
+        async hides() {
+          const letter = one(LETTERS);
+          const left = forms[letter].filter((f) => f.key !== 'hidden');
+          if (left.length === forms[letter].length) left.push({ key: 'hidden', label: 'More', type: 'text', meaning: 'question.more', visible: false, ...one([{ required: true, value: '' }, { required: false, value: 'filled' }]) });
+          forms[letter] = left;
+        },
+        // The person ticks a box on the form themselves.
+        async ticks() {
+          const boxes = LETTERS.flatMap((l) => forms[l]).filter((f) => f.type === 'checkbox');
+          if (!boxes.length) return;
+          const box = one(boxes);
+          for (const f of boxes) if (f === box) Object.assign(f, { checked: true, byPerson: true });
+          count('ticked by the person');
+        },
+        // Another row answers an open question.
+        async besides() {
+          const { questions } = await call('report', {});
+          if (!questions.length) return;
+          const { answerId } = one(questions);
+          const asked = (await world.store()).answers.find((a) => a.answerId === answerId);
+          await world.services.sheet.appendRecords('Answers', [{ ...row('', `${asked.question} again`, asked.choices, one(asked.choices.length ? asked.choices : TEXTS[asked.scope.field])), scope: { ...asked.scope } }]);
+          count('answered in another row');
         },
         // Something else stops a job, whether or not its question was answered.
         async parks() {
@@ -712,7 +860,7 @@ test('reports, the next job and preparing always agree, whatever happens to the 
       };
       await does.works();
       for (let i = 0; i < 16; i += 1) {
-        const what = one(['answers', 'answers', 'answers', 'corrects', 'withdraws', 'country', 'standing', 'works', 'works', 'newRun', 'block', 'parks', 'parks', 'topic', 'insisted', 'other', 'forgets', 'partly', 'partly', 'partly']);
+        const what = one(['answers', 'answers', 'answers', 'corrects', 'withdraws', 'country', 'standing', 'works', 'works', 'newRun', 'block', 'parks', 'parks', 'topic', 'insisted', 'other', 'forgets', 'partly', 'partly', 'partly', 'wholly', 'wholly', 'appears', 'disappears', 'hides', 'ticks', 'besides']);
         trail.push(what);
         await does[what]();
         await agree();
@@ -724,7 +872,7 @@ test('reports, the next job and preparing always agree, whatever happens to the 
       before = undefined;
       await startRun(world, ids.make(7900));
       await drain(world, call, forms, (l) => {
-        read[l] = new Set(forms[l].map((f) => f.group ?? f.key));
+        read[l] = partsOf(l);
         loose[l] = false;
       });
       await agree();
@@ -736,5 +884,5 @@ test('reports, the next job and preparing always agree, whatever happens to the 
     });
   }
   if (process.env.TAPJOB_SEEDS) console.log(Object.fromEntries(happened));
-  for (const what of ['shown', 'asks anew', 'ready', 'behind a sign-in', 'handed out by name', 'held', 'without a note', 'a choice retired', 'a step after others', 'kept through a partial reading', 'listed behind something else', ...Object.keys(PARTIAL).map((how) => `partial: ${how}`)]) assert.ok(happened.get(what) >= (/retired|something else|partial/.test(what) ? 5 : 20), `${what}: ${happened.get(what)}`);
+  for (const what of ['shown', 'asks anew', 'ready', 'behind a sign-in', 'handed out by name', 'held', 'without a note', 'a choice retired', 'a step after others', 'kept through a partial reading', 'waits for what the whole form asks', 'ticked by the person', 'answered in another row', 'listed behind something else', ...Object.keys(PARTIAL).map((how) => `partial: ${how}`)]) assert.ok(happened.get(what) >= (/retired|something else|partial|by the person|another row/.test(what) ? 5 : 20), `${what}: ${happened.get(what)}`);
 });

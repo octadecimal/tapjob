@@ -297,9 +297,10 @@ export function next(input, env) {
     if (row.state !== 'parked' || mode !== 'here' || row.blockers.some((b) => b in over)) continue;
     // A leftover is looked at once. So is a job whenever what it waited for is
     // there, or has changed so that it must be asked anew. One with an open
-    // demographic question would only stop on it again, also when it is asked for.
+    // demographic question would only stop on it again, also when it is asked for,
+    // unless the form was not read there last: it may no longer ask.
     const stands = judge(store, row);
-    const asking = stands.open.some(({ answer }) => answer.scope.field.startsWith('demographics.'));
+    const asking = stands.open.some(({ answer, unseen }) => !unseen && answer.scope.field.startsWith('demographics.'));
     const changed = stands.due && run.marks[row.applicationId] !== stands.mark;
     const wanted = row.applicationId === input.applicationId || (earlier && !run.visited[row.applicationId]);
     if (changed || (wanted && !asking)) waiting.push({ row, job, site, mark: stands.mark });

@@ -4,25 +4,32 @@
 // is not known here never makes a part the applicant's own: only the lists of what
 // plainly is ordinary do, and what is added to those needs a test.
 
+// Each noun once, in the singular. The plural and "'s" are made from it.
+const MANY = { child: 'children', grandchild: 'grandchildren', stepchild: 'stepchildren', wife: 'wives', fianc\u00e9: 'fianc\u00e9s' };
+const manyOf = (one) => MANY[one] ?? (/[^aeiou]y$/.test(one) ? `${one.slice(0, -1)}ies` : /(s|x|ch|sh)$/.test(one) ? `${one}es` : `${one}s`);
+const either = (nouns) => nouns.flatMap((one) => [one, manyOf(one)]).join('|');
+
 // Only ever somebody around the applicant, wherever they stand and whatever follows.
+const ALWAYS = ['spouse', 'husband', 'wife', 'fiance', 'fianc\u00e9', 'dependant', 'beneficiary', 'referee', 'referrer', 'reference', 'recommender', 'guarantor', 'cosigner', 'witness', 'relative', 'sibling', 'grandparent', 'grandfather', 'grandmother',
+  'grandchild', 'stepchild', 'stepparent', 'significant other', 'in law', 'emergency contact', 'contact person', 'line manager', 'family member', 'household member', 'domestic partner', 'civil partner', 'life partner', 'unmarried partner'];
+// Somebody too, but jobs and employers are called that as well.
+const OFTEN = ['partner', 'child', 'parent', 'guardian', 'mother', 'father', 'son', 'daughter', 'brother', 'sister', 'aunt', 'uncle', 'cousin', 'niece', 'nephew', 'friend', 'colleague', 'coworker', 'supervisor', 'sponsor', 'mentor', 'coach', 'doctor', 'physician',
+  'landlord', 'recruiter', 'agent', 'interpreter', 'translator', 'preparer', 'professor', 'carer', 'caregiver', 'nominee'];
 const CERTAIN = [
-  /\bsomeones\b/, // "partner's", from `words`
-  /\b(spouses?|husbands?|wife|wives|next of kin|dependants?|dependents?(?! (up)?on\b)|beneficiar(y|ies)|referees?|referrers?|relatives|siblings?|grandparents?|grandchild(ren)?|step(child(ren)?|parents?)|significant others?|in laws?)\b|\bfianc[e\u00e9]/,
-  /\bemergency contacts?\b/,
-  /\b(family|household) members?\b/,
-  /\b(domestic|civil|life|unmarried) partners?\b/,
-  /\byour references\b/,
+  new RegExp(`(?<![\\p{L}\\p{N}])(${either(ALWAYS)}|dependents?(?! (up)?on )|someones|next of kin)(?![\\p{L}\\p{N}])`, 'u'), // "someones" is "partner's", from `words`
   /\b(in case of|in an|in the event of an?|in event of) emergency$/,
   /\b(contact|call|notify|reach|inform)\b.*\bemergency$/,
-  /\b(person|someone|somebody|who) (we (can|should|may) |should we |to |can we )(contact|call|notify)\b/,
+  /\b(person|people|someone|somebody|who) (we (can|should|may) |should we |to |can we )(contact|call|notify)\b/,
   /\b(alternate|alternative|secondary) contacts?\b(?! (phone|telephone|mobile|numbers?|no|methods?|email|times?)\b)/,
+  /\b(other|second|third|backup|back up) contacts?\b|\bcontacts? \d{1,2}\b/,
+  /\b(hiring|direct|reporting|immediate|current|previous|former|last|your) managers?\b|^managers?( \d{1,2})?$|\bmanagers? (\w+ )?(details?|information|info|contacts?|names?|email|phone)\b/,
+  /\b(previous|current|former|last|present|most recent|your) employers?\b|\bemployers? \d{1,2}\b/,
   /\b(referred|refers|referring) (by|you)\b|\bwho referred\b|\breferring (person|employee|colleague)\b/,
   /\brefer (a|your) (friend|colleague)\b/,
 ];
-// Somebody too, but jobs and employers are called that as well.
-const EITHER = /^(partners?|child|children|parents?|parental|guardians?|spousal|family|mothers?|fathers?|son|daughters?|brother|sisters?|household|kin|relative|friends?|nominees?|emergency|references?|referrals?)$/;
+const EITHER = new RegExp(`^(${either(OFTEN)}|parental|spousal|family|household|kin|emergency|referrals?)$`);
 // What plainly names work. "Partner Manager" has nothing else beside the person.
-const WORK = new Set(('work services service department departments medicine careers career jobs vacancies vacancy hiring recruitment leave management manager managers officer officers analyst analysts coordinator coordinators '
+const WORK = new Set(('otherwork services service department departments medicine careers career jobs vacancies vacancy hiring recruitment leave management manager managers officer officers analyst analysts coordinator coordinators '
   + 'ordinator worker workers assistant assistants nurse nurses nursing teacher teachers engineer engineers specialist specialists consultant consultants director directors executive executives administrator administrators '
   + 'advisor advisors adviser advisers technician technicians therapist therapists lawyer lawyers solicitor solicitors practitioner practitioners developer developers representative representatives '
   + 'programme programmes program programs planning response operations success marketing sales enablement law accident ward clinic newspaper media news').split(' '));
@@ -36,12 +43,13 @@ const NOBODY = [
   /\breferences?( [a-z]{1,3}){0,2} \S*\d{3}\S*/g,
   /\bfamily name\b/g,
   /\bparent (company|companies|organi[sz]ation|group|entity)\b/g,
+  /\b(to|visa) sponsor\b|\bsponsor (you|your|me|a visa|visas?)\b/g,
   /\b(our|join the) (\w+ )?(partners|family)\b/g,
 ];
 // The same, but only beside other work: "Business partner details" is a person's.
 const AS_WORK = [
   /\b(business|channel|strategic|technology|talent|finance|people) (?=partners?\b)/g,
-  /\bhr (?=(work )?partners?\b)/g,
+  /\bhr (?=(otherwork )?partners?\b)/g,
   /\byoung people\b/g,
   /\bworking with (?=(\w+ )?(children|parents|guardians|partners)\b)/g,
   /\breference (data|library|laboratory)(?= (\w+ )*(analyst|manager|engineer|specialist|assistant|technician)s?$)/g,
@@ -49,21 +57,19 @@ const AS_WORK = [
 
 // The words of a heading. "Partner's" says that a person is meant, which
 // "Children's" alone does not. "Dependent care" is no person by itself.
-const OWNER = /(?<![\p{L}\p{N}])(partner|parent|child|guardian|mother|father|son|daughter|brother|sister|relative|friend|nominee|reference)(s'(?!\p{L})|'s(?!\p{L}))/gu;
-const words = (said) => said.normalize('NFKC').toLowerCase().replace(/[\u2018\u2019\u02bc\u00b4`]/g, "'").replace(OWNER, ' someones ').replace(/'s\b|(?<=s)'/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ')
-  .replace(/\bdependent (?=care\b)/g, 'family ').trim();
+const OWNER = new RegExp(`(?<![\\p{L}\\p{N}])((${[...ALWAYS, ...OFTEN, 'contact', 'manager'].join('|')})'s|(${[...ALWAYS, ...OFTEN, 'contact', 'manager'].map(manyOf).join('|')})')(?!\\p{L})`, 'gu');
+export const words = (said) => said.normalize('NFKC').toLowerCase().replace(/[\u2018\u2019\u02bc\u00b4`]/g, "'").replace(OWNER, ' someones ').replace(/'s\b|(?<=s)'/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ')
+  .replace(/\bdependent (?=care\b)/g, 'family ').replace(/\bco (?=(worker|signer)s?\b)/g, 'co').trim();
 const certain = (said) => CERTAIN.some((one) => one.test(said));
 // A heading without what is nobody, in its words.
-const rest = (said) => AS_WORK.reduce((all, one) => all.replace(one, 'work '), NOBODY.reduce((all, one) => all.replace(one, ' '), said)).split(' ').filter(Boolean);
+const rest = (said) => AS_WORK.reduce((all, one) => all.replace(one, 'otherwork '), NOBODY.reduce((all, one) => all.replace(one, ' '), said)).split(' ').filter(Boolean);
 
 export function aboutSomebodyElse(heading) {
   const said = words(heading);
-  if (certain(said)) return true;
   const all = rest(said);
+  if (certain(all.join(' '))) return true;
   const others = all.filter((one) => !EITHER.test(one));
   if (others.length === all.length) return false;
-  // References are given by managers and teachers, so no work makes one ordinary.
-  if (all.some((one) => /^references?$/.test(one))) return true;
   return !(others.some((one) => WORK.has(one)) && others.every((one) => WORK.has(one) || NEUTRAL.has(one) || /^([a-z]|\d{1,2})$/.test(one)));
 }
 
@@ -73,14 +79,17 @@ export function aboutSomebodyElse(heading) {
 const FILLER = new Set(('a about add additional address addresses all an any applicable are at character child children close contact contacts current detail details do each email employee employer employment enter first for form former from give have his her '
   + 'and another domestic if immediate info information least legal list main maximum minimum more my name names new no number of on one only optional or other page part personal phone please primary professional provide relationship required second section step '
   + 'tell than the their third three to two up us voluntary who with work business academic you your').split(' '));
-const WHOSE = /^(your|my|his|her|their|details?|info|information|contacts?|names?|address|relationship|references)$/;
-const ASKED = /^(details?|info|information|particulars|data|demographics?|gender|sex|race|ethnicity|names?|profile|address|birth|relationship)$/;
+const WHOSE = /^(your|my|his|her|their|details?|info|information|contacts?|names?|address|relationship|add|another|\d{1,2})$/;
+const ASKED = /^(details?|info|information|particulars|data|demographics?|gender|sex|race|ethnicity|names?|profile|address|birth|relationship|email|phone)$/;
 
-// The title of a page, or of its document: "Emergency Contact | Example Co".
-export const titleAboutSomebodyElse = (title) => title.split(/\s*[|:]\s*|\s+[\u00b7\u2022\u2013\u2014-]\s+/).some((part) => {
+// The title of a page, or of its document: "Emergency Contact | Example Co". The
+// number of a job stands beside its "Reference:".
+const JOB_NUMBER = /\breference\s*(number|no\.?|id|code)?\s*[:#]?\s*([a-z]{1,3}[\s-])?[a-z]*\d{3}\S*/gi;
+export const partsOfTitle = (title) => title.replace(JOB_NUMBER, ' ').split(/\s*[|:]\s*|\s+[\u00b7\u2022\u2013\u2014-]\s+/).filter((part) => part.trim());
+export const titleAboutSomebodyElse = (title) => partsOfTitle(title).some((part) => {
   if (!aboutSomebodyElse(part)) return false;
-  if (certain(words(part))) return true;
   const all = rest(words(part));
+  if (certain(all.join(' '))) return true;
   if (all.some((one) => WORK.has(one) || one === 'group')) return false;
   return ASKED.test(all.at(-1)) || (all.some((one) => WHOSE.test(one)) && all.every((one) => EITHER.test(one) || FILLER.has(one) || /^([a-z]|\d{1,2})$/.test(one)));
 });

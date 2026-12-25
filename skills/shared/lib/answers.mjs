@@ -4,7 +4,7 @@ import { digestOf } from './digest.mjs';
 export const LEAVE_BLANK = '(leave blank)';
 export const DECLINE = '(decline to answer)';
 
-const normal = (s) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+export const normal = (s) => s.trim().replace(/\s+/g, ' ').toLowerCase();
 const choiceSet = (list) => [...new Set(list.map(normal))].sort().join('\u0000');
 
 // Whether an answer's country, recipient and reuse limits cover this use.

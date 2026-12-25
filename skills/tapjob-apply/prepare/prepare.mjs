@@ -10,7 +10,7 @@ import { validateManifest, mayTakeResume, takesResume, withoutResume, MANIFEST_V
 import { earlier, openQuestions, withWaiting } from '../../shared/lib/questions.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
 import { checkAccount } from '../../shared/lib/writer.mjs';
-import { aboutSomebodyElse, namesApplicant, titleAboutSomebodyElse } from './somebody.mjs';
+import { aboutOthers } from './parts.mjs';
 
 const MAX_ROUNDS = 3;
 export const OPEN_STATES = ['queued', 'prepared', 'parked'];
@@ -70,11 +70,17 @@ function context(input, row, job) {
   const blockers = new Set(row.blockers.filter((b) => b === 'siteBlock' || b === 'mailLimit'));
   const state = {
     input, row, job, blockers, reasons: [], report: [], actions: [], used: new Set(), blocking: new Set(),
-    created: [], answers: [...input.store.answers], references: [], permissions: new Map(), demographics: [], asks: [], read: [],
+    created: [], answers: [...input.store.answers], references: [], permissions: new Map(), demographics: [], asks: [], read: new Set(), others: new Map(),
   };
+  // The field that is looked at now, by what it asks and where, never by the answer.
+  state.reads = (f, question, options) => {
+    state.of = digestOf([f.section, question, ...options].map(norm)).slice(0, 12);
+    state.read.add(state.of);
+  };
+  state.note = (ask) => state.asks.push({ ...ask, ...(state.of && { of: state.of }) });
   // What is missing, so that the job is looked at again once it is not.
   state.wait = (ask) => {
-    state.asks.push(ask);
+    state.note(ask);
     for (const id of ask.answerIds ?? [ask.answerId]) if (id) state.blocking.add(id);
   };
   state.block = (blocker, reason) => {
@@ -234,7 +240,7 @@ function demographic(state, f, label, meaning, choices) {
       : `Answer: ${oneLine(label, 120)}${status === 'insists' ? '. You chose to leave this blank or decline, which this form does not allow' : ''}`);
   } else if (f.mustTick && value !== 'Yes') {
     state.decide(form(answer, { still: 'unticked' }), `Your saved answer does not tick this required box, so decide it on the form or skip this job: ${oneLine(label, 120)}`);
-  } else state.asks.push(form(answer, { met: true }));
+  } else state.note(form(answer, { met: true }));
   if (status !== 'answered') return null;
   // What was decided is worked out again before the form is sent.
   state.demographics.push({ ...asked, digest: sha256(value) });
@@ -249,27 +255,6 @@ function demographic(state, f, label, meaning, choices) {
   return value;
 }
 
-// The section of a field when it is about somebody else, or '': "Gender" there is
-// not the person's. So is a page whose title says so, unless the section names the
-// applicant. The job's own title and employer are left out: "Partner Manager" is
-// not about anybody's partner.
-function elsewhere(state, { section = '', pageTitle }) {
-  const same = (s) => norm(s).replace(/[\u2018\u2019]/g, "'");
-  const own = [state.job.title, state.input.posting?.title, state.job.employer].map(same).filter(Boolean).sort((a, b) => b.length - a.length);
-  // A title of one word, such as "Partner", only when the heading says nothing
-  // but these names: "Referee | Example Co".
-  const without = (part) => (same(part).split(/\s*[|\u00b7\u2022]\s*|\s+[\u2013\u2014-]\s+/).every((one) => own.includes(one)) ? ''
-    : own.filter((one) => one.includes(' ')).reduce((all, one) => all.replaceAll(one, ' '), same(part)));
-  const parts = section.split(' · ').filter(Boolean);
-  if (parts.some((part) => aboutSomebodyElse(without(part)))) return section;
-  if (parts.some(namesApplicant)) return '';
-  const title = [pageTitle ?? []].flat().find((one) => titleAboutSomebodyElse(without(one)));
-  return title ? [title, ...parts].join(' · ') : '';
-}
-// What an answer about the person fills. In a part about somebody else such a
-// field is a question of its own, with the name of that part. Their reference and
-// portfolio links are theirs there too.
-const ABOUT_THEM = /^(email|fullName|firstName|lastName|preferredName|phone|phoneCountry|location|startDate|willingToRelocate|linkedinLink|githubLink|workAuthorization|sponsorshipRequired|citizenship|salaryExpectation)$/;
 // A whole question in the length that is saved. One that is cut keeps a mark of
 // all of it, so it is never taken for another that begins the same.
 const inFull = (...parts) => {
@@ -279,10 +264,11 @@ const inFull = (...parts) => {
 const unnamed = (title) => `${oneLine(title, 200)} (${UNNAMED})`;
 // The question a demographic field asks, which for radio buttons is all the text
 // they stand under. One the form does not give, such as a name in the page's code,
-// can only be answered for this application.
+// can only be answered for this application. In a part about somebody else any
+// personal field is a question of its own, with the name of that part.
 function questionOf(state, f, label) {
   const asks = (f.type === 'radio' && f.question) || (f.unlabelled === true ? unnamed(label) : f.label || label);
-  return inFull(elsewhere(state, f), asks);
+  return inFull(state.others.get(f), asks);
 }
 
 // Tick boxes with one demographic topic under one question are that question,
@@ -295,6 +281,7 @@ function tickGroups(state, fields) {
     const [{ meaning, question }] = group;
     const labels = group.map((f) => oneLine(f.label) || f.key);
     if (group.length < 2) continue;
+    state.reads(group[0], question, labels);
     if (group.some((f) => f.byPerson === true && f.checked)) {
       for (const f of group) if (!f.checked || f.byPerson !== true) ticks.set(f, false);
       continue;
@@ -306,7 +293,7 @@ function tickGroups(state, fields) {
     }
     const title = meaning.replace(/^demographics\.?/, '').replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').toLowerCase();
     const asks = oneLine(question) ? question : unnamed(`${title.slice(0, 1).toUpperCase()}${title.slice(1)}`);
-    const value = demographic(state, { required: group.some((f) => f.required), boxes: true }, questionOf(state, { section: group[0].section, pageTitle: group[0].pageTitle, label: asks }), meaning, labels);
+    const value = demographic(state, { required: group.some((f) => f.required), boxes: true }, inFull(state.others.get(group[0]), asks), meaning, labels);
     group.forEach((f, i) => ticks.set(f, value === null ? null : value === labels[i]));
   }
   return ticks;
@@ -317,7 +304,7 @@ function desired(state, f, label) {
   const choices = f.options ?? [];
   let meaning = f.meaning || `question.${slug(label)}`;
   if (meaning === 'email') return state.input.store.profile.mailbox;
-  if (DEMOGRAPHIC.test(meaning)) return demographic(state, f, questionOf(state, f, label), meaning, choices);
+  if (DEMOGRAPHIC.test(meaning)) return demographic(state, f, questionOf(state, f.as ?? f, label), meaning, choices);
   let note = '';
   if (meaning === 'salaryExpectation') {
     if (!f.required) return '';
@@ -330,7 +317,7 @@ function desired(state, f, label) {
     ask(state, meaning, label, choices, note);
     return null;
   };
-  const answer = supported(state, meaning, label, choices, f.about ? undefined : state.input.drafts?.[f.key]);
+  const answer = supported(state, meaning, label, choices, f.under !== undefined ? undefined : state.input.drafts?.[f.key]);
   if (answer?.conflict) return null;
   if (!answer) {
     const found = lookup(state, meaning, choices);
@@ -401,7 +388,7 @@ function checkbox(state, f, label, tick) {
     // One box alone is a question of its own, under its heading if it has one. A
     // single word without a heading is none.
     const asks = f.question || /^(yes,? )?i\b|\byou\b/i.test(label) ? inFull(f.question, f.label || label) : unnamed(label);
-    const said = demographic(state, { required: f.required, mustTick: f.required }, questionOf(state, { section: f.section, pageTitle: f.pageTitle, label: asks }), meaning, ['Yes', 'No']);
+    const said = demographic(state, { required: f.required, mustTick: f.required }, inFull(f.under, asks), meaning, ['Yes', 'No']);
     want = said === 'Yes';
     if (said === null || (f.required && !want)) return f.checked ? uncheck(state, f, label) : null;
   } else if (CONSENTS.includes(meaning) || (meaning === 'retentionConsent' && /\b(fee|payment|arbitrat)/i.test(label))) {
@@ -429,6 +416,9 @@ function checkbox(state, f, label, tick) {
         state.decide({ answerId: found.answer.answerId, still: 'unticked' }, `Your saved answer does not tick this required box, so decide it on the form or skip this job: ${oneLine(label, 120)}`);
       } else if (found.status === 'ambiguous') {
         state.decide({ answerIds: found.answers.map((a) => a.answerId), still: 'disagree' }, `Saved answers disagree, so say which is right: ${oneLine(label, 120)}`);
+      } else if (found.status === 'waiting') {
+        state.wait({ answerId: found.answer.answerId });
+        state.block('question', `Answer: ${oneLine(label, 120)}`);
       } else ask(state, meaning, label, []);
       return f.checked ? uncheck(state, f, label) : null;
     }
@@ -527,23 +517,9 @@ const result = (status, extra = {}) => ({ status, actions: [], save: { answers: 
 const refused = (reason) => result('refused', { reasons: [reason] });
 
 // Whether a reading saw the whole form. One that a sign-in cut short may still say
-// that every section was checked, so nothing that hides a part may be there.
+// that every section was checked. A hidden field is there to see, so it hides nothing.
 const sawAll = (form) => form.allSectionsChecked === true && !form.signIn && !form.registration && !form.guardTripped
-  && Array.isArray(form.unreadable) && !form.unreadable.length && form.fields.length > 0
-  && !form.fields.some((f) => f.visible === false && (f.required || holds(f)));
-
-// Whether this reading had the field of an ask that an earlier one noted.
-function readAgain(state, ask) {
-  const row = (id) => state.answers.find((a) => a.answerId === id);
-  if (ask.field) {
-    const asked = (one) => digestOf([one.field, one.question ?? row(one.answerId)?.question, one.choices ?? row(one.answerId)?.choices, one.required, one.boxes === true]);
-    return state.asks.some((now) => now.field && asked(now) === asked(ask));
-  }
-  if (!ask.still) return state.used.has(ask.answerId);
-  const kind = (field) => field.split('/')[0];
-  const about = [ask.answerId, ...(ask.answerIds ?? [])].map(row).filter(Boolean).map((a) => kind(a.scope.field));
-  return state.read.some(({ meaning, label }) => ask.say?.endsWith(`: ${label}`) && about.every((one) => one === kind(meaning)));
-}
+  && Array.isArray(form.unreadable) && !form.unreadable.length && form.fields.length > 0;
 
 function parked(state) {
   const { row, input } = state;
@@ -552,9 +528,13 @@ function parked(state) {
   // What an earlier reading noted still counts, as it was, unless this one saw the
   // whole form. A field that was read again counts as it is now.
   const before = state.readAll ? { asks: [], jurisdiction: '' } : earlier(row);
-  const asks = [...before.asks.filter((one) => !readAgain(state, one)), ...state.asks];
-  const each = [...new Map(asks.map((one) => [digestOf({ ...one, met: undefined, still: undefined, say: undefined, ...(!one.answerId && { say: one.say }) }), one])).values()];
-  const answerIds = [...new Set([...(state.readAll ? [] : row.answerIds), ...state.used, ...state.blocking])];
+  const { again = [], unread = [] } = Object.groupBy(before.asks, (one) => (state.read.has(one.of) ? 'again' : 'unread'));
+  const asks = [...unread.map((one) => ({ ...one, unseen: true })), ...state.asks];
+  const each = [...new Map(asks.map((one) => [digestOf({ ...one, met: undefined, still: undefined, unseen: undefined, say: undefined, ...(!one.answerId && { say: one.say }) }), one])).values()];
+  // A question that was only linked for a field read again goes with it.
+  const idsOf = (list) => list.flatMap((one) => [one.answerId, ...(one.answerIds ?? [])]);
+  const settled = idsOf(again).filter((id) => !idsOf(asks).includes(id));
+  const answerIds = [...new Set([...(state.readAll ? [] : row.answerIds.filter((id) => !settled.includes(id))), ...state.used, ...state.blocking])];
   // Nothing more is entered once the form sends itself or will not settle.
   const stop = input.form?.guardTripped || input.round > MAX_ROUNDS;
   return result('parked', {
@@ -616,6 +596,7 @@ function webForm(state, destination) {
   const letterFields = [];
   let letterText = false;
   let resumeUpload = false;
+  state.others = aboutOthers(form.fields, [state.job.title, input.posting?.title, state.job.employer]);
   const ticks = tickGroups(state, form.fields);
   for (const f of form.fields) {
     const label = oneLine(f.label) || f.key;
@@ -665,11 +646,13 @@ function webForm(state, destination) {
       continue;
     }
     let held;
-    const about = ABOUT_THEM.test(f.meaning ?? '') ? elsewhere(state, f) : '';
-    const asks = about ? inFull(about, label) : label;
-    const own = about ? { ...f, meaning: `question.${slug(label)}-${digestOf(asks).slice(0, 8)}`, about } : f;
-    state.read.push({ meaning: own.meaning || `question.${slug(label)}`, label: oneLine(asks, 120) });
-    if (f.type === 'checkbox') held = checkbox(state, own, about ? asks : label, ticks.get(f));
+    // About somebody else, it is a question of its own, with the name of that part.
+    const under = state.others.get(f);
+    const other = under !== undefined && !DEMOGRAPHIC.test(f.meaning ?? '');
+    const asks = other ? inFull(under, label) : label;
+    const own = under === undefined ? f : { ...f, as: f, under, ...(other && { meaning: `question.${slug(label)}-${digestOf(asks).slice(0, 8)}` }) };
+    state.reads(f, `${f.question ?? ''}\n${label}`, f.options ?? []);
+    if (f.type === 'checkbox') held = checkbox(state, own, asks, ticks.get(f));
     else held = textField(state, f, label, desired(state, own, asks));
     if (held === null) continue;
     const seen = (names.get(label) ?? 0) + 1;

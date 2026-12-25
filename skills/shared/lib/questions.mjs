@@ -17,8 +17,9 @@
 //   { answerId, still: 'blank' }       the answer is to leave a required field blank
 //   { answerIds, still: 'disagree' }   other answers that disagree
 //   { still: 'decide' }                something no answer settles
-// `say` is what the person must do about one with `still`.
-import { DECLINE, LEAVE_BLANK, matchAnswer, usable } from './answers.mjs';
+// `say` is what the person must do about one with `still`, `of` a mark of what the
+// field asks and where, and `unseen` says that the last reading did not reach it.
+import { DECLINE, LEAVE_BLANK, matchAnswer, normal, usable } from './answers.mjs';
 import { questionFor, resolveDemographic, topicField, UNNAMED } from './demographics.mjs';
 import { digestOf } from './digest.mjs';
 import { external } from './render.mjs';
@@ -59,7 +60,7 @@ function stand(answers, row, employerKey, jurisdiction, ask) {
     const rows = ask.answerIds.map(find).filter(Boolean);
     // One that was added since may disagree with those that are left.
     const others = rows.map(match).find((one) => one.status === 'ambiguous')?.answers ?? [];
-    const said = [...new Set([...rows, ...others])].filter(usable).map((a) => a.value.trim().toLowerCase());
+    const said = [...new Set([...rows, ...others])].filter(usable).map((a) => normal(a.value));
     return new Set(said).size > 1 ? { is: 'held', now: said } : { is: 'over', now: said };
   }
   if (!ask.field) {
@@ -105,22 +106,25 @@ function countryOf(answers, row) {
 }
 
 // { open, held, due, mark } of one parked application. `open` lists its questions
-// as { answer, insists?, over? }: `insists` is the scope of the answer when the
-// form takes no blank, and `over` the answers that disagree. `held` lists what the
+// as { answer, insists?, over?, unseen }: `insists` is the scope of the answer when
+// the form takes no blank, `over` the answers that disagree, and `unseen` whether
+// the last reading reached none of the fields that ask it. `held` lists what the
 // person must do instead. It is `due` once preparing it again would get further,
 // and `mark` changes with every change in how it stands.
 export function judge({ answers, jobs }, row) {
   const { employerKey } = jobs.find((j) => j.jobId === row.jobId);
   const country = countryOf(answers, row);
   const all = asksOf(answers, row).map((ask) => ({ ask, ...stand(answers, row, employerKey, country, ask) }));
-  const open = [...new Map(all.filter((one) => one.is === 'open').map((one) => [one.answer.answerId, one])).values()];
+  const asking = all.filter((one) => one.is === 'open');
+  const open = [...new Map(asking.map((one) => [one.answer.answerId, one])).values()]
+    .map((one) => ({ ...one, unseen: asking.filter(({ answer }) => answer === one.answer).every(({ ask }) => ask.unseen === true) }));
   const held = all.filter((one) => one.is === 'held');
   return {
     open, held,
     // A question that stopped it and is neither open nor held is answered.
     due: open.length === 0 && held.length === 0 && (row.blockers.includes('question') || all.some((one) => one.is === 'anew' || !one.ask.met)),
     mark: digestOf([
-      all.map((one) => [one.ask, one.is, one.now ?? null, one.answer?.answerId ?? null]),
+      all.map((one) => [{ ...one.ask, unseen: undefined }, one.is, one.now ?? null, one.answer?.answerId ?? null]),
       // An answered question that was only linked is no longer among them.
       row.answerIds.map((id) => [id, answers.find((a) => a.answerId === id).value]),
     ]).slice(0, 16),
