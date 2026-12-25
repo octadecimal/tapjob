@@ -13,7 +13,7 @@ const permission = { enabled: true, jurisdictions: 'any', recipients: 'any' };
 export const REPLIES = {
   answers: {
     1: SEARCH.titles, 2: SEARCH.locations, 3: 'none', 4: 'ask', 5: { US: 'Yes' }, 6: { US: 'No' }, 7: { US: 'Citizen' },
-    8: { startDate: 'Two weeks after an offer', relocate: 'No', excluded: [] }, 9: [], 10: 'decline',
+    8: { startDate: 'Two weeks after an offer', relocate: 'No', excluded: [] }, 9: [], 10: 'decline', 11: { phone: null, city: null, state: null, country: null },
   },
   // No letters: printing one starts a second browser. No email: nothing is sent.
   permissions: { standardConsent: permission, emailVerification: { ...permission, enabled: false }, emailApplication: { ...permission, enabled: false }, coverLetter: { ...permission, enabled: false } },
