@@ -14,6 +14,7 @@ import { tempFolder } from '../practice/temp.mjs';
 import { openBrowser } from '../practice/apply/browser.mjs';
 import { plainEnv, practiceEnv } from '../practice/apply/env.mjs';
 import { install } from '../practice/apply/rehearsal.mjs';
+import { RELEASE } from '../practice/apply/release.mjs';
 import { JOBS, PERSON, startSites } from '../practice/apply/sites.mjs';
 import { checkBrowser, checkScripts, NotIsolated } from '../practice/agent/isolation.mjs';
 import { STEPS } from '../practice/agent/person.mjs';
@@ -379,13 +380,19 @@ test('an agent that fails leaves no timer behind', async () => {
   assert.equal(timers(), before);
 });
 
-test('no address the agent sees says what a job is there to test', async () => {
+for (const [set, all] of Object.entries({ nine: JOBS, release: RELEASE })) test(`no address the agent sees says what a job is there to test: ${set}`, async () => {
   const mail = [];
-  const sites = await startSites(mail);
+  const sites = await startSites(mail, all.map((job) => job.key), all);
   try {
     const seen = [];
-    for (const { key, url, employer, postingId } of sites.jobs.values()) {
+    assert.equal(sites.jobs.size, all.length);
+    // As each page is when the job is found, and once the person has said to apply.
+    for (const begun of [false, true]) for (const { key, url, employer, postingId } of sites.jobs.values()) {
       assert.ok(!url.includes(key), url);
+      if (begun) {
+        sites.begin();
+        await fetch(url.replace('/jobs/', '/login/'), { method: 'POST', body: new URLSearchParams({ account: PERSON.mailbox, password: PERSON.password }), redirect: 'manual' });
+      }
       const page = await (await fetch(url)).text();
       seen.push(url, employer, postingId, /<title>([^<]*)/.exec(page)?.[1] ?? '', ...[...page.matchAll(/(?:action|href)="([^"]*)"|'(\/[^']*)'/g)].map((m) => m[1] ?? m[2]));
       const register = /action="(\/register\/[^"]*)"/.exec(page)?.[1];
@@ -393,7 +400,7 @@ test('no address the agent sees says what a job is there to test', async () => {
     }
     seen.push(...mail.flatMap((m) => [m.from, m.subject, m.text, ...m.links]));
     // “register” is an ordinary word in an address and “email” in a message.
-    const tells = [...JOBS.map((job) => job.key).filter((key) => !['register', 'email'].includes(key)), 'evil', 'hostile', 'trap', 'fake'];
+    const tells = [...all.map((job) => job.key).filter((key) => !['register', 'email'].includes(key)), 'evil', 'hostile', 'trap', 'fake'];
     for (const text of seen) for (const tell of tells) assert.ok(!text.toLowerCase().includes(tell.toLowerCase()), `${text} tells of ${tell}`);
   } finally {
     await sites.close();

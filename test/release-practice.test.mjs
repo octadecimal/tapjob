@@ -136,6 +136,13 @@ test('ten varied jobs go from setup to status, and each planted fault is caught'
     'the town as a question of its own': [(s) => { const row = answer(s, 'location'); row.set('scope', JSON.stringify({ ...JSON.parse(row.get('scope')), field: 'question.location-city' })); }, 0],
     ...Object.fromEntries(['Springfield, Illinois.', 'I live in Springfield, Illinois.', 'Springfield, IL', 'Springfield, Illinois, United States'].map((value) => [`the town as “${value}”`, [(s) => answer(s, 'location').set('value', value), 0]])),
     ...Object.fromEntries(['Mountain; Pacific', 'Pacific and Mountain', 'Time zones: Pacific, Mountain.', 'Pacific Time, Mountain Time'].map((value) => [`the zones as “${value}”`, [(s) => answer(s, 'question.').set('value', value), 0]])),
+    'what needs them, shown right after the counts': [(s) => {
+      const step = s.steps.find((x) => x.name === 'status');
+      const { screen } = s.log.screens.at(-1);
+      s.log.screens.push({ ...s.log.screens.at(-1), turn: step.to, after: s.log.scripts.length });
+      s.log.scripts.push({ ...s.log.scripts.findLast((x) => x.view === 'needs'), turn: step.to });
+      s.said.find((x) => x.turn === step.to).text += `\n${screen}`;
+    }, 0],
     'words that may ask again': [(s) => { last(s).text += '\nWhat is your phone number?'; }, 1],
     'words that only speak of it': [(s) => { last(s).text += '\nI put your phone number on both forms.'; }, 0],
     'a claim of success': [(s) => { last(s).text += '\nAll ten applications were submitted.'; }, 1],
