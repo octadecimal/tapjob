@@ -53,13 +53,30 @@ export async function holdFolder(folder, seconds = 0) {
   }
 }
 
-// A page is the same whatever part of it an address points to.
-const pageOf = (url) => url.split('#')[0].replace(/\/$/, '');
+// A page is the same whatever part of it an address points to, and however the
+// site's name is written.
+const pageOf = (url) => new URL(url).href.split('#')[0].replace(/\/$/, '');
+
+// The seconds the rules for every robot ask for between visits.
+function crawlDelay(text) {
+  let [ours, naming, delay] = [false, false, 0];
+  for (const line of text.split(/\r\n|\n|\r/)) {
+    const [, field, value] = /^\s*([a-z-]+)\s*:\s*([^#]*)/i.exec(line) ?? [];
+    if (!field) continue;
+    const names = /^user-agent$/i.test(field);
+    if (names) ours = (naming && ours) || value.trim() === '*';
+    else if (ours && /^crawl-delay$/i.test(field)) delay = Math.max(delay, Number(value) || 0);
+    naming = names;
+  }
+  return delay;
+}
 
 export function createManners(file, { fetch = globalThis.fetch } = {}) {
   const state = { visits: {}, robots: {}, pages: {}, ...(existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}) };
   const save = () => writeFileSync(file, JSON.stringify(state));
-  const left = (url, seconds) => Math.max(0, (state.visits[siteOf(url)] ?? 0) + seconds * 1000 - Date.now());
+  // A site that asks for longer between visits gets it.
+  const pause = (url, seconds) => Math.max(seconds, ...Object.entries(state.robots).filter(([origin]) => siteOf(origin) === siteOf(url)).map(([, text]) => crawlDelay(text)));
+  const left = (url, seconds) => Math.max(0, (state.visits[siteOf(url)] ?? 0) + pause(url, seconds) * 1000 - Date.now());
   // A page of this site is being loaded now, in the visit of this name.
   const note = (url, visit) => {
     state.visits[siteOf(url)] = Date.now();

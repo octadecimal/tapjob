@@ -39,8 +39,9 @@ const PARTS = `
   const chain = (el) => { const all = []; for (let one = el; one; one = one.parentElement ?? one.getRootNode().host ?? one.ownerDocument.defaultView?.frameElement) all.push(one); return all; };
   const shown = (el) => el.getClientRects().length > 0;`;
 
-// Presses a control, unless it could send a form. It looks again at the last moment.
-export const PRESS = (text) => `(() => {${PARTS}
+// Presses a control, unless it could send a form. It looks again at the last
+// moment. With look it only says whether it would press.
+export const PRESS = (text, look = false) => `(() => {${PARTS}
   const said = (el) => (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
   const sends = (el) => ['button', 'input'].includes(el.localName) && ['submit', 'image'].includes(el.type);
   const field = 'input:not([type=hidden], [type=button], [type=reset]), select, textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"]';
@@ -52,7 +53,7 @@ export const PRESS = (text) => `(() => {${PARTS}
   const el = deep(document, 'a, button, [role="button"], [role="tab"]').find((one) => shown(one) && said(one) === ${JSON.stringify(text)});
   if (!el) return { no: 'does not exist' };
   const no = why(el);
-  if (!no) setTimeout(() => { if (!why(el)) el.click(); }, 0);
+  if (!no && !${look}) setTimeout(() => { if (!why(el)) el.click(); }, 0);
   return { no, tag: el.tagName, type: el.type ?? '' };
 })()`;
 
@@ -83,7 +84,7 @@ export async function createForms({ program, folder, launch = openBrowser, fetch
   // Asked before the tab loads any page, whatever led there.
   const gate = async (url) => {
     refused = !await manners.allowed(url) ? ROBOTS : manners.visited(url, log.began) ? ONCE
-      : siteOf(url) !== site && manners.left(url, between) ? `That site was visited less than ${between} seconds ago.` : '';
+      : siteOf(url) !== site && manners.left(url, between) ? 'That site was visited too short a time ago.' : '';
     if (refused) return refused;
     site = siteOf(url);
     manners.note(url, log.began);
@@ -218,11 +219,16 @@ export async function createForms({ program, folder, launch = openBrowser, fetch
     async press({ text }) {
       online();
       if (!mayPress(text)) throw new Error('That control is not known to only open a form.');
+      // Refused at once, not after the wait.
+      const pressable = async (look) => {
+        const { no, ...pressed } = await browser.page.run(PRESS(plain(text), look));
+        if (no) throw new Error(`That control ${no}.`);
+        return pressed;
+      };
+      await pressable(true);
       // It may load a page, so it takes the site's turn as well.
       const waited = await turn(await browser.page.run('location.href'));
-      const { no, ...pressed } = await browser.page.run(PRESS(plain(text)));
-      if (no) throw new Error(`That control ${no}.`);
-      log.pressed.push({ text: plain(text), ...pressed });
+      log.pressed.push({ text: plain(text), ...await pressable(false) });
       await wait(4000);
       if (refused) throw new Error(refused);
       return { waited, ...await settle() };
