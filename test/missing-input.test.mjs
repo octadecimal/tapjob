@@ -2,10 +2,10 @@
 // job or records a result. The guides name the same inputs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ids } from '../skills/shared/fixtures/records.mjs';
-import { BLOCKERS, TABS } from '../skills/shared/lib/schema.mjs';
+import { PARKED_BY_AGENT, TABS } from '../skills/shared/lib/schema.mjs';
 import { createWorld, startRun, acknowledged, pageOf } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
 import { step as prepare } from '../skills/tapjob-apply/prepare/cli.mjs';
@@ -45,8 +45,8 @@ test('begin without the transport or manifest is refused by name and never parks
   names(await world.step('begin', { manifest }), 'transport');
   names(await world.step('begin', { manifest, transport: {} }), ...PARTS);
   names(await world.step('begin', { manifest, transport: { name: 'x', singleAction: true } }), 'transport.automaticRetries');
-  names(await world.step('begin', { transport }), 'manifest');
-  names(await world.step('begin', {}), 'manifest', 'transport');
+  names(await world.step('begin', { transport }), 'applicationId');
+  names(await world.step('begin', {}), 'applicationId', 'transport');
   assert.equal(existsSync(join(world.root, 'proof', app, 'claim')), false);
 
   // A tool that says it may press twice is still no way to act.
@@ -58,10 +58,10 @@ test('every later step names what it lacks and leaves the attempt as it was', ()
   const common = { manifest, transport: world.transport };
   const decided = () => existsSync(join(world.root, 'proof', app, 'claim', 'decision.json'));
   await world.save(await world.step('begin', common));
-  names(await world.step('record', {}), 'manifest', 'transport');
+  names(await world.step('record', {}), 'applicationId', 'transport');
   await world.save(await world.step('record', common));
 
-  names(await world.step('dispatch', { page: pageOf(manifest) }), 'manifest', 'transport', 'action');
+  names(await world.step('dispatch', { page: pageOf(manifest) }), 'applicationId', 'transport', 'action');
   names(await world.step('dispatch', { ...common, action: 'submit' }), 'page');
   const { captcha, ...page } = pageOf(manifest);
   assert.equal(captcha, false);
@@ -90,12 +90,12 @@ test('finish and abort write nothing until every input is there', () => inWorld(
   await world.save(await world.step('begin', common));
   await world.save(await world.step('record', common));
   let before = files();
-  names(raw('abort', { reason: 'x' }), 'accounts', 'file', 'tabs');
+  names(raw('abort', { reason: 'x' }), 'sheetId', 'tabs');
   assert.deepEqual(files(), before);
   assert.equal((await world.step('dispatch', { ...common, action: 'submit', page: pageOf(manifest) })).ok, true);
 
   before = files();
-  names(raw('finish', { outcome: acknowledged(world) }), 'accounts', 'file', 'tabs');
+  names(raw('finish', { outcome: acknowledged(world) }), 'sheetId', 'tabs');
   for (const [outcome, ...missing] of [
     [{ kind: 'nativeSuccess' }, 'outcome.acknowledgement'], [{ kind: 'nativeSuccess', acknowledgement: ' ' }, 'outcome.acknowledgement'],
     [{ kind: 'validationRejection', message: 'Enter a phone number', fields: [] }, 'outcome.fields'],
@@ -140,13 +140,17 @@ test('an application ID that is none is refused by name', () => inWorld(async (w
   }
 }));
 
-test('a retry without its manifest names it', () => inWorld(async (world) => {
+test('a retry takes the manifest from where it was left, and refuses without one', () => inWorld(async (world) => {
   const common = { manifest, transport: world.transport };
   await world.save(await world.step('begin', common));
   await world.save(await world.step('abort', { applicationId: app, reason: 'changed' }));
   assert.equal((await world.step('close', { applicationId: app })).ok, true);
-  names(await world.step('planRetry', { applicationId: app }), 'manifest');
-  assert.equal((await world.step('planRetry', { applicationId: app, manifest })).ok, true);
+  const { reason, mailFirst } = await world.step('planRetry', { applicationId: app });
+  assert.deepEqual([/Mail has not been checked/.test(reason), mailFirst], [true, [app]], 'nothing about the manifest');
+  rmSync(join(world.root, 'proof', app, 'manifest.json'));
+  const gone = await world.step('planRetry', { applicationId: app });
+  assert.deepEqual([gone.ok, gone.missing], [false, undefined]);
+  assert.match(gone.reason, /not on this computer any more/);
 }));
 
 test('every step names a missing run or read', () => inWorld(async (world) => {
@@ -188,13 +192,13 @@ test('a complete mail search without its messages is not taken as no answers', (
 }));
 
 test('park says which blockers it knows, and the skill lists them all', () => inWorld(async (world) => {
-  for (const blocker of ['email', [], ['captcha', 'email']]) {
+  for (const blocker of ['email', [], ['captcha', 'email'], 'historyRule', 'historyCoverage']) {
     const refused = await world.step('park', { applicationIds: [ids.app.F], blocker, nextAction: 'Later' });
     assert.equal(refused.ok, false);
-    for (const name of BLOCKERS) assert.ok(refused.reason.includes(name), refused.reason);
+    for (const name of PARKED_BY_AGENT) assert.ok(refused.reason.includes(name), refused.reason);
   }
   const paragraph = skill.split(/\r?\n\r?\n/).find((text) => text.startsWith('`park` is for'));
-  for (const name of BLOCKERS) assert.ok(paragraph.includes(`\`${name}\``), name);
+  for (const name of PARKED_BY_AGENT) assert.ok(paragraph.includes(`\`${name}\``), name);
 }));
 
 test('every skill links to the one rule on showing a screen', () => {
@@ -218,12 +222,12 @@ test('the skills say which alerts are read, that there may be none, and where th
   const part = (path, from) => read(path).split(from)[1].split('\n## ')[0].replace(/\s+/g, ' ');
   for (const [path, from] of [['tapjob-find/SKILL.md', '## Sources'], ['tapjob-setup/SKILL.md', '`alerts`: `']]) assert.match(part(path, from), /[Oo]nly LinkedIn and Indeed alerts are read/, path);
   assert.match(part('tapjob-find/SKILL.md', '## Sources'), /[Ll]eave `alerts` out when/);
-  assert.match(part('tapjob-apply/SKILL.md', '## Apply to all'), /1\. `start`[^.]*`tapjob-track`[^.]*\.? [^2]*show its `screen`/);
+  assert.match(part('tapjob-apply/SKILL.md', '## Apply to all'), /1\. `start` a run\. Only if it lists `unfinished` or `mailFirst`, settle those with `tapjob-track` and show its `screen`/);
 });
 
 test('the submit guide names each step’s own inputs in its table', () => {
   const row = (name) => guide.split(/\r?\n/).find((line) => line.startsWith(`| \`${name}\` |`));
-  for (const name of ['begin', 'record', 'dispatch']) for (const input of ['manifest', 'transport', 'posting']) assert.ok(row(name).includes(`\`${input}\``), `${name}: ${input}`);
+  for (const name of ['begin', 'record', 'dispatch']) for (const input of ['applicationId', 'transport', 'posting']) assert.ok(row(name).includes(`\`${input}\``), `${name}: ${input}`);
   for (const input of ['action', 'page', 'message']) assert.ok(row('dispatch').includes(`\`${input}\``), input);
 });
 

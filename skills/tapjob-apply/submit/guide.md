@@ -18,9 +18,8 @@ If any step is refused or stops, do not act.
 
 Start the run with `scripts/submit.mjs`
 ([starting and ending a run](../../shared/steps.md#starting-and-ending-a-run)),
-then settle earlier attempts with the `tapjob-track` skill inside it, and again
-at the end. After a [short stop](../../shared/steps.md#starting-and-ending-a-run)
-this is needed only when `start` lists attempts under `unfinished`. `begin` refuses every application while any attempt is unfinished,
+then, if `start` lists attempts under `unfinished` or `mailFirst`, settle them with
+the `tapjob-track` skill inside it. Receipts are looked for at the end. `begin` refuses every application while any attempt is unfinished,
 or while one job has two attempts that may both have gone out and the person has
 not accepted them.
 
@@ -29,9 +28,8 @@ not accepted them.
 Each step is one run of `scripts/submit.mjs`, with the input, fresh reads and
 saving rules in [running a step](../../shared/steps.md). Every step up to `dispatch` also takes:
 
-- `manifest`, unchanged from `proof/<applicationId>/manifest.json`, as
-  [preparation](../prepare/prepare.md) left it. A copy from an earlier
-  preparation is refused.
+- `applicationId`. The step reads the manifest that
+  [preparation](../prepare/prepare.md) left in `proof/<applicationId>/` by itself.
 - `transport`: `{ "name", "singleAction": true, "automaticRetries": false }` for
   the tool that will act. State `singleAction` only when it can press exactly
   once and does not repeat on its own.
@@ -40,11 +38,11 @@ saving rules in [running a step](../../shared/steps.md). Every step up to `dispa
 
 | Step | Add | Then |
 | --- | --- | --- |
-| `begin` | `manifest`, `transport`; for email `posting` | Save. If refused with `parked`, save its `updates` and go to the next job |
-| `record` | `manifest`, `transport`; for email `posting` | Save |
-| `dispatch` | `manifest`, `transport`, `action`, and `page`; for email `posting` and `message` | Act once, immediately |
+| `begin` | `applicationId`, `transport`, `accounts` and `file` [in full](../../shared/steps.md#running-a-step); for email `posting` | Save. If refused with `parked`, save its `updates` and go to the next job |
+| `record` | `applicationId`, `transport`; for email `posting` | Save |
+| `dispatch` | `applicationId`, `transport`, `action`, and `page`; for email `posting` and `message` | Act once, immediately |
 | `finish` | `applicationId`, `outcome` | Save. With `late: true`, `close`, then `stop` this run and start another |
-| `close` | `applicationId` | Go to the next job |
+| `close` | `applicationId` | Only after `abort`, `late: true` or before a stop. Otherwise [`next`](../SKILL.md#each-job) closes it |
 
 A step that lacks an input names it in `missing` and saves nothing in the Sheet: add
 it and run that step again, and do not tell
@@ -129,15 +127,15 @@ are parked with the day they can go out. Prepare them again then.
 
 ## Trying again
 
-`retry` with `applicationId` and that attempt's `manifest` adds a linked row when the last attempt is known not
+`retry` with `applicationId` adds a linked row when the last attempt is known not
 to have gone through: `aborted`, `rejected`, or `failed` after the person's own
 finding. It refuses when other evidence says the attempt may have gone through,
 when a permission it used is off, or when no more email can go out that day.
 Append and save its answer. The new row then needs preparing and every
 step above. Never use it because time passed or a receipt is missing.
 
-- Refused for the manifest: pass the one in `proof/<applicationId>/manifest.json`,
-  unchanged.
+- Refused with `mailFirst`: run `tapjob-track` once inside this run, then try again.
+  With `askAbout`, ask the person about that mail instead, as `tapjob-track` says.
 - Refused with `otherComputer: true`, or because its record is missing or cannot be
   trusted: it is never repeated here. Never copy or recreate `proof/`. Tell the
   person they can apply by hand on the employer's site. Once they see it there,

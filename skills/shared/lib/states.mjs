@@ -16,7 +16,7 @@ export const HANDOFF_WAITS = 'Solve the challenge and send it';
 export const BLOCKER_NAMES = {
   question: 'Question', signIn: 'Sign in', registration: 'Create an account', captcha: 'CAPTCHA', terms: 'Account terms',
   history: 'Confirm earlier applications', consent: 'New consent', siteBlock: 'Site blocked', mailLimit: 'Email limit reached',
-  capability: 'Finish by hand',
+  capability: 'Finish by hand', historyRule: 'Confirm earlier applications', historyCoverage: 'Confirm earlier applications',
 };
 
 const NEXT = {

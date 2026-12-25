@@ -86,6 +86,8 @@ export function matchMessage(message, rows, jobs) {
   const strong = pool.filter(({ weight }) => weight.strong);
   const named = strong.filter(({ weight }) => weight.reference);
   const best = named.length ? named : strong;
-  if (best.length === 1) return { match: 'matched', applicationId: best[0].row.applicationId, candidates: [] };
-  return { match: 'ambiguous', candidates: (best.length ? best : pool).map(({ row }) => row.applicationId) };
+  // It names the posting of one that is not open, so it may be about that one.
+  const other = pool === open && !named.length && closed.some(({ weight }) => weight.strong && weight.reference);
+  if (best.length === 1 && !other) return { match: 'matched', applicationId: best[0].row.applicationId, candidates: [] };
+  return { match: 'ambiguous', candidates: [...(best.length ? best : pool), ...(pool === open ? closed : [])].map(({ row }) => row.applicationId) };
 }

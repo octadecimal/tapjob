@@ -436,7 +436,8 @@ test('a retry checks the permissions of the prepared application again', async (
   const cases = [
     ['nothing changed', async () => {}, manifest, true],
     ['a permission turned off', (w) => edit(w, 'Profile', 'key', 'permission/standardConsent', 'value', ''), manifest, false],
-    ['no manifest', async () => {}, undefined, false],
+    ['the manifest where it was left', async () => {}, undefined, true],
+    ['no manifest', async (w) => rmSync(join(w.root, 'proof', app, 'manifest.json')), undefined, false],
     ['another manifest', async () => {}, { ...manifest, permissions: [] }, false],
   ];
   for (const [name, act, given, ok] of cases) {
@@ -926,11 +927,13 @@ test('applying by hand is recorded wherever its first save stopped, without loca
 
 test('a missing or changed manifest is told apart from an attempt made elsewhere', () => inWorld({}, async (world) => {
   await failed(world);
-  for (const given of [undefined, { ...manifest, jurisdiction: 'CA' }]) {
-    const retry = await world.step('planRetry', { applicationId: app, manifest: given });
-    assert.deepEqual([retry.ok, retry.otherComputer], [false, undefined]);
-    assert.match(retry.reason, /manifest/);
-  }
+  const changed = await world.step('planRetry', { applicationId: app, manifest: { ...manifest, jurisdiction: 'CA' } });
+  assert.deepEqual([changed.ok, changed.otherComputer], [false, undefined]);
+  assert.match(changed.reason, /manifest/);
+  rmSync(join(world.root, 'proof', app, 'manifest.json'));
+  const missing = await world.step('planRetry', { applicationId: app });
+  assert.deepEqual([missing.ok, missing.otherComputer], [false, undefined]);
+  assert.match(missing.reason, /preparation of that attempt is not on this computer/);
   // Its record is gone from the computer that made it.
   rmSync(join(world.root, 'proof', app), { recursive: true });
   const lost = await world.step('planRetry', { applicationId: app, manifest });

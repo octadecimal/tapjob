@@ -4,21 +4,21 @@
 import { readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { holdLocks, lacks, proven } from '../../shared/lib/context.mjs';
+import { checkIdentity, forget, holdLocks, lacks, proven, readsFor, remember } from '../../shared/lib/context.mjs';
 import { sha256 } from '../../shared/lib/digest.mjs';
-import { TapjobError } from '../../shared/lib/schema.mjs';
+import { TapjobError, WORK_TABS } from '../../shared/lib/schema.mjs';
 import { contained, LINKED, readProof } from '../../shared/lib/proof.mjs';
 import { knownUploads, saveUploads, uploadSeen, withReading } from '../../shared/lib/resume-upload.mjs';
 import { givenFiles, saveGiven, withGiven, withLines } from '../../shared/lib/uploads.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
 import { assemblePages, encodeRecord, parseTable } from '../../shared/lib/table.mjs';
 import { isUuid } from '../../shared/lib/values.mjs';
-import { checkAccount, checkSheet, checkWriter } from '../../shared/lib/writer.mjs';
+import { checkWriter } from '../../shared/lib/writer.mjs';
 import { cellUpdates } from '../../shared/lib/writes.mjs';
 import { renderLetter } from './letter.mjs';
 import { groupQuestions, OPEN_STATES, prepare } from './prepare.mjs';
 
-const answerOf = (status, reasons = [], missing = undefined) => ({ status, reasons, ...(missing && { missing }), actions: [], report: [], append: [], update: [] });
+const answerOf = (status, reasons = [], missing = undefined) => ({ status, reasons, ...(missing && { missing }), actions: [], report: [], append: [], rows: [], update: [] });
 const refusal = ({ reason, missing }) => answerOf('refused', [reason], missing);
 
 const read = (snapshot, tab) => parseTable(tab, assemblePages(tab, snapshot.tabs[tab].pages));
@@ -29,7 +29,7 @@ const write = (path, data) => {
   renameSync(`${path}.tmp`, path);
 };
 
-const NEEDS = ['project', 'tabs', 'accounts', 'file', 'applicationId', 'runId', 'posting', 'posting.url', 'posting.title', 'round'];
+const NEEDS = ['applicationId', 'runId', 'posting', 'posting.url', 'posting.title', 'round'];
 
 // What the reading of the form and the posting must say. "Not checked" is an
 // answer. Nothing at all is not, and is never taken for one.
@@ -50,22 +50,28 @@ function problem(input) {
 export async function step(input) {
   const result = await run(input);
   const found = result.missing && problem(input);
+  if (result.status === 'refused' && (found || !result.missing)) forget({ ...input, root: input.project }, {});
   return found ? refusal(found.refusal) : result;
 }
 
 async function run(input) {
   try {
-    const gap = lacks(input, NEEDS);
+    // How old a full check is goes by this machine's clock alone.
+    const env = { now: new Date().toISOString() };
+    const reading = { ...input, root: input.project };
+    const gap = lacks(input, ['project', ...readsFor(reading, env), ...NEEDS]);
     if (gap) return refusal(gap);
     const { project, applicationId, runId, interpretsInput = false } = input;
     const binding = bindingOf(project);
-    const store = loadStore(input);
+    const store = loadStore(input, { tabs: WORK_TABS });
     const writer = checkWriter(binding, store.profile);
     if (!writer.ok) return answerOf('refused', [writer.reason]);
-    for (const check of [checkAccount(store.profile.mailbox, input.accounts), checkSheet(binding, input.file, store.profile.mailbox)]) if (!check.ok) return refusal(check);
-    const now = input.now ?? new Date().toISOString();
+    const identity = checkIdentity(reading, { binding, profile: store.profile }, env);
+    if (!identity.ok) return refusal(identity);
+    const now = input.now ?? env.now;
     const holds = holdLocks({ profile: store.profile, owner: { deviceId: binding.deviceId, runId }, sheetId: binding.sheetId }, { now });
     if (!holds.ok) return answerOf('refused', [holds.reason]);
+    if (identity.full) remember({ root: project, binding, profile: store.profile, now: env.now }, runId, { now });
     // The ID names a folder, so it must be one of the Sheet's.
     if (!isUuid(applicationId) || !store.applications.some((a) => a.applicationId === applicationId)) return answerOf('refused', ['No such application.']);
     const { resumeFile } = binding;
@@ -91,7 +97,9 @@ async function run(input) {
     const uploads = withReading(known, Array.isArray(input.form?.fields) ? input.form.fields : []);
     const noted = givenFiles(project, applicationId);
     const given = withLines(noted, input.form);
-    const decide = (letter, noLetter) => prepare({ ...input, given, store, files: { ...files, ...(letter && { letter }) }, noLetter, now, resumeSeen: uploadSeen(uploads) });
+    // Between full checks, the account is the one the last of them found.
+    const accounts = identity.full ? input.accounts : [store.profile.mailbox];
+    const decide = (letter, noLetter) => prepare({ ...input, accounts, given, store, files: { ...files, ...(letter && { letter }) }, noLetter, now, resumeSeen: uploadSeen(uploads) });
     // Decide on the draft first, so no letter is rendered for a call that is
     // refused or a letter that is not permitted or accepted.
     const text = input.letterText;
@@ -99,7 +107,7 @@ async function run(input) {
       ? { text, path: `${folder}letter.pdf`, textPath: `${folder}letter.txt`, digest: '0'.repeat(64) } : undefined;
     let result = decide(draft, input.noLetter);
     // A refused call changes nothing.
-    if (result.status === 'refused') return { ...answerOf('refused', result.reasons), rows: [], questions: [] };
+    if (result.status === 'refused') return { ...answerOf('refused', result.reasons), questions: [] };
     // This preparation goes ahead. Wherever it stops, what it saw is kept and
     // the last one is over.
     try {
@@ -107,7 +115,7 @@ async function run(input) {
     } finally {
       for (const name of ['manifest.json', 'email.json']) rmSync(join(project, folder, name), { force: true });
     }
-    if (result.status === 'letter') return { ...answerOf('letter', result.reasons), rows: [], questions: [] };
+    if (result.status === 'letter') return { ...answerOf('letter', result.reasons), questions: [] };
 
     if (result.usesLetter) {
       try {
@@ -147,8 +155,9 @@ async function main() {
   } catch {
     // Reported below.
   }
-  const result = await step(input ?? {});
-  process.stdout.write(JSON.stringify(result, null, 2));
+  const { append, ...result } = await step(input ?? {});
+  // `rows` holds the same answers, ready to save.
+  process.stdout.write(JSON.stringify(result));
   process.exitCode = result.status === 'refused' ? 2 : 0;
 }
 

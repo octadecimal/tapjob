@@ -61,7 +61,7 @@ const JOBS = [
   { key: 'buttons', employer: 'Ottery Sample Foods', uploads: true, receipt: true, away: 'confirmed', end: 'confirmed', posts: 1,
     needs: ['name', 'email', 'resume', 'auth', 'sponsor'], values: { auth: 'Yes', sponsor: 'No' },
     form: (page) => form({ auth: 'yesNo', sponsor: 'yesNo' }, contact, file, yesNo('auth', AUTHORIZED), yesNo('sponsor', SPONSOR, 'aria-pressed'))(page) + eager(page.upload) },
-  { key: 'located', employer: 'Pembroke Sample Rail', away: 'parked', end: 'submitted', posts: 1,
+  { key: 'located', employer: 'Pembroke Sample Rail', away: 'submitted', end: 'submitted', posts: 1,
     needs: ['name', 'email', 'resume', 'location'], values: { location: `${ANSWERS.location}, United States` },
     form: form({ location: 'search' }, contact, file, search('location', 'Location (City)', TOWNS, FULL)) },
   { key: 'captcha', employer: 'Quill Sample Press', captcha: true, away: 'parked', end: 'submitted', posts: 1,

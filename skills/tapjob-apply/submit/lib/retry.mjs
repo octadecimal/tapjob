@@ -2,13 +2,14 @@
 // The old row and its proof stay as they are. The new row still goes through
 // preparing, every check and its own claim.
 import { currentAttempt, RESOLVED_NEGATIVE } from '../../../shared/lib/states.mjs';
-import { employerReservation, historyCovered, mayStartAttempt, priorAttempt } from '../../../shared/lib/history.mjs';
+import { mayStartAttempt, stopsRetry } from '../../../shared/lib/history.mjs';
 import { retryOf } from '../../../shared/lib/store.mjs';
 import { checkPermission } from '../../../shared/lib/answers.mjs';
 import { digestOf, uuidFrom } from '../../../shared/lib/digest.mjs';
-import { openRun, beat, lacks, refuse } from '../../../shared/lib/context.mjs';
+import { openRun, beat, refuse } from '../../../shared/lib/context.mjs';
 import { answered, conflicts, disputed, madeAt, reopened, unfinished } from '../../../shared/lib/evidence.mjs';
-import { readProof, scanProof } from '../../../shared/lib/proof.mjs';
+import { mailFirst, refuseForMail } from '../../../shared/lib/late-mail.mjs';
+import { readProof, savedManifest, scanProof } from '../../../shared/lib/proof.mjs';
 import { DAILY_MAIL_LIMIT, localDay, mailUsed, nextDay } from './mail.mjs';
 
 const BY_HAND = 'Tapjob cannot send this application again. The person can apply by hand on the employer’s site and tell Tapjob, which records it.';
@@ -35,10 +36,7 @@ export function planRetry(input, env) {
   const batch = profile[`batch/${last.batchId}`];
   if (!batch.ready || batch.cancelledAt || !job.selected || job.dismissed) return refuse('This job is no longer approved.');
   if (job.verification !== 'verified') return refuse('This posting is not recorded as open.');
-  const ignore = rows.map((row) => row.applicationId);
-  if (!historyCovered(profile) || priorAttempt(store, job, { ignore }) || employerReservation(store, job, { now, ignore }).reserved) {
-    return refuse('Prior history or another application rules this job out.');
-  }
+  if (stopsRetry(store, last, now)) return refuse('Prior history or another application rules this job out.');
 
   const proof = readProof(root, last.applicationId);
   const made = madeAt(last, proof, context.owner.deviceId);
@@ -46,9 +44,8 @@ export function planRetry(input, env) {
   if (made !== 'here') return refuse(`The record of that attempt on this computer is missing or cannot be trusted. ${BY_HAND}`);
 
   // The claim names its manifest, which was checked to list every permission used.
-  const gap = lacks(input, ['manifest']);
-  if (gap) return gap;
-  const { manifest } = input;
+  const manifest = input.manifest === undefined ? savedManifest(root, last.applicationId) : input.manifest;
+  if (!manifest) return refuse(`The preparation of that attempt is not on this computer any more. ${BY_HAND}`);
   if (proof.begun?.manifest !== digestOf(manifest)) return refuse('The manifest of the earlier attempt is needed, unchanged.');
   const allowed = ({ kind }) => checkPermission(profile, kind, { now, jurisdiction: manifest.jurisdiction, recipient: job.employerKey }).allowed;
   if (!manifest.permissions.every(allowed)) return refuse('A permission this application needs is turned off or does not cover it.');
@@ -56,6 +53,9 @@ export function planRetry(input, env) {
     const day = localDay(now, profile.timeZone);
     if (mailUsed({ store, proofs: scanProof(root), day }) >= DAILY_MAIL_LIMIT) return refuse(`${DAILY_MAIL_LIMIT} application emails are already counted today. Try again on ${nextDay(day)} or later.`);
   }
+
+  const late = mailFirst(context, [job]);
+  if (late.length) return refuseForMail(context, late);
 
   const record = {
     // Derived from the old ID, so a lost answer cannot create two retries.

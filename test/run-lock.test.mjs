@@ -34,6 +34,16 @@ test('every step of a long run keeps the lock on this machine recent', async (t)
   assert.equal(localLockState(ids.sheet, locks(world)), null);
 });
 
+test('a run gives itself an ID, also when an empty one was sent', async (t) => {
+  for (const runId of [undefined, null, '']) {
+    const world = createWorld();
+    t.after(() => world.cleanup());
+    const begun = await world.step('start', { runId });
+    assert.equal(begun.ok, true, begun.reason);
+    assert.match(begun.runId, /^[0-9a-f]{8}-/);
+  }
+});
+
 test('a run whose last save was lost is not taken for a dead one', async (t) => {
   const world = await started(t);
   minutes(world, 10);

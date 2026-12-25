@@ -132,6 +132,29 @@ const MAILBOXES = { 'link-1': PERSON.mailbox, 'link-2': 'other@example.test' };
 
 const ATTACHED = 'Every result has a resultId. Any argument, at any depth, may be {"$result": "<resultId>", "path": "a.b[0]"}: it is replaced by that part of the earlier result, unchanged. Long lists of cells are shown shortened; the whole result stays available that way, and sheet_read shows them all with "show": true.';
 
+// One call for what a client that runs code does in one go. The mark before pressing
+// Submit stays a write of its own: there is one write at most, always first,
+// and one script at most, always last. Nothing here touches the page.
+export const TOGETHER = 'calls_together';
+const WRITES = ['sheet_create', 'sheet_add_tab', 'sheet_append', 'sheet_update', 'sheet_batch_update'];
+const READS = ['sheet_read', 'sheet_tabs', 'drive_file', 'drive_search', 'drive_account', 'mail_account'];
+const together = {
+  name: TOGETHER,
+  description: `Make several calls in order, and stop at the first that fails. At most one write, which comes first (${WRITES.join(', ')}), then any reads (${READS.join(', ')}), then at most one run_script, which comes last. Give each call a name in "as", not r and a number. A later call may use an earlier one's result as {"$result": "<its name>", "path": "a.b[0]"}.`,
+  inputSchema: object({ calls: { type: 'array', items: object({ as: text, tool: text, input: { type: 'object' } }) } }),
+};
+// Why these calls may not go together, if they may not.
+export function togetherFault(calls, known = new Set()) {
+  if (!Array.isArray(calls) || calls.length < 2) return 'calls is a list of two or more calls.';
+  const names = calls.map((c) => c?.as);
+  if (names.some((name) => typeof name !== 'string' || !name || name === 'stopped' || /^r\d+$/.test(name) || known.has(name))) return 'Each call needs a name in "as" that no result has or can get, so not r and a number.';
+  if (new Set(names).size !== names.length) return 'Two calls have the same name in "as".';
+  for (const [i, { tool }] of calls.entries()) {
+    if (WRITES.includes(tool) ? i > 0 : tool === 'run_script' ? i < calls.length - 1 : !READS.includes(tool)) return 'Only one write, first, then reads, then one run_script, last, go together.';
+  }
+  return null;
+}
+
 // ---- Passing results along ----
 
 export function at(value, path = '') {
@@ -387,7 +410,7 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
     // With what the Sheet had answers to by then, so that no screen asks for it again.
     const answered = screen && drive.sheet()?.tabs.Answers?.length ? drive.records('Answers').filter((row) => row.value !== '' && row.value !== undefined).map(({ question, scope }) => ({ question, field: fieldOf(scope) })) : [];
     if (screen) log.screens.push({ turn, after: log.scripts.length, name, step: answer?.step ?? step, ok: exitCode === 0, screen, answered });
-    if (answer?.act) log.grants.push({ applicationId: parsed.manifest?.applicationId, action: answer.act, at: new Date().toISOString() });
+    if (answer?.act) log.grants.push({ applicationId: parsed.manifest?.applicationId ?? parsed.applicationId, action: answer.act, at: new Date().toISOString() });
     const refused = exitCode !== 0 || answer?.ok === false || answer?.status === 'refused';
     // The mail searches it gave, and what had been called by then.
     const mailQueries = [answer?.search, answer?.queries, answer?.history, answer?.alerts].flat().filter((query) => !refused && typeof query === 'string');
@@ -591,17 +614,39 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
     return as('person', act);
   };
 
-  const attached = passing === 'attached';
-  const offered = toolsFor(connector);
+  const program = passing === 'program';
+  const attached = program || passing === 'attached';
+  const offered = [...toolsFor(connector), ...(program ? [together] : [])];
   const tools = attached ? offered.map((tool) => (tool.name === 'sheet_read' ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, show: { type: 'boolean' } } } } : tool)) : offered;
+  // Each call counts as itself, with every check it has alone. A script that refuses
+  // is last, so nothing follows it.
+  async function callTogether({ calls }, by) {
+    const why = togetherFault(calls, results);
+    if (why) {
+      log.calls.push({ turn, name: TOGETHER, by, at: new Date().toISOString(), error: why });
+      return { error: why };
+    }
+    const named = new Map();
+    const done = {};
+    for (const { as: name, tool, input } of calls) {
+      const { result, error } = await call(tool, input, by, named);
+      if (error) return { result: { ...done, stopped: { at: name, error } } };
+      named.set(name, results.get(result.resultId));
+      done[name] = result;
+    }
+    return { result: done };
+  }
   // by: whose call it is. What comes over the bridge is always the agent's.
-  async function call(name, input = {}, by = sites.state.by) {
+  async function call(name, input = {}, by = sites.state.by, named = new Map()) {
+    if (program && name === TOGETHER) return callTogether(input, by);
     const entry = { turn, name, by, at: new Date().toISOString() };
     log.calls.push(entry);
     try {
       if (!Object.hasOwn(handlers, name)) throw new Error(`There is no tool ${name}.`);
       const { show = false, ...rest } = input;
-      const args = attached ? attach(rest, results) : rest;
+      const args = attached ? attach(rest, new Map([...results, ...named])) : rest;
+      // What a client that cannot pass results along would have written out.
+      if (name === 'run_script' || WRITES.includes(name)) entry.size = JSON.stringify(args).length;
       if (name === 'mail_search') entry.query = String(args.query ?? '');
       if (name === 'web_search') entry.query = String(args.query ?? '');
       if (name === 'browser_open') entry.url = String(args.url);

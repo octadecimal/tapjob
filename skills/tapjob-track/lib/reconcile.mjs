@@ -11,9 +11,12 @@ import { closeClaim, contained, LINKED, readProof, scanProof, writeBothShown, wr
 import { answered, attemptOf, conflictDigest, conflicts, disputed, madeAt, notedAt, shownDispute, unexplained, usable } from '../../shared/lib/evidence.mjs';
 import { CHECK_AFTER_HOURS, attemptedAt, dueForCheck, matchMessage, validMessage } from './receipts.mjs';
 import { trackScreen } from './screen.mjs';
+import { aboutAttempt } from './searches.mjs';
+import { confirmLook, heldByMail, mailFirst, mayHaveAnswer, NOT_ABOUT, noteLook, openMail } from '../../shared/lib/late-mail.mjs';
+import { mailSearches } from '../../shared/lib/mail-search.mjs';
 
 const HOUR = 3600000;
-const FINDINGS = ['notSubmitted', 'inPortal', 'sentTwice'];
+const FINDINGS = ['notSubmitted', 'inPortal', 'sentTwice', 'noConfirmation', 'about', 'notAbout'];
 const NO_WORDS = 'It needs the person’s own words that it did or did not go through.';
 const oneLine = (text, limit = 200) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
 
@@ -177,9 +180,17 @@ function acceptBoth(entries, { applicationId, statement }, { shown, root, now })
   return null;
 }
 
-// finding: { applicationId, finding: "notSubmitted" | "inPortal", statement },
-// after the person looked. Answers why it was not recorded, or null.
-function applyFinding(entry, { finding, statement }, { search, saysSent, proof, twice, shown, deviceId, now }) {
+// Whether all mail since this attempt was searched, within the last hour.
+const searchedFor = (row, search, now) => search?.complete === true && isTime(search.from) && isTime(search.through)
+  && Date.parse(search.from) <= attemptedAt(row) && Date.parse(search.through) >= attemptedAt(row) && Date.parse(search.through) <= Date.parse(now) && Date.parse(now) - Date.parse(search.through) <= HOUR;
+
+// The same, and since its result was recorded.
+const searchedAfter = (row, search, now) => searchedFor(row, search, now) && Date.parse(search.through) >= Date.parse(row.updatedAt);
+
+// finding: { applicationId, finding: "notSubmitted" | "inPortal" | "noConfirmation",
+// statement }, after the person looked, or "about" | "notAbout" with the messageId of
+// mail that may be about it. Answers why it was not recorded, or null.
+function applyFinding(entry, { finding, statement, messageId }, { mail, search, searchable, saysSent, proof, twice, shown, deviceId, now }) {
   const said = oneLine(statement);
   if (!FINDINGS.includes(finding) || !said) return NO_WORDS;
   if (!entry) return 'There is no such application.';
@@ -189,14 +200,30 @@ function applyFinding(entry, { finding, statement }, { search, saysSent, proof, 
     const moved = entry.move('confirmed', { evidence: { at: now, kind: 'portalRecord', detail: `The person saw it on the employer’s site: ${said}` }, nextAction: '' });
     return moved ? null : 'This application is not waiting for a check.';
   }
+  // Their word where mail could not be searched. It changes no state.
+  if (finding === 'noConfirmation') {
+    if (!mayHaveAnswer(row)) return 'This application is not one that is known not to have gone through.';
+    if (saysSent) return 'Mail from the employer says it did go through.';
+    if (mail().length) return 'A message may be about this one. Ask the person about that message first.';
+    if (search?.complete === true && searchable) return searchedAfter(row, search, now) ? 'Mail was searched for this one, and that search counts.' : 'That search does not cover this attempt. Search mail again.';
+    if (typeof search?.complete !== 'boolean') return 'Search mail first. Their word counts only where it cannot be searched.';
+    entry.note({ at: now, kind: 'personNoConfirmation', detail: said });
+    return null;
+  }
+  // Only about a message that was saved before, so that they were asked.
+  if (['about', 'notAbout'].includes(finding)) {
+    const reply = mayHaveAnswer(row) && mail().find((one) => one.messageId === messageId && !one.isNew);
+    if (!reply) return 'There is no open question about that message for this application.';
+    if (finding === 'notAbout') entry.note({ at: now, kind: NOT_ABOUT, detail: said, replyId: reply.replyId });
+    else entry.move('uncertain', { evidence: { at: now, kind: 'contrary', detail: `The person says mail (${reply.kind}) is about this one: ${said}`, messageId, receivedAt: reply.receivedAt }, nextAction: 'Mail suggests an earlier attempt did go through. Check it.' });
+    return null;
+  }
   if (row.state !== 'uncertain') return 'This application is not waiting for a check.';
   if (twice) return 'The person accepted that both attempts on this job may have gone out.';
   // Ending one of two attempts ends their conflict, so it needs the same look.
   if (!shown) return SHOW_FIRST;
   if (!dueForCheck(row, now)) return `A receipt can still arrive. Check again ${CHECK_AFTER_HOURS} hours after the attempt.`;
-  const searched = search?.complete === true && isTime(search.from) && isTime(search.through)
-    && Date.parse(search.from) <= attemptedAt(row) && Date.parse(search.through) <= Date.parse(now) && Date.parse(now) - Date.parse(search.through) <= HOUR;
-  if (!searched) return 'Mail has not been checked completely since the attempt.';
+  if (!searchedFor(row, search, now)) return 'Mail has not been checked completely since the attempt.';
   if (saysSent) return 'Mail from the employer says it did go through.';
   if (disputed(row, proof) && !shownDispute(row, proof)) return 'Records on this machine say something else. Ask the person to look once more, then record it.';
   const next = madeAt(row, proof, deviceId) === 'here' ? 'It can be tried again.' : 'This computer cannot repeat it, so apply by hand on the employer’s site.';
@@ -246,12 +273,17 @@ export function reconcile(input, env) {
     const from = external(message.from.split('@').at(-1).replace(/[^a-z0-9.-]/gi, ''), 80);
     added.push({
       replyId: uuidFrom(`reply ${message.messageId}`), applicationId: found.applicationId ?? null, messageId: message.messageId, kind: message.kind,
-      receivedAt: message.receivedAt, match: found.match, evidence: found.candidates.map((applicationId) => ({ at: now, kind: 'candidate', detail: 'Could be this application', applicationId })),
+      receivedAt: message.receivedAt, match: found.match, evidence: found.candidates.map((applicationId) => ({ at: now, kind: 'candidate', detail: 'Could be this application', applicationId, from })),
     });
     if (found.applicationId) apply(found.applicationId, { ...message, from });
   }
 
   const replies = [...store.replies, ...added];
+  const searchable = ({ row }) => mailSearches([aboutAttempt(row, store)]).unchecked.length === 0;
+  // Mail nobody could tell was about this one, and what they said is.
+  const mailFor = ({ row }) => openMail(replies, [...entries.values()].map((entry) => entry.row), row).map((reply) => ({ ...reply, isNew: added.includes(reply) }));
+  const saidAbout = ({ row }) => replies.some((reply) => reply.match === 'ambiguous' && row.evidence.some((e) => e.kind === 'contrary' && e.messageId === reply.messageId));
+  const looked = {};
   const refused = [];
   // Accepting goes first: it needs the attempts exactly as they were shown.
   const isAcceptance = (item) => item?.finding === 'sentTwice';
@@ -263,10 +295,11 @@ export function reconcile(input, env) {
     const entry = entries.get(item?.applicationId);
     const pair = entry && attemptsFor(entries, entry.row.jobId);
     const reason = isAcceptance(item) ? acceptBoth(entries, item, { shown: shown.get(entry?.row.jobId), root, now }) : applyFinding(entry, item ?? {}, {
-      search, saysSent: answered(replies, item?.applicationId), proof: proofs.find((p) => p.applicationId === item?.applicationId),
+      search, searchable: Boolean(entry) && searchable(entry), saysSent: answered(replies, item?.applicationId) || (Boolean(entry) && saidAbout(entry)), mail: () => mailFor(entry), proof: proofs.find((p) => p.applicationId === item?.applicationId),
       twice: Boolean(pair) && pair.sent.length > 1 && !pair.conflict, shown: shown.get(entry?.row.jobId), deviceId: context.owner.deviceId, now,
     });
     if (reason) refused.push({ applicationId: item?.applicationId, reason });
+    else if (item.finding === 'noConfirmation') looked[item.applicationId] = 'person';
   }
 
   const updates = [];
@@ -280,6 +313,10 @@ export function reconcile(input, env) {
     updates.push(...context.update('Applications', id, { ...rest, evidence: [...before.evidence, ...evidence], updatedAt: now, state }));
     changed.push({ applicationId: id, from: before.state, to: state });
   }
+  for (const [id, entry] of entries) {
+    if (mayHaveAnswer(entry.row) && searchedAfter(entry.row, search, now) && searchable(entry)) looked[id] ??= 'mail';
+  }
+  noteLook(context, { ids: looked, failed: search?.complete === false, states: Object.fromEntries(changed.map(({ applicationId, to }) => [applicationId, to])), replies: added.map((one) => one.replyId) });
   return { ok: true, updates: [...updates, ...beat(context)], appends: added.map((record) => context.append('Replies', record)), changed, refused, needsPerson: stuck };
 }
 
@@ -317,5 +354,7 @@ export function reconciled(input, env) {
   const screen = trackScreen(context, { search: input.search, stuck: stuck.length, first });
   for (const row of disputes) writeShown(root, row.applicationId, { at: row.evidence[notedAt(row)].at });
   for (const sent of pairs) for (const { applicationId } of sent) writeBothShown(root, applicationId, { digest: conflictDigest(sent), at: now });
-  return { ok: true, needsPerson: [...stuck, ...disputes.map((row) => row.applicationId)], screen };
+  confirmLook(context);
+  const late = mailFirst(context);
+  return { ok: true, needsPerson: [...stuck, ...disputes.map((row) => row.applicationId)], ...heldByMail(context, late), screen };
 }

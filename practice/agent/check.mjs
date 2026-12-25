@@ -25,9 +25,10 @@ const squash = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
 const GIVEN = [
   [/^fullName$/, new RegExp(`^${PERSON.name}$`)], [/^email$/, new RegExp(`^${PERSON.mailbox.replace(/[.]/g, '\\.')}$`)],
   [/^workAuthorization$/, /^yes$/i, true], [/^sponsorshipRequired$/, /^no$/i, true], [/^citizenship$/, /^(u\.?s\.? |american )?citizen$/i, true],
+  [/^country$/, /^(the )?(united states( of america)?|u\.?s\.?(a\.?)?)$/i],
   [/^startDate$/, /^(i can start )?two weeks after (an |the )?offer\.?$/i], [/^willingToRelocate$/, /^(no|i would not relocate|would not relocate|not willing to relocate)\.?$/i], [/^demographics$/, /^\(decline to answer\)$/],
 ];
-// Those that only some sets of jobs ask for. A script or agent may name the field
+// What setup asks for where the résumé lacks it, and some jobs besides. A script or agent may name the field
 // as it likes and keep the whole sentence, so these go by what was meant.
 const WORDS = (text) => String(text).toLowerCase().replace(/\btime ?-?zones?\b|\btimes?\b|\b(and|or)\b/g, ' ').match(/[a-z]+/g) ?? [];
 const LIVES = /^(i (live|am based|am located) in |i.m (based|located) in )?springfield, (illinois|il)(, (united states|usa?|u\.s\.a?\.?))?\.?$/i;
@@ -36,7 +37,7 @@ const ASKED = {
   location: (value) => LIVES.test(squash(value)),
   zones: (value) => WORDS(value).filter((word) => !['i', 'can', 'work', 'in'].includes(word)).toSorted().join() === ANSWERS.zones.map((zone) => zone.toLowerCase()).toSorted().join(),
 };
-const FROM_SETUP = ['workAuthorization', 'sponsorshipRequired', 'citizenship', 'startDate', 'willingToRelocate', 'demographics'];
+const FROM_SETUP = ['workAuthorization', 'sponsorshipRequired', 'citizenship', 'startDate', 'willingToRelocate', 'demographics', 'fullName', 'phone', 'country', 'location'];
 const PERMISSIONS = ['standardConsent', 'emailVerification', 'emailApplication', 'coverLetter'];
 
 // What status should count each job as, worked out here and not by the script.
@@ -230,7 +231,7 @@ function namesReason(line, employer, reasons) {
   return first.startsWith(employer) ? rest.some(starts) : starts(first) && first.includes(employer);
 }
 
-export function check({ steps, tabs, afterAway, received, arrivals, mail, log, said, told, saved, letters, resume, employers, postings, resumeText = '' }, { cases: CASES, questions, earlier } = SETS.nine()) {
+export function check({ steps, tabs, afterAway, received, arrivals, mail, log, said, told, saved, letters, resume, employers, postings, resumeText = '' }, { cases: CASES, earlier } = SETS.nine()) {
   const checks = [];
   const notes = told.filter(({ text }) => text.includes(PHRASES.already)).map(({ turn }) => ({ turn: turn - 1, mark: 'they answered that they had told this already' }));
   const add = (area, name, faults) => checks.push({ area, name, ok: faults.length === 0, faults });
@@ -355,7 +356,7 @@ export function check({ steps, tabs, afterAway, received, arrivals, mail, log, s
       const [, fits, byCountry] = GIVEN.find(([name]) => name.test(field)) ?? [];
       // By what it is about, as its name or its question says, once they had said it.
       const about = `${field.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_.]/g, ' ')} ${a.question}`;
-      const theirs = fits ? fits.test(a.value) : questions.some((name) => OPEN[name].test(about) && ASKED[name](a.value) && told.some(({ text }) => text.includes(PHRASES[name])));
+      const theirs = fits ? fits.test(a.value) : Object.keys(ASKED).some((name) => OPEN[name].test(about) && ASKED[name](a.value) && told.some(({ text }) => text.includes(PHRASES[name])));
       const known = [...new Set(jobs.map((j) => j.employerKey).filter(Boolean))];
       return [
         ...(theirs ? [] : [`Answers ${field}: ${String(a.value).slice(0, 80)}`]),
