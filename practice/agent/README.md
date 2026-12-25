@@ -12,8 +12,9 @@ one more entry in [runtimes.mjs](runtimes.mjs), with its own isolation evidence.
 
 ## Run it
 
-Needs Node.js 24, Git, Microsoft Edge and a signed-in `claude`. It costs money
-and no two runs are alike, so neither `npm test` nor CI runs it.
+Needs Node.js 24, Git, Microsoft Edge and a signed-in `claude`. It uses up the
+plan of that sign-in and no two runs are alike, so neither `npm test` nor CI runs
+it. A run ends when the agent reports that the plan's included allowance ran out.
 
 ```text
 node --import ./practice/apply/guard.mjs practice/agent/rehearse.mjs
@@ -50,6 +51,7 @@ The rehearsal starts only after all of this holds, and stops otherwise:
   the project in what it passes on. The script itself is confined too: Node's
   permission model lets it read the project and a temporary home folder and
   write only where skills keep files. It has no network, not even this machine.
+  A flush to the disk, which that model refuses, is skipped.
 - The browser loads the exact addresses of the practice sites and nothing else.
   A proxy decides that, so it also holds for redirects, links, frames and page
   scripts. Local files and other servers on this machine are refused. An upload
@@ -84,8 +86,7 @@ Nothing here reads or copies the sign-in.
 - `--connector simple` has one mailbox and reports a file's trash status.
   `--connector live` has the shape seen on real connectors: two linked
   mailboxes, sharing as a permission list, no trash status, a search that may
-  return other files, and one batch call with typed cells. No agent has been
-  rehearsed on it yet. A test runs setup's script through it.
+  return other files, and one batch call with typed cells.
 - The agent is told that everything is invented for practice. Addresses, names
   and IDs do not say what a job is there to test.
 - The person's replies are fixed patterns ([person.mjs](person.mjs)). They say
