@@ -55,21 +55,17 @@ Work in one visible tab that you opened.
    does: without any, the person finishes that form by hand.
 4. Give each field a `meaning`. Leave it out when unsure.
    A button or drop area the reading lacks goes in as type `file` with
-   `visible: false`. A form counts as having no
-   résumé upload only when no reading showed one that could be for the résumé.
-   An upload without a `meaning` could be: it is remembered, also when it goes
-   away. It is settled only while it is on the form, by reading it with the
-   `meaning` the form or the person gives it. Never guess one to get on.
-   Without an upload, an application goes out only when a complete form was read
-   and neither the page nor the posting mentions a résumé or CV. Otherwise look
-   for the upload, then ask the person, who can finish by hand.
-   Keep every other part of a field as read. `section` is every heading, group name and bold title the
-   field stands under, joined by ` · `, `pageTitle` the titles of the page and of
-   its document, and `before` other text right before it. Fill them the same way
-   for a field you add. A title that only looks like one, by size or color, is not
-   read: add it to `section`. Pass every field in the order of the form, optional
-   ones too. For a tick box you add yourself, set `question` to the whole text
-   above it.
+   `visible: false`. An upload without a `meaning` may be for the résumé and holds
+   the job until it is read with the `meaning` the form or the person gives it.
+   Never guess one to get on. When the script misses an upload, look for it, then
+   ask the person, who can finish by hand.
+   Keep every other part of a field as read. `section` is every heading, group
+   name and bold title the field stands under, joined by ` · `, `pageTitle` the
+   titles of the page and of its document, and `before` other text right before it.
+   Fill them the same way for a field you add. A title that only looks like one, by
+   size or color, is not read: add it to `section`. Pass every field in the order of
+   the form, optional ones too. For a tick box you add yourself, set `question` to
+   the whole text above it.
    A field marked `secret` comes without its value. Keep the mark, never read
    the value another way, and mark `secret` any such control you add yourself.
 5. Say in `about` whom each field is about: `applicant`, `other` (anyone else, an
@@ -79,15 +75,11 @@ Work in one visible tab that you opened.
    - "City" under a large grey "Current employer" is `other`.
    - "City" after "Company" and "Your title", with nothing that says whose, is `unclear`.
 
-   Only files, letter text, consents and `secret` fields go without it: `prepare`
-   refuses a form and names each other field that lacks it. Said of one of those,
-   it counts too: say it when it is not the applicant's. Boxes of one question, and
-   the parts of a phone, name or date, are about one person: mixed, all are
-   `unclear`. An answer of the
-   person fills a field only when you say `applicant` and nothing on the form
-   speaks against it. Any other is asked for this application only, or left blank
-   when optional. `report` names a field where the form and you disagree. Read it
-   again, and never change `about` only to have it filled.
+   Only files, letter text, consents and `secret` fields may go without it: say it
+   there too when it is not the applicant's. Boxes of one question, and the parts of
+   a phone, name or date, are about one person: mixed, all are `unclear`. `report`
+   names a field where the form and you disagree. Read it again, and never change
+   `about` only to have it filled.
 6. Set `signIn` or `registration` on the form when the site requires either.
 
 | `meaning` | Field |
@@ -108,20 +100,8 @@ Work in one visible tab that you opened.
 | `retentionConsent` | Keeping details for later openings |
 | `terms`, `payment`, `newObligation`, `otherConsent` | Account terms, fees, legal commitments, marketing and the rest |
 
-A list or radio group that starts on an answer and has no blank is never left as
-the site set it: it gets the person's saved answer, or they are asked. The country
-and code come from the saved ones, or else from the address and number, when these
-allow only one. The type of phone is only what the person said.
-
-A saved date is written the way the control takes it. One without its year, or one
-that reads two ways, is asked and never completed. The form may show it in another
-notation, but `01/04/2027` counts only when the form says which part is the month.
-
-`inspect.js` marks in `waits` a hidden control that nobody has to look at: `answer`
-for a follow-up that appears with an answer, `row` for the pattern of "Add
-another", `trap` for one only robots fill: never fill it. None stops anything.
-Read the form again after each round, and fill what appeared. Never add `waits`
-yourself.
+`waits` marks a hidden control that stops nothing. Never fill one marked `trap`: it
+is there for robots. Never add `waits` yourself.
 
 `drawn` marks lists, buttons and boxes that are no controls of the browser. They are
 changed by [`choose`](#run-a-step) alone, never by typing. Boxes under one question
@@ -131,23 +111,12 @@ such as work history whose rows only an Add button makes: they are the person's.
 A box that mixes a standard consent with anything else is not standard. Set
 `byPerson: true` only on a box or field the person just completed themselves.
 
-Secret fields are the person's, choices and ticks included. No question is saved
-for them and they are not listed in the manifest. A required one parks the job
-until the person completes it, and what the site pre-filled in an optional
-choice or box is cleared.
+Secret fields are the person's, choices and ticks included. A required one parks
+the job until they complete it.
 
-Answers are matched by these names, the ones `tapjob-setup` writes. A saved pay
-figure has the field `salaryExpectation/<currency>/<period>/<basis>`, such as
-`salaryExpectation/USD/year/base`. Portfolio and reference links come from Profile `links`,
-and go only where a placement names them: the portfolio or reference field,
-"cover letter" or "email". A saved Answers row for the link comes first. An
-email takes every link allowed there. A letter is checked only for the links it
-holds, and saves no Answers row.
-
-A pay question with no matching approved answer is bound to this application,
-so its answer and this posting's range never reach another one. Only an answer
-the person approved for reuse, with the same currency, period and basis, fills
-other forms.
+Answers are matched by these names, the ones `tapjob-setup` writes. Never fill a
+field from an answer, a link or a posting's pay range yourself: the script decides
+what each may be used for, and asks for the rest.
 
 ### Demographic questions
 
@@ -180,24 +149,9 @@ the question asks, never by its options:
   translate an option yourself or add to that list.
 
 Whatever does not clearly mean the same is asked, optional questions included:
-the person wants their own answers used. An optional one about somebody else is
-left blank and named in `report`. The questions of one form are asked
-together, and each is asked once. Boxes with one topic under one heading are one
-question, with their labels as its options. Without a heading the answer holds for
-this application only.
-
-A form that lists one option twice in the same words gets the first of them, and
-`report` says so: asking could not tell them apart either.
-
-Saved answers on one topic that disagree are never chosen between. The person is
-asked once more for each form, and `differs` shows them the answers.
-
-A standing `demographics` choice to blank or decline changes that. It settles
-every topic without an answer, and an optional question the saved answer does not
-clearly fit. It never supplies a value. A required question with a saved answer
-that does not fit is still asked. So is one the form does not allow to be left
-blank or declined: that question and its answer are for this application only,
-its `note` says so, and the standing choice goes on everywhere else.
+the person wants their own answers used. So is a topic whose saved answers
+disagree: never choose between them. A standing `demographics` choice to blank or
+decline settles most of what has no fitting answer; the script asks the rest.
 
 Show the person every `report` line that says which option was chosen, before
 that application is submitted.
@@ -248,16 +202,15 @@ after it ([reading](../../shared/records.md#reading)). `file` is
 [what Drive said](../../shared/connected-tools.md#the-file), with both searches made
 for this step.
 
-Send `captcha` as `inspect.js` read it. It is `false` for badge and invisible
-widgets, which the person never has to solve. With a CAPTCHA, say in `mode` whether
-the person is `here`, ready to solve it now, or `away`: then the form is filled and
-parked without a file. [Submission](../submit/guide.md) hands the send to them.
+Send `captcha` as `inspect.js` read it. When it is `true`, say in `mode` whether the
+person is `here`, ready to solve it now, or `away`. [Submission](../submit/guide.md)
+hands the send to them.
 
 Send `form` for the web and `email` for email, with everything shown above that
 the reading or the posting gives. A part left out is refused and changes nothing.
 Say what you did not check, such as `allSectionsChecked: false`: that parks the
-job. Add `interpretsInput: true` when
-the Sheet app [reads typed text as formulas](../../shared/records.md#cells).
+job. Add `interpretsInput: true` when the Sheet app
+[reads typed text as formulas](../../shared/records.md#cells).
 Count `round` up from 1 each time you read the form again for this job.
 
 Then, in order:
@@ -271,7 +224,7 @@ Then, in order:
 | --- | --- |
 | `refused` | Change nothing. With `missing`, [add it](../../shared/steps.md#when-a-read-is-not-accepted) and run again, silently. Otherwise tell the person why |
 | `letter` | Write `letterText`, fixing what `reasons` says, and run again |
-| `fill` | Do the `actions`, read the form again, run again |
+| `fill` | Do the `actions`, read the form again with what appeared, run again |
 | `parked` | If there are `actions`, do them, read again and run again, so every gap is found. When there are none, stop on this job |
 | `prepared` | Check the form still shows what you read, then finish |
 
@@ -291,28 +244,19 @@ and for what the page draws:
 
 A radio `value` or select `value` is the option's label. An upload `path` is the
 full path of the chosen résumé or a path inside the data project: use that exact
-file. Reach every control through
-`tapjobForm.element(key)`, or `tapjobForm.element(key, value)` for a radio
-button. It finds controls in frames and shadow roots, and gives `null` when the
-form changed: read it again. If your tool cannot fill one there, leave it and
-finish by hand. Never type a password, code or government ID; the person does that.
-
-What the page then calls wrong is in `invalid`. A form is `prepared` only when the
-page names nothing wrong and no required question is empty.
+file. Reach every control through `tapjobForm.element(key)`, or
+`tapjobForm.element(key, value)` for a radio button. It gives `null` when the form
+changed: read it again. If your tool cannot fill one there, leave it and finish by
+hand. Never type a password, code or government ID; the person does that.
 
 Always pass the same `letterText` again once written, or the step asks for it.
 
 ## Finish
 
 Run `tapjobForm.release()`. A `prepared` application leaves
-`proof/<applicationId>/manifest.json`, and for email `email.json`, for
-submission to check again. Its `resumeUpload` says whether the form took the
-résumé, and `demographics` binds what every demographic question got, blank ones
-too: when a saved answer would now give anything else, prepare again.
-`resume-upload.json` there remembers the uploads any reading showed: if
-one is gone later, the job parks for the person. A `refused` call keeps the last
-`manifest.json` and `email.json`. Any other removes them before it goes on, also
-when it then stops. In Away, close a parked job's tab. Report `report`
+`proof/<applicationId>/manifest.json`, and for email `email.json`, for submission
+to check again. Never change or restore what is in that folder. When a saved
+answer changes, prepare again. In Away, close a parked job's tab. Report `report`
 items, such as a letter that was left out.
 
 `questions` lists each waiting question once, with its choices, the employers
