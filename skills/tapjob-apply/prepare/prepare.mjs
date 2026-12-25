@@ -2,6 +2,7 @@
 // sends or clicks: the only actions are set, clear, check, uncheck and upload.
 // See prepare.md.
 import { checkPermission, matchAnswer, LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
+import { declines, dependsOnWording, matchDemographic, sameQuestion } from '../../shared/lib/demographics.mjs';
 import { digestOf, sha256 } from '../../shared/lib/digest.mjs';
 import { canonicalUrl, historyCovered } from '../../shared/lib/history.mjs';
 import { validateManifest, mayTakeResume, takesResume, withoutResume, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
@@ -17,7 +18,9 @@ const FROM_RESUME = ['fullName', 'firstName', 'lastName', 'phone', 'location', '
 const FACT_SOURCES = { resume: FROM_RESUME, profile: [...FROM_RESUME, 'preferredName', 'phoneCountry'] };
 // Answers names follow what tapjob-setup writes.
 const ELIGIBILITY = /^(workAuthorization|sponsorshipRequired|citizenship)$/;
-const BY_COUNTRY = /^(workAuthorization|sponsorshipRequired|citizenship|demographics|retentionConsent)/;
+const BY_COUNTRY = /^(workAuthorization|sponsorshipRequired|citizenship|retentionConsent)/;
+// One answer serves every employer in every country.
+const DEMOGRAPHIC = /^demographics(\.|$)/;
 const PERSONAL = /^(fullName|firstName|lastName|preferredName|phone|phoneCountry|location|startDate|willingToRelocate|\w+Link)$/;
 // Setup saves these without choices, in the person's own words.
 const FROM_SETUP = /^(workAuthorization|sponsorshipRequired|citizenship|startDate|willingToRelocate|salaryExpectation\/)/;
@@ -108,12 +111,12 @@ function profileLinks(state, meaning, place) {
 }
 
 // A new Answers row. The same gap gives the same ID, so jobs share it.
-function save(state, { meaning, question, choices, value, source, ownWording }) {
+function save(state, { meaning, question, choices, value, source, ownWording, tick = false }) {
   const { jurisdiction, now } = state.input;
   const byCountry = BY_COUNTRY.test(meaning);
   // A one-off pay answer stays with this application: its question shows this
   // posting's range, and only an answer the person approved for reuse travels.
-  const specific = !byCountry && !PERSONAL.test(meaning);
+  const specific = !byCountry && !PERSONAL.test(meaning) && !DEMOGRAPHIC.test(meaning);
   const scope = {
     field: meaning,
     jurisdiction: byCountry ? jurisdiction : 'any',
@@ -121,7 +124,9 @@ function save(state, { meaning, question, choices, value, source, ownWording }) 
     reuse: specific || meaning === 'retentionConsent' ? 'application' : 'reusable',
   };
   if (scope.reuse === 'application') scope.applicationId = state.row.applicationId;
-  const answerId = newId({ scope, choices: choices.map(norm).sort() });
+  // A tick, or a "Yes" and "No", means nothing without its question.
+  const worded = meaning.startsWith('demographics.') && (tick || dependsOnWording(meaning, question, choices));
+  const answerId = newId({ scope, choices: choices.map(norm).sort(), ...(worded && { question: norm(question), tick }) });
   const existing = state.answers.find((a) => a.answerId === answerId);
   if (existing) return existing;
   const answer = { answerId, question: oneLine(question) || meaning, choices, scope, value, source, ownWording, answeredAt: value === '' ? null : now };
@@ -130,12 +135,12 @@ function save(state, { meaning, question, choices, value, source, ownWording }) 
   return answer;
 }
 
-function ask(state, meaning, question, choices, note = '') {
+function ask(state, meaning, question, choices, note = '', tick = false) {
   if (BY_COUNTRY.test(meaning) && !state.input.jurisdiction) {
     state.block('question', `Confirm which country this job is in: ${oneLine(question, 120)}`);
     return;
   }
-  const answer = save(state, { meaning, question: note ? `${question} (${note})` : question, choices, value: '', source: '', ownWording: false });
+  const answer = save(state, { meaning, question: note ? `${question} (${note})` : question, choices, value: '', source: '', ownWording: false, tick });
   state.blocking.add(answer.answerId);
   state.block('question', `Answer: ${oneLine(question, 120)}${note ? ` (${note})` : ''}`);
 }
@@ -166,11 +171,6 @@ function supported(state, meaning, question, choices, draft, place = meaning) {
     state.block('question', `Saved answers disagree: ${oneLine(question, 120)}`);
     return { conflict: true };
   }
-  // A standing demographic choice may blank or decline, never supply a value.
-  if (meaning.startsWith('demographics.')) {
-    const standing = lookup(state, 'demographics', []);
-    if (standing.status === 'answered' && [LEAVE_BLANK, DECLINE].includes(standing.answer.value)) return standing.answer;
-  }
   const links = profileLinks(state, meaning, place);
   if (links.length > 1) {
     state.block('question', `Saved links disagree: ${oneLine(question, 120)}`);
@@ -192,11 +192,60 @@ function postedPay(job) {
   return oneLine(`posted ${range.join(' to ')} ${job.currency} ${job.period ? `per ${job.period}` : ''}${job.basis ? `, ${job.basis}` : ''}`);
 }
 
+// The text for a choice to leave a field blank or to decline, given the form's
+// options that decline: null when the person must decide.
+function without(state, f, label, choice, declining) {
+  if (choice === DECLINE && declining.length === 1) return declining[0];
+  if (!f.required) return '';
+  state.block('question', choice === DECLINE
+    ? `You chose to decline, but the form offers no clear way: ${oneLine(label, 120)}`
+    : `You chose to leave this blank, but it is required: ${oneLine(label, 120)}`);
+  return null;
+}
+
+// A demographic question: the saved answer to it, also in other words when they
+// clearly mean the same, then the standing choice to blank or decline, which
+// never supplies a value. A real answer that does not clearly fit is asked, not
+// declined.
+function demographic(state, f, label, meaning, choices) {
+  const found = matchDemographic(state.answers, { ...need(state, meaning, choices), question: label });
+  if (found.status === 'ambiguous') {
+    for (const { answerId } of found.answers) state.blocking.add(answerId);
+    state.block('question', `Saved answers disagree: ${oneLine(label, 120)}`);
+    return null;
+  }
+  let { answer, value } = found;
+  if (found.status !== 'answered') {
+    const standing = lookup(state, 'demographics', []);
+    const applies = standing.status === 'answered' && [LEAVE_BLANK, DECLINE].includes(standing.answer.value);
+    if (found.real || !applies) {
+      if (!f.required) {
+        if (found.real) state.report.push(`${oneLine(label, 120)}: left blank, because your saved answer does not clearly fit its options.`);
+        return '';
+      }
+      if (found.status === 'waiting') {
+        state.blocking.add(answer.answerId);
+        state.block('question', `Answer: ${oneLine(label, 120)}`);
+      } else ask(state, meaning, label, choices);
+      return null;
+    }
+    ({ answer } = standing);
+    ({ value } = answer);
+  }
+  if (value === LEAVE_BLANK || value === DECLINE) value = without(state, f, label, value, choices.filter(declines));
+  if (!value) return value;
+  state.used.add(answer.answerId);
+  const said = norm(value) === norm(answer.value) ? '' : ` for your saved answer "${oneLine(answer.value, 120)}"`;
+  state.report.push(`${oneLine(label, 120)}: chose "${oneLine(value, 120)}"${said}`);
+  return value;
+}
+
 // The value a field should hold: a string, or null to leave the field alone.
 function desired(state, f, label) {
   const choices = f.options ?? [];
   let meaning = f.meaning || `question.${slug(label)}`;
   if (meaning === 'email') return state.input.store.profile.mailbox;
+  if (meaning.startsWith('demographics.')) return demographic(state, f, label, meaning, choices);
   let note = '';
   if (meaning === 'salaryExpectation') {
     if (!f.required) return '';
@@ -222,25 +271,13 @@ function desired(state, f, label) {
     }
     return unanswered();
   }
-  let value = answer.value;
-  if (value === LEAVE_BLANK) {
-    if (f.required) {
-      state.block('question', `You chose to leave this blank, but it is required: ${oneLine(label, 120)}`);
-      return null;
-    }
-    value = '';
-  } else if (value === DECLINE) {
-    const options = choices.filter((c) => DECLINE_OPTION.test(c));
-    if (options.length !== 1) {
-      if (!f.required) return '';
-      state.block('question', `You chose to decline, but the form offers no clear way: ${oneLine(label, 120)}`);
-      return null;
-    }
-    [value] = options;
-  } else if (choices.length) {
+  let { value } = answer;
+  if (value === LEAVE_BLANK || value === DECLINE) value = without(state, f, label, value, choices.filter((c) => DECLINE_OPTION.test(c)));
+  else if (choices.length) {
     value = choices.find((c) => norm(c) === norm(value)) ?? null;
     if (value === null) return unanswered();
   }
+  if (value === null) return null;
   if (value !== '') {
     if (answer.answerId) state.used.add(answer.answerId);
     if (LINKS.includes(answer.scope.field)) state.references.push(`${value} in ${label}`);
@@ -299,13 +336,16 @@ function checkbox(state, f, label) {
       return f.checked ? uncheck(state, f, label) : null;
     }
   } else {
-    const found = lookup(state, meaning, []);
+    // A demographic tick counts for its own question only.
+    const own = meaning.startsWith('demographics.');
+    const found = own ? matchAnswer(state.answers.filter((a) => sameQuestion(a.question, label)), need(state, meaning, [])) : lookup(state, meaning, []);
     const said = found.status === 'answered' ? norm(found.answer.value) : '';
     want = said === 'true' || said === 'yes';
     if (want) state.used.add(found.answer.answerId);
+    if (want && own) state.report.push(`Ticked "${oneLine(label, 120)}"`);
     if (f.required && !want) {
       if (found.status === 'answered') state.block('question', `Your saved answer does not tick this required box: ${oneLine(label, 120)}`);
-      else ask(state, meaning, label, []);
+      else ask(state, meaning, label, [], '', true);
       return f.checked ? uncheck(state, f, label) : null;
     }
     if (said === 'false' || said === 'no') state.used.add(found.answer.answerId);
