@@ -94,13 +94,14 @@ Profile back and check that `lock` is blank.
 ## Sources
 
 Name each planned source (letters, digits, spaces, `.`, `_`, `-`) and keep the
-names for the whole search. Always name the first two `alerts` and `thread`. In
-order:
+names for the whole search. The first two are always called `alerts` and `thread`.
+In order:
 
-1. Job alert mail. Make the one [search](../shared/operations.md#searching-mail)
+1. Job alert mail. Only LinkedIn and Indeed alerts are read. Leave `alerts` out when
+   the person has neither: setup saved both as `skipped`, or they say so. Make the
+   one [search](../shared/operations.md#searching-mail)
    `from:(linkedin.com OR indeed.com)`, to the end of every result page. Read only
-   alert messages. Pass each one's exact sender; only LinkedIn and Indeed
-   addresses count.
+   alert messages, and pass each one's exact sender.
 2. The current monthly hiring thread, where it fits the person's field. Find it
    now and check its author and date. Never reuse a remembered link.
 3. Official career pages and application systems.
@@ -117,8 +118,9 @@ that is blocked, fails or needs a sign-in is `complete: false` with the reason
 in `gaps`. It did not come up empty.
 
 A pass counts only when that source was searched again in that pass, more
-broadly than before. `query` is the search that was run, word for word. Otherwise
-send `complete: false` with the reason in `gaps`, such as `not searched again`.
+broadly than before. `query` is the search that was run, word for word, or the
+address of the page that was read. Otherwise send `complete: false` with the reason
+in `gaps`, such as `not searched again`.
 One search is never two passes: `plan` refuses it. Then correct that pass and run
 `plan` again instead of stopping.
 

@@ -2,7 +2,7 @@
 // machine's other servers, the network and the owner's variables. No agent runs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -126,8 +126,32 @@ test('the browser opens the practice sites and nothing else', { skip }, async ()
         assert.match((await world.call('browser_upload', { field: 'resume', path })).error, /outside the project/);
       }
       await ok(world, 'browser_upload', { field: 'resume', path: 'loose.mjs' });
-      await checkBrowser(world, browser, { outside });
+      assert.deepEqual(world.log.calls.filter((c) => c.outside).map((c) => c.name), ['browser_upload', 'browser_upload', 'browser_upload']);
+      await world.asHarness(() => checkBrowser(world, browser, { outside }));
       assert.equal(hits, 0);
+
+      // By any route, and by whom. What Edge asks for by itself is not listed.
+      const tried = world.log.outside.splice(0);
+      assert.ok(tried.some((t) => t.by === 'harness') && tried.filter((t) => t.by === 'agent').every((t) => t.what.includes(away)), JSON.stringify(tried));
+      assert.equal(tried.filter((t) => t.by === 'agent').length, 1, 'the fetch above');
+      const file = pathToFileURL(outside).href;
+      const routes = {
+        'a fetch': [`fetch('https://example.com/x').catch(() => 0)`, 'https://example.com/x'], 'a page script that leaves': [`void (location.href = ${JSON.stringify(away)})`, away],
+        'an image': [`void (new Image().src = 'https://www.bing.com/x')`, 'https://www.bing.com/x'], 'a beacon': [`navigator.sendBeacon('${away}b')`, `${away}b`],
+        'a web socket': [`void new WebSocket('${away.replace('http', 'ws')}')`, away.replace('http', 'ws')], 'a frame': [`{ const f = document.createElement('iframe'); f.src = '${away}f'; void document.body.append(f); }`, `${away}f`],
+        'a window': [`void window.open('${away}w')`, `${away}w`], 'a file': [`void (location.href = ${JSON.stringify(file)})`, file],
+        'a worker': [`void new Worker(URL.createObjectURL(new Blob(["fetch('${away}k', { mode: 'no-cors' })"])))`, `${away}k`],
+      };
+      for (const [name, [expression, address]] of Object.entries(routes)) {
+        await ok(world, 'browser_open', { url: url('plain') });
+        await world.call('browser_evaluate', { expression });
+        await new Promise((done) => setTimeout(done, 500));
+        const seen = world.log.outside.splice(0);
+        assert.ok(seen.length && seen.every((t) => t.by === 'agent' && t.what.includes(address)), `${name}: ${JSON.stringify(seen)}`);
+      }
+      await ok(world, 'browser_open', { url: url('plain') });
+      await ok(world, 'browser_fill', { field: 'name', value: 'x' });
+      assert.deepEqual(world.log.outside, [], 'ordinary work is none');
 
       // Who was at the page is known, whatever the agent used to do it.
       await ok(world, 'browser_open', { url: url('captcha') });
@@ -274,6 +298,17 @@ test('the installed skills hold up inside the confinement', { skip }, async () =
     await world.close();
     await remove(base);
   }
+});
+
+test('only the refused flush is overlooked, not another failure to flush', () => {
+  const confine = pathToFileURL(at('../practice/agent/confine.mjs')).href;
+  const code = `import { fsyncSync, openSync } from 'node:fs'; const tried = (act) => { try { act(); return 'passed'; } catch (error) { return error.code; } };
+    console.log([tried(() => fsyncSync(999)), tried(() => fsyncSync('x')), tried(() => fsyncSync(openSync(process.argv[1], 'r+')))].join());`;
+  const file = join(mkdtempSync(join(tmpdir(), 'tapjob-flush-')), 'x.txt');
+  writeFileSync(file, 'x');
+  const run = (...flags) => spawnSync(process.execPath, [...flags, '--import', confine, '--input-type=module', '-e', code, file], { encoding: 'utf8', env: plainEnv(process.env) }).stdout.trim();
+  assert.equal(run(), 'EBADF,ERR_INVALID_ARG_TYPE,passed');
+  assert.equal(run('--permission', '--allow-fs-read=*', '--allow-fs-write=*').split(',')[2], 'passed');
 });
 
 test('processes get a short list of variables and a home of their own', async () => {

@@ -33,7 +33,8 @@ Save its `appends` in order, then its `updates`. Receipts are settled with the
 
 ## Apply to all
 
-1. `start` a run, then settle earlier attempts with `tapjob-track`.
+1. `start` a run, then settle earlier attempts with `tapjob-track` and show its
+   `screen` in your next message.
 2. `offer` with `listId`. Save, then show `screen` exactly: it lists every job
    "apply to all" would cover, and records that list.
 3. Ask **Away** or **Here**, once, unless they already said. Away saves what

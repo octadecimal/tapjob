@@ -233,6 +233,9 @@ export function next(input, env) {
   const { store, profile, now, owner } = context;
   const { mode, batchId } = input;
   if (!MODES.includes(mode)) return refuse('Say Away or Here.');
+  if (input.continues !== undefined && (input.continues === owner.runId || !profile[`run/${input.continues}`])) {
+    return refuse('`continues` takes the `runId` of the run before a short stop, and there is no such run. Leave it out if this is not that.');
+  }
   if (unfinished(context).length || conflicts(store.applications).length) {
     return refuse('An earlier attempt is not settled. Check its result first.', { reconcile: true });
   }

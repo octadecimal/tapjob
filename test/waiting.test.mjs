@@ -242,6 +242,11 @@ test('after a short stop the job they helped with comes first, and earlier ones 
   const asked = { mode: 'here', continues: last, applicationId: b.job.applicationId };
   assert.ok((await call('next', asked)).waitSeconds > 0, 'its site was just visited, and no other job takes its place');
   minutes(world, 1);
+  for (const continues of [ids.make(998), 'the last run', '', 7, world.runId]) {
+    const refused = await call('next', { ...asked, continues });
+    assert.deepEqual([refused.ok, refused.updates], [false, undefined], String(continues));
+    assert.match(refused.reason, /`continues`/, String(continues));
+  }
   const back = await call('next', asked);
   assert.equal(back.job.jobId, ids.job.B, 'the one just answered');
   minutes(world, 2);

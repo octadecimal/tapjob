@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import { employerKey, alertSender, belowFloor, progress, employerUrl } from '../skills/tapjob-find/scripts/leads.mjs';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
+import { ALERT_SEARCH } from '../skills/shared/lib/mail-search.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { acquireLocalLock, localLockHolder, takeOverLocalLock } from '../skills/shared/lib/local-lock.mjs';
 import { priorAttempt } from '../skills/shared/lib/history.mjs';
@@ -22,7 +23,7 @@ const SEARCH = {
 };
 const SOURCES = ['alerts', 'thread', 'careers'];
 // What a source was asked. Alert mail names who sends it.
-const asked = (source) => (source === 'alerts' ? 'from:linkedin.com' : source);
+const asked = (source) => (source === 'alerts' ? ALERT_SEARCH : source);
 
 const profileRow = (r, key) => r.Profile.find((p) => p.key === key);
 function setProfile(r, key, value) {
@@ -420,7 +421,7 @@ test('what find saves can pass preparation checks only when eligibility and hist
 
 test('coverage saves restart points for the same search only', async () => {
   const m = await machine();
-  const pass = (over = {}) => SOURCES.map((source) => ({ source, pass: 1, query: `${asked(source)} query`, cursor: `${source}-20`, complete: source !== 'thread', gaps: source === 'thread' ? ['blocked: the thread did not load'] : [], ...over }));
+  const pass = (over = {}) => SOURCES.map((source) => ({ source, pass: 1, query: asked(source), cursor: `${source}-20`, complete: source !== 'thread', gaps: source === 'thread' ? ['blocked: the thread did not load'] : [], ...over }));
   const result = await m.plan([lead('Alpha', { source: 'careers' })], { passes: pass() });
   assert.equal(result.summary.progress.status, 'continue');
   let store = await m.store();
@@ -1455,9 +1456,11 @@ test('even when a job’s cells are saved one at a time, a cut no or add-back st
 
 test('a pass counts only when it says what was searched, and searched again', async () => {
   const m = await machine();
-  const pass = (number, query, over = {}) => SOURCES.map((source) => ({ source, pass: number, query: `${query} ${asked(source)}`, cursor: '', complete: true, gaps: [], ...over }));
-  const ask = (passes) => m.input({ runId: m.runId, width: 'everything', candidates: [], sources: SOURCES, history: inventory(), passes }).then((input) => find('plan', input, m.opts));
-  await m.plan([], { passes: pass(1, 'example role') });
+  // Alert mail has one search only, below.
+  const sources = ['thread', 'careers'];
+  const pass = (number, query, over = {}) => sources.map((source) => ({ source, pass: number, query: `${query} ${source}`, cursor: '', complete: true, gaps: [], ...over }));
+  const ask = (passes) => m.input({ runId: m.runId, width: 'everything', candidates: [], sources, history: inventory(), passes }).then((input) => find('plan', input, m.opts));
+  await m.plan([], { sources, passes: pass(1, 'example role') });
 
   // The same search handed in as another pass, in a later call or in one call.
   for (const passes of [pass(2, 'example role'), pass(2, ' Example  ROLE'), [...pass(2, 'wider role'), ...pass(3, 'wider role')]]) {
@@ -1470,18 +1473,18 @@ test('a pass counts only when it says what was searched, and searched again', as
   assert.deepEqual([unnamed.ok, /`query`/.test(unnamed.reason)], [false, true]);
 
   // Saying it was not searched again is fine, and never ends the search as done.
-  const honest = await m.plan([], { passes: pass(2, 'example role', { complete: false, gaps: ['not searched again'] }) });
+  const honest = await m.plan([], { sources, passes: pass(2, 'example role', { complete: false, gaps: ['not searched again'] }) });
   assert.notEqual(honest.summary.progress.status, 'done');
   // The next page of the same search, a wider one and a repeated call are new or the same pass.
   assert.equal((await ask(pass(3, 'example role', { cursor: 'page 2' }))).ok, true);
-  await m.plan([], { passes: pass(3, 'wider role') });
+  await m.plan([], { sources, passes: pass(3, 'wider role') });
   assert.equal((await ask(pass(3, 'wider role'))).ok, true);
-  assert.equal((await m.plan([], { passes: pass(4, 'widest role') })).summary.progress.status, 'done');
+  assert.equal((await m.plan([], { sources, passes: pass(4, 'widest role') })).summary.progress.status, 'done');
 });
 
 test('a source that was blocked may be searched again with the same words', async () => {
   const m = await machine();
-  const pass = (number, over) => SOURCES.map((source) => ({ source, pass: number, query: `example role ${asked(source)}`, complete: true, gaps: [], ...over }));
+  const pass = (number, over) => SOURCES.map((source) => ({ source, pass: number, query: asked(source), complete: true, gaps: [], ...over }));
   await m.plan([], { passes: pass(1, { complete: false, gaps: ['the site did not load'] }) });
   await m.plan([], { passes: pass(2) });
 });
@@ -1489,7 +1492,7 @@ test('a source that was blocked may be searched again with the same words', asyn
 // One source read to its very end, and one that can always be asked again.
 const THREAD = 'https://news.example.test/item?id=1';
 const readOnce = (over = {}) => [
-  { source: 'alerts', pass: 1, query: 'from:alert@indeed.com', cursor: '', complete: true, gaps: [], exhausted: 'alertMail' },
+  { source: 'alerts', pass: 1, query: ALERT_SEARCH, cursor: '', complete: true, gaps: [], exhausted: 'alertMail' },
   { source: 'thread', pass: 1, query: THREAD, cursor: '', complete: true, gaps: [], exhausted: 'thread', thread: { author: 'moderator', postedAt: NOW, verified: true }, ...over },
 ];
 const web = (pass, query) => ({ source: 'careers', pass, query, cursor: '', complete: true, gaps: [] });
@@ -1513,14 +1516,19 @@ test('alert mail is searched by who sends it', async () => {
   const m = await machine();
   await m.lock();
   const ask = async (over) => find('plan', await m.input({ runId: m.runId, width: 'everything', candidates: [], sources: SOURCES, history: inventory(), passes: [{ ...readOnce()[0], ...over }] }), m.opts);
-  for (const query of ['job', 'in:inbox', 'application', 'job alert']) {
+  for (const query of ['job', 'in:inbox', 'application', 'job alert', 'linkedin', 'in:inbox indeed', 'job -linkedin', 'from:linkedin.com', `${ALERT_SEARCH} OR job`]) {
     for (const exhausted of ['alertMail', undefined]) {
       const refused = await ask({ query, exhausted });
       assert.deepEqual([refused.ok, refused.writes], [false, undefined], query);
       assert.match(refused.reason, /LinkedIn and Indeed/, query);
     }
   }
-  for (const query of ['from:(linkedin.com OR indeed.com)', 'from:jobalerts-noreply@LinkedIn.com']) assert.equal((await ask({ query })).ok, true, query);
+  assert.equal((await ask({ query: 'from:(linkedin.com OR indeed.com)' })).ok, true);
+  // There is no wider search to ask for, only the end of this one.
+  await m.plan([], { passes: [{ ...readOnce()[0], exhausted: undefined }] });
+  const again = await ask({ pass: 2, exhausted: undefined });
+  assert.deepEqual([again.ok, /`exhausted`/.test(again.reason), /broadly/.test(again.reason)], [false, true, false], again.reason);
+  assert.equal((await ask({ pass: 1 })).ok, true, 'which corrects the first pass');
   assert.equal((await ask({ query: 'job', complete: false, gaps: ['not searched by sender'], exhausted: undefined })).ok, true, 'saying it was not done is fine');
 });
 
@@ -1573,7 +1581,7 @@ test('only what can be read to its end is taken as such', async () => {
   // Leads that came from somewhere else say it was not that kind of source.
   assert.equal((await ask(readOnce(), [lead('Alpha', { source: 'alerts', sourceKind: 'board' })])).ok, false);
   await m.plan([], { passes: readOnce() });
-  const again = await ask([{ ...readOnce()[0], pass: 2, query: 'from:linkedin.com', exhausted: undefined }]);
+  const again = await ask([{ ...readOnce()[0], pass: 2, cursor: 'more', exhausted: undefined }]);
   assert.match(again.reason, /read to its end in pass 1/);
 });
 

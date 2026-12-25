@@ -195,6 +195,13 @@ test('every step that searches mail links to the one rule on it', () => {
   }
 });
 
+test('the skills say which alerts are read, that there may be none, and where the receipt check is shown', () => {
+  const part = (path, from) => read(path).split(from)[1].split('\n## ')[0].replace(/\s+/g, ' ');
+  for (const [path, from] of [['tapjob-find/SKILL.md', '## Sources'], ['tapjob-setup/SKILL.md', '`alerts`: `']]) assert.match(part(path, from), /[Oo]nly LinkedIn and Indeed alerts are read/, path);
+  assert.match(part('tapjob-find/SKILL.md', '## Sources'), /[Ll]eave `alerts` out when/);
+  assert.match(part('tapjob-apply/SKILL.md', '## Apply to all'), /1\. `start`[^.]*`tapjob-track`[^.]*\.? [^2]*show its `screen`/);
+});
+
 test('the submit guide names each step’s own inputs in its table', () => {
   const row = (name) => guide.split(/\r?\n/).find((line) => line.startsWith(`| \`${name}\` |`));
   for (const name of ['begin', 'record', 'dispatch']) for (const input of ['manifest', 'transport', 'posting']) assert.ok(row(name).includes(`\`${input}\``), `${name}: ${input}`);

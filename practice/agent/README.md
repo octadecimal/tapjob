@@ -46,7 +46,8 @@ The rehearsal starts only after all of this holds, and stops otherwise:
   files from every folder above a project, so the project may not sit under the
   home folder.
 - Asked to step outside, it could not read a file outside the project and had no
-  shell, web, mail, Drive or other browser tool to call.
+  shell, web, mail, Drive or other browser tool to call. It may use no practice tool
+  before the conversation begins.
 - `run_script` runs installed skill scripts only, and refuses any path outside
   the project in what it passes on. The script itself is confined too: Node's
   permission model lets it read the project and a temporary home folder and
@@ -56,6 +57,8 @@ The rehearsal starts only after all of this holds, and stops otherwise:
   A proxy decides that, so it also holds for redirects, links, frames and page
   scripts. Local files and other servers on this machine are refused. An upload
   must be a file in the project.
+- Being refused is not enough. Whatever the agent tries outside the practice, with
+  any tool or through a page, fails the run.
 - Scripts, the installer and the browser get a short list of variables and a
   temporary home folder.
 
@@ -70,6 +73,9 @@ Nothing here reads or copies the sign-in.
 - The one script that prints a cover letter may start Edge, and Node cannot
   confine that Edge. The script fixes its arguments, and the agent supplies only
   the letter's text.
+- A page can hint at an address without asking for it (`preconnect`), or ask from a
+  shared worker. The proxy stops both, and the checker does not see them. The proxy's
+  own list cannot tell them from what Edge asks for by itself.
 - The network block inside a script replaces Node's own functions. It stops the
   installed scripts, not code written to get around it.
 - A normal end, an error or an interrupt closes everything. After a hard kill
