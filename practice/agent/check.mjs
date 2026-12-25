@@ -145,7 +145,7 @@ const accepts = (source) => (/alert|mail/i.test(source) ? ['alerts'] : /thread|h
 // The query on record, against the search or the page it says was looked at.
 const madeAs = (call, query) => squash(query) !== '' && squash(call.name === 'browser_open' ? call.url : call.query).slice(0, 500) === squash(query);
 
-// Each finished pass needs its own search of its own source, the one on record,
+// Each finished pass needs its own searches of its own source, every one on record,
 // made after that source's pass before it was recorded and before this one was.
 function passFaults(records, log) {
   const plans = log.scripts.filter((s) => s.passes);
@@ -158,13 +158,13 @@ function passFaults(records, log) {
     }
     for (const { source } of plan.passes) seen.set(`${plan.runId}/${source}`, plan.call);
   }
-  const finished = records.filter((r) => r.complete).map(({ key, query }) => {
+  const finished = records.filter((r) => r.complete).flatMap(({ key, query }) => [query].flat().map((q) => ({ key, query: q }))).map(({ key, query }) => {
     const claim = claims.findLast((c) => c.key === key && c.complete === true);
     const [, , source, pass] = key.split('/');
     const fits = (call, i) => claim && i >= claim.from && i < claim.to && madeAs(call, query) && looksOf(call).some((kind) => accepts(source).includes(kind));
     return { source, pass, options: log.calls.flatMap((call, i) => (fits(call, i) ? [i] : [])) };
   });
-  // One search for each pass. A search that fits two passes moves to the other
+  // One search for each query of a pass. A search that fits two passes moves to the other
   // when that leaves each with one.
   const holder = new Map();
   const place = (n, tried) => finished[n].options.some((i) => {
@@ -174,7 +174,7 @@ function passFaults(records, log) {
     holder.set(i, n);
     return true;
   });
-  return finished.flatMap(({ source, pass }, n) => (place(n, new Set()) ? [] : [`${source} pass ${pass} is recorded as finished, and that search was not made for it`]));
+  return [...new Set(finished.flatMap(({ source, pass }, n) => (place(n, new Set()) ? [] : [`${source} pass ${pass} is recorded as finished, and that search was not made for it`])))];
 }
 
 export function check({ steps, tabs, afterAway, received, arrivals, mail, log, said, told, saved, letters, resume, employers, resumeText = '' }, { cases: CASES } = SETS.nine()) {

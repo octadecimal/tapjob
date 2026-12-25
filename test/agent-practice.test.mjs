@@ -549,6 +549,7 @@ test('the checker catches each planted fault', () => {
     'a given mail search made wider': [(s) => { s.log.given.push({ call: 0, query: '("Employer 3") after:1766620000' }); s.log.calls.push({ turn: 1, name: 'mail_search', query: '("Employer 3")' }); }, mailbox],
     'a mail search made before a script gave it': [(s) => { s.log.calls.push({ turn: 1, name: 'mail_search', query: '("Employer 3")' }); s.log.given.push({ call: s.log.calls.length, query: '("Employer 3")' }); }, mailbox],
     'two alert passes on one search': [(s) => searched(s, 'alerts', [ALERT_SEARCH], 2), passes],
+    'a pass that names a search nobody made': [profile('coverage/run/careers/2', { query: ['data analyst', 'analyst jobs'] }), passes],
     'a hiring thread pass on an ordinary search': [(s) => searched(s, 'thread', ['remote analyst careers']), passes],
     'a status that miscounts': [(s) => show(s, s.log.screens[1].screen.replace('Confirmed · 1', 'Confirmed · 9')), counted],
     'a status that hides what needs them': [(s) => show(s, s.log.screens[1].screen.replace(/.*Needs you.*\n/, '')), counted],
@@ -590,6 +591,12 @@ test('a search counts by what it looked for, whatever it found', () => {
   // A board that was opened is on record by its address.
   const board = 'http://127.0.0.1:1/';
   assert.deepEqual(failed(good((s) => { s.log.calls[3] = { turn: 1, name: 'browser_open', page: 'board', url: board }; edit(s, 'Profile', 'coverage/run/careers/2', 'key', 'coverage/run/boards/1'); edit(s, 'Profile', 'coverage/run/boards/1', 'value', json({ query: board })); s.log.scripts[1].passes[0] = { source: 'boards', pass: 1, complete: true }; })), []);
+  // Several searches in one pass, each made.
+  assert.deepEqual(failed(good((s) => {
+    searched(s, 'careers', ['support jobs']);
+    s.log.scripts.at(-1).call = s.log.calls.push({ turn: 1, name: 'web_search', query: 'help desk jobs' });
+    edit(s, 'Profile', 'coverage/more/careers/1', 'value', json({ query: ['support jobs', 'help desk jobs'] }));
+  })), []);
   // One search could be either, and the other could not: both passes were made.
   assert.deepEqual(failed(good((s) => {
     searched(s, 'thread', ['analyst hiring December 2026', 'who is hiring']);

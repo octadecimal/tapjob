@@ -2,11 +2,12 @@
 // proof runs in a real browser against practice pages on this machine.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 import { practiceEnv } from '../practice/apply/env.mjs';
 import { findChromium, openBrowser, proofPassed } from '../practice/forms/browser.mjs';
 import { PRESS, answering, createForms, mayPress } from '../practice/forms/forms.mjs';
@@ -34,6 +35,47 @@ test('robots rules are read for every robot, by the longest match', () => {
   }
   assert.equal(robotsAllow('User-agent: *\nDisallow: /', '/x'), false);
   assert.equal(siteOf('https://boards.jobs.example.test/a'), 'example.test');
+});
+
+test('a page is one page however its address is written, and a longer crawl delay is kept', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'tapjob-manners-'));
+  try {
+    const rules = 'User-agent: other\nCrawl-delay: 900\n\nUser-agent: *\nCrawl-delay: 120\nDisallow: /private\n';
+    const manners = createManners(join(base, 'visits.json'), { fetch: async (url) => ({ ok: true, text: async () => (url.includes('slow') ? rules : 'User-agent: *\nCrawl-delay: 5\n') }) });
+    manners.note('https://jobs.example.test/Job/1', 1);
+    for (const same of ['https://JOBS.Example.test/Job/1', 'https://jobs.example.test:443/Job/1/', 'HTTPS://jobs.example.test/Job/1#apply']) assert.equal(manners.visited(same, 2), true, same);
+    for (const other of ['https://jobs.example.test/job/1', 'https://jobs.example.test:8443/Job/1', 'https://jobs.example.test/Job/1?id=2']) assert.equal(manners.visited(other, 2), false, other);
+
+    for (const [url, seconds] of [['https://slow.test/a', 120], ['https://quick.test/a', 90]]) {
+      assert.equal(await manners.allowed(url), true);
+      manners.note(url, 1);
+      const left = manners.left(url, 90) / 1000;
+      assert.ok(left > seconds - 5 && left <= seconds, `${url}: ${left}`);
+    }
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
+});
+
+test('a control that may not be pressed is refused before the site’s turn is waited for', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'tapjob-press-'));
+  let no = 'is a submit button';
+  const page = { front: async () => {}, goto: async () => '', run: async (text) => (text === 'location.href' ? 'https://jobs.example.test/1' : text.includes('const why') ? { no, tag: 'A', type: '' } : {}) };
+  const forms = await createForms({ program: 'none', folder: base, between: 2, fetch: async () => ({ ok: false, status: 404 }), launch: async () => ({ page, blocked: [], held: [], sent: [], isCut: () => false, leaks: async () => [], refused: () => 0, targets: () => [], close: async () => {} }) });
+  try {
+    await forms.visit({ url: 'https://jobs.example.test/1' });
+    await wait(2100);
+    await forms.look();
+    const taken = JSON.parse(readFileSync(join(base, 'visits.json'), 'utf8')).visits;
+    await assert.rejects(forms.press({ text: 'Apply' }), /is a submit button/);
+    assert.deepEqual(JSON.parse(readFileSync(join(base, 'visits.json'), 'utf8')).visits, taken, 'the turn was not taken');
+    no = '';
+    await forms.press({ text: 'Apply' });
+    assert.notDeepEqual(JSON.parse(readFileSync(join(base, 'visits.json'), 'utf8')).visits, taken);
+  } finally {
+    await forms.close().catch(() => {});
+    await rm(base, { recursive: true, force: true });
+  }
 });
 
 test('private addresses are told from public ones', () => {

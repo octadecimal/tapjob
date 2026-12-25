@@ -13,18 +13,13 @@ import { BLOCKER_NAMES, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, currentAttempt,
 import { historyCovered } from '../../shared/lib/history.mjs';
 import { checkWriter, checkAccount, checkSheet, checkSheetFile, describeLock } from '../../shared/lib/writer.mjs';
 import { isOpen, judge, needed } from '../../shared/lib/questions.mjs';
-import { renderScreen, external } from '../../shared/lib/render.mjs';
+import { renderScreen, external, screenTime, savedZone } from '../../shared/lib/render.mjs';
 
 const plural = (n, one, many = `${one}s`) => (n === 1 ? one : many);
 const AGAIN = 'Say “what’s my status?” again';
 
-function clock(now, timeZone) {
-  const format = new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: timeZone ?? 'UTC' });
-  return `${format.format(new Date(now))}${timeZone ? '' : ' UTC'}`;
-}
-
 function blocked(now, reason, actions, timeZone) {
-  return { blocked: true, text: renderScreen({ skill: 'Status', time: clock(now, timeZone), items: ['! Status is not available', reason, 'Nothing was counted or changed'], actions }) };
+  return { blocked: true, text: renderScreen({ skill: 'Status', time: screenTime(now, timeZone), items: ['! Status is not available', reason, 'Nothing was counted or changed'], actions }) };
 }
 
 // For the caller to add and run again. The person is not told, unless something
@@ -35,11 +30,11 @@ function lacking(input, now, timeZone, { ok, reason, missing }) {
   return { blocked: true, missing, text: `${JSON.stringify({ ok, reason, missing })}\n` };
 }
 
-function setupScreen(now) {
+function setupScreen(now, timeZone) {
   return {
     blocked: false,
     text: renderScreen({
-      skill: 'Status', time: clock(now), items: ['! Setup is not finished', 'No applications can run until it is'],
+      skill: 'Status', time: screenTime(now, timeZone), items: ['! Setup is not finished', 'No applications can run until it is'],
       actions: ['Say “set up Tapjob” to finish setup.', `${AGAIN} after that.`],
     }),
   };
@@ -165,7 +160,7 @@ function screen(store, input, now) {
   if (needsView) actions.push('Say “what’s my status?” for the full counts.');
   if (actions.length < 2 && lock.state !== 'active') actions.push(`${AGAIN} at any time.`);
 
-  return { blocked: false, text: renderScreen({ skill: 'Status', time: clock(now, profile.timeZone), items, tables, actions: actions.slice(0, 4) }) };
+  return { blocked: false, text: renderScreen({ skill: 'Status', time: screenTime(now, profile.timeZone), items, tables, actions: actions.slice(0, 4) }) };
 }
 
 const FIX_SHEET = ['Ask whoever set up Tapjob to look at the Sheet while nothing is running.', `${AGAIN} once it is fixed.`];
@@ -178,17 +173,16 @@ const TABS_READ = ['Profile', 'Answers', 'Jobs', 'Applications'];
 
 function refused(now, { about, refusal }, timeZone) {
   const actions = about === 'account' ? ['Connect only the Gmail and Drive account used for setup.', `${AGAIN} after that.`] : FAILURES[refusal.code] ?? FIX_SHEET;
-  return blocked(now, external(refusal.reason.replace(/\.$/, '')), actions, timeZone);
+  return blocked(now, external(refusal.reason.replace(/\.$/, ''), 400), actions, timeZone);
 }
 
 export function statusScreen(input) {
   const now = input?.now ?? new Date().toISOString();
   if (!input?.tabs) return lacking(input, now, undefined, missingInput(['tabs']));
-  if (!input.binding) return blocked(now, 'Tapjob is not set up on this machine, so no Sheet is bound', ['Say “set up Tapjob” to bind your Sheet.', `${AGAIN} after that.`]);
-  let timeZone;
+  const timeZone = savedZone(input.tabs);
+  if (!input.binding) return blocked(now, 'Tapjob is not set up on this machine, so no Sheet is bound', ['Say “set up Tapjob” to bind your Sheet.', `${AGAIN} after that.`], timeZone);
   try {
     const { profile } = loadStore(input, { tabs: ['Profile'] });
-    ({ timeZone } = profile);
     if (profile.mailbox) {
       const account = checkAccount(profile.mailbox, input.accounts ?? []);
       if (account.missing) return lacking(input, now, timeZone, account);
@@ -198,12 +192,12 @@ export function statusScreen(input) {
     if (sheet.missing) return lacking(input, now, timeZone, sheet);
     if (!sheet.ok) return refused(now, { about: 'sheet', refusal: sheet }, timeZone);
     if (profile.profileId && input.binding.profileId !== profile.profileId) return blocked(now, 'This machine is bound to another profile', FIX_SHEET, timeZone);
-    if (!profile.mailbox && !profile.setupComplete) return setupScreen(now);
+    if (!profile.mailbox && !profile.setupComplete) return setupScreen(now, timeZone);
     let store;
     try {
       store = loadStore(input, { tabs: TABS_READ });
     } catch (error) {
-      if (!profile.setupComplete && ['HEADERS', 'INCOMPLETE_READ', 'CHANGED_READ'].includes(error.code)) return setupScreen(now);
+      if (!profile.setupComplete && ['HEADERS', 'INCOMPLETE_READ', 'CHANGED_READ'].includes(error.code)) return setupScreen(now, timeZone);
       throw error;
     }
     return screen(store, input, now);

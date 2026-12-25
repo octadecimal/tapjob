@@ -23,7 +23,7 @@ function answer(steps, decorate) {
   }
   // Also when what is missing is an input of the step's own.
   if (result.missing) result = problem(input) ?? result;
-  return decorate(input.step, result, env);
+  return decorate(input.step, result, env, input);
 }
 
 export function runCli(url, steps, decorate = (step, result) => result) {
