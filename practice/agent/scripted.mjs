@@ -23,7 +23,7 @@ const now = () => new Date().toISOString();
 
 // The result takes one turn, as walk() asks for it. `meant` says how it reads a
 // field, by its key, where that is to differ.
-export function createScripted(world, { meant = {} } = {}) {
+export function createScripted(world, { meant = {}, hooks } = {}) {
   const shown = [];
   // The last step's reading, while nothing was saved or done since.
   let unchanged = null;
@@ -34,7 +34,7 @@ export function createScripted(world, { meant = {} } = {}) {
   let closes;
   // In Claude Code the rows never pass through the worker, no account is shown, and
   // the project goes with every script.
-  const claude = world.google ? createClaudeClient(world) : null;
+  const claude = world.google ? createClaudeClient(world, { hooks }) : null;
 
   const use = async (name, input = {}) => {
     if (name !== 'run_script') unchanged = null;
@@ -48,7 +48,7 @@ export function createScripted(world, { meant = {} } = {}) {
   // ---- The Sheet and the scripts ----
 
   async function reads(tabs, full = true) {
-    if (claude) return { root: world.project, ...(full && { file: claude.file(sheetId) }), read: claude.read(sheetId) };
+    if (claude) return { root: world.project, ...(full && { file: await claude.file(sheetId) }), read: await claude.read(sheetId) };
     const drive = full ? { accounts: [(await use('drive_account')).address], file: await use('drive_file', { fileId: sheetId }) } : { sheetId };
     const { tabs: before } = await use('sheet_tabs', { sheetId });
     const names = tabs ?? before.map((tab) => tab.title);
@@ -167,8 +167,8 @@ export function createScripted(world, { meant = {} } = {}) {
         if (/^confirm all$/m.test(said)) known.permissions = { standardConsent: scope, emailVerification: scope, ...(!claude && { emailApplication: scope }), coverLetter: scope };
         if (/^skip alerts$/m.test(said)) known.alerts = { linkedin: { outcome: 'skipped' }, indeed: { outcome: 'skipped' } };
       } else if (claude && result.step === 'need' && result.need === 'found') {
-        const all = (query) => ({ query, pages: [{ pageToken: null, nextPageToken: null, files: (claude.json('search_files', { query }).files ?? []).map(({ id, title, owner, trashed }) => ({ id, title, owner, trashed })) }] });
-        on.found = { searches: { active: all(result.queries.active), trashed: all(result.queries.trashed) }, files: [] };
+        const all = async (query) => ({ query, pages: [{ pageToken: null, nextPageToken: null, files: ((await claude.json('search_files', { query })).files ?? []).map(({ id, title, owner, trashed }) => ({ id, title, owner, trashed })) }] });
+        on.found = { searches: { active: await all(result.queries.active), trashed: await all(result.queries.trashed) }, files: [] };
       } else if (result.step === 'need' && result.need === 'found') {
         const searches = {};
         for (const [which, query] of Object.entries(result.queries ?? {})) searches[which] = { query, pages: [{ pageToken: null, files: (await use('drive_search', { filter: query })).files.map(({ id, title }) => ({ id, title })), nextPageToken: null }] };
@@ -178,7 +178,7 @@ export function createScripted(world, { meant = {} } = {}) {
       else if (result.step === 'need' && ['again', 'proof'].includes(result.need)) on = {};
       else if (result.step === 'need') {
         sheetId = result.sheetId;
-        if (claude) Object.assign(on, { ...(result.read === 'both' && { file: claude.file(sheetId) }), read: claude.read(sheetId) });
+        if (claude) Object.assign(on, { ...(result.read === 'both' && { file: await claude.file(sheetId) }), read: await claude.read(sheetId) });
         else if (result.read === 'metadata') on.file = await use('drive_file', { fileId: sheetId });
         else {
           const { tabs } = await use('sheet_tabs', { sheetId });
@@ -186,8 +186,8 @@ export function createScripted(world, { meant = {} } = {}) {
           Object.assign(on, { file: read.file, tabNames: tabs.map((t) => t.title), tabs: read.tabs });
         }
       } else if (result.step === 'do') {
-        if (claude && result.ops[0].op === 'createSheet') sheetId = claude.json('create_file', { title: result.ops[0].title, contentMimeType: 'application/vnd.google-apps.spreadsheet' }).id;
-        else if (claude) claude.write(sheetId, result.ops);
+        if (claude && result.ops[0].op === 'createSheet') sheetId = (await claude.json('create_file', { title: result.ops[0].title, contentMimeType: 'application/vnd.google-apps.spreadsheet' })).id;
+        else if (claude) await claude.write(sheetId, result.ops);
         else for (const op of result.ops) {
           if (op.op === 'createSheet') sheetId = (await use('sheet_create', { title: op.title })).id;
           else if (op.op === 'addTab') await use('sheet_add_tab', { sheetId, tab: op.tab });
@@ -399,7 +399,10 @@ export function createScripted(world, { meant = {} } = {}) {
 
   const flows = { setup, find, away, here, receipts: tracking, status: standing('summary'), needs: standing('needs') };
   let current;
+  // The skill each of the person's requests is for. Its hook stays for the session.
+  const SKILL = { setup: 'tapjob-setup', find: 'tapjob-find', trim: 'tapjob-find', away: 'tapjob-apply', here: 'tapjob-apply', receipts: 'tapjob-track', status: 'tapjob-status', needs: 'tapjob-status' };
   return async (words, name) => {
+    claude?.load(SKILL[name]);
     unchanged = null;
     if (name !== current) [flow, current] = [flows[name](), name];
     const { value = '' } = await flow.next(words);

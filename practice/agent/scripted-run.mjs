@@ -21,7 +21,7 @@ import { createScripted } from './scripted.mjs';
 import { SETS } from './sets.mjs';
 import { createWorld } from './world.mjs';
 
-export async function rehearseScripted({ say = () => {}, set = SETS.release(), meant, connector } = {}) {
+export async function rehearseScripted({ say = () => {}, set = SETS.release(), meant, connector, hooks } = {}) {
   const edge = findEdge();
   assert.ok(edge, 'Microsoft Edge is needed for the rehearsal.');
   const base = mkdtempSync(join(tmpdir(), 'tapjob-scripted-'));
@@ -31,7 +31,7 @@ export async function rehearseScripted({ say = () => {}, set = SETS.release(), m
     const home = join(base, 'home');
     mkdirSync(home);
     const own = practiceEnv(process.env, home);
-    const { project } = install(base, own);
+    const { project } = install(base, own, { claudeCode: connector === 'claude' });
     const resume = join(project, 'resume.pdf');
     writeFileSync(resume, resumePdf(), 'latin1');
     const browser = await openBrowser({ edge, profile: join(base, 'browser'), env: own });
@@ -41,7 +41,7 @@ export async function rehearseScripted({ say = () => {}, set = SETS.release(), m
     lifetime.add(world.close);
     world.resume = resume;
     world.google?.setPhase('open');
-    const turn = createScripted(world, { meant });
+    const turn = createScripted(world, { meant, hooks });
     const answer = async (words, step) => {
       say(`[${step}] Person: ${words}\n`);
       const said = await turn(words, step);

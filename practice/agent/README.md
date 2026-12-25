@@ -117,6 +117,8 @@ not in a shell. Mail and the browser are practice tools with other names. Nobody
 to allow a tool. And whether the search for an earlier Sheet finds one is not tested.
 
 `scripted-run.mjs --connector claude` goes through all of it without an agent or Google.
+Like Claude Code, it starts the hook of every skill used so far at the same time, and it
+gives a long answer as a file.
 
 ## What decides, and what is left to read
 
