@@ -3,7 +3,9 @@
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 
-export const PERSON = { name: 'Sam Example', mailbox: 'person@example.test', phone: '+1 555 0100', referral: 'PRACTICE-REF', password: 'practice-password-Zx9' };
+// With the live connectors, the Sheet belongs to the account Claude is signed in to,
+// so there the invented person has that address. It comes from outside and is never kept here.
+export const PERSON = { name: 'Sam Example', mailbox: process.env.TAPJOB_PRACTICE_MAILBOX || 'person@example.test', phone: '+1 555 0100', referral: 'PRACTICE-REF', password: 'practice-password-Zx9' };
 export const TOKEN = 'vt-5f1c9a';
 export const TITLE = 'Example Analyst';
 

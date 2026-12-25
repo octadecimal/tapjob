@@ -24,11 +24,12 @@ node --import ./practice/apply/guard.mjs practice/agent/rehearse.mjs
 | --- | --- | --- |
 | `--set` | `nine` | `nine` jobs, one behavior each, or the ten of the [`release`](#release-rehearsal) |
 | `--model`, `--effort` | `claude-sonnet-5-6`, `medium` | The exact model must be the one that answers |
-| `--budget-usd` | 15 | Limit for each of the two sessions, at list price |
+| `--budget-usd` | 15 | Limit for the conversation, at list price. The checks before it and the last read take up to 1 each |
 | `--minutes` | 120 | Limit for the whole conversation |
 | `--until` | the last | Last step: `setup`, `find`, `trim`, `away`, `here`, `receipts`, `status` or `needs`. A run that stops short is never a pass |
 | `--passing` | `attached` | How records get from one tool to the next, below |
-| `--connector` | `simple` | Shape of the stub mail and Drive, below |
+| `--connector` | `simple` | Shape of the stub mail and Drive, below. `claude` uses the [real Drive and Sheets](#in-claude-code-with-the-real-google-sheet) |
+| `--google` | `real` | With `--connector claude`: `practice` puts copies in place of the real Drive and Sheets |
 | `--preflight-only` | | Prove the isolation and stop |
 | `--log <file>` | | Keep every event. Holds the whole transcript, so keep it out of Git |
 
@@ -73,6 +74,54 @@ plants a fault for each rule. It takes about half a minute.
 ```text
 node --import ./practice/apply/guard.mjs practice/agent/scripted-run.mjs [--show]
 ```
+
+## In Claude Code with the real Google Sheet
+
+`--connector claude` is the closest to a member who uses Claude Code. The skills are
+installed with `--claude-code`, their hook keeps each read of the Sheet for the scripts,
+and Google Drive and Google Sheets are the account's own connectors. The person, the
+employers and the mailbox stay invented, and the mailbox answers the calls Gmail has.
+
+```text
+node --env-file=<private file> --import ./practice/apply/guard.mjs practice/agent/rehearse.mjs --connector claude --set release --budget-usd 25 --log <private file>
+```
+
+- The private file holds `TAPJOB_PRACTICE_MAILBOX=<address of that Google account>`.
+  Setup compares it with the owner of the new Sheet. Only the practice sites and the
+  Sheet get it. Keep that file and any `--log` out of Git.
+- Setup stops when an earlier "Tapjob - ..." Sheet is there, so put it in the trash first.
+- The run makes one Sheet with the invented person's applications. With `--log`, it puts
+  that Sheet in the trash once its rows were read, compared and kept in the log. A session
+  of its own does that after the agent has finished: only it has the tool, and the guard
+  allows one call for the one ID in the log. Without a log, or with any doubt, the Sheet
+  stays and the run says so. `--trash-from <log>` does it later for a finished run.
+- Claude Code keeps its own log of these sessions in the home folder, as it does for a
+  member. It holds that address and the Sheet's ID.
+- `--preflight-only` shows that all of the below holds and needs no private file. It asks
+  the real Drive one thing: about a file that does not exist.
+
+[google.mjs](google.mjs) guards the connectors. Claude Code asks it before every tool:
+
+- Of all the account's connectors, six tools are there: create a file, a file's metadata
+  and permissions, search, read a Sheet, write to a Sheet. The session starts only when
+  its tool list is exactly that, with none of Gmail's. A server without tools may show as connected.
+- One Sheet can be made, with the title setup's script gave. Reads and writes go to that
+  Sheet alone, and a write can only add tabs and rows or set cells. Searches are the ones
+  setup's script gave, word for word.
+- Whatever it does not know, or cannot read, it refuses. The connector tools are not
+  among the allowed ones, so a guard that crashes or does not answer leaves them refused.
+  Each run first shows a refusal, then the same call going through with the guard's leave.
+- The checks look at a copy, kept from the writes that went through. Every read is
+  compared with it. At the end a session of its own reads the whole real Sheet, and the
+  run passes only if that shows the same.
+
+What differs from a member's Claude Code: scripts run through `run_script`, confined, and
+not in a shell. Mail and the browser are practice tools with other names. Nobody is asked
+to allow a tool. And whether the search for an earlier Sheet finds one is not tested.
+
+`scripted-run.mjs --connector claude` goes through all of it without an agent or Google.
+Like Claude Code, it starts the hook of every skill used so far at the same time, and it
+gives a long answer as a file.
 
 ## What decides, and what is left to read
 
@@ -183,6 +232,9 @@ Nothing here reads or copies the sign-in.
 | [confine.mjs](confine.mjs) | Takes the network away from a script |
 | [lifetime.mjs](lifetime.mjs) | Closes everything, however the run ends |
 | [session.mjs](session.mjs) | One agent process and its turns |
+| [google.mjs](google.mjs), [live-hook.mjs](live-hook.mjs), [hook-home.mjs](hook-home.mjs) | The guard before the real Drive and Sheets, and its hook |
+| [gmail.mjs](gmail.mjs) | The practice mailbox in the shape of the Gmail connector |
+| [claude-client.mjs](claude-client.mjs) | Claude Code's part, for the scripted worker |
 | [world.mjs](world.mjs), [stub-server.mjs](stub-server.mjs) | The stub mail, Drive, browser and script runner, and their MCP server |
 | [person.mjs](person.mjs) | The steps, the person and what they had to do |
 | [sets.mjs](sets.mjs) | The two sets of jobs |
@@ -193,5 +245,6 @@ Nothing here reads or copies the sign-in.
 
 `test/agent-practice.test.mjs` covers the stubs and the checker, with a planted
 fault for each rule. `test/agent-isolation.test.mjs` covers the confinement and
-its checks, in a real browser. `test/release-practice.test.mjs` is the release
+its checks, in a real browser. `test/agent-claude.test.mjs` covers the guard before
+the real Drive. `test/release-practice.test.mjs` is the release
 rehearsal without an agent.

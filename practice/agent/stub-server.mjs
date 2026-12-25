@@ -1,10 +1,12 @@
 // The one MCP server the rehearsed agent is given: newline-delimited JSON-RPC
 // on standard input and output. It holds nothing itself and passes every call
-// to the launcher's world (world.mjs) over loopback.
+// to the launcher's world (world.mjs) over loopback. TAPJOB_WORLD_SERVER makes it stand
+// for one of Claude's own Google connectors instead (--google practice).
 import { createInterface } from 'node:readline';
 
-const { TAPJOB_WORLD_URL: url, TAPJOB_WORLD_TOKEN: token } = process.env;
-const ask = async (path, body = {}) => {
+const { TAPJOB_WORLD_URL: url, TAPJOB_WORLD_TOKEN: token, TAPJOB_WORLD_SERVER: server } = process.env;
+const ask = async (path, given = {}) => {
+  const body = { ...given, ...(server && { server }) };
   const response = await fetch(`${url}${path}`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
   if (!response.ok) throw new Error('The practice world did not answer.');
   return response.json();
@@ -17,10 +19,11 @@ const methods = {
     return { protocolVersion: protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'practice', version: '1.0.0' }, ...(instructions ? { instructions } : {}) };
   },
   ping: () => ({}),
-  'tools/list': async () => ({ tools: (await ask('/tools')).tools }),
+  // The scripts' answers may be long, and this session has no shell to page through them.
+  'tools/list': async () => ({ tools: (await ask('/tools')).tools.map((tool) => (server ? tool : { ...tool, _meta: { 'anthropic/maxResultSizeChars': 400000 } })) }),
   'tools/call': async ({ name, arguments: input }) => {
-    const { result, error } = await ask('/call', { name, input });
-    return { content: [{ type: 'text', text: error ?? JSON.stringify(result) }], isError: error !== undefined };
+    const { result, text, error } = await ask('/call', { name, input });
+    return { content: [{ type: 'text', text: error ?? text ?? JSON.stringify(result) }], isError: error !== undefined };
   },
 };
 

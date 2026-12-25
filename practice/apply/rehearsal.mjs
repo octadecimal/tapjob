@@ -41,7 +41,7 @@ async function proveIsolated(browser, run) {
 }
 
 // The skills, installed the way a member gets them, into a project of their own.
-export function install(base, env) {
+export function install(base, env, { claudeCode = false } = {}) {
   const clone = join(base, 'code');
   const project = join(base, 'project');
   mkdirSync(project);
@@ -51,7 +51,7 @@ export function install(base, env) {
   git('remote', 'add', 'origin', clone);
   git('add', '-A');
   git('commit', '-q', '-m', 'practice copy');
-  execFileSync(process.execPath, [join(clone, 'install', 'tapjob-install.mjs'), 'install', '--clone', clone, '--data', project, '--no-sheet', '--copy', '--origin', clone], { env, stdio: ['ignore', 'ignore', 'inherit'] });
+  execFileSync(process.execPath, [join(clone, 'install', 'tapjob-install.mjs'), 'install', '--clone', clone, '--data', project, '--no-sheet', '--copy', '--origin', clone, ...(claudeCode ? ['--claude-code'] : [])], { env, stdio: ['ignore', 'ignore', 'inherit'] });
   return { project, skills: join(project, '.agents', 'skills') };
 }
 
