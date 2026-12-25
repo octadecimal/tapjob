@@ -136,7 +136,10 @@ Send `captcha` as `inspect.js` read it. It is `false` for badge and invisible
 widgets, which the person never has to solve. A CAPTCHA alone does not park a form:
 [submission](../submit/guide.md) then hands the send to the person.
 
-Send `form` for the web and `email` for email. Add `interpretsInput: true` when
+Send `form` for the web and `email` for email, with everything shown above that
+the reading or the posting gives. A part left out is refused and changes nothing.
+Say what you did not check, such as `allSectionsChecked: false`: that parks the
+job. Add `interpretsInput: true` when
 the Sheet app [reads typed text as formulas](../../shared/records.md#cells).
 Count `round` up from 1 each time you read the form again for this job.
 

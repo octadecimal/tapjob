@@ -118,6 +118,13 @@ send `complete: false` with the reason in `gaps`, such as `not searched again`.
 One search is never two passes: `plan` refuses it. Then correct that pass and run
 `plan` again instead of stopping.
 
+Some sources end: the alert mail, one thread, one careers page or board list.
+Once such a source was read to its very end and no broader query is left, add
+`exhausted` to that complete pass: `alertMail`, `thread` or `list`. `query` is the
+mail search, or the address of that thread or list. Leave the source out of later
+passes: it counts as finished. Never use it for a web search or a source you
+could still ask for more.
+
 ## Earlier applications
 
 Before each `plan`, search sent mail and receipts, read-only, for the employers

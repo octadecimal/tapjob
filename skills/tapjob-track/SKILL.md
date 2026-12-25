@@ -53,7 +53,9 @@ first” it lists jobs with two attempts that may both have gone out, and jobs
 where this machine's record says something else than the Sheet. Nothing else can
 be sent until those are settled, so ask about them first. In Here, for one
 application at a time, open the employer's site at the application or its
-history page and ask what they see. If they are unsure, record nothing.
+history page and ask what they see. If they are unsure, record nothing. Ask at
+once about a form that was handed to them and never answered for: they may have
+sent it.
 
 - **It is there:** `inPortal`. Also when they applied by hand after an attempt
   that failed or was made on another computer, and see it there.

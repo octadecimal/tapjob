@@ -184,3 +184,12 @@ test('the submit guide names each step’s own inputs in its table', () => {
   for (const name of ['begin', 'record', 'dispatch']) for (const input of ['manifest', 'transport', 'posting']) assert.ok(row(name).includes(`\`${input}\``), `${name}: ${input}`);
   for (const input of ['action', 'page', 'message']) assert.ok(row('dispatch').includes(`\`${input}\``), input);
 });
+
+test('every skill that hands rows over links to the one rule, which allows no file', () => {
+  const text = (path) => readFileSync(new URL(`../skills/${path}`, import.meta.url), 'utf8');
+  for (const path of ['tapjob-setup/SKILL.md', 'tapjob-status/SKILL.md', 'tapjob-find/SKILL.md', 'tapjob-apply/prepare/prepare.md']) {
+    assert.match(text(path), /shared\/steps\.md#passing-the-rows/, path);
+  }
+  const rule = text('shared/steps.md').split('## Passing the rows')[1];
+  assert.match(rule, /Never put them in a file, not even a temporary one/);
+});

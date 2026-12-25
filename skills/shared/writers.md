@@ -23,7 +23,7 @@ Setup, before a binding exists, runs once under the owner's supervision.
 ## Stale locks
 
 After 15 minutes without a heartbeat a lock is stale. It still refuses every
-claim. Show the last activity. A person verifies that the old run has stopped,
+claim until its own run stops it. Otherwise show the last activity. A person verifies that the old run has stopped,
 and its attempts are reconciled, before the lock is cleared. If that cannot be
 verified, stay read-only. A lock that another machine or an earlier writer left is
 never cleared from here.

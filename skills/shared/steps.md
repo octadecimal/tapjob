@@ -40,7 +40,8 @@ Nothing is wrong with the Sheet, so do not tell the person yet.
   part of the call, then read all the inputs again.
 
 After three in a row, show what the step says and stop. Both locks stay. Go on
-later in the same thread with the same `runId`. A new thread has to
+in the same thread with the same `runId` within 15 minutes; after that, stop it and
+start another. A new thread has to
 [take over](#starting-and-ending-a-run) after 15 minutes.
 
 ## When a read fails
@@ -56,7 +57,7 @@ call, never one tab at a time. When a call fails or is limited (HTTP 429):
 Inside a run, make [`heartbeat`](#starting-and-ending-a-run) the first step after
 a wait, and save it within ten minutes of the last one. It needs a full read too.
 If none succeeds in time, act no further: after 15 minutes without a heartbeat
-the run is stale and a person has to check it.
+the run is [over](#starting-and-ending-a-run).
 
 ## Starting and ending a run
 
@@ -70,18 +71,25 @@ uses that run.
   `"takeover": { "runId": "<staleRun>", "personConfirmedStopped": true }`. If
   the save was lost, read the Sheet again. When `lock` does not show this run,
   run `stopped`, then start again.
-- `heartbeat`: run and save it at least every ten minutes of waiting. If you
-  cannot act until the person replies, `stop` and `stopped` before you ask.
+- `heartbeat`: run and save it at least every ten minutes of waiting.
 - `stop`, save, read again, then `stopped`.
+- **Short stop:** if you cannot act until the person replies, `stop`, save, read
+  again and `stopped` before you ask, with nothing else around it. Their reply
+  starts a new run. The one exception is an application form
+  already handed to them: that claim stays open (`tapjob-apply`).
+- After 15 minutes without a heartbeat a run is over. While both locks are still
+  its own it can `finish` and `close` its own attempt and `stop`. For anything
+  else, stop it and start another. Only another session needs a takeover.
 
 ## Passing the rows
 
 - Move rows between the connected app and the scripts by program, with a code or
   orchestration tool: what one call returns goes into the next. Never retype,
   shorten or summarize them.
-- Keep them out of files. If the script's input can only come from one, use a
-  private temporary file outside the project and delete it at once, also after a
-  failure.
-- If a call or message has a size limit, read and write in chunks and join them
-  by program. A step still takes every row in one input.
+- Never put them in a file, not even a temporary one.
+- Read all the tabs [at one time](#when-a-read-fails), whatever their size. Only
+  handing over what was read may go in chunks, joined again by program: a step
+  takes every row in one input.
+- Save in batches if you must, in the order given. The updates of one row `id` stay
+  in one batch, with its `state` last.
 - If you can do none of this, say so before you start on a long list.

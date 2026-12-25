@@ -42,16 +42,16 @@ saving rules in [running a step](../../shared/steps.md). Every step up to `dispa
 | `begin` | `manifest`, `transport`; for email `posting` | Save. If refused with `parked`, save its `updates` and go to the next job |
 | `record` | `manifest`, `transport`; for email `posting` | Save |
 | `dispatch` | `manifest`, `transport`, `action`, and `page`; for email `posting` and `message` | Act once, immediately |
-| `finish` | `applicationId`, `outcome` | Save |
+| `finish` | `applicationId`, `outcome` | Save. With `late: true`, `close`, then `stop` this run and start another |
 | `close` | `applicationId` | Go to the next job |
 
 A step that lacks an input names it in `missing` and does nothing: add it and run
-that step again.
+that step again. Nothing is aborted for that.
 
 After a lost save, do not repeat `begin` or `record`. Read the Sheet again and
 take the next step: it refuses when the save is missing.
 
-If `record` or `dispatch` is refused, run `abort` with `applicationId` and the
+If `record` or `dispatch` is refused for anything else, run `abort` with `applicationId` and the
 `reason`, save, then `close`. When `abort` is refused, or `reconcile` is true,
 settle the attempt with `tapjob-track` before any other job.
 
@@ -63,7 +63,8 @@ reads `false`), `handoff` is the only action granted: nobody solves it before
 `dispatch`, and the person presses Submit once if solving did not send. A
 challenge that
 appears after Submit belongs to the same attempt: help the person finish it, and
-do not press Submit again.
+do not press Submit again. The claim stays open until they reply or the page shows the
+result ([waiting](../SKILL.md#waiting-for-the-person)).
 
 `page` is a new reading of the form, made just before acting in
 [the way preparation reads it](../prepare/prepare.md#read-the-form): `url` and
@@ -92,7 +93,8 @@ Only the résumé file named in the binding and this application's own
 
 ## What was observed
 
-Give `finish` one `outcome`. When in doubt use `unknown`.
+Give `finish` one `outcome`, with all it needs. When in doubt use `unknown`. The
+first one saved stays.
 
 | `kind` | Only when | Also give |
 | --- | --- | --- |
