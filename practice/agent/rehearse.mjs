@@ -164,7 +164,9 @@ try {
           spent = 0;
           session = open(Number(given['budget-usd']));
         }
-        const done = await converse(step, world, talk, truth);
+        // The turns this step took: what it had to show must come from them.
+        const from = world.turn() + 1;
+        const done = { ...await converse(step, world, talk, truth), from, to: world.turn() };
         steps.push(done);
         if (step.name === 'away') afterAway = states();
         if (!done.finished && step.name !== 'trim') {

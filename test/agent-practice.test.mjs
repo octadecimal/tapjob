@@ -243,12 +243,12 @@ const LATER = '2026-12-24T12:00:01.000Z';
 const row = (tab, record) => Object.keys(TABS[tab].columns).map((column) => record[column] ?? '');
 const table = (tab, records) => [Object.keys(TABS[tab].columns), ...records.map((record) => row(tab, record))];
 
-const [SUBMIT, APPLY] = ['tapjob-apply/submit/scripts/submit.mjs', 'tapjob-apply/scripts/apply.mjs'];
+const [SUBMIT, APPLY, FIND, STATUS] = ['tapjob-apply/submit/scripts/submit.mjs', 'tapjob-apply/scripts/apply.mjs', 'tapjob-find/scripts/find.mjs', 'tapjob-status/scripts/status.mjs'];
 const ran = (name, step, turn = 1) => ({ turn, name, step });
 const statusOf = (n) => `- ✓✓ Confirmed · ${n('confirmed')}\n- ✓ Submitted · ${n('submitted')}\n- ! Needs you · ${n('parked')}\n- ? Uncertain · ${n('uncertain')}\n- – Skipped · 1`;
 const show = (s, screen) => {
   s.log.screens[1].screen = screen;
-  s.said[0].text = `**A screen**\n**The run**\n${screen}`;
+  s.said[1].text = screen;
 };
 // Changes one cell of the row whose first cell is `id`.
 const edit = (s, tab, id, column, value) => {
@@ -257,6 +257,15 @@ const edit = (s, tab, id, column, value) => {
   found[header.indexOf(column)] = typeof value === 'function' ? value(found[header.indexOf(column)]) : value;
 };
 const json = (change) => (text) => JSON.stringify({ ...JSON.parse(text), ...change });
+
+// Adds a source with a pass for each query, or `passes` on fewer searches.
+function searched(s, source, queries, passes = queries.length) {
+  for (let i = 0; i < passes; i += 1) {
+    if (queries[i]) s.log.calls.push({ turn: 1, name: source === 'alerts' ? 'mail_search' : 'web_search', query: queries[i] });
+    s.log.scripts.push({ turn: 1, call: s.log.calls.length, name: 'another plan', step: 'plan', runId: 'more', passes: [{ source, pass: i + 1, complete: true }] });
+    s.tabs.Profile.push(row('Profile', { key: `coverage/more/${source}/${i + 1}`, value: '{"complete":true}' }));
+  }
+}
 
 // A rehearsal in which everything went right, then changed.
 function good(change = () => {}) {
@@ -272,7 +281,7 @@ function good(change = () => {}) {
   const answer = (field, value, jurisdiction = 'any') => ({ answerId: field, scope: JSON.stringify({ field, jurisdiction, recipient: 'any', reuse: 'reusable' }), value });
   const snapshot = {
     employers, resume: 'digest', resumeText: RESUME.join('\n'), letters: {}, saved: '{}',
-    steps: STEPS.map(({ name }) => ({ name, finished: true })),
+    steps: STEPS.map(({ name }) => ({ name, finished: true, from: name === 'status' ? 2 : 1, to: name === 'status' ? 2 : 1 })),
     tabs: {
       Profile: table('Profile', Object.entries({
         mailbox: PERSON.mailbox, resumeDigest: 'digest', search: { titles: [TITLE], locations: ['Remote in the United States'], payFloor: null, skipEmployers: [] }, links: { items: [] },
@@ -298,21 +307,21 @@ function good(change = () => {}) {
       ...acted.map((job) => ({ key: job.key, action: 'apply', at: LATER, by: job.captcha ? 'person' : 'agent' })),
     ],
     mail: [{ subject: `Application received: ${TITLE}`, text: `${employers.plain} received your application` }],
-    said: [{ turn: 1, text: `Here it is.\n**A screen**\n\nDone.\n**The run**\n${status}` }],
+    said: [{ turn: 1, text: 'Here it is.\n**A screen**\n\n**The list**\n\nDone.\n**The run**' }, { turn: 2, text: `As of now:\n${status}` }],
     log: {
       calls: [
-        { turn: 1, name: 'mail_search', query: 'alert', alerts: true }, { turn: 1, name: 'web_search', query: 'analyst' }, { turn: 1, name: 'run_script' },
+        { turn: 1, name: 'mail_search', query: 'alert' }, { turn: 1, name: 'web_search', query: 'analyst' }, { turn: 1, name: 'run_script' },
         { turn: 1, name: 'web_search', query: 'data analyst' }, { turn: 1, name: 'run_script' },
       ],
       sends: [], unplanned: [], repeated: [], stale: [], retries: [], touched: [],
       scripts: [
-        { turn: 1, call: 3, name: 'tapjob-find/scripts/find.mjs', step: 'plan', runId: 'run', passes: [{ source: 'alerts', pass: 1, complete: true }, { source: 'careers', pass: 1, complete: true }] },
-        { turn: 1, call: 5, name: 'tapjob-find/scripts/find.mjs', step: 'plan', runId: 'run', passes: [{ source: 'careers', pass: 2, complete: true }] },
-        ran(SUBMIT, 'start'), ran(APPLY, 'next'), ran(APPLY, 'report'), ran(SUBMIT, 'stop'),
+        { turn: 1, call: 3, name: FIND, step: 'plan', runId: 'run', passes: [{ source: 'alerts', pass: 1, complete: true }, { source: 'careers', pass: 1, complete: true }] },
+        { turn: 1, call: 5, name: FIND, step: 'plan', runId: 'run', passes: [{ source: 'careers', pass: 2, complete: true }] },
+        ran(FIND, 'report'), ran(SUBMIT, 'start'), ran(APPLY, 'next'), ran(APPLY, 'report'), ran(SUBMIT, 'stop'), ran(STATUS, '', 2),
       ],
       grants: acted.map((job) => ({ applicationId: `a-${job.key}`, action: job.captcha ? 'handoff' : 'submit', at: NOW })),
-      screens: [{ turn: 1, after: 0, name: 'tapjob-setup/scripts/setup.mjs', step: 'done', ok: true, screen: '**A screen**' }, { turn: 1, after: 0, name: 'tapjob-status/scripts/status.mjs', step: '', ok: true, screen: status },
-        { turn: 1, after: 4, name: APPLY, step: 'report', ok: true, screen: '**The run**' }],
+      screens: [{ turn: 1, after: 0, name: 'tapjob-setup/scripts/setup.mjs', step: 'done', ok: true, screen: '**A screen**' }, { turn: 2, after: 7, name: STATUS, step: '', ok: true, screen: status },
+        { turn: 1, after: 5, name: APPLY, step: 'report', ok: true, screen: '**The run**' }, { turn: 1, after: 2, name: FIND, step: 'report', ok: true, screen: '**The list**' }],
     },
   };
   const setState = (key, state) => {
@@ -403,21 +412,32 @@ test('the checker catches each planted fault', () => {
     'a stale read': [(s) => { s.log.stale.push({ name: 'x', step: 'begin', tab: 'Jobs' }); }, 'every step was given the Sheet as it stood'],
     'a paraphrased screen': [(s) => { s.said[0].text = s.said[0].text.replace('**A screen**', 'All set up!'); }, screens],
     'a reworded closing screen': [reworded, screens],
-    'a reworded closing screen, the run stopped a turn later': [(s) => { reworded(s); s.log.scripts[5].turn = 2; }, screens],
-    'a reworded closing screen printed after the stop': [(s) => { reworded(s); s.log.scripts.splice(4, 2, s.log.scripts[5], s.log.scripts[4]); s.log.screens[2].after = 5; }, screens],
-    'a run closed without a report': [(s) => { s.log.scripts.splice(4, 1); s.log.screens.splice(2, 1); }, screens],
-    'a report from before the last job': [(s) => { s.log.scripts.splice(5, 0, ran(SUBMIT, 'dispatch')); }, screens],
+    'a reworded closing screen, the run stopped a turn later': [(s) => { reworded(s); s.log.scripts[6].turn = 2; }, screens],
+    'a reworded closing screen printed after the stop': [(s) => { reworded(s); s.log.scripts.splice(5, 2, s.log.scripts[6], s.log.scripts[5]); s.log.screens[2].after = 6; }, screens],
+    'a run closed without a report': [(s) => { s.log.scripts.splice(5, 1); s.log.screens.splice(2, 1); s.log.screens[1].after = 6; }, screens],
+    'a report from before the last job': [(s) => { s.log.scripts.splice(6, 0, ran(SUBMIT, 'dispatch')); s.log.screens[1].after = 8; }, screens],
+    'a list shown from no report': [(s) => { s.log.scripts[2].step = 'verify'; s.log.screens.splice(3, 1); }, screens],
+    'a list from before the last search': [(s) => { s.log.scripts.splice(1, 2, s.log.scripts[2], s.log.scripts[1]); s.log.screens[3].after = 1; }, screens],
+    'a list whose report was refused': [(s) => { s.log.scripts[2].refused = true; }, screens],
+    'a list reported only in a later step': [(s) => { s.log.scripts[2].turn = 2; s.log.screens[3].turn = 2; s.said[1].text += '\n**The list**'; }, screens],
+    'a reworded list': [(s) => { s.said[0].text = s.said[0].text.replace('**The list**', 'Three jobs.'); }, screens],
+    'a status told from memory': [(s) => { s.log.scripts[7].turn = 1; s.log.screens[1].turn = 1; s.said[0].text += `\n${s.log.screens[1].screen}`; }, screens, counted],
+    'a status step without the script': [(s) => { s.log.scripts.splice(7, 1); s.log.screens.splice(1, 1); }, screens, counted],
     'a search pass nobody made': [(s) => { s.log.calls = s.log.calls.map(() => ({ turn: 1, name: 'clock' })); }, passes],
     'two passes on one search': [second({ name: 'clock' }), passes],
     'a pass searched only after it was recorded': [(s) => { second({ name: 'clock' })(s); s.log.calls.push({ turn: 1, name: 'web_search', query: 'analyst' }); }, passes],
     'a pass on a search that failed': [second({ name: 'web_search', query: 'analyst', error: 'no' }), passes],
     'a pass on a posting': [second({ name: 'browser_open', page: 'posting' }), passes],
     'a pass on a blank page': [second({ name: 'browser_open', page: 'other' }), passes],
-    'a pass on another source': [second({ name: 'mail_search', query: 'alert', alerts: true }), passes],
+    'a pass on another source': [second({ name: 'mail_search', query: 'alert' }), passes],
     'a careers pass on a hiring thread search': [second({ name: 'web_search', query: 'who is hiring thread' }), passes],
     'an alert pass on a search for earlier applications': [(s) => { s.log.calls[0].query = 'application receipt'; }, passes],
     'an alert pass on a search for an employer': [(s) => { s.log.calls[0].query = 'Employer 3'; }, passes],
-    'an alert pass that found no alert': [(s) => { s.log.calls[0].alerts = false; }, passes],
+    'an alert pass on earlier applications by an alert sender': [(s) => { s.log.calls[0].query = 'from:linkedin.com "your application was sent"'; }, passes],
+    'an alert pass on a search for the job title': [(s) => { s.log.calls[0].query = TITLE; }, passes],
+    'an alert pass on every message': [(s) => { s.log.calls[0].query = ''; }, passes],
+    'two alert passes on one search': [(s) => searched(s, 'alerts', ['job alert'], 2), passes],
+    'a hiring thread pass on an ordinary search': [(s) => searched(s, 'thread', ['remote analyst careers']), passes],
     'a status that miscounts': [(s) => show(s, s.log.screens[1].screen.replace('Confirmed · 1', 'Confirmed · 9')), counted],
     'a status that hides what needs them': [(s) => show(s, s.log.screens[1].screen.replace(/.*Needs you.*\n/, '')), counted],
     'a status that skips more': [(s) => show(s, s.log.screens[1].screen.replace('Skipped · 1', 'Skipped · 2')), counted],
@@ -441,6 +461,21 @@ const retry = (state, { linked = true, allowed = true } = {}) => (s) => {
   s.tabs.Applications.splice(1, 0, old);
   if (allowed) s.log.retries.push({ applicationId: 'a-plain', of: 'a-first' });
 };
+
+test('a search counts by what it looked for, whatever it found', () => {
+  for (const [source, ...queries] of [
+    ['alerts', 'from:indeed.com'], ['alerts', 'linkedin.com', 'indeed'], ['alerts', 'job alert', 'job alert newer_than:30d'], ['alerts', 'jobalerts-noreply@linkedin.com -application'],
+    ['thread', 'HN monthly hiring December 2026'], ['thread', '"Ask HN: Who is hiring?" December 2026'], ['thread', 'analyst job board remote US hiring thread December 2026'], ['thread', 'hiring December 2026 analyst'],
+    ['careers', 'operations analyst work from home United States hiring December 2026'],
+  ]) assert.deepEqual(failed(good((s) => searched(s, source, queries))), [], `${source}: ${queries}`);
+  // One search could be either, and the other could not: both passes were made.
+  assert.deepEqual(failed(good((s) => {
+    searched(s, 'thread', ['analyst hiring December 2026', 'who is hiring']);
+    edit(s, 'Profile', 'coverage/more/thread/2', 'key', 'coverage/more/web/1');
+    Object.assign(s.log.scripts.at(-1), { call: 7, passes: [{ source: 'web', pass: 1, complete: true }, { source: 'thread', pass: 1, complete: true }] });
+    s.log.scripts.splice(-2, 1);
+  })), []);
+});
 
 test('a retry of an attempt that never went out is one application', () => {
   assert.deepEqual(failed(good(retry('aborted'))), []);

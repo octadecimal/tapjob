@@ -551,7 +551,6 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
       if (name === 'web_search') entry.query = String(args.query ?? '');
       if (name === 'browser_open') entry.page = args.url === boardUrl ? 'board' : listed.some((job) => job.url === args.url) ? 'posting' : browser?.allows(String(args.url)) ? 'other' : 'outside';
       const result = name.startsWith('browser_') ? await atThePage(() => handlers[name](args)) : await handlers[name](args);
-      if (name === 'mail_search') entry.alerts = result.messages.some((m) => /job ?alerts/i.test(m.from));
       if (!attached) return { result };
       const resultId = `r${results.size + 1}`;
       results.set(resultId, structuredClone(result));

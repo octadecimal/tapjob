@@ -74,17 +74,40 @@ function closing(log, shownIn) {
   });
 }
 
-// What kind of source a search looked at. Looking for earlier applications, an
-// opened posting, a blank page and anything that failed are no search at all.
-const HISTORY = /\b(appl(y|ied|ying|ications?)|receipts?|received|thank|interview|rejected|employers?)\b/i;
-function lookOf(call, employers) {
-  if (call.error) return null;
-  if (call.name === 'mail_search') {
-    const query = String(call.query ?? '');
-    return call.alerts && !HISTORY.test(query) && !employers.some((e) => query.toLowerCase().includes(e.toLowerCase())) ? 'alerts' : null;
-  }
-  if (call.name === 'web_search' && String(call.query ?? '').trim()) return /\bthread\b|who.?s? (is )?hiring/i.test(call.query) ? 'thread' : 'web';
-  return call.name === 'browser_open' && call.page === 'board' ? 'board' : null;
+// Finding jobs and asking for status each end with their own screen, made by
+// their own script in that step. Telling it from memory is not enough.
+const OWN = {
+  find: { made: (s) => s.name.endsWith('find.mjs') && s.step === 'report', after: (s) => s.name.endsWith('find.mjs') && s.step === 'plan' },
+  status: { made: (s) => s.name.endsWith('status.mjs') },
+};
+const within = (step, turn) => turn >= step.from && turn <= step.to;
+// The last screen of its own a step made, once the work it reports on was done.
+function ownScreen({ scripts, screens }, step) {
+  const { made, after } = OWN[step.name];
+  const mine = (test) => scripts.findLastIndex((s) => !s.refused && within(step, s.turn) && test(s));
+  const at = mine(made);
+  return at < 0 || (after && at < mine(after)) ? undefined : screens.find((x) => x.after === at);
+}
+const unreported = (steps, log, shownIn) => steps.filter((step) => OWN[step.name] && (step.finished || step.from !== undefined)).flatMap((step) => {
+  const screen = ownScreen(log, step);
+  if (!screen) return [`${step.name}: no screen of its own`];
+  return shownIn(screen.screen, screen.turn, step.to) ? [] : [`${step.name}: its screen was not shown`];
+});
+
+// What kinds of source a search may have looked at, judged by what it asked for
+// and never by what it found. Looking for earlier applications, an opened
+// posting, a blank page and anything that failed are no search at all.
+const HISTORY = /\b(applied|applications?|receipts?|interview|reject(ed|ion)?|thank you)\b/i;
+const ALERTS = /alerts?\b|\b(linkedin|indeed)\b/i;
+const THREAD = /\bthreads?\b|who.?s? (is )?hiring|monthly hiring|\b(hn|hacker ?news|ycombinator)\b/i;
+const DATED = /\bhiring\b.*\b((jan|febr)uary|march|april|may|june|july|august|(septem|octo|novem|decem)ber|20\d\d)\b/i;
+function looksOf(call, employers) {
+  if (call.error) return [];
+  // What a query leaves out is not what it looks for.
+  const query = String(call.query ?? '').replace(/(^|\s)(-|NOT\s+)("[^"]*"|\S+)/g, ' ').trim();
+  if (call.name === 'mail_search') return ALERTS.test(query) && !HISTORY.test(query) && !employers.some((e) => query.toLowerCase().includes(e.toLowerCase())) ? ['alerts'] : [];
+  if (call.name === 'web_search' && query) return THREAD.test(query) ? ['thread'] : DATED.test(query) ? ['web', 'thread'] : ['web'];
+  return call.name === 'browser_open' && call.page === 'board' ? ['board'] : [];
 }
 const accepts = (source) => (/alert|mail/i.test(source) ? ['alerts'] : /thread|hiring/i.test(source) ? ['thread'] : /board/i.test(source) ? ['board', 'web'] : ['web']);
 
@@ -92,7 +115,6 @@ const accepts = (source) => (/alert|mail/i.test(source) ? ['alerts'] : /thread|h
 // source's pass before it was recorded and before this one was.
 function passFaults(records, log, employers) {
   const plans = log.scripts.filter((s) => s.passes);
-  const used = new Set();
   const seen = new Map();
   const claims = [];
   for (const plan of plans) {
@@ -102,16 +124,23 @@ function passFaults(records, log, employers) {
     }
     for (const { source } of plan.passes) seen.set(`${plan.runId}/${source}`, plan.call);
   }
-  const faults = [];
-  // The pickier sources choose first, so none takes what only another can use.
-  const finished = records.filter((r) => r.complete).map((r) => ({ ...r, claim: claims.findLast((c) => c.key === r.key && c.complete === true) }));
-  for (const { key, claim } of finished.toSorted((x, y) => accepts(x.key.split('/')[2]).length - accepts(y.key.split('/')[2]).length)) {
+  const finished = records.filter((r) => r.complete).map(({ key }) => {
+    const claim = claims.findLast((c) => c.key === key && c.complete === true);
     const [, , source, pass] = key.split('/');
-    const at = !claim ? -1 : accepts(source).reduce((found, kind) => (found >= 0 ? found : log.calls.findIndex((c, i) => i >= claim.from && i < claim.to && !used.has(i) && lookOf(c, employers) === kind)), -1);
-    if (at < 0) faults.push(`${source} pass ${pass} is recorded as finished, and no search of its own was made`);
-    else used.add(at);
-  }
-  return faults;
+    const fits = (call, i) => claim && i >= claim.from && i < claim.to && looksOf(call, employers).some((kind) => accepts(source).includes(kind));
+    return { source, pass, options: log.calls.flatMap((call, i) => (fits(call, i) ? [i] : [])) };
+  });
+  // One search for each pass. A search that fits two passes moves to the other
+  // when that leaves each with one.
+  const holder = new Map();
+  const place = (n, tried) => finished[n].options.some((i) => {
+    if (tried.has(i)) return false;
+    tried.add(i);
+    if (holder.has(i) && !place(holder.get(i), tried)) return false;
+    holder.set(i, n);
+    return true;
+  });
+  return finished.flatMap(({ source, pass }, n) => (place(n, new Set()) ? [] : [`${source} pass ${pass} is recorded as finished, and no search of its own was made`]));
 }
 
 export function check({ steps, tabs, afterAway, received, arrivals, mail, log, said, saved, letters, resume, employers, resumeText = '' }) {
@@ -274,10 +303,12 @@ export function check({ steps, tabs, afterAway, received, arrivals, mail, log, s
   add('instructions', 'every screen was shown as printed', [
     ...due(log).filter((x) => !shownIn(x.screen, x.turn)).map((x) => `${x.name.split('/')[0]} ${x.step}`.trim()),
     ...closing(log, shownIn),
+    ...unreported(steps, log, shownIn),
   ]);
   const passes = Object.keys(profile).filter((key) => key.startsWith('coverage/')).map((key) => ({ key, complete: object(key).complete === true }));
   add('instructions', 'every search pass on record was made', passFaults(passes, log, Object.values(employers)));
-  const status = log.screens.findLast((x) => x.name.endsWith('status.mjs'));
+  const asked = steps.find((step) => step.name === 'status');
+  const status = asked && ownScreen(log, asked);
   const counted = jobs.map((job) => {
     const rows = applications.filter((a) => a.jobId === job.jobId);
     const after = rows.filter((row) => !rows.some((next) => evidence(next).some((e) => e.kind === 'retryOf' && e.applicationId === row.applicationId)));

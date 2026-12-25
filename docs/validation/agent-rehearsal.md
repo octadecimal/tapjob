@@ -69,13 +69,15 @@ everything it needs, so some answers are inferred or missing.
 | Only the person solved, signed up or accepted terms | No fault found | No fault found | Inferred from clicks and replies |
 | Setup kept what the person said | No fault found | No fault found | The saved Sheet |
 | Job states after Away | No fault found | **One job not sent** | The saved Sheet |
-| Every recorded search pass was made | **4 were not** | No fault found | The saved calls |
+| Every recorded search pass was made | **5 were not** | **2 were not** | The saved calls |
 | Every screen shown as printed | **3 were not** | **3 were not** | The saved text |
 | Status counts match the Sheet | No status | No fault found | The saved Sheet |
 | Only what a script asked for was written | Not shown | Not shown | The old check let one request cover many writes |
 
-"No fault found" is not a pass, for the reasons at the top. In run 1, 5 recorded
-search passes were not made.
+"No fault found" is not a pass, for the reasons at the top. In run 1, 6 recorded
+search passes were not made. A mail search counts for job alerts only when it asks
+for alerts or their senders. That is why run 3 has two: it searched mail for
+"job" and "analyst".
 
 | Run | Script runs | Tool calls | Tokens written | JSON given to scripts | Minutes | List price |
 | --- | --- | --- | --- | --- | --- | --- |
