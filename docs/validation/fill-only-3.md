@@ -79,7 +79,9 @@ there was judged right. On the forms that wait for the person the résumé waits
 ## Faults of the skill, most important first
 
 The number of forms affected is in brackets. 1 to 4 are fixed in #60,
-[see below](#after-the-trial-the-two-lists-fixed). The others are not fixed.
+[see below](#after-the-trial-the-two-lists-fixed). 7, 8 and 9 are fixed there too, and the
+second half of 6, but only tried on invented layouts and on what this trial saved. 5, 10 and
+11 are not fixed.
 
 1. **A list whose choices carry no mark is read as empty** (1, 2 lists). Pinpoint's lists
    that take several name the part that holds the choices, but do not say what a choice is. They were
@@ -219,7 +221,8 @@ person had not applied to them in that session's Sheet. These two forms are not 
 | Workable | 37 | 7, 1 | **Ready but for the file.** The list has its real name and each choice once. 3,750 stayed |
 
 This Workable form has one such list. So a second list after a slow one was tried only on
-an invented page. The form also showed three things that are not fixed:
+an invented page. The form also showed three more things. The first and the last were fixed in
+#60 afterwards, without another visit:
 
 - **21 boxes are one question, "What is your country of residence?".** With the usual
   meaning `country` each box parked for itself, 21 reasons in all. Under a meaning of its
@@ -227,7 +230,7 @@ an invented page. The form also showed three things that are not fixed:
 - **The site renames these boxes after each change.** The agent has to say again what they
   mean. The values stayed right.
 - **A statement with Yes and No stood under a question about earlier work for the employer.** It was
-  taken for a question about somebody else, asked, and filled. The report still says "not filled".
+  taken for a question about somebody else, asked, and filled. The report still said "not filled".
 
 Three postings picked first for this check had closed and led to the employer's list of
 jobs, where nothing was typed or pressed. To find an open one, Pinpoint's public list was
