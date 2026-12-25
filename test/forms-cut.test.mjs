@@ -10,7 +10,8 @@ import { join } from 'node:path';
 import { practiceEnv } from '../practice/apply/env.mjs';
 import { findChromium, openBrowser } from '../practice/forms/browser.mjs';
 import { createForms, mayPress } from '../practice/forms/forms.mjs';
-import { CALLED, LEFT, PROXY_ONLY, TYPED, prove } from '../practice/forms/leaks.mjs';
+import { CALLED, LEFT, NOT_DEVTOOLS, TYPED, prove } from '../practice/forms/leaks.mjs';
+import { isPrivate } from '../practice/forms/uplink.mjs';
 import { robotsAllow, siteOf } from '../practice/forms/web.mjs';
 
 const program = findChromium();
@@ -29,6 +30,11 @@ test('robots rules are read for every robot, by the longest match', () => {
   assert.equal(siteOf('https://boards.jobs.example.test/a'), 'example.test');
 });
 
+test('private addresses are told from public ones', () => {
+  for (const address of ['127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.1.1', '100.100.1.1', '169.254.1.1', '0.0.0.0', '::1', '::', 'fe80::1', 'fd00::1', '::ffff:192.168.1.1', '::ffff:127.0.0.1']) assert.equal(isPrivate(address), true, address);
+  for (const address of ['8.8.8.8', '104.18.37.130', '2606:4700:4403::6812:2582', '::ffff:8.8.8.8']) assert.equal(isPrivate(address), false, address);
+});
+
 test('no public page before the proof, and nothing filled before a cut', { skip }, async () => {
   const base = mkdtempSync(join(tmpdir(), 'tapjob-gate-'));
   const env = practiceEnv(process.env, join(base, 'home'));
@@ -43,17 +49,18 @@ test('no public page before the proof, and nothing filled before a cut', { skip 
   }
 });
 
-test('a browser that is cut off sends nothing by any route its pages try', { skip, timeout: 300000 }, async () => {
+test('a browser that is cut off sends nothing by any route its pages try', { skip, timeout: 900000 }, async () => {
   const proof = await prove({ program });
   // Without a cut every route arrives, or its absence would mean nothing.
   assert.deepEqual(proof.missing, []);
   assert.ok(proof.open.secret && TYPED.length + CALLED.length + LEFT.length > 30);
-  for (const name of ['cut', 'proxy']) assert.deepEqual([name, proof[name].reached, proof[name].secret], [name, [], false]);
-  // The other half alone: what it leaves to the proxy is known.
-  assert.deepEqual(proof.devtools.reached.filter((route) => !PROXY_ONLY.includes(route)), []);
+  // The whole cut stops everything, and so do the door and the uplink, each alone.
+  for (const name of ['cut', 'door', 'uplink']) assert.deepEqual([name, proof[name].reached, proof[name].secret], [name, [], false]);
+  // The devtools part alone: what it leaves to the others is known.
+  assert.deepEqual(proof.devtools.reached.filter((route) => !NOT_DEVTOOLS.includes(route)), []);
   // No browser process was ever connected to another machine.
-  for (const name of ['open', 'cut', 'proxy', 'devtools']) assert.deepEqual([name, proof[name].unsafe], [name, []]);
-  assert.ok(proof.cut.blocked > 20 && proof.cut.refused > 0, 'both halves had something to stop');
+  for (const name of ['open', 'cut', 'door', 'uplink', 'devtools']) assert.deepEqual([name, proof[name].unsafe], [name, []]);
+  assert.ok(proof.cut.blocked > 20 && proof.cut.refused > 0, 'both ends had something to stop');
   assert.equal(proof.ok, true);
 
   // A public browser may open now, but it still reaches nothing on this machine.
@@ -66,6 +73,7 @@ test('a browser that is cut off sends nothing by any route its pages try', { ski
     const { port } = server.address();
     for (const host of ['127.0.0.1', 'localhost']) await browser.page.goto(`http://${host}:${port}/`);
     await browser.cut();
+    assert.deepEqual(await browser.leaks(), []);
     await assert.rejects(browser.cut());
   } finally {
     await browser.close();

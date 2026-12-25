@@ -48,10 +48,10 @@ export function createForms({ program, folder }) {
   const online = () => { if (!browser || browser.isCut()) throw new Error('No page is being loaded.'); };
   const offline = () => { if (!browser || !trusted) throw new Error('Nothing is read or filled before the browser is cut off and that has been checked.'); };
   // Any sign that something could have left ends the whole trial.
-  const check = async (when) => {
-    let found = browser.leaks();
+  const check = async (when, first = []) => {
+    let found = first.length ? first : await browser.leaks();
     // Windows shows a dropped connection for a moment.
-    for (let i = 0; i < 5 && found.length && when === 'at the cut'; i += 1) { await wait(1000); found = browser.leaks(); }
+    for (let i = 0; i < 5 && found.length && !first.length && when === 'at the cut'; i += 1) { await wait(1000); found = await browser.leaks(); }
     if (!found.length) return;
     trusted = false;
     stopped = `${when}: ${found.join(' ')}`;
@@ -116,6 +116,8 @@ export function createForms({ program, folder }) {
       trusted = false;
       log = { visit: count, url, waited, began: Date.now(), pressed: [] };
       browser = await openBrowser({ program, profile: join(folder, `profile-${count}`), env: practiceEnv(process.env, join(folder, 'home')), open: true });
+      // A page behind another gets no focus events, and lists open on those.
+      await browser.page.front();
       return { waited, ...await go(url) };
     },
     // The form's own page, by a link the posting shows.
@@ -139,7 +141,7 @@ export function createForms({ program, folder }) {
     look: async () => { online(); return settle(); },
     async cut() {
       online();
-      await browser.cut();
+      await browser.cut().catch((error) => check('at the cut', [error.message]));
       await check('at the cut');
       // The page itself must find nothing: not even the address it came from.
       const answer = await browser.page.run('Promise.race([fetch(location.href, { cache: "no-store", mode: "no-cors" }).then(() => "answered", () => "nothing"), new Promise((d) => setTimeout(() => d("nothing"), 5000))])');
@@ -157,7 +159,7 @@ export function createForms({ program, folder }) {
       for (const action of actions) done.push({ key: action.key, op: action.op, result: await act(action).catch((error) => error.message.slice(0, 200)) });
       await wait(800);
       await check('while filling');
-      return { done, blocked: browser.blocked.length, refused: browser.refused.length };
+      return { done, blocked: browser.blocked.length, refused: browser.refused() };
     },
     async shot({ name }) {
       offline();
@@ -168,7 +170,7 @@ export function createForms({ program, folder }) {
     async end() {
       if (!browser) return { ended: true };
       const wasCut = browser.isCut();
-      const sent = wasCut ? { blocked: browser.blocked.length, refused: browser.refused.length } : {};
+      const sent = wasCut ? { blocked: browser.blocked.length, refused: browser.refused() } : {};
       if (wasCut) await check('at the end');
       await browser.close();
       browser = null;

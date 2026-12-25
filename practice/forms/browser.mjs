@@ -3,22 +3,34 @@
 // Use a plain Chromium, such as the one Playwright installs. Edge talks to
 // Microsoft past any proxy it is given, so the proof (leaks.mjs) turns it down.
 //
-// Everything it asks the network for goes through a proxy in this process. While
-// loading, the proxy passes public addresses, and this machine's only where a
-// test names them. cut() ends that for good in two ways that do not depend on
-// each other:
-//   proxy     every open connection is dropped and every later one refused
-//   devtools  every page, frame and worker is offline, and each request it still
-//             makes is failed before it starts. New ones are held until they are
+// It has one way out: a door in this process, which leads to a second process that
+// connects to other machines (uplink.mjs). While loading, that one passes public
+// addresses, and this machine's only where a test names them. cut() ends it for
+// good in three ways. Each holds without the others:
+//   door      the door drops every open connection and refuses every later one.
+//             Holds however the browser behaves, also as it closes
+//   uplink    the process behind the door is killed, so Windows itself has nothing
+//             left that could send. Holds even if the door were wrong
+//   devtools  inside the browser: every page, frame and worker is offline, each
+//             request it makes is failed before it starts, open sockets are closed
+//             and service workers are gone. New pages are held until they are the
+//             same. Holds only while the browser runs and this tool is attached: a
+//             browser that shuts down the normal way lets go of what was held
+// A browser that did not use the door at all would meet none of the first two. So
+// it cannot look up any name itself, and Windows' own list of connections is
+// checked before the cut, after it and at the end.
 // There is no way back online: read what you need, then close(), which kills the
-// browser and deletes its profile.
-import { execFileSync, spawn } from 'node:child_process';
-import { lookup } from 'node:dns/promises';
+// browser, never closing it the normal way, and deletes its profile.
+import { execFile, spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { createServer, request as forward } from 'node:http';
-import net, { BlockList } from 'node:net';
+import net from 'node:net';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const UPLINK = fileURLToPath(new URL('./uplink.mjs', import.meta.url));
+export const LAYERS = ['door', 'uplink', 'devtools'];
 
 // The newest Chromium that Playwright has put on this machine, or the one named.
 export function findChromium(env = process.env) {
@@ -28,18 +40,17 @@ export function findChromium(env = process.env) {
   return versions.sort((a, b) => b.split('-')[1] - a.split('-')[1]).map((name) => join(root, name, 'chrome-win64', 'chrome.exe')).find((path) => existsSync(path)) ?? null;
 }
 
-const PRIVATE = new BlockList();
-for (const [address, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 3]]) PRIVATE.addSubnet(address, bits, 'ipv4');
-for (const [address, bits] of [['::', 8], ['64:ff9b::', 96], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) PRIVATE.addSubnet(address, bits, 'ipv6');
-// The address to connect to, or null for one that is not public.
-async function publicAddress(host) {
-  const found = await lookup(host.replace(/^\[|\]$/g, ''), { all: true }).catch(() => []);
-  const open = found.filter(({ address, family }) => !PRIVATE.check(address, family === 6 ? 'ipv6' : 'ipv4'));
-  return open.length === found.length && open.length ? (open.find((a) => a.family === 4) ?? open[0]).address : null;
-}
-
-async function openProxy({ local, open }) {
-  const state = { cut: false, passed: 0, refused: [] };
+// The browser's only way out: a door in this process, and behind it a process of
+// its own that connects to other machines (uplink.mjs). Either half ends it.
+async function openDoor({ local, open }) {
+  const uplink = spawn(process.execPath, [UPLINK, JSON.stringify({ local, open })], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+  const ended = new Promise((done) => { uplink.on('exit', done); uplink.on('error', done); });
+  uplink.stdin.on('error', () => {});
+  const upward = await new Promise((done, failed) => {
+    uplink.stdout.once('data', (data) => done(Number(data)));
+    void ended.then(() => failed(new Error('The proxy did not start.')));
+  });
+  const state = { shut: false, passed: 0, refused: 0 };
   const sockets = new Set();
   const keep = (socket) => {
     sockets.add(socket);
@@ -47,68 +58,43 @@ async function openProxy({ local, open }) {
     socket.on('error', () => socket.destroy());
     return socket;
   };
-  // Where a request may go, decided again after every wait.
-  const route = async (host, port) => {
-    if (state.cut) return null;
-    if (local.has(`${host}:${port}`)) return '127.0.0.1';
-    if (!open || ![80, 443].includes(Number(port))) return null;
-    const address = await publicAddress(host);
-    return state.cut ? null : address;
-  };
-  const refuse = (what, socket) => {
-    if (state.cut) state.refused.push(what);
-    socket.destroy();
-  };
-  const server = createServer(async (request, response) => {
-    const url = URL.canParse(request.url) ? new URL(request.url) : null;
-    const host = url?.protocol === 'http:' ? await route(url.hostname, url.port || 80) : null;
-    if (!host) return void refuse(`${request.method} ${url?.host ?? ''}`, request.socket);
-    const { 'proxy-connection': _, ...headers } = request.headers;
-    state.passed += 1;
-    const onward = forward({ host, port: url.port || 80, method: request.method, path: `${url.pathname}${url.search}`, headers, agent: false }, (answer) => {
-      response.writeHead(answer.statusCode, answer.headers);
-      answer.pipe(response);
-    });
-    onward.on('socket', keep);
-    onward.on('error', () => response.destroy());
-    request.pipe(onward);
-  });
-  // https and web sockets.
-  server.on('connect', async (request, socket, head) => {
+  const server = net.createServer((socket) => {
     keep(socket);
-    const [, name, port] = /^(.*):(\d+)$/.exec(request.url) ?? [];
-    const host = name && await route(name, port);
-    if (!host || socket.destroyed) return void refuse(`CONNECT ${request.url}`, socket);
+    if (state.shut) { state.refused += 1; return void socket.resetAndDestroy(); }
     state.passed += 1;
-    const onward = keep(net.connect(Number(port), host, () => {
-      if (state.cut) return void onward.destroy();
-      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-      onward.write(head);
-      onward.pipe(socket);
-      socket.pipe(onward);
-    }));
+    const onward = keep(net.connect(upward, '127.0.0.1'));
+    onward.on('error', () => { state.refused += 1; });
     onward.on('close', () => socket.destroy());
     socket.on('close', () => onward.destroy());
+    socket.pipe(onward).pipe(socket);
   });
-  server.on('connection', keep);
-  server.on('clientError', (_, socket) => socket.destroy());
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   return {
-    state, port: server.address().port,
-    // It goes on listening, so that no other program can take its port.
-    cut() {
-      state.cut = true;
-      // Reset, so nothing still waiting in a connection is sent either.
+    state, port: server.address().port, pid: uplink.pid,
+    running: () => uplink.exitCode === null && uplink.signalCode === null,
+    // It goes on listening, so that no other program can take its port. Reset, so
+    // nothing still waiting in a connection is sent either.
+    shut() {
+      state.shut = true;
       for (const socket of sockets) socket.resetAndDestroy();
-      return state.passed;
     },
-    close: () => new Promise((done) => { server.close(done); server.closeAllConnections(); for (const socket of sockets) socket.destroy(); }),
+    async kill() {
+      uplink.kill('SIGKILL');
+      await ended;
+    },
+    async close() {
+      uplink.kill('SIGKILL');
+      await ended;
+      await new Promise((done) => { server.close(done); for (const socket of sockets) socket.destroy(); });
+    },
   };
 }
 
 // WebRTC would send its own packets past a proxy. The switches stop them, and
 // pages are not offered it either.
 const NO_PEERS = 'for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "WebTransport"]) delete globalThis[name];';
+// Asking for a new service worker is the browser's own request, not the page's.
+const NO_NEW_WORKERS = 'for (const [kind, name] of [["ServiceWorkerContainer", "register"], ["ServiceWorkerRegistration", "update"]]) if (globalThis[kind]) globalThis[kind].prototype[name] = () => Promise.reject(new TypeError("offline"));';
 const SWITCHES = [
   '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-sync', '--disable-background-networking',
   '--disable-component-update', '--disable-domain-reliability', '--disable-breakpad', '--disable-crash-reporter', '--no-pings', '--disable-quic', '--disable-spell-checking',
@@ -117,11 +103,15 @@ const SWITCHES = [
   '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--window-size=1366,2400', '--remote-debugging-pipe',
 ];
 
+// Never the kind that waits: the browser's requests are failed in this process, so
+// it has to go on answering meanwhile.
+const ask = async (program, args) => (await promisify(execFile)(program, args, { encoding: 'utf8', windowsHide: true, maxBuffer: 1 << 26 })).stdout;
+
 // Every process under this one, as a map from ID to name. Windows uses the numbers
 // again, so a child is one that started after its parent.
-function family(pid) {
+async function family(pid) {
   if (process.platform !== 'win32') return new Map([[pid, '']]);
-  const out = execFileSync('powershell', ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CreationDate.Ticks) $($_.Name)" }'], { encoding: 'utf8', windowsHide: true });
+  const out = await ask('powershell', ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CreationDate.Ticks) $($_.Name)" }']);
   const all = out.trim().split(/\r?\n/).map((line) => line.split(' ')).map(([id, parent, started, ...name]) => ({ id: Number(id), parent: Number(parent), started: BigInt(started || 0), name: name.join(' ') }));
   const found = all.filter((one) => one.id === pid);
   for (const one of found) found.push(...all.filter((next) => next.parent === one.id && next.started >= one.started && !found.includes(next)));
@@ -130,9 +120,9 @@ function family(pid) {
 
 // What Windows says these processes are connected to, other than this machine.
 // A UDP port has no far end to show, so one open to the outside counts as well.
-function connections(pids) {
+async function connections(pids) {
   if (process.platform !== 'win32') return ['The connections of a process can only be checked on Windows.'];
-  return execFileSync('netstat', ['-ano'], { encoding: 'utf8', windowsHide: true }).split(/\r?\n/).flatMap((line) => {
+  return (await ask('netstat', ['-ano'])).split(/\r?\n/).flatMap((line) => {
     const [kind, here, there, ...rest] = line.trim().split(/\s+/);
     const pid = Number(rest.at(-1));
     if (!pids.has(pid)) return [];
@@ -151,17 +141,19 @@ export const proofPassed = (program) => { proven = program; };
 // local: 'host:port' of this machine that a test may load from. open: public
 // addresses may be loaded, once the proof has passed here. layers: only a proof
 // leaves one out.
-export async function openBrowser({ program, profile, env, local = [], open = false, layers = ['proxy', 'devtools'], switches = [] }) {
+export async function openBrowser({ program, profile, env, local = [], open = false, layers = LAYERS, switches = [] }) {
   if (existsSync(profile)) throw new Error('A fresh browser needs a profile folder of its own.');
-  if (open && (proven !== program || layers.length < 2)) throw new Error('No public page is opened before the proof has passed in this process, with both layers.');
-  const proxy = await openProxy({ local: new Set(local), open });
-  const child = spawn(program, [...SWITCHES, ...switches, `--proxy-server=127.0.0.1:${proxy.port}`, `--user-data-dir=${profile}`, 'about:blank'], { env, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: true });
+  if (open && (proven !== program || layers.length < LAYERS.length)) throw new Error('No public page is opened before the proof has passed in this process, with every layer.');
+  const door = await openDoor({ local, open });
+  const child = spawn(program, [...SWITCHES, ...switches, `--proxy-server=127.0.0.1:${door.port}`, `--user-data-dir=${profile}`, 'about:blank'], { env, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: true });
   const [, , , toBrowser, fromBrowser] = child.stdio;
 
   const waiting = new Map();
   const sessions = new Map();
   const blocked = [];
   const problems = [];
+  const contexts = new Map();
+  const workers = new Map();
   let offline = false;
   let gone = null;
   const lost = () => {
@@ -188,13 +180,43 @@ export async function openBrowser({ program, profile, env, local = [], open = fa
     const done = await Promise.allSettled([
       Promise.all([network, send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 }, sessionId)]),
       send('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, sessionId),
+      send('Network.setBypassServiceWorker', { bypass: true }, sessionId),
+      send('Page.addScriptToEvaluateOnNewDocument', { source: NO_NEW_WORKERS, runImmediately: true }, sessionId),
     ]);
     const session = sessions.get(sessionId);
     if (!session || gone) return;
     // A page's own worker knows neither: its requests are failed with the page's,
-    // which the proof shows with this half of the cut alone.
-    session.offline = session.type === 'worker' || done.some((d) => d.status === 'fulfilled');
+    // which the proof shows with this part of the cut alone.
+    session.offline = session.type === 'worker' || done.slice(0, 2).some((d) => d.status === 'fulfilled');
     if (!session.offline) problems.push(`A ${session.type} could not be taken offline: ${done.map((d) => d.reason?.message).join('; ')}`);
+  };
+  // Being offline does not end a socket that is open already. Finds every one in a
+  // page or worker, in each of its frames, and closes it: it takes nothing more.
+  const hangUp = async (sessionId) => {
+    const { type } = sessions.get(sessionId) ?? {};
+    if (!['page', 'iframe', 'worker', 'shared_worker'].includes(type)) return;
+    const places = [];
+    contexts.set(sessionId, places);
+    await send('Runtime.enable', {}, sessionId);
+    contexts.delete(sessionId);
+    for (const contextId of places) {
+      const { result } = await send('Runtime.evaluate', { expression: 'typeof WebSocket === "function" ? WebSocket.prototype : null', contextId }, sessionId);
+      if (!result.objectId) continue;
+      const { objects } = await send('Runtime.queryObjects', { prototypeObjectId: result.objectId }, sessionId);
+      const left = await send('Runtime.callFunctionOn', { objectId: objects.objectId, returnByValue: true, functionDeclaration: 'function () { let open = 0; for (const one of this) { try { one.close(); if (one.readyState < 2) open += 1; } catch { /* the prototype itself */ } } return open; }' }, sessionId);
+      if (left.result.value !== 0) problems.push(`A ${type} kept a socket open.`);
+    }
+  };
+  // Ends every service worker there is, and forgets them.
+  const endServiceWorkers = async () => {
+    const [page] = [...sessions].find(([, s]) => s.type === 'page') ?? [];
+    const origins = new Set([...sessions.values()].filter((s) => s.type === 'service_worker' && /^https?:/.test(s.url)).map((s) => new URL(s.url).origin));
+    for (const origin of origins) await send('Storage.clearDataForOrigin', { origin, storageTypes: 'service_workers' }, page);
+    await send('ServiceWorker.enable', {}, page);
+    await send('ServiceWorker.stopAllWorkers', {}, page);
+    const running = () => [...workers.values()].some((status) => status !== 'stopped');
+    for (let i = 0; i < 100 && running(); i += 1) await new Promise((done) => setTimeout(done, 100));
+    if (running()) problems.push('A service worker did not stop.');
   };
   const arrived = async (sessionId, { type, targetId, url }, held) => {
     sessions.set(sessionId, { type, targetId, url });
@@ -215,6 +237,8 @@ export async function openBrowser({ program, profile, env, local = [], open = fa
       sessions.delete(sessionId);
       for (const [key, call] of waiting) if (call.sessionId === sessionId) { waiting.delete(key); call.failed(new Error('That page or worker is gone.')); }
     },
+    'Runtime.executionContextCreated': ({ context }, sessionId) => contexts.get(sessionId)?.push(context.id),
+    'ServiceWorker.workerVersionUpdated': ({ versions }) => { for (const { versionId, runningStatus } of versions) workers.set(versionId, runningStatus); },
     'Page.loadEventFired': (_, sessionId) => loads.get(sessionId)?.(),
     'Fetch.requestPaused': ({ requestId, request, resourceType }, sessionId) => {
       if (/^(https?|wss?|ftp):/i.test(request.url)) {
@@ -241,13 +265,13 @@ export async function openBrowser({ program, profile, env, local = [], open = fa
   let closing = null;
   const close = () => {
     closing ??= (async () => {
-      const pids = child.pid && child.exitCode === null ? [...family(child.pid).keys()] : [];
+      const pids = child.pid && child.exitCode === null ? [...(await family(child.pid)).keys()] : [];
       for (const pid of pids.toReversed()) {
         try { process.kill(pid, 'SIGKILL'); } catch { /* gone already */ }
       }
       await exited;
-      // The proxy goes last, so there was never a moment without it.
-      await proxy.close();
+      // The door goes last, so there was never a moment without it.
+      await door.close();
       await rm(profile, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 });
       if (existsSync(profile)) throw new Error('The browser profile could not be deleted.');
     })();
@@ -298,7 +322,10 @@ export async function openBrowser({ program, profile, env, local = [], open = fa
         const found = [...sessions].find(([, s]) => s.targetId === targetId);
         if (found) {
           await send('Runtime.runIfWaitingForDebugger', {}, found[0]);
-          return tab(found[0]);
+          const made = tab(found[0]);
+          // An address opened while the empty page still loads can be dropped.
+          await made.run('new Promise((done) => { if (document.readyState === "complete") done(); else addEventListener("load", () => done()); })');
+          return made;
         }
         await new Promise((done) => setTimeout(done, 25));
       }
@@ -309,27 +336,36 @@ export async function openBrowser({ program, profile, env, local = [], open = fa
     let passed = null;
     return {
       page, newTab, close, profile, blocked,
-      refused: proxy.state.refused,
+      refused: () => door.state.refused,
       isCut: () => passed !== null,
       targets: () => [...sessions.values()].map((s) => s.type),
       // Connections of the browser itself to another machine. There are none at any
-      // time: whatever it asks for goes through the proxy.
-      direct: () => connections(gone ? new Map() : family(child.pid)),
+      // time: whatever it asks for goes through the door.
+      direct: async () => connections(gone ? new Map() : await family(child.pid)),
       async cut() {
         if (passed !== null) throw new Error('This browser is cut off already.');
-        offline = true;
-        passed = layers.includes('proxy') ? proxy.cut() : proxy.state.passed;
-        if (layers.includes('devtools')) await Promise.all([...sessions.keys()].map(disconnect));
+        passed = door.state.passed;
+        if (layers.includes('devtools')) {
+          offline = true;
+          await Promise.all([...sessions.keys()].map(disconnect));
+          await endServiceWorkers();
+          await Promise.all([...sessions.keys()].map((one) => hangUp(one).catch((error) => { if (sessions.has(one)) problems.push(`A ${sessions.get(one).type} was not checked for sockets: ${error.message}`); })));
+        }
+        if (layers.includes('door')) door.shut();
+        passed = door.state.passed;
+        if (layers.includes('uplink')) await door.kill();
       },
       // Why the cut may not have held, or nothing. Ask before anything is typed
-      // and again at the end. The connection table is Windows' own, and covers
-      // this process, which holds the proxy, too.
-      leaks() {
+      // and again at the end. The connection list is Windows' own, and covers
+      // this process and the one behind the door too.
+      async leaks() {
         if (passed === null) return ['The browser was never cut off.'];
+        const outside = await connections(new Map([[process.pid, 'This tool'], [door.pid, 'The process behind the door'], ...(gone ? [] : await family(child.pid))]));
         const found = [...problems];
-        if (proxy.state.passed !== passed) found.push(`${proxy.state.passed - passed} connections were passed on after the cut.`);
+        if (layers.includes('door') && door.state.passed !== passed) found.push(`${door.state.passed - passed} connections were passed on after the cut.`);
+        if (layers.includes('uplink') && door.running()) found.push('The process behind the door is still there.');
         if (layers.includes('devtools')) for (const s of sessions.values()) if (!s.offline) found.push(`A ${s.type} is not offline yet.`);
-        return [...found, ...connections(new Map([[process.pid, 'This tool'], ...(gone ? [] : family(child.pid))]))];
+        return [...found, ...outside];
       },
       // A normal shutdown, with every unload handler. Only a proof wants it.
       quit: async () => { await send('Browser.close').catch(() => {}); await exited; },

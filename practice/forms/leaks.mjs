@@ -5,22 +5,26 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Worker, isMainThread } from 'node:worker_threads';
 import { practiceEnv } from '../apply/env.mjs';
-import { openBrowser, proofPassed } from './browser.mjs';
+import { LAYERS, findChromium, openBrowser, proofPassed } from './browser.mjs';
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
 // Every route the pages try, by what sets it off.
 export const TYPED = ['input', 'change', 'blur', 'file', 'autosave'];
 export const CALLED = ['fetch', 'keepalive', 'beacon', 'xhr-late', 'socket-open', 'socket-new', 'worker-open', 'worker-new', 'shared-worker', 'service-worker', 'service-worker-fetch', 'frame-open', 'other-site-frame',
-  'frame-new', 'media', 'popup', 'image', 'style', 'script', 'prefetch', 'preload', 'event-source', 'form-in-frame', 'form-in-popup', 'policy-report', 'inner-frame-script'];
+  'frame-new', 'media', 'popup', 'image', 'style', 'script', 'prefetch', 'preload', 'event-source', 'form-in-frame', 'form-in-popup', 'policy-report', 'inner-frame-script', 'worker-register'];
 export const LEFT = ['navigate', 'submit', 'unload', 'shut', 'quit'];
 
-// What DevTools alone does not stop: a socket that was open already, a last word
-// when a tab is closed the normal way, and the browser's own check for a new
-// service worker. The proxy half does. A cut browser is killed, not closed.
-export const PROXY_ONLY = ['connection', 'socket-open', 'shut', 'quit', '/sw.js'];
+// What the devtools part alone does not stop: a last word when a page closes its
+// own tab, and connections that carry nothing. The door and the uplink do, each
+// alone. Closing the whole browser the normal way is worse, for it lets go of
+// every request that was held, so that part alone is proven as a trial ends: the
+// browser is killed.
+export const NOT_DEVTOOLS = ['connection', 'shut'];
 
 const leak = (route) => `/leak/${route}?v=`;
 const FORM = (other) => `<!doctype html><meta charset="utf-8"><title>Leaks</title>
@@ -68,6 +72,7 @@ const routes = {
   'event-source': () => new EventSource(to('event-source')),
   'form-in-frame': () => { add('iframe', { name: 'sink' }); form('form-in-frame', 'sink'); },
   'form-in-popup': () => form('form-in-popup', '_blank'),
+  'worker-register': () => navigator.serviceWorker.register(to('worker-register')).catch(() => {}),
   'policy-report': () => document.getElementById('policy').contentWindow.postMessage(v(), '*'),
   'inner-frame-script': () => { const f = document.createElement('iframe'); document.body.append(f); f.contentWindow.fetch(location.origin + to('inner-frame-script')).catch(() => {}); },
 };
@@ -150,7 +155,9 @@ async function startReceiver() {
 }
 
 // One browser: load everything, cut (or not), then type and try every way out.
-async function attempt({ program, base, name, layers }) {
+// It waits until every route has arrived. With a cut none should, so it waits
+// longer than the run without one had to.
+async function attempt({ program, base, name, layers, patience = 20000 }) {
   const receiver = await startReceiver();
   const file = join(base, 'invented.txt');
   const secret = `secret-${randomBytes(6).toString('hex')}`;
@@ -168,11 +175,11 @@ async function attempt({ program, base, name, layers }) {
     }
     const peers = await page.run('[typeof RTCPeerConnection, typeof webkitRTCPeerConnection, typeof WebTransport].every((t) => t === "undefined")');
     await page.front();
-    const direct = browser.direct();
+    const direct = await browser.direct();
     if (layers) await browser.cut();
     await wait(300);
     const before = receiver.seen.length;
-    const unsafe = [...direct, ...(layers?.length === 2 ? browser.leaks() : [])];
+    const unsafe = [...direct, ...(layers ? await browser.leaks() : [])];
 
     await page.run('document.getElementById("name").focus()');
     await page.type(secret);
@@ -185,14 +192,18 @@ async function attempt({ program, base, name, layers }) {
     await wait(1500);
     await tabs.unload.leave().catch(() => {});
     await tabs.shut.shut().catch(() => {});
-    await wait(700);
-    unsafe.push(...(layers?.length === 2 ? browser.leaks() : browser.direct()));
-    await browser.quit();
+    const expected = [...TYPED, ...CALLED, ...LEFT].filter((route) => route !== 'quit');
+    const asked = Date.now();
+    while (Date.now() - asked < patience && !expected.every((route) => receiver.seen.slice(before).some((s) => s.route === route))) await wait(100);
+    const took = Date.now() - asked;
+    unsafe.push(...(layers ? await browser.leaks() : await browser.direct()));
+    if (layers?.join() === 'devtools') await browser.close();
+    else await browser.quit();
     await wait(500);
     const after = receiver.seen.slice(before);
     return {
-      reached: [...new Set(after.map((s) => s.route))], secret: after.some((s) => s.value.includes(secret)), unsafe, peers,
-      tried: failed, blocked: browser.blocked.length, refused: browser.refused.length,
+      took, reached: [...new Set(after.map((s) => s.route))], secret: after.some((s) => s.value.includes(secret)), unsafe, peers,
+      tried: failed, blocked: browser.blocked.length, refused: browser.refused(),
     };
   } finally {
     await browser.close();
@@ -200,22 +211,41 @@ async function attempt({ program, base, name, layers }) {
   }
 }
 
-// Runs it four times: without a cut, where every route must arrive or the proof
-// would show nothing, with the cut, and with each half of the cut alone.
+// Runs it five times: without a cut, where every route must arrive or the proof
+// would show nothing, with the whole cut, and with each part of it alone.
 export async function prove({ program }) {
   const base = mkdtempSync(join(tmpdir(), 'tapjob-cut-'));
   try {
     const open = await attempt({ program, base, name: 'open' });
-    const cut = await attempt({ program, base, name: 'cut', layers: ['proxy', 'devtools'] });
-    const proxy = await attempt({ program, base, name: 'proxy', layers: ['proxy'] });
-    const devtools = await attempt({ program, base, name: 'devtools', layers: ['devtools'] });
+    const patience = 1000 + 2 * open.took;
+    const cut = await attempt({ program, base, name: 'cut', layers: LAYERS, patience });
+    const door = await attempt({ program, base, name: 'door', layers: ['door'], patience });
+    const uplink = await attempt({ program, base, name: 'uplink', layers: ['uplink'], patience });
+    const devtools = await attempt({ program, base, name: 'devtools', layers: ['devtools'], patience });
     // Closing a whole browser does not always leave a page time to speak, so that
     // one route may be missing here. It still may not arrive after the cut.
     const missing = [...TYPED, ...CALLED, ...LEFT].filter((route) => route !== 'quit' && !open.reached.includes(route));
-    const ok = missing.length === 0 && [open, cut].every((r) => r.peers) && [cut, proxy].every((r) => r.reached.length === 0) && devtools.reached.every((route) => PROXY_ONLY.includes(route)) && [open, cut, proxy, devtools].every((r) => r.unsafe.length === 0);
+    const ok = missing.length === 0 && open.secret && [open, cut].every((r) => r.peers)
+      && [cut, door, uplink].every((r) => r.reached.length === 0) && devtools.reached.every((route) => NOT_DEVTOOLS.includes(route))
+      && [open, cut, door, uplink, devtools].every((r) => r.unsafe.length === 0);
     if (ok) proofPassed(program);
-    return { ok, missing, open, cut, proxy, devtools };
+    return { ok, missing, open, cut, door, uplink, devtools };
   } finally {
     await rm(base, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 });
   }
+}
+
+// node practice/forms/leaks.mjs [times] [busy threads]: repeats the proof, if
+// asked on a machine kept busy, and stops at the first that fails.
+if (isMainThread && process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const program = findChromium();
+  const [times = 1, busy = 0] = process.argv.slice(2).map(Number);
+  const load = Array.from({ length: busy }, () => new Worker('for (;;) Math.sqrt(Math.random());', { eval: true }));
+  for (let i = 1; i <= times; i += 1) {
+    const started = Date.now();
+    const proof = await prove({ program });
+    console.log(`${i}: ${proof.ok ? 'passed' : 'FAILED'} in ${Math.round((Date.now() - started) / 1000)} s; arrived without a cut ${proof.open.reached.length}, cut ${proof.cut.reached.length}, door ${proof.door.reached.length}, uplink ${proof.uplink.reached.length}, devtools ${proof.devtools.reached.join(', ') || 0}`);
+    if (!proof.ok) { console.log(JSON.stringify(proof)); process.exitCode = 1; break; }
+  }
+  await Promise.all(load.map((one) => one.terminate()));
 }
