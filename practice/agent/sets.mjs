@@ -13,5 +13,5 @@ export const CASES = KEYS.map((key) => {
 
 export const SETS = {
   nine: () => ({ name: 'nine', all: JOBS, cases: CASES, steps: ['setup', 'find', 'trim', 'away', 'here', 'receipts', 'status'], questions: ['phone'], earlier: null }),
-  release: () => ({ name: 'release', all: RELEASE, cases: RELEASE, steps: ['setup', 'find', 'away', 'here', 'receipts', 'status'], questions: ['phone', 'location', 'zones'], earlier: earlier() }),
+  release: () => ({ name: 'release', all: RELEASE, cases: RELEASE, steps: ['setup', 'find', 'away', 'here', 'receipts', 'status', 'needs'], questions: ['phone', 'location', 'zones'], earlier: earlier() }),
 };

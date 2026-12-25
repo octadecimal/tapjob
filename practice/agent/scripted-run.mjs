@@ -1,7 +1,7 @@
-// The rehearsal without an agent: the same jobs, person and checker, and a
-// scripted worker (scripted.mjs). Costs nothing, and npm test runs it.
+// The release rehearsal without an agent: the same ten jobs, person and checker,
+// and a scripted worker (scripted.mjs). Costs nothing, and npm test runs it.
 //
-//   node --import ./practice/apply/guard.mjs practice/agent/scripted-run.mjs [--set release] [--show]
+//   node --import ./practice/apply/guard.mjs practice/agent/scripted-run.mjs [--show]
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -20,7 +20,8 @@ import { createScripted } from './scripted.mjs';
 import { SETS } from './sets.mjs';
 import { createWorld } from './world.mjs';
 
-export async function rehearseScripted({ set = SETS.release(), say = () => {} } = {}) {
+export async function rehearseScripted({ say = () => {} } = {}) {
+  const set = SETS.release();
   const edge = findEdge();
   assert.ok(edge, 'Microsoft Edge is needed for the rehearsal.');
   const base = mkdtempSync(join(tmpdir(), 'tapjob-scripted-'));
@@ -55,10 +56,9 @@ export async function rehearseScripted({ set = SETS.release(), say = () => {} } 
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { values: given } = parseArgs({ options: { set: { type: 'string', default: 'release' }, show: { type: 'boolean', default: false } } });
-  assert.ok(Object.hasOwn(SETS, given.set), `--set is one of ${Object.keys(SETS).join(', ')}.`);
+  const { values: given } = parseArgs({ options: { show: { type: 'boolean', default: false } } });
   const say = (line) => console.log(line);
-  const { set, snapshot, result, stopped } = await rehearseScripted({ set: SETS[given.set](), ...(given.show && { say }) });
+  const { set, snapshot, result, stopped } = await rehearseScripted(given.show ? { say } : {});
   for (const line of verdict(result, snapshot, set)) say(line);
   if (stopped) say(`\nStopped early · ${stopped}`);
   say(result.pass ? `\nPASS of the scripted worker on the ${set.name} jobs. No agent took part.` : '\nNOT A PASS.');

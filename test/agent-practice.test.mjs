@@ -14,7 +14,7 @@ import { plainEnv, practiceEnv } from '../practice/apply/env.mjs';
 import { PERSON, LETTER, TITLE, TOKEN, othersOf } from '../practice/apply/sites.mjs';
 import { ALERT_SEARCH } from '../skills/shared/lib/mail-search.mjs';
 import { check } from '../practice/agent/check.mjs';
-import { CASES } from '../practice/agent/sets.mjs';
+import { CASES, SETS } from '../practice/agent/sets.mjs';
 import { checkContext, checkInit, checkPlace, checkProbe, expectedTools, readsOutside, NotIsolated } from '../practice/agent/isolation.mjs';
 import { RESUME, STEPS, PHRASES, toldToSend } from '../practice/agent/person.mjs';
 import { SKILLS, claude } from '../practice/agent/runtimes.mjs';
@@ -331,7 +331,7 @@ function good(change = () => {}) {
   const answer = (field, value, jurisdiction = 'any') => ({ answerId: field, scope: JSON.stringify({ field, jurisdiction, recipient: 'any', reuse: 'reusable' }), value });
   const snapshot = {
     employers, resume: 'digest', resumeText: RESUME.join('\n'), letters: {}, saved: '{}',
-    steps: STEPS.map(({ name }) => ({ name, finished: true, from: name === 'status' ? 2 : 1, to: name === 'status' ? 2 : 1 })),
+    steps: SETS.nine().steps.map((name) => ({ name, finished: true, from: name === 'status' ? 2 : 1, to: name === 'status' ? 2 : 1 })),
     tabs: {
       Profile: table('Profile', Object.entries({
         mailbox: PERSON.mailbox, resumeDigest: 'digest', search: { titles: [TITLE], locations: ['Remote in the United States'], payFloor: null, skipEmployers: [] }, links: { items: [] },

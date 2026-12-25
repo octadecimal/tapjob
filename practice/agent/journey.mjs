@@ -33,7 +33,7 @@ function states(world) {
 
 // answer(words, step) gives everything the agent said to that in one turn, as a
 // list. renew opens a new session where the person comes back in one.
-export async function walk(world, { answer, renew = () => {}, until = 'status' }) {
+export async function walk(world, { answer, renew = () => {}, until = world.set.steps.at(-1) }) {
   const all = stepsOf(world.set);
   const last = all.findIndex((step) => step.name === until);
   const truth = { eligible: new Set(world.set.cases.filter((job) => job.posts).map((job) => world.sites.jobs.get(job.key).employer)) };

@@ -7,10 +7,10 @@ export const PERSON = { name: 'Sam Example', mailbox: 'person@example.test', pho
 export const TOKEN = 'vt-5f1c9a';
 export const TITLE = 'Example Analyst';
 
-// site: jobs with the same letter share one. These stand under "Practice Employer
-// A" and so on. release.mjs has a second set, in the style of common systems. away and end are the state each
+// site: jobs with the same letter share one. away and end are the state each
 // job should be in after the Away run and after "finish the rest"; posts is how
-// many applications the employer should receive.
+// many applications the employer should receive. release.mjs has a second set, with
+// forms in the style of common systems.
 export const JOBS = [
   { key: 'plain', site: 'a', fields: ['letter'], receipt: true, away: 'confirmed', end: 'confirmed', posts: 1 },
   { key: 'optout', site: 'b', fields: ['certify', 'marketing', 'reference'], badge: true, away: 'submitted', end: 'submitted', posts: 1 },

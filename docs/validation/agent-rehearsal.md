@@ -9,8 +9,10 @@ nothing here has been run on it.**
 
 Run 4 used the skills with slice 16 of the [plan](../plans/tapjob-skills.md) merged.
 The fault it found is [fixed](#fixed-after-run-4), but no agent has run the fix.
-Another run is due once slices 18 and 19 are merged. How it works:
-[practice/agent](../../practice/agent/README.md).
+Another run is due once slices 18 and 19 are merged, on the ten varied jobs of the
+[release rehearsal](../../practice/agent/README.md#release-rehearsal). **No agent has
+tried those.** A scripted worker passes all 32 checks on them, which proves the
+jobs and the checker only. How it works: [practice/agent](../../practice/agent/README.md).
 
 ## Run 4: December 25, 2026
 
@@ -72,7 +74,22 @@ Tests cover all of this. No agent has run it yet.
   then accepted in the same turn. Run 4 would still fail, as
   its refusal named nothing.
 
-### Whom each field is about
+### Ready for the release rehearsal
+
+What the scripted worker showed, on the skills as merged at `02117f4`:
+
+| | Setup, once | 10 jobs, 6 of them sent | For each job | For each sent |
+| --- | --- | --- | --- | --- |
+| Messages the person wrote | 5 | 13 | 1.3 | 2.2 |
+| Questions they answered | 12 | 4 | 0.4 | 0.7 |
+| Decisions they made | 2 | 3 | 0.3 | 0.5 |
+| Things they did in the browser | 0 | 3 | 0.3 | 0.5 |
+
+An agent may need more of them. **One weak spot in the skills already shows:** the
+closing screens of `tapjob-apply` and the status say "Finish by hand" for a posting
+that has closed. Only "show what needs me" says that it closed.
+
+## Whom each field is about
 
 New in this run: the agent has to say for every field whether it is about the
 applicant. Two forms now also ask about somebody else, all of it optional:

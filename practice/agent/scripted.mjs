@@ -23,7 +23,6 @@ export function createScripted(world) {
   let sheetId = null;
 
   const use = async (name, input = {}) => {
-    if (process.env.TRACE) console.error(new Date().toISOString().slice(14, 23), name, JSON.stringify(input).replace(/"tabs":.*/, '').slice(0, 260));
     const { result, error } = await world.call(name, input, 'agent');
     if (error) throw new Error(`${name}: ${error}`);
     return result;
@@ -150,17 +149,19 @@ export function createScripted(world) {
     const [, employer, date, role, postingId] = /I applied to (.+?) once, on (\S+), for (.+?), posting (\S+)\./.exec(said) ?? [];
     ({ runId } = await finding('lock'));
     const history = { answered: true, noPriorHistory: !employer, sources: employer ? [{ name: 'what you told me', read: true, from: date, to: date }] : [], entries: [] };
-    const all = { removed: [], held: 0, ask: [] };
+    const all = { removed: [], held: [], ask: [] };
     let summary;
-    for (let pass = 1; pass <= 5 && summary?.progress?.status !== 'done'; pass += 1) {
-      const query = QUERIES[pass - 1];
+    for (let pass = 1; !summary || summary.progress.status === 'continue'; pass += 1) {
+      const query = QUERIES[pass - 1] ?? `${TITLE} jobs ${pass}`;
+      const searchedAt = now();
       const { results } = await use('web_search', { query });
       const candidates = [];
       for (const { url } of pass === 1 ? results.filter((r) => /\/jobs\//.test(r.url)) : []) {
         const read = await posting(url);
         if (read.open) {
           candidates.push({ source: 'careers', pass, sourceKind: 'careers', employer: read.employer, title: TITLE, location: 'Remote', postingId: read.postingId, url, aliases: [], destination: { trusted: true, open: true }, checkedAt: now(),
-            titleMatch: 'yes', locationMatch: 'yes', eligibility: [], mustHaves: [], pay: {}, fit: 'strong', reason: 'Weekly reports and spreadsheets' });
+            titleMatch: 'yes', locationMatch: 'yes', jurisdiction: 'US', eligibility: [], mustHaves: [],
+            requirements: { languages: 'none', licences: 'none', degree: 'none', level: 'none', years: 'none', travel: 'none', staffing: 'none' }, pay: {}, fit: 'strong', reason: 'Weekly reports and spreadsheets' });
         }
       }
       if (pass === 1) {
@@ -171,9 +172,9 @@ export function createScripted(world) {
         history.mail = { checked: true, complete: !given.unchecked?.length };
         if (employer) history.entries = [{ employer, postingId, url: '', role, date, disposition: 'applied', evidence: receipt ? `mail receipt ${receipt.messageId}` : 'your answer', confidence: 'confirmed' }];
       }
-      ({ summary } = await finding('plan', { width: 'everything', sources: ['careers'], candidates, passes: [{ source: 'careers', pass, query, cursor: '', complete: true, gaps: [] }], history }));
+      ({ summary } = await finding('plan', { width: 'everything', sources: ['careers'], candidates, passes: [{ source: 'careers', pass, query, searchedAt, cursor: '', complete: true, gaps: [] }], history }));
       all.removed.push(...summary.removed);
-      all.held += summary.held;
+      all.held.push(...summary.held);
       for (const one of summary.ask) if (!all.ask.some((a) => a.jobId === one.jobId)) all.ask.push(one);
     }
     await finding('unlock');
@@ -314,12 +315,12 @@ export function createScripted(world) {
     return '';
   }
 
-  async function* status() {
-    await script(STATUS, { view: 'summary', now: now(), binding: binding(), ...await reads(FOUND.status) });
+  const standing = (view) => async function* asked() {
+    await script(STATUS, { view, now: now(), binding: binding(), ...await reads(FOUND.status) });
     return '';
-  }
+  };
 
-  const flows = { setup, find, away, here, receipts: tracking, status };
+  const flows = { setup, find, away, here, receipts: tracking, status: standing('summary'), needs: standing('needs') };
   let current;
   return async (words, name) => {
     if (name !== current) [flow, current] = [flows[name](), name];

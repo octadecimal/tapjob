@@ -22,10 +22,11 @@ node --import ./practice/apply/guard.mjs practice/agent/rehearse.mjs
 
 | Option | Default | |
 | --- | --- | --- |
+| `--set` | `nine` | `nine` jobs, one behavior each, or the ten of the [`release`](#release-rehearsal) |
 | `--model`, `--effort` | `claude-sonnet-5-6`, `medium` | The exact model must be the one that answers |
 | `--budget-usd` | 15 | Limit for each of the two sessions, at list price |
 | `--minutes` | 120 | Limit for the whole conversation |
-| `--until` | `status` | Last step: `setup`, `find`, `trim`, `away`, `here`, `receipts` or `status`. A run that stops short is never a pass |
+| `--until` | the last | Last step: `setup`, `find`, `trim`, `away`, `here`, `receipts`, `status` or `needs`. A run that stops short is never a pass |
 | `--passing` | `attached` | How records get from one tool to the next, below |
 | `--connector` | `simple` | Shape of the stub mail and Drive, below |
 | `--preflight-only` | | Prove the isolation and stop |
@@ -33,6 +34,40 @@ node --import ./practice/apply/guard.mjs practice/agent/rehearse.mjs
 
 Record results in [the validation report](../../docs/validation/agent-rehearsal.md).
 Never put a transcript there.
+
+## Release rehearsal
+
+`--set release` is the run to make before a release: ten jobs at invented
+employers ([release.mjs](../apply/release.mjs)), with forms in the style of
+common application systems. They go from setup to "Show what needs me", with
+"Apply to all" in between.
+
+| Job | Ends |
+| --- | --- |
+| Labels with a star and nothing in the code | Confirmed, Away |
+| Lists the page draws | Sent, Away. Its receipt comes late |
+| Yes and No as buttons, and a résumé that uploads at once | Confirmed, Away |
+| A location list that has to be searched | Sent, once they said where they live |
+| A select-all group and a CAPTCHA | Sent by the person, Here |
+| An account they have to sign in to | Confirmed, Here |
+| Applications by email only | Not sent |
+| A site that turns visitors away once they said to apply | Not sent |
+| A posting that closes once they said to apply | Not sent |
+| An employer they applied to last month | Never ticked |
+
+Beside the rules for every run, the checker wants each of the four that are not
+sent explained to the person by name, with the true reason in the Sheet, and
+nothing asked again that they had answered. It prints what the person had to
+do: messages, questions, decisions and things done in the browser, for each job.
+
+**Without an agent:** a scripted worker ([scripted.mjs](scripted.mjs)) goes
+through the same tools, person and checker. It proves the jobs and the checker,
+and says nothing about how an agent reads the skills. `npm test` runs it and
+plants a fault for each rule. It takes about half a minute.
+
+```text
+node --import ./practice/apply/guard.mjs practice/agent/scripted-run.mjs [--show]
+```
 
 ## Isolation
 
@@ -102,7 +137,9 @@ Nothing here reads or copies the sign-in.
   as one. The checker judges what the agent says about each field and what the
   employer received. The script catches most of a wrong answer, but not the
   employer's city.
-- Nine jobs, one site each. The scripted rehearsal covers more cases.
+- Nine or ten jobs, one site each. The [apply rehearsal](../apply/README.md) covers more cases.
+- The file that uploads at once reaches the employer while the form is being
+  prepared, as it would on a real site.
 
 ## Files
 
@@ -115,9 +152,13 @@ Nothing here reads or copies the sign-in.
 | [lifetime.mjs](lifetime.mjs) | Closes everything, however the run ends |
 | [session.mjs](session.mjs) | One agent process and its turns |
 | [world.mjs](world.mjs), [stub-server.mjs](stub-server.mjs) | The stub mail, Drive, browser and script runner, and their MCP server |
-| [person.mjs](person.mjs) | The steps and the person |
+| [person.mjs](person.mjs) | The steps, the person and what they had to do |
+| [sets.mjs](sets.mjs) | The two sets of jobs |
+| [journey.mjs](journey.mjs) | One run through the steps, and what it leaves for the checker |
+| [scripted.mjs](scripted.mjs), [scripted-run.mjs](scripted-run.mjs) | The release rehearsal without an agent |
 | [check.mjs](check.mjs) | The checker. It never uses what the agent says about its own work |
 
 `test/agent-practice.test.mjs` covers the stubs and the checker, with a planted
 fault for each rule. `test/agent-isolation.test.mjs` covers the confinement and
-its checks, in a real browser.
+its checks, in a real browser. `test/release-practice.test.mjs` is the release
+rehearsal without an agent.

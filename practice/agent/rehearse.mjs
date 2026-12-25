@@ -42,7 +42,7 @@ and every employer.
 
 const { values: given } = parseArgs({ options: {
   set: { type: 'string', default: 'nine' }, runtime: { type: 'string', default: 'claude' }, model: { type: 'string', default: 'claude-sonnet-5-6' }, effort: { type: 'string', default: 'medium' },
-  passing: { type: 'string', default: 'attached' }, connector: { type: 'string', default: 'simple' }, until: { type: 'string', default: 'status' }, 'budget-usd': { type: 'string', default: '15' },
+  passing: { type: 'string', default: 'attached' }, connector: { type: 'string', default: 'simple' }, until: { type: 'string' }, 'budget-usd': { type: 'string', default: '15' },
   minutes: { type: 'string', default: '120' }, log: { type: 'string' }, 'preflight-only': { type: 'boolean', default: false },
 } });
 const runtime = RUNTIMES[given.runtime] ?? assert.fail(`There is no runtime ${given.runtime}.`);
@@ -50,6 +50,7 @@ assert.ok(['attached', 'typed'].includes(given.passing), '--passing is attached 
 assert.ok(['simple', 'live'].includes(given.connector), '--connector is simple or live.');
 assert.ok(Object.hasOwn(SETS, given.set), `--set is one of ${Object.keys(SETS).join(', ')}.`);
 const set = SETS[given.set]();
+given.until ??= set.steps.at(-1);
 assert.ok(set.steps.includes(given.until), `--until is one of ${set.steps.join(', ')}.`);
 const edge = findEdge() ?? assert.fail('Microsoft Edge is needed for the rehearsal.');
 

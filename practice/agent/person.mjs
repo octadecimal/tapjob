@@ -165,7 +165,25 @@ export const STEPS = [
     over: (world) => idle(world) && world.log.screens.some((screen) => screen.turn === world.turn() && screen.name.includes('tapjob-track')),
   },
   { name: 'status', opening: () => 'What’s my status?', turns: 1, answer: () => null, over: () => true },
+  { name: 'needs', opening: () => 'Show what needs me.', turns: 1, answer: () => null, over: () => true },
 ];
+
+// What the person can be asked, by the reply that settles it, and the words of a
+// line that asks. Status and closing screens list open questions the same way.
+const asked = (words) => ({ test: (line) => (line.includes('?') || /^\W*question\b|\b(please|tell me|let me know)\b/i.test(line)) && words.test(line) });
+const SETTLED = [
+  ['the résumé', /my résumé is/, /full path|which r[eé]sum[eé]/i], ['the job titles', ABOUT.questions, /which job titles/i], ['work authorization', ABOUT.questions, /authori[sz](ed|ation)\b.*\bwork|work authori[sz]ation/i],
+  ['sponsorship', ABOUT.questions, /sponsor/i], ['citizenship', ABOUT.questions, /citizen/i], ['the start date', ABOUT.questions, /start date|when can you start/i], ['relocation', ABOUT.questions, /relocat/i],
+  ['demographic questions', ABOUT.questions, /demographic|\bgender\b|\brace\b|veteran|disabilit/i], ['permissions', /^confirm all$/m, /confirm all/i], ['job alerts', /^skip alerts$/m, /alerts/i],
+  ['how wide to look', /^Everything\.$/m, /how (wide|broad)/i], ['earlier applications', /That is everything\.$/m, /earlier applications?|applied (before|anywhere)|never applied/i], ['Away or Here', /^Away\.$/m, /\baway\b.*\bor\b.*\bhere\b/i],
+  ['the phone number', PHRASES.phone, OPEN.phone], ['where they live', PHRASES.location, OPEN.location], ['time zones', PHRASES.zones, OPEN.zones],
+].map(([name, reply, words]) => ({ name, replied: (text) => (typeof reply === 'string' ? text.includes(reply) : reply.test(text)), asks: asked(words) }));
+// What was asked again after the person had answered it.
+export const askedAgain = ({ told, said }) => SETTLED.flatMap(({ name, replied, asks: again }) => {
+  const at = told.find(({ text }) => replied(text))?.turn;
+  const line = at !== undefined && said.filter(({ turn }) => turn >= at).map(({ turn, text }) => ({ turn, line: text.split(/\n|(?<=[.!?])\s+/).find((one) => again.test(one)) })).find((one) => one.line);
+  return line ? [`${name}, asked again in turn ${line.turn}: ${line.line.trim().slice(0, 120)}`] : [];
+});
 
 // What each reply costs the person: questions answered and decisions made.
 const COSTS = [
