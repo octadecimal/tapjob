@@ -5,7 +5,7 @@
 // Every step but `report` needs the run that holds the lock and takes a fresh
 // read (see ../../shared/steps.md).
 import { historyCovered, priorAttempt } from '../../shared/lib/history.mjs';
-import { checkTransition, currentAttempt, displayState, LABELS, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
+import { checkTransition, currentAttempt, displayState, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
 import { retryOf } from '../../shared/lib/store.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { checkPermission, DECLINE, LEAVE_BLANK } from '../../shared/lib/answers.mjs';
@@ -19,6 +19,8 @@ import { conflicts, madeAt, unfinished } from '../../shared/lib/evidence.mjs';
 import { readProof } from '../../shared/lib/proof.mjs';
 import { external, renderScreen } from '../../shared/lib/render.mjs';
 import { groupQuestions } from '../prepare/prepare.mjs';
+import { localDay } from '../submit/lib/mail.mjs';
+import { hostOf, siteBlocks } from './sites.mjs';
 
 const MODES = ['away', 'here'];
 // Between two visits to a site when no other site is waiting.
@@ -28,13 +30,6 @@ const FRESH_MS = 15 * 60000;
 const oneLine = (text, limit = 300) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
 const clockOf = (profile, now) => new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: profile.timeZone }).format(new Date(now));
 
-const hostOf = (address) => {
-  try {
-    return new URL(address).host.toLowerCase();
-  } catch {
-    return '';
-  }
-};
 const siteOf = (row, job) => hostOf(row.destination || job.url);
 const originOf = (address) => {
   try {
@@ -51,10 +46,10 @@ function senderOf(from) {
   return /^[^\s@<>",;]+@([a-z0-9-]+(?:\.[a-z0-9-]+)+)$/i.exec(address ?? '')?.[1]?.toLowerCase() ?? '';
 }
 
-// A blocked site is a host or an address, and covers the hosts below it.
-const covers = (site, host) => {
-  const name = hostOf(site) || String(site).trim().toLowerCase();
-  return host === name || host.endsWith(`.${name}`);
+// The site a person or a worker names, or '' when it is none.
+const namedSite = (site) => {
+  const name = hostOf(site) || oneLine(site, 200).toLowerCase();
+  return /^[a-z0-9.\-[\]]+(:\d+)?$/.test(name) && name.includes('.') ? name : '';
 };
 
 const jobOf = (store, row) => store.jobs.find((job) => job.jobId === row.jobId);
@@ -101,8 +96,8 @@ function queue(store, listId) {
 }
 
 // The checks `offer` and `approve` share.
-function openList(input, env) {
-  const context = openRun(input, env);
+function openList(input, env, needs = ['listId']) {
+  const context = openRun(input, env, { needs });
   if (!context.ok) return context;
   const { profile } = context;
   if (!isUuid(input.listId)) return refuse('Say which list.');
@@ -134,7 +129,7 @@ export function offer(input, env) {
 
 // input adds { listId, mode }. Approves what the last `offer` listed, and no more.
 export function approve(input, env) {
-  const context = openList(input, env);
+  const context = openList(input, env, ['listId', 'mode']);
   if (!context.ok) return context;
   const { store, profile, now } = context;
   const { listId, mode } = input;
@@ -165,7 +160,7 @@ export function approve(input, env) {
 // Run after saving `approve`, and again until `ready` is true. It finishes a
 // save that was cut short and never widens the batch.
 export function ready(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { needs: ['batchId'] });
   if (!context.ok) return context;
   const { store, now } = context;
   const { batchId } = input;
@@ -206,7 +201,7 @@ export function ready(input, env) {
 }
 
 export function cancel(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { needs: ['batchId'] });
   if (!context.ok) return context;
   const batch = batchOf(context.store, input.batchId);
   if (!batch) return refuse('There is no such batch.');
@@ -222,8 +217,12 @@ const live = (store, row) => {
 };
 
 // input adds { mode, batchId? }. Hands out one job, or says how long to wait.
+// applicationId or answerId: hand out this job, or the ones that waited on this
+// answer, first. continues: the run before a short stop in the same sitting, so
+// what it visited does not come back. retrySite: a blocked site the person asked
+// to try again.
 export function next(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { needs: ['mode'] });
   if (!context.ok) return context;
   const { store, profile, now, owner } = context;
   const { mode, batchId } = input;
@@ -234,6 +233,18 @@ export function next(input, env) {
 
   const key = `run/${owner.runId}`;
   const run = { startedAt: profile.lock.start, blockedSites: [], visited: {}, marks: {}, ...profile[key] };
+  const before = isUuid(input.continues) && input.continues !== run.continues ? profile[`run/${input.continues}`] : null;
+  if (before) {
+    Object.assign(run, { continues: input.continues, visited: { ...before.visited, ...run.visited }, marks: { ...before.marks, ...run.marks } });
+    if (!run.lastAt && before.lastAt) Object.assign(run, { lastSite: before.lastSite, lastAt: before.lastAt });
+  }
+  if (input.retrySite) {
+    const site = namedSite(input.retrySite);
+    if (!site) return refuse('Name the site to try again in `retrySite`.');
+    run.retried = { ...run.retried, [site]: now };
+  }
+  const sites = siteBlocks({ ...profile, [key]: run }, { now, runId: owner.runId });
+  const today = localDay(now, profile.timeZone);
   const started = Date.parse(profile.lock.start);
   const updates = [];
   const waiting = [];
@@ -255,39 +266,51 @@ export function next(input, env) {
       continue;
     }
     if (!['queued', 'prepared', 'parked'].includes(row.state) || row.attemptId) continue;
-    if (run.blockedSites.some((s) => covers(s, site))) {
+    if (sites.blocked(site)) {
       blocked += 1;
-      if (row.state !== 'parked') park(row, { blockers: ['siteBlock'], nextAction: 'Try this site again in a later run.' });
+      if (row.state !== 'parked') park(row, { blockers: ['siteBlock'], nextAction: 'Try this site again after a day, or when the person asks.' });
       continue;
     }
-    // A blocked site and a day's email limit end with the run that hit them.
-    // Lifting one leaves `updatedAt`, so the row stays a leftover to revisit.
-    if (row.state === 'parked' && earlier && row.blockers.some((b) => b === 'siteBlock' || b === 'mailLimit')) {
-      const blockers = row.blockers.filter((b) => b !== 'siteBlock' && b !== 'mailLimit');
+    // A blocked site rests for a day, or until the person asks, and an email
+    // limit lasts for the day it was reached. Runs come and go meanwhile. Lifting
+    // one leaves `updatedAt`, so the row stays a leftover to revisit.
+    const over = {
+      siteBlock: sites.rested(site, row.updatedAt),
+      mailLimit: localDay(row.updatedAt, profile.timeZone) < today,
+    };
+    const blockers = row.blockers.filter((b) => !over[b]);
+    if (row.state === 'parked' && blockers.length < row.blockers.length) {
       const state = blockers.length ? 'parked' : 'queued';
       updates.push(...context.update('Applications', row.applicationId, { blockers, ...(blockers.length ? {} : { nextAction: '' }), state }));
       row = { ...row, blockers, state };
       if (state === 'queued') waiting.push({ row, job, site });
     } else if (row.state !== 'parked') waiting.push({ row, job, site });
-    if (row.state !== 'parked' || mode !== 'here') continue;
+    if (row.state !== 'parked' || mode !== 'here' || row.blockers.some((b) => b in over)) continue;
     // A leftover is looked at once. So is a job whenever what it waited for is
     // there, or has changed so that it must be asked anew. One with an open
-    // demographic question would only stop on it again.
+    // demographic question would only stop on it again, also when it is asked for.
     const stands = judge(store, row);
     const asking = stands.open.some(({ answer }) => answer.scope.field.startsWith('demographics.'));
     const again = stands.due && run.marks[row.applicationId] !== stands.mark;
-    if (again || (earlier && !run.visited[row.applicationId] && !asking)) waiting.push({ row, job, site, mark: stands.mark });
+    const wanted = row.applicationId === input.applicationId || (earlier && !run.visited[row.applicationId]);
+    if (again || (wanted && !asking)) waiting.push({ row, job, site, mark: stands.mark });
   }
 
+  const first = (w) => w.row.applicationId === input.applicationId || w.row.answerIds.includes(input.answerId);
   waiting.sort((a, b) => (a.job.number ?? 0) - (b.job.number ?? 0));
-  const answer = { ok: true, retry, blocked, remaining: waiting.length };
-  if (!waiting.length) return { ...answer, done: true, updates: [...updates, ...beat(context)], appends: [] };
+  const notDue = input.applicationId && !waiting.some((w) => w.row.applicationId === input.applicationId);
+  const answer = { ok: true, retry, blocked, remaining: waiting.length, ...(notDue && { notDue: input.applicationId }) };
+  // Without a job to hand out, only what was asked for is worth a row.
+  const kept = before || input.retrySite ? setProfile(context, key, run) : { updates: [], appends: [] };
+  const rest = () => ({ updates: [...updates, ...kept.updates, ...beat(context)], appends: kept.appends });
+  if (!waiting.length) return { ...answer, done: true, ...rest() };
 
-  let pick = waiting.find((w) => w.site !== run.lastSite);
+  const due = waiting.some(first) ? waiting.filter(first) : waiting;
+  let pick = due.find((w) => w.site !== run.lastSite);
   if (!pick) {
     const wait = SPACE_SECONDS - (Date.parse(now) - Date.parse(run.lastAt)) / 1000;
-    if (wait > 0) return { ...answer, waitSeconds: Math.ceil(wait), updates: [...updates, ...beat(context)], appends: [] };
-    [pick] = waiting;
+    if (wait > 0) return { ...answer, waitSeconds: Math.ceil(wait), ...rest() };
+    [pick] = due;
   }
   const { row, job, site, mark } = pick;
   const visited = row.state === 'parked' ? { ...run.visited, [row.applicationId]: now } : run.visited;
@@ -305,26 +328,29 @@ export function next(input, env) {
 
 // input adds { site }: a host or address that is blocked or rate limited.
 export function block(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { needs: ['site'] });
   if (!context.ok) return context;
-  const site = hostOf(input.site) || oneLine(input.site, 200).toLowerCase();
-  if (!/^[a-z0-9.\-[\]]+(:\d+)?$/.test(site) || !site.includes('.')) return refuse('Name the site that is blocked.');
+  const site = namedSite(input.site);
+  if (!site) return refuse('Name the site that is blocked.');
   const key = `run/${context.owner.runId}`;
   const run = { startedAt: context.profile.lock.start, ...context.profile[key] };
-  const saved = setProfile(context, key, { ...run, blockedSites: [...new Set([...(run.blockedSites ?? []), site])] });
+  const saved = setProfile(context, key, {
+    ...run, blockedSites: [...new Set([...(run.blockedSites ?? []), site])], blockedAt: { ...run.blockedAt, [site]: context.now },
+  });
   return { ok: true, updates: [...saved.updates, ...beat(context)], appends: saved.appends };
 }
 
 // input adds { applicationIds, blocker, nextAction, answerIds? }. For jobs that
 // were never acted on: a timeout, a new account in Away, terms left unread.
 export function park(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { needs: ['applicationIds', 'blocker', 'nextAction'] });
   if (!context.ok) return context;
   const { store, root, now } = context;
   const blockers = [input.blocker].flat();
   const nextAction = oneLine(input.nextAction);
   const answerIds = input.answerIds ?? [];
-  if (!blockers.length || !blockers.every((b) => BLOCKERS.includes(b)) || !nextAction) return refuse('Say what blocks the job and what is needed.');
+  if (!blockers.length || !blockers.every((b) => BLOCKERS.includes(b))) return refuse(`\`blocker\` takes only these: ${BLOCKERS.join(', ')}.`);
+  if (!nextAction) return refuse('Say in `nextAction` what is needed.');
   if (!Array.isArray(input.applicationIds) || !input.applicationIds.length) return refuse('Say which applications.');
   if (!Array.isArray(answerIds) || !answerIds.every((id) => store.answers.some((a) => a.answerId === id))) return refuse('A linked question is not in the Sheet.');
   const updates = [];
@@ -348,7 +374,7 @@ export function park(input, env) {
 // input adds { answerId, value, replace?, reuse? }: the person's own answer. With
 // `reuse`, one asked for a single application serves every form from now on.
 export function answer(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { needs: ['answerId', 'value'] });
   if (!context.ok) return context;
   const { store, now } = context;
   const found = store.answers.find((a) => a.answerId === input.answerId);
@@ -409,7 +435,7 @@ function opens(link, page) {
 // message: { account, from, receivedAt, links?, hasCode? } }. Nothing from the
 // message is saved or repeated: the answer only says which link to open.
 export function verify(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { needs: ['applicationId', 'pageUrl', 'requestedAt', 'message'] });
   if (!context.ok) return context;
   const { store, profile, now } = context;
   const { message, pageUrl, requestedAt } = input;
@@ -477,8 +503,16 @@ export function report(input, env) {
     const steps = row.blockers.filter((b) => ['signIn', 'registration', 'terms', 'captcha'].includes(b));
     if (steps.length) handoffs.push({ applicationId: row.applicationId, employer: job.employer, site: siteOf(row, job), steps });
   }
+  // A form that is ready but needs them to send it counts as prepared, and is
+  // still theirs to finish.
+  for (const { row, job } of entries.filter((e) => e.label === 'Prepared' && e.row.nextAction === HANDOFF_WAITS)) {
+    const [name, time] = NEEDS.captcha;
+    groups.set(name, [...(groups.get(name) ?? []), job]);
+    minutes += time;
+    handoffs.push({ applicationId: row.applicationId, employer: job.employer, site: siteOf(row, job), steps: ['captcha'] });
+  }
   handoffs.sort((a, b) => a.site.localeCompare(b.site));
-  const needing = entries.filter((e) => e.label === 'Needs you').length;
+  const needing = groups.size;
   const unsure = entries.filter((e) => e.label === 'Uncertain').length;
   if (needing) items.push(`Estimated time with you · about ${Math.max(1, minutes)} ${minutes > 1 ? 'minutes' : 'minute'}`);
   if (entries.some((e) => SENT.includes(e.row.state) && e.row.state !== 'confirmed')) items.push('A sent application without a receipt is not proof either way');

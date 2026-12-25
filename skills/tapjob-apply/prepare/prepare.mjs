@@ -5,6 +5,7 @@ import { checkPermission, matchAnswer, LEAVE_BLANK, DECLINE } from '../../shared
 import { declines, questionFor, resolveDemographic, UNNAMED } from '../../shared/lib/demographics.mjs';
 import { digestOf, questionId, sha256 } from '../../shared/lib/digest.mjs';
 import { canonicalUrl, historyCovered } from '../../shared/lib/history.mjs';
+import { HANDOFF_WAITS } from '../../shared/lib/states.mjs';
 import { validateManifest, mayTakeResume, takesResume, withoutResume, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { judge, openQuestions, withWaiting } from '../../shared/lib/questions.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
@@ -549,7 +550,7 @@ function finish(state, { channel, destination, fields, attachments, resumeUpload
     attachments, resumeUpload, permissions: [...state.permissions].map(([kind, version]) => ({ kind, version })),
   };
   const changes = {
-    state: 'prepared', channel, destination, blockers: [], answerIds, nextAction: '',
+    state: 'prepared', channel, destination, blockers: [], answerIds, nextAction: channel === 'web' && input.form.captcha ? HANDOFF_WAITS : '',
     referencesUsed: [...new Set(state.references)], letterPath: letter ? (attachments.some((a) => a.kind === 'letter') ? letter.path : letter.textPath) : '',
     evidence, updatedAt: input.now,
   };

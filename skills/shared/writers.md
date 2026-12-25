@@ -23,19 +23,32 @@ Setup, before a binding exists, runs once under the owner's supervision.
 ## Stale locks
 
 After 15 minutes without a heartbeat a lock is stale. It still refuses every
-claim. Show the last activity. A person verifies that the old run has stopped,
+claim until its own run stops it. Otherwise show the last activity. A person verifies that the old run has stopped,
 and its attempts are reconciled, before the lock is cleared. If that cannot be
 verified, stay read-only. A lock that another machine or an earlier writer left is
 never cleared from here.
 
 Setup that stops early keeps its local lock while the Sheet may still show its
 run, so the two are cleared together. Find's `unlock` frees the local lock in every
-case. Repeat it with a good read to clear the one in the Sheet.
+case but one: after a quiet time it answers `again: true` first. Repeat it with a
+good read to clear the one in the Sheet.
 
 Treat a leftover lock on this machine the same way. Its folder's time is its
 run's last activity, which every step renews. When both locks are left, the later
 activity counts. Take a dead run's local lock with `takeOverLocalLock`, never by
 releasing and claiming it: of two runs that try, only one gets it.
+
+A quiet run claims its local lock anew in the same way (`renewLocalLock`) and saves
+a fresh heartbeat before it saves anything else, so of the run that comes back and
+the one that takes over only one goes on. What this cannot stop:
+
+- An answer that a run was given and saves much later. The Sheet has no "only if
+  unchanged" save, so it can still land on top of another run's lock or rows.
+  Therefore save at once or not at all. A run whose lock was overwritten this way
+  refuses its next step.
+- Two machines. A local lock says nothing to the other one. No run takes over a
+  lock from another machine, but after a writer was moved or recovered, a save the
+  old machine had already begun can still land.
 
 ## A lost run ID
 

@@ -19,7 +19,8 @@ If any step is refused or stops, do not act.
 Start the run with `scripts/submit.mjs`
 ([starting and ending a run](../../shared/steps.md#starting-and-ending-a-run)),
 then settle earlier attempts with the `tapjob-track` skill inside it, and again
-at the end. `begin` refuses every application while any attempt is unfinished,
+at the end. After a [short stop](../../shared/steps.md#starting-and-ending-a-run)
+this is needed only when `start` lists attempts under `unfinished`. `begin` refuses every application while any attempt is unfinished,
 or while one job has two attempts that may both have gone out and the person has
 not accepted them.
 
@@ -39,16 +40,23 @@ saving rules in [running a step](../../shared/steps.md). Every step up to `dispa
 
 | Step | Add | Then |
 | --- | --- | --- |
-| `begin` | | Save. If refused with `parked`, save its `updates` and go to the next job |
-| `record` | | Save |
-| `dispatch` | `action`, and `page` or `message` | Act once, immediately |
-| `finish` | `applicationId`, `outcome` | Save |
+| `begin` | `manifest`, `transport`; for email `posting` | Save. If refused with `parked`, save its `updates` and go to the next job |
+| `record` | `manifest`, `transport`; for email `posting` | Save |
+| `dispatch` | `manifest`, `transport`, `action`, and `page`; for email `posting` and `message` | Act once, immediately |
+| `finish` | `applicationId`, `outcome` | Save. With `late: true`, `close`, then `stop` this run and start another |
 | `close` | `applicationId` | Go to the next job |
+
+A step that lacks an input names it in `missing` and does nothing: add it and run
+that step again. Nothing is aborted for that.
+A step that answers `again: true` is run
+[once more](../../shared/steps.md#starting-and-ending-a-run) after its save. If
+`finish` answers `lost: true`, nothing was saved: tell the person what you saw, so
+that `tapjob-track` can settle it in the run that goes on.
 
 After a lost save, do not repeat `begin` or `record`. Read the Sheet again and
 take the next step: it refuses when the save is missing.
 
-If `record` or `dispatch` is refused, run `abort` with `applicationId` and the
+If `record` or `dispatch` is refused for anything else, run `abort` with `applicationId` and the
 `reason`, save, then `close`. When `abort` is refused, or `reconcile` is true,
 settle the attempt with `tapjob-track` before any other job.
 
@@ -60,11 +68,12 @@ reads `false`), `handoff` is the only action granted: nobody solves it before
 `dispatch`, and the person presses Submit once if solving did not send. A
 challenge that
 appears after Submit belongs to the same attempt: help the person finish it, and
-do not press Submit again.
+do not press Submit again. The claim stays open until they reply or the page shows the
+result ([waiting](../SKILL.md#waiting-for-the-person)).
 
 `page` is a new reading of the form, made just before acting in
 [the way preparation reads it](../prepare/prepare.md#read-the-form): `url` and
-everything else from `inspect.js`, joined over the sections, and
+everything else from `inspect.js`, `captcha` included, joined over the sections, and
 `allSectionsChecked: true` only when every section was read again. Anything in
 `unreadable` refuses the form. Give each field the same `meaning` and `secret` marks as
 before. Read every section, then return to the one with Submit. It must match
@@ -89,7 +98,8 @@ Only the résumé file named in the binding and this application's own
 
 ## What was observed
 
-Give `finish` one `outcome`. When in doubt use `unknown`.
+Give `finish` one `outcome`, with all it needs. When in doubt use `unknown`. The
+first one saved stays.
 
 | `kind` | Only when | Also give |
 | --- | --- | --- |

@@ -10,7 +10,8 @@
 //   abort     instead of dispatch, when a check failed in this same run
 //
 // Each step takes a fresh read of the Sheet (see context.mjs) and refuses with
-// { ok: false, reason }. A refusal or an error always means: do not act.
+// { ok: false, reason }. A refusal or an error always means: do not act. One for
+// a missing input names it in `missing`, and changes nothing.
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
@@ -20,14 +21,17 @@ import { samePosting } from '../../../shared/lib/history.mjs';
 import { retryOf } from '../../../shared/lib/store.mjs';
 import { digestOf, sha256 } from '../../../shared/lib/digest.mjs';
 import { isObject, isUuid } from '../../../shared/lib/values.mjs';
-import { openRun, beat, refuse } from '../../../shared/lib/context.mjs';
+import { openRun, beat, holdsHere, lacks, READS, refuse } from '../../../shared/lib/context.mjs';
 import { conflicts, disputed, madeAt, reopened, unexplained } from '../../../shared/lib/evidence.mjs';
 import { DAMAGED, claim, closeClaim, contained, currentManifest, decide, readProof, scanProof, writeConfirmation, writeOutcome, writePending } from '../../../shared/lib/proof.mjs';
 import { knownUploads, saveUploads, uploadSeen, withReading } from '../../../shared/lib/resume-upload.mjs';
 import { DAILY_MAIL_LIMIT, checkMailReady, checkMessage, checkSent, isAddress, localDay, mailUsed, nextDay } from './mail.mjs';
 import { checkPage, hostOf } from './page.mjs';
+import { siteBlocks } from '../../lib/sites.mjs';
 
 const RECONCILE = 'An earlier attempt is not finished. Check its result first.';
+// What every step up to `dispatch` adds.
+const PREPARED = ['manifest', 'manifest.applicationId', 'transport', 'transport.name', 'transport.singleAction', 'transport.automaticRetries'];
 const ACTIONS = { web: ['submit', 'enter', 'upload', 'handoff'], email: ['send'] };
 const oneLine = (text, limit = 200) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
 
@@ -51,14 +55,6 @@ function fileDigests({ root, binding }, manifest) {
   }
   return digests;
 }
-
-// A blocked site is a host or an address, and covers the hosts below it. One
-// that cannot be read covers everything.
-const covers = (site, host) => {
-  if (typeof site !== 'string') return true;
-  const name = hostOf(site) || site.trim().toLowerCase();
-  return host === name || host.endsWith(`.${name}`);
-};
 
 // The refusal that also parks the job, so the rest of the batch can go on.
 function park(context, row, blocker, reason, nextAction) {
@@ -87,6 +83,9 @@ function eligible(context, input, { claimed = false } = {}) {
   if (blocking.length) return refuse(blocking.map((e) => e.message).join(' '), { codes: blocking.map((e) => e.code), prepareAgain: true });
   if (!currentManifest(root, manifest)) return refuse('This is not the last preparation of this application on this computer. Prepare it again.', { prepareAgain: true });
   const job = store.jobs.find((j) => j.jobId === row.jobId);
+  // Named before anything below may park the job.
+  const gap = row.channel === 'email' ? lacks(input, ['posting', 'posting.url', 'posting.asksForEmail', 'posting.recipient']) : null;
+  if (gap) return gap;
 
   let elsewhere = false;
   for (let id = retryOf(row); id; id = retryOf(find(context, id))) {
@@ -116,17 +115,16 @@ function eligible(context, input, { claimed = false } = {}) {
     return refuse('This form, or that of an earlier attempt, had an upload that is or may be for the résumé. Prepare this application again.', { prepareAgain: true });
   }
 
-  if (!transport?.name || transport.singleAction !== true || transport.automaticRetries !== false) {
+  if (transport.singleAction !== true || transport.automaticRetries !== false) {
     const reason = 'There is no safe way to press Submit or Send exactly once here.';
     return claimed ? refuse(reason) : park(context, row, 'capability', reason, 'Finish this application by hand.');
   }
   if (row.channel === 'web') {
     const host = hostOf(row.destination);
     if (!host) return refuse('The destination is not a web address.');
-    const blocked = profile[`run/${context.owner.runId}`]?.blockedSites ?? [];
-    if (blocked.some((site) => covers(site, host))) {
-      const reason = 'This site is blocked for the rest of the run.';
-      return claimed ? refuse(reason) : park(context, row, 'siteBlock', reason, 'Try this site again in a later run.');
+    if (siteBlocks(profile, { now, runId: context.owner.runId }).blocked(host)) {
+      const reason = 'This site is blocked for now.';
+      return claimed ? refuse(reason) : park(context, row, 'siteBlock', reason, 'Try this site again after a day, or when the person asks.');
     }
     return { ok: true, row, job };
   }
@@ -135,7 +133,7 @@ function eligible(context, input, { claimed = false } = {}) {
   if (!ready.ok) return claimed ? ready : park(context, row, 'capability', ready.reason, 'Email applications are not available yet.');
   const { posting } = input;
   if (!isAddress(row.destination)) return refuse('The recipient is not one plain address.');
-  if (posting?.asksForEmail !== true || posting.url !== job.url || posting.recipient !== row.destination) return refuse('The posting does not ask for email to this recipient.');
+  if (posting.asksForEmail !== true || posting.url !== job.url || posting.recipient !== row.destination) return refuse('The posting does not ask for email to this recipient.');
   const day = localDay(now, profile.timeZone);
   if (mailUsed({ store, proofs, day, except: row.applicationId }) >= DAILY_MAIL_LIMIT) {
     const reason = `${DAILY_MAIL_LIMIT} application emails are already counted today.`;
@@ -145,8 +143,9 @@ function eligible(context, input, { claimed = false } = {}) {
 }
 
 export function begin(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { needs: PREPARED });
   if (!context.ok) return context;
+  if (!isUuid(input.manifest.applicationId)) return refuse('`manifest.applicationId` is not the ID of an application.');
   const checked = eligible(context, input);
   if (!checked.ok) return checked;
   const { applicationId } = checked.row;
@@ -157,16 +156,19 @@ export function begin(input, env) {
 }
 
 // This run's own claim, with nothing decided yet.
-function ownClaim(input, applicationId) {
+function ownClaim(input, applicationId, needs = ['applicationId']) {
+  const gap = lacks(input, ['root', 'runId', ...READS, ...needs]);
+  if (gap) return gap;
+  if (!isUuid(applicationId)) return refuse(`\`${needs.includes('manifest') ? 'manifest.' : ''}applicationId\` is not the ID of an application.`);
   const proof = readProof(input.root, applicationId);
   if (!proof.begun || proof.begun === DAMAGED || proof.pending === DAMAGED) return refuse('This application has no readable claim.');
   if (proof.begun.runId !== input.runId) return refuse('Another run claimed this application.');
-  if (proof.closed) return refuse('This attempt is already closed.');
+  if (proof.closed) return refuse('This attempt is already closed.', { closed: true });
   return { ok: true, proof };
 }
 
-function undecided(input) {
-  const mine = ownClaim(input, input.manifest?.applicationId);
+function undecided(input, needs = []) {
+  const mine = ownClaim(input, input.manifest?.applicationId, [...PREPARED, ...needs]);
   if (!mine.ok) return mine;
   if (mine.proof.decision) return refuse('This attempt was already decided. Never act on it again.');
   if (mine.proof.begun.manifest !== digestOf(input.manifest)) return refuse('This is not the manifest that was claimed.');
@@ -192,7 +194,7 @@ export function record(input, env) {
   if (!allowed.ok) return allowed;
   if (!writePending(context.root, row.applicationId, pending) || digestOf(readProof(context.root, row.applicationId).pending) !== digestOf(pending)) return refuse('The attempt could not be saved on this machine.');
   // The state goes last, so a save cut short never looks complete.
-  return { ok: true, updates: [...beat(context), ...context.update('Applications', row.applicationId, { ...identity, updatedAt: context.now, state: 'submitting' })] };
+  return { ok: true, updates: [...beat(context), ...context.update('Applications', row.applicationId, { ...identity, nextAction: '', updatedAt: context.now, state: 'submitting' })] };
 }
 
 // A save cut short may have left the entry behind already.
@@ -202,10 +204,12 @@ const matchesPending = (row, pending) => row.attemptId === pending.attemptId && 
   && row.destination === pending.destination && row.channel === pending.channel && row.attemptedAt === pending.at && row.mailDay === pending.mailDay;
 
 export function dispatch(input, env) {
-  const mine = undecided(input);
+  const mine = undecided(input, ['action']);
   if (!mine.ok) return mine;
   const { pending } = mine.proof;
   if (!pending) return refuse('The attempt was not saved on this machine.');
+  const gap = lacks(input, pending.channel === 'email' ? ['message'] : ['page', 'page.captcha']);
+  if (gap) return gap;
   const context = openRun(input, env, { after: pending.at });
   if (!context.ok) return context;
   const { manifest, action } = input;
@@ -228,6 +232,19 @@ export function dispatch(input, env) {
   return { ok: true, act: action, once: true, attemptId: pending.attemptId };
 }
 
+// What each outcome must say. One that says less is asked for again, because the
+// first one recorded stays.
+const OUTCOMES = { nativeSuccess: ['acknowledgement'], validationRejection: ['message', 'fields'], sentMessage: ['messageId', 'from', 'to', 'sentAt'], unknown: [] };
+function incomplete(input) {
+  const gap = lacks(input, ['outcome', 'outcome.kind']);
+  if (gap) return gap;
+  const { kind } = input.outcome;
+  if (!Object.hasOwn(OUTCOMES, kind)) return refuse(`\`outcome.kind\` takes only these: ${Object.keys(OUTCOMES).join(', ')}.`);
+  // An empty list says nothing either.
+  const outcome = Object.fromEntries(Object.entries(input.outcome).map(([key, value]) => [key, Array.isArray(value) && !value.some((v) => oneLine(v)) ? null : value]));
+  return lacks({ outcome }, OUTCOMES[kind].map((name) => `outcome.${name}`));
+}
+
 // What was observed, reduced to a state and its evidence. Anything short of
 // explicit evidence is uncertain.
 function judge(outcome, pending, now) {
@@ -242,13 +259,31 @@ function judge(outcome, pending, now) {
   return result('uncertain', 'interrupted', oneLine(outcome?.detail) || 'No explicit result was observed');
 }
 
+// Opens the Sheet for a step that writes proof here as well as cells there. After
+// a takeover the proof belongs to the run that took over, which has read it or
+// will: nothing may be added to it. `mine` is this run's claim, or why not.
+function openLate(input, env, mine, advice) {
+  if (!mine.ok && !mine.closed) return mine;
+  const context = openRun(input, env, { late: true });
+  const held = context.ok || context.held || (!context.lost && holdsHere(input, env));
+  if (!held) return refuse(`${context.reason} Another run took over or this one was ended, so nothing was saved. ${advice}`, { lost: true });
+  if (!mine.ok) return mine;
+  return context.ok || context.again ? context : { ...context, held, reconcile: true };
+}
+
 export function finish(input, env) {
   const { applicationId, outcome } = input;
   const mine = ownClaim(input, applicationId);
-  if (!mine.ok) return mine;
+  if (!mine.ok && !mine.closed) return mine;
   const { proof } = mine;
-  if (proof.decision?.kind !== 'dispatch' || !proof.pending) return refuse('No action was granted for this application.');
-  // The result is kept on this machine first, even when the Sheet is out of reach.
+  const gap = !proof || proof.outcome ? null : incomplete(input);
+  if (gap) return gap;
+  if (proof && (proof.decision?.kind !== 'dispatch' || !proof.pending)) return refuse('No action was granted for this application.');
+  // The person may answer about a form they were handed after any time.
+  const context = openLate(input, env, mine, 'Tell the person what you saw. `tapjob-track` settles it in the run that goes on, by a receipt or by asking them.');
+  if (!context.ok && !context.held) return context;
+  // Both locks are this run's. What was seen is kept on this machine first,
+  // whatever happens to the save in the Sheet.
   if (!proof.outcome) {
     writeOutcome(input.root, applicationId, judge(outcome, proof.pending, env.now));
     const shown = outcome?.acknowledgement ?? outcome?.message ?? (outcome?.messageId && `Sent message ${outcome.messageId}`);
@@ -256,22 +291,23 @@ export function finish(input, env) {
   }
   const saved = readProof(input.root, applicationId).outcome;
   if (saved === DAMAGED) return refuse('The result could not be saved on this machine.', { reconcile: true });
-  const context = openRun(input, env);
-  if (!context.ok) return { ...context, reconcile: true };
+  if (!context.ok) return context;
   const row = find(context, applicationId);
-  if (row?.state === saved.state && row.attemptId === saved.attemptId) return { ok: true, state: saved.state, updates: beat(context) };
+  const { late } = context;
+  if (row?.state === saved.state && row.attemptId === saved.attemptId) return { ok: true, state: saved.state, late, updates: beat(context) };
   if (row?.state !== 'submitting' || !matchesPending(row, proof.pending)) return refuse('The Sheet no longer shows this attempt.', { reconcile: true });
   const allowed = checkTransition(row, saved.state, { evidence: [saved.evidence] });
   if (!allowed.ok) return { ...allowed, reconcile: true };
   const nextAction = { rejected: 'Correct the fields the form refused.', uncertain: 'Waiting for a receipt.' }[saved.state] ?? '';
   const changes = { evidence: withEvidence(row, saved.evidence), nextAction, updatedAt: context.now, state: saved.state };
-  return { ok: true, state: saved.state, updates: [...context.update('Applications', applicationId, changes), ...beat(context)] };
+  return { ok: true, state: saved.state, late, updates: [...context.update('Applications', applicationId, changes), ...beat(context)] };
 }
 
 export function abort(input, env) {
   const { applicationId, root } = input;
   const mine = ownClaim(input, applicationId);
-  if (!mine.ok) return mine;
+  const context = openLate(input, env, mine, 'Do not act. The run that goes on settles this attempt with `tapjob-track`.');
+  if (!context.ok && !context.held) return context;
   const { begun, pending } = mine.proof;
   const reason = oneLine(input.reason) || 'A last check failed';
   // Deciding first makes a later dispatch impossible, whatever happens next.
@@ -282,8 +318,7 @@ export function abort(input, env) {
   const { outcome } = readProof(root, applicationId);
   if (outcome.state !== 'aborted') return refuse('The result could not be saved on this machine.', { reconcile: true });
   const { evidence } = outcome;
-  const context = openRun(input, env);
-  if (!context.ok) return { ...context, reconcile: true };
+  if (!context.ok) return context;
   const row = find(context, applicationId);
   if (row?.state === 'aborted' && row.attemptId === begun.attemptId) return { ok: true, updates: beat(context) };
 
@@ -312,12 +347,12 @@ export function close(input, env) {
   if (!mine.ok) return mine;
   const { outcome } = mine.proof;
   if (!outcome || outcome === DAMAGED) return refuse('This attempt has no result to close.');
-  const context = openRun(input, env, { after: outcome.at });
+  const context = openRun(input, env, { after: outcome.at, late: true });
   if (!context.ok) return context;
   const row = find(context, applicationId);
   if (row?.state !== outcome.state || row.attemptId !== outcome.attemptId || !row.evidence.some((e) => e.kind === outcome.evidence.kind && e.at === outcome.evidence.at)) {
     return refuse('The Sheet does not show the result yet.', { reconcile: true });
   }
   closeClaim(root, applicationId, { state: row.state, at: context.now });
-  return { ok: true, state: row.state };
+  return { ok: true, state: row.state, late: context.late };
 }

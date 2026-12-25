@@ -20,8 +20,8 @@ Follow [operations and data boundaries](../shared/operations.md),
 ## Running the script
 
 `scripts/find.mjs <step>` needs Node.js. Pass one JSON object on standard
-input and nothing through a file: never save records, leads or mail to disk. If
-you cannot pass standard input, say Find is unavailable on this machine.
+input, moving rows [by program](../shared/steps.md#passing-the-rows). If you
+cannot pass standard input, say Find is unavailable on this machine.
 
 Every step takes the same base:
 
@@ -48,7 +48,7 @@ date.
 The script prints JSON. When it returns a `screen` with `ok` false, show it
 exactly and stop. If its `reason` only says that a tab changed during the read or
 was not read to the end, [read again](../shared/steps.md#when-a-read-is-not-accepted)
-first.
+first. If it asks for `heartbeat`, run that and repeat the step.
 When it returns `writes`, make only those with the connected app:
 
 - `writes.appends`: add each tab's `rows` at the end of that tab.
@@ -80,7 +80,9 @@ Profile back and check that `lock` is blank.
    - `gaps`: ask only about the listed gaps and `unsettled` matches.
    - `unsettled`: these matches are holding listed jobs. Ask about each.
 4. `lock`, make the writes, read back. All later steps take its `runId`. During
-   long waits run `heartbeat`. When done, or after any failure, run `unlock`
+   long waits run `heartbeat` at least every ten minutes. After 15 quiet minutes a
+   step asks for it before it goes on. `unlock` then answers `again: true`: make its
+   writes, read again and run it once more. When done, or after any failure, run `unlock`
    and make its writes.
 5. Search one pass over every planned source, then `plan`. Repeat with broader
    queries until `summary.progress.status` is `done` or `partial`.
@@ -92,7 +94,8 @@ Profile back and check that `lock` is blank.
 ## Sources
 
 Name each planned source (letters, digits, spaces, `.`, `_`, `-`) and keep the
-names for the whole search. In order:
+names for the whole search. Always name the first two `alerts` and `thread`. In
+order:
 
 1. Job alert mail. Search and read only alert messages, to the end of every
    result page. Pass each message's exact sender; only LinkedIn and Indeed
@@ -111,6 +114,25 @@ aggregator's date, a "remote" label and estimated pay prove nothing.
 Start from each source's `resume` cursor, only as `check` returned it. A source
 that is blocked, fails or needs a sign-in is `complete: false` with the reason
 in `gaps`. It did not come up empty.
+
+A pass counts only when that source was searched again in that pass, more
+broadly than before. `query` is the search that was run, word for word. Otherwise
+send `complete: false` with the reason in `gaps`, such as `not searched again`.
+One search is never two passes: `plan` refuses it. Then correct that pass and run
+`plan` again instead of stopping.
+
+Some sources end. Once one was read to its very end and no broader query is left,
+add `exhausted` to that complete pass, with an empty `cursor`:
+
+- `alertMail`, only for the source named `alerts`. `query` is the mail search.
+- `thread`, only for the source named `thread`. `query` is its address, and
+  `thread` its `{"author", "postedAt", "verified"}`.
+- `list`, for a source that is one employer's own careers list or board. `query` is
+  its address and `employer` the name. Never a job site such as Indeed or LinkedIn.
+
+Leave the source out of later passes: it counts as finished. If you read it again
+all the same and it fails, record that pass: the search is then `partial`. Never
+use `exhausted` for a web search or a source you could still ask for more.
 
 ## Earlier applications
 

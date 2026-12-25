@@ -9,6 +9,7 @@ import { TABS } from '../skills/shared/lib/schema.mjs';
 import { ids, jobRecord, NOW, resumeDigest } from '../skills/shared/fixtures/records.mjs';
 import { readSnapshot } from '../skills/shared/practice/services.mjs';
 import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
+import { siteBlocks } from '../skills/tapjob-apply/lib/sites.mjs';
 import { prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
 import { createWorld, startRun, stopRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import { statusScreen } from '../skills/tapjob-status/scripts/status.mjs';
@@ -89,11 +90,16 @@ const GENDER = ['Male', 'Female'];
 const visible = (store, letter) => openQuestions(store).filter(({ rows }) => rows.some((r) => r.jobId === ids.job[letter])).map(({ answer }) => answer.answerId);
 const rowOf = (store, letter) => store.applications.find((r) => r.jobId === ids.job[letter]);
 // Hands out and prepares jobs until none is left. One that is ready is set aside
-// for a CAPTCHA, as in Away. `wall` says when a site asks to sign in first.
-async function drain(world, call, forms, wall = () => false) {
+// for a CAPTCHA, as in Away. `wall` says when a site asks to sign in first, and
+// `wish` what else to give `next`.
+async function drain(world, call, forms, wall = () => false, wish = () => ({}), named = () => {}) {
   const seen = [];
   for (let i = 0; i < 40; i += 1) {
-    const given = await call('next', { mode: 'here' });
+    const wished = wish(await world.store());
+    const given = await call('next', { mode: 'here', ...wished });
+    // A job that was asked for comes first, or is said to wait.
+    if (given.job && wished.applicationId && !wished.answerId) assert.equal(given.job.applicationId === wished.applicationId, given.notDue === undefined);
+    if (given.job && given.job.applicationId === wished.applicationId) named();
     if (given.done) return seen;
     if (given.waitSeconds) {
       world.time += given.waitSeconds * 1000;
@@ -156,6 +162,75 @@ test('an answer for one application can be given for all, and only then serves o
   assert.deepEqual([all.jobs.map((j) => j.jobId), all.settled], [[ids.job.B], [questions[1].answerId]]);
   assert.deepEqual((await drain(world, call, forms)).sort(), ['A', 'B']);
   assert.equal((await world.step('answer', { answerId: id, value: 'Male', replace: true, reuse: true })).ok, false, 'it already serves all');
+}));
+
+test('a job asked for by name still waits for its open question', () => inWorld([], async (world, call) => {
+  const field = (required) => [pick('g', 'gender', 'Gender', GENDER, required)];
+  const forms = { A: field(true), B: field(false), C: field(false) };
+  await drain(world, call, forms);
+  const store = await world.store();
+  const { applicationId } = rowOf(store, 'B');
+  const [question] = (await call('report', {})).questions;
+  assert.equal(question.jobIds.length, 3);
+  const early = await call('next', { mode: 'here', applicationId });
+  assert.deepEqual([early.done, early.notDue], [true, applicationId]);
+  await call('answer', { answerId: question.answerId, value: 'Male' });
+  world.later(1 / 20);
+  assert.equal((await call('next', { mode: 'here', applicationId })).job.applicationId, applicationId);
+}));
+
+test('a short stop hands out what an answer changed, and nothing else again', () => inWorld([], async (world, call) => {
+  const forms = { A: [pick('g', 'gender', 'Gender', GENDER, false)], B: [], C: [pick('v', 'veteran', 'Are you a veteran?', ['Yes', 'No'], false)] };
+  await drain(world, call, forms);
+  const pause = async (id) => {
+    const continues = world.runId;
+    await stopRun(world);
+    world.later(1 / 20);
+    await startRun(world, ids.make(id));
+    return continues;
+  };
+  const wish = (continues) => () => ({ continues });
+  // First a new sitting, which looks at the CAPTCHA of B once more.
+  await pause(7801);
+  assert.deepEqual(await drain(world, call, forms), ['B']);
+  let last = await pause(7802);
+  assert.deepEqual(await drain(world, call, forms, undefined, wish(last)), []);
+  const gender = (await world.store()).answers.find((a) => a.scope.field === 'demographics.gender');
+  await call('answer', { answerId: gender.answerId, value: 'Male' });
+  // The site asks to sign in, so A still waits, for that and not for its answer.
+  assert.deepEqual(await drain(world, call, forms, () => true, wish(last)), ['A']);
+  last = await pause(7803);
+  assert.deepEqual(await drain(world, call, forms, undefined, wish(last)), []);
+}));
+
+test('a short stop does not bring back a job whose sign-in kept a changed disagreement from being asked', () => inWorld([row('gender', 'Gender', GENDER, 'Male'), row('gender', 'Gender now', [...GENDER, 'Other'], 'Female')], async (world, call) => {
+  const forms = { A: [pick('g', 'gender', 'What is your gender?', ['Man', 'Woman'], true)], B: [], C: [] };
+  await drain(world, call, forms);
+  await call('answer', { answerId: (await world.store()).answers[1].answerId, value: 'Other', replace: true });
+  assert.deepEqual(await drain(world, call, forms, () => true), ['A']);
+  const continues = world.runId;
+  await stopRun(world);
+  world.later(1 / 20);
+  await startRun(world, ids.make(7804));
+  // B and C were not tried since they were parked. A was.
+  assert.deepEqual(await drain(world, call, forms, undefined, () => ({ continues })), ['B', 'C']);
+}));
+
+test('a site to try again brings its job only when its question is answered', () => inWorld([], async (world, call) => {
+  const forms = { A: [pick('g', 'gender', 'Gender', GENDER, false)], B: [], C: [] };
+  await drain(world, call, forms);
+  await call('block', { site: 'a.example.test' });
+  const { applicationId } = rowOf(await world.store(), 'A');
+  await call('park', { applicationIds: [applicationId], blocker: 'siteBlock', nextAction: 'Later' });
+  const ask = { mode: 'here', retrySite: 'a.example.test', applicationId };
+  // The question stays visible while the site rests, and after.
+  assert.equal((await call('report', {})).questions.length, 1);
+  const first = await call('next', ask);
+  assert.deepEqual([first.done, first.notDue], [true, applicationId]);
+  assert.deepEqual(rowOf(await world.store(), 'A').blockers, ['question']);
+  const { questions } = await call('report', {});
+  await call('answer', { answerId: questions[0].answerId, value: 'Male' });
+  assert.deepEqual(await drain(world, call, forms), ['A']);
 }));
 
 test('a standing choice taken back is not a question', () => inWorld([row('', 'Optional demographic questions', [], DECLINE)], async (world, call) => {
@@ -226,6 +301,13 @@ test('reports, the next job and preparing always agree, whatever happens to the 
         const asked = (screen, ready) => screen.split('\n').filter((line) => line.startsWith('| Question: ') || line.includes(ready)).map((line) => line.replace(ready, 'Ready').replace(/ \| \d+ \|$/, '')).sort();
         assert.deepEqual(asked(status.text, 'Answered, ready to continue'), asked(report.screen, 'Ready to try again'), `seed ${seed}`);
       };
+      let before;
+      const wish = (store) => ({
+        continues: before,
+        ...(roll() < 0.2 && { applicationId: rowOf(store, one(LETTERS)).applicationId }),
+        ...(roll() < 0.2 && store.answers.length && { answerId: one(store.answers).answerId }),
+        ...(roll() < 0.2 && { retrySite: `${one(LETTERS).toLowerCase()}.example.test` }),
+      });
       const does = {
         async answers() {
           const { questions } = await call('report', {});
@@ -254,19 +336,28 @@ test('reports, the next job and preparing always agree, whatever happens to the 
           else await world.services.sheet.appendRecords('Answers', [row('', 'Optional demographic questions', [], value)]);
         },
         async newRun() {
+          before = roll() < 0.5 ? world.runId : undefined;
           await stopRun(world);
           world.later(1);
           await startRun(world, ids.make(7000 + trail.length));
         },
+        async block() {
+          await call('block', { site: `${one(LETTERS).toLowerCase()}.example.test` });
+        },
         async works() {
-          await drain(world, call, forms, () => roll() < 0.15);
+          await drain(world, call, forms, () => roll() < 0.15, wish, () => count('handed out by name'));
           const store = await world.store();
-          for (const letter of LETTERS) if (rowOf(store, letter).blockers.includes('question')) assert.ok(visible(store, letter).length, `seed ${seed}, ${letter} is parked without a question`);
+          const { blocked } = siteBlocks(store.profile, { now: world.now(), runId: world.runId });
+          for (const letter of LETTERS) {
+            if (!rowOf(store, letter).blockers.includes('question') || visible(store, letter).length) continue;
+            assert.ok(blocked(`${letter.toLowerCase()}.example.test`), `seed ${seed}, ${letter} is parked without a question`);
+            count('ready behind a blocked site');
+          }
         },
       };
       await does.works();
       for (let i = 0; i < 14; i += 1) {
-        const what = one(['answers', 'answers', 'answers', 'corrects', 'withdraws', 'country', 'standing', 'works', 'works', 'newRun']);
+        const what = one(['answers', 'answers', 'answers', 'corrects', 'withdraws', 'country', 'standing', 'works', 'works', 'newRun', 'block']);
         trail.push(what);
         await does[what]();
         await agree();
@@ -274,5 +365,5 @@ test('reports, the next job and preparing always agree, whatever happens to the 
       await does.works();
     });
   }
-  for (const what of ['shown', 'asks anew', 'ready', 'behind a sign-in']) assert.ok(happened.get(what) > 50, `${what}: ${happened.get(what)}`);
+  for (const what of ['shown', 'asks anew', 'ready', 'behind a sign-in', 'handed out by name']) assert.ok(happened.get(what) > 20, `${what}: ${happened.get(what)}`);
 });

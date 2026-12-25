@@ -8,7 +8,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
-import { LABELS, NEVER_DISPATCHED, currentAttempt, displayState } from '../../shared/lib/states.mjs';
+import { HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, currentAttempt, displayState } from '../../shared/lib/states.mjs';
 import { historyCovered } from '../../shared/lib/history.mjs';
 import { checkWriter, checkAccount, checkSheet, checkSheetFile, describeLock } from '../../shared/lib/writer.mjs';
 import { isOpen, judge, needed } from '../../shared/lib/questions.mjs';
@@ -89,9 +89,11 @@ function screen(store, input, now) {
   const { profile } = store;
   const { entries, aside } = collect(store);
   const count = (label) => entries.filter((e) => e.label === label).length;
-  const needing = entries.filter((e) => e.label === 'Needs you');
+  // Counted as prepared, and still the person's to send.
+  const toSend = entries.filter((e) => e.label === 'Prepared' && e.row?.nextAction === HANDOFF_WAITS).map((e) => ({ ...e, row: { ...e.row, blockers: ['captcha'] } }));
+  const needing = [...entries.filter((e) => e.label === 'Needs you'), ...toSend];
   const unsure = entries.filter((e) => e.label === 'Uncertain');
-  const ready = count('Queued') + count('Prepared');
+  const ready = count('Queued') + count('Prepared') - toSend.length;
   const twice = entries.filter((e) => e.conflict);
   const covered = historyCovered(profile);
   const lock = describeLock(profile.lock, { now });
@@ -113,7 +115,7 @@ function screen(store, input, now) {
   }
   if (!store.jobs.length) items.push('No jobs saved yet');
   else if (!covered) items.push('Earlier applications not confirmed · new job counts are provisional');
-  const linked = new Set(needing.flatMap((e) => [...e.row.answerIds, ...(e.row.state === 'parked' ? judge(store, e.row).open.map((one) => one.answer.answerId) : [])]));
+  const linked = new Set(needing.filter((e) => e.row.state === 'parked').flatMap((e) => [...e.row.answerIds, ...judge(store, e.row).open.map((one) => one.answer.answerId)]));
   const unlinked = store.answers.filter((a) => !linked.has(a.answerId) && isOpen(store.answers, a)).length;
   if (unlinked) items.push(`Other unanswered questions · ${unlinked}`);
   if (needsView && !needing.length && !unsure.length && !twice.length) items.push('Nothing needs you right now');

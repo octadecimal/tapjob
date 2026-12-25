@@ -374,10 +374,11 @@ async function handle(world, handed, mode) {
   return submit(world, row, job, mode);
 }
 
-async function work(world, mode) {
+// first: what the first `next` is asked for as well.
+async function work(world, mode, first = {}) {
   const handed = [];
   for (let i = 0; i < 80; i += 1) {
-    const next = await apply(world, 'next', { mode }, { allow: true });
+    const next = await apply(world, 'next', { mode, ...(i === 0 && first) }, { allow: true });
     if (!next.ok) {
       assert.equal(next.reconcile, true, next.reason);
       await receipts(world);
@@ -457,7 +458,8 @@ async function rehearsal(world) {
     const value = /phone/i.test(question.question) ? PERSON.phone : /referral/i.test(question.question) ? PERSON.referral : null;
     if (value) await apply(world, 'answer', { answerId: question.answerId, value });
   }
-  await work(world, 'here');
+  // The person asks to try the site that was blocked again.
+  await work(world, 'here', { retrySite: world.sites.jobs.get('blockedOne').url });
   await receipts(world);
   const final = await apply(world, 'report', { mode: 'here' });
   await stop(world);

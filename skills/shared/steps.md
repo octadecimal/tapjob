@@ -1,7 +1,8 @@
 # Running a step
 
 A skill that acts or settles attempts works in steps. Each step is one run of
-its script with Node.js 24. Pass JSON on standard input only, never in a file:
+its script with Node.js 24. Pass one JSON object on standard input
+([how](#passing-the-rows)):
 
 ```json
 {
@@ -24,7 +25,9 @@ dates.
 The answer is JSON. When it has `appends`, add each one's `values` as a new row
 of its `tab`. Then save every entry of `updates`: `row` counts from 1, `column`
 from 0. Save them in the order given. After a lost or unclear save, never save the
-same answer again: read the Sheet again and repeat the step.
+same answer again: read the Sheet again and repeat the step. Save at once. An
+answer you could not save within ten minutes is out of date: leave it and repeat
+the step.
 
 If a step is refused, do what its reason says. Do not work around it and do not
 write to the Sheet by hand. Never delete or edit anything under `proof/` or
@@ -39,7 +42,8 @@ Nothing is wrong with the Sheet, so do not tell the person yet.
   part of the call, then read all the inputs again.
 
 After three in a row, show what the step says and stop. Both locks stay. Go on
-later in the same thread with the same `runId`. A new thread has to
+in the same thread with the same `runId` within 15 minutes; after that, stop it and
+start another. A new thread has to
 [take over](#starting-and-ending-a-run) after 15 minutes.
 
 ## When a read fails
@@ -55,7 +59,7 @@ call, never one tab at a time. When a call fails or is limited (HTTP 429):
 Inside a run, make [`heartbeat`](#starting-and-ending-a-run) the first step after
 a wait, and save it within ten minutes of the last one. It needs a full read too.
 If none succeeds in time, act no further: after 15 minutes without a heartbeat
-the run is stale and a person has to check it.
+the run is [over](#starting-and-ending-a-run).
 
 ## Starting and ending a run
 
@@ -71,3 +75,27 @@ uses that run.
   run `stopped`, then start again.
 - `heartbeat`: run and save it at least every ten minutes of waiting.
 - `stop`, save, read again, then `stopped`.
+- **Short stop:** if you cannot act until the person replies, `stop`, save, read
+  again and `stopped` before you ask, with nothing else around it. Their reply
+  starts a new run. The one exception is an application form
+  already handed to them: that claim stays open (`tapjob-apply`).
+- After 15 minutes without a heartbeat a run is over. While both locks are still
+  its own it can `finish`, `abort` and `close` its own attempt and `stop`. The
+  first of these answers `again: true`, which shows that the run is back: save its
+  `updates`, read everything again and run the same step again with the same
+  input. For anything else, stop the run and start another. Only another session
+  needs a takeover. A step refused with `lost: true` saved nothing, because the
+  run no longer holds a lock: save nothing more, and do what the reason says.
+
+## Passing the rows
+
+- Move rows between the connected app and the scripts by program, with a code or
+  orchestration tool: what one call returns goes into the next. Never retype,
+  shorten or summarize them.
+- Never put them in a file, not even a temporary one.
+- Read all the tabs [at one time](#when-a-read-fails), whatever their size. Only
+  handing over what was read may go in chunks, joined again by program: a step
+  takes every row in one input.
+- Save in batches if you must, in the order given. The updates of one row `id` stay
+  in one batch, with its `state` last.
+- If you can do none of this, say so before you start on a long list.

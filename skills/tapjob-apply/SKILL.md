@@ -37,9 +37,9 @@ Save its `appends` in order, then its `updates`. Receipts are settled with the
 2. `offer` with `listId`. Save, then show `screen` exactly: it lists every job
    "apply to all" would cover, and records that list.
 3. Ask **Away** or **Here**, once, unless they already said. Away saves what
-   needs them for later. Here calls for them as it comes up. `heartbeat` while
-   you wait. If they remove jobs, use `tapjob-find`'s `trim` with this run's
-   `runId`, then `offer` and show it again.
+   needs them for later. Here calls for them once the other jobs are done.
+   See [waiting](#waiting-for-the-person). If they remove jobs, use
+   `tapjob-find`'s `trim` with this run's `runId`, then `offer` and show it again.
 4. `approve` with `listId` and `mode`. It takes only what the last `offer`
    listed. Tell them what `left` holds and why.
 5. Save, then `ready` with `batchId`. Save again and repeat until `ready` is
@@ -64,7 +64,8 @@ Save its `appends` in order, then its `updates`. Receipts are settled with the
    2 need you".
 
 A site that blocks or rate limits you: `block` with its address and save. Its
-other jobs wait for a later run. Keep going elsewhere, and take sites in turn.
+other jobs rest for a day, or until the person asks to try it again: then pass its
+address once to `next` as `retrySite`. Keep going elsewhere, and take sites in turn.
 Removal or unticking during a run wins: to remove jobs by number, use
 `tapjob-find`'s `trim` with this run's `runId`.
 
@@ -75,8 +76,13 @@ refused because the attempt was made on another computer, follow
 [trying again](submit/guide.md#trying-again): the person applies by hand.
 
 `park` is for a job never acted on: `applicationIds`, `blocker`, `nextAction`,
-and `answerIds` if a saved question holds it. An attempt that may have gone out
-is never parked, queued or repeated. Settle it with `tapjob-track`.
+and `answerIds` if a saved question holds it. `blocker` is one or more of
+`question`, `signIn`, `registration`, `captcha`, `terms`, `history`, `consent`,
+`siteBlock`, `mailLimit` and `capability`. Use `capability` for whatever cannot
+be done here, such as an email application while application email is off.
+
+An attempt that may have gone out is never parked, queued or repeated. Settle it
+with `tapjob-track`.
 
 ## Away
 
@@ -92,16 +98,26 @@ Do not wait for them. Save every gap you can reach, then close that tab.
 
 ## Finish the rest
 
-Start a run, `report`, and ask the questions first: each once, with its
-choices, the employers and how many jobs it unlocks. `answer` with the
+`report` first, which needs no run. Ask its questions in one message, each once,
+with its choices, the employers and how many jobs it unlocks. If anything else
+needs them, ask there too whether they are at the computer now. When they reply,
+start a run, settle with `tapjob-track`, and `answer` with the
 `answerId` and their own words, then save. One answer serves every linked job;
 their other blockers remain. Offer what is in `also` beside the choices. Of several
 questions on one demographic topic, ask the one with the most choices first, and
 skip those that `settled` then lists. With `differs`, show those saved answers. If
 one is wrong, change that one: `answer` with its `answerId` and `"replace": true`.
 
-Then call `next` with `"mode": "here"` and handle one site at a time. Prepare
-the form as far as you can before calling for them. Run `tapjobForm.release()`
+Then call `next` with `"mode": "here"` and handle one site at a time. It also
+takes:
+
+- `applicationId` for the job they just helped with, or `answerId` for the
+  question they just answered: that comes first. `notDue` names a job that cannot
+  be handed out now.
+- `continues`, after a short stop: the `runId` before it, so jobs already tried in
+  this sitting do not come back.
+
+Prepare the form as far as you can before calling for them. Run `tapjobForm.release()`
 before they touch the page, or the guard swallows their click, and
 `tapjobForm.guard()` again before you change anything.
 
@@ -112,10 +128,11 @@ before they touch the page, or the guard swallows their click, and
   consent never covers account terms.
 - **CAPTCHA on a form** (the reading shows `captcha`: a challenge they can see,
   or one `inspect.js` cannot tell apart): solving it may send the form, so nobody touches it
-  before the claim. Pass `captcha` as `inspect.js` read it. Once prepared, call
-  them; when they are there, `begin`, `record`, save, `tapjobForm.release()`,
+  before the claim. Pass `captcha` as `inspect.js` read it. Once prepared and
+  they have said they are there, `begin`, `record`, save, `tapjobForm.release()`,
   then `dispatch` with `"action": "handoff"`. They solve it and, if that did not
-  send the form, press Submit once. You only watch, then `finish`.
+  send the form, press Submit once. You only [wait](#waiting-for-the-person), then
+  `finish`.
 - **A challenge page with no application form yet:** nothing can be sent. They
   solve it, then you read the form.
 - **A box only they may decide:** they tick it or not. Mark it `byPerson: true`
@@ -123,10 +140,34 @@ before they touch the page, or the guard swallows their click, and
 - **Challenge after Submit**, including one an invisible CAPTCHA raises: only
   while this run's claim is still open, help them finish it. Never press Submit again, and ask them not to.
 
-Use the harness's question prompt, or chat if there is none. Run `heartbeat` at
-least every ten minutes. After about ten minutes without an answer, `park` what
-was never acted on and `finish` anything that was as `unknown`. If you cannot
-resume on a timer or act without them, say so and pause.
+## Waiting for the person
+
+Use the harness's question prompt, or chat if there is none.
+
+- Jobs that need nobody go first. During "apply to all", also in Here, `park` a
+  job that needs them and go on. At `done`, end the run, then finish the rest.
+- **Before the claim**, for a question, a sign-in or "are you there?": a claim cut
+  off after `begin` counts as uncertain, even when nothing was sent. So `begin` a
+  form they have to send only once they said they are there, or right after they
+  finished the one before.
+  - If you can act while you wait, `heartbeat` at least every ten minutes. After
+    about ten without an answer, `park` the job and go on.
+  - If you cannot, `park` the job, make a
+    [short stop](../shared/steps.md#starting-and-ending-a-run) and ask. Their reply
+    starts a new run ([tracking first](submit/guide.md#before-the-first-application-of-a-run)
+    only when `start` lists `unfinished`): `next` with that job or answer, and
+    `continues`.
+- **After a hand-off**, or a challenge after Submit in Here, only they can finish it.
+  Tell them what to do and to write when it is done. The claim and the run stay
+  open until they reply or the page shows the result, however long that takes.
+  Never `finish` as `unknown` because time passed.
+  - If you can watch the page, do, with a `heartbeat` at least every ten minutes.
+    If you cannot, end your message there.
+  - Then read the page and `finish` with what it shows, or `unknown` when neither
+    it nor they can say. A late reply works too:
+    [`late: true`](submit/guide.md#steps) says what to do.
+  - If they never reply, or another session took over, it stays uncertain, because
+    they may have sent it. `tapjob-track` asks them.
 
 ## Email verification
 
@@ -145,6 +186,9 @@ to finish it.
 2. `report` with `mode` and show `screen` exactly. It counts each job once,
    groups what needs them and estimates their time.
 3. `stop`, save, read again, then `stopped`.
+
+Do all of this at `done`, when they pause or when you cannot go on. A
+[short stop](../shared/steps.md#starting-and-ending-a-run) in the middle takes only 3.
 
 To stop applying, the person pauses the run. `cancel` with `batchId` ends the
 approval for everything not yet sent, only when they ask.

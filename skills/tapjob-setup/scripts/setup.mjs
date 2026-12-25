@@ -17,7 +17,7 @@ import { cellUpdates } from '../../shared/lib/writes.mjs';
 import { LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
 import { isUuid, isTime, isDate, isObject } from '../../shared/lib/values.mjs';
 import { sha256, digestOf } from '../../shared/lib/digest.mjs';
-import { LOCK_ROOT, acquireLocalLock, holdsLocalLock, localLockState, releaseLocalLock, takeOverLocalLock } from '../../shared/lib/local-lock.mjs';
+import { LOCK_ROOT, acquireLocalLock, holdsLocalLock, localLockState, releaseLocalLock, renewLocalLock, takeOverLocalLock } from '../../shared/lib/local-lock.mjs';
 import { access, readSearches, trashStatus } from '../../shared/lib/sheet-file.mjs';
 import { checkWriter, claimLock, holdsLock, describeLock, checkAccount, checkSheet, STALE_AFTER_MINUTES } from '../../shared/lib/writer.mjs';
 import { renderScreen, external } from '../../shared/lib/render.mjs';
@@ -350,7 +350,7 @@ function othersLock(c, key, deviceId) {
 // this run's.
 function claimLocal(c, key, deviceId, held) {
   const owner = { deviceId, runId: c.runId };
-  const got = held ? takeOverLocalLock(key, held.holder, owner, c.locks) : acquireLocalLock(key, owner, c.locks);
+  const got = held ? takeOverLocalLock(key, held.holder, owner, { ...c.locks, step: held.step }) : acquireLocalLock(key, owner, c.locks);
   if (!got.ok && (held || got.holder?.runId !== c.runId)) stop('Another run has just taken the lock on this machine', 'Wait for that run to finish.');
   return got.ok;
 }
@@ -885,6 +885,18 @@ function staleLock(c, binding, rows, store) {
   return perform(lockCell(c, binding, rows, '').ops(binding.sheetId));
 }
 
+// This run holds the lock in the Sheet. Before it writes or lets go, it must also
+// hold the one on this machine, and after a quiet time it first shows in both
+// places that it is back. Returns what to do first, or null to go on.
+function heldStill(c, binding, rows, { lock }) {
+  const owner = { deviceId: binding.deviceId, runId: c.runId };
+  const quiet = describeLock(lock, { now: c.now }).state !== 'active';
+  const paused = localLock(c, binding.sheetId, binding.deviceId, { rows });
+  if (paused || !quiet) return paused;
+  if (!renewLocalLock(binding.sheetId, owner, c.locks).ok) stop('Another run has just taken the lock on this machine', 'Wait for that run to finish.');
+  return perform(lockCell(c, binding, rows, { ...lock, heartbeat: c.now }).ops(binding.sheetId));
+}
+
 // One batch of writes: claim the Sheet lock, write, release it in the same batch.
 function locked(c, binding, rows, store, ops, local) {
   const { profile } = store;
@@ -900,6 +912,8 @@ function locked(c, binding, rows, store, ops, local) {
     if (!claim.ok) stop(claim.reason.replace(/\.$/, ''), 'Wait for the other run to finish.');
     return perform(lockCell(c, binding, rows, claim.value).ops(binding.sheetId));
   }
+  const back = heldStill(c, binding, rows, profile);
+  if (back) return back;
   local?.();
   const release = lockCell(c, binding, rows, '').cells;
   const last = ops.at(-1)?.op === 'updateCells' ? ops.pop() : { op: 'updateCells', sheetId: binding.sheetId, cells: [] };
@@ -917,6 +931,8 @@ function settled(c, binding, rows, store, answered) {
   const finishing = !profile.setupComplete && !open.length && !missing.length && !unset.length;
   if (profile.lock && !(finishing && holdsLock(profile, owner))) {
     if (!holdsLock(profile, owner)) return staleLock(c, binding, rows, store);
+    const back = heldStill(c, binding, rows, profile);
+    if (back) return back;
     return perform(lockCell(c, binding, rows, '').ops(binding.sheetId));
   }
 
