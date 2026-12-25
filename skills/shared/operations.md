@@ -80,8 +80,8 @@ The data project is a private folder that is not a Git checkout. It holds only:
 - `.tapjob/setup-reads.json`: how many reads of the tabs failed in a row in one
   setup run. Gone after the third or the next good one.
 - `proof/<applicationId>/`: `claim/`, `pending-attempt.json`, `letter.txt`,
-  `letter.pdf`, `manifest.json`, `email.json`, `confirmation.txt`, as each
-  applies.
+  `letter.pdf`, `manifest.json`, `email.json`, `uploads.json`, `confirmation.txt`, as
+  each applies. Never delete `uploads.json`: it keeps a file from going twice.
 
 The per-Sheet lock lives in the user's profile under `.tapjob/locks/`, so every
 project folder on the machine shares it. Beside it, `.tapjob/creating/` names the

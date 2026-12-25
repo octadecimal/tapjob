@@ -23,6 +23,12 @@ const REGIONS = [['US', listOf(US_STATES)], ['CA', listOf(PROVINCES)]];
 const CANADIAN = new Set('204 226 236 249 250 257 263 289 306 343 354 365 367 368 382 403 416 418 428 431 437 438 450 460 468 474 506 514 519 548 579 581 584 587 600 604 613 639 647 672 683 705 709 742 753 778 780 782 807 819 825 867 873 879 902 905 942'.split(' '));
 
 // The code of a country named in full, or ''. Two letters alone may be a state.
+export const countryName = (code) => (code && names.of(code)) || '';
+// Whether several countries have this dialling code.
+const withDial = (dial) => [...DIAL.keys()].filter((one) => DIAL.get(one) === dial);
+export const sharedDial = (dial) => withDial(dial).length > 1;
+// The one country that has it, or ''.
+export const countryWith = (dial) => (withDial(dial).length === 1 ? withDial(dial)[0] : '');
 export const countryOf = (said) => COUNTRIES.get(plain(said).replace(/^the (?=\p{L})/u, '')) ?? '';
 
 // { dial, area } of a phone number, with '' for what it does not say.
@@ -53,9 +59,65 @@ export function countryIn(location, phone) {
     const region = regions.get(bare) ?? regions.get(plain(bare));
     if (!region || parts.length < 2) continue;
     if (bare !== last || (bare.length > 3 && region !== 'GA')) return country;
-    if (dial === '1' && area && CANADIAN.has(area) === (country === 'CA')) return country;
+    // Letters that are also a country, such as DE or IL, stay open: people keep a number
+    // when they move.
+    if (dial === '1' && area && !DIAL.has(bare) && CANADIAN.has(area) === (country === 'CA')) return country;
   }
   return '';
+}
+
+// The state or province a text names, as its code, or ''.
+const regionOf = (said) => REGIONS.map(([, regions]) => regions.get(String(said ?? '').trim()) ?? regions.get(plain(said))).find(Boolean) ?? '';
+// The one option for a state, such as "IL", "Illinois" or "IL - Illinois".
+export const stateOption = (options, said) => {
+  const code = regionOf(said);
+  return code ? only(options.filter((one) => regionOf(one) === code || one.split(/\s*[-\u2013(),]\s*/).filter(Boolean).every((part) => regionOf(part) === code))) : undefined;
+};
+// { city, state } of an address without a street, with '' for what it does not plainly say.
+// Two letters after a town, or a name such as "Georgia", are a state only in a country that
+// has it: one named behind it, or `country`, the person's.
+export function townIn(location, country = '') {
+  const parts = String(location ?? '').split(/[,\n]/).map((one) => one.trim()).filter(Boolean);
+  const nation = (said) => countryOf(said) || (/^(U\.?S\.?A?\.?)$/.test(said) ? 'US' : said === 'UK' ? 'GB' : '');
+  const both = parts.length === 2 && regionOf(parts[1]) !== '' && (nation(parts[1]) || parts[1].length <= 3);
+  let home = country;
+  if (parts.length > 1 && !both && nation(parts.at(-1))) home = nation(parts.pop());
+  if (parts.length > 2 || (parts.length === 1 && !String(location).includes(',')) || !parts.length || /\d/.test(parts[0])) return { city: '', state: '' };
+  const [city, last = ''] = parts;
+  const region = last && regionOf(last);
+  if (last && !region && !(both || DIAL.has(last))) return { city: '', state: '' };
+  const has = REGIONS.some(([code, regions]) => (!both && !home) || code === home ? regions.has(last) || regions.has(plain(last)) : false);
+  return { city, state: region && has ? last : '' };
+}
+
+// Whether one title is the other with only a place, a way of working or a level behind it:
+// "Example Role" and "Example Role II - Berlin, Germany". `place` is where the job is.
+const WAY = /^(remote|hybrid|on ?site|in office|i{1,3}|iv|v|[1-5]|(level|grade|l) ?[1-9]|senior|sr|junior|jr|mid( level)?|entry( level)?|full ?time|part ?time)$/;
+export function onlyAdds(one, other, place = '') {
+  const [short, long] = [one, other].map((said) => String(said ?? '').replace(/\s+/g, ' ').trim()).sort((a, b) => a.length - b.length);
+  if (!short || short === long || !long.toLowerCase().startsWith(short.toLowerCase())) return false;
+  const rest = long.slice(short.length);
+  if (!/^\s*[-\u2013\u2014|,(/\u00b7]|^ ([IV]{1,3}|[1-5])\b/.test(rest)) return false;
+  const where = plain(place).split(' ');
+  const parts = rest.split(/\s+[-\u2013\u2014]\s+|^\s*[-\u2013\u2014]\s*|[|,()/;\u00b7]|\bor\b|(?<=^ (?:[IV]{1,3}|[1-5]))\s/).map((part) => part.trim()).filter(Boolean);
+  return parts.length > 0 && parts.every((part) => WAY.test(plain(part)) || countryOf(part) || regionOf(part) || (where.length && plain(part) && ` ${where.join(' ')} `.includes(` ${plain(part)} `)));
+}
+
+// Whether a phone field shows this number in another notation. `beside` is the country
+// code the form shows with it, which must be that of the number, or `own` when the number
+// does not say it. A number without its country is another number, and so
+// is one that lost a digit.
+export function samePhone(shown, value, beside = '', own = '') {
+  const [a, all] = [shown, value].map((one) => String(one ?? '').replace(/\D/g, '').replace(/^00/, ''));
+  if (!a || !all) return false;
+  const dial = numberOf(value).dial || own;
+  const code = beside ? codeOption(beside).dial : '';
+  if (code && code !== dial) return false;
+  if (a === all) return true;
+  if (!dial) return false;
+  const rest = all.startsWith(dial) && /^\s*(\+|00)/.test(value) ? all.slice(dial.length) : all;
+  if (a === dial + rest || a === `${dial}0${rest}`) return true;
+  return (a === rest || a === `0${rest}`) && (code || numberOf(shown).dial) === dial;
 }
 
 // What an option for a dialling code offers.

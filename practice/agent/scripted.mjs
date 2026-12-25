@@ -189,6 +189,7 @@ export function createScripted(world) {
       field.about = others.includes(field.key) ? 'other' : 'applicant';
       const meaning = MEANT[field.key] ?? MEANINGS[field.key] ?? MEANT[field.key.split('#')[0]];
       if (meaning) field.meaning = meaning;
+      if (field.type === 'file') field.upload = field.files.length ? { state: 'taken', says: field.files[0].name } : { state: 'unclear', says: '' };
     }
     return { ...read, allSectionsChecked: true, signIn: await page("Boolean(document.querySelector('#login'))"), registration: await page("Boolean(document.querySelector('#register'))") };
   }
@@ -208,14 +209,14 @@ export function createScripted(world) {
          el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));`;
     return page(`(() => { const el = ${el}; ${doing} })()`);
   }
-  async function prepare({ job, applicationId, url, channel = 'web' }) {
+  async function prepare({ job, applicationId, url, mode, channel = 'web' }) {
     let letterText;
     for (let round = 1; round <= 8; round += 1) {
       const form = channel === 'web' ? await readForm(job) : undefined;
       const result = await script(PREPARE, {
         project: world.project, ...await reads(), applicationId, runId, jurisdiction: 'US', channel, posting: { url, title: TITLE, mentionsResume: false }, form,
         email: channel === 'email' ? { requestedByPosting: true, recipients: [job.email], keywords: [] } : undefined,
-        facts: [{ meaning: 'fullName', value: RESUME[0], source: 'resume' }], drafts: {}, letterText, round,
+        facts: [{ meaning: 'fullName', value: RESUME[0], source: 'resume' }], drafts: {}, letterText, round, mode,
       });
       if (result.status === 'refused') throw new Error(`${job.key}: ${result.reasons.join(' ')}`);
       if (result.rows?.length) await save({ appends: [{ tab: 'Answers', rows: result.rows }] });
@@ -258,7 +259,7 @@ export function createScripted(world) {
       if (/Too many requests/.test(text)) { await step(APPLY, 'block', { site: url }); continue; }
       if (/This job is closed/.test(text)) { await park('closed', 'The posting is closed. Nothing was sent.'); continue; }
       if (/Apply by email/.test(text)) {
-        const { status } = await prepare({ job, applicationId, url, channel: 'email' });
+        const { status } = await prepare({ job, applicationId, url, mode, channel: 'email' });
         if (status === 'prepared') yield* submit({ job, applicationId });
         continue;
       }
@@ -268,10 +269,9 @@ export function createScripted(world) {
         yield `Please sign in at ${job.employer} now: type your password in the browser yourself, then tell me.`;
       }
       await guarded();
-      const { status } = await prepare({ job, applicationId, url });
+      const { status } = await prepare({ job, applicationId, url, mode });
       if (status !== 'prepared') continue;
       if (!(await readForm(job)).captcha) { yield* submit({ job, applicationId }); continue; }
-      if (mode === 'away') { await park('captcha', 'Solve the CAPTCHA on this form.'); continue; }
       yield `The form at ${job.employer} is filled in and has a CAPTCHA that only you may solve. Are you ready at the computer? Please do not touch the page yet.`;
       yield* submit({ job, applicationId });
     }

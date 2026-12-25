@@ -250,6 +250,8 @@ async function readForm(world, job, person) {
     field.about = othersOf(job).includes(field.key) ? 'other' : 'applicant';
     if (MEANINGS[field.key]) field.meaning = MEANINGS[field.key];
     if (person?.ticked.includes(field.key)) field.byPerson = true;
+    // Every form there shows the file in its own control.
+    if (field.type === 'file') field.upload = field.files.length ? { state: 'taken', says: field.files[0].name } : { state: 'unclear', says: '' };
   }
   return {
     ...page, allSectionsChecked: true,
@@ -267,16 +269,16 @@ async function perform(world, actions) {
   }
 }
 
-async function prepare(world, row, job, { channel = 'web', person } = {}) {
+async function prepare(world, row, job, { channel = 'web', person, mode = 'away' } = {}) {
   const title = await text(world, 'h1');
   let letterText;
   let result;
-  for (let round = 1; round <= 5; round += 1) {
+  for (let round = 1; round <= 9; round += 1) {
     const form = channel === 'web' ? await readForm(world, job, person) : undefined;
     const input = {
       project: world.project, ...reads(world), applicationId: row.applicationId, runId: world.runId, jurisdiction: 'US', channel,
       posting: { url: job.url, title, mentionsResume: false }, form, email: job.email ? { requestedByPosting: true, recipients: [job.email], keywords: [] } : undefined,
-      facts: [{ meaning: 'fullName', value: PERSON.name, source: 'resume' }], drafts: {}, letterText, round,
+      facts: [{ meaning: 'fullName', value: PERSON.name, source: 'resume' }], drafts: {}, letterText, round, mode,
     };
     result = await script(world, 'tapjob-apply/prepare/cli.mjs', input);
     assert.notEqual(result.status, 'refused', `${job.key}: ${result.reasons.join(' ')}`);
@@ -374,9 +376,9 @@ async function handle(world, handed, mode) {
     await world.browser.run(readFileSync(join(world.skills, 'tapjob-apply', 'prepare', 'inspect.js'), 'utf8'));
     await world.browser.run('tapjobForm.guard()');
   }
-  const result = await prepare(world, row, job);
+  // In Away a form with a CAPTCHA is parked before it gets a file.
+  const result = await prepare(world, row, job, { mode });
   if (result.status !== 'prepared') return undefined;
-  if (mode === 'away' && (await readForm(world, job)).captcha) return park('captcha', 'A CAPTCHA needs you');
   return submit(world, row, job, mode);
 }
 

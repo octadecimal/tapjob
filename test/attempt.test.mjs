@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ids, jobRecord, applicationRecord } from '../skills/shared/fixtures/records.mjs';
+import { saveGiven } from '../skills/shared/lib/uploads.mjs';
 import { sha256 } from '../skills/shared/lib/digest.mjs';
 import { headerColumns, parseTable } from '../skills/shared/lib/table.mjs';
 import { readSnapshot } from '../skills/shared/practice/services.mjs';
@@ -587,7 +588,7 @@ test('an attachment is only the résumé setup saved or this application’s own
     ...manifest, attachments: [...manifest.attachments, { kind: 'letter', path, digest: sha256('letter') }],
     permissions: [...manifest.permissions, { ...manifest.permissions[0], kind: 'coverLetter' }],
   });
-  const uploaded = { ...page, fields: [...FORM, input('Cover letter', 'file', { meaning: 'coverLetter', files: [{ name: 'letter.pdf', digest: sha256('letter') }] })] };
+  const uploaded = { ...page, fields: [...FORM, input('Cover letter', 'file', { meaning: 'coverLetter', files: [{ name: 'letter.pdf', digest: sha256('letter') }], beside: ['letter.pdf'], upload: { state: 'taken', says: 'letter.pdf' } })] };
   const put = (path) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, 'letter'); };
   const linked = (w, folder) => {
     put(join(w.base, 'outside', app, 'letter.pdf'));
@@ -653,8 +654,25 @@ test('the page must hold exactly the prepared files', async () => {
     ['one more file', [resume, input('Other', 'file', { files: [{ name: 'x.pdf', digest: sha256('x') }] })], false],
     ['an unread hidden upload', [resume, input('Other', 'file', { visible: false })], false],
     ['an unread upload beside the résumé', [resume, input('Other', 'file', {})], false],
+    ['the résumé with nothing said of it', [{ ...resume, upload: undefined }], false],
+    ['the résumé that the page does not show', [{ ...resume, beside: [] }], false],
+    ['the résumé the page calls wrong', [{ ...resume, invalid: 'Too large' }], false],
+    ['the résumé still on its way', [{ ...resume, working: true }], false],
   ];
   for (const [label, files, ok] of cases) assert.equal((await shows({ ...page, fields: [name, link, ...files] })).ok, ok, label);
+});
+
+test('a file the site took out of its control counts only as one that was given', async () => {
+  const cv = { ...resume, files: [], beside: ['CV_7f2b.pdf'], upload: { state: 'taken', says: 'CV_7f2b.pdf' } };
+  const sends = (upload, over = {}, note = {}) => inWorld({}, async (world) => {
+    await startRun(world, ids.run);
+    if (note) saveGiven(world.root, app, [{ kind: 'resume', key: cv.key, label: cv.label, name: 'resume.pdf', digest: manifest.attachments[0].digest, at: '2026-12-01T00:00:00Z', before: [], ...note }]);
+    return (await applyOnce(world, manifest, { site: acknowledged, show: { page: { ...page, fields: [name, link, { ...cv, ...upload, ...over }] } } })).ok;
+  });
+  assert.equal(await sends({}), true);
+  assert.equal(await sends({}, {}, null), false, 'never given');
+  assert.equal(await sends({}, {}, { digest: sha256('older') }), false, 'an older file');
+  for (const over of [{ upload: { state: 'unclear' } }, { upload: { state: 'refused' } }, { upload: undefined }, { beside: [] }, { invalid: 'Too large' }]) assert.equal(await sends(over), false, JSON.stringify(over));
 });
 
 test('a form prepared without a résumé upload is sent only while it still has none', async () => {

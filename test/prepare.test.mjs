@@ -4,6 +4,8 @@ import { groupQuestions, prepare } from '../skills/tapjob-apply/prepare/prepare.
 import { judge, needed } from '../skills/shared/lib/questions.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { validateManifest } from '../skills/shared/lib/manifest.mjs';
+import { jobStates } from '../skills/shared/lib/job-state.mjs';
+import { withGiven } from '../skills/shared/lib/uploads.mjs';
 import { checkTransition } from '../skills/shared/lib/states.mjs';
 import { sha256 } from '../skills/shared/lib/digest.mjs';
 import { LEAVE_BLANK, DECLINE } from '../skills/shared/lib/answers.mjs';
@@ -40,15 +42,20 @@ function input(fields, over = {}) {
   };
 }
 
+// What an upload shows once it took a file, and what whoever looks at the page says of it.
+const showing = (name, digest) => ({ files: [{ name, digest }], beside: [name], upload: { state: 'taken', says: name } });
+
 // Does what the actions say, then applies `save` to the Sheet, until nothing is left.
 function run(fields, over = {}) {
   let saved = [];
+  let given = over.given ?? [];
   const form = structuredClone(fields);
   const trace = [];
   for (let round = 1; round <= 5; round += 1) {
     const change = (r) => { over.change?.(r); r.Answers.push(...structuredClone(saved)); };
-    const args = input(form, { ...over, change, round });
+    const args = input(form, { ...over, given, change, round });
     const result = prepare(args);
+    given = withGiven(given, result.actions, { fields: form }, NOW);
     trace.push(...result.actions);
     saved = [...saved, ...result.save.answers];
     if (result.status !== 'fill') return { ...result, form, trace, saved, args: { ...args, change: over.change } };
@@ -58,7 +65,7 @@ function run(fields, over = {}) {
       if (action.op === 'clear') { f.value = ''; if (f.files) f.files = []; }
       if (action.op === 'check') f.checked = true;
       if (action.op === 'uncheck') f.checked = false;
-      if (action.op === 'upload') f.files = [{ name: action.path.split('/').at(-1), digest: action.digest }];
+      if (action.op === 'upload') Object.assign(f, showing(action.path.split('/').at(-1), action.digest));
     }
   }
   throw new Error('did not settle');
@@ -127,18 +134,18 @@ test('a control that submits on change is never touched', () => {
 });
 
 test('unsupported autofill is removed, and one that cannot be removed parks', () => {
-  const cleared = run([field('code', 'phoneCountry', { required: false, value: '+1' }), field('gender', 'demographic.gender', { required: false, type: 'select', options: ['Woman', 'Man'], value: 'Man' })]);
+  const cleared = run([field('code', 'phoneCountry', { required: false, value: '+1' }), field('gender', 'question.gender', { required: false, type: 'select', options: ['Woman', 'Man'], value: 'Man' })]);
   assert.equal(cleared.status, 'prepared', cleared.reasons?.join());
   assert.equal(value(cleared, 'code'), '');
   assert.equal(value(cleared, 'gender'), '');
-  const stuck = run([field('gender', 'demographic.gender', { required: false, type: 'radio', options: ['Woman', 'Man'], value: 'Man', canClear: false })]);
+  const stuck = run([field('gender', 'question.gender', { required: false, type: 'radio', options: ['Woman', 'Man'], value: 'Man', canClear: false })]);
   assert.equal(stuck.status, 'parked');
 });
 
 test('names, codes, eligibility, demographics and declarations are never guessed', () => {
-  const guesses = ['fullName', 'firstName', 'preferredName', 'phoneCountry', 'workAuthorization', 'sponsorshipRequired', 'citizenship', 'startDate', 'demographic.gender'];
+  const guesses = ['fullName', 'firstName', 'preferredName', 'phoneCountry', 'workAuthorization', 'sponsorshipRequired', 'citizenship', 'startDate', 'demographics.gender'];
   const offered = guesses.map((meaning) => ({ meaning, value: 'Yes', source: 'inferred' }))
-    .concat(['workAuthorization', 'sponsorshipRequired', 'citizenship', 'startDate', 'demographic.gender', 'preferredName', 'phoneCountry'].map((meaning) => ({ meaning, value: 'Yes', source: 'resume' })));
+    .concat(['workAuthorization', 'sponsorshipRequired', 'citizenship', 'startDate', 'demographics.gender', 'preferredName', 'phoneCountry'].map((meaning) => ({ meaning, value: 'Yes', source: 'resume' })));
   const result = run(guesses.map((meaning) => field(meaning, meaning)), { facts: offered });
   assert.equal(result.status, 'parked');
   assert.deepEqual(result.trace, []);
@@ -157,11 +164,11 @@ test('an answer for every country does not settle eligibility, and a country is 
 
 test('saved choices to leave blank or decline are honored', () => {
   const change = (r) => r.Answers.push(
-    answer(31, 'demographic.gender', DECLINE, { choices: ['Woman', 'Prefer not to say'] }),
+    answer(31, 'demographics.gender', DECLINE, { choices: ['Woman', 'Prefer not to say'] }),
     answer(32, 'phone', LEAVE_BLANK),
   );
   const result = run([
-    field('gender', 'demographic.gender', { type: 'select', options: ['Woman', 'Prefer not to say'] }),
+    field('gender', 'demographics.gender', { type: 'select', options: ['Woman', 'Prefer not to say'] }),
     field('phone', 'phone', { required: false, value: '555-0100' }),
   ], { change });
   assert.equal(result.status, 'prepared', result.reasons?.join());
@@ -227,7 +234,7 @@ test('optional retention is its own decision', () => {
 
 test('every gap is recorded at once and equivalent questions share one row', () => {
   const fields = [field('start', 'startDate', { label: 'When can you start?' }), field('why', 'question.why', { label: 'Why us?' }), field('when', 'startDate', { label: 'Available from' })];
-  const result = run(fields, { form: { captcha: true } });
+  const result = run(fields, { form: { captcha: true }, mode: 'here' });
   assert.deepEqual(result.changes.blockers, ['question', 'captcha']);
   assert.equal(result.saved.length, 1);
   assert.equal(result.changes.answerIds.length, 2);
@@ -239,14 +246,129 @@ test('every gap is recorded at once and equivalent questions share one row', () 
 
 test('a short answer is saved as the writer’s own wording only for an open question', () => {
   const drafts = { why: { value: 'I have built this before.', support: ['resume: project list'] }, start: { value: 'Monday', support: ['guess'] } };
-  const result = run([field('why', 'question.why', { label: 'Why us?', type: 'textarea' }), field('start', 'demographic.veteran', { label: 'Veteran?', required: false })], { drafts });
+  const result = run([field('why', 'question.why', { label: 'Why us?', type: 'textarea' }), field('start', 'sponsorshipRequired', { label: 'Sponsor?', required: false })], { drafts });
   assert.equal(result.status, 'prepared', result.reasons?.join());
   assert.equal(value(result, 'why'), 'I have built this before.');
   assert.equal(value(result, 'start'), '');
   assert.equal(result.saved[0].ownWording, true);
   assert.match(result.saved[0].source, /resume: project list/);
   const unsupported = run([field('why', 'question.why')], { drafts: { why: { value: 'Trust me', support: [] } } });
-  assert.equal(unsupported.status, 'parked');
+  assert.equal(unsupported.status, 'refused');
+});
+
+test('a meaning or a draft that does not exist is refused by name', () => {
+  const said = (meaning) => prepare(input([field('visa', meaning, { label: 'Sponsor?' })])).reasons.join();
+  assert.match(said('sponsorship'), /no `meaning` "sponsorship", given for "Sponsor\?"\. Use "sponsorshipRequired", or "question\.<short-name>"/);
+  assert.match(said('demographic.gender'), /Use "demographics\.gender"/);
+  assert.match(said('shoeSize'), /Use one from the table in prepare\.md/);
+  assert.equal(prepare(input([file('cv', 'resume'), file('more', 'portfolio', { required: false })])).status, 'fill');
+  const drafted = (draft) => prepare(input([field('why', 'question.why')], { drafts: { why: draft } })).reasons.join();
+  for (const draft of [{ value: 'Text' }, { value: 'Text', support: 'resume' }, { support: ['resume'] }, 'Text']) assert.match(drafted(draft), /The draft for "why" needs `value`, a text, and `support`, a list/);
+});
+
+test('the résumé is attached last, and not by a job that waits for the person', () => {
+  const steps = (fields, over) => run(fields, over).trace.map(({ op, key }) => `${op} ${key}`);
+  assert.deepEqual(steps([file('cv', 'resume'), field('name', 'fullName')]), ['set name', 'upload cv']);
+  assert.deepEqual(steps([file('cv', 'resume'), field('name', 'fullName'), field('why', 'question.why')]), ['set name']);
+  const challenged = (mode) => run([file('cv', 'resume'), field('name', 'fullName')], { form: { captcha: true }, mode });
+  assert.deepEqual([challenged('here').status, challenged('here').trace.length, challenged('away').status, challenged('away').trace.length], ['prepared', 2, 'parked', 1]);
+  assert.deepEqual(challenged('away').changes.blockers, ['captcha']);
+  assert.match(challenged().reasons.join(), /Say in `mode`/);
+});
+
+test('no parked job gives a file away, also when only the second upload stops it', () => {
+  const letterFile = letter();
+  for (const more of [{ submitsForm: true }, { visible: true, submitsForm: true, required: true }]) {
+    const got = run([file('cv', 'resume'), file('note', 'coverLetter', { required: false, ...more })], { files: { resume, letter: letterFile } });
+    if (got.status === 'parked') assert.deepEqual(got.trace.filter(({ op }) => op === 'upload'), []);
+    else assert.deepEqual(got.trace.map(({ key }) => key), ['cv']);
+  }
+  const two = run([file('cv', 'resume'), file('note', 'coverLetter')], { files: { resume, letter: letterFile } });
+  assert.deepEqual([two.status, two.trace.map(({ op, key }) => `${op} ${key}`)], ['prepared', ['upload cv', 'upload note']]);
+});
+
+test('every screen says what the person can do about a file or a country code', () => {
+  const given = withGiven([], [{ op: 'upload', key: 'cv', path: 'cv.pdf', digest: resumeDigest }], { fields: [file('cv', 'resume')] }, '2026-12-01T00:00:00Z');
+  const cases = [
+    [[file('cv', 'resume', { upload: { state: 'unclear', says: '' } })], { given }, /does not show the file it was given: cv\. Look there and upload it yourself/],
+    [[file('cv', 'resume', { upload: { state: 'refused', says: 'Too large' } })], { given }, /not taken: Too large .*cv.*Look there and upload it yourself/],
+    [[field('phone', 'phone', { value: '+1 202 555 0143', code: 'Germany (+49)' })], { change: (r) => r.Answers.push(answer(71, 'phone', '+1 202 555 0143'), answer(72, 'country', 'United States')) }, /country code beside "phone" is not that of your number\. Set it yourself/],
+  ];
+  for (const [fields, over, says] of cases) {
+    const got = prepare(input(fields, over));
+    assert.equal(got.status, 'parked');
+    const store = loadStore(snapshot(queued((r) => { over.change?.(r); Object.assign(rowH(r), got.changes); })));
+    const entry = jobStates(store, store.jobs, { now: NOW, here: () => true }).entries.find((one) => one.row?.applicationId === app);
+    assert.deepEqual([entry.label, entry.needs.length > 0], ['Needs you', true]);
+    assert.match(entry.next, says);
+  }
+});
+
+test('a file the person put in themselves replaces an earlier version of it', () => {
+  const given = withGiven([], [{ op: 'upload', key: 'cv', path: 'cv.pdf', digest: sha256('older') }], { fields: [file('cv', 'resume')] }, '2026-12-01T00:00:00Z');
+  const now = (more) => prepare(input([file('cv', 'resume', { beside: ['resume.pdf'], upload: { state: 'taken', says: 'resume.pdf' }, ...more })], { given }));
+  assert.match(now({}).reasons.join(), /earlier version of the file/);
+  assert.match(now({ files: [{ name: 'resume.pdf', digest: sha256('another') }] }).reasons.join(), /earlier version of the file/);
+  assert.equal(now({ files: [{ name: 'resume.pdf', digest: resumeDigest }] }).status, 'prepared');
+});
+
+test('the code beside a phone number is set before the number, which is typed once', () => {
+  const change = (more) => (r) => r.Answers.push(answer(71, 'phone', '+49 30 1234567'), ...more);
+  const ops = (f, more = [], round = 1, others = []) => { const got = prepare(input([field('phone', 'phone', { code: 'United States (+1)', dial: true, ...f }), ...others], { change: change(more), round })); return [got.status, got.actions.map(({ op, value }) => `${op} ${value}`)]; };
+  assert.deepEqual(ops({ value: '' }), ['fill', ['choose +49 Germany', 'set +49 30 1234567']]);
+  // Whatever stands there, it is not typed again under the wrong code.
+  for (const value of ['030 1234567', '+49 30 1234567', '301-234-567']) for (const round of [1, 2, 3]) assert.deepEqual(ops({ value }, [], round), ['fill', ['choose +49 Germany']], `${value}, ${round}`);
+  assert.equal(ops({ value: '030 1234567' }, [], 4)[0], 'parked');
+  assert.deepEqual(ops({ value: '301-234-56', code: 'Germany (+49)' }), ['fill', ['set +49 30 1234567']]);
+  assert.deepEqual(ops({ value: '030 1234567', code: 'Germany (+49)' }), ['prepared', []]);
+  // A list of names alone, set first.
+  const list = (value) => field('from', 'phoneCountry', { label: 'Phone country', type: 'select', value, options: ['United States', 'Canada', 'Germany'], canClear: false });
+  const plain = { code: undefined, dial: undefined };
+  const home = answer(72, 'country', 'Germany');
+  assert.deepEqual(ops({ ...plain, value: '' }, [home], 1, [list('United States')]), ['fill', ['set Germany']]);
+  assert.deepEqual(ops({ ...plain, value: '' }, [home], 2, [list('Germany')]), ['fill', ['set +49 30 1234567']]);
+  assert.deepEqual(ops({ ...plain, value: '030 1234567' }, [home], 3, [list('Germany')]), ['prepared', []]);
+  // It stands after the number, and nothing says which to choose.
+  assert.match(prepare(input([field('phone', 'phone', { value: '030 1234567' }), list('United States')].map((f) => (f.key === 'from' ? { ...f, options: ['United States', 'Canada'], required: false } : f)), { change: change([]) })).reasons.join(), /country code|Phone country/);
+  // A code of several countries is asked about at once.
+  const shared = prepare(input([field('phone', 'phone', { code: 'Germany (+49)', dial: true, value: '' })], { change: (r) => r.Answers.push(answer(71, 'phone', '+1 202 555 0143')) }));
+  assert.deepEqual([shared.actions, shared.save.answers.map((a) => a.question)], [[], ['Which country do you live in?']]);
+});
+
+test('a form that goes on only once it has the file gets it when all that shows is answered', () => {
+  const ask = (fields, over = {}) => prepare(input(fields, { ...over, form: { allSectionsChecked: false, moreAfterFile: true, ...over.form } }));
+  assert.deepEqual(ask([file('cv', 'resume')]).actions.map(({ op }) => op), ['upload']);
+  assert.deepEqual(ask([field('why', 'question.why'), file('cv', 'resume')]).actions, []);
+  assert.deepEqual([ask([]).status, ask([file('cv', 'resume')], { form: { moreAfterFile: undefined } }).status], ['parked', 'parked']);
+  const given = withGiven([], [{ op: 'upload', key: 'cv', path: 'cv.pdf', digest: resumeDigest }], { fields: [file('cv', 'resume')] }, NOW);
+  const has = (state, says = '') => ask([file('cv', 'resume', { beside: ['resume.pdf'], upload: { state, says } })], { given });
+  assert.deepEqual([has('working').status, has('taken', 'resume.pdf').status], ['wait', 'parked']);
+  assert.match(has('taken', 'resume.pdf').reasons.join(), /Not every section/);
+});
+
+test('a field nobody can see is looked at before a form is called complete', () => {
+  const hidden = (more) => prepare(input([field('why', undefined, { label: 'Why us?', visible: false, look: true, ...more })]));
+  assert.match(hidden({}).reasons.join(), /Nobody can see "Why us\?".*`"opens": false`/s);
+  assert.deepEqual([hidden({}).status, hidden({ opens: true }).status, hidden({ opens: false }).status], ['refused', 'parked', 'prepared']);
+  assert.match(hidden({ opens: true }).changes.nextAction, /Why us.*yourself/);
+  assert.match(hidden({ opens: false }).report.join(), /Why us/);
+  assert.equal(hidden({ required: false, look: undefined, waits: 'trap' }).status, 'prepared');
+});
+
+test('one part of an address about somebody else holds back the others', () => {
+  const got = run([field('street', 'street', { about: 'other', required: false }), field('city', 'city', { required: false })], { change: (r) => r.Answers.push(answer(70, 'city', 'Springfield')) });
+  assert.deepEqual(got.trace, []);
+});
+
+test('a title that only gained or lost a place or level is the same job when its number is', () => {
+  const now = (title, over = {}) => run([field('name', 'fullName')], { posting: { url: URL_H, title, postingId: 'P-H', ...over } });
+  for (const title of ['Example Role - Germany', 'Example Role II', 'Example Role (Remote)']) {
+    const same = now(title);
+    assert.deepEqual([same.status, same.manifest?.postingTitle], ['prepared', 'Example Role'], `${title} ${same.reasons.join()}`);
+    assert.match(same.report.join(), /The page now calls this job/);
+    assert.equal(now(title, { postingId: 'P-X' }).status, 'parked', title);
+  }
+  for (const title of ['Example Role - Payments', 'Example Role Manager', 'Senior Example Role']) assert.equal(now(title).status, 'parked', title);
 });
 
 test('sign-in, registration, passwords and government IDs are left to the person', () => {
@@ -273,7 +395,7 @@ test('the exact résumé is uploaded, and a changed file or upload is caught', (
   const changed = run([file('cv', 'resume')], { files: { resume: { path: 'resume.pdf', digest: '0'.repeat(64) } } });
   assert.deepEqual([changed.status, changed.trace.length, changed.changes.blockers], ['parked', 0, ['capability']]);
   assert.equal(run([file('cv', 'resume', { accept: '.docx' })]).status, 'parked');
-  const stuck = prepare(input([file('cv', 'resume')], { round: 4 }));
+  const stuck = prepare(input([file('cv', 'resume')], { round: 7 }));
   assert.deepEqual([stuck.status, stuck.changes.blockers], ['parked', ['capability']]);
 });
 
@@ -662,7 +784,7 @@ test('a pre-selected secret choice is cleared, or parks when it cannot be or mus
 });
 
 test('a challenge alone does not stop preparation, so the claim can come before anyone solves it', () => {
-  assert.equal(run([], { form: { captcha: true } }).status, 'prepared');
+  assert.equal(run([], { form: { captcha: true }, mode: 'here' }).status, 'prepared');
 });
 
 test('a form goes without the résumé only when the whole form was read and nothing mentions one', () => {

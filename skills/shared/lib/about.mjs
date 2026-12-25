@@ -18,11 +18,12 @@ export function boxesOf(fields) {
   const boxes = fields.filter((f) => f.type === 'checkbox' && f.visible !== false && f.secret !== true && /^demographics(\.|$)/.test(f.meaning ?? ''));
   return [...Map.groupBy(boxes, (f) => JSON.stringify([...placeOf(f), f.meaning, same(f.question), f.group ?? ''])).values()].filter((group) => group.length > 1);
 }
-// What a control is a part of, and which part: of a phone number, a name or a date.
+// What a control is a part of, and which part: of a phone number, a name, an address or a date.
 const DATE_PART = /\b(month|mm|day|dd|year|yyyy)\W*$/i;
 function partOf({ meaning = '', label = '' }) {
   if (/^phone(Country|Type)?$/.test(meaning)) return ['phone', /\bext(ension)?\b/i.test(label) ? 'extension' : meaning];
   if (/^(first|last)Name$/.test(meaning)) return ['name', meaning];
+  if (/^(street|city|state|postcode)$/.test(meaning)) return ['address', meaning];
   const date = meaning === 'startDate' && DATE_PART.exec(label);
   return date ? ['date', date[1].slice(0, 1).toLowerCase()] : [];
 }

@@ -110,9 +110,9 @@ Do not wait for them. Save every gap you can reach, then close that tab.
 
 - A new account: park it as `registration` before creating anything.
 - A sign-in or terms: park it. Do not attempt them.
-- A CAPTCHA: do not attempt it. A form whose reading shows `captcha` is
-  prepared as usual, then `park` it as `captcha` once `prepared`, without
-  `begin`. An invisible or badge one reads `false`: submit as usual.
+- A CAPTCHA: do not attempt it. Prepare a form whose reading shows `captcha` with
+  `"mode": "away"`: it is filled and parked before the résumé is attached. An
+  invisible or badge one reads `false`: submit as usual.
 - A challenge that appears **after** Submit: that attempt is uncertain. `finish`
   with `unknown`. Never treat it as an ordinary CAPTCHA.
 
@@ -155,8 +155,8 @@ before they touch the page, or the guard swallows their click, and
   consent never covers account terms.
 - **CAPTCHA on a form** (the reading shows `captcha`: a challenge they can see,
   or one `inspect.js` cannot tell apart): solving it may send the form, so nobody touches it
-  before the claim. Pass `captcha` as `inspect.js` read it. Once prepared and
-  they have said they are there, `begin`, `record`, save, `tapjobForm.release()`,
+  before the claim. Pass `captcha` as `inspect.js` read it, and `"mode": "here"` only
+  once they have said they are there. When `prepared`, `begin`, `record`, save, `tapjobForm.release()`,
   then `dispatch` with `"action": "handoff"`. They solve it and, if that did not
   send the form, press Submit once. You only [wait](#waiting-for-the-person), then
   `finish`.
