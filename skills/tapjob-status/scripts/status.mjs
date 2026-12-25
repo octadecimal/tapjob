@@ -3,7 +3,7 @@
 // connection.
 //
 // Input: { view?: "summary" | "needs", now?, binding, accounts: [address],
-//          file: { id, owner, sharedWith, trashed }, tabs: { <Tab>: ... } }
+//          file: as in ../../shared/lib/sheet-file.mjs, tabs: { <Tab>: ... } }
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { TapjobError } from '../../shared/lib/schema.mjs';

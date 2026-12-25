@@ -103,8 +103,9 @@ meaning, choices, country, recipient and reuse.
 Read each tab to its end. Start at row 1, the header, and take the next range
 until one comes back with no rows. Pass every page as
 `{ startRow, count, values, more }`, with `more: false` only on the last.
-`count` is the number of rows requested. A snapshot is
-`{ tabs: { <Tab>: { pages } } }`.
+`count` is the number of rows requested. Read unformatted values. A snapshot is
+`{ tabs: { <Tab>: { pages } } }`. An empty `Setup check` tab is left over from
+setup and is not read.
 
 Find columns by header name and records by ID. A row number only says where a
 record was just seen. Stop on a missing or repeated header, a repeated ID, a

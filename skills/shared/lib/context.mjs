@@ -5,7 +5,7 @@
 // env: { now, lockRoot? }
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { TapjobError } from './schema.mjs';
+import { TAB_NAMES, TapjobError } from './schema.mjs';
 import { assemblePages, encodeRecord, parseTable } from './table.mjs';
 import { loadStore } from './store.mjs';
 import { cellUpdates } from './writes.mjs';
@@ -38,7 +38,7 @@ export function openSheet(input, env) {
   const values = {};
   try {
     store = loadStore({ tabs: input.tabs });
-    for (const tab of Object.keys(input.tabs)) {
+    for (const tab of TAB_NAMES) {
       const entry = input.tabs[tab];
       values[tab] = entry.pages ? assemblePages(tab, entry.pages) : entry.values;
       tables[tab] = parseTable(tab, values[tab]);

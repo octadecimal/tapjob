@@ -8,14 +8,16 @@ its script with Node.js 24. Pass JSON on standard input only, never in a file:
   "step": "start",
   "root": "absolute path of this data project",
   "runId": "from the start step",
-  "accounts": ["address from account metadata"],
+  "accounts": ["address of the link these operations use"],
   "file": { "id": "…", "owner": "…", "sharedWith": [], "trashed": false },
   "tabs": { "Profile": { "pages": [] } }
 }
 ```
 
 `accounts`, `file` and all seven `tabs` are read again for every step, whole and
-unchanged ([reading](records.md#reading), [operations](operations.md)). Add
+unchanged ([reading](records.md#reading), [operations](operations.md#before-use)).
+When Drive does not report `owner`, `sharedWith` or `trashed`, send
+[what it gave](connected-tools.md#the-file) instead. Add
 `"interpretsInput": true` if the Sheet app turns typed text into formulas or
 dates.
 

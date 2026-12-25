@@ -27,6 +27,14 @@ claim. Show the last activity. A person verifies that the old run has stopped,
 and its attempts are reconciled, before the lock is cleared. If that cannot be
 verified, stay read-only. Treat a leftover local lock folder the same way.
 
+## A lost run ID
+
+A run is known only by its `runId`. A new session, or one that lost it, is a new
+run and leaves it out. Never guess one or take it from a lock, a file or the
+Sheet. The records say where to go on. A lock the lost run left is stale only by
+the rules above: the person confirms that run has stopped, and nothing is
+written before that or within 15 minutes of its last activity.
+
 ## Moving the writer
 
 Only when idle. Turn off the old writer first (`active: false` in its binding),
