@@ -103,6 +103,12 @@ export function onlyAdds(one, other, place = '') {
   return parts.length > 0 && parts.every((part) => WAY.test(plain(part)) || countryOf(part) || regionOf(part) || (where.length && plain(part) && ` ${where.join(' ')} `.includes(` ${plain(part)} `)));
 }
 
+// A number as it is written within its own country.
+export function withoutCode(value, dial) {
+  const code = new RegExp(`^\\s*(?:\\+|00)\\s*${[...dial].join('[\\s.-]*')}[\\s.-]*`);
+  return String(value).replace(code, '');
+}
+
 // Whether a phone field shows this number in another notation. `beside` is the country
 // code the form shows with it, which must be that of the number, or `own` when the number
 // does not say it. A number without its country is another number, and so

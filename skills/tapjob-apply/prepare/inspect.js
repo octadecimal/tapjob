@@ -28,7 +28,9 @@
 // left out of the label. `invalid` is what the page says is wrong with a value.
 // `drawn` marks a choice that is no control of the browser: a `list`, `buttons` or a
 // `box`. One that opens has its `options` once these were seen, or else is `closed`, or
-// a `search` that offers some only for what is typed (`offers`).
+// a `search` that offers some only for what is typed (`offers`). One that still reads
+// empty after `chose` choices has in `near` the lines that are new beside it.
+// `calendar` marks a text box that takes a day.
 // An upload comes with the text `beside` it, in its own part of the page, and is `working`
 // while a bar there is not done or something turns. `shows` has the lines of the whole
 // page, wherever it says what became of a file. What the text means is for whoever reads
@@ -550,6 +552,7 @@
   const canPress = (el) => !el.disabled && !el.closest('[aria-disabled="true"]') && !leads(el);
   const alike = (info) => new Set(info.all.map(css)).size < 2;
   const unsure = (el, info = drawn.get(el)) => info.kind === 'buttons' && !info.barred && chosenIn(el, info) === '' && !info.all.some((one) => STATES.some((state) => one.hasAttribute(state))) && !alike(info);
+  const mute = new WeakMap(); // a list → { was, value, times }: the lines around it before the first choice, and the last one
   const vague = new WeakMap(); // buttons → the answer that was pressed, and changed nothing that tells
   // The choices of a list that takes several, in the order it offers them.
   const severalIn = (el, info = drawn.get(el)) => Boolean(el.multiple || (info?.flat && (el.getAttribute('aria-multiselectable') === 'true' || litIn(el).length > 1)) || info?.twin?.multiple || known.get(el)?.several || (info && info.root.querySelector('[class*="multi-value" i], [class*="multivalue" i], [class*="is-multi" i], [class*="--multi" i]')));
@@ -759,6 +762,8 @@
     if (!chipsIn(info).length && await says()) picked.set(el, { option: inOrderOf(el, wanted).join(', '), all: inOrderOf(el, wanted), shows: shownIn(el, info) });
     await shut(el);
   };
+  // The part of the page that is this list's alone.
+  const ownPart = (el, info) => spotOf(el, info.root.contains(el) ? info.root : el);
   const chooseInList = async (el, info, value) => {
     if (Array.isArray(value)) return chooseSeveral(el, info, value);
     if (value === '') {
@@ -766,6 +771,8 @@
       if (clear) press(clear);
       return;
     }
+    const last = mute.get(el);
+    mute.set(el, { was: last?.was ?? linesShown([ownPart(el, info)]), value, times: last?.value === value ? last.times + 1 : 1 });
     let all = await open(el);
     let option = fitting(all, value);
     // An offer may only come again for the words it came for.
@@ -1156,7 +1163,7 @@
   const markIn = (said) => (ONLY_MAY.test(said) ? 'may' : MUST.test(said) ? 'must' : MAY.test(said) ? 'may' : '');
   const strongest = (marks) => (marks.includes('must') ? 'must' : marks.includes('may') ? 'may' : '');
   // The same words without the mark.
-  const unmarked = (said) => said.replace(new RegExp(`[${STARS}]\\s*[(\\[]?\\s*${NEEDED}\\s*[)\\]]?|[(\\[]\\s*${NEEDED}\\s*[)\\]]|\\s*[,:\\u2013\\u2014-]\\s*${NEEDED}\\W*$`, 'gi'), ' ')
+  const unmarked = (said) => said.replace(new RegExp(`^\\W*${NEEDED}\\s*[.:]\\s*|[${STARS}]\\s*[(\\[]?\\s*${NEEDED}\\s*[)\\]]?|[(\\[]\\s*${NEEDED}\\s*[)\\]]|\\s*[,:\\u2013\\u2014-]\\s*${NEEDED}\\W*$`, 'gi'), ' ')
     .replace(new RegExp(`^[\\s${STARS}]+|[\\s${STARS}]+$|\\s*[${STARS}]+(?=\\s*[:?!.]?$)|\\s*[${STARS}]+(?=\\s*\\([^)]*\\)\\s*$)`, 'g'), '').replace(/\s+/g, ' ').trim();
   // Also a star that only the style of the page draws.
   const drawnMark = (one) => ['::before', '::after'].some((part) => { const { content } = getComputedStyle(one, part); return content && content !== 'none' && content !== 'normal' && markIn(content.replace(/^"|"$/g, '')) === 'must'; });
@@ -1278,7 +1285,7 @@
     const other = partOf(parts[controlBefore(at)]?.node, el);
     while (at > 0 && !parts[at - 1].control && area.contains(parts[at - 1].node) && !other?.contains(parts[at - 1].node)) said.unshift(parts[at -= 1].said);
     const before = said.join(' ');
-    return { first, run, question: short([...groups.map(nameOf).filter((name) => name && !before.includes(name)).reverse(), before].join(' ').trim()) };
+    return { first, run, question: short([...groups.map(nameOf).filter((name) => name && !before.replace(/\s/g, '').includes(name.replace(/\s/g, ''))).reverse(), before].join(' ').trim()) };
   };
   // What is worked out once for each reading.
   let once = new Map();
@@ -1473,12 +1480,13 @@
     const { before, other: last } = textsBefore(el, parts);
     const area = formOf(el) ?? el.getRootNode();
     const other = partOf(last, el);
-    const close = before.filter(({ node }) => area.contains(node) && !other?.contains(node));
+    const close = before.filter(({ node }) => area.contains(node) && !other?.contains(node) && !node.parentElement.closest('nav, [role="tablist"]'));
     for (let box = (drawn.get(el)?.root ?? el).parentElement; box && box !== area && controlsIn(box).length === 1; box = box.parentElement) {
       // A heading in a part with nothing but this control and its hint is its title.
       const inside = close.filter(({ node }) => box.contains(node) && (!node.parentElement.closest(HEADING) || !box.matches(BOX)));
       const title = inside.filter(({ node }) => node.parentElement.closest(HEADING));
-      if (title.length) return sayAll(title);
+      const last = title.at(-1)?.node.parentElement.closest(HEADING);
+      if (last) return sayAll(title.filter(({ node }) => last.contains(node)));
       if (inside.some(({ said }) => !ONLY_MARK.test(said))) return sayAll(inside);
     }
     if (near) return NOTHING;
@@ -1539,25 +1547,49 @@
   // An upload named only by its button has its name above: a title, or else the words
   // right before it.
   const uploadLabel = (el, parts) => {
-    const own = labelsOf(el) || given(el) || hostLabel(el.getRootNode().host);
-    if (says(own)) return { said: own, nodes: [] };
+    // What is pressed within a label is no part of the name.
+    const inLabel = el.labels?.[0]?.querySelector('a, button, [role="button"]') ? textsIn(el.labels[0]).filter((node) => !node.parentElement.closest('a, button, [role="button"]')).map(({ data }) => data.trim()).join(' ') : '';
+    const own = says(inLabel) ? inLabel : labelsOf(el) || given(el) || hostLabel(el.getRootNode().host);
+    if (says(own) && !/^\W*(attach|upload|choose|browse|select|add|drag|drop)\b/i.test(own)) return { said: own, nodes: [] };
     const spot = spotOf(el, el, spotOf(el) === el);
     const group = groupsOf(el)[0];
-    if (group && spot.contains(group) && says(nameOf(group))) return { said: nameOf(group), nodes: [] };
+    if (!says(own) && group && spot.contains(group) && says(nameOf(group))) return { said: nameOf(group), nodes: [] };
     const at = parts.findIndex(({ node }) => node === el);
     const before = [];
     for (let i = at - 1; i >= 0 && (!parts[i].control || parts[i].node.matches('button')); i -= 1) if (!parts[i].control && spot.contains(parts[i].node)) before.unshift(parts[i]);
     const words = before.filter(({ node, said }) => says(said) && !node.parentElement.closest('a, [role="button"]'));
+    // A label that says how to give it may have the plain name over it, with its mark.
+    if (says(own)) {
+      const name = words.find(({ said }) => plain(own).endsWith(plain(unmarked(said))));
+      return name ? sayAll(before.filter(({ node }) => blockOf(name.node).contains(node))) : { said: own, nodes: [] };
+    }
     const title = words.findLast(({ node }) => node.parentElement.closest(`${HEADING}, label, legend, [class*="label" i], [class*="title" i]`) || Number(getComputedStyle(node.parentElement).fontWeight) >= 600) ?? words.at(-1);
     if (title) { const block = blockOf(title.node); return sayAll(before.filter(({ node }) => block.contains(node))); }
+    const headed = [...spot.querySelectorAll(HEADING)].find((one) => visible(one) && says(text(one)));
+    const button = headed ?? buttonFor(el);
+    if (button && says(text(button))) return { said: text(button), nodes: textsIn(button) };
     const got = foundLabel(el, parts);
     if (says(got.said)) return got;
     const around = [...spot.querySelectorAll('button, a, [role="button"], p, span, div')].filter(visible).map(text).find((said) => said.length <= 120 && says(said));
     return around ? { said: around, nodes: [] } : { said: own || el.name || '', nodes: [], unlabelled: true };
   };
+  // The button that opens a hidden upload with nothing to press in its own part: the only
+  // one for it in the form, or as many as there are such uploads, in the same order.
+  const GIVES = /\b(attach|upload|browse|choose|select|add|drop)\b.*\b(files?|resume|cv|curriculum|letter|documents?)\b/;
+  const buttonFor = (el) => {
+    const area = formOf(el) ?? el.getRootNode();
+    return remember('uploadButtons', area, () => {
+      const [files, others] = [[], []];
+      for (const one of area.querySelectorAll('input[type="file"]')) (atHand(one) ? others : files).push(one);
+      const buttons = [...area.querySelectorAll('a, button, [role="button"]')].filter((one) => visible(one) && !leads(one) && GIVES.test(plain(text(one) || given(one))) && !purpose(one).other && !/\b(auto ?fill|with|import)\b/.test(plain(text(one)))
+        && !others.some((other) => spotOf(other, other, true).contains(one)));
+      return new Map(files.length === buttons.length ? files.map((one, i) => [one, buttons[i]]) : []);
+    }).get(el);
+  };
   // Whether a person can reach an upload: by itself, or by the button, label or area
   // for it when the control itself is hidden.
-  const reachable = (el) => inSight(el) || [...el.labels ?? []].some((one) => visible(one) && text(one))
+  const reachable = (el) => atHand(el) || Boolean(buttonFor(el));
+  const atHand = (el) => inSight(el) || [...el.labels ?? []].some((one) => visible(one) && text(one))
     || [...spotOf(el, el, true).querySelectorAll('button, a, [role="button"], [tabindex], [class*="drop" i], [class*="upload" i]')].some((one) => visible(one) && /attach|upload|browse|choose|select|drag|drop|resume|\bcv\b|file/.test(plain(text(one) || given(one))));
   // The part around an upload, also once the page took the control away.
   const besideFile = (el, shared) => {
@@ -1792,6 +1824,8 @@
   // page hides that.
   const NOT_FOR_PEOPLE = /\b(leave|keep) (this|the) (field |box |input )?(blank|empty)\b(?! (if|unless|when))|\bif you( ar|')?r?e? (a )?(human|not a (ro)?bot)\b|\b(do not|don't) (fill|complete|enter|write)\b.{0,30}\b(human|robots?|bots?|spam|this field)\b|honey ?pot/i;
   const forRobots = (el, said, unlabelled) => {
+    // Where a challenge puts its answer.
+    if (/^(g-recaptcha|h-captcha|cf-turnstile)-response/.test(el.name || el.id)) return true;
     if (NOT_FOR_PEOPLE.test(said) || /honey-?_?pot/i.test(`${el.name} ${el.id} ${el.getAttribute('class') ?? ''}`)) return true;
     return unlabelled === true && /(^|[_-])hp([_-]|$)/i.test(`${el.name} ${el.id}`.trim());
   };
@@ -1807,13 +1841,16 @@
     return seen.buttons.filter(({ el, shown }) => shown && visible(el) && formAround(el) && !purpose(el).other && !/\b(submit|with|autofill)\b/.test(plain(text(el))))
       .filter(({ el }) => { const said = plain(text(el) || given(el)); return RESUME.test(said) && /attach|upload|browse|choose|select|add/.test(said); }).slice(0, 1);
   };
+  const CALENDAR = /\b(date ?(time ?)?picker|calendar|flatpickr|pikaday)\b/;
   const TOPIC = /experience|employment|work history|education|school|degree|certificat|licen[cs]e|qualification|language|reference|skill|project|position|\bjobs?\b/;
   const ADDS = /^(add|new)\b/;
   const addsRow = (el) => {
     const said = text(el) || el.value || given(el);
-    return (ADDS.test(plain(said)) || said.trim() === '+') && !/file|attach|document|resume|\bcv\b|letter|upload/.test(plain(said));
+    return (ADDS.test(plain(said).replace(/^[^\p{L}]+/u, '')) || said.trim() === '+') && !/file|attach|document|resume|\bcv\b|letter|upload/.test(plain(said));
   };
-  const sectionsToAdd = (seen, fields) => seen.buttons.filter(({ el, shown }) => shown && visible(el) && formAround(el) && addsRow(el)).flatMap(({ el }) => {
+  // Also a link that leads nowhere.
+  const addsHere = (seen) => [...seen.buttons, ...[...seen.shown].flatMap((scope) => [...scope.querySelectorAll('a[href]')]).filter((el) => /^(#|javascript:|$)/i.test(el.getAttribute('href')) && !el.matches('[role="button"]')).map((el) => ({ el, shown: true }))];
+  const sectionsToAdd = (seen, fields) => addsHere(seen).filter(({ el, shown }) => shown && visible(el) && formAround(el) && addsRow(el)).flatMap(({ el }) => {
     const said = text(el) || el.value || given(el);
     const path = pathOf(el);
     const about = (one) => one && TOPIC.test(plain(text(one)));
@@ -1825,8 +1862,12 @@
     const parts = [beside, about(heading) && heading].filter(Boolean);
     const title = parts.length ? text(parts[0]) : TOPIC.test(plain(words)) ? words : '';
     if (!title) return [];
-    // Not once a row is there.
-    const under = (one) => { const at = pathOf(one); return headingsOf(one).some(({ one: other, box }) => other === heading && (!box || at.includes(box))); };
+    // Not once a row is there. The next title of its level ends the part.
+    const under = (one) => {
+      const [at, over] = [pathOf(one), headingsOf(one)];
+      const i = over.findIndex(({ one: other, box }) => other === heading && (!box || at.includes(box)));
+      return i >= 0 && !over.slice(i + 1).some(({ level }) => level <= over[i].level);
+    };
     if (heading && fields.some((f) => f.visible && f.type !== 'file' && under(found.get(f.key)[0]))) return [];
     return [{ label: unmarked(title).slice(0, 120), required: parts.some((one) => markOfLabel(one) === 'must') || markIn(words) === 'must' }];
   }).filter((one, i, all) => all.findIndex((other) => other.label === one.label) === i);
@@ -1914,6 +1955,8 @@
         else if ((field.waits === 'row' || el.localName === 'select') && untouched(el)) field.untouched = true;
       }
       if (DATES.test(el.getAttribute('placeholder') ?? '')) field.format = el.getAttribute('placeholder');
+      // A box with a calendar takes a day and no words.
+      if (!info && el.localName === 'input' && type === 'text' && [el, el.parentElement].some((one) => one && one.localName !== 'form' && CALENDAR.test(plain(one.className, one === el ? [...el.attributes].filter(({ name }) => /^data-|role/.test(name)).map(({ name, value }) => `${name} ${value}`).join(' ') : '')))) field.calendar = true;
       const secret = info?.kind !== 'list' && all.some((one) => secretField(one, field.label));
       if (info?.kind === 'list') {
         const { options, search, offers } = known.get(el) ?? {};
@@ -1927,6 +1970,13 @@
         if (secretField(el, field.label)) Object.assign(field, { secret: true, value: '', hasValue: chosenIn(el) !== '' });
         else {
           Object.assign(field, list ? { options: list } : search ? { search: true, ...(offers && { offers }) } : { closed: true, ...(info.barred && { barred: true }) });
+          // Chosen from, and still empty to a script: what is new around it, for whoever looks.
+          if (chosenIn(el) !== '') mute.delete(el);
+          else if (mute.has(el)) {
+            const { was, times } = mute.get(el);
+            const near = linesShown([ownPart(el, info)]).filter((one) => !was.includes(one));
+            if (near.length) Object.assign(field, { near: near.slice(0, 12), chose: times });
+          }
           Object.assign(field, { value: chosenIn(el), canClear: chosenIn(el) === '' || (info.flat && field.several === true) || info.root.querySelector('[aria-label*="clear" i], [class*="clear-indicator" i], [class*="clearIndicator" i]') !== null });
         }
       } else if (type === 'radio') {

@@ -12,11 +12,12 @@ import { HANDOFF_WAITS } from '../../shared/lib/states.mjs';
 import { unusedHidden, validateManifest, mayTakeResume, takesResume, withoutResume, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { earlier, openQuestions, withWaiting } from '../../shared/lib/questions.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
+import { askShown, isMute, lacksShown, withShown } from '../../shared/lib/shown.mjs';
 import { fateOf, givenTo, kindOf, lacksFate } from '../../shared/lib/uploads.mjs';
 import { checkAccount } from '../../shared/lib/writer.mjs';
 import { addsYear, dateKind, inWords, patternOf, readDate, showsDate, wholeDate, writeDate } from './dates.mjs';
 import { aboutOthers } from './parts.mjs';
-import { codeOf, countryIn, countryName, countryOf, countryOption, countryWith, dialOf, dialOption, numberOf, onlyAdds, phoneTypeOption, samePhone, sharedDial, stateOption, townIn } from './places.mjs';
+import { codeOf, countryIn, countryName, countryOf, countryOption, countryWith, dialOf, dialOption, numberOf, onlyAdds, phoneTypeOption, samePhone, sharedDial, stateOption, townIn, withoutCode } from './places.mjs';
 
 const MAX_ROUNDS = 3;
 export const OPEN_STATES = ['queued', 'prepared', 'parked'];
@@ -563,6 +564,9 @@ function fromFullName(state, meaning) {
   return `your full name is ${full}${words.length === 2 ? `, so "${words[meaning === 'firstName' ? 0 : 1]}"?` : ''}`;
 }
 
+// A box with a calendar takes a whole date, also when it does not say how to write one.
+const withDay = (f, country) => (f.calendar === true && !f.options && !patternOf(f) && country === 'US' ? { ...f, format: 'MM/DD/YYYY' } : f);
+
 // A field that takes a date, whole or in parts. A saved date without its year, or
 // one with two readings, is asked again and never completed here.
 function dated(state, f, label, meaning, how) {
@@ -624,6 +628,7 @@ function desired(state, f, label) {
   if (f.several && choices.length && meaning.startsWith('question.')) return severalChoices(state, f, label, meaning, choices);
   const how = meaning === 'startDate' || meaning.startsWith('question.') ? dateKind({ ...f, label: f.label ?? label }, state.parts.has(f.key)) : null;
   if (how && (how.kind !== 'part' || meaning === 'startDate')) return dated(state, f, label, meaning, how);
+  if (!how && f.calendar === true && !choices.length && meaning === 'startDate') return dated(state, f, label, meaning, { kind: 'words' });
   // A text box where the form made a whole date of one without its year.
   if (meaning === 'startDate' && !choices.length && addsYear(f.value, lookup(state, meaning, choices).answer?.value)) return dated(state, f, label, meaning, { kind: 'words' });
   if (meaning === 'salaryExpectation') {
@@ -718,7 +723,11 @@ function phoneField(state, f, label, value) {
     askOnce(state, 'phoneCountry', f.codeLabel ?? 'What is the country code of your phone number?', f.codeOptions ?? []);
     return null;
   }
-  if (beside === dial) return textField(state, { ...f, dialled: dial }, label, value);
+  // Beside its own code the number goes without it: some boxes cut what is too long.
+  if (beside === dial) {
+    const own = { ...f, dialled: dial };
+    return textField(state, own, label, shows(own, value) ? value : withoutCode(value, dial));
+  }
   // The code first, in a field of its own or in the list beside the number, and then the
   // number: many pages take the code out of what is typed. A number that stands under
   // another code is not typed again before that is right.
@@ -1188,7 +1197,7 @@ function webForm(state, destination) {
       continue;
     }
     // A list whose options nobody saw yet.
-    if (f.closed) {
+    if (f.closed && !(f.options?.length && !f.barred)) {
       const last = f.barred || input.round >= MAX_ROUNDS;
       if (!last) state.actions.push({ op: 'open', key: f.key });
       else if (f.required && !(f.byPerson && (f.value || f.barred))) state.block('capability', `This list could not be opened: ${wordsFor(f) ?? whereabouts(form.fields, f)}`, 'Choose from it yourself on the page');
@@ -1232,6 +1241,12 @@ function webForm(state, destination) {
         if (value === '' && f.unsure) state.report.push(`Left as it is, because the page does not say which one is chosen: ${oneLine(called, 120)}`);
         held = f.meaning === 'phone' && !f.options && under === undefined ? phoneField(state, f, label, value) : textField(state, f.meaning === 'phone' ? { ...f, code: '' } : f, label, value);
       }
+    }
+    // Chosen twice, and the page still shows something else around the list.
+    if (f.near && (f.chose ?? 2) > 1 && (isMute(f) || state.actions.some(({ key }) => key === f.key))) {
+      state.actions = state.actions.filter(({ key }) => key !== f.key);
+      state.block('capability', `The page does not show your choice for "${oneLine(called, 120)}"`, 'Look at it on the page and choose it yourself');
+      held = null;
     }
     if (held !== null) hold(f, label, held);
   }
@@ -1402,7 +1417,11 @@ export function prepare(input) {
   if (unsaid.length) {
     return refused(`Say in \`about\` whom these fields are about, "applicant", "other" or "unclear", from the page as a whole: ${oneLine(unsaid.map((f) => oneLine(f.label, 60) || f.key).join(', '), 400)}`);
   }
-  if (Array.isArray(input.form?.fields)) input = { ...input, form: { ...input.form, fields: oneAbout(input.form.fields) } };
+  if (Array.isArray(input.form?.fields)) {
+    const silent = lacksShown(input.form.fields);
+    if (silent.length) return refused(askShown(silent));
+    input = { ...input, form: { ...input.form, fields: withShown(oneAbout(input.form.fields)).map((f) => withDay(f, input.jurisdiction)) } };
+  }
   for (const f of Array.isArray(input.form?.fields) ? input.form.fields.filter((one) => !known(one)) : []) {
     const near = nearest(f.meaning);
     return refused(`There is no \`meaning\` "${oneLine(f.meaning, 60)}", given for "${oneLine(f.label, 80) || f.key}". Use ${near ? `"${near}"` : 'one from the table in prepare.md'}, or "question.<short-name>"`);

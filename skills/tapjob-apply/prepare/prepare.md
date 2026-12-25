@@ -264,10 +264,12 @@ and for what the page draws:
   shows then. When that is not the option, read the form again. With `offers` on the
   field, go on: the next step asks which is meant. Otherwise click the option
   yourself, for `drawn: "buttons"` `tapjobForm.element(key, value)`, for a list after
-  a click on `tapjobForm.element(key)`, and check what the control shows.
+  a click on `tapjobForm.element(key)`, and check what the control shows. A field with
+  `near` still reads empty, and `near` has what is new beside it: say in `shown` what the
+  list shows now, in those words, or `""` for nothing.
 - `open`: a list whose options are not known. Run `await tapjobForm.lists()`. If the
   next reading still says `closed`, click the list yourself and read the form while
-  it is open.
+  it is open. If that fails too, give all its `options` in the words it shows.
 
 A radio `value` or select `value` is the option's label. An upload `path` is the
 full path of the chosen résumé or a path inside the data project: use that exact

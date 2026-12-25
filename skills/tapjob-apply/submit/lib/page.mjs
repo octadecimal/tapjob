@@ -6,6 +6,7 @@ import { isObject } from '../../../shared/lib/values.mjs';
 import { sha256 } from '../../../shared/lib/digest.mjs';
 import { canonicalUrl } from '../../../shared/lib/history.mjs';
 import { aboutOf, isApplicants, lacksAbout, oneAbout } from '../../../shared/lib/about.mjs';
+import { askShown, lacksShown, withShown } from '../../../shared/lib/shown.mjs';
 import { fateOf, givenTo, kindOf, lacksFate } from '../../../shared/lib/uploads.mjs';
 import { mayTakeResume, unusedHidden, withoutResume } from '../../../shared/lib/manifest.mjs';
 
@@ -70,8 +71,11 @@ export function checkPage(page, manifest, { given = [], now } = {}) {
   const unsaid = lacksAbout(fields);
   if (unsaid.length) return no(`Say in \`about\` whom these fields are about: ${unsaid.map(labelOf).join(', ').slice(0, 300)}.`);
 
+  const silent = lacksShown(fields);
+  if (silent.length) return no(`${askShown(silent)}.`);
+
   const left = [...manifest.fields];
-  for (const [name, text, about] of listed(oneAbout(fields))) {
+  for (const [name, text, about] of listed(oneAbout(withShown(fields)))) {
     const at = text === null ? -1 : left.findIndex((f) => f.name === name && f.digest === sha256(text));
     if (at < 0) return no(CHANGED);
     if (left[at].about !== about) return { ...no(`This field was read as about somebody else before, or is now: ${name}. Prepare this application again.`), prepareAgain: true };
