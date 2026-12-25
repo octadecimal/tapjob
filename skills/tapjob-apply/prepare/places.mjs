@@ -31,6 +31,14 @@ export const sharedDial = (dial) => withDial(dial).length > 1;
 export const countryWith = (dial) => (withDial(dial).length === 1 ? withDial(dial)[0] : '');
 export const countryOf = (said) => COUNTRIES.get(plain(said).replace(/^the (?=\p{L})/u, '')) ?? '';
 
+// Those that a text names. "US" in capitals alone is no "us".
+const NAMED = [...COUNTRIES].filter(([name]) => name.length > 3).map(([name, code]) => [new RegExp(`(^| )(${name})( |$)`), code]);
+export function countriesIn(said) {
+  const text = plain(said);
+  const short = [...String(said ?? '').matchAll(/(?<![\p{L}.])(U\.?S\.?A?|U\.?K|[A-Z]{3})(?![\p{L}])/gu)].map(([one]) => countryOf(one));
+  return [...new Set([...NAMED.filter(([name]) => name.test(text)).map(([, code]) => code), ...short])].filter(Boolean);
+}
+
 // { dial, area } of a phone number, with '' for what it does not say.
 export function numberOf(phone) {
   const said = String(phone ?? '').trim();
@@ -67,7 +75,7 @@ export function countryIn(location, phone) {
 }
 
 // The state or province a text names, as its code, or ''.
-const regionOf = (said) => REGIONS.map(([, regions]) => regions.get(String(said ?? '').trim()) ?? regions.get(plain(said))).find(Boolean) ?? '';
+export const regionOf = (said) => REGIONS.map(([, regions]) => regions.get(String(said ?? '').trim()) ?? regions.get(plain(said))).find(Boolean) ?? '';
 // The one option for a state, such as "IL", "Illinois" or "IL - Illinois".
 export const stateOption = (options, said) => {
   const code = regionOf(said);
@@ -140,6 +148,50 @@ function codeOption(option) {
   const dial = /\+\s?(\d{1,3})(?!\d)/.exec(option)?.[1] ?? /^\(?(\d{1,3})\)?$/.exec(option.trim())?.[1] ?? '';
   const country = countryOf(option.replace(/\(?\+?\s?\d[\d\s-]*\)?/g, ' ')) || (dial && [...DIAL.keys()].find((one) => new RegExp(`(^|[^A-Z])${one}([^A-Z]|$)`).test(option))) || '';
   return { dial: dial || DIAL.get(country) || '', country };
+}
+// Whether a list has them all, so that nobody has to take one that is not theirs.
+export const allCountries = (options) => new Set(options.map((one) => countryOf(one) || codeOption(one).country).filter(Boolean)).size >= 150;
+export const allStates = (options) => { const has = new Set(options.flatMap((one) => [one, ...one.split(/\s*[-\u2013(),]\s*/)].map(regionOf))); return REGIONS.some(([, regions]) => [...new Set(regions.values())].filter((one) => !['DC', 'PR', 'NT', 'NU', 'YT'].includes(one)).every((one) => has.has(one))); };
+const nationOf = (region) => REGIONS.find(([, regions]) => regions.has(region))?.[0] ?? '';
+// What stands behind a town: { town, region, country, rest }, or null when it contradicts
+// itself. A region that may also be a country, such as "DE" or "Georgia", has `doubt`, and
+// says nothing of the country.
+function behind(said) {
+  const [town, ...parts] = String(said ?? '').split(',').map((one) => one.trim());
+  const place = { town: plain(town), region: '', country: '', rest: [], doubt: false };
+  parts.forEach((part, i) => {
+    const [country, region] = [countryOf(part), regionOf(part)];
+    if (country && !region && i === parts.length - 1) place.country = country;
+    else if (region && !place.region) Object.assign(place, { region, doubt: Boolean(country) || DIAL.has(part) });
+    else place.rest.push(plain(part));
+  });
+  if (place.region && place.country && nationOf(place.region) !== place.country) return null;
+  if (place.region && !place.doubt) place.country = nationOf(place.region);
+  return place;
+}
+// The one offered place that is this town with more behind it, such as its country.
+// `region` and `country` say where the person lives, as far as that is known. What the
+// offer says must agree with that, and it may say nothing that is not known.
+export function townOption(options, town, region = '', country = '') {
+  const home = behind(town);
+  if (!home?.town) return undefined;
+  const lives = regionOf(region);
+  if (region && (!lives || (home.region && home.region !== lives))) return undefined;
+  if (country && home.country && home.country !== country) return undefined;
+  const nation = country || home.country || (home.region && home.region === lives ? nationOf(lives) : '') || (lives && !home.region ? nationOf(lives) : '');
+  const state = home.region || lives;
+  if (state && nation && nationOf(state) !== nation) return undefined;
+  const known = state && nation ? state : '';
+  return only(options.filter((one) => {
+    const offer = behind(one);
+    if (!offer || offer.town !== home.town) return false;
+    if (plain(one) === plain(town) && one.includes(',') && !region && !country) return true;
+    if (state ? !known || offer.region !== known : offer.region) return false;
+    if (offer.region && offer.doubt && !offer.country) return false;
+    if (offer.rest.join() !== home.rest.join()) return false;
+    if (offer.country ? nation && offer.country !== nation : !offer.region) return false;
+    return Boolean(nation || home.rest.length);
+  }));
 }
 const only = (all) => (new Set(all).size === 1 ? all[0] : undefined);
 

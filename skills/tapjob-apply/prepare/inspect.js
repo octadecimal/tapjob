@@ -31,7 +31,8 @@
 // a `search` that offers some only for what is typed (`offers`). One that still reads
 // empty after `chose` choices has in `near` the lines that are new beside it. With `rows`
 // these are only a country code that several of its options have. `tries` says in how many
-// rounds something was entered in a field.
+// rounds something was entered in a field, and `ours` what was last chosen from here in
+// a list that searches.
 // `calendar` marks a text box that takes a day, with all that was `tried` there and, once
 // its calendar was open, the words on that (`opened`).
 // An upload comes with the text `beside` it, in its own part of the page, and is `working`
@@ -96,6 +97,7 @@
   const touched = new Set();
   const tries = new Map();
   const tried = new Map();
+  const ours = new Map(); // a list → what was last chosen there from here
   const typed = (event) => {
     const el = event.composedPath()[0];
     const key = event.type !== 'focusin' && el ? keyOf(el) : undefined;
@@ -923,7 +925,10 @@
       await pause(50);
       return isOn(el);
     }
-    if (info.kind === 'list') await chooseInList(el, info, value);
+    if (info.kind === 'list') {
+      ours.set(key, value);
+      await chooseInList(el, info, value);
+    }
     else {
       const now = chosenIn(el, info);
       const at = info.all.findIndex((one) => optionName(one) === (value || now) && canPress(one));
@@ -2086,7 +2091,7 @@
         const list = info.flat ? (open.length && !info.barred ? open : undefined) : native?.length ? native : options ? [...held, ...options] : search ? undefined : open.length ? open : undefined;
         if (secretField(el, field.label)) Object.assign(field, { secret: true, value: '', hasValue: chosenIn(el) !== '' });
         else {
-          Object.assign(field, list ? { options: list } : search ? { search: true, ...(offers && { offers }) } : { closed: true, ...(info.barred && { barred: true }) });
+          Object.assign(field, list ? { options: list } : search ? { search: true, ...(offers && { offers }), ...(typeof ours.get(field.key) === 'string' && { ours: ours.get(field.key) }) } : { closed: true, ...(info.barred && { barred: true }) });
           // Chosen from, and still empty to a script: what is new around it, for whoever looks.
           if (codeOnly(el, info) && mute.has(el)) {
             Object.assign(field, { near: [shownIn(el, info)], chose: mute.get(el).times, rows: true });

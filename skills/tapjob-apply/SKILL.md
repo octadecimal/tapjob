@@ -135,7 +135,7 @@ needs them, ask there too whether they are at the computer now. When they reply,
 start a run. If it lists `unfinished` or `mailFirst`, settle those with `tapjob-track`, whose
 `screen` belongs in your next message to them. `earlier` lists the jobs that wait for an answer about
 [earlier applications](#earlier-applications): ask those here too. Then `answer`
-with the `answerId` and their own words, and save.
+with the `answerId` and their own words, and save. With `answerIds`, do that for each.
 One answer serves every linked job; their other blockers remain.
 Offer what is in `also` beside the choices. With `several`, more than one may be
 given, separated by ";". Of several

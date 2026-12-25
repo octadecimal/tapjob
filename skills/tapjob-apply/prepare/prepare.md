@@ -91,7 +91,31 @@ Work in one visible tab that you opened.
    a phone, name or date, are about one person: mixed, all are `unclear`. `report`
    names a field where the form and you disagree. Read it again, and never change
    `about` only to have it filled.
-6. Set `signIn` or `registration` on the form when the site requires either. When every
+6. Compare every question with the whole Answers tab before you run the step. When a
+   saved answer settles it in other words, set
+   `sameAs: { "answerId": "…", "option": "…", "only": true }` on the field:
+   - `answerId`: the one saved answer this question is about.
+   - `option`: the one choice that says the same, word for word. Leave it out where the
+     form gives no choices.
+   - `only`: `true` when no other choice fits. Leave it out when you are not certain.
+
+   "How did you learn about this position?" with "Careers Page" is `sameAs` a saved
+   "Company website", and a pay band `sameAs` the saved pay for that period. Use it for
+   the currency or period beside a pay box too. The script checks yes and no,
+   words that turn a question round, numbers, currency, period, place and time zone, and
+   asks when anything speaks against it. Legal questions that it cannot check are asked
+   once and kept for the same words and choices.
+   Never choose for the person where two options could fit, or for boxes that take
+   several. Leave it out for demographic questions.
+
+   Set `general: true` on a question only when it stands alone and is not about this
+   employer, job or office, or about a question above it, such as "Are you comfortable
+   sitting for long?". Its answer then serves every employer. Without it, an answer is
+   kept for this employer. When in doubt, leave it out.
+
+   Set `placeholder` to a first choice that only stands for "nothing chosen", such as
+   "No answer", when the page shows that it is none.
+7. Set `signIn` or `registration` on the form when the site requires either. When every
    section you can reach is read and the page shows more only once it has the résumé, send
    `allSectionsChecked: false` with `moreAfterFile: true`.
 
@@ -100,8 +124,8 @@ Work in one visible tab that you opened.
 | `fullName`, `firstName`, `lastName`, `preferredName`, `email`, `phone`, `willingToRelocate` | As named |
 | `country`, `phoneCountry`, `phoneType` | Country of residence, dialling code, and mobile, home or work. Pass the options as the form words them |
 | `startDate` | Also each part of a split date, with its own label, such as "Month" |
-| `location` | Also each address. A permanent or previous one is told by its label or heading and asked once |
-| `street`, `city`, `state`, `postcode` | Parts of the applicant's own address |
+| `location` | Also each address, and "Location (City)" or another box that offers whole places, such as "Springfield, Illinois, United States". A permanent or previous one is told by its label or heading and asked once |
+| `street`, `city`, `state`, `postcode` | Parts of the applicant's own address, each in a box of its own |
 | `heardAbout` | How they heard of the job. One answer serves every form that offers it |
 | `portfolioLink`, `linkedinLink`, `githubLink`, `referenceLink` | Links |
 | `workAuthorization`, `sponsorshipRequired`, `citizenship` | One topic each, never combined |
@@ -168,8 +192,9 @@ the person wants their own answers used. So is a topic whose saved answers
 disagree: never choose between them. A standing `demographics` choice to blank or
 decline settles most of what has no fitting answer; the script asks the rest.
 
-Show the person every `report` line that says which option was chosen, before
-that application is submitted.
+Show the person every `report` line that says which option was chosen, or
+`saved answer to "…", "…" → "…"`, before that application is submitted. If one is wrong,
+change that answer or leave `sameAs` out, and prepare again.
 
 ## Facts, drafts and the letter
 
@@ -288,7 +313,8 @@ answer changes, prepare again. In Away, close a parked job's tab. Report `report
 items, such as a letter that was left out.
 
 `questions` lists each waiting question once, with its choices, the employers
-and the jobs it holds up. `several` says that more than one choice may be given,
+and the jobs it holds up. With `answerIds`, several forms of one employer ask
+it in the same words: ask it once and save the answer on each of those rows. `several` says that more than one choice may be given,
 separated by ";". Offer what is in `also` beside the choices: to leave a
 demographic question blank or to decline it. `differs` lists saved answers that
 disagree: show them, and if one is wrong, change that one with `answer` and
