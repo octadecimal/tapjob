@@ -72,9 +72,12 @@ function weigh(message, row, job) {
 
 // rows: the attempts as they stand. Answers { match, applicationId?, candidates }.
 export function matchMessage(message, rows, jobs) {
-  const received = Date.parse(message.receivedAt);
+  // Gmail gives the time in whole seconds, so an answer in the second of the attempt
+  // looks a little older than it.
+  const second = (time) => Math.floor(Date.parse(time) / 1000);
+  const received = second(message.receivedAt);
   const weighed = rows
-    .filter((row) => row.attemptedAt && Date.parse(row.attemptedAt) <= received)
+    .filter((row) => row.attemptedAt && second(row.attemptedAt) <= received)
     .map((row) => ({ row, weight: weigh(message, row, jobs.find((job) => job.jobId === row.jobId)) }))
     .filter(({ weight }) => weight);
   // Attempts that may have gone out come first. One known not to have been

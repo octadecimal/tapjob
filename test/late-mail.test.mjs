@@ -242,6 +242,9 @@ test('mail that names an attempt that was not sent is never taken for another on
   assert.deepEqual(about('Example got your application for Engineer: https://jobs.example.test/a'), { match: 'ambiguous', candidates: ['b', 'a'] });
   assert.equal(about('Example got your application for Engineer: https://jobs.example.test/b').applicationId, 'b');
   assert.equal(about('Example got your application for Engineer').applicationId, 'b');
+  // Gmail gives whole seconds, so an answer at once has a time before the attempt's.
+  const at = (receivedAt) => matchMessage({ ...receipt, receivedAt, subject: 'Received', text: 'Example got your application for Engineer: https://jobs.example.test/b' }, [{ ...row('b', 'submitted'), attemptedAt: '2026-12-23T20:00:00.900Z' }], jobs).match;
+  assert.deepEqual([at('2026-12-23T20:00:00Z'), at('2026-12-23T19:59:59Z')], ['matched', 'unmatched']);
 });
 
 test('no word is taken before they were asked, nor in place of that question', () => afterRejection(two, async ({ look, retry }) => {
