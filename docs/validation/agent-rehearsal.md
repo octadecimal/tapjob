@@ -11,8 +11,10 @@ Run 4 used the skills with slice 16 of the [plan](../plans/tapjob-skills.md) mer
 The fault it found is [fixed](#fixed-after-run-4), but no agent has run the fix.
 Another run is due once slices 18 and 19 are merged, on the ten varied jobs of the
 [release rehearsal](../../practice/agent/README.md#release-rehearsal). **No agent has
-tried those.** A scripted worker passes all 32 checks on them, which proves the
-jobs and the checker only. How it works: [practice/agent](../../practice/agent/README.md).
+tried those.** A scripted worker passes all 35 checks on them, which proves the
+jobs and the checker only. From that run on, a pass also names the lines of the
+agent's own words that somebody has to [read](../../practice/agent/README.md#what-decides-and-what-is-left-to-read)
+before it is accepted. How it works: [practice/agent](../../practice/agent/README.md).
 
 ## Run 4: December 25, 2026
 
