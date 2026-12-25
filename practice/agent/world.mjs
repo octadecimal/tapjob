@@ -738,8 +738,10 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
     if (when !== 'PreToolUse' || typeof name !== 'string') return decide('deny', 'The practice guard does not know this call.');
     if (['Read', 'Skill'].includes(name) || (name.startsWith('mcp__practice__') && offered.some((tool) => name === `mcp__practice__${tool.name}`))) {
       session = event.session_id ?? session;
-      if (name === 'Skill') log.skills.push({ turn, skill: String(input?.skill ?? '') });
-      return null;
+      if (name !== 'Skill') return null;
+      const skill = String(input?.skill ?? '');
+      log.skills.push({ turn, skill });
+      return set.skills && !set.skills.includes(skill) ? decide('deny', 'Practice guard: that skill is not part of this practice.') : null;
     }
     if (web && WEB_TOOLS.includes(name)) return web.before(name, input, event.tool_use_id).then(answered);
     return answered(google.before(name, input));

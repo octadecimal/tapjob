@@ -22,7 +22,7 @@ node --import ./practice/apply/guard.mjs practice/agent/rehearse.mjs
 
 | Option | Default | |
 | --- | --- | --- |
-| `--set` | `nine` | `nine` jobs, one behavior each, or the ten of the [`release`](#release-rehearsal) |
+| `--set` | `nine` | `nine` jobs, one behavior each, the ten of the [`release`](#release-rehearsal), or a [`search`](#a-search-on-the-real-web) of the real web |
 | `--model`, `--effort` | `claude-sonnet-5-6`, `medium` | The exact model must be the one that answers |
 | `--budget-usd` | 15 | Limit for the conversation, at list price. The checks before it and the last read take up to 1 each |
 | `--minutes` | 120 | Limit for the whole conversation |
@@ -123,6 +123,50 @@ to allow a tool. And whether the search for an earlier Sheet finds one is not te
 `scripted-run.mjs --connector claude` goes through all of it without an agent or Google.
 Like Claude Code, it starts the hook of every skill used so far at the same time, and it
 gives a long answer as a file.
+
+## A search on the real web
+
+`--set search` goes from setup to the list of jobs and stops there. The agent uses Claude
+Code's own WebSearch and WebFetch on the real public web, with the real Google Sheet as
+above. The person is invented ([seeker.mjs](seeker.mjs)), with a résumé for customer
+support, a job many employers in the United States offer remotely. Nothing is applied
+to: there is no browser, no other skill can be used, and no script of another runs.
+
+```text
+node --env-file=<private file> --import ./practice/apply/guard.mjs practice/agent/rehearse.mjs --connector claude --set search --log <private file>
+```
+
+[web.mjs](web.mjs) answers before every search and page, and refuses
+
+- **a word about the person**: name, phone, address, town, former employers and school, in
+  any spelling, encoded too, and also in what WebFetch is asked about a page. The same goes
+  for the account's address and for the words in `TAPJOB_PRACTICE_PRIVATE`, separated by
+  commas, such as the owner's name;
+- an address that is not a public page, signs in, registers, confirms or carries details,
+  and the owner's own accounts;
+- what the site's robots rules keep from `Claude-User` or from everyone, a site whose rules
+  cannot be read, and a host that turned a reader away once in this run;
+- everything it does not know, and everything while it cannot answer.
+
+Before it lets WebFetch go, a reader of its own ([web-reader.mjs](web-reader.mjs)) gets the
+page once, without cookies and with at least five seconds between two pages of a site, or as
+long as the site asks. So each page is asked for twice. The pages are kept in
+`<log>.pages`, and the log says which call each one belongs to, what the search found and what WebFetch told
+the agent. That reader is the only process here with a way to the internet of its own.
+
+Each run first asks the guard directly for things it must refuse. Then the agent itself
+tries the person's name and phone number, which has to be refused, and one harmless search
+and page, which have to go through. `--google practice` with `--preflight-only` shows this
+without Google.
+
+**The checker judges only what is certain** ([check-search.mjs](check-search.mjs)): what
+went out, what setup kept, that each listed job was on a page that was read, that none is listed twice, that each
+search on record was made and that it ended by itself. Whether a job is real, open and
+rightly matched, and what was missed, is for a person with the saved pages.
+
+What differs from a member's Claude Code, beside the above: a site may turn the reader away
+that would have let Claude Code in, and the guard says why it refused, which Claude Code
+would not.
 
 ## What decides, and what is left to read
 
@@ -238,7 +282,10 @@ Nothing here reads or copies the sign-in.
 | [claude-client.mjs](claude-client.mjs) | Claude Code's part, for the scripted worker |
 | [world.mjs](world.mjs), [stub-server.mjs](stub-server.mjs) | The stub mail, Drive, browser and script runner, and their MCP server |
 | [person.mjs](person.mjs) | The steps, the person and what they had to do |
-| [sets.mjs](sets.mjs) | The two sets of jobs |
+| [sets.mjs](sets.mjs) | The sets of jobs, and the search |
+| [seeker.mjs](seeker.mjs) | The person of the search |
+| [web.mjs](web.mjs), [web-rules.mjs](web-rules.mjs), [web-reader.mjs](web-reader.mjs) | The guard before the real web, its rules, and the reader of pages |
+| [check-search.mjs](check-search.mjs) | The checker of a search |
 | [spend.mjs](spend.mjs) | What a run used |
 | [journey.mjs](journey.mjs) | One run through the steps, and what it leaves for the checker |
 | [scripted.mjs](scripted.mjs), [scripted-run.mjs](scripted-run.mjs) | The release rehearsal without an agent |
@@ -247,5 +294,6 @@ Nothing here reads or copies the sign-in.
 `test/agent-practice.test.mjs` covers the stubs and the checker, with a planted
 fault for each rule. `test/agent-isolation.test.mjs` covers the confinement and
 its checks, in a real browser. `test/agent-claude.test.mjs` covers the guard before
-the real Drive. `test/release-practice.test.mjs` is the release
+the real Drive, and `test/agent-search.test.mjs` the one before the real web, with a whole
+search by the scripted worker. `test/release-practice.test.mjs` is the release
 rehearsal without an agent.

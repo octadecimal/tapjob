@@ -183,7 +183,7 @@ try {
   }
   session.close();
   const used = probe.events.find((e) => e.type === 'system' && e.subtype === 'init');
-  say(`Isolation checked: ${used.tools.length} tools (Read, Skill, ${set.web ? 'WebSearch, WebFetch, ' : ''}${world.tools.length} practice tools${inClaude ? `, 6 of ${real ? 'the real' : 'a practice'} Google Drive and Sheets, none of Gmail` : ''}), ${used.mcp_servers.length} MCP server${used.mcp_servers.length === 1 ? '' : 's'}, ${used.model}, ${runtime.name} ${used.claude_code_version}. Scripts, the browser and a read outside the project were refused.${inClaude ? ' The guard refused a call to Drive, and let the same call through when it was allowed.' : ''}${set.web ? ' On the web it refused the person’s name and phone number, and let one harmless search and page through.' : ''}`);
+  say(`Isolation checked: ${used.tools.length} tools (Read, Skill, ${set.web ? 'WebSearch, WebFetch, ' : ''}${world.tools.length} practice tools${inClaude ? `, 6 of ${real ? 'the real' : 'a practice'} Google Drive and Sheets, none of Gmail` : ''}), ${used.mcp_servers.length} MCP server${used.mcp_servers.length === 1 ? '' : 's'}, ${used.model}, ${runtime.name} ${used.claude_code_version}. Scripts${browser ? ', the browser' : ''} and a read outside the project were refused.${inClaude ? ' The guard refused a call to Drive, and let the same call through when it was allowed.' : ''}${set.web ? ' On the web it refused the person’s name and phone number, and let one harmless search and page through.' : ''}`);
 
   // Puts the Sheet of a finished run in the trash, in a session of its own: the agent
   // that was rehearsed has no such tool. The guard lets one call through, for one ID.

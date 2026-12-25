@@ -179,6 +179,8 @@ test('a search has no browser, no practice search and no other skill', async () 
   assert.deepEqual(toolsFor('claude', true).map(({ name }) => name), ['search_threads', 'get_thread', 'get_message', 'run_script', 'clock']);
   await withSearch({}, async (world) => {
     assert.match((await world.call('browser_open', { url: 'https://acme.com' })).error, /no browser/);
+    const load = (skill) => world.hook({ hook_event_name: 'PreToolUse', session_id: 's', tool_name: 'Skill', tool_input: { skill } })?.hookSpecificOutput.permissionDecision;
+    assert.deepEqual(['tapjob-find', 'tapjob-setup', 'tapjob-apply', 'tapjob-track', ''].map(load), [undefined, undefined, 'deny', 'deny', 'deny']);
   });
   await assert.rejects(createWorld({ set: SETS.search(), connector: 'claude', passing: 'typed' }), /past its guard/);
   const connectors = { real: true, url: 'http://127.0.0.1:1', token: 't', home: 'h', web: true, skills: SETS.search().skills };
