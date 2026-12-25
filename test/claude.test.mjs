@@ -509,11 +509,82 @@ test('every mail search names the mailbox', (t) => {
   const env = { session: w.session, lockRoot: w.lockRoot };
   const found = find('searches', { root: w.project, employers: [{ employer: 'Example Widgets' }], from: '2026-12-01' }, env);
   assert.equal(found.alerts, `deliveredto:${ME} from:(linkedin.com OR indeed.com)`);
-  assert.ok(found.history.length > 0 && found.history.every((query) => query.startsWith(`deliveredto:${ME} `)), JSON.stringify(found));
+  assert.deepEqual(found.mailbox, [`deliveredto:${ME} newer_than:30d`, `deliveredto:${ME}`]);
+  const employers = [{ employer: 'Example Widgets', url: 'https://careers.widgets.example/jobs/1' }];
+  const asked = { employers, from: '2026-12-01', root: w.project };
+  const after = ' after:1795996800';
+  assert.deepEqual(find('searches', asked, env).history, [
+    `deliveredto:${ME} ("Example Widgets" OR from:widgets.example)${after}`,
+    `in:sent from:${ME} ("Example Widgets" OR to:widgets.example)${after}`,
+  ]);
+  assert.deepEqual(find('searches', asked).history, [`("Example Widgets" OR from:widgets.example OR to:widgets.example)${after}`], 'Codex makes one of both');
   assert.equal(inMailbox('from:x.test', ME, undefined), 'from:x.test', 'Codex names the link instead');
   w.time = Date.now();
   const checked = find('check', { file: w.file(w.sheet.id), read: nameOf(w.read(w.sheet.id)) }, { ...env, project: w.project });
   assert.equal(checked.ok, true, JSON.stringify(checked));
+});
+
+test('a search for jobs counts mail that was not found only in a mailbox shown to be theirs', (t) => {
+  const w = finished(t);
+  // The hook and the lock on this machine go by the real clock.
+  w.time = Date.now();
+  let later = 0;
+  const now = () => new Date(w.time + later * 60000).toISOString();
+  const step = (name, more = {}) => {
+    const result = find(name, { root: w.project, now: now(), file: w.file(w.sheet.id), read: nameOf(w.read(w.sheet.id)), ...more }, { ...w.env(), project: w.project });
+    for (const { tab, row, column, value } of result.writes?.updates ?? []) rowsOf(w, tab)[row - 1][column] = value;
+    for (const { tab, rows } of result.writes?.appends ?? []) rowsOf(w, tab).push(...rows);
+    return result;
+  };
+  const queries = [`deliveredto:${ME} newer_than:30d`, `deliveredto:${ME}`];
+  const lock = () => {
+    const { ok, runId, reason } = step('lock');
+    assert.equal(ok, true, reason);
+    return runId;
+  };
+  const asks = () => find('searches', { root: w.project, now: now(), employers: [], from: null }, w.env()).mailbox;
+  const plan = (runId, more) => step('plan', {
+    runId, width: 'everything', sources: ['alerts'], candidates: [],
+    history: { answered: true, noPriorHistory: true, mail: { checked: true, complete: true } }, ...more,
+  });
+  const alerts = [{ source: 'alerts', pass: 1, query: `deliveredto:${ME} from:(linkedin.com OR indeed.com)`, searchedAt: now(), complete: true, exhausted: 'alertMail', gaps: [] }];
+  const gaps = () => storeOf(w).profile.historyCoverage.gaps;
+  const coverageOf = (runId) => storeOf(w).profile[`coverage/${runId}/alerts/1`];
+
+  const first = lock();
+  assert.deepEqual(asks(), queries);
+  assert.deepEqual(plan(first).missing, ['mailbox']);
+  assert.deepEqual(plan(first, { history: undefined, passes: alerts }).missing, ['mailbox']);
+  // Another mailbox, or an empty one.
+  const unproven = plan(first, { passes: alerts, mailbox: { query: queries[1], found: false } });
+  assert.equal(unproven.ok, true, unproven.reason);
+  assert.equal(asks(), undefined);
+  assert.deepEqual(gaps(), ['Sent mail and receipts not fully checked']);
+  assert.deepEqual([coverageOf(first).complete, coverageOf(first).exhausted, coverageOf(first).gaps.length], [false, undefined, 1]);
+  // Their word closes what the search could not.
+  assert.equal(plan(first, { history: { answered: true, noPriorHistory: true, mail: { checked: true, complete: true, noMail: 'I never applied anywhere.' } } }).ok, true);
+  assert.deepEqual(gaps(), []);
+
+  // It was shown to be theirs.
+  const shown = plan(first, { passes: alerts, mailbox: { query: queries[0], found: true } });
+  assert.equal(shown.ok, true, shown.reason);
+  assert.deepEqual([gaps(), coverageOf(first).complete, coverageOf(first).exhausted], [[], true, 'alertMail']);
+  assert.equal(asks(), undefined);
+  assert.equal(plan(first).ok, true, 'once');
+  // A refused step has it shown again.
+  assert.equal(plan(first, { width: 'wrong' }).ok, false);
+  assert.deepEqual(asks(), queries);
+  assert.equal(plan(first, { mailbox: { query: queries[0], found: true } }).ok, true);
+  later = 10;
+  assert.equal(plan(first).ok, true);
+  later = 15;
+  assert.deepEqual(asks(), queries);
+  assert.deepEqual(plan(first).missing, ['mailbox']);
+
+  assert.equal(step('unlock', { runId: first }).ok, true);
+  const second = lock();
+  assert.deepEqual(asks(), queries);
+  assert.deepEqual(plan(second).missing, ['mailbox']);
 });
 
 test('application email is off, whatever a mail check recorded', (t) => {

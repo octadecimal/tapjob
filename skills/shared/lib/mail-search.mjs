@@ -5,9 +5,10 @@ import { company, nameWords, SENDS_FOR, SHARED_MAIL, site, siteOfUrl } from './e
 
 const GMAIL_LIMIT = 1200;
 // Claude does not say whose mailbox its Gmail tool searches. There every query is
-// held to mail delivered to the account setup recorded: another mailbox then has
-// nothing to show. Finding nothing never proves that nothing arrived.
+// held to mail delivered to the account setup recorded, or sent from it: another
+// mailbox then has nothing to show. When finding nothing counts: mailbox.mjs.
 export const inMailbox = (query, mailbox, session) => (session ? `deliveredto:${mailbox} ${query}` : query);
+export const sentFrom = (query, mailbox) => `in:sent from:${mailbox} ${query}`;
 // Setup has the person make these two alerts, and only they count. The second
 // and third are the first, made apart.
 export const ALERT_SEARCH = 'from:(linkedin.com OR indeed.com)';
@@ -89,7 +90,7 @@ const ofAddress = (address) => {
 const after = (since) => (since ? ` after:${Math.floor(Date.parse(since) / 1000)}` : '');
 
 // about: [{ employer?, urls?, addresses?, since? }]. sent: also what the person
-// wrote to them. Answers the queries, and in `unchecked` the employers no
+// wrote to them, or `only` that. Answers the queries, and in `unchecked` the employers no
 // search would find without reading mail that is about something else.
 export function mailSearches(about, { sent = false } = {}) {
   const groups = [];
@@ -97,7 +98,7 @@ export function mailSearches(about, { sent = false } = {}) {
   const dated = about.map((one) => ({ ...one, since: Number.isFinite(Date.parse(one.since)) ? one.since : '' })).sort((a, b) => a.since.localeCompare(b.since));
   for (const { employer, urls = [], addresses = [], since } of dated) {
     const from = urls.flatMap((url) => domains(siteOfUrl(url)));
-    const senders = [...from.map((d) => `from:${d}`), ...(sent ? from.map((d) => `to:${d}`) : []), ...addresses.flatMap(ofAddress)];
+    const senders = [...(sent === 'only' ? [] : from.map((d) => `from:${d}`)), ...(sent ? from.map((d) => `to:${d}`) : []), ...addresses.flatMap(ofAddress)];
     let named = phrase(company(employer));
     if (named.length && findsAnything(company(employer))) named = senders.length || !since ? [] : [`(subject:${named[0]} ${APPLICATION})`];
     const terms = [...named, ...senders];

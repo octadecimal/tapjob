@@ -5,15 +5,16 @@ import { ACCEPTED, checkTransition, covers, currentAttempt, namedAttempts, NEVER
 import { external } from '../../shared/lib/render.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { isTime } from '../../shared/lib/values.mjs';
-import { openRun, beat, lacks, refuse } from '../../shared/lib/context.mjs';
+import { openRun, beat, lacks, mailRun, refuse } from '../../shared/lib/context.mjs';
 import { missingInput } from '../../shared/lib/schema.mjs';
 import { closeClaim, contained, LINKED, readProof, scanProof, writeBothShown, writeShown } from '../../shared/lib/proof.mjs';
 import { answered, attemptOf, conflictDigest, conflicts, disputed, madeAt, notedAt, shownDispute, unexplained, usable } from '../../shared/lib/evidence.mjs';
 import { CHECK_AFTER_HOURS, attemptedAt, dueForCheck, matchMessage, validMessage } from './receipts.mjs';
 import { trackScreen } from './screen.mjs';
-import { aboutAttempt } from './searches.mjs';
+import { aboutAttempt, waitingForMail } from './searches.mjs';
 import { confirmLook, heldByMail, mailFirst, mayHaveAnswer, NOT_ABOUT, noteLook, openMail } from '../../shared/lib/late-mail.mjs';
 import { mailSearches } from '../../shared/lib/mail-search.mjs';
+import { ownMailbox } from '../../shared/lib/mailbox.mjs';
 
 const HOUR = 3600000;
 const FINDINGS = ['notSubmitted', 'inPortal', 'sentTwice', 'noConfirmation', 'about', 'notAbout'];
@@ -225,7 +226,7 @@ function applyFinding(entry, { finding, statement, messageId, noMail }, { mail, 
   if (!shown) return SHOW_FIRST;
   if (!dueForCheck(row, now)) return `A receipt can still arrive. Check again ${CHECK_AFTER_HOURS} hours after the attempt.`;
   if (!searchedFor(row, search, now)) return 'Mail has not been checked completely since the attempt.';
-  if (blind && !oneLine(noMail)) return 'The mail search found nothing, and Claude does not show whose mailbox it searched. Ask the person whether a confirmation came, and add what they say as `noMail` beside `statement`.';
+  if (blind && !oneLine(noMail)) return 'The mail search found nothing, and nothing showed that it was made in the person’s own mailbox. Ask them whether a confirmation came, and add what they say as `noMail` beside `statement`.';
     if (saysSent) return 'Mail from the employer says it did go through.';
   if (disputed(row, proof) && !shownDispute(row, proof)) return 'Records on this machine say something else. Ask the person to look once more, then record it.';
   const next = madeAt(row, proof, deviceId) === 'here' ? 'It can be tried again.' : 'This computer cannot repeat it, so apply by hand on the employer’s site.';
@@ -233,7 +234,8 @@ function applyFinding(entry, { finding, statement, messageId, noMail }, { mail, 
   return null;
 }
 
-// input adds { messages?, search?: { complete, from, through }, findings? }.
+// input adds { messages?, search?: { complete, from, through }, findings?, mailbox? },
+// `mailbox` only in Claude Code (see ownMailbox).
 export function reconcile(input, env) {
   const context = openRun(input, env);
   if (!context.ok) return context;
@@ -245,6 +247,12 @@ export function reconcile(input, env) {
   if (!Array.isArray(messages) || !messages.every(validMessage)) return refuse('A message is incomplete. Read it again.');
   if (messages.some((m) => m.account !== profile.mailbox)) return refuse('A message comes from another account.');
   if (!Array.isArray(findings)) return refuse('The findings could not be read.');
+
+  // Finding nothing counts only in a mailbox shown to be theirs.
+  const empty = search?.complete === true && !messages.length && waitingForMail(context).length > 0;
+  const mailbox = empty || (context.session && input.mailbox) ? ownMailbox(mailRun(context), input.mailbox) : { own: true };
+  if (mailbox.missing) return mailbox;
+  const blind = empty && !mailbox.own;
 
   const proofs = scanProof(root);
   const entries = new Map(store.applications.map((row) => [row.applicationId, draft(row)]));
@@ -285,8 +293,6 @@ export function reconcile(input, env) {
   // Mail nobody could tell was about this one, and what they said is.
   const mailFor = ({ row }) => openMail(replies, [...entries.values()].map((entry) => entry.row), row).map((reply) => ({ ...reply, isNew: added.includes(reply) }));
   const saidAbout = ({ row }) => replies.some((reply) => reply.match === 'ambiguous' && row.evidence.some((e) => e.kind === 'contrary' && e.messageId === reply.messageId));
-  // Nothing found, in a mailbox no tool names, is no sign that nothing came.
-  const blind = Boolean(context.session) && search?.complete === true && !messages.length;
   const looked = {};
   const refused = [];
   // Accepting goes first: it needs the attempts exactly as they were shown.

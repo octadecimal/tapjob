@@ -20,12 +20,14 @@ import { COME_BACK, lacks, proven } from '../../shared/lib/context.mjs';
 import { acquireLocalLock, localLockHolder, localLockState, releaseLocalLock, renewLocalLock } from '../../shared/lib/local-lock.mjs';
 import { scopeApplies } from '../../shared/lib/answers.mjs';
 import { employerKey } from '../../shared/lib/employers.mjs';
-import { ALERT_SEARCH, ALERT_SEARCHES, inMailbox, mailSearches } from '../../shared/lib/mail-search.mjs';
+import { ALERT_SEARCH, ALERT_SEARCHES, inMailbox, mailSearches, sentFrom } from '../../shared/lib/mail-search.mjs';
+import { forgetMailbox, mailboxFirst, ownMailbox } from '../../shared/lib/mailbox.mjs';
 import { renderScreen, external, screenTime, savedZone } from '../../shared/lib/render.mjs';
 import { alertSender, webUrl, employerUrl, currentThread, belowFloor, readCriteria, ending, endFault, lastOf, wordFault, unread, asked, isOld, REQUIREMENTS, ENOUGH, MINUTES, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
 
 const TAB_LIST = ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'];
 const MAIL_GAP = 'Sent mail and receipts not fully checked';
+const NOT_THEIRS = 'No alert mail found, and nothing showed that this is your mailbox';
 const UNEXPECTED_GAP = 'Earlier applications found although none were expected';
 const WAIT_ELIGIBILITY = 'Waiting on eligibility';
 const WAIT_HISTORY = 'Waiting on history';
@@ -193,10 +195,13 @@ function firstDay({ from, undated }, dates) {
   return [from, ...dates.filter((d) => isDate(d) || isTime(d)).map((d) => new Date(d).toISOString().slice(0, 10))].sort()[0];
 }
 
-function coverage(previous, history, jobs, applications) {
+const mailComplete = (history) => history?.mail?.checked === true && history.mail.complete === true;
+// own: the searches were made in the person's own mailbox. If that was not shown, their
+// word stands for it, in `mail.noMail`.
+function coverage(previous, history, jobs, applications, own) {
   const given = history ?? {};
   const sources = list(given.sources).filter((s) => string(s?.name));
-  const mailRead = given.mail?.checked === true && given.mail?.complete === true;
+  const mailRead = mailComplete(given) && (own || Boolean(string(given.mail.noMail)));
   const read = sources.filter(hasRange).map((s) => string(s.name));
   const settled = new Set([...list(given.resolvedGaps), ...read.flatMap((n) => [`Not read: ${n}`, `Time range unknown: ${n}`]), ...(mailRead ? [MAIL_GAP] : [])]);
   const gaps = new Set(list(previous?.gaps).filter((g) => !settled.has(g)));
@@ -624,10 +629,13 @@ function check(ctx, input) {
   };
 }
 
+const mailRun = ({ binding, runId, now }, mailbox, { session, project, lockOptions }) => ({ session, binding, root: project, runId, mailbox, now, lockRoot: lockOptions.root });
+
 // The searches of the mailbox this skill makes. employers: [{ employer, url? }],
 // those of the pass whose earlier applications are looked for. from: `historyFrom`
 // from `check`. history: what the person has just told, as for `plan`. Needs no Sheet.
-function searches({ employers = [], from: saved, history, now }, { mailbox, session } = {}) {
+function searches({ employers = [], from: saved, history, now, binding }, env) {
+  const { mailbox, session } = env;
   if (session && !mailbox) refuse('This project has no Tapjob Sheet yet, so its mailbox is not known.');
   if (!Array.isArray(employers) || employers.some((e) => typeof e?.employer !== 'string')) refuse('`employers` is a list, each with its `employer` and, once known, its `url`.');
   if (saved === undefined && !history) refuse('Missing input: `from`. Give in it what `check` returned in `historyFrom`, or in `history` what the person has just told about earlier applications.', ['from']);
@@ -640,9 +648,13 @@ function searches({ employers = [], from: saved, history, now }, { mailbox, sess
   if (from !== null && !(isDate(from) && Date.parse(from) <= Date.parse(now) + 86400000)) refuse('`from` is `historyFrom` as `check` returned it: a date such as `2025-01-31`, not in the future, or `null`.');
   // A day earlier, for whatever time zone they meant.
   const since = from && new Date(Date.parse(from) - 86400000).toISOString();
-  const { queries, unchecked } = mailSearches(employers.map(({ employer, url }) => ({ employer, urls: url ? [url] : [], since })), { sent: true });
+  const about = employers.map(({ employer, url }) => ({ employer, urls: url ? [url] : [], since }));
+  const { queries, unchecked } = mailSearches(about, { sent: !session });
+  // Mail they sent was delivered to somebody else, so there it is a search of its own.
+  const sent = session ? mailSearches(about, { sent: 'only' }).queries.map((query) => sentFrom(query, mailbox)) : [];
   const own = (query) => inMailbox(query, mailbox, session);
-  return { ok: true, alerts: own(ALERT_SEARCH), history: queries.map(own), unchecked };
+  const first = session ? mailboxFirst(mailRun({ binding, now, runId: localLockHolder(binding.sheetId, env.lockOptions)?.runId }, mailbox, env)) : {};
+  return { ok: true, ...first, alerts: own(ALERT_SEARCH), history: [...queries.map(own), ...sent], unchecked };
 }
 
 function lock(ctx, input, env) {
@@ -734,6 +746,12 @@ function plan(ctx, input, env) {
   const lacking = (names, hint) => names.length && refuse(missingInput(names, hint).reason, names);
   lacking(list(input.passes).flatMap((pass, i) => (pass && !string(pass.searchedAt) && [undefined, null, ''].includes(pass.searchedAt) ? [`passes.${i}.searchedAt`] : [])),
     'It is the time each source was searched, such as `2026-12-23T22:30:00Z`.');
+
+  // Mail that was not found counts only in a mailbox shown to be theirs.
+  const noAlerts = (pass) => sourceName(pass?.source) === 'alerts' && pass.complete === true && !input.candidates.some((c) => sourceName(c?.source) === 'alerts' && c.pass === pass.pass);
+  const matters = (mailComplete(history) && !string(history.mail.noMail)) || list(input.passes).some(noAlerts);
+  const { own = true, reason, missing } = matters || (env.session && input.mailbox) ? ownMailbox(mailRun(input, profile.mailbox, env), input.mailbox) : {};
+  if (missing) refuse(reason, missing);
 
   const jobs = store.jobs.map((j) => structuredClone(j));
   const working = { ...store, jobs };
@@ -921,7 +939,7 @@ function plan(ctx, input, env) {
 
   let historyNow = profile.historyCoverage;
   if (history || input.candidates.length) {
-    historyNow = coverage(profile.historyCoverage, history, jobs, store.applications);
+    historyNow = coverage(profile.historyCoverage, history, jobs, store.applications, own);
     out.setProfile('historyCoverage', historyNow, now);
   }
 
@@ -943,7 +961,8 @@ function plan(ctx, input, env) {
       continue;
     }
     if (stopped && pass.pass > last) refuse('This search has stopped. Run `unlock`, then `report`, and offer to go on. Only when they say so, start another with `check` and `lock`.');
-    const gaps = list(pass.gaps).map((g) => string(g, 200)).filter(Boolean);
+    const blind = !own && noAlerts(pass);
+    const gaps = [...list(pass.gaps).map((g) => string(g, 200)).filter(Boolean), ...(blind ? [NOT_THEIRS] : [])];
     const earlier = recorded.findIndex((r) => r.source === source && r.pass === pass.pass);
     const queries = queriesOf(pass.query).map((q) => string(q)).filter((q, i, all) => all.findIndex((other) => words(other) === words(q)) === i);
     const value = {
@@ -952,7 +971,7 @@ function plan(ctx, input, env) {
       complete: pass.complete === true && !gaps.length,
     };
     const which = `Pass ${pass.pass} of ${source}`;
-    if (pass.exhausted) {
+    if (pass.exhausted && !blind) {
       const leads = input.candidates.filter((c) => sourceName(c?.source) === source && c.pass === pass.pass);
       const single = queries.length === 1 || source === 'alerts';
       const fault = single ? endFault({ ...pass, ...value, query: queries[0], exhausted: pass.exhausted, source }, leads, now) : 'needs one `query`';
@@ -1368,13 +1387,15 @@ export function find(command, given, options = {}) {
     input = { ...input, passes: input.passes.map((pass) => (sourceName(pass?.source) === 'alerts' && pass.query !== undefined
       ? { ...pass, query: Array.isArray(pass.query) ? pass.query.map(plain) : plain(pass.query) } : pass)) };
   }
-  const result = steps(command, taken.refusal ? {} : input, { ...options, mailbox }, taken.refusal?.reason);
+  const root = given?.root ?? project;
+  const result = steps(command, taken.refusal ? {} : input, { ...options, mailbox, project: root }, taken.refusal?.reason);
+  if (session && !result.ok && !result.missing && input?.binding?.sheetId) forgetMailbox({ binding: input.binding, runId: input.runId, lockRoot: options.lockRoot });
   return session ? forClaude(result, input) : result;
 }
 
 function steps(command, input, options, refused) {
   const now = input?.now ?? new Date().toISOString();
-  const env = { mailbox: options.mailbox, session: options.session, newId: options.newId ?? randomUUID, lockOptions: { root: options.lockRoot }, canApply: options.canApply ?? canApplyHere() };
+  const env = { mailbox: options.mailbox, session: options.session, project: options.project, newId: options.newId ?? randomUUID, lockOptions: { root: options.lockRoot }, canApply: options.canApply ?? canApplyHere() };
   const blocked = (reason, missing) => {
     // The report needs no writer, and `searches` reads no Sheet.
     const found = missing && command !== 'searches' && proven(input, input?.binding, { writer: command !== 'report', tabs: TAB_LIST });

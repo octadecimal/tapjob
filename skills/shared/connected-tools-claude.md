@@ -82,15 +82,24 @@ what it names. Until setup answers `do`, keep `file` and `found` in the input.
 
 ## Mail
 
-- Every search a script gives begins with `deliveredto:` and the person's address.
-  Run it word for word, never without that part. For job alerts, take `alerts` from
-  what `tapjob-find`'s `searches` returns for `{"employers": [], "from": null}`.
-- Mail the person sent is not found this way. Ask them about it where it matters.
-- One that finds nothing means nothing was found in this account. It never proves
-  that nothing arrived: the connector may work on another mailbox. Say it that way.
-  When all searches of `tapjob-track` found nothing, ask the person whether a
-  confirmation came. Their words go in `noConfirmation`, or as `noMail` beside the
-  `statement` of a `notSubmitted`.
+- Every search a script gives names the person's address, in `deliveredto:` or, for
+  mail they sent, in `from:`. Run it word for word, never without that part. For job
+  alerts, take `alerts` from what `tapjob-find`'s `searches` returns for
+  `{"employers": [], "from": null}`.
+- The connector never says whose mailbox it searches. When `searches` returns
+  `mailbox`, or a step names it as missing, first make its first search with
+  `THREAD_VIEW_IDS_ONLY` and a `pageSize` of 1, and the second only if that finds none.
+  These two alone may be so wide. Never open or show what they find. Send
+  with `tapjob-track`'s `reconcile` or `tapjob-find`'s `plan`
+  `"mailbox": {"query": "<the last one made>", "found": true}`, `false` when neither
+  found any, or `"failed": true` in place of `found`.
+- Found: it is their mailbox, and for 15 minutes a search that finds nothing counts.
+- Not found or failed: a search that finds nothing proves nothing. Say that nothing
+  was found, never that nothing arrived, and ask the person. In `tapjob-track`, ask
+  whether a confirmation came: their words go in `noConfirmation`, or as `noMail`
+  beside the `statement` of a `notSubmitted`. In `tapjob-find`, ask whether they
+  applied anywhere they have not told you about: their words go in `history.mail` as
+  `noMail`, with every `plan` of this run. Alert mail then counts only if some was found.
 - A search is complete only when `nextPageToken` was followed to the end. Use the
   smallest `view` that serves: `THREAD_VIEW_IDS_ONLY` to see whether there is any,
   `THREAD_VIEW_METADATA_ONLY` for senders and dates. Open only messages a guide lets you read.

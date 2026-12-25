@@ -1138,13 +1138,15 @@ test('what was shown is not written through a link', { skip: process.platform !=
   assert.equal(existsSync(join(outside, 'both-shown.json')), false);
 }));
 
-test('in Claude Code a search that found nothing at all is no sign that no receipt came', async () => {
+test('in Claude Code a search that found nothing is no sign that no receipt came, unless the mailbox is theirs', async () => {
   const steps = { ...track, reconcile: (input, env) => track.reconcile(input, { ...env, session: 'session-1' }) };
+  const mailbox = { query: `deliveredto:${ACCOUNT}`, found: false };
   await inWorld({ steps }, async (world) => {
     await lostResponse(world);
     await laterRun(world, 49, 'd1111111-1111-4111-8111-111111111111');
-    const empty = await check(world, { findings: [saysNotSent] });
-    assert.match(empty.refused[0].reason, /does not show whose mailbox.*Ask the person whether a confirmation came/);
+    assert.deepEqual((await check(world, { findings: [saysNotSent] })).missing, ['mailbox']);
+    const empty = await check(world, { findings: [saysNotSent], mailbox });
+    assert.match(empty.refused[0].reason, /own mailbox.*Ask them whether a confirmation came/);
     assert.equal((await world.row(app)).state, 'uncertain');
     // Mail of this account, though about something else, shows that the search works.
     const some = await check(world, { messages: [message({ from: 'Somebody <hello@other.example.test>', subject: 'Hello', text: 'Lunch?', kind: 'other', receivedAt: world.now() })], findings: [saysNotSent] });
@@ -1155,10 +1157,17 @@ test('in Claude Code a search that found nothing at all is no sign that no recei
   await inWorld({ steps }, async (world) => {
     await lostResponse(world);
     await laterRun(world, 49, 'd1111111-1111-4111-8111-111111111111');
-    const said = await check(world, { findings: [{ ...saysNotSent, noMail: 'No, nothing came.' }] });
+    const said = await check(world, { mailbox, findings: [{ ...saysNotSent, noMail: 'No, nothing came.' }] });
     assert.deepEqual(said.refused, []);
     const row = await world.row(app);
     assert.equal(row.state, 'failed');
     assert.match(JSON.stringify(row.evidence), /About their mail: No, nothing came\./);
+  });
+  // Or the mailbox was shown to be theirs. Then it counts as anywhere.
+  await inWorld({ steps }, async (world) => {
+    await lostResponse(world);
+    await laterRun(world, 49, 'd1111111-1111-4111-8111-111111111111');
+    assert.deepEqual((await check(world, { findings: [saysNotSent], mailbox: { ...mailbox, found: true } })).refused, []);
+    assert.equal((await world.row(app)).state, 'failed');
   });
 });

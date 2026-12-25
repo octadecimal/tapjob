@@ -94,7 +94,8 @@ The data project is a private folder that is not a Git checkout. It holds only:
   each applies. Never delete `uploads.json`: it keeps a file from going twice.
 
 The per-Sheet lock lives in the user's profile under `.tapjob/locks/`, so every
-project folder on the machine shares it. Beside it, `.tapjob/creating/` names the
-folder whose setup asked Drive for a Sheet, until Drive lists that Sheet. No other
-folder creates one meanwhile. A missing file or folder never erases
-history and never permits a retry.
+project folder on the machine shares it. In it a run keeps when it last checked the
+Sheet's file and its mail, never what it found there. Beside it,
+`.tapjob/creating/` names the folder whose setup asked Drive for a Sheet, until
+Drive lists that Sheet. No other folder creates one meanwhile. A missing file or
+folder never erases history and never permits a retry.
