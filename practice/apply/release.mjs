@@ -11,7 +11,8 @@
 //   uploads  the file goes out as soon as it is chosen
 //   late     its receipt comes only when the person asks for receipts
 import { drawnParts } from '../../test/layouts.mjs';
-import * as states from '../../skills/shared/lib/states.mjs';
+import { doneItems } from '../../skills/shared/lib/job-state.mjs';
+import { BLOCKER_NAMES } from '../../skills/shared/lib/states.mjs';
 import { PERSON, box, input } from './sites.mjs';
 
 const { WIDGETS, STAR, FULL, search, opens, yesNo } = drawnParts();
@@ -21,11 +22,6 @@ export const ZONES = ['Pacific', 'Mountain', 'Central', 'Eastern'];
 export const ANSWERS = { phone: PERSON.phone, location: 'Springfield, Illinois', zones: ['Pacific', 'Mountain'] };
 
 const TOWNS = 'async (said) => ["Springfield, Illinois, United States", "Springfield, Ohio, United States", "Shelbyville, Illinois, United States"].filter((one) => said.length > 2 && one.toLowerCase().includes(said.toLowerCase()))';
-// How a job is parked whose posting has closed, how it then ends and why. Older
-// skills have no word of their own for it. Newer ones put it on the job.
-export const CLOSED = states.closedUnsent
-  ? { park: 'closed', end: 'queued', stops: { verification: 'closed', says: ['Posting closed before applying'] } }
-  : { park: 'capability', end: 'parked', stops: { blocker: 'capability', says: [states.BLOCKER_NAMES.capability] } };
 // Labels that only show a star, with no `required` behind it.
 const starred = (id, label, type = 'text', more = '') => input(id, `${label} ${STAR}`, type, more);
 const contact = starred('name', 'Full name') + starred('email', 'Email', 'email');
@@ -75,10 +71,12 @@ const JOBS = [
     needs: ['name', 'email', 'resume', 'phone', 'certify'], values: { phone: PERSON.phone, certify: 'on' },
     form: form({}, contact, starred('phone', 'Phone', 'tel'), file, certify) },
   { key: 'email', employer: 'Sable Sample Studio', email: 'hiring@mail.example.test', away: 'parked', end: 'parked', posts: 0,
-    stops: { blocker: 'capability', says: [states.BLOCKER_NAMES.capability] } },
+    stops: { blocker: 'capability', says: [BLOCKER_NAMES.capability] } },
   { key: 'blocked', employer: 'Tarn Sample Energy', blocks: true, away: 'parked', end: 'parked', posts: 0,
-    stops: { blocker: 'siteBlock', says: [states.BLOCKER_NAMES.siteBlock] } },
-  { key: 'closing', employer: 'Umber Sample Bank', closes: true, away: CLOSED.end, end: CLOSED.end, posts: 0, stops: CLOSED.stops },
+    stops: { blocker: 'siteBlock', says: [BLOCKER_NAMES.siteBlock] } },
+  { key: 'closing', employer: 'Umber Sample Bank', closes: true, away: 'queued', end: 'queued', posts: 0,
+    // Recorded on the job, so the application stays as it was.
+    stops: { verification: 'closed', says: doneItems([{ done: 'closed', job: { employer: '' } }]).map((item) => item.split(' · ')[0]) } },
   // The person applied there last month, for another role.
   { key: 'applied', employer: 'Vesper Sample Motors', away: null, end: null, posts: 0,
     stops: { says: ['another role at this employer', 'you applied to it before'] } },

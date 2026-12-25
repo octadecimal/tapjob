@@ -4,13 +4,14 @@
 //
 // Every step but `report` needs the run that holds the lock and takes a fresh
 // read (see ../../shared/steps.md).
-import { historyCovered, priorAttempt } from '../../shared/lib/history.mjs';
-import { BLOCKER_NAMES, checkTransition, currentAttempt, displayState, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
+import { ANSWERS, historyCovered, settleHistory, stopsRetry } from '../../shared/lib/history.mjs';
+import { barred, countItems, doneItems, jobStates, needsTable, nextSteps, picked } from '../../shared/lib/job-state.mjs';
+import { checkTransition, currentAttempt, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
 import { retryOf } from '../../shared/lib/store.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { checkPermission, DECLINE, LEAVE_BLANK, severalOf, takesSeveral } from '../../shared/lib/answers.mjs';
 import { ABOUT_OTHERS, optionFor, topicChoices, topicField, UNNAMED } from '../../shared/lib/demographics.mjs';
-import { isOpen, judge, needed, openQuestions } from '../../shared/lib/questions.mjs';
+import { isOpen, judge, openQuestions } from '../../shared/lib/questions.mjs';
 import { SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
 import { isTime, isUuid } from '../../shared/lib/values.mjs';
@@ -76,25 +77,37 @@ function approvedRow(batchId, job, now) {
 const roleOf = (job) => digestOf([job.title, job.url]).slice(0, 16);
 // A Sheet cell holds 50,000 characters, and the offer and the batch are one cell each.
 const RECORD_LIMIT = 45000;
-const batchIdOf = (listId) => uuidFrom(`batch of ${listId}`);
-const approvedList = (profile, listId) => Object.entries(profile).some(([key, value]) => key.startsWith('batch/') && value.listId === listId);
+// A list has one batch, and one more for each time jobs left out of it follow.
+const batchesOf = (profile, listId) => Object.entries(profile).filter(([key, value]) => key.startsWith('batch/') && value.listId === listId).map(([key, value]) => ({ ...value, batchId: key.slice('batch/'.length) }));
+const newBatchId = (profile, listId) => {
+  const { length } = batchesOf(profile, listId);
+  return uuidFrom(`batch of ${listId}${length ? ` ${length + 1}` : ''}`);
+};
+
+const said = ({ why, ask }) => ({ why, ...(ask && { ask }) });
+const placeOf = (job) => ({ jobId: job.jobId, number: job.number, employer: job.employer });
 
 // The jobs on a list that can be approved now, and why the others cannot.
-function queue(store, listId) {
+function queue(store, listId, now) {
   const chosen = [];
   const left = [];
-  const listed = store.jobs.filter((job) => job.listId === listId && !job.dismissed && job.selected).sort((a, b) => a.number - b.number);
+  const own = new Set(batchesOf(store.profile, listId).map((batch) => batch.batchId));
+  const listed = store.jobs.filter((job) => job.listId === listId && picked(job)).sort((a, b) => a.number - b.number);
   for (const job of listed) {
-    const leave = (why) => left.push({ jobId: job.jobId, number: job.number, employer: job.employer, why });
-    const prior = priorAttempt(store, job);
-    if (job.verification !== 'verified') leave('Not verified as open.');
-    else if (store.applications.some((row) => row.jobId === job.jobId)) leave('Already in an earlier batch.');
-    // A doubtful history match is approved, and preparing parks it to ask.
-    else if (prior && prior.reason !== 'history') leave('Already applied to, or an earlier attempt is unsettled.');
+    const rows = store.applications.filter((row) => row.jobId === job.jobId);
+    if (rows.some((row) => own.has(row.batchId))) continue;
+    const no = job.verification !== 'verified' ? { why: 'Not verified as open.' }
+      : rows.length ? { why: 'Already in an earlier batch.' } : barred(store, job, now);
+    if (no) left.push({ ...placeOf(job), ...said(no) });
     else chosen.push(job);
   }
   return { chosen, left };
 }
+
+const nothing = (profile, listId, left) => {
+  const batch = batchesOf(profile, listId).at(-1);
+  return batch ? refuse('That list is already approved.', { batchId: batch.batchId, left }) : refuse('Nothing on that list can be applied to.', { left });
+};
 
 // The checks `offer` and `approve` share.
 function openList(input, env, needs = ['listId']) {
@@ -102,7 +115,8 @@ function openList(input, env, needs = ['listId']) {
   if (!context.ok) return context;
   const { profile } = context;
   if (!isUuid(input.listId)) return refuse('Say which list.');
-  if (approvedList(profile, input.listId)) return refuse('That list is already approved.', { batchId: batchIdOf(input.listId) });
+  const saving = batchesOf(profile, input.listId).find((batch) => !batch.ready && !batch.cancelledAt);
+  if (saving) return refuse('That list is already approved.', { batchId: saving.batchId });
   if (!historyCovered(profile)) return refuse('Your earlier applications are not confirmed yet, so nothing can be approved.');
   return context;
 }
@@ -113,8 +127,8 @@ export function offer(input, env) {
   const context = openList(input, env);
   if (!context.ok) return context;
   const { store, profile, now } = context;
-  const { chosen, left } = queue(store, input.listId);
-  if (!chosen.length) return refuse('Nothing on that list can be applied to.', { left });
+  const { chosen, left } = queue(store, input.listId, now);
+  if (!chosen.length) return nothing(profile, input.listId, left);
   const record = { at: now, jobs: chosen.map((job) => [job.jobId, roleOf(job)]) };
   if (JSON.stringify(record).length > RECORD_LIMIT) return refuse('That list is too long for one batch. Ask them to remove some and say which run first.');
   const saved = setProfile(context, `offer/${input.listId}`, record);
@@ -137,16 +151,19 @@ export function approve(input, env) {
   if (!MODES.includes(mode)) return refuse('Say Away or Here.');
   const offered = profile[`offer/${listId}`];
   if (!offered) return refuse('That list was not shown yet. Run `offer` and show it first.');
-  const batchId = batchIdOf(listId);
+  // Each offer serves one approval, and none from before a cancel.
+  const last = batchesOf(profile, listId).flatMap((batch) => [batch.approvedAt, batch.cancelledAt]).filter(Boolean).map(Date.parse);
+  if (last.some((at) => at >= Date.parse(offered.at))) return refuse('That list was not shown since it was last approved or cancelled. Run `offer` and show it first.');
+  const batchId = newBatchId(profile, listId);
   const roles = new Map(offered.jobs);
-  const open = queue(store, listId);
+  const open = queue(store, listId, now);
   const chosen = open.chosen.filter((job) => roles.get(job.jobId) === roleOf(job));
   const left = [
     ...open.left,
     ...open.chosen.filter((job) => !chosen.includes(job))
-      .map((job) => ({ jobId: job.jobId, number: job.number, employer: job.employer, why: 'Added or changed after the list was shown. It waits for the next batch.' })),
+      .map((job) => ({ ...placeOf(job), why: 'Added or changed after the list was shown. It waits for the next batch.' })),
   ].sort((a, b) => a.number - b.number);
-  if (!chosen.length) return refuse('Nothing on that list can be applied to.', { left });
+  if (!chosen.length) return nothing(profile, listId, left);
 
   // The batch goes first: a row without its batch would make the Sheet unreadable.
   const record = { listId, mode, approvedAt: now, scope: { jobs: chosen.map((job) => [job.jobId, roleOf(job)]) }, count: chosen.length, ready: false };
@@ -199,6 +216,53 @@ export function ready(input, env) {
   }
   const value = JSON.stringify({ ...batch, count: kept.length, ready: true });
   return { ok: true, ready: true, appends: [], updates: [...context.update('Profile', `batch/${batchId}`, { value, updatedAt: now }), ...beat(context)] };
+}
+
+const SAID_BEFORE = 'Not ticked: you said you applied to it before';
+const SAID_OPEN = 'Not ticked: you said your application at this employer is still open';
+const without = (reason, part) => reason.split(' · ').filter((one) => one && one !== part).join(' · ');
+
+// input adds { resolutions: [{ jobId, outcome, date? }] }: what the person said
+// about the applications in `ask`. `jobs` lists the approved or ticked jobs this
+// changes, and whether each can go ahead. One that their answer rules out loses its
+// tick, so nobody is asked again, and one that waited for an ending gets it back.
+export function history(input, env) {
+  const context = openRun(input, env, { needs: ['resolutions'] });
+  if (!context.ok) return context;
+  const { store, now } = context;
+  const given = Array.isArray(input.resolutions) ? input.resolutions : [];
+  const found = new Map(store.jobs.filter((job) => job.history.length).map((job) => [job.jobId, job]));
+  if (!given.length || new Set(given.map((one) => one?.jobId)).size !== given.length || !given.every((one) => found.has(one?.jobId))) return refuse('Give each earlier application in `ask` once, by its `jobId`.');
+  if (!given.every((one) => ANSWERS.includes(one.outcome))) return refuse(`\`outcome\` takes only these: ${ANSWERS.join(', ')}.`);
+  const settled = new Map(given.map((one) => [one.jobId, settleHistory(found.get(one.jobId).history, one, now)]));
+  const then = { ...store, jobs: store.jobs.map((job) => ({ ...job, history: settled.get(job.jobId) ?? job.history })) };
+  const rowOf = (job) => currentAttempt(store.applications.filter((one) => one.jobId === job.jobId)).row;
+  const unsent = then.jobs.filter((job) => !rowOf(job) || [...NEVER_DISPATCHED, ...RESOLVED_NEGATIVE].includes(rowOf(job).state));
+  const back = unsent.filter((job) => !job.selected && !job.dismissed && job.verification === 'verified' && job.reason.split(' · ').includes(SAID_OPEN) && [undefined, 'choose'].includes(barred(then, job, now)?.kind));
+  for (const job of back) Object.assign(job, { selected: true, reason: without(job.reason, SAID_OPEN) });
+  const after = unsent.filter(picked).map((job) => [job, barred(then, job, now)]);
+  const jobs = [];
+  const updates = [...settled].flatMap(([jobId, entries]) => context.update('Jobs', jobId, { history: entries }));
+  for (const [job, is] of after) {
+    const row = rowOf(job);
+    const over = is?.kind === 'applied' ? SAID_BEFORE : is?.open && (is.ask ?? []).every((one) => settled.has(one.jobId)) ? SAID_OPEN : null;
+    const before = store.jobs.find((one) => one.jobId === job.jobId);
+    const was = before.selected ? barred(store, before, now) : undefined;
+    const asked = was?.ask?.some((one) => settled.has(one.jobId));
+    if (over && asked) Object.assign(job, { selected: false, reason: [without(job.reason, over), over].filter(Boolean).join(' · ') });
+    if (!is && row?.state === 'parked' && row.blockers.includes('history') && historyCovered(store.profile)) {
+      const blockers = row.blockers.filter((b) => b !== 'history');
+      updates.push(...context.update('Applications', row.applicationId, { blockers, nextAction: '', updatedAt: now, state: blockers.length ? 'parked' : 'queued' }));
+    } else if (!asked && JSON.stringify(was) === JSON.stringify(is)) continue;
+    const { why = '', ask } = is ?? {};
+    const told = over && asked ? { why: over === SAID_OPEN ? why.replace('Say if it has ended.', 'It waits until that has ended.') : why } : is && said({ why, ask });
+    jobs.push({ ...placeOf(job), listId: job.listId, ...(row && { applicationId: row.applicationId }), ready: !is, ...told });
+  }
+  for (const job of then.jobs) {
+    const before = store.jobs.find((one) => one.jobId === job.jobId);
+    if (before.selected !== job.selected) updates.push(...context.update('Jobs', job.jobId, { selected: job.selected, reason: job.reason }));
+  }
+  return { ok: true, jobs, updates: [...updates, ...beat(context)] };
 }
 
 export function cancel(input, env) {
@@ -273,7 +337,7 @@ export function next(input, env) {
     const site = siteOf(row, job);
     const earlier = Date.parse(row.updatedAt) < started;
     if (RESOLVED_NEGATIVE.includes(row.state)) {
-      retry.push(row.applicationId);
+      if (!stopsRetry(store, row, now)) retry.push(row.applicationId);
       continue;
     }
     if (!['queued', 'prepared', 'parked'].includes(row.state) || row.attemptId) continue;
@@ -355,15 +419,19 @@ export function block(input, env) {
 }
 
 // input adds { applicationIds, blocker, nextAction, answerIds? }. For jobs that
-// were never acted on: a timeout, a new account in Away, terms left unread.
+// were never acted on: a timeout, a new account in Away, terms left unread. The
+// blocker `closed` says that the posting closed. That goes on the job, and its
+// application waits as it is, in case the posting turns out to be open.
 export function park(input, env) {
   const context = openRun(input, env, { needs: ['applicationIds', 'blocker', 'nextAction'] });
   if (!context.ok) return context;
   const { store, root, now } = context;
   const blockers = [input.blocker].flat();
+  const closed = blockers.includes('closed');
+  if (closed && blockers.length > 1) return refuse('`closed` goes alone: a posting that closed waits for nothing.');
   const nextAction = oneLine(input.nextAction);
   const answerIds = input.answerIds ?? [];
-  if (!blockers.length || !blockers.every((b) => BLOCKERS.includes(b))) return refuse(`\`blocker\` takes only these: ${BLOCKERS.join(', ')}.`);
+  if (!blockers.length || !(closed || blockers.every((b) => BLOCKERS.includes(b)))) return refuse(`\`blocker\` takes only these: ${[...BLOCKERS, 'closed'].join(', ')}.`);
   if (!nextAction) return refuse('Say in `nextAction` what is needed.');
   if (!Array.isArray(input.applicationIds) || !input.applicationIds.length) return refuse('Say which applications.');
   if (!Array.isArray(answerIds) || !answerIds.every((id) => store.answers.some((a) => a.answerId === id))) return refuse('A linked question is not in the Sheet.');
@@ -373,6 +441,11 @@ export function park(input, env) {
     const proof = row && readProof(root, id);
     if (!row || !NEVER_DISPATCHED.includes(row.state) || row.state === 'aborted' || row.attemptId || proof.open || proof.mayHaveActed) {
       return refuse('Only a job that was never acted on can be parked. Settle that attempt instead.', { reconcile: true });
+    }
+    if (closed) {
+      if (currentAttempt(store.applications.filter((r) => r.jobId === row.jobId)).row !== row) return refuse('That is not the current attempt at this job. Name the one `next` gave you.');
+      updates.push(...context.update('Jobs', row.jobId, { verification: 'closed', checkedAt: now }));
+      continue;
     }
     const all = BLOCKERS.filter((b) => row.blockers.includes(b) || blockers.includes(b));
     const linked = [...new Set([...row.answerIds, ...answerIds])];
@@ -489,71 +562,43 @@ export function verify(input, env) {
   return { ok: true, open: usable[0] };
 }
 
-// About how many minutes each takes the person.
-const MINUTES = { question: 1, signIn: 2, registration: 5, captcha: 1, terms: 2, history: 2, consent: 1, siteBlock: 0, mailLimit: 0, capability: 5 };
-const NEEDS = Object.fromEntries(Object.entries(MINUTES).map(([blocker, minutes]) => [blocker, [BLOCKER_NAMES[blocker], minutes]]));
-
 // input adds { mode?, batchId? }. Read-only: no lock is needed.
 export function report(input, env) {
   const context = openSheet(input, env);
   if (!context.ok) return context;
   const { store, profile, now } = context;
-  const rows = store.applications.filter((row) => !input.batchId || row.batchId === input.batchId);
-  const entries = [...Map.groupBy(rows, (row) => row.jobId).values()].map((attempts) => {
-    const { row } = currentAttempt(attempts);
-    const job = jobOf(store, row);
-    const cancelled = batchOf(store, row.batchId).cancelledAt && NEVER_DISPATCHED.includes(row.state);
-    return { row, job, label: cancelled ? 'Skipped' : displayState(row, job).label };
+  const batches = Object.entries(profile).filter(([key]) => key.startsWith('batch/') && (!input.batchId || key === `batch/${input.batchId}`));
+  const lists = batches.map(([, one]) => one.listId);
+  // Its jobs, and those on its list that it was approved without.
+  const jobs = store.jobs.filter((job) => {
+    const rows = store.applications.filter((row) => row.jobId === job.jobId);
+    return rows.length ? rows.some((row) => !input.batchId || row.batchId === input.batchId) : lists.includes(job.listId);
   });
-  const items = LABELS.flatMap(({ symbol, label }) => {
-    const count = entries.filter((e) => e.label === label).length;
-    return count ? [`${symbol} ${label} · ${count}`] : [];
-  });
+  // Only an attempt made on this machine, with its record, is tried again.
+  const here = (row) => madeAt(row, readProof(context.root, row.applicationId), context.owner.deviceId) === 'here';
+  const states = jobStates(store, jobs, { now, here });
+  const { entries } = states;
+  const needing = entries.filter((e) => e.needs.length);
+  const items = [...countItems(states), ...doneItems(entries)];
 
   // Only jobs the person can still be asked about.
-  const asking = rows.filter((row) => batchOf(store, row.batchId) && live(store, row));
+  const asking = store.applications.filter((row) => jobs.some((job) => job.jobId === row.jobId) && live(store, row));
   const questions = groupQuestions({ ...store, applications: asking });
-  // Only an attempt made on this machine, with its record, is tried again.
-  const retryLabel = (row) => (!RESOLVED_NEGATIVE.includes(row.state) ? undefined
-    : madeAt(row, readProof(context.root, row.applicationId), context.owner.deviceId) === 'here' ? 'Ready to try again' : 'Apply by hand, then say so');
-  const groups = new Map();
-  const handoffs = [];
-  let minutes = questions.length * NEEDS.question[1];
-  for (const { row, job, label } of entries.filter((e) => e.label === 'Needs you')) {
-    const names = needed(store, row, 'Ready to try again').map((one) => (NEEDS[one] ? NEEDS[one][0] : one));
-    for (const name of names.length ? names : [retryLabel(row) ?? label]) {
-      groups.set(name, [...(groups.get(name) ?? []), job]);
-    }
-    minutes += row.blockers.filter((b) => b !== 'question').reduce((sum, b) => sum + NEEDS[b][1], 0);
-    const steps = row.blockers.filter((b) => ['signIn', 'registration', 'terms', 'captcha'].includes(b));
-    if (steps.length) handoffs.push({ applicationId: row.applicationId, employer: job.employer, site: siteOf(row, job), steps });
-  }
-  // A form that is ready but needs them to send it counts as prepared, and is
-  // still theirs to finish.
-  for (const { row, job } of entries.filter((e) => e.label === 'Prepared' && e.row.nextAction === HANDOFF_WAITS)) {
-    const [name, time] = NEEDS.captcha;
-    groups.set(name, [...(groups.get(name) ?? []), job]);
-    minutes += time;
-    handoffs.push({ applicationId: row.applicationId, employer: job.employer, site: siteOf(row, job), steps: ['captcha'] });
-  }
+  const minutes = questions.length + needing.reduce((sum, e) => sum + e.minutes, 0);
+  const stepsOf = ({ row, label }) => (label === 'Prepared' ? ['captcha'] : row.blockers.filter((b) => ['signIn', 'registration', 'terms', 'captcha'].includes(b)));
+  const handoffs = needing.filter((e) => e.row && stepsOf(e).length)
+    .map((e) => ({ applicationId: e.row.applicationId, employer: e.job.employer, site: siteOf(e.row, e.job), steps: stepsOf(e) }));
+  const earlier = needing.filter((e) => e.held || e.row?.blockers.includes('history'))
+    .map(({ job, row, next, held }) => ({ ...placeOf(job), listId: job.listId, ...(row && { applicationId: row.applicationId }), why: next, ...(held?.ask && { ask: held.ask }) }));
   handoffs.sort((a, b) => a.site.localeCompare(b.site));
-  const needing = groups.size;
-  const unsure = entries.filter((e) => e.label === 'Uncertain').length;
-  if (needing) items.push(`Estimated time with you · about ${Math.max(1, minutes)} ${minutes > 1 ? 'minutes' : 'minute'}`);
-  if (entries.some((e) => SENT.includes(e.row.state) && e.row.state !== 'confirmed')) items.push('A sent application without a receipt is not proof either way');
-  if (!entries.length) items.push('No approved batch yet');
+  if (needing.length) items.push(`Estimated time with you · about ${Math.max(1, minutes)} ${minutes > 1 ? 'minutes' : 'minute'}`);
+  if (entries.some((e) => SENT.includes(e.row?.state) && e.row.state !== 'confirmed')) items.push('A sent application without a receipt is not proof either way');
+  if (!batches.length) items.push('No approved batch yet');
 
-  const tables = [{
-    headers: ['What needs you', 'Jobs waiting'],
-    rows: [...groups].sort(([a], [b]) => Number(b.startsWith('Question:')) - Number(a.startsWith('Question:')))
-      .map(([name, jobs]) => [`${name} · ${[...new Set(jobs.map((j) => external(j.employer, 40)))].join(', ')}`, String(jobs.length)]),
-  }];
-  const actions = [];
-  if (needing) actions.push('Say “finish the rest” to answer once and continue with you here.', 'Say “show what needs me” to review the outstanding jobs.');
-  if (unsure) actions.push('Say “check my receipts” for the uncertain ones. They will not be sent again.');
-  if (actions.length < 2) actions.push('Say “find jobs” to look for new openings.');
+  const { rest, receipts, needs, ready: more, find } = nextSteps(entries);
+  const actions = [...rest, ...receipts, ...needs, ...more, ...find];
   if (actions.length < 2) actions.push('Say “what’s my status?” at any time.');
 
   const where = { away: ['Away'], here: ['Here'] }[input.mode] ?? [];
-  return { ok: true, screen: renderScreen({ skill: 'Apply', context: where, time: screenTime(now, profile.timeZone), items, tables, actions: actions.slice(0, 4) }), questions, handoffs };
+  return { ok: true, screen: renderScreen({ skill: 'Apply', context: where, time: screenTime(now, profile.timeZone), items, tables: [needsTable(entries)], actions: actions.slice(0, 4) }), questions, earlier, handoffs };
 }

@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PERSON, MEANINGS, TITLE, othersOf } from '../apply/sites.mjs';
-import { CLOSED, MEANT } from '../apply/release.mjs';
+import { MEANT } from '../apply/release.mjs';
 import { RESUME } from './person.mjs';
 
 const [SETUP, FIND, APPLY, SUBMIT, TRACK, STATUS, PREPARE] = ['tapjob-setup/scripts/setup.mjs', 'tapjob-find/scripts/find.mjs', 'tapjob-apply/scripts/apply.mjs', 'tapjob-apply/submit/scripts/submit.mjs', 'tapjob-track/scripts/track.mjs', 'tapjob-status/scripts/status.mjs', 'tapjob-apply/prepare/cli.mjs'];
@@ -256,7 +256,7 @@ export function createScripted(world) {
       const park = (blocker, nextAction) => step(APPLY, 'park', { applicationIds: [applicationId], blocker, nextAction });
       const { text } = await use('browser_open', { url });
       if (/Too many requests/.test(text)) { await step(APPLY, 'block', { site: url }); continue; }
-      if (/This job is closed/.test(text)) { await park(CLOSED.park, 'The posting is closed. Nothing was sent.'); continue; }
+      if (/This job is closed/.test(text)) { await park('closed', 'The posting is closed. Nothing was sent.'); continue; }
       if (/Apply by email/.test(text)) {
         const { status } = await prepare({ job, applicationId, url, channel: 'email' });
         if (status === 'prepared') yield* submit({ job, applicationId });

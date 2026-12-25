@@ -548,6 +548,90 @@ test('a closed sighting without a readable check time still records the closure'
   assert.deepEqual([job.verification, job.checkedAt], ['closed', NOW]);
 });
 
+const shut = { destination: { trusted: true, open: false } };
+const LATER = '2026-12-23T22:35:00Z';
+// Approves what is ticked on a list, with a row for each job named.
+async function approveList(m, listId, names) {
+  const store = await m.store();
+  const batchId = ids.make(556);
+  await m.services.sheet.appendRecords('Profile', [{ key: `batch/${batchId}`, value: JSON.stringify({ listId, mode: 'away', approvedAt: NOW, scope: { jobs: [] }, count: names.length, ready: true }), scope: '', source: 'synthetic', updatedAt: null }]);
+  await m.services.sheet.appendRecords('Applications', names.map((postingId, i) => applicationRecord('A', 'queued', { applicationId: ids.make(560 + i), jobId: store.jobs.find((j) => j.postingId === postingId).jobId, batchId })));
+}
+
+test('a job wrongly read as closed comes back with a later reading that shows it open', async () => {
+  const m = await machine();
+  const role = (n) => ({ postingId: `R-echo-${n}`, url: `https://careers.echo.example.test/jobs/${n}` });
+  await m.plan([lead('Alpha'), lead('Bravo', asks('Licensed?')), lead('Echo', role(1))]);
+  const all = (over) => [lead('Alpha', over), lead('Bravo', { ...asks('Licensed?'), ...over }), lead('Echo', { ...role(1), ...over })];
+  await m.plan(all(shut));
+  // A reading from before the closure says nothing new, and one in doubt neither.
+  await m.plan([lead('Alpha', { checkedAt: '2026-12-01T09:00:00Z' })]);
+  await m.plan([lead('Alpha', { checkedAt: LATER, destination: { trusted: true } })], { now: LATER });
+  assert.equal(one(await m.store(), 'Alpha').verification, 'closed');
+  // Its employer has another role picked meanwhile.
+  await m.plan([lead('Echo', { ...role(2), checkedAt: LATER })], { now: LATER });
+  await m.plan(all({ checkedAt: LATER }), { now: LATER });
+  const store = await m.store();
+  const seen = (postingId) => { const job = store.jobs.find((j) => j.postingId === postingId); return [job.verification, job.selected]; };
+  assert.deepEqual([one(store, 'Alpha').verification, one(store, 'Alpha').selected], ['verified', true]);
+  assert.deepEqual([one(store, 'Bravo').selected, /^Waiting/.test(one(store, 'Bravo').reason)], [false, true]);
+  assert.deepEqual([seen('R-echo-1'), seen('R-echo-2')], [['verified', false], ['verified', true]]);
+});
+
+test('a reopened job of an approved list keeps its tick unless its employer has another role picked', async () => {
+  for (const second of [false, true]) {
+    const m = await machine();
+    const role = (n) => ({ postingId: `R-${n}`, url: `https://careers.echo.example.test/jobs/${n}` });
+    const { summary } = await m.plan([lead('Echo', role(1)), lead('Echo', role(2))]);
+    await approveList(m, summary.listId, ['R-1']);
+    const [first, other] = ['R-1', 'R-2'].map((id) => async () => (await m.store()).jobs.find((j) => j.postingId === id));
+    assert.deepEqual([(await first()).selected, (await other()).selected], [true, false]);
+    // While the first one is open, the second cannot come back.
+    assert.equal((await m.trim({ listId: summary.listId, keep: [(await other()).number] })).ok, false);
+    await m.plan([lead('Echo', { ...role(1), ...shut })]);
+    if (second) {
+      const kept = await m.trim({ listId: summary.listId, keep: [(await other()).number] });
+      assert.equal(kept.ok, true, kept.reason);
+      assert.match(kept.message, new RegExp(`Number ${(await other()).number} .*next “apply to all”`));
+      assert.equal((await other()).selected, true);
+    }
+    await m.plan([lead('Echo', { ...role(1), checkedAt: LATER })], { now: LATER });
+    const { verification, selected, reason } = await first();
+    assert.deepEqual([verification, selected], ['verified', !second]);
+    if (second) assert.match(reason, /Not ticked: another role at this employer/);
+  }
+});
+
+test('the person can say that a job read as closed is open', async () => {
+  const m = await machine();
+  const role = (n) => ({ postingId: `R-${n}`, url: `https://careers.echo.example.test/jobs/${n}` });
+  const { summary } = await m.plan([lead('Alpha'), lead('Bravo', asks('Licensed?')), lead('Echo', role(1)), lead('Echo', role(2)), lead('Foxtrot')]);
+  const { listId } = summary;
+  const number = async (name) => one(await m.store(), name).number;
+  const echo = async (n) => (await m.store()).jobs.find((j) => j.postingId === `R-${n}`);
+  await approveList(m, listId, ['R-1']);
+  await m.plan([lead('Alpha', shut), lead('Bravo', { ...asks('Licensed?'), ...shut }), lead('Echo', { ...role(1), ...shut })]);
+
+  const no = await m.trim({ listId, open: [await number('Foxtrot')] });
+  assert.match(no.reason, /not recorded as closed/);
+  assert.equal((await m.trim({ listId, open: [await number('Alpha')], keep: [await number('Alpha')] })).ok, false, 'given twice');
+  assert.equal((await m.trim({ listId, open: [99] })).ok, false);
+  const done = await m.trim({ listId, open: [await number('Alpha'), await number('Bravo')] });
+  assert.equal(done.ok, true, done.reason);
+  const store = await m.store();
+  assert.deepEqual([one(store, 'Alpha').verification, one(store, 'Alpha').selected], ['verified', true]);
+  assert.deepEqual([one(store, 'Bravo').verification, one(store, 'Bravo').selected], ['unverified', false]);
+  assert.match(done.message, /still needs an answer to: Licensed\?/);
+  // Another role there was picked meanwhile.
+  await m.trim({ listId, keep: [(await echo(2)).number] });
+  const taken = await m.trim({ listId, open: [(await echo(1)).number] });
+  assert.match(taken.reason, /employer already has a role/);
+  assert.equal((await echo(1)).verification, 'closed');
+  await m.trim({ listId, remove: [(await echo(2)).number] });
+  assert.equal((await m.trim({ listId, open: [(await echo(1)).number] })).ok, true);
+  assert.deepEqual([(await echo(1)).verification, (await echo(1)).selected], ['verified', true]);
+});
+
 // A real import: several sources, hundreds of entries and some without a date.
 const SHEETS = [
   { name: 'old spreadsheet', read: true, from: '2024-03-10', to: '2025-06-30' },

@@ -12,7 +12,7 @@ import { parseTable, assemblePages, encodeCell, encodeRecord } from '../../share
 import { cellUpdates, reconcileAppend } from '../../shared/lib/writes.mjs';
 import { parseCell, isTime, isDate } from '../../shared/lib/values.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
-import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
+import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, holders, reservable, settleHistory, standing, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
 import { COME_BACK, lacks, proven } from '../../shared/lib/context.mjs';
@@ -42,6 +42,7 @@ const NOTE = 'Note: ';
 const ANSWERED = 'Answered yes: ';
 const LOOKED = 'looked for at the employer: ';
 const BY_PERSON = 'you added it';
+const ONE_ROLE = 'another role at this employer is picked or open';
 const UNMET = 'you do not meet a requirement';
 const NOT_SAVED = [LOCATION, UNCHECKED, UNCLEAR, UNSHOWN];
 
@@ -136,16 +137,6 @@ function guard(ctx, input, env, runId = input.runId) {
 
 // ---- Earlier applications ----
 
-const unsettled = (h) => h.confidence === 'ambiguous' || h.outcome === 'uncertain' || !HISTORY_OUTCOMES.includes(h.outcome);
-// Records whose unsettled history holds this job. The shared rules decide
-// whether history still holds: released history holds no one. Each record is
-// asked about alone, without its ticks and applications.
-const holders = (store, jobs, job, now) => jobs.filter((other) => {
-  if (!other.history.some(unsettled)) return false;
-  const alone = { ...store, jobs: [{ ...other, selected: false }], applications: [], replies: [] };
-  if (other.jobId === job.jobId || samePosting(other, job)) return ['history', 'unresolved'].includes(priorAttempt(alone, job)?.reason);
-  return employerReservation(alone, job, { now }).reserved;
-});
 const about = (job) => ({ jobId: job.jobId, employer: job.employer, role: job.title });
 const onHold = (job) => Boolean(job.listId) && !job.dismissed && !job.selected && job.verification !== 'closed';
 
@@ -185,16 +176,8 @@ function intake(jobs, history, env, now) {
   // What the person said about one earlier application.
   for (const { jobId, outcome, date } of list(history?.resolutions)) {
     const job = jobs.find((j) => j.jobId === jobId);
-    if (!job || !['applied', 'notApplied', 'rejected', 'withdrawn', 'closed'].includes(outcome)) refuse('That answer about an earlier application could not be matched.');
-    // An ending covers every application on this record, dated or not, so the
-    // shared release rule needs no date to compare. Otherwise only what was
-    // unsettled changes.
-    const ended = outcome !== 'applied' && outcome !== 'notApplied';
-    const covered = (h) => (ended ? h.outcome !== 'notApplied' || h.confidence === 'ambiguous' : unsettled(h));
-    job.history = job.history.map((h) => (covered(h) ? { ...h, outcome, confidence: 'confirmed', was: h.was ?? h.outcome } : h));
-    if (ended) {
-      job.history.push({ source: 'your answer', date: isDate(date) ? date : now.slice(0, 10), outcome, confidence: 'confirmed' });
-    }
+    if (!job || !ANSWERS.includes(outcome)) refuse('That answer about an earlier application could not be matched.');
+    job.history = settleHistory(job.history, { outcome, date }, now);
   }
 }
 
@@ -559,12 +542,29 @@ function place(job, where, questions, text) {
 // What earlier applications and other roles at its employer say against a job. It
 // loses its tick to them, with the reason. Returns the ones to ask about.
 function bar(store, jobs, job, now) {
-  const past = holders(store, jobs, job, now);
-  const taken = employerReservation(reservable(store, jobs), job, { now });
+  const { past, prior, taken } = standing(store, jobs, job, { now });
   if (past.length) Object.assign(job, { selected: false, reason: job.reason.startsWith(WAIT_HISTORY) ? job.reason : noted(`${WAIT_HISTORY}: confirm the earlier application`, job.reason) });
-  else if (priorAttempt({ ...store, jobs }, job)) Object.assign(job, { selected: false, reason: both(job.reason, `${NOT_TICKED}you applied to it before`) });
-  else if (taken.reserved) Object.assign(job, { selected: false, reason: both(job.reason, `${NOT_TICKED}another role at this employer is picked or open`) });
+  else if (prior) Object.assign(job, { selected: false, reason: both(job.reason, `${NOT_TICKED}you applied to it before`) });
+  else if (taken.reserved) Object.assign(job, { selected: false, reason: both(job.reason, `${NOT_TICKED}${ONE_ROLE}`) });
   return !past.length && taken.reserved && taken.ask ? taken.by : [];
+}
+// A posting read as closed that is open after all. On the list still open to change
+// the reading had taken its tick, so it gets that back unless something speaks against
+// it. Elsewhere the tick stayed, and goes only when its employer has another role
+// picked or open by now.
+function reopen(store, jobs, job, now, open) {
+  const waits = heldFor(job.reason);
+  job.verification = waits ? 'unverified' : 'verified';
+  if (job.dismissed || waits) return;
+  const rows = store.applications.filter((a) => a.jobId === job.jobId);
+  if (open && !rows.length) {
+    if (!isUnticked(job.reason) && !job.reason.startsWith(WAIT_HISTORY)) {
+      job.selected = true;
+      bar(store, jobs, job, now);
+    }
+  } else if (job.selected && !rows.some((a) => DISPATCHED.includes(a.state)) && standing(store, jobs, job, { now }).taken.reserved) {
+    Object.assign(job, { selected: false, reason: both(job.reason, `${NOT_TICKED}${ONE_ROLE}`) });
+  }
 }
 // The one place that ticks, and only what nothing speaks against.
 function tick(store, jobs, job, now) {
@@ -572,12 +572,6 @@ function tick(store, jobs, job, now) {
   if (!ready && !holders(store, jobs, job, now).length) return [];
   job.selected = ready;
   return bar(store, jobs, job, now);
-}
-
-// Closed postings nobody applied to hold no employer.
-function reservable(store, jobs) {
-  const applied = new Set(store.applications.map((a) => a.jobId));
-  return { ...store, jobs: jobs.filter((j) => j.verification !== 'closed' || applied.has(j.jobId) || j.history.length) };
 }
 
 const openLists = (store) => {
@@ -829,6 +823,11 @@ function plan(ctx, input, env) {
       // Already removed or attempted: only what was seen changes.
       for (const job of settled) {
         if (found.verification === 'unverified') continue;
+        if (job.verification === 'closed' && found.verification === 'verified') {
+          // Only a reading made after the closed one says that it is open.
+          if (!isTime(found.lead.checkedAt) || Date.parse(found.lead.checkedAt) <= Date.parse(job.checkedAt)) continue;
+          reopen(store, jobs, job, now, job.listId === open[0]);
+        }
         if (isTime(found.lead.checkedAt)) job.checkedAt = found.lead.checkedAt;
         if (found.verification !== 'closed') continue;
         job.verification = 'closed';
@@ -1047,7 +1046,9 @@ function trim(ctx, input, env) {
   const keys = Object.keys(input.eligibility ?? {});
   if (!keys.every(plainNumber)) refuse('Some of those numbers are not on that list. Nothing was changed.');
   const answers = keys.map((n) => [Number(n), input.eligibility[n]]);
-  const keeping = list(input.keep);
+  // The person says that these are open, although a reading said closed.
+  const opening = list(input.open);
+  const keeping = [...list(input.keep), ...opening];
   // Adding a job back and answering it may come in one call.
   const numbers = [...list(input.remove), ...keeping, ...answers.map(([n]) => n).filter((n) => !keeping.includes(n))];
   if (!numbers.length || !numbers.every((n) => Number.isInteger(n) && onList.has(n))) refuse('Some of those numbers are not on that list. Nothing was changed.');
@@ -1070,6 +1071,13 @@ function trim(ctx, input, env) {
 
   // A removed job that was waiting comes back still waiting, never ticked.
   const touched = new Set();
+  for (const number of opening) {
+    const job = onList.get(number);
+    if (job.verification !== 'closed') refuse(`Number ${number} is not recorded as closed. Nothing was changed.`);
+    const waits = heldFor(job.reason) && !job.dismissed;
+    job.verification = waits ? 'unverified' : 'verified';
+    if (waits) touched.add(number);
+  }
   for (const number of keeping) {
     const job = onList.get(number);
     const held = heldFor(job.reason);
@@ -1144,13 +1152,19 @@ function trim(ctx, input, env) {
     for (const item of sorted.no) record(job, held, item, 'no');
   }
 
+  const later = [];
   for (const number of keeping) {
     if (answered.has(number) || touched.has(number)) continue;
     const job = onList.get(number);
     if (job.reason.startsWith(WAIT_ELIGIBILITY)) refuse(`The eligibility question for number ${number} is not answered. Nothing was changed.`);
     if (job.verification !== 'verified') refuse(`Number ${number} is not verified as open. Nothing was changed.`);
-    settled(number, job);
+    // On an approved list only a role that takes the place of another, or was wrongly
+    // read as closed, comes back.
+    const instead = opening.includes(number) || partsOf(job.reason, NOT_TICKED).includes(ONE_ROLE)
+      || jobs.some((j) => j !== job && j.listId === job.listId && j.employerKey === job.employerKey && j.verification === 'closed');
+    if (!instead) settled(number, job);
     if (!free(job)) blocked(number);
+    if (approved.has(job.listId) && !attempted(job)) later.push(number);
     // What was said against it stays in sight.
     const notes = [...partsOf(job.reason, NOTE).map((note) => (note === BY_PERSON ? '' : note.replace(new RegExp(`, ${BY_PERSON}$`), ''))), ...partsOf(job.reason, NOT_TICKED)].filter(Boolean);
     Object.assign(job, { selected: true, dismissed: false, reason: lined(plainReason(job.reason), [...notes, BY_PERSON], [], answeredHere(job.reason)) });
@@ -1198,6 +1212,7 @@ function trim(ctx, input, env) {
   const message = [
     ...waiting.map(({ number, questions }) => `Number ${number} still needs an answer to: ${questions.join('; ')}. It is not ticked.`),
     ...unsaved.map((number) => `Number ${number} was removed. Your no was not saved because it waited on several questions.`),
+    ...later.map((number) => `Number ${number} is on a list that was already approved. It waits for the next “apply to all”.`),
     ...unchanged.map((number) => `Number ${number} already shows that answer. Nothing was changed for it.`),
   ].join(' ');
   return { ok: true, writes: out.writes, skipped, saved, waiting, unsaved, unchanged, ...(message ? { message } : {}) };

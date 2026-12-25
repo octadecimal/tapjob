@@ -278,7 +278,7 @@ test('parking a job again for something else changes nothing about its question'
       await parkA(world, call);
       assert.deepEqual(await noted(world), note, when);
       const { screen } = await call('report', {});
-      assert.match(screen, /Ready to try again · Employer A/, when);
+      assert.match(screen, /Answered, ready to continue · Employer A/, when);
       assert.doesNotMatch(screen, /Decide:|Question:/, when);
       world.later(1 / 20);
       assert.equal((await call('next', retry)).job?.jobId, ids.job.A, when);
@@ -725,8 +725,8 @@ test('reports, the next job and preparing always agree, whatever happens to the 
           assert.equal(said.match(/Question: |Decide: |Answered, ready/g)?.length ?? 0, needs.length, `seed ${seed}: ${said}`);
           if (needs.length && !parked.blockers.includes('question')) count('listed behind something else');
         }
-        const asked = (screen, ready) => screen.split('\n').filter((line) => /^\| (Question|Decide): /.test(line) || line.includes(ready)).map((line) => line.replace(ready, 'Ready').replace(/ \| \d+ \|$/, '')).sort();
-        assert.deepEqual(asked(status.text, 'Answered, ready to continue'), asked(report.screen, 'Ready to try again'), `seed ${seed}`);
+        const asked = (screen) => screen.split('\n').filter((line) => /^\| (Question|Decide|Answered)\b/.test(line));
+        assert.deepEqual(asked(status.text), asked(report.screen), `seed ${seed}`);
       };
       let before;
       const wish = (store) => ({

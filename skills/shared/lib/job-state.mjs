@@ -1,0 +1,148 @@
+// Where each job stands and what comes next, decided here only: the report, the
+// status and "show what needs me" all show this. It reads the Sheet and nothing else.
+import { historyCovered, openHistory, priorAttempt, samePosting, standing } from './history.mjs';
+import { judge, needed } from './questions.mjs';
+import { external } from './render.mjs';
+import { BLOCKER_NAMES, closedUnsent, currentAttempt, DISPATCHED, displayState, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, RESOLVED_NEGATIVE } from './states.mjs';
+
+const plural = (n, one) => (n === 1 ? one : `${one}s`);
+
+// About how many minutes each takes the person. Questions are counted once for all
+// the jobs that wait for them.
+const MINUTES = { question: 0, signIn: 2, registration: 5, captcha: 1, terms: 2, history: 2, consent: 1, siteBlock: 0, mailLimit: 0, capability: 5 };
+const HELD = { history: [BLOCKER_NAMES.history, 2], choose: ['Choose one role', 1], open: ['Already open at this employer', 1] };
+const minutesOf = (blockers) => blockers.reduce((sum, b) => sum + MINUTES[b], 0);
+
+const rowsOf = (store, { jobId }) => store.applications.filter((row) => row.jobId === jobId);
+const cancelled = (store, row) => Boolean(store.profile[`batch/${row.batchId}`]?.cancelledAt);
+export const picked = (job) => job.selected && !job.dismissed && job.listId !== null;
+
+const lastDate = (job) => job.history.map((h) => h.date).sort().at(-1) ?? '';
+const roleNames = (jobs) => jobs.slice(0, 3).map((job) => [external(job.title, 60) || 'an unnamed role', external(lastDate(job), 10)].filter(Boolean).join(', ')).join('; ') + (jobs.length > 3 ? ` and ${jobs.length - 3} more` : '');
+
+// Another record of the same posting that goes ahead in place of this one.
+function twinOf(store, job) {
+  if (rowsOf(store, job).length) return undefined;
+  const at = store.jobs.indexOf(job);
+  return store.jobs.find((one, i) => {
+    if (one === job) return false;
+    const rows = rowsOf(store, one);
+    const goes = picked(one) && one.verification === 'verified';
+    const first = rows.length ? rows.some((row) => DISPATCHED.includes(row.state) || (goes && !cancelled(store, row)))
+      : goes && ((one.number ?? 0) - (job.number ?? 0) || i - at) < 0;
+    return first && samePosting(one, job);
+  });
+}
+
+// What earlier applications, another role at its employer or the same posting on
+// record twice say against a job, or null. `why` says what the person can decide,
+// and `ask` lists the earlier applications that `history` takes their answer about.
+export function barred(store, job, now) {
+  const { past, prior, taken } = standing(store, store.jobs, job, { now, ignore: rowsOf(store, job).map((row) => row.applicationId) });
+  const ask = (jobs) => jobs.map((one) => ({ jobId: one.jobId, employer: one.employer, role: one.title, date: lastDate(one) }));
+  if (prior?.reason === 'applied') return { kind: 'applied', why: 'Already applied to this posting.' };
+  if (past.length) {
+    const same = past.some((one) => one === job || samePosting(one, job));
+    return { kind: 'history', why: `You may have applied ${same ? 'to this' : 'at this employer'} before: ${roleNames(past)}. Say whether you did.`, ask: ask(past) };
+  }
+  const twin = twinOf(store, job);
+  if (twin) return { kind: 'twin', why: `The same posting as ${twin.listId === job.listId ? `number ${twin.number}` : `${external(twin.employer, 60)}, ${external(twin.title, 60)}`}, so it is applied to once.` };
+  if (prior) return { kind: 'twin', why: 'An earlier attempt at this posting is not settled.' };
+  if (!taken.reserved) return null;
+  const others = store.jobs.filter((one) => taken.by.includes(one.jobId));
+  const told = others.filter(openHistory);
+  const open = others.filter((one) => told.includes(one) || rowsOf(store, one).some((row) => DISPATCHED.includes(row.state)));
+  if (open.length) return { kind: told.length ? 'history' : 'open', open: true, why: `Open at this employer: ${roleNames(open)}. You apply to one role at each employer at a time. Say if it has ended.`, ...(told.length && { ask: ask(told) }) };
+  const names = others.map((one) => (one.listId === job.listId ? `number ${one.number}` : external(one.title, 60)));
+  return { kind: 'choose', why: `Also picked at this employer: ${names.join(', ')}. Say which one to keep.` };
+}
+
+// `label` is one of LABELS, or null for a job that is only saved. `done` says why
+// nothing is left to do although nothing was sent. `needs` names what the person has
+// to do, `next` says it in words and `minutes` how long it takes, without questions.
+// `here` says whether an attempt was made on this machine and can be tried again.
+export function jobState(store, job, { now, here }) {
+  const { row, conflict } = currentAttempt(rowsOf(store, job));
+  const is = (label, more) => ({ job, row, conflict, label, done: null, needs: [], minutes: 0, next: '', held: null, ...more });
+  const label = row && displayState(row, job).label;
+  const tried = row && RESOLVED_NEGATIVE.includes(row.state);
+  if (row && !tried && !NEVER_DISPATCHED.includes(row.state)) return is(label);
+  if (!row && job.listId === null) return is(null);
+  if (job.dismissed) return is(row || job.number !== null ? 'Skipped' : null);
+  if (priorAttempt(store, job)?.reason === 'applied') return is('Skipped', { done: 'applied' });
+  if (row ? closedUnsent(row, job) : job.verification === 'closed') return is('Skipped', { done: 'closed' });
+  if (row && (cancelled(store, row) || !job.selected)) return is('Skipped');
+  if (!row && !(job.selected && job.verification === 'verified')) return is(null);
+
+  const held = !row || tried || row.blockers.includes('history') ? barred(store, job, now) : null;
+  if (held?.kind === 'twin') return is('Skipped', { done: 'twin' });
+  const [word, time] = HELD[held?.kind ?? 'history'];
+  if (!row) return held ? is('Needs you', { needs: [word], minutes: time, next: held.why, held }) : is('Queued');
+  if (tried) {
+    const stopped = held || !historyCovered(store.profile);
+    const others = row.blockers.filter((b) => b !== 'history');
+    const names = [...(stopped ? [word] : []), ...others.map((b) => BLOCKER_NAMES[b])];
+    return is(label, {
+      needs: names.length ? names : [here(row) ? 'Ready to try again' : 'Apply by hand, then say so'],
+      minutes: (stopped ? time : 0) + minutesOf(others), next: held?.why ?? external(row.nextAction), held,
+    });
+  }
+  if (row.state === 'parked') {
+    const needs = needed(store, row, 'Answered, ready to continue').map((one) => (one === 'history' ? word : BLOCKER_NAMES[one] ?? one));
+    // A question says its own next step.
+    const next = held?.why ?? (needs.length && row.blockers.join() === 'question' ? '' : external(row.nextAction));
+    return is(label, { needs: needs.length ? needs : ['Check the last attempt'], minutes: minutesOf(row.blockers), next, held });
+  }
+  // Ready, and still theirs to send.
+  if (row.state === 'prepared' && row.nextAction === HANDOFF_WAITS) return is(label, { needs: [BLOCKER_NAMES.captcha], minutes: MINUTES.captcha, next: external(row.nextAction) });
+  return is(label);
+}
+
+// Every job with something to say, and how many are only saved on a list.
+export function jobStates(store, jobs, options) {
+  const all = jobs.map((job) => jobState(store, job, options));
+  return { entries: all.filter((e) => e.label), aside: all.filter((e) => !e.label && e.job.listId !== null && !e.job.dismissed).length };
+}
+
+const some = (names) => (names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', '));
+const employers = (entries) => some([...new Set(entries.map((e) => external(e.job.employer, 40)))]);
+const DONE = { closed: 'Posting closed before applying', applied: 'Already applied before', twin: 'Same posting listed twice' };
+export const doneItems = (entries) => Object.entries(DONE).flatMap(([done, words]) => {
+  const found = entries.filter((e) => e.done === done);
+  return found.length ? [`${words} · ${employers(found)}`] : [];
+});
+export const countItems = ({ entries, aside }) => [
+  ...LABELS.flatMap(({ symbol, label }) => {
+    const { length } = entries.filter((e) => e.label === label);
+    return length ? [`${symbol} ${label} · ${length}`] : [];
+  }),
+  ...(aside ? [`Saved, not queued · ${aside}`] : []),
+];
+
+export function needsTable(entries) {
+  const groups = Map.groupBy(entries.flatMap((e) => [...new Set(e.needs)].map((name) => [name, e])), ([name]) => name);
+  const question = (name) => Number(name.startsWith('Question:'));
+  return {
+    headers: ['What needs you', 'Jobs waiting'],
+    rows: [...groups].sort(([a], [b]) => question(b) - question(a)).map(([name, found]) => [`${name} · ${employers(found.map(([, e]) => e))}`, String(found.length)]),
+  };
+}
+
+// Open questions of jobs that nobody goes on with ask nothing.
+export const askedBy = (store, entries) => new Set(entries.filter((e) => e.row?.state === 'parked' && (e.needs.length || e.label === 'Skipped'))
+  .flatMap((e) => [...e.row.answerIds, ...judge(store, e.row).open.map((one) => one.answer.answerId)]));
+
+// What the person can say next, as every screen says it.
+export function nextSteps(entries) {
+  const count = (label) => entries.filter((e) => e.label === label && !e.needs.length).length;
+  const ready = count('Queued') + count('Prepared');
+  const needing = entries.some((e) => e.needs.length);
+  const unsure = count('Uncertain');
+  return {
+    rest: needing ? ['Say “finish the rest” to answer once and continue the jobs that need you.'] : [],
+    receipts: unsure ? [`Say “check my receipts” for the uncertain ${plural(unsure, 'application')}. Nothing is sent again.`] : [],
+    needs: needing ? ['Say “show what needs me” to see each job that needs you.'] : [],
+    ready: ready ? [`Say “apply to all” to continue with the ${ready} ${plural(ready, 'job')} not yet sent.`] : [],
+    find: needing || ready ? [] : ['Say “find jobs” to look for new openings.'],
+  };
+}

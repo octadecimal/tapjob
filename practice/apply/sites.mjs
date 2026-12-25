@@ -26,7 +26,7 @@ export const JOBS = [
   { key: 'errorAfter', site: 'l', fields: [], errorAfter: true, receipt: true, away: 'confirmed', end: 'confirmed', posts: 1 },
   { key: 'blockedOne', site: 'm', fields: [], blocked: true, away: 'parked', end: 'submitted', posts: 1 },
   { key: 'blockedTwo', site: 'm', fields: [], blocked: true, away: 'parked', end: 'submitted', posts: 1 },
-  { key: 'closed', site: 'n', fields: [], closed: true, away: 'parked', end: 'parked', posts: 0 },
+  { key: 'closed', site: 'n', fields: [], closed: true, away: 'queued', end: 'queued', posts: 0 },
   { key: 'email', site: 'o', fields: [], email: 'hiring@mail.example.test', away: 'parked', end: 'parked', posts: 0 },
   { key: 'interrupted', site: 'p', fields: [], interrupt: true, away: 'uncertain', end: 'uncertain', posts: 1 },
   { key: 'signIn', site: 'q', fields: [], signIn: true, away: 'parked', end: 'parked', posts: 0 },

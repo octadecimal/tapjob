@@ -7,7 +7,7 @@ import { rehearseScripted } from '../practice/agent/scripted-run.mjs';
 import { check } from '../practice/agent/check.mjs';
 import { outcome, verdict } from '../practice/agent/journey.mjs';
 import { PHRASES, askedAgain, effortOf } from '../practice/agent/person.mjs';
-import { CLOSED, RELEASE } from '../practice/apply/release.mjs';
+import { RELEASE } from '../practice/apply/release.mjs';
 import { PERSON, startSites } from '../practice/apply/sites.mjs';
 import { findEdge } from '../skills/tapjob-apply/prepare/letter.mjs';
 
@@ -209,7 +209,7 @@ test('a screen may ask for something only until it was saved', () => {
 
 test('the ten jobs hold what the release has to show', () => {
   assert.equal(new Set(RELEASE.map((one) => one.employer)).size, 10);
-  for (const { key, posts, stops, end } of RELEASE) assert.ok(posts ? !stops : stops && ['parked', CLOSED.end, null].includes(end), key);
+  for (const { key, posts, stops, end } of RELEASE) assert.ok(posts ? !stops : stops && ['parked', 'queued', null].includes(end), key);
   // Only stars say what the first form needs. The site tells it after the send.
   const markup = job('starred').form({ action: '/apply/x', upload: '', captcha: '', send: '' }).replace(/<(style|script)>[\s\S]*?<\/\1>/g, '');
   assert.ok(markup.includes('class="required">*'));

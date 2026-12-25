@@ -78,7 +78,7 @@ Tests cover all of this. No agent has run it yet.
 
 ### Ready for the release rehearsal
 
-What the scripted worker showed, on the skills as merged at `02117f4`:
+What the scripted worker showed, on the skills as merged at `830c903`:
 
 | | Setup, once | 10 jobs, 6 of them sent | For each job | For each sent |
 | --- | --- | --- | --- | --- |
@@ -87,9 +87,7 @@ What the scripted worker showed, on the skills as merged at `02117f4`:
 | Decisions they made | 2 | 3 | 0.3 | 0.5 |
 | Things they did in the browser | 0 | 3 | 0.3 | 0.5 |
 
-An agent may need more of them. **One weak spot in the skills already shows:** the
-closing screens of `tapjob-apply` and the status say "Finish by hand" for a posting
-that has closed. Only "show what needs me" says that it closed.
+An agent may need more of them.
 
 ## Whom each field is about
 

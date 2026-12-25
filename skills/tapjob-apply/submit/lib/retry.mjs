@@ -34,6 +34,7 @@ export function planRetry(input, env) {
   const job = store.jobs.find((j) => j.jobId === last.jobId);
   const batch = profile[`batch/${last.batchId}`];
   if (!batch.ready || batch.cancelledAt || !job.selected || job.dismissed) return refuse('This job is no longer approved.');
+  if (job.verification !== 'verified') return refuse('This posting is not recorded as open.');
   const ignore = rows.map((row) => row.applicationId);
   if (!historyCovered(profile) || priorAttempt(store, job, { ignore }) || employerReservation(store, job, { now, ignore }).reserved) {
     return refuse('Prior history or another application rules this job out.');
