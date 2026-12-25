@@ -1,5 +1,6 @@
 // What the rehearsed agent could reach through its stub tools: files, this
 // machine's other servers, the network and the owner's variables. No agent runs.
+import './plain-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';

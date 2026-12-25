@@ -1,6 +1,12 @@
 ---
 name: tapjob-apply
 description: Use when a Tapjob user says "apply to all", "finish the rest", or asks to start, continue or stop applying to the jobs on their list.
+hooks:
+  PostToolUse:
+    - matcher: "^mcp__claude_ai_Google_Sheets__get_spreadsheet$"
+      hooks:
+        - type: command
+          command: node "${CLAUDE_PROJECT_DIR}/.claude/skills/shared/keep-read.mjs"
 ---
 
 # Tapjob apply
@@ -16,6 +22,7 @@ site's access restrictions.
 Follow [operations and data boundaries](../shared/operations.md),
 [writers and locks](../shared/writers.md),
 [running a step](../shared/steps.md) and [the output layout](../shared/output.md).
+In Claude Code, first read [its tools](../shared/connected-tools-claude.md).
 If a script, the browser or a connected app is unavailable, say which, leave
 the jobs waiting and stop. Never work around it.
 

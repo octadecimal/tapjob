@@ -1,6 +1,12 @@
 ---
 name: tapjob-track
 description: Use when a Tapjob user asks "check my receipts" or "did my application go through?", reports what they found on an employer's site, or when a Tapjob run starts or ends with attempts to settle.
+hooks:
+  PostToolUse:
+    - matcher: "^mcp__claude_ai_Google_Sheets__get_spreadsheet$"
+      hooks:
+        - type: command
+          command: node "${CLAUDE_PROJECT_DIR}/.claude/skills/shared/keep-read.mjs"
 ---
 
 # Tapjob track
@@ -20,6 +26,7 @@ Broader reply tracking, outreach and follow-ups are not part of this skill.
 
 Each step is one run of `scripts/track.mjs`, with the input, fresh reads and
 saving rules in [running a step](../shared/steps.md).
+In Claude Code, first read [its tools](../shared/connected-tools-claude.md).
 
 ## Steps
 

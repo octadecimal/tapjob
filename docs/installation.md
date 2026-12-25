@@ -13,6 +13,7 @@ Commands are PowerShell. Replace names in `<angle brackets>`.
 | Code, such as `C:\Users\<account>\tapjob-code` | The read-only clone. Nothing personal. |
 | Data, such as `C:\Users\<account>\Tapjob` | The member's T3 project. Private, never a Git repository. |
 | `<data>\.agents\skills\` | Links or copies of `skills\tapjob-*` and `skills\shared`. |
+| `<data>\.claude\skills` | Only for Claude Code: one link to `.agents\skills`. |
 | `<data>\.tapjob\install.json` | The installed revision, written by the installer. |
 
 The installer writes nothing else in the data folder. Updating or rolling back
@@ -86,6 +87,42 @@ not. Codex also reads skills from parent folders and `~\.agents\skills`, so
 keep owner skills out of those in a member account.
 [Codex skill discovery](https://learn.chatgpt.com/docs/build-skills) has the
 details.
+
+## Claude Code
+
+Tapjob also runs in Claude Code. Add `--claude-code` to the `install` command. For a
+project that already has Tapjob, stop its runs and install again:
+
+```powershell
+node C:\Users\<account>\tapjob-code\install\tapjob-install.mjs install --data C:\Users\<account>\Tapjob --origin git@github.com:octadecimal/tapjob.git --sheet-schema <n> --idle --claude-code
+```
+
+Updates and rollbacks keep it. `verify` says `"claudeCode": true` when the link is in
+place. If the folder has its own `.claude\skills`, the installer stops: move it first.
+
+1. Have the person sign in to Claude with a claude.ai account, and connect **Gmail**,
+   **Google Drive** and **Google Sheets** in its settings, under Connectors. All
+   three must use the same Google account. Claude shows no account to Tapjob, so setup asks for its
+   address and checks it against the owner of the new Sheet.
+2. Open the data folder itself in Claude Code, not a folder above or inside it, and trust it
+   when asked. Without that, the hook below does not run.
+3. Start a new session and check that the `tapjob-` skills are offered. Then say
+   “set up Tapjob”.
+
+**The hook.** While a Tapjob skill is in use, Claude Code runs
+`skills\shared\keep-read.mjs` after each read of a Google Sheet. For the Sheet of this
+project it saves the answer in `.tapjob\reads\`, so the rows go straight to the Tapjob
+scripts and stay out of the conversation and its log. The script deletes that file
+when it takes it, and leftovers go with the next read. The hook opens no connection and leaves every
+other tool and Sheet alone. Where hooks are turned off, Tapjob stops and says so.
+
+**Permissions.** Claude Code asks before it uses a tool. The person can allow the
+tools in [this list](../skills/shared/connected-tools-claude.md) and `node` for this
+project. Never allow the tools that share, copy, move or delete files, or that send,
+draft, label or delete mail: Tapjob uses none of them there.
+
+What differs from Codex: application emails are off, because Claude cannot show which
+account would send them, and a mail search that finds nothing is never taken as proof.
 
 ## Shared computer
 

@@ -5,7 +5,8 @@
 // file: the metadata as read, { id, title, shared, permissions, … }, plus
 //   searches: { active, trashed }, each { query, pages: [{ pageToken, files:
 //   [{ id, title }], nextPageToken }] }, when metadata has no trash status.
-// An app that reports them may give owner, sharedWith and trashed instead.
+// An app that reports them may give owner, sharedWith and trashed instead. One that
+// says `visibility` instead of `shared` says PRIVATE when nobody else has it.
 import { isObject } from './values.mjs';
 
 const text = (v) => (typeof v === 'string' && v !== '' ? v : undefined);
@@ -99,7 +100,7 @@ export function fileFault(file, { sheetId, mailbox } = {}) {
 
   const entries = (Array.isArray(file.permissions) ? file.permissions : []).filter((p) => text(p?.type) && text(p.role));
   const owners = entries.filter((p) => p.role === 'owner');
-  if (file.shared === true || owners.length < entries.length || (Array.isArray(file.sharedWith) && file.sharedWith.length)) return 'The Sheet is shared, or its sharing could not be checked.';
+  if (file.shared === true || (file.visibility !== undefined && file.visibility !== 'PRIVATE') || owners.length < entries.length || (Array.isArray(file.sharedWith) && file.sharedWith.length)) return 'The Sheet is shared, or its sharing could not be checked.';
   const told = text(file.owner);
   const wrong = (address) => !text(address) || (told && address !== told) || (mailbox && address !== mailbox);
   if (owners.length > 1 || owners.some((p) => p.type !== 'user' || (p.deleted ?? false) !== false || wrong(p.emailAddress)) || (told && wrong(told))) {
@@ -131,7 +132,7 @@ export function fileLacks(file) {
     const whole = Array.isArray(permissions) && permissions.length > 0 && permissions.every((p) => text(p?.type) && text(p.role));
     if (!whole) lacking.push('file.permissions');
     if (sharedWith !== undefined && !Array.isArray(sharedWith)) lacking.push('file.sharedWith');
-    else if (whole && permissions.length === 1 && !sharedWith?.length && typeof file.shared !== 'boolean') lacking.push('file.shared');
+    else if (whole && permissions.length === 1 && !sharedWith?.length && typeof file.shared !== 'boolean' && !text(file.visibility)) lacking.push('file.shared');
   }
   return lacking;
 }
@@ -151,5 +152,5 @@ export function access(file) {
   if (!address || (file.owner !== undefined && owner !== address)) return unknown;
   const others = [...entries.filter((p) => p !== owners[0]).map((p) => p.emailAddress ?? p.domain ?? p.type), ...(sharedWith ?? [])];
   // Sharing the list does not explain, or that was not read, is unknown.
-  return { owner: address, sharedWith: others.length || file.shared === false ? others : undefined };
+  return { owner: address, sharedWith: others.length || file.shared === false || (file.shared === undefined && file.visibility === 'PRIVATE') ? others : undefined };
 }

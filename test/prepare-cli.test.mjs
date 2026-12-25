@@ -1,4 +1,5 @@
 // The script a worker runs, installed beside shared, against practice services.
+import './plain-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

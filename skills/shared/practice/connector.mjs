@@ -24,7 +24,7 @@ const MIME = 'application/vnd.google-apps.spreadsheet';
 
 // The few filter terms Tapjob uses. Anything else is an error, as it would be.
 export function matcher(query) {
-  const terms = [...query.matchAll(/\s*(?:and\s+)?(?:(name|mimeType) (=|contains) '((?:\\.|[^'\\])*)'|(trashed) = (true|false))\s*/gy)];
+  const terms = [...query.matchAll(/\s*(?:and\s+)?(?:(name|title|mimeType) (=|contains) '((?:\\.|[^'\\])*)'|(trashed) = (true|false))\s*/gy)];
   if (terms.reduce((n, t) => n + t[0].length, 0) !== query.length || !terms.length) throw new Error('Invalid query');
   return (file) => terms.every(([, field, operator, value, trashed, state]) => {
     if (trashed) return file.trashed === (state === 'true');
@@ -45,6 +45,49 @@ export function searched(files, queries) {
     return { query, pages: [{ pageToken: null, files: hits.map(({ id, title }) => ({ id, title })), nextPageToken: null }] };
   };
   return { searches: { active: run(queries.active, false), trashed: run(queries.trashed, true) }, files: files.map(({ tabs, ...file }) => file) };
+}
+
+// Ordered requests on one Sheet: all of them, or none when one fails.
+function batchUpdate({ interprets = false } = {}) {
+  const cell = ({ userEnteredValue: v = {} }) => {
+    if ('stringValue' in v) return interprets ? interpret(v.stringValue) : v.stringValue;
+    return v.boolValue ?? v.numberValue ?? '';
+  };
+  const requests = {
+    addSheet(file, { properties }) {
+      if (file.tabs.some((t) => t.title === properties.title)) throw new Error('A tab with that name already exists');
+      const sheetId = properties.sheetId ?? 1000 + file.tabs.length;
+      file.tabs.push({ sheetId, title: properties.title, rowCount: properties.gridProperties?.rowCount ?? 1000, rows: [] });
+      return { addSheet: { properties: { sheetId, title: properties.title } } };
+    },
+    appendCells(file, { sheetId, rows }) {
+      const tab = file.tabs.find((t) => t.sheetId === sheetId);
+      tab.rows.push(...rows.map((r) => r.values.map(cell)));
+      // The grid grows only as far as the last record.
+      tab.rowCount = Math.max(tab.rowCount, tab.rows.length);
+      return {};
+    },
+    updateCells(file, { start, rows }) {
+      const tab = file.tabs.find((t) => t.sheetId === start.sheetId);
+      rows.forEach((row, r) => row.values.forEach((value, c) => {
+        const at = start.rowIndex + r;
+        while (tab.rows.length <= at) tab.rows.push([]);
+        const line = tab.rows[at];
+        while (line.length < start.columnIndex + c) line.push('');
+        line[start.columnIndex + c] = cell(value);
+      }));
+      return {};
+    },
+  };
+  return (file, list) => {
+    const before = structuredClone(file.tabs);
+    try {
+      return list.map((request) => Object.entries(request).map(([name, body]) => requests[name](file, body))[0]);
+    } catch (error) {
+      file.tabs = before;
+      throw error;
+    }
+  };
 }
 
 // gmail, drive: [{ link_id, address }]. Drive shows and serves only the link
@@ -74,36 +117,7 @@ export function createConnector({
     files.push(file);
     return file;
   };
-  const cell = ({ userEnteredValue: v = {} }) => {
-    if ('stringValue' in v) return interprets ? interpret(v.stringValue) : v.stringValue;
-    return v.boolValue ?? v.numberValue ?? '';
-  };
-  const requests = {
-    addSheet(file, { properties }) {
-      if (file.tabs.some((t) => t.title === properties.title)) throw new Error('A tab with that name already exists');
-      const sheetId = 1000 + file.tabs.length;
-      file.tabs.push({ sheetId, title: properties.title, rowCount: 1000, rows: [] });
-      return { addSheet: { properties: { sheetId, title: properties.title } } };
-    },
-    appendCells(file, { sheetId, rows }) {
-      const tab = file.tabs.find((t) => t.sheetId === sheetId);
-      tab.rows.push(...rows.map((r) => r.values.map(cell)));
-      // The grid grows only as far as the last record.
-      tab.rowCount = Math.max(tab.rowCount, tab.rows.length);
-      return {};
-    },
-    updateCells(file, { start, rows }) {
-      const tab = file.tabs.find((t) => t.sheetId === start.sheetId);
-      rows.forEach((row, r) => row.values.forEach((value, c) => {
-        const at = start.rowIndex + r;
-        while (tab.rows.length <= at) tab.rows.push([]);
-        const line = tab.rows[at];
-        while (line.length < start.columnIndex + c) line.push('');
-        line[start.columnIndex + c] = cell(value);
-      }));
-      return {};
-    },
-  };
+  const update = batchUpdate({ interprets });
 
   const reads = [];
   const countRead = () => {
@@ -147,14 +161,7 @@ export function createConnector({
       return { files: found.slice(start, start + pageSize).map(({ id, title }) => ({ id, title })), ...(more ? { nextPageToken: `page-${start + pageSize}` } : {}) };
     },
     google_drive_batch_update_spreadsheet({ link_id, spreadsheetId, requests: list }) {
-      const file = reach(link_id, spreadsheetId);
-      const before = structuredClone(file.tabs);
-      try {
-        return { replies: list.map((request) => Object.entries(request).map(([name, body]) => requests[name](file, body))[0]) };
-      } catch (error) {
-        file.tabs = before;
-        throw error;
-      }
+      return { replies: update(reach(link_id, spreadsheetId), list) };
     },
     google_drive_get_spreadsheet_range({ link_id, spreadsheetId, range, valueRenderOption }) {
       const file = reach(link_id, spreadsheetId);
@@ -174,4 +181,71 @@ export function createConnector({
     return around(name, () => tools[name](input), input);
   };
   return { files, log, add, call, useDrive, driveLink: () => current.link_id };
+}
+
+// The same for Claude's own connectors, as they answered on Dec 25, 2026
+// (../connected-tools-claude.md): no account is shown, metadata names the owner and
+// the trash, the search field is `title`, a Sheet in the trash cannot be read, and a
+// range that passes the grid is cut without a word. address: whose Google account
+// Claude is connected to. Answers are text, as a hook gets them.
+export function createClaudeConnector({ address, pageSize = 50, around = (name, run) => run() }) {
+  const files = [];
+  const log = [];
+  const refuse = (message) => { throw new Error(message); };
+  const update = batchUpdate();
+  const reach = (id) => files.find((f) => f.id === id && f.permissions.some((p) => p.emailAddress === address)) ?? refuse('Requested entity was not found.');
+  const about = ({ id, title, mimeType, trashed, permissions }) => ({
+    capabilities: { canEdit: true, canTrash: true }, fileSize: '1024', id, mimeType, owner: permissions.find((p) => p.role === 'owner').emailAddress, title, trashed,
+  });
+  const add = (owner, title, over = {}) => {
+    const file = {
+      id: `claude-file-${files.length + 1}`, title, mimeType: MIME, trashed: false,
+      permissions: [{ displayName: 'Person', emailAddress: owner, id: '1', role: 'owner', type: 'user' }], tabs: [{ sheetId: 0, title: 'Sheet1', rowCount: 1000, rows: [] }], ...over,
+    };
+    files.push(file);
+    return file;
+  };
+  const effective = (v) => (v === '' || v === undefined ? {} : { effectiveValue: { [{ string: 'stringValue', boolean: 'boolValue', number: 'numberValue' }[typeof v]]: v } });
+  // Blank rows at the end are left out of `rowData`, never out of `rowMetadata`.
+  const grid = (tab, first, last) => {
+    const rows = tab.rows.slice(first - 1, last);
+    const lines = rows.slice(0, rows.findLastIndex((row) => row.some((v) => v !== '')) + 1);
+    return {
+      ...(lines.length && { rowData: lines.map((row) => ({ values: row.map(effective) })) }), ...(first > 1 && { startRow: first - 1 }),
+      rowMetadata: Array.from({ length: last - first + 1 }, () => ({ pixelSize: 21 })),
+    };
+  };
+  const tools = {
+    create_file: ({ title, contentMimeType }) => about(add(address, title, { mimeType: contentMimeType })),
+    get_file_metadata: ({ fileId, includeRichMetadata }) => ({ ...about(reach(fileId)), ...(includeRichMetadata && { visibility: reach(fileId).permissions.length > 1 ? 'LIMITED' : 'PRIVATE' }) }),
+    get_file_permissions: ({ fileId }) => ({ permissions: structuredClone(reach(fileId).permissions) }),
+    search_files({ query, pageToken }) {
+      if (/\bname /.test(query)) refuse('Invalid query field: name');
+      const found = files.filter((f) => f.permissions.some((p) => p.emailAddress === address) && matcher(query)(f));
+      const start = pageToken ? Number(pageToken.split('-')[1]) : 0;
+      if (!found.length) return {};
+      return { files: found.slice(start, start + pageSize).map(about), ...(start + pageSize < found.length && { nextPageToken: `page-${start + pageSize}` }) };
+    },
+    get_spreadsheet({ spreadsheetId, includeGridData = false, ranges = [], fields = [] }) {
+      const file = reach(spreadsheetId);
+      if (file.trashed) refuse(`Permission denied for document: ${spreadsheetId}`);
+      const wanted = ranges.map((range) => {
+        const [, name, first, last] = range.match(/^'?(.+?)'?!A(\d+):[A-Z]+(\d+)$/);
+        const tab = file.tabs.find((t) => t.title === name);
+        if (Number(first) > tab.rowCount) refuse(`Range (${range}) exceeds grid limits. Max rows: ${tab.rowCount}, max columns: 26`);
+        return { tab, first: Number(first), last: Math.min(Number(last), tab.rowCount) };
+      });
+      return { content: { sheets: (wanted.length ? wanted : file.tabs.map((tab) => ({ tab, first: 1, last: tab.rowCount }))).map(({ tab, first, last }) => {
+        const block = grid(tab, first, last);
+        if (!fields.some((field) => field.startsWith('sheets.data.rowMetadata'))) delete block.rowMetadata;
+        return { ...(includeGridData && { data: [block] }), properties: { gridProperties: { rowCount: tab.rowCount }, sheetId: tab.sheetId, title: tab.title } };
+      }) } };
+    },
+    update_spreadsheet: ({ spreadsheetId, requests }) => ({ content: { replies: update(reach(spreadsheetId), requests), spreadsheetId, status: 'success' } }),
+  };
+  const call = (name, input) => {
+    log.push({ name, input });
+    return around(name, () => JSON.stringify(tools[name](input)), input);
+  };
+  return { files, log, add, call };
 }

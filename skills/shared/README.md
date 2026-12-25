@@ -6,6 +6,7 @@ Every `tapjob-` skill follows these. Read the page for the work at hand.
 | --- | --- |
 | [Operations and data boundaries](operations.md) | Using Gmail, Drive, Sheets or any file |
 | [Connected tools](connected-tools.md) | Calling a Gmail or Drive tool in Codex |
+| [Connected tools in Claude Code](connected-tools-claude.md) | The same there |
 | [Records](records.md) | Reading or writing the Sheet |
 | [Writers, locks and recovery](writers.md) | Any write or external action |
 | [Running a step](steps.md) | Running a script that acts or settles attempts |
@@ -43,6 +44,7 @@ result. Stop on either kind of refusal.
 | `manifest.mjs` | `validateManifest(manifest, { store, now, fileDigests })`, `mayTakeResume`, `withoutResume` |
 | `writer.mjs` | `checkWriter`, `claimLock`, `holdsLock`, `heartbeat`, `releaseLock`, `describeLock`, `planTransfer`, `planLostWriterRecovery`, `checkAccount`, `checkSheet` |
 | `sheet-file.mjs` | `access`, `trashStatus`, `readSearches` (what Drive said about a file; `checkSheet` uses them) |
+| `claude-reads.mjs` | `keepRead` (the hook, run by `keep-read.mjs`), `takeRead`, `forClaude`, `claudeSession` (how rows reach the scripts in Claude Code) |
 | `local-lock.mjs` | `acquireLocalLock`, `localLockHolder`, `localLockState`, `takeOverLocalLock`, `releaseLocalLock` |
 | `digest.mjs` | `sha256`, `digestOf`, `questionId`, `uuidFrom` |
 | `context.mjs` | `openSheet`, `openRun`, `readsFor` (whether a step needs Drive's own word), `beat`, `lastActivity`, `refuse`, `lacks` (what every step checks first) |

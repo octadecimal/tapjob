@@ -4,7 +4,8 @@
 // read from the Sheet after the previous step's updates were saved. Between full
 // checks, a run gives `sheetId`, the ID it read the tabs from, instead of
 // `accounts` and `file` (see readsFor).
-// env: { now, lockRoot? }
+// env: { now, lockRoot?, session? }, with the session of Claude Code when that is what
+// runs this (claude-reads.mjs).
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { missingInput, WORK_TABS, TapjobError } from './schema.mjs';
@@ -13,6 +14,7 @@ import { loadStore } from './store.mjs';
 import { cellUpdates } from './writes.mjs';
 import { checkWriter, checkAccount, checkSheet, sheetFault, holdsLock, heartbeat, describeLock, STALE_AFTER_MINUTES } from './writer.mjs';
 import { acquireLocalLock, forgetChecked, lastChecked, localLockHolder, noteChecked, renewLocalLock } from './local-lock.mjs';
+import { forgetMailbox } from './mailbox.mjs';
 import { isUuid } from './values.mjs';
 
 export const refuse = (reason, more = {}) => ({ ok: false, reason, ...more });
@@ -65,8 +67,12 @@ export function readsFor(input, env, { full = false } = {}) {
 export function forget(input, env) {
   if (typeof input?.root !== 'string' || !isUuid(input.runId)) return;
   const { binding } = readBinding(input.root);
-  if (binding?.sheetId) forgetChecked(binding.sheetId, { deviceId: binding.deviceId, runId: input.runId }, { root: env.lockRoot });
+  if (!binding?.sheetId) return;
+  forgetChecked(binding.sheetId, { deviceId: binding.deviceId, runId: input.runId }, { root: env.lockRoot });
+  forgetMailbox({ binding, runId: input.runId, lockRoot: env.lockRoot });
 }
+// Whose mail this run searches: see mailbox.mjs.
+export const mailRun = ({ session, binding, root, owner, profile, now, lockRoot }) => ({ session, binding, root, runId: owner.runId, mailbox: profile.mailbox, now, lockRoot });
 export const remember = ({ root, binding, profile, now }, runId, env) => noteChecked(binding.sheetId, { deviceId: binding.deviceId, runId }, { sheetId: binding.sheetId, root: realpathSync(root), mailbox: profile.mailbox, at: now }, { root: env.lockRoot, now: env.now });
 const anotherSheet = (binding, sheetId) => (binding && sheetId !== undefined && sheetId !== null && sheetId !== '' && sheetId !== binding.sheetId ? refuse('This is not the bound Sheet.') : null);
 
@@ -167,7 +173,7 @@ function readSheet(input, env, { full, released, tabs = WORK_TABS } = {}) {
   if (!identity.ok) return identity;
   const options = { interpretsInput: input.interpretsInput === true };
   return {
-    ok: true, checked: identity.full === true, root: input.root, lockRoot: env.lockRoot, binding, store, profile, now: env.now, owner: { deviceId: binding.deviceId, runId: input.runId },
+    ok: true, session: env.session, checked: identity.full === true, root: input.root, lockRoot: env.lockRoot, binding, store, profile, now: env.now, owner: { deviceId: binding.deviceId, runId: input.runId },
     update: (tab, id, changes) => cellUpdates(tab, tables[tab], id, changes, options),
     append: (tab, record) => ({ tab, record, values: encodeRecord(tab, record, values[tab][0], options) }),
   };

@@ -1,6 +1,7 @@
 // A problem already proven by what a step was given comes before anything it was
 // not given: it is for the person, however much is missing. Every real problem is
 // crossed here with every missing input, through each command line and setup.
+import './plain-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

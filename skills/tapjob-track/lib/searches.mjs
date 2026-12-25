@@ -1,7 +1,8 @@
 // Which mail to search for what earlier attempts left open. Read-only.
-import { openSheet } from '../../shared/lib/context.mjs';
+import { mailRun, openSheet } from '../../shared/lib/context.mjs';
 import { unfinished, usable } from '../../shared/lib/evidence.mjs';
-import { mailSearches } from '../../shared/lib/mail-search.mjs';
+import { inMailbox, mailSearches } from '../../shared/lib/mail-search.mjs';
+import { mailboxFirst } from '../../shared/lib/mailbox.mjs';
 import { readProof } from '../../shared/lib/proof.mjs';
 import { DISPATCHED, RESOLVED_NEGATIVE } from '../../shared/lib/states.mjs';
 import { attemptedAt } from './receipts.mjs';
@@ -15,15 +16,22 @@ export function aboutAttempt(row, store, proof = null) {
   return { employer: job.employer, urls: [job.url, ...(byMail ? [] : [row.destination])], addresses: byMail ? [row.destination] : [], since: new Date(Math.min(...times)).toISOString() };
 }
 
-// Answers { queries, unchecked, search: { from, through } } for `reconcile`.
+// The attempts that mail may still say something about.
+export function waitingForMail(context) {
+  const open = unfinished(context);
+  return context.store.applications.filter((row) => open.includes(row.applicationId) || (row.state !== 'confirmed' && row.attemptedAt && [...DISPATCHED, ...RESOLVED_NEGATIVE].includes(row.state)));
+}
+
+// Answers { queries, unchecked, search: { from, through } } for `reconcile`. In Claude
+// Code also `mailbox`, the searches that show whose mailbox it is, when that is due.
 export function searches(input, env) {
   const context = openSheet(input, env);
   if (!context.ok) return context;
-  const { store, root, now } = context;
+  const { store, root, now, profile, session } = context;
   const open = unfinished(context);
-  const about = store.applications
-    .filter((row) => open.includes(row.applicationId) || (row.state !== 'confirmed' && row.attemptedAt && [...DISPATCHED, ...RESOLVED_NEGATIVE].includes(row.state)))
+  const about = waitingForMail(context)
     .map((row) => aboutAttempt(row, store, open.includes(row.applicationId) ? readProof(root, row.applicationId) : null));
   const from = about.map((one) => one.since).sort()[0]?.replace('.000Z', 'Z') ?? now;
-  return { ok: true, ...mailSearches(about), search: { from, through: now } };
+  const { queries, unchecked } = mailSearches(about);
+  return { ok: true, ...(queries.length && mailboxFirst(mailRun(context))), queries: queries.map((query) => inMailbox(query, profile.mailbox, session)), unchecked, search: { from, through: now } };
 }

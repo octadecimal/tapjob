@@ -2,7 +2,7 @@
 // there again before this run has looked for it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ids, jobRecord, applicationRecord } from '../skills/shared/fixtures/records.mjs';
 import { acknowledged, applyOnce, createWorld, startRun, stopRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
@@ -21,7 +21,7 @@ const receipt = {
 
 // Only the job of the manifest is left to do, and its first attempt was refused by
 // the form. `more` adds to the Sheet. Then a new run.
-async function afterRejection(more, body) {
+async function afterRejection(more, body, { session } = {}) {
   const change = (r) => {
     r.Applications = r.Applications.filter((row) => row.applicationId === app);
     r.Jobs = r.Jobs.filter((job) => job.jobId === manifest.jobId);
@@ -29,7 +29,7 @@ async function afterRejection(more, body) {
     const approved = r.Profile.find((row) => row.key === `batch/${ids.batch}`);
     approved.value = JSON.stringify({ ...JSON.parse(approved.value), count: r.Applications.length });
   };
-  const world = createWorld({ steps: { ...batch, ...track, searches }, change });
+  const world = createWorld({ steps: { ...batch, verify: ({ env: more, ...input }, env) => batch.verify(input, { ...env, ...more }), ...track, reconcile: (input, env) => track.reconcile(input, { ...env, session }), searches: (input, env) => searches(input, { ...env, session }) }, change });
   const save = async (name, extra) => {
     const result = await world.step(name, extra);
     await world.save(result);
@@ -40,9 +40,9 @@ async function afterRejection(more, body) {
     const { _row } = (await world.store())[tab.toLowerCase()].find(find);
     await world.services.sheet.updateCells(Object.entries(changes).map(([header, value]) => ({ tab, row: _row, column: headers.indexOf(header), value })));
   };
-  const look = async ({ messages = [], complete = true, findings, saved = true, search: given } = {}) => {
+  const look = async ({ messages = [], complete = true, findings, mailbox, saved = true, search: given } = {}) => {
     const search = given ?? (await world.step('searches')).search;
-    const input = { search: { ...search, complete }, messages, ...(findings && { findings }) };
+    const input = { search: { ...search, complete }, messages, ...(findings && { findings }), ...(mailbox !== undefined && { mailbox }) };
     const found = await world.step('reconcile', input);
     if (saved) await world.save(found);
     return { found, confirmed: await world.step('reconciled', { search: input.search }) };
@@ -270,4 +270,129 @@ test('the record of the look is this run’s, account’s and folder’s, and a 
   }
   writeFileSync(file, '{');
   assert.equal((await retry()).ok, false, 'damaged');
+}));
+
+// ---- Claude Code: whose mailbox it is ----
+
+const session = 'session-1';
+const recent = 'deliveredto:person@example.test newer_than:30d';
+const ever = 'deliveredto:person@example.test';
+const theirs = { query: recent, found: true };
+const nothing = { query: ever, found: false };
+const saysNothing = [{ applicationId: app, finding: 'noConfirmation', statement: 'Nothing came.' }];
+const recordOf = (world) => join(world.lockRoot, readdirSync(world.lockRoot)[0], 'mailbox.json');
+
+test('in Claude Code an empty search counts once the mailbox was shown to be theirs', () => afterRejection(null, async ({ world, look, retry }) => {
+  assert.deepEqual((await world.step('searches')).mailbox, [recent, ever]);
+  const asked = await look({ saved: false });
+  assert.deepEqual(asked.found.missing, ['mailbox']);
+  assert.match(asked.found.reason, /deliveredto:person@example\.test newer_than:30d/);
+  assert.deepEqual((await retry()).mailFirst, [app]);
+  const { found, confirmed } = await look({ mailbox: theirs, findings: saysNothing });
+  assert.match(found.refused[0].reason, /that search counts/, 'as without Claude Code');
+  assert.equal(confirmed.mailFirst, undefined);
+  assert.equal((await retry()).ok, true);
+  assert.doesNotMatch(readFileSync(recordOf(world), 'utf8'), /newer_than|thread/);
+}, { session }));
+
+test('in Claude Code another mailbox, an empty one and a failed search show nothing, and the person is asked', async () => {
+  for (const mailbox of [nothing, { query: recent, failed: true }, { query: ever, failed: true }]) {
+    await afterRejection(null, async ({ world, save, look, retry }) => {
+      assert.deepEqual((await look({ mailbox })).confirmed.mailFirst, [app], 'an empty search clears nothing');
+      assert.deepEqual((await retry()).mailFirst, [app]);
+      // The run goes on with what else there is, and does not search for it again.
+      assert.equal((await save('next', { mode: 'here' })).ok, true);
+      const again = await look({ findings: saysNothing });
+      assert.deepEqual([again.found.refused, again.confirmed.mailFirst], [[], undefined]);
+      assert.equal((await retry()).ok, true);
+    }, { session });
+  }
+});
+
+test('in Claude Code only an answer to the right searches counts', () => afterRejection(null, async ({ look, retry }) => {
+  const wrong = [
+    true, {}, { found: true }, { query: 'deliveredto:other@example.test newer_than:30d', found: true }, { query: 'from:jobs@example.test', found: true },
+    // The second search is still to be made.
+    { query: recent, found: false }, { query: recent }, { query: recent, found: 'yes' }, { query: recent, found: true, failed: true },
+  ];
+  for (const mailbox of wrong) assert.deepEqual((await look({ mailbox, saved: false })).found.missing, ['mailbox'], JSON.stringify(mailbox));
+  assert.equal((await retry()).ok, false);
+  assert.equal((await look({ mailbox: { query: ever, found: true } })).confirmed.mailFirst, undefined);
+}, { session }));
+
+test('in Claude Code what was shown lasts 15 minutes, and only for this run, account and folder', () => afterRejection(null, async ({ world, look }) => {
+  await look({ mailbox: theirs });
+  assert.equal((await world.step('searches')).mailbox, undefined, 'once');
+  assert.equal((await look()).found.ok, true);
+  const good = JSON.parse(readFileSync(recordOf(world), 'utf8'));
+  const { sheetId } = good;
+  for (const wrong of [{ runId: ids.run }, { deviceId: ids.make(5) }, { mailbox: 'other@example.test' }, { root: world.lockRoot }, { sheetId: `${sheetId}x` }, { at: '2030-01-01T00:00:00.000Z' }]) {
+    writeFileSync(recordOf(world), JSON.stringify({ ...good, ...wrong }));
+    assert.deepEqual((await world.step('searches')).mailbox, [recent, ever], JSON.stringify(wrong));
+    assert.deepEqual((await look({ saved: false })).found.missing, ['mailbox'], JSON.stringify(wrong));
+  }
+  writeFileSync(recordOf(world), JSON.stringify(good));
+  assert.equal((await world.step('searches')).mailbox, undefined);
+  world.later(10 / 60);
+  await world.save(await world.step('heartbeat'));
+  assert.equal((await world.step('searches')).mailbox, undefined);
+  world.later(5 / 60);
+  assert.deepEqual((await world.step('searches')).mailbox, [recent, ever]);
+  assert.deepEqual((await look({ saved: false })).found.missing, ['mailbox']);
+}, { session }));
+
+test('in Claude Code the next run shows it again', () => afterRejection(null, async ({ world, look, retry }) => {
+  await look({ mailbox: theirs });
+  await stopRun(world);
+  await startRun(world, ids.make(77));
+  assert.deepEqual((await world.step('searches')).mailbox, [recent, ever]);
+  assert.deepEqual((await look({ saved: false })).found.missing, ['mailbox']);
+  assert.equal((await retry()).ok, false);
+}, { session }));
+
+test('in Claude Code mail that was found needs no other sign', () => afterRejection(null, async ({ look, retry }) => {
+  const other = { ...receipt, messageId: 'other-1', from: 'hello@other.example.test', subject: 'Hello', text: 'Lunch?', kind: 'other' };
+  assert.equal((await look({ messages: [other] })).confirmed.mailFirst, undefined);
+  assert.equal((await retry()).ok, true);
+}, { session }));
+
+test('in Claude Code a message needs no account once the mailbox was shown to be theirs', async () => {
+  const { account, ...unnamed } = receipt;
+  await afterRejection(null, async ({ world, look }) => {
+    assert.deepEqual((await look({ messages: [unnamed], saved: false })).found.missing, ['mailbox']);
+    const failed = await look({ messages: [unnamed], mailbox: { query: recent, failed: true }, saved: false });
+    assert.match(failed.found.reason, /nothing showed that/i);
+    assert.equal(failed.found.missing, undefined);
+    assert.match((await look({ messages: [{ ...unnamed, account: 'other@example.test' }], mailbox: theirs, saved: false })).found.reason, /another account/);
+    for (const wrong of ['', 7]) assert.equal((await look({ messages: [{ ...unnamed, account: wrong }], mailbox: theirs, saved: false })).found.ok, false, JSON.stringify(wrong));
+    assert.equal((await look({ messages: [{ ...unnamed, account: null }], mailbox: theirs })).found.ok, true);
+    assert.equal((await world.row(app)).state, 'uncertain', 'it is taken as the late receipt it is');
+  }, { session });
+  await afterRejection(null, async ({ look }) => {
+    assert.match((await look({ messages: [unnamed], saved: false })).found.reason, /incomplete/, 'as ever without Claude Code');
+  });
+});
+
+test('in Claude Code a verification message needs no account once the mailbox was shown to be theirs', () => afterRejection(null, async ({ world, save }) => {
+  const job = (await world.store()).jobs.find((one) => one.jobId === manifest.jobId);
+  const requestedAt = world.now();
+  const ask = { applicationId: app, pageUrl: job.url, requestedAt };
+  const message = () => ({ from: 'noreply@example.test', receivedAt: world.now(), hasCode: true });
+  const verify = (more, env = { session }) => world.step('verify', { ...ask, ...more, env });
+  const first = await verify();
+  assert.equal(first.ok, true, first.reason);
+  assert.deepEqual(first.mailbox, [recent, ever]);
+  assert.deepEqual((await verify({ message: message() })).missing, ['mailbox']);
+  assert.match((await verify({ message: message(), mailbox: { query: recent, failed: true } })).reason, /nothing showed that/i);
+  assert.match((await verify({ message: { ...message(), account: 'other@example.test' }, mailbox: theirs })).reason, /not from the set-up account/);
+  assert.equal((await verify({ message: message(), mailbox: theirs })).enterCode, true);
+  assert.equal((await verify()).mailbox, undefined);
+  assert.equal((await verify({ message: message() })).enterCode, true);
+  assert.match((await verify({ message: message() }, {})).reason, /not from the set-up account/, 'as ever without Claude Code');
+}, { session }));
+
+test('without Claude Code nothing of this is asked, told or kept', () => afterRejection(null, async ({ world, look }) => {
+  assert.equal((await world.step('searches')).mailbox, undefined);
+  assert.equal((await look({ mailbox: nothing })).confirmed.mailFirst, undefined);
+  assert.equal(existsSync(recordOf(world)), false);
 }));

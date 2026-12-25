@@ -4,7 +4,8 @@ Use only the Gmail and Drive apps the person has connected. Each operation is
 named by what it does; use whichever connected tool does exactly that. If none
 does, report the missing capability and stop that action. Never substitute a
 browser session, a token, a script or a second account.
-[Connected tools](connected-tools.md) lists the ones known in Codex.
+[Connected tools](connected-tools.md) lists the ones known in Codex, and
+[another page](connected-tools-claude.md) those in Claude Code.
 
 ## Operations
 
@@ -82,6 +83,8 @@ The data project is a private folder that is not a Git checkout. It holds only:
   application email is sent.
 - `.tapjob/setup.json`: the IDs and the account of a setup that has not bound a
   Sheet yet. The account is saved before Drive is first searched.
+- `.tapjob/reads/`: only in Claude Code, one read of the Sheet on its way to a script.
+  The script deletes it when it takes it. Never open one.
 - `.tapjob/accounts-shown.json`: a digest of the accounts setup last asked about.
   Gone once one is chosen.
 - `.tapjob/setup-reads.json`: how many reads of the tabs failed in a row in one
@@ -91,7 +94,8 @@ The data project is a private folder that is not a Git checkout. It holds only:
   each applies. Never delete `uploads.json`: it keeps a file from going twice.
 
 The per-Sheet lock lives in the user's profile under `.tapjob/locks/`, so every
-project folder on the machine shares it. Beside it, `.tapjob/creating/` names the
-folder whose setup asked Drive for a Sheet, until Drive lists that Sheet. No other
-folder creates one meanwhile. A missing file or folder never erases
-history and never permits a retry.
+project folder on the machine shares it. In it a run keeps when it last checked the
+Sheet's file and its mail, never what it found there. Beside it,
+`.tapjob/creating/` names the folder whose setup asked Drive for a Sheet, until
+Drive lists that Sheet. No other folder creates one meanwhile. A missing file or
+folder never erases history and never permits a retry.

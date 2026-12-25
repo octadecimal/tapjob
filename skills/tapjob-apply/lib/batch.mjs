@@ -15,14 +15,15 @@ import { isOpen, judge, openQuestions } from '../../shared/lib/questions.mjs';
 import { SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { BLOCKERS, HISTORY_STOPS, OWN_STOPS, PARKED_BY_AGENT } from '../../shared/lib/schema.mjs';
 import { isTime, isUuid } from '../../shared/lib/values.mjs';
-import { openRun, openSheet, beat, lacks, problem, refuse } from '../../shared/lib/context.mjs';
+import { openRun, openSheet, beat, lacks, mailRun, problem, refuse } from '../../shared/lib/context.mjs';
 import { conflicts, madeAt, unfinished } from '../../shared/lib/evidence.mjs';
 import { readProof } from '../../shared/lib/proof.mjs';
 import { heldByMail, mailFirst, onlyTheyKnow, refuseForMail } from '../../shared/lib/late-mail.mjs';
 import { external, renderScreen, screenTime } from '../../shared/lib/render.mjs';
 import { groupQuestions } from '../prepare/prepare.mjs';
 import { site as siteOfHost } from '../../shared/lib/employers.mjs';
-import { mailSearches } from '../../shared/lib/mail-search.mjs';
+import { inMailbox, mailSearches } from '../../shared/lib/mail-search.mjs';
+import { mailboxFirst, NOT_SHOWN, ownMailbox, withAccount } from '../../shared/lib/mailbox.mjs';
 import { close } from '../submit/lib/attempt.mjs';
 import { localDay } from '../submit/lib/mail.mjs';
 import { covers, hostOf, siteBlocks } from './sites.mjs';
@@ -574,7 +575,8 @@ export function verify(input, env) {
   const context = openRun(input, env, { needs: ['applicationId', 'pageUrl', 'requestedAt'] });
   if (!context.ok) return context;
   const { store, profile, now } = context;
-  const { message, pageUrl, requestedAt } = input;
+  const { pageUrl, requestedAt } = input;
+  const run = mailRun(context);
   const row = store.applications.find((r) => r.applicationId === input.applicationId);
   if (!row || !live(store, row)) return refuse('That application is not part of a running batch.');
   const job = jobOf(store, row);
@@ -584,8 +586,14 @@ export function verify(input, env) {
   if (!isTime(requestedAt)) return refuse('Say when the message was asked for.');
   const [search] = mailSearches([{ urls: [pageUrl], since: requestedAt }]).queries;
   if (!search) return refuse('Anybody can write from this site’s address, so its mail is not looked for. Let the person finish it.');
-  if (!message) return { ok: true, search };
+  if (!input.message) return { ok: true, ...mailboxFirst(run), search: inMailbox(search, profile.mailbox, context.session) };
+  const { messages: [message], unnamed } = withAccount(run, [input.message]);
   if (message.account !== profile.mailbox) return refuse('The message is not from the set-up account.');
+  if (unnamed || (context.session && input.mailbox)) {
+    const mailbox = ownMailbox(run, input.mailbox);
+    if (mailbox.missing) return mailbox;
+    if (unnamed && !mailbox.own) return refuse(NOT_SHOWN);
+  }
   const received = isTime(message.receivedAt) ? Date.parse(message.receivedAt) : NaN;
   if (!(received >= Date.parse(requestedAt) && received <= Date.parse(now) && Date.parse(now) - received <= FRESH_MS)) {
     return refuse('The message is not a fresh answer to this request.');

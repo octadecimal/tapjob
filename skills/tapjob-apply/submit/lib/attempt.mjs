@@ -138,7 +138,7 @@ function eligible(context, input, { claimed = false } = {}) {
     return { ok: true, row, job };
   }
 
-  const ready = checkMailReady(root, { account: profile.mailbox, deviceId: context.owner.deviceId, path: transport.name });
+  const ready = checkMailReady(root, { account: profile.mailbox, deviceId: context.owner.deviceId, path: transport.name, session: context.session });
   if (!ready.ok) return claimed ? ready : park(context, row, 'capability', ready.reason, 'Email applications are not available yet.');
   const { posting } = input;
   if (!isAddress(row.destination)) return refuse('The recipient is not one plain address.');
