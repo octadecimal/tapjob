@@ -250,6 +250,35 @@ test('the contact details are read from the résumé, shown once and asked for o
   assert.equal(drive(kept, { facts: some, answers: { ...others, 11: { phone: null, city: 'Munich', country: 'Germany' } } }).ask, 'permissions');
   assert.deepEqual(saved(kept), { fullName: 'Sam Example', location: 'Munich, Germany', country: 'Germany' });
 
+  const finish = (w) => drive(w, { permissions: PERMISSIONS, alerts: ALERTS });
+  // It stays kept back until they give it, whatever else is still missing or changes.
+  const slow = world(t);
+  assert.equal(drive(slow, { facts: some, answers: { ...others, 11: { phone: null } } }).ask, 'questions');
+  assert.deepEqual(shown(drive(slow).screen).Phone, undefined);
+  assert.equal(drive(slow, { answers: { 11: { city: 'Winston, Upper', state: 'Ohio' } } }).ask, 'permissions');
+  assert.deepEqual(saved(slow), { fullName: 'Sam Example', location: 'Winston, Upper, Ohio', country: 'United States' });
+  finish(slow);
+  assert.equal(drive(slow, { answers: { 11: { name: 'Sam B. Example' } } }).step, 'done');
+  assert.deepEqual(saved(slow), { fullName: 'Sam B. Example', location: 'Winston, Upper, Ohio', country: 'United States' });
+  assert.equal(drive(slow, { answers: { 11: { phone: '+1 555 0111' } } }).step, 'done');
+  assert.equal(saved(slow).phone, '+1 555 0111');
+  // All of it kept back, then one given: nothing comes from the résumé any more.
+  const none = world(t);
+  const all = Object.fromEntries(['name', 'phone', 'city', 'state', 'country'].map((key) => [key, null]));
+  assert.equal(drive(none, { facts: facts(), answers: { ...others, 11: all } }).ask, 'permissions');
+  assert.deepEqual(saved(none), {});
+  finish(none);
+  assert.equal(drive(none, { answers: { 11: { phone: '+1 555 0199' } } }).step, 'done');
+  assert.deepEqual(saved(none), { phone: '+1 555 0199' });
+  // A country kept back asks for no state, and a comma stays in a city's name.
+  const abroad = world(t);
+  assert.equal(drive(abroad, { facts: some, answers: { ...others, 11: { phone: null, city: 'Halle, Saale', country: null } } }).ask, 'permissions');
+  const town = world(t);
+  assert.equal(drive(town, { facts: some, answers: { ...others, 11: { phone: null, city: 'Halle, Saale', country: 'Germany' } } }).ask, 'permissions');
+  finish(town);
+  assert.equal(drive(town, { answers: { 11: { name: 'Sam C. Example' } } }).step, 'done');
+  assert.equal(saved(town).location, 'Halle, Saale, Germany');
+
   // Whoever moves does not keep the old state.
   complete(w);
   drive(w, { answers: { 11: { city: 'Boston' } } });

@@ -18,8 +18,8 @@ If any step is refused or stops, do not act.
 
 Start the run with `scripts/submit.mjs`
 ([starting and ending a run](../../shared/steps.md#starting-and-ending-a-run)),
-then, if `start` lists attempts under `unfinished`, settle them with the
-`tapjob-track` skill inside it. Receipts are looked for at the end. `begin` refuses every application while any attempt is unfinished,
+then, if `start` lists attempts under `unfinished` or `mailFirst`, settle them with
+the `tapjob-track` skill inside it. Receipts are looked for at the end. `begin` refuses every application while any attempt is unfinished,
 or while one job has two attempts that may both have gone out and the person has
 not accepted them.
 
@@ -134,6 +134,7 @@ when a permission it used is off, or when no more email can go out that day.
 Append and save its answer. The new row then needs preparing and every
 step above. Never use it because time passed or a receipt is missing.
 
+- Refused with `mailFirst`: run `tapjob-track` once inside this run, then try again.
 - Refused for the manifest: pass the one in `proof/<applicationId>/manifest.json`,
   unchanged.
 - Refused with `otherComputer: true`, or because its record is missing or cannot be

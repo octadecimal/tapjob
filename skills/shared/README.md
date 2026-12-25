@@ -53,6 +53,7 @@ result. Stop on either kind of refusal.
 | `mail-search.mjs` | `mailSearches`, `ALERT_SEARCHES` (the only mail searches a skill may make) |
 | `employers.mjs` | `employerKey`, `company` (a name without endings such as Inc.), `site`, `siteOfUrl`, `isSuffix` (which part of a host is one organization’s), `SHARED_MAIL` |
 | `evidence.mjs` | `unfinished`, `conflicts`, `reopened`, `disputed`, `madeAt`, `answered` |
+| `late-mail.mjs` | `mailFirst` (attempts to look for mail about before their job or employer goes on), `noteLook`, `confirmLook` |
 | `cli.mjs` | `runCli(url, steps, decorate)` |
 | `render.mjs` | `renderScreen`, `external` |
 

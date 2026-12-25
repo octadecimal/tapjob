@@ -119,21 +119,28 @@ const byCountry = (v, what, saved) => {
   return entries;
 };
 
-// What is known of the person: what they saved or, before that, what the résumé says.
-function contactOf({ answers }, stated) {
+// What is known of the person: what the résumé says until question 11 is answered, even
+// in part, and from then on only what they saved.
+function contactOf({ answers }, stated, told = false) {
   const saved = (field) => answers.find((a) => a.scope.field === field && a.value !== '' && ofSetup(a))?.value;
-  const [city, ...rest] = saved('location')?.split(', ') ?? [];
-  const own = { name: saved('fullName'), phone: saved('phone'), city, state: saved('state') ?? rest.join(', '), country: saved('country') };
-  if (own.state === own.country) own.state = '';
+  // Saved as "city, state" where addresses name one, and else as "city, country".
+  const [place, country] = [saved('location') ?? '', saved('country')];
+  const cut = place.lastIndexOf(', ');
+  const last = cut < 0 ? '' : place.slice(cut + 2);
+  const [city, state] = last && (last === country || !country || HAS_STATES.test(country)) ? [place.slice(0, cut), last === country ? '' : last] : [place, ''];
+  const own = { name: saved('fullName'), phone: saved('phone'), city, state: saved('state') ?? state, country };
   const read = isObject(stated.contact) ? stated.contact : {};
-  const known = Object.values(own).some(Boolean) ? own : { name: stated.name, phone: stated.phone, ...read };
+  const known = told || Object.values(own).some(Boolean) ? own : { name: stated.name, phone: stated.phone, ...read };
   return Object.fromEntries(Object.keys(DETAILS).map((key) => [key, typeof known[key] === 'string' ? known[key].trim() : '']));
 }
-const lacking = (contact) => Object.keys(DETAILS).filter((key) => contact[key] === '' && (key !== 'state' || !contact.country || HAS_STATES.test(contact.country)));
+// `declined`: what they keep back. It is not missing until they give it.
+const lacking = (contact, declined = []) => Object.keys(DETAILS).filter((key) => contact[key] === '' && !declined.includes(key)
+  && (key !== 'state' || (contact.country ? HAS_STATES.test(contact.country) : !declined.includes('country'))));
+const declinedIn = (profile) => (Array.isArray(profile.facts?.setupDeclined) ? profile.facts.setupDeclined : []);
 
 // Each answer becomes changes to Profile objects and to Answers rows.
 // A row is { field, jurisdiction, question, value }.
-function reply(number, value, saved) {
+function reply(number, value, saved, declined = []) {
   const what = `Your answer to question ${number}`;
   const out = { search: {}, rows: [] };
   const row = (field, question, v, jurisdiction = 'any') => out.rows.push({ field, jurisdiction, question, value: v });
@@ -185,7 +192,8 @@ function reply(number, value, saved) {
     const now = { ...saved, ...(moved && { state: '' }), ...told };
     if (now.phone && (now.phone.match(/\d/g) ?? []).length < 5) refuse(`${what} (the phone number)`);
     const states = HAS_STATES.test(now.country ?? '');
-    out.open = lacking(now).length > 0;
+    out.declined = Object.keys(DETAILS).filter((key) => (told[key] === undefined ? declined.includes(key) : told[key] === null));
+    out.open = lacking(now, out.declined).length > 0;
     row('fullName', 'What is your full name?', now.name ?? '');
     row('phone', 'What is your phone number?', now.phone ?? '');
     row('country', 'Which country do you live in?', now.country ?? '');
@@ -606,7 +614,7 @@ function savedQuestions({ profile, answers }) {
     8: Array.isArray(search.skipEmployers),
     9: Array.isArray(links?.items),
     10: has((f) => f === 'demographics'),
-    [CONTACT]: ['fullName', 'phone', 'location', 'country'].every((field) => has((f) => f === field)) && !lacking(contactOf({ answers }, {})).length,
+    [CONTACT]: ['fullName', 'phone', 'location', 'country'].every((field) => has((f) => f === field)) && !lacking(contactOf({ answers }, {}), declinedIn(profile)).length,
   };
   for (const [number, is] of Object.entries(saved)) if (is) answered.add(Number(number));
   // Question 8 is open until the employers to skip are known.
@@ -874,13 +882,14 @@ function guided(c, binding, rows, store) {
   if ((changed || !profile.facts) && !facts) return need('facts', { resumeFile: resume.file });
 
   const kept = !changed && profile.facts ? profile.facts : facts;
-  const contact = contactOf(store, isObject(kept.stated) ? kept.stated : {});
+  let declined = declinedIn(profile);
+  const contact = contactOf(store, isObject(kept.stated) ? kept.stated : {}, answered.has(CONTACT) || declined.length > 0);
 
   // Parse every reply before planning any write, so a bad one saves nothing.
   const replies = Object.entries(input.answers ?? {}).map(([key, value]) => {
     const number = Number(key);
     return Number.isInteger(number) && number >= 1 && number <= QUESTIONS.length
-      ? [number, reply(number, value, number === CONTACT ? contact : BY_COUNTRY[number] ? savedCountries(store.answers, BY_COUNTRY[number][0]) : [])]
+      ? [number, reply(number, value, number === CONTACT ? contact : BY_COUNTRY[number] ? savedCountries(store.answers, BY_COUNTRY[number][0]) : [], declined)]
       : refuse('An answer without a question number');
   });
   const zone = profile.timeZone ?? input.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -910,6 +919,7 @@ function guided(c, binding, rows, store) {
   for (const [number, change] of replies) {
     Object.assign(search, change.search);
     links = change.links ?? links;
+    declined = change.declined ?? declined;
     planAnswers(c, plan, profile.profileId, change);
     if (change.open) answered.delete(number);
     else if (number !== 8 || Array.isArray(search.skipEmployers)) answered.add(number);
@@ -925,7 +935,7 @@ function guided(c, binding, rows, store) {
 
   // Last, so an answer is only marked saved once its rows are written.
   const marked = [...answered].sort((a, b) => a - b);
-  const nextFacts = { stated: kept.stated, provisional: kept.provisional, ...(marked.length ? { setupAnswered: marked } : {}) };
+  const nextFacts = { stated: kept.stated, provisional: kept.provisional, ...(marked.length ? { setupAnswered: marked } : {}), ...(declined.length ? { setupDeclined: declined } : {}) };
   if (!profile.facts || digestOf(nextFacts) !== digestOf(profile.facts)) plan.set('facts', nextFacts, 'résumé');
 
   const bindingNow = { ...binding, mailbox: c.mailbox, resumeFile: input.confirmResume === true ? resume.file : binding.resumeFile };
@@ -1014,7 +1024,7 @@ function settled(c, binding, rows, store, answered, contact) {
   if (open.length) {
     const partial = open.filter((n) => BY_COUNTRY[n]).flatMap((n) => savedCountries(store.answers, BY_COUNTRY[n][0])
       .map((a) => [String(n), external(a.scope.jurisdiction, 2), external(a.value, 80)]));
-    const gaps = lacking(contact);
+    const gaps = lacking(contact, declinedIn(profile));
     const { stated } = profile.facts;
     const written = stated?.contact?.email ?? stated?.email;
     const details = open.includes(CONTACT) ? [

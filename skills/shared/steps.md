@@ -55,8 +55,8 @@ Write only cells that an answer returned, and pass them on
 a blank or anything else: an empty or missing value empties the cell. If you are
 unsure how the tool works, read its description.
 
-If a heading in row 1 was emptied or changed, every step refuses, says which cell to
-put right and changes nothing. That repair is the person's: show the reason and stop.
+If a heading in row 1 was emptied or changed, every step refuses, says how to put it
+right and changes nothing. That repair is the person's: show the reason and stop.
 
 ## Using few rounds
 

@@ -8,20 +8,20 @@ const blankRow = (row) => row.every((c) => c === '' || c === null || c === undef
 
 // Where a heading belongs, in the way the Sheet shows it.
 const letter = (i) => `${i >= 26 ? String.fromCharCode(64 + Math.floor(i / 26)) : ''}${String.fromCharCode(65 + (i % 26))}`;
-const oneLine = (cell) => String(cell).replace(/\s+/g, ' ').trim().slice(0, 60);
 
 // A heading that is gone or was changed stops every step: without it, no cell can be
-// told from another. Only the person puts it back.
-const UNDO = 'Undo the last change to row 1 in the Sheet, or restore that row from its version history';
+// told from another. Only the person puts it back. They type a heading only into an
+// empty cell that is plainly its own, with every other heading where it belongs.
+// Otherwise the cell may be a column of theirs, or row 1 the first record.
+const UNDO = 'Do not type over anything in row 1. Undo the last change to row 1 in the Sheet, or restore that row from its version history';
 export function headerColumns(tab, headerRow = []) {
   const columns = {};
   const names = Object.keys(TABS[tab].columns);
   names.forEach((name, i) => {
     const found = headerRow.indexOf(name);
     if (found < 0) {
-      const there = headerRow[i] ?? '';
-      const fix = names.includes(there) ? UNDO
-        : `Cell ${letter(i)}1 is ${there === '' ? 'empty' : `"${oneLine(there)}"`}. Let the person type ${name} there`;
+      const plain = (headerRow[i] ?? '') === '' && names.every((other, at) => at === i || (headerRow[at] === other && headerRow.indexOf(other) === headerRow.lastIndexOf(other)));
+      const fix = plain ? `Cell ${letter(i)}1 is empty. Let the person type ${name} there` : UNDO;
       throw new TapjobError('HEADERS', `The ${tab} tab is missing the "${name}" column, so nothing was changed. ${fix}, then run this again.`);
     }
     if (headerRow.indexOf(name, found + 1) >= 0) throw new TapjobError('HEADERS', `The ${tab} tab has two "${name}" columns, so nothing was changed. ${UNDO}, then run this again.`);

@@ -40,7 +40,8 @@ saving rules in [running a step](../shared/steps.md).
      `delivery` or `bounce` for a mail system's notice, `rejection`,
      `interview`, or `other`. Never include codes or verification links.
    - `"findings"`, only after the person looked: `applicationId`, `finding`
-     (`notSubmitted`, `inPortal` or `sentTwice`) and `statement`, their own words.
+     (`notSubmitted`, `inPortal`, `sentTwice` or `noConfirmation`) and `statement`,
+     their own words.
 4. Save the answer. Tell the person about each entry in `refused` and why.
 5. `reconciled`, with the same `search` and its `"complete"`, after reading the Sheet
    again. Show its
@@ -48,6 +49,8 @@ saving rules in [running a step](../shared/steps.md).
    skill's run. When a step is refused, show the `screen` that
    comes with the refusal instead. One that names `missing` has none: add it and run
    the step again ([how](../shared/steps.md#when-a-read-is-not-accepted)).
+   `mailFirst` in its answer names attempts that nothing may follow yet: the search was
+   not complete, so ask for `noConfirmation`, below.
 6. `stop`, save, read again, then `stopped`.
 
 ## Asking the person to check
@@ -70,6 +73,9 @@ sent it.
   again, and record what they say then. With two attempts, any change since, also
   a message in the same `reconcile`, is shown first. A new attempt is then possible, and only through
   the normal preparation and submission steps, on the computer that made this one.
+- **It did not go through, mail cannot be searched, and they say that no confirmation
+  came:** `noConfirmation`, with `"complete": false`. It is good for this run only,
+  and lets that job, or another role there, go on.
 - **Two attempts both went out, or may have, and they accept that:** `sentTwice`,
   once, for either attempt. It is accepted only for a job `reconciled` printed under
   “Check first” with two attempts, unchanged since, and after any difference with

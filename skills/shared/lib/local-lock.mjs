@@ -77,6 +77,24 @@ export function localLockState(sheetId, { root, now } = {}) {
   return { holder, step, at: found.mtime.toISOString(), minutes: Math.max(0, minutes), dir };
 }
 
+// A small record that lasts as long as the lock. Its writer says in it whose it is,
+// since a takeover keeps the folder. One that cannot be read is none.
+export function keepWithLock(sheetId, name, value, options = {}) {
+  const { dir } = place(sheetId, options.root);
+  const { mtime } = statSync(dir);
+  writeFileSync(join(dir, name), JSON.stringify(value));
+  // The folder's time is the holder's last activity and nothing else.
+  utimesSync(dir, mtime, mtime);
+}
+export function keptWithLock(sheetId, name, options = {}) {
+  try {
+    const value = JSON.parse(readFileSync(join(place(sheetId, options.root).dir, name), 'utf8'));
+    return value && typeof value === 'object' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 // Whether this run holds any lock here, whatever it is for.
 export const holdsLocalLock = (runId, { root = LOCK_ROOT } = {}) => existsSync(root) && readdirSync(root).some((name) => holderOf(join(root, name))?.runId === runId);
 

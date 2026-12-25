@@ -70,9 +70,9 @@ export function createScripted(world, { meant = {} } = {}) {
 
   async function start() {
     runId = undefined;
-    const { runId: own, unfinished } = await step(SUBMIT, 'start');
+    const { runId: own, unfinished, mailFirst } = await step(SUBMIT, 'start');
     runId = own;
-    if (unfinished.length) await receipts();
+    if (unfinished.length || mailFirst.length) await receipts();
   }
   const stop = async () => { await step(SUBMIT, 'stop'); await step(SUBMIT, 'stopped'); };
   async function receipts() {

@@ -126,7 +126,7 @@ turn. Partial replies are fine. Never fill in an answer they did not give.
 | 8 | `{startDate, relocate, excluded: [employer, …]}`; `null` leaves a part as saved. `excluded: []` means skip no employer and clears a saved list. The question stays open until `excluded` has been given once |
 | 9 | `[{kind: "reference" or "portfolio", url, placements: ["where it may go"]}]`, or `[]` |
 | 10 | `"decline"`, `"blank"` or `"ask"` |
-| 11 | `{name, phone, city, state, country}` with only what they add or correct, or `{}` when all shown is right. `null` for one they do not want saved. The question stays open while one is missing. `state` is needed only for the United States and Canada |
+| 11 | `{name, phone, city, state, country}` with only what they add or correct, or `{}` when all shown is right. `null` for one they do not want saved: it is not asked for again. The question stays open while one is missing. `state` is needed only for the United States and Canada |
 
 Countries are two-letter ISO codes (`GB`, not `UK`). For 5 to 7 each reply adds
 to what is saved: a country left out keeps its answer, and `null` drops one.

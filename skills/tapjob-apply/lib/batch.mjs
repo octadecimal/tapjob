@@ -18,6 +18,7 @@ import { isTime, isUuid } from '../../shared/lib/values.mjs';
 import { openRun, openSheet, beat, refuse } from '../../shared/lib/context.mjs';
 import { conflicts, madeAt, unfinished } from '../../shared/lib/evidence.mjs';
 import { readProof } from '../../shared/lib/proof.mjs';
+import { CHECK_MAIL, mailFirst, mailTried } from '../../shared/lib/late-mail.mjs';
 import { external, renderScreen, screenTime } from '../../shared/lib/render.mjs';
 import { groupQuestions } from '../prepare/prepare.mjs';
 import { site as siteOfHost } from '../../shared/lib/employers.mjs';
@@ -322,7 +323,7 @@ export function next(input, env) {
   const today = localDay(now, profile.timeZone);
   const started = Date.parse(profile.lock.start);
   const updates = [];
-  const waiting = [];
+  let waiting = [];
   const retry = [];
   let blocked = 0;
   const park = (row, changes) => {
@@ -376,8 +377,14 @@ export function next(input, env) {
 
   const first = (w) => w.row.applicationId === input.applicationId || w.row.answerIds.includes(input.answerId);
   waiting.sort((a, b) => (a.job.number ?? 0) - (b.job.number ?? 0));
+  // A job is held while mail may still say that its employer has an application. When
+  // that mail could not be searched, only the person can tell, and the rest goes on.
+  const late = new Map(waiting.map((w) => [w, mailFirst(context, [w.job])]));
+  const held = [...new Set([...late.values()].flat())];
+  waiting = waiting.filter((w) => !late.get(w).length);
+  if (held.length && !waiting.length && !mailTried(context)) return refuse(CHECK_MAIL, { reconcile: true, mailFirst: held });
   const notDue = input.applicationId && !waiting.some((w) => w.row.applicationId === input.applicationId);
-  const answer = { ok: true, retry, blocked, remaining: waiting.length, ...(notDue && { notDue: input.applicationId }) };
+  const answer = { ok: true, retry, blocked, remaining: waiting.length, ...(notDue && { notDue: input.applicationId }), ...(held.length && { mailFirst: held }) };
   // Without a job to hand out, only what was asked for is worth a row.
   const kept = before || lifted || input.retrySite ? setProfile(context, key, run) : { updates: [], appends: [] };
   const rest = () => ({ updates: [...updates, ...kept.updates, ...beat(context)], appends: kept.appends });

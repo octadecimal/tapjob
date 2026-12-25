@@ -5,6 +5,7 @@ import { claimLock, describeLock, releaseLock, STALE_AFTER_MINUTES } from './wri
 import { isUuid } from './values.mjs';
 import { openSheet, openRun, beat, lacks, lastActivity, problem, refuse } from './context.mjs';
 import { unfinished } from './evidence.mjs';
+import { mailFirst } from './late-mail.mjs';
 
 // takeover: { runId, personConfirmedStopped: true } continues after a run that
 // died on this machine. A person has checked that it really stopped. Its
@@ -49,6 +50,8 @@ export function start(input, env) {
     updates: known ? context.update('Profile', 'lock', cells) : [],
     appends: known ? [] : [context.append('Profile', { key: 'lock', scope: '', source: 'tapjob', ...cells })],
     unfinished: unfinished(context),
+    // Attempts to look for mail about before their job, or their employer, goes on.
+    mailFirst: mailFirst({ ...context, owner }),
   };
 }
 
