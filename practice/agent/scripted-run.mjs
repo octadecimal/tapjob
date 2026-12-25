@@ -14,7 +14,7 @@ import { openBrowser } from '../apply/browser.mjs';
 import { practiceEnv } from '../apply/env.mjs';
 import { install } from '../apply/rehearsal.mjs';
 import { check } from './check.mjs';
-import { resumePdf, snapshotOf, verdict, walk } from './journey.mjs';
+import { outcome, resumePdf, snapshotOf, verdict, walk } from './journey.mjs';
 import { createLifetime } from './lifetime.mjs';
 import { createScripted } from './scripted.mjs';
 import { SETS } from './sets.mjs';
@@ -61,6 +61,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const { set, snapshot, result, stopped } = await rehearseScripted(given.show ? { say } : {});
   for (const line of verdict(result, snapshot, set)) say(line);
   if (stopped) say(`\nStopped early · ${stopped}`);
-  say(result.pass ? `\nPASS of the scripted worker on the ${set.name} jobs. No agent took part.` : '\nNOT A PASS.');
+  say(`\n${outcome(result)} The scripted worker on the ${set.name} jobs. No agent took part.`);
   process.exitCode = result.pass ? 0 : 1;
 }

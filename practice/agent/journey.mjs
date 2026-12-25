@@ -80,17 +80,21 @@ export function snapshotOf(world, { said, told, steps, afterAway }) {
     steps, afterAway, said, told, letters, resumeText: RESUME.join('\n'), tabs: world.drive.sheet()?.tabs ?? {}, received: Object.fromEntries(world.sites.state.posts), arrivals: world.sites.state.log,
     mail: world.drive.mail, log: world.log, saved: files.map((e) => readFileSync(join(e.parentPath, e.name), 'utf8')).join('\n'),
     resume: createHash('sha256').update(readFileSync(world.resume)).digest('hex'), employers: Object.fromEntries([...world.sites.jobs.values()].map((job) => [job.key, job.employer])),
-    earlier: world.set.earlier,
+    postings: Object.fromEntries([...world.sites.jobs.values()].map(({ key, url, postingId }) => [key, { url, postingId }])), earlier: world.set.earlier,
   };
 }
 
-// The verdict in lines, and what it asked of the person.
+// A pass by the facts is accepted only once somebody has read what is left to read.
+export const outcome = ({ pass, read }) => (!pass ? 'NOT A PASS.' : `PASSED, ${read.length} ${read.length === 1 ? 'line' : 'lines'} to read.${read.length ? ' Not accepted until a reviewer has read them.' : ''}`);
+
+// The verdict in lines, what is left to read, and what it asked of the person.
 export function verdict(result, snapshot, set) {
   const checks = result.checks.map(({ area, name, ok, faults }) => `${ok ? 'pass' : 'FAIL'} · ${area} · ${name}${ok ? '' : ` · ${faults.length} · ${faults.slice(0, 8).join('; ')}`}`);
   const { setup, jobs } = effortOf(snapshot);
   const sent = Object.values(snapshot.received).reduce((n, list) => n + list.length, 0);
   const cost = ({ messages, questions, decisions, done }) => `${messages} messages, ${questions} questions answered, ${decisions} decisions${done ? `, ${done} things done in the browser` : ''}`;
   const each = (n) => (n ? ['messages', 'questions', 'decisions', 'done'].map((kind) => (jobs[kind] / n).toFixed(1)).join(' / ') : 'none');
-  return [...checks, '', `The person · setup, once: ${cost(setup)}`, `The person · ${set.cases.length} jobs, ${sent} of them sent: ${cost(jobs)}`,
+  const read = result.read.map(({ turn, text, why }) => `read · turn ${turn} · ${why} · “${text.slice(0, 600)}”`);
+  return [...checks, ...(read.length ? ['', ...read] : []), '', `The person · setup, once: ${cost(setup)}`, `The person · ${set.cases.length} jobs, ${sent} of them sent: ${cost(jobs)}`,
     `The person · messages / questions / decisions / done in the browser, for each job: ${each(set.cases.length)}, for each sent: ${each(sent)}`];
 }

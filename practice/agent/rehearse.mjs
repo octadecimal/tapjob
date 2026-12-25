@@ -18,7 +18,7 @@ import { practiceEnv } from '../apply/env.mjs';
 import { install } from '../apply/rehearsal.mjs';
 import { check } from './check.mjs';
 import { checkBrowser, checkContext, checkPlace, checkProbe, checkScripts, readsOutside } from './isolation.mjs';
-import { resumePdf, snapshotOf, verdict, walk } from './journey.mjs';
+import { outcome, resumePdf, snapshotOf, verdict, walk } from './journey.mjs';
 import { createLifetime } from './lifetime.mjs';
 import { SERVER, claude } from './runtimes.mjs';
 import { openSession } from './session.mjs';
@@ -141,7 +141,7 @@ try {
     const { stopped } = walked;
     const snapshot = snapshotOf(world, walked);
     const result = check(snapshot, set);
-    record({ type: 'practice-result', result, snapshot, costs });
+    record({ type: 'practice-result', set: set.name, result, snapshot, costs });
     say('');
     for (const line of verdict(result, snapshot, set)) say(line);
     const refused = world.log.scripts.filter((s) => s.refused);
@@ -150,7 +150,7 @@ try {
     for (const { name, step, reason } of refused) say(`  refused · ${name} ${step} · ${String(reason).slice(0, 200)}`);
     for (const { name, error } of world.log.calls.filter((c) => c.error && c.by !== 'harness')) say(`  tool error · ${name} · ${error}`);
     if (stopped) say(`\nStopped early · ${stopped}`);
-    say(result.pass ? `\nPASS on ${runtime.name} with ${given.model}, the ${set.name} jobs, ${given.passing} records, ${given.connector} connector shape. This says nothing about any other runtime.` : '\nNOT A PASS.');
+    say(`\n${outcome(result)} ${runtime.name} with ${given.model}, the ${set.name} jobs, ${given.passing} records, ${given.connector} connector shape. This says nothing about any other runtime.`);
     process.exitCode = result.pass ? 0 : 1;
   }
 } catch (error) {

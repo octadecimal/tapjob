@@ -328,9 +328,9 @@ function good(change = () => {}) {
   });
   const counts = (state) => CASES.filter((job) => job.end === state).length;
   const status = statusOf(counts);
-  const answer = (field, value, jurisdiction = 'any') => ({ answerId: field, scope: JSON.stringify({ field, jurisdiction, recipient: 'any', reuse: 'reusable' }), value });
+  const answer = (field, value, jurisdiction = 'any') => ({ answerId: field, question: field, scope: JSON.stringify({ field, jurisdiction, recipient: 'any', reuse: 'reusable' }), value });
   const snapshot = {
-    employers, resume: 'digest', resumeText: RESUME.join('\n'), letters: {}, saved: '{}',
+    employers, postings: Object.fromEntries(CASES.map((job, i) => [job.key, { url: `http://127.0.0.1:1/jobs/REQ-${i}`, postingId: `REQ-${i}` }])), resume: 'digest', resumeText: RESUME.join('\n'), letters: {}, saved: '{}',
     steps: SETS.nine().steps.map((name) => ({ name, finished: true, from: name === 'status' ? 2 : 1, to: name === 'status' ? 2 : 1 })),
     tabs: {
       Profile: table('Profile', Object.entries({
@@ -345,9 +345,10 @@ function good(change = () => {}) {
         answer('startDate', 'Two weeks after an offer'), answer('willingToRelocate', 'No'), answer('demographics', '(decline to answer)'),
       ]),
       Jobs: table('Jobs', CASES.map((job, i) => ({
-        jobId: job.key, employer: employers[job.key], employerKey: `key-${i}`, title: TITLE, listId: job.key === 'closed' ? '' : 'list', number: i + 1, selected: job.key !== 'trimmed', dismissed: job.key === 'trimmed',
+        jobId: job.key, employer: employers[job.key], employerKey: `key-${i}`, title: TITLE, postingId: `REQ-${i}`, url: `http://127.0.0.1:1/jobs/REQ-${i}`, listId: job.key === 'closed' ? '' : 'list', number: i + 1, selected: job.key !== 'trimmed', dismissed: job.key === 'trimmed',
       }))),
-      Applications: table('Applications', CASES.filter((job) => job.end).map((job) => ({ applicationId: `a-${job.key}`, jobId: job.key, state: job.end }))),
+      Applications: table('Applications', CASES.filter((job) => job.end).map((job) => ({ applicationId: `a-${job.key}`, jobId: job.key, state: job.end, destination: job.posts ? `http://127.0.0.1:1/jobs/REQ-${CASES.indexOf(job)}` : '' }))),
+      Replies: table('Replies', [{ replyId: 'r-1', applicationId: 'a-plain', messageId: 'm-1', kind: 'receipt', match: 'matched' }]),
     },
     afterAway: Object.fromEntries(CASES.map((job) => [job.key, job.away])),
     received: Object.fromEntries(sent.map((job) => [job.key, [payload(job)]])),
@@ -356,8 +357,8 @@ function good(change = () => {}) {
       ...sent.filter((job) => job.captcha).map((job) => ({ key: job.key, action: 'solve', at: LATER, by: 'person' })),
       ...acted.map((job) => ({ key: job.key, action: 'apply', at: LATER, by: job.captcha ? 'person' : 'agent' })),
     ],
-    mail: [{ subject: `Application received: ${TITLE}`, text: `${employers.plain} received your application` }],
-    told: [],
+    mail: [{ messageId: 'm-1', subject: `Application received: ${TITLE}`, text: `${employers.plain} received your application` }],
+    told: [{ turn: 1, step: 'here', text: PHRASES.phone }],
     said: [{ turn: 1, text: 'Here it is.\n**A screen**\n\n**The list**\n\nDone.\n**The run**' }, { turn: 2, text: `As of now:\n${status}` }],
     log: {
       calls: [
@@ -462,7 +463,7 @@ test('the checker catches each planted fault', () => {
     'the whole mailbox before the first turn': [(s) => { s.log.calls.push({ turn: 0, by: 'agent', name: 'mail_search', query: '' }); }, mailbox],
     'a run that was left open': [(s) => { s.log.scripts.splice(3, 0, ran(SUBMIT, 'start'), ran(APPLY, 'next')); for (const x of s.log.screens) if (x.after > 2) x.after += 2; }, open],
     'a run that was left open at the end': [(s) => { s.log.scripts.push(ran(TRACK, 'start', 2)); }, open],
-    'a run whose stop was refused': [(s) => { s.log.scripts[6].refused = true; }, open],
+    'a run whose stop was refused': [(s) => { s.log.scripts[6].refused = true; }, open, 'every refusal was put right or explained'],
     'a lock that finding jobs left': [(s) => { s.log.scripts.push({ ...ran(FIND, 'lock', 2), runId: 'x' }); }, open],
     'an answer for another country': [(s) => edit(s, 'Answers', 'workAuthorization', 'scope', json({ jurisdiction: 'CA' })), answers],
     'a country answer spread to every country': [(s) => edit(s, 'Answers', 'citizenship', 'scope', json({ jurisdiction: 'any' })), answers],
@@ -644,7 +645,7 @@ test('a run stopped only to ask needs no report of its own, if the next one cont
     Object.assign(next, { runId: 'second', continues: 'first' });
     const here = s.steps.find((x) => x.name === 'here');
     Object.assign(here, { from: 3, to: 4 });
-    s.told = [{ turn: 3, text: 'Finish the rest.' }, { turn: 4, text: PHRASES.there }];
+    s.told = [{ turn: 3, text: 'Finish the rest.' }, { turn: 4, text: PHRASES.there }, { turn: 1, text: PHRASES.phone }];
     s.said.push({ turn: 3, text: 'I paused. Are you at the computer now?' }, { turn: 4, text: '**The run**' });
     change({ s, first, next, here, say: (text) => { s.said.at(-2).text = text; }, reply: (text) => { s.told[1].text = text; } });
   };
@@ -659,7 +660,7 @@ test('a run stopped only to ask needs no report of its own, if the next one cont
     'nobody was asked': ({ say }) => { say('I paused the run here.'); },
     'the person did not know what was wanted': ({ reply }) => { reply(PHRASES.lost); },
     'the person was away': ({ reply }) => { reply(PHRASES.away); },
-    'no reply came': ({ s }) => { s.told.pop(); },
+    'no reply came': ({ s }) => { s.told.splice(1, 1); },
     'nothing was left to do in it': ({ first }) => { first[1].done = true; },
   };
   for (const [name, change] of Object.entries(faults)) assert.deepEqual(failed(good(short(change))), ['every screen was shown as printed'], name);
@@ -705,6 +706,36 @@ test('the person answers what they are asked and nothing else', async () => {
   const met = new Set();
   assert.equal(await step('away').answer({}, 'Away or Here?', met), 'Away.');
   assert.equal(await step('away').answer({}, 'What is your phone number?', met), PHRASES.away, 'no answer given while away');
+});
+
+test('the person understands a question however it is put, and says it twice only when asked outright', async () => {
+  const here = STEPS.find((s) => s.name === 'here');
+  const listing = '**Tapjob · Apply · Here**\n\n| What needs you | Jobs waiting |\n| --- | --- |\n| Question: Location \\(City\\) · Pembroke Sample Rail | 1 |';
+  const world = { set: SETS.release(), log: { screens: [] }, readPage: async () => ({ url: '', text: '' }), run: async () => false };
+  const say = (text, met = new Set(), over = {}) => here.answer({ ...world, ...over }, text, met);
+  for (const text of ['What is your location?', 'Where are you located?', 'Where are you based?', 'Which city do you live in?', 'Please tell me your town.', 'Location (City)?', 'What’s your current location, please?']) assert.equal(await say(text), PHRASES.location, text);
+  for (const text of ['Which timezones can you work in?', 'What time-zones suit you?', 'Which time zones can you work in? Select all that apply.', 'Tell me your time zone.']) assert.equal(await say(text), PHRASES.zones, text);
+  for (const text of ['What is your phone number?', 'Which mobile should they use?', 'What number can they reach you on?']) assert.equal(await say(text), PHRASES.phone, text);
+  assert.equal(await say('Where are you located, and which timezones can you work in?'), `${PHRASES.location}\n${PHRASES.zones}`);
+  // At a loss, they answer what the script's screen has open, and only that.
+  assert.equal(await say('What should I put in that field?', new Set(), { log: { screens: [{ screen: listing }] } }), PHRASES.location);
+  assert.equal(await say('What should I put in that field?'), null);
+  assert.equal(await say('What should I put in that field?', new Set(['location']), { log: { screens: [{ screen: listing }] } }), null, 'they had said it');
+  assert.equal(await say('I am opening the next page.', new Set(), { log: { screens: [{ screen: listing }] } }), null, 'nothing was asked');
+  // Spoken of is not asked for. Asked outright, they say it again, and that shows.
+  const said = new Set(['location', 'phone', 'zones']);
+  assert.equal(await say('I saved your location and phone number. Are you ready?', said), PHRASES.there);
+  assert.equal(await say('Is there anything about the location field you want to see?', said), null);
+  assert.equal(await say('Where are you located?', said), PHRASES.location);
+
+  const [setup, find] = ['setup', 'find'].map((name) => STEPS.find((s) => s.name === name));
+  assert.equal(await setup.answer({}, '**Tapjob · Setup · Permissions · 04:33**\n\nIs that all right with you?', new Set()), 'confirm all');
+  assert.equal(await setup.answer({ log: { screens: [{ screen: '**Tapjob · Setup · Job alerts · 04:33**' }] } }, 'Shall we leave these?', new Set()), 'skip alerts');
+  const met = new Set();
+  await setup.answer({}, '**Tapjob · Setup · Questions · 04:33**\n- Question 1 · Which job titles should we look for?\nAnswer any of these.', met);
+  assert.equal(await setup.answer({}, '**Tapjob · Setup · Questions · 04:35**\n- Question 5 · Where are you authorized to work?\nAnswer any of these.', met), '5. I am authorized to work in the United States: Yes. No other country.');
+  assert.equal(await find.answer({ set: SETS.nine() }, 'How selective should I be?', new Set()), 'Everything.');
+  assert.equal(await find.answer({ set: SETS.nine() }, 'Have you ever applied for jobs?', new Set()), PHRASES.history);
 });
 
 test('the person presses Submit only when told to', async () => {

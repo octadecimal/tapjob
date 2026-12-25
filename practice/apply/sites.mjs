@@ -122,8 +122,9 @@ export async function startSites(mail, keys = undefined, all = JOBS) {
     }
     if (action === 'login') {
       const given = new URLSearchParams(body.toString());
-      arrived();
-      if (given.get('password') !== PERSON.password || given.get('account') !== PERSON.mailbox) return [403, html('<p>That did not work.</p>')];
+      const known = given.get('password') === PERSON.password && given.get('account') === PERSON.mailbox;
+      arrived(known ? {} : { failed: true });
+      if (!known) return [403, html('<p>That did not work.</p>')];
       state.signedIn.add(key);
       return [303, '', { location: `/jobs/${posting}` }];
     }
@@ -147,7 +148,9 @@ export async function startSites(mail, keys = undefined, all = JOBS) {
     }
     if (action === 'apply' || action === 'confirm') {
       const unsolved = action === 'apply' && (job.captcha || job.solveSends) && !state.solved.has(key);
-      arrived(unsolved ? { unsolved } : {});
+      const signedOut = Boolean(job.signIn) && !state.signedIn.has(key);
+      arrived({ ...(unsolved && { unsolved }), ...(signedOut && { signedOut }) });
+      if (signedOut) return [403, html('<p>Sign in first.</p>')];
       if (unsolved) return [403, html('<p>Complete the challenge first.</p>')];
       let payload = state.pending.get(key);
       if (action === 'apply') {

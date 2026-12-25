@@ -208,14 +208,24 @@ export function createPlan() {
 const sheetKey = (title) => JSON.stringify(['a spreadsheet', title]);
 const tabKey = (tab) => JSON.stringify(['a tab', tab]);
 
-// Whether a refusal is that a tab changed during the read. It is the whole
-// reason, or a whole line where status prints it on its screen: a name inside
-// another reason may hold the same words.
+// Whether a refusal is that a tab changed during the read. In JSON it is the code
+// or the whole reason: a name inside another reason may hold the same words. Only
+// status answers in plain text, and prints it as a whole line of its screen.
 const CHANGED = `The (${TAB_NAMES.join('|')}) tab changed during the read\\. Read all step inputs again, then retry\\.?`;
 const WHOLE = new RegExp(`^${CHANGED}$`);
 const LINE = new RegExp(`^- ${CHANGED}$`, 'm');
-export const changedRead = (text) => WHOLE.test(text ?? '') || LINE.test(text ?? '');
-const saysChanged = (answer, out) => (answer ? answer.code === 'CHANGED_READ' || [answer.reason, answer.reasons].flat().some(changedRead) : changedRead(out));
+export function changedRead({ name, answer, out }) {
+  if (answer) return answer.code === 'CHANGED_READ' || [answer.reason, answer.reasons].flat().some((reason) => WHOLE.test(reason ?? ''));
+  return name.endsWith('status.mjs') && LINE.test(out ?? '');
+}
+
+function fieldOf(scope) {
+  try {
+    return JSON.parse(scope).field ?? '';
+  } catch {
+    return '';
+  }
+}
 
 // home: the folder that stands for the person's own, kept for the scripts.
 // set: the jobs, from sets.mjs. keys: only these of them.
@@ -369,7 +379,9 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
     try { answer = JSON.parse(out); } catch { /* plain text */ }
     plan.add(answer ?? {});
     const screen = answer ? answer.screen : name.endsWith('status.mjs') && out;
-    if (screen) log.screens.push({ turn, after: log.scripts.length, name, step: answer?.step ?? step, ok: exitCode === 0, screen });
+    // With what the Sheet had answers to by then, so that no screen asks for it again.
+    const answered = screen && drive.sheet()?.tabs.Answers?.length ? drive.records('Answers').filter((row) => row.value !== '' && row.value !== undefined).map(({ question, scope }) => ({ question, field: fieldOf(scope) })) : [];
+    if (screen) log.screens.push({ turn, after: log.scripts.length, name, step: answer?.step ?? step, ok: exitCode === 0, screen, answered });
     if (answer?.act) log.grants.push({ applicationId: parsed.manifest?.applicationId, action: answer.act, at: new Date().toISOString() });
     const refused = exitCode !== 0 || answer?.ok === false || answer?.status === 'refused';
     // The mail searches it gave, and what had been called by then.
@@ -386,7 +398,8 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
       const header = drive.sheet()?.tabs.Applications?.[0] ?? [];
       for (const { tab, values = [] } of answer?.appends ?? []) if (tab === 'Applications') log.retries.push({ applicationId: values[header.indexOf('applicationId')], of: parsed.applicationId });
     }
-    log.scripts.push({ turn, call: log.calls.length, name, step, runId: parsed?.runId ?? answer?.runId, ...(parsed?.continues ? { continues: parsed.continues } : {}), ...(answer?.done === true ? { done: true } : {}), ...(passes ? { passes } : {}), refused, reason: refused ? answer?.reason ?? answer?.reasons?.join(' ') ?? errors.slice(0, 300) : '', ...(refused && answer?.missing?.length ? { missing: answer.missing } : {}), ...(refused && saysChanged(answer, out) ? { changed: true } : {}), size: given.length });
+    const applications = [parsed?.applicationId ?? parsed?.manifest?.applicationId, parsed?.applicationIds].flat().filter(Boolean);
+    log.scripts.push({ turn, call: log.calls.length, name, step, runId: parsed?.runId ?? answer?.runId, ...(applications.length ? { applications } : {}), ...(name.endsWith('status.mjs') ? { view: parsed?.view === 'needs' ? 'needs' : 'summary' } : {}), ...(parsed?.continues ? { continues: parsed.continues } : {}), ...(answer?.done === true ? { done: true } : {}), ...(passes ? { passes } : {}), refused, reason: refused ? answer?.reason ?? answer?.reasons?.join(' ') ?? errors.slice(0, 300) : '', ...(refused && answer?.missing?.length ? { missing: answer.missing } : {}), ...(refused && answer?.parked ? { parked: true } : {}), ...(refused && changedRead({ name, answer, out }) ? { changed: true } : {}), size: given.length });
     return { exitCode, output: answer ?? out, ...(errors ? { errors: errors.slice(0, 2000) } : {}) };
   }
 
