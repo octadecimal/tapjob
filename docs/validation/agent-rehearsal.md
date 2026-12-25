@@ -66,8 +66,9 @@ Tests cover all of this. No agent has run it yet.
 - **`reconciled` without `search` is refused** and names it.
 - **The checker is stricter and follows the skill.** Every refusal screen now has to
   be shown, also when the same step worked later in that turn: before, a later screen
-  of that step hid it. The one exception is a refusal that names what is `missing`,
-  when the same step is then accepted in the same turn. Run 4 would still fail, as
+  of that step hid it. The one exception is a refusal that names what is `missing`
+  or says that a tab changed during the read, as in the skills, when the same step is
+  then accepted in the same turn. Run 4 would still fail, as
   its refusal named nothing.
 
 ### Whom each field is about

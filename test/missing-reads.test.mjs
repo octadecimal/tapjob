@@ -9,6 +9,7 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tempFolder } from '../practice/temp.mjs';
+import { changedRead } from '../practice/agent/world.mjs';
 import { snapshot, ids, NOW } from '../skills/shared/fixtures/records.mjs';
 import { TABS } from '../skills/shared/lib/schema.mjs';
 import { fileLacks, trashStatus } from '../skills/shared/lib/sheet-file.mjs';
@@ -89,6 +90,18 @@ test('what is really wrong with the Sheet or the account is for the person', () 
       assert.match(result.screen ?? result.reason, reason, `${skill}: ${name}`);
       if (['find', 'status', 'track'].includes(skill)) assert.match(result.screen, /What you can do next/, `${skill}: ${name}`);
     }
+  }
+});
+
+test('the rehearsal knows a tab that changed during the read by what each script prints', () => {
+  const changed = jobs((page) => ({ ...page, ...(page.grid && { grid: { before: page.grid.before, after: page.grid.after + 1 } }) }));
+  for (const [skill, call] of Object.entries(SKILLS)) {
+    const result = call({ ...reads, ...changed });
+    assert.deepEqual([result.ok, result.missing, changedRead(result.reason ?? result.screen)], [false, undefined, true], `${skill}: ${result.reason ?? result.screen}`);
+    const cut = call({ ...reads, ...jobs(({ grid, ...page }) => page) });
+    assert.equal(changedRead(cut.reason), false, skill);
+    const wrong = call({ ...reads, accounts: ['other@example.test'] });
+    assert.equal(changedRead(wrong.reason ?? wrong.screen), false, skill);
   }
 });
 

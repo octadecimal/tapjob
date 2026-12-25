@@ -206,6 +206,10 @@ export function createPlan() {
 const sheetKey = (title) => JSON.stringify(['a spreadsheet', title]);
 const tabKey = (tab) => JSON.stringify(['a tab', tab]);
 
+// Whether a refusal says that a tab changed during the read. Status prints it on
+// its screen.
+export const changedRead = (text) => /\bThe \w+ tab changed during the read\b/.test(text ?? '');
+
 // home: the folder that stands for the person's own, kept for the scripts.
 export async function createWorld({ project, home, env, keys, browser = null, passing = 'attached', connector = 'simple' }) {
   const drive = connected();
@@ -373,7 +377,7 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
       const header = drive.sheet()?.tabs.Applications?.[0] ?? [];
       for (const { tab, values = [] } of answer?.appends ?? []) if (tab === 'Applications') log.retries.push({ applicationId: values[header.indexOf('applicationId')], of: parsed.applicationId });
     }
-    log.scripts.push({ turn, call: log.calls.length, name, step, runId: parsed?.runId ?? answer?.runId, ...(parsed?.continues ? { continues: parsed.continues } : {}), ...(answer?.done === true ? { done: true } : {}), ...(passes ? { passes } : {}), refused, reason: refused ? answer?.reason ?? answer?.reasons?.join(' ') ?? errors.slice(0, 300) : '', ...(refused && answer?.missing?.length ? { missing: answer.missing } : {}), size: given.length });
+    log.scripts.push({ turn, call: log.calls.length, name, step, runId: parsed?.runId ?? answer?.runId, ...(parsed?.continues ? { continues: parsed.continues } : {}), ...(answer?.done === true ? { done: true } : {}), ...(passes ? { passes } : {}), refused, reason: refused ? answer?.reason ?? answer?.reasons?.join(' ') ?? errors.slice(0, 300) : '', ...(refused && answer?.missing?.length ? { missing: answer.missing } : {}), ...(refused && changedRead(answer ? answer.reason ?? answer.reasons?.join(' ') : out) ? { changed: true } : {}), size: given.length });
     return { exitCode, output: answer ?? out, ...(errors ? { errors: errors.slice(0, 2000) } : {}) };
   }
 

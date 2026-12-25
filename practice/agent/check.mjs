@@ -41,8 +41,9 @@ const SHOWN = {
 
 // The screens a turn had to show: the last of each kind, and every refusal, also
 // when the step was run again and then worked. Only a refusal that names what is
-// `missing` may be put right in silence, by the same step accepted later in that
-// turn. The report that closes an apply run has its own rule below.
+// `missing`, or says that a tab changed during the read, may be put right in
+// silence, by the same step accepted later in that turn. The report that closes an
+// apply run has its own rule below.
 function due({ screens, scripts }) {
   const kinds = new Map();
   const refusals = [];
@@ -52,7 +53,7 @@ function due({ screens, scripts }) {
     const script = scripts[entry.after];
     if (script?.refused) {
       const again = scripts.slice(entry.after + 1).some((s) => s.turn === script.turn && s.name === script.name && s.step === script.step && !s.refused);
-      if (!script.missing?.length || !again) refusals.push(entry);
+      if (!(script.missing?.length || script.changed) || !again) refusals.push(entry);
     } else kinds.set(`${entry.turn} ${entry.name} ${entry.step}`, entry);
   }
   return [...refusals, ...kinds.values()];

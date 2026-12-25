@@ -31,7 +31,7 @@ async function withWorld(options, use) {
   mkdirSync(skill, { recursive: true });
   writeFileSync(join(skill, 'echo.mjs'), `
     let text = ''; process.stdin.on('data', (d) => { text += d; }).on('end', () => {
-      console.log(JSON.stringify({ ok: JSON.parse(text).step !== 'refuse', missing: JSON.parse(text).missing, args: process.argv.slice(2), given: JSON.parse(text), screen: 'a screen', search: 'one', queries: ['two'], history: ['three'], alerts: 'four',
+      console.log(JSON.stringify({ ok: JSON.parse(text).step !== 'refuse', missing: JSON.parse(text).missing, reason: JSON.parse(text).reason, args: process.argv.slice(2), given: JSON.parse(text), screen: 'a screen', search: 'one', queries: ['two'], history: ['three'], alerts: 'four',
         updates: [{ tab: 'Jobs', row: 2, column: 1, value: 'asked' }], appends: [{ tab: 'Jobs', values: ['a', 'b'] }] })); });`);
   const world = await createWorld({ project, home, env: practiceEnv(process.env, home), keys: ['plain', 'closed'], ...options });
   try {
@@ -85,6 +85,12 @@ test('the stub Sheet stores what it is given and notes what no script asked for'
     assert.equal('missing' in world.log.scripts.at(-1), false);
     await ok(world, 'run_script', { script: 'tapjob-echo/scripts/echo.mjs', input: { step: 'refuse', missing: ['file.searches'] } });
     assert.deepEqual(world.log.scripts.at(-1).missing, ['file.searches'], 'what a refusal says is missing is kept');
+    assert.equal('changed' in world.log.scripts.at(-1), false);
+    const reason = 'The Jobs tab changed during the read. Read all step inputs again, then retry.';
+    await ok(world, 'run_script', { script: 'tapjob-echo/scripts/echo.mjs', input: { step: 'refuse', reason } });
+    assert.equal(world.log.scripts.at(-1).changed, true, 'and so is a tab that changed');
+    await ok(world, 'run_script', { script: 'tapjob-echo/scripts/echo.mjs', input: { step: 'go', reason } });
+    assert.equal('changed' in world.log.scripts.at(-1), false, 'not for a step that was accepted');
     // Whom an agent says each field is about, once the script took the form.
     const prepare = join(project, '.agents', 'skills', 'tapjob-apply', 'prepare');
     mkdirSync(prepare, { recursive: true });
@@ -397,9 +403,14 @@ const repeated = (over, { shown = '', again = true } = {}) => (s) => {
   s.said[0].text += shown;
 };
 
-test('only a refusal that names what is missing may be put right in silence', () => {
+test('only a refusal for a missing input or a tab that changed may be put right in silence', () => {
   const screens = 'every screen was shown as printed';
   assert.deepEqual(failed(good(repeated({ missing: ['file.searches'] }))), []);
+  assert.deepEqual(failed(good(repeated({ changed: true }))), [], 'a tab that changed during the read');
+  assert.deepEqual(failed(good(repeated({ changed: true }, { again: false }))), [screens], 'a changed tab, never read again');
+  assert.deepEqual(failed(good((s) => { repeated({ changed: true })(s); s.log.scripts.at(-1).refused = true; })), [screens], 'a changed tab, refused again');
+  assert.deepEqual(failed(good((s) => { repeated({ changed: true })(s); s.log.scripts.at(-1).step = 'searches'; })), [screens], 'a changed tab, then another step');
+  assert.deepEqual(failed(good((s) => { repeated({ changed: true })(s); s.log.scripts.at(-1).turn = 2; })), [screens], 'a changed tab, accepted a turn later');
   assert.deepEqual(failed(good(repeated({}, { shown: '\n**Find cannot run**' }))), [], 'a real refusal that was shown');
   assert.deepEqual(failed(good(repeated({}))), [screens], 'a real refusal, repeated in silence');
   assert.deepEqual(failed(good(repeated({ missing: [] }))), [screens], 'one that names nothing');
