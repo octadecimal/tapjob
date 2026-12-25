@@ -113,8 +113,10 @@ place. If the folder has its own `.claude\skills`, the installer stops: move it 
 `skills\shared\keep-read.mjs` after each read of a Google Sheet. For the Sheet of this
 project it saves the answer in `.tapjob\reads\`, so the rows go straight to the Tapjob
 scripts and stay out of the conversation and its log. The script deletes that file
-when it takes it, and leftovers go with the next read. The hook opens no connection and leaves every
-other tool and Sheet alone. Where hooks are turned off, Tapjob stops and says so.
+when it takes it, and leftovers go with the next read. A short note of each read, without rows,
+stays there for a day. With several Tapjob skills in use the hook runs once for each and
+keeps the read once. The hook opens no connection and leaves every other tool and Sheet
+alone. Where hooks are turned off, Tapjob stops and says so.
 
 **Permissions.** Claude Code asks before it uses a tool. The person can allow the
 tools in [this list](../skills/shared/connected-tools-claude.md) and `node` for this
