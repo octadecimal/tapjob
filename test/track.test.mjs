@@ -1155,7 +1155,7 @@ test('in Claude Code a search that found nothing at all is no sign that no recei
   await inWorld({ steps }, async (world) => {
     await lostResponse(world);
     await laterRun(world, 49, 'd1111111-1111-4111-8111-111111111111');
-    const said = await check(world, { findings: [{ ...saysNotSent, mail: 'No, nothing came.' }] });
+    const said = await check(world, { findings: [{ ...saysNotSent, noMail: 'No, nothing came.' }] });
     assert.deepEqual(said.refused, []);
     const row = await world.row(app);
     assert.equal(row.state, 'failed');
