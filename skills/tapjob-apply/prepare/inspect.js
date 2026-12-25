@@ -678,6 +678,36 @@
     const names = [...values].filter(([, all]) => all.size > 1).map(([label]) => label);
     if (names.length) field.mixed = names;
   };
+  // Whether a hidden control only waits: 'row' for one in the pattern for a new row,
+  // beside its "Add" button or named as one, and 'answer' for one that follows a
+  // choice and appears with it. A part that is reached by going on is neither.
+  const PATTERN = /template|prototype|\bclone|__\w+__|\{\{|%index%|\$index/i;
+  const STEP = /(^|[^a-z])(step|page|tab|panel|wizard|slide|screen)/i;
+  const names = (one) => `${one.id} ${one.getAttribute('class') ?? ''} ${one.getAttribute('name') ?? ''}`;
+  const waits = (el, seen) => {
+    const area = areaOf(el);
+    const path = pathOf(el).filter((one) => area.contains(one) && one !== area);
+    const root = path.filter((one) => { const css = getComputedStyle(one); return css.display === 'none' || css.visibility === 'hidden'; }).at(-1);
+    if (!root || seen.buttons.some((b) => root.contains(b.el) && purpose(b.el).send)) return '';
+    if (path.some((one) => PATTERN.test(names(one)))) return 'row';
+    const shown = remember('shown', el.getRootNode(), () => [...seen.controls.filter(({ el: one }) => one.type !== 'hidden'), ...seen.buttons]
+      .filter(({ el: one, shown: open }) => open && visible(one)).sort((a, b) => a.at - b.at));
+    const follows = (one) => Boolean(root.compareDocumentPosition(one) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const next = shown.find((one) => follows(one.el))?.el;
+    const before = shown.filter((one) => !follows(one.el) && area.contains(one.el)).map((one) => one.el);
+    const button = (one) => one?.matches('button, input[type="button"], [role="button"]');
+    const adds = (one) => button(one) && /\b(add|another)\b/.test(plain(text(one) || one.value || given(one)));
+    if (adds(next) || adds(before.at(-1))) return 'row';
+    const said = /^if\b/.test(plain(labelOf(el)));
+    const goesOn = shown.some((one) => button(one.el) && area.contains(one.el) && /^(next|continue|save and continue|next step|proceed)\b/.test(plain(text(one.el) || one.el.value || given(one.el))));
+    if (root.matches('[role="tabpanel"]') || STEP.test(names(root)) || (goesOn && !said) || controlsIn(root).length > 6) return '';
+    const choice = (one) => one?.localName === 'select' || isTick(one);
+    return choice(before.filter((one) => !button(one)).at(-1)) || (said && before.some(choice)) ? 'answer' : '';
+  };
+  const untouched = (el) => (el.localName === 'select' ? [...el.options].every((o, i, all) => o.selected === (all.some((one) => one.defaultSelected) ? o.defaultSelected : i === 0))
+    : isTick(el) ? el.checked === el.defaultChecked : el.value === el.defaultValue);
+  // The pattern of a date that a text box shows inside.
+  const DATES = /\b(mm|dd|yyyy)[/.\- ]+(mm|dd|yyyy)\b/i;
   const submits = (el) => ['onchange', 'oninput', 'onblur'].some((name) => /submit/i.test(el.getAttribute(name) ?? '')
     || /submit/i.test(el.form?.getAttribute(name) ?? ''));
   const digest = async (file) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))]
@@ -727,6 +757,13 @@
           field.group = runs.indexOf(first);
         }
       }
+      if (!field.visible && !off && el.type !== 'file' && !(shown && visible(el))) {
+        field.waits = waits(el, seen);
+        if (!field.waits) delete field.waits;
+        // A follow-up keeps what stands in a list. Its other defaults may matter.
+        else if ((field.waits === 'row' || el.localName === 'select') && untouched(el)) field.untouched = true;
+      }
+      if (DATES.test(el.getAttribute('placeholder') ?? '')) field.format = el.getAttribute('placeholder');
       if (!beside && field.label === el.name) field.unlabelled = true;
       if (el.type === 'radio') {
         const name = el.name || field.key;

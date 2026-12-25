@@ -16,6 +16,11 @@ export const SENSITIVE = /pass(word|code|phrase)|verification (code|link|url)|on
 const NAMES_RESUME = /resume|curriculum|vitae|lebenslauf| cv/;
 const plain = (s) => ` ${String(s ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')}`;
 export const takesResume = (f) => f.meaning === 'resume' || (f.type === 'file' && NAMES_RESUME.test(plain(f.label) + plain(f.key)));
+// A hidden control that nobody has to look at: one that waits for an answer before
+// it appears, or a row that is only the pattern for a new one. inspect.js says so in
+// `waits`, and in `untouched` whether it holds just what the site put there.
+export const unusedHidden = (f) => f.visible === false && f.type !== 'file' && (f.waits === 'row' || f.waits === 'answer')
+  && (f.untouched === true || !(Boolean(f.value) || f.checked === true || f.hasValue === true));
 export const mayTakeResume = (f) => takesResume(f) || (f.type === 'file' && !f.meaning);
 // Whether a reading without such a control shows that the form takes no résumé:
 // the whole form was there and nothing on the page speaks of one.

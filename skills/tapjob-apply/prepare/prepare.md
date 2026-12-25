@@ -57,8 +57,8 @@ Work in one visible tab that you opened.
    Without an upload, an application goes out only when a complete form was read
    and neither the page nor the posting mentions a résumé or CV. Otherwise look
    for the upload, then ask the person, who can finish by hand.
-   Keep `question`, `group`, `section`, `pageTitle`, `before`, `mixed` and
-   `unlabelled` as read. `section` is every heading, group name and bold title the
+   Keep `question`, `group`, `section`, `pageTitle`, `before`, `mixed`, `format`,
+   `waits`, `untouched` and `unlabelled` as read. `section` is every heading, group name and bold title the
    field stands under, joined by ` · `, `pageTitle` the titles of the page and of
    its document, and `before` other text right before it. Fill them the same way
    for a field you add. A title that only looks like one, by size or color, is not
@@ -88,7 +88,9 @@ Work in one visible tab that you opened.
 
 | `meaning` | Field |
 | --- | --- |
-| `fullName`, `firstName`, `lastName`, `preferredName`, `email`, `phone`, `phoneCountry`, `startDate`, `willingToRelocate` | As named |
+| `fullName`, `firstName`, `lastName`, `preferredName`, `email`, `phone`, `willingToRelocate` | As named |
+| `country`, `phoneCountry`, `phoneType` | Country of residence, dialling code, and mobile, home or work. Pass the options as the form words them |
+| `startDate` | Also each part of a split date, with its own label, such as "Month" |
 | `location` | Also each address. A permanent or previous one is told by its label or heading and asked once |
 | `portfolioLink`, `linkedinLink`, `githubLink`, `referenceLink` | Links |
 | `workAuthorization`, `sponsorshipRequired`, `citizenship` | One topic each, never combined |
@@ -99,6 +101,20 @@ Work in one visible tab that you opened.
 | `standardConsent` | An ordinary certification or privacy consent for this application |
 | `retentionConsent` | Keeping details for later openings |
 | `terms`, `payment`, `newObligation`, `otherConsent` | Account terms, fees, legal commitments, marketing and the rest |
+
+A list or radio group that starts on an answer and has no blank is never left as
+the site set it: it gets the person's saved answer, or they are asked. The country
+and code come from the saved ones, or else from the address and number, when these
+allow only one. The type of phone is only what the person said.
+
+A saved date is written the way the control takes it. One without its year, or one
+that reads two ways, is asked and never completed. The same date in another
+notation is the form's own way to show it.
+
+`inspect.js` marks in `waits` a hidden control that nobody has to look at: `answer`
+for a follow-up that appears with an answer, `row` for the pattern of "Add
+another". It stops nothing while hidden. Read the form again after each round, and
+fill what appeared. Never add `waits` yourself.
 
 A box that mixes a standard consent with anything else is not standard. Set
 `byPerson: true` only on a box or field the person just completed themselves.

@@ -688,6 +688,13 @@ test('a form prepared without a résumé upload is sent only while it still has 
   });
 });
 
+test('a hidden control that only waits is let through, unless it holds something', async () => {
+  const hidden = (more) => shows({ ...page, fields: [...FORM, input('Which visa?', 'text', { visible: false, required: true, value: '', ...more })] });
+  for (const [more, ok] of [[{}, false], [{ waits: 'answer' }, true], [{ waits: 'row' }, true], [{ waits: 'row', value: 'x' }, false], [{ waits: 'row', value: 'x', untouched: true }, true], [{ waits: 'maybe' }, false]]) {
+    assert.equal((await hidden(more)).ok, ok, JSON.stringify(more));
+  }
+});
+
 test('about whom each field is must be said again, as it was when it was prepared', async () => {
   const unsaid = await shows({ ...page, fields: [name, { ...link, about: undefined }, resume] });
   assert.deepEqual([unsaid.ok, unsaid.reason], [false, 'Say in `about` whom these fields are about: Portfolio link.']);

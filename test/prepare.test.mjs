@@ -1352,6 +1352,75 @@ test('an address the applicant had before is a question of its own, and an emplo
   assert.deepEqual(run([field('a', undefined, { label: 'State any prior experience' })]).saved.map((a) => a.scope.reuse), ['application']);
 });
 
+const listOf = (key, meaning, options, over = {}) => field(key, meaning, { type: 'select', options, canClear: false, required: false, value: options[0], ...over });
+
+test('a choice that starts on an answer and has no blank is the person’s, or it is asked', () => {
+  const COUNTRIES = ['United States', 'Canada', 'Germany'];
+  const country = (...rows) => run([listOf('c', 'country', COUNTRIES, { label: 'Country' })], { change: withAnswers(...rows) });
+  assert.deepEqual([country(saved(80, 'country', 'USA')).status, country(saved(80, 'country', 'USA')).trace], ['prepared', []], 'it is theirs');
+  assert.equal(value(country(saved(80, 'country', 'Canada')), 'c'), 'Canada');
+  const asked = country();
+  assert.deepEqual([asked.status, asked.trace, asked.changes.blockers], ['parked', [], ['question']], 'nothing is said that cannot be done');
+  const [question] = asked.saved;
+  assert.deepEqual([question.scope.field, question.scope.reuse, question.choices], ['country', 'reusable', COUNTRIES]);
+  // Answered once, it serves a form that words it in another way.
+  const reply = { ...question, value: 'United States', source: 'person', answeredAt: NOW };
+  const other = run([listOf('c', 'country', ['Afghanistan', 'United States of America'], { label: 'Country of residence' })], { change: withAnswers(reply) });
+  assert.deepEqual([other.status, value(other, 'c')], ['prepared', 'United States of America']);
+  const disagree = country(saved(80, 'country', 'Canada'), saved(81, 'country', 'Germany'));
+  assert.deepEqual([disagree.status, disagree.trace], ['parked', []]);
+  assert.match(disagree.reasons.join(), /say which is right/);
+  // The type of phone is never worked out.
+  const type = run([listOf('t', 'phoneType', ['Home', 'Mobile'], { label: 'Device type', required: true })], { change: withAnswers(saved(80, 'phone', '+1 217 555 0100')) });
+  assert.deepEqual([type.status, type.saved.map((a) => [a.scope.field, a.scope.reuse])], ['parked', [['phoneType', 'reusable']]]);
+  // An optional box for a code that nothing is known for stays empty.
+  assert.equal(run([field('p', 'phoneCountry', { label: 'Code', required: false })]).status, 'prepared');
+  assert.equal(value(run([field('p', 'phoneCountry', { label: 'Code' })], { change: withAnswers(saved(80, 'phone', '+49 30 0100100')) }), 'p'), '+49');
+});
+
+test('a date is given in the form’s own way, and one that is not whole is asked', () => {
+  const date = (over = {}) => field('d', 'startDate', { type: 'date', label: 'Start date', ...over });
+  const start = (said) => saved(80, 'startDate', said);
+  const whole = run([date()], { change: withAnswers(start('January 4, 2027')) });
+  assert.deepEqual([whole.status, value(whole, 'd')], ['prepared', '2027-01-04']);
+  assert.deepEqual(validates(whole), { ok: true, errors: [] });
+  const asked = run([date()], { change: withAnswers(start('January 4')) });
+  assert.deepEqual([asked.status, asked.trace, asked.saved.map((a) => [a.scope.field, a.scope.reuse])], ['parked', [], [['startDate/date', 'reusable']]]);
+  const told = (said) => ({ ...asked.saved[0], value: said, source: 'person', answeredAt: NOW });
+  const then = (said, field_ = date()) => run([field_], { change: withAnswers(start('January 4'), told(said)) });
+  assert.equal(value(then('2027-01-04'), 'd'), '2027-01-04');
+  assert.match(then('2027-02-04').reasons.join(), /say which is right/, 'another day than the one they gave');
+  // An answer that is no date is theirs to change, and is not asked again.
+  const bad = then('soon');
+  assert.deepEqual([bad.status, bad.saved, bad.changes.blockers], ['parked', [], ['question']]);
+  assert.match(bad.reasons.join(), /"soon" is not a full date, so change it/);
+  const standing = (said) => judge({ answers: [start('January 4'), told(said)], jobs: records().Jobs }, { ...rowH(records()), ...bad.changes, state: 'parked' });
+  assert.deepEqual([standing('soon').held.length, standing('soon').due, standing('2027-01-04').held.length, standing('2027-01-04').due], [1, false, 0, true]);
+  // One that has passed is asked for this job alone.
+  const past = run([date()], { change: withAnswers(start('January 4, 2020')) });
+  assert.deepEqual([past.status, past.trace, past.saved.map((a) => [a.scope.reuse, a.scope.applicationId])], ['parked', [], [['application', app]]]);
+  // Without an answer an optional one stays empty, and free text stays as it was said.
+  assert.equal(value(run([date({ required: false })]), 'd'), '');
+  assert.equal(value(run([field('d', 'startDate', { label: 'When can you start?' })], { change: withAnswers(start('Two weeks after an offer')) }), 'd'), 'Two weeks after an offer');
+  assert.match(run([listOf('m', 'startDate', ['March', 'April'], { label: 'Month', value: '', required: true }), listOf('y', 'startDate', ['2027', '2028'], { label: 'Year', value: '', required: true })], { change: withAnswers(start('2027-01-04')) }).reasons.join(), /does not offer your date: Month\. Choose it yourself/);
+});
+
+test('a hidden control that only waits stops nothing, and any other does', () => {
+  const mail = field('mail', 'email', { label: 'Email' });
+  const hidden = (over) => run([mail, field('h', undefined, { label: 'Which visa?', visible: false, ...over })]);
+  for (const waits of ['row', 'answer']) {
+    assert.equal(hidden({ waits }).status, 'prepared', waits);
+    assert.equal(hidden({ waits, value: 'x' }).status, 'parked', `${waits}, with something in it`);
+    assert.equal(hidden({ waits, value: 'x', untouched: true }).status, 'prepared', `${waits}, with what the site put there`);
+  }
+  for (const over of [{}, { waits: 'other' }, { waits: 'row', type: 'file', files: [] }]) {
+    const stopped = hidden(over);
+    assert.deepEqual([stopped.status, stopped.changes.blockers], ['parked', ['capability']], JSON.stringify(over));
+    assert.match(stopped.changes.nextAction, /Open that part of the form and fill it in yourself/);
+  }
+  assert.equal(run([mail, field('h', undefined, { visible: false, waits: 'row' })], { form: { allSectionsChecked: false } }).status, 'parked');
+});
+
 test('a permanent address is asked once and is never the current one', () => {
   const lives = (r) => r.Answers.push(answer(70, 'location', 'Springfield', { scope: { jurisdiction: 'any' } }));
   const form = [field('name', 'fullName'), field('now', 'location', { label: 'Current Address' }), field('home', 'location', { label: 'Permanent Address' }), field('city', undefined, { label: 'City', section: 'Permanent Address' }), field('town', undefined, { label: 'City', section: 'Current Address', required: false })];

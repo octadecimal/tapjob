@@ -15,6 +15,8 @@
 //                                      out where the Answers row has the same
 //   { answerId, still: 'unticked' }    the answer does not tick a required box
 //   { answerId, still: 'blank' }       the answer is to leave a required field blank
+//   { answerId, still: 'unfit', was }  the answer is nothing the field can take, with
+//                                      a digest of it. Any other is tried
 //   { answerIds, still: 'disagree' }   other answers that disagree
 //   { still: 'decide' }                something no answer settles
 // `say` is what the person must do about one with `still`, `of` a mark of what the
@@ -71,7 +73,8 @@ function stand(answers, row, employerKey, jurisdiction, ask) {
     if (found.status === 'ambiguous') return { is: 'anew', now: found.answers.map((a) => a.value) };
     if (found.status !== 'answered' && !usable(saved)) return { is: 'open', answer: found.answer ?? saved };
     const { value } = found.status === 'answered' ? found.answer : saved;
-    const held = (ask.still === 'unticked' && !ticks(value)) || (ask.still === 'blank' && [LEAVE_BLANK, DECLINE].includes(value));
+    const held = (ask.still === 'unticked' && !ticks(value)) || (ask.still === 'blank' && [LEAVE_BLANK, DECLINE].includes(value))
+      || (ask.still === 'unfit' && digestOf(normal(value)) === ask.was);
     return { is: held ? 'held' : 'over', now: value };
   }
   const need = {

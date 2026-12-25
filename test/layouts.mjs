@@ -184,3 +184,68 @@ export const OTHERS = {
   // The words of the question alone do not say what is asked.
   'one of the boxes, about something else': AWKWARD([/one of the boxes/], person, upload, `<p>Please check one of the boxes below:</p>${radios('xdisability', ['I have a disability', 'I do not have a disability'])}`),
 };
+
+// Forms that once left a job stuck. Each is filled, read again and so on until
+// nothing changes, with what is saved for the person besides the usual answers.
+//   holds   what the controls hold in the end
+//   asks    the questions, and `then` their answers, after which it is prepared
+//   says    what the person is told to do instead
+const COUNTRIES = ['United States', 'Canada', 'Germany'];
+const preset = (id, label, all, at = 0, more = '') => `<div class="field"><label for="${id}">${label}</label><select id="${id}" name="${id}" ${more}>${all.map((one, i) => `<option value="v${i}" ${i === at ? 'selected' : ''}>${one}</option>`).join('')}</select></div>`;
+const on = (id, run, event = 'change') => `<script>document.getElementById('${id}').addEventListener('${event}', (event) => { const el = event.target; ${run} });</script>`;
+const TYPES = ['Mobile', 'Home', 'Work'];
+const DATE = /^When can you start\? \(give the full date with the year, such as 2027-01-04\)$/;
+const hiddenRow = (more = '') => `<div class="row" style="display:none" ${more}>${text('xco2', 'Company', 'required aria-required="true"')}${preset('xkind2', 'Kind', ['Full time', 'Part time'])}<button type="button">Remove</button></div>`;
+export const STUCK = {
+  // 1. A choice that starts on a value.
+  'a preset country that is the person’s': { markup: form(person, upload, preset('country', 'Country', COUNTRIES)), saved: { country: 'United States' }, holds: { country: 'United States' } },
+  'a preset country of somebody else': { markup: form(person, upload, preset('country', 'Country', COUNTRIES)), saved: { country: 'Canada' }, holds: { country: 'Canada' } },
+  'a preset country in other words': { markup: form(person, upload, preset('country', 'Country', ['Afghanistan', 'USA', 'Canada'])), saved: { country: 'United States of America' }, holds: { country: 'USA' } },
+  'a preset country, and a location that names it': { markup: form(person, upload, preset('country', 'Country', COUNTRIES, 2, 'required')), saved: { location: 'Springfield, Illinois, United States' }, holds: { country: 'United States' } },
+  'a preset country, and a state beside a phone number of that country': { markup: form(person, upload, preset('country', 'Country', COUNTRIES, 2, 'required')), saved: { location: 'Springfield, IL', phone: '+1 555 010 0100' }, holds: { country: 'United States' } },
+  'a preset country and nothing saved': { markup: form(person, upload, preset('country', 'Country', COUNTRIES)), asks: [/^Country$/], then: ['Germany'], holds: { country: 'Germany' } },
+  'a location that may be in two countries': { markup: form(person, upload, preset('country', 'Country', COUNTRIES)), saved: { location: 'Berlin, DE' }, asks: [/^Country$/], then: ['Germany'], holds: { country: 'Germany' } },
+  'a preset question nobody answered': { markup: form(person, upload, preset('xhow', 'How did you hear about us?', ['LinkedIn', 'Friend'])), asks: [/^How did you hear/], then: ['Friend'], holds: { xhow: 'Friend' } },
+  'a preset that only says to choose': { markup: form(person, upload, preset('xhow', 'How did you hear about us?', ['Please select', 'LinkedIn', 'Friend'])), holds: { xhow: 'Please select' } },
+  'a preset answer in radio buttons': { markup: form(person, upload, '<fieldset><legend>Are you over 18?</legend><label><input type="radio" name="xadult" value="y" checked> Yes</label><label><input type="radio" name="xadult" value="n"> No</label></fieldset>'), asks: [/over 18/], then: ['Yes'], holds: { xadult: 'Yes' } },
+  'a preset gender': { markup: form(person, upload, preset('gender', 'Gender', GENDERS, 1)), holds: { gender: 'Male' } },
+  'the code of the phone number': { markup: form(person, upload, preset('phoneCode', 'Country phone code', ['Canada (+1)', 'Germany (+49)', 'United States (+1)'], 1, 'required')), saved: { phone: '+1 555 010 0100', location: 'Springfield, Illinois, USA' }, holds: { phoneCode: 'United States (+1)' } },
+  'the code of a number from abroad': { markup: form(person, upload, preset('phoneCode', 'Country phone code', ['United States', 'Germany', 'Austria'], 0, 'required')), saved: { phone: '+49 30 0100100', location: 'Springfield, Illinois, USA' }, holds: { phoneCode: 'Germany' } },
+  'a code that is not known': { markup: form(person, upload, preset('phoneCode', 'Country phone code', ['+1', '+49'], 1, 'required')), asks: [/^Country phone code$/], then: ['+1'], holds: { phoneCode: '+1' } },
+  'the type of phone nobody named': { markup: form(person, upload, preset('phoneType', 'Phone device type', TYPES, 1, 'required')), asks: [/^Phone device type$/], then: ['Mobile'], holds: { phoneType: 'Mobile' } },
+  'the type of phone in other words': { markup: form(person, upload, preset('phoneType', 'Phone device type', ['Landline', 'Cell phone'], 0, 'required')), saved: { phoneType: 'Mobile' }, holds: { phoneType: 'Cell phone' } },
+  // 2. Dates.
+  'a date control': { markup: form(person, upload, text('start', 'Start date', 'type="date" required')), saved: { startDate: 'January 4, 2027' }, holds: { start: '2027-01-04' } },
+  'a date without its year': { markup: form(person, upload, text('start', 'Start date', 'type="date" required')), saved: { startDate: 'January 4' }, asks: [DATE], then: ['2027-01-04'], holds: { start: '2027-01-04' } },
+  'a date nobody gave': { markup: form(person, upload, text('start', 'Start date', 'type="date" required')), asks: [DATE], then: ['4 January 2027'], holds: { start: '2027-01-04' } },
+  'a date that may be read in two ways': { markup: form(person, upload, text('start', 'Start date', 'type="date" required')), saved: { startDate: '01/04/2027' }, asks: [DATE], then: ['2027-01-04'], holds: { start: '2027-01-04' } },
+  'a month control': { markup: form(person, upload, text('start', 'Start date', 'type="month" required')), saved: { startDate: '2027-01-04' }, holds: { start: '2027-01' } },
+  'a date in three choices': { markup: form(person, upload, '<fieldset><legend>Start date</legend>', pick('startMonth', 'Month', ['January', 'February'], 'required'), pick('startDay', 'Day', ['3', '4'], 'required'), pick('startYear', 'Year', ['2026', '2027'], 'required'), '</fieldset>'), saved: { startDate: 'Jan 4, 2027' }, holds: { startMonth: 'January', startDay: '4', startYear: '2027' } },
+  'a date in three boxes, without its year': { markup: form(person, upload, '<fieldset><legend>Start date</legend>', text('startMonth', 'MM', 'required maxlength="2"'), text('startDay', 'DD', 'required maxlength="2"'), text('startYear', 'YYYY', 'required maxlength="4"'), '</fieldset>'), saved: { startDate: 'January 4' }, asks: [DATE], then: ['2027-01-04'], holds: { startMonth: '01', startDay: '04', startYear: '2027' } },
+  'a text box that shows its format': { markup: form(person, upload, text('start', 'Start date', 'placeholder="DD/MM/YYYY" required')), saved: { startDate: '2027-01-04' }, holds: { start: '04/01/2027' } },
+  'a form that writes the date in its own way': { markup: form(person, upload, text('start', 'Start date', 'required')) + on('start', "if (/January 4, 2027/.test(el.value)) el.value = '01/04/2027';"), saved: { startDate: 'January 4, 2027' }, holds: { start: '01/04/2027' } },
+  'a form that adds a year': { markup: form(person, upload, text('start', 'Start date', 'required')) + on('start', "if (el.value === 'January 4') el.value = '01/04/2001'; if (/2027/.test(el.value)) el.value = '01/04/2027';"), saved: { startDate: 'January 4' }, asks: [DATE], then: ['2027-01-04'], holds: { start: '01/04/2027' } },
+  'a date that is no date again': { markup: form(person, upload, text('start', 'Start date', 'type="date" required')), saved: { startDate: 'Two weeks after an offer', 'startDate/date': 'soon' }, says: /not a full date/ },
+  'a date that has passed': { markup: form(person, upload, text('start', 'Start date', 'type="date" required')), saved: { startDate: '2020-01-04' }, asks: [/^When can you start\? \(your saved date has passed/], then: ['2027-01-04'], holds: { start: '2027-01-04' } },
+  'a start date the site filled in': { markup: form(person, upload, text('start', 'Start date', 'required value="03/09/2026"')), saved: { startDate: 'January 4' }, holds: { start: 'January 4' } },
+  'a date for another question': { markup: form(person, upload, text('xdegree', 'Graduation date', 'type="date" required')), asks: [/^Graduation date \(give the full date/], then: ['June 1, 2020'], holds: { xdegree: '2020-06-01' } },
+  // 3. A field that appears with an answer.
+  'a follow-up that stays away': { markup: form(person, upload, pick('xkin', 'Do you have a visa?', YES_NO), `<div id="more" style="display:none">${text('xvisa', 'Which visa?', 'aria-required="true"')}</div>`), holds: { xkin: '' } },
+  'a follow-up of radio buttons': { markup: form(person, upload, `<p>Were you employed here before?</p>${radios('xbefore', YES_NO)}<div style="display:none">${text('xwhen', 'If yes, when?', 'aria-required="true"')}</div>`), holds: {} },
+  'a follow-up that appears': { markup: form(person, upload, pick('gender', 'Gender', GENDERS), `<div id="more" style="display:none">${text('xmore', 'Which team?', 'aria-required="true"')}</div>`) + on('gender', "document.getElementById('more').style.display = '';"), asks: [/^Which team\?$/], then: ['Support'], holds: { gender: 'Male', xmore: 'Support' } },
+  'a step that is hidden': { markup: form(person, upload, pick('xkin', 'Do you have a visa?', YES_NO), `<div class="step" style="display:none">${text('xvisa', 'Your city', 'required')}<button type="submit">Submit</button></div>`), says: /open that part/i },
+  'a hidden step beside a button to go on': { markup: `<form>${person}${upload}${pick('xkin', 'Do you have a visa?', YES_NO)}<div style="display:none">${text('xvisa', 'Your city', 'required')}</div><button type="button">Next</button></form>`, says: /open that part/i },
+  // 4. A row that is only a pattern for new ones.
+  'a hidden row to add another': { markup: form(person, upload, '<h3>Work experience</h3>', hiddenRow(), '<button type="button">Add another</button>'), holds: {} },
+  'a hidden row after its button': { markup: form(person, upload, '<h3>Work experience</h3>', '<button type="button">+ Add job</button>', hiddenRow()), holds: {} },
+  'a hidden row named as a pattern': { markup: form(person, upload, '<h3>Work experience</h3>', hiddenRow('id="job-__index__"')), holds: {} },
+  'a visible row beside it': { markup: form(person, upload, '<h3>Work experience</h3>', text('xco', 'Company', 'required'), hiddenRow(), '<button type="button">Add another</button>'), asks: [/^Company$/], then: ['Example Co'], holds: { xco: 'Example Co' } },
+  // The same about somebody else, or an employer.
+  'a preset country of a spouse': { markup: form(person, upload, '<h2>Spouse</h2>', preset('ocountry', 'Country', COUNTRIES)), saved: { country: 'Canada' }, asks: [/^Spouse: Country$/], then: ['Germany'], holds: { ocountry: 'Germany' } },
+  'a date about a spouse': { markup: form(person, upload, '<h2>Spouse</h2>', text('ostart', 'Start date', 'type="date" required')), saved: { startDate: 'January 4, 2027' }, asks: [/^Spouse: Start date \(give the full date/], then: ['March 2, 2027'], holds: { ostart: '2027-03-02' } },
+  'an optional date about a spouse': { markup: form(person, upload, '<h2>Spouse</h2>', text('ostart', 'Start date', 'type="date"')), saved: { startDate: 'January 4, 2027' }, holds: { ostart: '' } },
+  'the phone and country of an employer': { markup: form('<h2>Personal information</h2>', person, upload, '<h2>Employment</h2>', text('xco', 'Employer'), text('ophone', 'Phone'), preset('ocode', 'Country phone code', ['+1', '+49'], 1), preset('ocountry', 'Country', COUNTRIES, 1)), saved: { country: 'United States', phone: '+1 555 010 0100' }, asks: [/Country phone code$/, /Country$/], then: ['+49', 'Canada'], holds: { ophone: '', ocode: '+49', ocountry: 'Canada' } },
+  // 5. What only the person can do.
+  'a required upload of something else': { markup: form(person, upload, '<label for="xid">Transcript</label><input type="file" id="xid" required>'), says: /yourself|by hand/ },
+  'a choice that sends the form': { markup: form(person, upload, `<label for="gender">Gender</label><select id="gender" onchange="this.form.submit()">${options(GENDERS)}</select>`), says: /yourself|by hand/ },
+};
