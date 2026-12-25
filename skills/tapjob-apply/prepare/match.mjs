@@ -8,60 +8,102 @@ import { countriesIn, countryOf, regionOf, townIn } from './places.mjs';
 const same = (one, other) => plain(one) === plain(other);
 const plain = (said) => String(said ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
 
-const YES_NO = /^(yes|no)(?=$|\W)(?! (answer|response|selection)\b)/;
-const polar = (said) => YES_NO.exec(plain(said))?.[1] ?? '';
-// A question or an option that is turned round, so that yes and no change places.
-const TURNED = /\b(no|not|never|cannot|without|except|unless|neither|none|other than|lack\w*|prohibit\w*|prevent\w*|restrict\w*|unable|ineligible|fail\w*|refuse\w*|decline\w*|free (of|from)|outside)\b|n['\u2019]t\b/;
-// What a text asks, without the sentences around it.
-const asksIn = (said) => (plain(said).match(/[^.?!]*\?/g) ?? [plain(said)]).join(' ');
-const turned = (said) => TURNED.test(asksIn(said).replace(/\bwith (or|and) without\b|\b(whether )?or not\b/g, ' '));
+// Only yes or no alone says it. "Yes, with a visa" says more, and nobody here can tell what.
+const bare = (said) => /^\W*(yes|no)\W*$/.exec(plain(said))?.[1] ?? '';
+const begins = (said) => /^\W*(yes|no)(?=$|\W)(?! (answer|response|selection)\b)/.exec(plain(said))?.[1] ?? '';
+// Whether several options begin with the same one as this.
+export const crowded = (option, choices) => begins(option) !== '' && choices.filter((one) => begins(one) === begins(option)).length > 1;
+// A word that turns a text round, so that yes and no change places. Where it stands, and
+// whether another one turns it back, is never worked out.
+const TURNED = /\b(no|not|nor|never|none|nothing|nobody|cannot|without|except\w*|unless|neither|exempt\w*|other than|rather than|instead|lack\w*|prohibit\w*|prevent\w*|restrict\w*|un(able|authori[sz]ed|willing|available|fit|likely|eligible|lawful\w*)|in(eligible|capable|valid)|fail\w*|refus\w*|declin\w*|object\w*|oppos\w*|deni\w*|deny|bar(red|s)?|free (of|from)|outside|false|untrue|incorrect)\b|n['\u2019]?t\b(?<=\b(do|does|did|is|are|was|were|has|have|had|ca|wo|would|could|should|must|need|ai)n['\u2019]?t)/;
+const turned = (said) => TURNED.test(plain(said));
 // "Answer no if you need it."
 const TELLS_HOW = /\b(answer|select|choose|say|mark|tick|check)\W+(yes|no)\W+(if|when|only|unless)\b/;
+const sameWords = (one, other) => { const [a, b] = [one, other].map((said) => plain(said).replace(/[^\p{L}\p{N}]+/gu, ' ').trim().slice(0, 280)); return a === b; };
+// Whether one of two questions may be the other turned round: any such word in either is
+// enough, unless they are the same text.
+const reversed = (one, other) => !sameWords(one, other) && [one, other].some((said) => turned(said) || TELLS_HOW.test(plain(said)));
 const NO_CHOICE = /^(no|not) (answer|answered|response|selection|selected)$/;
 
-// The numbers of a text, also "45k" and "45,000".
+// The numbers of a text, also "45k", "1M" and "45,000", or null when one is not understood.
 const NUMBER = /\d{1,3}(?:[.,\u00a0\u202f' ]\d{3})+(?!\d)|\d+(?:\.\d+)?/g;
+const TIMES = [[/^\s?(k|thousand)\b/i, 1000], [/^\s?(m|mm|mio|mil|millions?)\b/i, 1000000]];
+const BEHIND = /^(st|nd|rd|th|hrs?|yrs?|mos?|wks?)\b/i;
+const isCode = (said) => CURRENCIES.includes(said.toUpperCase());
 function numbersIn(said) {
-  const all = [...String(said ?? '').matchAll(NUMBER)].map(({ 0: text, index }) => ({
-    n: Number(/^\d{1,3}([.,\u00a0\u202f' ]\d{3})+$/.test(text) ? text.replace(/\D/g, '') : text), k: /^\s?k\b/i.test(said.slice(index + text.length)),
-  }));
+  // "2) $40k" is the second option.
+  const text = String(said ?? '').replace(/^\s*\(?\d{1,2}[).:]\s+(?=.*\d)/, '');
+  if (/\d,\d{1,2}(?!\d)/.test(text)) return null;
+  const all = [...text.matchAll(NUMBER)].map(({ 0: one, index }) => {
+    const rest = text.slice(index + one.length);
+    const times = TIMES.find(([words]) => words.test(rest))?.[1];
+    return { n: Number(/^\d{1,3}([.,\u00a0\u202f' ]\d{3})+$/.test(one) ? one.replace(/\D/g, '') : one), times, odd: !times && /^[a-z]/i.test(rest) && !BEHIND.test(rest) && !isCode(/^[a-z]+/i.exec(rest)[0]), from: index, to: index + one.length };
+  });
+  if (all.some(({ odd }) => odd)) return null;
   // "40-50k" means both.
-  return all.map(({ n, k }) => (k || (all.at(-1).k && n < all.at(-1).n) ? n * 1000 : n));
+  const last = all.at(-1);
+  const values = all.map(({ n, times }) => n * (times ?? (last.times && n < last.n ? last.times : 1)));
+  values.between = all.length === 2 ? text.slice(all[0].to, all[1].from) : '';
+  return values;
 }
+const RANGE = /^\s?(k|m|mm|thousand|millions?)?[^\p{L}\p{N}<>]*(-|\u2013|\u2014|\bto\b|\band\b|\bthrough\b)[^\p{L}\p{N}<>]*$/iu;
 // Whether an option such as "$40,000 - $50,000", "5+" or "Under 2" holds a number: null when
-// it names none.
+// it names none, and false also when it is not understood.
 function holds(option, n) {
   const all = numbersIn(option);
-  if (!all.length) return null;
-  if (all.length > 2) return false;
-  if (all.length === 2) return all[0] <= n && n <= all[1];
-  if (/\b(or|and) (more|above|over|greater|up|older)\b|\bat least\b|\bminimum\b|\d\s?k?\s?\+/i.test(option)) return n >= all[0];
-  if (/\b(or|and) (less|below|under|fewer|younger)\b|\bup to\b|\bat most\b|\bmaximum\b/i.test(option)) return n <= all[0];
-  if (/\b(more|greater|higher|older|over|above)\b/i.test(option)) return n > all[0];
-  if (/\b(less|fewer|lower|younger|under|below)\b/i.test(option)) return n < all[0];
-  return n === all[0];
+  if (all && !all.length) return null;
+  if (!all || turned(option) || all.length > 2) return false;
+  if (all.length === 2) return RANGE.test(all.between.replace(/\b[A-Z]{3}\b/g, ' ')) && all[0] <= n && n <= all[1];
+  const ways = [
+    [/\b(or|and) (more|above|over|greater|up|older)\b|\bat least\b|\bminimum\b|\d\s?(k|m)?\s?\+|>\s?=|\u2265/i, n >= all[0]], [/\b(or|and) (less|below|under|fewer|younger)\b|\bup to\b|\bat most\b|\bmaximum\b|<\s?=|\u2264/i, n <= all[0]],
+    [/\b(more|greater|higher|older|over|above)\b|>/i, n > all[0]], [/\b(less|fewer|lower|younger|under|below)\b|</i, n < all[0]],
+  ];
+  const way = ways.find(([words]) => words.test(option));
+  return way ? way[1] : n === all[0];
 }
-// A saved answer that is one number, with a word or two behind it at most.
-const numeric = (said) => (/^\W*\d[\d.,'\s]*k?\+?(\s*[a-z/]+){0,3}\W*$/i.test(said) && numbersIn(said).length === 1 ? numbersIn(said)[0] : null);
-
-const PERIODS = { hour: /\b(hour(s|ly)?|hr)\b/, day: /\b(day|days|daily)\b/, week: /\bweek(s|ly)?\b/, month: /\bmonth(s|ly)?\b/, year: /\b(years?|yearly|annual(ly)?|annum)\b/ };
+// "other" is one that is none of these, such as "bi-weekly".
+const PERIODS = { hour: /\b(hour(s|ly)?|hrs?)\b|\/ ?h\b/, day: /\b(days?|daily)\b/, week: /\b(week(s|ly)?|wks?)\b/, month: /\b(month(s|ly)?|mos?|mths?)\b/, year: /\b(years?|yearly|annual(ly)?|annum|yrs?)\b|\bp\.a\b/, other: /\b(bi|semi|twice)[- ]?(week|month|annual|year)|\bfortnight|\bquarter|\bper (shift|project|contract|visit|call|sale)\b/ };
 // "Salary (or hourly rate)" names the year too.
 const OR_SALARY = /(?<!(hourly|daily|weekly|monthly) )\bsalary\W+or\b|\bor\W+salary\b/;
 const periodsIn = (said) => { const text = plain(said); return Object.keys(PERIODS).filter((one) => PERIODS[one].test(text) || (one === 'year' && OR_SALARY.test(text))); };
+const otherPeriod = (periods, period) => periods.length > 0 && (periods.includes('other') || !periods.includes(period));
+
+// A saved answer that is one number, with what it counts behind it at most.
+function numeric(said) {
+  const all = numbersIn(said);
+  const rest = plain(said).replace(NUMBER, ' ').replace(/(?<=\s|^)(k|m)\b/g, ' ').split(/[^a-z+<>]+/).filter(Boolean);
+  return all?.length === 1 && rest.every((one) => /^(per|an?|of|experience|old)$/.test(one) || isCode(one) || periodsIn(one).length) ? all[0] : null;
+}
 
 const PAY = /\b(salar\w+|pay|paid|compensat\w+|wages?|rates?|earn\w*|income|remunerat\w+|currency)\b/i;
 const CURRENCIES = Intl.supportedValuesOf('currency');
-const currencyName = new Intl.DisplayNames(['en'], { type: 'currency', fallback: 'none' });
-const symbolOf = (code) => new Intl.NumberFormat('en', { style: 'currency', currency: code, currencyDisplay: 'narrowSymbol' }).formatToParts(1).find(({ type }) => type === 'currency').value;
-const SIGNS = /[$\u00a3\u00a5\u20a0-\u20cf]/g;
-// The currencies a text can mean, or null when it names none.
-function currenciesIn(said) {
-  const text = String(said ?? '');
-  const named = CURRENCIES.filter((code) => new RegExp(`\\b${code}\\b`).test(text) || plain(text).startsWith(plain(currencyName.of(code) ?? '\n')));
-  if (named.length) return named;
-  const signs = text.match(SIGNS);
-  return signs && CURRENCIES.filter((code) => signs.includes(symbolOf(code)));
+const partOf = (currency, currencyDisplay, n = 1) => new Intl.NumberFormat('en', { style: 'currency', currency, currencyDisplay, maximumFractionDigits: 0 }).formatToParts(n).find(({ type }) => type === 'currency').value;
+const spaced = (said) => ` ${plain(said).replace(/\bu\.s\./g, 'us').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+// "Canadian dollars", and "dollars" for all that are called so.
+const [CALLED, SHORT] = [new Map(), new Map()];
+for (const code of CURRENCIES) {
+  for (const name of new Set([1, 2].map((n) => spaced(partOf(code, 'name', n))))) {
+    CALLED.set(name, code);
+    const short = ` ${name.trim().split(' ').at(-1)} `;
+    SHORT.set(short, new Set([...SHORT.get(short) ?? [], code]));
+  }
 }
+const SIGNS = /(?<![A-Za-z])([A-Z]{0,3})([$\u00a3\u00a5\u20a0-\u20cf])/g;
+// The currencies a text can mean, or null when it names none. `said` is true when it names
+// them itself, and not by a sign or a word that several have.
+function currenciesIn(said) {
+  const [text, words] = [String(said ?? ''), spaced(said)];
+  const named = new Set([...CURRENCIES.filter((code) => new RegExp(`(?<![A-Z])${code}(?![A-Z])`).test(text)), ...[...CALLED].filter(([name]) => words.includes(name)).map(([, code]) => code)]);
+  if (named.size) return { codes: [...named], said: true };
+  const signs = [...text.matchAll(SIGNS)].map(([, before, sign]) => CURRENCIES.filter((code) => partOf(code, 'narrowSymbol') === sign && (!before || code.startsWith(before) || partOf(code, 'symbol') === before + sign)));
+  const all = [...signs, ...[...SHORT].filter(([name]) => name.trim().length > 3 && words.includes(name)).map(([, codes]) => [...codes])];
+  return all.length ? { codes: all.reduce((one, other) => one.filter((code) => other.includes(code))), said: false } : null;
+}
+// Whether the words of a form speak against pay in this currency and for this period.
+export const payFits = (question, currency, period) => {
+  const named = currenciesIn(question);
+  return !(named && (!named.codes.includes(currency) || (named.said && named.codes.length > 1))) && !otherPeriod(periodsIn(question), period);
+};
 const EURO = 'AT BE HR CY EE FI FR DE GR IE IT LV LT LU MT NL PT SK SI ES'.split(' ');
 const spentIn = (code, country) => (code === 'EUR' ? EURO.includes(country) : code.slice(0, 2) === country);
 
@@ -77,17 +119,24 @@ const LEGAL = /\b(authori[sz]\w*|(eligible|right|able|permitted|allowed|legally)
 const ELIGIBLE = /^(workAuthorization|sponsorshipRequired|citizenship)$/;
 export const isLegal = (meaning, ...said) => ELIGIBLE.test(meaning ?? '') || said.some((one) => LEGAL.test(one ?? ''));
 
-// What depends on who asks, or on another question of the form.
-const FOR_THEM = /\b(us|we|our|ours|here)\b|\b(this|the|your) (new |current )?(company|employer|organi[sz]ation|firm|business|team|role|position|job|opportunity|opening|vacancy|posting|industry)\b/;
-const FOR_FORM = /\b(above|below|previous|preceding|following|earlier|last) (question|answer|statement|response)s?\b|\b(question|answer|statement)s? (above|below)\b/;
+// What depends on who asks, on the job or on the office, and what follows on another
+// question of the form. An answer serves other employers only when the question has one
+// of the general meanings, or whoever read it says that it stands alone. These never do.
+const FOR_THEM = /\b(us|we|our|ours|here)\b|\b(this|the) (new |current )?(company|employer|organi[sz]ation|firm|business|team|role|position|job|opportunity|opening|vacancy|posting|industry|office|site|location)\b|\byour (company|organi[sz]ation|firm|business|team|office)\b/;
+const NEVER_GENERAL = /\bconflicts?\b.*\binterests?\b|\bappl(y|ied|ying|ications?)\b|\brefer(red|ral|rals|s)?\b|\bcommut\w*|\bon-?site\b|\bhybrid\b|\brelatives?\b|\bemployees?\b/;
+export const neverGeneral = (question) => NEVER_GENERAL.test(plain(question));
+const FOLLOWS = /^\W*(if|when|since when)\b|\bif (yes|no|so|not|other|applicable)\b|\b(above|below)\b|\b(previous|preceding|following|earlier|last) (question|answer|statement|response)s?\b/;
 export const dependsOn = (question, employer) => {
   // "US" is no "us".
   const text = plain(String(question ?? '').replace(/\b(US|U\.S\.)(?=\W|$)/g, ' '));
-  return FOR_FORM.test(text) ? 'form' : FOR_THEM.test(text) || (employer && text.includes(plain(employer))) ? 'employer' : '';
+  // "Please explain." alone says nothing.
+  if (FOLLOWS.test(text) || text.split(/[^\p{L}\p{N}]+/u).filter(Boolean).length < 4) return 'form';
+  return FOR_THEM.test(text) || NEVER_GENERAL.test(text) || (employer && text.includes(plain(employer))) ? 'employer' : '';
 };
 
-// Whether yes and no trade places between a question that was answered and this one.
-export const opposed = (saved, question, choices) => Boolean(polar(saved.value)) && choices.some(polar) && (turned(saved.question) !== turned(question) || (TELLS_HOW.test(plain(question)) && !same(saved.question, question)));
+// Whether a saved answer may say the opposite of what this question, with other words and
+// the same meaning, would get.
+export const opposed = (saved, question) => (begins(saved.value) !== '' || /^(question\.|willingToRelocate|workAuthorization|sponsorshipRequired|citizenship)/.test(saved.scope.field)) && reversed(saved.question, question);
 
 // Answers that may serve a question in other words, and what each of them is about. A
 // name, a phone number or a street is nobody's answer to anything else.
@@ -111,6 +160,7 @@ export function compare(saved, option, asked) {
   }
   const named = asked.employers.find((one) => plain(one).length > 2 && ` ${plain(question)} `.replace(/[^\p{L}\p{N}]+/gu, ' ').includes(` ${plain(one).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `));
   if (named) return other('it was asked about another employer');
+  if (reversed(question, asked.question)) return other('one of the two questions may be the other way round');
   let sure = option !== undefined && same(option, value);
 
   const topic = same(question, asked.question) || field === asked.meaning;
@@ -118,15 +168,19 @@ export function compare(saved, option, asked) {
   if (pay === 'salaryExpectation') {
     if (!currency || !period || pay === currency || currency === 'unknown') return other('its currency or period is not known');
     if (asked.meaning !== 'salaryExpectation' && !PAY.test(all)) return other('it is about pay');
-    const given = asked.currency ? [asked.currency] : currenciesIn(option) ?? currenciesIn(asked.question) ?? currenciesIn(asked.choices.join(' '));
-    if (given && !given.includes(currency)) return other('that is another currency');
-    const exact = given?.length === 1;
+    // Wherever a currency is named, it must be this one.
+    const here = currenciesIn(option);
+    const named = [asked.currency && { codes: [asked.currency] }, here, currenciesIn(asked.question)].filter(Boolean);
+    const given = named.length ? named : [currenciesIn(asked.choices.join(' '))].filter(Boolean);
+    if (given.some(({ codes }) => !codes.includes(currency))) return other('that is another currency');
+    const exact = given.some(({ codes }) => codes.length === 1);
+    if (!exact && given.some(({ said }) => said)) return other('the form names several currencies');
     if (!exact && !spentIn(currency, asked.jurisdiction)) return other('the form does not say its currency, and the job is in another country');
     const within = periodsIn(option);
     const periods = within.length ? within : asked.period ? [asked.period] : periodsIn(asked.question);
-    if (periods.length && !periods.includes(period)) return other('that is for another period');
+    if (otherPeriod(periods, period) || (!within.length && otherPeriod(periodsIn(asked.question), period))) return other('that is for another period');
     if ((asked.basis && basis && asked.basis !== basis) || (basis === 'base' && /\b(total|overall) (comp\w*|pay|cash|rewards?|package)\b|\bOTE\b|\bon[- ]target\b/i.test(asked.question))) return other('that is not the same part of the pay');
-    if (option !== undefined && !numbersIn(option).length) sure = (exact && currenciesIn(option) !== null) || within.length === 1;
+    if (option !== undefined && numbersIn(option)?.length === 0) sure = (exact && here !== null) || within.length === 1;
     else sure = exact && periods.length === 1 && option !== undefined;
   }
 
@@ -161,23 +215,23 @@ export function compare(saved, option, asked) {
         sure = true;
       }
     }
-    if (n === null && !sure && pay !== 'salaryExpectation' && numbersIn(option).length) return other('the numbers cannot be compared');
-  } else if (polar(value) && OPEN.test(asksIn(asked.question).trim())) return other('the question asks for more than yes or no');
+    if (n === null && !sure && pay !== 'salaryExpectation' && numbersIn(option)?.length !== 0) return other('the numbers cannot be compared');
+  } else if (begins(value) && [plain(asked.question), ...plain(asked.question).split(/[.?!:] /)].some((one) => OPEN.test(one))) return other('the question asks for more than yes or no');
 
-  const [was, now] = [polar(value), option === undefined ? '' : polar(option)];
-  if (was || now) {
-    if (turned(question) !== turned(asked.question)) return other('the question is the other way round');
-    if (TELLS_HOW.test(plain(asked.question))) return other('the form says how to answer');
-    if (was && now && was !== now) return other('that is the opposite');
-    if (now === 'no' && !was && !turned(value)) return other('the saved answer says that there is one');
+  // Yes and no, where they stand alone.
+  const [was, now] = [bare(value), option === undefined ? '' : bare(option)];
+  if (begins(value) || begins(option)) {
+    if (begins(value) && begins(option) && begins(value) !== begins(option)) return other('that is the opposite');
+    if (begins(option) === 'no' && !begins(value) && !turned(value)) return other('the saved answer says that there is one');
     // "I do not" beside a saved yes, and "I do" beside a saved no.
-    if (was && option !== undefined && !now && turned(option) !== (was === 'no') && !/^(n\/?a|not applicable)$/.test(plain(option))) return other('that option may say the opposite');
+    if (begins(value) && option !== undefined && !begins(option) && turned(option) !== (begins(value) === 'no') && !/^(n\/?a|not applicable)$/.test(plain(option))) return other('that option may say the opposite');
     const numbers = numbersIn(`${question} ${value}`);
-    if (numbersIn(asked.question).some((one) => !numbers.includes(one))) return other('the question names another number');
-    sure = Boolean(was && now) && topic;
+    const theirs = numbersIn(asked.question);
+    if (!numbers || !theirs || theirs.some((one) => !numbers.includes(one))) return other('the question names another number');
+    sure = Boolean(was && now) && topic && !crowded(option, asked.choices);
   }
   const places = countriesIn(`${question} ${value}`);
-  if (countriesIn(asked.question).some((one) => !places.includes(one)) && (was || now)) return other('the question names another country');
+  if (countriesIn(asked.question).some((one) => !places.includes(one)) && (begins(value) || begins(option))) return other('the question names another country');
   if (isLegal(asked.meaning, asked.question, question) || ELIGIBLE.test(field)) sure &&= topic;
   return { is: sure ? 'same' : 'unsure' };
 }

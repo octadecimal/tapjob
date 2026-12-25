@@ -14,6 +14,7 @@ const ABOUT_THEM = /^(email|fullName|firstName|lastName|preferredName|phone|phon
 // Fields whose own label may name another person: "Referee's email".
 const CONTACT = /^(email|fullName|firstName|lastName|preferredName|phone|phoneCountry|phoneType|country|location|street|city|state|postcode)$/;
 const NAME = /^(fullName|firstName|lastName)$/;
+const REACHES = /^(fullName|firstName|lastName|email|phone)$/;
 const own = (f) => !f.meaning || f.meaning.startsWith('question.');
 const RELATION = /^((what is|please state|state) )?((your|the|their|his|her) )?relation(ship)?( type)?$|\brelation(ship)? (to|with) (you|me|yourself|((the|this|your) )?(applicant|candidate|person|contact|referee|reference|him|her|them)|him|her|them)\b|\bhow (do|did|long have|have) (you|they) know(n)? (this|the|him|her|them|you|your|each)\b|\bhow (are|were) you (related|connected|acquainted)\b/;
 const relates = (said) => RELATION.test(said) || RELATION_ABROAD.test(said);
@@ -137,9 +138,11 @@ export function aboutOthers(fields, names) {
     if (applicants(place)) continue;
     const near = labels.filter(([, ...said]) => said.some(besideName)).map(([f]) => f);
     if (place.parts.some(asks)) mark(place.parts.filter((part) => !asks(part)), place.title);
-    // How to reach that person and who they are is theirs. Any other question beside it is
-    // the applicant's until it says something else.
-    else if (near.length) mark(place.parts, place.title, (f) => near.includes(f) || CONTACT.test(f.meaning ?? '') || DEMOGRAPHIC.test(f.meaning ?? ''));
+    // With a name or a number to reach that person, the whole part is about them, but for
+    // what says itself that it is the applicant's.
+    else if (labels.some(([, ...said]) => said.some(relates)) && (near.length || place.fields.some((f) => REACHES.test(f.meaning ?? '')))) {
+      mark(place.parts, place.title, (f) => counts(f) && (relates(words(f.label ?? '')) || relates(words(f.question ?? '')) || ![f.label, f.question].some((said) => OWN_FIELD.test(words(said ?? '')))));
+    }
     for (const [f, ...said] of labels) if (own(f) && !near.includes(f) && !others.has(f) && said.some(relates)) others.set(f, '');
   }
   // The label or question of a field may name another person by itself.

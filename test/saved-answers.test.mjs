@@ -34,7 +34,10 @@ function run(fields, { saved = [], letter = 'H', jurisdiction = 'US', job = {} }
     });
     answers.push(...result.save.answers);
     if (result.status !== 'fill') return { ...result, form, answers, store: store(), asked: answers.slice(saved.length), held: form.map((f) => f.value) };
-    for (const { op, key, value } of result.actions) if (['set', 'choose', 'clear'].includes(op)) form.find((f) => f.key === key).value = value ?? '';
+    for (const { op, key, value } of result.actions) {
+      if (['set', 'choose', 'clear'].includes(op)) Object.assign(form.find((f) => f.key === key), Array.isArray(value) ? { values: value, value: value.join(', ') } : { value: value ?? '' });
+      if (/check$/.test(op)) form.find((f) => f.key === key).checked = op === 'check';
+    }
   }
   throw new Error('did not settle');
 }
@@ -155,7 +158,7 @@ test('a legal question is settled by its own answer alone, or asked once and the
     assert.deepEqual(run(field({ ...visa, options: YES_NO }), { saved: then }).held, ['No'], 'and it answers no other question');
   }
   // One that nobody can check is asked once, whatever is said of it, and serves the next form.
-  const copy = { label: 'If so, can you share the non-compete agreement?', options: ['Yes', 'No', 'I am bound by none'], sameAs: as(509, 'I am bound by none', true) };
+  const copy = { label: 'Can you share your non-compete agreement?', general: true, options: ['Yes', 'No', 'I am bound by none'], sameAs: as(509, 'I am bound by none', true) };
   const first = run(field(copy), { saved: SAVED });
   assert.deepEqual([first.status, first.asked.length, first.asked[0]?.scope.reuse, first.asked[0]?.scope.recipient], ['parked', 1, 'reusable', 'any']);
   const then = [...SAVED, ...answered(first, 'I am bound by none')];
@@ -190,16 +193,21 @@ test('what is named wrongly is refused by name', () => {
 });
 
 test('one question of several forms is asked once, and each form gets its answer', () => {
-  const park = (letter, over) => { const { changes, asked } = run(field(over), { letter }); return { changes, asked, letter }; };
-  const shown = (over) => {
-    const all = ['F', 'H'].map((letter) => park(letter, over));
+  const park = (letter, over, job) => { const { changes, asked } = run(field(over), { letter, job }); return { changes, asked, letter }; };
+  const shown = (over, job) => {
+    const all = ['F', 'H'].map((letter) => park(letter, over, job));
     const base = records();
-    return groupQuestions({ answers: all.flatMap(({ asked }) => asked), jobs: base.Jobs, applications: all.map(({ changes, letter }) => ({ ...base.Applications.find((a) => a.applicationId === ids.app[letter]), ...changes })) });
+    for (const letter of ['F', 'H']) Object.assign(base.Jobs.find((j) => j.jobId === ids.job[letter]), job);
+    return groupQuestions({ answers: [...new Map(all.flatMap(({ asked }) => asked).map((a) => [a.answerId, a])).values()], jobs: base.Jobs, applications: all.map(({ changes, letter }) => ({ ...base.Applications.find((a) => a.applicationId === ids.app[letter]), ...changes })) });
   };
-  const [one, ...more] = shown({ label: 'Are you comfortable sitting for long?', options: YES_NO });
-  assert.deepEqual([more.length, one.answerIds.length, one.employers, one.jobIds.length], [0, 2, ['Employer F', 'Employer H'], 2]);
-  // What depends on the employer or the job is a question for each.
-  for (const label of ['Have you worked for us before?', 'Why this role?', 'Do you know anyone here?']) assert.deepEqual(shown({ label }).map((q) => q.answerIds), [undefined, undefined], label);
+  const [one, ...more] = shown({ label: 'Are you comfortable sitting for long?', options: YES_NO, general: true });
+  assert.deepEqual([more.length, one.employers, one.jobIds.length], [0, ['Employer F', 'Employer H'], 2]);
+  // Any other is a question for each employer, and what follows on another for each form.
+  for (const label of ['Are you comfortable sitting for long?', 'Have you worked for us before?', 'Why this role?', 'Do you know anyone here?', 'Do you have any conflicts of interest?', 'If yes, please explain.']) assert.deepEqual(shown({ label }).map((q) => q.answerIds), [undefined, undefined], label);
+  // Two jobs of one employer ask it once.
+  const [employerKey, employer] = ['employer-z', 'Employer Z'];
+  assert.deepEqual(shown({ label: 'Are you comfortable sitting for long?' }, { employerKey, employer }).map((q) => q.answerIds?.length), [2]);
+  assert.deepEqual(shown({ label: 'If yes, please explain.' }, { employerKey, employer }).map((q) => q.answerIds), [undefined, undefined]);
 });
 
 const LAST = 'If you answered "Yes" to having a relative currently employed at Example Co, please share who they are and what your relation to them is.';
@@ -257,14 +265,177 @@ test('a town is the one offered place that goes on after it, and anything else i
   const lives = [place(520, 'location', 'Springfield, Illinois')];
   const said = [place(521, 'city', 'Springfield, Illinois')];
   const apart = [place(521, 'city', 'Springfield'), place(522, 'state', 'IL')];
-  for (const saved of [lives, said, apart, [...lives, place(521, 'city', 'Springfield')], [place(520, 'location', 'Springfield, IL')]]) {
+  for (const saved of [lives, said, apart, [...lives, place(521, 'city', 'Springfield')], [place(520, 'location', 'Springfield, IL'), place(523, 'country', 'United States')]]) {
     const result = town([HERE], saved);
     assert.deepEqual([result.status, result.held, result.asked], ['prepared', [HERE], []], JSON.stringify(saved.map(({ value }) => value)));
     assert.deepEqual(town(['Springfield, Ohio, United States', HERE], saved).held, [HERE], 'by its state');
     // Once chosen it is right, also when the page no longer says what it offered.
     assert.deepEqual([town(undefined, saved, { value: HERE }).status, town(undefined, saved, { value: HERE }).actions], ['prepared', []]);
-    for (const offers of [[HERE, 'Springfield, Illinois, Canada'], ['Springfield, Ohio, United States'], ['Springfieldville, Illinois, United States', 'Shelbyville, Illinois, United States']]) assert.equal(town(offers, saved).status, 'parked', offers.join(' | '));
+    for (const offers of [[HERE, 'Springfield, IL, USA'], ['Springfield, Illinois, Canada'], ['Springfield, Ohio, United States'], ['Springfieldville, Illinois, United States', 'Shelbyville, Illinois, United States']]) assert.equal(town(offers, saved).status, 'parked', offers.join(' | '));
   }
   assert.equal(town(['Springfield, Ohio, United States', HERE], [place(521, 'city', 'Springfield')]).status, 'parked', 'the state is not known');
-  assert.deepEqual(town([HERE], [place(521, 'city', 'Springfield')]).held, [HERE]);
+  assert.equal(town([HERE], [place(521, 'city', 'Springfield')]).status, 'parked', 'also when only one is offered');
+});
+
+// The safe side, from a review: what cannot be checked is asked.
+const AUTH = row(530, 'workAuthorization', 'Are you authorized to work in the US?', 'Yes', { scope: { jurisdiction: 'US' } });
+const stays = (over, saved, more) => { const result = run(field(over), { saved, ...more }); return [result.status, result.held[0], result.asked.length]; };
+
+test('a question with any word that turns it is never answered by another one', () => {
+  const visa = (label, over) => ({ label, meaning: 'sponsorshipRequired', options: YES_NO, ...over });
+  const auth = (label, over) => ({ label, meaning: 'workAuthorization', options: YES_NO, ...over });
+  const without = row(531, 'workAuthorization', 'Are you authorized to work in the US without sponsorship?', 'Yes', { scope: { jurisdiction: 'US' } });
+  for (const [over, saved] of [
+    [visa('Are you authorized to work without sponsorship in the U.S.?'), SPONSOR], [visa('Can you work, e.g. in Ohio, without a sponsor?'), SPONSOR],
+    [auth('Are you not authorized to work in the U.S.?'), AUTH], [auth('Are you authorized to work? Do not say yes if you need a visa.'), AUTH],
+    [auth('Are you not authorized to work in the US?'), without], [auth('Are you unable to work without sponsorship?'), without], [auth('Are you authorized to work in the US?'), without],
+    [auth('Are you authorized to work with or without sponsorship?'), AUTH], [auth('Are you unauthorized to work in the US?'), AUTH],
+  ]) for (const more of [{}, { options: undefined }]) for (const value of ['Yes', 'No']) {
+    const f = { ...over, ...more };
+    assert.deepEqual(stays(f, [saved]), ['parked', '', 1], over.label);
+    assert.deepEqual(stays({ ...f, sameAs: as(Number(saved.answerId.slice(-3)), f.options && value, true) }, [saved]), ['parked', '', 1], `${over.label}, said to be the same`);
+  }
+  // In the same words it is its own answer.
+  assert.deepEqual(stays(auth(without.question), [without]), ['prepared', 'Yes', 0]);
+  // A box says it as much as a list.
+  const box = (label, saved, required) => { const result = run({ key: 'q', type: 'checkbox', about: 'applicant', label, meaning: saved.scope.field, required, visible: true, checked: false }, { saved: [saved] }); return [result.status, result.asked.length]; };
+  assert.deepEqual(box('I am authorized to work in the US', AUTH, true), ['prepared', 0]);
+  assert.deepEqual(box('I am not authorized to work in the US', AUTH, true), ['parked', 1]);
+  assert.deepEqual(box('I do not need sponsorship', { ...SPONSOR, value: 'Yes' }, true), ['parked', 1]);
+});
+
+test('only a bare yes or no says yes or no', () => {
+  const auth = (options, sameAs) => ({ label: 'Are you allowed to work in the US?', meaning: 'workAuthorization', options, ...(sameAs && { sameAs }) });
+  for (const options of [['Yes, with sponsorship', 'Yes, without sponsorship', 'No'], ['Yes, I am a US citizen', 'Yes, on a visa', 'No'], ['Yes', 'Yes, on a visa', 'No'], ['Yes, always', 'No']]) {
+    for (const only of [true, false]) for (const option of options) assert.deepEqual(stays(auth(options, as(530, option, only)), [AUTH]), ['parked', '', 1], option);
+    assert.deepEqual(stays(auth(options), [AUTH]), ['parked', '', 1], options.join());
+  }
+  assert.deepEqual(stays(auth(['Yes', 'No', 'Other'], as(530, 'Yes')), [AUTH]), ['prepared', 'Yes', 0]);
+});
+
+test('a question that names another country than the job is asked', () => {
+  for (const label of ['Are you authorized to work in Canada?', 'Can you work in the UAE?', 'Are you authorized to work in the US and Mexico?']) assert.deepEqual(stays({ label, meaning: 'workAuthorization', options: YES_NO }, [AUTH]), ['parked', '', 1], label);
+});
+
+test('every question that is asked is settled by its answer', () => {
+  const bound = as(509, 'I am bound by none', true);
+  const list = (options, over) => ({ options, ...over });
+  const forms = {
+    'a legal one that cannot be checked': [{ label: 'If so, can you share the non-compete agreement?', ...list(['Yes', 'No', 'I am bound by none']), sameAs: bound }, 'I am bound by none'],
+    'one turned round': [{ label: 'Are you authorized to work without sponsorship?', meaning: 'sponsorshipRequired', options: YES_NO }, 'Yes', { needs: true }],
+    'one marked general': [{ label: 'Are you comfortable sitting for long?', options: YES_NO, general: true }, 'Yes'],
+    'one of the employer': [{ label: 'Why this role?' }, 'I like it'], 'a follow-up': [{ label: 'If yes, please explain.' }, 'I did'],
+    'a follow-up said to be general': [{ label: 'If yes, please explain.', general: true }, 'I did'],
+    'a state': [{ label: 'State', meaning: 'state' }, 'Utah'], 'a state of a few': [{ label: 'State', meaning: 'state', options: ['Utah', 'Iowa', 'Other'] }, 'Other'],
+    'a source': [{ label: 'How did you hear about us?', meaning: 'heardAbout', options: ['Radio', 'Other'] }, 'Other'],
+    'pay': [{ label: 'Pay you want', meaning: 'salaryExpectation' }, '50000'], 'pay of a kind': [{ label: 'Pay you want', meaning: 'salaryExpectation', currency: 'EUR', period: 'month', basis: 'base' }, '5000'],
+    'pay in another currency than was said': [{ label: 'Yearly pay (CAD)', meaning: 'salaryExpectation', currency: 'USD', period: 'year', basis: 'base' }, '50000'],
+    'a start': [{ label: 'Start', meaning: 'startDate', type: 'date' }, '2099-06-01', { saved: [row(534, 'startDate', 'Start', 'June 1')] }], 'a first name': [{ label: 'First name', meaning: 'firstName' }, 'Sam'],
+    'a town of a list': [{ label: 'City', meaning: 'city', type: 'select', drawn: 'list', search: true, offers: ['Ames, Iowa, United States', 'Orem, Utah, United States'] }, 'Orem, Utah, United States'],
+    'moving': [{ label: 'Would you never move?', meaning: 'willingToRelocate', options: YES_NO }, 'No'],
+    'several': [{ label: 'Which tools?', options: ['Saw', 'Drill'], several: true, values: [] }, 'Saw'],
+    'gender': [{ label: 'Gender', meaning: 'demographics.gender', options: ['Male', 'Female'] }, 'Male'],
+    'somebody else': [{ label: 'Name', meaning: 'fullName', section: 'Emergency contact', about: 'other' }, 'Kim'],
+  };
+  const saved = [BOUND, SPONSOR, YEAR];
+  for (const [name, [over, value, how]] of Object.entries(forms)) for (const jurisdiction of ['US', '']) {
+    if (jurisdiction === '' && how?.needs) continue; // it asks for the country first
+    let all = [...saved, ...how?.saved ?? []];
+    // Some are asked for the plain fact first and then for this list.
+    for (let i = 0; i < 3; i += 1) {
+      const result = run(field(over), { saved: all, jurisdiction });
+      if (result.status === 'prepared') { all = null; break; }
+      assert.equal(result.asked.length, 1, `${name}, ${jurisdiction}: ${result.reasons}`);
+      const [asked] = result.asked;
+      assert.ok(asked.scope.jurisdiction, `${name} has a scope that matches`);
+      assert.ok(!all.some((one) => one.answerId === asked.answerId), `${name}, ${jurisdiction} is not asked again`);
+      const says = asked.choices.length && !asked.choices.includes(value) ? asked.choices[0] : value;
+      all = [...all, { ...asked, value: says, source: 'person', answeredAt: NOW }];
+    }
+    assert.equal(all, null, `${name}, ${jurisdiction} is settled`);
+  }
+});
+
+test('an offered place must agree with the state and the country, and doubt is asked', () => {
+  const place = (n, meaning, value) => row(n, meaning, meaning, value);
+  const town = (offers, city, over = {}, meaning = 'city') => run(field({ label: 'Location (City)', meaning, type: 'select', drawn: 'list', search: true, canClear: true, offers: [offers].flat() }), { saved: [place(521, meaning, city), ...(over.state ? [place(522, 'state', over.state)] : []), ...(over.country ? [place(523, 'country', over.country)] : [])] });
+  for (const meaning of ['city', 'location']) {
+    for (const [offer, city, over] of [
+      ['London, England, United Kingdom', 'London', { state: 'ON' }], ['Springfield, Queensland, Australia', 'Springfield', { state: 'IL' }], ['Springfield, Illinois, Canada', 'Springfield, Illinois, United States'],
+      ['Springfield, Illinois, Canada', 'Springfield, Illinois'], ['Berlin, DE', 'Berlin', { state: 'Delaware' }], ['Berlin, Germany', 'Berlin', { state: 'Delaware' }], ['Berlin, Delaware, United States', 'Berlin, DE'],
+      ['London, Ontario, Canada', 'London', { country: 'United Kingdom' }], ['London, Ontario, Canada', 'London', { country: 'Canada' }], ['Springfield, Illinois, United States', 'Springfield'], ['Springfield, Illinois, United States', 'Springfield', { country: 'United States' }],
+      ['Paris, Texas', 'Paris', { country: 'France' }], ['London, England, United Kingdom', 'London', { country: 'United Kingdom' }], ['Springfield', 'Springfield, Illinois'], ['Springfield, Sangamon, Illinois', 'Springfield', { state: 'Illinois' }],
+    ]) assert.deepEqual([town(offer, city, over, meaning).status, town(offer, city, over, meaning).held], ['parked', ['']], `${meaning}: ${city} ${JSON.stringify(over)} -> ${offer}`);
+    for (const [offer, city, over] of [
+      ['Springfield, Illinois, United States', 'Springfield', { state: 'IL' }], ['Springfield, IL, USA', 'Springfield, Illinois'], ['Dayton, OH', 'Dayton, Ohio'], ['Springfield, Illinois, United States', 'Springfield, IL', { country: 'United States' }],
+      ['London, England, United Kingdom', 'London, England', {}], ['Berlin, Germany', 'Berlin', { country: 'Germany' }], ['London, Ontario, Canada', 'London, Ontario'],
+    ]) assert.deepEqual(town(offer, city, over, meaning).held, [offer], `${meaning}: ${city} ${JSON.stringify(over)} -> ${offer}`);
+  }
+});
+
+test('a place chosen from what a list offered stays', () => {
+  const offers = ['Shelbyville, Illinois, United States', 'Decatur, Illinois, United States'];
+  const list = (over) => field({ label: 'Location (City)', meaning: 'city', type: 'select', drawn: 'list', search: true, canClear: true, ...over });
+  const saved = [row(521, 'city', 'city', 'Springfield'), row(522, 'state', 'state', 'Illinois')];
+  const first = run(list({ offers }), { saved });
+  const then = [...saved, ...answered(first, offers[0])];
+  assert.deepEqual(run(list({ offers }), { saved: then }).held, [offers[0]]);
+  const result = run(list({ value: offers[0] }), { saved: then });
+  assert.deepEqual([result.status, result.held], ['prepared', [offers[0]]]);
+  assert.notDeepEqual(run(list({ value: offers[1] }), { saved: then }).held, [offers[1]], 'but not one they did not choose');
+  // Left blank by the person, it is not taken from anywhere else.
+  assert.deepEqual(run(list({ offers: ['Springfield, Illinois, United States'], required: false }), { saved: [row(521, 'city', 'city', LEAVE_BLANK), row(520, 'location', 'location', 'Springfield, Illinois')] }).held, ['']);
+});
+
+test('an answer serves its own employer, unless the question is general', () => {
+  const ask = (over) => { const h = run(field(over), { saved: [BOUND] }); const then = [BOUND, ...answered(h, over.options ? 'No' : 'So it is')]; return { h, f: run(field({ ...over, sameAs: undefined }), { saved: then, letter: 'F' }), scope: h.asked[0].scope }; };
+  const same = as(509, 'No', true);
+  for (const [label, sameAs] of [
+    ['Do you have any conflicts of interest?', same], ['Have you previously applied?', undefined], ['Were you referred by an employee?', undefined], ['Are you willing to commute to the office?', undefined],
+    ['Do you have an agreement that limits your work?', same], ['Have you worked for us?', undefined],
+  ]) for (const general of [undefined, ...(/limits/.test(label) ? [] : [true])]) {
+    const { h, f, scope } = ask({ label, options: YES_NO, sameAs, general });
+    assert.deepEqual([h.status, scope.recipient, f.status, f.held], ['parked', ['employer-h'], 'parked', ['']], `${label} ${general}`);
+  }
+  // A follow-up belongs to its form.
+  for (const label of ['If yes, please explain.', 'If so, please explain.', 'Please explain', 'If you answered yes, give the date', 'Give details of the above']) for (const general of [undefined, true]) assert.equal(ask({ label, general }).scope.reuse, 'application', label);
+  // One that stands alone, as whoever read it says.
+  const { scope, f } = ask({ label: 'Are you comfortable sitting for long?', options: YES_NO, general: true });
+  assert.deepEqual([scope.recipient, scope.reuse, f.status, f.held], ['any', 'reusable', 'prepared', ['No']]);
+  // An answer about one employer, though saved for all, says nothing of another.
+  assert.deepEqual(stays({ label: 'Were you employed at Example Co?', options: YES_NO, sameAs: as(532, 'No', true) }, [row(532, 'question.worked', 'Have you worked for this employer?', 'No')]), ['parked', '', 1]);
+  assert.equal(run(field({ label: 'Do you sit?', general: 'yes' })).status, 'refused');
+});
+
+test('who stands beside another person’s name is theirs unless the field says it is the applicant’s', () => {
+  const at = (key, label, meaning) => ({ key, label, meaning, section: 'Additional Details', visible: true });
+  const marked = (...more) => [...aboutOthers([...more], []).keys()].map((f) => f.key);
+  const person = [at('n', 'Name', 'fullName'), at('p', 'Phone', 'phone'), at('r', 'Relationship to you')];
+  const theirs = [at('li', 'LinkedIn', 'linkedinLink'), at('gh', 'GitHub', 'githubLink'), at('s', 'Start date', 'startDate'), at('w', 'Work authorization', 'workAuthorization'), at('pay', 'Salary', 'salaryExpectation'), at('job', 'Job title')];
+  assert.deepEqual(marked(...person, ...theirs).sort(), ['gh', 'job', 'li', 'n', 'p', 'pay', 'r', 's', 'w']);
+  assert.deepEqual(marked(...person, at('v', 'Will you require sponsorship?', 'sponsorshipRequired')), ['n', 'p', 'r']);
+  // Also beside a whole question about them.
+  assert.deepEqual(marked(at('n', 'Name', 'fullName'), at('p', 'Phone', 'phone'), at('q', LAST), theirs[0]).sort(), ['li', 'n', 'p', 'q']);
+});
+
+test('pay that is not fully understood is asked', () => {
+  const pay = (label, over) => stays({ label, meaning: 'salaryExpectation', sameAs: as(500, over?.option, true), ...over, option: undefined }, SAVED);
+  const asked = ['parked', '', 1];
+  for (const label of ['Yearly pay (CAD)', 'Desired yearly salary in Euros', 'Yearly pay in Canadian Dollars', 'Yearly pay, A$', 'Yearly pay in CA$', 'Yearly pay (C$)', 'Yearly salary in pounds', 'Yearly pay, USD or EUR', 'Pay, $/hr', 'Pay $/hrs', 'Pay, $/mo', 'Pay in $ per wk', 'Pay, bi-weekly', 'Pay per fortnight', 'Pay, not per year']) assert.deepEqual(pay(label), asked, label);
+  for (const label of ['Yearly pay (USD)', 'Pay, US$ per yr', 'Yearly pay in US dollars', 'Pay in $/yr', 'Annual pay in dollars']) assert.deepEqual(pay(label), ['prepared', '45000', 0], label);
+  const band = (label, options, option) => pay(label, { options, option, sameAs: as(500, option, true) });
+  for (const [label, options, option] of [
+    ['Yearly pay (CAD)', ['$40,000 - $50,000', '$50,001+'], '$40,000 - $50,000'], ['Yearly pay in Euros', ['$40,000 - $50,000', '$50,001+'], '$40,000 - $50,000'],
+    ['Yearly pay', ['No more than $40,000', 'More'], 'No more than $40,000'], ['Yearly pay', ['Not less than $40,000', 'Less'], 'Not less than $40,000'], ['Yearly pay', ['Under $1M', 'Over $1M'], 'Over $1M'],
+    ['Yearly pay', ['1) $50k+', '2) Less'], '1) $50k+'], ['Yearly pay', ['>$45k', '<=$40k'], '>$45k'], ['Yearly pay', ['$40k (2 people, 50k)', 'More'], '$40k (2 people, 50k)'], ['Yearly pay', ['$40Q+', 'Less'], '$40Q+'],
+    ['Pay', ['$40,000/mo - $50,000/mo', 'More'], '$40,000/mo - $50,000/mo'],
+  ]) assert.deepEqual(band(label, options, option), asked, `${label}: ${option}`);
+  for (const [options, option] of [[['Under $1M', 'Over $1M'], 'Under $1M'], [['$40k - $50k', 'Over $1M'], '$40k - $50k'], [['1) $40k+', '2) Less'], '1) $40k+'], [['<$45k', '>=$45k'], '>=$45k'], [['40-50k', '50-60k'], '40-50k']]) assert.deepEqual(band('Yearly pay', options, option), ['prepared', option, 0], option);
+  // What the form was said to pay in, against its own words.
+  const direct = (label, over) => stays({ label, meaning: 'salaryExpectation', currency: 'USD', period: 'year', basis: 'base', ...over }, SAVED);
+  assert.deepEqual([direct('Yearly base pay'), direct('Yearly pay (CAD)'), direct('Pay per month')], [['prepared', '45000', 0], asked, asked]);
+  // "5+" is no number.
+  const years = row(533, 'question.years', 'How many years have you sold cars?', '5+ years');
+  assert.deepEqual(stays({ label: 'Years of selling cars?', options: ['3-5 years', '6-9 years'], sameAs: as(533, '3-5 years', true) }, [years]), asked);
+  assert.deepEqual(stays({ label: 'Years of selling cars?', options: ['3-5 years', '6-9 years'], sameAs: as(533, '3-5 years', true) }, [{ ...years, value: '4 years' }]), ['prepared', '3-5 years', 0]);
 });

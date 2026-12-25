@@ -16,9 +16,9 @@ import { askShown, isMute, lacksShown, withShown } from '../../shared/lib/shown.
 import { fateOf, givenTo, kindOf, lacksFate } from '../../shared/lib/uploads.mjs';
 import { checkAccount } from '../../shared/lib/writer.mjs';
 import { addsYear, dateKind, inWords, patternOf, readDate, showsDate, wholeDate, writeDate } from './dates.mjs';
-import { compare, dependsOn, isLegal, opposed } from './match.mjs';
+import { compare, crowded, dependsOn, isLegal, neverGeneral, opposed, payFits } from './match.mjs';
 import { aboutOthers } from './parts.mjs';
-import { allCountries, allStates, codeOf, countryIn, countryName, countryOf, countryOption, countryWith, dialOf, dialOption, numberOf, onlyAdds, phoneTypeOption, samePhone, sharedDial, stateOption, townIn, townOption, withoutCode } from './places.mjs';
+import { allCountries, allStates, codeOf, countriesIn, countryIn, countryName, countryOf, countryOption, countryWith, dialOf, dialOption, numberOf, onlyAdds, phoneTypeOption, samePhone, sharedDial, stateOption, townIn, townOption, withoutCode } from './places.mjs';
 
 const MAX_ROUNDS = 3;
 export const OPEN_STATES = ['queued', 'prepared', 'parked'];
@@ -174,6 +174,8 @@ function save(state, { meaning, question, choices, value, source, ownWording, as
     recipient: specific || meaning === 'retentionConsent' ? [state.job.employerKey] : 'any',
     reuse: specific || meaning === 'retentionConsent' ? 'application' : 'reusable',
   };
+  // A country nobody knows matches none, not even its own form.
+  if (!scope.jurisdiction) Object.assign(scope, { jurisdiction: 'any', reuse: 'application' });
   if (scope.reuse === 'application') scope.applicationId = state.row.applicationId;
   const answerId = as?.answerId ?? questionId({ scope, choices: choices.map(norm).sort() });
   const existing = state.answers.find((a) => a.answerId === answerId);
@@ -460,14 +462,31 @@ function askedBefore(state, question, choices) {
   const found = matchAnswer(state.answers, need(state, askedAs(question), choices));
   return found.status === 'none' ? null : found;
 }
-function askForGood(state, question, choices) {
+// It serves other employers only when it is one of the general questions, or said to be
+// one by whoever read it, and nothing in it depends on this employer or form.
+const GENERAL = (f) => ELIGIBILITY.test(f.meaning ?? '') || PERSONAL.test(f.meaning ?? '') || f.general === true;
+function askForGood(state, f, question, choices) {
   const { job, input } = state;
   const depends = dependsOn(question, job.employer);
-  const scope = { field: askedAs(question), jurisdiction: input.jurisdiction || '', recipient: depends ? [job.employerKey] : 'any', reuse: depends === 'form' || !input.jurisdiction ? 'application' : 'reusable' };
+  const byCountry = isLegal(f.meaning, question);
+  const scope = { field: askedAs(question), jurisdiction: byCountry ? input.jurisdiction : 'any', recipient: GENERAL(f) && !depends ? 'any' : [job.employerKey], reuse: depends === 'form' ? 'application' : 'reusable' };
   if (state.wordless()) return;
   const answer = save(state, { meaning: scope.field, question, choices, value: '', source: '', ownWording: false, as: { scope } });
   state.wait({ answerId: answer.answerId });
   state.block('question', `Answer: ${oneLine(question, 120)}`);
+}
+
+// Whether a saved answer with the same meaning may say something else in this form.
+function misread(state, answer, meaning, label, choices) {
+  if (!answer.question) return false; // a link of the setup
+  if (opposed(answer, label)) return true;
+  if (!answer.choices.length && isLegal(meaning, label) && crowded(answer.value, choices)) return true;
+  return ELIGIBILITY.test(meaning) && countriesIn(label).some((one) => one !== state.input.jurisdiction);
+}
+// What was chosen from the places or names that a list offered, once it offers none.
+function chosenBefore(state, f, label) {
+  if (!f.search || f.offers?.length || !f.value) return undefined;
+  return state.answers.find((a) => [f.meaning || `question.${slug(label)}`, askedAs(label)].includes(a.scope.field) && a.choices.length && usable(a) && norm(a.value) === norm(f.value) && scopeApplies(a.scope, need(state, a.scope.field, [])));
 }
 
 // What a field holds by the saved answer that whoever read the page says it asks for
@@ -482,6 +501,7 @@ function matched(state, f, label, choices) {
   if (DEMOGRAPHIC.test(field) || field.startsWith(ABOUT_OTHERS) || takesSeveral(field)) return no('it serves its own question alone');
   if (!scopeApplies(saved.scope, need(state, field, [])) || (ELIGIBILITY.test(field) && saved.scope.jurisdiction === 'any')) return no('it is not for this job');
   if (!isFact(saved)) return no('it was given for another list');
+  if (saved.scope.recipient === 'any' && (dependsOn(saved.question) === 'employer' || neverGeneral(label)) && !PERSONAL.test(field)) return no('it was not said about this employer');
   if (state.answers.some((a) => a.scope.field === field && usable(a) && norm(a.value) !== norm(saved.value) && isFact(a) && scopeApplies(a.scope, need(state, field, [])))) return no('saved answers disagree');
   const date = field === 'startDate' && readDate(saved.value);
   if (date && (!wholeDate(date, 'date') || inOrder(date) < inOrder(readDate(state.input.now.slice(0, 10))))) return no('that date is not whole or has passed');
@@ -527,9 +547,9 @@ function placed(state, f, label, meaning, choices) {
     phoneType: (value) => (choices.length ? phoneTypeOption(choices, value) : value),
     state: (value) => (choices.length ? stateOption(choices, value) : value),
   }[meaning] ?? ((value) => (choices.length ? choices.find((one) => norm(one) === norm(value)) : value));
-  const town = meaning === 'city' && f.search ? offeredTown(state, f.offers?.length ? f.offers : [f.value ?? '']) : undefined;
-  if (town) return town;
   const exact = lookup(state, meaning, choices);
+  const town = meaning === 'city' && f.search && exact.status !== 'answered' ? offeredTown(state, f, meaning) : undefined;
+  if (town) return town;
   const rows = exact.status === 'answered' ? [exact.answer] : saidIn(state, meaning);
   const fits = rows.map((answer) => ({ answer, value: [LEAVE_BLANK, DECLINE].includes(answer.value) ? answer.value : choices.find((one) => norm(one) === norm(answer.value)) ?? pick(answer.value) })).filter(({ value }) => value !== undefined);
   if (new Set(fits.map(({ value }) => value)).size > 1 || exact.status === 'ambiguous') {
@@ -578,17 +598,23 @@ function placed(state, f, label, meaning, choices) {
   return null;
 }
 // The one place of a list that goes on after the person's own town, with the answers that
-// say it: "Springfield, Illinois, United States" for "Springfield, Illinois".
-function offeredTown(state, offers) {
-  const [city, region, home] = ['city', 'state', 'location'].map((meaning) => {
-    const rows = saidIn(state, meaning).filter(({ value }) => ![LEAVE_BLANK, DECLINE].includes(value));
-    return new Set(rows.map(({ value }) => norm(value))).size > 1 ? null : rows[0] ?? { value: factFor(state, meaning, [])?.value ?? '' };
+// say it: "Springfield, Illinois, United States" for "Springfield, Illinois". Where they
+// live now says nothing of an address they had.
+function offeredTown(state, f, meaning) {
+  const offers = f.offers?.length ? f.offers : [f.value ?? ''];
+  const now = ['city', 'location'].includes(meaning);
+  const [text, city, region, home, country] = [meaning, 'city', 'state', 'location', 'country'].map((one) => {
+    const rows = saidIn(state, one);
+    return new Set(rows.map(({ value }) => norm(value))).size > 1 ? null : rows[0] ?? { value: factFor(state, one, [])?.value ?? '' };
   });
-  if (!city || !region || !home) return undefined;
-  const longer = !city.value || norm(home.value).startsWith(`${norm(city.value)},`) ? home : city;
-  const place = longer.value && townOption(offers, longer.value, region.value);
-  if (place) for (const { answerId } of [longer, ...(region.answerId && !townIn(longer.value).state ? [region] : [])]) if (answerId) state.used.add(answerId);
-  return place || undefined;
+  const said = !now ? [text] : [city, region, home, country];
+  if (said.some((one) => one === null || [LEAVE_BLANK, DECLINE].includes(one.value))) return undefined;
+  const longer = !now ? text : meaning === 'location' && home.value ? home : !city.value || norm(home.value).startsWith(`${norm(city.value)},`) ? home : city;
+  const lives = now ? countryOf(country.value) : '';
+  if (!longer.value || (now && country.value && !lives)) return undefined;
+  const place = townOption(offers, longer.value, now ? region.value : '', lives);
+  if (place) for (const { answerId } of [longer, ...(now ? [region, country] : [])]) if (answerId) state.used.add(answerId);
+  return place;
 }
 
 // How they heard of the job. One answer goes to every form that offers it, in the same
@@ -597,7 +623,9 @@ function heardAbout(state, f, label, choices) {
   const own = `question.${slug(label)}`;
   const here = supported(state, own, label, choices);
   if (here?.conflict) return null;
-  const rows = here ? [here] : saidIn(state, 'heardAbout');
+  // "Other" is an answer to this list alone.
+  const { answer: listed } = lookup(state, 'heardAbout', choices);
+  const rows = here ? [here] : listed?.value && !isFact(listed) ? [listed] : saidIn(state, 'heardAbout');
   if (new Set(rows.map((a) => norm(a.value))).size > 1) {
     state.decide({ answerIds: rows.map((a) => a.answerId), still: 'disagree' }, `Saved answers disagree, so say which is right: ${oneLine(label, 120)}`);
     return null;
@@ -704,6 +732,11 @@ function desired(state, f, label) {
   let meaning = f.meaning || `question.${slug(label)}`;
   if (meaning === 'email') return state.input.store.profile.mailbox;
   if (DEMOGRAPHIC.test(meaning)) return f.under === undefined ? demographic(state, f, questionOf(f, label), meaning, choices) : aboutOther(state, f, inFull(f.under, questionOf(f, label)), choices);
+  const stays = chosenBefore(state, f, label);
+  if (stays) {
+    state.used.add(stays.answerId);
+    return f.value;
+  }
   let note = '';
   // "Country" beside a phone number, by what it offers.
   if (meaning === 'country' && choices.length && choices.filter((one) => /\+\d{1,3}\b/.test(one)).length * 2 > choices.length) meaning = 'phoneCountry';
@@ -717,7 +750,7 @@ function desired(state, f, label) {
   if (meaning === 'startDate' && !choices.length && addsYear(f.value, lookup(state, meaning, choices).answer?.value)) return dated(state, f, label, meaning, { kind: 'words' });
   if (meaning === 'salaryExpectation') {
     if (!f.required) return '';
-    const known = f.currency && f.period && f.basis;
+    const known = f.currency && f.period && f.basis && payFits(label, f.currency, f.period);
     meaning = known ? `salaryExpectation/${f.currency}/${f.period}/${f.basis}` : `salaryExpectation/unknown/${slug(label)}`;
     note = postedPay(state.job);
   }
@@ -736,13 +769,13 @@ function desired(state, f, label) {
       if (open.status === 'waiting' && !state.blank) {
         state.wait({ answerId: open.answer.answerId });
         state.block('question', `Answer: ${oneLine(label, 120)}`);
-      } else askForGood(state, label, choices);
+      } else askForGood(state, f, label, choices);
       return null;
     }
     // Nobody can check a match here, so the person says it once.
     const legal = f.sameAs && f.under === undefined && meaning.startsWith('question.') && isLegal(f.meaning, label, state.answers.find((a) => a.answerId === f.sameAs.answerId)?.question);
-    if (legal || found?.turned) {
-      askForGood(state, label, choices);
+    if (legal || found?.turned || (f.general === true && f.under === undefined && meaning.startsWith('question.'))) {
+      askForGood(state, f, label, choices);
       return null;
     }
     if (/^(first|last)Name$/.test(meaning)) note = fromFullName(state, meaning);
@@ -750,16 +783,11 @@ function desired(state, f, label) {
     return null;
   };
   // What a list offers for a place goes on after a comma, with the region and country.
-  const places = f.offers?.length && PLACE.test(meaning) ? matchAnswer(state.answers, need(state, meaning, [])) : null;
-  const longer = places?.status === 'answered' && lookup(state, meaning, choices).status !== 'answered' ? choices.filter((one) => norm(one) === norm(places.answer.value) || norm(one).startsWith(`${norm(places.answer.value)},`)) : [];
-  if (longer.length === 1) {
-    state.used.add(places.answer.answerId);
-    return longer[0];
-  }
+  const town = f.search && PLACE.test(meaning) && (f.offers?.length || f.value) && !(choices.length && lookup(state, meaning, choices).status === 'answered') ? offeredTown(state, f, meaning) : undefined;
+  if (town) return town;
   let answer = open?.status === 'answered' ? open.answer : supported(state, meaning, label, choices, f.under !== undefined ? undefined : state.input.drafts?.[f.key]);
   if (answer?.conflict) return null;
-  // Asked the other way round, yes and no trade places.
-  if (answer && answer !== open?.answer && opposed(answer, label, choices)) {
+  if (answer && answer !== open?.answer && misread(state, answer, meaning, label, choices)) {
     found = { turned: true };
     answer = null;
     return unanswered();
@@ -815,7 +843,7 @@ const spaced = (said) => String(said ?? '').replace(/\s+/g, ' ').trim();
 const bareLink = (said) => spaced(said).replace(/^https?:\/\//i, '').replace(/\/$/, '');
 const shows = (f, value) => (value !== '' && f.meaning === 'phone' && !f.options ? samePhone(f.value, value, f.code, f.dialled)
   : (f.value ?? '') === value || (value !== '' && !f.options && (spaced(f.value) === spaced(value) || (LINKS.includes(f.meaning) && bareLink(f.value) === bareLink(value)))))
-  || (f.search === true && PLACE.test(f.meaning ?? '') && value.includes(',') && norm(f.value).startsWith(`${norm(value)},`));
+  || (f.search === true && PLACE.test(f.meaning ?? '') && value.includes(',') && townOption([f.value ?? ''], value) !== undefined);
 const sameSet = (one, other) => one.length === other.length && one.every((name) => other.includes(name));
 
 // The dialling code of the person's own number, and its country: from the number, what was
@@ -926,7 +954,16 @@ function checkbox(state, f, label, tick) {
       return f.checked ? uncheck(state, f, label) : null;
     }
   } else {
-    const found = lookup(state, meaning, []);
+    const open = f.under === undefined && (meaning.startsWith('question.') || ELIGIBILITY.test(meaning)) ? askedBefore(state, label, []) : null;
+    let found = open ?? lookup(state, meaning, []);
+    if (!open && found.status === 'answered' && misread(state, found.answer, meaning, label, [])) {
+      if (f.required) {
+        askForGood(state, f, label, []);
+        return f.checked ? uncheck(state, f, label) : null;
+      }
+      state.report.push(`Left as no, because your saved answer is to another question: ${oneLine(label, 120)}`);
+      found = { status: 'none' };
+    }
     const said = found.status === 'answered' ? norm(found.answer.value) : '';
     want = said === 'true' || said === 'yes';
     if (want) state.used.add(found.answer.answerId);
@@ -1513,6 +1550,7 @@ function emailApplication(state, destination) {
 // read the form again), 'wait' (read the form again in a while), 'parked' or 'prepared'. Append save.answers before
 // writing changes. usesLetter says a permitted, accepted letter is in the result,
 // and formRead that `form` was the approved one.
+const offered = (f) => Boolean(f.options?.length || (f.search && f.offers?.length));
 export function prepare(input) {
   const { store, applicationId } = input;
   const account = checkAccount(store.profile.mailbox, input.accounts ?? []);
@@ -1540,10 +1578,12 @@ export function prepare(input) {
     const near = nearest(f.meaning);
     return refused(`There is no \`meaning\` "${oneLine(f.meaning, 60)}", given for "${oneLine(f.label, 80) || f.key}". Use ${near ? `"${near}"` : 'one from the table in prepare.md'}, or "question.<short-name>"`);
   }
+  const vague = Array.isArray(input.form?.fields) && input.form.fields.find((one) => one.general !== undefined && typeof one.general !== 'boolean');
+  if (vague) return refused(`\`general\` of "${oneLine(vague.label, 80) || vague.key}" is \`true\` or left out`);
   for (const f of Array.isArray(input.form?.fields) ? input.form.fields.filter((one) => one.sameAs !== undefined) : []) {
     const { answerId, option, only, ...rest } = f.sameAs ?? {};
-    if (typeof f.sameAs !== 'object' || typeof answerId !== 'string' || Object.keys(rest).length || (f.options?.length ? typeof option !== 'string' : option !== undefined) || (only !== undefined && typeof only !== 'boolean')) {
-      return refused(`\`sameAs\` of "${oneLine(f.label, 80) || f.key}" needs the \`answerId\` of one saved answer${f.options?.length ? ', the one `option` that says the same' : ''} and, when no other fits, \`"only": true\``);
+    if (typeof f.sameAs !== 'object' || typeof answerId !== 'string' || Object.keys(rest).length || (offered(f) ? typeof option !== 'string' : option !== undefined) || (only !== undefined && typeof only !== 'boolean')) {
+      return refused(`\`sameAs\` of "${oneLine(f.label, 80) || f.key}" needs the \`answerId\` of one saved answer${offered(f) ? ', the one `option` that says the same' : ''} and, when no other fits, \`"only": true\``);
     }
   }
   for (const [key, draft] of Object.entries(input.drafts ?? {})) {
@@ -1599,13 +1639,15 @@ export function prepare(input) {
 }
 
 // Unanswered questions, once each, with the jobs that still need them. One that several
-// forms ask in the same words, each for itself, is one with `answerIds`: each gets the answer.
+// forms of one employer ask in the same words, each for itself, is one with `answerIds`:
+// each gets the answer. A general question has one row for all employers already.
 export function groupQuestions(store) {
   const all = openQuestions(store);
   const employers = (rows) => rows.map((r) => store.jobs.find((j) => j.jobId === r.jobId).employer);
+  const employerOf = ({ rows }) => store.jobs.find((j) => j.jobId === rows[0].jobId).employerKey;
   const alone = ({ answer: { scope, question }, rows }) => scope.reuse !== 'application' || !scope.field.startsWith('question.') || scope.field.startsWith(ABOUT_OTHERS)
     || employers(rows).some((one) => dependsOn(question, one));
-  const keyOf = (one) => (alone(one) ? one.answer.answerId : JSON.stringify([norm(one.answer.question), one.answer.choices.map(norm).sort(), takesSeveral(one.answer.scope.field)]));
+  const keyOf = (one) => (alone(one) ? one.answer.answerId : JSON.stringify([employerOf(one), norm(one.answer.question), one.answer.choices.map(norm).sort(), takesSeveral(one.answer.scope.field)]));
   return [...Map.groupBy(all, keyOf).values()].map((same) => {
     const [{ answer, insists, over }] = same;
     const rows = same.flatMap((one) => one.rows);

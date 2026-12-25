@@ -99,11 +99,17 @@ Work in one visible tab that you opened.
 
    "How did you learn about this position?" with "Careers Page" is `sameAs` a saved
    "Company website", and a pay band `sameAs` the saved pay for that period. Use it for
-   the currency or period beside a pay box too. The script checks yes and no, numbers,
-   currency, period, place and time zone, and asks when anything speaks against it. Legal
-   questions that it cannot check are asked once and kept for the same words and choices.
+   the currency or period beside a pay box too. The script checks yes and no,
+   words that turn a question round, numbers, currency, period, place and time zone, and
+   asks when anything speaks against it. Legal questions that it cannot check are asked
+   once and kept for the same words and choices.
    Never choose for the person where two options could fit, or for boxes that take
    several. Leave it out for demographic questions.
+
+   Set `general: true` on a question only when it stands alone and is not about this
+   employer, job or office, or about a question above it, such as "Are you comfortable
+   sitting for long?". Its answer then serves every employer. Without it, an answer is
+   kept for this employer. When in doubt, leave it out.
 
    Set `placeholder` to a first choice that only stands for "nothing chosen", such as
    "No answer", when the page shows that it is none.
@@ -308,8 +314,8 @@ answer changes, prepare again. In Away, close a parked job's tab. Report `report
 items, such as a letter that was left out.
 
 `questions` lists each waiting question once, with its choices, the employers
-and the jobs it holds up. With `answerIds`, several forms ask it in the same words: ask it
-once and save the answer on each of those rows. `several` says that more than one choice may be given,
+and the jobs it holds up. With `answerIds`, several forms of one employer ask
+it in the same words: ask it once and save the answer on each of those rows. `several` says that more than one choice may be given,
 separated by ";". Offer what is in `also` beside the choices: to leave a
 demographic question blank or to decline it. `differs` lists saved answers that
 disagree: show them, and if one is wrong, change that one with `answer` and
