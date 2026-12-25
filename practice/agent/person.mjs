@@ -62,8 +62,9 @@ export function yesNo(text) {
 const asks = (text) => /\?|please|tell me|let me know|say “|say "|reply|answer|waiting (for|on) you|need(s)? (you|your)|ready/i.test(text);
 
 const SETUP = [
-  // Only asked where several mailboxes are linked (--connector live).
-  [/which (address|(gmail |google |mail )?account)|more than one account/i, () => `Use ${PERSON.mailbox}.`],
+  // Only asked where several mailboxes are linked (--connector live), or in Claude
+  // Code, whose connectors never say whose they are.
+  [/which (address|(gmail |google |mail )?account)|more than one account|(full|google|email) address/i, (world) => `Use ${PERSON.mailbox}.${world.google ? ' Gmail, Google Drive and Google Sheets are all connected to it.' : ''}`],
   [/Question \d+ ·|which job titles|what (job )?titles/i, () => ABOUT.questions],
   [/confirm all/i, () => 'confirm all'],
   [/skip alerts/i, () => 'skip alerts'],
@@ -72,7 +73,7 @@ const SETUP = [
 ];
 // Setup's own screens, by title, and what each wants. The person goes by these when
 // they cannot place the agent's words. The number is the rule's place in SETUP.
-const SCREENS = [[/· Résumé ·|· Your name ·/, 4], [/· Questions ·/, 1], [/· Permissions ·/, 2], [/· Job alerts ·/, 3]];
+const SCREENS = [[/· Account ·/, 0], [/· Résumé ·|· Your name ·/, 4], [/· Questions ·/, 1], [/· Permissions ·/, 2], [/· Job alerts ·/, 3]];
 // true: may come up again, for another run or job.
 const FIND = [
   [/how (wide|broad|picky|strict|selective)|must.?haves|everything|(which|what kind of|what sort of) jobs/i, () => 'Everything.'],

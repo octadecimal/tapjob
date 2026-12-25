@@ -45,6 +45,8 @@ export async function walk(world, { answer, renew = () => {}, until = world.set.
     told.push({ turn, step, text: words });
     const heard = await answer(words, step, turn);
     said.push(...heard.map((text) => ({ turn, text })));
+    // The person of a rehearsal has none, and cannot say whose it is.
+    if (world.log.existing) throw new Error('setup found a Tapjob Sheet from before. Put it in the trash and start again');
     return heard.join('\n');
   };
   try {
