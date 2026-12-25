@@ -289,7 +289,11 @@ Numbers are the ones on the list last shown. Run `lock`, then `trim` with that
   returns still waiting and unticked, and `message` says what is unanswered.
   Add `"eligibility": {"2": "yes"}` to answer in the same call. A job removed
   after a no comes back waiting; the question is asked again, in a later call.
-- Nothing on an approved list is ticked or added back; removing still works.
+- a closed job they say is open: `{"listId": "…", "open": [5]}`. A later reading
+  that shows it open brings it back too.
+- Nothing else on an approved list is ticked or added back, except with `keep` a
+  role whose employer had another one that is now gone; it waits for the next
+  "apply to all". Removing still works.
 - Numbers are plain integers: `"2"`, never `"02"`.
 
 Each answer is saved in Answers (`source` `person`) for that employer. Searches

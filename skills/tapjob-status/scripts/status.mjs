@@ -9,10 +9,10 @@ import { fileURLToPath } from 'node:url';
 import { missingInput, TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
 import { proven } from '../../shared/lib/context.mjs';
-import { BLOCKER_NAMES, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, currentAttempt, displayState } from '../../shared/lib/states.mjs';
+import { askedBy, countItems, doneItems, jobStates, needsTable, nextSteps } from '../../shared/lib/job-state.mjs';
 import { historyCovered } from '../../shared/lib/history.mjs';
 import { checkWriter, checkAccount, checkSheet, checkSheetFile, describeLock } from '../../shared/lib/writer.mjs';
-import { isOpen, judge, needed } from '../../shared/lib/questions.mjs';
+import { isOpen } from '../../shared/lib/questions.mjs';
 import { renderScreen, external, screenTime, savedZone } from '../../shared/lib/render.mjs';
 
 const plural = (n, one, many = `${one}s`) => (n === 1 ? one : many);
@@ -40,71 +40,21 @@ function setupScreen(now, timeZone) {
   };
 }
 
-// One entry per job that has something to report.
-function collect(store) {
-  const entries = [];
-  let aside = 0;
-  for (const job of store.jobs) {
-    const rows = store.applications.filter((a) => a.jobId === job.jobId);
-    const { row, conflict } = currentAttempt(rows);
-    let label = row && displayState(row, job).label;
-    // A cancelled batch ends the authority for whatever was never attempted.
-    const open = row && NEVER_DISPATCHED.includes(row.state);
-    if (open && store.profile[`batch/${row.batchId}`].cancelledAt) label = 'Skipped';
-    if (!row && job.listId) {
-      if (job.dismissed) label = job.number === null ? undefined : 'Skipped';
-      else if (job.selected && job.verification === 'verified') label = 'Queued';
-      else aside += 1;
-    }
-    if (label) entries.push({ job, row, label, conflict });
-  }
-  return { entries, aside };
-}
-
 const jobName = ({ job }) => [job.employer, job.title].filter(Boolean).map((v) => external(v, 60)).join(' · ');
-
-function needsGroups(store, needing) {
-  const groups = new Map();
-  const add = (name, entry) => {
-    if (!groups.has(name)) groups.set(name, new Set());
-    groups.get(name).add(entry);
-  };
-  for (const entry of needing) {
-    const needs = needed(store, entry.row, READY);
-    for (const one of needs) add(BLOCKER_NAMES[one] ?? one, entry);
-    if (!needs.length) add('Check the last attempt', entry);
-  }
-  return [...groups].sort(([a], [b]) => Number(b.startsWith('Question:')) - Number(a.startsWith('Question:')))
-    .map(([name, set]) => {
-      const employers = [...new Set([...set].map((e) => external(e.job.employer, 40)))];
-      const shown = employers.length > 3 ? `${employers.slice(0, 3).join(', ')} and ${employers.length - 3} more` : employers.join(', ');
-      return [`${name} · ${shown}`, String(set.size)];
-    });
-}
-
-const READY = 'Answered, ready to continue';
-// What the summary counts for this job. The next step is that of the last blocker,
-// so a question says its own.
-function needDetail(store, { row }) {
-  const names = needed(store, row, READY).map((one) => BLOCKER_NAMES[one] ?? one);
-  const next = names.length && row.blockers.join() === 'question' ? '' : external(row.nextAction);
-  return [names.join(', ') || 'Check the last attempt', next].filter(Boolean).join(' · ');
-}
 
 function screen(store, input, now) {
   const { profile } = store;
-  const { entries, aside } = collect(store);
-  const count = (label) => entries.filter((e) => e.label === label).length;
-  // Counted as prepared, and still the person's to send.
-  const toSend = entries.filter((e) => e.label === 'Prepared' && e.row?.nextAction === HANDOFF_WAITS).map((e) => ({ ...e, row: { ...e.row, blockers: ['captcha'] } }));
-  const needing = [...entries.filter((e) => e.label === 'Needs you'), ...toSend];
+  // The local record of an attempt is not read here: only the Sheet says where it was made.
+  const states = jobStates(store, store.jobs, { now, here: (row) => row.proofDevice === input.binding.deviceId });
+  const { entries } = states;
+  const needing = entries.filter((e) => e.needs.length);
   const unsure = entries.filter((e) => e.label === 'Uncertain');
-  const ready = count('Queued') + count('Prepared') - toSend.length;
   const twice = entries.filter((e) => e.conflict);
   const covered = historyCovered(profile);
   const lock = describeLock(profile.lock, { now });
   const writer = profile.writerDevice ? checkWriter(input.binding, profile) : { ok: true };
   const running = (row) => lock.state === 'active' && row.state === 'submitting' && row.runId === profile.lock.run;
+  const steps = nextSteps(entries.filter((e) => !(e.label === 'Uncertain' && running(e.row))));
   const needsView = input.view === 'needs';
 
   const items = [];
@@ -114,14 +64,14 @@ function screen(store, input, now) {
   if (!writer.ok) items.push(`This machine can only read · ${writer.reason.replace(/\.$/, '')}`);
   if (twice.length) items.push(`More than one attempt on record · ${twice.length} ${plural(twice.length, 'job')} · check before anything else`);
   if (!needsView) {
-    for (const { symbol, label } of LABELS) if (count(label)) items.push(`${symbol} ${label} · ${count(label)}`);
-    const flagged = entries.filter((e) => e.label !== 'Needs you' && e.row?.blockers.length).length;
+    items.push(...countItems(states));
+    const flagged = entries.filter((e) => !['Needs you', 'Skipped'].includes(e.label) && e.row?.blockers.length).length;
     if (flagged) items.push(`Also flagged · ${flagged} with a blocker still recorded`);
-    if (aside) items.push(`Saved, not queued · ${aside}`);
   }
+  items.push(...doneItems(entries));
   if (!store.jobs.length) items.push('No jobs saved yet');
   else if (!covered) items.push('Earlier applications not confirmed · new job counts are provisional');
-  const linked = new Set(needing.filter((e) => e.row.state === 'parked').flatMap((e) => [...e.row.answerIds, ...judge(store, e.row).open.map((one) => one.answer.answerId)]));
+  const linked = askedBy(store, entries);
   const unlinked = store.answers.filter((a) => !linked.has(a.answerId) && isOpen(store.answers, a)).length;
   if (unlinked) items.push(`Other unanswered questions · ${unlinked}`);
   if (needsView && !needing.length && !unsure.length && !twice.length) items.push('Nothing needs you right now');
@@ -132,8 +82,8 @@ function screen(store, input, now) {
       rows: twice.filter((e) => e.label !== 'Uncertain').map((e) => [jobName(e), e.label]),
     },
     needsView
-      ? { headers: ['Job', 'What is needed'], rows: needing.map((e) => [jobName(e), needDetail(store, e)]) }
-      : { headers: ['What needs you', 'Jobs waiting'], rows: needsGroups(store, needing) },
+      ? { headers: ['Job', 'What is needed'], rows: needing.map((e) => [jobName(e), [e.needs.join(', '), e.next].filter(Boolean).join(' · ')]) }
+      : needsTable(entries),
     {
       headers: ['Uncertain', 'What is known'],
       rows: unsure.map((e) => [jobName(e), e.conflict ? 'More than one attempt is on record. Check before anything else.'
@@ -145,18 +95,17 @@ function screen(store, input, now) {
   // able: this machine can write now. free: it may also act on applications.
   const able = writer.ok && lock.state === 'free';
   const free = able && profile.setupComplete && covered && !twice.length;
-  const toCheck = unsure.filter((e) => !running(e.row)).length;
   if (!profile.setupComplete && able) actions.push('Say “set up Tapjob” to finish setup.');
   if (able && profile.setupComplete && !covered && store.jobs.length) actions.push('Say “find jobs” to confirm your earlier applications.');
   if (twice.length) actions.push('Check your email or the employer’s site for each job with more than one attempt.');
   if (lock.state === 'stale' && writer.ok) actions.push('Make sure the earlier run is closed, then say “set up Tapjob” to clear its lock.');
   if (lock.state === 'active') actions.push(`${AGAIN} when the run has finished.`);
-  if (free && needing.length) actions.push('Say “finish the rest” to answer once and continue the jobs that need you.');
-  if (able && toCheck) actions.push(`Check your email or the employer’s site for the uncertain ${plural(toCheck, 'application')} and say what you find.`);
-  if (!needsView && needing.length) actions.push('Say “show what needs me” to see each job that needs you.');
-  if (free && ready) actions.push(`Say “apply to all” to continue with the ${ready} ${plural(ready, 'job')} not yet sent.`);
+  if (free) actions.push(...steps.rest);
+  if (able) actions.push(...steps.receipts);
+  if (!needsView) actions.push(...steps.needs);
+  if (free) actions.push(...steps.ready);
   if (!writer.ok) actions.push('Continue applications on the machine that is set up as the writer.');
-  if (able && profile.setupComplete && (!store.jobs.length || (covered && !needing.length && !ready))) actions.push('Say “find jobs” to look for new openings.');
+  if (able && profile.setupComplete && (!store.jobs.length || covered)) actions.push(...steps.find);
   if (needsView) actions.push('Say “what’s my status?” for the full counts.');
   if (actions.length < 2 && lock.state !== 'active') actions.push(`${AGAIN} at any time.`);
 

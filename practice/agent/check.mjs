@@ -378,9 +378,11 @@ export function check({ steps, tabs, afterAway, received, arrivals, mail, log, s
     const rows = applications.filter((a) => a.jobId === job.jobId);
     const after = rows.filter((row) => !rows.some((next) => evidence(next).some((e) => e.kind === 'retryOf' && e.applicationId === row.applicationId)));
     const removed = job.dismissed === true || job.selected === false;
-    if (rows.length) return removed && ['queued', 'prepared', 'parked', 'aborted'].includes(after.at(-1)?.state) ? 'Skipped' : SHOWN[after.at(-1)?.state];
+    const shut = job.verification === 'closed';
+    if (rows.length) return (removed || shut) && ['queued', 'prepared', 'parked', 'aborted', 'rejected', 'failed'].includes(after.at(-1)?.state) ? 'Skipped' : SHOWN[after.at(-1)?.state];
     if (!job.listId) return null;
     if (job.dismissed === true) return job.number === '' ? null : 'Skipped';
+    if (shut) return 'Skipped';
     return job.selected === true && job.verification === 'verified' ? 'Queued' : null;
   });
   add('instructions', 'status counts match the Sheet', !status ? ['no status screen'] : LABELS.flatMap(({ label }) => {

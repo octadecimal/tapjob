@@ -38,7 +38,8 @@ result. Stop on either kind of refusal.
 | `demographics.mjs` | `resolveDemographic` (what one form field gets from the saved answers), `questionFor` (the question to ask when it gets none), `topicChoices`, `matchDemographic`, `TOPICS`, `declines` |
 | `questions.mjs` | `judge` (what one parked job still waits for), `openQuestions`, `isOpen`, `needed` (use these wherever open questions are counted, listed or waited for), `withWaiting` and `earlier` (for preparing alone) |
 | `states.mjs` | `checkTransition`, `currentAttempt`, `displayState`, `LABELS`, `BLOCKER_NAMES` and the state groups |
-| `history.mjs` | `samePosting`, `canonicalUrl`, `priorAttempt`, `employerReservation`, `mayStartAttempt` |
+| `job-state.mjs` | `jobStates`, `barred`: where each job stands, what it needs and what to say next, for every screen |
+| `history.mjs` | `samePosting`, `canonicalUrl`, `priorAttempt`, `employerReservation`, `standing`, `stopsRetry`, `settleHistory`, `mayStartAttempt` |
 | `manifest.mjs` | `validateManifest(manifest, { store, now, fileDigests })`, `mayTakeResume`, `withoutResume` |
 | `writer.mjs` | `checkWriter`, `claimLock`, `holdsLock`, `heartbeat`, `releaseLock`, `describeLock`, `planTransfer`, `planLostWriterRecovery`, `checkAccount`, `checkSheet` |
 | `sheet-file.mjs` | `access`, `trashStatus`, `readSearches` (what Drive said about a file; `checkSheet` uses them) |
