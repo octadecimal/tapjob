@@ -523,3 +523,39 @@ test('application email is off, whatever a mail check recorded', (t) => {
   assert.equal(checkMailReady(w.project, { account: ME, deviceId: 'd', path: 'p' }).ok, true);
   assert.match(checkMailReady(w.project, { account: ME, deviceId: 'd', path: 'p', session: w.session }).reason, /off in Claude Code/);
 });
+
+test('a run goes from start to stopped with one kept read for each step', (t) => {
+  const w = world(t);
+  const home = join(w.root, 'home');
+  w.lockRoot = join(home, '.tapjob', 'locks');
+  mkdirSync(w.lockRoot, { recursive: true });
+  assert.equal(setup(w).step, 'done');
+  w.time = Date.now();
+  const [sheet] = w.connector.files;
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: w.session };
+  const step = (name, more = {}) => {
+    const input = { step: name, root: w.project, read: nameOf(w.read(sheet.id)), ...more };
+    const run = spawnSync(process.execPath, [fileURLToPath(new URL('../skills/tapjob-track/scripts/track.mjs', import.meta.url))], { input: JSON.stringify(input), encoding: 'utf8', env });
+    const answer = JSON.parse(run.stdout);
+    for (const { tab, row, column, value } of answer.updates ?? []) {
+      const { sheetId } = sheet.tabs.find((one) => one.title === tab);
+      w.connector.call('update_spreadsheet', { spreadsheetId: sheet.id, requests: [{ updateCells: { start: { sheetId, rowIndex: row - 1, columnIndex: column }, rows: rowsIn([[value]]), fields: 'userEnteredValue' } }] });
+    }
+    for (const { tab, values } of answer.appends ?? []) {
+      w.connector.call('update_spreadsheet', { spreadsheetId: sheet.id, requests: [{ appendCells: { sheetId: sheet.tabs.find((one) => one.title === tab).sheetId, rows: rowsIn([values]), fields: 'userEnteredValue' } }] });
+    }
+    return answer;
+  };
+  assert.deepEqual(step('start').missing, ['file'], 'no address is asked for');
+  assert.deepEqual(step('start', { file: w.file(sheet.id), read: undefined }).missing, ['read']);
+  const started = step('start', { file: w.file(sheet.id) });
+  assert.equal(started.ok, true, started.reason);
+  const { runId } = started;
+  assert.equal(storeOf(w).profile.lock.run, runId);
+  assert.equal(step('heartbeat', { runId }).ok, true);
+  const found = step('searches', { runId });
+  assert.deepEqual([found.ok, found.queries], [true, []]);
+  assert.equal(step('stop', { runId }).ok, true);
+  assert.equal(step('stopped', { runId }).ok, true);
+  assert.deepEqual([storeOf(w).profile.lock, readdirSync(w.lockRoot), w.kept()], [undefined, [], []]);
+});
