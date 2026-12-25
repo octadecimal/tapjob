@@ -29,7 +29,7 @@ async function afterRejection(more, body, { session } = {}) {
     const approved = r.Profile.find((row) => row.key === `batch/${ids.batch}`);
     approved.value = JSON.stringify({ ...JSON.parse(approved.value), count: r.Applications.length });
   };
-  const world = createWorld({ steps: { ...batch, ...track, reconcile: (input, env) => track.reconcile(input, { ...env, session }), searches: (input, env) => searches(input, { ...env, session }) }, change });
+  const world = createWorld({ steps: { ...batch, verify: ({ env: more, ...input }, env) => batch.verify(input, { ...env, ...more }), ...track, reconcile: (input, env) => track.reconcile(input, { ...env, session }), searches: (input, env) => searches(input, { ...env, session }) }, change });
   const save = async (name, extra) => {
     const result = await world.step(name, extra);
     await world.save(result);
@@ -357,6 +357,41 @@ test('in Claude Code mail that was found needs no other sign', () => afterReject
   const other = { ...receipt, messageId: 'other-1', from: 'hello@other.example.test', subject: 'Hello', text: 'Lunch?', kind: 'other' };
   assert.equal((await look({ messages: [other] })).confirmed.mailFirst, undefined);
   assert.equal((await retry()).ok, true);
+}, { session }));
+
+test('in Claude Code a message needs no account once the mailbox was shown to be theirs', async () => {
+  const { account, ...unnamed } = receipt;
+  await afterRejection(null, async ({ world, look }) => {
+    assert.deepEqual((await look({ messages: [unnamed], saved: false })).found.missing, ['mailbox']);
+    const failed = await look({ messages: [unnamed], mailbox: { query: recent, failed: true }, saved: false });
+    assert.match(failed.found.reason, /nothing showed that/i);
+    assert.equal(failed.found.missing, undefined);
+    assert.match((await look({ messages: [{ ...unnamed, account: 'other@example.test' }], mailbox: theirs, saved: false })).found.reason, /another account/);
+    for (const wrong of ['', 7]) assert.equal((await look({ messages: [{ ...unnamed, account: wrong }], mailbox: theirs, saved: false })).found.ok, false, JSON.stringify(wrong));
+    assert.equal((await look({ messages: [{ ...unnamed, account: null }], mailbox: theirs })).found.ok, true);
+    assert.equal((await world.row(app)).state, 'uncertain', 'it is taken as the late receipt it is');
+  }, { session });
+  await afterRejection(null, async ({ look }) => {
+    assert.match((await look({ messages: [unnamed], saved: false })).found.reason, /incomplete/, 'as ever without Claude Code');
+  });
+});
+
+test('in Claude Code a verification message needs no account once the mailbox was shown to be theirs', () => afterRejection(null, async ({ world, save }) => {
+  const job = (await world.store()).jobs.find((one) => one.jobId === manifest.jobId);
+  const requestedAt = world.now();
+  const ask = { applicationId: app, pageUrl: job.url, requestedAt };
+  const message = () => ({ from: 'noreply@example.test', receivedAt: world.now(), hasCode: true });
+  const verify = (more, env = { session }) => world.step('verify', { ...ask, ...more, env });
+  const first = await verify();
+  assert.equal(first.ok, true, first.reason);
+  assert.deepEqual(first.mailbox, [recent, ever]);
+  assert.deepEqual((await verify({ message: message() })).missing, ['mailbox']);
+  assert.match((await verify({ message: message(), mailbox: { query: recent, failed: true } })).reason, /nothing showed that/i);
+  assert.match((await verify({ message: { ...message(), account: 'other@example.test' }, mailbox: theirs })).reason, /not from the set-up account/);
+  assert.equal((await verify({ message: message(), mailbox: theirs })).enterCode, true);
+  assert.equal((await verify()).mailbox, undefined);
+  assert.equal((await verify({ message: message() })).enterCode, true);
+  assert.match((await verify({ message: message() }, {})).reason, /not from the set-up account/, 'as ever without Claude Code');
 }, { session }));
 
 test('without Claude Code nothing of this is asked, told or kept', () => afterRejection(null, async ({ world, look }) => {

@@ -61,13 +61,17 @@ script and shows you a name instead:
 
 The answer also lists each tab with its numeric `sheetId`, for writing.
 
+So you cannot compare a form with the Answers tab. Use `sameAs` only for an answer
+whose `answerId` and words a script or the person gave you in this conversation, and
+else leave it out: the script then asks. Never read the tab another way for it.
+
 **If rows ever appear in the answer, the hook is not running.** Use none of them.
 Tell the person to open a new Claude Code session in this project, and stop. Never
 type rows into an input.
 
-Make the calls of one step in one message: metadata, permissions and the read. When
-setup asks for something of the `sheet`, make all three. Of a `candidate`, read only
-what it names. Until setup answers `do`, keep `file` and `found` in the input.
+Make the calls of one step in one message: metadata, permissions and the read. For
+setup's `read: "both"`, make all three and send `file` and `read` together. `resend`
+names what you already sent of Drive: send it again unchanged, without reading it again.
 
 ## Writing
 
@@ -90,7 +94,7 @@ what it names. Until setup answers `do`, keep `file` and `found` in the input.
   `mailbox`, or a step names it as missing, first make its first search with
   `THREAD_VIEW_IDS_ONLY` and a `pageSize` of 1, and the second only if that finds none.
   These two alone may be so wide. Never open or show what they find. Send
-  with `tapjob-track`'s `reconcile` or `tapjob-find`'s `plan`
+  with `tapjob-track`'s `reconcile`, `tapjob-find`'s `plan` or `tapjob-apply`'s `verify`
   `"mailbox": {"query": "<the last one made>", "found": true}`, `false` when neither
   found any, or `"failed": true` in place of `found`.
 - Found: it is their mailbox, and for 15 minutes a search that finds nothing counts.
@@ -100,7 +104,10 @@ what it names. Until setup answers `do`, keep `file` and `found` in the input.
   beside the `statement` of a `notSubmitted`. In `tapjob-find`, ask whether they
   applied anywhere they have not told you about: their words go in `history.mail` as
   `noMail`, with every `plan` of this run. Alert mail then counts only if some was found.
+- No message says whose account it is from: leave its `account` out. It counts as theirs
+  once the mailbox was found to be.
 - A search is complete only when `nextPageToken` was followed to the end. Use the
   smallest `view` that serves: `THREAD_VIEW_IDS_ONLY` to see whether there is any,
   `THREAD_VIEW_METADATA_ONLY` for senders and dates. Open only messages a guide lets you read.
-- Email applications are off, since the sending account cannot be checked.
+- Email applications are off, since the sending account cannot be checked. Setup does not
+  offer that permission here. One saved elsewhere stays saved and has no effect here.

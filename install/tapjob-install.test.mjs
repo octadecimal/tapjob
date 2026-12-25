@@ -380,3 +380,20 @@ test('a skills folder of somebody else in .claude is left alone', () => {
   assert.equal(text(path.join(f.data, '.claude', 'skills', 'own', 'SKILL.md')), 'mine');
   assert.equal(fs.existsSync(path.join(f.data, '.tapjob', 'install.json')), false);
 });
+
+test('an install that fails leaves no link for Claude Code', () => {
+  const f = fixture();
+  write(f.data, { '.agents/skills/tapjob-find/SKILL.md': 'mine' });
+  assert.throws(() => install({ ...f.options, claudeCode: true }), /was not installed by Tapjob/);
+  assert.equal(fs.existsSync(path.join(f.data, '.claude')), false);
+});
+
+test('a link in place of .claude is not followed', () => {
+  const f = fixture();
+  const outside = path.join(f.data, '..', 'outside-claude');
+  fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(f.data, '.claude'), 'junction');
+  assert.throws(() => install({ ...f.options, claudeCode: true }), /is not a folder of this project/);
+  assert.deepEqual(fs.readdirSync(outside), []);
+  assert.equal(fs.existsSync(path.join(f.data, '.tapjob', 'install.json')), false);
+});

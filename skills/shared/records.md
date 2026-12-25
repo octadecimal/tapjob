@@ -117,6 +117,11 @@ whether `value` is blank. `demographics.<topic>/asked` is a question asked
 because saved answers disagree. One with `reuse` `application` was asked because
 its form takes no blank.
 
+`question.asked-<words>` is a question asked for these words and choices alone, for
+every form that has both. A `country`, `state` or similar answer with `choices` that
+lack some serves only a form with the same list: the person's own is one without
+`choices`.
+
 Find saves a yes or no to an eligibility question with `field`
 `eligibility/<whole normalized question>` and `source` `person`. The scope is
 `recipient` `[employerKey]`, with `jurisdiction` the posting's two-letter

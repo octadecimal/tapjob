@@ -10,7 +10,7 @@ import { sha256 } from '../../shared/lib/digest.mjs';
 import { TapjobError, WORK_TABS } from '../../shared/lib/schema.mjs';
 import { contained, LINKED, readProof } from '../../shared/lib/proof.mjs';
 import { knownUploads, saveUploads, uploadSeen, withReading } from '../../shared/lib/resume-upload.mjs';
-import { givenFiles, saveGiven, withGiven } from '../../shared/lib/uploads.mjs';
+import { givenFiles, saveGiven, withGiven, withLines } from '../../shared/lib/uploads.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
 import { assemblePages, encodeRecord, parseTable } from '../../shared/lib/table.mjs';
 import { isUuid } from '../../shared/lib/values.mjs';
@@ -51,7 +51,7 @@ function problem(input) {
 export async function step(given, { session } = {}) {
   const { input, refusal: unread } = takeRead(given, { session }, { project: given.project });
   if (unread) return refusal(unread);
-  const result = await run(input);
+  const result = await run(input, session);
   const found = result.missing && problem(input);
   if (result.status === 'refused' && (found || !result.missing)) forget({ ...input, root: input.project }, {});
   if (found) return refusal(found.refusal);
@@ -60,7 +60,7 @@ export async function step(given, { session } = {}) {
   return { ...result, reasons: [told.reason], missing: told.missing };
 }
 
-async function run(input) {
+async function run(input, session) {
   try {
     // How old a full check is goes by this machine's clock alone.
     const env = { now: new Date().toISOString() };
@@ -101,10 +101,11 @@ async function run(input) {
     const files = { resume: { path: resumeFile, digest: sha256(readFileSync(resumeFile)) } };
     const known = knownUploads(project, store.applications, applicationId);
     const uploads = withReading(known, Array.isArray(input.form?.fields) ? input.form.fields : []);
-    const given = givenFiles(project, applicationId);
+    const noted = givenFiles(project, applicationId);
+    const given = withLines(noted, input.form);
     // Between full checks, the account is the one the last of them found.
     const accounts = identity.full ? input.accounts : [store.profile.mailbox];
-    const decide = (letter, noLetter) => prepare({ ...input, accounts, given, store, files: { ...files, ...(letter && { letter }) }, noLetter, now, resumeSeen: uploadSeen(uploads) });
+    const decide = (letter, noLetter) => prepare({ ...input, session, accounts, given, store, files: { ...files, ...(letter && { letter }) }, noLetter, now, resumeSeen: uploadSeen(uploads) });
     // Decide on the draft first, so no letter is rendered for a call that is
     // refused or a letter that is not permitted or accepted.
     const text = input.letterText;
@@ -132,6 +133,7 @@ async function run(input) {
 
     // Noted before anything is attached: what may have been attached is never given again.
     if (result.actions.some(({ op }) => op === 'upload')) saveGiven(project, applicationId, withGiven(given, result.actions, input.form, now));
+    else if (given !== noted) saveGiven(project, applicationId, given);
 
     const answers = result.save.answers;
     const append = answers.length ? [{ tab: 'Answers', records: answers }] : [];

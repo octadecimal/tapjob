@@ -183,7 +183,7 @@ test('ten varied jobs go from setup to status, and each planted fault is caught'
 
 // The form's label also fits a meaning of its own. Setup saved where they live, so
 // nothing is left to ask.
-test('a town field read as the city is filled from what setup saved', { skip: !findEdge() && 'needs Microsoft Edge', todo: 'needs the saved answers to serve a city' }, async () => {
+test('a town field read as the city is filled from what setup saved', { skip: !findEdge() && 'needs Microsoft Edge' }, async () => {
   const { snapshot } = await rehearseScripted({ meant: { location: 'city' }, set: { ...SETS.release(), cases: [job('located')], steps: ['setup', 'find', 'away'], questions: [] } });
   assert.deepEqual(snapshot.received.located?.map((sent) => sent.location), ['Springfield, Illinois, United States']);
   assert.ok(!snapshot.tabs.Answers.some((row) => /location \(city\)/i.test(row[1])), 'nothing was asked');

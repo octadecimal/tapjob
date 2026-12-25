@@ -35,15 +35,37 @@ export function readDate(said) {
 }
 export const wholeDate = (date, kind = 'date') => Boolean(date?.y && date.m && (date.d || kind === 'month'));
 const same = (a, b) => a.y === b.y && a.m === b.m && a.d === b.d;
+// A date in numbers alone, by the pattern of its control when that says which part is which.
+const byPattern = (said, pattern) => {
+  const parts = /^(mm|dd)\W+(mm|dd)\W+yyyy$/i.test(pattern) && /^\s*(\d{1,2})[/.\s-]+(\d{1,2})[/.\s-]+(\d{4})\s*$/.exec(said ?? '');
+  if (!parts) return readDate(said);
+  const [a, b, y] = parts.slice(1).map(Number);
+  const date = /^mm/i.test(pattern) ? { y, m: a, d: b } : { y, m: b, d: a };
+  return real(date) ? date : null;
+};
 // Whether what a control shows is that date, in any way of writing it. One in numbers
 // with two readings is none, unless the pattern of the control says which part is which,
 // or the form made it of that date when it was `typed` in words.
 export const showsDate = (shown, value, { pattern = '', typed = '' } = {}) => {
-  const [now, wanted] = [readDate(shown), readDate(value)];
+  const [now, wanted, said] = [byPattern(shown, pattern), byPattern(value, pattern), readDate(typed)];
   if (!wholeDate(wanted) || !now) return false;
-  const order = /^(mm|dd)\W+(mm|dd)\W+yyyy$/i.exec(pattern);
-  if (now.either && !order) return Boolean(readDate(typed) && !readDate(typed).either) && same(readDate(typed), wanted) && now.either.some((one) => same(one, wanted));
-  return same(now.either ? now.either[/^mm/i.test(pattern) ? 0 : 1] : now, wanted);
+  return now.either ? wholeDate(said) && same(said, wanted) && now.either.some((one) => same(one, wanted)) : same(now, wanted);
+};
+// Whether a day in numbers has two readings that nothing tells apart, and whether it is one
+// of that day.
+export const twoWays = (shown, typed = '') => { const { either } = readDate(shown) ?? {}; const said = readDate(typed); return Boolean(either) && !(wholeDate(said) && either.some((one) => same(one, said))); };
+export const mayBe = (shown, date) => Boolean(readDate(shown)?.either?.some((one) => same(one, date)));
+// The month and year somebody read on an open calendar, when its own `lines` say them too.
+export function monthSeen(said, lines) {
+  const date = readDate(said);
+  const words = (Array.isArray(lines) ? lines : []).join(' ').toLowerCase().split(/[^\p{L}\d]+/u);
+  return date?.y && date.m && words.includes(String(date.y)) && words.some((one) => monthOf(one) === date.m) ? date : null;
+}
+// The ways to write a day for a box that does not say how, plain ones first. In numbers
+// alone it counts only once the calendar shows the month.
+export const waysToWrite = (date, country) => {
+  const inNumbers = ['MM/DD/YYYY', 'DD/MM/YYYY'].map((pattern) => writeDate(date, { pattern }, {}));
+  return [inWords(date), writeDate(date, { kind: 'date' }, {}), ...(country === 'US' ? inNumbers : inNumbers.reverse())];
 };
 
 // Whether a form made a whole date of one that was given without its year.
