@@ -722,13 +722,14 @@ function phoneField(state, f, label, value) {
   // the code is set there.
   const setting = !f.dial && state.actions.some(({ key }) => key === f.codeKey);
   if (beside === dial || setting || !samePhone(f.value, value, '', dial)) return textField(state, { ...f, dialled: dial, ...(beside !== dial && { code: '' }) }, label, value);
-  if (f.dial && !country && sharedDial(dial) && !saidIn(state, 'country').length) {
-    askOnce(state, 'country', 'Which country do you live in?', []);
-    return null;
-  }
   if (f.dial && state.input.round <= MAX_ROUNDS) {
     act(state, f, label, { op: 'choose', value: `+${dial} ${countryName(country)}`.trim() });
     return value;
+  }
+  // The list may offer several countries with that code.
+  if (f.dial && !country && sharedDial(dial) && !saidIn(state, 'country').length) {
+    askOnce(state, 'country', 'Which country do you live in?', []);
+    return null;
   }
   state.block('capability', `The country code beside "${oneLine(label, 80)}" is not that of your number`, 'Set it yourself on the page');
   return null;

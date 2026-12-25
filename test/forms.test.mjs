@@ -1135,7 +1135,7 @@ const settle = async (markup, { saved, rows = [], about, means = {}, sees = {}, 
     had.push(received.length - began);
     if (result.status === 'wait') {
       looks += 1;
-      await wait(500);
+      await wait(700);
     } else if (result.status !== 'fill' && !result.actions.length) {
       return { ...result, page, rows, first, trace, gave, had, looks, given, took: await evaluate('window.took ?? 0'), wrongly: await evaluate('window.wrongly') };
     } else {

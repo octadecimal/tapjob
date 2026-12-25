@@ -4,6 +4,7 @@ import { groupQuestions, prepare } from '../skills/tapjob-apply/prepare/prepare.
 import { judge, needed } from '../skills/shared/lib/questions.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { validateManifest } from '../skills/shared/lib/manifest.mjs';
+import { jobStates } from '../skills/shared/lib/job-state.mjs';
 import { withGiven } from '../skills/shared/lib/uploads.mjs';
 import { checkTransition } from '../skills/shared/lib/states.mjs';
 import { sha256 } from '../skills/shared/lib/digest.mjs';
@@ -284,6 +285,23 @@ test('no parked job gives a file away, also when only the second upload stops it
   }
   const two = run([file('cv', 'resume'), file('note', 'coverLetter')], { files: { resume, letter: letterFile } });
   assert.deepEqual([two.status, two.trace.map(({ op, key }) => `${op} ${key}`)], ['prepared', ['upload cv', 'upload note']]);
+});
+
+test('every screen says what the person can do about a file or a country code', () => {
+  const given = withGiven([], [{ op: 'upload', key: 'cv', digest: resumeDigest }], [file('cv', 'resume')], '2026-12-01T00:00:00Z');
+  const cases = [
+    [[file('cv', 'resume', { upload: { state: 'unclear', says: '' } })], { given }, /does not show the file it was given: cv\. Look there and upload it yourself/],
+    [[file('cv', 'resume', { upload: { state: 'refused', says: 'Too large' } })], { given }, /not taken: Too large .*cv.*Look there and upload it yourself/],
+    [[field('phone', 'phone', { value: '+1 202 555 0143', code: 'Germany (+49)' })], { change: (r) => r.Answers.push(answer(71, 'phone', '+1 202 555 0143'), answer(72, 'country', 'United States')) }, /country code beside "phone" is not that of your number\. Set it yourself/],
+  ];
+  for (const [fields, over, says] of cases) {
+    const got = prepare(input(fields, over));
+    assert.equal(got.status, 'parked');
+    const store = loadStore(snapshot(queued((r) => { over.change?.(r); Object.assign(rowH(r), got.changes); })));
+    const entry = jobStates(store, store.jobs, { now: NOW, here: () => true }).entries.find((one) => one.row?.applicationId === app);
+    assert.deepEqual([entry.label, entry.needs.length > 0], ['Needs you', true]);
+    assert.match(entry.next, says);
+  }
 });
 
 test('a form that goes on only once it has the file gets it when all that shows is answered', () => {
