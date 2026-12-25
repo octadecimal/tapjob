@@ -29,8 +29,11 @@
 // `drawn` marks a choice that is no control of the browser: a `list`, `buttons` or a
 // `box`. One that opens has its `options` once these were seen, or else is `closed`, or
 // a `search` that offers some only for what is typed (`offers`). One that still reads
-// empty after `chose` choices has in `near` the lines that are new beside it.
-// `calendar` marks a text box that takes a day.
+// empty after `chose` choices has in `near` the lines that are new beside it. With `rows`
+// these are only a country code that several of its options have. `tries` says in how many
+// rounds something was entered in a field.
+// `calendar` marks a text box that takes a day, with all that was `tried` there and, once
+// its calendar was open, the words on that (`opened`).
 // An upload comes with the text `beside` it, in its own part of the page, and is `working`
 // while a bar there is not done or something turns. `shows` has the lines of the whole
 // page, wherever it says what became of a file. What the text means is for whoever reads
@@ -88,8 +91,17 @@
   const earlier = new WeakMap();
   const inWords = (el) => /\p{L}{3}/u.test(typing.get(el) ?? '');
   const heldBefore = (el) => { if (!inWords(el)) earlier.set(el, (earlier.get(el) ?? new Set([el.defaultValue])).add(el.value)); };
+  // What was entered in which field, by its key: a page may draw a control anew.
+  const keyOf = (el) => [...found].find(([, all]) => all.includes(el))?.[0];
+  const touched = new Set();
+  const tries = new Map();
+  const tried = new Map();
   const typed = (event) => {
     const el = event.composedPath()[0];
+    const key = event.type !== 'focusin' && el ? keyOf(el) : undefined;
+    if (key !== undefined) touched.add(key);
+    if (key !== undefined && event.type === 'input' && el.localName === 'input' && el.value && !taking.get(el)?.size) tried.set(key, (tried.get(key) ?? new Set()).add(el.value));
+    if (event.type === 'change') return;
     if (el?.localName !== 'input' || !/^(text|search|tel|url)$/.test(el.type)) return;
     // A page that takes an option may say so in the way typing does.
     if (event.type === 'input' && !taking.get(el)?.size) typing.set(el, el.value);
@@ -120,7 +132,7 @@
     const target = scope.defaultView ?? scope;
     target.addEventListener('submit', stop, true);
     target.addEventListener('keydown', enter, true);
-    for (const name of ['input', 'focusin']) target.addEventListener(name, typed, true);
+    for (const name of ['input', 'change', 'focusin']) target.addEventListener(name, typed, true);
     target.addEventListener('blur', left, true);
     for (const name of PRESSES) target.addEventListener(name, took, true);
     for (const name of ['input', 'change']) target.addEventListener(name, takes, true);
@@ -574,9 +586,11 @@
     if (info.flat) return shownIn(el, info);
     if (info.kind === 'list') {
       const shows = shownIn(el, info);
-      if (shows && last?.shows === shows) return last.option;
+      if (shows && last?.shows === shows && (last.sign === undefined || last.sign === signOf(el, info))) return last.option;
       const own = severalIn(el, info) ? chipsIn(info).map(chipName) : [];
-      return own.length ? inOrderOf(el, own).join(', ') : shows;
+      // A code that one option alone has is that option.
+      const coded = own.length ? [] : ofCode(el, shows);
+      return own.length ? inOrderOf(el, own).join(', ') : coded.length === 1 ? coded[0] : shows;
     }
     const named = (test) => { const on = info.all.filter(test); return on.length === 1 ? optionName(on[0]) : ''; };
     const byName = named(isOn) || named((one) => /(^|[-_\s])(is[-_]?)?(active|selected|checked|chosen)(?=$|[-_\s])/i.test(one.className));
@@ -584,6 +598,39 @@
     // Without a sign of its own, the one that changed when it was chosen here.
     const mine = last && info.all.find((one) => optionName(one) === last.option);
     return mine && css(mine) === last.look ? last.option : '';
+  };
+
+  // Closed, some lists show only a country code, which says nothing of the country. What
+  // else changes with the choice does: a flag, a mark of the code or the value behind it.
+  const CODE = /^\+\s?(\d+)$/;
+  const withCode = (code, name) => new RegExp(`\\+\\s?${code}(?!\\d)`).test(name);
+  const signOf = (el, info) => JSON.stringify([...ownPart(el, info).querySelectorAll('*')].filter((one) => one !== el && !one.contains(el) && !one.closest('[role="listbox"], [role="option"], script, style')).map((one) => {
+    if (one.type === 'hidden' || one.localName === 'select') return one.value;
+    if (one.matches('input, textarea')) return '';
+    const all = [...one.attributes].filter(({ name }) => (one.textContent.trim() ? /^(title|alt|aria-label|data-.*)$/ : /^(?!id$|aria-(?!label)|tabindex$)/).test(name));
+    return all.map(({ name, value }) => `${name}=${value}`).join(' ');
+  }).filter(Boolean));
+  const ofCode = (el, shows) => { const code = CODE.exec(shows)?.[1]; return code === undefined ? [] : (known.get(el)?.options ?? []).filter((one) => withCode(code, one)); };
+  const codeOnly = (el, info) => CODE.test(chosenIn(el, info)) && (!known.get(el)?.options || ofCode(el, chosenIn(el, info)).length > 1);
+  // The rows an opened list marks as chosen.
+  const markedIn = async (el) => {
+    const all = await open(el);
+    const on = all.filter(isOn);
+    return (on.length ? on : all.filter((one) => /(^|[-_\s])(is[-_]?)?(selected|checked|chosen)(?=$|[-_\s])/i.test(one.className))).map(optionName).join('\n');
+  };
+  // Where nothing but the code shows it, the opened list is looked at again at each reading.
+  // One that marks no row says nothing any more once a file went to the page.
+  const lookAgain = async () => {
+    for (const [el, info] of drawn) {
+      const last = picked.get(el);
+      if (!last?.plain) continue;
+      if (!last.marked) {
+        if ([...chosenFiles.values()].some(({ at }) => at >= last.at)) picked.delete(el);
+        continue;
+      }
+      if (stuck() || await markedIn(el) !== last.option) picked.delete(el);
+      await shut(el);
+    }
   };
 
   // Opening and choosing, as a click of the mouse does it.
@@ -772,6 +819,8 @@
       return;
     }
     const last = mute.get(el);
+    const sign = signOf(el, info);
+    let coded = null;
     mute.set(el, { was: last?.was ?? linesShown([ownPart(el, info)]), value, times: last?.value === value ? last.times + 1 : 1 });
     let all = await open(el);
     let option = fitting(all, value);
@@ -796,12 +845,12 @@
       // It took the option when it shows something else than what was typed, or closed.
       if (el.value !== wrote || !typing.has(el)) wrote = '';
       const now = shownIn(el, info);
-      // A code alone is that of the option, and stays the same for another country with it.
-      const code = /^\+\s?(\d+)$/.exec(now)?.[1];
-      const coded = code !== undefined && new RegExp(`\\+\\s?${code}(?!\\d)`).test(name);
-      const part = now !== '' && (code === undefined ? plain(name).includes(plain(now)) || plain(now).includes(plain(name)) : coded);
+      const code = CODE.exec(now)?.[1];
+      const part = now !== '' && (code === undefined ? plain(name).includes(plain(now)) || plain(now).includes(plain(name)) : withCode(code, name));
+      // A code alone is that of the option, and of another country with it.
+      if (code !== undefined && withCode(code, name)) coded = { name, now, changed: now !== was };
       const says = async () => (await open(el)).filter((one) => isOn(one)).map(optionName).join() === name;
-      if (now && !same(now, name) && ((now !== was && part) || (coded && !isOpen(el)) || (info.twin && same(info.twin.selectedOptions[0]?.label ?? '', name)) || await says())) picked.set(el, { option: name, shows: now });
+      if (now && !coded && !same(now, name) && ((now !== was && part) || (info.twin && same(info.twin.selectedOptions[0]?.label ?? '', name)) || await says())) picked.set(el, { option: name, shows: now });
     }
     const native = info.twin && [...info.twin.options].find((one) => same(one.label, value));
     if (!option && native) {
@@ -813,6 +862,13 @@
     if (wrote && el.value === wrote) {
       type(el, '');
       await shut(el);
+    }
+    if (coded && shownIn(el, info) === coded.now) {
+      const then = signOf(el, info);
+      const told = then !== sign || (info.twin && same(info.twin.selectedOptions[0]?.label ?? '', coded.name));
+      const row = told ? '' : await markedIn(el);
+      if (!told) await shut(el);
+      if (told || row === coded.name || (coded.changed && !row)) picked.set(el, { option: coded.name, shows: coded.now, sign: signOf(el, info), plain: !told, marked: row !== '', at: Date.now() });
     }
   };
   // The code beside a phone number, such as "+1 United States".
@@ -840,6 +896,7 @@
   // an option, '' for none, or for a box whether it is ticked.
   const choose = async (key, value) => {
     ready();
+    touched.add(key);
     const [el] = found.get(key) ?? [];
     if (dials.has(el)) return stuck() ? null : chooseDial(dials.get(el), value);
     const info = drawn.get(el);
@@ -1573,6 +1630,17 @@
     const around = [...spot.querySelectorAll('button, a, [role="button"], p, span, div')].filter(visible).map(text).find((said) => said.length <= 120 && says(said));
     return around ? { said: around, nodes: [] } : { said: own || el.name || '', nodes: [], unlabelled: true };
   };
+  // Whether anything in the own part of an upload, or right before it, has a star. What says
+  // what a star means has none, and neither has "*.pdf".
+  const EXPLAINS = /\b(fields?|questions?|items?|marked|asterisk|indicates?|denotes?|means|felder|champs|campos|velden)\b/i;
+  const starred = (el, parts) => {
+    const spot = spotOf(el, el, spotOf(el) === el);
+    const at = parts.findIndex(({ node }) => node === el);
+    const over = parts.slice(0, at).findLastIndex((one) => one.control && !one.node.matches('button'));
+    const behind = over >= 0 && markAfter(parts[over].node, parts);
+    const words = parts.filter(({ node, control }, i) => !control && (spot.contains(node) || (i > over && i < at && node !== behind))).filter(({ said }) => !EXPLAINS.test(said));
+    return words.some(({ node, said }) => new RegExp(`[${STARS}](?!\\.\\w)`).test(said) || drawnMark(node.parentElement)) || [spot, ...spot.querySelectorAll('*')].some((one) => !one.childElementCount && visible(one) && !one.matches('select, option, textarea') && drawnMark(one));
+  };
   // The button that opens a hidden upload with nothing to press in its own part: the only
   // one for it in the form, or as many as there are such uploads, in the same order.
   const GIVES = /\b(attach|upload|browse|choose|select|add|drop)\b.*\b(files?|resume|cv|curriculum|letter|documents?)\b/;
@@ -1604,6 +1672,12 @@
     return all;
   };
   const splitLines = (said) => said.split('\n').map((one) => one.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  // Each piece of text on its own, also in a part that does not show now.
+  const piecesOf = (box) => {
+    const [walk, all] = [document.createTreeWalker(box, NodeFilter.SHOW_TEXT), []];
+    while (walk.nextNode()) if (!walk.currentNode.parentElement?.closest('script, style, noscript, option')) all.push(...splitLines(walk.currentNode.data));
+    return all;
+  };
   // The names the browser shows in an upload.
   const filesShown = (el) => (el.isConnected && inSight(el) ? [...el.files].map((one) => one.name) : []);
   // What the page says beside an upload, in its own part.
@@ -1611,7 +1685,7 @@
     // A part that has taken in that of another upload is shared.
     const own = uploads.some((one) => one !== el && besideFile(one) && besideFile(el)?.contains(besideFile(one))) ? null : besideFile(el);
     const all = own && partsBeside(el)[0] === own ? partsBeside(el) : [own];
-    return [...all.flatMap((one) => (one?.isConnected ? splitLines(one.innerText ?? '') : [])), ...filesShown(el), ...[...nameBoxes].filter(([, file]) => file === el).map(([box]) => box.value).filter(Boolean)].slice(0, 60);
+    return [...all.flatMap((one) => (!one?.isConnected ? [] : one.getClientRects().length ? splitLines(one.innerText ?? '') : piecesOf(one))), ...filesShown(el), ...[...nameBoxes].filter(([, file]) => file === el).map(([box]) => box.value).filter(Boolean)].slice(0, 60);
   };
   // The lines of the page, but for long ones, choices and what frames every page.
   const linesShown = (scopes) => {
@@ -1842,6 +1916,18 @@
       .filter(({ el }) => { const said = plain(text(el) || given(el)); return RESUME.test(said) && /attach|upload|browse|choose|select|add/.test(said); }).slice(0, 1);
   };
   const CALENDAR = /\b(date ?(time ?)?picker|calendar|flatpickr|pikaday)\b/;
+  // A calendar that is open: days in a grid, up to what is only its own.
+  const monthsSeen = new Map(); // a key → { value, lines }: the words on its calendar for that value
+  const calendarsIn = (scopes) => {
+    const grids = scopes.flatMap((scope) => [...scope.querySelectorAll('table, [role="grid"], [class*="calendar" i], [class*="picker" i], [class*="days" i]')])
+      .filter((one) => visible(one) && !one.querySelector('input:not([type="number"]), textarea') && new Set([...one.querySelectorAll('*')].filter((cell) => !cell.childElementCount && /^\s*\d{1,2}\s*$/.test(cell.textContent)).map((cell) => Number(cell.textContent))).size >= 28);
+    return grids.filter((one) => !grids.some((other) => other !== one && other.contains(one))).map((one) => {
+      let box = one;
+      for (let at = box.parentElement; at && !at.matches('form, body') && !at.querySelector('input:not([type="number"]), textarea, [role="combobox"], label') && !(text(at).length > text(one).length + 60); at = at.parentElement) box = at;
+      return box;
+    });
+  };
+  const wordsOn = (box) => [...piecesOf(box).filter((one) => !/^\d{1,2}$/.test(one)), ...[...box.querySelectorAll('select')].map((one) => one.selectedOptions[0]?.label ?? ''), ...[...box.querySelectorAll('input[type="number"]')].map((one) => one.value)].filter(Boolean).slice(0, 20);
   const TOPIC = /experience|employment|work history|education|school|degree|certificat|licen[cs]e|qualification|language|reference|skill|project|position|\bjobs?\b/;
   const ADDS = /^(add|new)\b/;
   const addsRow = (el) => {
@@ -1879,7 +1965,11 @@
     if (guarding) seen.scopes.forEach(cover);
     once = new Map();
     draw(seen);
+    if (guarding) await lookAgain();
+    for (const key of touched) tries.set(key, (tries.get(key) ?? 0) + 1);
+    touched.clear();
     const { scopes, controls } = seen;
+    const calendars = calendarsIn(scopes);
     const reading = new Map();
     const fields = [];
     // Radio buttons belong together within one document or shadow root.
@@ -1905,6 +1995,7 @@
       const info = drawn.get(el);
       const off = el.disabled && !info?.barred;
       if (skip.includes(typeOf(el)) || (off && el.type !== 'file')) continue;
+      if (calendars.some((one) => one.contains(el))) continue;
       const [parts, type] = [around.get(scope), typeOf(el)];
       if (type === 'radio' && !info && named.has(el.name || el)) continue;
       const all = type === 'radio' && el.name && !info ? controls.filter((c) => c.scope === scope && c.el.type === 'radio' && c.el.name === el.name && !drawn.has(c.el)).map((c) => c.el) : [el];
@@ -1941,7 +2032,7 @@
       const byCode = all.some(required) || [...nameBoxes].some(([box, file]) => file === el && required(box));
       const mark = off ? '' : demand(all, parts, nodes) || (type === 'checkbox' && demand(whole, parts, setLabel(whole, parts).nodes));
       marks.set(field, { mark, byCode });
-      field.required = !off && (byCode || mark === 'must' || info?.barred === 'must');
+      field.required = !off && (byCode || mark === 'must' || info?.barred === 'must' || (el.type === 'file' && starred(el, parts)));
       // A box that itself must be ticked, whatever the others under its question are.
       if (type === 'checkbox' && field.required && (whole.length < 2 || [...el.labels ?? []].some((one) => markOfLabel(one) === 'must') || (required(el) && !whole.every(required)))) field.itself = true;
       // One that must be answered is no trap until somebody looked whether it can be opened.
@@ -1956,7 +2047,14 @@
       }
       if (DATES.test(el.getAttribute('placeholder') ?? '')) field.format = el.getAttribute('placeholder');
       // A box with a calendar takes a day and no words.
-      if (!info && el.localName === 'input' && type === 'text' && [el, el.parentElement].some((one) => one && one.localName !== 'form' && CALENDAR.test(plain(one.className, one === el ? [...el.attributes].filter(({ name }) => /^data-|role/.test(name)).map(({ name, value }) => `${name} ${value}`).join(' ') : '')))) field.calendar = true;
+      if (!info && el.localName === 'input' && type === 'text' && [el, el.parentElement].some((one) => one && one.localName !== 'form' && CALENDAR.test(plain(one.className, one === el ? [...el.attributes].filter(({ name }) => /^data-|role/.test(name)).map(({ name, value }) => `${name} ${value}`).join(' ') : '')))) {
+        field.calendar = true;
+        if (tried.has(field.key)) field.tried = [...tried.get(field.key)];
+        const [open] = calendars;
+        if (open && calendars.length === 1 && el.value) monthsSeen.set(field.key, { value: el.value, lines: wordsOn(open) });
+        const seenThere = monthsSeen.get(field.key);
+        if (seenThere?.value === el.value) field.opened = seenThere.lines;
+      }
       const secret = info?.kind !== 'list' && all.some((one) => secretField(one, field.label));
       if (info?.kind === 'list') {
         const { options, search, offers } = known.get(el) ?? {};
@@ -1971,13 +2069,15 @@
         else {
           Object.assign(field, list ? { options: list } : search ? { search: true, ...(offers && { offers }) } : { closed: true, ...(info.barred && { barred: true }) });
           // Chosen from, and still empty to a script: what is new around it, for whoever looks.
-          if (chosenIn(el) !== '') mute.delete(el);
+          if (codeOnly(el, info) && mute.has(el)) {
+            Object.assign(field, { near: [shownIn(el, info)], chose: mute.get(el).times, rows: true });
+          } else if (chosenIn(el) !== '') mute.delete(el);
           else if (mute.has(el)) {
             const { was, times } = mute.get(el);
             const near = linesShown([ownPart(el, info)]).filter((one) => !was.includes(one));
             if (near.length) Object.assign(field, { near: near.slice(0, 12), chose: times });
           }
-          Object.assign(field, { value: chosenIn(el), canClear: chosenIn(el) === '' || (info.flat && field.several === true) || info.root.querySelector('[aria-label*="clear" i], [class*="clear-indicator" i], [class*="clearIndicator" i]') !== null });
+          Object.assign(field, { value: field.rows ? '' : chosenIn(el), canClear: chosenIn(el) === '' || (info.flat && field.several === true) || info.root.querySelector('[aria-label*="clear" i], [class*="clear-indicator" i], [class*="clearIndicator" i]') !== null });
         }
       } else if (type === 'radio') {
         named.add(el.name || el);
@@ -2022,9 +2122,11 @@
       }
       if (field.visible && !field.secret && !field.invalid) {
         const wrong = complaint(whole);
-        if (wrong && el.type !== 'file' && (field.value || (type === 'checkbox' && whole.some((one) => (drawn.has(one) ? isOn(one) : one.checked))))) field.invalid = wrong;
+        // What was chosen in a drawn one may not be read, and is wrong all the same.
+        if (wrong && el.type !== 'file' && (field.value || field.near || field.unsure || mute.has(el) || (type === 'checkbox' && whole.some((one) => (drawn.has(one) ? isOn(one) : one.checked))))) field.invalid = wrong;
         else if (wrong && /marked as wrong|required|must|missing|please|select|choose|enter|provide|blank|empty/i.test(wrong)) field.required = true;
       }
+      if (el.type !== 'file') field.tries = tries.get(field.key) ?? 0;
       if (dials.has(el)) { const dial = dials.get(el); Object.assign(field, { code: dialShown(dial), dial: true }); }
       reading.set(field.key, all);
       fields.push(field);

@@ -897,7 +897,58 @@ const beneath = (id, label, all, shows = '') => `<div class="field"><label for="
     box.append(menu); el.setAttribute('aria-controls', menu.id); el.setAttribute('aria-expanded', 'true'); });
   el.addEventListener('blur', close); })();`)}`;
 const SMALL = { ...FULL, input: `${FULL.input} style="width:2px;min-width:2px"` };
+// A calendar that takes a day only in the order it reads, and says it in a hidden box. It
+// opens on a click, in the month of the day it holds.
+const dayFirst = (id, label) => `${text(id, label, 'class="has-datepicker" autocomplete="off"')}<input type="hidden" id="${id}-iso">${script(`(() => { const [el, iso] = [${find(id)}, ${find(`${id}-iso`)}]; let open = null;
+  el.addEventListener('change', () => { const m = /^(\\d{2})\\/(\\d{2})\\/(\\d{4})$/.exec(el.value); if (!m) { el.value = ''; return; } iso.value = m[3] + '-' + m[2] + '-' + m[1]; });
+  el.addEventListener('click', () => { if (open || !iso.value) return; const [y, m, d] = iso.value.split('-').map(Number); open = Object.assign(document.createElement('div'), { className: 'calendar' });
+    open.innerHTML = '<div><button type="button">Before</button><b>' + new Date(Date.UTC(y, m - 1, 15)).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' }) + ' ' + y + '</b></div><table>' + [0, 1, 2, 3].map((w) => '<tr>' + [1, 2, 3, 4, 5, 6, 7].map((n) => '<td' + (w * 7 + n === d ? ' class="selected"' : '') + '>' + (w * 7 + n) + '</td>').join('') + '</tr>').join('') + '</table>'; document.body.append(open); });
+  document.addEventListener('mousedown', (event) => { if (event.target !== el) { open?.remove(); open = null; } }); })();`)}`;
+// A list of codes that shows a flag and the code alone, over a hidden value. `forgets` goes
+// back to the first country once there is a file, `deaf` never takes a choice, `plain` shows no
+// flag and has no value to see, and `marks` marks the row of its choice when it is open.
+const coded = (id, label, all, { forgets = false, deaf = false, plain = false, marks = false } = {}) => `<div class="field" id="${id}-box"><label for="${id}">${label}</label><div class="control" style="position:relative;display:flex;min-height:30px;width:240px"><div class="shown"></div><input id="${id}" role="combobox" aria-expanded="false" style="width:2px;min-width:2px;border:0"></div>${plain ? '' : `<input type="hidden" id="${id}-is">`}</div>${script(`(() => { const [box, el, is, all] = [${find(`${id}-box`)}, ${find(id)}, ${find(`${id}-is`)}, ${list(all)}]; let [menu, at] = [null, 0];
+  const show = () => { if (is) is.value = all[at].split(' +')[0]; window.dialled = all[at]; box.querySelector('.shown').innerHTML = ${plain ? "''" : `'<i class="flag" style="display:inline-block;width:18px;height:12px" data-of="' + at + '"></i>'`} + '<span>+' + all[at].split(' +')[1] + '</span>'; };
+  const close = () => { menu?.remove(); menu = null; el.setAttribute('aria-expanded', 'false'); };
+  box.querySelector('.control').addEventListener('mousedown', (event) => { event.preventDefault(); if (event.target.closest('.menu')) { ${deaf ? 'close();' : ''} return; } el.focus(); if (menu) return close(); menu = Object.assign(document.createElement('div'), { className: 'menu', id: '${id}-list' }); menu.setAttribute('role', 'listbox');
+    all.forEach((one, i) => { const row = Object.assign(document.createElement('div'), { textContent: one }); row.setAttribute('role', 'option'); ${marks ? "row.setAttribute('aria-selected', String(i === at));" : ''} row.addEventListener('click', () => { ${deaf ? '' : 'at = i; show();'} close(); }); menu.append(row); });
+    box.querySelector('.control').append(menu); el.setAttribute('aria-controls', menu.id); el.setAttribute('aria-expanded', 'true'); });
+  el.addEventListener('blur', close); show();
+  ${forgets ? "document.addEventListener('change', (event) => { if (event.target.type === 'file') setTimeout(() => { at = 0; show(); }, 60); });" : ''} })();`)}`;
+const NORTH = ['Harbor time', 'Hill time'];
+const CODES = ['Canada +1', 'United States +1', 'Germany +49'];
+const dialling = (how) => real(basics, coded('phoneCode', 'Country code', CODES, how), filed('resume', 'Resume *')) + listed('resume');
+const FROM_US = { means: { phoneCode: 'phoneCountry' }, saved: { phone: '(202) 555-0143', phoneCountry: '+1', country: 'United States' }, page: 'window.dialled' };
 export const WHOLE = {
+  'a calendar that reads the day first and does not say so': {
+    markup: real(basics, dayFirst('start', 'Earliest start date *'), filed('resume', 'Resume *')) + listed('resume'),
+    saved: { startDate: 'January 4, 2027' }, holds: { start: '04/01/2027' }, page: "document.getElementById('start-iso').value", shows: '2027-01-04' },
+  'a list that goes back to what it says for nothing': {
+    markup: real(basics, `<div class="field"><label for="xhow">How did you hear about us?</label><select id="xhow"><option value="0">Please select</option><option value="1">Radio</option></select></div>`, filed('resume', 'Resume *')) + on('xhow', "el.value = '0';") + listed('resume'),
+    means: { xhow: 'heardAbout' }, saved: { heardAbout: 'Radio' }, holds: { xhow: 'Please select' }, reports: [/does not keep your answer: How did you hear/] },
+  'a calendar that writes the year first': {
+    markup: real(basics, text('start', 'Earliest start date *', 'class="flatpickr-input"'), filed('resume', 'Resume *')) + script(`${find('start')}.addEventListener('change', (event) => { const day = new Date(event.target.value + (/^\\d{4}-/.test(event.target.value) ? 'T00:00' : '')); event.target.value = isNaN(day) ? '' : [day.getFullYear(), day.getMonth() + 1, day.getDate()].map((n) => String(n).padStart(2, '0')).join('-'); });`) + listed('resume'),
+    saved: { startDate: 'January 4, 2027' }, holds: { start: '2027-01-04' } },
+  'a flag that goes back to another country once there is a file': { markup: dialling({ forgets: true }), ...FROM_US, again: true, holds: { phoneCode: 'United States +1' }, shows: 'United States +1' },
+  'a flag that never changes': { markup: dialling({ deaf: true }), ...FROM_US, sees: { phoneCode: '' }, shows: 'Canada +1', parks: /does not show your choice for "Country code".*yourself/ },
+  'a code alone, over a list that marks its row': { markup: dialling({ plain: true, marks: true }), ...FROM_US, holds: { phoneCode: 'United States +1' }, shows: 'United States +1' },
+  'a code alone, over a list that marks nothing': { markup: dialling({ plain: true }), ...FROM_US, sees: { phoneCode: '' }, shows: 'United States +1', parks: /does not show your choice for "Country code".*yourself/ },
+  'the same, as whoever opened it saw it': { markup: dialling({ plain: true }), ...FROM_US, sees: { phoneCode: 'United States +1' }, holds: { phoneCode: 'United States +1' }, shows: 'United States +1' },
+  'a list that shows its choice only under it, and refuses it': {
+    markup: real(basics, beneath('xzone', 'Time zone *', NORTH), filed('resume', 'Resume *')) + script(`new MutationObserver(() => { ${find('xzone')}.setAttribute('aria-invalid', 'true'); }).observe(${find('xzone-under')}, { childList: true });`) + listed('resume'),
+    means: { xzone: 'question.zone' }, saved: { 'question.zone': [NORTH[1], NORTH] }, sees: { xzone: NORTH[1] }, parks: /does not accept what "Time zone" holds/ },
+  'a step after the file that speaks of errors and of what not to upload': {
+    markup: stepped(person, '<p>Please review your uploaded resume for errors.</p><p>You do not need to upload a portfolio.</p><p>Please do not upload password-protected files.</p><p>Your uploaded file is not saved until you submit.</p>') + taken('resume', find('said'), READY), steps: [goOn], again: true },
+  'a word in the corner that the type is not supported': {
+    markup: real(basics, filed('resume', 'Resume *'), '<div id="corner" style="position:fixed;right:0;bottom:0"></div>') + listed('resume') + script(`${find('resume')}.addEventListener('change', () => { ${find('corner')}.innerHTML = '<p>Unsupported file type.</p>'; });`),
+    ends: /file was not taken: Unsupported file type.*yourself/ },
+  'a number that loses the zero it starts with': {
+    markup: form(text('name', 'Full name *'), text('email', 'Email *', 'type="email"'), pick('phoneCode', 'Country code', ['United Kingdom (+44)']), text('phone', 'Phone *', 'type="tel"'), filed('resume', 'Resume *')) + script(`${find('phone')}.addEventListener('change', (event) => { event.target.value = event.target.value.replace(/^0/, ''); });`) + listed('resume'),
+    means: { phoneCode: 'phoneCountry' }, saved: { phone: '020 7946 0018', country: 'United Kingdom' }, holds: { phone: '20 7946 0018' } },
+  'a later step with a list that nobody has to answer': {
+    markup: WIDGETS + stepped(person, opens('gender', 'Gender', ['Male', 'Female', 'Decline to answer'])) + taken('resume', find('said'), READY), steps: [goOn], again: true, holds: { gender: 'Male' } },
+  'an upload under a title that says more than its label': {
+    markup: form(basics, filed('resume', 'Resume *'), `<div class="field"><div class="title">Academic record (PDF) *</div><label for="record">Upload record</label>${bare('id="record"')}</div>`) + listed('resume'), needs: ['record'], parks: /unsupported upload is required/ },
   'a card of links, with a letter as text': {
     markup: real(`<label><div>Résumé/CV ✱</div><a class="btn">Attach</a><input type="file" id="resume" class="away" name="resume"><span id="resume-said"></span></label>`, basics, text('xorg', 'Current company'), text('links', 'LinkedIn URL'), `<div><div>Will you travel?<span>✱</span></div>${radios('cards[b7][field0]', YES_NO)}</div>`, surveyBrowser, '<textarea id="letter" name="comments" aria-label="Additional information"></textarea>') + listed('resume'),
     means: { links: 'linkedinLink', resume: 'resume', letter: 'coverLetter' }, saved: { linkedinLink: 'https://linkedin.example/in/sam' }, asks: [/^Will you travel\?$/], then: ['Yes'], holds: { links: 'https://linkedin.example/in/sam', gender: 'Male' }, reports: [/as "Resume_Sam-7f2b\.pdf/] },
@@ -986,9 +1037,12 @@ export const WHOLE = {
   'a list of countries that shows a flag and a code': {
     markup: real(NAMES, `<fieldset><legend>Phone</legend>${search('country', 'Country', FLAGS, SMALL)}${text('phone', 'Phone *', 'type="tel"')}</fieldset>`, filed('resume', 'CV *')) + listed('resume'),
     means: { resume: 'resume', country: 'country' }, saved: { phone: DUMMY, country: 'United States' }, holds: { country: 'United States +1', phone: DUMMY } },
+  'a code alone, over a list that only searches': {
+    markup: real(basics, search('phoneCode', 'Country code', `async (said) => (said ? ${JSON.stringify(CODES.map((name) => ({ name, shows: name.split(' ').at(-1) })))}.filter((one) => one.name.toLowerCase().includes(said.toLowerCase())) : [])`, FULL), filed('resume', 'Resume *')) + listed('resume'),
+    means: { phoneCode: 'phoneCountry' }, saved: { phone: '(202) 555-0143', phoneCountry: '+1', country: 'United States' }, sees: { phoneCode: 'United States +1' }, again: true, holds: { phoneCode: 'United States +1' } },
   'the same that starts on another country with that code': {
     markup: real(NAMES, `<fieldset><legend>Phone</legend>${search('country', 'Country', FLAGS, SMALL)}${text('phone', 'Phone *', 'type="tel"')}</fieldset>`, filed('resume', 'CV *')) + script(`document.querySelector('#country-box .shown').outerHTML = '<div class="shown single-value">${flag(1)}</div>';`) + listed('resume'),
-    means: { resume: 'resume', country: 'country' }, saved: { phone: DUMMY, country: 'United States' }, holds: { country: 'United States +1', phone: '202 555 0143' } },
+    means: { resume: 'resume', country: 'country' }, saved: { phone: DUMMY, country: 'United States' }, sees: { country: 'United States +1' }, holds: { country: 'United States +1', phone: '202 555 0143' } },
   'lists that are only pressed, in plain parts': {
     markup: real(basics, pressed('xrace', 'Race', RACES), pressed('xsize', 'Which size? *', ['Small', 'Large']), filed('resume', 'Resume *')) + listed('resume'),
     means: { resume: 'resume', xrace: 'demographics.race', xsize: 'question.size' }, asks: [/^Which size\?$/], then: ['Large'], holds: { xrace: 'White', xsize: 'Large' }, names: { xrace: 'Race', xsize: 'Which size?' } },
@@ -1027,7 +1081,7 @@ export const WHOLE = {
     means: { resume: 'resume', xterms: 'standardConsent', xl0: 'question.locations', xl1: 'question.locations' }, asks: [/^Locations$/], then: ['Houston'], holds: { xl0: false, xl1: true }, names: { xterms: 'By sending this application, I agree that you store my details to process it.' } },
   'a box for a day, and an answer in words': {
     markup: real(basics, text('xstart', 'Earliest start date? *', 'class="form-control has-datepicker"'), filed('resume', 'Resume *')) + listed('resume'),
-    means: { resume: 'resume', xstart: 'startDate' }, saved: { startDate: 'Two weeks after an offer' }, asks: [/When can you start/], then: ['2027-01-18'], holds: { xstart: '01/18/2027' } },
+    means: { resume: 'resume', xstart: 'startDate' }, saved: { startDate: 'Two weeks after an offer' }, asks: [/When can you start/], then: ['2027-01-18'], holds: { xstart: 'January 18, 2027' } },
   // Where the script cannot read what a list shows, whoever looks at the page says it.
   'a list that says its choice under it': {
     markup: real(basics, beneath('xzone', 'Which time zone? *', ['Pacific Time', 'Eastern Time']), filed('resume', 'Resume *')) + listed('resume'),

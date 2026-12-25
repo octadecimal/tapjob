@@ -15,6 +15,7 @@ import { prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { sha256 } from '../skills/shared/lib/digest.mjs';
 import { snapshot, ids, NOW } from '../skills/shared/fixtures/records.mjs';
+import { checkPage } from '../skills/tapjob-apply/submit/lib/page.mjs';
 import { withShown } from '../skills/shared/lib/shown.mjs';
 import { withGiven } from '../skills/shared/lib/uploads.mjs';
 import { AGAIN, DISABILITY, ORDINARY as LAYOUTS, OTHERS, REAL, REVIEWED, SITES, STUCK, SYSTEMS, VETERAN, WAYS, WHOLE, keeping } from './layouts.mjs';
@@ -1075,7 +1076,7 @@ test('no layout with somebody else, or an unclear question, gets the applicant�
 
 // What whoever looks at the page after an upload would say of each file. `was` is what the
 // page showed before, `sees` what a layout has them say instead, look after look.
-const FAILS = /fail|could ?n.t|could not|wrong|retry|maximum|exceeds|refused/i;
+const FAILS = /fail|could ?n.t|could not|wrong|retry|maximum|exceeds|refused|unsupported/i;
 const looksAt = async (page, given, was, sees, looks) => {
   // What only a card still shows is given as the upload it was.
   const kept = given.filter(({ key }) => !page.fields.some((f) => f.key === key));
@@ -1083,18 +1084,20 @@ const looksAt = async (page, given, was, sees, looks) => {
   const news = (await evaluate('document.body.innerText')).split('\n').map((one) => one.trim()).filter((one) => one && !was.includes(one));
   const claimed = [];
   return fields.map((f) => {
+    if (f.opened) return { ...f, selected: /\p{L}+ \d{4}/u.exec(f.opened.join(' '))?.[0] ?? '' };
     if (f.type !== 'file') return f.near ? { ...f, shown: sees[f.key] ?? '' } : f;
-    const fixed = [sees[f.key]].flat();
-    if (fixed[0]) return { ...f, upload: fixed[Math.min(looks, fixed.length - 1)] };
     const got = given.findLast((one) => one.key === f.key);
     const before = got?.before ?? [];
     const lines = [...f.beside ?? [], ...page.shows.flat()].filter((one) => !before.includes(one));
+    const judged = [...lines, ...f.passed ?? []].map((line) => ({ line, failed: FAILS.test(line) && !/auto-read/.test(line) }));
+    const fixed = [sees[f.key]].flat();
+    if (fixed[0]) return { ...f, upload: { lines: judged, ...fixed[Math.min(looks, fixed.length - 1)] } };
     const wrong = news.find((one) => FAILS.test(one) && !/auto-read/.test(one));
     const busy = [...lines, ...news].some((one) => /^(uploading|reading)|\b\d\d?%/i.test(one));
     const theirs = (one) => /cover|letter|CL_/i.test(one) === (f.key === 'letter');
     const name = got && lines.find((one) => /\.pdf|pdf\b/i.test(one) && !/e\.g\.|accepted/i.test(one) && theirs(one) && !claimed.includes(one));
     if (name) claimed.push(name);
-    return { ...f, upload: wrong ? { state: 'refused', says: wrong } : busy ? { state: 'working', says: '' } : name ? { state: 'taken', says: name } : { state: 'unclear', says: '' } };
+    return { ...f, upload: wrong ? { state: 'refused', says: wrong } : busy ? { state: 'working', says: '' } : name ? { state: 'taken', says: name, lines: judged } : { state: 'unclear', says: '' } };
   });
 };
 const text = 'Dear team,\n\nI have done this work.\n\nSam Example';
@@ -1134,6 +1137,13 @@ const settle = async (markup, { saved, rows = [], about, means = {}, sees = {}, 
     const fields = (await looksAt(page, given, was, sees, looks)).map((f) => (f.key in opens ? { ...f, opens: opens[f.key] } : f));
     const more = steps && step < steps.length && { allSectionsChecked: false, moreAfterFile: true };
     const result = prepareLayout({ ...page, fields }, { saved, rows, round, about, means, given, now, letter, mode, form: { ...form, ...more } });
+    // The calendar is opened, read, and closed again.
+    if (/^Open the calendar/.test(result.reasons?.[0]) && !fields.some((f) => f.selected !== undefined)) {
+      for (const { key } of fields.filter((f) => f.calendar && f.value)) await evaluate(`tapjobForm.element(${JSON.stringify(key)}).click()`);
+      page = await evaluate('tapjobForm.inspect()');
+      await evaluate("document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))");
+      continue;
+    }
     assert.notEqual(result.status, 'refused', result.reasons?.join('; '));
     rows = [...rows, ...result.save.answers];
     if (result.status === 'letter') { letter = LETTER; continue; }
@@ -1234,6 +1244,11 @@ test('whole forms are finished, and the site gets the file only when nothing els
     if (parks) {
       if (got.status !== 'parked' || !parks.test(got.reasons.join('; '))) say(`${got.status}: ${got.reasons.join('; ')}`);
     } else if (ends ? got.status !== 'parked' || !ends.test(got.changes.nextAction) : got.status !== 'prepared') say(`${got.status}: ${got.reasons.join('; ')} ${got.changes?.nextAction ?? ''}`);
+    // What was recorded is what is read again before sending.
+    if (got.status === 'prepared') {
+      const again = checkPage({ ...got.page, allSectionsChecked: true, fields: got.page.fields.map((f) => ({ ...f, meaning: meaningIn(f, how.means ?? {}), about: 'applicant' })) }, got.manifest, { given: got.given, now: NOW });
+      if (!again.ok) say(again.reason);
+    }
     if (!parks && !got.gave.includes(gives)) say('the résumé went nowhere');
     for (const [key, called] of Object.entries(names)) { const f = got.first.fields.find((one) => one.key === key); if (f?.label !== called) say(`${key} is called "${f?.label}"`); }
     for (const key of needs) if (!got.first.fields.some((f) => f.key === key && f.required)) say(`${key} need not be answered`);
