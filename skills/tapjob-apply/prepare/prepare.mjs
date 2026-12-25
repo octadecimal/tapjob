@@ -684,14 +684,19 @@ function fromFullName(state, meaning) {
 // A box with a calendar that does not say how to write a day. What it shows in numbers
 // alone may be another day, and only the opened calendar tells.
 const onCalendar = (f) => f.calendar === true && !f.options && !patternOf(f);
-const lacksMonth = (f) => onCalendar(f) && f.visible !== false && twoWays(f.value, f.typed) && typeof f.selected !== 'string';
+const lacksMonth = (f) => onCalendar(f) && f.visible !== false && !f.invalid && twoWays(f.value, f.typed) && typeof f.selected !== 'string';
 const askMonth = (fields) => `Open the calendar of ${fields.map((f) => `"${oneLine(f.label, 80) || f.key}"`).join(', ')}, read the form again while it is open, and say in \`selected\` the month and year in which it marks the chosen day, such as "January 2027", or "" when it marks none`;
 function dayOn(state, f, label, date) {
-  if (showsDate(f.value, inWords(date), { typed: f.typed })) return f.value;
-  const seen = mayBe(f.value, date) && monthSeen(f.selected, f.opened);
+  // What the page marks as wrong is written another way, though it is that day.
+  if (!f.invalid && showsDate(f.value, inWords(date), { typed: f.typed })) return f.value;
+  const seen = !f.invalid && mayBe(f.value, date) && monthSeen(f.selected, f.opened);
   if (seen && seen.y === date.y && seen.m === date.m) return f.value;
   const next = waysToWrite(date, state.input.jurisdiction).find((one) => one !== f.value && !f.tried?.includes(one));
   if (next) return next;
+  if (!f.required) {
+    state.report.push(`Left blank, because the form does not keep your answer: ${oneLine(label, 120)}`);
+    return '';
+  }
   state.block('capability', `The calendar does not take your date: ${oneLine(label, 80)}`, 'Choose it yourself on the page');
   return null;
 }
@@ -927,7 +932,7 @@ function textField(state, f, label, value) {
   }
   if (shows(f, value)) return current;
   // The same date, as the form writes it, and a choice that only says to choose.
-  if (value !== '' ? !f.options && showsDate(current, value, { pattern: patternOf(f), typed: f.typed }) : isPrompt(f)) return current;
+  if (value !== '' ? !f.options && !(f.invalid && onCalendar(f)) && showsDate(current, value, { pattern: patternOf(f), typed: f.typed }) : isPrompt(f)) return current;
   if (value === '') {
     if (f.canClear === false) {
       state.block('capability', `An unsupported value cannot be removed: ${oneLine(label, 80)}`, 'Set it yourself on the page');
@@ -1246,7 +1251,7 @@ function leaveBlank(state, fields, kept) {
   };
   // After the files, one that was left empty before them is not tried again.
   const before = (f) => (round > 1 || f.tries > 0) && given?.some(({ left }) => left?.includes(f.key));
-  for (const f of free) if (!holds(f) && f.tries !== 0 && (round > state.rounds || f.tries >= MAX_ROUNDS || before(f))) leave(f);
+  for (const f of free) if (!holds(f) && f.tries !== 0 && (round > state.rounds || f.tries >= (f.tried?.length > 1 ? state.rounds : MAX_ROUNDS) || before(f))) leave(f);
   // One that shows something else by now. A country code stands for the number beside it.
   const wrong = free.filter((f) => holds(f) && f.type !== 'checkbox' && f.canClear !== false && !fields.some((one) => one.codeKey === f.key));
   if (round !== state.rounds + 1 || state.blockers.size || !state.actions.length || !state.actions.every(({ key }) => wrong.some((f) => f.key === key))) return false;

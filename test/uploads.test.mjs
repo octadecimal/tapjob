@@ -179,7 +179,7 @@ test('a new line that names a file and says that it failed stands against it, an
   const [NONE, CV, NOTE, BOTH] = ['taken,taken', 'refused,taken', 'taken,refused', 'refused,refused'];
   assert.equal(fates([]), NONE);
   // The file it names.
-  for (const line of ['cv.pdf failed to upload', 'Failed to upload CV.PDF', 'cv.pdf: upload error', 'An error occurred when uploading cv.pdf', 'cv.pdf is too large', 'cv.pdf could not be uploaded', 'cv.pdf rejected', 'Upload of cv.pdf was cancelled']) assert.equal(fates([line]), CV, line);
+  for (const line of ['cv.pdf failed to upload', 'Failed to upload CV.PDF', 'cv.pdf: upload error', 'An error occurred when uploading cv.pdf', 'cv.pdf is too large', 'cv.pdf could not be uploaded', 'cv.pdf rejected', 'Upload of cv.pdf was cancelled', 'cv.pdf: unsupported file type', 'cv.pdf is corrupted', 'cv.pdf is empty', 'Virus found in cv.pdf', 'cv.pdf was blocked', 'Access denied: cv.pdf', 'cv.pdf ist besch\u00e4digt']) assert.equal(fates([line]), CV, line);
   assert.equal(fates(['Error', 'note.pdf failed to upload']), 'unclear,refused');
   assert.equal(fates(['cv.pdf and note.pdf failed to upload']), BOTH);
   // One that names no file, by its kind, or the one it stands beside.
@@ -194,9 +194,14 @@ test('a new line that names a file and says that it failed stands against it, an
   asked('Upload failed', NOTE, given, [{}, { beside: ['Letter', 'Upload failed'] }]);
   const other = { fields: [...all, file('work', undefined, { beside: ['Portfolio', 'Do not upload links'] })], shows: [...shows, 'cv.pdf', 'note.pdf', 'Portfolio', 'Do not upload links'] };
   assert.deepEqual([lacksFate(other, given, []), fateOf(all[0], given[0], later(60), other, given).state], ['', 'taken']);
-  // A question of the form with its choices is not asked about.
+  // A question of the form with its choices is not asked about, if it was there before.
   const step = { fields: [...all, { key: 'q', type: 'select', label: 'Are you not a veteran?', options: ['I do not say'] }], shows: [...shows, 'cv.pdf', 'note.pdf', 'Are you not a veteran?', 'I do not say'] };
-  assert.equal(lacksFate(step, given, []), '');
+  const [first] = withGiven([], [{ op: 'upload', key: 'cv', path: 'x/cv.pdf', digest: 'd' }], { ...step, shows }, given[0].at);
+  assert.equal(lacksFate({ ...step, fields: [step.fields[0], step.fields[2]] }, [first], []), '');
+  assert.match(lacksFate(step, given, []), /Are you not a veteran\?.*I do not say/);
+  // A title or words that came with the failure are no question of the form.
+  for (const over of [{ section: 'Upload failed' }, { before: 'Upload failed' }]) assert.match(lacksFate({ fields: [...all, { key: 'q', type: 'text', label: 'Team', ...over }], shows: [...shows, 'cv.pdf', 'note.pdf', 'Upload failed'] }, given, []), /Upload failed/);
+  assert.equal(read(['No', 'Yes'], given, []).asks, '', 'a choice alone');
   // One round after the other: a new line is about the last.
   const rounds = [given[0], { ...given[1], at: later(20), before: [...shows, 'cv.pdf'] }];
   asked('Upload failed', NOTE, rounds);
@@ -210,7 +215,11 @@ test('a new line that names a file and says that it failed stands against it, an
   assert.deepEqual([lacksFate(then, once(false), []), fateOf(all[0], once(false)[0], later(60), then, once(false)).state, fateOf(all[0], once(true)[0], later(60), then, once(true)).state], ['', 'taken', 'refused']);
   assert.equal(withLines(given, { fields: all, shows }), given);
   // Said to be no failure although it names the file, it is one.
-  assert.equal(fates(['cv.pdf failed to upload'], given, [], false), CV);
+  for (const line of ['cv.pdf failed to upload', 'cv.pdf: unsupported file type']) assert.equal(fates([line], given, [], false), CV, line);
+  // The name itself may have such a word.
+  const odd = [{ ...given[0], name: 'failed-projects-cv.pdf' }];
+  const names = { fields: [{ ...all[0], ...said('taken', 'failed-projects-cv.pdf') }], shows: [...shows, 'failed-projects-cv.pdf Remove'] };
+  assert.notEqual(fateOf(names.fields[0], odd[0], later(60), names, odd).state, 'refused');
   for (const line of ['cv.pdf uploaded', 'Uploaded']) assert.equal(fates([line]), NONE, line);
   for (const line of ['cv.pdf uploaded. Could not parse resume.', 'cv.pdf: no upload errors']) assert.notEqual(fates([line]).split(',')[0], 'refused', line);
   for (const line of ['Draft could not be saved', 'Your email is invalid', 'No upload errors', 'No files failed', 'Uploaded without error', 'If the upload fails, write to us', 'Upload failed?', 'Files over 5 MB will fail to upload', 'Resume uploaded, but autofill failed', 'cv.pdf uploaded. Could not parse resume.', "Couldn't auto-read resume.", 'We were unable to read your resume to fill in the form', 'Cover letter not uploaded yet', 'Files must not exceed 5 MB', 'cv.pdf uploaded', 'Failed to load the map', 'Fichier ajouté sans erreur', '0 files failed', 'Noch nicht hochgeladen', 'We do not accept unsolicited resumes from agencies', 'We cannot accept files over 5 MB']) assert.ok(!fates([line]).includes('refused') && fates([line], given, [], false) === NONE, line);

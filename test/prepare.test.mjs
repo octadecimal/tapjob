@@ -1750,7 +1750,7 @@ test('a phone number is the same when it is equal behind the code of its country
     ['20 7946 001', '020 7946 0018', '+44', '44'], ['0 7946 0018', '020 7946 0018', '+44', '44'], ['20 7946 0018', '0020 7946 0018', '+44', '44'], ['6 1234 5678', '06 1234 5678', '+39', '39'], ['202 555 0143', '+1 202 555 0143', '', ''],
     ['+49 20 7946 0018', '020 7946 0018', '', '44'], ['20 7946 0018', '020 7946 0018', '+49', '44'], ['20 7946 0018', '020 7946 0018', '', '44'], ['02 555 0143', '202 555 0143', '+1', '1'],
   ]) assert.equal(samePhone(shown, value, beside, own), false, `${shown} for ${value}`);
-  assert.deepEqual([withoutCode('1-202-555-0143', '1'), withoutCode('+44 (0) 20 7946 0018', '44'), withoutCode('1-202-555-014', '1')], ['202-555-0143', '20 7946 0018', '1-202-555-014']);
+  assert.deepEqual([withoutCode('1-202-555-0143', '1'), withoutCode('+44 (0) 20 7946 0018', '44'), withoutCode('020 7946 0018', '44'), withoutCode('(030) 1234567', '49'), withoutCode('06 1234 5678', '39'), withoutCode('1-202-555-014', '1')], ['202-555-0143', '20 7946 0018', '20 7946 0018', '(30) 1234567', '06 1234 5678', '1-202-555-014']);
 });
 
 test('an optional field is left blank only after it was tried, and everything says the same of it', () => {

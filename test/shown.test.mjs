@@ -35,5 +35,7 @@ test('before sending, such a list must be said again to show what was prepared',
   const page = (over) => ({ ...pageOf(valid), fields: [...FORM, list(over)] });
   assert.deepEqual(checkPage(page({ shown: 'Eastern Time (ET)' }), manifest, { given: [] }), { ok: true });
   assert.match(checkPage(page(), manifest, { given: [] }).reason, /say in `shown` what these lists show now.*"Time zone"/);
+  // Then the check is run again, and nothing is given up.
+  assert.deepEqual(checkPage(page(), manifest, { given: [] }).missing, ['page.fields']);
   for (const over of [{ shown: '' }, { shown: 'Pacific Time (PT)', near: ['Pacific Time (PT)'] }]) assert.equal(checkPage(page(over), manifest, { given: [] }).ok, false);
 });

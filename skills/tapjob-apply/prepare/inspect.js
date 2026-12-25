@@ -588,7 +588,7 @@
     if (info.flat) return shownIn(el, info);
     if (info.kind === 'list') {
       const shows = shownIn(el, info);
-      if (shows && last?.shows === shows && (last.sign === undefined || last.sign === signOf(el, info))) return last.option;
+      if (shows && last?.shows === shows && (last.sign === undefined || sameSign(last.sign, signOf(el, info)))) return last.option;
       const own = severalIn(el, info) ? chipsIn(info).map(chipName) : [];
       // A code that one option alone has is that option.
       const coded = own.length ? [] : ofCode(el, shows);
@@ -606,12 +606,17 @@
   // else changes with the choice does: a flag, a mark of the code or the value behind it.
   const CODE = /^\+\s?(\d+)$/;
   const withCode = (code, name) => new RegExp(`\\+\\s?${code}(?!\\d)`).test(name);
-  const signOf = (el, info) => JSON.stringify([...ownPart(el, info).querySelectorAll('*')].filter((one) => one !== el && !one.contains(el) && !one.closest('[role="listbox"], [role="option"], script, style')).map((one) => {
+  // What a page says aloud changes with every key.
+  const ALOUD = '[aria-live], [role="log"], [role="status"], [role="alert"]';
+  const signOf = (el, info) => [...ownPart(el, info).querySelectorAll('*')].filter((one) => one !== el && !one.contains(el) && !one.closest(`[role="listbox"], [role="option"], script, style, ${ALOUD}`)).map((one) => {
     if (one.type === 'hidden' || one.localName === 'select') return one.value;
     if (one.matches('input, textarea')) return '';
     const all = [...one.attributes].filter(({ name }) => (one.textContent.trim() ? /^(title|alt|aria-label|data-.*)$/ : /^(?!id$|aria-(?!label)|tabindex$)/).test(name));
     return all.map(({ name, value }) => `${name}=${value}`).join(' ');
-  }).filter(Boolean));
+  }).filter(Boolean);
+  const sameSign = (one, other) => one.length === other.length && one.every((said, i) => said === other[i]);
+  // Whether one shows what neither the list at rest nor the open one did.
+  const newSign = (then, ...before) => then.some((said) => !before.some((all) => all.includes(said)));
   const ofCode = (el, shows) => { const code = CODE.exec(shows)?.[1]; return code === undefined ? [] : (known.get(el)?.options ?? []).filter((one) => withCode(code, one)); };
   const codeOnly = (el, info) => CODE.test(chosenIn(el, info)) && (!known.get(el)?.options || ofCode(el, chosenIn(el, info)).length > 1);
   // The rows an opened list marks as chosen.
@@ -621,11 +626,17 @@
     return (on.length ? on : all.filter((one) => /(^|[-_\s])(is[-_]?)?(selected|checked|chosen)(?=$|[-_\s])/i.test(one.className))).map(optionName).join('\n');
   };
   // Where nothing but the code shows it, the opened list is looked at again at each reading.
+  // Without the guard nothing is opened, so whoever reads the page has to look.
   // One that marks no row says nothing any more once a file went to the page.
   const lookAgain = async () => {
     for (const [el, info] of drawn) {
       const last = picked.get(el);
       if (!last?.plain) continue;
+      if (!guarding) {
+        picked.delete(el);
+        if (!mute.has(el)) mute.set(el, { was: [], value: last.option, times: 1 });
+        continue;
+      }
       if (!last.marked) {
         if ([...chosenFiles.values()].some(({ at }) => at >= last.at)) picked.delete(el);
         continue;
@@ -825,6 +836,7 @@
     let coded = null;
     mute.set(el, { was: last?.was ?? linesShown([ownPart(el, info)]), value, times: last?.value === value ? last.times + 1 : 1 });
     let all = await open(el);
+    const openSign = signOf(el, info);
     let option = fitting(all, value);
     // An offer may only come again for the words it came for.
     const words = [value, ...(known.get(el)?.offers?.some((one) => same(one, value)) ? [known.get(el).query] : [])];
@@ -867,7 +879,7 @@
     }
     if (coded && shownIn(el, info) === coded.now) {
       const then = signOf(el, info);
-      const told = then !== sign || (info.twin && same(info.twin.selectedOptions[0]?.label ?? '', coded.name));
+      const told = newSign(then, sign, openSign) || (info.twin && same(info.twin.selectedOptions[0]?.label ?? '', coded.name));
       const row = told ? '' : await markedIn(el);
       if (!told) await shut(el);
       if (told || row === coded.name || (coded.changed && !row)) picked.set(el, { option: coded.name, shows: coded.now, sign: signOf(el, info), plain: !told, marked: row !== '', at: Date.now() });
@@ -1638,12 +1650,17 @@
   // Whether anything in the own part of an upload, or right before it, has a star. What says
   // what a star means has none, and neither has "*.pdf".
   const EXPLAINS = /\b(fields?|questions?|items?|marked|asterisk|indicates?|denotes?|means|felder|champs|campos|velden)\b/i;
-  const starred = (el, parts) => {
+  // One such as "* Required" says so too, unless it stands beside or under the name of this
+  // upload, in its own part.
+  const LEGEND = new RegExp(`^\\W*[${STARS}]\\W*(is |are )?${NEEDED}\\W*$`, 'i');
+  const starred = (el, parts, nodes) => {
     const spot = spotOf(el, el, spotOf(el) === el);
     const at = parts.findIndex(({ node }) => node === el);
     const over = parts.slice(0, at).findLastIndex((one) => one.control && !one.node.matches('button'));
     const behind = over >= 0 && markAfter(parts[over].node, parts);
-    const words = parts.filter(({ node, control }, i) => !control && (spot.contains(node) || (i > over && i < at && node !== behind))).filter(({ said }) => !EXPLAINS.test(said));
+    const named = [...nodes, ...[...el.labels ?? []].flatMap(textsIn)];
+    const legend = ({ node, said }) => LEGEND.test(said) && !(spot.contains(node) && (!named.length || named.some((one) => near(node, one) || one.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)));
+    const words = parts.filter(({ node, control }, i) => !control && (spot.contains(node) || (i > over && i < at && node !== behind))).filter((part) => !EXPLAINS.test(part.said) && !legend(part));
     return words.some(({ node, said }) => new RegExp(`[${STARS}](?!\\.\\w)`).test(said) || drawnMark(node.parentElement)) || [spot, ...spot.querySelectorAll('*')].some((one) => !one.childElementCount && visible(one) && !one.matches('select, option, textarea') && drawnMark(one));
   };
   // The button that opens a hidden upload with nothing to press in its own part: the only
@@ -1923,16 +1940,18 @@
   const CALENDAR = /\b(date ?(time ?)?picker|calendar|flatpickr|pikaday)\b/;
   // A calendar that is open: days in a grid, up to what is only its own.
   const monthsSeen = new Map(); // a key → { value, lines }: the words on its calendar for that value
+  // Its buttons are its own, however many it has.
+  const wordy = (one) => textsIn(one).filter((node) => !node.parentElement.closest('button, a, [role="button"], select')).reduce((n, { data }) => n + data.trim().length, 0);
   const calendarsIn = (scopes) => {
     const grids = scopes.flatMap((scope) => [...scope.querySelectorAll('table, [role="grid"], [class*="calendar" i], [class*="picker" i], [class*="days" i]')])
       .filter((one) => visible(one) && !one.querySelector('input:not([type="number"]), textarea') && new Set([...one.querySelectorAll('*')].filter((cell) => !cell.childElementCount && /^\s*\d{1,2}\s*$/.test(cell.textContent)).map((cell) => Number(cell.textContent))).size >= 28);
     return grids.filter((one) => !grids.some((other) => other !== one && other.contains(one))).map((one) => {
       let box = one;
-      for (let at = box.parentElement; at && !at.matches('form, body') && !at.querySelector('input:not([type="number"]), textarea, [role="combobox"], label') && !(text(at).length > text(one).length + 60); at = at.parentElement) box = at;
+      for (let at = box.parentElement; at && !at.matches('form, body') && !at.querySelector('input:not([type="number"]), textarea, [role="combobox"], label') && !(wordy(at) > wordy(one) + 60); at = at.parentElement) box = at;
       return box;
     });
   };
-  const wordsOn = (box) => [...piecesOf(box).filter((one) => !/^\d{1,2}$/.test(one)), ...[...box.querySelectorAll('select')].map((one) => one.selectedOptions[0]?.label ?? ''), ...[...box.querySelectorAll('input[type="number"]')].map((one) => one.value)].filter(Boolean).slice(0, 20);
+  const wordsOn = (box) => [...[...box.querySelectorAll('select')].map((one) => one.selectedOptions[0]?.label ?? ''), ...[...box.querySelectorAll('input[type="number"]')].map((one) => one.value), ...piecesOf(box).filter((one) => !/^\d{1,2}$/.test(one))].filter(Boolean).slice(0, 40);
   const TOPIC = /experience|employment|work history|education|school|degree|certificat|licen[cs]e|qualification|language|reference|skill|project|position|\bjobs?\b/;
   const ADDS = /^(add|new)\b/;
   const addsRow = (el) => {
@@ -1970,7 +1989,7 @@
     if (guarding) seen.scopes.forEach(cover);
     once = new Map();
     draw(seen);
-    if (guarding) await lookAgain();
+    await lookAgain();
     for (const key of touched) tries.set(key, (tries.get(key) ?? 0) + 1);
     touched.clear();
     const { scopes, controls } = seen;
@@ -2037,7 +2056,7 @@
       const byCode = all.some(required) || [...nameBoxes].some(([box, file]) => file === el && required(box));
       const mark = off ? '' : demand(all, parts, nodes) || (type === 'checkbox' && demand(whole, parts, setLabel(whole, parts).nodes));
       marks.set(field, { mark, byCode });
-      field.required = !off && (byCode || mark === 'must' || info?.barred === 'must' || (el.type === 'file' && starred(el, parts)));
+      field.required = !off && (byCode || mark === 'must' || info?.barred === 'must' || (el.type === 'file' && mark !== 'may' && starred(el, parts, nodes)));
       // A box that itself must be ticked, whatever the others under its question are.
       if (type === 'checkbox' && field.required && (whole.length < 2 || [...el.labels ?? []].some((one) => markOfLabel(one) === 'must') || (required(el) && !whole.every(required)))) field.itself = true;
       // One that must be answered is no trap until somebody looked whether it can be opened.

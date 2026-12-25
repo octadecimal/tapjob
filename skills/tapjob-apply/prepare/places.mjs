@@ -111,15 +111,16 @@ export function onlyAdds(one, other, place = '') {
   return parts.length > 0 && parts.every((part) => WAY.test(plain(part)) || countryOf(part) || regionOf(part) || (where.length && plain(part) && ` ${where.join(' ')} `.includes(` ${plain(part)} `)));
 }
 
+// The countries whose numbers keep a zero at the start behind the code.
+const KEEPS_ZERO = ['39', '378', '379', '225', '241', '242'];
 // A number as it is written behind the code of its country.
 const NANP = /^\s*1[\s.-]*(?=(\D*\d){10}\D*$)/;
 export function withoutCode(value, dial) {
   const code = new RegExp(`^\\s*(?:\\+|00)\\s*${[...dial].join('[\\s.-]*')}[\\s.-]*(\\(0\\)\\s*)?`);
   const said = String(value).replace(code, '');
-  return dial === '1' ? said.replace(NANP, '') : said;
+  // The zero that is only dialled within the country goes with it.
+  return dial === '1' ? said.replace(NANP, '') : KEEPS_ZERO.includes(dial) ? said : said.replace(/^(\s*\(?)0[\s.-]*(?=.*\d)/, '$1');
 }
-// The countries whose numbers keep a zero at the start behind the code.
-const KEEPS_ZERO = ['39', '378', '379', '225', '241', '242'];
 // The digits behind the code, less what is only dialled within the country.
 const national = (digits, dial) => (dial === '1' ? digits.replace(/^1(?=\d{10}$)/, '') : KEEPS_ZERO.includes(dial) ? digits : digits.replace(/^0/, ''));
 
