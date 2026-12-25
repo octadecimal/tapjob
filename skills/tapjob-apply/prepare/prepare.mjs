@@ -391,15 +391,17 @@ function tickGroups(state, fields) {
 
 // Other boxes under one question are that question too: whoever answers it names all
 // that apply. A box that says something in the first person stands for itself.
-// Unless the question asks for all that apply.
+// Unless the question asks for all that apply. Boxes that all ask for the country the
+// person lives in are that one question, which their saved country answers.
 const FIRST_PERSON = /^\W*(yes,? )?(i|we|by)\b/i;
 const ASKS_ALL = /\b(select|check|tick|choose|mark|pick) (all|any|each|every)\b|\ball that apply\b|\bwhich (of|ones)\b/i;
 function togetherOf(fields) {
-  const own = (f) => !f.meaning || f.meaning.startsWith('question.');
+  const own = (f) => !f.meaning || f.meaning.startsWith('question.') || f.meaning === 'country';
   const boxes = fields.filter((f) => f.type === 'checkbox' && f.visible !== false && f.secret !== true && f.question && f.group !== undefined && f.itself !== true);
   return [...Map.groupBy(boxes, (f) => JSON.stringify([f.pageTitle ?? '', f.section ?? '', f.question, f.group])).values()]
-    .filter((group) => group.length > 1 && group.every(own) && (ASKS_ALL.test(group[0].question) || (group.every((f) => !FIRST_PERSON.test(f.label ?? '')) && new Set(group.map((f) => f.meaning ?? '')).size === 1)));
+    .filter((group) => group.length > 1 && group.every(own) && (ASKS_ALL.test(group[0].question) || oneCountry(group) || (group.every((f) => !FIRST_PERSON.test(f.label ?? '')) && new Set(group.map((f) => f.meaning ?? '')).size === 1)));
 }
+const oneCountry = (group) => group.every((f) => f.meaning === 'country');
 function tickSeveral(state, fields, ticks) {
   for (const group of togetherOf(fields)) {
     const told = state.apart.get(group[0]);
@@ -420,8 +422,15 @@ function tickSeveral(state, fields, ticks) {
     }
     const under = state.others.get(group[0]);
     const asks = inFull(under, question);
-    const field = `${under === undefined ? meaning ?? `question.${slug(question)}` : ofOthers(asks)}/any`;
+    const field = `${under !== undefined ? ofOthers(asks) : meaning && meaning !== 'country' ? meaning : `question.${slug(question)}`}/any`;
     const required = group.some((f) => f.required);
+    // One box, as from a list. A question for all that apply is asked for itself.
+    if (under === undefined && oneCountry(group) && !ASKS_ALL.test(question)) {
+      const value = placed(state, { required }, asks, 'country', labels);
+      set(value === null ? null : [value]);
+      tell(state, state.at, asks, value);
+      continue;
+    }
     const answer = supported(state, field, asks, labels);
     if (answer?.conflict) set(null);
     else if (!answer) {

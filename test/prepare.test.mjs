@@ -1397,6 +1397,35 @@ test('what is said about whom a field is counts also where it need not be said',
   assert.match(strange.reasons.join(), /I certify/);
 });
 
+test('boxes that all ask for the country are one question, which the saved country answers', () => {
+  const LANDS = ['Mexico', 'United States', 'Canada', 'Others'];
+  const boxes = (over = {}, labels = LANDS) => labels.map((label, i) => box(`c${i}`, 'country', { label, question: 'What is your country of residence?', group: 0, ...over }));
+  const lives = (where) => ({ change: withAnswers(saved(83, 'country', where)) });
+  const known = run(boxes(), lives('USA'));
+  assert.deepEqual([known.status, ticked(known), known.saved], ['prepared', ['United States'], []], known.reasons?.join());
+  assert.ok(known.report.includes('What is your country of residence?: saved answer to "country", "USA" \u2192 "United States"'), known.report.join());
+  // One the page ticked before is taken away.
+  const other = boxes();
+  other[0].checked = true;
+  assert.deepEqual(ticked(run(other, lives('United States'))), ['United States']);
+  // Unknown, or not among them: one question and one reason, and what they say is ticked.
+  for (const over of [{}, lives('France')]) {
+    const asked = run(boxes(), over);
+    const open = asked.saved.filter((a) => a.value === '');
+    assert.deepEqual([asked.status, ticked(asked), open.length, asked.reasons.length], ['parked', [], 1, 1], asked.reasons.join());
+    const said = open.map((a) => ({ ...a, value: a.choices.length ? 'Others' : 'Canada', source: 'person', answeredAt: NOW }));
+    const done = run(boxes(), { change: (r) => { over.change?.(r); r.Answers.push(...said); } });
+    assert.deepEqual([done.status, ticked(done)], ['prepared', [open[0].choices.length ? 'Others' : 'Canada']], done.reasons?.join());
+  }
+  // Nobody has to say, two boxes have one name, or the question is about more than one.
+  assert.deepEqual([run(boxes({ required: false })).status, ticked(run(boxes({ required: false })))], ['prepared', []]);
+  assert.match(run(boxes({}, ['Canada', 'Canada']), lives('Canada')).reasons.join(), /names of its boxes do not tell them apart/);
+  const all = run(boxes({ question: 'Select all countries you have worked in' }), lives('Canada'));
+  assert.deepEqual([all.status, ticked(all), all.saved.map((a) => [a.question, a.scope.field])], ['parked', [], [['Select all countries you have worked in', 'question.select-all-countries-you-have-worked-in/any']]]);
+  // Somebody else's country is not theirs.
+  assert.deepEqual(ticked(run(boxes({ about: 'other' }), lives('Canada'))), []);
+});
+
 test('what nobody has to answer and stays empty is named once, all together', () => {
   const change = withAnswers(saved(83, 'phone', LEAVE_BLANK), saved(84, 'demographics', LEAVE_BLANK), saved(85, 'question.team', 'No'));
   const free = (key, label, over) => field(key, undefined, { label, required: false, ...over });
