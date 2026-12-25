@@ -230,10 +230,15 @@ const junction = (target, at) => fs.symlinkSync(target, at, 'junction');
 // that every switch counts for both.
 const offeredToClaude = (at) => Boolean(lstat(at.claude)?.isSymbolicLink()) && pointsAt(at.claude, at.skills);
 
+// Asked before anything is installed, so that a refusal leaves nothing behind.
+function mayOfferToClaude(at) {
+  const folder = path.dirname(at.claude);
+  if (lstat(folder) && !lstat(folder).isDirectory()) fail(`${folder} is not a folder of this project. Move it, then retry.`);
+  if (lstat(at.claude) && !offeredToClaude(at)) fail(`${at.claude} was not made by Tapjob. Move it, then retry.`);
+}
+
 function offerToClaude(at) {
   if (offeredToClaude(at)) return;
-  if (lstat(at.claude)) fail(`${at.claude} was not made by Tapjob. Move it, then retry.`);
-  fs.mkdirSync(at.skills, { recursive: true });
   fs.mkdirSync(path.dirname(at.claude), { recursive: true });
   junction(at.skills, at.claude);
 }
@@ -318,9 +323,10 @@ export function install(options) {
   refuseOwnerSkills(at);
   requireStatedSchema(at, options);
   checkSchema(at.clone, 'HEAD', options);
-  if (options.claudeCode) offerToClaude(at);
+  if (options.claudeCode) mayOfferToClaude(at);
   const result = switchSet(at, origin, options);
   check(at);
+  if (options.claudeCode) offerToClaude(at);
   return { ...result, claudeCode: offeredToClaude(at) };
 }
 

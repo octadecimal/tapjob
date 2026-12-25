@@ -34,6 +34,16 @@ export function forgetMailbox(run) {
   if (holds(run) && keptWithLock(run.binding.sheetId, FILE, { root: run.lockRoot })) keepWithLock(run.binding.sheetId, FILE, {}, { root: run.lockRoot });
 }
 
+// Its tool names no account in a message either. One without counts as theirs once the
+// mailbox was shown to be.
+const unnamed = (message) => isObject(message) && (message.account === undefined || message.account === null);
+export const NOT_SHOWN = 'Nothing showed that this mail is from the person’s own mailbox, so it was not used. Ask them to check it themselves.';
+// The messages with their account: { messages }, with `unnamed` when that rests on the proof.
+export function withAccount(run, messages) {
+  if (!run.session || !messages.some(unnamed)) return { messages, unnamed: false };
+  return { messages: messages.map((one) => (unnamed(one) ? { ...one, account: run.mailbox } : one)), unnamed: true };
+}
+
 // Whether an empty search counts: { own }, or what is `missing` to tell. given: what
 // those searches said, { query, found }, or { query, failed: true }.
 export function ownMailbox(run, given) {

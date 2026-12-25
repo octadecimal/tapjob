@@ -14,7 +14,7 @@ import { trackScreen } from './screen.mjs';
 import { aboutAttempt, waitingForMail } from './searches.mjs';
 import { confirmLook, heldByMail, mailFirst, mayHaveAnswer, NOT_ABOUT, noteLook, openMail } from '../../shared/lib/late-mail.mjs';
 import { mailSearches } from '../../shared/lib/mail-search.mjs';
-import { ownMailbox } from '../../shared/lib/mailbox.mjs';
+import { NOT_SHOWN, ownMailbox, withAccount } from '../../shared/lib/mailbox.mjs';
 
 const HOUR = 3600000;
 const FINDINGS = ['notSubmitted', 'inPortal', 'sentTwice', 'noConfirmation', 'about', 'notAbout'];
@@ -243,15 +243,18 @@ export function reconcile(input, env) {
   // Mail that was searched to the end has an answer, even an empty one.
   const gap = input.search?.complete === true ? lacks(input, ['messages']) : null;
   if (gap) return gap;
-  const { messages = [], findings = [], search } = input;
-  if (!Array.isArray(messages) || !messages.every(validMessage)) return refuse('A message is incomplete. Read it again.');
+  const { findings = [], search } = input;
+  if (!Array.isArray(input.messages ?? [])) return refuse('A message is incomplete. Read it again.');
+  const { messages, unnamed } = withAccount(mailRun(context), input.messages ?? []);
+  if (!messages.every(validMessage)) return refuse('A message is incomplete. Read it again.');
   if (messages.some((m) => m.account !== profile.mailbox)) return refuse('A message comes from another account.');
   if (!Array.isArray(findings)) return refuse('The findings could not be read.');
 
   // Finding nothing counts only in a mailbox shown to be theirs.
   const empty = search?.complete === true && !messages.length && waitingForMail(context).length > 0;
-  const mailbox = empty || (context.session && input.mailbox) ? ownMailbox(mailRun(context), input.mailbox) : { own: true };
+  const mailbox = empty || unnamed || (context.session && input.mailbox) ? ownMailbox(mailRun(context), input.mailbox) : { own: true };
   if (mailbox.missing) return mailbox;
+  if (unnamed && !mailbox.own) return refuse(NOT_SHOWN);
   const blind = empty && !mailbox.own;
 
   const proofs = scanProof(root);

@@ -12,7 +12,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TABS, TAB_NAMES, PERMISSION_KINDS, SCHEMA_VERSION, TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
-import { claudeSession, takeRead } from '../../shared/lib/claude-reads.mjs';
+import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { proven } from '../../shared/lib/context.mjs';
 import { assemblePages, parseTable, encodeCell, encodeRecord } from '../../shared/lib/table.mjs';
 import { cellUpdates } from '../../shared/lib/writes.mjs';
@@ -1214,10 +1214,11 @@ export function planSetup(given, { lockRoot, session, now = new Date().toISOStri
     const unread = { CHANGED_READ: 'again', INCOMPLETE_READ: 'proof' }[error.code];
     // Nothing is wrong with the Sheet, and the run goes on with its locks: the
     // agent reads again, as the reason says, before the person hears of it.
-    if (unread && failedReads(c) < READ_TRIES) return { ...need(unread, { reason: error.message }), account: c.mailbox, runId: c.runId };
+    const told = session && error.missing ? forClaude({ reason: error.message, missing: error.missing }, c.input).reason : error.message;
+    if (unread && failedReads(c) < READ_TRIES) return { ...need(unread, { reason: told }), account: c.mailbox, runId: c.runId };
     if (error instanceof Stop) [reason, actions] = [error.message, error.fix];
     else if (error instanceof TapjobError) {
-      reason = external(error.message.replace(/\.$/, ''));
+      reason = external(told.replace(/\.$/, ''));
       actions = {
         again: ['Stop editing the Sheet for a moment.', `${AGAIN} after that.`],
         proof: [`${AGAIN} to read the Sheet from the start.`, 'If it repeats, ask whoever set up Tapjob to check how the Drive app reads the Sheet.'],

@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -343,6 +343,142 @@ test('an answer too long for Claude Code is taken from its file, which is delete
   assert.match(w.hook(w.event(request, 'Error: timed out')), /^Not kept/);
 });
 
+test('a Sheet of a thousand rows is taken from its file in both forms Claude Code may give it', (t) => {
+  const w = finished(t);
+  const folder = join(w.root, 'claude', w.session, 'tool-results');
+  mkdirSync(folder, { recursive: true });
+  const request = { spreadsheetId: w.sheet.id, ...ASKED };
+  const jobs = w.sheet.tabs.find((tab) => tab.title === 'Jobs');
+  jobs.rowCount = 1001;
+  const at = (name) => jobs.rows[0].indexOf(name);
+  for (let i = 1; i <= 1000; i += 1) {
+    const row = jobs.rows[0].map(() => '');
+    row[at('title')] = `Example Role ${i}`;
+    jobs.rows.push(row);
+  }
+  const answer = w.connector.call('get_spreadsheet', request);
+  assert.ok(answer.length > 100000);
+  const blocks = [{ type: 'text', text: answer }];
+  const halves = [{ type: 'text', text: answer.slice(0, 5000) }, { type: 'text', text: answer.slice(5000) }];
+  for (const [name, form] of Object.entries({ plain: answer, blocks: JSON.stringify(blocks), spaced: JSON.stringify(blocks, null, 2), halves: JSON.stringify(halves), wrapped: JSON.stringify({ content: blocks }) })) {
+    const saved = join(folder, 'mcp-1.txt');
+    writeFileSync(saved, form);
+    const told = w.hook(w.event(request, `Error: result (223KB/50KB) is too long. Output has been saved to ${saved}.\nFormat: JSON`));
+    assert.ok(nameOf(told), `${name}: ${told.slice(0, 90)}`);
+    assert.doesNotMatch(told, /Example Role/);
+    assert.equal(existsSync(saved), false);
+    const { input } = takeRead({ root: w.project, read: nameOf(told) }, w.env());
+    const { values } = input.tabs.Jobs.pages[0];
+    assert.deepEqual([values.length, values[1000][at('title')]], [1001, 'Example Role 1000'], name);
+    // The same not saved to a file.
+    assert.ok(nameOf(w.hook(w.event(request, form))), name);
+  }
+  assert.ok(nameOf(w.hook(w.event(request, blocks))));
+  for (const odd of ['[]', '[{"type":"image"}]', '["x"]', '[null]', '[{"type":"text","text":7}]']) assert.match(w.hook(w.event(request, odd)), /^Not kept/, odd);
+});
+
+const LINK = process.platform === 'win32' ? 'junction' : 'dir';
+// Everything under a folder, with what the files hold.
+const everything = (folder) => readdirSync(folder, { recursive: true, withFileTypes: true })
+  .map((one) => [join(one.parentPath, one.name), one.isFile() ? readFileSync(join(one.parentPath, one.name), 'utf8') : 'folder']).sort();
+
+test('a link in place of the folder for reads is never followed', (t) => {
+  for (const part of ['.tapjob', join('.tapjob', 'reads')]) {
+    const w = finished(t);
+    const read = nameOf(w.read(w.sheet.id));
+    const outside = join(w.root, 'outside');
+    renameSync(join(w.project, part), outside);
+    symlinkSync(outside, join(w.project, part), LINK);
+    const old = new Date(w.time - 7200000);
+    mkdirSync(join(outside, 'folder'));
+    for (const name of ['precious.txt', join('folder', 'nested.txt')]) writeFileSync(join(outside, name), 'keep');
+    for (const name of readdirSync(outside)) utimesSync(join(outside, name), old, old);
+    const before = everything(outside);
+    const told = w.read(w.sheet.id);
+    assert.match(told, /^Not kept.*link/, part);
+    assert.doesNotMatch(told, /not a formula|example\.test/);
+    for (const input of [{ read }, {}]) {
+      const { refusal } = takeRead({ root: w.project, ...input }, w.env());
+      assert.match(refusal.reason, /link/, part);
+      assert.equal(refusal.missing, undefined, 'another read would not help');
+    }
+    assert.match(find('check', { root: w.project, read, file: w.file(w.sheet.id) }, { ...w.env(), project: w.project }).reason, /link/);
+    assert.deepEqual(everything(outside), before, part);
+  }
+});
+
+test('only plain files with a name of the hook’s own are cleared away', (t) => {
+  const w = finished(t);
+  const folder = join(w.project, '.tapjob', 'reads');
+  const mine = nameOf(w.read(w.sheet.id));
+  const outside = join(w.root, 'outside');
+  mkdirSync(join(outside, 'folder'), { recursive: true });
+  writeFileSync(join(outside, 'precious.txt'), 'keep');
+  const other = 'a'.repeat(12);
+  mkdirSync(join(folder, `${other}-toolu_1.json`));
+  writeFileSync(join(folder, `${other}-toolu_1.json`, 'x.txt'), 'keep');
+  symlinkSync(outside, join(folder, `${other}-toolu_2.json`), LINK);
+  writeFileSync(join(folder, 'notes.txt'), 'keep');
+  writeFileSync(join(folder, `${mine.slice(0, 13)}.txt`), 'keep');
+  writeFileSync(join(folder, `${other}-toolu_3.json`), 'old read');
+  const old = new Date(w.time - 7200000);
+  for (const name of ['notes.txt', `${other}-toolu_1.json`, `${other}-toolu_3.json`]) utimesSync(join(folder, name), old, old);
+  assert.ok(nameOf(w.read(w.sheet.id)));
+  const left = readdirSync(folder);
+  assert.ok(['notes.txt', `${mine.slice(0, 13)}.txt`, `${other}-toolu_1.json`, `${other}-toolu_2.json`].every((name) => left.includes(name)), left.join());
+  assert.ok(![`${mine}.json`, `${other}-toolu_3.json`].some((name) => left.includes(name)));
+  assert.equal(readFileSync(join(folder, `${other}-toolu_1.json`, 'x.txt'), 'utf8'), 'keep');
+  assert.equal(readFileSync(join(outside, 'precious.txt'), 'utf8'), 'keep');
+  // Nor is one of them taken as a read.
+  for (const read of [`${other}-toolu_1`, `${other}-toolu_2`, 'notes']) assert.deepEqual(takeRead({ root: w.project, read }, w.env()).refusal.missing, ['read'], read);
+  assert.equal(readFileSync(join(outside, 'precious.txt'), 'utf8'), 'keep');
+});
+
+test('Claude’s own file is taken and deleted only as a plain one of this session', (t) => {
+  const w = finished(t);
+  const claude = join(w.root, 'claude');
+  const mine = join(claude, w.session, 'tool-results');
+  const theirs = join(claude, 'session-2', 'tool-results');
+  const outside = join(w.root, 'outside');
+  for (const folder of [mine, theirs, outside]) mkdirSync(folder, { recursive: true });
+  const request = { spreadsheetId: w.sheet.id, ...ASKED };
+  const answer = w.connector.call('get_spreadsheet', request);
+  const told = (path, over) => w.hook(w.event(request, `Error: too long. Output has been saved to ${path}.\nFormat: JSON`, over));
+  const left = (path, over) => {
+    const said = told(path, over);
+    assert.match(said, /^Not kept/, path);
+    assert.doesNotMatch(said, /not a formula/);
+    assert.equal(readFileSync(path, 'utf8'), answer, path);
+  };
+  writeFileSync(join(theirs, 'one.json'), answer);
+  left(join(theirs, 'one.json'));
+  // The path of another session, though this one has a file of that name too.
+  writeFileSync(join(mine, 'one.json'), answer);
+  left(join(theirs, 'one.json'));
+  assert.equal(existsSync(join(mine, 'one.json')), true);
+  left(join(mine, 'one.json'), { session_id: '../claude/session-1' });
+  left(join(mine, 'one.json'), { transcript_path: undefined });
+  // Through a link from elsewhere.
+  symlinkSync(mine, join(outside, 'tool-results'), LINK);
+  left(join(outside, 'tool-results', 'one.json'));
+  // A second name of a file somewhere else.
+  writeFileSync(join(outside, 'two.json'), answer);
+  linkSync(join(outside, 'two.json'), join(mine, 'two.json'));
+  left(join(mine, 'two.json'));
+  // A folder with the name of a file.
+  mkdirSync(join(mine, 'folder.json'));
+  assert.match(told(join(mine, 'folder.json')), /^Not kept/);
+  assert.equal(existsSync(join(mine, 'folder.json')), true);
+  assert.ok(nameOf(told(join(mine, 'one.json'))));
+  assert.equal(existsSync(join(mine, 'one.json')), false);
+  // The session's folder itself is a link.
+  rmSync(join(outside, 'tool-results'));
+  renameSync(mine, join(outside, 'tool-results'));
+  symlinkSync(join(outside, 'tool-results'), mine, LINK);
+  writeFileSync(join(outside, 'tool-results', 'three.json'), answer);
+  left(join(mine, 'three.json'));
+});
+
 test('only a read that reaches the last row of every tab counts', (t) => {
   const w = finished(t);
   const request = { spreadsheetId: w.sheet.id, ...ASKED };
@@ -358,6 +494,10 @@ test('only a read that reaches the last row of every tab counts', (t) => {
     'two blocks': (s) => s.data.push(s.data[0]),
     'not from the top': (s) => { s.data[0].startRow = 1; },
     'not from the left': (s) => { s.data[0].startColumn = 2; },
+    'values that are no list': (s) => { s.data[0].rowData[0] = { values: { a: 1 } }; },
+    'a row that is no row': (s) => { s.data[0].rowData[0] = 'x'; },
+    'rows that are no list': (s) => { s.data[0].rowData = {}; },
+    'a cell of another form': (s) => { s.data[0].rowData[0].values[0] = { effectiveValue: 5 }; },
     'a value of no known kind': (s) => { s.data[0].rowData[0].values[0] = { effectiveValue: { listValue: [] } }; },
     'a value of the wrong type': (s) => { s.data[0].rowData[0].values[0] = { effectiveValue: { numberValue: 'NaN' } }; },
   };
@@ -367,7 +507,7 @@ test('only a read that reaches the last row of every tab counts', (t) => {
     assert.equal(wholeAnswer(JSON.stringify(one)), null, name);
     assert.match(w.hook(w.event(request, JSON.stringify(one))), /^Not kept: a tab was not read to its last row/, name);
   }
-  for (const text of ['{"content":', '{}', '{"content":{"sheets":[]}}']) assert.equal(wholeAnswer(text), null, text);
+  for (const text of ['{"content":', '{}', 'null', '[]', '{"content":{"sheets":[]}}', '{"content":{"sheets":[null]}}', '{"sheets":[{"properties":{"title":"Chart1","sheetId":5}}]}']) assert.equal(wholeAnswer(text), null, text);
   // A chart on a sheet of its own has no rows, and a failed formula shows as its error.
   const odd = answer();
   odd.content.sheets.push({ properties: { title: 'Chart1', sheetId: 5 } });
@@ -387,6 +527,12 @@ test('the hook runs as a command and answers in the form Claude Code takes', (t)
   assert.deepEqual([rest, out.hookEventName, Boolean(nameOf(out.updatedMCPToolOutput))], [{}, 'PostToolUse', true]);
   const other = run(w.event({ ...request, spreadsheetId: 'another' }, '{}'));
   assert.deepEqual([other.status, other.stdout], [0, '']);
+  // What it cannot make sense of may hold rows, so it is not shown.
+  for (const input of ['', 'null', '{', '[]', '7']) {
+    const odd = spawnSync(process.execPath, [fileURLToPath(new URL('../skills/shared/keep-read.mjs', import.meta.url))], { input, encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: '' } });
+    assert.deepEqual([odd.status, odd.stderr], [0, ''], input);
+    assert.match(JSON.parse(odd.stdout).hookSpecificOutput.updatedMCPToolOutput, /^Not kept/, input);
+  }
 });
 
 test('every skill carries the hook, and only for that one tool', () => {
@@ -405,7 +551,7 @@ test('every skill carries the hook, and only for that one tool', () => {
 
 test('a read is used once, by its own session and run, and soon', (t) => {
   const w = finished(t);
-  const take = (over = {}, env = {}) => takeRead({ root: w.project, file: w.file(w.sheet.id), accounts: [OTHER], sheetId: 'typed', ...over }, { ...w.env(), ...env });
+  const take = (over = {}, env = {}) => takeRead({ root: w.project, file: w.file(w.sheet.id), accounts: [OTHER], sheetId: 'typed', tabNames: [], ...over }, { ...w.env(), ...env });
   const refused = (result, words) => {
     assert.match(result.refusal.reason, words);
     assert.deepEqual([result.refusal.ok, result.refusal.missing, w.kept()], [false, ['read'], []]);
@@ -413,6 +559,8 @@ test('a read is used once, by its own session and run, and soon', (t) => {
   const read = nameOf(w.read(w.sheet.id));
   const { input } = take({ read });
   assert.deepEqual([input.accounts, input.sheetId, input.read], [[ME], w.sheet.id, undefined], 'neither is taken from the agent');
+  assert.ok(input.tabNames.includes('Profile'));
+  assert.equal(take().input.tabNames, undefined);
   assert.deepEqual(Object.keys(input.tabs).filter((name) => TAB_NAMES.includes(name)).sort(), [...TAB_NAMES].sort());
   assert.equal(loadStore({ tabs: input.tabs }).profile.mailbox, ME);
   refused(take({ read }), /used before/);
@@ -475,6 +623,15 @@ test('what is missing is named as Claude has it', () => {
 });
 
 // ---- The other skills ----
+
+test('setup names what is missing of the file as Claude has it', (t) => {
+  const w = finished(t);
+  const { visibility, ...file } = w.file(w.sheet.id);
+  const told = planSetup({ project: w.project, capabilities: CAPABILITIES.filter((c) => c !== 'accountMetadata'), interpretsInput: false, name: 'Sam Example', resumeFile: w.resume, facts: { stated: { name: 'Sam Example' }, provisional: {} }, timeZone: 'America/Los_Angeles', ...PERSON, file, read: nameOf(w.read(w.sheet.id)) }, w.env());
+  assert.deepEqual([told.step, told.need], ['need', 'proof'], told.screen);
+  assert.match(told.reason, /file\.visibility/);
+  assert.doesNotMatch(told.reason, /file\.shared/);
+});
 
 test('visibility stands for sharing only when it says private', (t) => {
   const w = finished(t);
@@ -555,6 +712,11 @@ test('a search for jobs counts mail that was not found only in a mailbox shown t
   assert.deepEqual(asks(), queries);
   assert.deepEqual(plan(first).missing, ['mailbox']);
   assert.deepEqual(plan(first, { history: undefined, passes: alerts }).missing, ['mailbox']);
+  // Only an alert that counts is a sign of their mailbox.
+  const lead = { source: 'alerts', pass: 1, sourceKind: 'alert', sender: 'alert@indeed.com', employer: 'Example Widgets', title: 'Example Analyst', url: 'https://www.indeed.com/viewjob?jk=1', checkedAt: now() };
+  for (const wrong of [{ sender: 'spam@evil.test' }, { sender: undefined }, { sourceKind: 'other' }, { sourceKind: 'board' }, { employer: '' }, { pass: 2 }]) {
+    assert.deepEqual(plan(first, { history: undefined, passes: alerts, candidates: [{ ...lead, ...wrong }] }).missing, ['mailbox'], JSON.stringify(wrong));
+  }
   // Another mailbox, or an empty one.
   const unproven = plan(first, { passes: alerts, mailbox: { query: queries[1], found: false } });
   assert.equal(unproven.ok, true, unproven.reason);
@@ -585,6 +747,12 @@ test('a search for jobs counts mail that was not found only in a mailbox shown t
   const second = lock();
   assert.deepEqual(asks(), queries);
   assert.deepEqual(plan(second).missing, ['mailbox']);
+  // An ignored one does not end the alerts of a mailbox that is not theirs.
+  const ignored = plan(second, { passes: alerts.map((pass) => ({ ...pass, searchedAt: now() })), candidates: [{ ...lead, sender: 'spam@evil.test' }], mailbox: { query: queries[1], found: false } });
+  assert.deepEqual([ignored.summary.ignored.sender, coverageOf(second).complete, coverageOf(second).exhausted], [1, false, undefined]);
+  // One that counts needs no other sign.
+  const found = plan(second, { history: undefined, passes: alerts.map((pass) => ({ ...pass, searchedAt: now() })), candidates: [lead] });
+  assert.deepEqual([found.ok, coverageOf(second).complete], [true, true], found.reason);
 });
 
 test('application email is off, whatever a mail check recorded', (t) => {

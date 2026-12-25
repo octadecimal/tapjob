@@ -748,7 +748,9 @@ function plan(ctx, input, env) {
     'It is the time each source was searched, such as `2026-12-23T22:30:00Z`.');
 
   // Mail that was not found counts only in a mailbox shown to be theirs.
-  const noAlerts = (pass) => sourceName(pass?.source) === 'alerts' && pass.complete === true && !input.candidates.some((c) => sourceName(c?.source) === 'alerts' && c.pass === pass.pass);
+  // An alert that is ignored is no sign of that.
+  const accepted = (c) => c?.sourceKind === 'alert' && normalize(c, store.jobs, now, {}) !== null;
+  const noAlerts = (pass) => sourceName(pass?.source) === 'alerts' && pass.complete === true && !input.candidates.some((c) => sourceName(c?.source) === 'alerts' && c.pass === pass.pass && accepted(c));
   const matters = (mailComplete(history) && !string(history.mail.noMail)) || list(input.passes).some(noAlerts);
   const { own = true, reason, missing } = matters || (env.session && input.mailbox) ? ownMailbox(mailRun(input, profile.mailbox, env), input.mailbox) : {};
   if (missing) refuse(reason, missing);

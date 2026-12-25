@@ -9,8 +9,8 @@
 // is used once, by a script of the same session, and deleted before anything is
 // made of it. The rows never enter the conversation, and rows the agent typed
 // are refused. Codex uses none of this: see ../connected-tools.md.
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative } from 'node:path';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
 import { sha256 } from './digest.mjs';
 import { localLockHolder } from './local-lock.mjs';
 import { missingInput, TAB_NAMES } from './schema.mjs';
@@ -36,6 +36,36 @@ const folderOf = (project) => join(project, '.tapjob', 'reads');
 const mark = (session) => sha256(session).slice(0, 12);
 const text = (v) => typeof v === 'string' && v !== '';
 
+// What is there itself, never what a link leads to.
+const entry = (path) => lstatSync(path, { throwIfNoEntry: false });
+// A file with this one name and no other, so that deleting it deletes nothing else.
+const isPlain = (path) => {
+  const found = entry(path);
+  return Boolean(found?.isFile()) && found.nlink <= 1;
+};
+// A real folder at `parts` below `root`, with no link on the way.
+const isWithin = (root, parts) => {
+  const real = realpathSync(root);
+  return parts.every((_, i) => {
+    const below = parts.slice(0, i + 1);
+    return Boolean(entry(join(root, ...below))?.isDirectory()) && realpathSync(join(root, ...below)) === join(real, ...below);
+  });
+};
+// Whether everything here stays in the project. Checked before anything in it is
+// read, written or deleted. What is not there yet is no link.
+function staysInside(project) {
+  try {
+    if (!existsSync(project)) return true;
+    if (!entry(join(project, '.tapjob'))) return true;
+    if (!isWithin(project, ['.tapjob'])) return false;
+    if (entry(folderOf(project)) && !isWithin(project, ['.tapjob', 'reads'])) return false;
+    return ['binding.json', 'setup.json'].every((name) => !entry(join(project, '.tapjob', name)) || Boolean(entry(join(project, '.tapjob', name)).isFile()));
+  } catch {
+    return false;
+  }
+}
+const LINKED = 'the folder .tapjob of this project is a link or holds one, so nothing in it was read, written or deleted. Ask whoever set up Tapjob to put a real folder there';
+
 function local(project, name) {
   try {
     const value = JSON.parse(readFileSync(join(project, '.tapjob', name), 'utf8').replace(/^\uFEFF/, ''));
@@ -50,14 +80,27 @@ const sheetsOf = (project) => {
   return [binding ? binding.sheetId : local(project, 'setup.json')?.reading].filter(text);
 };
 
-// Reads nobody will take any more: those of this session, and any that are old.
+// Reads nobody will take any more: those of this session, and any that are old. Only
+// plain files with a name the hook gives. Whatever else is there stays.
+const NAME = /^[0-9a-f]{12}-[\w-]{1,100}$/;
 function sweep(project, { session, now }) {
   const folder = folderOf(project);
   if (!existsSync(folder)) return;
-  for (const name of readdirSync(folder)) {
-    const path = join(folder, name);
-    const minutes = (Date.parse(now) - (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0)) / 60000;
-    if ((session && name.startsWith(mark(session))) || Math.abs(minutes) > READ_MINUTES) rmSync(path, { force: true, recursive: true, maxRetries: 10, retryDelay: 25 });
+  for (const file of readdirSync(folder)) {
+    const path = join(folder, file);
+    if (!file.endsWith('.json') || !NAME.test(file.slice(0, -5)) || !isPlain(path)) continue;
+    const minutes = (Date.parse(now) - (entry(path)?.mtimeMs ?? 0)) / 60000;
+    if ((session && file.startsWith(mark(session))) || Math.abs(minutes) > READ_MINUTES) discard(path);
+  }
+}
+
+// Whether it is gone. One that is still held goes with a later step.
+function discard(path) {
+  try {
+    rmSync(path, { force: true, maxRetries: 10, retryDelay: 25 });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -69,6 +112,7 @@ const asAsked = (request) => isObject(request) && request.includeGridData === tr
 
 const cellOf = (cell) => {
   const { effectiveValue: value = {} } = isObject(cell) ? cell : { effectiveValue: null };
+  if (value !== null && !isObject(value)) return undefined;
   const [[kind, v] = ['none', ''], ...more] = Object.entries(value ?? { none: 1 });
   if (more.length) return undefined;
   // As an unformatted read shows a formula that failed.
@@ -90,7 +134,8 @@ export function wholeAnswer(answer) {
   const sheets = parsed?.content?.sheets ?? parsed?.sheets;
   if (!Array.isArray(sheets) || !sheets.length) return null;
   const tabs = [];
-  for (const { properties, data } of sheets.map((sheet) => sheet ?? {})) {
+  for (const sheet of sheets) {
+    const { properties, data } = sheet ?? {};
     const { title, sheetId = 0, gridProperties } = properties ?? {};
     if (!text(title) || !Number.isInteger(sheetId)) return null;
     const rows = gridProperties?.rowCount;
@@ -99,42 +144,72 @@ export function wholeAnswer(answer) {
     const [block, ...more] = Array.isArray(data) ? data : [];
     const lines = block?.rowData ?? [];
     if (!Number.isInteger(rows) || rows < 1 || !isObject(block) || more.length || (block.startRow ?? 0) !== 0 || (block.startColumn ?? 0) !== 0
-      || !Array.isArray(block.rowMetadata) || block.rowMetadata.length !== rows || !Array.isArray(lines) || lines.length > rows) return null;
+      || !Array.isArray(block.rowMetadata) || block.rowMetadata.length !== rows || !Array.isArray(lines) || lines.length > rows
+      || !lines.every((line) => (line === null || isObject(line)) && (line?.values === undefined || Array.isArray(line.values)))) return null;
     const values = lines.map((line) => (line?.values ?? []).map(cellOf));
     if (values.flat().some((v) => v === undefined)) return null;
     tabs.push({ title, sheetId, rows, values });
   }
-  return tabs;
+  return tabs.length ? tabs : null;
 }
 
 // ---- The hook ----------------------------------------------------------------
 
-// Claude Code writes a long answer to a file of its own and gives only the path.
-function savedByClaude(answer, transcript) {
-  const [path] = /(?:[A-Za-z]:[\\/]|\/)[^\n"<>|]*?tool-results[\\/][\w.-]+\.(?:txt|json)/.exec(answer) ?? [];
-  if (!path || !text(transcript) || !existsSync(path)) return null;
-  const within = relative(realpathSync(dirname(transcript)), realpathSync(path));
-  return within.startsWith('..') || isAbsolute(within) ? null : path;
+// Claude Code writes a long answer to a file of its own and gives only the path. It is
+// taken, and deleted, only as a plain file in the folder of this very session, with no
+// link on the way. In any doubt it is left alone.
+function savedByClaude(answer, { transcript_path: transcript, session_id: session }) {
+  if (!text(transcript) || !isAbsolute(transcript) || !text(session) || !/^[\w-]+$/.test(session)) return null;
+  const root = dirname(transcript);
+  // A slash may come earlier in the line, so a path is looked for from each one.
+  for (const [, path] of answer.slice(0, 4000).matchAll(/(?=((?:[A-Za-z]:[\\/]|\/)[^\n"<>|]*?[\\/]tool-results[\\/][\w.-]+\.(?:txt|json)))/g)) {
+    const parts = path.split(/[\\/]/).slice(-3);
+    if (parts[0] !== session) continue;
+    try {
+      const own = join(root, ...parts);
+      if (isWithin(root, parts.slice(0, 2)) && isPlain(own) && realpathSync.native(own) === realpathSync.native(path)) return own;
+    } catch {
+      // Not a path, or none that is there.
+    }
+  }
+  return null;
 }
-const textOf = (response) => (typeof response === 'string' ? response
-  : Array.isArray(response) ? response.map((part) => part?.text ?? '').join('')
-    : Array.isArray(response?.content) ? textOf(response.content) : JSON.stringify(response ?? null));
+// The text of an answer. It may come in parts, also in a file, as [{ type, text }].
+const textOf = (response) => {
+  if (typeof response === 'string') return response;
+  if (Array.isArray(response)) return response.map((part) => (typeof part?.text === 'string' ? part.text : '')).join('');
+  return Array.isArray(response?.content) ? textOf(response.content) : JSON.stringify(response ?? null);
+};
+function unwrapped(answer) {
+  if (!/^\s*(?:\[|\{\s*"content"\s*:\s*\[)/.test(answer)) return answer;
+  try {
+    return textOf(JSON.parse(answer));
+  } catch {
+    return answer;
+  }
+}
 
 const replace = (message) => ({ hookSpecificOutput: { hookEventName: 'PostToolUse', updatedMCPToolOutput: message } });
+
+// For an answer that may hold rows and that nothing can be made of.
+export const withheld = (why) => replace(`Not kept, and not shown: ${why} Stop, and tell the person.`);
 
 // event: what Claude Code gives a hook. Returns what the hook prints, or null to
 // leave the answer as it is: another tool, another Sheet, or no rows in it.
 export function keepRead(event, { project, now = new Date().toISOString(), lockRoot } = {}) {
   const request = event?.tool_input;
-  if (event?.hook_event_name !== 'PostToolUse' || event.tool_name !== SHEETS_READ || !text(project) || !sheetsOf(project).includes(request?.spreadsheetId)) return null;
+  if (event?.hook_event_name !== 'PostToolUse' || event.tool_name !== SHEETS_READ || !text(project)) return null;
+  // Whose Sheet it is cannot be told then.
+  if (!staysInside(project)) return withheld(`${LINKED}.`);
+  if (!sheetsOf(project).includes(request?.spreadsheetId)) return null;
   if (request.includeGridData !== true && Array.isArray(request.fields) && request.fields.every((field) => /^sheets\.properties(\.|$)/.test(field))) return null;
   let saved = null;
   try {
-    let answer = textOf(event.tool_response);
+    let answer = unwrapped(textOf(event.tool_response));
     if (!/^\s*\{/.test(answer)) {
-      saved = savedByClaude(answer, event.transcript_path);
+      saved = savedByClaude(answer, event);
       if (!saved) return replace(`Not kept: the answer was not one that can be read. ${HOW}`);
-      answer = readFileSync(saved, 'utf8');
+      answer = unwrapped(readFileSync(saved, 'utf8'));
     }
     if (!asAsked(request)) return replace(`Not kept, and its rows are not shown. ${HOW}`);
     const tabs = wholeAnswer(answer);
@@ -144,6 +219,7 @@ export function keepRead(event, { project, now = new Date().toISOString(), lockR
     sweep(project, { session, now });
     const name = `${mark(session)}-${id}`;
     mkdirSync(folderOf(project), { recursive: true });
+    if (!staysInside(project)) return withheld(`${LINKED}.`);
     const path = join(folderOf(project), `${name}.json`);
     const kept = { session, run: localLockHolder(request.spreadsheetId, { root: lockRoot })?.runId ?? null, sheetId: request.spreadsheetId, request, at: now, answer };
     writeFileSync(path, JSON.stringify(kept), { flag: 'wx', mode: 0o600 });
@@ -152,7 +228,7 @@ export function keepRead(event, { project, now = new Date().toISOString(), lockR
   } catch (error) {
     return replace(`Not kept (${error.code ?? error.name}), so nothing was read. Try once more. If it repeats, stop and tell the person.`);
   } finally {
-    if (saved) rmSync(saved, { force: true, maxRetries: 10, retryDelay: 25 });
+    if (saved) discard(saved);
   }
 }
 
@@ -165,12 +241,14 @@ const again = (why) => ({ ok: false, reason: `${why} ${HOW}`, missing: ['read'] 
 // the data project. partial: tabs may still be missing, as during setup. bound: the
 // step takes the `binding` itself.
 //
-// Neither an account nor rows count when the agent gives them. The account is the
-// one person who can open the file: a tool that reads it works for them. The binding
-// is the one in the project.
+// Neither an account, a tab’s name nor rows count when the agent gives them. The
+// account is the one person who can open the file: a tool that reads it works for
+// them. The binding is the one in the project.
 export function takeRead(input, { session, now = new Date().toISOString(), lockRoot } = {}, { project = input?.root, partial = false, bound = false } = {}) {
   if (!session || !isObject(input)) return { input };
-  const { read, accounts, sheetId, ...rest } = input;
+  // Checked before anything there is touched.
+  if (text(project) && isAbsolute(project) && !staysInside(project)) return { refusal: { ok: false, reason: `Nothing was changed: ${LINKED}.` } };
+  const { read, accounts, sheetId, tabNames, ...rest } = input;
   if (rest.binding !== undefined || bound) rest.binding = (text(project) && local(project, 'binding.json')) || undefined;
   if (isObject(rest.tabs) && Object.keys(rest.tabs).length) {
     return { refusal: { ok: false, reason: 'The rows of the Sheet did not come from the Tapjob hook, so nothing was used or changed. Open a new Claude Code session in this project and try again. If it repeats, ask whoever set up Tapjob to check the installation.' } };
@@ -182,17 +260,20 @@ export function takeRead(input, { session, now = new Date().toISOString(), lockR
     sweep(project, { now });
     return { input: given };
   }
-  const path = /^[\w-]{1,120}$/.test(read) ? join(folderOf(project), `${read}.json`) : null;
+  const path = typeof read === 'string' && NAME.test(read) ? join(folderOf(project), `${read}.json`) : null;
   let kept;
   try {
-    kept = readFileSync(path, 'utf8');
+    kept = path && isPlain(path) ? readFileSync(path, 'utf8') : null;
   } catch {
+    kept = null;
+  }
+  if (kept === null) {
     sweep(project, { session, now });
     return { refusal: again('That read was used before, or was never kept.') };
   }
   // First of all, whatever is wrong with it.
   sweep(project, { session, now });
-  rmSync(path, { force: true, maxRetries: 10, retryDelay: 25 });
+  if (!discard(path)) return { refusal: again('That read could not be deleted, so it was not used.') };
   try {
     kept = JSON.parse(kept);
   } catch {
