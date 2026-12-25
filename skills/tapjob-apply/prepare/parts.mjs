@@ -1,8 +1,10 @@
 // Which fields of one form are about somebody other than the applicant. The words
 // of a heading say it first (somebody.mjs). They are never complete, so how the
-// form is built says it too: a part that asks how the applicant knows a person, or
-// for a company or job title beside a name, and whatever the form asks twice.
-import { aboutSomebodyElse, namesApplicant, partsOfTitle, titleAboutSomebodyElse, words } from './somebody.mjs';
+// form is built says it too: a part that asks how the applicant knows a person, and
+// a name that is asked again under a heading nobody knows. The first part with a
+// name and an email is the applicant's, unless its heading or such a question says
+// otherwise.
+import { aboutEmployer, aboutSomebodyElse, namesApplicant, namesSomebodyElse, partsOfTitle, titleAboutSomebodyElse, words } from './somebody.mjs';
 
 const DEMOGRAPHIC = /^demographics(\.|$)/;
 // What an answer about the person fills. Their reference and portfolio links are
@@ -12,19 +14,17 @@ const ABOUT_THEM = /^(email|fullName|firstName|lastName|preferredName|phone|phon
 const CONTACT = /^(email|fullName|firstName|lastName|preferredName|phone|phoneCountry|location)$/;
 const NAME = /^(fullName|firstName|lastName)$/;
 const own = (f) => !f.meaning || f.meaning.startsWith('question.');
-// An employer's own question that asks for something personal.
-const PERSONAL = /\b(names?|e ?mail|phone|telephone|mobile|address|street|city|town|state|zip|post ?code|postal|county|country|birth|relation(ship)?|company|employer|organi[sz]ation|job title|occupation|know)\b/;
-const ADDRESS = /^((home|street|postal|mailing|permanent|current|full) )?address( (line )?\d)?$|^(street|city|town|zip|zip code|post ?code|postal code)$/;
 const RELATION = /^((what is|please state|state) )?((your|the|their|his|her) )?relation(ship)?( type)?$|\brelation(ship)? (to|with) (you|me|yourself|((the|this|your) )?(applicant|candidate|person|contact|referee|reference|him|her|them)|him|her|them)\b|\bhow (do|did|long have|have) (you|they) know(n)? (this|the|him|her|them|you|your|each)\b|\bhow (are|were) you (related|connected|acquainted)\b/;
-const EMPLOYED = /^((current|present|their|his|her|most recent) )?(company|employer|organi[sz]ation|job title|position|occupation|job role)( name)?$/;
+const EMPLOYED = /^((current|present|their|his|her|most recent|previous) )?(company|employer|organi[sz]ation|job title|position|occupation|job role|school|college|university|institution)( name)?$/;
 
-// Words that say nothing about whose part it is. Any other word makes it unknown.
-const GENERAL = new Set(('a an and the of to for in at with this our on please my your us me get started let s know tell apply applying application applications form online submit start begin job role position vacancy career careers opportunity step page section part '
-  + 'details detail information info data personal contact basic general key main essential primary profile candidate candidates applicant applicants name names full legal first last preferred email e mail phone telephone mobile cell number country code address home mailing postal permanent current '
-  + 'location required optional fields field questions confirm confirmation resume cv upload').split(' '));
-// Parts that only ever hold the applicant's own, beside their details elsewhere.
-const THEIRS = new Set('voluntary self identification identify disability veteran veterans eeo eeoc equal opportunity opportunities diversity demographic demographics disclosure disclosures signature sign declaration certification certify acknowledgement acknowledgment account login log register registration gender sex race ethnicity'.split(' '));
-const BESIDE = new Set('305 cc us employment employer status protected federal government invitation inclusion survey monitoring form create new password verify statement electronic'.split(' '));
+// Words that say nothing about whose part it is, and those of the parts where an
+// applicant signs, consents or reviews. Any other word makes it unknown.
+const ORDINARY = new Set(('a an and the of to for in at with this our on or please my your us me i we you have has read agree that above is are true correct accurate get started let s know tell now quick easy simple fast apply applying application applications form online submit submission start begin '
+  + 'job role position vacancy career careers opportunity step page section part details detail information info data personal contact basic general key main essential primary additional profile candidate candidates applicant applicants name names full legal first middle last preferred email e mail phone '
+  + 'telephone mobile cell number country code address home mailing postal permanent current location required optional fields field questions confirm confirmation resume cv upload background summary final review finish complete send '
+  + 'voluntary self identification identify disability veteran veterans protected eeo eeoc equal employment employer opportunities diversity inclusion monitoring survey demographic demographics disclosure disclosures signature signatures sign electronic e declaration certification certify '
+  + 'acknowledgement acknowledgment acknowledge consent consents authorization authorisation release check agreement terms conditions privacy notice policy statement account login log in register registration create new password verify gender sex race ethnicity status invitation federal government 305 cc '
+  + 'attestation attest finalize finalise here date pre screening drug test fair credit reporting act consumer report arbitration will gdpr protection equality job alert alerts stay touch almost done one thing talent community pool network newsletter interview availability accommodation accommodations request').split(' '));
 const kindOf = (parts) => {
   let kind = 'general';
   for (const part of parts) {
@@ -33,22 +33,13 @@ const kindOf = (parts) => {
       continue;
     }
     const all = words(part).replace(/\b(step|page|section|part) (\d{1,2}|[a-z])( of \d{1,2})?\b/g, '$1').split(' ').filter(Boolean);
-    const theirs = all.some((one) => THEIRS.has(one));
-    if (!all.every((one) => GENERAL.has(one) || (theirs && (THEIRS.has(one) || BESIDE.has(one))))) return 'unknown';
-    if (theirs && kind !== 'own') kind = 'theirs';
+    if (!all.every((one) => ORDINARY.has(one))) return 'unknown';
   }
   return kind;
 };
+// Where an applicant signs, consents or reviews, after their details elsewhere.
+const AFTER = /\b(signatures?|sign|review|submit|consents?|certif\w+|acknowledg\w+|declaration|authori[sz]ation|agreement|terms|privacy|voluntary|self|equal|disability|veterans?)\b/;
 const within = (all, some) => some.every((one) => all.includes(one));
-
-// What a form asks for once about one person.
-function thingOf(f) {
-  if (NAME.test(f.meaning ?? '')) return 'name';
-  if (f.meaning === 'email') return 'email';
-  if (/^phone(Country)?$/.test(f.meaning ?? '')) return 'phone';
-  if (f.meaning === 'location' || (own(f) && ADDRESS.test(words(f.label ?? '')))) return 'address';
-  return DEMOGRAPHIC.test(f.meaning ?? '') ? f.meaning : '';
-}
 
 // names: what the job and its employer are called. Returns a map from each such
 // field to what its part is called, or '' when its own label says it all. The
@@ -79,7 +70,7 @@ export function aboutOthers(fields, names) {
   const all = [...places.values()];
 
   const others = new Map();
-  const counts = (f) => ABOUT_THEM.test(f.meaning ?? '') || DEMOGRAPHIC.test(f.meaning ?? '') || (own(f) && PERSONAL.test(words(f.label ?? '')));
+  const counts = (f) => ABOUT_THEM.test(f.meaning ?? '') || DEMOGRAPHIC.test(f.meaning ?? '') || own(f);
   // An ordinary heading does not say whose part it is, so the question does.
   const under = (place) => {
     const [title] = place.titles;
@@ -87,29 +78,31 @@ export function aboutOthers(fields, names) {
     const named = (place.section && !twin ? place.headings : [title, ...place.headings]).filter(Boolean);
     return kindOf(named) === 'unknown' ? named.join(' · ') : `Not clear about whom (${named.join(' · ') || 'no heading'})`;
   };
-  const theirs = (place, only = () => true, name = under(place)) => {
-    for (const f of place.fields) if (counts(f) && only(f) && !others.has(f)) others.set(f, name);
+  const theirs = (place, name = under(place)) => {
+    place.other = true;
+    for (const f of place.fields) if (counts(f)) others.set(f, name);
+  };
+  // An employer or a school is no person. What else such a part asks is about the
+  // applicant, but its phone and address are not theirs.
+  const elsewhere = (place) => {
+    place.other = true;
+    for (const f of place.fields) if (ABOUT_THEM.test(f.meaning ?? '')) others.set(f, under(place));
   };
   // A part of a part is about the same person.
   const inside = (place, parts, title) => place.title === title && (parts.length ? within(place.parts, parts) : !place.parts.length);
 
   for (const place of all) {
     if (place.headings.some((part) => aboutSomebodyElse(without(part)))) {
-      theirs(place, undefined, place.section);
-      place.other = true;
+      theirs(place, place.section);
       continue;
     }
     const title = !place.named && place.titles.find((one) => titleAboutSomebodyElse(without(one)));
-    if (title) {
-      theirs(place, undefined, [title, ...place.headings].join(' · '));
-      place.other = true;
-    }
+    if (title) theirs(place, [title, ...place.headings].join(' · '));
+    else if (place.parts.some(aboutEmployer)) elsewhere(place);
   }
   const mark = (parts, title) => {
     for (const place of all) {
-      if (place.other || !inside(place, parts, title)) continue;
-      theirs(place);
-      place.other = true;
+      if (!place.other && inside(place, parts, title)) theirs(place);
     }
   };
   for (const place of all) {
@@ -117,41 +110,38 @@ export function aboutOthers(fields, names) {
     // The question may be a heading of its own.
     const asks = (part) => RELATION.test(words(part));
     if (labels.some(([, label, question]) => RELATION.test(label) || RELATION.test(question)) || place.parts.some(asks)) mark(place.parts.filter((part) => !asks(part)), place.title);
-    else if (kindOf(place.parts) === 'unknown' && place.fields.some((f) => NAME.test(f.meaning ?? '')) && labels.some(([f, label]) => own(f) && EMPLOYED.test(label))) mark(place.parts, place.title);
   }
-  for (const f of placeOf.keys()) if (!others.has(f) && CONTACT.test(f.meaning ?? '') && aboutSomebodyElse(without(f.label))) others.set(f, '');
+  // The label or question of a field may name another person by itself.
+  for (const f of placeOf.keys()) {
+    const said = [f.label, f.question].map(without);
+    const short = CONTACT.test(f.meaning ?? '') || (DEMOGRAPHIC.test(f.meaning ?? '') && said.every((one) => words(one).split(' ').length <= 8));
+    if (!others.has(f) && (ABOUT_THEM.test(f.meaning ?? '') || DEMOGRAPHIC.test(f.meaning ?? '')) && said.some(short ? aboutSomebodyElse : namesSomebodyElse)) others.set(f, '');
+  }
 
-  // Whatever is asked in more than one place is the applicant's only where a
-  // heading says so, or in the one place where nothing says otherwise.
-  const doubted = [];
-  for (const thing of new Set(fields.map(thingOf).filter(Boolean))) {
-    const asked = all.filter((place) => !place.other && place.fields.some((f) => thingOf(f) === thing && !others.has(f)));
-    if (asked.length < 2) continue;
-    // What is above all of them tells nothing apart.
-    const oneTitle = asked.every((place) => place.title === asked[0].title);
-    const whole = (place) => (oneTitle ? place.parts : [...place.above, ...place.parts]);
-    const common = whole(asked[0]).filter((part) => asked.every((place) => whole(place).includes(part)));
-    const groups = [];
-    for (const place of [...asked].sort((a, b) => a.parts.length - b.parts.length)) {
-      const kind = kindOf(whole(place).filter((part) => !common.includes(part)));
-      if (kind === 'theirs') groups.push({ kind, places: [place] });
-      else {
-        // "Personal details" and "Phone" below it are one part.
-        const outer = groups.find((one) => one.kind !== 'theirs' && one.places[0].parts.length && one.places[0].title === place.title && within(place.parts, one.places[0].parts)
-          && kindOf(place.parts.filter((part) => !one.places[0].parts.includes(part))) === 'general');
-        if (outer) outer.places.push(place);
-        else groups.push({ kind, places: [place] });
-      }
-    }
-    if (groups.length < 2) continue;
-    const general = groups.filter((one) => one.kind === 'general');
-    const settled = groups.some((one) => one.kind === 'own') ? 'own' : general.length === 1 ? 'general' : 'theirs';
-    for (const { kind, places: lost } of groups) if (kind !== settled && kind !== 'theirs') doubted.push(...lost.map((place) => ({ place, kind, thing })));
-  }
-  for (const { place, kind, thing } of doubted) {
-    // A name of their own makes it another person's part. So does an unknown heading.
-    if (kind === 'unknown' && place.parts.length) mark(place.parts, place.title);
-    else theirs(place, kind === 'unknown' || thing === 'name' ? undefined : (f) => thingOf(f) === thing);
+  // The parts that are left, and what tells them apart.
+  const left = all.filter((place) => !place.other);
+  const has = (place, test) => place.fields.some((f) => !others.has(f) && test.test(f.meaning ?? ''));
+  const named = left.filter((place) => has(place, NAME));
+  if (!named.length) return others;
+  const oneTitle = left.every((place) => place.title === left[0].title);
+  const whole = (place) => (oneTitle ? place.parts : [...place.above, ...place.parts]);
+  const common = whole(named[0]).filter((part) => named.every((place) => whole(place).includes(part)));
+  const kind = (place, known = common) => kindOf(whole(place).filter((part) => !known.includes(part)));
+  const employed = (place) => place.fields.some((f) => own(f) && EMPLOYED.test(words(f.label ?? '')));
+  // The applicant's part: one that names them, or else the first with a name and an
+  // email. That is not one under a heading nobody knows which also asks where the
+  // person works, when an ordinary part asks for a name and an email too.
+  const mine = named.filter((place) => kind(place) === 'own');
+  const plain = named.filter((place) => kind(place) === 'general' && has(place, /^email$/) && !whole(place).some((part) => AFTER.test(words(part))));
+  const likely = named.filter((place) => kind(place) !== 'unknown' || !employed(place) || !plain.length);
+  const [home] = [...mine, ...likely.filter((place) => has(place, /^email$/)), ...likely, ...named];
+  for (const place of left) {
+    if (place === home || place.other || kind(place, [...common, ...whole(home)]) !== 'unknown') continue;
+    // A name again is another person.
+    if (!has(place, NAME)) {
+      if (employed(place)) elsewhere(place);
+    } else if (place.parts.length) mark(place.parts, place.title);
+    else theirs(place);
   }
   return others;
 }

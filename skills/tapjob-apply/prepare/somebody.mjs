@@ -23,16 +23,18 @@ const CERTAIN = [
   /\b(alternate|alternative|secondary) contacts?\b(?! (phone|telephone|mobile|numbers?|no|methods?|email|times?)\b)/,
   /\b(other|second|third|backup|back up) contacts?\b|\bcontacts? \d{1,2}\b/,
   /\b(hiring|direct|reporting|immediate|current|previous|former|last|your) managers?\b|^managers?( \d{1,2})?$|\bmanagers? (\w+ )?(details?|information|info|contacts?|names?|email|phone)\b/,
-  /\b(previous|current|former|last|present|most recent|your) employers?\b|\bemployers? \d{1,2}\b/,
   /\b(referred|refers|referring) (by|you)\b|\bwho referred\b|\breferring (person|employee|colleague)\b/,
   /\brefer (a|your) (friend|colleague)\b/,
 ];
 const EITHER = new RegExp(`^(${either(OFTEN)}|parental|spousal|family|household|kin|emergency|referrals?)$`);
 // What plainly names work. "Partner Manager" has nothing else beside the person.
-const WORK = new Set(('otherwork services service department departments medicine careers career jobs vacancies vacancy hiring recruitment leave management manager managers officer officers analyst analysts coordinator coordinators '
+const WORK = new Set(('otherwork services service medicine vacancies vacancy hiring recruitment management manager managers officer officers analyst analysts coordinator coordinators '
   + 'ordinator worker workers assistant assistants nurse nurses nursing teacher teachers engineer engineers specialist specialists consultant consultants director directors executive executives administrator administrators '
   + 'advisor advisors adviser advisers technician technicians therapist therapists lawyer lawyers solicitor solicitors practitioner practitioners developer developers representative representatives '
   + 'programme programmes program programs planning response operations success marketing sales enablement law accident ward clinic newspaper media news').split(' '));
+// The same, but a partner has a department and a career of their own.
+const PLACE = new Set('department departments careers career jobs leave'.split(' '));
+const PLACES = /^(emergency|children|child|family|parental)$/;
 // Says nothing either way. Beside a person alone it is not enough to name work.
 const NEUTRAL = new Set(('a an and the of for in at with to our your working check senior junior lead head principal chief deputy regional national global international care support cover medical health hospital social clinical '
   + 'early years public private account customer client product project data application job role position part full time temporary permanent section step page').split(' '));
@@ -60,9 +62,13 @@ const AS_WORK = [
 const OWNER = new RegExp(`(?<![\\p{L}\\p{N}])((${[...ALWAYS, ...OFTEN, 'contact', 'manager'].join('|')})'s|(${[...ALWAYS, ...OFTEN, 'contact', 'manager'].map(manyOf).join('|')})')(?!\\p{L})`, 'gu');
 export const words = (said) => said.normalize('NFKC').toLowerCase().replace(/[\u2018\u2019\u02bc\u00b4`]/g, "'").replace(OWNER, ' someones ').replace(/'s\b|(?<=s)'/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ')
   .replace(/\bdependent (?=care\b)/g, 'family ').replace(/\bco (?=(worker|signer)s?\b)/g, 'co').trim();
+// An employer of theirs: no person, but its phone is not the applicant's.
+const EMPLOYER = /\b(previous|current|former|last|present|most recent|your) employers?\b|\bemployers? \d{1,2}\b/g;
 const certain = (said) => CERTAIN.some((one) => one.test(said));
 // A heading without what is nobody, in its words.
 const rest = (said) => AS_WORK.reduce((all, one) => all.replace(one, 'otherwork '), NOBODY.reduce((all, one) => all.replace(one, ' '), said)).split(' ').filter(Boolean);
+
+export const aboutEmployer = (heading) => words(heading).search(EMPLOYER) >= 0;
 
 export function aboutSomebodyElse(heading) {
   const said = words(heading);
@@ -70,17 +76,21 @@ export function aboutSomebodyElse(heading) {
   if (certain(all.join(' '))) return true;
   const others = all.filter((one) => !EITHER.test(one));
   if (others.length === all.length) return false;
-  return !(others.some((one) => WORK.has(one)) && others.every((one) => WORK.has(one) || NEUTRAL.has(one) || /^([a-z]|\d{1,2})$/.test(one)));
+  const place = all.every((one) => !EITHER.test(one) || PLACES.test(one));
+  return !(others.some((one) => WORK.has(one) || (place && PLACE.has(one))) && others.every((one) => WORK.has(one) || PLACE.has(one) || NEUTRAL.has(one) || /^([a-z]|\d{1,2})$/.test(one)));
 }
 
 // An employer or a job may be called "Partner", "Children" or "Emergency". As the
 // title of a page such a word counts only beside ones that make it a person here:
 // nothing but these, or at the end what is asked about a person, and never work.
 const FILLER = new Set(('a about add additional address addresses all an any applicable are at character child children close contact contacts current detail details do each email employee employer employment enter first for form former from give have his her '
-  + 'and another domestic if immediate info information least legal list main maximum minimum more my name names new no number of on one only optional or other page part personal phone please primary professional provide relationship required second section step '
+  + 'and another direct domestic former previous present last if immediate info information least legal list main maximum minimum more my name names new no number of on one only optional or other page part personal phone please primary professional provide relationship required second section step '
   + 'tell than the their third three to two up us voluntary who with work business academic you your').split(' '));
-const WHOSE = /^(your|my|his|her|their|details?|info|information|contacts?|names?|address|relationship|add|another|\d{1,2})$/;
+const WHOSE = /^(your|my|his|her|their|details?|info|information|contacts?|names?|address|relationship|add|another|current|previous|former|present|last|direct|immediate|\d{1,2})$/;
 const ASKED = /^(details?|info|information|particulars|data|demographics?|gender|sex|race|ethnicity|names?|profile|address|birth|relationship|email|phone)$/;
+
+// Whether a question names somebody around the applicant, whatever else it says.
+export const namesSomebodyElse = (said) => certain(rest(words(said)).join(' '));
 
 // The title of a page, or of its document: "Emergency Contact | Example Co". The
 // number of a job stands beside its "Reference:".
@@ -90,7 +100,7 @@ export const titleAboutSomebodyElse = (title) => partsOfTitle(title).some((part)
   if (!aboutSomebodyElse(part)) return false;
   const all = rest(words(part));
   if (certain(all.join(' '))) return true;
-  if (all.some((one) => WORK.has(one) || one === 'group')) return false;
+  if (all.some((one) => WORK.has(one) || PLACE.has(one) || one === 'group')) return false;
   return ASKED.test(all.at(-1)) || (all.some((one) => WHOSE.test(one)) && all.every((one) => EITHER.test(one) || FILLER.has(one) || /^([a-z]|\d{1,2})$/.test(one)));
 });
 

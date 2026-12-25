@@ -440,6 +440,45 @@ test('a field that is read again is known by what it asks and where, not by its 
   assert.deepEqual(asks, []);
 }));
 
+test('a field settles an earlier question only when it asks the same thing about the same person', () => inWorld([], async (world, call) => {
+  const text = (key, over) => ({ key, label: 'Full Name', type: 'text', meaning: 'fullName', required: true, visible: true, value: '', ...over });
+  const said = async () => {
+    const store = await world.store();
+    return needed(store, rowOf(store, 'A'), 'Ready').sort();
+  };
+  const part = async (...sees) => call('prepareJob', { letter: 'A', fields: [], wall: { how: 'unreadable', sees } });
+  const mine = text('n', { pageTitle: ['Step 1'] });
+  const theirs = text('r', { pageTitle: ['Reference 1'] });
+  await call('prepareJob', { letter: 'A', fields: [mine, theirs] });
+  assert.deepEqual(await said(), ['Question: Full Name', 'Question: Reference 1: Full Name']);
+  // Only the first step is read again, with the applicant's name typed by hand.
+  await world.services.sheet.appendRecords('Answers', [{ ...row('', 'Full Name', [], 'Sam Example'), scope: { field: 'fullName', jurisdiction: 'any', recipient: 'any', reuse: 'reusable' } }]);
+  await part(mine);
+  assert.deepEqual(await said(), ['Question: Reference 1: Full Name', 'capability']);
+  // The same label under another heading, with another meaning or other options.
+  const team = { ...pick('t', '', 'Choose one', ['Red', 'Blue'], true), meaning: 'question.team', section: 'Work' };
+  await call('prepareJob', { letter: 'A', fields: [mine, team] });
+  assert.deepEqual(await said(), ['Question: Choose one']);
+  for (const over of [{ section: 'Play' }, { meaning: 'question.colour' }, { options: ['Red', 'Blue', 'Green'] }, { pageTitle: ['Step 2'] }]) {
+    await part({ ...team, ...over, required: false });
+    assert.deepEqual(await said(), ['Question: Choose one', 'capability'], JSON.stringify(over));
+  }
+  await part({ ...team, required: false });
+  assert.deepEqual(await said(), ['capability']);
+}));
+
+test('an answer about somebody else is never given for every form', () => inWorld([], async (world, call) => {
+  const fields = [{ ...pick('g', 'gender', 'Gender', GENDER, true), section: 'Spouse' }];
+  await call('prepareJob', { letter: 'A', fields });
+  const [{ answerId }] = (await call('report', {})).questions;
+  const refused = await world.step('answer', { answerId, value: 'Male', reuse: true });
+  assert.deepEqual([refused.ok, refused.reason], [false, 'That is about somebody else, so its answer serves this application only.']);
+  await call('answer', { answerId, value: 'Male' });
+  await call('prepareJob', { letter: 'B', fields });
+  await call('prepareJob', { letter: 'C', fields: [pick('g', 'gender', 'Gender', GENDER, true)] });
+  assert.deepEqual(openQuestions(await world.store()).map(({ answer }) => answer.question).sort(), ['Gender', 'Spouse: Gender']);
+}));
+
 test('answers that differ only in their spaces do not disagree', () => inWorld([], async (world, call) => {
   const start = (value) => ({ ...row('', 'Start date', [], value), scope: { field: 'startDate', jurisdiction: 'any', recipient: 'any', reuse: 'reusable' } });
   const [one, two] = [start('In May'), start('In June')];
@@ -570,6 +609,9 @@ const MORE = [
   (key, required) => [{ ...pick(key, '', 'Which team?', ['Red', 'Blue'], required), meaning: 'question.team' }],
   (key, required) => [tick(key, 'I can travel', 'question.travel', required)],
   (key, required) => [tick(key, 'I am a protected veteran', 'demographics.veteran', required)],
+  // About somebody else, on the same form.
+  (key, required) => [{ ...pick(key, 'gender', 'Gender', ['Male', 'Female', 'Prefer not to say'], required), section: 'Spouse' }],
+  (key, required) => [tick(key, 'I am a protected veteran', 'demographics.veteran', required, { section: 'Your partner' })],
   (key, required) => ['White', 'Black', 'Asian'].map((label, i) => tick(`${key}${i}`, label, 'demographics.race', required && i === 0, { question: 'Race (tick one)', group: 7 })),
 ];
 // What a person may say to a question without choices.
@@ -597,7 +639,8 @@ test('reports, the next job and preparing always agree, whatever happens to the 
     const another = (l) => {
       made += 1;
       const part = structuredClone(one(MORE)(`n${made}`, roll() < 0.8));
-      for (const f of part) if (f.group) f.group = `g${made}`;
+      // Each stands in a part of its own.
+      for (const f of part) Object.assign(f, { section: `${f.section ?? 'Part'} ${made}`, ...(f.group && { group: `g${made}` }) });
       forms[l].push(...part);
     };
     // Mostly the whole form. Otherwise any of its parts, or steps, in any way.
@@ -663,6 +706,8 @@ test('reports, the next job and preparing always agree, whatever happens to the 
             else if (!held.length) count(result.saved.length ? 'asks anew' : 'ready');
           }
         }
+        // Nothing said about somebody else is ever an answer about the applicant.
+        for (const { scope, question } of store.answers) assert.equal(/^(Spouse|Your partner)( \d+)?: /.test(question), scope.field.startsWith('question.somebodyElse.') && scope.reuse === 'application', `seed ${seed}: ${question}`);
         // Both screens say the same.
         const report = await call('report', {});
         assert.deepEqual(report.questions.map((q) => q.answerId), openQuestions(store).map((q) => q.answer.answerId));

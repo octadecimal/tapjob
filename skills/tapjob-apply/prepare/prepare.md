@@ -63,10 +63,10 @@ Work in one visible tab that you opened.
    the same way for a field you add. Under one about somebody else, such as
    "Emergency contact" or "References", no saved answer about the person is used.
    A word beside it that is not known only leads to a question. The same goes for
-   a part that asks how the applicant knows a person, and for a name, email, phone
-   or other personal field that stands in two parts, unless a heading says which
-   part is the applicant's. So pass every field, optional ones too, and leave out
-   no heading.
+   a part that asks how the applicant knows a person, and for one with an unknown
+   heading that asks for a name again. So pass every field in the order of the form,
+   optional ones too, and leave out no heading. An answer about somebody else
+   serves that application only.
    For a tick box
    you add yourself, set `question` to the whole text above it.
    A field marked `secret` comes without its value. Keep the mark, never read

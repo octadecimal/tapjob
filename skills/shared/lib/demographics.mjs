@@ -272,6 +272,9 @@ const meaningOf = (topic, option, asked) => {
 const DISPUTED = '/asked';
 // Boxes whose question the form does not give are asked for one application only.
 export const UNNAMED = 'the form gives no question for these boxes';
+// Begins the field name of whatever a form asks about somebody else. An answer to it
+// says nothing about the applicant and serves that one application.
+export const ABOUT_OTHERS = 'question.somebodyElse.';
 const topicOf = (field) => field.slice('demographics.'.length).replace(DISPUTED, '');
 const whole = (words) => new RegExp(words.map((one) => `\\b(${one})\\b`).join('|'));
 const LEGAL = whole(['(authori[sz]ed|authori[sz]ation|eligib\\w*|permitted|permit|right) to work', 'work (authori[sz]ation|permit|visa|eligibility|status)', 'visas?', 'sponsor(ed|s|ship|ing)?',

@@ -2,7 +2,7 @@
 // sends or clicks: the only actions are set, clear, check, uncheck and upload.
 // See prepare.md.
 import { checkPermission, matchAnswer, LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
-import { declines, questionFor, resolveDemographic, UNNAMED } from '../../shared/lib/demographics.mjs';
+import { ABOUT_OTHERS, declines, questionFor, resolveDemographic, UNNAMED } from '../../shared/lib/demographics.mjs';
 import { digestOf, questionId, sha256 } from '../../shared/lib/digest.mjs';
 import { canonicalUrl, historyCovered } from '../../shared/lib/history.mjs';
 import { HANDOFF_WAITS } from '../../shared/lib/states.mjs';
@@ -72,9 +72,9 @@ function context(input, row, job) {
     input, row, job, blockers, reasons: [], report: [], actions: [], used: new Set(), blocking: new Set(),
     created: [], answers: [...input.store.answers], references: [], permissions: new Map(), demographics: [], asks: [], read: new Set(), others: new Map(),
   };
-  // The field that is looked at now, by what it asks and where, never by the answer.
-  state.reads = (f, question, options) => {
-    state.of = digestOf([f.section, question, ...options].map(norm)).slice(0, 12);
+  // The field that is looked at now, by whom and what it asks, never by the answer.
+  state.reads = (f, asks, options) => {
+    state.of = digestOf([[f.pageTitle ?? []].flat(), f.section, state.others.get(f), f.meaning, asks, options].map((one) => [one ?? ''].flat().map(norm))).slice(0, 16);
     state.read.add(state.of);
   };
   state.note = (ask) => state.asks.push({ ...ask, ...(state.of && { of: state.of }) });
@@ -264,11 +264,34 @@ const inFull = (...parts) => {
 const unnamed = (title) => `${oneLine(title, 200)} (${UNNAMED})`;
 // The question a demographic field asks, which for radio buttons is all the text
 // they stand under. One the form does not give, such as a name in the page's code,
-// can only be answered for this application. In a part about somebody else any
-// personal field is a question of its own, with the name of that part.
-function questionOf(state, f, label) {
-  const asks = (f.type === 'radio' && f.question) || (f.unlabelled === true ? unnamed(label) : f.label || label);
-  return inFull(state.others.get(f), asks);
+// can only be answered for this application.
+const questionOf = (f, label) => inFull((f.type === 'radio' && f.question) || (f.unlabelled === true ? unnamed(label) : f.label || label));
+
+// About somebody else, any field is a question of its own, with the name of that
+// part. Its answer is for this application alone, and no answer about the applicant,
+// nor their choice to decline, is ever used for it.
+const ofOthers = (asks) => `${ABOUT_OTHERS}${slug(asks)}-${digestOf(asks).slice(0, 8)}`;
+
+// One that would be a demographic question about the applicant. It is asked like
+// those, also when the form does not insist. Returns as `demographic` does.
+function aboutOther(state, f, asks, choices) {
+  const meaning = ofOthers(asks);
+  const found = matchAnswer(state.answers, need(state, meaning, choices));
+  if (found.status !== 'answered') {
+    const row = found.status === 'waiting' ? found.answer : save(state, { meaning, question: asks, choices, value: '', source: '', ownWording: false });
+    state.wait({ answerId: row.answerId });
+    state.block('question', `Answer: ${oneLine(asks, 120)}`);
+    return null;
+  }
+  const { answer } = found;
+  const value = [LEAVE_BLANK, DECLINE].includes(answer.value) ? without(state, f, asks, answer, choices.filter(declines)) : choices.find((one) => norm(one) === norm(answer.value)) ?? answer.value;
+  if (value === null) return null;
+  if (f.mustTick && value !== 'Yes') {
+    state.decide({ answerId: answer.answerId, still: 'unticked' }, `Your saved answer does not tick this required box, so decide it on the form or skip this job: ${oneLine(asks, 120)}`);
+    return null;
+  }
+  state.used.add(answer.answerId);
+  return value;
 }
 
 // Tick boxes with one demographic topic under one question are that question,
@@ -277,11 +300,11 @@ function questionOf(state, f, label) {
 function tickGroups(state, fields) {
   const boxes = fields.filter((f) => f.type === 'checkbox' && f.visible !== false && f.secret !== true && DEMOGRAPHIC.test(f.meaning ?? ''));
   const ticks = new Map();
-  for (const group of Map.groupBy(boxes, (f) => JSON.stringify([f.meaning, norm(f.question), f.group ?? ''])).values()) {
+  for (const group of Map.groupBy(boxes, (f) => JSON.stringify([f.pageTitle ?? '', f.section ?? '', f.meaning, norm(f.question), f.group ?? ''])).values()) {
     const [{ meaning, question }] = group;
     const labels = group.map((f) => oneLine(f.label) || f.key);
     if (group.length < 2) continue;
-    state.reads(group[0], question, labels);
+    state.reads(group[0], [question], labels);
     if (group.some((f) => f.byPerson === true && f.checked)) {
       for (const f of group) if (!f.checked || f.byPerson !== true) ticks.set(f, false);
       continue;
@@ -293,7 +316,9 @@ function tickGroups(state, fields) {
     }
     const title = meaning.replace(/^demographics\.?/, '').replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').toLowerCase();
     const asks = oneLine(question) ? question : unnamed(`${title.slice(0, 1).toUpperCase()}${title.slice(1)}`);
-    const value = demographic(state, { required: group.some((f) => f.required), boxes: true }, inFull(state.others.get(group[0]), asks), meaning, labels);
+    const form = { required: group.some((f) => f.required), boxes: true };
+    const under = state.others.get(group[0]);
+    const value = under === undefined ? demographic(state, form, inFull(asks), meaning, labels) : aboutOther(state, form, inFull(under, asks), labels);
     group.forEach((f, i) => ticks.set(f, value === null ? null : value === labels[i]));
   }
   return ticks;
@@ -304,7 +329,7 @@ function desired(state, f, label) {
   const choices = f.options ?? [];
   let meaning = f.meaning || `question.${slug(label)}`;
   if (meaning === 'email') return state.input.store.profile.mailbox;
-  if (DEMOGRAPHIC.test(meaning)) return demographic(state, f, questionOf(state, f.as ?? f, label), meaning, choices);
+  if (DEMOGRAPHIC.test(meaning)) return f.under === undefined ? demographic(state, f, questionOf(f, label), meaning, choices) : aboutOther(state, f, inFull(f.under, questionOf(f, label)), choices);
   let note = '';
   if (meaning === 'salaryExpectation') {
     if (!f.required) return '';
@@ -388,7 +413,8 @@ function checkbox(state, f, label, tick) {
     // One box alone is a question of its own, under its heading if it has one. A
     // single word without a heading is none.
     const asks = f.question || /^(yes,? )?i\b|\byou\b/i.test(label) ? inFull(f.question, f.label || label) : unnamed(label);
-    const said = demographic(state, { required: f.required, mustTick: f.required }, inFull(f.under, asks), meaning, ['Yes', 'No']);
+    const form = { required: f.required, mustTick: f.required };
+    const said = f.under === undefined ? demographic(state, form, inFull(asks), meaning, ['Yes', 'No']) : aboutOther(state, form, inFull(f.under, asks), ['Yes', 'No']);
     want = said === 'Yes';
     if (said === null || (f.required && !want)) return f.checked ? uncheck(state, f, label) : null;
   } else if (CONSENTS.includes(meaning) || (meaning === 'retentionConsent' && /\b(fee|payment|arbitrat)/i.test(label))) {
@@ -646,12 +672,11 @@ function webForm(state, destination) {
       continue;
     }
     let held;
-    // About somebody else, it is a question of its own, with the name of that part.
     const under = state.others.get(f);
     const other = under !== undefined && !DEMOGRAPHIC.test(f.meaning ?? '');
     const asks = other ? inFull(under, label) : label;
-    const own = under === undefined ? f : { ...f, as: f, under, ...(other && { meaning: `question.${slug(label)}-${digestOf(asks).slice(0, 8)}` }) };
-    state.reads(f, `${f.question ?? ''}\n${label}`, f.options ?? []);
+    const own = under === undefined ? f : { ...f, under, ...(other && { meaning: ofOthers(asks) }) };
+    state.reads(f, [f.question, label], f.options ?? []);
     if (f.type === 'checkbox') held = checkbox(state, own, asks, ticks.get(f));
     else held = textField(state, f, label, desired(state, own, asks));
     if (held === null) continue;
@@ -856,7 +881,7 @@ export function groupQuestions(store) {
     return {
       answerId: answer.answerId, question: answer.question, choices: answer.choices,
       // What the person may say instead of an option.
-      ...(answer.scope.field.startsWith('demographics.') && { also: [blank, decline].filter(Boolean) }),
+      ...((answer.scope.field.startsWith('demographics.') || answer.scope.field.startsWith(ABOUT_OTHERS)) && { also: [blank, decline].filter(Boolean) }),
       ...(insists && { note: 'This form does not allow leaving it blank. The answer is for this application only, unless they say to reuse it.' }),
       // The saved answers it was asked over.
       ...(over.length > 0 && { differs: over.map(({ answerId, question, value }) => ({ answerId, question, value })) }),

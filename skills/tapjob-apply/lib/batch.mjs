@@ -9,7 +9,7 @@ import { BLOCKER_NAMES, checkTransition, currentAttempt, displayState, HANDOFF_W
 import { retryOf } from '../../shared/lib/store.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { checkPermission, DECLINE, LEAVE_BLANK } from '../../shared/lib/answers.mjs';
-import { optionFor, topicChoices, topicField, UNNAMED } from '../../shared/lib/demographics.mjs';
+import { ABOUT_OTHERS, optionFor, topicChoices, topicField, UNNAMED } from '../../shared/lib/demographics.mjs';
 import { isOpen, judge, needed, openQuestions } from '../../shared/lib/questions.mjs';
 import { SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
@@ -406,6 +406,7 @@ export function answer(input, env) {
   const own = (found.scope.reuse !== 'application' && open?.insists) || found.scope;
   const once = demographic && own.reuse === 'application';
   if (open?.insists && [LEAVE_BLANK, DECLINE].includes(value.toLowerCase())) return refuse('This form does not allow leaving it blank. Take one of its options, or let the person finish it by hand or skip the job.', { choices: found.choices });
+  if (input.reuse === true && found.scope.field.startsWith(ABOUT_OTHERS)) return refuse('That is about somebody else, so its answer serves this application only.');
   if (input.reuse === true && (!once || found.question.includes(UNNAMED))) return refuse(once ? 'The form gives no question for this, so its answer cannot serve another one.' : 'Only an answer asked for one application needs that.');
   if (demographic && found.choices.length && ![LEAVE_BLANK, DECLINE].includes(value.toLowerCase())) {
     value = optionFor(found.choices, value);

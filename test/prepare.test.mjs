@@ -1047,62 +1047,81 @@ test('no job is parked on a question without an open question or something to do
 
 // What a field holds in the end, also on a form that is parked with it filled in.
 const filled = (result, key) => result.trace.findLast((action) => action.key === key)?.value ?? value(result, key);
-test('what a form asks twice is the applicant’s only where a heading says so', () => {
+test('a second person on a form gets nothing of the applicant’s, and an ordinary form is filled without a question', () => {
   const change = withAnswers(given('Gender', ['Male', 'Female'], 'Male'), saved(83, 'phone', '+1 555 0100'));
   const person = (section, more = [], over = {}) => [field('name', 'fullName', { label: 'Full name' }), field('mail', 'email', { label: 'Email' }), field('ph', 'phone', { label: 'Phone' }), pick('Gender', ['Male', 'Female']), ...more]
     .map((f) => ({ ...f, key: `${section}/${f.key}`, section, value: '', ...over }));
   const FILLED = ['Sam Example', 'person@example.test', '+1 555 0100', 'Male'];
   const NONE = ['', '', '', ''];
   const of = (result, section) => result.form.filter((f) => f.section === section && ['name', 'mail', 'ph', 'gender'].includes(f.key.split('/').at(-1))).map((f) => filled(result, f.key));
-  const both = (first, second, more) => {
-    const result = run([...person(first), ...person(second, more)], { change });
-    return [of(result, first), of(result, second)];
-  };
   // No word of the second heading is known.
-  for (const own of ['Your details', 'Personal information', 'Contact details', 'Step 1 · About you', '', 'Apply for this job', 'My information']) {
-    for (const other of ['Zorblat', 'Plim 2', 'Bürge', 'Previous job']) {
-      assert.deepEqual(both(own, other), [FILLED, NONE], `${own} and ${other}`);
-      assert.deepEqual(both(other, own), [NONE, FILLED], `${other} and ${own}`);
+  for (const mine of ['Your details', 'Personal information', '', 'Apply now', 'Hello there']) {
+    for (const other of ['Zorblat', 'Plim 2', 'Previous job']) {
+      const result = run([...person(mine), ...person(other)], { change });
+      assert.deepEqual([of(result, mine), of(result, other)], [FILLED, NONE], `${mine} and ${other}`);
+      const waits = result.saved.filter((a) => a.value === '');
+      assert.deepEqual(waits.map((a) => a.question).sort(), ['Email', 'Full name', 'Gender', 'Phone'].map((one) => `${other}: ${one}`));
+      assert.equal(new Set(waits.map((a) => a.answerId)).size, 4);
     }
   }
-  assert.deepEqual(both('Your details', 'Contact details'), [FILLED, NONE]);
-  // Nothing tells which of these is the applicant.
-  for (const [a, b] of [['Zorblat', 'Plim'], ['Personal information', 'Contact details'], ['Details', '']]) assert.deepEqual(both(a, b), [NONE, NONE], `${a} and ${b}`);
-  const asked = run([...person('Zorblat'), ...person('Plim')], { change });
-  assert.equal(new Set(asked.saved.map((a) => a.answerId)).size, 8, 'each is a question of its own');
-  assert.ok(asked.saved.every((a) => /^(Zorblat|Plim): /.test(a.question)));
-  // One thing twice is enough for all of that part, also in the parts within it.
-  const once = run([...person('Your details'), field('n2', 'firstName', { section: 'Zorblat', label: 'First name' }), field('w', 'workAuthorization', { section: 'Zorblat', label: 'Authorized to work?' }), pick('Gender', ['Male', 'Female'], { key: 'g2', section: 'Zorblat · More' })], { change });
-  assert.deepEqual(['n2', 'w', 'g2'].map((key) => filled(once, key)), ['', '', '']);
-  assert.deepEqual(of(once, 'Your details'), FILLED);
-  // An address is one too, though each is an employer's own question.
-  const street = run([...person('Your details', [field('street', undefined, { label: 'Street address' })]), field('s2', undefined, { label: 'Street address', section: 'Zorblat' })], { change });
-  assert.deepEqual(street.saved.map((a) => a.question).filter((one) => /Street/.test(one)).sort(), ['Street address', 'Zorblat: Street address']);
-  assert.equal(new Set(street.saved.map((a) => a.answerId)).size, street.saved.length);
-  // A pair to confirm is one question, and so are parts of one part, or a page's own title.
-  const pair = run([...person('Your details'), field('again', 'email', { label: 'Confirm email', section: 'Your details' }), field('m2', 'email', { label: 'Email again', section: 'Your details · Confirm email' })], { change });
-  assert.deepEqual([pair.status, filled(pair, 'again'), filled(pair, 'm2')], ['prepared', 'person@example.test', 'person@example.test'], pair.reasons.join());
-  for (const pageTitle of [['Zorblat'], ['Zorblat', 'Example Role | Employer H']]) {
-    const page = run(person('Personal information', [], { pageTitle }), { change });
-    assert.deepEqual([page.status, of(page, 'Personal information')], ['prepared', FILLED], String(pageTitle));
-  }
-  // An ordinary title does not make the question look like the applicant's own.
-  const plain = run([...person('', [], { pageTitle: ['Apply'] }), ...person('Details', [], { pageTitle: ['Apply'] })], { change });
-  assert.deepEqual(plain.form.map((f) => filled(plain, f.key)), [...NONE, ...NONE]);
-  // Steps with titles of their own.
-  const steps = run([...person('', [], { pageTitle: ['Your details'] }), ...person('', [], { pageTitle: ['Zorblat'] }).map((f) => ({ ...f, key: `2${f.key}` }))], { change });
-  assert.deepEqual(steps.form.map((f) => filled(steps, f.key)), [...FILLED, ...NONE]);
-  assert.ok(steps.saved.filter((a) => a.value === '').every((a) => a.question.startsWith('Zorblat: ')));
-  // The parts every applicant fills in about themselves stay theirs.
-  for (const own of ['Voluntary self-identification', 'Voluntary Self-Identification of Disability', 'Self Identify', 'Equal opportunities monitoring', 'Signature', 'Create an account']) {
-    for (const first of ['Personal information', 'My Information · Legal Name']) {
-      const result = run([...person(first, [], { pageTitle: ['Zorblat careers'] }), ...person(own, [], { pageTitle: ['Zorblat careers'] })], { change });
-      assert.deepEqual([result.status, of(result, first), of(result, own)], ['prepared', FILLED, FILLED], own);
-    }
+  const company = field('co', 'question.company', { label: 'Current company', required: false });
+  for (const forms of [
+    [person('Apply Now', [company])], [person('Quick Apply', [company])], [person('Your Background', [company])], [person('Zorblat', [company])],
+    [person('Personal Information', [field('at', 'location', { label: 'Location', required: false })]), [field('street', 'question.street', { label: 'Street', section: 'Address', required: false }), field('city', 'question.city', { label: 'City', section: 'Address', required: false })]],
+    [person('Personal information'), person('Contact details')], [person('Personal information'), person('Review and Submit')], [person('Personal information'), person('Consent & Signature')],
+  ]) {
+    const result = run(forms.flat(), { change });
+    assert.deepEqual([result.status, result.saved.filter((a) => a.value === '')], ['prepared', []], result.reasons.join());
+    for (const [{ section }] of forms.filter((one) => one.length > 2)) assert.deepEqual(of(result, section), FILLED, section);
   }
 });
 
-test('a part that asks how the applicant knows a person, or where they work, is about that person', () => {
+test('no answer or choice of the applicant is used for somebody else, and none of theirs for the applicant', () => {
+  const OPTIONS = ['Male', 'Female', 'Prefer not to say'];
+  const boxes = (over) => OPTIONS.slice(0, 2).map((label) => box(`box${label}`, 'demographics.gender', { label, question: 'Gender', group: 1, required: false, ...over }));
+  const standing = (value) => ({ ...saved(90, 'demographics', value), question: 'Optional demographic questions' });
+  const forms = {
+    list: (over) => [pick('Gender', OPTIONS, { required: false, ...over })],
+    required: (over) => [pick('Gender', OPTIONS, over)],
+    boxes,
+    tick: (over) => [box('v', 'demographics.veteran', { label: 'I am a protected veteran', required: false, ...over })],
+  };
+  for (const [name, form] of Object.entries(forms)) {
+    for (const answers of [[given('Gender', OPTIONS, 'Male')], [given('Gender', OPTIONS, 'Prefer not to say')], [given('Gender', OPTIONS, DECLINE)], [standing(DECLINE)], [standing(LEAVE_BLANK)], []]) {
+      const change = withAnswers(...answers);
+      const first = run(form({ section: 'Spouse' }), { change });
+      assert.equal(first.status, 'parked', name);
+      assert.deepEqual(first.trace, [], name);
+      const [question, ...more] = first.saved;
+      assert.deepEqual([more.length, question.value, question.scope.reuse, question.scope.applicationId], [0, '', 'application', app], name);
+      assert.match(question.scope.field, /^question\.somebodyElse\.spouse-/);
+      assert.match(question.question, /^Spouse: /);
+      const [shown] = groupQuestions({ answers: first.saved, jobs: records().Jobs, applications: [{ ...rowH(records()), ...first.changes }] });
+      assert.ok(shown.also.includes(LEAVE_BLANK));
+      // Their answer fills that part, and says nothing about the applicant.
+      const said = question.choices.includes('Female') ? 'Female' : 'Yes';
+      const theirs = { ...question, value: said, source: 'person', answeredAt: NOW };
+      const then = run([...form({ section: 'Spouse' }), field('mail', 'email')], { change: withAnswers(...answers, theirs) });
+      assert.equal(then.status, 'prepared', `${name}: ${then.reasons}`);
+      assert.equal(then.trace.length, 2, name);
+      const mine = run(form({ required: true }), { change: withAnswers(theirs) });
+      assert.deepEqual([mine.status, mine.saved.length], ['parked', 1], name);
+      assert.match(mine.saved[0].scope.field, /^demographics\./);
+      // Left blank, it stays blank.
+      const blank = run([...form({ section: 'Spouse', required: false }), field('mail', 'email')], { change: withAnswers(...answers, { ...theirs, value: LEAVE_BLANK }) });
+      assert.deepEqual([blank.status, blank.trace.length], ['prepared', 1], `${name}: ${blank.reasons}`);
+    }
+  }
+  // Boxes in two parts are two questions, though they ask the same.
+  const two = run([box('mine', 'demographics.veteran', { label: 'I am a protected veteran', required: false }), box('theirs', 'demographics.veteran', { label: 'I am a veteran', section: 'Spouse', required: false })], { change: withAnswers({ ...saved(91, 'demographics.veteran', 'Yes'), question: 'I am a protected veteran', choices: ['Yes', 'No'] }) });
+  assert.deepEqual([two.status, two.trace, two.saved.map((a) => a.question)], ['parked', [{ op: 'check', key: 'mine' }], ['Spouse: I am a veteran']], two.reasons.join());
+  // Under no heading, the question itself says so.
+  const named = run([pick('Gender of your spouse', OPTIONS), pick('Partner’s gender', OPTIONS, { key: 'p' })], { change: withAnswers(given('Gender', OPTIONS, 'Male')) });
+  assert.deepEqual([named.status, named.trace, named.saved.length], ['parked', [], 2]);
+  assert.ok(named.saved.every((a) => a.scope.field.startsWith('question.somebodyElse.')));
+});
+
+test('a part that asks how the applicant knows a person is about that person', () => {
   const change = withAnswers(given('Gender', ['Male', 'Female'], 'Male'), saved(83, 'phone', '+1 555 0100'));
   const part = (section, label, over = {}) => run([
     field('name', 'fullName', { label: 'Full name', section }), field('mail', 'email', { label: 'Email', section }), field('ph', 'phone', { label: 'Phone', section }), pick('Gender', ['Male', 'Female'], { section: section && `${section} · More` }),
@@ -1112,12 +1131,6 @@ test('a part that asks how the applicant knows a person, or where they work, is 
     assert.deepEqual([result.status, ...result.form.map((f) => filled(result, f.key))], ['parked', '', '', '', '', ''], label);
     assert.equal(filled(part('Your details', label), 'mail'), '', `${label}, under a heading of the applicant's own`);
     assert.equal(filled(part('', label), 'mail'), '', `${label}, without a heading`);
-  }
-  for (const label of ['Company', 'Job title', 'Current employer', 'Organisation', 'Occupation']) {
-    const there = part('Zorblat', label);
-    assert.deepEqual(there.form.map((f) => filled(there, f.key)), ['', '', '', '', ''], label);
-    // Many forms ask the applicant for their own company, under an ordinary heading or none.
-    for (const own of ['', 'Submit your application', 'Your details', 'Personal information']) assert.deepEqual([filled(part(own, label), 'name'), filled(part(own, label), 'ph')], ['Sam Example', '+1 555 0100'], `${own}: ${label}`);
   }
   for (const label of ['Relationship status', 'Do you have a relationship with anyone here?', 'How did you know about this job?']) assert.equal(filled(part('Zorblat', label), 'mail'), 'person@example.test', label);
   // The label alone may name another person.
