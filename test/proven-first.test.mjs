@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { tempFolder } from '../practice/temp.mjs';
 import { snapshot, ids, NOW } from '../skills/shared/fixtures/records.mjs';
 import { planSetup, CAPABILITIES } from '../skills/tapjob-setup/scripts/setup.mjs';
+import { find } from '../skills/tapjob-find/scripts/find.mjs';
+import { acquireLocalLock } from '../skills/shared/lib/local-lock.mjs';
 
 const skills = fileURLToPath(new URL('../skills/', import.meta.url));
 const ME = 'person@example.test';
@@ -115,6 +117,29 @@ const setup = ({ bare, accounts, ...reads }) => {
   return { ok: got !== 'blocked', screen, reason: need, missing: got === 'need' ? [need] : undefined };
 };
 
+// What a search leaves out of a pass or of a posting it read. This run holds both
+// locks, so that nothing else stops it before that is noticed.
+const lockRoot = join(root, 'find-locks');
+acquireLocalLock(ids.sheet, { deviceId: ids.device, runId: ids.run }, { root: lockRoot, now: NOW });
+const held = (rows) => {
+  const value = rows[0].indexOf('value');
+  rows.find((row) => row[0] === 'search')[value] = JSON.stringify({ titles: ['Role'], locations: ['Remote'], payFloor: null, skipEmployers: [] });
+  rows.push(['lock', JSON.stringify({ device: ids.device, run: ids.run, epoch: 1, start: NOW, heartbeat: NOW }), ...rows[0].slice(2).map(() => '')]);
+};
+const searching = (own) => ({ bare, ...reads }) => {
+  const input = structuredClone(reads);
+  if (input.tabs?.Profile) cell(input, 'Profile', held);
+  return find('plan', { ...input, runId: ids.run, width: 'everything', ...(!bare && { sources: ['careers'] }), candidates: [], ...own }, { lockRoot });
+};
+const FOUND = {
+  source: 'careers', pass: 1, sourceKind: 'careers', employer: 'Example', title: 'Role', url: 'https://jobs.example.test/901', destination: { trusted: true, open: true }, checkedAt: NOW,
+  titleMatch: 'yes', locationMatch: 'yes', eligibility: [], fit: 'strong', reason: 'x',
+};
+const SEARCHING = {
+  'find, a pass without its time': searching({ passes: [{ source: 'careers', pass: 1, query: 'x', complete: true }] }),
+  'find, a posting without what it asks for': searching({ candidates: [FOUND] }),
+};
+
 const base = () => structuredClone({ now: NOW, binding, accounts: [ME], file, tabs });
 const cells = Object.entries(PROBLEMS).flatMap(([problem, [make, proof, reason, spared = []]]) => [['nothing', () => {}], ...Object.entries(MISSING)].map(([gone, take]) => {
   const input = base();
@@ -134,7 +159,7 @@ function judge(name, { problem, gone, reason, proof }, result) {
   }
   assert.deepEqual([result.ok, result.missing], [false, undefined], where);
   assert.match(result.screen ?? result.reason, reason, where);
-  if (['find', 'status', 'track', 'setup'].includes(name)) assert.match(result.screen, /What you can do next/, where);
+  if (['find', 'status', 'track', 'setup', ...Object.keys(SEARCHING)].includes(name)) assert.match(result.screen, /What you can do next/, where);
 }
 
 test('a proven problem stops every command line, whatever else is missing', async () => {
@@ -156,4 +181,17 @@ test('a proven problem stops setup, whatever else is missing', () => {
     try { judge('setup', one, setup(one.input)); } catch (error) { faults.push(error.message.split('\n')[0]); }
   }
   assert.deepEqual(faults, []);
+});
+
+test('a proven problem stops a search, whatever a pass or a posting lacks', () => {
+  for (const [name, call] of Object.entries(SEARCHING)) {
+    // Alone, the gap is for the agent.
+    const { missing, screen } = call(base());
+    assert.deepEqual([missing?.length > 0, screen], [true, undefined], name);
+    const faults = [];
+    for (const one of cells) {
+      try { judge(name, one, call(one.input)); } catch (error) { faults.push(error.message.split('\n')[0]); }
+    }
+    assert.deepEqual(faults, []);
+  }
 });

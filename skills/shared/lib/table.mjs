@@ -20,7 +20,7 @@ export function headerColumns(tab, headerRow = []) {
 export function parseTable(tab, values) {
   const { id, columns: types } = TABS[tab];
   const columns = headerColumns(tab, values[0]);
-  const seen = new Set();
+  const seen = new Map();
   const records = [];
   values.forEach((row, index) => {
     if (index === 0 || blankRow(row)) return;
@@ -28,8 +28,9 @@ export function parseTable(tab, values) {
     for (const [name, type] of Object.entries(types)) {
       record[name] = parseCell(type, row[columns[name]], `${tab} row ${index + 1}, ${name}`);
     }
-    if (seen.has(record[id])) throw new TapjobError('DUPLICATE_ID', `The ${tab} tab has the same ${id} twice.`);
-    seen.add(record[id]);
+    const first = seen.get(record[id]);
+    if (first) throw new TapjobError('DUPLICATE_ID', `The ${tab} tab has the same ${id} twice: ${record[id].slice(0, 120)}, in rows ${first} and ${index + 1}. If both say the same, delete row ${index + 1}, then run this again.`);
+    seen.set(record[id], index + 1);
     Object.defineProperty(record, '_row', { value: index + 1 });
     records.push(record);
   });

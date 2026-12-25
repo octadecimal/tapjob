@@ -49,9 +49,11 @@ Its commands are listed in [forms.mjs](forms.mjs). The second and third keep the
 in-memory Sheet, mailbox and invented person.
 
 Keep the folder outside the repository. Reports in `docs/validation/` hold
-totals only. The first are [search](../../docs/validation/search.md) and
+totals only. So far: [search](../../docs/validation/search.md), a
+[second search](../../docs/validation/search-2.md) and
 [filling](../../docs/validation/fill-only.md). Each page is visited once, after
-its site's robots rules, with at least 90 seconds between two loads from one site.
+its site's robots rules, with at least 90 seconds between two loads from one
+site, or longer where those rules ask for it.
 The tool keeps to this itself, also where a link or a redirect leads, and only one
 session at a time uses a folder.
 
