@@ -1222,19 +1222,29 @@ const unclear = (f) => `Not clear about whom${placeName(f)}`;
 // doubt about one control is a doubt about all that are one question with it.
 function whose(state, fields, doubted) {
   const all = new Map(doubted);
-  const [against, own] = [new Set(), new Set()];
+  const own = new Set();
+  state.against = [];
   for (const set of setsOf(fields)) if (set.some((f) => all.has(f))) for (const f of set) if (!all.has(f)) all.set(f, unclear(f));
   for (const f of fields.filter((one) => one.visible !== false && one.about !== undefined)) {
     if (f.about === 'applicant') {
-      if (all.has(f)) against.add(oneLine(f.label, 80) || f.key);
+      if (all.has(f)) state.against.push(f);
     } else if (!all.has(f)) {
       all.set(f, f.about === 'other' ? `Somebody else${placeName(f)}` : unclear(f));
       if (/^your (own )?\b/i.test(f.label ?? '')) own.add(oneLine(f.label, 80));
     }
   }
-  if (against.size) state.report.push(`Read as the applicant's, but the form points at somebody else, so not filled from their answers: ${[...against].join(', ')}`);
   if (own.size) state.report.push(`Read as somebody else's, but the form speaks to the applicant: ${[...own].join(', ')}`);
   return all;
+}
+
+// Where the form and whoever read it disagree, once it is known what each field will hold.
+// One that was asked for itself holds the answer to that very question.
+function tellAgainst(state, filled) {
+  const named = (list) => [...new Set(list.map((f) => oneLine(f.label, 80) || f.key))].join(', ');
+  const { true: asked = [], false: empty = [] } = Object.groupBy(state.against, (f) => filled(f));
+  const says = "Read as the applicant's, but the form points at somebody else, so";
+  if (empty.length) state.report.push(`${says} not filled from their answers: ${named(empty)}`);
+  if (asked.length) state.report.push(`${says} filled only with the answer to that very question: ${named(asked)}`);
 }
 
 // No form is prepared while it calls a value wrong or a required question is empty,
@@ -1513,6 +1523,8 @@ function webForm(state, destination) {
   if (!uploaded && !letterText) state.permissions.delete('coverLetter');
 
   const blank = leaveBlank(state, form.fields, kept);
+  const nothing = [sha256(''), sha256('false')];
+  tellAgainst(state, (f) => kept.has(f.key) && !nothing.includes(kept.get(f.key).digest));
   // What shows for the first time in a later step was not changed by anything.
   const again = state.actions.filter(({ key }) => input.round > MAX_ROUNDS * 4 || form.fields.find((f) => f.key === key).tries !== 0);
   if (!blank && again.length && input.round > state.rounds) {

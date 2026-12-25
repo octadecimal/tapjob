@@ -1328,6 +1328,11 @@ test('a field is filled only when the reader says it is the applicant’s and no
   const careless = run([...own, ...more({ section: 'Emergency contact' })], { change });
   assert.deepEqual([careless.status, filled(careless, 'ph'), filled(careless, 'gender')], ['parked', '', '']);
   assert.ok(careless.report.includes("Read as the applicant's, but the form points at somebody else, so not filled from their answers: Phone, Gender"), careless.report.join());
+  // Once they answered that very question, nothing says that it is empty.
+  const theirs = careless.saved.filter((a) => a.value === '').map((a) => ({ ...a, value: a.choices.length ? 'Female' : '+1 555 0199', source: 'person', answeredAt: NOW }));
+  const settled = run([...own, ...more({ section: 'Emergency contact' })], { change: (r) => { change(r); r.Answers.push(...theirs); } });
+  assert.deepEqual([settled.status, value(settled, 'ph'), value(settled, 'gender')], ['prepared', '+1 555 0199', 'Female']);
+  assert.deepEqual(settled.report.filter((line) => /^Read as/.test(line)), ["Read as the applicant's, but the form points at somebody else, so filled only with the answer to that very question: Phone, Gender"]);
   const strange = run([...own, field('ph', 'phone', { label: 'Your phone', about: 'other' })], { change });
   assert.deepEqual([strange.status, filled(strange, 'ph')], ['parked', '']);
   assert.ok(strange.report.includes("Read as somebody else's, but the form speaks to the applicant: Your phone"), strange.report.join());
