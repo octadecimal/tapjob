@@ -57,7 +57,11 @@ Work in one visible tab that you opened.
    Without an upload, an application goes out only when a complete form was read
    and neither the page nor the posting mentions a résumé or CV. Otherwise look
    for the upload, then ask the person, who can finish by hand.
-   Keep `question`, `group`, `section` and `unlabelled` as read. For a tick box
+   Keep `question`, `group`, `section`, `mixed` and `unlabelled` as read.
+   `section` is every heading and named group the field stands under, joined by
+   ` · `: fill it the same way for a field you add. Under one about somebody
+   else, such as an emergency contact, no saved answer about the person is used.
+   For a tick box
    you add yourself, set `question` to the whole text above it.
    A field marked `secret` comes without its value. Keep the mark, never read
    the value another way, and mark `secret` any such control you add yourself.
@@ -123,7 +127,8 @@ the question asks, never by its options:
   included. The same options in other words are matched against a fixed list in
   [`demographics.mjs`](../../shared/lib/demographics.mjs), also from a narrower
   answer to the standard category around it, such as "Black" to "Black or African
-  American", and never back. Do not translate an option yourself or add to that list.
+  American", and never back. An option the person passed over is never used for
+  them elsewhere: "White" chosen beside "Caucasian" is only ever "White". Do not translate an option yourself or add to that list.
 
 Whatever does not clearly mean the same is asked, optional questions included:
 the person wants their own answers used. The questions of one form are asked
@@ -131,13 +136,18 @@ together, and each is asked once. Boxes with one topic under one heading are one
 question, with their labels as its options. Without a heading the answer holds for
 this application only.
 
+A form that lists one option twice in the same words gets the first of them, and
+`report` says so: asking could not tell them apart either.
+
 Saved answers on one topic that disagree are never chosen between. The person is
 asked once more for each form, and `differs` shows them the answers.
 
 A standing `demographics` choice to blank or decline changes that. It settles
 every topic without an answer, and an optional question the saved answer does not
 clearly fit. It never supplies a value. A required question with a saved answer
-that does not fit is still asked.
+that does not fit is still asked. So is one the form does not allow to be left
+blank or declined: that question and its answer are for this application only,
+its `note` says so, and the standing choice goes on everywhere else.
 
 Show the person every `report` line that says which option was chosen, before
 that application is submitted.
@@ -234,7 +244,8 @@ items, such as a letter that was left out.
 and the jobs it holds up. Offer what is in `also` beside the choices: to leave a
 demographic question blank or to decline it. `differs` lists saved answers that
 disagree: show them, and if one is wrong, change that one with `answer` and
-`replace`, which settles this question everywhere. Ask each once, save the answer on that Answers row,
+`replace`. A `note` says that the form takes no blank: pass it on, and save with
+`"reuse": true` only if they want that answer on every form. Ask each once, save the answer on that Answers row,
 then prepare the linked jobs again. Show it in
 [the shared layout](../../shared/output.md), passing outside text through
 `external()`.

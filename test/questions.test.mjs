@@ -162,6 +162,14 @@ test('an answer for one application can be given for all, and only then serves o
   assert.deepEqual([all.jobs.map((j) => j.jobId), all.settled], [[ids.job.B], [questions[1].answerId]]);
   assert.deepEqual((await drain(world, call, forms)).sort(), ['A', 'B']);
   assert.equal((await world.step('answer', { answerId: id, value: 'Male', replace: true, reuse: true })).ok, false, 'it already serves all');
+
+  // Taken back, it is asked for that one application again, and answered for it alone.
+  await write(world, id, '');
+  await call('prepareJob', { letter: 'A', fields: forms.A });
+  assert.deepEqual((await call('report', {})).questions.map((q) => [q.answerId, q.jobIds, Boolean(q.note)]), [[id, [ids.job.A], true]]);
+  await call('answer', { answerId: id, value: 'Female' });
+  const { scope } = (await world.store()).answers.find((a) => a.answerId === id);
+  assert.deepEqual([scope.reuse, scope.applicationId, scope.recipient], ['application', rowOf(await world.store(), 'A').applicationId, ['employer-a']]);
 }));
 
 test('a job asked for by name still waits for its open question', () => inWorld([], async (world, call) => {

@@ -871,6 +871,8 @@ test('a field comes with every heading it stands under, and the names of its gro
     [`<section aria-label="Your references"><h3>Details</h3>${LIST}</section>`, 'Details · Your references'],
     [`<h2>Emergency Contact</h2><h3 style="display:none">Hidden</h3>${LIST}`, 'Emergency Contact'],
     [`<aside><h2>Refer your partner</h2></aside>${LIST}`, ''],
+    [`<details open><summary>Emergency Contact</summary><h3>More</h3>${LIST}</details>`, 'More · Emergency Contact'],
+    [`<table><caption>Emergency Contact</caption><tr><td>${LIST}</td></tr></table>`, 'Emergency Contact'],
   ];
   for (const [markup, section] of cases) {
     const { fields } = await withPart(`<form>${CONTACT}${markup}${SUBMIT}</form>`);

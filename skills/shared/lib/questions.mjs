@@ -58,16 +58,16 @@ function stand(answers, row, employerKey, jurisdiction, ask) {
   const found = resolveDemographic(answers, need);
   if (found.status === 'refused') return { is: 'over' };
   if (found.status === 'answered') return { is: ask.still === 'unticked' && found.value !== 'Yes' ? 'held' : 'over', now: found.value };
-  const { answerId } = questionFor(need, found);
+  const { answerId, scope } = questionFor(need, found);
   const answer = find(answerId);
   if (!answer) return { is: 'anew', now: answerId };
-  return { is: 'open', answer, insists: found.status === 'insists', ...(found.status === 'disputed' && { over: found.answers }) };
+  return { is: 'open', answer, insists: found.status === 'insists' && scope, ...(found.status === 'disputed' && { over: found.answers }) };
 }
 
 // { open, held, due, asks, mark } of one parked application. `open` lists its
-// questions as { answer, insists?, over? }, `insists` when the form takes no blank
-// and `over` the answers that disagree. It is `due` once preparing it again would
-// get further. `asks` is what stays to be noted when it is parked again without
+// questions as { answer, insists?, over? }: `insists` is the scope of the answer
+// when the form takes no blank, and `over` the answers that disagree. It is `due`
+// once preparing it again would get further. `asks` is what stays to be noted when it is parked again without
 // reading its form, and `mark` changes with every change in how it stands.
 export function judge({ answers, jobs }, row) {
   const note = noted(row);
@@ -97,7 +97,7 @@ export function openQuestions(store, applications = store.applications) {
   for (const row of applications.filter((one) => one.state === 'parked')) {
     for (const { answer, insists, over } of judge(store, row).open) {
       const one = found.get(answer.answerId) ?? { answer, rows: [], insists: false, over: [] };
-      found.set(answer.answerId, { ...one, rows: [...one.rows, row], insists: one.insists || insists === true, over: over ?? one.over });
+      found.set(answer.answerId, { ...one, rows: [...one.rows, row], insists: one.insists || insists, over: over ?? one.over });
     }
   }
   return store.answers.flatMap((a) => found.get(a.answerId) ?? []);

@@ -409,7 +409,7 @@
     return parts;
   };
   const short = (said) => said.slice(-2000);
-  const nameOf = (group) => text(group.querySelector(':scope > legend')) || given(group);
+  const nameOf = (group) => text(group.querySelector(':scope > legend, :scope > summary, :scope > caption')) || given(group);
   const groupsOf = (el) => pathOf(el).filter((one) => one !== el && one.matches(GROUP));
   // The text right before a run of boxes or radio buttons, and the names of the
   // groups around them.
@@ -438,7 +438,7 @@
     return [...(outside ? headingsOf(outside) : []), ...[...el.getRootNode().querySelectorAll(HEADING)]
       .filter((one) => visible(one) && text(one) && about(one) && one.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)];
   };
-  const NAMED = `${GROUP}, [role="region"], section, [aria-label], [aria-labelledby]`;
+  const NAMED = `${GROUP}, [role="region"], section, details, table, [aria-label], [aria-labelledby]`;
   const sectionOf = (el) => {
     const open = [];
     for (const one of headingsOf(el)) {

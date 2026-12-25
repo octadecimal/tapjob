@@ -389,7 +389,9 @@ export function answer(input, env) {
   if (found.choices.length && !allowed.includes(value.toLowerCase())) return refuse('The answer is not one of the choices.', { choices: found.choices });
 
   const demographic = found.scope.field.startsWith('demographics.');
-  const once = demographic && found.scope.reuse === 'application';
+  // Asked for one application only, also where its last answer was given for all.
+  const own = (found.scope.reuse !== 'application' && open?.insists) || found.scope;
+  const once = demographic && own.reuse === 'application';
   if (open?.insists && [LEAVE_BLANK, DECLINE].includes(value.toLowerCase())) return refuse('This form does not allow leaving it blank. Take one of its options, or let the person finish it by hand or skip the job.', { choices: found.choices });
   if (input.reuse === true && (!once || found.question.includes(UNNAMED))) return refuse(once ? 'The form gives no question for this, so its answer cannot serve another one.' : 'Only an answer asked for one application needs that.');
   if (demographic && found.choices.length && ![LEAVE_BLANK, DECLINE].includes(value.toLowerCase())) {
@@ -398,7 +400,7 @@ export function answer(input, env) {
   }
 
   // What this changes, for every job that waits. Only this row is written.
-  const scope = input.reuse === true ? { field: topicField(found.scope.field), jurisdiction: 'any', recipient: 'any', reuse: 'reusable' } : found.scope;
+  const scope = input.reuse === true ? { field: topicField(found.scope.field), jurisdiction: 'any', recipient: 'any', reuse: 'reusable' } : own;
   const then = { ...store, answers: store.answers.map((a) => (a === found ? { ...a, scope, value, answeredAt: now } : a)) };
   const parked = store.applications.filter((row) => row.state === 'parked' && live(store, row));
   const jobs = parked.map((row) => [row, judge(store, row), judge(then, row)]).filter(([, before, after]) => before.mark !== after.mark).map(([row, , after]) => ({
@@ -413,7 +415,7 @@ export function answer(input, env) {
   const left = isAsked(then);
   const settled = demographic ? isAsked(store).filter((id) => id !== found.answerId && !left.includes(id)) : [];
   // The value goes last: a save cut short leaves the question open.
-  return { ok: true, jobs, settled, updates: [...context.update('Answers', found.answerId, { ...(input.reuse === true && { scope }), source: 'person', ownWording: false, answeredAt: now, value }), ...beat(context)] };
+  return { ok: true, jobs, settled, updates: [...context.update('Answers', found.answerId, { ...(scope !== found.scope && { scope }), source: 'person', ownWording: false, answeredAt: now, value }), ...beat(context)] };
 }
 
 // Whether the sender's domain belongs to the site's.
