@@ -38,15 +38,45 @@ Any sign that something could have left ends the whole trial.
 ```text
 node practice/forms/forms.mjs <private folder>
 node practice/forms/desk.mjs <private folder> new
+node practice/forms/desk.mjs <private folder> jobs < jobs.json
 node practice/forms/desk.mjs <private folder> <skill script> [command] < step.json
+node practice/forms/trial.mjs <private folder> <port> <name>
+node practice/forms/trial.mjs <private folder> count
 ```
 
 The first command proves the cut on practice pages, all parts together and each
 alone, and that no form leaves while a page loads. It opens no real page unless the proof passes. Before a trial on a new
 machine, `node practice/forms/leaks.mjs 5 4` must pass: five times in a row, with
 four busy threads. `node --test test/forms-cut.test.mjs` runs the proof once.
-Its commands are listed in [forms.mjs](forms.mjs). The second and third keep the
-in-memory Sheet, mailbox and invented person.
+Its commands are listed in [forms.mjs](forms.mjs). The `desk.mjs` ones keep the
+in-memory Sheet, mailbox and invented person, who has already answered the usual
+questions ([person.mjs](person.mjs)). `jobs` puts postings on the approved list as
+they are.
+
+## Judging a form
+
+After the cut, read the form and write `<private folder>/trial/<name>.json`: what each
+field means, whom it is about, and `system`. Then run `trial.mjs` until it says
+`Ended`. It stops once the form has a file: look at the page and say in `uploads` that
+it was `refused`, is `working` or is `unclear`. Nothing arrives from a browser that is
+cut off, so `taken` is not accepted. What the page claims goes in `pageSays`.
+
+`<name>-sheet.json` lists what to compare with the screenshots, from before, during
+and after filling:
+
+- `fields`: put `"same"` in `seen`, or the parts of `read` that a person sees
+  otherwise. `"hidden": ""` says that they can see a field the reading calls hidden.
+- `missed`: a line for each field the reading lacks.
+- `questions`: whether each was `needless`, because the person had already answered it.
+- `stops` and `outcome`: whether each was `right`. A form that was ready but for its
+  file has `readyBeforeFile` and counts as prepared: it is wrong when a required field
+  is empty then.
+- `first` needs no judging: the text beside each upload, fields read as hidden, phone
+  codes, and how many fields came only after the file.
+
+`count` adds the sheets up. Its `toJudge` must be 0 before anything is reported.
+
+## The folder and the pages
 
 Keep the folder outside the repository. Reports in `docs/validation/` hold
 totals only. So far: [search](../../docs/validation/search.md), a
