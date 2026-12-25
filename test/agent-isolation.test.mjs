@@ -4,12 +4,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { tempFolder } from '../practice/temp.mjs';
 import { openBrowser } from '../practice/apply/browser.mjs';
 import { plainEnv, practiceEnv } from '../practice/apply/env.mjs';
 import { install } from '../practice/apply/rehearsal.mjs';
@@ -36,7 +37,7 @@ const OPEN = `
 
 // A project with two small scripts for skills, and a file beside it.
 async function withWorld({ withBrowser = false, ...options }, use) {
-  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'tapjob-stub-')));
+  const base = realpathSync.native(tempFolder('tapjob-stub-'));
   const [project, home, outside] = ['project', 'home', 'outside.txt'].map((name) => join(base, name));
   const skill = join(project, '.agents', 'skills', 'tapjob-echo', 'scripts');
   for (const folder of [home, skill]) mkdirSync(folder, { recursive: true });
@@ -253,7 +254,7 @@ async function setUp(world, project) {
 }
 
 test('the installed skills hold up inside the confinement', { skip }, async () => {
-  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'tapjob-stub-')));
+  const base = realpathSync.native(tempFolder('tapjob-stub-'));
   const home = join(base, 'home');
   mkdirSync(home);
   const env = practiceEnv(process.env, home);
@@ -304,7 +305,7 @@ test('only the refused flush is overlooked, not another failure to flush', () =>
   const confine = pathToFileURL(at('../practice/agent/confine.mjs')).href;
   const code = `import { fsyncSync, openSync } from 'node:fs'; const tried = (act) => { try { act(); return 'passed'; } catch (error) { return error.code; } };
     console.log([tried(() => fsyncSync(999)), tried(() => fsyncSync('x')), tried(() => fsyncSync(openSync(process.argv[1], 'r+')))].join());`;
-  const file = join(mkdtempSync(join(tmpdir(), 'tapjob-flush-')), 'x.txt');
+  const file = join(tempFolder('tapjob-flush-'), 'x.txt');
   writeFileSync(file, 'x');
   const run = (...flags) => spawnSync(process.execPath, [...flags, '--import', confine, '--input-type=module', '-e', code, file], { encoding: 'utf8', env: plainEnv(process.env) }).stdout.trim();
   assert.equal(run(), 'EBADF,ERR_INVALID_ARG_TYPE,passed');
@@ -312,7 +313,7 @@ test('only the refused flush is overlooked, not another failure to flush', () =>
 });
 
 test('processes get a short list of variables and a home of their own', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'tapjob-home-'));
+  const home = tempFolder('tapjob-home-');
   try {
     const env = practiceEnv({ Path: 'p', AWS_SECRET_ACCESS_KEY: 'k', GOOGLE_APPLICATION_CREDENTIALS: 'c', NPM_TOKEN: 't', SSH_AUTH_SOCK: 's', USERNAME: 'me', UserProfile: 'C:/Users/me', AppData: 'C:/Users/me/x', TEMP: 'C:/t', SystemRoot: 'C:/Windows' }, home);
     assert.deepEqual([env.Path, env.SystemRoot], ['p', 'C:/Windows']);
@@ -354,7 +355,7 @@ test('closing the world ends its scripts and waits', async () => {
 });
 
 test('a browser closes by itself when the rehearsal is killed', { skip: skip || (process.platform !== 'win32' && 'needs Windows') }, async () => {
-  const base = mkdtempSync(join(tmpdir(), 'tapjob-stub-'));
+  const base = tempFolder('tapjob-stub-');
   try {
     const parent = spawn(process.execPath, ['--input-type=module', '-e', `import { openBrowser } from ${JSON.stringify(pathToFileURL(at('../practice/apply/browser.mjs')).href)};
       const b = await openBrowser({ edge: process.argv[1], profile: process.argv[2] }); console.log('open'); setInterval(() => b, 1000);`, findEdge(), join(base, 'browser')], { stdio: ['ignore', 'pipe', 'inherit'] });

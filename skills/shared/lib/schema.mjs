@@ -3,11 +3,18 @@
 export const SCHEMA_VERSION = 1;
 
 export class TapjobError extends Error {
-  constructor(code, message) {
+  constructor(code, message, more = {}) {
     super(message);
     this.code = code;
+    Object.assign(this, more);
   }
 }
+
+// The refusal that names the inputs a step was not given, or not whole. Only the
+// caller can add them, so it is never shown to the person: no screen goes with it.
+export const missingInput = (missing, hint = '') => ({
+  ok: false, reason: `Missing input: ${missing.map((name) => `\`${name}\``).join(', ')}. Add it and run this step again.${hint && ` ${hint}`}`, missing,
+});
 
 export const STATES = ['queued', 'prepared', 'parked', 'skipped', 'submitting', 'uncertain', 'emailed', 'delivered', 'submitted', 'confirmed', 'aborted', 'rejected', 'failed'];
 export const BLOCKERS = ['question', 'signIn', 'registration', 'captcha', 'terms', 'history', 'consent', 'siteBlock', 'mailLimit', 'capability'];

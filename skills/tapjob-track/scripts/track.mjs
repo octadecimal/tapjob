@@ -6,5 +6,6 @@ import { refusalScreen } from '../lib/screen.mjs';
 import { runCli } from '../../shared/lib/cli.mjs';
 
 runCli(import.meta.url, { start, heartbeat, stop, stopped, searches, reconcile, reconciled }, (step, result, env) => (
-  result.ok ? result : { ...result, screen: refusalScreen(result.reason, env) }
+  // What only the caller can put right is not shown to the person.
+  result.ok || result.missing || result.again ? result : { ...result, screen: refusalScreen(result.reason, env) }
 ));

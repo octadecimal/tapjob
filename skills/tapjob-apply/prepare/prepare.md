@@ -220,7 +220,14 @@ records [by program](../../shared/steps.md#passing-the-rows).
   "project": "the data project folder",
   "tabs": { "…": "Profile, Answers, Jobs, Applications, Replies, Outreach and Certifications, as read" },
   "accounts": ["from account metadata"],
-  "file": { "id": "…", "owner": "…", "sharedWith": [], "trashed": false },
+  "file": {
+    "id": "…", "title": "…", "shared": false,
+    "permissions": [{ "type": "user", "role": "owner", "emailAddress": "…" }],
+    "searches": {
+      "active": { "query": "name = '…' and trashed = false", "pages": [{ "pageToken": null, "files": [{ "id": "…", "title": "…" }], "nextPageToken": null }] },
+      "trashed": { "query": "name = '…' and trashed = true", "pages": [{ "pageToken": null, "files": [], "nextPageToken": null }] }
+    }
+  },
   "applicationId": "…", "runId": "this run's ID", "jurisdiction": "US",
   "channel": "web",
   "posting": { "url": "…", "title": "…", "applyUrl": "…", "mentionsResume": true },
@@ -231,9 +238,9 @@ records [by program](../../shared/steps.md#passing-the-rows).
 ```
 
 Read `tabs` in one call, each as pages with the grid row counts from before and
-after it ([reading](../../shared/records.md#reading)). When Drive does not report
-`owner`, `sharedWith` or `trashed`, send `file` as
-[Drive gave it](../../shared/connected-tools.md#the-file).
+after it ([reading](../../shared/records.md#reading)). `file` is
+[what Drive said](../../shared/connected-tools.md#the-file), with both searches made
+for this step.
 
 Send `captcha` as `inspect.js` read it. It is `false` for badge and invisible
 widgets, which the person never has to solve. A CAPTCHA alone does not park a form:
@@ -255,7 +262,7 @@ Then, in order:
 
 | `status` | Do |
 | --- | --- |
-| `refused` | Change nothing. Tell the person why |
+| `refused` | Change nothing. With `missing`, [add it](../../shared/steps.md#when-a-read-is-not-accepted) and run again, silently. Otherwise tell the person why |
 | `letter` | Write `letterText`, fixing what `reasons` says, and run again |
 | `fill` | Do the `actions`, read the form again, run again |
 | `parked` | If there are `actions`, do them, read again and run again, so every gap is found. When there are none, stop on this job |

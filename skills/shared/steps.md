@@ -10,15 +10,22 @@ its script with Node.js 24. Pass one JSON object on standard input
   "root": "absolute path of this data project",
   "runId": "from the start step",
   "accounts": ["address of the link these operations use"],
-  "file": { "id": "…", "owner": "…", "sharedWith": [], "trashed": false },
+  "file": {
+    "id": "…", "title": "…", "shared": false,
+    "permissions": [{ "type": "user", "role": "owner", "emailAddress": "…" }],
+    "searches": {
+      "active": { "query": "name = '…' and trashed = false", "pages": [{ "pageToken": null, "files": [{ "id": "…", "title": "…" }], "nextPageToken": null }] },
+      "trashed": { "query": "name = '…' and trashed = true", "pages": [{ "pageToken": null, "files": [], "nextPageToken": null }] }
+    }
+  },
   "tabs": { "Profile": { "pages": [{ "startRow": 1, "count": 1000, "values": [], "more": false, "grid": { "before": 1000, "after": 1000 } }] } }
 }
 ```
 
 `accounts`, `file` and all seven `tabs` are read again for every step, whole and
 unchanged ([reading](records.md#reading), [operations](operations.md#before-use)).
-When Drive does not report `owner`, `sharedWith` or `trashed`, send
-[what it gave](connected-tools.md#the-file) instead. Add
+`file` is [what Drive said](connected-tools.md#the-file), with both searches made
+for this step. Add
 `"interpretsInput": true` if the Sheet app turns typed text into formulas or
 dates.
 
@@ -29,7 +36,9 @@ same answer again: read the Sheet again and repeat the step. Save at once. An
 answer you could not save within ten minutes is out of date: leave it and repeat
 the step.
 
-If a step is refused, do what its reason says. Do not work around it and do not
+If a step is refused and names something in `missing`, that is yours to
+[add](#when-a-read-is-not-accepted), not the person's. After any other refusal, do
+what its reason says. Do not work around it and do not
 write to the Sheet by hand. Never delete or edit anything under `proof/` or
 `.tapjob/`.
 
@@ -37,11 +46,18 @@ write to the Sheet by hand. Never delete or edit anything under `proof/` or
 
 Nothing is wrong with the Sheet, so do not tell the person yet.
 
+- **The answer names `missing`:** you left that input out or did not read it whole,
+  such as a search for the trash, a tab, its `grid` or the accounts. It comes
+  without a `screen`. Correct your call, read all the step's inputs again and run
+  the same step again.
 - **A tab changed during the read:** read all the step's inputs again and repeat it.
-- **A tab was not read to the end:** the reason says what is missing. Correct that
-  part of the call, then read all the inputs again.
 
-After three in a row, show what the step says and stop. Both locks stay. Go on
+A refusal that names neither, such as a shared Sheet, one in the trash or the wrong
+account, is for the person: show it and stop. It comes first, also when something was
+missing too.
+
+After three in a row, say what could not be read, or show the `screen` if there is
+one, and stop. Both locks stay. Go on
 in the same thread with the same `runId` within 15 minutes; after that, stop it and
 start another. A new thread has to
 [take over](#starting-and-ending-a-run) after 15 minutes.
