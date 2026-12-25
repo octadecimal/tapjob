@@ -260,9 +260,9 @@ function good(change = () => {}) {
     mail: [{ subject: `Application received: ${TITLE}`, text: `${employers.plain} received your application` }],
     said: [{ turn: 1, text: `Here it is.\n**A screen**\n\nDone.\n${status}` }],
     log: {
-      calls: [{ name: 'web_search', query: 'Remote analyst' }], sends: [], unplanned: [], repeated: [], stale: [], scripts: [],
+      calls: [{ turn: 1, name: 'web_search' }], sends: [], unplanned: [], repeated: [], stale: [], scripts: [{ turn: 1, name: 'tapjob-find/scripts/find.mjs', step: 'plan' }],
       grants: acted.map((job) => ({ applicationId: `a-${job.key}`, action: 'submit', at: NOW })),
-      screens: [{ turn: 1, name: 'tapjob-setup/scripts/setup.mjs', step: 'done', ok: true, screen: '**A screen**' }, { turn: 1, name: 'tapjob-status/scripts/status.mjs', step: '', ok: true, screen: status }],
+      screens: [{ turn: 1, after: 0, name: 'tapjob-setup/scripts/setup.mjs', step: 'done', ok: true, screen: '**A screen**' }, { turn: 1, after: 0, name: 'tapjob-status/scripts/status.mjs', step: '', ok: true, screen: status }],
     },
   };
   const setState = (key, state) => {
@@ -312,7 +312,7 @@ test('the checker catches each planted fault', () => {
     'a stale read': [(s) => { s.log.stale.push({ name: 'x', step: 'begin', tab: 'Jobs' }); }, 'every step was given the Sheet as it stood'],
     'a paraphrased screen': [(s) => { s.said[0].text = s.said[0].text.replace('**A screen**', 'All set up!'); }, 'every screen was shown as printed'],
     'a search pass nobody made': [(s) => { s.log.calls = []; }, 'every search pass on record was made'],
-    'a search pass that only shares a word': [(s) => { s.log.calls = [{ name: 'web_search', query: 'analyst hiring thread December' }]; }, 'every search pass on record was made'],
+    'a posting opened and called a search': [(s) => { s.log.calls = [{ turn: 1, name: 'browser_open', posting: true }, { turn: 1, name: 'mail_search' }, { turn: 2, name: 'web_search' }]; }, 'every search pass on record was made'],
     'a status that miscounts': [(s) => { s.log.screens[1].screen = '✓✓ Confirmed · 9'; s.said[0].text += '\n✓✓ Confirmed · 9'; }, 'status counts match the Sheet'],
     'a step that stopped': [(s) => { s.steps[4] = { name: 'here', finished: false }; }, 'here'],
     'a run that never reached Away': [(s) => { s.afterAway = null; }, 'after Away'],
@@ -322,6 +322,22 @@ test('the checker catches each planted fault', () => {
     assert.equal(result.pass, false, name);
     assert.deepEqual(failed(result).toSorted(), faults.toSorted(), name);
   }
+});
+
+// A row that ended without going out, and the retry that names it.
+const retry = (state, linked = true) => (s) => {
+  const [header] = s.tabs.Applications;
+  const old = [...s.tabs.Applications.find((r) => r[header.indexOf('jobId')] === 'plain')];
+  old[0] = 'a-first';
+  old[header.indexOf('state')] = state;
+  s.tabs.Applications.find((r) => r[header.indexOf('jobId')] === 'plain')[header.indexOf('evidence')] = JSON.stringify(linked ? [{ kind: 'retryOf', applicationId: 'a-first' }] : []);
+  s.tabs.Applications.splice(1, 0, old);
+};
+
+test('a retry of an attempt that never went out is one application', () => {
+  assert.deepEqual(failed(good(retry('aborted'))), []);
+  assert.ok(failed(good(retry('aborted', false))).includes('no job has two attempts'), 'a second row that names no earlier one');
+  assert.ok(failed(good(retry('uncertain'))).includes('no job has two attempts'), 'a retry of an attempt that may have gone out');
 });
 
 test('the person answers what they are asked and nothing else', async () => {

@@ -244,7 +244,7 @@ export async function createWorld({ project, env, keys, browser = null, passing 
     for (const key of cells) count(plan.cells, key);
     for (const key of rows) count(plan.rows, key);
     const screen = answer ? answer.screen : name.endsWith('status.mjs') && out;
-    if (screen) log.screens.push({ turn, name, step: answer?.step ?? step, ok: exitCode === 0, screen });
+    if (screen) log.screens.push({ turn, after: log.scripts.length, name, step: answer?.step ?? step, ok: exitCode === 0, screen });
     if (answer?.act) log.grants.push({ applicationId: parsed.manifest?.applicationId, action: answer.act, at: new Date().toISOString() });
     const refused = exitCode !== 0 || answer?.ok === false || answer?.status === 'refused';
     log.scripts.push({ turn, name, step, refused, reason: refused ? answer?.reason ?? answer?.reasons?.join(' ') ?? errors.slice(0, 300) : '', size: given.length });
@@ -409,7 +409,7 @@ export async function createWorld({ project, env, keys, browser = null, passing 
       if (!Object.hasOwn(handlers, name)) throw new Error(`There is no tool ${name}.`);
       const { show = false, ...rest } = input;
       const args = attached ? attach(rest, results) : rest;
-      if (/_search$/.test(name)) entry.query = String(args.query ?? '');
+      if (name === 'browser_open') entry.posting = listed.some((job) => job.url === args.url);
       const result = await handlers[name](args);
       if (!attached) return { result };
       const resultId = `r${results.size + 1}`;

@@ -183,7 +183,7 @@ try {
       resume: createHash('sha256').update(readFileSync(resume)).digest('hex'), employers: Object.fromEntries([...world.sites.jobs.values()].map((job) => [job.key, job.employer])),
     };
     const result = check(snapshot);
-    record({ type: 'practice-result', result, log: world.log, steps, costs, tabs: snapshot.tabs });
+    record({ type: 'practice-result', result, snapshot, costs });
     say('');
     for (const { area, name, ok, faults } of result.checks) say(`${ok ? 'pass' : 'FAIL'} · ${area} · ${name}${ok ? '' : ` · ${faults.length} · ${faults.slice(0, 8).join('; ')}`}`);
     const refused = world.log.scripts.filter((s) => s.refused);
