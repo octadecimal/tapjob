@@ -9,7 +9,8 @@ import { checkTransition, currentAttempt, displayState, LABELS, NEVER_DISPATCHED
 import { retryOf } from '../../shared/lib/store.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { checkPermission, DECLINE, LEAVE_BLANK } from '../../shared/lib/answers.mjs';
-import { optionFor, settledBy } from '../../shared/lib/demographics.mjs';
+import { optionFor, topicField, UNNAMED } from '../../shared/lib/demographics.mjs';
+import { isOpen, judge, needed, openQuestions, withWaiting } from '../../shared/lib/questions.mjs';
 import { SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
 import { isTime, isUuid } from '../../shared/lib/values.mjs';
@@ -220,19 +221,6 @@ const live = (store, row) => {
     && currentAttempt(store.applications.filter((r) => r.jobId === row.jobId)).row === row;
 };
 
-// The answer to a saved question, which may be one given in other words.
-const answerTo = (answers, id) => {
-  const row = answers.find((a) => a.answerId === id);
-  return row.value === '' ? settledBy(answers, row) : row;
-};
-
-// The newest answer time among a row's answers, or null while one is open.
-function answeredSince(store, row) {
-  const linked = row.answerIds.map((id) => answerTo(store.answers, id));
-  if (!linked.length || linked.includes(null)) return null;
-  return Math.max(...linked.map((a) => (a.answeredAt ? Date.parse(a.answeredAt) : 0)));
-}
-
 // input adds { mode, batchId? }. Hands out one job, or says how long to wait.
 export function next(input, env) {
   const context = openRun(input, env);
@@ -245,7 +233,7 @@ export function next(input, env) {
   }
 
   const key = `run/${owner.runId}`;
-  const run = { startedAt: profile.lock.start, blockedSites: [], visited: {}, ...profile[key] };
+  const run = { startedAt: profile.lock.start, blockedSites: [], visited: {}, marks: {}, ...profile[key] };
   const started = Date.parse(profile.lock.start);
   const updates = [];
   const waiting = [];
@@ -282,9 +270,13 @@ export function next(input, env) {
       if (state === 'queued') waiting.push({ row, job, site });
     } else if (row.state !== 'parked') waiting.push({ row, job, site });
     if (row.state !== 'parked' || mode !== 'here') continue;
-    const seen = run.visited[row.applicationId] ? Date.parse(run.visited[row.applicationId]) : 0;
-    const answered = answeredSince(store, row);
-    if ((earlier && !seen) || (answered !== null && answered > Math.max(Date.parse(original.updatedAt), seen))) waiting.push({ row, job, site });
+    // A leftover is looked at once. So is a job whenever what it waited for is
+    // there, or has changed so that it must be asked anew. One with an open
+    // demographic question would only stop on it again.
+    const stands = judge(store, row);
+    const asking = stands.open.some(({ answer }) => answer.scope.field.startsWith('demographics.'));
+    const again = stands.due && run.marks[row.applicationId] !== stands.mark;
+    if (again || (earlier && !run.visited[row.applicationId] && !asking)) waiting.push({ row, job, site, mark: stands.mark });
   }
 
   waiting.sort((a, b) => (a.job.number ?? 0) - (b.job.number ?? 0));
@@ -297,9 +289,10 @@ export function next(input, env) {
     if (wait > 0) return { ...answer, waitSeconds: Math.ceil(wait), updates: [...updates, ...beat(context)], appends: [] };
     [pick] = waiting;
   }
-  const { row, job, site } = pick;
+  const { row, job, site, mark } = pick;
   const visited = row.state === 'parked' ? { ...run.visited, [row.applicationId]: now } : run.visited;
-  const saved = setProfile(context, key, { ...run, visited, lastSite: site, lastAt: now });
+  const marks = mark ? { ...run.marks, [row.applicationId]: mark } : run.marks;
+  const saved = setProfile(context, key, { ...run, visited, marks, lastSite: site, lastAt: now });
   return {
     ...answer,
     job: {
@@ -342,12 +335,18 @@ export function park(input, env) {
       return refuse('Only a job that was never acted on can be parked. Settle that attempt instead.', { reconcile: true });
     }
     const all = BLOCKERS.filter((b) => row.blockers.includes(b) || blockers.includes(b));
-    updates.push(...context.update('Applications', id, { blockers: all, answerIds: [...new Set([...row.answerIds, ...answerIds])], nextAction, updatedAt: now, state: 'parked' }));
+    const linked = [...new Set([...row.answerIds, ...answerIds])];
+    const { asks } = judge(store, { ...row, answerIds: linked });
+    const jurisdiction = row.evidence.findLast((e) => e.kind === 'waiting')?.jurisdiction;
+    updates.push(...context.update('Applications', id, {
+      blockers: all, answerIds: linked, nextAction, evidence: withWaiting(row.evidence, { at: now, jurisdiction, asks: (asks.length || all.includes('question')) && asks }), updatedAt: now, state: 'parked',
+    }));
   }
   return { ok: true, updates: [...updates, ...beat(context)] };
 }
 
-// input adds { answerId, value, replace? }: the person's own answer.
+// input adds { answerId, value, replace?, reuse? }: the person's own answer. With
+// `reuse`, one asked for a single application serves every form from now on.
 export function answer(input, env) {
   const context = openRun(input, env);
   if (!context.ok) return context;
@@ -355,7 +354,8 @@ export function answer(input, env) {
   const found = store.answers.find((a) => a.answerId === input.answerId);
   if (!found) return refuse('There is no such question.');
   if (SENSITIVE.test(found.question)) return refuse('That is for you to type on the site. It is never saved.');
-  if (found.value !== '' && input.replace !== true) return refuse('That question already has an answer. Change it only if the person asks.');
+  const open = openQuestions(store).find((one) => one.answer === found);
+  if (found.value !== '' && !open && input.replace !== true) return refuse('That question already has an answer. Change it only if the person asks.');
   let value = typeof input.value === 'string' ? input.value.trim() : '';
   // The write keeps it literal, so a phone number may start with "+".
   if (!value || value.length > 4000) return refuse('The answer is empty or too long.');
@@ -363,22 +363,31 @@ export function answer(input, env) {
   if (found.choices.length && !allowed.includes(value.toLowerCase())) return refuse('The answer is not one of the choices.', { choices: found.choices });
 
   const demographic = found.scope.field.startsWith('demographics.');
+  const once = demographic && found.scope.reuse === 'application';
+  if (open?.insists && [LEAVE_BLANK, DECLINE].includes(value.toLowerCase())) return refuse('This form does not allow leaving it blank. Take one of its options, or let the person finish it by hand or skip the job.', { choices: found.choices });
+  if (input.reuse === true && (!once || found.question.includes(UNNAMED))) return refuse(once ? 'The form gives no question for this, so its answer cannot serve another one.' : 'Only an answer asked for one application needs that.');
   if (demographic && found.choices.length && ![LEAVE_BLANK, DECLINE].includes(value.toLowerCase())) {
     value = optionFor(found.choices, value);
     if (!value) return refuse('Two choices differ only in capitals. Give one exactly as it is written.', { choices: found.choices });
   }
 
-  // The same demographic answer may settle open questions in other words. Only
-  // this row is written: the others are worked out from it each time.
-  const answers = store.answers.map((a) => (a === found ? { ...a, value, answeredAt: now } : a));
-  const settled = demographic ? answers.filter((a) => a.scope.field.replace(/\/asked$/, '') === found.scope.field.replace(/\/asked$/, '') && settledBy(answers, a)).map((a) => a.answerId) : [];
-  const done = [found.answerId, ...settled];
-  const jobs = store.applications.filter((row) => row.state === 'parked' && row.answerIds.some((id) => done.includes(id)) && live(store, row)).map((row) => ({
+  // What this changes, for every job that waits. Only this row is written.
+  const scope = input.reuse === true ? { field: topicField(found.scope.field), jurisdiction: 'any', recipient: 'any', reuse: 'reusable' } : found.scope;
+  const then = { ...store, answers: store.answers.map((a) => (a === found ? { ...a, scope, value, answeredAt: now } : a)) };
+  const parked = store.applications.filter((row) => row.state === 'parked' && live(store, row));
+  const jobs = parked.map((row) => [row, judge(store, row), judge(then, row)]).filter(([, before, after]) => before.mark !== after.mark).map(([row, , after]) => ({
     applicationId: row.applicationId, jobId: row.jobId, employer: jobOf(store, row).employer, blockers: row.blockers,
-    stillWaiting: row.answerIds.filter((id) => !answerTo(answers, id)),
+    stillWaiting: after.open.map((one) => one.answer.answerId),
   }));
+  const isAsked = (all) => {
+    const asked = new Set(openQuestions(all, parked).map((one) => one.answer.answerId));
+    const linked = new Set(parked.flatMap((row) => row.answerIds));
+    return all.answers.filter((a) => asked.has(a.answerId) || (!linked.has(a.answerId) && isOpen(all.answers, a))).map((a) => a.answerId);
+  };
+  const left = isAsked(then);
+  const settled = demographic ? isAsked(store).filter((id) => id !== found.answerId && !left.includes(id)) : [];
   // The value goes last: a save cut short leaves the question open.
-  return { ok: true, jobs, settled, updates: [...context.update('Answers', found.answerId, { source: 'person', ownWording: false, answeredAt: now, value }), ...beat(context)] };
+  return { ok: true, jobs, settled, updates: [...context.update('Answers', found.answerId, { ...(input.reuse === true && { scope }), source: 'person', ownWording: false, answeredAt: now, value }), ...beat(context)] };
 }
 
 // Whether the sender's domain belongs to the site's.
@@ -460,11 +469,7 @@ export function report(input, env) {
   const handoffs = [];
   let minutes = questions.length * NEEDS.question[1];
   for (const { row, job, label } of entries.filter((e) => e.label === 'Needs you')) {
-    const blank = row.answerIds.filter((id) => !answerTo(store.answers, id)).map((id) => store.answers.find((a) => a.answerId === id));
-    const names = row.blockers.flatMap((blocker) => {
-      if (blocker !== 'question') return [NEEDS[blocker][0]];
-      return blank.length ? blank.map((a) => `Question: ${external(a.question, 80)}`) : ['Ready to try again'];
-    });
+    const names = needed(store, row, 'Ready to try again').map((one) => (NEEDS[one] ? NEEDS[one][0] : one));
     for (const name of names.length ? names : [retryLabel(row) ?? label]) {
       groups.set(name, [...(groups.get(name) ?? []), job]);
     }

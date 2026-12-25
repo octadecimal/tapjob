@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DECLINE, LEAVE_BLANK } from '../skills/shared/lib/answers.mjs';
-import { BROADER, MEANINGS, askedOver, declines, dependsOnWording, matchDemographic, plain, resolveDemographic, sameQuestion, settledBy } from '../skills/shared/lib/demographics.mjs';
+import { BROADER, MEANINGS, declines, dependsOnWording, matchDemographic, plain, questionFor, resolveDemographic, sameQuestion } from '../skills/shared/lib/demographics.mjs';
 import { ids } from '../skills/shared/fixtures/records.mjs';
 
 let next = 500;
@@ -193,19 +193,6 @@ test('a choice to decline or leave blank is for its own options, and for the top
   }
   const both = [row('gender', ...unclear, LEAVE_BLANK), row('gender', ...FORMS.gender.ca, DECLINE)];
   assert.equal(sent(both, on('gender', ...FORMS.gender.us)), 'none');
-});
-
-test('one answer settles the open questions it clearly fits, worked out each time', () => {
-  const given = row('gender', ...FORMS.gender.us, 'Male');
-  const open = row('gender', ...FORMS.gender.startup, '');
-  const unclear = row('gender', 'Gender', ['Man', 'Woman', 'Transgender man'], '');
-  const race = row('race', ...FORMS.race.us, '');
-  const all = [given, open, unclear, race];
-  assert.deepEqual(all.map((one) => settledBy(all, one)), [null, given, null, null]);
-  for (const value of ['Female', DECLINE, LEAVE_BLANK]) assert.equal(settledBy([{ ...given, value }, open], open).value, value);
-  // Nothing settles it while the answers disagree.
-  const other = row('gender', 'Gender in your passport', ['Male', 'Female'], 'Female');
-  assert.equal(settledBy([...all, other], open), null);
 });
 
 test('the same question with the same options takes the saved answer, whatever its options', () => {
@@ -460,7 +447,7 @@ test('any two saved answers that disagree are asked, however they were given', (
     }
   }
   const veteran = row('veteran', ...FORMS.veteran.yesNo, 'No');
-  for (const other of [row('veteran', 'Are you a US military veteran?', ['Yes', 'No'], 'Yes'), row('veteran', ...FORMS.veteran.us, FORMS.veteran.us[1][1]), row('veteran', ...FORMS.veteran.three, FORMS.veteran.three[1][1])]) {
+  for (const other of [row('veteran', ...FORMS.veteran.us, FORMS.veteran.us[1][1]), row('veteran', ...FORMS.veteran.three, FORMS.veteran.three[1][1])]) {
     assert.equal(sent([veteran, other], on('veteran', ...FORMS.veteran.yesNo)), 'ambiguous', other.question);
   }
   // Questions in the opposite sense.
@@ -472,6 +459,71 @@ test('any two saved answers that disagree are asked, however they were given', (
   const agree = [row('gender', 'Gender shown in your passport', ['Male', 'Female'], 'Male'), row('gender', 'Male', ['Yes', 'No'], 'Yes'), row('gender', 'Gender', ['Male', 'Female', 'Transgender man'], LEAVE_BLANK)];
   for (const other of agree) assert.equal(sent([main, other], on('gender', ...forms[1])), 'Man', other.question);
   assert.equal(sent([row('veteran', ...FORMS.veteran.us, 'I am not a protected veteran'), row('veteran', ...FORMS.veteran.yesNo, 'Yes')], on('veteran', ...FORMS.veteran.protectedYesNo)), 'No');
+});
+
+test('a yes or no to a question that is not known neither answers nor contradicts another', () => {
+  const cases = [
+    ['veteran', FORMS.veteran.yesNo, ['Are you a disabled veteran?', 'Are you a US military veteran?', 'Are you the spouse of a veteran?', 'Are you a recently separated veteran?']],
+    ['ethnicity', FORMS.ethnicity.yesNo ?? ['Are you Hispanic or Latino?', ['Yes', 'No']], ['Are you of Aboriginal or Torres Strait Islander origin?', 'Are you of Roma origin?', 'Aboriginal or Torres Strait Islander origin?']],
+    ['disability', ['Do you have a disability?', ['Yes', 'No']], ['Do you need a wheelchair because of a disability?', 'Have you cared for someone with a disability?']],
+  ];
+  for (const [topic, [question, choices], others] of cases) {
+    for (const other of others) {
+      for (const [said, unlike] of [['Yes', 'No'], ['No', 'Yes'], ['Yes', 'Yes']]) {
+        const known = row(topic, question, choices, said);
+        const unknown = row(topic, other, ['Yes', 'No'], unlike);
+        for (const rows of [[known, unknown], [unknown, known]]) {
+          assert.equal(sent(rows, on(topic, question, choices)), said, `${other} ${unlike}`);
+          assert.equal(sent(rows, on(topic, other, ['Yes', 'No'])), unlike, `${other} ${unlike}`);
+        }
+        assert.equal(sent([unknown], on(topic, question, choices)), 'none', other);
+        assert.equal(sent([known], on(topic, other, ['Yes', 'No'])), 'none', other);
+      }
+      // The same unknown question, answered twice.
+      assert.equal(sent([row(topic, other, ['Yes', 'No'], 'Yes'), row(topic, other, ['Yes', 'No'], 'No')], on(topic, other, ['Yes', 'No'])), 'ambiguous', other);
+    }
+  }
+});
+
+test('an option passed over is never the answer elsewhere', () => {
+  const cases = [
+    ['race', 'Race', ['White', 'Caucasian', 'Asian'], 'White', 'Caucasian'], ['race', 'Race', ['White', 'Caucasian', 'Asian'], 'Caucasian', 'White'],
+    ['gender', 'Gender', ['Man', 'Male', 'Woman'], 'Man', 'Male'], ['gender', 'Gender', ['Man', 'Male', 'Woman'], 'Male', 'Man'], ['gender', 'Gender', ['Male', 'MALE', 'Female'], 'MALE', 'Male'],
+    ['race', 'Race', ['Black', 'Black or African American', 'White'], 'Black', 'Black or African American'],
+    ['ethnicity', 'Ethnicity', ['Hispanic', 'Hispanic or Latino', 'Not Hispanic or Latino'], 'Hispanic', 'Hispanic or Latino'],
+  ];
+  for (const [topic, question, choices, said, rejected] of cases) {
+    const only = (kept) => choices.filter((one) => one !== kept);
+    goes(topic, [question, choices], said, [question, only(said)], 'none', `${said} is not ${rejected}`);
+    goes(topic, [question, choices], said, [question, only(rejected)], said, 'in its own words');
+    goes(topic, [question, choices], said, [question, choices], said, 'the same form');
+  }
+  // Both words chosen, each beside the other, disagree.
+  const [a, b] = [row('race', 'Race', ['White', 'Caucasian', 'Asian'], 'White'), row('race', 'Race', ['Caucasian', 'Asian'], 'Caucasian')];
+  for (const rows of [[a, b], [b, a]]) assert.equal(sent(rows, on('race', 'Race', ['White', 'Asian'])), 'ambiguous');
+});
+
+test('where a form takes no blank, the question is for that application alone', () => {
+  const need = { ...on('gender', 'Gender', ['Male', 'Female']), required: true };
+  const standing = (value) => ({ ...row('gender', 'Optional demographic questions', [], value), scope: { field: 'demographics', jurisdiction: 'any', recipient: 'any', reuse: 'reusable' } });
+  const left = (question, choices) => row('gender', question, choices, LEAVE_BLANK);
+  for (const choice of [standing(LEAVE_BLANK), standing(DECLINE), left('Gender', ['Male', 'Female']), left('What is your gender?', ['Man', 'Woman', 'Non-binary'])]) {
+    const found = resolveDemographic([choice], need);
+    assert.equal(found.status, 'insists');
+    const asked = { ...row('gender', 'Gender', ['Male', 'Female'], ''), ...questionFor(need, found) };
+    assert.deepEqual([asked.scope.reuse, asked.scope.applicationId, asked.scope.recipient], ['application', need.applicationId, ['employer-z']]);
+    assert.deepEqual(questionFor(need, resolveDemographic([choice, asked], need)), { answerId: asked.answerId, scope: asked.scope }, 'asked once');
+    const all = [choice, { ...asked, value: 'Female' }];
+    for (const rows of [all, [...all].reverse()]) {
+      assert.equal(resolveDemographic(rows, need).value, 'Female');
+      // Every other form that takes a blank still gets it.
+      assert.equal(resolveDemographic(rows, { ...need, required: false, applicationId: ids.app.B }).value, '');
+      assert.equal(resolveDemographic(rows, { ...need, applicationId: ids.app.B }).status, 'insists');
+    }
+    // An answer that came later and disagrees is not passed over.
+    assert.equal(resolveDemographic([...all, row('gender', 'What is your gender?', ['Man', 'Woman'], 'Man')], need).status, 'disputed');
+    assert.equal(resolveDemographic([choice, { ...asked, value: LEAVE_BLANK }], need).status, 'insists');
+  }
 });
 
 test('ordinary wordings of declining and asking are known', () => {
@@ -540,7 +592,7 @@ test('an answer given over a disagreement counts for that form, until one of the
   const asked = resolveDemographic([a, b], need);
   assert.deepEqual([asked.status, asked.answers], ['disputed', [a, b]]);
   const again = { ...row('gender', need.question, need.choices, 'Woman', { field: asked.field }), answerId: asked.answerId };
-  assert.deepEqual(askedOver([a, b, { ...again, value: '' }], { ...again, value: '' }), [a, b]);
+  assert.equal(questionFor(need, asked).answerId, again.answerId);
   const outcome = (rows, over = {}) => { const found = resolveDemographic(rows, { ...need, ...over }); return found.status === 'answered' ? found.value : found.status; };
   assert.equal(outcome([a, b, again]), 'Woman');
   for (const value of [DECLINE, 'Prefer not to say']) assert.equal(outcome([a, b, { ...again, value }]), 'Prefer not to say');
@@ -549,38 +601,6 @@ test('an answer given over a disagreement counts for that form, until one of the
   assert.equal(outcome([a, b, row('gender', 'Gender', ['Man', 'Woman', 'Non-binary'], 'Non-binary'), again]), 'disputed', 'one more that disagrees');
   // Corrected, the others count again.
   assert.equal(outcome([a, { ...b, value: 'Male' }, again]), 'Man');
-});
-
-test('a question asked over a disagreement stays open only while that is the disagreement', () => {
-  const BINARY = ['Male', 'Female'];
-  const need = { ...on('gender', `Gender ${'as recorded '.repeat(20)}`.trim(), ['Man', 'Woman'], { jurisdiction: 'US' }), required: false };
-  const asks = (rows) => { const found = resolveDemographic(rows, need); return { ...row('gender', need.question, need.choices, '', { field: found.field }), answerId: found.answerId }; };
-  const a = row('gender', 'Gender', BINARY, 'Male');
-  const at = (scope, value = 'Female', choices = BINARY) => row('gender', 'Gender in your passport', choices, value, scope);
-
-  // Answers that disagree in one country only are still asked.
-  for (const scope of [{ jurisdiction: 'US' }, { recipient: ['employer-z'] }, { reuse: 'application', applicationId: ids.app.A }]) {
-    const b = at(scope);
-    const open = asks([a, b]);
-    assert.equal(settledBy([a, b, open], open), null, JSON.stringify(scope));
-    assert.deepEqual(askedOver([a, b, open], open), [a, b]);
-  }
-  // So is an ordinary question that no answer fits in one country.
-  const wide = row('gender', 'Gender', ['Man', 'Woman', 'Transgender man'], '');
-  const left = row('gender', 'Gender', ['Boy', 'Girl', 'Transgender man'], LEAVE_BLANK);
-  assert.equal(settledBy([left, wide], wide), left);
-  assert.equal(settledBy([left, at({ jurisdiction: 'US' }), wide], wide), null);
-
-  // Another disagreement takes the place of the first: only the last is asked.
-  const [b, c] = [at({}), at({}, 'Other', [...BINARY, 'Other'])];
-  const [first, second] = [asks([a, b]), asks([a, c])];
-  assert.notEqual(first.answerId, second.answerId);
-  assert.deepEqual([first, second].map((one) => settledBy([a, c, first, second], one) !== null), [true, false]);
-  assert.deepEqual(askedOver([a, c, first, second], first), []);
-  // Answered, it also settles the ordinary question it was asked for.
-  const plainly = row('gender', need.question, need.choices, '');
-  const given = { ...second, value: 'Man' };
-  assert.deepEqual([settledBy([a, c, second, plainly], plainly), settledBy([a, c, given, plainly], plainly)], [null, given]);
 });
 
 test('only demographic questions are taken, by a fixed list of topics', () => {

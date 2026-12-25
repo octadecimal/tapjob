@@ -271,11 +271,12 @@ test('one demographic answer releases every job it clearly settles, also in othe
   await call('answer', { answerId: plain, value: 'Female', replace: true });
   assert.deepEqual(await values(), ['Female', '', '']);
   const blank = await call('answer', { answerId: plain, value: '(leave blank)', replace: true });
-  assert.deepEqual([blank.settled.sort(), await open()], [[wider, unclear].sort(), []]);
-  // An answer that disagrees opens them again.
+  assert.deepEqual([blank.settled, await open()], [[unclear], []], 'the other one was settled before');
+  // Answers that disagree are a new question, which preparing the job asks.
   await call('answer', { answerId: plain, value: 'Male', replace: true });
   await call('answer', { answerId: unclear, value: 'Woman' });
-  assert.deepEqual(await open(), [wider]);
+  assert.deepEqual(await open(), []);
+  assert.match((await call('report', {})).screen, /Ready to try again · .*Employer B/);
 }));
 
 let disputed;

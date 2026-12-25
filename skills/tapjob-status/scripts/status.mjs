@@ -11,7 +11,7 @@ import { loadStore } from '../../shared/lib/store.mjs';
 import { LABELS, NEVER_DISPATCHED, currentAttempt, displayState } from '../../shared/lib/states.mjs';
 import { historyCovered } from '../../shared/lib/history.mjs';
 import { checkWriter, checkAccount, checkSheet, checkSheetFile, describeLock } from '../../shared/lib/writer.mjs';
-import { settledBy } from '../../shared/lib/demographics.mjs';
+import { isOpen, judge, needed } from '../../shared/lib/questions.mjs';
 import { renderScreen, external } from '../../shared/lib/render.mjs';
 
 const BLOCKER_NAMES = {
@@ -62,9 +62,6 @@ function collect(store) {
   return { entries, aside };
 }
 
-// Not answered, also not by an answer given in other words.
-const unanswered = (store) => (a) => a.value === '' && !settledBy(store.answers, a);
-
 const jobName = ({ job }) => [job.employer, job.title].filter(Boolean).map((v) => external(v, 60)).join(' · ');
 
 function needsGroups(store, needing) {
@@ -74,15 +71,9 @@ function needsGroups(store, needing) {
     groups.get(name).add(entry);
   };
   for (const entry of needing) {
-    const blockers = entry.row.blockers;
-    for (const blocker of blockers) {
-      const waiting = blocker === 'question'
-        ? entry.row.answerIds.map((id) => store.answers.find((a) => a.answerId === id)).filter(unanswered(store))
-        : [];
-      for (const answer of waiting) add(`Question: ${external(answer.question, 80)}`, entry);
-      if (!waiting.length) add(blocker === 'question' ? 'Answered, ready to continue' : BLOCKER_NAMES[blocker], entry);
-    }
-    if (!blockers.length) add('Check the last attempt', entry);
+    const needs = needed(store, entry.row, 'Answered, ready to continue');
+    for (const one of needs) add(BLOCKER_NAMES[one] ?? one, entry);
+    if (!needs.length) add('Check the last attempt', entry);
   }
   return [...groups].sort(([a], [b]) => Number(b.startsWith('Question:')) - Number(a.startsWith('Question:')))
     .map(([name, set]) => {
@@ -122,8 +113,8 @@ function screen(store, input, now) {
   }
   if (!store.jobs.length) items.push('No jobs saved yet');
   else if (!covered) items.push('Earlier applications not confirmed · new job counts are provisional');
-  const linked = new Set(needing.flatMap((e) => e.row.answerIds));
-  const unlinked = store.answers.filter((a) => !linked.has(a.answerId) && unanswered(store)(a)).length;
+  const linked = new Set(needing.flatMap((e) => [...e.row.answerIds, ...(e.row.state === 'parked' ? judge(store, e.row).open.map((one) => one.answer.answerId) : [])]));
+  const unlinked = store.answers.filter((a) => !linked.has(a.answerId) && isOpen(store.answers, a)).length;
   if (unlinked) items.push(`Other unanswered questions · ${unlinked}`);
   if (needsView && !needing.length && !unsure.length && !twice.length) items.push('Nothing needs you right now');
 

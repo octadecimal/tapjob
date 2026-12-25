@@ -857,3 +857,31 @@ test('tick boxes come with the question they stand under, and a name in the code
   assert.deepEqual([by('gender').label, by('gender').unlabelled], ['gender', true]);
   assert.deepEqual([by('gender2').label, by('gender2').unlabelled], ['gender2', true]);
 });
+
+test('a field comes with every heading it stands under, and the names of its groups', { skip }, async () => {
+  const LIST = '<label>Gender <select id="g"><option value=""></option><option value="m">Male</option></select></label>';
+  const cases = [
+    [`<h2>Emergency Contact</h2><h3>Optional details</h3>${LIST}`, 'Emergency Contact · Optional details'],
+    [`<h2>Emergency Contact</h2><h3>Address</h3><p>x</p><h3>Optional details</h3>${LIST}`, 'Emergency Contact · Optional details'],
+    [`<h2>Emergency Contact</h2><h3>Details</h3><h2>About you</h2>${LIST}`, 'About you'],
+    [`<h3>Emergency Contact</h3><h2>About you</h2><h4>Voluntary</h4>${LIST}`, 'About you · Voluntary'],
+    [`<h2>Emergency Contact</h2><h4>One</h4><h3>Two</h3>${LIST}`, 'Emergency Contact · Two'],
+    [`<div role="heading" aria-level="2">Emergency Contact</div><div role="heading" aria-level="3">More</div>${LIST}`, 'Emergency Contact · More'],
+    [`<h2>Contact</h2><fieldset><legend>Your spouse</legend><div role="group" aria-label="More">${LIST}</div></fieldset>`, 'Contact · Your spouse · More'],
+    [`<section aria-label="Your references"><h3>Details</h3>${LIST}</section>`, 'Details · Your references'],
+    [`<h2>Emergency Contact</h2><h3 style="display:none">Hidden</h3>${LIST}`, 'Emergency Contact'],
+    [`<aside><h2>Refer your partner</h2></aside>${LIST}`, ''],
+  ];
+  for (const [markup, section] of cases) {
+    const { fields } = await withPart(`<form>${CONTACT}${markup}${SUBMIT}</form>`);
+    assert.equal((fields.find((f) => f.key === 'g').section ?? '').replace(/^Apply[^·]*( · |$)/, ''), section, markup);
+  }
+  // Above the form, and around a component.
+  const above = await withPart(`<h2>Emergency Contact</h2><form><h3>Details</h3>${CONTACT}${LIST}${SUBMIT}</form>`);
+  assert.match(above.fields.find((f) => f.key === 'g').section, /Emergency Contact · Details$/);
+  // Entries with one name and different values behind it are named.
+  const same = await withPart(`<form>${CONTACT}<label>One <select id="one"><option value="1">Male</option><option value="2">Male</option><option value="3">Female</option></select></label>
+    <label>Two <select id="two"><option value="1">Male</option><option value="1">Male</option></select></label>
+    <fieldset><legend>Three</legend><label><input type="radio" name="three" value="1"> Male</label><label><input type="radio" name="three" value="2"> Male</label></fieldset>${SUBMIT}</form>`);
+  assert.deepEqual(['one', 'two', 'three'].map((key) => same.fields.find((f) => f.key === key).mixed), [['Male'], undefined, ['Male']]);
+});

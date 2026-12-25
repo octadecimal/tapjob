@@ -9,6 +9,12 @@ const sorted = (v) => {
 };
 export const digestOf = (value) => sha256(JSON.stringify(sorted(value)));
 
+// The ID of a question: the same gap gives the same ID, so jobs share it.
+export function questionId(seed) {
+  const h = digestOf(seed);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
 // The same text always gives the same record ID, so repeating a plan after a
 // lost answer never makes a second record.
 export function uuidFrom(text) {

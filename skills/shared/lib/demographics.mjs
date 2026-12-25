@@ -6,8 +6,8 @@
 // are never the same answer, however close. Wordings are written as `plain`
 // leaves them: lower case, no accents or punctuation, "&" as "and", "don't" as
 // "do not".
-import { DECLINE, LEAVE_BLANK, matchAnswer, scopeApplies } from './answers.mjs';
-import { uuidFrom } from './digest.mjs';
+import { DECLINE, LEAVE_BLANK, matchAnswer, scopeApplies, usable as counts } from './answers.mjs';
+import { questionId, uuidFrom } from './digest.mjs';
 
 const RACES = {
   white: ['white', 'caucasian', 'white or caucasian', 'caucasian or white', 'white caucasian'],
@@ -348,6 +348,10 @@ function understand(topic, answer) {
 function place(topic, { said, offers, answer }, form) {
   const [at, ...more] = [said, ...broader(topic, said)].filter((one) => form.options.has(one));
   if (!at || more.length || form.twice.has(at) || form.unsure.has(at)) return undefined;
+  // Never an option the person passed over: the broader category beside theirs,
+  // or another word for it, as "Caucasian" beside "White".
+  if (at !== said && offers.options.has(at)) return undefined;
+  if (offers.twice.has(said) && tidy(form.options.get(at)) !== tidy(answer.value)) return undefined;
   // Passing over a category passes over everything in it. The two ways to say
   // "not Hispanic" make no difference to that.
   const alike = (one) => one.replace(/NotHispanic$/, 'NotHispanicOrLatino');
@@ -371,14 +375,14 @@ function disagree(topic, a, b) {
     if (x.denies && y.said && [y.said, ...broader(topic, y.said)].includes(x.denies)) return true;
     if (x.tick === 'no' && sameQuestion(x.answer.question, y.answer.value)) return true;
     if (x.tick === 'yes' && x.said && y.said && !related(topic, x.said, y.said)) return true;
-    // "Are you a US military veteran?" and "Are you a veteran?"
-    if (x.tick && !x.said && !x.denies && y.said && FACTS[topic]) {
-      const no = REVERSED[topic]?.test(question(x.answer.question)) ? 'yes' : 'no';
-      if (FACTS[topic].test(y.said) !== (x.tick === no)) return true;
-    }
+    // Asked in the opposite sense. Any other "Yes" or "No" to a question that is
+    // not known, such as "Are you a disabled veteran?", says nothing of this one.
+    if (x.tick && y.said && REVERSED[topic]?.test(question(x.answer.question)) && FACTS[topic].test(y.said) !== (x.tick === 'yes')) return true;
   }
   if (a.tick || b.tick) return false;
   if (a.said && b.said) {
+    // Of two words for one thing on a form, the person chose one.
+    if (a.said === b.said && (a.offers.twice.has(a.said) || b.offers.twice.has(b.said))) return plain(a.answer.value) !== plain(b.answer.value);
     if (related(topic, a.said, b.said)) return false;
     if (FACTS[topic]) return harmless(topic, a.said, b.said) || harmless(topic, b.said, a.said);
   }
@@ -407,8 +411,10 @@ export function matchDemographic(answers, need) {
   };
   const unnamed = need.question.includes(UNNAMED);
   const rows = answers.filter((a) => a.scope.field === need.field && scopeApplies(a.scope, need) && (unnamed ? same(a) : !a.question.includes(UNNAMED)));
-  const usable = rows.filter((a) => a.value !== '' && (!a.choices.length || [LEAVE_BLANK, DECLINE, ...a.choices].map(normal).includes(normal(a.value))))
-    .map((a) => ({ ...understand(topic, a), same: same(a) }));
+  let usable = rows.filter(counts).map((a) => ({ ...understand(topic, a), same: same(a) }));
+  // Asked for this application because its form takes no blank: the choice to
+  // leave the topic blank does not disagree with that, and stays for other forms.
+  if (need.required && usable.some((row) => row.same && !row.choice && row.answer.scope.reuse === 'application')) usable = usable.filter((row) => !row.choice);
 
   const yesNo = (what) => choices.filter((c) => what.test(plain(c)));
   const onlyYesNo = yesNo(YES).length === 1 && yesNo(NO).length === 1 && choices.every((c) => bare(c) || declines(c) || PLACEHOLDER.test(plain(c)));
@@ -433,7 +439,7 @@ export function matchDemographic(answers, need) {
     return { status: 'answered', answer: best.answer, value: best.value };
   }
   const open = rows.find((a) => {
-    if (a.value !== '') return false;
+    if (a.value !== '' || (a.scope.reuse === 'application' && !unnamed)) return false;
     if (same(a)) return true;
     const offers = read(topic, a.question, a.choices);
     return offers.clear && form.clear && !form.unsure.size && !form.twice.size && a.choices.length > 0 && [...form.options.keys()].every((one) => offers.options.has(one));
@@ -454,7 +460,8 @@ function without(choice, { choices = [], required }) {
   return required ? null : '';
 }
 
-// The ID of the question asked for a form because these answers disagree.
+// The ID of the question asked for a form because these answers disagree. It
+// holds them, so the question is over when one of them changes.
 const askedId = (need, over) => uuidFrom(JSON.stringify([need.field, normal(need.question), setOf(need.choices ?? [], tidy), over.map((a) => [a.answerId, a.value]).sort()]));
 
 // The whole outcome for one field: `need` as for matchDemographic, and
@@ -463,8 +470,7 @@ const askedId = (need, over) => uuidFrom(JSON.stringify([need.field, normal(need
 //             standing choice stands in for an answer that does not clearly fit
 //   insists   the `choice` was to blank or decline, and the form does not allow it
 //   disputed  `answers` disagree. The person is asked once more for this form, in
-//             a row with this `field` and `answerId`. The ID holds the answers it
-//             was asked over, so the row stops counting when one of them changes
+//             a row with this `field` and `answerId`
 //   waiting   `answer` is the open question
 //   none      ask
 //   refused   not a demographic question, and why
@@ -496,36 +502,22 @@ export function resolveDemographic(answers, need) {
   return text === null ? { status: 'insists', choice, answer } : { status: 'answered', value: text, answer };
 }
 
-// An open demographic question looked at without its form: how it would end in
-// each country, for each employer and application that has answers of its own.
-function reopen(answers, { scope, question: asks, choices }) {
-  const field = scope.field.replace(DISPUTED, '');
-  const disputed = field !== scope.field;
-  const rows = answers.filter((a) => a.scope.field === field && a.value !== '' && (asks.includes(UNNAMED) || !a.question.includes(UNNAMED)));
-  const each = (own, others) => (own ? [own] : [...new Set(['', ...others])]);
-  const countries = each(scope.jurisdiction !== 'any' && scope.jurisdiction, rows.map((a) => a.scope.jurisdiction).filter((one) => one && one !== 'any'));
-  const employers = each(Array.isArray(scope.recipient) && scope.recipient[0], rows.flatMap((a) => (Array.isArray(a.scope.recipient) ? a.scope.recipient : [])));
-  const applications = each(scope.applicationId, rows.map((a) => a.scope.applicationId).filter(Boolean));
-  return countries.flatMap((jurisdiction) => employers.flatMap((employerKey) => applications.flatMap((applicationId) => (disputed ? [false, true] : [false]).map((boxes) => {
-    const need = { field, question: asks, choices, jurisdiction, employerKey, applicationId, boxes };
-    const found = matchDemographic(answers, need);
-    return found.status === 'ambiguous' ? { ...found, answerId: askedId(need, found.answers) } : found;
-  }))));
+// The question to ask when resolveDemographic gives no answer, as the start of an
+// Answers row: { answerId, scope }, or the open row itself. Where the form does
+// not take the blank or the decline the person chose, the answer is for this
+// application alone, so that choice stays for every other form.
+export function questionFor(need, found) {
+  if (found.status === 'waiting') return found.answer;
+  const { question: asks, choices, employerKey, applicationId } = need;
+  const own = found.status === 'insists' || asks.includes(UNNAMED);
+  const scope = {
+    field: found.field ?? need.field, jurisdiction: 'any', recipient: own ? [employerKey] : 'any', reuse: own ? 'application' : 'reusable',
+    ...(own && { applicationId }),
+  };
+  if (found.status === 'disputed') return { answerId: found.answerId, scope };
+  // A "Yes" and "No" means nothing without its question.
+  const worded = dependsOnWording(need.field, asks, choices);
+  return { answerId: questionId({ scope, choices: choices.map(worded ? String : normal).sort(), ...(worded && { question: normal(asks) }) }), scope };
 }
-const latest = (rows) => rows.reduce((a, b) => (Date.parse(b.answeredAt ?? 0) > Date.parse(a.answeredAt ?? 0) ? b : a));
-
-// The answer because of which an open question need not be asked, or null. It is
-// worked out each time and never saved, so it cannot go stale.
-export function settledBy(answers, row) {
-  if (row.value !== '' || !row.scope.field.startsWith('demographics.')) return null;
-  const found = reopen(answers, row);
-  if (row.scope.field.endsWith(DISPUTED)) {
-    // Over once those answers no longer disagree, or others do.
-    const given = answers.filter((a) => a.scope.field === row.scope.field.replace(DISPUTED, '') && a.value !== '');
-    return given.length && !found.some((one) => one.answerId === row.answerId) ? latest(given) : null;
-  }
-  const by = found.map((one) => (one.status === 'answered' ? one.answer : answers.find((a) => a.answerId === one.answerId && a.value !== '')));
-  return by.every(Boolean) ? latest(by) : null;
-}
-// The answers an open question was asked over, because they disagree.
-export const askedOver = (answers, row) => (row.scope.field.endsWith(DISPUTED) ? reopen(answers, row).find((one) => one.answerId === row.answerId)?.answers ?? [] : []);
+// The topic of a saved question, also of one asked over a disagreement.
+export const topicField = (field) => field.replace(DISPUTED, '');

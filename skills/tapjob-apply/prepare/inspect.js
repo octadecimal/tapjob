@@ -425,11 +425,35 @@
     const before = said.join(' ');
     return { first, question: short([...groups.map(nameOf).filter((name) => name && !before.includes(name)).reverse(), before].join(' ').trim()) };
   };
-  // The part of the form a field is in: its groups and the last heading.
-  const sectionOf = (el, scope) => {
-    const headings = [...(el.form ?? scope).querySelectorAll('h2, h3, h4, h5, h6, [role="heading"]')]
-      .filter((one) => visible(one) && one.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
-    return short([text(headings.at(-1)), ...groupsOf(el).map(nameOf).reverse()].filter(Boolean).join(' · '));
+  // The part of the page a field is in: every heading it stands under, from the
+  // widest to the nearest, then the names of the groups around it. A heading ends
+  // the ones before it of its own level or below. A shadow root or frame goes on
+  // where its element stands.
+  const HEADING = 'h1, h2, h3, h4, h5, h6, [role="heading"]';
+  const levelOf = (one) => Number(one.getAttribute('aria-level')) || Number(/^H([1-6])$/.exec(one.tagName)?.[1]) || 2;
+  const headingsOf = (el) => {
+    const outside = up(el);
+    // One in a menu, a side panel or a dialog is about that alone.
+    const about = (one) => { const region = regionOf(one); return !region || pathOf(el).includes(region); };
+    return [...(outside ? headingsOf(outside) : []), ...[...el.getRootNode().querySelectorAll(HEADING)]
+      .filter((one) => visible(one) && text(one) && about(one) && one.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)];
+  };
+  const NAMED = `${GROUP}, [role="region"], section, [aria-label], [aria-labelledby]`;
+  const sectionOf = (el) => {
+    const open = [];
+    for (const one of headingsOf(el)) {
+      while (open.length && levelOf(open.at(-1)) >= levelOf(one)) open.pop();
+      open.push(one);
+    }
+    const around = pathOf(el).filter((one) => one !== el && one.matches(NAMED)).map(nameOf).reverse();
+    return [...new Set([...open.map(text), ...around].filter(Boolean).map((said) => said.slice(0, 1000)))].join(' · ');
+  };
+  // Options with one name and different values behind it: `mixed` names them.
+  const mixed = (field, options) => {
+    const values = new Map();
+    for (const [label, value] of options) values.set(label, (values.get(label) ?? new Set()).add(value));
+    const names = [...values].filter(([, all]) => all.size > 1).map(([label]) => label);
+    if (names.length) field.mixed = names;
   };
   const submits = (el) => ['onchange', 'oninput', 'onblur'].some((name) => /submit/i.test(el.getAttribute(name) ?? '')
     || /submit/i.test(el.form?.getAttribute(name) ?? ''));
@@ -465,7 +489,7 @@
         key: el.type === 'radio' && known.has(el.name) ? '' : unique(el.type === 'radio' ? el.name : el.id || el.name, index), label: labelOf(el), type: el.tagName === 'SELECT' ? 'select' : el.type,
         required: required(el) && !off, visible: shown && visible(el) && !off, submitsForm: submits(el),
       };
-      const section = sectionOf(el, scope);
+      const section = sectionOf(el);
       if (section) field.section = section;
       if (el.type === 'radio' || el.type === 'checkbox') {
         const { first, question } = questionOf(el, around.get(scope));
@@ -489,6 +513,7 @@
         });
         if (field.label === name) field.unlabelled = true;
         else delete field.unlabelled;
+        mixed(field, all.map((r) => [labelOf(r), r.value]));
         if (secretField(el, field.label)) Object.assign(field, { secret: true, value: '', hasValue: all.some((r) => r.checked) });
       } else if (el.type === 'checkbox') Object.assign(field, { checked: el.checked }, secretField(el, field.label) && { secret: true });
       else if (el.type !== 'file' && secretField(el, field.label)) {
@@ -507,6 +532,7 @@
           value: el.value === '' ? '' : el.selectedOptions[0]?.label ?? '',
           canClear: [...el.options].some((o) => o.value === ''),
         });
+        mixed(field, [...el.options].filter((o) => o.value !== '').map((o) => [o.label, o.value]));
       } else {
         field.value = el.value;
         if (el.maxLength > 0) field.maxLength = el.maxLength;
