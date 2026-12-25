@@ -111,16 +111,22 @@ export function onlyAdds(one, other, place = '') {
   return parts.length > 0 && parts.every((part) => WAY.test(plain(part)) || countryOf(part) || regionOf(part) || (where.length && plain(part) && ` ${where.join(' ')} `.includes(` ${plain(part)} `)));
 }
 
-// A number as it is written within its own country.
+// A number as it is written behind the code of its country.
+const NANP = /^\s*1[\s.-]*(?=(\D*\d){10}\D*$)/;
 export function withoutCode(value, dial) {
-  const code = new RegExp(`^\\s*(?:\\+|00)\\s*${[...dial].join('[\\s.-]*')}[\\s.-]*`);
-  return String(value).replace(code, '');
+  const code = new RegExp(`^\\s*(?:\\+|00)\\s*${[...dial].join('[\\s.-]*')}[\\s.-]*(\\(0\\)\\s*)?`);
+  const said = String(value).replace(code, '');
+  return dial === '1' ? said.replace(NANP, '') : said;
 }
+// The countries whose numbers keep a zero at the start behind the code.
+const KEEPS_ZERO = ['39', '378', '379', '225', '241', '242'];
+// The digits behind the code, less what is only dialled within the country.
+const national = (digits, dial) => (dial === '1' ? digits.replace(/^1(?=\d{10}$)/, '') : KEEPS_ZERO.includes(dial) ? digits : digits.replace(/^0/, ''));
 
 // Whether a phone field shows this number in another notation. `beside` is the country
 // code the form shows with it, which must be that of the number, or `own` when the number
-// does not say it. A number without its country is another number, and so
-// is one that lost a digit.
+// does not say it. They are the same in full, with the code. A number without its country is
+// another number, and so is one that lost a digit.
 export function samePhone(shown, value, beside = '', own = '') {
   const [a, all] = [shown, value].map((one) => String(one ?? '').replace(/\D/g, '').replace(/^00/, ''));
   if (!a || !all) return false;
@@ -129,9 +135,11 @@ export function samePhone(shown, value, beside = '', own = '') {
   if (code && code !== dial) return false;
   if (a === all) return true;
   if (!dial) return false;
-  const rest = all.startsWith(dial) && /^\s*(\+|00)/.test(value) ? all.slice(dial.length) : all;
-  if (a === dial + rest || a === `${dial}0${rest}`) return true;
-  return (a === rest || a === `0${rest}`) && (code || numberOf(shown).dial) === dial;
+  const [mine, theirs] = [value, shown].map((one) => (/^\s*(\+|00)/.test(one) ? numberOf(one).dial : ''));
+  if (theirs && theirs !== dial) return false;
+  const full = national(mine ? all.slice(dial.length) : all, dial);
+  if (a.startsWith(dial) && national(a.slice(dial.length), dial) === full) return true;
+  return !theirs && (code || numberOf(shown).dial) === dial && national(a, dial) === full;
 }
 
 // What an option for a dialling code offers.

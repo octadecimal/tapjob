@@ -65,8 +65,10 @@ Work in one visible tab that you opened.
    arrived. They may stand anywhere on the page, but look beside the upload first, and
    they must be new since the file was attached. Away from it they must speak of a file:
    "Uploaded", not "Saved" or "Done". That a résumé was parsed or filled in the form is
-   no sign. A new line that it failed, wherever it stands or in `passed`, which has what
-   showed for a moment, makes it `refused`. Never use one name or line for two files: when
+   no sign. A new line that says it failed, wherever it stands or in `passed`, which has what
+   showed for a moment, makes it `refused`. The script asks once, for `upload.lines`,
+   about each new line that may say so: `failed` is `true` only when that line is about
+   this upload. Never use one name or line for two files: when
    only one shows, the other is `unclear`. Never say `taken` of what you do not see. When only a card of the file is left, give the field the script asks for.
    Keep every other part of a field as read. `section` is every heading, group
    name and bold title the field stands under, joined by ` · `, `pageTitle` the
@@ -291,10 +293,14 @@ and for what the page draws:
   yourself, for `drawn: "buttons"` `tapjobForm.element(key, value)`, for a list after
   a click on `tapjobForm.element(key)`, and check what the control shows. A field with
   `near` still reads empty, and `near` has what is new beside it: say in `shown` what the
-  list shows now, in those words, or `""` for nothing.
+  list shows now, in those words, or `""` for nothing. With `rows` it shows only a
+  country code: open the list and say which row it marks as chosen.
 - `open`: a list whose options are not known. Run `await tapjobForm.lists()`. If the
   next reading still says `closed`, click the list yourself and read the form while
   it is open. If that fails too, give all its `options` in the words it shows.
+
+When the script asks for `selected`, a date can be read two ways: open its calendar and
+say the month and year in which it marks the day. Never work it out from the numbers.
 
 A radio `value` or select `value` is the option's label. An upload `path` is the
 full path of the chosen résumé or a path inside the data project: use that exact

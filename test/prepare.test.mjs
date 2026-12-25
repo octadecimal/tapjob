@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { groupQuestions, prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
+import { samePhone, withoutCode } from '../skills/tapjob-apply/prepare/places.mjs';
 import { judge, needed } from '../skills/shared/lib/questions.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { validateManifest } from '../skills/shared/lib/manifest.mjs';
@@ -1712,6 +1713,60 @@ test('a box with a calendar gets a whole date and never words', () => {
   const words = start('Two weeks after an offer');
   assert.deepEqual([words.actions, words.save.answers.map((a) => a.question)], [[], ['When can you start? (give the full date with the year, such as 2027-01-04)']]);
   assert.deepEqual(start('Two weeks after an offer', { required: false }).actions, []);
-  assert.deepEqual(start('January 18, 2099').actions, [{ op: 'set', key: 'start', value: '01/18/2099' }]);
-  assert.deepEqual(start('January 4, 2099', { value: '01/04/2099' }).actions, []);
+  // Which part of a day in numbers is the month is never guessed: words, then the year first.
+  const set = (value) => [{ op: 'set', key: 'start', value }];
+  assert.deepEqual(start('January 18, 2099').actions, set('January 18, 2099'));
+  assert.deepEqual(start('January 4, 2099', { tried: ['January 4, 2099'] }).actions, set('2099-01-04'));
+  for (const value of ['2099-01-04', 'Jan 4, 2099', '4 January 2099']) assert.deepEqual(start('January 4, 2099', { value }).actions, [], value);
+  assert.deepEqual(start('January 18, 2099', { value: '18/01/2099' }).actions, [], 'one with one reading');
+  assert.deepEqual(start('January 4, 2099', { value: '01/04/2099', typed: 'January 4, 2099' }).actions, [], 'made of words by the page');
+  // One with two readings is that of the open calendar.
+  const numbers = { value: '01/04/2099', tried: ['January 4, 2099', '2099-01-04', '01/04/2099'] };
+  assert.match(start('January 4, 2099', numbers).reasons.join(), /Open the calendar of "Earliest start date\?"/);
+  assert.equal(start('January 4, 2099', numbers).status, 'refused');
+  const open = (selected, opened, more) => start('January 4, 2099', { ...numbers, selected, opened, ...more });
+  assert.deepEqual(open('January 2099', ['January 2099', 'Su Mo Tu']).actions, []);
+  assert.deepEqual(open('Jan 2099', ['Prev', 'January', '2099']).actions, []);
+  assert.deepEqual(open('April 2099', ['April 2099']).actions, set('04/01/2099'), 'the other way');
+  for (const [selected, opened] of [['January 2099', ['April 2099']], ['January 2099', undefined], ['January', ['January 2099']], ['', ['January 2099']]]) assert.deepEqual(open(selected, opened).actions, set('04/01/2099'), selected);
+  const none = open('April 2099', ['April 2099'], { tried: [...numbers.tried, '04/01/2099'] });
+  assert.deepEqual([none.status, /does not take your date.*Choose it yourself/.test(none.reasons.join())], ['parked', true]);
+  // A pattern says which is which, also when the page writes it in another way.
+  const pattern = (format, value) => start('January 4, 2099', { format, value, typed: undefined }).actions;
+  for (const value of ['2099-01-04', '1/4/2099', '01/04/2099']) assert.deepEqual(pattern('MM/DD/YYYY', value), [], value);
+  assert.deepEqual([pattern('DD/MM/YYYY', '4/1/2099'), pattern('MM/DD/YYYY', '4/1/2099')], [[], set('01/04/2099')]);
+  // Another question with a calendar takes a day when it is about one, in any country.
+  const other = (label, value, over) => prepare(input([field('q', 'question.x', { label, calendar: true, ...over })], { jurisdiction: 'GB', change: (r) => r.Answers.push({ ...r.Answers[0], answerId: ids.make(610), question: label, value, choices: [], source: 'person', answeredAt: NOW, scope: { field: 'question.x', jurisdiction: 'any', recipient: 'any', reuse: 'reusable' } }) }));
+  assert.deepEqual(other('When did you graduate?', '2020-05-04').actions, [{ op: 'set', key: 'q', value: 'May 4, 2020' }]);
+  assert.deepEqual(other('Preferred shift', 'Nights').actions, [{ op: 'set', key: 'q', value: 'Nights' }]);
+});
+
+test('a phone number is the same when it is equal behind the code of its country', () => {
+  for (const [shown, value, beside, own] of [
+    ['20 7946 0018', '020 7946 0018', '+44 United Kingdom', '44'], ['20 7946 0018', '+44 (0) 20 7946 0018', '+44 United Kingdom', '44'], ['020 7946 0018', '+44 20 7946 0018', '+44', '44'], ['30 1234567', '030 1234567', '+49 Germany', '49'],
+    ['6 12 34 56 78', '06 12 34 56 78', '+33 France', '33'], ['(202) 555-0143', '1-202-555-0143', '+1 United States', '1'], ['+44 20 7946 0018', '020 7946 0018', '', '44'], ['06 1234 5678', '+39 06 1234 5678', '+39', '39'],
+  ]) assert.equal(samePhone(shown, value, beside, own), true, `${shown} for ${value}`);
+  for (const [shown, value, beside, own] of [
+    ['20 7946 001', '020 7946 0018', '+44', '44'], ['0 7946 0018', '020 7946 0018', '+44', '44'], ['20 7946 0018', '0020 7946 0018', '+44', '44'], ['6 1234 5678', '06 1234 5678', '+39', '39'], ['202 555 0143', '+1 202 555 0143', '', ''],
+    ['+49 20 7946 0018', '020 7946 0018', '', '44'], ['20 7946 0018', '020 7946 0018', '+49', '44'], ['20 7946 0018', '020 7946 0018', '', '44'], ['02 555 0143', '202 555 0143', '+1', '1'],
+  ]) assert.equal(samePhone(shown, value, beside, own), false, `${shown} for ${value}`);
+  assert.deepEqual([withoutCode('1-202-555-0143', '1'), withoutCode('+44 (0) 20 7946 0018', '44'), withoutCode('1-202-555-014', '1')], ['202-555-0143', '20 7946 0018', '1-202-555-014']);
+});
+
+test('an optional field is left blank only after it was tried, and everything says the same of it', () => {
+  const saved = (r) => r.Answers.push({ ...r.Answers[0], answerId: ids.make(611), question: 'Gender', value: 'Male', choices: ['Male', 'Female'], source: 'person', answeredAt: NOW, scope: { field: 'demographics.gender', jurisdiction: 'any', recipient: 'any', reuse: 'reusable' } });
+  const gender = (over) => field('g', 'demographics.gender', { label: 'Gender', type: 'select', options: ['Male', 'Female'], required: false, ...over });
+  const run = (over, round, given) => prepare(input([gender(over), ...(given.length ? [file('cv', 'resume', showing('cv.pdf', resumeDigest))] : [])], { round, given, change: saved }));
+  const left = [{ kind: 'resume', key: 'cv', label: 'cv', name: 'cv.pdf', digest: resumeDigest, at: NOW, before: [], left: ['g'] }];
+  // Never tried, whatever round it is and whatever was there before.
+  for (const [round, given] of [[1, []], [2, left], [5, []]]) assert.deepEqual(run({ tries: 0 }, round, given).actions.map(({ op }) => op), ['set'], `round ${round}`);
+  for (const [tries, round, given] of [[1, 1, left], [1, 9, []], [3, 2, []]]) {
+    const blank = run({ tries }, round, given);
+    assert.deepEqual([blank.status, blank.manifest.demographics, blank.report.filter((one) => /Gender/.test(one))], ['prepared', [], ['Left blank, because the form does not keep your answer: Gender']], `${tries} ${round}`);
+  }
+  // What a list shows for nothing is what is recorded, as it is read before sending.
+  const prompt = run({ tries: 3, value: 'Please select' }, 4, []);
+  assert.deepEqual([prompt.status, prompt.manifest.fields.map((f) => f.digest)], ['prepared', [sha256('Please select')]]);
+  // What did not show then was not left empty.
+  assert.deepEqual(withGiven([], [{ op: 'upload', key: 'cv', path: 'cv.pdf', digest: 'd' }], { fields: [file('cv', 'resume'), field('a', 'location', { required: false }), field('b', 'location', { required: false, visible: false })] }, NOW)[0].left, ['a']);
 });
