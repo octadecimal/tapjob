@@ -1,11 +1,13 @@
 // Guided setup, one step at a time. It reads what the agent gathered on standard
 // input and prints the next step as JSON: something to read, writes to perform,
 // a question for the person, or a stop. The Sheet is the state, so a later run
-// continues from what was actually saved. The only files it writes are
-// .tapjob/setup.json and .tapjob/binding.json, which hold IDs, the account and
-// the résumé path. It opens no connection and reads no mail.
+// continues from what was actually saved. In the project it writes only
+// .tapjob/setup.json, .tapjob/accounts-shown.json and .tapjob/binding.json, which
+// hold IDs, the account and the résumé path; beside the machine's locks, only
+// which folder is waiting for a new Sheet. It opens no connection and reads no
+// mail. The clock is this machine's.
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TABS, TAB_NAMES, PERMISSION_KINDS, SCHEMA_VERSION, TapjobError } from '../../shared/lib/schema.mjs';
@@ -15,7 +17,7 @@ import { cellUpdates } from '../../shared/lib/writes.mjs';
 import { LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
 import { isUuid, isTime, isDate, isObject } from '../../shared/lib/values.mjs';
 import { sha256, digestOf } from '../../shared/lib/digest.mjs';
-import { acquireLocalLock, releaseLocalLock } from '../../shared/lib/local-lock.mjs';
+import { LOCK_ROOT, acquireLocalLock, localLockState, releaseLocalLock, takeOverLocalLock } from '../../shared/lib/local-lock.mjs';
 import { access, readSearches, trashStatus } from '../../shared/lib/sheet-file.mjs';
 import { checkWriter, claimLock, holdsLock, describeLock, checkAccount, checkSheet, STALE_AFTER_MINUTES } from '../../shared/lib/writer.mjs';
 import { renderScreen, external } from '../../shared/lib/render.mjs';
@@ -199,7 +201,16 @@ function readJson(file, what) {
 function writeJson(file, value) {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(`${file}.tmp`, `${JSON.stringify(value, null, 2)}\n`);
-  renameSync(`${file}.tmp`, file);
+  for (let tries = 0; ; tries += 1) {
+    try {
+      renameSync(`${file}.tmp`, file);
+      return;
+    } catch (error) {
+      // On Windows another program, such as a virus scanner, may hold it briefly.
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || tries === 20) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
 }
 
 function checkProject(input) {
@@ -221,9 +232,12 @@ function checkTools(input) {
   if (typeof input.interpretsInput !== 'boolean') stop('How the Sheet reads typed text is unknown, so nothing can be written safely', 'Ask for setup to check how the Drive app writes cells.');
 }
 
+const START_OVER = 'To choose another account instead, say “start setup over”.';
+
 // The one account setup works with, or the question which one. `recorded` is
 // the account this machine already started with. Addresses compare exactly, and
 // with several linked only the person decides, even when one is in both apps.
+// Their choice counts only for exactly the lists that were shown.
 function chooseAccount(c, recorded) {
   const { accounts, useAccount } = c.input;
   const { gmail, drive } = accounts ?? {};
@@ -232,20 +246,45 @@ function chooseAccount(c, recorded) {
   if (!read(gmail) || !read(drive)) stop('The accounts connected to Gmail and Drive could not be read, or one is connected twice', 'Connect your own account once to both apps.');
   const both = gmail.filter((a) => drive.includes(a));
   if (recorded !== undefined) {
-    if (useAccount !== undefined && useAccount !== recorded) stop('This setup already uses another account, so nothing was changed', 'Go on with the account it started with, or ask whoever set up Tapjob.');
-    if (!both.includes(recorded)) stop('The account set up for Tapjob is not connected to both Gmail and Drive', 'Connect the account used for setup.');
+    const others = c.bound ? [] : [START_OVER];
+    if (useAccount !== undefined && useAccount !== recorded) stop('This setup already uses another account, so nothing was changed', 'Go on with the account it started with.', ...others);
+    if (!both.includes(recorded)) stop('The account set up for Tapjob is not connected to both Gmail and Drive', 'Connect the account used for setup.', ...others);
     return recorded;
   }
   if (!both.length) stop('Gmail and Drive have no account in common', 'Connect your own account to both apps.');
-  if (useAccount !== undefined) {
-    if (!both.includes(useAccount)) stop('That account is not connected to both Gmail and Drive', 'Give the full address of one that is, exactly as listed.');
+  const single = gmail.length === 1 && drive.length === 1;
+  const lists = digestOf([[...gmail].sort(), [...drive].sort()]);
+  const path = c.project.at('accounts-shown.json');
+  if (useAccount !== undefined && (single || readJson(path, 'The record of the accounts shown')?.lists === lists)) {
+    if (!both.includes(useAccount)) stop('That account is not connected to both Gmail and Drive', 'Give the full address of one that is, exactly as listed, or connect it in the Drive app first.');
     return useAccount;
   }
-  if (gmail.length === 1 && drive.length === 1) return both[0];
+  if (single) return both[0];
+  writeJson(path, { lists });
   const only = (list, app) => list.filter((a) => !both.includes(a)).map((a) => [a, `${app} only`]);
   return ask(c, 'account', 'Account', ['More than one account is connected', 'Tapjob will use only the one you choose, for Gmail and for your Sheet'],
-    ['Say which address to use. It must be connected to both Gmail and Drive.', 'Say “stop” to set up later.'],
+    ['Say which address to use.', 'If yours is not connected to both apps, connect it in the Drive app first.', 'Say “stop” to set up later.'],
     [{ headers: ['Account', 'Connected to'], rows: [...both.map((a) => [a, 'Gmail and Drive']), ...only(gmail, 'Gmail'), ...only(drive, 'Drive')].map(([a, apps]) => [external(a), apps]) }]);
+}
+
+// Saved before Drive is first searched, so that no later step, thread or change of
+// the connected accounts can move setup to another one.
+function saveAccount(c) {
+  const path = c.project.at('setup.json');
+  if (!c.pendingFile) {
+    c.pendingFile = { profileId: randomUUID(), deviceId: randomUUID(), mailbox: c.mailbox };
+    mkdirSync(dirname(path), { recursive: true });
+    try {
+      writeFileSync(path, `${JSON.stringify(c.pendingFile)}\n`, { flag: 'wx' });
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      stop('Another setup run has just started in this folder', 'Go on in that thread, or close it.');
+    }
+  } else if (c.pendingFile.mailbox !== c.mailbox) {
+    c.pendingFile = { ...c.pendingFile, mailbox: c.mailbox };
+    writeJson(path, c.pendingFile);
+  }
+  rmSync(c.project.at('accounts-shown.json'), { force: true });
 }
 
 function readResume(path) {
@@ -276,36 +315,50 @@ const perform = (ops) => ({ step: 'do', ops });
 
 // ---- Locks -------------------------------------------------------------------
 
-function localLock(c, key, deviceId) {
+// This run's hold on a lock of this machine, or why not. What was read before the
+// lock was taken may be out of date, so a newly taken one answers with `reread`.
+function localLock(c, key, deviceId, { rows, reread = null } = {}) {
+  const held = othersLock(c, key, deviceId);
+  if (held) {
+    const paused = oldRun(c, { held, rows });
+    if (paused) return paused;
+  }
+  return claimLocal(c, key, deviceId, held) ? reread : null;
+}
+
+function othersLock(c, key, deviceId) {
+  const held = localLockState(key, c.locks);
+  return held?.holder?.deviceId === deviceId && held.holder.runId === c.runId ? null : held;
+}
+
+// Takes the lock, from its dead holder if there is one. False if it was already
+// this run's.
+function claimLocal(c, key, deviceId, held) {
   const owner = { deviceId, runId: c.runId };
-  const held = acquireLocalLock(key, owner, c.locks);
-  if (held.ok) return null;
-  if (held.holder?.runId === c.runId) {
-    utimesSync(held.dir, new Date(), new Date());
-    return null;
-  }
-  if (c.input.oldRunStopped !== true) {
-    return ask(c, 'oldRunStopped', 'Paused', ['An earlier setup run on this machine did not finish', 'Nothing more will be written until you say it has stopped'],
-      ['Close the earlier setup thread, then say “the old run has stopped”.', 'Say “stop” to leave setup for now.']);
-  }
-  if (!held.holder) stop('A setup lock on this machine cannot be read', 'Ask whoever set up Tapjob to clear it after checking nothing is running.');
-  requireOld(held.dir);
-  takeOver(c, key, owner, held.holder);
-  return null;
+  const got = held ? takeOverLocalLock(key, held.holder, owner, c.locks) : acquireLocalLock(key, owner, c.locks);
+  if (!got.ok && (held || got.holder?.runId !== c.runId)) stop('Another run has just taken the lock on this machine', 'Wait for that run to finish.');
+  return got.ok;
 }
 
-// A lock taken recently may belong to a run that is still going, whatever anyone
-// believes about an earlier one. The same wait as for the Sheet lock applies.
-function requireOld(dir) {
-  const minutes = Math.max(0, Math.floor((Date.now() - statSync(dir).mtimeMs) / 60000));
-  if (minutes < STALE_AFTER_MINUTES) {
-    stop(`A run on this machine took its lock ${minutes} minutes ago and may still be going`, `Wait ${STALE_AFTER_MINUTES - minutes} minutes, close other setup and apply threads, and confirm the old run stopped.`);
-  }
-}
+const hasOpenAttempt = (rows) => {
+  const [header, ...list] = rows?.Applications ?? [];
+  const at = header?.indexOf('state') ?? -1;
+  return at >= 0 && list.some((row) => row[at] === 'submitting');
+};
 
-function takeOver(c, key, owner, holder) {
-  releaseLocalLock(key, holder, c.locks);
-  if (!acquireLocalLock(key, owner, c.locks).ok) stop('Another run holds the local lock', 'Wait for the other run to finish.');
+// The only way past a lock another run left, on this machine, in the Sheet or
+// both: that run was last active long enough ago, has no attempt open, and a
+// person says it stopped. Returns their question, or null to go on.
+function oldRun(c, { held, lock, rows }) {
+  if (held && !held.holder) stop('A lock on this machine cannot be read', `Ask whoever set up Tapjob to delete ${external(held.dir, 300)} after checking nothing is running.`);
+  const minutes = Math.min(held?.minutes ?? Infinity, lock ? describeLock(lock, { now: c.now }).minutes : Infinity);
+  if (!(minutes >= STALE_AFTER_MINUTES)) {
+    stop(`Another run on this machine was active ${minutes} minutes ago and may still be going`, `Wait ${STALE_AFTER_MINUTES - minutes} minutes, and finish or close other Tapjob threads.`);
+  }
+  if (hasOpenAttempt(rows)) stop('An application attempt is still open, so the lock its run left stays', 'Say “check my receipts” to settle that attempt.');
+  if (c.input.oldRunStopped === true) return null;
+  return ask(c, 'oldRunStopped', 'Paused', [`An earlier run on this machine did not finish · last active ${minutes} minutes ago`, 'Nothing more will be written until you say it has stopped'],
+    ['Close the earlier thread, then say “the old run has stopped”.', 'Say “stop” to leave setup for now.']);
 }
 
 const unlockLocal = (c, key, deviceId) => releaseLocalLock(key, { deviceId, runId: c.runId }, c.locks);
@@ -330,6 +383,8 @@ function readTabs(input) {
   return rows;
 }
 
+const searchDrive = (c) => need('found', { titlePrefix: TITLE_PREFIX, owner: c.mailbox, queries: QUERIES });
+
 // What a search for the account's Tapjob Sheets found: a list, or what to read
 // next. An app that reports owner and trash status may give the list itself.
 function foundSheets(c) {
@@ -337,7 +392,7 @@ function foundSheets(c) {
   const text = (v) => typeof v === 'string' && v !== '';
   let list = found;
   if (!Array.isArray(found)) {
-    if (!isObject(found)) return need('found', { titlePrefix: TITLE_PREFIX, owner: c.mailbox, queries: QUERIES });
+    if (!isObject(found)) return searchDrive(c);
     const results = readSearches(found.searches);
     const asked = Object.entries(QUERIES).every(([name, query]) => found.searches?.[name]?.query === query);
     if (!results || !asked) stop('The two Drive searches were not the ones asked for, or were not read to the end, so no Sheet can safely be made or chosen', 'Ask for setup to search Drive again.');
@@ -345,13 +400,24 @@ function foundSheets(c) {
     const files = new Map((Array.isArray(found.files) ? found.files : []).map((f) => [f?.id, f]));
     const unread = [...hits.keys()].filter((id) => !files.has(id));
     if (unread.length) return need('found', { read: 'metadata', sheetIds: [...hits.keys()] });
-    list = [...hits.values()].map(({ id, title }) => ({ ...files.get(id), id, title, searches: found.searches }));
+    // The metadata says what a file is called. These searches are for all of them,
+    // so each file's trash status is read from them here.
+    list = [...hits.values()].map(({ id, title }) => {
+      const file = files.get(id);
+      if (title !== undefined && title !== file.title) stop('A Tapjob Sheet’s name changed while Drive was read', 'Ask for setup to search Drive again.');
+      const status = results.status(id);
+      return { ...file, trashed: typeof file.trashed === 'boolean' && file.trashed !== status ? undefined : status };
+    });
   }
   const sheets = list.map((f) => ({ id: f?.id, title: f?.title, owner: access(f).owner, trashed: trashStatus(f) }));
   if (!sheets.every((f) => text(f.id) && text(f.title) && text(f.owner))) {
     stop('Drive did not give the ID, title and owner of every Tapjob Sheet, so no Sheet can safely be made or chosen', 'Ask for setup to list the Sheets again.');
   }
-  return sheets.filter((f) => f.owner === c.mailbox && f.title.startsWith(TITLE_PREFIX));
+  const own = sheets.filter((f) => f.owner === c.mailbox && f.title.startsWith(TITLE_PREFIX));
+  if (own.some((f) => f.trashed === undefined)) {
+    stop('Whether one of your Tapjob Sheets is in the trash is not known, so no Sheet can safely be made or chosen', 'Ask for setup to search Drive again.');
+  }
+  return own;
 }
 
 const blank = (row) => !row || row.every((cell) => cell === '' || cell === null || cell === undefined);
@@ -491,9 +557,64 @@ function savedQuestions({ profile, answers }) {
 
 // ---- Steps -------------------------------------------------------------------
 
+// Which folder on this machine waits for a Sheet it asked for, one file for each
+// account. Without it, another folder that cannot see that Sheet yet would make a
+// second one.
+const creatingFile = (c, mailbox) => join(dirname(c.locks.root ?? LOCK_ROOT), 'creating', `${sha256(mailbox).slice(0, 32)}.json`);
+const readCreating = (c, mailbox) => readJson(creatingFile(c, mailbox), 'The record of a Sheet that was asked for');
+
+// Another folder's unfinished request, once that folder is no longer there to
+// finish it. While it is, setup goes on there.
+function askedElsewhere(c) {
+  const record = readCreating(c, c.mailbox);
+  if (!record || record.profileId === c.pendingFile.profileId) return null;
+  let open;
+  try {
+    const theirs = JSON.parse(readFileSync(join(String(record.folder), '.tapjob', 'setup.json'), 'utf8'));
+    open = theirs.profileId === record.profileId && Boolean(theirs.createRequestedBy);
+  } catch (error) {
+    open = !['ENOENT', 'ENOTDIR'].includes(error.code);
+  }
+  if (open) {
+    stop('Another Tapjob folder on this machine asked Drive for your Sheet and has not finished, so no second one will be made',
+      `Open ${external(record.folder, 300)} and say “set up Tapjob” there.`, 'If you no longer want that folder, say “start setup over” there, or rename it.');
+  }
+  return record.profileId;
+}
+
+// A person's word that a Sheet asked for is not in Drive. It counts only once
+// setup has asked about that very Sheet, and only until the next one is created.
+function lookInDrive(c, profileId) {
+  const { lookedFor = [], ...pending } = c.pendingFile;
+  if (lookedFor.includes(profileId)) {
+    if (c.input.noSheetInDrive === true) return null;
+  } else writeJson(c.project.at('setup.json'), { ...pending, lookedFor: [...lookedFor, profileId] });
+  return ask(c, 'sheetMissing', 'Check Drive', ['An earlier run asked Drive to create your Sheet, and it was not found',
+    `Look in ${c.mailbox ? external(c.mailbox) : 'your Drive'} for a file ending in (${external(profileId, 8)}), including in the trash`],
+  ['Say “there is no Sheet” after looking, and setup will go on.', 'If it is there, restore it or its name, then say “set up Tapjob”.']);
+}
+
+// Forgets the account and everything else from before a Sheet exists.
+function startOver(c) {
+  if (c.bound) stop('Setup already has its Sheet, so it cannot start over', 'Go on with the account it started with.');
+  const pending = c.pendingFile;
+  c.mailbox = pending?.mailbox;
+  if (c.mailbox) {
+    const paused = localLock(c, `setup:${c.mailbox}`, pending.deviceId);
+    if (paused) return paused;
+  }
+  const missing = pending?.createRequestedBy ? lookInDrive(c, pending.profileId) : null;
+  if (missing) return missing;
+  if (c.mailbox && readCreating(c, c.mailbox)?.profileId === pending.profileId) rmSync(creatingFile(c, c.mailbox));
+  for (const name of ['setup.json', 'accounts-shown.json']) rmSync(c.project.at(name), { force: true });
+  return ask(c, 'startedOver', 'Started over', ['Setup forgot the account it started with', 'Nothing in Gmail or Drive was changed'],
+    ['Connect the account you want in both Gmail and Drive.', `${AGAIN}.`]);
+}
+
 function createOrAdopt(c) {
   const { input, mailbox } = c;
-  if (input.useExisting === undefined && !c.pendingFile) {
+  const pending = c.pendingFile;
+  if (input.useExisting === undefined && !pending.createRequestedBy) {
     const resume = input.resumeFile && readResume(input.resumeFile);
     if (!resume || typeof input.name !== 'string' || !input.name.trim()) {
       return ask(c, 'resume', 'Résumé', ['Setup needs the one résumé file to apply with, and your name', 'Nothing has been created yet'],
@@ -505,9 +626,8 @@ function createOrAdopt(c) {
 
   const lockKey = `setup:${mailbox}`;
   const pendingPath = c.project.at('setup.json');
-  let pending = c.pendingFile;
-  const marker = pending && `(${pending.profileId.slice(0, 8)})`;
-  const mine = pending ? owned.filter((f) => f.title.endsWith(marker)) : [];
+  const marker = `(${pending.profileId.slice(0, 8)})`;
+  const mine = owned.filter((f) => f.title.endsWith(marker));
   const others = owned.filter((f) => !mine.includes(f) && f.trashed !== true);
 
   if (input.useExisting !== undefined) return adoptExisting(c, owned.find((f) => f.id === input.useExisting));
@@ -518,26 +638,25 @@ function createOrAdopt(c) {
       ['Say “use my existing Sheet” and which one, if it is yours.', 'Ask whoever set up Tapjob to rename it if it is not, then say “set up Tapjob”.']);
   }
 
-  if (!pending) {
-    pending = { profileId: randomUUID(), deviceId: randomUUID(), mailbox };
-    mkdirSync(dirname(pendingPath), { recursive: true });
-    writeFileSync(pendingPath, `${JSON.stringify(pending)}\n`, { flag: 'wx' });
-    c.pendingFile = pending;
-  }
-  const paused = localLock(c, lockKey, pending.deviceId);
+  if (!mine.length) askedElsewhere(c);
+  const paused = localLock(c, lockKey, pending.deviceId, { reread: searchDrive(c) });
   if (paused) return paused;
 
   if (!mine.length) {
     const name = String(input.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
     if (!name) return ask(c, 'resume', 'Your name', ['Setup needs your name for the Sheet’s title'], ['Give your name.', 'Say “stop” to set up later.']);
-    if (pending.createRequestedBy && input.noSheetInDrive !== true) {
-      return ask(c, 'sheetMissing', 'Check Drive', ['An earlier run asked Drive to create your Sheet, and it was not found', `Look for a file ending in (${pending.profileId.slice(0, 8)}), including in the trash`],
-        ['Say “there is no Sheet” after looking, and setup will create it.', 'Restore or rename the file back, then say “set up Tapjob”.']);
+    for (const profileId of [askedElsewhere(c), pending.createRequestedBy && pending.profileId]) {
+      const missing = profileId && lookInDrive(c, profileId);
+      if (missing) return missing;
     }
-    // Recorded first, so a lost reply can never lead to a second Sheet unnoticed.
-    writeJson(pendingPath, { ...pending, mailbox, createRequestedBy: c.runId });
-    return perform([{ op: 'createSheet', title: `${TITLE_PREFIX}${name} (${pending.profileId.slice(0, 8)})` }]);
+    // Recorded first, so a lost reply can never lead to a second Sheet unnoticed,
+    // here or in another folder.
+    writeJson(creatingFile(c, mailbox), { folder: dirname(dirname(pendingPath)), profileId: pending.profileId });
+    writeJson(pendingPath, { ...pending, createRequestedBy: c.runId, lookedFor: undefined });
+    return perform([{ op: 'createSheet', title: `${TITLE_PREFIX}${name} ${marker}` }]);
   }
+  // Drive lists it now, for every folder.
+  if (readCreating(c, mailbox)?.profileId === pending.profileId) rmSync(creatingFile(c, mailbox));
 
   const [file] = mine;
   if (input.file?.id !== file.id) return need('candidate', { sheetId: file.id, read: 'metadata' });
@@ -594,6 +713,8 @@ function bound(c, binding) {
   const rows = readTabs(input);
   if (!rows) return needRows('sheet', binding.sheetId);
 
+  const reread = needRows('sheet', binding.sheetId);
+
   if (binding.active !== true) stop('This machine has been turned off as a writer', 'Continue setup on the machine that is set up as the writer.');
 
   // Nothing is recorded yet: build the tabs, then say who the writer is.
@@ -603,7 +724,7 @@ function bound(c, binding) {
   if (!hasData(rows.Profile)) {
     if (input.tabNames.includes(CHECK_TAB) && !input.tabs?.[CHECK_TAB]?.pages) return needRows('sheet', binding.sheetId);
     const ops = structure(binding.sheetId, rows);
-    const paused = localLock(c, binding.sheetId, binding.deviceId);
+    const paused = localLock(c, binding.sheetId, binding.deviceId, { rows, reread });
     if (paused) return paused;
     const check = checkWriting(c, binding.sheetId);
     if (ops.length || !check.proven) return perform([...ops, ...(check.proven ? [] : check.ops)]);
@@ -621,7 +742,7 @@ function bound(c, binding) {
     const others = TAB_NAMES.filter((tab) => tab !== 'Profile').some((tab) => hasData(rows[tab]));
     const agrees = records.every((r) => identity[r.key] === r.value);
     if (others || !agrees) stop('The Sheet’s identity records are incomplete', 'Ask whoever set up Tapjob to look at the Profile tab.');
-    const paused = localLock(c, binding.sheetId, binding.deviceId);
+    const paused = localLock(c, binding.sheetId, binding.deviceId, { rows, reread });
     if (paused) return paused;
     const missing = Object.entries(identity).filter(([key]) => raw[key] === undefined);
     return perform([...cleared, appendOp(c, binding.sheetId, 'Profile', rows, missing.map(([k, v]) => profileRecord(c, k, v, 'setup')))]);
@@ -712,7 +833,10 @@ function guided(c, binding, rows, store) {
   if (!profile.facts || digestOf(nextFacts) !== digestOf(profile.facts)) plan.set('facts', nextFacts, 'résumé');
 
   const bindingNow = { ...binding, mailbox: c.mailbox, resumeFile: input.confirmResume === true ? resume.file : binding.resumeFile };
-  const rebind = digestOf(bindingNow) !== digestOf(binding) ? () => writeJson(c.project.at('binding.json'), bindingNow) : null;
+  const rebind = digestOf(bindingNow) !== digestOf(binding) ? () => {
+    writeJson(c.project.at('binding.json'), bindingNow);
+    rmSync(c.project.at('accounts-shown.json'), { force: true });
+  } : null;
 
   const ops = plan.ops(binding.sheetId);
   if (ops.length || rebind) return locked(c, binding, rows, store, ops, rebind);
@@ -725,27 +849,18 @@ const lockCell = (c, binding, rows, value) => {
   return plan;
 };
 
-// Clearing needs a person's word that the old run stopped, and a stale lock.
+// Clears a lock in the Sheet that another run of this machine left. One that is
+// not proven to be this machine's own is left alone, however old.
 function staleLock(c, binding, rows, store) {
-  const { profile, applications } = store;
-  const seen = describeLock(profile.lock, { now: c.now });
-  if (seen.state !== 'stale' || profile.lock.device !== binding.deviceId) {
-    stop(`Another run is in progress or holds the lock · last activity ${seen.minutes} minutes ago`, 'Wait for that run to finish, or check on the machine that started it.');
+  const { lock } = store.profile;
+  if (lock.device !== binding.deviceId || lock.epoch !== binding.writerEpoch) {
+    stop(`The lock in the Sheet belongs to another machine or an earlier writer · last active ${describeLock(lock, { now: c.now }).minutes} minutes ago`,
+      'Finish or stop the run on that machine.', 'If that machine is gone, ask whoever set up Tapjob to recover the writer.');
   }
-  if (applications.some((a) => a.state === 'submitting')) stop('An application attempt is still open', 'Reconcile that attempt before clearing the lock.');
-  if (c.input.oldRunStopped !== true) {
-    return ask(c, 'oldRunStopped', 'Paused', [`An earlier run stopped writing ${seen.minutes} minutes ago and never released its lock`, 'Nothing more will be written until you say it has stopped'],
-      ['Close the earlier thread, then say “the old run has stopped”.', 'Say “stop” to leave setup for now.']);
-  }
-  const owner = { deviceId: binding.deviceId, runId: c.runId };
-  const held = acquireLocalLock(binding.sheetId, owner, c.locks);
-  if (!held.ok && held.holder?.runId !== c.runId) {
-    if (!held.holder) stop('A lock on this machine cannot be read', 'Ask whoever set up Tapjob to clear it after checking nothing is running.');
-    // The run that left the stale Sheet lock is already established as stopped.
-    // Any other holder, such as an earlier try at clearing it, must be old too.
-    if (held.holder.runId !== profile.lock.run) requireOld(held.dir);
-    takeOver(c, binding.sheetId, owner, held.holder);
-  }
+  const held = othersLock(c, binding.sheetId, binding.deviceId);
+  const paused = oldRun(c, { held, lock, rows });
+  if (paused) return paused;
+  claimLocal(c, binding.sheetId, binding.deviceId, held);
   return perform(lockCell(c, binding, rows, '').ops(binding.sheetId));
 }
 
@@ -755,7 +870,9 @@ function locked(c, binding, rows, store, ops, local) {
   const owner = { deviceId: binding.deviceId, runId: c.runId };
   // The Sheet lock is judged first: a fresh one is never worked around.
   if (profile.lock && !holdsLock(profile, owner)) return staleLock(c, binding, rows, store);
-  const paused = localLock(c, binding.sheetId, binding.deviceId);
+  // Its first claim adds a row, which another run may have done since this read.
+  const first = !rows.Profile.some((row) => row[0] === 'lock');
+  const paused = localLock(c, binding.sheetId, binding.deviceId, { rows, reread: first ? needRows('sheet', binding.sheetId) : null });
   if (paused) return paused;
   if (!holdsLock(profile, owner)) {
     const claim = claimLock({ binding, profile, runId: c.runId, now: c.now });
@@ -778,8 +895,8 @@ function settled(c, binding, rows, store, answered) {
   // Completion is the one write still ahead once nothing is left to ask.
   const finishing = !profile.setupComplete && !open.length && !missing.length && !unset.length;
   if (profile.lock && !(finishing && holdsLock(profile, owner))) {
-    if (holdsLock(profile, owner)) return perform(lockCell(c, binding, rows, '').ops(binding.sheetId));
-    if (profile.lock.device === binding.deviceId) return staleLock(c, binding, rows, store);
+    if (!holdsLock(profile, owner)) return staleLock(c, binding, rows, store);
+    return perform(lockCell(c, binding, rows, '').ops(binding.sheetId));
   }
 
   if (open.length) {
@@ -823,7 +940,7 @@ function settled(c, binding, rows, store, answered) {
   }
   // A run lost after its last write leaves only its local lock, which would stop
   // every other skill. It is cleared here by the same rules as any other.
-  return localLock(c, binding.sheetId, binding.deviceId) ?? done(c, binding, profile);
+  return localLock(c, binding.sheetId, binding.deviceId, { rows }) ?? done(c, binding, profile);
 }
 
 function done(c, binding, profile) {
@@ -852,13 +969,11 @@ function releaseHeld(c) {
   if (c.mailbox && c.pendingFile) unlockLocal(c, `setup:${c.mailbox}`, c.pendingFile.deviceId);
 }
 
-export function planSetup(input, { lockRoot } = {}) {
-  const c = {
-    input, now: input?.now ?? new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
-    runId: isUuid(input?.runId) ? input.runId : randomUUID(), locks: { root: lockRoot },
-  };
+export function planSetup(input, { lockRoot, now = new Date().toISOString() } = {}) {
+  const c = { input, now: now.replace(/\.\d+Z$/, 'Z'), runId: isUuid(input?.runId) ? input.runId : randomUUID() };
+  c.locks = { root: lockRoot, now: c.now };
   try {
-    if (!isObject(input) || !isTime(c.now)) stop('Setup was given no readable input');
+    if (!isObject(input)) stop('Setup was given no readable input');
     c.project = checkProject(input);
     checkTools(input);
     const binding = readJson(c.project.at('binding.json'), 'The binding');
@@ -866,9 +981,11 @@ export function planSetup(input, { lockRoot } = {}) {
       c.pendingFile = readJson(c.project.at('setup.json'), 'The unfinished setup record');
       if (c.pendingFile && ![c.pendingFile.profileId, c.pendingFile.deviceId].every(isUuid)) stop('The unfinished setup record is incomplete', 'Ask whoever set up Tapjob to look at .tapjob/setup.json.');
     }
-    let result = chooseAccount(c, (binding ?? c.pendingFile)?.mailbox);
+    c.bound = Boolean(binding);
+    let result = input.startOver === true ? startOver(c) : chooseAccount(c, (binding ?? c.pendingFile)?.mailbox);
     if (typeof result === 'string') {
       c.mailbox = result;
+      if (!binding) saveAccount(c);
       result = binding ? bound(c, binding) : createOrAdopt(c);
     }
     const goesOn = ['do', 'need'].includes(result.step);
@@ -885,6 +1002,9 @@ export function planSetup(input, { lockRoot } = {}) {
     try {
       releaseHeld(c);
     } catch { /* an unreadable binding is already the reason shown */ }
+    // Nothing is wrong with the Sheet: the agent reads it again before the person
+    // hears of it. This run takes its lock again on the way.
+    if (error.code === 'INCOMPLETE_READ') return { ...need('again', { reason: error.message, screen: screen(c, 'Stopped', ['! Setup stopped here', reason], ['Stop editing the Sheet for a moment.', `${AGAIN} after that.`]) }), account: c.mailbox, runId: c.runId };
     return { step: 'blocked', runId: c.runId, screen: screen(c, 'Stopped', ['! Setup stopped here', reason], actions) };
   }
 }

@@ -58,12 +58,16 @@ The data project is a private folder that is not a Git checkout. It holds only:
 - `.tapjob/mail-check.json`: the passed mail check for this account, machine and
   mail path. Only that separately approved check writes it. Without it, no
   application email is sent.
-- `.tapjob/setup.json`: the IDs and the chosen account of a setup that has not
-  bound a Sheet yet.
+- `.tapjob/setup.json`: the IDs and the account of a setup that has not bound a
+  Sheet yet. The account is saved before Drive is first searched.
+- `.tapjob/accounts-shown.json`: a digest of the accounts setup last asked about.
+  Gone once one is chosen.
 - `proof/<applicationId>/`: `claim/`, `pending-attempt.json`, `letter.txt`,
   `letter.pdf`, `manifest.json`, `email.json`, `confirmation.txt`, as each
   applies.
 
 The per-Sheet lock lives in the user's profile under `.tapjob/locks/`, so every
-project folder on the machine shares it. A missing file or folder never erases
+project folder on the machine shares it. Beside it, `.tapjob/creating/` names the
+folder whose setup asked Drive for a Sheet, until Drive lists that Sheet. No other
+folder creates one meanwhile. A missing file or folder never erases
 history and never permits a retry.

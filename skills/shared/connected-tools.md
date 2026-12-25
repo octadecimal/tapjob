@@ -6,12 +6,13 @@ exactly this. If one is missing, or its answer lacks what is needed here, that
 capability is missing and the action stops.
 
 Each app can have several accounts linked. A call works on one `link_id`. Pass
-the chosen account's `link_id` on every call that takes one.
+the chosen account's `link_id` on every call that takes one. The Drive profile
+takes none: it shows only the account Drive uses now.
 
 | Operation | Tool | Notes |
 | --- | --- | --- |
 | Read account metadata, Gmail | `gmail_get_profile` | One `link_id` per call. Call it once for each link |
-| Read account metadata, Drive | `google_drive_get_profile` | The same, for each Drive link |
+| Read account metadata, Drive | `google_drive_get_profile` | No arguments. Read the current Drive profile and check that its address equals the selected Gmail link's exactly. If not, stop: the person connects that account in the Drive app |
 | Read file metadata | `google_drive_get_file_metadata` | Gives `shared` and `permissions`. Never gives trash status, `owners` or `ownedByMe`, even when asked |
 | Search files by title | `google_drive_search` | Takes a Drive filter and a page token. Results have no owner or trash status, and a title search also returns unrelated titles |
 | Create a Sheet | `google_drive_create_file` | One empty spreadsheet, private to the account. It starts with one blank tab |
@@ -40,9 +41,10 @@ Send a step's `file` as Drive gave it, and let the script decide:
   group, a domain, or `anyone` with the link. Copy the whole list and `shared`.
   A missing or partial list is unknown, and unknown is refused.
 - **Trash status** needs both searches, made for this step. Use the exact title
-  from the metadata, with a backslash before each `'` and `\`. The two filters
-  differ only in `trashed`. Follow every page, copy each page's results and
-  tokens, and write `null` when an answer has no next page. `false` needs the
+  from the metadata, with a backslash before each `'` and `\`, and no other
+  filter. The two differ only in `trashed`. Follow every page, copy each page's
+  results and tokens, and write `null` when an answer has no next page. A token
+  that comes back a second time is a failed search. `false` needs the
   file's ID among the active files and not among the trashed ones. `true` needs
   the reverse. Anything else is unknown. Leave a failed search out, and never
   send your own conclusion as `trashed`.

@@ -30,7 +30,8 @@ read before registering their machine.
 2. Install T3 Code, Git and Node.js 24.
 3. Have the person sign in to ChatGPT and enable the Gmail and Google Drive
    apps. They enter their own passwords. If an app has several accounts linked,
-   setup asks which one to use. That one must be linked in both apps.
+   setup asks which one to use. That one must be linked in Gmail and be the one
+   Drive uses.
 
 ## Register the machine's key
 

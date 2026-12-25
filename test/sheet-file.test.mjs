@@ -21,6 +21,8 @@ const other = { id: 'unrelated', title: 'Notes' };
 const TITLE = "name = 'Tapjob - Sam O\\'Example'";
 const search = (trashed, files = [], over = {}) => ({ query: `${TITLE} and trashed = ${trashed}`, pages: [{ files, nextPageToken: null }], ...over });
 const searches = (active, trashed) => ({ active: search(false, active), trashed: search(true, trashed) });
+// The same evidence, from a filter that starts otherwise.
+const titled = (filter) => ({ active: search(false, [hit], { query: `${filter} and trashed = false` }), trashed: search(true, [], { query: `${filter} and trashed = true` }) });
 const real = (over = {}) => ({ id: ids.sheet, title: hit.title, shared: false, permissions: [owner], searches: searches([hit], []), ...over });
 
 test('two complete searches establish the trash status, and nothing less does', () => {
@@ -60,7 +62,20 @@ test('two complete searches establish the trash status, and nothing less does', 
     'the limit only inside a title': { active: search(false, [hit], { query: "name = 'x and trashed = false'" }), trashed: search(true, [], { query: "name = 'x and trashed = true'" }) },
     'an unfinished quote': { active: search(false, [hit], { query: "name = 'x and trashed = false" }), trashed: search(true, [], { query: "name = 'x and trashed = true" }) },
     'junk': 'searched both, not in the trash',
+    'a page token seen before': { ...good, trashed: search(true, [], { pages: [
+      { files: [], nextPageToken: 'p2' }, { pageToken: 'p2', files: [], nextPageToken: 'p3' }, { pageToken: 'p3', files: [], nextPageToken: 'p2' }, { pageToken: 'p2', files: [], nextPageToken: null },
+    ] }) },
+    'a page that leads to itself': { ...good, trashed: search(true, [], { pages: [{ files: [], nextPageToken: 'p2' }, { pageToken: 'p2', files: [], nextPageToken: 'p2' }, { pageToken: 'p2', files: [], nextPageToken: null }] }) },
+    'searches for another title': titled("name = 'Tapjob - Someone'"),
+    'searches for the start of the title': titled("name contains 'Tapjob'"),
+    'the title unescaped': titled(`name = '${hit.title}'`),
+    'searches without a title': titled("mimeType = 'application/vnd.google-apps.spreadsheet'"),
+    'a second condition': titled(`${TITLE} and starred = true`),
+    'another title in the result': searches([{ ...hit, title: 'Tapjob - Renamed' }], []),
   };
+  assert.equal(trashStatus(real({ searches: titled(`mimeType = 'application/vnd.google-apps.spreadsheet' and ${TITLE}`) })), false);
+  assert.equal(trashStatus(real({ searches: searches([{ id: hit.id }], []) })), false, 'a result need not repeat the title');
+  for (const title of [undefined, '', 'Tapjob - Renamed']) assert.equal(trashStatus(real({ title })), undefined, `now called ${title}`);
   for (const [name, evidence] of Object.entries(unknown)) {
     const file = real({ searches: evidence });
     assert.equal(trashStatus(file), undefined, name);
@@ -83,6 +98,7 @@ test('a connector that reports trash status is believed, unless the searches dis
 test('the owner and sharing are read from the permission list', () => {
   assert.deepEqual(access(real()), { owner: ME, sharedWith: [] });
   assert.equal(checkSheet(binding, real(), ME).ok, true);
+  assert.equal(checkSheet(binding, real({ permissions: [{ ...owner, deleted: false }], sharedWith: [] }), ME).ok, true);
   const shared = {
     'a person': { type: 'user', role: 'reader', emailAddress: OTHER },
     'anyone with the link': { type: 'anyone', role: 'reader' },
@@ -111,6 +127,10 @@ test('the owner and sharing are read from the permission list', () => {
     'an owner in another case': { permissions: [{ ...owner, emailAddress: 'Person@example.test' }] },
     'an owner that disagrees with the list': { owner: OTHER },
     'sharing that disagrees with the list': { sharedWith: [OTHER] },
+    'an owner whose account is deleted': { permissions: [{ ...owner, deleted: true }] },
+    'an owner that may be deleted': { permissions: [{ ...owner, deleted: 'false' }] },
+    'sharing that is not a list': { sharedWith: OTHER },
+    'sharing that could not be read': { sharedWith: null },
   };
   for (const [name, over] of Object.entries(refused)) assert.equal(checkSheet(binding, real(over), ME).ok, false, name);
   assert.equal(checkSheet(binding, { id: ids.sheet, owner: ME, sharedWith: [], shared: true, trashed: false }, ME).ok, false);

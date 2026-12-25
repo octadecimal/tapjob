@@ -1,6 +1,6 @@
 // An offline stand-in for the connected Gmail and Drive apps, with the answers
 // shaped as the real ones were on Dec 24, 2026 (../connected-tools.md): one
-// link per call, no trash or owner field, paged searches that give only an ID
+// link per call, one Drive profile, no trash or owner field, paged searches that give only an ID
 // and a title, typed cells, a default tab, grids that end at the last record and
 // a limit on reads. Tool names are the real ones; argument names are only close.
 // Everything is in memory and synthetic.
@@ -35,7 +35,8 @@ function matcher(query) {
   });
 }
 
-// gmail, drive: [{ link_id, address }]. interprets: the app reads typed text.
+// gmail, drive: [{ link_id, address }]. Drive shows and serves only the link
+// named last with useDrive, the first one until then. interprets: the app reads typed text.
 // around(name, run): wraps each call, so a test can lose it before or after.
 // readsPerMinute counts calls that read a Sheet, by the time clock() gives.
 export function createConnector({
@@ -44,9 +45,12 @@ export function createConnector({
 }) {
   const files = [];
   const log = [];
-  const link = (app, id) => app.find((l) => l.link_id === id) ?? (() => { throw new Error('Unknown link_id'); })();
+  let [current] = drive;
+  const useDrive = (id) => { current = drive.find((l) => l.link_id === id); };
+  const known = (list, id) => list.find((l) => l.link_id === id) ?? (() => { throw new Error('Unknown link_id'); })();
+  const driveLink = (id) => known([current], id);
   const reach = (id, fileId) => {
-    const { address } = link(drive, id);
+    const { address } = driveLink(id);
     const file = files.find((f) => f.id === fileId && f.permissions.some((p) => p.emailAddress === address));
     return file ?? (() => { throw new Error('File not found'); })();
   };
@@ -106,9 +110,12 @@ export function createConnector({
   };
 
   const tools = {
-    gmail_get_profile: ({ link_id }) => ({ emailAddress: link(gmail, link_id).address }),
-    google_drive_get_profile: ({ link_id }) => ({ emailAddress: link(drive, link_id).address }),
-    google_drive_create_file: ({ link_id, title, mimeType }) => ({ id: add(link(drive, link_id).address, title, { mimeType }).id }),
+    gmail_get_profile: ({ link_id }) => ({ emailAddress: known(gmail, link_id).address }),
+    google_drive_get_profile(input) {
+      if (Object.keys(input).length) throw new Error('google_drive_get_profile takes no arguments');
+      return { emailAddress: current.address };
+    },
+    google_drive_create_file: ({ link_id, title, mimeType }) => ({ id: add(driveLink(link_id).address, title, { mimeType }).id }),
     google_drive_get_spreadsheet_metadata({ link_id, spreadsheetId }) {
       const file = reach(link_id, spreadsheetId);
       countRead();
@@ -120,7 +127,7 @@ export function createConnector({
       return structuredClone({ id, title, mimeType, shared, permissions });
     },
     google_drive_search({ link_id, query, pageToken }) {
-      const { address } = link(drive, link_id);
+      const { address } = driveLink(link_id);
       const matches = matcher(query);
       const found = files.filter((f) => f.permissions.some((p) => p.emailAddress === address) && matches(f));
       const start = pageToken ? Number(pageToken.split('-')[1]) : 0;
@@ -154,5 +161,5 @@ export function createConnector({
     log.push({ name, input });
     return around(name, () => tools[name](input), input);
   };
-  return { files, log, add, call };
+  return { files, log, add, call, useDrive, driveLink: () => current.link_id };
 }

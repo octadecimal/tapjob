@@ -25,7 +25,7 @@ run it again with the same `runId`. Repeat until `step` is `ask`, `done` or
 `blocked`. Exit code 2 means `blocked`.
 
 `need` and `do` also name an `account`. Use only that account's link in both
-apps.
+apps. `need` always means a new read, also of something you read before.
 
 | `step` | Do |
 | --- | --- |
@@ -53,7 +53,7 @@ Always send:
 | `project` | Full path of the person's Tapjob project folder |
 | `capabilities` | Which of these a connected tool really does: `accountMetadata`, `fileMetadata`, `findFiles`, `createSheet`, `addTab`, `readRows`, `appendRows`, `updateCells` |
 | `interpretsInput` | `false` if the write tool stores typed text cells as they are, `true` if it enters text as a person typing would (formulas, numbers, dates). Read it from [the tool's own description](../shared/connected-tools.md#cells) before the first run. Leave out if unknown |
-| `accounts` | `{"gmail": [...], "drive": [...]}`, the address of every link in each app, read now, one call per link |
+| `accounts` | `{"gmail": [...], "drive": [...]}`, every address each app shows, read now: Gmail one call per link, Drive [its current profile](../shared/connected-tools.md) |
 | `name` | The person's name, for the Sheet's title |
 | `resumeFile` | Full path of the one résumé file they chose |
 
@@ -61,6 +61,9 @@ Never offer a different file when theirs is missing.
 
 For `need`:
 
+- `again`: a tab changed or was not read whole. Drop `file`, `tabNames`, `tabs`
+  and `found`, and run the script without them to read everything anew. Say
+  nothing to the person yet. After three in a row, show `screen` and stop.
 - `found`: run both `queries` exactly as given, through every page, and send
   `found: {"searches": {"active": …, "trashed": …}, "files": []}` in
   [this shape](../shared/connected-tools.md#the-file). Then for
@@ -136,10 +139,11 @@ Other fields, only after the person says so:
 
 | Field | When |
 | --- | --- |
-| `useAccount: "<address>"` | They name the account to use, after the `account` question. Give the address they chose exactly as listed. Never choose it for them, even when only one is possible, and leave it out again in a later thread: the choice is saved |
+| `useAccount: "<address>"` | They name the account to use, after the `account` question. Setup asks again if the accounts have changed since. Give the address they chose exactly as listed. Never choose it for them, even when only one is possible, and leave it out again in a later thread: the choice is saved |
 | `confirmResume: true` | They confirm the changed or new résumé; send `facts` read from it |
 | `useExisting: "<id>"` | They say a listed Sheet is theirs |
-| `noSheetInDrive: true` | They looked, including the trash, and the Sheet is not there |
+| `noSheetInDrive: true` | They looked, including the trash, and the Sheet is not there. It counts only after the `sheetMissing` question, for that Sheet |
+| `startOver: true` | They say “start setup over”, to use another account before a Sheet exists. After the `startedOver` screen, leave it and `useAccount` out |
 | `oldRunStopped: true` | They say the earlier run is closed, and its attempts are checked. Never decide this yourself. A lock under 15 minutes old still stops setup |
 
 To change a saved answer later, run the same loop with just that reply.

@@ -3,7 +3,7 @@
 // cells, exact grids and a limit on reads. The agent below does only what the setup skill says.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { planSetup, CAPABILITIES, CHECK_TAB } from '../skills/tapjob-setup/scripts/setup.mjs';
@@ -29,6 +29,8 @@ const REPLIES = {
 };
 const CHOSEN = { ...REPLIES, useAccount: ME };
 const STOPPED = { ...CHOSEN, oldRunStopped: true };
+// What the person says only when asked, and the question it answers.
+const WHEN_ASKED = { useAccount: 'account', noSheetInDrive: 'sheetMissing' };
 
 class Lost extends Error {}
 const WRITES = ['google_drive_create_file', 'google_drive_batch_update_spreadsheet'];
@@ -36,27 +38,25 @@ const WRITES = ['google_drive_create_file', 'google_drive_batch_update_spreadshe
 function world(t, options = {}) {
   const root = mkdtempSync(join(tmpdir(), 'tapjob-connected-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const project = join(root, 'project');
-  mkdirSync(join(project, '.tapjob'), { recursive: true });
-  writeFileSync(join(project, '.tapjob', 'install.json'), JSON.stringify({ revision: 'a'.repeat(40), entries: { shared: true, 'tapjob-setup': true } }));
   const resume = join(root, 'resume.pdf');
   writeFileSync(resume, 'synthetic resume bytes');
   const w = {
-    root, project, resume, lockRoot: join(root, 'locks'), time: Date.parse('2026-12-24T18:00:00Z'), writes: 0, stopAt: Infinity, landed: false,
+    root, resume, lockRoot: join(root, 'locks'), time: Date.parse('2026-12-24T18:00:00Z'), writes: 0, stopAt: Infinity, landed: false,
     now: () => new Date(w.time).toISOString().replace(/\.\d+Z$/, 'Z'),
-    tick(minutes) {
-      w.time += minutes * 60000;
-      for (const name of existsSync(w.lockRoot) ? readdirSync(w.lockRoot) : []) {
-        const then = new Date(statSync(join(w.lockRoot, name)).mtimeMs - minutes * 60000);
-        utimesSync(join(w.lockRoot, name), then, then);
-      }
+    tick: (minutes) => { w.time += minutes * 60000; },
+    // A project folder of its own on the same machine.
+    open(name) {
+      w.project = join(root, name);
+      mkdirSync(join(w.project, '.tapjob'), { recursive: true });
+      writeFileSync(join(w.project, '.tapjob', 'install.json'), JSON.stringify({ revision: 'a'.repeat(40), entries: { shared: true, 'tapjob-setup': true } }));
     },
     local(name) {
-      const path = join(project, '.tapjob', name);
+      const path = join(w.project, '.tapjob', name);
       return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
     },
     locks: () => (existsSync(w.lockRoot) ? readdirSync(w.lockRoot) : []),
   };
+  w.open('project');
   w.connector = createConnector({
     clock: () => w.time,
     gmail: [{ link_id: 'g-work', address: WORK }, { link_id: 'g-me', address: ME }],
@@ -71,7 +71,6 @@ function world(t, options = {}) {
     ...options,
   });
   w.gmail = options.gmail?.map((l) => l.link_id) ?? ['g-work', 'g-me'];
-  w.drive = options.drive?.map((l) => l.link_id) ?? ['d-me'];
   return w;
 }
 
@@ -113,12 +112,18 @@ function patiently(w, read) {
 
 const typed = (value) => ({ userEnteredValue: value === '' ? {} : { [{ string: 'stringValue', boolean: 'boolValue', number: 'numberValue' }[typeof value]]: value } });
 
-// One session. It forgets everything when it ends, the runId included.
-function session(w, person = {}, { runId, override = {}, onOp } = {}) {
+// One session. It forgets everything when it ends, the runId included. `ahead`
+// is what it sends without having been asked.
+function session(w, person = {}, { runId, override = {}, ahead = {}, onOp, between } = {}) {
   const { call } = w.connector;
   let id = runId;
   let known = {};
-  const linkFor = (account) => w.drive.find((l) => call('google_drive_get_profile', { link_id: l }).emailAddress === account);
+  let again = 0;
+  const asked = new Set();
+  const linkFor = (account) => {
+    assert.equal(call('google_drive_get_profile', {}).emailAddress, account);
+    return w.connector.driveLink();
+  };
   const searchAll = (link_id, query) => {
     const pages = [];
     let pageToken = null;
@@ -145,16 +150,26 @@ function session(w, person = {}, { runId, override = {}, onOp } = {}) {
 
   for (let i = 0; i < 80; i += 1) {
     const input = {
-      now: w.now(), project: w.project, runId: id, capabilities: [...CAPABILITIES], interpretsInput: false,
+      project: w.project, runId: id, capabilities: [...CAPABILITIES], interpretsInput: false,
       accounts: {
         gmail: w.gmail.map((l) => call('gmail_get_profile', { link_id: l }).emailAddress),
-        drive: w.drive.map((l) => call('google_drive_get_profile', { link_id: l }).emailAddress),
+        drive: [call('google_drive_get_profile', {}).emailAddress],
       },
       name: 'Sam O\'Example', resumeFile: w.resume, facts: { stated: { name: 'Sam O\'Example' }, provisional: {} }, timeZone: 'America/Los_Angeles',
-      ...person, ...known, ...override,
+      ...Object.fromEntries(Object.entries(person).filter(([key]) => !WHEN_ASKED[key] || asked.has(WHEN_ASKED[key]))), ...ahead, ...known, ...override,
     };
-    const result = planSetup(JSON.parse(JSON.stringify(input)), { lockRoot: w.lockRoot });
+    const result = planSetup(JSON.parse(JSON.stringify(input)), { lockRoot: w.lockRoot, now: w.now() });
     id = result.runId;
+    if (result.step === 'ask' && !asked.has(result.ask) && Object.entries(WHEN_ASKED).some(([key, ask]) => ask === result.ask && key in person)) {
+      asked.add(result.ask);
+      continue;
+    }
+    again = result.need === 'again' ? again + 1 : again;
+    if (result.need === 'again') {
+      if (again === 3) return result;
+      known = {};
+      continue;
+    }
     if (result.step === 'need') {
       const link = linkFor(result.account);
       if (result.need === 'found' && !result.sheetIds) known.found = { searches: both(link, result.queries), files: [] };
@@ -165,7 +180,7 @@ function session(w, person = {}, { runId, override = {}, onOp } = {}) {
         const file2 = { ...file, searches: both(link, { active: `${name} and trashed = false`, trashed: `${name} and trashed = true` }) };
         known = { ...known, file: file2 };
       } else if (result.read === 'rows') {
-        Object.assign(known, patiently(w, () => readTabs(w, link, result.sheetId, result.tabs)));
+        Object.assign(known, patiently(w, () => readTabs(w, link, result.sheetId, result.tabs, between)));
       } else return result;
       continue;
     }
@@ -196,6 +211,8 @@ function assertFinished(w, name = '') {
   assert.ok(blank(w.connector.files[0].tabs[0].rows), `${name}: the default tab is left alone`);
   assert.deepEqual(w.locks(), [], `${name}: locks`);
   assert.equal(w.local('setup.json'), null, name);
+  const creating = join(w.root, 'creating');
+  assert.deepEqual(existsSync(creating) ? readdirSync(creating) : [], [], `${name}: no Sheet is waited for`);
 }
 
 test('asks once which account to use, then finishes with only that account', (t) => {
@@ -207,10 +224,10 @@ test('asks once which account to use, then finishes with only that account', (t)
   assert.equal(w.writes, 0);
   assert.equal(w.local('setup.json'), null, 'nothing is chosen for the person');
 
-  const done = session(w, CHOSEN, { runId: asked.runId });
+  const done = session(w, REPLIES, { runId: asked.runId, ahead: { useAccount: ME } });
   assert.equal(done.step, 'done', done.screen);
   assertFinished(w);
-  const used = w.connector.log.filter(({ name }) => /^google_drive/.test(name));
+  const used = w.connector.log.filter(({ name }) => /^google_drive/.test(name) && name !== 'google_drive_get_profile');
   assert.deepEqual([...new Set(used.map(({ input }) => input.link_id))], ['d-me']);
 
   // A new session is not asked again, and writes nothing.
@@ -229,38 +246,293 @@ test('accepts only an exact address that both apps have, and never the only matc
   }
   const apart = world(t, { drive: [{ link_id: 'd-x', address: 'third@example.test' }] });
   assert.equal(session(apart, CHOSEN).step, 'blocked');
+  assert.equal(apart.local('setup.json'), null);
   const twice = world(t, { gmail: [{ link_id: 'a', address: ME }, { link_id: 'b', address: ME }] });
   assert.equal(session(twice, CHOSEN).step, 'blocked');
   // One account in each app needs no question, but a different choice is refused.
   const single = { gmail: [{ link_id: 'g', address: ME }], drive: [{ link_id: 'd', address: ME }] };
   assert.equal(session(world(t, single), REPLIES).step, 'done');
-  assert.equal(session(world(t, single), { ...REPLIES, useAccount: WORK }).step, 'blocked');
-  // Two in both apps: the person's choice decides.
+  assert.equal(session(world(t, single), REPLIES, { ahead: { useAccount: WORK } }).step, 'blocked');
+  // An app that does show several: the person's choice decides.
+  const w = world(t);
+  const both = { override: { accounts: { gmail: [WORK, ME], drive: [ME, WORK] } } };
+  assert.equal(session(w, REPLIES, both).ask, 'account');
+  assert.equal(session(w, CHOSEN, both).step, 'done');
+  assert.equal(w.connector.files[0].permissions[0].emailAddress, ME);
+});
+
+test('Drive shows one account, and the way to another is to switch Drive', (t) => {
   const two = [{ link_id: '1', address: WORK }, { link_id: '2', address: ME }];
   const w = world(t, { gmail: two, drive: two });
-  assert.equal(session(w, REPLIES).ask, 'account');
+  const asked = session(w, REPLIES);
+  assert.match(asked.screen, /\| work\\@example\.test \| Gmail and Drive \|\n\| person\\@example\.test \| Gmail only \|/);
+  assert.match(asked.screen, /connect it in the Drive app first/);
+  const refused = session(w, CHOSEN);
+  assert.equal(refused.step, 'blocked');
+  assert.match(refused.screen, /connect it in the Drive app first/i);
+  w.connector.useDrive('2');
+  // Another list than the one shown, so it is shown again.
+  assert.equal(session(w, REPLIES, { ahead: { useAccount: ME } }).ask, 'account');
+  assert.equal(session(w, REPLIES, { ahead: { useAccount: ME } }).step, 'done');
+  assertFinished(w);
+  // Switched back later: nothing is read or written with the wrong account.
+  w.connector.useDrive('1');
+  const count = w.connector.log.length;
+  const switched = session(w);
+  assert.equal(switched.step, 'blocked');
+  assert.match(switched.screen, /Connect the account used for setup/);
+  assert.ok(w.connector.log.slice(count).every(({ name }) => /get_profile$/.test(name)));
+});
+
+test('a chosen account counts only after exactly this list was shown', (t) => {
+  const w = world(t);
+  const ahead = { useAccount: ME };
+  const shown = (gmail) => session(w, REPLIES, { ahead, override: { accounts: { gmail, drive: [ME] } } });
+  assert.equal(shown([WORK, ME]).ask, 'account', 'never asked');
+  assert.equal(w.local('setup.json'), null);
+  assert.equal(w.connector.files.length, 0);
+  assert.equal(shown([WORK, ME, 'third@example.test']).ask, 'account', 'one more than was shown');
+  assert.equal(shown([WORK, ME]).ask, 'account', 'one fewer');
+  // The order the app lists them in does not matter.
+  assert.equal(shown([ME, WORK]).step, 'done');
+  assert.equal(w.local('accounts-shown.json'), null);
+  assertFinished(w);
+});
+
+test('the account is saved before the first search, and only starting over changes it', (t) => {
+  const two = [{ link_id: '1', address: ME }, { link_id: '2', address: WORK }];
+  for (const [person, gmail] of [[REPLIES, ['1']], [CHOSEN, ['1', '2']]]) {
+    const w = world(t, { gmail: two, drive: two });
+    w.gmail = gmail;
+    w.connector.add(ME, 'Tapjob - Sam (0a0a0a0a)');
+    let saved;
+    w.connector.call = ((call) => (name, input) => {
+      if (name === 'google_drive_search') saved ??= w.local('setup.json').mailbox;
+      return call(name, input);
+    })(w.connector.call);
+    assert.equal(session(w, person).ask, 'existingSheet');
+    assert.equal(saved, ME, 'before the first search');
+    // Now the other account is the only one connected.
+    w.gmail = ['2'];
+    w.connector.useDrive('2');
+    const refused = session(w, REPLIES);
+    assert.equal(refused.step, 'blocked');
+    assert.match(refused.screen, /Connect the account used for setup/);
+    assert.match(refused.screen, /start setup over/);
+    assert.equal(w.connector.files.length, 1);
+    // Their word starts it over, once, and the flag can stay in the input.
+    const over = session(w, REPLIES, { ahead: { startOver: true } });
+    assert.equal(over.ask, 'startedOver');
+    assert.equal(w.local('setup.json'), null);
+    assert.equal(session(w, REPLIES).step, 'done');
+    assert.equal(w.connector.files[1].permissions[0].emailAddress, WORK);
+    // With a Sheet, there is nothing to start over.
+    const bound = session(w, REPLIES, { ahead: { startOver: true } });
+    assert.equal(bound.step, 'blocked');
+    assert.equal(w.connector.files.length, 2);
+    assert.equal(session(w).step, 'done');
+  }
+});
+
+test('starting over waits for a Sheet that was asked for', (t) => {
+  for (const landed of [true, false]) {
+    const w = world(t);
+    Object.assign(w, { stopAt: 1, landed });
+    assert.throws(() => session(w, CHOSEN), Lost);
+    const ahead = { startOver: true };
+    assert.equal(session(w, STOPPED, { ahead }).step, 'blocked', 'the run may still be going');
+    w.tick(20);
+    assert.equal(session(w, REPLIES, { ahead }).ask, 'oldRunStopped');
+    const looked = session(w, STOPPED, { ahead });
+    assert.equal(looked.ask, 'sheetMissing');
+    assert.ok(w.local('setup.json').createRequestedBy);
+    if (landed) {
+      // They found it, and go on with it.
+      assert.equal(session(w, STOPPED).step, 'done');
+      assertFinished(w);
+    } else {
+      assert.equal(session(w, { ...STOPPED, noSheetInDrive: true }, { ahead }).ask, 'startedOver');
+      assert.equal(w.local('setup.json'), null);
+      assert.equal(session(w, CHOSEN).step, 'done');
+      assertFinished(w);
+    }
+  }
+});
+
+test('a second folder makes no Sheet while the first one’s is unresolved', (t) => {
+  for (const landed of [true, false]) {
+    const w = world(t);
+    Object.assign(w, { stopAt: 1, landed });
+    assert.throws(() => session(w, CHOSEN), Lost);
+    const first = w.project;
+    const name = w.local('setup.json').profileId.slice(0, 8);
+    // Drive does not list the new file yet.
+    const [file] = w.connector.files;
+    if (landed) w.connector.files.pop();
+    w.open('second');
+    w.tick(20);
+    for (const person of [CHOSEN, STOPPED, { ...STOPPED, noSheetInDrive: true }]) {
+      const refused = session(w, person);
+      assert.equal(refused.step, 'blocked');
+      assert.match(refused.screen, /Another Tapjob folder/);
+      assert.match(refused.screen, /project/, 'names the folder');
+      assert.match(refused.screen, /start setup over/);
+    }
+    assert.equal(w.connector.files.length, 0);
+    assert.equal(w.writes, 1);
+
+    if (landed) {
+      w.connector.files.push(file);
+      assert.equal(session(w, CHOSEN).ask, 'existingSheet');
+      w.project = first;
+      assert.equal(session(w, STOPPED).step, 'done');
+      assertFinished(w);
+      continue;
+    }
+    // The first folder is gone, so the person looks in Drive.
+    renameSync(first, join(w.root, 'elsewhere'));
+    const asked = session(w, STOPPED);
+    assert.equal(asked.ask, 'sheetMissing');
+    assert.match(asked.screen, new RegExp(name));
+    assert.equal(session(w, { ...STOPPED, noSheetInDrive: true }).step, 'done');
+    assertFinished(w);
+    // Back again, the first one finds the Sheet and makes none.
+    w.project = join(w.root, 'elsewhere');
+    assert.equal(session(w, { ...STOPPED, noSheetInDrive: true }).ask, 'existingSheet');
+    assert.equal(w.connector.files.length, 1);
+  }
+});
+
+test('the first folder starting over lets the second one go on', (t) => {
+  const w = world(t);
+  Object.assign(w, { stopAt: 1 });
+  assert.throws(() => session(w, CHOSEN), Lost);
+  w.tick(20);
+  assert.equal(session(w, { ...STOPPED, noSheetInDrive: true }, { ahead: { startOver: true } }).ask, 'startedOver');
+  w.open('second');
   assert.equal(session(w, CHOSEN).step, 'done');
-  assert.equal(w.connector.files[0].permissions[0].emailAddress, ME);
+  assertFinished(w);
+});
+
+test('two folders at once make one Sheet, whichever read Drive first', (t) => {
+  const w = world(t);
+  const first = w.project;
+  // The second folder has searched and is about to go on when the first finishes.
+  const { call } = w.connector;
+  let searches = 0;
+  w.open('second');
+  w.connector.call = (name, input) => {
+    const answer = call(name, input);
+    if (name === 'google_drive_search' && (searches += 1) === 2) {
+      w.project = first;
+      assert.equal(session(w, CHOSEN).step, 'done');
+      w.project = join(w.root, 'second');
+    }
+    return answer;
+  };
+  assert.equal(session(w, CHOSEN).ask, 'existingSheet');
+  assert.equal(w.connector.files.length, 1);
+});
+
+test('a word that there is no Sheet is good for one new Sheet', (t) => {
+  const w = world(t);
+  Object.assign(w, { stopAt: 1 });
+  assert.throws(() => session(w, CHOSEN), Lost);
+  w.tick(20);
+  // Never asked for, so never taken.
+  assert.equal(session(w, STOPPED, { ahead: { noSheetInDrive: true } }).ask, 'sheetMissing');
+  // The new Sheet is not listed yet when Drive is searched again.
+  const { call } = w.connector;
+  w.connector.call = (name, input) => (name === 'google_drive_search' ? { files: [] } : call(name, input));
+  assert.equal(session(w, STOPPED, { ahead: { noSheetInDrive: true } }).ask, 'sheetMissing');
+  assert.equal(w.connector.files.length, 1);
+  w.connector.call = call;
+  assert.equal(session(w, STOPPED).step, 'done');
+  assertFinished(w);
+});
+
+test('a found Sheet is judged by its own metadata and by exactly one search', (t) => {
+  const reach = [{ type: 'user', role: 'owner', emailAddress: ME }];
+  const cases = {
+    'listed as in the trash too': (w) => { w.both = true; },
+    'called something else in the results': (w) => { w.rename = 'Tapjob - Renamed'; },
+    'an owner whose account is deleted': (w) => { w.connector.files[0].permissions = [{ ...reach[0], deleted: true }]; },
+  };
+  for (const [name, change] of Object.entries(cases)) {
+    const w = world(t);
+    w.connector.add(ME, 'Tapjob - Sam (0a0a0a0a)');
+    change(w);
+    const { call } = w.connector;
+    w.connector.call = (tool, input) => {
+      const query = w.both ? input.query?.replace('trashed = true', 'trashed = false') : input.query;
+      const answer = call(tool, { ...input, ...(query ? { query } : {}) });
+      if (tool === 'google_drive_search' && w.rename) for (const f of answer.files) f.title = w.rename;
+      return answer;
+    };
+    const result = session(w, CHOSEN);
+    assert.equal(result.step, 'blocked', name);
+    assert.equal(w.connector.files.length, 1, name);
+  }
+  // A result without a title does not hide the real one, whatever it is.
+  for (const [title, step] of [['My taxes', 'done'], ['Tapjob - Sam (0a0a0a0a)', 'ask']]) {
+    const w = world(t);
+    w.connector.add(ME, title);
+    const { call } = w.connector;
+    w.connector.call = (tool, input) => {
+      const answer = call(tool, input);
+      if (tool === 'google_drive_search' && input.query.includes('contains') && input.query.endsWith('false')) {
+        return { ...answer, files: [...answer.files.filter((f) => f.id !== 'practice-file-1'), ...(input.pageToken ? [] : [{ id: 'practice-file-1' }])] };
+      }
+      return answer;
+    };
+    const result = session(w, CHOSEN);
+    assert.equal(result.step, step, title);
+    if (step === 'ask') assert.equal(result.ask, 'existingSheet');
+  }
+});
+
+test('a tab that changed during the read is read again before the person hears of it', (t) => {
+  const w = world(t);
+  assert.equal(session(w, { ...CHOSEN, alerts: {} }).ask, 'alerts');
+  const grow = () => {
+    const jobs = w.connector.files[0].tabs.find((tab) => tab.title === 'Jobs');
+    jobs.rowCount += 1;
+  };
+  let left = 2;
+  const between = () => { if (left > 0) { left -= 1; grow(); } };
+  assert.equal(session(w, REPLIES, { between }).step, 'done');
+  assert.equal(left, 0);
+  const { writes } = w;
+  const stuck = session(w, { answers: { 1: ['Another Title'] } }, { between: grow });
+  assert.deepEqual([stuck.step, stuck.need], ['need', 'again']);
+  assert.equal(stuck.reason, 'The Jobs tab changed during the read. Read all step inputs again, then retry.');
+  assert.match(stuck.screen, /Jobs tab changed during the read/);
+  assert.equal(w.writes, writes);
+  assert.deepEqual(w.locks(), []);
+  assert.equal(session(w).step, 'done');
 });
 
 test('a choice stays once recorded, before and after the Sheet is bound', (t) => {
   const two = [{ link_id: '1', address: WORK }, { link_id: '2', address: ME }];
   const w = world(t, { gmail: two, drive: two });
+  w.connector.useDrive('2');
   // The Sheet exists, but nothing on this machine is bound to it yet.
   Object.assign(w, { stopAt: 1, landed: true });
   assert.throws(() => session(w, CHOSEN), Lost);
   w.tick(20);
-  const changed = session(w, { ...STOPPED, useAccount: WORK });
+  assert.match(session(w, STOPPED, { ahead: { useAccount: WORK } }).screen, /start setup over/);
+  const changed = session(w, STOPPED, { ahead: { useAccount: WORK } });
   assert.equal(changed.step, 'blocked');
   assert.match(changed.screen, /another account/);
   assert.equal(w.connector.files.length, 1);
   assert.equal(session(w, { ...REPLIES, oldRunStopped: true }).step, 'done', 'not asked again');
   const count = w.writes;
-  const after = session(w, { ...REPLIES, useAccount: WORK });
+  const after = session(w, REPLIES, { ahead: { useAccount: WORK } });
   assert.equal(after.step, 'blocked');
   assert.match(after.screen, /another account/);
   // The chosen account was disconnected.
-  Object.assign(w, { gmail: ['1'], drive: ['1'] });
+  w.gmail = ['1'];
+  w.connector.useDrive('1');
   assert.equal(session(w).step, 'blocked');
   assert.equal(w.writes, count);
   assertFinished(w);
@@ -276,6 +548,7 @@ test('a binding saved before accounts were recorded is asked once and then remem
   assert.equal(session(w).ask, 'account');
   assert.equal(session(w, { useAccount: ME }).step, 'done');
   assert.deepEqual(w.local('binding.json'), { ...old, mailbox });
+  assert.equal(w.local('accounts-shown.json'), null);
   assert.equal(session(w).step, 'done');
 });
 
@@ -306,7 +579,8 @@ test('the trash is known only from both finished searches', (t) => {
     const w = world(t);
     // Extra files make the searches run over several pages.
     for (const title of ['Tapjob notes', 'Tapjob - Someone', 'Tapjob ideas']) w.connector.add(WORK, title, { permissions: [{ type: 'user', role: 'owner', emailAddress: WORK }, { type: 'user', role: 'reader', emailAddress: ME }], shared: true });
-    const queries = planSetup({ now: w.now(), project: w.project, capabilities: CAPABILITIES, interpretsInput: false, accounts: { gmail: [ME], drive: [ME] }, name: 'Sam', resumeFile: w.resume }, { lockRoot: w.lockRoot }).queries;
+    const single = world(t);
+    const queries = planSetup({ project: single.project, capabilities: CAPABILITIES, interpretsInput: false, accounts: { gmail: [ME], drive: [ME] }, name: 'Sam', resumeFile: w.resume }, { lockRoot: w.lockRoot, now: w.now() }).queries;
     const empty = { searches: { active: { query: queries.active, pages: [{ files: [], nextPageToken: null }] }, trashed: { query: queries.trashed, pages: [{ files: [], nextPageToken: null }] } }, files: [] };
     const narrower = structuredClone(empty);
     for (const s of Object.values(narrower.searches)) s.query = s.query.replace("contains 'Tapjob'", "= 'Tapjob - Sam'");
@@ -487,7 +761,7 @@ test('a thousand jobs are read to the last grid row by every reader', (t) => {
     status: ({ tabs }) => statusScreen({ ...base, tabs }).text.includes('Queued · 1000'),
     find: ({ tabs }) => find('check', { ...base, tabs }, { lockRoot: w.lockRoot }).ok,
     'apply and track': ({ tabs }) => openSheet({ ...base, tabs }, { now: w.now() }).ok,
-    setup: ({ tabs, tabNames }) => planSetup({ ...base, project: w.project, capabilities: CAPABILITIES, interpretsInput: false, accounts: { gmail: [WORK, ME], drive: [ME] }, tabs, tabNames }, { lockRoot: w.lockRoot }).step === 'done',
+    setup: ({ tabs, tabNames }) => planSetup({ ...base, project: w.project, capabilities: CAPABILITIES, interpretsInput: false, accounts: { gmail: [WORK, ME], drive: [ME] }, tabs, tabNames }, { lockRoot: w.lockRoot, now: w.now() }).step === 'done',
   };
   const passes = (read, tabs) => {
     try {
@@ -509,5 +783,9 @@ test('a thousand jobs are read to the last grid row by every reader', (t) => {
     assert.equal(passes(read, whole), true, name);
     for (const [why, tabs] of Object.entries({ stale, cut, unproven })) assert.equal(passes(read, tabs), false, `${name}: ${why}`);
   }
+  const told = find('check', { ...base, tabs: stale.tabs }, { lockRoot: w.lockRoot });
+  assert.equal(told.reason, 'The Jobs tab changed during the read. Read all step inputs again, then retry.');
+  assert.match(told.screen, /Say “find jobs” to read everything again/);
+  assert.doesNotMatch(told.screen, /Fix what is described/);
   assert.equal(loadStore(readTabs(w, 'd-me', file.id, TAB_NAMES)).jobs.length, 1001);
 });
