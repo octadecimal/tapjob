@@ -51,7 +51,7 @@ test('stops on duplicate IDs and malformed values', () => {
 test('assembles pages past a read limit and refuses an incomplete read', () => {
   const rows = Array.from({ length: 250 }, (_, i) => ({ ...answer, answerId: ids.make(1000 + i) }));
   const values = sheetValues('Answers', rows);
-  const pages = [0, 100, 200, 300].map((start) => ({ startRow: start + 1, count: 100, values: values.slice(start, start + 100), more: start < 300 }));
+  const pages = [0, 100, 200].map((start) => ({ startRow: start + 1, count: start < 200 ? 100 : 51, values: values.slice(start, start + 100), more: start < 200, grid: { before: 251, after: 251 } }));
   assert.equal(parseTable('Answers', assemblePages('Answers', pages)).records.length, 250);
   assert.throws(() => assemblePages('Answers', pages.slice(0, 2)), code('INCOMPLETE_READ'));
   assert.throws(() => assemblePages('Answers', [pages[0], pages[2]]), code('INCOMPLETE_READ'));
@@ -61,12 +61,10 @@ test('assembles pages past a read limit and refuses an incomplete read', () => {
 const rowsUpTo = (n, from = 1) => Array.from({ length: n - from + 1 }, (_, i) => [`row ${from + i}`]);
 const page = (startRow, count, values, over = {}) => ({ startRow, count, values, more: false, ...over });
 const grid = (before, after = before) => ({ grid: { before, after } });
-const refused = (pages, name) => assert.throws(() => assemblePages('Jobs', pages), code('INCOMPLETE_READ'), name);
+const refused = (pages, name) => assert.throws(() => assemblePages('Jobs', pages), (e) => ['INCOMPLETE_READ', 'CHANGED_READ'].includes(e.code), name);
 
-test('a read is complete at an empty range or at the last row of the grid', () => {
+test('a read is complete only at the last row of the grid', () => {
   const complete = {
-    'an empty range after the records': [page(1, 100, rowsUpTo(51), { more: true }), page(101, 100, [])],
-    'an empty range, with a larger grid': [page(1, 100, rowsUpTo(51), { more: true }), page(101, 100, [], grid(1000))],
     'one range to the last grid row': [page(1, 1001, rowsUpTo(1001), grid(1001))],
     'several ranges to the last grid row': [page(1, 600, rowsUpTo(600), { more: true }), page(601, 401, rowsUpTo(1001, 601), grid(1001))],
     'blank rows left out before the last grid row': [page(1, 1000, rowsUpTo(51), grid(1000))],
@@ -83,6 +81,9 @@ test('a read is complete at an empty range or at the last row of the grid', () =
 
 test('a cut, stale or failed read is refused', () => {
   const cases = {
+    'an empty range and no grid': [page(1, 100, rowsUpTo(51), { more: true }), page(101, 100, [])],
+    'an empty range before the end of the grid': [page(1, 100, rowsUpTo(51), { more: true }), page(101, 100, [], grid(1000))],
+    'one blank row of a larger grid': [page(1, 1, [], grid(1000))],
     'records up to the end of the range, and no proof': [page(1, 1001, rowsUpTo(1001))],
     'a short range and no proof': [page(1, 1001, rowsUpTo(51))],
     'stopped before the last grid row': [page(1, 1000, rowsUpTo(1000), grid(1001))],
@@ -109,22 +110,29 @@ test('a cut, stale or failed read is refused', () => {
   for (const [name, pages] of Object.entries(cases)) refused(pages, name);
 });
 
-test('a tab that changed during the read says to read again, and an unproven one does not', () => {
-  const reason = (pages) => {
+test('a tab that changed during the read says to read again, and an unproven one says what is missing', () => {
+  const reason = (pages, expected = 'INCOMPLETE_READ') => {
     try {
       return assemblePages('Jobs', pages);
     } catch (error) {
-      assert.equal(error.code, 'INCOMPLETE_READ');
+      assert.equal(error.code, expected);
       return error.message;
     }
   };
   const changed = 'The Jobs tab changed during the read. Read all step inputs again, then retry.';
-  assert.equal(reason([page(1, 1001, rowsUpTo(1001), grid(1001, 1002))]), changed);
-  assert.equal(reason([page(1, 1500, rowsUpTo(1001), grid(1001))]), changed);
-  assert.equal(reason([page(1, 1001, rowsUpTo(1001), { more: true, ...grid(1001) }), page(1002, 1, rowsUpTo(1002, 1002), grid(1002))]), changed);
-  for (const counts of [{ before: 1001 }, { after: 1001 }, { before: 0, after: 0 }, {}, null]) {
-    assert.equal(reason([page(1, 1001, rowsUpTo(1001), { grid: counts })]), 'The Jobs tab was not read to the end.');
+  assert.equal(reason([page(1, 1001, rowsUpTo(1001), grid(1001, 1002))], 'CHANGED_READ'), changed);
+  assert.equal(reason([page(1, 1001, rowsUpTo(1001), { more: true, ...grid(1001) }), page(1002, 1, rowsUpTo(1002, 1002), grid(1002))], 'CHANGED_READ'), changed);
+  const missing = (pages, what) => assert.match(reason(pages), new RegExp(`^The Jobs tab was not read to the end: .*${what}`));
+  for (const counts of [{ before: 1001 }, { after: 1001 }, { before: 0, after: 0 }, {}, null, undefined]) {
+    missing([page(1, 1001, rowsUpTo(1001), { grid: counts })], 'grid row count from before and after');
   }
+  missing([page(1, 100, rowsUpTo(100), { more: true }), page(101, 100, [], grid(1000))], 'rows 201 to 1000 are missing');
+  missing([page(1, 1500, rowsUpTo(1001), grid(1001))], 'asks for row 1500, but the grid ends at row 1001');
+  missing([page(1, 1001, rowsUpTo(600), { truncated: true, ...grid(1001) })], 'page 1 is a failed or shortened answer');
+  missing([page(1, 100, [], { more: true }), page(102, 900, [], grid(1001))], 'page 2 must start at row 101');
+  missing([page(1, 100, []), page(101, 900, [], grid(1000))], 'page 1 .*more');
+  missing([page(1, 1, [['a'], ['b']], grid(2))], 'page 1 needs the number of rows asked for');
+  missing(undefined, 'no pages');
 });
 
 test('writes external text literally, including formula-like values', () => {
@@ -149,19 +157,23 @@ test('a complete synthetic store loads and binds its records', () => {
 
 test('refuses another schema version, unknown Profile keys and dangling references', () => {
   const change = (fn) => { const s = snapshot(); fn(s.tabs); return () => loadStore(s); };
-  const setProfile = (key, value) => (tabs) => { tabs.Profile.values.find((r) => r[0] === key)[1] = value; };
+  const setProfile = (key, value) => (tabs) => { tabs.Profile.pages[0].values.find((r) => r[0] === key)[1] = value; };
   assert.throws(change(setProfile('schemaVersion', '2')), code('SCHEMA_VERSION'));
-  assert.throws(change((tabs) => tabs.Profile.values.push(['mystery', 'x', '', '', ''])), code('MALFORMED'));
-  assert.throws(change((tabs) => tabs.Profile.values.push([...tabs.Profile.values[1]])), code('DUPLICATE_ID'));
-  assert.throws(change((tabs) => tabs.Jobs.values.splice(1, 1)), code('REFERENCE'));
-  assert.throws(change((tabs) => { tabs.Jobs.complete = false; }), code('INCOMPLETE_READ'));
+  assert.throws(change((tabs) => tabs.Profile.pages[0].values.push(['mystery', 'x', '', '', ''])), code('MALFORMED'));
+  assert.throws(change((tabs) => tabs.Profile.pages[0].values.push([...tabs.Profile.pages[0].values[1]])), code('DUPLICATE_ID'));
+  assert.throws(change((tabs) => tabs.Jobs.pages[0].values.splice(1, 1)), code('REFERENCE'));
+  // Someone's word that a read is complete proves nothing.
+  assert.throws(change((tabs) => { tabs.Jobs = { values: tabs.Jobs.pages[0].values, complete: true }; }), code('INCOMPLETE_READ'));
+  assert.throws(change((tabs) => { delete tabs.Jobs; }), code('INCOMPLETE_READ'));
 });
 
 test('a setup that is not finished may lack values, a finished one may not', () => {
   const s = snapshot();
-  s.tabs.Profile.values = s.tabs.Profile.values.filter((r) => !['mailbox', 'setupComplete'].includes(r[0]));
+  const [page1] = s.tabs.Profile.pages;
+  page1.values = page1.values.filter((r) => !['mailbox', 'setupComplete'].includes(r[0]));
   assert.equal(loadStore(s).profile.setupComplete, false);
   const t = snapshot();
-  t.tabs.Profile.values = t.tabs.Profile.values.filter((r) => r[0] !== 'mailbox');
+  const [page2] = t.tabs.Profile.pages;
+  page2.values = page2.values.filter((r) => r[0] !== 'mailbox');
   assert.throws(() => loadStore(t), code('MALFORMED'));
 });

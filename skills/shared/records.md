@@ -134,9 +134,9 @@ range are left out. A tab too large for one range takes several pages without a
 gap, with `more: false` and `grid` on the last.
 
 The script accepts a tab only when the pages reach exactly its last grid row and
-both counts agree, or when the last range asked for came back empty. A row past
-the grid is an error, so a range can prove the end that way only inside the grid.
-If the counts differ, the tab changed: read everything again.
+both counts agree. An empty range proves nothing: records can follow blank rows.
+If the counts differ, the tab changed. A read it refuses says what is missing
+([a read that is not accepted](steps.md#when-a-read-is-not-accepted)).
 
 A failed call, a rate limit or an answer cut short is never an empty page. Leave
 it out and [read everything again](steps.md#when-a-read-fails).

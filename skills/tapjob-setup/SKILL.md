@@ -61,9 +61,12 @@ Never offer a different file when theirs is missing.
 
 For `need`:
 
-- `again`: a tab changed or was not read whole. Drop `file`, `tabNames`, `tabs`
-  and `found`, and run the script without them to read everything anew. Say
-  nothing to the person yet. After three in a row, show `screen` and stop.
+- `again`: a tab changed during the read. Drop `file`, `tabNames`, `tabs` and
+  `found`, and run the script without them to read everything anew. Say nothing to
+  the person yet.
+- `proof`: a tab was not shown to be read to its end. `reason` says what is
+  missing. Correct that in your call, then do the same as for `again`. After three
+  of these in a row the script stops by itself.
 - `found`: run both `queries` exactly as given, through every page, and send
   `found: {"searches": {"active": …, "trashed": …}, "files": []}` in
   [this shape](../shared/connected-tools.md#the-file). Then for

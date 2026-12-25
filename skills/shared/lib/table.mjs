@@ -3,6 +3,7 @@
 import { TABS, TapjobError } from './schema.mjs';
 import { parseCell, malformed, isObject } from './values.mjs';
 
+const NO_GRID = 'the last page needs grid, the grid row count from before and after the read';
 const blankRow = (row) => row.every((c) => c === '' || c === null || c === undefined);
 
 export function headerColumns(tab, headerRow = []) {
@@ -35,37 +36,41 @@ export function parseTable(tab, values) {
   return { records, columns };
 }
 
-// pages: [{ startRow, count, values, more, grid? }], in order and without a gap.
+// pages: [{ startRow, count, values, more, grid }], in order and without a gap.
 // `count` is how many rows were asked for: the app leaves out blank rows at the
 // end of a range, so fewer rows can come back. `more` only orders the pages and
-// proves nothing. The end is proven by a last range that came back empty, or by
-// reading exactly to the last row of the grid. `grid` is that tab's row count as
-// the app gave it, { before, after } the ranges were read. A tab that changed
-// size meanwhile may have rows nobody read, so it is refused.
+// proves nothing. Only reading exactly to the last row of the grid proves the
+// end: blank rows can have records below them. `grid`, on the last page at least,
+// is that tab's row count as the app gave it, { before, after } the ranges were
+// read. A tab that changed size meanwhile may have rows nobody read, so it is
+// refused as CHANGED_READ. Anything else unproven is INCOMPLETE_READ, and says
+// what is missing.
 export function assemblePages(tab, pages) {
-  const incomplete = (what = 'was not read to the end') => new TapjobError('INCOMPLETE_READ', `The ${tab} tab ${what}.`);
-  const changed = () => incomplete('changed during the read. Read all step inputs again, then retry');
+  const incomplete = (what) => new TapjobError('INCOMPLETE_READ', `The ${tab} tab was not read to the end: ${what}.`);
+  const changed = () => new TapjobError('CHANGED_READ', `The ${tab} tab changed during the read. Read all step inputs again, then retry.`);
   const isCount = (n) => Number.isInteger(n) && n > 0;
-  if (!Array.isArray(pages) || !pages.length) throw incomplete();
+  if (!Array.isArray(pages) || !pages.length) throw incomplete('it has no pages');
   const values = [];
   let rows;
   for (const [i, page] of pages.entries()) {
     // A failed or shortened answer is never a page, whatever came with it.
-    if (!isObject(page) || !Array.isArray(page.values) || !page.values.every(Array.isArray) || page.error || page.truncated) throw incomplete();
-    if (page.startRow !== values.length + 1 || page.more !== (i < pages.length - 1)) throw incomplete();
+    if (!isObject(page) || !Array.isArray(page.values) || !page.values.every(Array.isArray) || page.error || page.truncated) throw incomplete(`page ${i + 1} is a failed or shortened answer`);
+    if (page.startRow !== values.length + 1) throw incomplete(`page ${i + 1} must start at row ${values.length + 1}`);
+    if (page.more !== (i < pages.length - 1)) throw incomplete(`page ${i + 1} must have more: ${i < pages.length - 1}`);
     if (page.grid !== undefined) {
       const { before, after } = page.grid ?? {};
-      if (!isCount(before) || !isCount(after)) throw incomplete();
+      if (!isCount(before) || !isCount(after)) throw incomplete(NO_GRID);
       if (before !== after || (rows ?? before) !== before) throw changed();
       rows = before;
     }
     const size = page.count ?? page.values.length;
     // Rows beyond the count would be dropped unseen.
-    if (!isCount(size) || page.values.length > size) throw incomplete();
+    if (!isCount(size) || page.values.length > size) throw incomplete(`page ${i + 1} needs the number of rows asked for`);
     for (let r = 0; r < size; r += 1) values.push(page.values[r] ?? []);
   }
-  if (rows !== undefined && values.length > rows) throw changed();
-  if (values.length !== rows && !pages.at(-1).values.every(blankRow)) throw incomplete();
+  if (rows === undefined) throw incomplete(NO_GRID);
+  if (values.length > rows) throw incomplete(`it asks for row ${values.length}, but the grid ends at row ${rows}`);
+  if (values.length < rows) throw incomplete(`rows ${values.length + 1} to ${rows} are missing`);
   return values;
 }
 

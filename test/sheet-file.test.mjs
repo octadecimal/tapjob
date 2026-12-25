@@ -162,6 +162,6 @@ test('a tab Tapjob does not own is left out of a step', (t) => {
   mkdirSync(join(root, '.tapjob'));
   writeFileSync(join(root, '.tapjob', 'binding.json'), JSON.stringify(binding));
   const { tabs } = snapshot();
-  const input = { root, accounts: [ME], file: real(), tabs: { ...tabs, 'Setup check': { values: [], complete: true } } };
+  const input = { root, accounts: [ME], file: real(), tabs: { ...tabs, 'Setup check': { pages: [] } } };
   assert.equal(openSheet(input, { now: NOW }).ok, true);
 });

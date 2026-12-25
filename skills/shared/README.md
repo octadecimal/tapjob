@@ -23,8 +23,8 @@ packages.
 ## Code entry points
 
 Import from `lib/`. Loading and checks throw `TapjobError` with a `code`
-(`HEADERS`, `DUPLICATE_ID`, `MALFORMED`, `INCOMPLETE_READ`, `SCHEMA_VERSION`,
-`REFERENCE`, `NOT_FOUND`). Decisions return `{ ok, reason }` or a described
+(`HEADERS`, `DUPLICATE_ID`, `MALFORMED`, `INCOMPLETE_READ`, `CHANGED_READ`,
+`SCHEMA_VERSION`, `REFERENCE`, `NOT_FOUND`). Decisions return `{ ok, reason }` or a described
 result. Stop on either kind of refusal.
 
 | Module | Entry points |

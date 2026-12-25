@@ -15,7 +15,7 @@ import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
-import { acquireLocalLock, releaseLocalLock } from '../../shared/lib/local-lock.mjs';
+import { acquireLocalLock, localLockState, releaseLocalLock } from '../../shared/lib/local-lock.mjs';
 import { renderScreen, external } from '../../shared/lib/render.mjs';
 import { employerKey, alertSender, webUrl, employerUrl, currentThread, belowFloor, readCriteria, progress, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
 
@@ -47,8 +47,7 @@ function read(input) {
   if (!input?.tabs) refuse('The Sheet records could not be read.');
   const store = loadStore(input, { tabs: TAB_LIST });
   const tables = Object.fromEntries(TAB_LIST.map((tab) => {
-    const entry = input.tabs[tab];
-    const values = entry.pages ? assemblePages(tab, entry.pages) : entry.values;
+    const values = assemblePages(tab, input.tabs[tab].pages);
     return [tab, { ...parseTable(tab, values), header: values[0] }];
   }));
   return { store, tables };
@@ -429,7 +428,10 @@ function lock(ctx, input, env) {
   const out = writer(ctx, input, runId);
   out.setProfile('lock', value, input.now);
   const local = acquireLocalLock(input.binding.sheetId, { deviceId: input.binding.deviceId, runId }, env.lockOptions);
-  if (!local.ok) refuse('A lock left on this machine needs a person to check that run has stopped.');
+  if (!local.ok) {
+    refuse(local.holder ? `Another run holds the lock on this machine. It was last active ${localLockState(input.binding.sheetId, env.lockOptions)?.minutes ?? 0} minutes ago.`
+      : `A lock on this machine cannot be read. Ask whoever set up Tapjob to delete ${local.dir} after checking nothing is running.`);
+  }
   return { ok: true, runId, writes: out.writes };
 }
 
@@ -934,9 +936,9 @@ const canApplyHere = () => existsSync(new URL('../../tapjob-apply/SKILL.md', imp
 
 // What can still work when a step is refused.
 const WAYS_ON = [
-  [/changed during the read/, 'Say “find jobs” to read everything again.'],
+  [/changed during the read|not read to the end/, 'Say “find jobs” to read everything again.'],
   [/writer/, 'Say “find jobs” on the machine that is set up as the writer.'],
-  [/lock/, 'Once the other run has stopped, try again. Until then you can untick jobs in the Sheet.'],
+  [/lock/, 'Once the other run has stopped, say “set up Tapjob” to clear its lock. Until then you can untick jobs in the Sheet.'],
 ];
 
 export function find(command, input, options = {}) {
@@ -945,7 +947,7 @@ export function find(command, input, options = {}) {
   const blocked = (reason) => ({
     ok: false, reason,
     screen: renderScreen({
-      skill: 'Find', time: clock(now), items: ['! Find cannot run', external(reason, 200), 'Nothing was changed'],
+      skill: 'Find', time: clock(now), items: ['! Find cannot run', external(reason, 400), 'Nothing was changed'],
       actions: [WAYS_ON.find(([pattern]) => pattern.test(reason))?.[1] ?? 'Fix what is described above, then say “find jobs” again.'],
     }),
   });

@@ -91,9 +91,12 @@ export function records() {
   };
 }
 
+// A tab of `size` grid rows, read whole in one call.
+export const wholeTab = (values, size = 1000) => ({ pages: [{ startRow: 1, count: size, values, more: false, grid: { before: size, after: size } }] });
+
 // A Sheet snapshot as status and the helpers read it.
 export function snapshot(change) {
   const all = records();
   change?.(all);
-  return { tabs: Object.fromEntries(TAB_NAMES.map((tab) => [tab, { values: sheetValues(tab, all[tab]), complete: true }])) };
+  return { tabs: Object.fromEntries(TAB_NAMES.map((tab) => [tab, wholeTab(sheetValues(tab, all[tab]))])) };
 }

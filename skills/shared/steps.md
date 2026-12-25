@@ -30,11 +30,17 @@ If a step is refused, do what its reason says. Do not work around it and do not
 write to the Sheet by hand. Never delete or edit anything under `proof/` or
 `.tapjob/`.
 
-## When a tab changed during the read
+## When a read is not accepted
 
-A step that says a tab changed during the read found nothing wrong. Read all its
-inputs again and repeat it before telling the person. If that happens three times
-in a row, show what the step says and stop.
+Nothing is wrong with the Sheet, so do not tell the person yet.
+
+- **A tab changed during the read:** read all the step's inputs again and repeat it.
+- **A tab was not read to the end:** the reason says what is missing. Correct that
+  part of the call, then read all the inputs again.
+
+After three in a row, show what the step says and stop. Both locks stay. Go on
+later in the same thread with the same `runId`. A new thread has to
+[take over](#starting-and-ending-a-run) after 15 minutes.
 
 ## When a read fails
 
@@ -57,7 +63,7 @@ One run holds the locks from `start` to `stopped`. A skill called inside a run
 uses that run.
 
 - `start`: keep the `runId` it returns, and save. It refuses while another run
-  holds the lock. For a `staleRun`, show the person when it was last active, as
+  holds a lock, and says when that run was last active. For a `staleRun`, show the person when it was last active, as
   the reason says, and ask them to make sure it has really stopped. Only after
   they confirm, start again with
   `"takeover": { "runId": "<staleRun>", "personConfirmedStopped": true }`. If

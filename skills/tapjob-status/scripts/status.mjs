@@ -146,7 +146,7 @@ function screen(store, input, now) {
   if (!profile.setupComplete && able) actions.push('Say “set up Tapjob” to finish setup.');
   if (able && profile.setupComplete && !covered && store.jobs.length) actions.push('Say “find jobs” to confirm your earlier applications.');
   if (twice.length) actions.push('Check your email or the employer’s site for each job with more than one attempt.');
-  if (lock.state === 'stale' && writer.ok) actions.push('Make sure the earlier run is closed, then ask for help clearing its lock.');
+  if (lock.state === 'stale' && writer.ok) actions.push('Make sure the earlier run is closed, then say “set up Tapjob” to clear its lock.');
   if (lock.state === 'active') actions.push(`${AGAIN} when the run has finished.`);
   if (free && needing.length) actions.push('Say “finish the rest” to answer once and continue the jobs that need you.');
   if (able && toCheck) actions.push(`Check your email or the employer’s site for the uncertain ${plural(toCheck, 'application')} and say what you find.`);
@@ -162,6 +162,7 @@ function screen(store, input, now) {
 
 const FIX_SHEET = ['Ask whoever set up Tapjob to look at the Sheet while nothing is running.', `${AGAIN} once it is fixed.`];
 const FAILURES = {
+  CHANGED_READ: [`${AGAIN} in a moment.`, 'If it repeats, stop editing the Sheet meanwhile.'],
   SCHEMA_VERSION: ['Ask whoever set up Tapjob to update it on this machine.', `${AGAIN} after the update.`],
   INCOMPLETE_READ: [`${AGAIN} to read the Sheet from the start.`, 'If it repeats, ask whoever set up Tapjob to check access to the Sheet.'],
 };
@@ -186,7 +187,7 @@ export function statusScreen(input) {
     try {
       store = loadStore(input, { tabs: ['Profile', 'Answers', 'Jobs', 'Applications'] });
     } catch (error) {
-      if (!profile.setupComplete && ['HEADERS', 'INCOMPLETE_READ'].includes(error.code)) return setupScreen(now);
+      if (!profile.setupComplete && ['HEADERS', 'INCOMPLETE_READ', 'CHANGED_READ'].includes(error.code)) return setupScreen(now);
       throw error;
     }
     return screen(store, input, now);

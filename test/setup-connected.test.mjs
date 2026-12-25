@@ -11,7 +11,7 @@ import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import { statusScreen } from '../skills/tapjob-status/scripts/status.mjs';
 import { openSheet } from '../skills/shared/lib/context.mjs';
 import { encodeRecord } from '../skills/shared/lib/table.mjs';
-import { jobRecord, ids } from '../skills/shared/fixtures/records.mjs';
+import { jobRecord, ids, wholeTab } from '../skills/shared/fixtures/records.mjs';
 import { createConnector } from '../skills/shared/practice/connector.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { TAB_NAMES } from '../skills/shared/lib/schema.mjs';
@@ -114,11 +114,10 @@ const typed = (value) => ({ userEnteredValue: value === '' ? {} : { [{ string: '
 
 // One session. It forgets everything when it ends, the runId included. `ahead`
 // is what it sends without having been asked.
-function session(w, person = {}, { runId, override = {}, ahead = {}, onOp, between } = {}) {
+function session(w, person = {}, { runId, override = {}, ahead = {}, onOp, onResult, between, spoil } = {}) {
   const { call } = w.connector;
   let id = runId;
   let known = {};
-  let again = 0;
   const asked = new Set();
   const linkFor = (account) => {
     assert.equal(call('google_drive_get_profile', {}).emailAddress, account);
@@ -148,7 +147,7 @@ function session(w, person = {}, { runId, override = {}, ahead = {}, onOp, betwe
     return call('google_drive_batch_update_spreadsheet', { link_id, spreadsheetId: op.sheetId, requests });
   };
 
-  for (let i = 0; i < 80; i += 1) {
+  for (let i = 0; i < 300; i += 1) {
     const input = {
       project: w.project, runId: id, capabilities: [...CAPABILITIES], interpretsInput: false,
       accounts: {
@@ -158,15 +157,15 @@ function session(w, person = {}, { runId, override = {}, ahead = {}, onOp, betwe
       name: 'Sam O\'Example', resumeFile: w.resume, facts: { stated: { name: 'Sam O\'Example' }, provisional: {} }, timeZone: 'America/Los_Angeles',
       ...Object.fromEntries(Object.entries(person).filter(([key]) => !WHEN_ASKED[key] || asked.has(WHEN_ASKED[key]))), ...ahead, ...known, ...override,
     };
+    spoil?.(input);
     const result = planSetup(JSON.parse(JSON.stringify(input)), { lockRoot: w.lockRoot, now: w.now() });
     id = result.runId;
+    onResult?.(result);
     if (result.step === 'ask' && !asked.has(result.ask) && Object.entries(WHEN_ASKED).some(([key, ask]) => ask === result.ask && key in person)) {
       asked.add(result.ask);
       continue;
     }
-    again = result.need === 'again' ? again + 1 : again;
-    if (result.need === 'again') {
-      if (again === 3) return result;
+    if (['again', 'proof'].includes(result.need)) {
       known = {};
       continue;
     }
@@ -195,7 +194,7 @@ function session(w, person = {}, { runId, override = {}, ahead = {}, onOp, betwe
 }
 
 const rowsOf = (w, name, file = w.connector.files[0]) => file.tabs.find((tab) => tab.title === name)?.rows ?? [];
-const storeOf = (w) => loadStore({ tabs: Object.fromEntries(TAB_NAMES.map((name) => [name, { values: rowsOf(w, name), complete: true }])) });
+const storeOf = (w) => loadStore({ tabs: Object.fromEntries(TAB_NAMES.map((name) => [name, wholeTab(rowsOf(w, name))])) });
 const blank = (rows) => rows.every((row) => row.every((cell) => cell === ''));
 
 function assertFinished(w, name = '') {
@@ -503,13 +502,167 @@ test('a tab that changed during the read is read again before the person hears o
   assert.equal(session(w, REPLIES, { between }).step, 'done');
   assert.equal(left, 0);
   const { writes } = w;
-  const stuck = session(w, { answers: { 1: ['Another Title'] } }, { between: grow });
-  assert.deepEqual([stuck.step, stuck.need], ['need', 'again']);
-  assert.equal(stuck.reason, 'The Jobs tab changed during the read. Read all step inputs again, then retry.');
+  const seen = [];
+  const stuck = session(w, { answers: { 1: ['Another Title'] } }, { between: grow, onResult: (r) => { if (r.need === 'again' || r.step !== 'need') seen.push([r.step, r.need, r.reason]); } });
+  const again = ['need', 'again', 'The Jobs tab changed during the read. Read all step inputs again, then retry.'];
+  assert.deepEqual(seen, [again, again, ['blocked', undefined, undefined]], 'the script counts');
   assert.match(stuck.screen, /Jobs tab changed during the read/);
+  assert.match(stuck.screen, /Stop editing the Sheet/);
   assert.equal(w.writes, writes);
+  assert.equal(w.local('setup-reads.json'), null);
   assert.deepEqual(w.locks(), []);
   assert.equal(session(w).step, 'done');
+});
+
+test('only failed reads in a row count towards the limit', (t) => {
+  const w = world(t);
+  let reads = 0;
+  // Two of every three reads fail, all through setup.
+  const between = () => { reads += 1; if (reads % 3) for (const tab of w.connector.files[0].tabs) tab.rowCount += 1; };
+  assert.equal(session(w, CHOSEN, { between }).step, 'done');
+  assert.ok(reads > 9, `${reads}`);
+  assertFinished(w);
+});
+
+test('a run that cannot read keeps its locks while it tries, and then ends without stranding one', (t) => {
+  const missingGrid = (input) => { for (const { pages } of Object.values(input.tabs ?? {})) delete pages[0].grid; };
+  const profile = (w) => rowsOf(w, 'Profile').some((r) => r[0] === 'lock' && r[1] !== '');
+  // At every write of setup, the reads after it stop proving anything.
+  const whole = world(t);
+  session(whole, CHOSEN);
+  let kept = 0;
+  for (let at = 3; at <= whole.writes; at += 1) {
+    for (const spoil of [missingGrid, (input) => { if (input.tabs?.Jobs) input.tabs.Jobs.pages[0].grid.after += 1; }]) {
+      const w = world(t);
+      const held = [];
+      let locks = [];
+      const stopped = session(w, CHOSEN, {
+        spoil: (input) => { if (w.writes >= at) { spoil(input); locks = w.locks(); } },
+        onResult: (r) => { if (['again', 'proof'].includes(r.need)) { held.push(r); assert.deepEqual(w.locks(), locks, `${at}: ${r.need}`); } },
+      });
+      const name = `write ${at}, ${spoil === missingGrid ? 'no grid' : 'changed'}`;
+      if (!held.length) continue;
+      assert.equal(stopped.step, 'blocked', name);
+      assert.equal(held.length, 2, name);
+      if (spoil === missingGrid) {
+        assert.equal(held[0].need, 'proof', name);
+        assert.match(held[0].reason, /tab was not read to the end: .*grid row count from before and after/, name);
+        assert.doesNotMatch(stopped.screen, /Stop editing/, name);
+      } else assert.equal(held[0].need, 'again', name);
+      if (profile(w)) {
+        kept += 1;
+        assert.equal(w.locks().length, 1, `${name}: both locks or none`);
+        assert.match(stopped.screen, /in this thread/, name);
+        assert.match(stopped.screen, /15 minutes/, name);
+      }
+      if (at % 2) assert.equal(session(w, REPLIES, { runId: stopped.runId }).step, 'done', `${name}: same thread`);
+      else {
+        w.tick(20);
+        assert.equal(session(w, STOPPED).step, 'done', `${name}: a new thread`);
+      }
+      assertFinished(w, name);
+    }
+  }
+  assert.ok(kept > 2, `${kept} with a Sheet lock`);
+});
+
+test('any other stop keeps this machine’s lock while the Sheet shows the run', (t) => {
+  const w = world(t);
+  assert.equal(session(w, { ...CHOSEN, alerts: {} }).ask, 'alerts');
+  const claimed = () => rowsOf(w, 'Profile').some((r) => r[0] === 'lock' && r[1] !== '');
+  // Shared with someone right after the Sheet lock was claimed.
+  const stopped = session(w, REPLIES, { spoil: (input) => { if (claimed() && input.file) input.file.shared = true; } });
+  assert.equal(stopped.step, 'blocked');
+  assert.match(stopped.screen, /shared/);
+  assert.ok(claimed());
+  assert.equal(w.locks().length, 1);
+  assert.match(stopped.screen, /in this thread/);
+  assert.equal(session(w, REPLIES, { runId: stopped.runId }).step, 'done');
+  assertFinished(w);
+});
+
+test('using an existing Sheet leaves no lock and no waiting record behind', (t) => {
+  const w = world(t);
+  assert.equal(session(w, CHOSEN).step, 'done');
+  const [{ id }] = w.connector.files;
+  // This folder asked for a Sheet of its own and never saw it.
+  w.open('second');
+  const { files } = w.connector;
+  const [file] = files.splice(0, 1);
+  Object.assign(w, { stopAt: w.writes + 1 });
+  assert.throws(() => session(w, CHOSEN), Lost);
+  files.push(file);
+  assert.equal(w.locks().length, 1);
+  assert.equal(readdirSync(join(w.root, 'creating')).length, 1);
+  const person = { ...REPLIES, useExisting: id };
+  assert.equal(session(w, person).step, 'blocked', 'the run that asked may still be going');
+  assert.equal(w.local('binding.json'), null);
+  w.tick(20);
+  assert.equal(session(w, person).ask, 'oldRunStopped');
+  const bound = session(w, { ...person, oldRunStopped: true });
+  assert.match(bound.screen, /[Aa]nother machine is the writer/);
+  assert.equal(w.local('binding.json').sheetId, id);
+  assert.deepEqual(w.locks(), []);
+  assert.deepEqual(readdirSync(join(w.root, 'creating')), []);
+});
+
+test('a damaged record on this machine stops setup by name, before anything is made', (t) => {
+  const creating = (w) => join(w.root, 'creating', readdirSync(join(w.root, 'creating'))[0]);
+  const ready = () => {
+    const w = world(t);
+    Object.assign(w, { stopAt: 1 });
+    assert.throws(() => session(w, CHOSEN), Lost);
+    w.tick(20);
+    return w;
+  };
+  const damage = ['{}', 'null', '[]', '', '{"folder":"x"', JSON.stringify({ folder: 7, profileId: ids.profile }), JSON.stringify({ folder: 'relative', profileId: ids.profile }), JSON.stringify({ folder: tmpdir(), profileId: 'x' })];
+  for (const text of damage) {
+    const w = ready();
+    const file = creating(w);
+    writeFileSync(file, text);
+    w.open('second');
+    for (const ahead of [{}, { startOver: true }]) {
+      const result = session(w, { ...STOPPED, noSheetInDrive: true }, { ahead });
+      if (ahead.startOver && !w.local('setup.json')) continue;
+      assert.equal(result.step, 'blocked', text);
+      assert.ok(result.screen.replaceAll('\\', '').includes(file.split(/[\\/]/).at(-1)), `${text}: names the file`);
+      assert.match(result.screen, /delete/);
+    }
+    assert.equal(w.connector.files.length, 0, text);
+    assert.equal(readFileSync(file, 'utf8'), text);
+    rmSync(file);
+    assert.equal(session(w, STOPPED).step, 'done', 'the way out');
+  }
+  // The other folder's own record is damaged: it may still be waiting.
+  for (const text of ['{}', 'null', '{"profileId":3}']) {
+    const w = ready();
+    writeFileSync(join(w.project, '.tapjob', 'setup.json'), text);
+    assert.match(session(w, STOPPED).screen, /setup\.json/);
+    w.open('second');
+    assert.match(session(w, STOPPED).screen, /Another Tapjob folder/, text);
+  }
+  const fields = {
+    'setup.json': { profileId: 'x', deviceId: null, mailbox: 7, createRequestedBy: 7, lookedFor: 'x' },
+    'binding.json': { profileId: 'x', deviceId: 7, mailbox: null, sheetId: 7, writerEpoch: '1' },
+  };
+  for (const [name, changes] of Object.entries(fields)) {
+    for (const [field, value] of Object.entries(changes)) {
+      const w = ready();
+      if (name === 'binding.json') session(w, { ...STOPPED, noSheetInDrive: true });
+      writeFileSync(join(w.project, '.tapjob', name), JSON.stringify({ ...w.local(name), [field]: value }));
+      const { writes } = w;
+      const result = session(w, STOPPED);
+      assert.equal(result.step, 'blocked', `${name} ${field}`);
+      assert.ok(result.screen.includes(name), `${name} ${field}: ${result.screen}`);
+      assert.equal(w.writes, writes);
+    }
+  }
+  // Only asked again.
+  const w = world(t);
+  assert.equal(session(w, REPLIES).ask, 'account');
+  writeFileSync(join(w.project, '.tapjob', 'accounts-shown.json'), 'not json');
+  assert.equal(session(w, REPLIES, { ahead: { useAccount: ME } }).ask, 'account');
+  assert.equal(session(w, REPLIES, { ahead: { useAccount: ME } }).step, 'done');
 });
 
 test('a choice stays once recorded, before and after the Sheet is bound', (t) => {
@@ -767,7 +920,7 @@ test('a thousand jobs are read to the last grid row by every reader', (t) => {
     try {
       return read(tabs);
     } catch (error) {
-      if (error.code !== 'INCOMPLETE_READ') throw error;
+      if (!['INCOMPLETE_READ', 'CHANGED_READ'].includes(error.code)) throw error;
       return false;
     }
   };

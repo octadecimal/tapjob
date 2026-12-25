@@ -62,6 +62,8 @@ The data project is a private folder that is not a Git checkout. It holds only:
   Sheet yet. The account is saved before Drive is first searched.
 - `.tapjob/accounts-shown.json`: a digest of the accounts setup last asked about.
   Gone once one is chosen.
+- `.tapjob/setup-reads.json`: how many reads of the tabs failed in a row in one
+  setup run. Gone after the third or the next good one.
 - `proof/<applicationId>/`: `claim/`, `pending-attempt.json`, `letter.txt`,
   `letter.pdf`, `manifest.json`, `email.json`, `confirmation.txt`, as each
   applies.

@@ -9,7 +9,7 @@ import { planSetup, CAPABILITIES, CHECK_TAB } from '../skills/tapjob-setup/scrip
 import { acquireLocalLock, localLockHolder, releaseLocalLock } from '../skills/shared/lib/local-lock.mjs';
 import { TABS, TAB_NAMES } from '../skills/shared/lib/schema.mjs';
 import { encodeRecord } from '../skills/shared/lib/table.mjs';
-import { applicationRecord, jobRecord, records } from '../skills/shared/fixtures/records.mjs';
+import { applicationRecord, jobRecord, records, wholeTab } from '../skills/shared/fixtures/records.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { matchAnswer, checkPermission } from '../skills/shared/lib/answers.mjs';
 
@@ -70,9 +70,8 @@ const bindingOf = (w) => {
   return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
 };
 const sheetOf = (w) => w.files.find((f) => f.id === bindingOf(w)?.sheetId);
-const snapshotOf = (file) => ({ tabs: Object.fromEntries(Object.entries(file.tabs).map(([tab, values]) => [tab, { values, complete: true }])) });
-const storeOf = (w) => loadStore(snapshotOf(sheetOf(w)));
-const pages = (file) => Object.fromEntries(Object.entries(file.tabs).map(([tab, values]) => [tab, { pages: [{ startRow: 1, count: 1000, values: values.map((r) => [...r]), more: false, grid: { before: 1000, after: 1000 } }] }]));
+const pages = (file) => Object.fromEntries(Object.entries(file.tabs).map(([tab, values]) => [tab, wholeTab(values.map((r) => [...r]))]));
+const storeOf = (w) => loadStore({ tabs: pages(sheetOf(w)) });
 
 // The app reads typed text, so a leading apostrophe keeps a value literal.
 const typed = (w, value) => (w.interprets && typeof value === 'string' ? value.replace(/^'/, '') : value);

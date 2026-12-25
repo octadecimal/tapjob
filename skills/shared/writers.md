@@ -28,6 +28,10 @@ and its attempts are reconciled, before the lock is cleared. If that cannot be
 verified, stay read-only. A lock that another machine or an earlier writer left is
 never cleared from here.
 
+Setup that stops early keeps its local lock while the Sheet may still show its
+run, so the two are cleared together. Find's `unlock` frees the local lock in every
+case. Repeat it with a good read to clear the one in the Sheet.
+
 Treat a leftover lock on this machine the same way. Its folder's time is its
 run's last activity, which every step renews. When both locks are left, the later
 activity counts. Take a dead run's local lock with `takeOverLocalLock`, never by

@@ -2,7 +2,7 @@
 // input and prints the next step as JSON: something to read, writes to perform,
 // a question for the person, or a stop. The Sheet is the state, so a later run
 // continues from what was actually saved. In the project it writes only
-// .tapjob/setup.json, .tapjob/accounts-shown.json and .tapjob/binding.json, which
+// .tapjob/setup.json, accounts-shown.json, setup-reads.json and binding.json, which
 // hold IDs, the account and the résumé path; beside the machine's locks, only
 // which folder is waiting for a new Sheet. It opens no connection and reads no
 // mail. The clock is this machine's.
@@ -189,14 +189,27 @@ function inGit(folder) {
   return existsSync(join(folder, '.git')) || (dirname(folder) !== folder && inGit(dirname(folder)));
 }
 
-function readJson(file, what) {
+// null when there is none. One that cannot be read, or lacks what it must hold,
+// stops setup: what it recorded may still be true.
+function readJson(file, what, valid, fix = (path) => `Ask whoever set up Tapjob to look at ${path}.`) {
   if (!existsSync(file)) return null;
+  const value = tryJson(file);
+  return value && valid(value) ? value : stop(`${what} on this machine is damaged`, fix(external(file, 300)));
+}
+function tryJson(file) {
   try {
     const value = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
-    if (isObject(value)) return value;
-  } catch { /* reported below */ }
-  return stop(`${what} on this machine cannot be read`, 'Ask whoever set up Tapjob to look at the .tapjob folder.');
+    return isObject(value) ? value : null;
+  } catch {
+    return null;
+  }
 }
+const isAddress = (v) => typeof v === 'string' && /^[^\s@]+@[^\s@]+$/.test(v);
+// Either may be from before the account was recorded.
+const isBinding = (b) => [b.profileId, b.deviceId].every(isUuid) && typeof b.sheetId === 'string' && b.sheetId !== ''
+  && Number.isInteger(b.writerEpoch) && b.writerEpoch > 0 && (b.mailbox === undefined || isAddress(b.mailbox));
+const isPending = (p) => [p.profileId, p.deviceId].every(isUuid) && (p.mailbox === undefined || isAddress(p.mailbox))
+  && (p.createRequestedBy === undefined || isUuid(p.createRequestedBy)) && (p.lookedFor === undefined || (Array.isArray(p.lookedFor) && p.lookedFor.every(isUuid)));
 
 function writeJson(file, value) {
   mkdirSync(dirname(file), { recursive: true });
@@ -218,7 +231,7 @@ function checkProject(input) {
   const folder = resolve(input.project ?? process.cwd());
   if (!existsSync(folder) || inGit(folder)) stop('This folder cannot hold personal records: it is missing or inside a Git repository', 'Open your own Tapjob project folder.');
   const at = (name) => join(folder, '.tapjob', name);
-  const install = readJson(at('install.json'), 'The install record');
+  const install = tryJson(at('install.json'));
   if (!install || existsSync(at('switch.json')) || typeof install.revision !== 'string' || !install.revision
     || !['shared', 'tapjob-setup'].every((name) => install.entries?.[name])) {
     stop('The installed Tapjob skills could not be checked', 'Ask whoever set up Tapjob to run the installer on this machine.');
@@ -241,12 +254,11 @@ const START_OVER = 'To choose another account instead, say “start setup over�
 function chooseAccount(c, recorded) {
   const { accounts, useAccount } = c.input;
   const { gmail, drive } = accounts ?? {};
-  const read = (v) => Array.isArray(v) && v.length > 0 && new Set(v).size === v.length
-    && v.every((a) => typeof a === 'string' && /^[^\s@]+@[^\s@]+$/.test(a));
+  const read = (v) => Array.isArray(v) && v.length > 0 && new Set(v).size === v.length && v.every(isAddress);
   if (!read(gmail) || !read(drive)) stop('The accounts connected to Gmail and Drive could not be read, or one is connected twice', 'Connect your own account once to both apps.');
   const both = gmail.filter((a) => drive.includes(a));
   if (recorded !== undefined) {
-    const others = c.bound ? [] : [START_OVER];
+    const others = c.binding ? [] : [START_OVER];
     if (useAccount !== undefined && useAccount !== recorded) stop('This setup already uses another account, so nothing was changed', 'Go on with the account it started with.', ...others);
     if (!both.includes(recorded)) stop('The account set up for Tapjob is not connected to both Gmail and Drive', 'Connect the account used for setup.', ...others);
     return recorded;
@@ -255,7 +267,7 @@ function chooseAccount(c, recorded) {
   const single = gmail.length === 1 && drive.length === 1;
   const lists = digestOf([[...gmail].sort(), [...drive].sort()]);
   const path = c.project.at('accounts-shown.json');
-  if (useAccount !== undefined && (single || readJson(path, 'The record of the accounts shown')?.lists === lists)) {
+  if (useAccount !== undefined && (single || tryJson(path)?.lists === lists)) {
     if (!both.includes(useAccount)) stop('That account is not connected to both Gmail and Drive', 'Give the full address of one that is, exactly as listed, or connect it in the Drive app first.');
     return useAccount;
   }
@@ -561,7 +573,13 @@ function savedQuestions({ profile, answers }) {
 // account. Without it, another folder that cannot see that Sheet yet would make a
 // second one.
 const creatingFile = (c, mailbox) => join(dirname(c.locks.root ?? LOCK_ROOT), 'creating', `${sha256(mailbox).slice(0, 32)}.json`);
-const readCreating = (c, mailbox) => readJson(creatingFile(c, mailbox), 'The record of a Sheet that was asked for');
+const readCreating = (c, mailbox) => readJson(creatingFile(c, mailbox), 'The record of a Sheet that setup asked for',
+  (r) => isUuid(r.profileId) && typeof r.folder === 'string' && isAbsolute(r.folder),
+  (path) => `Ask whoever set up Tapjob to finish or give up that setup, look in Drive for its Sheet, then delete ${path}.`);
+// Once Drive lists that Sheet, or it is given up.
+const forgetCreating = (c) => {
+  if (readCreating(c, c.mailbox)?.profileId === c.pendingFile.profileId) rmSync(creatingFile(c, c.mailbox));
+};
 
 // Another folder's unfinished request, once that folder is no longer there to
 // finish it. While it is, setup goes on there.
@@ -570,8 +588,8 @@ function askedElsewhere(c) {
   if (!record || record.profileId === c.pendingFile.profileId) return null;
   let open;
   try {
-    const theirs = JSON.parse(readFileSync(join(String(record.folder), '.tapjob', 'setup.json'), 'utf8'));
-    open = theirs.profileId === record.profileId && Boolean(theirs.createRequestedBy);
+    const theirs = JSON.parse(readFileSync(join(record.folder, '.tapjob', 'setup.json'), 'utf8'));
+    open = !isPending(theirs) || (theirs.profileId === record.profileId && Boolean(theirs.createRequestedBy));
   } catch (error) {
     open = !['ENOENT', 'ENOTDIR'].includes(error.code);
   }
@@ -596,7 +614,7 @@ function lookInDrive(c, profileId) {
 
 // Forgets the account and everything else from before a Sheet exists.
 function startOver(c) {
-  if (c.bound) stop('Setup already has its Sheet, so it cannot start over', 'Go on with the account it started with.');
+  if (c.binding) stop('Setup already has its Sheet, so it cannot start over', 'Go on with the account it started with.');
   const pending = c.pendingFile;
   c.mailbox = pending?.mailbox;
   if (c.mailbox) {
@@ -605,7 +623,7 @@ function startOver(c) {
   }
   const missing = pending?.createRequestedBy ? lookInDrive(c, pending.profileId) : null;
   if (missing) return missing;
-  if (c.mailbox && readCreating(c, c.mailbox)?.profileId === pending.profileId) rmSync(creatingFile(c, c.mailbox));
+  if (c.mailbox) forgetCreating(c);
   for (const name of ['setup.json', 'accounts-shown.json']) rmSync(c.project.at(name), { force: true });
   return ask(c, 'startedOver', 'Started over', ['Setup forgot the account it started with', 'Nothing in Gmail or Drive was changed'],
     ['Connect the account you want in both Gmail and Drive.', `${AGAIN}.`]);
@@ -656,7 +674,7 @@ function createOrAdopt(c) {
     return perform([{ op: 'createSheet', title: `${TITLE_PREFIX}${name} ${marker}` }]);
   }
   // Drive lists it now, for every folder.
-  if (readCreating(c, mailbox)?.profileId === pending.profileId) rmSync(creatingFile(c, mailbox));
+  forgetCreating(c);
 
   const [file] = mine;
   if (input.file?.id !== file.id) return need('candidate', { sheetId: file.id, read: 'metadata' });
@@ -694,20 +712,23 @@ function adoptExisting(c, file) {
   }
   const resume = input.resumeFile && readResume(input.resumeFile);
   if (!resume || resume.digest !== profile.resumeDigest) stop('The résumé given here does not match the one that Sheet records', 'Copy the same résumé file to this machine.');
+  // A Sheet this folder asked for is given up with this, and so is its lock.
+  const lockKey = `setup:${mailbox}`;
+  const { deviceId } = c.pendingFile;
+  const paused = localLock(c, lockKey, deviceId);
+  if (paused) return paused;
+  forgetCreating(c);
   writeJson(c.project.at('binding.json'), {
-    bindingVersion: 1, mailbox, profileId: profile.profileId, sheetId: file.id, deviceId: c.pendingFile?.deviceId ?? randomUUID(),
+    bindingVersion: 1, mailbox, profileId: profile.profileId, sheetId: file.id, deviceId,
     writerEpoch: Number(profile.writerEpoch), active: true, resumeFile: resume.file, installedRevision: c.project.install.revision,
   });
   rmSync(c.project.at('setup.json'), { force: true });
+  unlockLocal(c, lockKey, deviceId);
   return need('sheet', { sheetId: file.id, read: 'metadata' });
 }
 
 function bound(c, binding) {
   const { input, mailbox } = c;
-  if (![binding.profileId, binding.deviceId].every(isUuid) || typeof binding.sheetId !== 'string' || !binding.sheetId
-    || !(Number.isInteger(binding.writerEpoch) && binding.writerEpoch > 0)) {
-    stop('This machine’s binding is incomplete', 'Ask whoever set up Tapjob to look at .tapjob/binding.json.');
-  }
   if (!input.file) return need('sheet', { sheetId: binding.sheetId, read: 'metadata' });
   ownedSheet(input.file, mailbox, binding.sheetId);
   const rows = readTabs(input);
@@ -750,7 +771,7 @@ function bound(c, binding) {
   const unbuilt = structure(binding.sheetId, rows);
   if (unbuilt.length) stop('The Sheet is missing a tab or its headers', 'Ask whoever set up Tapjob to restore it.');
 
-  const store = loadStore({ tabs: Object.fromEntries(Object.entries(rows).map(([tab, values]) => [tab, { values, complete: true }])) });
+  const store = loadStore(input);
   const { profile } = store;
   c.timeZone = profile.timeZone;
   const account = checkAccount(profile.mailbox, [mailbox]);
@@ -962,11 +983,43 @@ function done(c, binding, profile) {
   return { step: 'done', screen: screen(c, 'Done', items, actions.slice(0, 4)) };
 }
 
-// A run that pauses or stops writes nothing more, so it keeps no local lock.
+// Whether the Sheet may still show this run's lock, by the Profile read for this
+// step. Unknown counts as yes.
+function sheetMayShowRun({ input, runId }) {
+  if (Array.isArray(input.tabNames) && !input.tabNames.includes('Profile')) return false;
+  try {
+    const values = assemblePages('Profile', input.tabs.Profile.pages);
+    const lock = hasData(values) && parseTable('Profile', values).records.find((r) => r.key === 'lock')?.value;
+    return Boolean(lock) && JSON.parse(lock).run === runId;
+  } catch {
+    return true;
+  }
+}
+
+// A run that pauses or stops writes nothing more, so it keeps no local lock,
+// except beside a lock in the Sheet. The two go together, or the one in the Sheet
+// would look like that of a run which lost this machine. True if it was kept.
 function releaseHeld(c) {
-  const binding = c.project && readJson(c.project.at('binding.json'), 'The binding');
-  if (binding?.sheetId) unlockLocal(c, binding.sheetId, binding.deviceId);
   if (c.mailbox && c.pendingFile) unlockLocal(c, `setup:${c.mailbox}`, c.pendingFile.deviceId);
+  if (!c.binding) return false;
+  const { sheetId, deviceId } = c.binding;
+  const held = localLockState(sheetId, c.locks)?.holder;
+  if (held?.runId !== c.runId || held.deviceId !== deviceId) return false;
+  if (sheetMayShowRun(c)) return true;
+  unlockLocal(c, sheetId, deviceId);
+  return false;
+}
+
+// Reads of tabs that failed one after the other in this run. Counted here, so
+// that no run repeats them forever.
+const READ_TRIES = 3;
+function failedReads(c) {
+  const file = c.project.at('setup-reads.json');
+  const saved = tryJson(file);
+  const tries = 1 + (saved?.runId === c.runId && Number.isInteger(saved.tries) && saved.tries > 0 ? saved.tries : 0);
+  if (tries < READ_TRIES) writeJson(file, { runId: c.runId, tries });
+  else rmSync(file, { force: true });
+  return tries;
 }
 
 export function planSetup(input, { lockRoot, now = new Date().toISOString() } = {}) {
@@ -975,13 +1028,13 @@ export function planSetup(input, { lockRoot, now = new Date().toISOString() } = 
   try {
     if (!isObject(input)) stop('Setup was given no readable input');
     c.project = checkProject(input);
-    checkTools(input);
-    const binding = readJson(c.project.at('binding.json'), 'The binding');
+    const binding = readJson(c.project.at('binding.json'), 'The binding', isBinding);
     if (!binding) {
-      c.pendingFile = readJson(c.project.at('setup.json'), 'The unfinished setup record');
-      if (c.pendingFile && ![c.pendingFile.profileId, c.pendingFile.deviceId].every(isUuid)) stop('The unfinished setup record is incomplete', 'Ask whoever set up Tapjob to look at .tapjob/setup.json.');
+      c.pendingFile = readJson(c.project.at('setup.json'), 'The unfinished setup record', isPending,
+        (path) => `Ask whoever set up Tapjob to repair ${path}, or to delete it after looking in Drive for a Sheet that setup asked for.`);
     }
-    c.bound = Boolean(binding);
+    c.binding = binding;
+    checkTools(input);
     let result = input.startOver === true ? startOver(c) : chooseAccount(c, (binding ?? c.pendingFile)?.mailbox);
     if (typeof result === 'string') {
       c.mailbox = result;
@@ -990,22 +1043,25 @@ export function planSetup(input, { lockRoot, now = new Date().toISOString() } = 
     }
     const goesOn = ['do', 'need'].includes(result.step);
     if (!goesOn) releaseHeld(c);
+    if (input.tabs !== undefined) rmSync(c.project.at('setup-reads.json'), { force: true });
     return { ...result, ...(goesOn ? { account: c.mailbox } : {}), runId: c.runId };
   } catch (error) {
     let reason;
     let actions;
+    const unread = { CHANGED_READ: 'again', INCOMPLETE_READ: 'proof' }[error.code];
+    // Nothing is wrong with the Sheet, and the run goes on with its locks: the
+    // agent reads again, as the reason says, before the person hears of it.
+    if (unread && failedReads(c) < READ_TRIES) return { ...need(unread, { reason: error.message }), account: c.mailbox, runId: c.runId };
     if (error instanceof Stop) [reason, actions] = [error.message, error.fix];
     else if (error instanceof TapjobError) {
       reason = external(error.message.replace(/\.$/, ''));
-      actions = ['Ask whoever set up Tapjob to look at the Sheet while nothing is running.', `${AGAIN} once it is fixed.`];
+      actions = {
+        again: ['Stop editing the Sheet for a moment.', `${AGAIN} after that.`],
+        proof: [`${AGAIN} to read the Sheet from the start.`, 'If it repeats, ask whoever set up Tapjob to check how the Drive app reads the Sheet.'],
+      }[unread] ?? ['Ask whoever set up Tapjob to look at the Sheet while nothing is running.', `${AGAIN} once it is fixed.`];
     } else throw error;
-    try {
-      releaseHeld(c);
-    } catch { /* an unreadable binding is already the reason shown */ }
-    // Nothing is wrong with the Sheet: the agent reads it again before the person
-    // hears of it. This run takes its lock again on the way.
-    if (error.code === 'INCOMPLETE_READ') return { ...need('again', { reason: error.message, screen: screen(c, 'Stopped', ['! Setup stopped here', reason], ['Stop editing the Sheet for a moment.', `${AGAIN} after that.`]) }), account: c.mailbox, runId: c.runId };
-    return { step: 'blocked', runId: c.runId, screen: screen(c, 'Stopped', ['! Setup stopped here', reason], actions) };
+    const kept = releaseHeld(c) ? [`This run still holds its lock · go on in this thread, or in a new one after ${STALE_AFTER_MINUTES} minutes`] : [];
+    return { step: 'blocked', runId: c.runId, screen: screen(c, 'Stopped', ['! Setup stopped here', reason, ...kept], actions) };
   }
 }
 

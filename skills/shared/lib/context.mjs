@@ -39,8 +39,7 @@ export function openSheet(input, env) {
   try {
     store = loadStore({ tabs: input.tabs });
     for (const tab of TAB_NAMES) {
-      const entry = input.tabs[tab];
-      values[tab] = entry.pages ? assemblePages(tab, entry.pages) : entry.values;
+      values[tab] = assemblePages(tab, input.tabs[tab].pages);
       tables[tab] = parseTable(tab, values[tab]);
     }
   } catch (error) {
