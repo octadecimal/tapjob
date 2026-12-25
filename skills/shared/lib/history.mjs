@@ -7,7 +7,13 @@ export const HISTORY_OUTCOMES = ['applied', 'rejected', 'withdrawn', 'closed', '
 const ENDED = ['rejected', 'withdrawn', 'closed'];
 const NINETY_DAYS = 90 * 24 * 60 * 60 * 1000;
 
+// Every check compares every job, so each address is read once.
+const canonical = new Map();
 export function canonicalUrl(url) {
+  if (!canonical.has(url)) canonical.set(url, readUrl(url));
+  return canonical.get(url);
+}
+function readUrl(url) {
   try {
     const u = new URL(url);
     u.hash = '';
@@ -23,8 +29,8 @@ const urls = (job) => [job.url, ...job.aliases].filter(Boolean).map(canonicalUrl
 
 export function samePosting(a, b) {
   if (a.employerKey === b.employerKey && a.postingId && a.postingId === b.postingId) return true;
-  const theirs = new Set(urls(b));
-  return urls(a).some((u) => theirs.has(u));
+  const theirs = urls(b);
+  return urls(a).some((u) => theirs.includes(u));
 }
 
 // Why this posting may not be applied to, or null. `ignore` lists applicationIds
@@ -83,7 +89,7 @@ function holds(store, other, now, ignore) {
   let held = false;
   let ask = false;
   if (!row) held = picked && other.listId !== null;
-  else if (NEVER_DISPATCHED.includes(row.state)) held = picked && !store.profile[`batch/${row.batchId}`]?.cancelledAt;
+  else if ([...NEVER_DISPATCHED, ...RESOLVED_NEGATIVE].includes(row.state)) held = picked && !store.profile[`batch/${row.batchId}`]?.cancelledAt;
   else if (UNRESOLVED.includes(row.state)) held = true;
   else if (SENT.includes(row.state)) {
     // Two accepted attempts are two open applications until both have ended.
@@ -91,7 +97,7 @@ function holds(store, other, now, ignore) {
     const open = sent.filter((r) => !closed(r));
     held = open.length > 0;
     ask = open.some((r) => old(Date.parse(r.attemptedAt)));
-  } else if (RESOLVED_NEGATIVE.includes(row.state)) held = picked;
+  }
 
   let unresolved = rows.some((r) => UNRESOLVED.includes(r.state));
   const entries = other.history.filter(counts);

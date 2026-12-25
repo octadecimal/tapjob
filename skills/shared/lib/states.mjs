@@ -1,6 +1,5 @@
 // Attempt states, the evidence each one needs and how a job is shown.
 import { digestOf } from './digest.mjs';
-import { external } from './render.mjs';
 import { isTime } from './values.mjs';
 
 export const SENT = ['emailed', 'delivered', 'submitted', 'confirmed'];
@@ -107,15 +106,10 @@ const SHOWN = {
 
 // A posting that closed before anything reached it leaves nothing to do for anyone.
 export const closedUnsent = (row, job) => job.verification === 'closed' && [...NEVER_DISPATCHED, ...RESOLVED_NEGATIVE].includes(row.state);
-// How every screen says it.
-export function closedItems(jobs) {
-  const names = [...new Set(jobs.map((job) => external(job.employer, 40)))];
-  return jobs.length ? [`Posting closed before applying · ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`] : [];
-}
 
 export function displayState(row, job) {
   let label = SHOWN[row.state];
   const removed = job.dismissed === true || job.selected === false;
-  if ((removed && NEVER_DISPATCHED.includes(row.state)) || closedUnsent(row, job)) label = 'Skipped';
+  if ((removed && [...NEVER_DISPATCHED, ...RESOLVED_NEGATIVE].includes(row.state)) || closedUnsent(row, job)) label = 'Skipped';
   return LABELS.find((l) => l.label === label);
 }

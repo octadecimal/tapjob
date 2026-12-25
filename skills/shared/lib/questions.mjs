@@ -25,8 +25,6 @@ import { DECLINE, LEAVE_BLANK, matchAnswer, normal, usable } from './answers.mjs
 import { questionFor, resolveDemographic, topicField, UNNAMED } from './demographics.mjs';
 import { digestOf } from './digest.mjs';
 import { external } from './render.mjs';
-import { RESOLVED_NEGATIVE } from './states.mjs';
-import { stopsRetry } from './history.mjs';
 
 const WAITING = 'waiting';
 const demographic = (a) => a.scope.field.startsWith('demographics.');
@@ -160,10 +158,8 @@ export function isOpen(answers, a) {
 
 // What a parked job needs, for a screen: its open questions in words, then its
 // what they must do instead, then its other blockers by name. A `question` blocker
-// without either is `ready` to go on. An attempt that may be made again needs its
-// history settled first.
-export function needed(store, row, ready, now) {
-  if (RESOLVED_NEGATIVE.includes(row.state) && stopsRetry(store, row, now)) return [...new Set(['history', ...row.blockers])];
+// without either is `ready` to go on.
+export function needed(store, row, ready) {
   if (row.state !== 'parked') return row.blockers;
   const { open, held, due } = judge(store, row);
   const asked = open.map(({ answer, insists }) => `Question: ${external(answer.question, 80)}${insists ? ' (cannot be left blank)' : ''}`);

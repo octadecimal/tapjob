@@ -201,6 +201,7 @@ test('a retry needs a resolved attempt, approval, clear history and no other cla
     ['uncertain', async (w) => lostResponse(w)],
     ['unticked', async (w) => { await lostResponse(w); await laterRun(w, 49, ids.otherRun); await check(w, { findings: [saysNotSent] }); await edit(w, 'Jobs', 'jobId', manifest.jobId, 'selected', false); }],
     ['history since then', async (w) => { await lostResponse(w); await laterRun(w, 49, ids.otherRun); await check(w, { findings: [saysNotSent] }); await edit(w, 'Jobs', 'jobId', manifest.jobId, 'history', JSON.stringify([{ source: 'mail', date: '2026-12-24', outcome: 'applied', confidence: 'confirmed' }])); }],
+    ...['closed', 'unverified'].map((value) => [`${value} since then`, async (w) => { await lostResponse(w); await laterRun(w, 49, ids.otherRun); await check(w, { findings: [saysNotSent] }); await edit(w, 'Jobs', 'jobId', manifest.jobId, 'verification', value); }]),
     ['late receipt', async (w) => { await lostResponse(w); const at = w.now(); await laterRun(w, 49, ids.otherRun); await check(w, { findings: [saysNotSent] }); await check(w, { messages: [message({ receivedAt: at })] }); assert.equal((await w.row(app)).state, 'uncertain'); }],
   ];
   for (const [name, arrange] of cases) {

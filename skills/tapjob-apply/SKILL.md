@@ -44,7 +44,7 @@ Save its `appends` in order, then its `updates`. Receipts are settled with the
    See [waiting](#waiting-for-the-person). If they remove jobs, use
    `tapjob-find`'s `trim` with this run's `runId`, then `offer` and show it again.
 4. `approve` with `listId` and `mode`. It takes only what the last `offer`
-   listed. Tell them what `left` holds and what they can decide.
+   listed, once: after an approval or a cancel, `offer` and show it again. Tell them what `left` holds and what they can decide.
 5. Save, then `ready` with `batchId`. Save again and repeat until `ready` is
    `true`. Nothing is prepared before that. If `offer` or `approve` says the
    list is already approved, run `ready` with the `batchId` it gives and go on.
@@ -57,7 +57,9 @@ then `history` with `"resolutions": [{"jobId", "outcome", "date"}]`, `jobId` fro
 `date` is when it ended, if they know. Save. In `jobs`, each `ready` one goes ahead
 without another question: with an `applicationId`, `next` with it, or `retry` where
 `next` lists it there. Without one, steps 2, 4 and 5 again with its `listId`, also
-when that list is already approved.
+when that list is already approved. One without `ready` or `ask` is settled: it
+lost its tick, so pass on its `why` and ask nothing more. If an application they
+called open ends later, `history` with that brings the job back.
 
 An open application without `ask` is recorded with `tapjob-track`. Of two roles
 picked at one employer, `trim` the one they do not want.
@@ -71,7 +73,8 @@ picked at one employer, `trim` the one they do not want.
    - `done`: go to [the end of a run](#ending-a-run).
    - `reconcile`: settle with `tapjob-track` first.
 2. Read the posting on the employer's page. If it is closed, `park` it as `closed`.
-   If its role or recipient changed, `park` it as `capability`. Then move on.
+   If they say it is open, `tapjob-find`'s `trim` with `open` and this run's `runId`
+   brings it back. If its role or recipient changed, `park` it as `capability`. Then move on.
 3. [Prepare](prepare/prepare.md) in one visible tab you opened.
 4. When `prepared`, [submit](submit/guide.md). `dispatch` grants one action,
    once. Then `finish` with what you saw and `close`. A form whose reading
@@ -95,8 +98,8 @@ refused because the attempt was made on another computer, follow
 and `answerIds` if a saved question holds it. `blocker` is one or more of
 `question`, `signIn`, `registration`, `captcha`, `terms`, `history`, `consent`,
 `siteBlock`, `mailLimit` and `capability`, or `closed` alone for a posting that
-closed. Use `capability` for whatever cannot be done here, such as an email
-application while application email is off.
+closed, only for the attempt `next` gave you. Use `capability` for whatever cannot
+be done here, such as an email application while application email is off.
 
 An attempt that may have gone out is never parked, queued or repeated. Settle it
 with `tapjob-track`.
