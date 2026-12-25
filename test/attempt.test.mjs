@@ -869,3 +869,27 @@ test('a form with a part that could not be read is not sent', async () => {
     }
   }
 });
+
+// A person's real history may be read only after the job was approved and prepared.
+test('history that arrives after preparing still stops the attempt', async () => {
+  const past = (confidence) => [{ source: 'mail', date: '2026-12-01', outcome: 'applied', confidence }];
+  const elsewhere = (history) => async (world) => {
+    const job = (await world.store()).jobs.find((j) => j.jobId === manifest.jobId);
+    await world.services.sheet.appendRecords('Jobs', [jobRecord('A', { jobId: ids.make(7700), employer: job.employer, employerKey: job.employerKey, postingId: 'OLD', url: 'https://old.example.test/1', selected: false, listId: null, number: null, history })]);
+  };
+  for (const [name, arrive] of [
+    ['this posting, unsure', (world) => editJob(world, 'history', JSON.stringify(past('ambiguous')))],
+    ['this posting, sure', (world) => editJob(world, 'history', JSON.stringify(past('confirmed')))],
+    ['this employer, unsure', elsewhere(past('ambiguous'))],
+    ['another role there, sure', elsewhere(past('confirmed'))],
+  ]) {
+    await inWorld({}, async (world) => {
+      await startRun(world, ids.run);
+      await arrive(world);
+      const result = await applyOnce(world, manifest, { site: acknowledged });
+      assert.equal(result.ok, false, name);
+      assert.match(result.reason, /history|another application/i, name);
+      assert.equal(world.submits, 0, name);
+    });
+  }
+});

@@ -99,7 +99,8 @@ Find saves a job whose material eligibility is unknown as `unverified` and
 unticked, with a `reason` starting `Waiting on eligibility`, so it cannot be
 prepared or submitted until the person answers. In the same column, after ` · `,
 `Not ticked: ` starts each reason a listed job is unticked, `Note: ` what is worth
-knowing about it, and `Not verified: ` why a job is not on the list.
+knowing about it, `Answered yes: ` what the person answered for this job only, and
+`Not verified: ` why a job is not on the list.
 
 ## Answers
 

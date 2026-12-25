@@ -4,7 +4,8 @@ import { tempFolder } from '../practice/temp.mjs';
 import { renderScreen, external, screenTime } from '../skills/shared/lib/render.mjs';
 import { TABS } from '../skills/shared/lib/schema.mjs';
 import { encodeRecord } from '../skills/shared/lib/table.mjs';
-import { records, ids, wholeTab } from '../skills/shared/fixtures/records.mjs';
+import { loadStore } from '../skills/shared/lib/store.mjs';
+import { records, snapshot, ids, wholeTab, NOW } from '../skills/shared/fixtures/records.mjs';
 import { statusScreen } from '../skills/tapjob-status/scripts/status.mjs';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import { planSetup } from '../skills/tapjob-setup/scripts/setup.mjs';
@@ -71,4 +72,18 @@ test('every screen shows the person’s own time, also when nothing is set up ye
     if (before === undefined) delete process.env.TZ;
     else process.env.TZ = before;
   }
+});
+
+test('the rows of a double key are named in full on every screen', () => {
+  const row = (key) => [key, '{}', '', 'tapjob-find', ''];
+  const key = `coverage/${ids.run}/${'careers of one employer '.repeat(3).trim()}/1`;
+  const twice = snapshot();
+  const { values } = twice.tabs.Profile.pages[0];
+  values.push(row(key), row(key));
+  Object.assign(twice.tabs.Profile.pages[0], { count: values.length, grid: { before: values.length, after: values.length } });
+  let reason;
+  try { loadStore(twice, { tabs: ['Profile'] }); } catch (error) { reason = error.message; }
+  assert.match(reason, /rows \d+ and \d+\..*delete row \d+/);
+  const last = `delete row ${values.length}, then run this again`;
+  for (const screen of [refusalScreen(reason, { now: NOW, tabs: twice.tabs }), statusScreen({ now: NOW, binding: { sheetId: ids.sheet, profileId: ids.profile }, ...twice }).text]) assert.ok(screen.includes(last), screen);
 });

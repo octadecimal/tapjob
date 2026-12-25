@@ -264,8 +264,9 @@ holds it back.
 Hand a listed job in again once you know more, with everything the posting says: it
 is judged again in full. `met` clears its question and `unmet` removes it. What the
 person answered or added stays. Give the several links or readings of one posting
-as they are: the newest one from the employer counts, and when they disagree the
-job is not ticked.
+as they are: what those from the employer ask for is taken together, with the
+strictest answer to each. When they disagree on whether it is open, its place or its
+pay, the job is not ticked.
 
 ## Trimming
 

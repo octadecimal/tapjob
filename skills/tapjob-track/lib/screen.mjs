@@ -51,6 +51,6 @@ export function trackScreen({ store, profile, now }, { search, stuck, first = []
 }
 
 export const refusalScreen = (reason, { now, tabs }) => renderScreen({
-  skill: 'Track', context: ['Receipts'], time: screenTime(now, savedZone(tabs)), items: ['! Receipts could not be checked', external(reason.replace(/\.$/, '')), 'Nothing was changed'],
+  skill: 'Track', context: ['Receipts'], time: screenTime(now, savedZone(tabs)), items: ['! Receipts could not be checked', external(reason.replace(/\.$/, ''), 400), 'Nothing was changed'],
   actions: ['Say “check my receipts” to try again.', 'Say “what’s my status?” to see what is recorded.'],
 });

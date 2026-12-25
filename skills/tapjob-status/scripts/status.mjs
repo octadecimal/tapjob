@@ -173,7 +173,7 @@ const TABS_READ = ['Profile', 'Answers', 'Jobs', 'Applications'];
 
 function refused(now, { about, refusal }, timeZone) {
   const actions = about === 'account' ? ['Connect only the Gmail and Drive account used for setup.', `${AGAIN} after that.`] : FAILURES[refusal.code] ?? FIX_SHEET;
-  return blocked(now, external(refusal.reason.replace(/\.$/, '')), actions, timeZone);
+  return blocked(now, external(refusal.reason.replace(/\.$/, ''), 400), actions, timeZone);
 }
 
 export function statusScreen(input) {

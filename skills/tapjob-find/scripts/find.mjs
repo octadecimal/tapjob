@@ -21,7 +21,7 @@ import { scopeApplies } from '../../shared/lib/answers.mjs';
 import { employerKey } from '../../shared/lib/employers.mjs';
 import { ALERT_SEARCH, ALERT_SEARCHES, mailSearches } from '../../shared/lib/mail-search.mjs';
 import { renderScreen, external, screenTime, savedZone } from '../../shared/lib/render.mjs';
-import { alertSender, webUrl, employerUrl, currentThread, belowFloor, readCriteria, ending, endFault, lastOf, wordFault, unread, asked, isOld, ENOUGH, MINUTES, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
+import { alertSender, webUrl, employerUrl, currentThread, belowFloor, readCriteria, ending, endFault, lastOf, wordFault, unread, asked, isOld, REQUIREMENTS, ENOUGH, MINUTES, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
 
 const TAB_LIST = ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'];
 const MAIL_GAP = 'Sent mail and receipts not fully checked';
@@ -39,6 +39,7 @@ const LOCAL = ' [this job only]';
 const NOT_TICKED = 'Not ticked: ';
 const HELD = 'Not verified: ';
 const NOTE = 'Note: ';
+const ANSWERED = 'Answered yes: ';
 const LOOKED = 'looked for at the employer: ';
 const BY_PERSON = 'you added it';
 const UNMET = 'you do not meet a requirement';
@@ -275,8 +276,9 @@ function normalize(lead, jobs, now, ignored) {
 }
 
 // Every reading of one posting is one job, also when only a third reading or a row
-// in the Sheet connects two of them. The newest one from the employer's own page
-// speaks for it, and a closed one without a time counts as the newest.
+// in the Sheet connects two of them. `readings` are those from the employer's own
+// page, newest first whatever order they came in. A closed one without a time
+// counts as the newest.
 function group(leads, jobs) {
   let groups = [];
   for (const lead of leads) {
@@ -285,12 +287,61 @@ function group(leads, jobs) {
     const joined = groups.filter(joins);
     groups = [...groups.filter((g) => !joined.includes(g)), { members: [...joined.flatMap((g) => g.members), lead], rows: [...joined.flatMap((g) => g.rows), ...rows] }];
   }
-  const when = ({ lead }) => (isTime(lead.checkedAt) ? Date.parse(lead.checkedAt) : Infinity);
   const shut = (m) => (m.verification === 'closed' ? 1 : 0);
   return groups.map(({ members }) => {
-    const direct = members.filter((m) => m.verification !== 'unverified').sort((a, b) => (when(a) === when(b) ? 0 : when(b) - when(a)) || shut(b) - shut(a));
-    return { ...(direct[0] ?? members[0]), members, others: direct.slice(1) };
+    const sorted = members.map((m) => [m, JSON.stringify(m.lead)])
+      .sort(([a, x], [b, y]) => (readAt(a) === readAt(b) ? 0 : readAt(b) - readAt(a)) || shut(b) - shut(a) || (x < y ? -1 : x > y ? 1 : 0)).map(([m]) => m);
+    const direct = sorted.filter((m) => m.verification !== 'unverified');
+    const readings = direct.length ? direct : sorted.slice(0, 1);
+    return { ...readings[0], members, readings };
   });
+}
+const readAt = ({ lead }) => (isTime(lead.checkedAt) ? Date.parse(lead.checkedAt) : Infinity);
+
+// What several readings of one posting say together, as if one had said it all:
+// each thing it asks for once, with the strictest answer, and everything else as
+// the newest gives it. A part that a reading left out says nothing.
+function together(readings) {
+  const leads = readings.map(({ lead }) => lead);
+  const [newest] = leads;
+  if (leads.length === 1) return newest;
+  // `order` is from the strictest word. Any other word is unknown.
+  const strictest = (items, keyOf, field, order) => {
+    const kept = new Map();
+    for (const item of items) {
+      const said = { ...item, [field]: order.includes(item?.[field]) ? item[field] : 'unknown' };
+      const before = kept.get(keyOf(item));
+      kept.set(keyOf(item), !before ? said : {
+        ...before, [field]: order.indexOf(said[field]) < order.indexOf(before[field]) ? said[field] : before[field],
+        ...(before.general === undefined && said.general === undefined ? {} : { general: before.general === true && said.general === true }),
+      });
+    }
+    return [...kept.values()];
+  };
+  const all = (pick) => {
+    const given = leads.map(pick).filter(Array.isArray);
+    return given.length ? given.flat() : undefined;
+  };
+  const STATUS = ['unmet', 'unknown', 'met'];
+  const eligibility = all((lead) => lead.eligibility);
+  const mustHaves = all((lead) => lead.mustHaves);
+  const requirements = Object.fromEntries([...Object.keys(REQUIREMENTS), 'staffing'].map((name) => {
+    const given = leads.filter((lead) => !unread(lead).includes(name)).map((lead) => lead.requirements[name]);
+    const asks = given.flat().filter((value) => value !== 'none');
+    if (!asks.length) return [name, given.length ? 'none' : undefined];
+    return [name, name === 'staffing' ? [...new Set(asks)].join(', ') : strictest(asks, ({ asks: what }) => normal(what), 'status', STATUS)];
+  }));
+  const places = new Set(leads.map((lead) => country(lead.jurisdiction)).filter(Boolean));
+  return {
+    ...newest, requirements,
+    eligibility: eligibility && strictest(eligibility, (item) => `${item?.topic ?? ''} ${normal(questionOf(item?.question))}`, 'status', STATUS),
+    mustHaves: mustHaves && strictest(mustHaves, (item) => normal(questionOf(item?.requirement)), 'met', ['no', 'unknown', 'yes']),
+    // An answer for one country is not used when the readings name two.
+    jurisdiction: places.size === 1 ? [...places][0] : '',
+    locationMatch: leads.some((lead) => lead.locationMatch === 'unknown') ? 'unknown' : newest.locationMatch,
+    fit: FITS.findLast((fit) => leads.some((lead) => lead.fit === fit)) ?? newest.fit,
+    pay: leads.map((lead) => lead.pay).find(isPaid) ?? newest.pay,
+  };
 }
 
 function mergeAliases(job, lead) {
@@ -307,7 +358,7 @@ const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2
 function noteOf(raw) {
   const flat = (typeof raw === 'string' ? raw : '').replace(INVISIBLE, '').replace(/\s+/g, ' ').trim().slice(0, 500).replace(/·/g, '-')
     .replace(/\[\s*general\s*\]/gi, '(general)').replace(/\[\s*this job only\s*\]/gi, '(this job only)');
-  return /^(waiting\s+on|removed\s*:|not\s+(ticked|verified)\s*:|note\s*:)/i.test(flat) ? `Posting note: ${flat}` : flat;
+  return /^(waiting\s+on|removed\s*:|not\s+(ticked|verified)\s*:|note\s*:|answered\s+yes\s*:)/i.test(flat) ? `Posting note: ${flat}` : flat;
 }
 
 function facts(job, found) {
@@ -423,12 +474,13 @@ function setupAnswer(answers, item, where, employerKey) {
 
 // The posting's own judgments, with what the person already answered. An answer
 // fills in only what is unknown. One that disagrees with the posting asks again.
-function settle(items, jurisdiction, employerKey, answers) {
+// `here` are the questions answered yes for this one job.
+function settle(items, jurisdiction, employerKey, answers, here = []) {
   if (!Array.isArray(items)) return items;
   const where = country(jurisdiction);
   return items.map((item) => {
     const question = questionOf(item?.question);
-    const saved = placeholder(question) || altered(item?.question) ? null
+    const saved = placeholder(question) ? null : altered(item?.question) ? here.some((q) => normal(q) === normal(question)) && 'yes'
       : savedAnswer(answers, { question, general: Boolean(where) && item?.general === true }, where, employerKey);
     if (saved === 'ask') return item.status === 'met' ? { ...item, status: 'unknown' } : item;
     const known = [saved && (saved === 'yes' ? 'met' : 'unmet'), setupAnswer(answers, item, where, employerKey)].filter(Boolean);
@@ -438,19 +490,22 @@ function settle(items, jurisdiction, employerKey, answers) {
   });
 }
 
+const isPaid = (pay) => Number.isFinite(pay?.min) || Number.isFinite(pay?.max);
+
 // One reading of a posting with the person's answers: what it asks them, what
 // keeps it unticked and what is only worth knowing. What it asks for by name and
 // nobody claimed is asked in the widest search, and keeps the job unticked in the
 // others. What the person does not have keeps it unticked in every one. A level
-// they never spoke of does neither.
-function weigh(lead, employerKey, answers, width) {
-  const eligibility = settle(lead.eligibility, lead.jurisdiction, employerKey, answers);
-  const wanted = settle(asked(lead), lead.jurisdiction, employerKey, answers);
+// they never spoke of does neither. `asking` are questions the job already waits
+// on: they stay questions in every width. `here`: see `settle`.
+function weigh(lead, employerKey, answers, width, { asking = [], here = [] } = {}) {
+  const eligibility = settle(lead.eligibility, lead.jurisdiction, employerKey, answers, here);
+  const wanted = settle(asked(lead), lead.jurisdiction, employerKey, answers, here);
   const lacking = wanted.filter((item) => item.status === 'unmet');
   const unclear = wanted.filter((item) => item.status !== 'met' && item.status !== 'unmet');
   const open = unclear.filter((item) => item.name !== 'level');
-  const ask = width === 'everything' && !lacking.length;
-  const short = [...lacking, ...(ask ? [] : open)].map((item) => questionOf(item.asks));
+  const isAsked = ({ question }) => (width === 'everything' && !lacking.length) || asking.some((q) => normal(q) === normal(questionOf(question)));
+  const short = [...lacking, ...open.filter((item) => !isAsked(item))].map((item) => questionOf(item.asks));
   const staffing = string(lead.requirements?.staffing, 150) || 'none';
   const why = [...(short.length ? [`asks for ${short.join(', ')}`] : []), ...(staffing === 'none' ? [] : [questionOf(staffing)])];
   const compared = Array.isArray(lead.mustHaves);
@@ -459,7 +514,7 @@ function weigh(lead, employerKey, answers, width) {
   const level = unclear.filter((item) => item.name === 'level').map((item) => questionOf(item.asks));
   return {
     // Open questions are kept with the others: one answer settles either kind.
-    questions: unanswered({ ...lead, eligibility: Array.isArray(eligibility) ? [...eligibility, ...(ask ? open : [])] : eligibility }),
+    questions: unanswered({ ...lead, eligibility: Array.isArray(eligibility) ? [...eligibility, ...open.filter(isAsked)] : eligibility }),
     found: [...list(eligibility), ...wanted],
     unmet: list(eligibility).some((item) => item?.status === 'unmet'),
     against: [
@@ -470,7 +525,7 @@ function weigh(lead, employerKey, answers, width) {
     notes: [
       ...(level.length ? [`asks for ${level.join(', ')}`] : []),
       ...(width === 'everything' ? must : []),
-      ...(Number.isFinite(lead.pay?.min) || Number.isFinite(lead.pay?.max) ? [] : ['pay not stated']),
+      ...(isPaid(lead.pay) ? [] : ['pay not stated']),
     ],
   };
 }
@@ -483,8 +538,16 @@ const both = (...parts) => parts.filter(Boolean).join(' · ');
 const partsOf = (reason, start) => reason.split(' · ').filter((part) => part.startsWith(start)).map((part) => part.slice(start.length));
 const isUnticked = (reason) => partsOf(reason, NOT_TICKED).length > 0;
 const plainReason = (reason) => reason.split(' · ').slice(reason.startsWith('Waiting on') ? 1 : 0)
-  .filter((part) => ![NOT_TICKED, NOTE, HELD, 'Removed: '].some((start) => part.startsWith(start))).join(' · ');
-const lined = (line, notes, against = []) => both(line, notes.length ? NOTE + notes.join(', ') : '', ...against.map((why) => NOT_TICKED + why));
+  .filter((part) => ![NOT_TICKED, NOTE, HELD, ANSWERED, 'Removed: '].some((start) => part.startsWith(start))).join(' · ');
+const lined = (line, notes, against = [], mine = []) => both(line, notes.length ? NOTE + notes.join(', ') : '', mine.length ? ANSWERED + mine.join('; ') : '', ...against.map((why) => NOT_TICKED + why));
+// What the person answered yes for this one job. Kept on its row, as no other job
+// may use it.
+const answeredHere = (reason) => partsOf(reason, ANSWERED).flatMap((part) => part.split('; '));
+function remember(reason, questions) {
+  if (!questions.length) return reason;
+  const rest = reason.split(' · ').filter((part) => part && !part.startsWith(ANSWERED));
+  return [...rest, ANSWERED + [...new Set([...answeredHere(reason), ...questions])].join('; ')].join(' · ');
+}
 
 // Where an open job stands, said here only: for a new one, one read again and one
 // the person answered. It waits while a question is open, and stays unticked with
@@ -493,16 +556,22 @@ function place(job, where, questions, text) {
   Object.assign(job, { selected: false, verification: questions.length ? 'unverified' : 'verified', reason: questions.length ? noted(waitReason(where, questions), text) : text });
   return !questions.length && !isUnticked(text);
 }
-// The one place that ticks. ask: earlier applications the person must settle first.
-function tick(store, jobs, job, now) {
+// What earlier applications and other roles at its employer say against a job. It
+// loses its tick to them, with the reason. Returns the ones to ask about.
+function bar(store, jobs, job, now) {
   const past = holders(store, jobs, job, now);
-  if (past.length) job.reason = noted(`${WAIT_HISTORY}: confirm the earlier application`, job.reason);
-  if (past.length || isUnticked(job.reason)) return [];
   const taken = employerReservation(reservable(store, jobs), job, { now });
-  if (priorAttempt({ ...store, jobs }, job)) job.reason = both(job.reason, `${NOT_TICKED}you applied to it before`);
-  else if (taken.reserved) job.reason = both(job.reason, `${NOT_TICKED}another role at this employer is picked or open`);
-  else job.selected = true;
-  return taken.reserved && taken.ask ? taken.by : [];
+  if (past.length) Object.assign(job, { selected: false, reason: job.reason.startsWith(WAIT_HISTORY) ? job.reason : noted(`${WAIT_HISTORY}: confirm the earlier application`, job.reason) });
+  else if (priorAttempt({ ...store, jobs }, job)) Object.assign(job, { selected: false, reason: both(job.reason, `${NOT_TICKED}you applied to it before`) });
+  else if (taken.reserved) Object.assign(job, { selected: false, reason: both(job.reason, `${NOT_TICKED}another role at this employer is picked or open`) });
+  return !past.length && taken.reserved && taken.ask ? taken.by : [];
+}
+// The one place that ticks, and only what nothing speaks against.
+function tick(store, jobs, job, now) {
+  const ready = !isUnticked(job.reason);
+  if (!ready && !holders(store, jobs, job, now).length) return [];
+  job.selected = ready;
+  return bar(store, jobs, job, now);
 }
 
 // Closed postings nobody applied to hold no employer.
@@ -682,31 +751,37 @@ function plan(ctx, input, env) {
   const applied = new Set(store.applications.map((a) => a.jobId));
 
   const unreadParts = [];
-  const isRead = (lead) => {
-    const left = unread(lead);
-    unreadParts.push(...left.map((name) => ({ lead, name })));
+  const isRead = (found) => {
+    const left = unread(together(found.readings));
+    unreadParts.push(...left.map((name) => ({ lead: found.lead, name })));
     return !left.length;
   };
-  // Everything that is known about a job, from one reading of its posting.
-  const judged = (job, { lead, verification }) => {
-    const weighed = weigh(lead, job.employerKey, store.answers, width);
+  // Why one reading of the posting would have it removed.
+  const outOf = ({ lead, verification }) => (verification === 'closed' ? 'posting closed'
+    : lead.titleMatch === 'no' ? 'title'
+      : lead.locationMatch === 'no' ? 'location'
+        : verification === 'verified' && belowFloor(lead.pay, criteria.payFloor) ? 'below your pay floor' : '');
+  // Everything that is known about a job, from all direct readings together. When
+  // only some of them would have it removed, it stays, in doubt.
+  const judge = (job, readings, lead, options) => {
+    const weighed = weigh(lead, job.employerKey, store.answers, width, options);
     const prior = priorAttempt(working, job);
+    const newest = readings.filter((m) => readAt(m) === readAt(readings[0])).map(outOf);
     const drop = skip.has(job.employerKey) ? 'employer you skip'
       : prior?.reason === 'applied' ? 'already applied'
         : prior?.reason === 'unresolved' ? 'an earlier attempt is unresolved'
-          : verification === 'closed' ? 'posting closed'
-            : lead.titleMatch === 'no' ? 'title'
-              : lead.locationMatch === 'no' ? 'location'
-                : verification === 'unverified' ? ''
-                  : weighed.unmet ? UNMET
-                    : belowFloor(lead.pay, criteria.payFloor) ? 'below your pay floor' : '';
-    return { ...weighed, drop };
+          : newest.every(Boolean) || newest[0] === 'posting closed' ? newest[0]
+            : readings[0].verification === 'unverified' ? ''
+              : weighed.unmet ? UNMET
+                // Pay that only its row still knows.
+                : !readings.some((m) => isPaid(m.lead.pay)) && belowFloor(lead.pay, criteria.payFloor) ? 'below your pay floor' : '';
+    const doubts = drop ? [] : [...new Set(readings.map(outOf).filter(Boolean))];
+    return { ...weighed, drop, against: [...weighed.against, ...(doubts.length ? [`other readings of this posting say: ${doubts.sort().join(', ')}`] : [])] };
   };
-  // An older reading at the employer that would have removed it leaves a doubt.
-  const judge = (job, found) => {
-    const own = judged(job, found);
-    const doubt = own.drop ? '' : found.others.map((other) => judged(job, other).drop).find(Boolean);
-    return doubt ? { ...own, against: [...own.against, `other readings of this posting say: ${doubt}`] } : own;
+  // A listed job that is out, by what was found now.
+  const dismiss = (job, drop, reason = noted(`Removed: ${drop}`, plainReason(job.reason))) => {
+    Object.assign(job, { dismissed: true, selected: false, reason });
+    removed.push({ employer: job.employer, title: job.title, reason: drop });
   };
 
   // A job on the open list, read again, is judged again in full. Only what the
@@ -717,34 +792,33 @@ function plan(ctx, input, env) {
     if (wait?.legacy || wait?.refused) return;
     const chosen = job.selected ? isUnticked(job.reason) || partsOf(job.reason, NOTE).some((note) => note.endsWith(BY_PERSON)) : !isUnticked(job.reason) && !job.reason.startsWith(WAIT_HISTORY);
     if (!wait && chosen) return;
-    const { lead } = found;
     const is = (question) => (item) => normal(questionOf(item?.question)) === normal(question);
     const waitsOn = (question) => Boolean(wait?.items.some(is(question)));
     // Whether the place works was settled before, or is still asked. A new no to
     // what was settled is for the person.
-    const where1 = waitsOn(LOCATION) || lead.locationMatch === 'yes' ? lead.locationMatch : lead.locationMatch === 'no' ? 'unknown' : 'yes';
-    const seen = {
-      ...lead, locationMatch: where1,
-      eligibility: Array.isArray(lead.eligibility) || waitsOn(UNCHECKED) ? lead.eligibility : [],
-      pay: lead.pay ?? { min: job.payMin, max: job.payMax, currency: job.currency, period: job.period, basis: job.basis },
+    const where = (said) => (waitsOn(LOCATION) || said === 'yes' ? said : said === 'no' ? 'unknown' : 'yes');
+    const readings = found.readings.map((m) => ({ ...m, lead: { ...m.lead, locationMatch: where(m.lead.locationMatch) } }));
+    const all = together(readings);
+    const checked = Array.isArray(all.eligibility);
+    const lead = {
+      ...all, eligibility: checked || waitsOn(UNCHECKED) ? all.eligibility : [],
+      pay: isPaid(all.pay) ? all.pay : { min: job.payMin, max: job.payMax, currency: job.currency, period: job.period, basis: job.basis },
     };
-    const { drop, questions, found: known, against, notes } = judge(job, { ...found, lead: seen });
+    const here = answeredHere(job.reason);
+    const { drop, questions, found: known, against, notes } = judge(job, readings, lead, { here, asking: (wait?.items ?? []).map((i) => i.question) });
     if (drop) {
-      const asks = wait && ['location', UNMET].includes(drop);
-      Object.assign(job, { dismissed: true, selected: false, reason: asks ? `${REFUSED}${job.reason}` : noted(`Removed: ${drop}`, plainReason(job.reason)) });
-      removed.push({ employer: job.employer, title: job.title, reason: drop });
+      dismiss(job, drop, wait && ['location', UNMET].includes(drop) ? `${REFUSED}${job.reason}` : undefined);
       return;
     }
-    if (found.verification !== 'verified' || !isRead(lead)) return;
-    const settled = ({ question }) => (is(LOCATION)({ question }) ? where1 === 'yes' : is(UNCHECKED)({ question }) ? Array.isArray(lead.eligibility)
+    if (found.verification !== 'verified' || !isRead(found)) return;
+    const settled = ({ question }) => (is(LOCATION)({ question }) ? lead.locationMatch === 'yes' : is(UNCHECKED)({ question }) ? checked
       : !placeholder(question) && ['met', 'unmet'].includes(known.find(is(question))?.status));
     const rest = [...(wait?.items ?? []).filter((item) => !settled(item)), ...questions.filter(({ question }) => !waitsOn(question))];
     const { selected, source, reason } = job;
-    facts(job, { ...found, lead: seen });
+    facts(job, { ...found, lead });
     job.source = source;
-    const ready = place(job, wait?.jurisdiction || country(lead.jurisdiction), rest, lined(job.reason || plainReason(reason), notes, against));
-    if (ready && selected) job.selected = true;
-    else listable.push({ job, lead, waiting: rest.length > 0, again: true });
+    place(job, wait?.jurisdiction || country(lead.jurisdiction), rest, lined(job.reason || plainReason(reason), notes, against, here));
+    listable.push({ job, lead, waiting: rest.length > 0, again: true, had: selected });
   };
 
   const newlyHeld = [];
@@ -771,11 +845,11 @@ function plan(ctx, input, env) {
     const fresh = !job;
     if (fresh) jobs.push(job = blankJob(env.newId(), { employer: found.employer, employerKey: found.employerKey }));
     const newer = fresh || found.verification !== 'unverified' || job.verification !== 'verified';
-    if (newer) facts(job, found);
+    const lead = together(found.readings);
+    if (newer) facts(job, { ...found, lead });
     mergeAliases(job, found);
 
-    const { lead } = found;
-    const { drop, questions, against, notes } = judge(job, found);
+    const { drop, questions, against, notes } = judge(job, found.readings, lead);
     if (drop) {
       job.reason = `Removed: ${drop}`;
       removed.push({ employer: job.employer, title: job.title, reason: drop });
@@ -788,7 +862,7 @@ function plan(ctx, input, env) {
       if (fresh) newlyHeld.push(lead);
       continue;
     }
-    if (!isRead(lead)) continue;
+    if (!isRead(found)) continue;
     place(job, country(lead.jurisdiction), questions, lined(job.reason, notes, against));
     listable.push({ job, lead, waiting: questions.length > 0 });
   }
@@ -806,7 +880,19 @@ function plan(ctx, input, env) {
   const counts = { yield: new Map(), held: new Map(), ready: new Map() };
   const count = (what, { source, pass }) => counts[what].set(`${sourceName(source)}/${pass}`, (counts[what].get(`${sourceName(source)}/${pass}`) ?? 0) + 1);
   for (const lead of newlyHeld) count('held', lead);
-  for (const { job, lead, waiting, again } of listable) {
+  // Earlier applications may only be told now: a ticked job nobody read again loses
+  // its tick to them too, also one the person added.
+  for (const job of jobs.filter((j) => j.selected && !j.dismissed && open[0] && j.listId === open[0] && !applied.has(j.jobId))) {
+    const reason = priorAttempt(working, job)?.reason;
+    if (reason === 'applied' || reason === 'unresolved') {
+      dismiss(job, reason === 'applied' ? 'already applied' : 'an earlier attempt is unresolved');
+      continue;
+    }
+    for (const other of holders(store, jobs, job, now)) ask.set(other.jobId, about(other));
+    for (const id of bar(store, jobs.map((j) => (j.listId === open[0] && !applied.has(j.jobId) ? { ...j, selected: false } : j)), job, now)) ask.set(id, about(jobs.find((j) => j.jobId === id)));
+  }
+  // One that had its tick goes first, so that no new role at its employer takes it.
+  for (const { job, lead, waiting, again, had } of [...listable.filter((l) => l.had), ...listable.filter((l) => !l.had)]) {
     if (!again) {
       job.listId = listId;
       job.number = number += 1;
@@ -816,7 +902,7 @@ function plan(ctx, input, env) {
     for (const other of holders(store, jobs, job, now)) ask.set(other.jobId, about(other));
     if (waiting) continue;
     for (const id of tick(store, jobs, job, now)) ask.set(id, about(jobs.find((j) => j.jobId === id)));
-    if (job.selected) count('ready', lead);
+    if (job.selected && !had) count('ready', lead);
   }
 
   const out = writer(ctx, input, input.runId);
@@ -1050,7 +1136,7 @@ function trim(ctx, input, env) {
       Object.assign(job, { dismissed: true, selected: false, reason });
       if (sorted.plain === 'no' && !sorted.no.length) unsaved.push(number);
     } else {
-      place(job, held.jurisdiction, sorted.rest, held.note);
+      place(job, held.jurisdiction, sorted.rest, remember(held.note, sorted.yes.filter((item) => item.local).map((item) => item.question)));
       if (sorted.rest.length) touched.add(number);
       else tick(store, jobs, job, now);
     }
@@ -1066,8 +1152,8 @@ function trim(ctx, input, env) {
     settled(number, job);
     if (!free(job)) blocked(number);
     // What was said against it stays in sight.
-    const notes = [...partsOf(job.reason, NOTE), ...partsOf(job.reason, NOT_TICKED)].filter((note) => !note.endsWith(BY_PERSON));
-    Object.assign(job, { selected: true, dismissed: false, reason: lined(plainReason(job.reason), [...notes, BY_PERSON]) });
+    const notes = [...partsOf(job.reason, NOTE).map((note) => (note === BY_PERSON ? '' : note.replace(new RegExp(`, ${BY_PERSON}$`), ''))), ...partsOf(job.reason, NOT_TICKED)].filter(Boolean);
+    Object.assign(job, { selected: true, dismissed: false, reason: lined(plainReason(job.reason), [...notes, BY_PERSON], [], answeredHere(job.reason)) });
   }
 
   // The answers go first, so a save cut short never leaves a ticked job without
