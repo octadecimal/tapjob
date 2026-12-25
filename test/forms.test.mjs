@@ -215,7 +215,7 @@ async function prepareForm(name) {
       posting: { url: 'https://jobs.example.test/H', title: 'Example Role' }, facts: [{ meaning: 'fullName', value: 'Sam Example', source: 'resume' }],
       files, round, given, form: { ...page, fields, allSectionsChecked: true },
     });
-    given = withGiven(given, result.actions, fields, NOW);
+    given = withGiven(given, result.actions, { ...page, fields }, NOW);
     saved = [...saved, ...result.save.answers];
     if (result.status === 'letter') {
       files.letter = await renderLetter({ text: 'Dear team,\n\nI have done this work.\n\nSam Example', project, folder: `proof/${app}/` });
@@ -1075,19 +1075,23 @@ test('no layout with somebody else, or an unclear question, gets the applicantâ€
 // What whoever looks at the page after an upload would say of each file. `was` is what the
 // page showed before, `sees` what a layout has them say instead, look after look.
 const FAILS = /fail|could ?n.t|could not|wrong|retry|maximum|exceeds|refused/i;
-const looksAt = async (fields, given, was, sees, looks) => {
+const looksAt = async (page, given, was, sees, looks) => {
+  // What only a card still shows is given as the upload it was.
+  const kept = given.filter(({ key }) => !page.fields.some((f) => f.key === key));
+  const fields = [...page.fields.map((f) => (given.some(({ key }) => key === f.key) ? { ...f, visible: true } : f)), ...kept.map(({ key, label }) => ({ key, label, type: 'file', visible: true, required: false, files: [] }))];
   const news = (await evaluate('document.body.innerText')).split('\n').map((one) => one.trim()).filter((one) => one && !was.includes(one));
   const claimed = [];
   return fields.map((f) => {
     if (f.type !== 'file') return f;
     const fixed = [sees[f.key]].flat();
     if (fixed[0]) return { ...f, upload: fixed[Math.min(looks, fixed.length - 1)] };
-    const before = given.findLast((one) => one.key === f.key)?.before ?? [];
-    const lines = [...f.beside ?? [], ...f.nearby ?? []].filter((one) => !before.includes(one));
+    const got = given.findLast((one) => one.key === f.key);
+    const before = got?.before ?? [];
+    const lines = [...f.beside ?? [], ...page.shows.flat()].filter((one) => !before.includes(one));
     const wrong = news.find((one) => FAILS.test(one) && !/auto-read/.test(one));
     const busy = [...lines, ...news].some((one) => /^(uploading|reading)|\b\d\d?%/i.test(one));
     const theirs = (one) => /cover|letter|CL_/i.test(one) === (f.key === 'letter');
-    const name = lines.find((one) => /\.pdf|pdf\b/i.test(one) && !/e\.g\.|accepted/i.test(one) && theirs(one) && !claimed.includes(one));
+    const name = got && lines.find((one) => /\.pdf|pdf\b/i.test(one) && !/e\.g\.|accepted/i.test(one) && theirs(one) && !claimed.includes(one));
     if (name) claimed.push(name);
     return { ...f, upload: wrong ? { state: 'refused', says: wrong } : busy ? { state: 'working', says: '' } : name ? { state: 'taken', says: name } : { state: 'unclear', says: '' } };
   });
@@ -1112,10 +1116,11 @@ const settle = async (markup, { saved, rows = [], about, means = {}, sees = {}, 
     page = await evaluate('tapjobForm.inspect()');
   }
   // One step after another: what was read of a step while it was to be seen counts.
-  const all = new Map();
+  const [all, parts] = [new Map(), []];
   const joined = (now) => {
     for (const f of now.fields) if (f.visible !== false || !all.has(f.key)) all.set(f.key, f);
-    return { ...now, fields: [...all.values()] };
+    parts[step] = now.shows;
+    return { ...now, fields: [...all.values()], shows: parts.filter(Boolean) };
   };
   const trace = [];
   const gave = []; // the uploads that got a file
@@ -1125,7 +1130,7 @@ const settle = async (markup, { saved, rows = [], about, means = {}, sees = {}, 
   for (let round = 1; round <= 12;) {
     const now = new Date(Date.parse(NOW) + looks ** 2 * 10000).toISOString();
     if (steps) page = joined(page);
-    const fields = (await looksAt(page.fields, given, was, sees, looks)).map((f) => (f.key in opens ? { ...f, opens: opens[f.key] } : f));
+    const fields = (await looksAt(page, given, was, sees, looks)).map((f) => (f.key in opens ? { ...f, opens: opens[f.key] } : f));
     const more = steps && step < steps.length && { allSectionsChecked: false, moreAfterFile: true };
     const result = prepareLayout({ ...page, fields }, { saved, rows, round, about, means, given, now, letter, mode, form: { ...form, ...more } });
     assert.notEqual(result.status, 'refused', result.reasons?.join('; '));
@@ -1142,7 +1147,7 @@ const settle = async (markup, { saved, rows = [], about, means = {}, sees = {}, 
       round += 1;
       const files = result.actions.filter(({ op }) => op === 'upload');
       if (files.length) {
-        given = withGiven(given, files, fields.map((f) => ({ ...f, meaning: meaningIn(f, means) })), now);
+        given = withGiven(given, files, { ...page, fields: fields.map((f) => ({ ...f, meaning: meaningIn(f, means) })) }, now);
         was = (await evaluate('document.body.innerText')).split('\n').map((one) => one.trim());
         gave.push(...files.map(({ key }) => key));
       }

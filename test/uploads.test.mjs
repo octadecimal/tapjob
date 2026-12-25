@@ -10,8 +10,9 @@ const later = (seconds) => new Date(Date.parse(NOW) + seconds * 1000).toISOStrin
 const file = (key, meaning, more = {}) => ({ key, label: key, type: 'file', meaning, visible: true, files: [], beside: [], ...more });
 const said = (state, says = '') => ({ upload: { state, says } });
 const upload = (key, digest = 'd'.repeat(64)) => ({ op: 'upload', key, path: `${key}.pdf`, digest });
-const fields = [file('cv', 'resume', { beside: ['Resume', 'Upload'] }), file('note', 'coverLetter', { nearby: ['Letter'] })];
-const given = withGiven([], [upload('cv'), upload('note')], fields, NOW);
+const fields = [file('cv', 'resume', { beside: ['Resume', 'Upload'] }), file('note', 'coverLetter')];
+const shows = ['Resume', 'Upload', 'Letter'];
+const given = withGiven([], [upload('cv'), upload('note')], { fields, shows }, NOW);
 
 test('what a form was given is kept in the proof folder, and a damaged record gives nothing', () => {
   const root = mkdtempSync(join(tmpdir(), 'tapjob-uploads-'));
@@ -20,7 +21,7 @@ test('what a form was given is kept in the proof folder, and a damaged record gi
     assert.deepEqual(givenFiles(root, app), []);
     saveGiven(root, app, given);
     assert.deepEqual(givenFiles(root, app), given);
-    assert.deepEqual(given.map((one) => [one.kind, one.key, one.before]), [['resume', 'cv', ['Resume', 'Upload']], ['letter', 'note', ['Letter']]]);
+    assert.deepEqual(given.map((one) => [one.kind, one.key, one.before]), [['resume', 'cv', shows], ['letter', 'note', shows]]);
     const path = join(root, 'proof', app, 'uploads.json');
     for (const bad of ['', '{', '[]', JSON.stringify({ applicationId: ids.app.F, given }), JSON.stringify({ applicationId: app, given: [{ kind: 'resume' }] }), JSON.stringify({ applicationId: app })]) {
       writeFileSync(path, bad);
@@ -46,28 +47,74 @@ test('an upload is known again by its key, its label or its kind, and never by t
   const second = file('again', 'resume', { label: 'Another résumé' });
   assert.equal(givenTo(given, second, [...fields, second]), undefined);
   assert.equal(givenTo([], fields[0], fields), undefined);
+  // Two with the same label are told apart by their keys. While only one was given its
+  // file, the other may be the same one, drawn again.
+  const twins = [file('one', 'resume', { label: 'Attach' }), file('two', 'resume', { label: 'Attach' })];
+  const both = withGiven([], [upload('one', 'a'), upload('two', 'b')], { fields: twins }, NOW);
+  assert.deepEqual(twins.map((f) => givenTo(both, f, twins).key), ['one', 'two']);
+  assert.deepEqual(twins.map((f) => givenTo(both.slice(0, 1), f, twins)?.key), ['one', 'one']);
 });
 
-test('what is said of a file must stand beside it, be new, and count for one file', () => {
-  const why = (cv, note = said('unclear')) => lacksFate([{ ...fields[0], ...cv }, { ...fields[1], ...note }], given, []);
+const why = (cv, note = said('unclear'), page = shows, all = given) => lacksFate({ fields: [{ ...fields[0], ...cv }, { ...fields[1], ...note }], shows: page }, all, []);
+
+test('what is said of a file must be on the page, wherever it stands, and new', () => {
   assert.match(why({}), /what became of the file for "cv"/);
   assert.match(why(said('done')), /"taken", "refused", "working" or "unclear"/);
   for (const state of ['refused', 'working', 'unclear']) assert.equal(why(said(state)), '', state);
-  const shows = (beside, says, more) => why({ beside, ...said('taken', says), ...more });
-  assert.equal(shows(['Resume', 'Upload', 'cv_7f2b.pdf · 12 KB'], 'CV_7f2b.pdf'), '');
-  assert.match(shows(['Resume', 'Upload'], 'cv.pdf'), /does not show "cv\.pdf" beside "cv"/);
-  assert.match(shows(['Resume', 'Upload'], 'Resume'), /did so before it got the file/);
-  assert.equal(shows(['Resume', 'Resume'], 'Resume'), '', 'a second line with the same words is new');
-  for (const says of ['', ' ', 'x', undefined]) assert.match(shows(['cv.pdf'], says), /Give in `says`/, says);
-  // Both in one part, with what is there in `nearby`.
-  const both = (nearby, one, other) => why({ beside: [], nearby, ...said('taken', one) }, { nearby, ...said('taken', other) });
-  assert.equal(both(['CV_11.pdf', 'CL_22.pdf'], 'CV_11.pdf', 'CL_22.pdf'), '');
-  assert.match(both(['CV_11.pdf'], 'CV_11.pdf', 'CV_11.pdf'), /cannot stand for two files/);
-  assert.match(both(['cv.pdf and letter.pdf'], 'cv.pdf', 'letter.pdf'), /cannot stand for two files/);
-  assert.equal(both(['document.pdf', 'document.pdf'], 'document.pdf', 'document.pdf'), '');
+  const taken = (lines, says) => why(said('taken', says), undefined, [...shows, ...lines]);
+  for (const [lines, says] of [
+    [['cv_7f2b.pdf · 12 KB'], 'CV_7f2b.pdf'], [['cv_7f2b.pdf', '12 KB'], 'cv_7f2b.pdf 12 KB'], [['cv_7f2b.pdf12 KB'], 'cv_7f2b.pdf 12 KB'], [['cv_7f…pdf'], 'cv_7f…pdf'],
+    [['Resume', 'Resume uploaded'], 'Resume uploaded'], [['✓'], '✓ '], [['100% uploaded'], '100% uploaded'], [['Fichier ajouté'], 'Fichier ajouté'], [['Datei hochgeladen'], 'Datei hochgeladen'], [['cv.pdf'], 'cv.pdf'],
+  ]) assert.equal(says.trim().length < 2 ? '' : taken(lines, says), '', says);
+  for (const says of ['cv.pdf', 'Uploaded']) assert.match(taken([], says), /does not show ".*" for "cv", or did so before/);
+  assert.match(taken([], 'Upload'), /did so before it got the file/);
+  for (const says of ['', ' ', 'x', undefined]) assert.match(taken(['cv.pdf'], says), /Give in `says`/, says);
+  // Neither a name nor a word for having arrived.
+  for (const says of ['Remove', '14 KB', 'Replace file', 'Resume', 'PDF', 'Accepted: .pdf', 'Not uploaded', 'No file attached', '0 files added', 'Nicht hochgeladen']) assert.match(taken([says], says), /is no file name and does not say that the file/, says);
+  // The name it was given with, without its ending or cut short.
+  const own = [{ ...given[0], name: 'Sam_Example_2027.pdf' }];
+  for (const says of ['Sam_Example_2027', 'Sam_Exam…', 'sam_exam...']) assert.equal(lacksFate({ fields: [{ ...fields[0], ...said('taken', says) }], shows: [...shows, says] }, own, []), '', says);
+  // A form of several sections: a line that stands in each is one line.
+  assert.equal(why(said('taken', 'a.pdf'), undefined, [shows, ['Letter', 'a.pdf']]), '');
+  assert.match(why(said('taken', 'done'), said('taken', 'done'), [[...shows, 'Done'], ['Done']]), /cannot stand for two files/);
+  // A reading without the lines of the page still has what stands beside each upload.
+  const bare = (says) => lacksFate({ fields: [{ ...fields[0], beside: ['Resume', 'cv_1.pdf'], ...said('taken', says) }] }, given.slice(0, 1), []);
+  assert.equal(bare('cv_1.pdf'), '');
+  assert.match(bare('cv_2.pdf'), /`shows` of the form is missing/);
   // Nothing is to be said of an upload that got no file.
-  assert.equal(lacksFate(fields, [], []), '');
-  assert.match(lacksFate([{ ...fields[0], files: [{ digest: 'mine' }] }], [], ['mine']), /what became/);
+  assert.equal(lacksFate({ fields, shows }, [], []), '');
+  assert.match(lacksFate({ fields: [{ ...fields[0], files: [{ digest: 'mine' }] }], shows }, [], ['mine']), /what became/);
+});
+
+test('no line and no name counts for two files', () => {
+  const both = (lines, one, other, more = {}) => why({ ...said('taken', one), ...more.cv }, { ...said('taken', other), ...more.note }, [...shows, ...lines]);
+  const SHARED = /cannot stand for two files/;
+  assert.equal(both(['CV_11.pdf', 'CL_22.pdf'], 'CV_11.pdf', 'CL_22.pdf'), '');
+  assert.equal(both(['Uploaded', 'CV_11.pdf', 'Uploaded', 'CL_22.pdf'], 'Uploaded CV_11.pdf', 'Uploaded CL_22.pdf'), '');
+  assert.equal(both(['CV uploaded', 'Letter uploaded'], 'CV uploaded', 'Letter uploaded'), '');
+  assert.equal(both(['File uploaded', 'File uploaded'], 'File uploaded', 'File uploaded'), '');
+  assert.match(both(['CV_11.pdf'], 'CV_11.pdf', 'CV_11.pdf'), SHARED);
+  assert.match(both(['CV_11.pdf and CL_22.pdf'], 'CV_11.pdf', 'CL_22.pdf'), SHARED);
+  assert.match(both(['File uploaded'], 'File uploaded', 'File uploaded'), SHARED);
+  // One name in other words, on another line, or that of the other file.
+  assert.match(both(['Uploaded', 'CoverLetter_99.pdf'], 'Uploaded CoverLetter_99.pdf', 'CoverLetter_99.pdf'), SHARED);
+  assert.match(both(['CoverLetter_99.pdf', 'Your files: CoverLetter_99.pdf'], 'CoverLetter_99.pdf', 'Your files: CoverLetter_99.pdf'), SHARED);
+  assert.match(both(['cv.pdf', 'note.pdf', 'Added'], 'note.pdf', 'cv.pdf'), SHARED);
+  // A word that may be about the other one.
+  assert.match(both(['Uploaded', 'CoverLetter_99.pdf'], 'Uploaded', 'CoverLetter_99.pdf'), /"Uploaded" does not say which file arrived/);
+  assert.equal(both(['Uploaded', 'CoverLetter_99.pdf'], 'Uploaded', 'CoverLetter_99.pdf', { cv: { beside: ['Resume', 'Upload', 'Uploaded'] } }), '');
+  // Two of one name, each in its own part.
+  assert.match(both(['document.pdf', 'document.pdf'], 'document.pdf', 'document.pdf'), SHARED);
+  assert.equal(both(['document.pdf', 'document.pdf'], 'document.pdf', 'document.pdf', { cv: { beside: ['document.pdf'] }, note: { beside: ['document.pdf'] } }), '');
+});
+
+test('a file whose upload is gone or hidden is asked about, with the field to give', () => {
+  const only = given.slice(0, 1);
+  const lacks = (all, more = {}) => lacksFate({ fields: all, shows: [...shows, 'cv.pdf'], ...more }, only, []);
+  assert.match(lacks([file('name', 'fullName', { type: 'text' })]), /"cv", which got its file, does not show any more.*add this field: \{"key":"cv","label":"cv","type":"file","meaning":"resume","visible":true,"files":\[\]\} with its `upload`/);
+  assert.match(lacks([{ ...fields[0], visible: false }]), /give the field "cv" "meaning": "resume", "visible": true with its/);
+  assert.equal(lacks([{ ...fields[0], beside: undefined, ...said('taken', 'cv.pdf') }]), '');
+  assert.equal(lacks([file('user', undefined, { type: 'text' })], { signIn: true }), '');
 });
 
 test('a file is there only when whoever looks says so and nothing on the page speaks against it', () => {

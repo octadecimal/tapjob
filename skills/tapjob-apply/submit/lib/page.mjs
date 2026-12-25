@@ -1,6 +1,6 @@
 // The form as it is now, compared with what was prepared. `page` is a new
 // reading in the shape preparation uses (../../prepare/inspect.js): { url,
-// fields, allSectionsChecked, unreadable, completeForm, mentionsResume }, with the
+// fields, shows, allSectionsChecked, unreadable, completeForm, mentionsResume }, with the
 // `meaning`, `secret` and `about` marks kept.
 import { isObject } from '../../../shared/lib/values.mjs';
 import { sha256 } from '../../../shared/lib/digest.mjs';
@@ -87,7 +87,7 @@ export function checkPage(page, manifest, { given = [], now } = {}) {
   // Many sites take a file out of its control. Then whoever reads the page says whether it
   // is there, as in preparing.
   if (given === null) return no('It is not known which files this form got.');
-  const unknown = lacksFate(page.fields, given, [...prepared]);
+  const unknown = lacksFate(page, given, [...prepared]);
   if (unknown) return no(unknown);
   const held = new Set(uploads.flatMap((f) => f.files.map((file) => file.digest)));
   for (const f of uploads.filter((one) => kindOf(one) && one.visible !== false)) {

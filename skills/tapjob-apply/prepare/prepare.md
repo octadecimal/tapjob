@@ -34,9 +34,10 @@ Work in one visible tab that you opened.
    just show another section. If one might send anything, do not use it and
    report `allSectionsChecked: false`.
 3. Run `await tapjobForm.inspect()` in every section and join the readings: all
-   `fields`, `toAdd`, `unreadable` and `unreadNotes`, and `true` for `captcha`,
-   `completeForm` or `mentionsResume` if any reading says so. It reads the page,
-   open shadow roots and frames of the same origin.
+   `fields`, `toAdd`, `unreadable` and `unreadNotes`, `shows` as a list of one list
+   for each section, and `true` for `captcha`, `completeForm` or `mentionsResume` if
+   any reading says so. It reads the page, open shadow roots and frames of the same
+   origin.
    - `unreadable` lists parts it could not look into that belong to the
      application, or may. The job is the person's while anything is on it, so
      never drop an entry. For one that is "not loaded yet" or "not ready yet",
@@ -59,10 +60,12 @@ Work in one visible tab that you opened.
    the job until it is read with the `meaning` the form or the person gives it.
    Never guess one to get on. When the script misses an upload, look for it, then
    ask the person, who can finish by hand. Once a file was attached, say in `upload` on
-   that field what the page shows of it now: `{ "state": "taken", "says": "Sam_CV.pdf" }`.
-   `says` is the name or words beside that upload, each file's own, and `state` is
-   `taken`, `refused`, `working` (still on its way) or `unclear`. Never say `taken` of
-   what you do not see.
+   that field what the page shows of it now: `state` is `taken`, `refused`, `working`
+   (still on its way) or `unclear`, and `says` the file's name, or the words that say it
+   arrived. They may stand anywhere on the page, but look beside the upload first, and
+   they must be new since the file was attached. Never use one name or line for two
+   files: when only one shows, the other is `unclear`. Never say `taken` of what you do
+   not see. When only a card of the file is left, give the field the script asks for.
    Keep every other part of a field as read. `section` is every heading, group
    name and bold title the field stands under, joined by ` · `, `pageTitle` the
    titles of the page and of its document, and `before` other text right before it.
@@ -199,7 +202,14 @@ records [by program](../../shared/steps.md#passing-the-rows).
   "applicationId": "…", "runId": "this run's ID", "jurisdiction": "US",
   "channel": "web", "mode": "away",
   "posting": { "url": "…", "title": "…", "applyUrl": "…", "mentionsResume": true },
-  "form": { "url": "…", "fields": [], "captcha": false, "guardTripped": 0, "allSectionsChecked": true, "unreadable": [], "unreadNotes": [], "completeForm": true, "mentionsResume": true },
+  "form": {
+    "url": "…", "captcha": false, "guardTripped": 0, "allSectionsChecked": false, "moreAfterFile": true,
+    "unreadable": [], "unreadNotes": [], "completeForm": true, "mentionsResume": true, "shows": ["…"],
+    "fields": [
+      { "key": "cv", "label": "Résumé", "type": "file", "meaning": "resume", "…": "as read", "upload": { "state": "taken", "says": "Sam_CV.pdf" } },
+      { "key": "why", "label": "Why us?", "required": true, "visible": false, "look": true, "…": "as read", "about": "applicant", "opens": false }
+    ]
+  },
   "email": { "requestedByPosting": true, "recipients": [], "keywords": [] },
   "facts": [], "drafts": {}, "letterText": "…", "round": 1
 }
@@ -216,6 +226,9 @@ hands the send to them.
 
 Send `form` for the web and `email` for email, with everything shown above that
 the reading or the posting gives. A part left out is refused and changes nothing.
+The example goes on once it has the résumé. A form that was read whole has
+`allSectionsChecked: true` and no `moreAfterFile`. `upload` is only for a field whose
+file was attached, and `opens` only for a `look` field.
 Say what you did not check, such as `allSectionsChecked: false`: that parks the
 job. Add `interpretsInput: true` when the Sheet app
 [reads typed text as formulas](../../shared/records.md#cells).

@@ -666,7 +666,7 @@ test('a file the site took out of its control counts only as one that was given'
   const cv = { ...resume, files: [], beside: ['CV_7f2b.pdf'], upload: { state: 'taken', says: 'CV_7f2b.pdf' } };
   const sends = (upload, over = {}, note = {}) => inWorld({}, async (world) => {
     await startRun(world, ids.run);
-    if (note) saveGiven(world.root, app, [{ kind: 'resume', key: cv.key, label: cv.label, digest: manifest.attachments[0].digest, at: '2026-12-01T00:00:00Z', before: [], ...note }]);
+    if (note) saveGiven(world.root, app, [{ kind: 'resume', key: cv.key, label: cv.label, name: 'resume.pdf', digest: manifest.attachments[0].digest, at: '2026-12-01T00:00:00Z', before: [], ...note }]);
     return (await applyOnce(world, manifest, { site: acknowledged, show: { page: { ...page, fields: [name, link, { ...cv, ...upload, ...over }] } } })).ok;
   });
   assert.equal(await sends({}), true);

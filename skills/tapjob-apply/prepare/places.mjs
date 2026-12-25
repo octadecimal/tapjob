@@ -25,7 +25,10 @@ const CANADIAN = new Set('204 226 236 249 250 257 263 289 306 343 354 365 367 36
 // The code of a country named in full, or ''. Two letters alone may be a state.
 export const countryName = (code) => (code && names.of(code)) || '';
 // Whether several countries have this dialling code.
-export const sharedDial = (dial) => [...DIAL.values()].filter((one) => one === dial).length > 1;
+const withDial = (dial) => [...DIAL.keys()].filter((one) => DIAL.get(one) === dial);
+export const sharedDial = (dial) => withDial(dial).length > 1;
+// The one country that has it, or ''.
+export const countryWith = (dial) => (withDial(dial).length === 1 ? withDial(dial)[0] : '');
 export const countryOf = (said) => COUNTRIES.get(plain(said).replace(/^the (?=\p{L})/u, '')) ?? '';
 
 // { dial, area } of a phone number, with '' for what it does not say.

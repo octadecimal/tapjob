@@ -231,7 +231,11 @@ test('a résumé upload that disappears after it was read is still demanded, als
     await write(first);
     // The site swaps its upload control for a file name, and the count starts over.
     for (const round of [2, 1]) {
-      const gone = await run({ round, form: formOf(nameField) });
+      // It may show only a card by then, so whoever looks at the page is asked once more.
+      const missing = await run({ round, form: formOf(nameField) });
+      assert.equal(missing.status, 'refused');
+      assert.match(missing.reasons.join(), /"Résumé", which got its file, does not show any more.*add this field: \{"key":"cv","label":"Résumé","type":"file","meaning":"resume"/);
+      const gone = await run({ round, now: new Date(Date.parse(NOW) + 60000).toISOString(), form: formOf(nameField, { ...cv, upload: { state: 'unclear', says: '' } }) });
       assert.equal(gone.status, 'parked', gone.reasons.join());
       assert.equal(existsSync(join(project, 'proof', app, 'manifest.json')), false);
     }
@@ -241,6 +245,10 @@ test('a résumé upload that disappears after it was read is still demanded, als
     await services.sheet.updateCells([{ tab: 'Applications', row: _row, column: 7, value: 'aborted' }]);
     await services.sheet.appendRecords('Applications', [{ ...old, applicationId: next, answerIds: [], evidence: [{ at: NOW, kind: 'retryOf', applicationId: app, detail: 'synthetic' }] }]);
     assert.equal((await run({ applicationId: next, form: formOf(nameField) })).status, 'parked');
+    // The card itself says it, in words that were not on the page before.
+    const card = { ...cv, upload: { state: 'taken', says: 'resume.pdf' } };
+    await services.sheet.updateCells([{ tab: 'Applications', row: _row, column: 7, value: 'queued' }]);
+    assert.equal((await run({ form: { ...formOf(nameField, card), shows: ['Name', 'On file: resume.pdf'] } })).status, 'prepared');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -375,9 +383,9 @@ test('an upload of unknown use that disappears is still demanded, until a readin
     ['the same key under another label', [[anyFile], [{ ...portfolioFile, label: 'Portfolio' }], []], false],
     ['identified, but its name says résumé', [[{ ...anyFile, label: 'CV' }], [{ ...portfolioFile, label: 'CV' }], []], false],
     ['one of two identified', [[anyFile, { ...anyFile, key: 'more' }], [portfolioFile, { ...anyFile, key: 'more' }], []], false],
-    ['the résumé upload is never settled', [[cvField], [{ ...cvField, meaning: 'question.other', label: 'Document' }], []], false],
+    ['the résumé upload is never settled', [[cvField], [{ ...cvField, meaning: 'question.other', label: 'Document' }], []], false, true],
   ];
-  for (const [name, readings, ok] of cases) {
+  for (const [name, readings, ok, given] of cases) {
     const { root, run, write } = setup();
     try {
       let result;
@@ -385,7 +393,7 @@ test('an upload of unknown use that disappears is still demanded, until a readin
         result = await run({ form: formOf(nameField, ...files) });
         await write(result);
       }
-      assert.equal(result.status, ok ? 'prepared' : 'parked', `${name}: ${result.reasons.join()}`);
+      assert.equal(result.status, ok ? 'prepared' : given ? 'refused' : 'parked', `${name}: ${result.reasons.join()}`);
       if (ok) assert.equal(result.manifest.resumeUpload, false, name);
     } finally {
       rmSync(root, { recursive: true, force: true });

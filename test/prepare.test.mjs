@@ -55,7 +55,7 @@ function run(fields, over = {}) {
     const change = (r) => { over.change?.(r); r.Answers.push(...structuredClone(saved)); };
     const args = input(form, { ...over, given, change, round });
     const result = prepare(args);
-    given = withGiven(given, result.actions, form, NOW);
+    given = withGiven(given, result.actions, { fields: form }, NOW);
     trace.push(...result.actions);
     saved = [...saved, ...result.save.answers];
     if (result.status !== 'fill') return { ...result, form, trace, saved, args: { ...args, change: over.change } };
@@ -288,7 +288,7 @@ test('no parked job gives a file away, also when only the second upload stops it
 });
 
 test('every screen says what the person can do about a file or a country code', () => {
-  const given = withGiven([], [{ op: 'upload', key: 'cv', digest: resumeDigest }], [file('cv', 'resume')], '2026-12-01T00:00:00Z');
+  const given = withGiven([], [{ op: 'upload', key: 'cv', path: 'cv.pdf', digest: resumeDigest }], { fields: [file('cv', 'resume')] }, '2026-12-01T00:00:00Z');
   const cases = [
     [[file('cv', 'resume', { upload: { state: 'unclear', says: '' } })], { given }, /does not show the file it was given: cv\. Look there and upload it yourself/],
     [[file('cv', 'resume', { upload: { state: 'refused', says: 'Too large' } })], { given }, /not taken: Too large .*cv.*Look there and upload it yourself/],
@@ -304,12 +304,43 @@ test('every screen says what the person can do about a file or a country code', 
   }
 });
 
+test('a file the person put in themselves replaces an earlier version of it', () => {
+  const given = withGiven([], [{ op: 'upload', key: 'cv', path: 'cv.pdf', digest: sha256('older') }], { fields: [file('cv', 'resume')] }, '2026-12-01T00:00:00Z');
+  const now = (more) => prepare(input([file('cv', 'resume', { beside: ['resume.pdf'], upload: { state: 'taken', says: 'resume.pdf' }, ...more })], { given }));
+  assert.match(now({}).reasons.join(), /earlier version of the file/);
+  assert.match(now({ files: [{ name: 'resume.pdf', digest: sha256('another') }] }).reasons.join(), /earlier version of the file/);
+  assert.equal(now({ files: [{ name: 'resume.pdf', digest: resumeDigest }] }).status, 'prepared');
+});
+
+test('the code beside a phone number is set before the number, which is typed once', () => {
+  const change = (more) => (r) => r.Answers.push(answer(71, 'phone', '+49 30 1234567'), ...more);
+  const ops = (f, more = [], round = 1, others = []) => { const got = prepare(input([field('phone', 'phone', { code: 'United States (+1)', dial: true, ...f }), ...others], { change: change(more), round })); return [got.status, got.actions.map(({ op, value }) => `${op} ${value}`)]; };
+  assert.deepEqual(ops({ value: '' }), ['fill', ['choose +49 Germany', 'set +49 30 1234567']]);
+  // Whatever stands there, it is not typed again under the wrong code.
+  for (const value of ['030 1234567', '+49 30 1234567', '301-234-567']) for (const round of [1, 2, 3]) assert.deepEqual(ops({ value }, [], round), ['fill', ['choose +49 Germany']], `${value}, ${round}`);
+  assert.equal(ops({ value: '030 1234567' }, [], 4)[0], 'parked');
+  assert.deepEqual(ops({ value: '301-234-56', code: 'Germany (+49)' }), ['fill', ['set +49 30 1234567']]);
+  assert.deepEqual(ops({ value: '030 1234567', code: 'Germany (+49)' }), ['prepared', []]);
+  // A list of names alone, set first.
+  const list = (value) => field('from', 'phoneCountry', { label: 'Phone country', type: 'select', value, options: ['United States', 'Canada', 'Germany'], canClear: false });
+  const plain = { code: undefined, dial: undefined };
+  const home = answer(72, 'country', 'Germany');
+  assert.deepEqual(ops({ ...plain, value: '' }, [home], 1, [list('United States')]), ['fill', ['set Germany']]);
+  assert.deepEqual(ops({ ...plain, value: '' }, [home], 2, [list('Germany')]), ['fill', ['set +49 30 1234567']]);
+  assert.deepEqual(ops({ ...plain, value: '030 1234567' }, [home], 3, [list('Germany')]), ['prepared', []]);
+  // It stands after the number, and nothing says which to choose.
+  assert.match(prepare(input([field('phone', 'phone', { value: '030 1234567' }), list('United States')].map((f) => (f.key === 'from' ? { ...f, options: ['United States', 'Canada'], required: false } : f)), { change: change([]) })).reasons.join(), /country code|Phone country/);
+  // A code of several countries is asked about at once.
+  const shared = prepare(input([field('phone', 'phone', { code: 'Germany (+49)', dial: true, value: '' })], { change: (r) => r.Answers.push(answer(71, 'phone', '+1 202 555 0143')) }));
+  assert.deepEqual([shared.actions, shared.save.answers.map((a) => a.question)], [[], ['Which country do you live in?']]);
+});
+
 test('a form that goes on only once it has the file gets it when all that shows is answered', () => {
   const ask = (fields, over = {}) => prepare(input(fields, { ...over, form: { allSectionsChecked: false, moreAfterFile: true, ...over.form } }));
   assert.deepEqual(ask([file('cv', 'resume')]).actions.map(({ op }) => op), ['upload']);
   assert.deepEqual(ask([field('why', 'question.why'), file('cv', 'resume')]).actions, []);
   assert.deepEqual([ask([]).status, ask([file('cv', 'resume')], { form: { moreAfterFile: undefined } }).status], ['parked', 'parked']);
-  const given = withGiven([], [{ op: 'upload', key: 'cv', digest: resumeDigest }], [file('cv', 'resume')], NOW);
+  const given = withGiven([], [{ op: 'upload', key: 'cv', path: 'cv.pdf', digest: resumeDigest }], { fields: [file('cv', 'resume')] }, NOW);
   const has = (state, says = '') => ask([file('cv', 'resume', { beside: ['resume.pdf'], upload: { state, says } })], { given });
   assert.deepEqual([has('working').status, has('taken', 'resume.pdf').status], ['wait', 'parked']);
   assert.match(has('taken', 'resume.pdf').reasons.join(), /Not every section/);

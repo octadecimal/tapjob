@@ -16,7 +16,7 @@ import { fateOf, givenTo, kindOf, lacksFate } from '../../shared/lib/uploads.mjs
 import { checkAccount } from '../../shared/lib/writer.mjs';
 import { addsYear, dateKind, inWords, patternOf, readDate, showsDate, wholeDate, writeDate } from './dates.mjs';
 import { aboutOthers } from './parts.mjs';
-import { codeOf, countryIn, countryName, countryOf, countryOption, dialOf, dialOption, numberOf, onlyAdds, phoneTypeOption, samePhone, sharedDial, stateOption, townIn } from './places.mjs';
+import { codeOf, countryIn, countryName, countryOf, countryOption, countryWith, dialOf, dialOption, numberOf, onlyAdds, phoneTypeOption, samePhone, sharedDial, stateOption, townIn } from './places.mjs';
 
 const MAX_ROUNDS = 3;
 export const OPEN_STATES = ['queued', 'prepared', 'parked'];
@@ -706,7 +706,7 @@ function dialled(state) {
   const [phone, code] = [said('phone'), codeOf(said('phoneCountry'))];
   const country = countryOf(said('country')) || countryIn(said('location'), phone);
   const dial = numberOf(phone).dial || code.dial || dialOf(country);
-  return { dial, country: [code.country, country].find((one) => one && dialOf(one) === dial) ?? '' };
+  return { dial, country: [code.country, country].find((one) => one && dialOf(one) === dial) ?? countryWith(dial) };
 }
 // A phone number is right only under the code of its own country. Returns the text it holds,
 // or null.
@@ -718,20 +718,25 @@ function phoneField(state, f, label, value) {
     askOnce(state, 'phoneCountry', f.codeLabel ?? 'What is the country code of your phone number?', f.codeOptions ?? []);
     return null;
   }
-  // The number first: many pages then set its country themselves. A field of its own for
-  // the code is set there.
-  const setting = !f.dial && state.actions.some(({ key }) => key === f.codeKey);
-  if (beside === dial || setting || !samePhone(f.value, value, '', dial)) return textField(state, { ...f, dialled: dial, ...(beside !== dial && { code: '' }) }, label, value);
-  if (f.dial && state.input.round <= MAX_ROUNDS) {
-    act(state, f, label, { op: 'choose', value: `+${dial} ${countryName(country)}`.trim() });
-    return value;
-  }
-  // The list may offer several countries with that code.
-  if (f.dial && !country && sharedDial(dial) && !saidIn(state, 'country').length) {
+  if (beside === dial) return textField(state, { ...f, dialled: dial }, label, value);
+  // The code first, in a field of its own or in the list beside the number, and then the
+  // number: many pages take the code out of what is typed. A number that stands under
+  // another code is not typed again before that is right.
+  const setting = () => state.actions.some(({ key }) => key === f.codeKey);
+  const wrong = () => state.block('capability', `The country code beside "${oneLine(label, 80)}" is not that of your number`, 'Set it yourself on the page');
+  if (!f.dial && f.codeFollows) state.codes.push(() => { if (!setting()) wrong(); });
+  if (!f.dial && (f.codeFollows || setting())) return value;
+  // Every list has several countries with +1, and may have with another code.
+  if (f.dial && !country && (dial === '1' || state.input.round > 1) && sharedDial(dial) && !saidIn(state, 'country').length) {
     askOnce(state, 'country', 'Which country do you live in?', []);
     return null;
   }
-  state.block('capability', `The country code beside "${oneLine(label, 80)}" is not that of your number`, 'Set it yourself on the page');
+  if (f.dial && state.input.round <= MAX_ROUNDS) {
+    act(state, f, label, { op: 'choose', value: `+${dial} ${countryName(country)}`.trim() });
+    if (!f.value) act(state, f, label, { op: 'set', value });
+    return value;
+  }
+  wrong();
   return null;
 }
 
@@ -842,7 +847,7 @@ function upload(state, f, label, file) {
   const { state: fate, why } = fateOf(f, record, now);
   if (fate === 'refused') state.block('capability', `The page says that a file was not taken: ${oneLine(why, 160) || 'without a reason'} (${called})`, 'Look there and upload it yourself');
   else if (fate === 'unclear') state.block('capability', `${why || 'The page does not show the file it was given'}: ${called}`, 'Look there and upload it yourself if it is missing');
-  else if (record && record.digest !== file.digest) state.block('capability', `This got an earlier version of the file: ${called}`, 'Look there and replace it yourself');
+  else if (record && record.digest !== file.digest && !has(f, file)) state.block('capability', `This got an earlier version of the file: ${called}`, 'Look there and replace it yourself');
   else if (fate === 'working') state.working.push(called);
   else if (!norm(why).includes(norm(file.path.split(/[\\/]/).at(-1)))) state.report.push(`The page shows the file for "${called}" as "${oneLine(why, 80)}".`);
 }
@@ -1071,13 +1076,14 @@ function webForm(state, destination) {
   // Once it has the file, a site may fill in what it reads there.
   state.rounds = input.given?.length || form.fields.some((f) => f.type === 'file' && has(f, files.resume)) ? MAX_ROUNDS * 2 : MAX_ROUNDS;
   state.later = [];
+  state.codes = [];
   state.working = [];
   for (const { label, required } of form.toAdd ?? []) {
     if (required) state.block('capability', `The form wants at least one entry under "${oneLine(label, 120)}"`, 'Add it yourself on the page');
     else state.report.push(`Left empty, because its rows are only added by hand: ${oneLine(label, 120)}`);
   }
   // The country code of a phone number may be a field of its own, in the same part.
-  const codeFor = (phone) => form.fields.find((f) => f.visible !== false && /\+\s?\d/.test(f.value ?? '') && f.section === phone.section && (f.meaning === 'phoneCountry' || (f.meaning === 'country' && f.options?.length)));
+  const codeFor = (phone) => form.fields.find((f) => f.visible !== false && f.section === phone.section && (f.meaning === 'phoneCountry' ? codeOf(f.value).dial : f.meaning === 'country' && f.options?.length && /\+\s?\d/.test(f.value ?? '')));
 
   const values = [];
   const names = new Map();
@@ -1179,7 +1185,7 @@ function webForm(state, destination) {
     const told = under === undefined && !home ? state.apart.get(f) : undefined;
     const asks = other ? inFull(under, called) : home ? home.asks : DEMOGRAPHIC.test(f.meaning ?? '') ? label : told?.asks ?? called;
     const code = f.meaning === 'phone' && !f.code && codeFor(f);
-    if (code) Object.assign(f, { code: code.value, codeKey: code.key, codeLabel: wordsFor(code) ?? undefined, codeOptions: code.options });
+    if (code) Object.assign(f, { code: code.value, codeKey: code.key, codeFollows: form.fields.indexOf(code) > form.fields.indexOf(f), codeLabel: wordsFor(code) ?? undefined, codeOptions: code.options });
     const own = under === undefined ? { ...f, ...(home && { meaning: home.meaning }), ...(told && { meaning: told.meaning }) } : { ...f, under, ...(other && { meaning: ofOthers(asks) }) };
     // What a list offered for what was typed there.
     if (f.search && f.offers?.length) own.options = f.offers;
@@ -1203,6 +1209,7 @@ function webForm(state, destination) {
     }
     if (held !== null) hold(f, label, held);
   }
+  for (const one of state.codes) one();
   state.blank = '';
 
   state.readAll = sawAll(form);
@@ -1379,7 +1386,7 @@ export function prepare(input) {
   }
   const channel = row.channel || input.channel;
   if (channel === 'web' && Array.isArray(input.form?.fields)) {
-    const why = input.given !== null && lacksFate(input.form.fields, input.given ?? [], [input.files.resume, letter].filter(Boolean).map((one) => one.digest));
+    const why = input.given !== null && lacksFate(input.form, input.given ?? [], [input.files.resume, letter].filter(Boolean).map((one) => one.digest));
     if (why) return refused(why);
     const hidden = input.form.fields.filter((f) => f.look && f.required && typeof f.opens !== 'boolean').map((f) => `"${oneLine(f.label, 80) || f.key}"`);
     if (hidden.length) return refused(`Nobody can see ${hidden.join(', ')}, and the form says it must be answered. Look whether a person can open that part of the page. If so, open it and read again, or say \`"opens": true\` when that fails. If not, say \`"opens": false\``);

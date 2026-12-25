@@ -29,9 +29,10 @@
 // `drawn` marks a choice that is no control of the browser: a `list`, `buttons` or a
 // `box`. One that opens has its `options` once these were seen, or else is `closed`, or
 // a `search` that offers some only for what is typed (`offers`).
-// An upload comes with the text `beside` it and `nearby`, in a part it shares with other
-// uploads, and is `working` while a bar or spinner there is not done. What the text means
-// is for whoever reads the page. `look` marks a field that nobody can see.
+// An upload comes with the text `beside` it, in its own part of the page, and is `working`
+// while a bar there is not done or something turns. `shows` has the lines of the whole
+// page, wherever it says what became of a file. What the text means is for whoever reads
+// the page. `look` marks a field that nobody can see.
 (() => {
   let tripped = 0;
   let guarding = false;
@@ -1475,23 +1476,50 @@
     const left = el.isConnected ? el : uploadsRead.get(el)?.path.find((one) => one !== el && one.isConnected);
     return left && (left.matches('form, body') ? left : spotOf(el, left, shared));
   };
+  // What stands between this upload and the next control, where a form has no parts.
+  const partsBeside = (el) => {
+    const own = besideFile(el, true);
+    const all = own ? [own] : [];
+    for (let at = own?.nextElementSibling; at && !own.matches('form, body') && !at.matches(`${CONTROLS}, label, ${HEADING}`) && !controlsIn(at).some((one) => one.type === 'file' || counts(one)); at = at.nextElementSibling) all.push(at);
+    return all;
+  };
   const splitLines = (said) => said.split('\n').map((one) => one.replace(/\s+/g, ' ').trim()).filter(Boolean);
-  // What the page says beside an upload: `beside` in its own part, with the name the
-  // browser shows in the control, and `nearby` in one it shares with other uploads. What
-  // it means is for whoever looks at the page.
+  // The names the browser shows in an upload.
+  const filesShown = (el) => (el.isConnected && inSight(el) ? [...el.files].map((one) => one.name) : []);
+  // What the page says beside an upload, in its own part.
   const linesBeside = (el, uploads) => {
-    const wide = besideFile(el, true);
     // A part that has taken in that of another upload is shared.
     const own = uploads.some((one) => one !== el && besideFile(one) && besideFile(el)?.contains(besideFile(one))) ? null : besideFile(el);
-    const lines = (one) => (one?.isConnected ? splitLines(one.innerText ?? '') : []);
-    const nearby = own === wide ? [] : lines(wide);
-    for (const said of [own, ...uploads.filter((one) => one !== el && wide?.contains(one)).map((one) => besideFile(one)).filter((one) => one !== wide)].flatMap(lines)) if (nearby.includes(said)) nearby.splice(nearby.indexOf(said), 1);
-    return { beside: [...lines(own), ...(el.isConnected && inSight(el) ? [...el.files].map((one) => one.name) : [])].slice(0, 60), ...(nearby.length && { nearby: nearby.slice(0, 60) }) };
+    return [...(own?.isConnected ? splitLines(own.innerText ?? '') : []), ...filesShown(el)].slice(0, 60);
   };
-  // What shows that a file is still on its way: a bar below its end, or a spinner.
-  const WORKING = 'progress, [role="progressbar"], [aria-busy="true"], [class*="spinner" i], [class*="loading" i]';
+  // The lines of the page, but for long ones, choices and what frames every page.
+  const linesShown = (scopes) => {
+    const lines = [];
+    for (const scope of scopes) {
+      const walk = document.createTreeWalker(scope.body ?? scope, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+      let [line, block] = ['', null];
+      const end = () => { if (line) lines.push(line); line = ''; block = null; };
+      while (walk.nextNode()) {
+        const node = walk.currentNode;
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          if (node.localName === 'br' || !/^(inline|contents|none)/.test(getComputedStyle(node).display)) end();
+          if (node.type === 'file' && node.files?.length) { end(); lines.push(...filesShown(node)); }
+        } else if (node.data.trim() && node.parentElement && !node.parentElement.closest('script, style, noscript, select, textarea, datalist, [role="listbox"], nav, footer') && visible(node.parentElement)) {
+          if (block !== blockOf(node)) end();
+          line = `${line} ${node.data}`.replace(/\s+/g, ' ').trim();
+          block = blockOf(node);
+        }
+      }
+      end();
+    }
+    return lines.filter((one) => one.length <= 200).slice(0, 1500);
+  };
+  // What shows that a file is still on its way: a bar below its end, a part that says it
+  // is busy, or something that really moves. What a class is called says nothing.
+  const WORKING = 'progress, [role="progressbar"], [aria-busy="true"]';
+  const moving = (box) => [...box.getAnimations({ subtree: true }).filter((one) => one.playState === 'running' && one.effect?.getComputedTiming().activeDuration > 0).map((one) => one.effect.target), ...[...box.querySelectorAll('animate, animateTransform')].map((one) => one.closest('svg'))].filter(Boolean);
   const full = (one) => Number(one.getAttribute('aria-valuenow') ?? one.getAttribute('value') ?? NaN) >= Number(one.getAttribute('aria-valuemax') ?? (one.localName === 'progress' ? one.max : 100));
-  const turning = (el) => new Map([...besideFile(el, true)?.querySelectorAll(WORKING) ?? []].filter((one) => inSight(one) && !full(one)).map((one) => [one, one.cloneNode().outerHTML]));
+  const turning = (el) => new Map(partsBeside(el).flatMap((box) => [...(box.matches(WORKING) ? [box] : []), ...box.querySelectorAll(WORKING), ...moving(box)]).filter((one) => inSight(one) && !(one.matches('progress, [role="progressbar"]') && full(one))).map((one) => [one, one.cloneNode().outerHTML]));
   // Not so what turned there already before the file.
   const working = (el, uploads = []) => [...turning(el)].some(([one, looks]) => chosenFiles.get(el)?.was.get(one) !== looks && !uploads.some((other) => other !== el && besideFile(other)?.contains(one)));
   // What the page marks as wrong with an upload.
@@ -1509,7 +1537,7 @@
     const files = el.isConnected ? await Promise.all([...el.files].map(async (one) => ({ name: one.name, digest: await digest(one) }))) : [];
     const wrong = refuses(el);
     return {
-      files, ...linesBeside(el, uploads), ...(working(el, uploads) && { working: true }),
+      files, beside: linesBeside(el, uploads), ...(working(el, uploads) && { working: true }),
       ...(wrong && { [chosenFiles.has(el) || files.length ? 'invalid' : 'complaint']: wrong }),
     };
   };
@@ -1882,7 +1910,7 @@
     const captcha = scopes.some((scope) => [...scope.querySelectorAll(CAPTCHA)].some((el) => !unattended(el)));
     found = reading;
     const open = stuck() ? fields.find((f) => reading.get(f.key)[0] === leftOpen)?.label || 'a list' : '';
-    return { url: location.href, fields, captcha, guardTripped: tripped, ...judge(seen), ...(open && { leftOpen: open }), mentionsResume: mentions(seen), toAdd: sectionsToAdd(seen, fields) };
+    return { url: location.href, fields, captcha, guardTripped: tripped, ...judge(seen), ...(open && { leftOpen: open }), mentionsResume: mentions(seen), shows: linesShown(scopes.filter((scope) => seen.shown.has(scope))), toAdd: sectionsToAdd(seen, fields) };
   };
 
   // Null when the control has gone since that reading: read the form again.

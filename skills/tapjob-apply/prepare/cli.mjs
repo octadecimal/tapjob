@@ -117,7 +117,7 @@ async function run(input) {
     }
 
     // Noted before anything is attached: what may have been attached is never given again.
-    if (result.actions.some(({ op }) => op === 'upload')) saveGiven(project, applicationId, withGiven(given, result.actions, input.form.fields, now));
+    if (result.actions.some(({ op }) => op === 'upload')) saveGiven(project, applicationId, withGiven(given, result.actions, input.form, now));
 
     const answers = result.save.answers;
     const append = answers.length ? [{ tab: 'Answers', records: answers }] : [];
