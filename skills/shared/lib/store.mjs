@@ -1,5 +1,5 @@
 // Loads a snapshot of the Sheet and checks that its records fit together.
-// Snapshot: { tabs: { <Tab>: { values, complete: true } | { pages } } }
+// Snapshot: { tabs: { <Tab>: { pages } } }, as assemblePages takes them.
 import { TAB_NAMES, TapjobError } from './schema.mjs';
 import { parseTable, assemblePages } from './table.mjs';
 import { parseProfile } from './profile.mjs';
@@ -10,12 +10,7 @@ const dangling = (what) => {
   throw new TapjobError('REFERENCE', `A record points to ${what} that is not in the Sheet.`);
 };
 
-function readTab(snapshot, tab) {
-  const entry = snapshot?.tabs?.[tab];
-  if (entry?.pages) return parseTable(tab, assemblePages(tab, entry.pages)).records;
-  if (!entry || entry.complete !== true) throw new TapjobError('INCOMPLETE_READ', `The ${tab} tab was not read to the end.`);
-  return parseTable(tab, entry.values).records;
-}
+const readTab = (snapshot, tab) => parseTable(tab, assemblePages(tab, snapshot?.tabs?.[tab]?.pages)).records;
 
 export function loadStore(snapshot, { tabs = TAB_NAMES } = {}) {
   const read = Object.fromEntries(tabs.map((tab) => [tab, readTab(snapshot, tab)]));

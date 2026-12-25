@@ -14,8 +14,10 @@ import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { searched } from '../../skills/shared/practice/connector.mjs';
 import { findEdge } from '../../skills/tapjob-apply/prepare/letter.mjs';
 import { openBrowser } from './browser.mjs';
+import { practiceEnv } from './env.mjs';
 import { JOBS, LETTER, MEANINGS, PERSON, TITLE, TOKEN, startSites } from './sites.mjs';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
@@ -33,12 +35,12 @@ async function proveIsolated(browser, run) {
   const probe = 'await fetch("https://example.com/").then(() => process.exit(1), () => {});';
   execFileSync(process.execPath, ['--import', guard, '--input-type=module', '-e', probe], { env: run.env });
   for (const url of ['http://example.com/', 'https://93.184.215.14/']) {
-    assert.notEqual(await browser.goto(url), '', `the browser reached ${url}`);
+    assert.notEqual(await browser.attempt(url), '', `the browser reached ${url}`);
   }
 }
 
 // The skills, installed the way a member gets them, into a project of their own.
-function install(base, env) {
+export function install(base, env) {
   const clone = join(base, 'code');
   const project = join(base, 'project');
   mkdirSync(project);
@@ -53,14 +55,14 @@ function install(base, env) {
 }
 
 // The fake Drive, Sheet and mailbox.
-function connected() {
+export function connected() {
   const files = [];
   const mail = [];
   const log = { sends: 0 };
   const meta = ({ tabs, ...file }) => file;
   const sheet = () => files[0];
   const pages = (tabs = Object.keys(sheet().tabs)) => Object.fromEntries(tabs.map((tab) => [tab, {
-    pages: [{ startRow: 1, count: sheet().tabs[tab].length, values: sheet().tabs[tab].map((r) => [...r]), more: false }],
+    pages: [{ startRow: 1, count: 1000, values: sheet().tabs[tab].map((r) => [...r]), more: false, grid: { before: 1000, after: 1000 } }],
   }]));
   const append = (tab, rows) => sheet().tabs[tab].push(...rows.map((r) => [...r]));
   const set = (cells) => { for (const c of cells) sheet().tabs[c.tab][c.row - 1][c.column] = c.value; };
@@ -79,14 +81,15 @@ export async function rehearse({ promptMinutes = 0, say = () => {} } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'tapjob-practice-'));
   const home = join(base, 'home');
   mkdirSync(home);
-  const env = { ...process.env, USERPROFILE: home, HOME: home, TAPJOB_PRACTICE: '1', TAPJOB_EDGE: edge };
+  const env = { ...practiceEnv(process.env, home), TAPJOB_PRACTICE: '1', TAPJOB_EDGE: edge };
   const drive = connected();
   let sites;
   let browser;
   try {
     const { project, skills } = install(base, env);
     sites = await startSites(drive.mail);
-    browser = await openBrowser({ edge, profile: join(base, 'browser') });
+    browser = await openBrowser({ edge, profile: join(base, 'browser'), env });
+    browser.allow(...[...sites.jobs.values()].map((job) => job.url));
     await proveIsolated(browser, { env });
     say('Isolation checked: no live request can leave this machine.');
     const world = { base, project, skills, env, drive, sites, browser, say, promptMinutes, clicks: new Map(), handoffs: [], prompts: [], verified: null };
@@ -146,7 +149,7 @@ async function setup(world) {
     runId = result.runId;
     if (result.step === 'done') return resume;
     if (result.step === 'need') {
-      if (result.need === 'found') known.found = drive.files.map(drive.meta);
+      if (result.need === 'found') known.found = searched(drive.files, result.queries);
       else {
         assert.ok(['candidate', 'sheet'].includes(result.need), result.need);
         Object.assign(known, { file: drive.meta(drive.sheet()), tabNames: Object.keys(drive.sheet().tabs), tabs: drive.pages(), bound: true });
@@ -157,7 +160,6 @@ async function setup(world) {
     for (const op of result.ops) {
       if (op.op === 'createSheet') {
         drive.files.push({ id: 'sheet-practice', title: op.title, owner: PERSON.mailbox, sharedWith: [], trashed: false, tabs: {} });
-        known.found = drive.files.map(drive.meta);
       } else if (op.op === 'addTab') drive.sheet().tabs[op.tab] ??= [];
       else if (op.op === 'writeHeader') drive.sheet().tabs[op.tab][0] = [...op.header];
       else if (op.op === 'appendRows') drive.append(op.tab, op.rows);
@@ -268,7 +270,7 @@ async function prepare(world, row, job, { channel = 'web', person } = {}) {
     const form = channel === 'web' ? await readForm(world, job, person) : undefined;
     const input = {
       project: world.project, ...reads(world), applicationId: row.applicationId, runId: world.runId, jurisdiction: 'US', channel,
-      posting: { url: job.url, title }, form, email: job.email ? { requestedByPosting: true, recipients: [job.email], keywords: [] } : undefined,
+      posting: { url: job.url, title, mentionsResume: false }, form, email: job.email ? { requestedByPosting: true, recipients: [job.email], keywords: [] } : undefined,
       facts: [{ meaning: 'fullName', value: PERSON.name, source: 'resume' }], drafts: {}, letterText, round,
     };
     result = await script(world, 'tapjob-apply/prepare/cli.mjs', input);

@@ -29,7 +29,9 @@ read before registering their machine.
 1. Create the Windows account for one person.
 2. Install T3 Code, Git and Node.js 24.
 3. Have the person sign in to ChatGPT and enable the Gmail and Google Drive
-   apps. They enter their own passwords.
+   apps. They enter their own passwords. If an app has several accounts linked,
+   setup asks which one to use. That one must be linked in Gmail and be the one
+   Drive uses.
 
 ## Register the machine's key
 
@@ -106,8 +108,8 @@ node C:\Users\<owner>\tapjob-code\install\tapjob-install.mjs install --data C:\U
 ```
 
 Use `--no-sheet` instead of `--sheet-schema <n>` only while that member has no
-Sheet. Once a project has stated a schema, the installer refuses `--no-sheet`
-for it.
+Sheet, or [setup is unfinished](#while-setup-is-unfinished). Once a project has
+stated a schema, the installer refuses `--no-sheet` for it.
 
 ## Check
 
@@ -131,6 +133,14 @@ The update checks the origin, that the branch tracks it, and a clean checkout, r
 not support the Sheet's schema, fast-forwards and switches the skills as one
 set. If a step fails after the checkout moved, it restores the previous commit
 and skills and says so. Start a new thread afterward.
+
+### While setup is unfinished
+
+An interrupted setup may have made a Sheet whose Profile tab has no
+`schemaVersion` yet. Look at the tab first. If it has none, stop setup and use
+`--no-sheet --idle`. The unfinished setup in `.tapjob\setup.json` or
+`.tapjob\binding.json` is kept, and a new thread continues it. As soon as Profile
+has a `schemaVersion`, state that instead.
 
 ## Roll back
 

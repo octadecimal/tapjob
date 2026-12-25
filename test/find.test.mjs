@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,7 @@ import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import { employerKey, alertSender, belowFloor, progress, employerUrl } from '../skills/tapjob-find/scripts/leads.mjs';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
+import { acquireLocalLock } from '../skills/shared/lib/local-lock.mjs';
 import { priorAttempt } from '../skills/shared/lib/history.mjs';
 import { validateManifest } from '../skills/shared/lib/manifest.mjs';
 import { records, ids, NOW, applicationRecord, jobRecord } from '../skills/shared/fixtures/records.mjs';
@@ -641,7 +642,21 @@ test('unlock writes only to a checked Sheet and always frees the local lock', as
     const result = await m.call('unlock', { runId: m.runId, ...over });
     assert.deepEqual(result.writes?.updates ?? [], [], JSON.stringify(over));
     assert.deepEqual(readdirSync(m.lockRoot), [], JSON.stringify(over));
+    // Repeated with what it needs, it still clears the lock in the Sheet.
+    await m.write(await m.call('unlock', { runId: m.runId }));
+    assert.equal((await m.store()).profile.lock, undefined);
   }
+});
+
+test('a search that cannot take the lock says how old it is and how to clear it', async () => {
+  const m = await machine();
+  const { dir } = acquireLocalLock(ids.sheet, { deviceId: ids.device, runId: ids.otherRun }, { root: m.lockRoot, now: new Date(Date.now() - 20 * 60000).toISOString() });
+  const held = await m.call('lock');
+  assert.match(held.reason, /last active 20 minutes ago/);
+  assert.match(held.screen, /say “set up Tapjob” to clear its lock/);
+  writeFileSync(join(dir, 'owner.json'), '{}');
+  assert.ok((await m.call('lock')).reason.includes(`delete ${dir}`));
+  assert.deepEqual((await m.store()).profile.lock, undefined);
 });
 
 test('an alert sender is exactly one address at a well-formed domain', () => {

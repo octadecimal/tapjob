@@ -1,14 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync, statSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { planSetup, CAPABILITIES } from '../skills/tapjob-setup/scripts/setup.mjs';
-import { acquireLocalLock, releaseLocalLock } from '../skills/shared/lib/local-lock.mjs';
+import { planSetup, CAPABILITIES, CHECK_TAB } from '../skills/tapjob-setup/scripts/setup.mjs';
+import { acquireLocalLock, localLockHolder, releaseLocalLock } from '../skills/shared/lib/local-lock.mjs';
 import { TABS, TAB_NAMES } from '../skills/shared/lib/schema.mjs';
+import { encodeRecord } from '../skills/shared/lib/table.mjs';
+import { applicationRecord, jobRecord, records, wholeTab } from '../skills/shared/fixtures/records.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
+import { searched } from '../skills/shared/practice/connector.mjs';
 import { matchAnswer, checkPermission } from '../skills/shared/lib/answers.mjs';
 
 // Everything here is synthetic: an invented person, a fake Drive and Sheet.
@@ -50,14 +53,7 @@ function world(t) {
   let now = Date.parse('2026-12-23T22:30:00Z');
   return {
     root, project, resume, files, writes, lockRoot: join(root, 'locks'),
-    tick(minutes = 1) {
-      now += minutes * 60000;
-      const root = join(this.root, 'locks');
-      for (const name of existsSync(root) ? readdirSync(root) : []) {
-        const then = new Date(statSync(join(root, name)).mtimeMs - minutes * 60000);
-        utimesSync(join(root, name), then, then);
-      }
-    },
+    tick: (minutes = 1) => { now += minutes * 60000; },
     now: () => new Date(now).toISOString().replace(/\.\d+Z$/, 'Z'),
     addFile(title, over = {}) {
       const file = { id: `file-${files.length + 1}`, title, owner: MAILBOX, sharedWith: [], trashed: false, tabs: {}, ...over };
@@ -68,14 +64,15 @@ function world(t) {
 }
 
 const meta = ({ tabs, ...file }) => file;
+const env = (w) => ({ lockRoot: w.lockRoot, now: w.now() });
+const locks = (w) => ({ root: w.lockRoot, now: w.now() });
 const bindingOf = (w) => {
   const path = join(w.project, '.tapjob', 'binding.json');
   return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
 };
 const sheetOf = (w) => w.files.find((f) => f.id === bindingOf(w)?.sheetId);
-const snapshotOf = (file) => ({ tabs: Object.fromEntries(Object.entries(file.tabs).map(([tab, values]) => [tab, { values, complete: true }])) });
-const storeOf = (w) => loadStore(snapshotOf(sheetOf(w)));
-const pages = (file) => Object.fromEntries(Object.entries(file.tabs).map(([tab, values]) => [tab, { pages: [{ startRow: 1, count: values.length, values: values.map((r) => [...r]), more: false }] }]));
+const pages = (file) => Object.fromEntries(Object.entries(file.tabs).map(([tab, values]) => [tab, wholeTab(values.map((r) => [...r]))]));
+const storeOf = (w) => loadStore({ tabs: pages(sheetOf(w)) });
 
 // The app reads typed text, so a leading apostrophe keeps a value literal.
 const typed = (w, value) => (w.interprets && typeof value === 'string' ? value.replace(/^'/, '') : value);
@@ -96,18 +93,25 @@ function perform(w, op) {
 function drive(w, person = {}, { runId, crash, limit = 60, override = {} } = {}) {
   let id = runId;
   const known = {};
+  const { noSheetInDrive, ...told } = person;
+  let looked = {};
   for (let i = 0; i < limit; i += 1) {
     const bound = sheetOf(w);
     const input = {
-      now: w.now(), project: w.project, runId: id, capabilities: [...CAPABILITIES], interpretsInput: false,
+      project: w.project, runId: id, capabilities: [...CAPABILITIES], interpretsInput: false,
       accounts: { gmail: [MAILBOX], drive: [MAILBOX] }, name: 'Sam Example', resumeFile: w.resume,
-      facts: FACTS, timeZone: 'America/Los_Angeles', ...person, ...known, ...override,
+      facts: FACTS, timeZone: 'America/Los_Angeles', ...told, ...looked, ...known, ...override,
     };
     if (bound) Object.assign(input, { file: meta(bound), tabNames: Object.keys(bound.tabs), tabs: pages(bound) });
-    const result = planSetup(input, { lockRoot: w.lockRoot });
+    const result = planSetup(input, env(w));
     id = result.runId;
+    // They look in Drive only once asked to.
+    if (result.ask === 'sheetMissing' && noSheetInDrive && !looked.noSheetInDrive) {
+      looked = { noSheetInDrive };
+      continue;
+    }
     if (result.step === 'need') {
-      if (result.need === 'found') known.found = w.files.map(meta);
+      if (result.need === 'found') known.found = searched(w.files, result.queries);
       else if (result.need === 'candidate') {
         const file = w.files.find((f) => f.id === result.sheetId);
         Object.assign(known, { file: meta(file), tabNames: Object.keys(file.tabs), tabs: pages(file) });
@@ -120,7 +124,6 @@ function drive(w, person = {}, { runId, crash, limit = 60, override = {} } = {})
     for (const [n, op] of result.ops.entries()) {
       if (crash?.(op, n)) return { ...result, step: 'crashed' };
       const file = perform(w, op);
-      if (op.op === 'createSheet') known.found = w.files.map(meta);
       if (op.op === 'createSheet' && crash?.({ op: 'afterCreate' })) return { ...result, step: 'crashed' };
       assert.ok(file);
     }
@@ -156,7 +159,8 @@ test('sets up one Sheet in the approved order and writes completion last', (t) =
   for (let n = 1; n <= 10; n += 1) assert.match(result.screen, new RegExp(`- Question ${n} ·`));
   assert.equal(w.files.length, 1);
   assert.match(w.files[0].title, /^Tapjob - Sam Example \([0-9a-f]{8}\)$/);
-  assert.deepEqual(Object.keys(w.files[0].tabs).sort(), [...TAB_NAMES].sort());
+  assert.deepEqual(Object.keys(w.files[0].tabs).sort(), [...TAB_NAMES, CHECK_TAB].sort());
+  assert.ok(w.files[0].tabs[CHECK_TAB].flat().every((cell) => cell === ''), 'no check text is left');
   for (const tab of TAB_NAMES) assert.deepEqual(w.files[0].tabs[tab][0], Object.keys(TABS[tab].columns));
   assert.equal(storeOf(w).profile.setupComplete, false);
 
@@ -307,7 +311,7 @@ test('a lock left by an interrupted final write needs a person, then completion 
 
   const tooSoon = drive(w, { ...answered, oldRunStopped: true });
   assert.equal(tooSoon.step, 'blocked');
-  assert.match(tooSoon.screen, /another run|in progress/i);
+  assert.match(tooSoon.screen, /may still be going/i);
   assert.equal(storeOf(w).profile.setupComplete, false);
   w.tick(20);
   const asked = drive(w, answered);
@@ -367,7 +371,7 @@ test('alerts are reported as they are and never inferred', (t) => {
 test('stops with a fix, and creates nothing, when a check fails', (t) => {
   const cases = {
     'a missing capability': { capabilities: CAPABILITIES.filter((c) => c !== 'createSheet') },
-    'two accounts': { accounts: { gmail: [MAILBOX, 'other@example.test'], drive: [MAILBOX] } },
+    'an account listed twice': { accounts: { gmail: [MAILBOX, MAILBOX], drive: [MAILBOX] } },
     'different accounts': { accounts: { gmail: [MAILBOX], drive: ['other@example.test'] } },
     'no account': { accounts: { gmail: [], drive: [] } },
     'no write mode': { interpretsInput: undefined },
@@ -502,10 +506,10 @@ test('a person’s word never takes a lock from a run that may still be going', 
   assert.deepEqual(held(), before);
 });
 
-test('a Sheet of unknown trash status still counts as existing', (t) => {
+test('a Sheet of unknown trash status stops setup instead of being offered or passed over', (t) => {
   const w = world(t);
   w.addFile('Tapjob - Sam Example (0a0a0a0a)', { trashed: undefined });
-  assert.equal(drive(w).ask, 'existingSheet');
+  assert.equal(drive(w).step, 'blocked');
   assert.equal(w.files.length, 1);
 });
 
@@ -522,12 +526,12 @@ test('asks for the Sheet’s metadata and checks it before asking for any row', 
   const w = world(t);
   complete(w);
   const base = {
-    now: w.now(), project: w.project, capabilities: [...CAPABILITIES], interpretsInput: false,
+    project: w.project, capabilities: [...CAPABILITIES], interpretsInput: false,
     accounts: { gmail: [MAILBOX], drive: [MAILBOX] },
   };
-  const first = planSetup(base, { lockRoot: w.lockRoot });
+  const first = planSetup(base, env(w));
   assert.deepEqual([first.step, first.need, first.read], ['need', 'sheet', 'metadata']);
-  const second = planSetup({ ...base, runId: first.runId, file: meta(sheetOf(w)) }, { lockRoot: w.lockRoot });
+  const second = planSetup({ ...base, runId: first.runId, file: meta(sheetOf(w)) }, env(w));
   assert.deepEqual([second.step, second.need, second.read], ['need', 'sheet', 'rows']);
 });
 
@@ -541,30 +545,40 @@ test('accepts a link with @ in its path and refuses one that hides a sign-in', (
 });
 
 const baseInput = (w, over = {}) => ({
-  now: w.now(), project: w.project, capabilities: [...CAPABILITIES], interpretsInput: false,
+  project: w.project, capabilities: [...CAPABILITIES], interpretsInput: false,
   accounts: { gmail: [MAILBOX], drive: [MAILBOX] }, name: 'Sam Example', resumeFile: w.resume,
   facts: FACTS, timeZone: 'America/Los_Angeles', ...over,
 });
 const boundInput = (w, over) => baseInput(w, { file: meta(sheetOf(w)), tabNames: Object.keys(sheetOf(w).tabs), tabs: pages(sheetOf(w)), ...over });
-const localLocks = (w) => (existsSync(w.lockRoot) ? readdirSync(w.lockRoot).map((d) => JSON.parse(readFileSync(join(w.lockRoot, d, 'owner.json'), 'utf8'))) : []);
+const localLocks = (w) => {
+  const held = [`setup:${MAILBOX}`, bindingOf(w)?.sheetId ?? ''].map((key) => localLockHolder(key, locks(w))).filter(Boolean);
+  assert.equal(held.length, existsSync(w.lockRoot) ? readdirSync(w.lockRoot).length : 0);
+  return held;
+};
 const sheetLock = (w, value) => { sheetOf(w).tabs.Profile.find((r) => r[0] === 'lock')[1] = JSON.stringify(value); };
 const OTHER_RUN = '00000000-0000-4000-8000-000000000555';
 
 test('1: a found Sheet with an unread owner or trash status never leads to a second one', (t) => {
   const found = { id: 'file-x', title: 'Tapjob - Sam Example (11111111)', owner: MAILBOX, sharedWith: [], trashed: false };
-  for (const key of ['owner', 'title', 'id']) {
+  const asked = world(t);
+  const { queries } = planSetup(baseInput(asked), env(asked));
+  const answer = (files) => searched(files, queries);
+  for (const [key, step] of [['owner', 'blocked'], ['title', 'blocked'], ['id', 'need']]) {
     const w = world(t);
-    const entry = { ...found };
-    delete entry[key];
-    const result = planSetup(baseInput(w, { found: [entry] }), { lockRoot: w.lockRoot });
-    assert.equal(result.step, 'blocked', key);
+    const entry = answer([found]);
+    delete entry.files[0][key];
+    const result = planSetup(baseInput(w, { found: entry }), env(w));
+    assert.equal(result.step, step, key);
   }
   const w = world(t);
   const { trashed, ...unknown } = found;
-  const listed = planSetup(baseInput(w, { found: [unknown] }), { lockRoot: w.lockRoot });
-  assert.equal(listed.ask, 'existingSheet');
-  const next = planSetup(baseInput(w, { found: [unknown], useExisting: 'file-x' }), { lockRoot: w.lockRoot });
-  assert.deepEqual([next.step, next.need, next.read], ['need', 'candidate', 'metadata']);
+  for (const over of [{}, { useExisting: 'file-x' }]) {
+    const listed = planSetup(baseInput(w, { found: answer([unknown]), ...over }), env(w));
+    assert.equal(listed.step, 'blocked');
+    assert.match(listed.screen, /in the trash/);
+  }
+  // Another person's Sheet is not in the way.
+  assert.notEqual(planSetup(baseInput(w, { found: answer([{ ...unknown, owner: 'other@example.test' }]) }), env(w)).step, 'blocked');
 
   const own = world(t);
   drive(own, {}, { crash: (op) => op.op === 'afterCreate' });
@@ -572,7 +586,7 @@ test('1: a found Sheet with an unread owner or trash status never leads to a sec
   own.tick(20);
   const result = drive(own, { oldRunStopped: true });
   assert.equal(result.step, 'blocked');
-  assert.match(result.screen, /unknown/);
+  assert.match(result.screen, /in the trash/);
   assert.equal(own.files.length, 1);
 });
 
@@ -633,14 +647,14 @@ test('5: a stale Sheet lock is cleared only while holding the local lock', (t) =
   const old = new Date(Date.parse(w.now()) - 30 * 60000).toISOString().replace(/\.\d+Z$/, 'Z');
   const stale = { device: deviceId, run: OTHER_RUN, epoch: 1, start: old, heartbeat: old };
   sheetLock(w, stale);
-  acquireLocalLock(sheetId, { deviceId, runId: '00000000-0000-4000-8000-000000000666' }, { root: w.lockRoot });
-  const refused = planSetup(boundInput(w, { oldRunStopped: true }), { lockRoot: w.lockRoot });
+  acquireLocalLock(sheetId, { deviceId, runId: '00000000-0000-4000-8000-000000000666' }, locks(w));
+  const refused = planSetup(boundInput(w, { oldRunStopped: true }), env(w));
   assert.equal(refused.step, 'blocked');
   assert.deepEqual(localLocks(w).map((l) => l.runId), ['00000000-0000-4000-8000-000000000666']);
 
   releaseLocalLock(sheetId, { deviceId, runId: '00000000-0000-4000-8000-000000000666' }, { root: w.lockRoot });
-  acquireLocalLock(sheetId, { deviceId, runId: OTHER_RUN }, { root: w.lockRoot });
-  const cleared = planSetup(boundInput(w, { oldRunStopped: true }), { lockRoot: w.lockRoot });
+  acquireLocalLock(sheetId, { deviceId, runId: OTHER_RUN }, { root: w.lockRoot, now: old });
+  const cleared = planSetup(boundInput(w, { oldRunStopped: true }), env(w));
   assert.equal(cleared.step, 'do');
   assert.deepEqual(localLocks(w).map((l) => l.runId), [cleared.runId]);
 });
@@ -734,7 +748,7 @@ test('another dead run’s local lock is taken only when old and confirmed', (t)
   const { deviceId, sheetId } = bindingOf(w);
   const [held] = localLocks(w);
   releaseLocalLock(sheetId, held, { root: w.lockRoot });
-  acquireLocalLock(sheetId, { deviceId, runId: OTHER_RUN }, { root: w.lockRoot });
+  acquireLocalLock(sheetId, { deviceId, runId: OTHER_RUN }, locks(w));
   w.tick(20);
   assert.equal(drive(w, answered).ask, 'oldRunStopped');
   assert.equal(drive(w, { ...answered, oldRunStopped: true }).step, 'done');
@@ -744,7 +758,7 @@ test('a person’s word does not take a fresh local lock where the Sheet has non
   const w = world(t);
   drive(w);
   const { deviceId, sheetId } = bindingOf(w);
-  acquireLocalLock(sheetId, { deviceId, runId: OTHER_RUN }, { root: w.lockRoot });
+  acquireLocalLock(sheetId, { deviceId, runId: OTHER_RUN }, locks(w));
   const count = w.writes.length;
   const reply = { answers: { 1: REPLIES[1] }, oldRunStopped: true };
   const refused = drive(w, reply);
@@ -803,6 +817,117 @@ test('runs from the command line on standard input and writes no records', (t) =
   assert.equal(run.status, 2, run.stderr);
   assert.equal(JSON.parse(run.stdout).step, 'blocked');
   assert.deepEqual(readdirSync(join(w.project, '.tapjob')), ['install.json']);
+});
+
+const openAttempt = (w) => {
+  const header = Object.keys(TABS.Applications.columns);
+  sheetOf(w).tabs.Applications.push(encodeRecord('Applications', applicationRecord('A', 'submitting'), header));
+  sheetOf(w).tabs.Jobs.push(encodeRecord('Jobs', jobRecord('A'), Object.keys(TABS.Jobs.columns)));
+  const batch = records().Profile.find((r) => r.key.startsWith('batch/'));
+  sheetOf(w).tabs.Profile.push(encodeRecord('Profile', batch, Object.keys(TABS.Profile.columns)));
+};
+
+test('no leftover lock is cleared while an application attempt is open', (t) => {
+  // By a run with something to save, by one with nothing left, and with either lock.
+  for (const person of [{}, { answers: { 1: ['Another Title'] } }]) {
+    for (const onSheet of [false, true]) {
+      const w = world(t);
+      complete(w);
+      const { deviceId, sheetId } = bindingOf(w);
+      acquireLocalLock(sheetId, { deviceId, runId: OTHER_RUN }, locks(w));
+      if (onSheet) sheetLock(w, { device: deviceId, run: OTHER_RUN, epoch: 1, start: w.now(), heartbeat: w.now() });
+      openAttempt(w);
+      w.tick(20);
+      const { length } = w.writes;
+      const result = drive(w, { ...person, oldRunStopped: true });
+      assert.equal(result.step, 'blocked');
+      assert.match(result.screen, /attempt is still open/);
+      assert.match(result.screen, /check my receipts/);
+      assertLayout(result.screen);
+      assert.deepEqual(localLocks(w).map((l) => l.runId), [OTHER_RUN]);
+      assert.equal(w.writes.length, length);
+    }
+  }
+});
+
+test('a Sheet lock that is not this machine’s stops setup and clears nothing', (t) => {
+  for (const change of [{ device: '00000000-0000-4000-8000-000000000444' }, { epoch: 2 }]) {
+    for (const person of [{}, { answers: { 1: ['Another Title'] } }]) {
+      const w = world(t);
+      complete(w);
+      const { deviceId, sheetId } = bindingOf(w);
+      const lock = { device: deviceId, run: OTHER_RUN, epoch: 1, start: w.now(), heartbeat: w.now(), ...change };
+      sheetLock(w, lock);
+      acquireLocalLock(sheetId, { deviceId, runId: OTHER_RUN }, locks(w));
+      w.tick(600);
+      const { length } = w.writes;
+      const result = drive(w, { ...person, oldRunStopped: true });
+      assert.equal(result.step, 'blocked');
+      assert.match(result.screen, /another machine/i);
+      assert.match(result.screen, /last active 600 minutes ago/);
+      assertLayout(result.screen);
+      assert.equal(w.writes.length, length);
+      assert.deepEqual(localLocks(w).map((l) => l.runId), [OTHER_RUN]);
+    }
+  }
+});
+
+test('a lock’s age is its latest activity, by this machine’s clock', (t) => {
+  const early = (w, minutes) => new Date(Date.parse(w.now()) - minutes * 60000).toISOString().replace(/\.\d+Z$/, 'Z');
+  for (const [sheet, local, minutes] of [[30, 3, 3], [3, 30, 3], [undefined, 3, 3]]) {
+    for (const oldRunStopped of [true, undefined]) {
+      const w = world(t);
+      complete(w);
+      const { deviceId, sheetId } = bindingOf(w);
+      if (sheet) sheetLock(w, { device: deviceId, run: OTHER_RUN, epoch: 1, start: early(w, 30), heartbeat: early(w, sheet) });
+      acquireLocalLock(sheetId, { deviceId, runId: OTHER_RUN }, { root: w.lockRoot, now: early(w, local) });
+      // A clock given in the input is not believed.
+      const later = new Date(Date.parse(w.now()) + 3600000).toISOString();
+      const refused = drive(w, { oldRunStopped, now: later });
+      assert.equal(refused.step, 'blocked');
+      assert.match(refused.screen, new RegExp(`active ${minutes} minutes ago and may still be going`));
+      assert.match(refused.screen, /Wait 12 minutes/);
+      assert.deepEqual(localLocks(w).map((l) => l.runId), [OTHER_RUN]);
+      w.tick(17);
+      const asked = drive(w);
+      assert.equal(asked.ask, 'oldRunStopped');
+      assert.match(asked.screen, /last active 20 minutes ago/);
+      assertLayout(asked.screen);
+      assert.equal(drive(w, { oldRunStopped: true }).step, 'done');
+      assert.deepEqual(localLocks(w), []);
+    }
+  }
+});
+
+test('a lock folder nobody can read names itself and stays', (t) => {
+  const w = world(t);
+  complete(w);
+  const { deviceId, sheetId } = bindingOf(w);
+  const { dir } = acquireLocalLock(sheetId, { deviceId, runId: OTHER_RUN }, locks(w));
+  writeFileSync(join(dir, 'owner.json'), 'not json');
+  w.tick(20);
+  const result = drive(w, { oldRunStopped: true });
+  assert.equal(result.step, 'blocked');
+  assert.ok(result.screen.replaceAll('\\', '').includes(basename(dir)), result.screen);
+  assert.ok(existsSync(dir));
+});
+
+test('a run that waited for the lock reads again before it writes', (t) => {
+  const before = {
+    'the first tab': (op) => op.op === 'addTab',
+    'the first Sheet lock': (op) => op.op === 'appendRows' && op.records?.some((r) => r.key === 'lock'),
+  };
+  for (const [name, crash] of Object.entries(before)) {
+    const w = world(t);
+    assert.equal(drive(w, {}, { crash }).step, 'crashed', name);
+    w.tick(20);
+    // Read then. Another run finished the Sheet in the meantime.
+    const stale = boundInput(w, { oldRunStopped: true });
+    assert.equal(drive(w, { ...answered, oldRunStopped: true }).step, 'done', name);
+    const next = planSetup(stale, env(w));
+    assert.deepEqual([next.step, next.need, next.read], ['need', 'sheet', 'rows'], name);
+    assert.equal(drive(w, {}, { runId: next.runId }).step, 'done', name);
+  }
 });
 
 test('the setup skill declares its name and links only to files that exist', () => {

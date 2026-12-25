@@ -25,7 +25,25 @@ Setup, before a binding exists, runs once under the owner's supervision.
 After 15 minutes without a heartbeat a lock is stale. It still refuses every
 claim. Show the last activity. A person verifies that the old run has stopped,
 and its attempts are reconciled, before the lock is cleared. If that cannot be
-verified, stay read-only. Treat a leftover local lock folder the same way.
+verified, stay read-only. A lock that another machine or an earlier writer left is
+never cleared from here.
+
+Setup that stops early keeps its local lock while the Sheet may still show its
+run, so the two are cleared together. Find's `unlock` frees the local lock in every
+case. Repeat it with a good read to clear the one in the Sheet.
+
+Treat a leftover lock on this machine the same way. Its folder's time is its
+run's last activity, which every step renews. When both locks are left, the later
+activity counts. Take a dead run's local lock with `takeOverLocalLock`, never by
+releasing and claiming it: of two runs that try, only one gets it.
+
+## A lost run ID
+
+A run is known only by its `runId`. A new session, or one that lost it, is a new
+run and leaves it out. Never guess one or take it from a lock, a file or the
+Sheet. The records say where to go on. A lock the lost run left is stale only by
+the rules above: the person confirms that run has stopped, and nothing is
+written before that or within 15 minutes of its last activity.
 
 ## Moving the writer
 

@@ -17,12 +17,14 @@ export function createPracticeServices(records, options = {}) {
   }));
 
   const sheet = {
-    // startRow counts from 1, the header row.
+    // startRow counts from 1, the header row. The grid ends at the last record, and
+    // a read goes on to that row.
     async readRows(tab, startRow, count) {
-      const size = Math.min(count, rowsPerRead);
+      const rows = grid[tab].length;
+      const size = Math.min(count, rowsPerRead, rows - startRow + 1);
       log.reads.push({ tab, startRow, count: size });
       const values = grid[tab].slice(startRow - 1, startRow - 1 + size).map((r) => [...r]);
-      return { startRow, count: size, values, more: startRow - 1 + size < grid[tab].length };
+      return { startRow, count: size, values, more: startRow + size - 1 < rows, grid: { before: rows, after: rows } };
     },
     // failAfterRows drops the connection once, partway through an append.
     async appendRecords(tab, added) {
