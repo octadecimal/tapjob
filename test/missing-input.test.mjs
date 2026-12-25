@@ -122,6 +122,11 @@ test('park says which blockers it knows, and the skill lists them all', () => in
   for (const name of BLOCKERS) assert.ok(paragraph.includes(`\`${name}\``), name);
 }));
 
+test('every skill links to the one rule on showing a screen', () => {
+  assert.match(read('shared/output.md'), /^## Showing a `screen`$/m);
+  for (const name of ['setup', 'find', 'apply', 'track', 'status']) assert.ok(read(`tapjob-${name}/SKILL.md`).includes('](../shared/output.md'), name);
+});
+
 test('the submit guide names each step’s own inputs in its table', () => {
   const row = (name) => guide.split(/\r?\n/).find((line) => line.startsWith(`| \`${name}\` |`));
   for (const name of ['begin', 'record', 'dispatch']) for (const input of ['manifest', 'transport', 'posting']) assert.ok(row(name).includes(`\`${input}\``), `${name}: ${input}`);
