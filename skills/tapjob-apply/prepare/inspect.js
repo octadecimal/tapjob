@@ -198,10 +198,12 @@
 
   // Choices the page draws itself. What is found holds for one reading, and what was
   // seen in a list or chosen there for as long as the page is open.
-  let drawn = new Map(); // the control → { kind, type, root, all, twin, spares, required }
+  let drawn = new Map(); // the control → { kind, type, root, all, twin, spares, required, flat }, `flat` for a list that stands open
   let roots = new Map(); // what is drawn for it → the control, or null for what adds nothing
   let helpers = new Set(); // hidden controls that only carry what the drawn one shows
   let dials = new Map(); // a phone field → the list of country codes inside it
+  let nameBoxes = new Map(); // a box only to read → the upload whose file it names
+  const namesFor = new WeakMap(); // the same for as long as the page is open
   const known = new WeakMap(); // a list → { options, search, offers, tried, before, boxes }
   const picked = new WeakMap(); // a choice → { option, shows, look }, from what the page showed after it
   const plainLists = new WeakSet(); // lists that nothing in their code says are lists
@@ -372,10 +374,24 @@
       return answers || needed ? [{ ...group[0], box, own, spares, barred }] : [];
     });
   };
+  // The upload that a box only to read shows the name of its file for: the next one in the
+  // part around it, when nothing else is there.
+  const uploadOf = (el, controls) => {
+    const reads = (one) => one.localName === 'input' && one.type === 'text' && one.readOnly;
+    if (!reads(el)) return null;
+    for (let at = el.parentElement, i = 0; at && i < 3 && !at.matches('form, body'); at = at.parentElement, i += 1) {
+      const inside = controls.filter((one) => at.contains(one));
+      const files = inside.filter((one) => one.type === 'file');
+      if (files.length) return inside.every((one) => one.type === 'file' || reads(one)) ? files.find((one) => inside.indexOf(one) > inside.indexOf(el)) ?? files.at(-1) : null;
+      if (inside.length > 1) return null;
+    }
+    return null;
+  };
   // Finds them all, and makes them controls of this reading in place of their helpers.
   const draw = (seen) => {
-    [drawn, roots, helpers, dials] = [new Map(), new Map(), new Set(), new Map()];
+    [drawn, roots, helpers, dials, nameBoxes] = [new Map(), new Map(), new Set(), new Map(), new Map()];
     const controls = seen.controls.map(({ el }) => el).filter((el) => el.type !== 'hidden');
+    for (const el of controls) { const file = uploadOf(el, controls) ?? namesFor.get(el); if (file) { nameBoxes.set(el, file); namesFor.set(el, file); helpers.add(el); } }
     const added = [];
     const add = (one, el, info) => {
       const spares = info.spares.filter((other) => !drawn.has(other));
@@ -420,7 +436,7 @@
     const taken = (el) => [...roots.keys()].some((root) => root.contains(el));
     for (const one of seen.choices.filter(({ plain, shown }) => plain && shown)) {
       const { el } = one;
-      if (taken(el) || drawn.has(el) || el.disabled || !inSight(el) || regionOf(el, MARGIN) || el.closest('label, [role="listbox"], [role="menu"], [role="option"]') || leads(el) || el.querySelector('a[href]') || (!formAround(el) && document.forms.length)) continue;
+      if (taken(el) || drawn.has(el) || helpers.has(el) || el.disabled || !inSight(el) || regionOf(el, MARGIN) || el.closest('label, [role="listbox"], [role="menu"], [role="option"]') || leads(el) || el.querySelector('a[href]') || (!formAround(el) && document.forms.length)) continue;
       // The largest part with these words that can be pressed.
       const pointed = getComputedStyle(el).cursor === 'pointer' || el.matches('button, input, [tabindex]');
       const wider = el.parentElement;
@@ -432,6 +448,18 @@
       const root = el.localName === 'input' ? el : rootOf(el, controls);
       roots.set(root, el);
       add(one, el, { kind: 'list', type: 'select', plain: true, root, barred, spares: el.localName === 'input' ? [] : sparesOf(root, [el], controls) });
+    }
+    // A list that stands open by itself, with nothing that opens it.
+    for (const one of seen.choices.filter(({ el, shown }) => shown && el.matches('[role="listbox"]') && visible(el) && !taken(el) && !drawn.has(el))) {
+      const { el } = one;
+      if (opensFor(el, seen)) continue;
+      const must = insists(el);
+      const ticks = controls.filter((other) => /^(checkbox|radio)$/.test(other.type) && el.contains(other) && inSight(other));
+      if (ticks.length && ticks.length >= rowsIn(el).length) continue;
+      if (!must && (!rowsIn(el).length || aside(el) || menu(el) || about(el, 'aria-disabled') === 'true')) continue;
+      const barred = aside(el) || about(el, 'aria-disabled') === 'true' || rowsIn(el).some(leads) ? (must ? 'must' : 'may') : '';
+      roots.set(el, el);
+      add(one, el, { kind: 'list', type: 'select', flat: true, root: el, barred, spares: sparesOf(el, [el], controls) });
     }
     for (const { box, own, spares, barred, ...one } of pairs(seen, controls, taken)) {
       const first = own.find((el) => !el.disabled) ?? own[0];
@@ -447,9 +475,17 @@
     seen.buttons = seen.buttons.filter(({ el }) => !taken(el));
   };
 
+  // Whether another control opens this list: one that names it, or one that is open now.
+  const opensFor = (box, seen) => {
+    const lists = [...drawn].filter(([, one]) => one.kind === 'list' && !one.flat).map(([el]) => el);
+    return lists.some((el) => boxesOf(el).includes(box) || known.get(el)?.panel?.contains(box))
+      || seen.choices.some(({ el }) => el.matches(LIST) && visible(el) && `${about(el, 'aria-controls')} ${about(el, 'aria-owns')}`.split(' ').includes(box.id || ' '))
+      || (lists.some((el) => about(el, 'aria-expanded') === 'true' && !boxesOf(el).length) && [box, box.parentElement].some((one) => /^(absolute|fixed)$/.test(getComputedStyle(one).position)));
+  };
   // The chips of a list, each with its own button that takes it out where there is one.
   const REMOVES = 'button, [role="button"], [aria-label*="remove" i], [class*="remove" i]';
-  const chipsIn = ({ root }) => {
+  const chipsIn = ({ root, flat }) => {
+    if (flat) return [];
     const all = [...root.querySelectorAll(CHIP)].filter(visible);
     const single = all.filter((one) => [...one.querySelectorAll(REMOVES)].filter((other) => !other.parentElement.closest(REMOVES)).length === 1);
     const from = single.length ? single : all;
@@ -458,7 +494,13 @@
   const chipName = (chip) => textsIn(chip).filter((node) => !chip.contains(node.parentElement.closest(REMOVES))).map((node) => node.data.trim()).join(' ').replace(/\s+/g, ' ').trim();
   // What a drawn choice shows as chosen.
   const isOn = (el) => STATES.some((state) => el.getAttribute(state) === 'true') || /^(on|checked|active)$/.test(el.dataset.state ?? '');
-  const shownIn = (el, { root, plain }) => {
+  // What is chosen in a list that stands open.
+  const litIn = (el) => {
+    const all = rowsIn(el);
+    return all.some((one) => one.dataset.state || STATES.some((state) => one.hasAttribute(state))) ? all.filter(isOn) : all.filter((one) => /(^|[-_\s])(is[-_]?)?(active|selected|checked|chosen)(?=$|[-_\s])/i.test(one.className));
+  };
+  const shownIn = (el, { root, plain, flat }) => {
+    if (flat) return litIn(el).map(optionName).join(', ');
     if (plain && el.localName !== 'input') { const said = text(el).replace(/[^\p{L}\p{N})\]!?.%+]+$/u, ''); return PROMPT.test(said) || OPENS.test(said) ? '' : said; }
     if (plain) return OPENS.test(el.value) || typing.get(el) === el.value ? '' : el.value;
     if (el.localName !== 'input') return el.hasAttribute('data-placeholder') || PROMPT.test(text(el)) ? '' : text(el);
@@ -478,11 +520,12 @@
   const unsure = (el, info = drawn.get(el)) => info.kind === 'buttons' && !info.barred && chosenIn(el, info) === '' && !info.all.some((one) => STATES.some((state) => one.hasAttribute(state))) && !alike(info);
   const vague = new WeakMap(); // buttons → the answer that was pressed, and changed nothing that tells
   // The choices of a list that takes several, in the order it offers them.
-  const severalIn = (el, info = drawn.get(el)) => Boolean(el.multiple || info?.twin?.multiple || known.get(el)?.several || (info && info.root.querySelector('[class*="multi-value" i], [class*="multivalue" i], [class*="is-multi" i], [class*="--multi" i]')));
+  const severalIn = (el, info = drawn.get(el)) => Boolean(el.multiple || (info?.flat && (el.getAttribute('aria-multiselectable') === 'true' || litIn(el).length > 1)) || info?.twin?.multiple || known.get(el)?.several || (info && info.root.querySelector('[class*="multi-value" i], [class*="multivalue" i], [class*="is-multi" i], [class*="--multi" i]')));
   const inOrderOf = (el, names) => { const all = known.get(el)?.options ?? []; return [...names].sort((a, b) => all.indexOf(a) - all.indexOf(b)); };
   // The same as they are, for one that takes several.
   const allChosen = (el, info = drawn.get(el)) => {
     if (el.multiple) return [...el.selectedOptions].map((one) => one.label);
+    if (info.flat) return litIn(el).map(optionName);
     const last = picked.get(el);
     const own = chipsIn(info).map(chipName);
     if (own.length) return inOrderOf(el, own);
@@ -493,6 +536,7 @@
   };
   const chosenIn = (el, info = drawn.get(el)) => {
     const last = picked.get(el);
+    if (info.flat) return shownIn(el, info);
     if (info.kind === 'list') {
       const shows = shownIn(el, info);
       if (shows && last?.shows === shows) return last.option;
@@ -552,17 +596,18 @@
     return named.length ? named : before ? boxesShown().filter((one) => !before.includes(one)) : [];
   };
   const optionsOf = (el) => {
+    if (drawn.get(el)?.flat) return optionsIn(el);
     if (!drawn.get(el)?.plain) return boxesOf(el).flatMap(optionsIn);
     const { panel } = known.get(el) ?? {};
     return panel?.isConnected && inSight(panel) ? linesIn(panel) : [];
   };
   // Open is what shows its options, whatever the code says.
-  const isOpen = (el) => (drawn.get(el)?.plain ? optionsOf(el).length > 0 : boxesOf(el).some((box) => rowsIn(box).length > 0));
+  const isOpen = (el) => (drawn.get(el)?.flat ? false : drawn.get(el)?.plain ? optionsOf(el).length > 0 : boxesOf(el).some((box) => rowsIn(box).length > 0));
   const note = (el, more) => known.set(el, { ...known.get(el), ...more });
   const open = async (el) => {
     if (leads(el) || drawn.get(el)?.barred) return [];
     const now = optionsOf(el);
-    if (now.length) return now;
+    if (now.length || drawn.get(el)?.flat) return now;
     if (drawn.get(el)?.plain) {
       const was = new Set(inPage().filter(inSight));
       press(el);
@@ -582,6 +627,7 @@
     return all ?? [];
   };
   const shut = async (el) => {
+    if (drawn.get(el)?.flat) return;
     // A window without the focus sends no event of its own.
     let left = false;
     el.addEventListener('blur', () => { left = true; }, { once: true });
@@ -607,7 +653,7 @@
     return leftOpen !== null;
   };
   const canType = (el) => el.localName === 'input' && !el.readOnly && el.inputMode !== 'none';
-  const closedLists = () => [...drawn].filter(([el, one]) => one.kind === 'list' && !one.twin && !one.barred && !known.get(el)?.options);
+  const closedLists = () => [...drawn].filter(([el, one]) => one.kind === 'list' && !one.flat && !one.twin && !one.barred && !known.get(el)?.options);
   const ready = () => {
     if (!guarding) throw new Error('Run tapjobForm.guard() first.');
     once = new Map();
@@ -646,13 +692,14 @@
     return all;
   };
   const chooseSeveral = async (el, info, wanted) => {
-    if (el.multiple || info?.twin) {
+    if (el.multiple || (info?.twin && !info.flat)) {
       const list = el.multiple ? el : info.twin;
       for (const one of list.options) one.selected = wanted.some((name) => same(name, one.label));
       for (const name of ['input', 'change']) list.dispatchEvent(new Event(name, { bubbles: true }));
       return;
     }
-    const names = () => chipsIn(info).map(chipName);
+    const names = () => (info.flat ? allChosen(el, info) : chipsIn(info).map(chipName));
+    const lit = (one) => (info.flat ? litIn(el).includes(one) : isOn(one));
     // The page may draw them all again after each.
     const extra = () => chipsIn(info).find((one) => !wanted.some((name) => same(name, chipName(one))));
     for (let i = chipsIn(info).length, chip = extra(); chip && i > 0; i -= 1, chip = extra()) {
@@ -663,14 +710,14 @@
     for (const value of wanted.filter((name) => !names().some((one) => same(one, name)))) {
       const option = fitting(await open(el), value);
       if (!option) break;
-      if (!isOn(option)) press(option);
+      if (!lit(option)) press(option);
       await pause(50);
     }
     // Without a mark for each, the list itself has to say which are chosen, and what is
     // chosen beside them is taken back.
     picked.delete(el);
-    if (!chipsIn(info).length) for (const one of (await open(el)).filter((other) => isOn(other) && !wanted.some((name) => same(name, optionName(other))))) { press(one); await pause(50); }
-    const says = async () => (await open(el)).filter((one) => isOn(one)).map(optionName).sort().join('\n') === [...wanted].sort().join('\n');
+    if (!chipsIn(info).length) for (const one of (await open(el)).filter((other) => lit(other) && !wanted.some((name) => same(name, optionName(other))))) { press(one); await pause(50); }
+    const says = async () => (await open(el)).filter(lit).map(optionName).sort().join('\n') === [...wanted].sort().join('\n');
     if (!chipsIn(info).length && await says()) picked.set(el, { option: inOrderOf(el, wanted).join(', '), all: inOrderOf(el, wanted), shows: shownIn(el, info) });
     await shut(el);
   };
@@ -866,7 +913,7 @@
         at += 1;
         if (el.matches('button, input[type="submit"], input[type="image"], input[type="button"], [role="button"]')) seen.buttons.push({ el, scope, shown, at });
         else if (el.matches(CONTROLS)) seen.controls.push({ el, scope, shown, at });
-        if (el.matches(DRAWABLE)) seen.choices.push({ el, scope, shown, at });
+        if (el.matches(`${DRAWABLE}, [role="listbox"]`)) seen.choices.push({ el, scope, shown, at });
         else if (looksLikeList(el)) seen.choices.push({ el, scope, shown, at, plain: true });
         const { doc, part = componentOf(el) } = el.matches(isFrame) ? frameOf(el) : {};
         if (part) seen.parts.push({ ...part, at, shown });
@@ -1490,7 +1537,8 @@
   const linesBeside = (el, uploads) => {
     // A part that has taken in that of another upload is shared.
     const own = uploads.some((one) => one !== el && besideFile(one) && besideFile(el)?.contains(besideFile(one))) ? null : besideFile(el);
-    return [...(own?.isConnected ? splitLines(own.innerText ?? '') : []), ...filesShown(el)].slice(0, 60);
+    const all = own && partsBeside(el)[0] === own ? partsBeside(el) : [own];
+    return [...all.flatMap((one) => (one?.isConnected ? splitLines(one.innerText ?? '') : [])), ...filesShown(el), ...[...nameBoxes].filter(([, file]) => file === el).map(([box]) => box.value).filter(Boolean)].slice(0, 60);
   };
   // The lines of the page, but for long ones, choices and what frames every page.
   const linesShown = (scopes) => {
@@ -1503,6 +1551,7 @@
         const node = walk.currentNode;
         if (node.nodeType === Node.ELEMENT_NODE) {
           if (node.localName === 'br' || !/^(inline|contents|none)/.test(getComputedStyle(node).display)) end();
+          if ((nameBoxes.has(node) || (node.readOnly && /[^\s.]\.(pdf|docx?|rtf|txt|odt|pages)$/i.test(node.value))) && node.value && visible(node)) { end(); lines.push(node.value); }
           if (node.type === 'file' && node.files?.length) { end(); lines.push(...filesShown(node)); }
         } else if (node.data.trim() && node.parentElement && !node.parentElement.closest('script, style, noscript, select, textarea, datalist, [role="listbox"], nav, footer') && visible(node.parentElement)) {
           if (block !== blockOf(node)) end();
@@ -1523,9 +1572,12 @@
   // Not so what turned there already before the file.
   const working = (el, uploads = []) => [...turning(el)].some(([one, looks]) => chosenFiles.get(el)?.was.get(one) !== looks && !uploads.some((other) => other !== el && besideFile(other)?.contains(one)));
   // What the page marks as wrong with an upload.
-  const refuses = (el) => {
-    if (el.isConnected) return complaint([el]);
-    const said = [...besideFile(el)?.querySelectorAll('[role="alert"], [class*="error" i], [aria-invalid="true"]') ?? []].find((one) => visible(one) && text(one));
+  const refuses = (el, uploads) => {
+    const own = el.isConnected ? complaint([el]) : '';
+    if (own) return own;
+    const wrong = (one) => one.matches('[role="alert"], [aria-invalid="true"]') || [...one.classList].some((name) => /error|invalid/i.test(name) && !name.includes(':'));
+    const said = [besideFile(el), ...partsBeside(el)].filter((box) => box && !box.matches('form, body')).flatMap((box) => [box, ...box.querySelectorAll('*')])
+      .find((one) => wrong(one) && visible(one) && text(one) && !one.matches(`${CONTROLS}, label`) && !controlsIn(one).length && !uploads.some((other) => other !== el && besideFile(other)?.contains(one)));
     return said ? text(said).slice(0, 300) : '';
   };
   // Gives the page a moment with a file that was just chosen.
@@ -1535,7 +1587,7 @@
   };
   const fateOf = async (el, uploads) => {
     const files = el.isConnected ? await Promise.all([...el.files].map(async (one) => ({ name: one.name, digest: await digest(one) }))) : [];
-    const wrong = refuses(el);
+    const wrong = refuses(el, uploads);
     return {
       files, beside: linesBeside(el, uploads), ...(working(el, uploads) && { working: true }),
       ...(wrong && { [chosenFiles.has(el) || files.length ? 'invalid' : 'complaint']: wrong }),
@@ -1803,7 +1855,7 @@
           whole = run;
         }
       }
-      const byCode = all.some(required);
+      const byCode = all.some(required) || [...nameBoxes].some(([box, file]) => file === el && required(box));
       const mark = off ? '' : demand(all, parts, nodes) || (type === 'checkbox' && demand(whole, parts, setLabel(whole, parts).nodes));
       marks.set(field, { mark, byCode });
       field.required = !off && (byCode || mark === 'must' || info?.barred === 'must');
@@ -1823,17 +1875,17 @@
       const secret = info?.kind !== 'list' && all.some((one) => secretField(one, field.label));
       if (info?.kind === 'list') {
         const { options, search, offers } = known.get(el) ?? {};
-        const native = info.twin && [...info.twin.options].filter((o) => o.value !== '' && !PROMPT.test(o.label)).map((o) => o.label);
+        const native = info.twin && !info.flat && [...info.twin.options].filter((o) => o.value !== '' && !PROMPT.test(o.label)).map((o) => o.label);
         const open = optionsOf(el).map(optionName);
         if (open.length && !options && !search) note(el, { options: open });
         if (severalIn(el, info)) Object.assign(field, { several: true, values: allChosen(el, info) });
         // Some leave out of the list what is chosen already.
         const held = field.several ? chipsIn(info).map(chipName).filter((one) => options && !options.includes(one)) : [];
-        const list = native?.length ? native : options ? [...held, ...options] : search ? undefined : open.length ? open : undefined;
+        const list = info.flat ? (open.length && !info.barred ? open : undefined) : native?.length ? native : options ? [...held, ...options] : search ? undefined : open.length ? open : undefined;
         if (secretField(el, field.label)) Object.assign(field, { secret: true, value: '', hasValue: chosenIn(el) !== '' });
         else {
           Object.assign(field, list ? { options: list } : search ? { search: true, ...(offers && { offers }) } : { closed: true, ...(info.barred && { barred: true }) });
-          Object.assign(field, { value: chosenIn(el), canClear: chosenIn(el) === '' || info.root.querySelector('[aria-label*="clear" i], [class*="clear-indicator" i], [class*="clearIndicator" i]') !== null });
+          Object.assign(field, { value: chosenIn(el), canClear: chosenIn(el) === '' || (info.flat && field.several === true) || info.root.querySelector('[aria-label*="clear" i], [class*="clear-indicator" i], [class*="clearIndicator" i]') !== null });
         }
       } else if (type === 'radio') {
         named.add(el.name || el);

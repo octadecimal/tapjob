@@ -88,10 +88,17 @@ function places(lines, says) {
   return found;
 }
 
-// A name or a word for having arrived. A size, a button or a heading is neither.
+// A name, or words for having arrived. A size, a button or a heading is neither.
 const FILE = /[^\s.\u2026][.\u2026]+\s*(pdf|docx?|rtf|txt|odt|pages)(?![\p{L}\p{N}])/iu;
-const ARRIVED = /[\u2713\u2714\u2705]|(?<!\p{L})(uploaded|attached|added|received|complete[d]?|success(ful(ly)?)?|done|saved|submitted|finished|hochgeladen|angeh\u00e4ngt|hinzugef\u00fcgt|erfolgreich|t\u00e9l\u00e9vers\u00e9e?|t\u00e9l\u00e9charg\u00e9e?|ajout\u00e9e?|subido|cargado|adjuntado|ge\u00fcpload)(?!\p{L})/iu;
-const NOT = /(?<![\p{L}\p{N}])(not?|nothing|none|never|cannot|failed|0|nicht|kein\p{L}*|non|pas|aucune?|ning\u00fan|niet|geen)(?![\p{L}\p{N}])|n['\u2019]t\b/iu;
+const word = (all) => new RegExp(`(?<![\\p{L}\\p{N}])(${all})(?![\\p{L}\\p{N}])`, 'iu');
+const [THING, CAME] = ['files?|documents?|attachments?|uploads?|resume|r\u00e9sum\u00e9|cv|(cover )?letter|datei|dokument|anhang|lebenslauf|anschreiben|fichier|document|pi\u00e8ce jointe|lettre|archivo|documento|curr\u00edculum|carta|bestand|brief',
+  'received|added|complete[d]?|success(ful(ly)?)?|done|finished|submitted|saved|hinzugef\u00fcgt|erhalten|empfangen|gespeichert|erfolgreich|abgeschlossen|ajout\u00e9e?|re\u00e7ue?|enregistr\u00e9e?|termin\u00e9e?|a\u00f1adid[oa]|recibid[oa]|guardad[oa]|completad[oa]|toegevoegd|ontvangen|opgeslagen|voltooid'];
+// These speak of a file wherever they stand, and the others only beside their upload.
+const UPLOADED = word(`uploaded|attached|hochgeladen|angeh\u00e4ngt|t\u00e9l\u00e9vers\u00e9e?|t\u00e9l\u00e9charg\u00e9e?|jointe?|subid[oa]|cargad[oa]|adjuntad[oa]|ge\u00fcpload|bijgevoegd|(${THING})( \\S+){0,2} (${CAME})|(received|added|re\u00e7u|recibido|ontvangen)( \\S+){0,2} (${THING})`);
+const ARRIVED = new RegExp(`[\\u2713\\u2714\\u2705]|${word(CAME).source}`, 'iu');
+// What a site read in a file, or filled in from it, is no word for having the file.
+const READ = /pars(ed?|ing)(?!\p{L})|auto[ -]?(fill|complet)|pre[ -]?fill|(?<!\p{L})(extract|import|analy[sz])(ed|ing)(?!\p{L})|ausgelesen|ausgef\u00fcllt|pr\u00e9rempli|rellenad/iu;
+const NOT = new RegExp(`${word('not?|nothing|none|never|cannot|failed|failure|rejected|error|invalid|unable|must|should|please|0|nicht|kein\\p{L}*|fehlgeschlagen|abgelehnt|non|pas|aucune?|\u00e9chec|erreur|refus\u00e9e?|ning\u00fan|rechazad[oa]|niet|geen|mislukt').source}|n['\\u2019]t(?!\\p{L})`, 'iu');
 const nameIn = (says) => new RegExp(`\\S*${FILE.source}`, 'iu').exec(says)?.[0].toLowerCase() ?? '';
 const PLAIN = /^(resume|r\u00e9sum\u00e9|cv|cover ?letter|letter|application)$/i;
 // Also the start of the name it was given with, when the page cuts it short.
@@ -101,8 +108,12 @@ function named(says, { name } = {}) {
   if (own.length > 3 && !PLAIN.test(own.replace(/[_-]/g, ' ')) && lower(says).includes(own)) return true;
   return [...lower(says).matchAll(/(\S{4,}?)(\u2026|\.{3})/g)].some(([, start]) => lower(name).startsWith(start));
 }
-const WORDS = { resume: /\b(resume|cv|curriculum|lebenslauf)\b/, letter: /\b(letter|anschreiben|motivation)\b/ };
+const WORDS = { resume: /resume|\bcvs?\b|\bcv[_-]|curriculum|lebenslauf/, letter: /(?<!news)letter|anschreiben|motivation|\blettre|\bcarta\b/ };
 const of = (kind, says) => WORDS[kind].test(lower(says).normalize('NFD').replace(/\p{M}/gu, ''));
+// Whether a line is about the other kind of file alone.
+const others = (kind, line) => Object.keys(WORDS).some((one) => one !== kind && of(one, line)) && !of(kind, line);
+// What a line says up to the end of these words, from where its sentence begins.
+const upTo = (line, says) => { const at = lower(line).indexOf(lower(says)); return at < 0 ? '' : lower(line).slice(0, at).split(/[.!?;|\u2022\u00b7]\s/).at(-1); };
 
 // What is missing or wrong in what was said of the files on a form, as a reason, or ''.
 // Where the words stand is for whoever looks at the page. That they are there, new, and
@@ -129,14 +140,24 @@ export function lacksFate(form, given, ours) {
     if (says.length < 2) return `Give in \`says\` the words or name that show that the file for ${name(f)} was taken, or say "unclear"`;
     const before = record?.before ?? [];
     const now = fresh(lines, before);
-    const spots = places(now.map((i) => lines[i]), says).map((all) => all.map((i) => now[i]));
-    if (!spots.length) return `The page does not show ${said} for ${name(f)}, or did so before it got the file. Give the name or words that are new, or say "unclear"${Array.isArray(form.shows) ? '' : '. `shows` of the form is missing: send it as it was read'}`;
+    const found = places(now.map((i) => lines[i]), says).map((all) => all.map((i) => now[i]));
+    if (!found.length) return `The page does not show ${said} for ${name(f)}, or did so before it got the file. Give the name or words that are new, or say "unclear"${Array.isArray(form.shows) ? '' : '. `shows` of the form is missing: send it as it was read'}`;
     const isNamed = named(says, record);
-    if (!isNamed && (!ARRIVED.test(says) || NOT.test(says))) return `${said} is no file name and does not say that the file for ${name(f)} arrived. Give the words that do, or say "unclear"`;
+    const about = (all) => all.map((i) => lines[i]).join(' ');
+    const read = found.filter((all) => !all.some((i) => READ.test(lines[i])));
+    if (!read.length) return `${said} is about what the page read in a file, not about having it. Give the words that say the file for ${name(f)} arrived, or say "unclear"`;
+    // The file may itself be called so.
+    const spots = read.filter((all) => lower(about(all)).includes(lower(record?.name ?? '\n')) || !others(kindOf(f), about(all)));
+    if (!spots.length) return `${said} is about the other file. Give the words for ${name(f)}, or say "unclear"`;
+    const denied = (all) => NOT.test(says) || all.some((i) => NOT.test(upTo(lines[i], says)));
     const beside = f.beside ?? [];
     const own = places(fresh(beside, before).map((i) => beside[i]), says).length > 0;
-    // A word alone does not say which of two files arrived when the page names one.
-    if (!isNamed && !own && !of(kindOf(f), says) && asked.length > 1 && now.some((i) => nameIn(lines[i]))) return `${said} does not say which file arrived. Give the name of the one for ${name(f)}, or say "unclear"`;
+    if (!isNamed) {
+      if (spots.every(denied) || !(UPLOADED.test(says) || ARRIVED.test(says))) return `${said} is no file name and does not say that the file for ${name(f)} arrived. Give the words that do, or say "unclear"`;
+      if (!own && !UPLOADED.test(says)) return `${said} does not stand beside the upload for ${name(f)} and may be about something else. Give the file's name or words that speak of a file, or say "unclear"`;
+      // A word alone does not say which of two files arrived when the page names one.
+      if (!own && !of(kindOf(f), says) && asked.length > 1 && now.some((i) => nameIn(lines[i]))) return `${said} does not say which file arrived. Give the name of the one for ${name(f)}, or say "unclear"`;
+    }
     claims.push({ f, says, spots, own, file: nameIn(says), theirs: given.find((one) => one.kind !== kindOf(f) && lower(one.name) !== lower(record?.name) && lower(says).includes(lower(one.name))) });
   }
   // No line and no name stands for two files.

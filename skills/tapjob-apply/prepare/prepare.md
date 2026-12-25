@@ -63,8 +63,10 @@ Work in one visible tab that you opened.
    that field what the page shows of it now: `state` is `taken`, `refused`, `working`
    (still on its way) or `unclear`, and `says` the file's name, or the words that say it
    arrived. They may stand anywhere on the page, but look beside the upload first, and
-   they must be new since the file was attached. Never use one name or line for two
-   files: when only one shows, the other is `unclear`. Never say `taken` of what you do
+   they must be new since the file was attached. Away from it they must speak of a file:
+   "Uploaded", not "Saved" or "Done". That a résumé was parsed or filled in the form is
+   no sign. Never use one name or line for two files: when only one shows, the other is
+   `unclear`. Never say `taken` of what you do
    not see. When only a card of the file is left, give the field the script asks for.
    Keep every other part of a field as read. `section` is every heading, group
    name and bold title the field stands under, joined by ` · `, `pageTitle` the

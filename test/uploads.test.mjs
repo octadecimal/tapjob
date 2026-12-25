@@ -64,7 +64,7 @@ test('what is said of a file must be on the page, wherever it stands, and new', 
   const taken = (lines, says) => why(said('taken', says), undefined, [...shows, ...lines]);
   for (const [lines, says] of [
     [['cv_7f2b.pdf · 12 KB'], 'CV_7f2b.pdf'], [['cv_7f2b.pdf', '12 KB'], 'cv_7f2b.pdf 12 KB'], [['cv_7f2b.pdf12 KB'], 'cv_7f2b.pdf 12 KB'], [['cv_7f…pdf'], 'cv_7f…pdf'],
-    [['Resume', 'Resume uploaded'], 'Resume uploaded'], [['✓'], '✓ '], [['100% uploaded'], '100% uploaded'], [['Fichier ajouté'], 'Fichier ajouté'], [['Datei hochgeladen'], 'Datei hochgeladen'], [['cv.pdf'], 'cv.pdf'],
+    [['Resume', 'Resume uploaded'], 'Resume uploaded'], [['100% uploaded'], '100% uploaded'], [['Fichier ajouté'], 'Fichier ajouté'], [['Datei hochgeladen'], 'Datei hochgeladen'], [['cv.pdf'], 'cv.pdf'],
   ]) assert.equal(says.trim().length < 2 ? '' : taken(lines, says), '', says);
   for (const says of ['cv.pdf', 'Uploaded']) assert.match(taken([], says), /does not show ".*" for "cv", or did so before/);
   assert.match(taken([], 'Upload'), /did so before it got the file/);
@@ -76,7 +76,7 @@ test('what is said of a file must be on the page, wherever it stands, and new', 
   for (const says of ['Sam_Example_2027', 'Sam_Exam…', 'sam_exam...']) assert.equal(lacksFate({ fields: [{ ...fields[0], ...said('taken', says) }], shows: [...shows, says] }, own, []), '', says);
   // A form of several sections: a line that stands in each is one line.
   assert.equal(why(said('taken', 'a.pdf'), undefined, [shows, ['Letter', 'a.pdf']]), '');
-  assert.match(why(said('taken', 'done'), said('taken', 'done'), [[...shows, 'Done'], ['Done']]), /cannot stand for two files/);
+  assert.match(why(said('taken', 'uploaded'), said('taken', 'uploaded'), [[...shows, 'Uploaded'], ['Uploaded']]), /cannot stand for two files/);
   // A reading without the lines of the page still has what stands beside each upload.
   const bare = (says) => lacksFate({ fields: [{ ...fields[0], beside: ['Resume', 'cv_1.pdf'], ...said('taken', says) }] }, given.slice(0, 1), []);
   assert.equal(bare('cv_1.pdf'), '');
@@ -86,9 +86,34 @@ test('what is said of a file must be on the page, wherever it stands, and new', 
   assert.match(lacksFate({ fields: [{ ...fields[0], files: [{ digest: 'mine' }] }], shows }, [], ['mine']), /what became/);
 });
 
+test('words away from the upload must speak of a file, and what was read in it never counts', () => {
+  const says = (line, beside, quote = line) => why({ ...said('taken', quote), beside }, undefined, [...shows, line]);
+  for (const line of ['Draft saved', 'Changes saved', 'Saved ✓', 'Profile saved', 'Step 1 complete', 'Done', 'Added', 'Success', 'Gespeichert', 'Enregistré']) {
+    assert.match(says(line), /does not stand beside the upload for "cv"/, line);
+    assert.equal(says(line, ['Resume', 'Upload', line]), '', `${line}, beside`);
+  }
+  for (const line of ['Uploaded', 'File attached', 'File received', 'Your file was received', 'Received your document', 'Upload complete', 'Resume added', 'Datei hinzugefügt', 'Fichier ajouté', 'Archivo recibido', 'Bestand toegevoegd']) assert.equal(says(line), '', line);
+  for (const line of ['Autofill complete', 'Resume parsed successfully', 'Parsing complete', 'Resume uploaded and parsed', 'Details imported from your file: done', 'resume.pdf parsed']) for (const beside of [undefined, ['Resume', 'Upload', line]]) assert.match(says(line, beside), /about what the page read in a file/, line);
+  assert.match(says('Resume parsed successfully', undefined, 'successfully'), /about what the page read/);
+  for (const [line, quote] of [['No file attached', 'file attached'], ['Your file was not uploaded', 'uploaded'], ['Uploaded file rejected', 'Uploaded file rejected'], ['Files must be uploaded as PDF', 'uploaded']]) assert.match(says(line, undefined, quote), /does not say that the file/, line);
+});
+
+test('a line about the other kind of file counts for that kind alone', () => {
+  const both = (lines, one, other) => why(said('taken', one), said('taken', other), [...shows, ...lines]);
+  assert.match(both(['Cover letter uploaded', 'File uploaded'], 'Cover letter uploaded', 'File uploaded'), /is about the other file. Give the words for "cv"/);
+  assert.match(both(['Cover letter uploaded', 'File uploaded'], 'uploaded', 'Cover letter uploaded'), /^$/, 'the words of the line that is left');
+  assert.match(both(['Cover letter uploaded'], 'uploaded', 'Cover letter uploaded'), /about the other file/);
+  assert.match(both(['CV uploaded'], 'CV uploaded', 'CV uploaded'), /about the other file. Give the words for "note"/);
+  assert.equal(both(['CV uploaded', 'Letter uploaded'], 'CV uploaded', 'Letter uploaded'), '');
+  assert.match(why(said('taken', 'CL_9.pdf'), undefined, [...shows, 'Cover letter: CL_9.pdf']), /about the other file/);
+  // Both words, or the name the file really has.
+  assert.equal(why(said('taken', 'Resume and letter uploaded'), undefined, [...shows, 'Resume and letter uploaded']), '');
+  assert.equal(lacksFate({ fields: [{ ...fields[0], ...said('taken', 'letter_2027.pdf') }], shows: [...shows, 'letter_2027.pdf'] }, [{ ...given[0], name: 'letter_2027.pdf' }], []), '');
+});
+
 test('no line and no name counts for two files', () => {
   const both = (lines, one, other, more = {}) => why({ ...said('taken', one), ...more.cv }, { ...said('taken', other), ...more.note }, [...shows, ...lines]);
-  const SHARED = /cannot stand for two files/;
+  const SHARED = /cannot stand for two files|is about the other file/;
   assert.equal(both(['CV_11.pdf', 'CL_22.pdf'], 'CV_11.pdf', 'CL_22.pdf'), '');
   assert.equal(both(['Uploaded', 'CV_11.pdf', 'Uploaded', 'CL_22.pdf'], 'Uploaded CV_11.pdf', 'Uploaded CL_22.pdf'), '');
   assert.equal(both(['CV uploaded', 'Letter uploaded'], 'CV uploaded', 'Letter uploaded'), '');
