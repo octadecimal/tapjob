@@ -24,12 +24,22 @@ const ELIGIBILITY = /^(workAuthorization|sponsorshipRequired|citizenship)$/;
 const BY_COUNTRY = /^(workAuthorization|sponsorshipRequired|citizenship|retentionConsent)/;
 // One answer serves every employer in every country.
 const DEMOGRAPHIC = /^demographics(\.|$)/;
-const PERSONAL = /^(fullName|firstName|lastName|preferredName|phone|phoneCountry|location|startDate|willingToRelocate|\w+Link)$/;
+const PERSONAL = /^(fullName|firstName|lastName|preferredName|phone|phoneCountry|location|permanentLocation(\/.+)?|startDate|willingToRelocate|\w+Link)$/;
 // Setup saves these without choices, in the person's own words.
 const FROM_SETUP = /^(workAuthorization|sponsorshipRequired|citizenship|startDate|willingToRelocate|salaryExpectation\/)/;
 // Links given at setup live in Profile and go only where their placements say.
 const PROFILE_LINKS = { portfolioLink: 'portfolio', referenceLink: 'reference' };
 const PLACEMENT = { portfolioLink: /portfolio/i, referenceLink: /reference/i, letter: /cover|letter/i, email: /e-?mail/i };
+// Where the person lives now is not where a form calls home for good, so that is a
+// question of its own, asked once for all forms.
+const PERMANENT = /\bpermanent\b/i;
+const ADDRESS_PART = /^(address|street|city|town|state|province|region|county|zip|postal|post ?code|country|apartment|apt|unit|suite)\b/i;
+const permanent = (f, label) => {
+  if (f.meaning !== 'location' && !(ADDRESS_PART.test(label) && (!f.meaning || f.meaning.startsWith('question.')))) return null;
+  const heading = (f.section ?? '').split(' · ').at(-1);
+  if (PERMANENT.test(label)) return { meaning: 'permanentLocation', asks: label };
+  return PERMANENT.test(heading) && /address|residence|location|home/i.test(heading) && !/\bcurrent\b/i.test(label) ? { meaning: `permanentLocation/${slug(label)}`, asks: inFull(heading, label) } : null;
+};
 const NEGATED = /\b(no|not|never|except|without|don.?t)\b/i;
 const CONSENTS = ['standardConsent', 'terms', 'payment', 'newObligation', 'otherConsent'];
 // Words that make a box more than a standard declaration, whatever it was called.
@@ -255,11 +265,11 @@ function demographic(state, f, label, meaning, choices) {
   return value;
 }
 
-// A whole question in the length that is saved. One that is cut keeps a mark of
-// all of it, so it is never taken for another that begins the same.
+// A whole question in the length that is saved. One that is cut keeps its end and a
+// mark of all of it, so it is never taken for another that begins the same.
 const inFull = (...parts) => {
   const said = parts.map((part) => String(part ?? '').replace(/\s+/g, ' ').trim()).filter(Boolean).join(': ');
-  return said.length > 300 ? `${said.slice(0, 285)} #${digestOf(said).slice(0, 8)}` : said;
+  return said.length > 300 ? `${said.slice(0, 190)} \u2026 ${said.slice(-95)} #${digestOf(said).slice(0, 8)}` : said;
 };
 const unnamed = (title) => `${oneLine(title, 200)} (${UNNAMED})`;
 // The question a demographic field asks, which for radio buttons is all the text
@@ -674,8 +684,9 @@ function webForm(state, destination) {
     let held;
     const under = state.others.get(f);
     const other = under !== undefined && !DEMOGRAPHIC.test(f.meaning ?? '');
-    const asks = other ? inFull(under, label) : label;
-    const own = under === undefined ? f : { ...f, under, ...(other && { meaning: ofOthers(asks) }) };
+    const home = under === undefined && permanent(f, label);
+    const asks = other ? inFull(under, label) : home ? home.asks : label;
+    const own = under === undefined ? { ...f, ...(home && { meaning: home.meaning }) } : { ...f, under, ...(other && { meaning: ofOthers(asks) }) };
     state.reads(f, [f.question, label], f.options ?? []);
     if (f.type === 'checkbox') held = checkbox(state, own, asks, ticks.get(f));
     else held = textField(state, f, label, desired(state, own, asks));

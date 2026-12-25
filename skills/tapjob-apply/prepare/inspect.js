@@ -16,8 +16,10 @@
 //                   contact fields and its button to send them
 //   mentionsResume  text on the page mentions a résumé or CV
 // A tick box or radio button has the `question` it stands under, and any field
-// the `section` around it. `unlabelled` says that the label is only a name in the
-// page's code.
+// the `section` around it: headings, bold text that stands as one, and the names of
+// groups and of table rows. A field without a label gets the headers of its table
+// cell or the text right before it. `unlabelled` says that the label is only a name
+// in the page's code.
 (() => {
   let tripped = 0;
   let guarding = false;
@@ -425,29 +427,202 @@
     const before = said.join(' ');
     return { first, question: short([...groups.map(nameOf).filter((name) => name && !before.includes(name)).reverse(), before].join(' ').trim()) };
   };
+  // What is worked out once for each reading.
+  let once = new Map();
+  const remember = (what, node, make) => {
+    if (!once.has(what)) once.set(what, new Map());
+    const all = once.get(what);
+    if (!all.has(node)) all.set(node, make());
+    return all.get(node);
+  };
+  const controlsIn = (one) => [...one.querySelectorAll(CONTROLS)].filter((el) => el.type !== 'hidden');
+  const holdsControl = (one) => remember('holds', one, () => controlsIn(one).length > 0
+    || [...one.querySelectorAll('*')].some((el) => (el.shadowRoot && holdsControl(el.shadowRoot)) || (el.matches('iframe, frame') && visible(el))));
+  // Where the form is: its element, or else the smallest part around all controls
+  // and what stands beside that.
+  const areaOf = (el) => {
+    const form = el.form ?? el.closest('form');
+    if (form && !wholePage(form)) return form;
+    const scope = form ?? el.getRootNode();
+    return remember('area', scope, () => {
+      const all = controlsIn(scope).filter((one) => visible(one) && !regionOf(one));
+      let at = all[0]?.parentElement ?? null;
+      while (at && !all.every((one) => at.contains(one))) at = at.parentElement;
+      const around = at?.parentElement;
+      return !at ? scope : around && !around.matches('body, html') ? around : at;
+    });
+  };
+
+  // A title that is only bold: a short text alone on its line, which is no label
+  // and no question of the control after it.
+  const isTick = (el) => el?.type === 'checkbox' || el?.type === 'radio';
+  const ownLabel = (el) => { const said = labelOf(el); return said === el.name ? '' : said; };
+  const NO_TITLE = 'label, legend, summary, caption, th, a, h1, h2, h3, h4, h5, h6, [role="heading"]';
+  const linesOf = (scope) => {
+    const lines = [];
+    let line = null;
+    const add = (item) => {
+      if (!line) lines.push(line = []);
+      line.push(item);
+    };
+    const visit = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (node.data.trim() && node.parentElement) add({ el: node.parentElement, said: node.data.replace(/\s+/g, ' ').trim() });
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE || node.matches('script, style, noscript, template')) return;
+      if (node.matches(`${CONTROLS}, button`)) {
+        if (node.type !== 'hidden' && visible(node)) add({ el: node, control: true });
+        return;
+      }
+      const { display, visibility } = getComputedStyle(node);
+      if (display === 'none') return;
+      const apart = node.localName === 'br' || !/^(inline|contents)/.test(display);
+      if (apart) line = null;
+      if (visibility !== 'hidden') node.childNodes.forEach(visit);
+      if (apart) line = null;
+    };
+    (scope.body ?? scope).childNodes.forEach(visit);
+    return lines;
+  };
+  const boldTitles = (scope) => remember('bold', scope, () => {
+    const named = new Set([...scope.querySelectorAll('[aria-labelledby]')].filter((one) => one.matches(CONTROLS)).flatMap((one) => one.getAttribute('aria-labelledby').split(' ')));
+    const rows = linesOf(scope).map((line) => {
+      const said = line.map((item) => item.said).join(' ');
+      const [{ el }] = line;
+      const title = line.every((item) => !item.control && !item.el.closest(NO_TITLE)) && said.length <= 80 && /\p{L}/u.test(said) && !/\.$/.test(said)
+        && Number(getComputedStyle(el).fontWeight) >= 600 && !SHOWN.test(plain(said)) && !pathOf(el).some((one) => named.has(one.id));
+      return { line, title, el, said };
+    });
+    const items = rows.flatMap((row) => (row.title ? [row] : row.line));
+    // It is the label or question of the next control when that has none, and other
+    // text stands between that control and the one after it.
+    const labels = (at) => {
+      const next = items[at + 1];
+      if (!next?.control || (!isTick(next.el) && (ownLabel(next.el) || headsOf(next.el).length))) return false;
+      let last = at + 1;
+      if (isTick(next.el)) {
+        // All of one run, with the words beside the last of them.
+        for (let i = last + 1; i < items.length && (!items[i].control || items[i].el.type === next.el.type); i += 1) if (items[i].control) last = i;
+        if (items[last + 1] && !items[last + 1].control && !items[last + 1].title) last += 1;
+      }
+      const after = items[last + 1];
+      return !after || (!after.control && !after.el.closest('label')) || after.el.matches('button');
+    };
+    return items.map((item, at) => (item.title && !labels(at) ? item : null)).filter(Boolean);
+  });
+
+  // The cells of a table by row and column, also where one spans several.
+  const gridOf = (table) => remember('grid', table, () => {
+    const grid = [...table.rows].map(() => []);
+    [...table.rows].forEach((row, y) => {
+      let x = 0;
+      for (const cell of row.cells) {
+        while (grid[y][x]) x += 1;
+        for (let down = 0; down < Math.max(cell.rowSpan, 1) && grid[y + down]; down += 1) for (let across = 0; across < Math.min(cell.colSpan, 100); across += 1) grid[y + down][x + across] = cell;
+      }
+    });
+    return grid;
+  });
+  // Any short text in a table without header cells.
+  const isHead = (cell) => Boolean(cell) && !holdsControl(cell) && text(cell) !== ''
+    && (cell.localName === 'th' || (!cell.closest('table').querySelector('th') && text(cell).length <= 60 && !/\.$/.test(text(cell))));
+  // The headers over and beside a control in a table: the nearest of its row and of
+  // its column, and those right before them.
+  const headsOf = (el) => {
+    const cell = el.closest('td, th');
+    const table = cell?.closest('table');
+    if (!table || el.closest('table') !== table) return [];
+    return remember('heads', cell, () => {
+      const grid = gridOf(table);
+      const y = grid.findIndex((row) => row.includes(cell));
+      if (y < 0) return [];
+      const x = grid[y].indexOf(cell);
+      const heads = new Set();
+      let at = x - 1;
+      while (at >= 0 && !isHead(grid[y][at])) at -= 1;
+      for (; at >= 0 && isHead(grid[y][at]); at -= 1) heads.add(grid[y][at]);
+      const over = (row) => isHead(grid[row]?.[x]) && grid[row].every((one) => !one || !holdsControl(one));
+      let up = y - 1;
+      while (up >= 0 && !over(up)) up -= 1;
+      for (; up >= 0 && over(up); up -= 1) heads.add(grid[up][x]);
+      return [...heads].reverse();
+    });
+  };
+  // A header over several fields, or alone in its row over the next ones, that is no
+  // name of a field says whose they are.
+  const ASKS = /\b(name|e ?mail|phone|mobile|telephone|address|street|city|state|zip|country|company|employer|title|position|relation\w*|gender|sex|race|ethnicity|date|years?|from|to)\b/;
+  const over = (el) => headsOf(el).filter((head) => !ASKS.test(plain(text(head)))
+    && (gridOf(head.closest('table')).some((row) => row.includes(head) && row.every((one) => !one || one === head || !text(one) && !holdsControl(one)))
+      || controlsIn(head.closest('table')).filter((one) => headsOf(one).includes(head)).length > 1));
+
+  // The label of a control that has none: the headers of its cell, or the text
+  // right before it, first within the parts that hold no other control.
+  const foundLabel = (el, parts) => {
+    const heads = headsOf(el);
+    if (heads.length) {
+      const apart = over(el);
+      const own = heads.filter((head) => !apart.includes(head));
+      if (own.length) return own.map(text).join(': ');
+    }
+    const at = parts.findIndex(({ node }) => node === el);
+    const before = [];
+    for (let i = at - 1; i >= 0 && !parts[i].control; i -= 1) before.unshift(parts[i]);
+    const area = el.form ?? el.getRootNode();
+    // What stands in a part around the control before is not about this one.
+    let other = parts[at - 1 - before.length]?.node;
+    while (other?.parentElement && !other.parentElement.contains(el)) other = other.parentElement;
+    const near = before.filter(({ node }) => area.contains(node) && !other?.contains(node));
+    const say = (all) => all.map(({ said }) => said).join(' ').slice(0, 300);
+    for (let box = el.parentElement; box && box !== area && controlsIn(box).length === 1; box = box.parentElement) {
+      const inside = near.filter(({ node }) => box.contains(node) && !node.parentElement.closest(HEADING));
+      if (inside.length) return say(inside);
+    }
+    const last = near.at(-1);
+    if (!last) return heads.map(text).join(': ');
+    // From its bold label on, with a hint after that.
+    const titles = boldTitles(el.getRootNode());
+    const label = near.findLastIndex(({ node }) => Number(getComputedStyle(node.parentElement).fontWeight) >= 600 && !titles.some((one) => one.el.contains(node)) && !node.parentElement.closest(HEADING));
+    if (label >= 0) return say(near.slice(label));
+    let block = last.node.parentElement;
+    while (block.parentElement && /^inline/.test(getComputedStyle(block).display)) block = block.parentElement;
+    return say(block.contains(el) ? [last] : near.filter(({ node }) => block.contains(node)));
+  };
+
   // The part of the page a field is in: every heading it stands under, from the
   // widest to the nearest, then the names of the groups around it. A heading counts
   // inside its own box, and ends the ones before it of its own level or below,
   // except one of a box around its own. A shadow root or frame goes on where its
-  // element stands.
+  // element stands. Bold titles are the lowest headings, by the size of their
+  // letters, and so is the legend of a group without a field.
   const HEADING = 'h1, h2, h3, h4, h5, h6, [role="heading"]';
   const BOX = `${GROUP}, section, article, details, form, [role="region"], [role="tabpanel"]`;
   const levelOf = (one) => Number(one.getAttribute('aria-level')) || Number(/^H([1-6])$/.exec(one.tagName)?.[1]) || 2;
-  // A box with nothing but the heading in it only draws that heading.
-  const boxOf = (heading) => pathOf(heading).slice(1).find((one) => one.matches(REGION)
-    || (one.matches(BOX) && (text(one) !== text(heading) || one.querySelector(CONTROLS)))) ?? null;
+  // Only a box that holds a field ends with its heading: the fields of one without
+  // may follow it. Not so away from the form, and where it shows a value, such as
+  // "Email address" with the address of the account.
+  const SHOWN = /^(your |the )?((full |first |last |legal |user )?name|e ?mail( address)?|(phone|mobile|telephone)( number)?|address|account|signed in as)$/;
+  const boxOf = (heading, said, area) => pathOf(heading).slice(1).find((one) => one.matches(REGION)
+    || (one.matches(BOX) && (holdsControl(one) || (text(one) !== said && (!area.contains(one) || SHOWN.test(plain(said))))))) ?? null;
   const shownHeadings = (scope) => [...scope.querySelectorAll(HEADING)].filter((one) => visible(one) && text(one));
   const headingsOf = (el) => {
     const outside = up(el);
-    return [...(outside ? headingsOf(outside) : []), ...shownHeadings(el.getRootNode())
-      .filter((one) => one.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)];
+    const area = areaOf(el);
+    const scope = el.getRootNode();
+    const all = remember('headings', scope, () => [
+      ...shownHeadings(scope).map((one) => ({ one, said: text(one), level: levelOf(one) })),
+      ...[...scope.querySelectorAll('fieldset > legend')].filter((one) => visible(one) && text(one) && !one.querySelector(HEADING) && !holdsControl(one.parentElement)).map((one) => ({ one, said: text(one), level: 6.5, near: true })),
+      ...boldTitles(scope).map(({ el: one, said }) => ({ one, said, level: 7 + 1 / (1 + parseFloat(getComputedStyle(one).fontSize)), near: true })),
+    ].sort((a, b) => (a.one.compareDocumentPosition(b.one) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)));
+    return [...(outside ? headingsOf(outside) : []), ...all.filter(({ one, near }) => one.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING && (!near || area.contains(one)))
+      .map((heading) => ({ ...heading, box: boxOf(heading.one, heading.said, area) }))];
   };
   // The title of the page: its first heading of level 1, unless fields of the form
   // stand before it. It names the page, not a part of the form, so it is given
   // apart, with the title of the document: an employer may be called "Partner".
   const titleOf = (el, headings) => {
     const doc = el.ownerDocument;
-    const all = [...shownHeadings(doc), ...headings.filter((one) => one.ownerDocument === doc)];
+    const all = [...shownHeadings(doc), ...headings.filter(({ one, near }) => !near && one.ownerDocument === doc).map(({ one }) => one)];
     const title = all.find((one) => levelOf(one) === 1 && !regionOf(one));
     const first = [...el.form?.elements ?? []].find((one) => one.matches(CONTROLS) && one.type !== 'hidden' && visible(one));
     return title && first && first.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING ? null : title;
@@ -460,19 +635,18 @@
     const titles = new Set(pages.map((one) => titleOf(one, headings)));
     const pageTitle = pages.map((one) => one.ownerDocument.title);
     const open = [];
-    for (const one of headings) {
-      const box = boxOf(one);
+    for (const { one, box, said, level } of headings) {
       const closed = box && !path.includes(box);
       // A banner around the title does not close it. A part with fields does.
-      if (titles.has(one) && !(closed && box.querySelector(CONTROLS))) pageTitle.unshift(text(one));
+      if (titles.has(one) && !(closed && holdsControl(box))) pageTitle.unshift(said);
       if (closed) continue;
       const around = pathOf(one);
-      const ended = (was) => levelOf(was.one) >= levelOf(one) && !(was.box && was.box !== box && !was.box.matches('form') && around.includes(was.box));
-      open.splice(0, open.length, ...open.filter((was) => !ended(was)), ...(titles.has(one) ? [] : [{ one, box }]));
+      const ended = (was) => was.level >= level && !(was.box && was.box !== box && !was.box.matches('form') && around.includes(was.box));
+      open.splice(0, open.length, ...open.filter((was) => !ended(was)), ...(titles.has(one) ? [] : [{ one, box, said, level }]));
     }
-    const names = path.filter((one) => one !== el && one.matches(NAMED)).map(nameOf).reverse();
+    const names = [...path.filter((one) => one !== el && one.matches(NAMED)).map(nameOf).reverse(), ...over(el).map(text)];
     const list = (all) => [...new Set(all.map((said) => said.replace(/\s+/g, ' ').trim().slice(0, 1000)).filter(Boolean))];
-    return { section: list([...open.map(({ one }) => text(one)), ...names]).join(' · '), pageTitle: list(pageTitle) };
+    return { section: list([...open.map(({ said }) => said), ...names]).join(' · '), pageTitle: list(pageTitle) };
   };
   // Options with one name and different values behind it: `mixed` names them.
   const mixed = (field, options) => {
@@ -492,6 +666,7 @@
     if (guarding) scopes.forEach(cover);
     const reading = new Map();
     const fields = [];
+    once = new Map();
     // Radio buttons belong together within one document or shadow root.
     const groups = new Map(scopes.map((scope) => [scope, new Set()]));
     const skip = ['hidden', 'submit', 'button', 'reset', 'image'];
@@ -511,8 +686,9 @@
       // An upload that is switched off is still there: report it as out of reach.
       const off = el.disabled;
       if (skip.includes(el.type) || (off && el.type !== 'file')) continue;
+      const beside = isTick(el) || el.type === 'file' || ownLabel(el) ? '' : foundLabel(el, around.get(scope));
       const field = {
-        key: el.type === 'radio' && known.has(el.name) ? '' : unique(el.type === 'radio' ? el.name : el.id || el.name, index), label: labelOf(el), type: el.tagName === 'SELECT' ? 'select' : el.type,
+        key: el.type === 'radio' && known.has(el.name) ? '' : unique(el.type === 'radio' ? el.name : el.id || el.name, index), label: beside || labelOf(el), type: el.tagName === 'SELECT' ? 'select' : el.type,
         required: required(el) && !off, visible: shown && visible(el) && !off, submitsForm: submits(el),
       };
       const { section, pageTitle } = placeOf(el);
@@ -526,7 +702,7 @@
           field.group = runs.indexOf(first);
         }
       }
-      if (field.label === el.name) field.unlabelled = true;
+      if (!beside && field.label === el.name) field.unlabelled = true;
       if (el.type === 'radio') {
         const name = el.name || field.key;
         if (known.has(name)) continue;

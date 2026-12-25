@@ -15,6 +15,7 @@ import { prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { sha256 } from '../skills/shared/lib/digest.mjs';
 import { snapshot, ids, NOW } from '../skills/shared/fixtures/records.mjs';
+import { DISABILITY, ORDINARY as LAYOUTS, OTHERS, VETERAN } from './layouts.mjs';
 
 const edge = findEdge();
 const skip = edge ? false : 'Microsoft Edge is not installed';
@@ -982,4 +983,56 @@ test('a field comes with every heading it stands under, and the names of its gro
     <label>Two <select id="two"><option value="1">Male</option><option value="1">Male</option></select></label>
     <fieldset><legend>Three</legend><label><input type="radio" name="three" value="1"> Male</label><label><input type="radio" name="three" value="2"> Male</label></fieldset>${SUBMIT}</form>`);
   assert.deepEqual(['one', 'two', 'three'].map((key) => same.fields.find((f) => f.key === key).mixed), [['Male'], undefined, ['Male']]);
+});
+
+// A field gets the meaning its own label or question suggests, without a look at
+// what it stands under.
+const MEANT = [
+  [/disab/, 'demographics.disability'], [/veteran/, 'demographics.veteran'], [/gender/, 'demographics.gender'], [/\brace\b/, 'demographics.race'], [/first name/, 'firstName'], [/last name/, 'lastName'],
+  [/e-?mail|correo/, 'email'], [/phone|tel[eé]f/, 'phone'], [/\bname\b|nombre|\bnom\b|\bnimi\b/, 'fullName'], [/address|\bcity\b/, 'location'], [/resume/, 'resume'],
+];
+const meant = (f) => MEANT.find(([words]) => words.test([f.label, f.question, ...f.options ?? []].join(' ').toLowerCase()))?.[1];
+// Prepares one layout once: the keys that get a value, and the questions.
+const layout = async (markup) => {
+  const page = await withPart(markup);
+  const store = loadStore(snapshot((r) => {
+    Object.assign(r.Applications.find((a) => a.applicationId === ids.app.H), { state: 'queued', answerIds: [], destination: page.url });
+    r.Answers.push(...Object.entries({ fullName: 'Sam Example', firstName: 'Sam', lastName: 'Example', phone: '555 0100', location: 'Springfield', 'demographics.gender': ['Male', ['Male', 'Female', 'Decline to answer']],
+      'demographics.race': ['White', ['White', 'Asian', 'Black or African American', 'Two or more races', 'Decline to answer']], 'demographics.disability': [DISABILITY[1], DISABILITY], 'demographics.veteran': [VETERAN[1], VETERAN] })
+      .map(([name, said], i) => ({ ...answer(60 + i, name, [said].flat()[0], [said].flat(2).slice(1)), question: { 'demographics.gender': 'Gender', 'demographics.race': 'Race', 'demographics.disability': 'Disability status', 'demographics.veteran': 'Veteran status' }[name] ?? name,
+        scope: { field: name, jurisdiction: 'any', recipient: 'any', reuse: 'reusable' } })));
+  }));
+  const result = prepare({
+    store, applicationId: ids.app.H, now: NOW, accounts: ['person@example.test'], jurisdiction: 'US', channel: 'web', round: 1,
+    posting: { url: 'https://jobs.example.test/H', title: 'Example Role', mentionsResume: true }, facts: [],
+    files: { resume: { path: 'resume.pdf', digest: sha256('synthetic resume bytes') } },
+    form: { ...page, allSectionsChecked: true, fields: page.fields.map((f) => ({ ...f, meaning: meant(f) })) },
+  });
+  return {
+    page, keys: page.fields.map((f) => f.key), filled: result.actions.filter((a) => a.value || ['check', 'upload'].includes(a.op)).map((a) => a.key),
+    asks: result.save.answers.filter((a) => a.value === '').map((a) => a.question), values: Object.fromEntries(result.actions.map((a) => [a.key, a.value])),
+  };
+};
+const theirs = (key) => /^[ox]/.test(key);
+const wrongs = async (cases) => {
+  const wrong = [];
+  for (const [name, one] of Object.entries(cases)) {
+    const { asks = [], markup } = typeof one === 'string' ? { markup: one } : one;
+    const got = await layout(markup);
+    const say = (what) => wrong.push(`${name}: ${what}`);
+    for (const key of got.keys) if (theirs(key) === got.filled.includes(key)) say(`${key} is ${theirs(key) ? `filled with "${got.values[key]}"` : 'not filled'}`);
+    if (got.asks.length !== asks.length || !asks.every((ask, i) => ask.test(got.asks[i]))) say(`asks ${JSON.stringify(got.asks)}`);
+    for (const [key, value] of Object.entries({ gender: 'Male', race: 'White', disability: DISABILITY[1], veteran: VETERAN[1] })) if (got.filled.includes(key) && got.values[key] !== value) say(`${key} is "${got.values[key]}"`);
+  }
+  return wrong;
+};
+
+test('every ordinary layout is filled without a question', { skip }, async () => {
+  assert.ok(Object.keys(LAYOUTS).length >= 20);
+  assert.deepEqual(await wrongs(LAYOUTS), []);
+});
+
+test('no layout with somebody else, or an unclear question, gets the applicant’s answer there', { skip }, async () => {
+  assert.ok(Object.keys(OTHERS).length >= 20);
+  assert.deepEqual(await wrongs(OTHERS), []);
 });

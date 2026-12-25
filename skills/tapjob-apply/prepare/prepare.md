@@ -59,12 +59,15 @@ Work in one visible tab that you opened.
    for the upload, then ask the person, who can finish by hand.
    Keep `question`, `group`, `section`, `pageTitle`, `mixed` and `unlabelled` as read.
    `section` is every heading and named group the field stands under, joined by
-   ` · `, and `pageTitle` the title of the page and of its document: fill both
-   the same way for a field you add. Under one about somebody else, such as
+   ` · `, also bold text that stands as a title and the name of a table row, and
+   `pageTitle` the title of the page and of its document: fill both the same way
+   for a field you add. A title that is neither a heading nor bold is not read:
+   add it to `section` yourself. Under one about somebody else, such as
    "Emergency contact" or "References", no saved answer about the person is used.
    A word beside it that is not known only leads to a question. The same goes for
-   a part that asks how the applicant knows a person, and for one with an unknown
-   heading that asks for a name again. So pass every field in the order of the form,
+   a part that asks how the applicant knows a person, for one with an unknown
+   heading that asks for a name again, and for a label such as "Employee name (if
+   referred)". The part with the email and the résumé is the applicant's. So pass every field in the order of the form,
    optional ones too, and leave out no heading. An answer about somebody else
    serves that application only.
    For a tick box
@@ -75,7 +78,8 @@ Work in one visible tab that you opened.
 
 | `meaning` | Field |
 | --- | --- |
-| `fullName`, `firstName`, `lastName`, `preferredName`, `email`, `phone`, `phoneCountry`, `location`, `startDate`, `willingToRelocate` | As named |
+| `fullName`, `firstName`, `lastName`, `preferredName`, `email`, `phone`, `phoneCountry`, `startDate`, `willingToRelocate` | As named |
+| `location` | Also each address. A permanent one is told by its label or heading and asked once |
 | `portfolioLink`, `linkedinLink`, `githubLink`, `referenceLink` | Links |
 | `workAuthorization`, `sponsorshipRequired`, `citizenship` | One topic each, never combined |
 | `salaryExpectation` | Also set `currency` (ISO 4217), `period` (`year`, `month`, `week`, `day`, `hour`) and `basis` (`base`, `total`) as the form states them; leave out what it does not |

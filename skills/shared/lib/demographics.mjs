@@ -218,6 +218,12 @@ const WORDS = new Set((`gender sex sexual orientation identity pronoun pronouns 
 // Instructions and form numbers around a question, whole.
 const AROUND = new RegExp(['(form )?cc 305', 'omb (control )?(number|no) 1250 0005', 'expires \\d{1,2} \\d{1,2} \\d{4}', '(select|choose|check|mark|tick) (all|any) (that|which) apply',
   'select one or more', 'tell us', 'preferred(?= pronouns)'].map((words) => `\\b${words}\\b`).join('|'), 'g');
+// Words at the end of a question that only say to choose. The options may still
+// say it all, after nothing else or the text of the US forms.
+const CHOOSE = new RegExp('(^| )(please )?((indicate by )?(checking|selecting) the appropriate (box|option)|(check|select|choose|tick|mark) (only )?(one|an option|one option|one answer'
+  + '|(one (of|from) )?the (boxes|options|statements|following|following (boxes|options|statements))))( of the (boxes|options|statements|following( (boxes|options|statements))?))?( below| that applies( to you)?| that best describes you)*$');
+const US_FORM = /\bcc 305\b|\b1250 0005\b|\bvevraa\b|\bvietnam era veterans\b|\bfederal contractors?\b/;
+const FIRST_PERSON = /^((yes|no) )?i (am|have|had|do|identify|belong)\b/;
 const direct = (words) => words !== '' && words.split(' ').every((word) => WORDS.has(word));
 
 // For comparing. Only ordinary punctuation goes: any other sign stays, so "❌
@@ -232,10 +238,10 @@ const YES = /^(yes|true|y)$/;
 const NO = /^(no|false|n)$/;
 const bare = (said) => YES.test(plain(said)) || NO.test(plain(said));
 
-const DECLINES = new RegExp('^(i )?(would )?((decline|prefer not)|(decline|prefer not|prefer to not|choose not|do not wish|do not want|do not care|rather not|am not willing)'
+const DECLINES = new RegExp('^(i )?(would )?((decline|declined|prefer not)|(decline|declined|prefer not|prefer to not|choose not|do not wish|do not want|do not care|rather not|am not willing)'
   + '( to)? (answer|say|disclose|state|specify|share|identify|self identify|respond|provide|self disclose)'
   + '( (or|this|the|my|at|for|time|protected|information|question|gender|sex|race|ethnicity|veteran|disability|status|identity|orientation|sexual|pronouns))*)$');
-export const declines = (option) => DECLINES.test(plain(option));
+export const declines = (option) => DECLINES.test(plain(option)) || plain(option) === 'not declared';
 // "Other" and the like, which describe nobody whom a listed option describes.
 const OTHER = new RegExp('^((some |an)?other|another|a different|something else|not listed|none of (the above|these)|(i )?(prefer|would like|want) to self (describe|identify)|self describe)'
   + '( (gender|sex|race|ethnicity|identity|sexual|orientation|pronouns|option|not listed|here|above|please|specify|describe|as))*$');
@@ -306,7 +312,10 @@ export const sameQuestion = (a, b) => normal(a) === normal(b) || (question(a) !=
 // holds the known ones by meaning, `twice` the meanings of two different options,
 // and `unsure` those that another option beside them may have too.
 function read(topic, asks, choices) {
-  const words = question(asks).replace(AROUND, ' ').replace(/\s+/g, ' ').trim();
+  // Less the mark of a question that was cut.
+  const full = question(String(asks ?? '').replace(/ #[0-9a-f]{8}$/, ''));
+  const chosen = full.replace(CHOOSE, '').trim();
+  const words = (chosen || full).replace(AROUND, ' ').replace(/\s+/g, ' ').trim();
   const asked = ASKED[topic]?.find(({ by }) => by.includes(words));
   const spoken = Object.keys(MENTIONS).filter((name) => MENTIONS[name].test(words));
   const own = PARTS[topic] ?? [topic];
@@ -319,6 +328,8 @@ function read(topic, asks, choices) {
     else if (tidy(offers.options.get(meaning)) !== tidy(option)) offers.twice.add(meaning);
   }
   offers.clear = plainly && offers.known;
+  // The options name the topic by themselves, in whole first-person sentences.
+  offers.told = chosen !== full && (!chosen || direct(words) || US_FORM.test(chosen)) && offers.known && offers.options.size > 1 && choices.every((one) => aside(one) || FIRST_PERSON.test(plain(one)));
   offers.unsure = new Set((OVERLAPS[topic] ?? []).filter((pair) => pair.every((one) => offers.options.has(one))).flat());
   return offers;
 }
@@ -410,7 +421,8 @@ export function matchDemographic(answers, need) {
   const same = (a) => {
     // "Yes" says nothing without its question.
     const byQuestion = form.bare || a.choices.some(bare) || bare(a.value);
-    return sameSet(a.choices, choices) && (sameQuestion(a.question, need.question) || (!byQuestion && form.direct && read(topic, a.question, a.choices).direct));
+    const asks = (offers) => offers.direct || offers.told;
+    return sameSet(a.choices, choices) && (sameQuestion(a.question, need.question) || (!byQuestion && asks(form) && asks(read(topic, a.question, a.choices))));
   };
   const unnamed = need.question.includes(UNNAMED);
   const rows = answers.filter((a) => a.scope.field === need.field && scopeApplies(a.scope, need) && (unnamed ? same(a) : !a.question.includes(UNNAMED)));

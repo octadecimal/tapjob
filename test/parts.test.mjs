@@ -70,3 +70,52 @@ test('the phone and address of an employer or a school are not the applicant’s
   for (const one of ['Employment History 1', 'Previous Employer', 'Zorblat']) assert.deepEqual(asked([ME, [one, 'Company, Job title, Phone, Location, Duties']]), [`${one}/Phone`, `${one}/Location`], one);
   assert.deepEqual(asked([ME, ['Education 1', 'School, Location, Degree']]), ['Education 1/Location']);
 });
+
+// One part without a heading, by the labels alone: '*' marks what is not the
+// applicant's.
+test('labels that point at somebody, and what stands with them, are not the applicant’s', () => {
+  const MEANT = { name: 'fullName', phone: 'phone', email: 'email', gender: 'demographics.gender', resume: 'resume', city: 'location' };
+  const cases = [
+    'Full name:name, Email:email, Employee name (if referred):name*',
+    'Full name:name, Email:email, If so, please provide their name:name*, Their phone:phone*',
+    'Full name:name, Email:email, His or her email:email*',
+    'Full name:name, Email:email, Name of the person who referred you:name*, Why us?:',
+    'Full name:name, Email:email, Colleague’s name:name*, Phone:phone*, Why us?:, Gender:gender',
+    'Full name:name, Email:email, Spouse name:name*, Gender:gender*, Why us?:, City:city',
+    // Asked twice.
+    'Full name:name, Email:email, Phone:phone, Full name:name*, Phone:phone*',
+    'Full name:name, Email:email, Phone:phone, Resume:resume, Name:name*, Phone:phone*, Relationship:',
+    'Name:name*, Phone:phone*, Email:email*, Relationship:',
+    'Full name:name, Email:email, Do you know anyone who works here?:, Name:name*',
+    'Full name:name, Email:email, Name of person completing this form:name',
+    // The applicant's, twice.
+    'Full name:name, Email:email, Confirm email:email, Home phone:phone, Mobile phone:phone, Why us?:, Full name:name, Date:',
+    'Full name:name, Email:email, Resume:resume, Relationship to you:, Why us?:, Gender:gender',
+    'Full name:name, Email:email, Phone:phone, Signature (full name):name, Confirm email:email',
+  ];
+  for (const one of cases) {
+    const fields = one.split(/, (?=[^,]*:)/).map((said, i) => {
+      const [label, kind] = said.replace(/^(.*):(.*)$/, '$1\n$2').split('\n');
+      return { key: String(i), label, meaning: MEANT[kind.replace('*', '')], theirs: kind.endsWith('*') };
+    });
+    const others = aboutOthers(fields, ['Example Role']);
+    assert.deepEqual(fields.filter((f) => f.meaning && others.has(f)).map((f) => f.label), fields.filter((f) => f.theirs).map((f) => f.label), one);
+  }
+});
+
+test('a part about somebody else is known in the languages of the list, and a lone name in any other is asked', () => {
+  for (const one of ['Contacto de emergencia', 'En caso de emergencia', 'Referencias', 'Cónyuge', 'Hijos', 'Personne à contacter en cas d’urgence', 'Contact d’urgence', 'Références', 'Conjoint', 'Notfallkontakt', 'Referenzen', 'Ehepartner', 'Kinder', 'Contato de emergência', 'Cônjuge', 'Contatto di emergenza', 'Referenze', 'Coniuge', 'Noodcontact', 'Referenties', 'Echtgenoot']) {
+    assert.deepEqual(asked([ME, [one, 'Phone, Gender']]), all([one, 'Phone, Gender']), one);
+    assert.deepEqual(asked([[one, 'Phone, Gender']]), all([one, 'Phone, Gender']), `${one} alone`);
+  }
+  for (const how of ['Parentesco', 'Lien de parenté', 'Verwandtschaftsverhältnis', 'Parentela', 'Relación con usted']) assert.deepEqual(asked([['Contact', `Name, Phone, ${how}`]]), all(['Contact', `Name, Phone, ${how}`]), how);
+  for (const one of ['Datos personales', 'Coordonnées', 'Persönliche Angaben', 'Dados pessoais', 'Dati personali', 'Persoonlijke gegevens', 'Número de referencia 1234', 'Référence de l’offre']) assert.deepEqual(asked([ME, [one, 'Name, Phone']]).length, /refer|référ/i.test(one) ? 2 : 0, one);
+  assert.deepEqual(asked([['Número de referencia 1234', 'Phone, Email']]), []);
+  // No list for these.
+  for (const one of ['Hätäyhteyshenkilö', '緊急連絡先', 'Kontakt alarmowy']) {
+    assert.deepEqual(asked([[one, 'Name, Phone']]), all([one, 'Name, Phone']), one);
+    assert.deepEqual(asked([['', 'Name, Phone', one]]), all(['', 'Name, Phone']), `title ${one}`);
+    assert.deepEqual(asked([[one, 'Name, Email, Phone']]), [], `${one} with an email`);
+  }
+  assert.deepEqual(asked([['Personal Information', 'Name, Phone']]), []);
+});

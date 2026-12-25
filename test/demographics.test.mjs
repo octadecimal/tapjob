@@ -615,3 +615,27 @@ test('only demographic questions are taken, by a fixed list of topics', () => {
   for (const forms of Object.values(FORMS)) for (const [question, choices] of Object.values(forms)) assert.ok(!refused(Object.keys(FORMS).find((t) => FORMS[t] === forms), question, choices), question);
   assert.ok(!refused('ageRange', 'Age range', ['Under 18', '18-24', '25-34', '65 or older']));
 });
+
+test('a question that only says to choose is known by its options, when they are those of the saved answer', () => {
+  const [, veteran] = FORMS.veteran.us;
+  const [, disability] = FORMS.disability.us;
+  const saved = [row('veteran', 'Veteran Status', veteran, veteran[0]), row('disability', 'Disability Status', disability, disability[1])];
+  const law = 'This employer is a Government contractor subject to the Vietnam Era Veterans’ Readjustment Assistance Act (VEVRAA). Please indicate by checking the appropriate box below.';
+  for (const asks of ['Please check one of the boxes below:', 'Please select one', 'Select one of the following', 'Choose one option', 'Voluntary self-identification of veteran status. Please check one of the boxes below:', law, `${law} #1a2b3c4d`]) {
+    assert.equal(sent(saved[0], on('veteran', asks, veteran)), veteran[0], asks);
+  }
+  assert.equal(sent(saved[1], on('disability', 'Form CC-305. Why are you being asked to complete this form? … Please check one of the boxes below:', disability)), disability[1]);
+  // Another set, options that need their question, and any other question.
+  assert.equal(sent(saved[0], on('veteran', 'Please select one', FORMS.veteran.three[1])), 'none');
+  assert.equal(sent(row('veteran', 'Are you a veteran?', ['Yes', 'No'], 'No'), on('veteran', 'Please select one', ['Yes', 'No'])), 'none');
+  assert.equal(sent(row('gender', 'Gender', ['Male', 'Female'], 'Male'), on('gender', 'Please select one', ['Male', 'Female'])), 'none');
+  for (const asks of ['Which of these is not true of you? Please select one', 'Were you a veteran in 2010? Please select one', 'Your father’s service. Please check one of the boxes below']) assert.equal(sent(saved[0], on('veteran', asks, veteran)), 'none', asks);
+});
+
+test('more wordings that decline are known', () => {
+  for (const option of ['Not Declared', 'Declined to Self Identify', 'Declined to answer', 'Declined']) {
+    assert.equal(declines(option), true, option);
+    assert.equal(sent(row('gender', 'Gender', ['Male', 'Female'], 'Male'), on('gender', 'Gender', ['Male', 'Female', option])), 'Male', option);
+  }
+  for (const option of ['Declared', 'Not declared a disability', 'Declined by a doctor']) assert.equal(declines(option), false, option);
+});

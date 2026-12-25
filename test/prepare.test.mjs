@@ -1223,3 +1223,27 @@ test('no other answer is matched more loosely than before', () => {
   // An employer's own question stays with this application.
   assert.equal(run([list('question.team', ['Man', 'Woman'])]).saved[0].scope.reuse, 'application');
 });
+
+test('a permanent address is asked once and is never the current one', () => {
+  const lives = (r) => r.Answers.push(answer(70, 'location', 'Springfield', { scope: { jurisdiction: 'any' } }));
+  const form = [field('name', 'fullName'), field('now', 'location', { label: 'Current Address' }), field('home', 'location', { label: 'Permanent Address' }), field('city', undefined, { label: 'City', section: 'Permanent Address' }), field('town', undefined, { label: 'City', section: 'Current Address', required: false })];
+  const first = run(form, { change: lives });
+  assert.deepEqual([filled(first, 'now'), filled(first, 'home'), filled(first, 'city')], ['Springfield', '', '']);
+  const open = first.saved.filter((a) => a.value === '');
+  assert.deepEqual(open.map((a) => [a.scope.field, a.question, a.scope.reuse, a.scope.recipient]), [['permanentLocation', 'Permanent Address', 'reusable', 'any'], ['permanentLocation/city', 'Permanent Address: City', 'reusable', 'any']]);
+  const told = (r) => {
+    lives(r);
+    r.Answers.push(...open.map((a, i) => ({ ...a, value: ['1 Example Street', 'Shelbyville'][i], source: 'person', answeredAt: NOW })));
+  };
+  const second = run(form, { change: told });
+  assert.equal(second.status, 'prepared', second.reasons?.join());
+  assert.deepEqual(['now', 'home', 'city', 'town'].map((key) => value(second, key)), ['Springfield', '1 Example Street', 'Shelbyville', '']);
+});
+
+test('a long question is saved with its beginning and its end', () => {
+  const asks = `Voluntary survey. ${'We ask this of everybody who applies. '.repeat(20)}Please check one of the boxes below:`;
+  const result = run([field('g', 'demographics.gender', { type: 'radio', options: ['Male', 'Female'], question: asks })]);
+  const [row] = result.saved.filter((a) => a.value === '' && a.scope.field === 'demographics.gender');
+  assert.ok(row.question.length <= 300);
+  assert.match(row.question, /^Voluntary survey\. .* \u2026 .*Please check one of the boxes below: #[0-9a-f]{8}$/);
+});
