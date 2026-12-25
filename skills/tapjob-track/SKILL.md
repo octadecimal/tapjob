@@ -25,13 +25,15 @@ saving rules in [running a step](../shared/steps.md).
 
 1. `start` a run, unless this skill was called inside one. Then use that run and
    skip step 6. See [starting and ending a run](../shared/steps.md#starting-and-ending-a-run).
-2. Search mail for messages about the attempts that are open, uncertain,
-   submitted, emailed or recorded as not sent. Search from the earliest of those
-   attempts until now, through every page of results. Read only messages that
-   look like an answer to an application.
+2. `searches` lists in `queries` the only [mail searches](../shared/operations.md#searching-mail)
+   to make: the employers, their sites and the time since the attempts still
+   open. Run each as given, through every page of results. With none, search
+   nothing. Read only messages that look like an answer to an application.
+   `unchecked` names employers without a safe search: tell the person their mail
+   was not checked, and send `"complete": false` in step 3.
 3. `reconcile`, adding:
-   - `"search": { "complete": true, "from": "…Z", "through": "…Z" }`. Use
-     `false` when any page or search failed, or mail is unavailable.
+   - `"search"`: its `search` and `"complete": true`. Use `false` when any page
+     or search failed, `unchecked` named an employer, or mail is unavailable.
    - `"messages"`: for each one `messageId`, `account`, `from`, `subject`,
      `text`, `receivedAt` and `kind`. `account` is the mailbox it was read from.
      `kind` is `receipt` only when it says an application was received,

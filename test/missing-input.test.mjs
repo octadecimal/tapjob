@@ -149,7 +149,7 @@ test('every step names a missing run or read', () => inWorld(async (world) => {
 test('the batch steps name what they lack', () => inWorld(async (world) => {
   const cases = {
     offer: ['listId'], approve: ['listId', 'mode'], ready: ['batchId'], cancel: ['batchId'], next: ['mode'], block: ['site'],
-    park: ['applicationIds', 'blocker', 'nextAction'], answer: ['answerId', 'value'], verify: ['applicationId', 'pageUrl', 'requestedAt', 'message'],
+    park: ['applicationIds', 'blocker', 'nextAction'], answer: ['answerId', 'value'], verify: ['applicationId', 'pageUrl', 'requestedAt'],
   };
   for (const [name, missing] of Object.entries(cases)) names(await world.step(name), ...missing);
   names(await world.step('park', { applicationIds: [ids.app.F], blocker: 'captcha' }), 'nextAction');
@@ -180,7 +180,26 @@ test('park says which blockers it knows, and the skill lists them all', () => in
 
 test('every skill links to the one rule on showing a screen', () => {
   assert.match(read('shared/output.md'), /^## Showing a `screen`$/m);
+  // The check for receipts prints one of its own, wherever a run asks for it.
+  for (const part of ['## Finish the rest', '## Ending a run']) {
+    assert.match(skill.split(part)[1].split('\n## ')[0].replace(/\s+/g, ' '), /`tapjob-track`[^.]*`screen`/, part);
+  }
   for (const name of ['setup', 'find', 'apply', 'track', 'status']) assert.ok(read(`tapjob-${name}/SKILL.md`).includes('](../shared/output.md'), name);
+});
+
+test('every step that searches mail links to the one rule on it', () => {
+  const rule = read('shared/operations.md').split('## Searching mail')[1].split('\n## ')[0];
+  assert.match(rule, /Never list the mailbox/);
+  for (const [path, part] of [['tapjob-find/SKILL.md', '## Sources'], ['tapjob-find/SKILL.md', '## Earlier applications'], ['tapjob-track/SKILL.md', '## Steps'], ['tapjob-apply/SKILL.md', '## Email verification']]) {
+    assert.ok(read(path).split(part)[1].split('\n## ')[0].includes('operations.md#searching-mail'), `${path} ${part}`);
+  }
+});
+
+test('the skills say which alerts are read, that there may be none, and where the receipt check is shown', () => {
+  const part = (path, from) => read(path).split(from)[1].split('\n## ')[0].replace(/\s+/g, ' ');
+  for (const [path, from] of [['tapjob-find/SKILL.md', '## Sources'], ['tapjob-setup/SKILL.md', '`alerts`: `']]) assert.match(part(path, from), /[Oo]nly LinkedIn and Indeed alerts are read/, path);
+  assert.match(part('tapjob-find/SKILL.md', '## Sources'), /[Ll]eave `alerts` out when/);
+  assert.match(part('tapjob-apply/SKILL.md', '## Apply to all'), /1\. `start`[^.]*`tapjob-track`[^.]*\.? [^2]*show its `screen`/);
 });
 
 test('the submit guide names each step’s own inputs in its table', () => {

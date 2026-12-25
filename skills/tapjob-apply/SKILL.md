@@ -33,7 +33,8 @@ Save its `appends` in order, then its `updates`. Receipts are settled with the
 
 ## Apply to all
 
-1. `start` a run, then settle earlier attempts with `tapjob-track`.
+1. `start` a run, then settle earlier attempts with `tapjob-track` and show its
+   `screen` in your next message.
 2. `offer` with `listId`. Save, then show `screen` exactly: it lists every job
    "apply to all" would cover, and records that list.
 3. Ask **Away** or **Here**, once, unless they already said. Away saves what
@@ -101,9 +102,9 @@ Do not wait for them. Save every gap you can reach, then close that tab.
 `report` first, which needs no run. Ask its questions in one message, each once,
 with its choices, the employers and how many jobs it unlocks. If anything else
 needs them, ask there too whether they are at the computer now. When they reply,
-start a run, settle with `tapjob-track`, and `answer` with the
-`answerId` and their own words, then save. One answer serves every linked job;
-their other blockers remain.
+start a run and settle with `tapjob-track`, whose `screen` belongs in your next
+message to them. Then `answer` with the `answerId` and their own words, and save.
+One answer serves every linked job; their other blockers remain.
 
 Then call `next` with `"mode": "here"` and handle one site at a time. It also
 takes:
@@ -168,9 +169,10 @@ Use the harness's question prompt, or chat if there is none.
 
 ## Email verification
 
-Only for the request you just made on the site in your tab. Search mail for the
-one message answering it, then `verify` with `applicationId`, `pageUrl`,
-`requestedAt`, the job's `jurisdiction` and
+Only for the request you just made on the site in your tab. Run `verify` with
+`applicationId`, `pageUrl`, `requestedAt` and the job's `jurisdiction`. It gives in
+`search` the only [mail search](../shared/operations.md#searching-mail) to make. Read
+the one message answering the request, then `verify` again, adding
 `"message": {"account", "from", "receivedAt", "links": [...], "hasCode"}`, with
 `from` as the header gives it and `pageUrl` the address in your tab. Type the
 code when `enterCode` is true, else open only `links[open]`. Never open any
@@ -179,7 +181,7 @@ to finish it.
 
 ## Ending a run
 
-1. Check mail again with `tapjob-track`.
+1. Check mail again with `tapjob-track` and show its `screen` too.
 2. `report` with `mode` and show `screen` exactly. It counts each job once,
    groups what needs them and estimates their time.
 3. `stop`, save, read again, then `stopped`.

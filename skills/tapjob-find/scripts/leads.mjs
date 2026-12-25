@@ -1,8 +1,8 @@
 // The rules for one lead and for one search. Everything here is pure, and
 // anything missing or unclear is treated as unknown, never as a pass.
+import { employerKey } from '../../shared/lib/employers.mjs';
 import { isTime } from '../../shared/lib/values.mjs';
 
-const SUFFIXES = ['inc', 'llc', 'ltd', 'limited', 'corp', 'corporation', 'co', 'company', 'gmbh', 'plc'];
 const ALERT_DOMAINS = ['linkedin.com', 'indeed.com'];
 // Boards and aggregators are leads, never the employer's own destination.
 const BOARD_HOSTS = ['linkedin.com', 'indeed.com', 'glassdoor.com', 'ziprecruiter.com', 'monster.com', 'simplyhired.com', 'news.ycombinator.com'];
@@ -11,15 +11,6 @@ const PERIODS = ['year', 'month', 'week', 'day', 'hour'];
 export const FITS = ['strong', 'fair', 'stretch'];
 export const WIDTHS = ['everything', 'mustHaves', 'best'];
 export const SOURCE_KINDS = ['alert', 'thread', 'careers', 'board'];
-
-export function employerKey(name) {
-  const words = String(name ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
-    .replace(/&/g, ' and ').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-  if (words.length > 1 && words[0] === 'the') words.shift();
-  while (words.length > 1 && SUFFIXES.includes(words.at(-1))) words.pop();
-  if (!words.length) throw new Error('An employer needs a name.');
-  return words.join('-');
-}
 
 const under = (host, domain) => host === domain || host.endsWith(`.${domain}`);
 

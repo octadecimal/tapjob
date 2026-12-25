@@ -17,8 +17,10 @@ import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
 import { COME_BACK } from '../../shared/lib/context.mjs';
 import { acquireLocalLock, localLockHolder, localLockState, releaseLocalLock, renewLocalLock } from '../../shared/lib/local-lock.mjs';
+import { employerKey } from '../../shared/lib/employers.mjs';
+import { ALERT_SEARCH, ALERT_SEARCHES, mailSearches } from '../../shared/lib/mail-search.mjs';
 import { renderScreen, external } from '../../shared/lib/render.mjs';
-import { employerKey, alertSender, webUrl, employerUrl, currentThread, belowFloor, readCriteria, progress, endFault, lastOf, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
+import { alertSender, webUrl, employerUrl, currentThread, belowFloor, readCriteria, progress, endFault, lastOf, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
 
 const TAB_LIST = ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'];
 const MAIL_GAP = 'Sent mail and receipts not fully checked';
@@ -173,16 +175,27 @@ function intake(jobs, history, env, now) {
   }
 }
 
+// The sources whose range nobody knows: not read, or without both dates.
+const hasRange = (s) => s.read === true && isDate(s.from) && isDate(s.to);
+const NO_RANGE = /^(?:Not read|Time range unknown): (.+)$/;
+const openEnded = (saved) => saved?.undated ?? list(saved?.gaps).flatMap((gap) => NO_RANGE.exec(gap)?.[1] ?? []);
+// The first day an earlier application can have been made, or null when that is
+// not known. A search of mail that starts too late would miss one.
+function firstDay({ from, undated }, dates) {
+  if (!isDate(from) || undated.length) return null;
+  return [from, ...dates.filter((d) => isDate(d) || isTime(d)).map((d) => new Date(d).toISOString().slice(0, 10))].sort()[0];
+}
+
 function coverage(previous, history, jobs, applications) {
   const given = history ?? {};
   const sources = list(given.sources).filter((s) => string(s?.name));
   const mailRead = given.mail?.checked === true && given.mail?.complete === true;
-  const read = sources.filter((s) => s.read === true && s.from && s.to).map((s) => string(s.name));
+  const read = sources.filter(hasRange).map((s) => string(s.name));
   const settled = new Set([...list(given.resolvedGaps), ...read.flatMap((n) => [`Not read: ${n}`, `Time range unknown: ${n}`]), ...(mailRead ? [MAIL_GAP] : [])]);
   const gaps = new Set(list(previous?.gaps).filter((g) => !settled.has(g)));
   for (const source of sources) {
     if (source.read !== true) gaps.add(`Not read: ${string(source.name)}`);
-    else if (!source.from || !source.to) gaps.add(`Time range unknown: ${string(source.name)}`);
+    else if (!hasRange(source)) gaps.add(`Time range unknown: ${string(source.name)}`);
   }
   if (!mailRead) gaps.add(MAIL_GAP);
   for (const gap of list(given.gaps)) if (string(gap)) gaps.add(string(gap));
@@ -194,6 +207,8 @@ function coverage(previous, history, jobs, applications) {
   return {
     confirmed, confirmedNoPriorHistory: !found && (given.noPriorHistory === true || previous?.confirmedNoPriorHistory === true),
     sources: names, from: dates('from')[0] ?? '', to: dates('to').at(-1) ?? '', gaps: [...gaps],
+    // Kept apart: the person may let a gap go, and its range is still unknown.
+    undated: [...new Set([...openEnded(previous).filter((name) => !read.includes(name)), ...sources.filter((s) => !hasRange(s)).map((s) => string(s.name))])],
   };
 }
 
@@ -421,7 +436,27 @@ function check(ctx, input) {
   return {
     ok: true, criteria, openList: open[0] ?? null, resume: [...latest.values()],
     historyQuestion: historyQuestion(profile, store.jobs, [...waiting].map(about)),
+    historyFrom: firstDay({ from: profile.historyCoverage?.from, undated: openEnded(profile.historyCoverage) }, [...store.jobs.flatMap((j) => j.history.map((h) => h.date)), ...store.applications.map((a) => a.attemptedAt)]),
   };
+}
+
+// The searches of the mailbox this skill makes. employers: [{ employer, url? }],
+// those of the pass whose earlier applications are looked for. from: `historyFrom`
+// from `check`. history: what the person has just told, as for `plan`. Needs no Sheet.
+function searches({ employers = [], from: saved, history, now }) {
+  if (!Array.isArray(employers) || employers.some((e) => typeof e?.employer !== 'string')) refuse('`employers` is a list, each with its `employer` and, once known, its `url`.');
+  if (saved === undefined && !history) refuse('Give in `from` what `check` returned in `historyFrom`, or in `history` what the person has just told about earlier applications.');
+  let from = saved;
+  if (history && saved !== null) {
+    const sources = list(history.sources);
+    from = firstDay({ from: sources.map((s) => s?.from).filter(isDate).sort()[0] ?? saved, undated: sources.filter((s) => !hasRange(s ?? {})) }, [saved, ...list(history.entries).map((e) => e?.date)]);
+  }
+  // Up to a day ahead: it may be tomorrow already where they are.
+  if (from !== null && !(isDate(from) && Date.parse(from) <= Date.parse(now) + 86400000)) refuse('`from` is `historyFrom` as `check` returned it: a date such as `2025-01-31`, not in the future, or `null`.');
+  // A day earlier, for whatever time zone they meant.
+  const since = from && new Date(Date.parse(from) - 86400000).toISOString();
+  const { queries, unchecked } = mailSearches(employers.map(({ employer, url }) => ({ employer, urls: url ? [url] : [], since })), { sent: true });
+  return { ok: true, alerts: ALERT_SEARCH, history: queries, unchecked };
 }
 
 function lock(ctx, input, env) {
@@ -631,11 +666,17 @@ function plan(ctx, input, env) {
       const end = lastOf(recorded.filter((r) => r.pass !== pass.pass), source);
       if (end?.exhausted && end.complete) refuse(`${which}: this source was read to its end in pass ${end.pass}. Leave it out of later passes.`);
       if (!words(value.query)) refuse(`${which} does not say what was searched. Give \`query\`, word for word.`);
+      // Anything wider goes through private mail that has nothing to do with jobs.
+      if (source === 'alerts' && !ALERT_SEARCHES.includes(value.query)) refuse(`${which}: only alert mail from LinkedIn and Indeed is read, with the search \`${ALERT_SEARCH}\`. Make it, and give exactly that as \`query\`.`);
+      // Made apart, each finds only one of the two.
+      if (value.exhausted && source === 'alerts' && value.query !== ALERT_SEARCH && !recorded.some((r) => r.source === source && r.pass !== pass.pass && r.complete && !r.cursor && r.query !== value.query)) {
+        refuse(`${which} searched one of the two senders. Record the other as its own pass first, read to its end.`);
+      }
       // One search is one pass. Handed in twice, it would end the search early.
       // A query cut short to fit cannot be compared.
       const same = value.query.length < 500 && recorded.find((r) => r.source === source && r.pass !== pass.pass && r.complete && !(r.exhausted && pass.exhausted)
         && words(r.query) === words(value.query) && r.cursor === value.cursor);
-      if (same) refuse(`${which} is the same search as pass ${same.pass}. Search again more broadly, or send \`complete: false\` and say why in \`gaps\`.`);
+      if (same) refuse(`${which} is the same search as pass ${same.pass}. ${source === 'alerts' ? `Alert mail has no other: once it was read to its end, send pass ${same.pass} again with \`exhausted\` as \`alertMail\`, and leave this pass out. Otherwise` : 'Search again more broadly, or'} send \`complete: false\` and say why in \`gaps\`.`);
     }
     out.setProfile(`coverage/${input.runId}/${source}/${pass.pass}`, value, now);
     const entry = { ...value, runId: input.runId, source, pass: pass.pass };
@@ -992,6 +1033,7 @@ export function find(command, input, options = {}) {
   });
   try {
     if (command === 'unlock') return unlock({ ...input, now }, env);
+    if (command === 'searches') return searches({ ...input, now });
     if (!Object.hasOwn(COMMANDS, command)) return blocked('That step is not known.');
     return COMMANDS[command](read(input), { ...input, now }, env);
   } catch (error) {
