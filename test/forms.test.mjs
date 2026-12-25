@@ -613,6 +613,66 @@ test('without a complete readable form, any sizeable part that was not read bloc
   assert.equal(closed.unreadable.length, 1, 'a closed component as large as a form');
 });
 
+// The application itself is in a frame of another site, beside these.
+const APART = {
+  'contact fields and a button spread over the page': '<aside><input name="name"></aside><footer><form><input type="email"><button type="submit">Submit</button></form></footer>',
+  'the same without a form': '<aside><input name="name"></aside><input type="email" aria-label="Email"><footer><button>Submit</button></footer>',
+  'a newsletter by its text': '<footer><form><p>Subscribe to our newsletter</p><input name="name"><input type="email"><button type="submit">Submit</button></form></footer>',
+  'the same outside a footer': '<form><p>Subscribe to our newsletter</p><input name="name"><input type="email"><button type="submit">Submit</button></form>',
+  'the same without a form element': '<div><p>Subscribe to our newsletter</p><input name="name"><input type="email"><button type="button">Submit</button></div>',
+  'a form in a footer that says nothing': '<footer><form><input name="name"><input type="email"><button>Submit</button></form></footer>',
+  'a form in a menu': '<nav><form><input name="name"><input type="email"><button>Go</button></form></nav>',
+  'job alerts that mention a CV': '<form><h3>Job alerts</h3><p>No CV needed. We send you every job that fits.</p><input name="name"><input type="email"><button>Submit</button></form>',
+  'job alerts by a heading before it': '<div><h3>Get job alerts</h3><form><input name="name"><input type="email"><button>Submit</button></form></div>',
+  'a talent community that takes a CV': '<form><fieldset><legend>Join our talent community</legend><input name="name"><input type="email"><input type="file" aria-label="CV"></fieldset><button>Submit</button></form>',
+  'a demo': '<form><h2>Request a demo</h2><input name="name"><input type="email"><button>Submit</button></form>',
+  'a demo by its button': '<form><input name="name"><input type="email"><button>Book a demo</button></form>',
+  'contact us': '<form><legend>Contact us</legend><input name="name"><input type="email"><button>Send</button></form>',
+  'contact us, as plain text': '<form><div>Contact us</div><input name="name"><input type="email"><button>Send</button></form>',
+  'refer a friend': '<form><h3>Refer a friend</h3><input name="name"><input type="email"><button>Send</button></form>',
+  'a sign-in': '<form><h2>Sign in</h2><input aria-label="Name"><input type="email"><button>Continue</button></form>',
+  'one form with the fields, another with the button': `<form>${CONTACT}</form><form><button>Submit</button></form>`,
+  'single fields spread over the page': '<div><input aria-label="Name"></div><div><input type="email"><button type="button">Submit</button></div>',
+  'a newsletter between other buttons': '<button>Next</button><div><p>Subscribe for news</p><input aria-label="Name"><input type="email"><button type="button">Submit</button></div><button>Next</button>',
+  'a waiting list': '<form><h3>Join the waitlist</h3><input name="name"><input type="email"><button>Submit</button></form>',
+  'a whole-page form whose only fields are in its footer': '<form><nav>Menu</nav><footer><input name="name"><input type="email"><button>Submit</button></footer></form>',
+};
+test('an application in a frame blocks, whatever other forms the page has', { skip }, async () => {
+  const frame = from('unheard-of.example.test/w/1', 'width="600" height="500"');
+  for (const [name, markup] of Object.entries(APART)) {
+    for (const page of [await withPart(frame + markup), await withPart(markup + frame)]) {
+      assert.deepEqual([page.completeForm, page.unreadable, page.unreadNotes], [false, ['a frame from unheard-of.example.test'], []], name);
+      const result = prepared(page);
+      assert.equal(result.status, 'parked', name);
+      assert.match(result.reasons.join(), /could not be read/, name);
+    }
+    // Without the frame there is still no form that is known to take no résumé.
+    assert.equal(prepared(await withPart(markup)).status, 'parked', name);
+  }
+});
+
+test('ordinary application forms still count as complete', { skip }, async () => {
+  const alerts = '<p><label><input type="checkbox" id="alerts"> Subscribe me to job alerts</label></p>';
+  const cases = {
+    'a consent line about job alerts': `<form>${CONTACT}${alerts}${SUBMIT}</form>`,
+    'the same beside a résumé': `<form>${CONTACT}<label>Résumé <input type="file"></label>${alerts}${SUBMIT}</form>`,
+    'the same without a label element': `<form>${CONTACT}<p><input type="checkbox" aria-label="Alerts"> <span>Subscribe me to job alerts and the newsletter</span></p>${SUBMIT}</form>`,
+    'a section about job alerts at the end': `<form><h2>Your details</h2>${CONTACT}<label>Résumé <input type="file"></label><h3>Job alerts</h3>${alerts}${SUBMIT}</form>`,
+    'one form around the whole page': `<form><h1>Example Role</h1>${CONTACT}${SUBMIT}<footer><p>Subscribe to our newsletter</p><input aria-label="Email for news"><button>Subscribe</button></footer></form>`,
+    'the same with a menu': `<form><nav><a href="#">Sign in</a> <input aria-label="Search"><button>Search</button></nav><h1>Example Role</h1>${CONTACT}${SUBMIT}<footer>Contact us</footer></form>`,
+    'fields in several fieldsets': '<form><fieldset><legend>About you</legend><input aria-label="Full name"></fieldset><fieldset><legend>How to reach you</legend><input aria-label="Email" type="email"></fieldset><fieldset><legend>Finish</legend><button>Submit</button></fieldset></form>',
+    'the button in the footer of the form': `<form>${CONTACT}<footer>${SUBMIT}</footer></form>`,
+    'an application in a page footer': `<footer><form><h3>Apply now</h3>${CONTACT}${SUBMIT}</form></footer>`,
+    'a line to sign in first': `<form><p>Already have a profile? Sign in.</p>${CONTACT}<label>LinkedIn <input></label>${SUBMIT}</form>`,
+    'a role named after a word': `<h1>Search Engineer</h1><form>${CONTACT}${SUBMIT}</form>`,
+    'without a form element, beside a newsletter': `<main><h1>Example Role</h1><div>${CONTACT}</div><div><button type="button">Submit</button></div></main><footer>${APART['the same without a form element']}</footer>`,
+  };
+  for (const [name, markup] of Object.entries(cases)) {
+    const page = await withPart(markup + from('www.youtube.com/embed/x'));
+    assert.deepEqual([page.completeForm, page.unreadable], [true, []], name);
+  }
+});
+
 test('a complete form is recognised in the shapes sites give it', { skip }, async () => {
   const cases = {
     'a plain form': PLACES.after(''),
@@ -620,8 +680,8 @@ test('a complete form is recognised in the shapes sites give it', { skip }, asyn
     'first and last name, phone': '<form><input name="firstName"><input name="lastName"><input type="tel" name="phone"><button>Next</button></form>',
     'a résumé and an email': '<form><input type="file" name="resume"><input name="email"><input type="submit" value="Apply"></form>',
     'in a window on the page': `<div role="dialog">${CONTACT}<button type="button">Submit application</button></div>`,
-    'fields and button in open components': `${custom('text-box', "connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = '<input>'; }")}</text-box><script>document.querySelector('text-box').setAttribute('label', 'Name');</script>
-      <text-box label="Email"></text-box>${custom('app-button', "connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = '<button><slot></slot></button>'; }")}Submit</app-button>`,
+    'fields and button in open components': `<main>${custom('text-box', "connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = '<input>'; }")}</text-box><script>document.querySelector('text-box').setAttribute('label', 'Name');</script>
+      <text-box label="Email"></text-box>${custom('app-button', "connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = '<button><slot></slot></button>'; }")}Submit</app-button></main>`,
     'a note to the hiring team': '<form><input aria-label="Name"><input type="email" aria-label="Email"><textarea aria-label="Message to the hiring team"></textarea><button>Send</button></form>',
   };
   for (const [name, markup] of Object.entries(cases)) assert.equal((await withPart(markup)).completeForm, true, name);

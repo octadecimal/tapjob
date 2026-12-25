@@ -12,7 +12,8 @@
 //   unreadable      parts it could not look into that show a sign of belonging to
 //                   the application: such a form is for the person
 //   unreadNotes     the other parts it could not look into, to compare with the page
-//   completeForm    contact fields and a button to send them were read
+//   completeForm    one form, not plainly for something else, was read with
+//                   contact fields and its button to send them
 //   mentionsResume  text on the page mentions a résumé or CV
 (() => {
   let tripped = 0;
@@ -192,11 +193,11 @@
 
   // What a button does, by its words: send this form, serve another purpose or
   // neither.
-  const OTHER = /\b(subscribe|unsubscribe|sign ?(up|in)|log ?(in|on)|search|newsletter|alerts?|notify|refer|accept\w*|cookies?)\b/;
+  const OTHER = /\b(subscribe|unsubscribe|sign ?(up|in)|log ?(in|on)|search|newsletter|alerts?|notify|refer|accept\w*|cookies?|talent (community|network|pool)|contact us|get in touch|demo)\b|\bapply (filters?|coupon|code)\b/;
   const purpose = (el) => {
     let words = plain(text(el) || el.value || given(el));
     for (let host = up(el); !words && host && !host.matches(isFrame); host = up(host)) words = plain(text(host) || hostLabel(host));
-    if (OTHER.test(words) && !APPLICATION.test(words)) return { words, other: true };
+    if (OTHER.test(words) && !(APPLICATION.test(words) && !/\bapply (filters?|coupon|code)\b/.test(words))) return { words, other: true };
     const named = /\b(submit|send|apply|next|continue|finish|complete|review|proceed)\b|application/.test(words);
     const typed = /^(submit|image)$/.test(el.type) && (el.form ?? formAround(el)) && !FILES.test(words) && !/\b(add|remove|delete|cancel|close|back|previous|choose|browse)\b/.test(words);
     return { words, send: named || Boolean(typed) };
@@ -209,21 +210,99 @@
     if (el.type === 'tel' || /\b(phone|mobile|telephone)\b/.test(words)) return 'phone';
     return /name\b|\bnom\b|prenom|nombre/.test(words) && !/\b(user|company|employer|school|business|file|organi[sz]ation) ?name/.test(words) ? 'name' : null;
   };
-  // Controls and buttons by the form they are in, or by document without one.
-  // `application` is false for a form that is plainly for something else.
+  const holds = (fields, kinds = new Set(fields.map((f) => f.contact))) => [['name', 'email'], ['name', 'phone'], ['resume', 'email'], ['resume', 'phone'], ['resume', 'name']]
+    .some((pair) => pair.every((kind) => kinds.has(kind)));
+  // An element and everything around it, also outside its component or frame.
+  const pathOf = (el) => {
+    const path = [];
+    for (let at = el; at; at = at.parentElement ?? up(at)) path.push(at);
+    return path;
+  };
+  const REGION = 'dialog, [role="dialog"], aside, footer, nav, [role="contentinfo"], [role="navigation"]';
+  const MARGIN = 'footer, nav, [role="contentinfo"], [role="navigation"]';
+  const regionOf = (el, kind = REGION) => pathOf(el).find((one) => one.matches(kind)) ?? null;
+
+  // Forms for something else say so in their heading or their text.
+  const NEWS = /\b(newsletters?|subscrib\w*|job alerts?|alerts|talent (community|network|pool)|refer a friend|wait ?list|mailing list|stay in touch|(request|book|get|see|schedule) (a |your )?demo)\b/;
+  const KIND = new RegExp(`${NEWS.source}|\\b(contact us|get in touch|demo|sign ?in|log ?in|search|refer)\\b`);
+  const OWN = /application|\bapply|applicant|candidate|linked ?in|git ?hub|portfolio|cover letter|salary|compensation|sponsor|authori[sz]ed to work|work authori|notice period|start date|hiring|recruit/;
+  const ticks = (el) => /^(checkbox|radio)$/.test(el.type);
+  const ownWords = (fields, buttons) => fields.some((f) => f.contact === 'resume')
+    || OWN.test(plain(...fields.filter((f) => !ticks(f.el)).map((f) => labelOf(f.el)), ...buttons.map((b) => b.words)));
+  // Whether some controls and buttons are plainly for something else than an
+  // application. `parts` are the elements with their text. Labels and the text
+  // beside a tick box are left out: an application may offer a newsletter.
+  const elsewhere = ({ fields, buttons, parts, about = '', before = null }) => {
+    const first = fields[0]?.el ?? null;
+    const margins = fields.filter((f) => f.contact).map((f) => regionOf(f.el, MARGIN));
+    const inMargin = margins.length > 0 && margins.every(Boolean);
+    const earlier = (node) => !first || first.getRootNode() !== node.getRootNode() || Boolean(node.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const headings = [];
+    const lead = [];
+    const rest = [];
+    for (const part of parts) {
+      const walk = document.createTreeWalker(part, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) {
+        const node = walk.currentNode;
+        const parent = node.parentElement;
+        if (!node.data.trim() || parent.getClientRects().length === 0 || parent.closest('label, button, script, style, option, textarea, [role="button"]')) continue;
+        const beside = parent !== part && [parent, parent.parentElement].some((one) => one !== part && one.querySelectorAll(CONTROLS).length === 1 && ticks(one.querySelector(CONTROLS)));
+        // A menu or footer inside the form speaks for itself, not for the form.
+        if (beside || (!inMargin && parent.closest(MARGIN) && part.contains(parent.closest(MARGIN)))) continue;
+        if (!earlier(node)) rest.push(node.data);
+        else if (parent.closest('h1, h2, h3, h4, h5, h6, legend, [role="heading"]')) headings.push(node.data);
+        else lead.push(node.data);
+      }
+    }
+    if (before?.matches('h2, h3, h4, h5, h6, [role="heading"]')) headings.unshift(text(before));
+    else if (before?.matches('p, div') && !before.querySelector(`${CONTROLS}, h1`)) lead.unshift(text(before));
+    const title = plain(...headings);
+    const own = ownWords(fields, buttons) || OWN.test(title);
+    if (buttons.some((b) => b.other) && !buttons.some((b) => b.send)) return true;
+    if (NEWS.test(title) && !APPLICATION.test(title)) return true;
+    if (own) return false;
+    const letter = fields.some((f) => f.el.localName === 'textarea' && /^(your )?(message|enquiry|inquiry)\b|how can we help/.test(plain(labelOf(f.el))));
+    return inMargin || letter || KIND.test(title) || KIND.test(plain(...lead)) || NEWS.test(plain(...rest)) || OTHER.test(about);
+  };
+
+  // Controls and buttons by the form they are in. Without one they belong
+  // together within a side part of the page, or else within its document.
+  // `application` is false for a form that is plainly for something else, and
+  // `complete` says that this one form asks who someone is and has the button to
+  // send it.
   const formsOf = ({ controls, buttons }) => {
     const forms = new Map();
     const group = (key) => forms.get(key) ?? forms.set(key, { key, fields: [], buttons: [] }).get(key);
-    const keyOf = (el) => el.form ?? formAround(el) ?? el.ownerDocument;
+    const keyOf = (el) => el.form ?? formAround(el) ?? regionOf(el) ?? el.ownerDocument;
     for (const c of controls) if (c.el.type !== 'hidden') group(keyOf(c.el)).fields.push({ ...c, contact: contact(c) });
     for (const b of buttons) if (b.shown && visible(b.el)) group(keyOf(b.el)).buttons.push({ ...b, ...purpose(b.el) });
+    const previous = (el) => el.previousElementSibling ?? (el.parentElement?.matches('body') ? null : el.parentElement?.previousElementSibling) ?? null;
     for (const one of forms.values()) {
-      const isForm = one.key.localName === 'form';
-      const about = isForm ? plain(...['id', 'name', 'class', 'role', 'aria-label'].map((name) => one.key.getAttribute(name) ?? '')) : '';
-      const said = plain(...one.fields.map((f) => labelOf(f.el)), ...one.buttons.map((b) => b.words), isForm ? text(one.key) : '');
-      const hiring = RESUME.test(said) || APPLICATION.test(`${said} ${about}`) || /\b(hiring|role|position|jobs?|careers?|salary|linkedin|portfolio|cover letter|sponsorship)\b/.test(said);
-      const letter = one.fields.some((f) => f.el.localName === 'textarea' && /^(your )?(message|enquiry|inquiry)\b|how can we help/.test(plain(labelOf(f.el))));
-      one.application = !(isForm && !one.buttons.some((b) => b.send) && one.buttons.some((b) => b.other)) && !(OTHER.test(about) && !hiring) && !(letter && !hiring);
+      one.isForm = one.key.localName === 'form';
+      if (one.isForm) {
+        const about = plain(...['id', 'name', 'class', 'role', 'aria-label'].map((name) => one.key.getAttribute(name) ?? ''));
+        one.application = !elsewhere({ ...one, parts: [one.key], about, before: previous(one.key) });
+        one.complete = one.application && holds(one.fields) && one.buttons.some((b) => b.send);
+        continue;
+      }
+      // The closest container of a button that also holds the contact fields,
+      // from a little before the first of them up to the button.
+      const sets = one.buttons.filter((b) => b.send).flatMap((b) => {
+        for (const container of pathOf(b.el)) {
+          const fields = one.fields.filter((f) => f.at < b.at && pathOf(f.el).includes(container));
+          if (!holds(fields)) continue;
+          // Spread over the page itself, they may have nothing to do with each
+          // other, unless the button or a label speaks of an application.
+          if (container.matches('body, html') && !ownWords(fields, [b])) return [];
+          const parts = [...container.children];
+          const place = (el) => parts.findIndex((part) => pathOf(el).includes(part));
+          const from = Math.max(0, Math.min(...fields.filter((f) => f.contact).map((f) => place(f.el))) - 3);
+          return [{ fields, buttons: [b], parts: parts.slice(from, place(b.el) + 1) }];
+        }
+        return [];
+      });
+      one.complete = sets.some((set) => !elsewhere(set));
+      one.application = one.complete || !sets.length;
     }
     return forms;
   };
@@ -234,18 +313,14 @@
   const judge = (seen) => {
     const forms = formsOf(seen);
     const ours = [...forms.values()].filter((one) => one.application);
-    const kinds = new Set(ours.flatMap((one) => one.fields.map((f) => f.contact)));
     const sends = ours.flatMap((one) => one.buttons.filter((b) => b.send));
-    const complete = sends.length > 0 && [['name', 'email'], ['name', 'phone'], ['resume', 'email'], ['resume', 'phone'], ['resume', 'name']].some((pair) => pair.every((kind) => kinds.has(kind)));
-    // Without a form element, a button in a side part of the page is not the
-    // application's, unless its fields are there too.
-    const side = (b, first) => { const part = b.el.closest('dialog, [role="dialog"], aside, footer, nav'); return part !== null && !part.contains(first.el); };
+    const complete = ours.some((one) => one.complete);
     const spans = ours.flatMap((one) => {
-      const isForm = one.key.localName === 'form' && !wholePage(one.key);
+      const isForm = one.isForm && !wholePage(one.key);
       const fields = isForm ? one.fields : one.fields.filter((f) => f.contact || f.el.type === 'file' || required(f.el));
       if (!fields.length) return [];
       const [first, last] = [fields[0], fields.at(-1)];
-      const own = one.buttons.filter((b) => b.send && b.at > first.at && (isForm || !side(b, first))).at(-1);
+      const own = one.buttons.filter((b) => b.send && b.at > first.at).at(-1);
       const end = own ?? sends.find((b) => b.at > last.at);
       return end ? [[first.at, end.at]] : [];
     });
