@@ -4,7 +4,7 @@
 import { checkPermission, matchAnswer, LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
 import { digestOf, sha256 } from '../../shared/lib/digest.mjs';
 import { canonicalUrl, historyCovered } from '../../shared/lib/history.mjs';
-import { validateManifest, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
+import { validateManifest, mayTakeResume, takesResume, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
 import { checkAccount } from '../../shared/lib/writer.mjs';
 
@@ -418,7 +418,7 @@ function parked(state) {
   });
 }
 
-function finish(state, { channel, destination, fields, attachments, letter, email }) {
+function finish(state, { channel, destination, fields, attachments, resumeUpload, letter, email }) {
   const { input, row, job } = state;
   const answerIds = [...state.used];
   const evidence = [...row.evidence, { at: input.now, kind: 'prepared', detail: `${channel} application prepared, nothing sent` }];
@@ -427,7 +427,7 @@ function finish(state, { channel, destination, fields, attachments, letter, emai
     applicationId: row.applicationId, preparedAt: input.now, account: input.store.profile.mailbox, jurisdiction: input.jurisdiction,
     channel, destination, postingUrl: job.url, postingTitle: input.posting.title, fields,
     answers: answerIds.map((id) => ({ answerId: id, digest: sha256(state.answers.find((a) => a.answerId === id).value) })),
-    attachments, permissions: [...state.permissions].map(([kind, version]) => ({ kind, version })),
+    attachments, resumeUpload, permissions: [...state.permissions].map(([kind, version]) => ({ kind, version })),
   };
   const changes = {
     state: 'prepared', channel, destination, blockers: [], answerIds, nextAction: '',
@@ -461,6 +461,7 @@ function webForm(state, destination) {
   const names = new Map();
   const letterFields = [];
   let letterText = false;
+  let resumeUpload = false;
   for (const f of form.fields) {
     const label = oneLine(f.label) || f.key;
     if (f.visible === false) {
@@ -497,6 +498,7 @@ function webForm(state, destination) {
     }
     if (f.type === 'file') {
       if (f.meaning === 'resume') {
+        resumeUpload = true;
         if (!accepts(f.accept, files.resume.path)) {
           state.block('capability', 'The form does not take the résumé’s file type');
           clearFiles(state, f, label);
@@ -514,6 +516,14 @@ function webForm(state, destination) {
     const seen = (names.get(label) ?? 0) + 1;
     names.set(label, seen);
     values.push({ name: seen > 1 ? `${label} (${seen})` : label, digest: sha256(held) });
+  }
+
+  // Only a form that never showed one goes without the résumé. A control that is
+  // hidden, gone since, not a file upload or of unknown use is for the person.
+  if (!resumeUpload) {
+    const unclear = form.fields.find(mayTakeResume);
+    if (input.resumeSeen || form.fields.some(takesResume)) state.block('capability', 'The form takes a résumé, but it could not be uploaded or checked');
+    else if (unclear) state.block('capability', `This upload may be for the résumé: ${oneLine(unclear.label, 80) || unclear.key}`);
   }
 
   let letter;
@@ -567,7 +577,7 @@ function webForm(state, destination) {
   }
   const attachments = [{ kind: 'resume', path: files.resume.path, digest: files.resume.digest }];
   if (uploaded) attachments.push({ kind: 'letter', path: letter.path, digest: letter.digest });
-  return finish(state, { channel: 'web', destination, fields: values, attachments, letter });
+  return finish(state, { channel: 'web', destination, fields: values, attachments, resumeUpload, letter });
 }
 
 function emailApplication(state, destination) {
@@ -614,7 +624,7 @@ function emailApplication(state, destination) {
   if (plan.use) attachments.push({ kind: 'letter', path: plan.letter.path, digest: plan.letter.digest });
   const email = { to: destination, subject, body, attachments: attachments.map((a) => a.path) };
   const fields = [['Recipient', destination], ['Subject', subject], ['Body', body]].map(([n, v]) => ({ name: n, digest: sha256(v) }));
-  return finish(state, { channel: 'email', destination, fields, attachments, letter: plan.use ? plan.letter : undefined, email });
+  return finish(state, { channel: 'email', destination, fields, attachments, resumeUpload: true, letter: plan.use ? plan.letter : undefined, email });
 }
 
 // input: {
@@ -626,10 +636,12 @@ function emailApplication(state, destination) {
 //   drafts: { <field key>: { value, support: [...] } },
 //   files: { resume: { path, digest }, letter?: { text, path, digest, textPath } },
 //   noLetter?: why none is written,  round: 1, 2, ...
+//   resumeSeen?: an earlier reading of this form had a control for the résumé,
 // }
 // status: 'refused' (change nothing), 'letter' (draft one), 'fill' (save, act,
 // read the form again), 'parked' or 'prepared'. Append save.answers before
-// writing changes. usesLetter says a permitted, accepted letter is in the result.
+// writing changes. usesLetter says a permitted, accepted letter is in the result,
+// and resumeSeen that this reading has a control for the résumé.
 export function prepare(input) {
   const { store, applicationId } = input;
   const account = checkAccount(store.profile.mailbox, input.accounts ?? []);
@@ -683,7 +695,7 @@ export function prepare(input) {
     return parked(state);
   }
   const prepared = channel === 'web' ? webForm(state, destination) : emailApplication(state, destination);
-  return { ...prepared, usesLetter: state.letterAccepted === true };
+  return { ...prepared, usesLetter: state.letterAccepted === true, resumeSeen: channel === 'web' && input.form.fields.some(takesResume) };
 }
 
 // Unanswered questions, once each, with every job waiting on them.

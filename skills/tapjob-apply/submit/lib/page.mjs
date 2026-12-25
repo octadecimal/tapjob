@@ -4,6 +4,7 @@
 import { isObject } from '../../../shared/lib/values.mjs';
 import { sha256 } from '../../../shared/lib/digest.mjs';
 import { canonicalUrl } from '../../../shared/lib/history.mjs';
+import { mayTakeResume } from '../../../shared/lib/manifest.mjs';
 
 const no = (reason) => ({ ok: false, reason });
 const CHANGED = 'The form no longer shows what was prepared.';
@@ -63,10 +64,14 @@ export function checkPage(page, manifest) {
   }
   if (left.length) return no('A prepared field is missing from the form.');
 
+  // Prepared without the résumé, because the form had no upload for it.
+  const without = manifest.resumeUpload === false;
+  if (without && page.fields.some(mayTakeResume)) return { ...no('The form now takes a résumé. Prepare this application again.'), prepareAgain: true };
+
   // What the browser would upload, by content. A file may be on the form twice.
   const uploads = page.fields.filter((f) => f.type === 'file');
   if (!uploads.every((f) => Array.isArray(f.files) && f.files.every((file) => typeof file?.digest === 'string'))) return no('The files on the form were not read back.');
   const held = new Set(uploads.flatMap((f) => f.files.map((file) => file.digest)));
-  const prepared = new Set(manifest.attachments.map((a) => a.digest));
+  const prepared = new Set(manifest.attachments.filter((a) => !(without && a.kind === 'resume')).map((a) => a.digest));
   return held.symmetricDifference(prepared).size ? no('The files on the form are not the prepared ones.') : { ok: true };
 }

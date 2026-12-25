@@ -101,4 +101,9 @@ these.
 - An email has exactly `Recipient`, `Subject` and `Body`.
 
 `attachments` holds the résumé under the full path in the binding, and a
-letter only as `proof/<applicationId>/letter.pdf`.
+letter only as `proof/<applicationId>/letter.pdf`. The résumé is always listed.
+
+`resumeUpload` is `false` only when preparing read the whole web form and found
+no control that takes, or may take, the résumé (`mayTakeResume`). Submitting
+then refuses if its own reading shows one. With `true`, or without the field,
+the form must show the résumé as uploaded. An email always attaches it.

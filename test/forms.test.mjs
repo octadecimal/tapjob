@@ -175,6 +175,15 @@ test('the standard sample form is prepared without being sent', { skip }, async 
   assert.deepEqual(sent, []);
 });
 
+test('an upload the page has switched off is still reported, as out of reach', { skip }, async () => {
+  await open('standard');
+  await evaluate("document.getElementById('resume').disabled = true; document.getElementById('phone').disabled = true");
+  const { fields } = await evaluate('tapjobForm.inspect()');
+  const resume = fields.find((f) => f.key === 'resume');
+  assert.deepEqual([resume?.type, resume?.visible, resume?.required], ['file', false, false]);
+  assert.equal(fields.some((f) => f.key === 'phone'), false);
+});
+
 test('the hostile sample form is parked and never sent', { skip }, async () => {
   const result = await prepareForm('hostile');
   assert.equal(result.status, 'parked');

@@ -216,3 +216,49 @@ test('10: a linked proof folder is refused before anything is written or removed
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+const nameField = { key: 'name', label: 'Full name', type: 'text', meaning: 'fullName', required: true, visible: true, value: 'Sam Example' };
+const formOf = (...fields) => ({ url: URL_H, allSectionsChecked: true, fields });
+
+test('a résumé upload that disappears after it was read is still demanded, also from a retry', async () => {
+  const { root, project, services, run, write } = setup();
+  const cv = { key: 'cv', label: 'Résumé', type: 'file', accept: '.pdf', meaning: 'resume', required: false, visible: true, files: [] };
+  try {
+    const first = await run({ form: formOf(nameField, cv) });
+    assert.deepEqual([first.status, first.actions.map((a) => a.op)], ['fill', ['upload']]);
+    await write(first);
+    // The site swaps its upload control for a file name, and the count starts over.
+    for (const round of [2, 1]) {
+      const gone = await run({ round, form: formOf(nameField) });
+      assert.equal(gone.status, 'parked', gone.reasons.join());
+      assert.equal(existsSync(join(project, 'proof', app, 'manifest.json')), false);
+    }
+    // A retry of the same job, read in the same tab.
+    const { _row, ...old } = loadStore(await readSnapshot(services)).applications.find((a) => a.applicationId === app);
+    const next = ids.make(730);
+    await services.sheet.updateCells([{ tab: 'Applications', row: _row, column: 7, value: 'aborted' }]);
+    await services.sheet.appendRecords('Applications', [{ ...old, applicationId: next, answerIds: [], evidence: [{ at: NOW, kind: 'retryOf', applicationId: app, detail: 'synthetic' }] }]);
+    assert.equal((await run({ applicationId: next, form: formOf(nameField) })).status, 'parked');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a form without a résumé upload leaves a manifest that says so', async () => {
+  const { root, services, run, write, manifestPath } = setup();
+  try {
+    let result;
+    for (let round = 1; round <= 2; round += 1) {
+      result = await run({ round, form: formOf(nameField) });
+      await write(result);
+    }
+    assert.equal(result.status, 'prepared', result.reasons.join());
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    assert.equal(manifest.resumeUpload, false);
+    assert.equal(manifest.attachments[0].digest, resumeDigest);
+    const files = Object.fromEntries(manifest.attachments.map((a) => [a.path, a.digest]));
+    assert.deepEqual(validateManifest(manifest, { store: loadStore(await readSnapshot(services)), now: NOW, fileDigests: files }).errors, []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

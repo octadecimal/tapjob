@@ -82,10 +82,12 @@
     let index = 0;
     for (const el of document.querySelectorAll('input, select, textarea')) {
       index += 1;
-      if (skip.includes(el.type) || el.disabled) continue;
+      // An upload that is switched off is still there: report it as out of reach.
+      const off = el.disabled;
+      if (skip.includes(el.type) || (off && el.type !== 'file')) continue;
       const field = {
         key: el.type === 'radio' && groups.has(el.name) ? '' : unique(el.type === 'radio' ? el.name : el.id || el.name, index), label: labelOf(el), type: el.tagName === 'SELECT' ? 'select' : el.type,
-        required: required(el), visible: visible(el), submitsForm: submits(el),
+        required: required(el) && !off, visible: visible(el) && !off, submitsForm: submits(el),
       };
       if (el.type === 'radio') {
         const name = el.name || field.key;

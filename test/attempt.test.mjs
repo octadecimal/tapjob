@@ -641,6 +641,43 @@ test('the page must hold exactly the prepared files', async () => {
   for (const [label, files, ok] of cases) assert.equal((await shows({ ...page, fields: [name, link, ...files] })).ok, ok, label);
 });
 
+test('a form prepared without a résumé upload is sent only while it still has none', async () => {
+  const without = { ...manifest, resumeUpload: false };
+  const { resumeUpload, ...old } = manifest;
+  const portfolio = input('Portfolio', 'file', { meaning: 'question.portfolio', files: [] });
+  const cases = [
+    ['still none', [], without, true],
+    ['another known upload, left empty', [portfolio], without, true],
+    ['an upload for it appeared', [{ ...resume, files: [] }], without, false],
+    ['it appeared, filled', [resume], without, false],
+    ['it appeared hidden', [{ ...resume, required: false, visible: false, files: [] }], without, false],
+    ['it appeared without a meaning', [input('Your CV', 'file', { files: [] })], without, false],
+    ['it appeared under another meaning', [{ ...portfolio, label: 'Resume' }], without, false],
+    ['an upload of unknown use appeared', [input('Attachment', 'file', { files: [] })], without, false],
+    ['another file was put on it', [{ ...portfolio, files: [{ name: 'x.pdf', digest: sha256('x') }] }], without, false],
+    ['the form had an upload', [], manifest, false],
+    ['the form had an upload, now empty', [{ ...resume, files: [] }], manifest, false],
+    ['an older manifest that does not say', [], old, false],
+    ['an older manifest, uploaded', [resume], old, true],
+  ];
+  assert.equal(resumeUpload, true);
+  for (const [label, files, prepared, ok] of cases) {
+    const result = await shows({ ...page, fields: [name, link, ...files] }, prepared);
+    assert.equal(result.ok, ok, `${label}: ${result.reason}`);
+  }
+  const appeared = await shows({ ...page, fields: [name, link, { ...resume, files: [] }] }, without);
+  assert.match(appeared.reason, /résumé.*[Pp]repare/);
+  assert.equal(appeared.prepareAgain, true);
+  assert.equal((await shows({ ...page, fields: [name, link], allSectionsChecked: false }, without)).ok, false);
+  // The résumé stays bound to the application, also when the form does not take it.
+  await inWorld({}, async (world) => {
+    await startRun(world, ids.run);
+    writeFileSync(world.resumeFile, 'another file');
+    const result = await applyOnce(world, without, { site: acknowledged, show: { page: { ...page, fields: [name, link] } } });
+    assert.deepEqual([result.ok, result.codes, world.submits], [false, ['ATTACHMENT'], 0]);
+  });
+});
+
 test('a form that reads with a challenge is only ever handed to the person', () => inWorld({}, async (world) => {
   await startRun(world, ids.run);
   const common = { manifest, transport: world.transport };

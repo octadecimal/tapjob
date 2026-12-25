@@ -1,13 +1,13 @@
 // Reads one preparation step as JSON on standard input and prints the result.
 // It writes only local files under proof/<applicationId>/. The caller writes
 // `append` then `update` to the Sheet and reads them back. See prepare.md.
-import { readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sha256 } from '../../shared/lib/digest.mjs';
 import { localLockHolder } from '../../shared/lib/local-lock.mjs';
 import { TapjobError } from '../../shared/lib/schema.mjs';
-import { loadStore } from '../../shared/lib/store.mjs';
+import { loadStore, retryOf } from '../../shared/lib/store.mjs';
 import { assemblePages, encodeRecord, parseTable } from '../../shared/lib/table.mjs';
 import { isUuid } from '../../shared/lib/values.mjs';
 import { checkSheet, checkWriter, holdsLock } from '../../shared/lib/writer.mjs';
@@ -55,13 +55,22 @@ export async function step(input) {
 
     const files = { resume: { path: resumeFile, digest: sha256(readFileSync(resumeFile)) } };
     const now = input.now ?? new Date().toISOString();
-    const decide = (letter, noLetter) => prepare({ ...input, store, files: { ...files, ...(letter && { letter }) }, noLetter, now });
+    // A site may drop its upload control once it has the file. What an earlier
+    // reading saw, for this application or one it follows, stays known.
+    const seenFile = (id) => join(project, 'proof', id, 'resume-upload.json');
+    let resumeSeen = false;
+    for (let id = applicationId; id; id = retryOf(store.applications.find((a) => a.applicationId === id))) resumeSeen ||= existsSync(seenFile(id));
+    const decide = (letter, noLetter) => prepare({ ...input, store, files: { ...files, ...(letter && { letter }) }, noLetter, now, resumeSeen });
     // Decide on the draft first, so nothing is rendered or removed for a call
     // that is refused or a letter that is not permitted or accepted.
     const text = input.letterText;
     const draft = typeof text === 'string'
       ? { text, path: `${folder}letter.pdf`, textPath: `${folder}letter.txt`, digest: '0'.repeat(64) } : undefined;
     let result = decide(draft, input.noLetter);
+    if (result.resumeSeen && !existsSync(seenFile(applicationId))) {
+      mkdirSync(join(project, folder), { recursive: true });
+      write(seenFile(applicationId), JSON.stringify({ at: now }));
+    }
     if (result.status === 'refused' || result.status === 'letter') return { ...answerOf(result.status, result.reasons), rows: [], questions: [] };
 
     for (const name of ['manifest.json', 'email.json']) rmSync(join(project, folder, name), { force: true });

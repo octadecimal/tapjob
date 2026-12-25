@@ -26,7 +26,7 @@ for (const job of result.jobs) {
   // The invisible challenge's own field, left empty without its script.
   const { 'g-recaptcha-response': token = '', ...sent } = posts[0];
   assert.equal(token, '', job.key);
-  assert.deepEqual(sent, { name: PERSON.name, email: PERSON.mailbox, resume, ...extra }, `${job.key} payload`);
+  assert.deepEqual(sent, { name: PERSON.name, email: PERSON.mailbox, ...(job.noUpload ? {} : { resume }), ...extra }, `${job.key} payload`);
 }
 assert.ok(result.jobs.length >= 12);
 // Submit is the person's only where they have a challenge to solve.
@@ -40,5 +40,5 @@ assert.deepEqual(result.prompts, ['signIn']);
 assert.equal(result.sends, 0);
 assert.deepEqual(result.leaks, [], 'a secret was saved');
 assert.match(result.screens.status, /✓✓ Confirmed · 2/);
-assert.match(result.screens.final, /✓ Submitted · 10/);
+assert.match(result.screens.final, /✓ Submitted · 11/);
 console.log(`rehearsal matches fixture truth: ${result.jobs.length} synthetic jobs, ${eligible.length} single actions, ${result.minutes.toFixed(1)} minutes`);

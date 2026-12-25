@@ -71,8 +71,11 @@ the manifest:
   and a plain `#` anchor may differ.
 - Every field has [the prepared name and text](../../shared/attempts.md#fields-in-the-manifest).
 - The files on the form are exactly the prepared ones, by digest. A form that
-  does not show the résumé as uploaded is refused. The person can finish that
-  one by hand.
+  took the résumé and does not show it as uploaded is refused. The person can
+  finish that one by hand.
+- A form prepared without a résumé upload (`resumeUpload: false`) still has none.
+  If one has appeared, `abort`, then [try again](#trying-again) and prepare the
+  new row.
 
 `message` is the draft read back: `from`, `to`, `cc`, `bcc`, `subject`, `body`
 and `attachments`, the paths in `proof/<applicationId>/email.json`.

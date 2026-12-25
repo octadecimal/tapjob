@@ -9,6 +9,13 @@ import { sha256 } from './digest.mjs';
 export const MANIFEST_VERSION = 1;
 export const SENSITIVE = /pass(word|code|phrase)|verification (code|link|url)|one[- ]time|\botp\b|\bssn\b|social security|government id|security (question|answer)|cookie|session|token|secret/i;
 
+// Controls of a form that take the résumé, or may: one of unknown use counts.
+// Preparing and submitting both ask this, of every control that was read.
+const NAMES_RESUME = /resume|curriculum|vitae|lebenslauf| cv/;
+const plain = (s) => ` ${String(s ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')}`;
+export const takesResume = (f) => f.meaning === 'resume' || (f.type === 'file' && NAMES_RESUME.test(plain(f.label) + plain(f.key)));
+export const mayTakeResume = (f) => takesResume(f) || (f.type === 'file' && !f.meaning);
+
 const text = (v) => typeof v === 'string' && v !== '';
 const hash = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 const shape = (value, required, optional = {}) => isObject(value)
@@ -26,6 +33,9 @@ const SHAPE = {
   attachments: listOf({ kind: (v) => v === 'resume' || v === 'letter', path: text, digest: hash }),
   permissions: listOf({ kind: text, version: hash }),
 };
+// false: preparing read the whole form and found no résumé upload. A manifest
+// that does not say, such as an older one, needs the upload.
+const OPTIONAL = { resumeUpload: (v) => typeof v === 'boolean' };
 
 // context: { store, now, fileDigests: { <path>: <sha256 of the file now> } }.
 // Any error means prepare again. This does not check the writer or the lock.
@@ -34,7 +44,7 @@ export function validateManifest(manifest, { store, now, fileDigests }) {
   const fail = (code, message) => errors.push({ code, message });
   const result = () => ({ ok: errors.length === 0, errors });
 
-  if (!shape(manifest, SHAPE)) fail('SHAPE', 'A field is missing, unknown or malformed.');
+  if (!shape(manifest, SHAPE, OPTIONAL)) fail('SHAPE', 'A field is missing, unknown or malformed.');
   if (Array.isArray(manifest?.fields) && manifest.fields.some((f) => SENSITIVE.test(f?.name))) fail('SENSITIVE', 'A field that holds a secret does not belong in a manifest.');
   if (errors.length) return result();
 
@@ -77,6 +87,7 @@ export function validateManifest(manifest, { store, now, fileDigests }) {
 
   const resumes = manifest.attachments.filter((a) => a.kind === 'resume');
   if (resumes.length !== 1 || resumes[0].digest !== profile.resumeDigest) fail('RESUME', 'The résumé is not the selected one.');
+  else if (manifest.resumeUpload === false && manifest.channel !== 'web') fail('RESUME', 'An email always attaches the résumé.');
   else if (manifest.attachments.some((a) => fileDigests[a.path] !== a.digest)) fail('ATTACHMENT', 'A file is missing or has changed.');
 
   const needed = [];

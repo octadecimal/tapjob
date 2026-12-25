@@ -31,6 +31,9 @@ Work in one visible tab that you opened.
 3. Run `await tapjobForm.inspect()`. It does not see inside frames or custom
    widgets. Add any control it missed, in the same shape. If you cannot read one, report `allSectionsChecked: false`.
 4. Give each field a `meaning`. Leave it out when unsure.
+   Report every way to add a file, also a button or drop area, as type `file`
+   with `visible: false` when you cannot use it. A form counts as having no
+   résumé upload only when none of them could be for the résumé.
    A field marked `secret` comes without its value. Keep the mark, never read
    the value another way, and mark `secret` any such control you add yourself.
 5. Set `signIn` or `registration` on the form when the site requires either.
@@ -137,7 +140,9 @@ Always pass the same `letterText` again once written, or the step asks for it.
 
 Run `tapjobForm.release()`. A `prepared` application leaves
 `proof/<applicationId>/manifest.json`, and for email `email.json`, for
-submission to check again. In Away, close a parked job's tab. Report `report`
+submission to check again. Its `resumeUpload` says whether the form took the
+résumé. `resume-upload.json` there records that a reading showed an upload for
+it: if that upload is gone later, the job parks for the person. In Away, close a parked job's tab. Report `report`
 items, such as a letter that was left out.
 
 `questions` lists each waiting question once, with its choices, the employers
