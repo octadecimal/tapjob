@@ -5,13 +5,14 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { plainEnv } from '../apply/env.mjs';
 import { HIDDEN, TRASH } from './google.mjs';
+import { WEB_TOOLS } from './web.mjs';
 
 export const SERVER = 'practice';
 export const SKILLS = ['tapjob-apply', 'tapjob-find', 'tapjob-setup', 'tapjob-status', 'tapjob-track'];
 export const BUILT_IN = ['Read', 'Skill'];
 
 const own = (name) => new URL(name, import.meta.url);
-const GUARD_HOOK = { type: 'command', command: `node "${fileURLToPath(own('live-hook.mjs')).replaceAll('\\', '/')}"`, timeout: 30 };
+const GUARD_HOOK = { type: 'command', command: `node "${fileURLToPath(own('live-hook.mjs')).replaceAll('\\', '/')}"`, timeout: 180 };
 // With Claude's connectors: the guard before and after every tool, and what its hooks
 // need. The connector tools are on no list of allowed ones, so that only a yes from the
 // guard lets one through. Without --strict-mcp-config, because that leaves them out.
@@ -19,9 +20,11 @@ const GUARD_HOOK = { type: 'command', command: `node "${fileURLToPath(own('live-
 // owner has it too. The practice tools ask for more room themselves (stub-server.mjs).
 // And Claude Code keeps its log of the session. Without one it puts that file in the
 // folder of another session, where the skills' hook rightly does not take it.
-// trash: for the session after a run that puts its Sheet away.
+// trash: for the session after a run that puts its Sheet away. web: Claude Code's own two
+// tools for the web, which like the connectors need a yes from the guard. skills: only
+// these may be used.
 const withConnectors = ({ real, url, token, home, trash = false }) => ({
-  hooks: Object.fromEntries(['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].map((when) => [when, [{ matcher: when === 'PreToolUse' ? '*' : '^mcp__claude_ai_', hooks: [GUARD_HOOK] }]])),
+  hooks: Object.fromEntries(['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].map((when) => [when, [{ matcher: when === 'PreToolUse' ? '*' : '^(mcp__claude_ai_.*|WebSearch|WebFetch)$', hooks: [GUARD_HOOK] }]])),
   args: ['--disallowedTools', ...HIDDEN.filter((name) => !trash || name !== TRASH), ...(real ? [] : ['--strict-mcp-config'])],
   env: {
     ENABLE_CLAUDEAI_MCP_SERVERS: String(real), ENABLE_TOOL_SEARCH: 'false', MCP_CONNECTION_NONBLOCKING: 'false',
@@ -34,7 +37,7 @@ export const claude = {
   // Where this runtime looks for project skills and project instructions.
   skillsFolder: join('.claude', 'skills'),
   instructions: 'CLAUDE.md',
-  // connectors: { real, url, token, home }, in a run with Claude's own Drive and Sheets.
+  // connectors: { real, url, token, home, web, skills }, in a run with Claude's own Drive and Sheets.
   command: ({ model, effort, mcpConfig, budgetUsd, connectors }) => {
     const more = connectors ? withConnectors(connectors) : { hooks: undefined, args: ['--strict-mcp-config', '--no-session-persistence'], env: { MAX_MCP_OUTPUT_TOKENS: '100000' } };
     return {
@@ -42,8 +45,8 @@ export const claude = {
     args: [
       '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--model', model, '--effort', effort, '--max-budget-usd', String(budgetUsd), '--autocompact', '160000',
-      '--tools', BUILT_IN.join(','),
-      '--allowedTools', 'Read(./**)', ...SKILLS.map((name) => `Skill(${name})`), `mcp__${SERVER}`,
+      '--tools', [...BUILT_IN, ...(connectors?.web ? WEB_TOOLS : [])].join(','),
+      '--allowedTools', 'Read(./**)', ...(connectors?.skills ?? SKILLS).map((name) => `Skill(${name})`), `mcp__${SERVER}`,
       '--permission-mode', 'dontAsk', '--permission-prompts', 'none',
       '--setting-sources', 'project', '--settings', JSON.stringify({ ...(connectors ? { hooks: more.hooks } : { disableAllHooks: true }), autoMemoryEnabled: false }),
       ...more.args, '--mcp-config', mcpConfig, '--no-chrome',

