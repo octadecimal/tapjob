@@ -8,6 +8,9 @@ export const DISPATCHED = [...UNRESOLVED, ...SENT];
 export const RESOLVED_NEGATIVE = ['aborted', 'rejected', 'failed'];
 // Nothing was ever dispatched, so removal or cancellation ends these.
 export const NEVER_DISPATCHED = ['queued', 'prepared', 'parked', 'aborted'];
+// The next action of a prepared row whose form has a challenge: it is ready, and
+// the person has to send it.
+export const HANDOFF_WAITS = 'Solve the challenge and send it';
 
 const NEXT = {
   queued: ['prepared', 'parked', 'skipped'],

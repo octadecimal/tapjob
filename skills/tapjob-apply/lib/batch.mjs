@@ -5,7 +5,7 @@
 // Every step but `report` needs the run that holds the lock and takes a fresh
 // read (see ../../shared/steps.md).
 import { historyCovered, priorAttempt } from '../../shared/lib/history.mjs';
-import { checkTransition, currentAttempt, displayState, LABELS, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
+import { checkTransition, currentAttempt, displayState, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
 import { retryOf } from '../../shared/lib/store.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { checkPermission, DECLINE, LEAVE_BLANK } from '../../shared/lib/answers.mjs';
@@ -16,7 +16,7 @@ import { openRun, openSheet, beat, refuse } from '../../shared/lib/context.mjs';
 import { conflicts, madeAt, unfinished } from '../../shared/lib/evidence.mjs';
 import { readProof } from '../../shared/lib/proof.mjs';
 import { external, renderScreen } from '../../shared/lib/render.mjs';
-import { groupQuestions, HANDOFF_WAITS } from '../prepare/prepare.mjs';
+import { groupQuestions } from '../prepare/prepare.mjs';
 import { localDay } from '../submit/lib/mail.mjs';
 import { hostOf, siteBlocks } from './sites.mjs';
 

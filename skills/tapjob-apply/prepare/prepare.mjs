@@ -4,6 +4,7 @@
 import { checkPermission, matchAnswer, LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
 import { digestOf, sha256 } from '../../shared/lib/digest.mjs';
 import { canonicalUrl, historyCovered } from '../../shared/lib/history.mjs';
+import { HANDOFF_WAITS } from '../../shared/lib/states.mjs';
 import { validateManifest, mayTakeResume, takesResume, withoutResume, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
 import { checkAccount } from '../../shared/lib/writer.mjs';
@@ -398,9 +399,6 @@ function eligibility(input, row, job, channel, destination) {
   const applications = store.applications.map((a) => (a === row ? { ...a, state: 'prepared', blockers: [], answerIds: [], channel, destination } : a));
   return validateManifest(skeleton, { store: { ...store, applications }, now, fileDigests: { [files.resume.path]: files.resume.digest } }).errors;
 }
-
-// On a prepared row: the form is ready, and the person has to send it.
-export const HANDOFF_WAITS = 'Solve the challenge and send it';
 
 const result = (status, extra = {}) => ({ status, actions: [], save: { answers: [] }, reasons: [], report: [], ...extra });
 const refused = (reason) => result('refused', { reasons: [reason] });
