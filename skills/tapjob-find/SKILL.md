@@ -46,6 +46,8 @@ When it returns `writes`, make only those with the connected app:
 - `writes.appends`: add each tab's `rows` at the end of that tab.
 - `writes.updates`: set each `value` at its `row` (from 1) and `column`
   (from 0).
+  Save the updates that share an `id` in one batch call, so a row is wholly old
+  or wholly new. If the app cannot, stop and say so.
 
 Then read the tabs again and run `verify` with `{"writes": <the same writes>}`.
 If it returns more `writes`, make only those and verify again. If they will not
@@ -171,7 +173,31 @@ Numbers are the ones on the list last shown. Run `lock`, then `trim` with that
 
 - "remove 4, 9": `{"listId": "…", "remove": [4, 9]}`
 - "add 7": `{"listId": "…", "keep": [7]}`
-- an answer for a waiting job: `{"listId": "…", "eligibility": {"2": "yes"}}`
+- an answer for a waiting job: `{"listId": "…", "eligibility": {"2": "yes"}}`.
+  The screen lists each question whole. A yes covers every question listed. A
+  no removes the job and is saved only when it waits on one question. For
+  several, name them: `{"2": {"Licensed?": "yes", "Cleared?": "no"}}`; unnamed
+  ones stay waiting. A question over 200 characters, or more than ten on a job,
+  shows as "too long to show": no yes covers it and nothing is saved, so remove
+  the job. A job from an older version can take only a plain yes or no, which
+  saves nothing. A question that had to be
+  changed to be kept (it held `;`, `·` or brackets) is shown as "answer is not
+  saved": it is answered for its job only.
+- add back a job removed while waiting: `{"listId": "…", "keep": [2]}`. It
+  returns still waiting and unticked, and `message` says what is unanswered.
+  Add `"eligibility": {"2": "yes"}` to answer in the same call. A job removed
+  after a no comes back waiting; the question is asked again, in a later call.
+- Nothing on an approved list is ticked or added back; removing still works.
+- Numbers are plain integers: `"2"`, never `"02"`.
+
+Each answer is saved in Answers (`source` `person`) for that employer. Searches
+reuse it for the same question and country (a two-letter code in the lead's
+`jurisdiction`, else unknown and not reused elsewhere). Set `"general": true`
+on an eligibility item only for a fact about the person that is the same for
+every employer in that country, such as national work authorization; never for
+anything about this employer, role, state, site or schedule. Then the answer
+serves every employer in that country. A saved answer that disagrees with a
+posting or another row asks again. Repeat a cut-short `trim` unchanged.
 
 Only the person decides these. Removing one job never filters its employer.
 Tell the person which numbers came back in `skipped`: those were already sent

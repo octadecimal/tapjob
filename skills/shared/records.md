@@ -98,6 +98,13 @@ applicationId?}`: the meaning of the question, a country code or `"any"`,
 `(leave blank)` or `(decline to answer)`. `matchAnswer` requires the same
 meaning, choices, country, recipient and reuse.
 
+Find saves a yes or no to an eligibility question with `field`
+`eligibility/<whole normalized question>` and `source` `person`. The scope is
+`recipient` `[employerKey]`, with `jurisdiction` the posting's two-letter
+country or `""` if unknown. Only a question the posting marks `general`, in a
+known country, is saved with `recipient` `"any"`. A blank jurisdiction never
+matches `matchAnswer`.
+
 ## Reading
 
 Read each tab to its end. Start at row 1, the header, and take the next range
