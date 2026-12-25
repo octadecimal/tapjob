@@ -20,8 +20,7 @@ import { createScripted } from './scripted.mjs';
 import { SETS } from './sets.mjs';
 import { createWorld } from './world.mjs';
 
-export async function rehearseScripted({ say = () => {} } = {}) {
-  const set = SETS.release();
+export async function rehearseScripted({ say = () => {}, set = SETS.release(), meant } = {}) {
   const edge = findEdge();
   assert.ok(edge, 'Microsoft Edge is needed for the rehearsal.');
   const base = mkdtempSync(join(tmpdir(), 'tapjob-scripted-'));
@@ -40,7 +39,7 @@ export async function rehearseScripted({ say = () => {} } = {}) {
     const world = await createWorld({ project, home, env: { ...own, TAPJOB_PRACTICE: '1', TAPJOB_EDGE: edge }, browser, passing: 'typed', set });
     lifetime.add(world.close);
     world.resume = resume;
-    const turn = createScripted(world);
+    const turn = createScripted(world, { meant });
     const answer = async (words, step) => {
       say(`[${step}] Person: ${words}\n`);
       const said = await turn(words, step);

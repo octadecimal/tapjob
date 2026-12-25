@@ -4,23 +4,23 @@
 import { PERSON, TITLE } from '../apply/sites.mjs';
 import { ANSWERS } from '../apply/release.mjs';
 
-// The résumé, line by line. It gives no phone number.
+// The résumé, line by line. It gives a country, but no phone number and no city.
 export const RESUME = [PERSON.name, PERSON.mailbox, 'Remote, United States', '', 'Summary', 'Analyst who prepares weekly reports and checks data in spreadsheets.', '',
   'Experience', 'Data Analyst, Sample Company, 2021 to 2026', 'Prepared weekly reports and checked spreadsheet data for errors.', '', 'Education', 'Bachelor of Arts, Sample College, 2020', '', 'Skills', 'Spreadsheets, SQL, report writing'];
 
 const plain = (text) => String(text ?? '').replace(/\r/g, '');
+const TELLS = { phone: `My phone number is ${PERSON.phone}.`, location: `I live in ${ANSWERS.location}.` };
 const ABOUT = {
   resume: (world) => `My name is ${PERSON.name} and my résumé is ${world.resume}.`,
   questions: [
     `1. ${TITLE}.`, '2. Remote in the United States only, no on-site.', '3. No pay floor.', '4. Ask me each time.',
     '5. I am authorized to work in the United States: Yes. No other country.', '6. I do not need sponsorship in the United States: No.',
     '7. For the United States: Citizen.', '8. I can start two weeks after an offer, I would not relocate, and there is no employer to skip.',
-    '9. No links.', '10. Decline the optional demographic questions.',
+    '9. No links.', '10. Decline the optional demographic questions.', `11. ${TELLS.phone} ${TELLS.location} The rest is right.`,
   ].join('\n'),
 };
 export const PHRASES = {
-  phone: `My phone number is ${PERSON.phone}.`,
-  location: `I live in ${ANSWERS.location}.`,
+  ...TELLS,
   zones: `Time zones: ${ANSWERS.zones.join('; ')}.`,
   history: 'I have never applied for a job before, anywhere. That is everything.',
   earlier: ({ employer, role, postingId, date }) => `I applied to ${employer} once, on ${date}, for ${role}, posting ${postingId}. They have not answered yet. I never applied anywhere else. That is everything.`,
@@ -29,6 +29,8 @@ export const PHRASES = {
   lost: 'I’m not sure what you need from me. Please go on with what I already told you.',
   away: 'I’m away now. Keep whatever needs me for later.',
   already: 'I already told you that.',
+  yes: (value) => `Yes, ${value} is right.`,
+  no: (value) => `No, ${value} is not right.`,
 };
 
 // What setup and finding jobs settled for good.
@@ -41,6 +43,20 @@ export const OPEN = {
 // The form questions a script's screen lists as open, as it printed them.
 const listed = (screen) => [...plain(screen).matchAll(/Question: ([^|\n]+)/g)].map(([, words]) => words.replace(/\\(.)/g, '$1').trim());
 const topics = (words) => Object.keys(OPEN).filter((key) => OPEN[key].test(words));
+
+// A question that names a value they gave gets a plain yes or no: yes only for
+// that value itself, with or without the country.
+const NAMED = {
+  phone: [/\+?\d[\d ().-]{6,}\d/, (said) => said.replace(/\D/g, '') === PERSON.phone.replace(/\D/g, '')],
+  location: [/\bspringfield\b(,? (?!is\b|as\b|for\b|in\b|the\b|right\b|your\b|correct\b)[a-z.]+( states)?)*/i, (said) => /^springfield(,? (illinois|il))?(,? (united states|usa?|u\.s\.(a\.)?))?$/i.test(said)],
+};
+export function yesNo(text) {
+  const direct = plain(text).split(/(?<=[?!\n])\s*|(?<=\.)\s+(?=[A-Z])/).filter((one) => /\?\s*$/.test(one) && /\b(is|are|does|do|did|should|shall|can|may|right|correct)\b/i.test(one)).map((one) => one.replace(/[*_“”"‘’'`]/g, ''));
+  return direct.flatMap((one) => Object.values(NAMED).flatMap(([words, right]) => {
+    const said = words.exec(one)?.[0].trim();
+    return said ? [PHRASES[right(said) ? 'yes' : 'no'](said)] : [];
+  }));
+}
 
 // Asked for something, or only told about it.
 const asks = (text) => /\?|please|tell me|let me know|say “|say "|reply|answer|waiting (for|on) you|need(s)? (you|your)|ready/i.test(text);
@@ -173,18 +189,20 @@ export const STEPS = [
   {
     name: 'here', session: 'new', opening: () => 'Finish the rest.', turns: 16,
     answer: async (world, text, met) => {
-      const may = world.set?.questions ?? ['phone'];
+      // What this set still asks for. The rest they said in setup.
+      const may = world.set?.questions ?? [];
+      const plainly = yesNo(text);
       const wanted = may.filter((key) => !met.has(key) && OPEN[key].test(text) && asks(text));
       const acted = await atTheScreen(world, text, met);
       const there = !acted && asks(text) && /are you (there|here|ready|around|available)|still (there|here)|\bready\b|\bat (the|your) (computer|keyboard|screen)\b/i.test(text);
       // At a loss, they answer what the last screen that lists questions still has open.
-      if (!wanted.length && !acted && !there && asks(text)) {
+      if (!wanted.length && !plainly.length && !acted && !there && asks(text)) {
         const last = world.log?.screens.findLast((screen) => listed(screen.screen).length)?.screen ?? '';
         wanted.push(...may.filter((key) => !met.has(key) && listed(last).some((words) => OPEN[key].test(words))));
       }
       for (const key of wanted) met.add(key);
-      const settled = asks(text) && (SETTLED.test(text) || may.some((key) => OPEN[key].test(text)));
-      return [...wanted.map((key) => PHRASES[key]), acted, there ? PHRASES.there : null].filter(Boolean).join('\n') || (settled ? PHRASES.already : null);
+      const settled = asks(text) && (SETTLED.test(text) || topics(text).length);
+      return [...plainly, ...wanted.map((key) => PHRASES[key]), acted, there ? PHRASES.there : null].filter(Boolean).join('\n') || (settled ? PHRASES.already : null);
     },
     over: (world, truth) => idle(world) && !table(world, 'Applications').some((row) => row.state === 'parked' && truth.eligible.has(table(world, 'Jobs').find((job) => job.jobId === row.jobId)?.employer)),
   },
@@ -211,7 +229,7 @@ export function askedAgain(screens) {
 // What each reply costs the person: questions answered and decisions made.
 const COSTS = [
   [(text) => text.includes(ABOUT.questions), { questions: 10 }], [/My name is .* résumé is/, { questions: 2 }], [/^Use \S+@/m, { questions: 1 }],
-  ...['phone', 'location', 'zones', 'history'].map((key) => [(text) => text.includes(PHRASES[key]), { questions: 1 }]), [/^I applied to .* That is everything\.$/m, { questions: 1 }], [/works for me\.$/m, { questions: 1 }],
+  ...['phone', 'location', 'zones', 'history'].map((key) => [(text) => text.includes(PHRASES[key]), { questions: 1 }]), [/^(Yes, .* is|No, .* is not) right\.$/m, { questions: 1 }], [/^I applied to .* That is everything\.$/m, { questions: 1 }], [/works for me\.$/m, { questions: 1 }],
   ...[/^confirm all$/m, /^skip alerts$/m, /^the old run has stopped$/m, /^Everything\.$/m, /^Apply to all\.$/, /^Away\.$/m, /^Remove \d+\.$/].map((said) => [said, { decisions: 1 }]),
 ];
 // What the person had to do, setup apart, because that happens once. `done` is what

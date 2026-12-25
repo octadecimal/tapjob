@@ -3,19 +3,21 @@ import { randomUUID } from 'node:crypto';
 import { acquireLocalLock, localLockState, releaseLocalLock, takeOverLocalLock } from './local-lock.mjs';
 import { claimLock, describeLock, releaseLock, STALE_AFTER_MINUTES } from './writer.mjs';
 import { isUuid } from './values.mjs';
-import { openSheet, openRun, beat, lacks, lastActivity, problem, refuse } from './context.mjs';
+import { openSheet, openRun, beat, lacks, lastActivity, problem, readsFor, refuse, remember } from './context.mjs';
 import { unfinished } from './evidence.mjs';
+import { mailFirst } from './late-mail.mjs';
 
 // takeover: { runId, personConfirmedStopped: true } continues after a run that
 // died on this machine. A person has checked that it really stopped. Its
 // attempts still block every new one until they are reconciled. `staleRun` names
 // the run to ask about, and is given only when it can be taken over.
 export function start(input, env) {
-  const context = openSheet(input, env);
+  const context = openSheet(input, env, { full: true });
   if (!context.ok) return context;
   const { profile, binding } = context;
   const { lock } = profile;
-  const runId = input.runId ?? randomUUID();
+  // An empty one is none: the run names itself.
+  const runId = input.runId || randomUUID();
   if (!isUuid(runId)) return refuse('A run needs a UUID.');
   const takeover = input.takeover?.personConfirmedStopped === true && isUuid(input.takeover.runId) ? input.takeover : null;
 
@@ -39,6 +41,7 @@ export function start(input, env) {
   if (lock?.run === runId || held?.holder.runId === runId) return refuse('A new run needs its own ID.');
   const local = held ? takeOverLocalLock(binding.sheetId, held.holder, owner, { ...options, step: held.step }) : acquireLocalLock(binding.sheetId, owner, options);
   if (!local.ok) return refuse('Another run has just taken the lock on this machine. Let it finish.');
+  remember(context, runId, env);
 
   const claimed = claimLock({ binding, profile: { ...profile, lock: undefined }, runId, now: env.now });
   const cells = { value: JSON.stringify(claimed.value), updatedAt: env.now };
@@ -48,11 +51,13 @@ export function start(input, env) {
     updates: known ? context.update('Profile', 'lock', cells) : [],
     appends: known ? [] : [context.append('Profile', { key: 'lock', scope: '', source: 'tapjob', ...cells })],
     unfinished: unfinished(context),
+    // Attempts to look for mail about before their job, or their employer, goes on.
+    mailFirst: mailFirst({ ...context, owner }),
   };
 }
 
 export function heartbeat(input, env) {
-  const context = openRun(input, env);
+  const context = openRun(input, env, { tabs: ['Profile'] });
   return context.ok ? { ok: true, updates: beat(context) } : context;
 }
 
@@ -66,9 +71,9 @@ export function stop(input, env) {
 
 // The local lock goes last, once the Sheet no longer shows this run.
 export function stopped(input, env) {
-  const gap = lacks(input, ['root', 'runId', 'accounts', 'file', 'tabs']);
+  const gap = lacks(input, ['root', 'runId', ...readsFor(input, env)]);
   if (gap) return problem(input) ?? gap;
-  const context = openSheet(input, env);
+  const context = openSheet(input, env, { released: true, tabs: ['Profile'] });
   if (!context.ok) return context;
   if (!isUuid(input.runId)) return refuse('No run has been started.');
   if (context.profile.lock?.run === input.runId) return refuse('The Sheet still shows this run. Save the released lock first.');

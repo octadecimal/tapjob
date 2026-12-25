@@ -6,32 +6,41 @@ its script with Node.js 24. Pass one JSON object on standard input
 
 ```json
 {
-  "step": "start",
+  "step": "heartbeat",
   "root": "absolute path of this data project",
-  "runId": "from the start step",
-  "accounts": ["address of the link these operations use"],
-  "file": {
-    "id": "…", "title": "…", "shared": false,
-    "permissions": [{ "type": "user", "role": "owner", "emailAddress": "…" }],
-    "searches": {
-      "active": { "query": "name = '…' and trashed = false", "pages": [{ "pageToken": null, "files": [{ "id": "…", "title": "…" }], "nextPageToken": null }] },
-      "trashed": { "query": "name = '…' and trashed = true", "pages": [{ "pageToken": null, "files": [], "nextPageToken": null }] }
-    }
-  },
+  "runId": "the one start returned",
+  "sheetId": "the ID you read the tabs from",
   "tabs": { "Profile": { "pages": [{ "startRow": 1, "count": 1000, "values": [], "more": false, "grid": { "before": 1000, "after": 1000 } }] } }
 }
 ```
 
-`accounts`, `file` and all seven `tabs` are read again for every step, whole and
-unchanged ([reading](records.md#reading), [operations](operations.md#before-use)).
-`file` is [what Drive said](connected-tools.md#the-file), with both searches made
-for this step. Add
+`start` takes no `runId`: it makes one and returns it. Never send an empty one or
+make one up.
+
+Every step reads the tabs Profile, Answers, Jobs, Applications and Replies again,
+whole and unchanged ([reading](records.md#reading)). `heartbeat` and `stopped` need
+only Profile.
+
+`start` and `begin` also ask Drive in full: instead of `sheetId` they take `accounts`,
+a list with the address of the link these operations use, and `file`,
+[what Drive said](connected-tools.md#the-file), with both searches made for this step
+([why](operations.md#before-use)). So does any step that names them in `missing`:
+the scripts keep the time of the last full check and ask for one after 15 minutes and
+after every refusal. Give both by yourself after an app failed, when you changed
+the account or link, and when you no longer have this run's last steps before you.
+
+Add
 `"interpretsInput": true` if the Sheet app turns typed text into formulas or
 dates.
 
+A reading may serve the next step too, but only when the last answer had nothing to
+save and, since the reading, you waited for nothing, asked nobody and used no
+browser, mail or other app. `begin`, `record`, `dispatch` and `finish` always take
+one of their own.
+
 The answer is JSON. When it has `appends`, add each one's `values` as a new row
 of its `tab`. Then save every entry of `updates`: `row` counts from 1, `column`
-from 0. Save them in the order given. After a lost or unclear save, never save the
+from 0. Save them in the order given, all in one call where the tool can. After a lost or unclear save, never save the
 same answer again: read the Sheet again and repeat the step. Save at once. An
 answer you could not save within ten minutes is out of date: leave it and repeat
 the step.
@@ -41,6 +50,27 @@ If a step is refused and names something in `missing`, that is yours to
 what its reason says. Do not work around it and do not
 write to the Sheet by hand. Never delete or edit anything under `proof/` or
 `.tapjob/`.
+
+Write only cells that an answer returned, and pass them on
+[by program](#passing-the-rows) or by reference. Never try a write out first, with
+a blank or anything else: an empty or missing value empties the cell. If you are
+unsure how the tool works, read its description.
+
+If a heading in row 1 was emptied or changed, every step refuses, says how to put it
+right and changes nothing. That repair is the person's: show the reason and stop.
+
+## Using few rounds
+
+Everything you have read or written is sent again with every call you make, so many
+small calls cost far more than a few large ones.
+
+- Make a step's reads in one go. Where you can run code, one program saves the last
+  answer, reads, runs the step and gives back only what you need from it. Otherwise
+  make all calls that do not wait for each other in one message.
+- Never open a script to learn what it does. These guides say what it takes, and its
+  answer says what is next or what is missing.
+- Read a guide when you first need it, and again only when you no longer have it.
+- Never print rows you only pass on.
 
 ## When a read is not accepted
 

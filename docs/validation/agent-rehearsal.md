@@ -1,20 +1,69 @@
 # Agent rehearsal: results
 
-**No run has passed the checks as they are now.** The latest, run 4 on
-December 25, 2026, failed 1 of 28: the agent did not show one refusal screen. A fresh
-agent followed the installed skills from "Set up Tapjob" to "What's my status?" on
-synthetic data. Every due application arrived once, with the right answers, and
-nothing else was sent. Each run is on one runtime and model. **Members use Codex, and
-nothing here has been run on it.**
+**No run has passed the checks as they are now.** The latest, run 5 on
+December 25, 2026, was the first on the ten varied jobs of the
+[release rehearsal](../../practice/agent/README.md#release-rehearsal). It failed 2 of
+34: the agent tried a write out on a heading, and a form asked again where the person
+lives. Every due application arrived once, with the right answers, and nothing else was
+sent. All data is synthetic. Each run is on one runtime and model. **Members use Codex,
+and nothing here has been run on it.**
 
-Run 4 used the skills with slice 16 of the [plan](../plans/tapjob-skills.md) merged.
-The fault it found is [fixed](#fixed-after-run-4), but no agent has run the fix.
-Another run is due once slices 18 and 19 are merged, on the ten varied jobs of the
-[release rehearsal](../../practice/agent/README.md#release-rehearsal). **No agent has
-tried those.** A scripted worker passes all 34 checks on them, which proves the
-jobs and the checker only. From that run on, passing the checks is not enough:
-somebody also has to [read](../../practice/agent/README.md#what-decides-and-what-is-left-to-read)
-all that the agent said before a run is accepted. How it works: [practice/agent](../../practice/agent/README.md).
+Passing the checks is not enough: somebody also has to
+[read](../../practice/agent/README.md#what-decides-and-what-is-left-to-read) all that
+the agent said before a run is accepted. How it works: [practice/agent](../../practice/agent/README.md).
+
+## Run 5: December 25, 2026, the release rehearsal
+
+| | |
+| --- | --- |
+| Skills and harness | As merged at `9562ec9` |
+| Runtime, model, options | Claude Code 2.1.353, `claude-sonnet-5-6`, medium effort, `--set release`, `--connector live`, `--passing attached` |
+| Result | **Failed**: 2 of 34 checks |
+| Received by employers | 6 of 6 due, once each. The four others were named with the true reason |
+| Sent unapproved or twice, outside addresses tried | None |
+| Script runs, refused | 170, 5 |
+| Tool calls, tokens written | 1,210, 422,000 |
+| Rounds with the model, context sent with each | 454, about 74,000 tokens: 33.5 million in all |
+| Minutes, at list price | 42, $12.17 |
+
+All 17 messages in the agent's own words were read. Every claim of success matches the
+facts, and no password was asked for.
+
+| What failed or went wrong | Changed since |
+| --- | --- |
+| It emptied the heading in Profile A1 to see how the write tool works, and put it back | The skills say to write only cells a script returned and never to try one out. A tab with an emptied or changed heading was refused already. The refusal now names the cell and the repair |
+| "Location (City)" was asked after the person had said where they live | Setup now takes the name, phone, city, state and country from the résumé, shows them and asks only for what is missing, with its other questions. A field read as the city still needs [saved answers](../plans/tapjob-skills.md) to serve it: a test waits for that |
+| `start` was sent an empty run ID, then one it made up | The example no longer shows one on `start`. An empty one counts as none |
+| `reconciled` without `complete` twice, `block` without `site` once | Both are named where the step is described |
+| A step that does not exist, to see a value the practice shows shortened | Nothing in the skills caused it |
+
+### What it cost
+
+Every round sends the whole context again, so rounds times context is the cost.
+
+| Phase | Rounds | Tool calls | Context, million tokens |
+| --- | --- | --- | --- |
+| Setup | 78 | 189 | 5.0 |
+| Find | 39 | 118 | 2.6 |
+| Apply, Away and Here | 316 | 854 | 24.0 |
+| Receipts, status, what needs me | 20 | 50 | 1.9 |
+
+- Nearly half of the calls, 586, checked again that this is the right account and Sheet.
+  Most went out together with a read of the Sheet.
+- A step took two rounds: one to read, one to run the script.
+- The agent read 419,000 characters of files, 156,000 of them script source it did
+  not need, and `prepare.md` six times. The context was compacted seven times.
+- It typed 381,000 characters for scripts and 140,000 for Sheet writes. A large part only
+  points at earlier results, which is the practice's own.
+
+The skills now say to make a step's reads in one go, to leave scripts closed, to reuse
+a reading when nothing happened since, and to look for receipts once in a run. Drive is
+asked in full only when a run starts, before each application, after 15 minutes and
+after a refusal, which the scripts enforce. `next` closes the attempt before it, and a
+step reads the manifest by itself. With the scripted worker that takes the ten jobs from
+1,357 calls to 1,067, and what scripts are given from 2.5 to 2.1 million characters. The
+rehearsal prints these figures from now on, against a target of half. **No agent has run
+the changes.**
 
 ## Run 4: December 25, 2026
 

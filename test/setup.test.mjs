@@ -29,6 +29,7 @@ const REPLIES = {
   8: { startDate: 'Two weeks after an offer', relocate: 'No', excluded: ['Example Excluded Co'] },
   9: [{ kind: 'portfolio', url: 'https://portfolio.example.test', placements: ['portfolio field'] }],
   10: 'decline',
+  11: { phone: '+1 555 0100', city: 'Springfield', state: 'Illinois', country: 'United States' },
 };
 const PERMISSIONS = {
   standardConsent: { enabled: true, jurisdictions: 'any', recipients: 'any' },
@@ -157,7 +158,7 @@ test('sets up one Sheet in the approved order and writes completion last', (t) =
   assert.equal(result.step, 'ask');
   assert.equal(result.ask, 'questions');
   assertLayout(result.screen);
-  for (let n = 1; n <= 10; n += 1) assert.match(result.screen, new RegExp(`- Question ${n} ·`));
+  for (let n = 1; n <= 11; n += 1) assert.match(result.screen, new RegExp(`- Question ${n} ·`));
   assert.equal(w.files.length, 1);
   assert.match(w.files[0].title, /^Tapjob - Sam Example \([0-9a-f]{8}\)$/);
   assert.deepEqual(Object.keys(w.files[0].tabs).sort(), [...TAB_NAMES, CHECK_TAB].sort());
@@ -187,7 +188,7 @@ test('sets up one Sheet in the approved order and writes completion last', (t) =
   assert.equal(profile.writerEpoch, 1);
   assert.equal(profile.lock, undefined);
   assert.deepEqual(profile.alerts, { linkedin: 'verified', indeed: 'skipped' });
-  assert.deepEqual(profile.facts, { ...FACTS, setupAnswered: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] });
+  assert.deepEqual(profile.facts, { ...FACTS, setupAnswered: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] });
   assert.deepEqual(profile.links, { items: REPLIES[9] });
   assert.equal(profile['permission/emailApplication'].enabled, false);
   assert.equal(profile['permission/coverLetter'].date, '2026-12-23');
@@ -209,6 +210,85 @@ test('sets up one Sheet in the approved order and writes completion last', (t) =
   assert.equal(binding.deviceId, profile.writerDevice);
   assert.equal(binding.resumeFile, w.resume);
   assert.equal(binding.installedRevision, 'a'.repeat(40));
+});
+
+test('the contact details are read from the résumé, shown once and asked for only where one is missing', (t) => {
+  const contact = { name: 'Sam Example', phone: '+1 555 0100', city: 'Springfield', state: 'Illinois', country: 'United States' };
+  const facts = (over, more = {}) => ({ stated: { contact: Object.fromEntries(Object.entries({ ...contact, ...over }).filter(([, v]) => v)), ...more }, provisional: {} });
+  const shown = (screen) => Object.fromEntries([...screen.matchAll(/^\| (Full name|Phone|City|State or province|Country|Email) \| (.+) \|$/gm)].map(([, name, value]) => [name, value.replace(/\\(.)/g, '$1')]));
+  const saved = (w) => Object.fromEntries(storeOf(w).answers.filter((a) => a.value !== '' && ['fullName', 'phone', 'location', 'country', 'state'].includes(a.scope.field)).map((a) => [a.scope.field, a.value]));
+  const others = Object.fromEntries(Object.entries(REPLIES).filter(([n]) => n !== '11'));
+
+  // All of it is in the résumé: they see it with the other questions, and say so.
+  const w = world(t);
+  const first = drive(w, { facts: facts() });
+  assertLayout(first.screen);
+  assert.match(first.screen, /Question 1 ·[\s\S]*Question 11 ·/);
+  assert.deepEqual(shown(first.screen), { 'Full name': 'Sam Example', Phone: '+1 555 0100', City: 'Springfield', 'State or province': 'Illinois', Country: 'United States', Email: `${MAILBOX}, where receipts arrive` });
+  assert.deepEqual(saved(w), {}, 'nothing is saved before they confirm it');
+  // The same reply answers everything, so setup takes no message more.
+  assert.equal(drive(w, { facts: facts(), answers: { ...others, 11: {} } }).ask, 'permissions');
+  assert.deepEqual(saved(w), { fullName: 'Sam Example', phone: '+1 555 0100', location: 'Springfield, Illinois', country: 'United States' });
+  assert.ok(storeOf(w).answers.filter((a) => ['phone', 'location'].includes(a.scope.field)).every((a) => a.scope.recipient === 'any' && a.scope.reuse === 'reusable' && !a.choices.length));
+
+  // A résumé without a phone number, and that says "Remote".
+  const some = facts({ phone: '', city: '', state: '' }, { email: 'old@example.test' });
+  const partly = world(t);
+  const asked = shown(drive(partly, { facts: some }).screen);
+  assert.deepEqual([asked.Phone, asked.City, asked['State or province'], asked.Country], ['! Missing', '! Missing', '! Missing', 'United States']);
+  assert.match(asked.Email, /not old@example\.test from your résumé/);
+  // "That is right" leaves what is missing open, and only that.
+  const again = drive(partly, { facts: some, answers: { ...others, 11: { phone: '+1 555 0100' } } });
+  assert.equal(again.ask, 'questions');
+  assert.doesNotMatch(again.screen, /Question ([1-9]|10) ·/);
+  assert.deepEqual(shown(again.screen).Phone, '+1 555 0100');
+  assert.equal(drive(partly, { answers: { 11: { city: 'Springfield', state: 'Illinois' } } }).ask, 'permissions');
+  assert.deepEqual(saved(partly), saved(w));
+
+  // A detail they keep back is not missing, and is not saved.
+  const kept = world(t);
+  assert.equal(drive(kept, { facts: some, answers: { ...others, 11: { phone: null, city: 'Munich', country: 'Germany' } } }).ask, 'permissions');
+  assert.deepEqual(saved(kept), { fullName: 'Sam Example', location: 'Munich, Germany', country: 'Germany' });
+
+  const finish = (w) => drive(w, { permissions: PERMISSIONS, alerts: ALERTS });
+  // It stays kept back until they give it, whatever else is still missing or changes.
+  const slow = world(t);
+  assert.equal(drive(slow, { facts: some, answers: { ...others, 11: { phone: null } } }).ask, 'questions');
+  assert.deepEqual(shown(drive(slow).screen).Phone, undefined);
+  assert.equal(drive(slow, { answers: { 11: { city: 'Winston, Upper', state: 'Ohio' } } }).ask, 'permissions');
+  assert.deepEqual(saved(slow), { fullName: 'Sam Example', location: 'Winston, Upper, Ohio', country: 'United States' });
+  finish(slow);
+  assert.equal(drive(slow, { answers: { 11: { name: 'Sam B. Example' } } }).step, 'done');
+  assert.deepEqual(saved(slow), { fullName: 'Sam B. Example', location: 'Winston, Upper, Ohio', country: 'United States' });
+  assert.equal(drive(slow, { answers: { 11: { phone: '+1 555 0111' } } }).step, 'done');
+  assert.equal(saved(slow).phone, '+1 555 0111');
+  // All of it kept back, then one given: nothing comes from the résumé any more.
+  const none = world(t);
+  const all = Object.fromEntries(['name', 'phone', 'city', 'state', 'country'].map((key) => [key, null]));
+  assert.equal(drive(none, { facts: facts(), answers: { ...others, 11: all } }).ask, 'permissions');
+  assert.deepEqual(saved(none), {});
+  finish(none);
+  assert.equal(drive(none, { answers: { 11: { phone: '+1 555 0199' } } }).step, 'done');
+  assert.deepEqual(saved(none), { phone: '+1 555 0199' });
+  // A country kept back asks for no state, and a comma stays in a city's name.
+  const abroad = world(t);
+  assert.equal(drive(abroad, { facts: some, answers: { ...others, 11: { phone: null, city: 'Halle, Saale', country: null } } }).ask, 'permissions');
+  const town = world(t);
+  assert.equal(drive(town, { facts: some, answers: { ...others, 11: { phone: null, city: 'Halle, Saale', country: 'Germany' } } }).ask, 'permissions');
+  finish(town);
+  assert.equal(drive(town, { answers: { 11: { name: 'Sam C. Example' } } }).step, 'done');
+  assert.equal(saved(town).location, 'Halle, Saale, Germany');
+
+  // Whoever moves does not keep the old state.
+  complete(w);
+  drive(w, { answers: { 11: { city: 'Boston' } } });
+  assert.match(drive(w).screen, /State or province \| ! Missing/);
+  assert.equal(drive(w, { answers: { 11: { city: 'Boston', state: 'Massachusetts' } } }).step, 'done');
+  assert.deepEqual(saved(w).location, 'Boston, Massachusetts');
+  assert.equal(drive(w, { answers: { 11: { city: 'Munich', state: 'Bavaria', country: 'Germany' } } }).step, 'done');
+  assert.deepEqual(saved(w), { fullName: 'Sam Example', phone: '+1 555 0100', location: 'Munich, Germany', state: 'Bavaria', country: 'Germany' });
+
+  for (const bad of ['right', { street: '1 Example Road' }, { phone: 'none' }, { city: '' }]) assert.equal(drive(world(t), { answers: { 11: bad } }).step, 'blocked', JSON.stringify(bad));
 });
 
 test('writes the search settings in exactly the shape Find reads', (t) => {
@@ -377,7 +457,7 @@ test('a changed résumé needs confirmation and keeps saved answers', (t) => {
   const done = drive(w, { confirmResume: true, facts });
   assert.equal(done.step, 'done');
   const store = storeOf(w);
-  assert.deepEqual(store.profile.facts, { ...facts, setupAnswered: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] });
+  assert.deepEqual(store.profile.facts, { ...facts, setupAnswered: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] });
   assert.equal(store.profile.setupComplete, true);
   assert.equal(store.answers.length, count);
   rmSync(w.resume);

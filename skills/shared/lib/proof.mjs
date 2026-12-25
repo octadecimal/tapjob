@@ -78,6 +78,11 @@ export function readProof(root, applicationId) {
 
 // Whether this is the manifest preparing left here last. A new preparation
 // removes it first, so an older copy is not submitted.
+export function savedManifest(root, id) {
+  if (typeof root !== 'string' || !isUuid(id) || !existsSync(root) || !contained(root, id)) return undefined;
+  const saved = readMarker(join(proofDir(root, id), 'manifest.json'));
+  return saved === null || saved === DAMAGED || saved.applicationId !== id ? undefined : saved;
+}
 export function currentManifest(root, manifest) {
   const id = manifest?.applicationId;
   if (!isUuid(id) || !contained(root, id)) return false;

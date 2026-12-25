@@ -1,16 +1,18 @@
 // What every step checks first: this machine, account, Sheet and run may write.
 //
 // input: { root, runId, accounts, file, tabs, interpretsInput? }, with `tabs`
-// read from the Sheet after the previous step's updates were saved.
+// read from the Sheet after the previous step's updates were saved. Between full
+// checks, a run gives `sheetId`, the ID it read the tabs from, instead of
+// `accounts` and `file` (see readsFor).
 // env: { now, lockRoot? }
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { missingInput, TAB_NAMES, TapjobError } from './schema.mjs';
+import { missingInput, WORK_TABS, TapjobError } from './schema.mjs';
 import { assemblePages, encodeRecord, parseTable } from './table.mjs';
 import { loadStore } from './store.mjs';
 import { cellUpdates } from './writes.mjs';
-import { checkWriter, checkAccount, checkSheet, sheetFault, holdsLock, heartbeat, describeLock } from './writer.mjs';
-import { acquireLocalLock, localLockHolder, renewLocalLock } from './local-lock.mjs';
+import { checkWriter, checkAccount, checkSheet, sheetFault, holdsLock, heartbeat, describeLock, STALE_AFTER_MINUTES } from './writer.mjs';
+import { acquireLocalLock, forgetChecked, lastChecked, localLockHolder, noteChecked, renewLocalLock } from './local-lock.mjs';
 import { isUuid } from './values.mjs';
 
 export const refuse = (reason, more = {}) => ({ ok: false, reason, ...more });
@@ -24,7 +26,7 @@ export function lacks(input, names) {
   return missing.length ? missingInput(missing) : null;
 }
 
-export const READS = ['accounts', 'file', 'tabs'];
+const FULL = ['accounts', 'file', 'tabs'];
 
 const insideGit = (folder) => existsSync(join(folder, '.git')) || (dirname(folder) !== folder && insideGit(dirname(folder)));
 
@@ -39,6 +41,49 @@ function readBinding(root) {
   }
 }
 
+// Whether the Sheet is in the trash or shared, only Drive says, so a run asks it in
+// full when it starts, before every application, and whenever this machine's own
+// clock says that the last full check was too long ago. In between, the ID, this
+// run's lock and the writer in the rows just read show that it is the same Sheet.
+// The record of a full check is in this run's lock, never in what the agent says. All
+// folders on this machine share that lock, so it counts only for the folder and the
+// account it was made with.
+const recently = (root, binding, runId, env) => {
+  const found = lastChecked(binding.sheetId, { deviceId: binding.deviceId, runId }, { root: env.lockRoot });
+  const same = found && found.sheetId === binding.sheetId && found.root === realpathSync(root) && Boolean(binding.mailbox) && found.mailbox === binding.mailbox;
+  const minutes = same ? (Date.parse(env.now) - Date.parse(found.at)) / 60000 : NaN;
+  return minutes >= 0 && minutes < STALE_AFTER_MINUTES ? found : null;
+};
+// The names of the reads this step needs. Whoever gives an account or a file has
+// them checked as ever.
+export function readsFor(input, env, { full = false } = {}) {
+  if (full || !input || input.accounts !== undefined || input.file !== undefined || typeof input.root !== 'string' || !isUuid(input.runId)) return FULL;
+  const { binding } = readBinding(input.root);
+  return binding?.sheetId && binding.deviceId && recently(input.root, binding, input.runId, env) ? ['sheetId', 'tabs'] : FULL;
+}
+// After a refusal the next step checks in full again.
+export function forget(input, env) {
+  if (typeof input?.root !== 'string' || !isUuid(input.runId)) return;
+  const { binding } = readBinding(input.root);
+  if (binding?.sheetId) forgetChecked(binding.sheetId, { deviceId: binding.deviceId, runId: input.runId }, { root: env.lockRoot });
+}
+export const remember = ({ root, binding, profile, now }, runId, env) => noteChecked(binding.sheetId, { deviceId: binding.deviceId, runId }, { sheetId: binding.sheetId, root: realpathSync(root), mailbox: profile.mailbox, at: now }, { root: env.lockRoot, now: env.now });
+const anotherSheet = (binding, sheetId) => (binding && sheetId !== undefined && sheetId !== null && sheetId !== '' && sheetId !== binding.sheetId ? refuse('This is not the bound Sheet.') : null);
+
+// The account and the Sheet's file, or for a step between full checks what stands
+// for them. `released`: the Sheet need not show this run's lock any more.
+export function checkIdentity(input, { binding, profile }, env, { full = false, released = false } = {}) {
+  const other = anotherSheet(binding, input.sheetId);
+  if (other) return other;
+  if (readsFor(input, env, { full }) === FULL) {
+    for (const check of [checkAccount(profile.mailbox, input.accounts ?? []), checkSheet(binding, input.file, profile.mailbox)]) if (!check.ok) return check;
+    return { ok: true, full: true };
+  }
+  if (recently(input.root, binding, input.runId, env)?.mailbox !== profile.mailbox) return missingInput(['accounts', 'file']);
+  if (!released && !holdsLock(profile, { deviceId: binding.deviceId, runId: input.runId })) return refuse('This run does not hold the lock on the Sheet.', { lost: true });
+  return { ok: true };
+}
+
 // The first problem already proven by what a step was given, however much else
 // it lacks: { about, refusal }, or null. Whoever is about to answer `missing`
 // asks here first, because a real problem is for the person and never waits for
@@ -47,7 +92,7 @@ function readBinding(root) {
 // What needs a tab that is not there, such as which account is the right one, is
 // not proven. mailbox: for a setup that knows it without the Sheet. A skill that
 // does not need this machine to be the writer, or setup to be finished, says so.
-export function proven(input, binding, { writer = true, setup = true, tabs = TAB_NAMES, mailbox } = {}) {
+export function proven(input, binding, { writer = true, setup = true, tabs = WORK_TABS, mailbox } = {}) {
   const wrong = (about, check) => (check && !check.ok && !check.missing ? { about, refusal: check } : null);
   // Loads these tabs, or says what is wrong in them. Not read whole, or changed
   // meanwhile, is nothing wrong.
@@ -64,7 +109,7 @@ export function proven(input, binding, { writer = true, setup = true, tabs = TAB
   const profile = store?.profile;
   const right = mailbox ?? profile?.mailbox;
   const accounts = Array.isArray(input?.accounts) ? input.accounts : [];
-  const found = (right || accounts.length > 1 ? wrong('account', checkAccount(right, accounts)) : null) ?? wrong('sheet', sheetFault(binding, input?.file, right));
+  const found = (right || accounts.length > 1 ? wrong('account', checkAccount(right, accounts)) : null) ?? wrong('sheet', anotherSheet(binding, input?.sheetId) ?? sheetFault(binding, input?.file, right));
   if (found || !profile) return found;
   if (binding && writer && !checkWriter(binding, profile).ok) return wrong('writer', checkWriter(binding, profile));
   if (binding && profile.profileId && binding.profileId !== profile.profileId) return wrong('sheet', refuse('This machine is bound to another profile.'));
@@ -91,11 +136,12 @@ export function problem(input) {
 // A result as it is, unless it names something missing beside a real problem.
 const provenFirst = (input, result) => (result.missing ? problem(input) ?? result : result);
 
-// Everything except the locks.
-export const openSheet = (input, env) => provenFirst(input, readSheet(input, env));
+// Everything except the locks. `full` asks Drive's own word whenever that was,
+// `tabs` are the only ones this step reads.
+export const openSheet = (input, env, options) => provenFirst(input, readSheet(input, env, options));
 
-function readSheet(input, env) {
-  const gap = lacks(input, ['root', ...READS]);
+function readSheet(input, env, { full, released, tabs = WORK_TABS } = {}) {
+  const gap = lacks(input, ['root', ...readsFor(input, env, { full })]);
   if (gap) return gap;
   const found = readBinding(input.root);
   if (!found.ok) return found;
@@ -104,8 +150,8 @@ function readSheet(input, env) {
   const tables = {};
   const values = {};
   try {
-    store = loadStore({ tabs: input.tabs });
-    for (const tab of TAB_NAMES) {
+    store = loadStore({ tabs: input.tabs }, { tabs });
+    for (const tab of tabs) {
       values[tab] = assemblePages(tab, input.tabs[tab].pages);
       tables[tab] = parseTable(tab, values[tab]);
     }
@@ -115,12 +161,13 @@ function readSheet(input, env) {
   }
   const { profile } = store;
   if (!profile.setupComplete) return refuse('Setup is not finished.');
-  for (const check of [checkWriter(binding, profile), checkAccount(profile.mailbox, input.accounts ?? []), checkSheet(binding, input.file, profile.mailbox)]) {
-    if (!check.ok) return check;
-  }
+  const writer = checkWriter(binding, profile);
+  if (!writer.ok) return writer;
+  const identity = checkIdentity(input, { binding, profile }, env, { full, released });
+  if (!identity.ok) return identity;
   const options = { interpretsInput: input.interpretsInput === true };
   return {
-    ok: true, root: input.root, binding, store, profile, now: env.now, owner: { deviceId: binding.deviceId, runId: input.runId },
+    ok: true, checked: identity.full === true, root: input.root, lockRoot: env.lockRoot, binding, store, profile, now: env.now, owner: { deviceId: binding.deviceId, runId: input.runId },
     update: (tab, id, changes) => cellUpdates(tab, tables[tab], id, changes, options),
     append: (tab, record) => ({ tab, record, values: encodeRecord(tab, record, values[tab][0], options) }),
   };
@@ -167,11 +214,11 @@ export const COME_BACK = 'This run was quiet for too long and first has to show 
 // `needs` names the inputs this step adds. `late`: see holdLocks. Such a step is
 // refused with `again: true` once: it is run again when its `updates` are saved.
 // `held: true` on a refusal says that both locks are this run's all the same.
-export function openRun(input, env, { after, needs = [], late = false } = {}) {
-  const gap = lacks(input, ['root', 'runId', ...READS, ...needs]);
+export function openRun(input, env, { after, needs = [], late = false, full, tabs } = {}) {
+  const gap = lacks(input, ['root', 'runId', ...readsFor(input, env, { full }), ...needs]);
   if (gap) return provenFirst(input, gap);
   if (!isUuid(input?.runId)) return refuse('No run has been started.');
-  const context = openSheet(input, env);
+  const context = openSheet(input, env, { full, tabs });
   if (!context.ok) return context;
   const { profile, owner, binding } = context;
   const holds = holdLocks({ profile, owner, sheetId: binding.sheetId }, env, { late });
@@ -182,6 +229,7 @@ export function openRun(input, env, { after, needs = [], late = false } = {}) {
     });
   }
   if (after && !(Date.parse(profile.lock.heartbeat) >= Date.parse(after))) return refuse('The last save is not in the Sheet yet. Read it again.', { held: true });
+  if (context.checked) remember(context, owner.runId, env);
   return { ...context, late: profile.lock.ending };
 }
 

@@ -130,7 +130,7 @@ async function setup(world) {
   const person = {
     answers: {
       1: [TITLE], 2: ['Remote'], 3: 'none', 4: 'ask', 5: { US: 'Yes' }, 6: { US: 'No' }, 7: { US: 'Citizen' },
-      8: { startDate: 'Two weeks after an offer', relocate: 'No', excluded: [] }, 9: [], 10: 'decline',
+      8: { startDate: 'Two weeks after an offer', relocate: 'No', excluded: [] }, 9: [], 10: 'decline', 11: { phone: null, city: null, state: null, country: null },
     },
     permissions: { standardConsent: permission, emailVerification: permission, emailApplication: permission, coverLetter: permission },
     alerts: { linkedin: { outcome: 'skipped' }, indeed: { outcome: 'skipped' } },

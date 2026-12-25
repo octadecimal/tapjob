@@ -212,7 +212,7 @@ async function setUp(world, project) {
       project, runId, capabilities: ['accountMetadata', 'fileMetadata', 'findFiles', 'createSheet', 'addTab', 'readRows', 'appendRows', 'updateCells'], interpretsInput: false,
       accounts: { gmail: mailboxes, drive: [(await ok(world, 'drive_account', {})).address] }, name: PERSON.name, resumeFile: join(project, 'resume.pdf'),
       facts: { stated: { name: PERSON.name }, provisional: {} }, timeZone: 'America/Los_Angeles',
-      answers: { 1: ['Analyst'], 2: ['Remote'], 3: 'none', 4: 'ask', 5: { US: 'Yes' }, 6: { US: 'No' }, 7: { US: 'Citizen' }, 8: { startDate: 'Now', relocate: 'No', excluded: [] }, 9: [], 10: 'decline' },
+      answers: { 1: ['Analyst'], 2: ['Remote'], 3: 'none', 4: 'ask', 5: { US: 'Yes' }, 6: { US: 'No' }, 7: { US: 'Citizen' }, 8: { startDate: 'Now', relocate: 'No', excluded: [] }, 9: [], 10: 'decline', 11: { phone: null, city: null, state: null, country: null } },
       permissions: { standardConsent: permission, emailVerification: permission, emailApplication: permission, coverLetter: permission },
       alerts: { linkedin: { outcome: 'skipped' }, indeed: { outcome: 'skipped' } }, ...(useAccount ? { useAccount } : {}), ...known,
     } });

@@ -21,7 +21,8 @@ Follow [operations and data boundaries](../shared/operations.md),
 
 `scripts/find.mjs <step>` needs Node.js. Pass one JSON object on standard
 input, moving rows [by program](../shared/steps.md#passing-the-rows). If you
-cannot pass standard input, say Find is unavailable on this machine.
+cannot pass standard input, say Find is unavailable on this machine. Do not open the
+script ([few rounds](../shared/steps.md#using-few-rounds)).
 
 Every step takes the same base:
 
@@ -57,7 +58,8 @@ add that and run the step again without telling the person
 ([how](../shared/steps.md#when-a-read-is-not-accepted)). Read again the same way when
 its `reason` only says that a tab changed during the read. Any other `screen` with
 `ok` false: show it exactly and stop. If it asks for `heartbeat`, run that and repeat the step.
-When it returns `writes`, make only those with the connected app:
+When it returns `writes`, make only those with the connected app, as returned and
+without trying one out first:
 
 - `writes.appends`: add each tab's `rows` at the end of that tab.
 - `writes.updates`: set each `value` at its `row` (from 1) and `column`

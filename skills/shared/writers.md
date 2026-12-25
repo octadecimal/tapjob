@@ -18,6 +18,9 @@ the local lock. Refresh with `heartbeat` between actions and during waits.
 Release only a matching lock. Stop all writes and actions on lost access, a
 lock that is no longer this run's, or a failed check.
 
+Write only what a script returned, as it returned it
+([running a step](steps.md#running-a-step)). A trial write is a write.
+
 Setup, before a binding exists, runs once under the owner's supervision.
 
 ## Stale locks

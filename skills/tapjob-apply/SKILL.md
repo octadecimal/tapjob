@@ -29,12 +29,18 @@ the jobs waiting and stop. Never work around it.
 
 `scripts/apply.mjs` takes the step input of [running a step](../shared/steps.md).
 Save its `appends` in order, then its `updates`. Receipts are settled with the
-`tapjob-track` skill inside this run.
+`tapjob-track` skill inside this run, once, [at its end](#ending-a-run). Do it earlier
+only when `start` lists attempts under `unfinished` or `mailFirst`, or a step answers
+`reconcile`. `mailFirst` names attempts that did not go through as far as is known. A
+late receipt may say otherwise, so until this run has looked, neither their job nor
+another role at their employer goes out. If mail cannot be searched, ask the person
+whether a confirmation came, and record that with `tapjob-track`. `askAbout` lists mail
+that may be about such an attempt: only the person can say. In Away, ask when they are back.
 
 ## Apply to all
 
-1. `start` a run, then settle earlier attempts with `tapjob-track` and show its
-   `screen` in your next message.
+1. `start` a run. Only if it lists `unfinished` or `mailFirst`, settle those with `tapjob-track`
+   and show its `screen` in your next message.
 2. `offer` with `listId`. Save, then show `screen` exactly: it lists every job
    "apply to all" would cover, and records that list. Jobs in `left` are not
    covered. Where one has `ask`, ask that along with step 3, without waiting for it:
@@ -58,7 +64,8 @@ then `history` with `"resolutions": [{"jobId", "outcome", "date"}]`, `jobId` fro
 without another question: with an `applicationId`, `next` with it, or `retry` where
 `next` lists it there. Without one, steps 2, 4 and 5 again with its `listId`, also
 when that list is already approved. One without `ready` or `ask` is settled: it
-lost its tick, so pass on its `why` and ask nothing more. If an application they
+lost its tick, or waits until earlier applications are confirmed. Pass on its `why`
+and ask nothing more. If an application they
 called open ends later, `history` with that brings the job back.
 
 An open application without `ask` is recorded with `tapjob-track`. Of two roles
@@ -66,7 +73,9 @@ picked at one employer, `trim` the one they do not want.
 
 ## Each job
 
-1. `next` with `mode`. Save.
+1. `next` with `mode`, and after a `finish` with that `applicationId` as `closes`. It
+   closes that attempt first. If the Sheet does not show the result, it hands out
+   nothing: do what its reason says. Save.
    - `job`: do it, below.
    - `waitSeconds`: the only site left was just visited. Wait, `heartbeat`,
      then ask again.
@@ -77,12 +86,12 @@ picked at one employer, `trim` the one they do not want.
    brings it back. If its role or recipient changed, `park` it as `capability`. Then move on.
 3. [Prepare](prepare/prepare.md) in one visible tab you opened.
 4. When `prepared`, [submit](submit/guide.md). `dispatch` grants one action,
-   once. Then `finish` with what you saw and `close`. A form whose reading
+   once. Then `finish` with what you saw, and go to step 1. A form whose reading
    shows `captcha` is never yours to send: see Away and Finish the rest.
 5. Close your tab and report progress every few jobs, such as "8 of 20 done,
    2 need you".
 
-A site that blocks or rate limits you: `block` with its address and save. Its
+A site that blocks or rate limits you: `block` with its address as `site`, and save. Its
 other jobs rest for a day, or until the person asks to try it again: then pass its
 address once to `next` as `retrySite`. Keep going elsewhere, and take sites in turn.
 Removal or unticking during a run wins: to remove jobs by number, use
@@ -90,7 +99,7 @@ Removal or unticking during a run wins: to remove jobs by number, use
 
 `next` lists under `retry` the attempts known not to have gone through. In
 Here, once what stopped one is fixed, run `retry` in `submit.mjs` once with its
-`applicationId` and manifest, save, and `next` hands out the new row. If it is
+`applicationId`, save, and `next` hands out the new row. If it is
 refused because the attempt was made on another computer, follow
 [trying again](submit/guide.md#trying-again): the person applies by hand.
 
@@ -98,7 +107,9 @@ refused because the attempt was made on another computer, follow
 and `answerIds` if a saved question holds it. `blocker` is one or more of
 `question`, `signIn`, `registration`, `captcha`, `terms`, `history`, `consent`,
 `siteBlock`, `mailLimit` and `capability`, or `closed` alone for a posting that
-closed, only for the attempt `next` gave you. Use `capability` for whatever cannot
+closed, only for the attempt `next` gave you. `history` is for one thing: the
+employer's site, or the person, says they applied to this job before. Only
+`history` with `notApplied` for that job lifts it. Use `capability` for whatever cannot
 be done here, such as an email application while application email is off.
 
 An attempt that may have gone out is never parked, queued or repeated. Settle it
@@ -121,8 +132,8 @@ Do not wait for them. Save every gap you can reach, then close that tab.
 `report` first, which needs no run. Ask its questions in one message, each once,
 with its choices, the employers and how many jobs it unlocks. If anything else
 needs them, ask there too whether they are at the computer now. When they reply,
-start a run and settle with `tapjob-track`, whose `screen` belongs in your next
-message to them. `earlier` lists the jobs that wait for an answer about
+start a run. If it lists `unfinished` or `mailFirst`, settle those with `tapjob-track`, whose
+`screen` belongs in your next message to them. `earlier` lists the jobs that wait for an answer about
 [earlier applications](#earlier-applications): ask those here too. Then `answer`
 with the `answerId` and their own words, and save. With `answerIds`, do that for each.
 One answer serves every linked job; their other blockers remain.
@@ -182,7 +193,7 @@ Use the harness's question prompt, or chat if there is none.
   - If you cannot, `park` the job, make a
     [short stop](../shared/steps.md#starting-and-ending-a-run) and ask. Their reply
     starts a new run ([tracking first](submit/guide.md#before-the-first-application-of-a-run)
-    only when `start` lists `unfinished`): `next` with that job or answer, and
+    only when `start` lists `unfinished` or `mailFirst`): `next` with that job or answer, and
     `continues`.
 - **After a hand-off**, or a challenge after Submit in Here, only they can finish it.
   Tell them what to do and to write when it is done. The claim and the run stay
