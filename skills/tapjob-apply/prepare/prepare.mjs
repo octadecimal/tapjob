@@ -12,11 +12,12 @@ import { HANDOFF_WAITS } from '../../shared/lib/states.mjs';
 import { unusedHidden, validateManifest, mayTakeResume, takesResume, withoutResume, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { earlier, openQuestions, withWaiting } from '../../shared/lib/questions.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
+import { askShown, isMute, lacksShown, withShown } from '../../shared/lib/shown.mjs';
 import { fateOf, givenTo, kindOf, lacksFate } from '../../shared/lib/uploads.mjs';
 import { checkAccount } from '../../shared/lib/writer.mjs';
-import { addsYear, dateKind, inWords, patternOf, readDate, showsDate, wholeDate, writeDate } from './dates.mjs';
+import { addsYear, dateKind, inWords, mayBe, monthSeen, patternOf, readDate, showsDate, twoWays, waysToWrite, wholeDate, writeDate } from './dates.mjs';
 import { aboutOthers } from './parts.mjs';
-import { codeOf, countryIn, countryName, countryOf, countryOption, countryWith, dialOf, dialOption, numberOf, onlyAdds, phoneTypeOption, samePhone, sharedDial, stateOption, townIn } from './places.mjs';
+import { codeOf, countryIn, countryName, countryOf, countryOption, countryWith, dialOf, dialOption, numberOf, onlyAdds, phoneTypeOption, samePhone, sharedDial, stateOption, townIn, withoutCode } from './places.mjs';
 
 const MAX_ROUNDS = 3;
 export const OPEN_STATES = ['queued', 'prepared', 'parked'];
@@ -98,7 +99,7 @@ function context(input, row, job) {
   const blockers = new Set(row.blockers.filter((b) => b === 'siteBlock' || b === 'mailLimit'));
   const state = {
     input, row, job, blockers, reasons: [], report: [], actions: [], used: new Set(), blocking: new Set(),
-    created: [], answers: [...input.store.answers], references: [], permissions: new Map(), demographics: [], asks: [], read: new Set(), others: new Map(),
+    created: [], answers: [...input.store.answers], references: [], permissions: new Map(), demographics: [], decided: new Map(), asks: [], read: new Set(), others: new Map(),
   };
   // The field that is looked at now, by whom and what it asks, never by the answer.
   state.reads = (f, asks, options) => {
@@ -278,15 +279,20 @@ function demographic(state, f, label, meaning, choices) {
     state.decide(form(answer, { still: 'unticked' }), `Your saved answer does not tick this required box, so decide it on the form or skip this job: ${oneLine(label, 120)}`);
   } else state.note(form(answer, { met: true }));
   if (status !== 'answered') return null;
-  // What was decided is worked out again before the form is sent.
-  state.demographics.push({ ...asked, digest: sha256(value) });
+  // What was decided is worked out again before the form is sent. A field that does not keep
+  // it (leaveBlank) decided nothing.
+  const entry = { ...asked, digest: sha256(value) };
+  state.demographics.push(entry);
+  const note = { entry };
+  for (const key of state.at ?? []) state.decided.set(key, note);
   if (value) state.used.add(answer.answerId);
   if (value || found.unfit) {
     const why = found.unfit ? ', because your saved answer does not clearly fit its options'
       : norm(value) !== norm(answer.value) ? ` for your saved answer "${oneLine(answer.value, 120)}"` : '';
     const twice = choices.filter((one) => one === value).length < 2 ? ''
       : `, which the form lists more than once${f.mixed?.includes(value) ? ', with different values behind the same name: the first is taken' : ''}`;
-    state.report.push(`${oneLine(label, 120)}: ${value ? `chose "${oneLine(value, 120)}"` : 'left blank'}${twice}${why}`);
+    note.line = `${oneLine(label, 120)}: ${value ? `chose "${oneLine(value, 120)}"` : 'left blank'}${twice}${why}`;
+    state.report.push(note.line);
   }
   return value;
 }
@@ -342,6 +348,7 @@ function tickGroups(state, fields) {
   const ticks = new Map();
   for (const group of boxesOf(fields)) {
     const [{ meaning, question }] = group;
+    state.at = group.map(({ key }) => key);
     const labels = group.map((f) => oneLine(f.label) || f.key);
     state.reads(group[0], [question], labels);
     if (group.some((f) => f.byPerson === true && f.checked)) {
@@ -563,6 +570,26 @@ function fromFullName(state, meaning) {
   return `your full name is ${full}${words.length === 2 ? `, so "${words[meaning === 'firstName' ? 0 : 1]}"?` : ''}`;
 }
 
+// A box with a calendar that does not say how to write a day. What it shows in numbers
+// alone may be another day, and only the opened calendar tells.
+const onCalendar = (f) => f.calendar === true && !f.options && !patternOf(f);
+const lacksMonth = (f) => onCalendar(f) && f.visible !== false && !f.invalid && twoWays(f.value, f.typed) && typeof f.selected !== 'string';
+const askMonth = (fields) => `Open the calendar of ${fields.map((f) => `"${oneLine(f.label, 80) || f.key}"`).join(', ')}, read the form again while it is open, and say in \`selected\` the month and year in which it marks the chosen day, such as "January 2027", or "" when it marks none`;
+function dayOn(state, f, label, date) {
+  // What the page marks as wrong is written another way, though it is that day.
+  if (!f.invalid && showsDate(f.value, inWords(date), { typed: f.typed })) return f.value;
+  const seen = !f.invalid && mayBe(f.value, date) && monthSeen(f.selected, f.opened);
+  if (seen && seen.y === date.y && seen.m === date.m) return f.value;
+  const next = waysToWrite(date, state.input.jurisdiction).find((one) => one !== f.value && !f.tried?.includes(one));
+  if (next) return next;
+  if (!f.required) {
+    state.report.push(`Left blank, because the form does not keep your answer: ${oneLine(label, 120)}`);
+    return '';
+  }
+  state.block('capability', `The calendar does not take your date: ${oneLine(label, 80)}`, 'Choose it yourself on the page');
+  return null;
+}
+
 // A field that takes a date, whole or in parts. A saved date without its year, or
 // one with two readings, is asked again and never completed here.
 function dated(state, f, label, meaning, how) {
@@ -603,7 +630,7 @@ function dated(state, f, label, meaning, how) {
     if (!use) return request('question.startDate', true);
   }
   state.used.add(use.answer.answerId);
-  if (how.kind === 'words') return inWords(use.date);
+  if (how.kind === 'words') return onCalendar(f) ? dayOn(state, f, label, use.date) : inWords(use.date);
   const value = writeDate(use.date, how, f);
   if (value !== undefined) return value;
   state.block('capability', `The form does not offer your date: ${oneLine(label, 80)}`, 'Choose it yourself on the page');
@@ -624,6 +651,9 @@ function desired(state, f, label) {
   if (f.several && choices.length && meaning.startsWith('question.')) return severalChoices(state, f, label, meaning, choices);
   const how = meaning === 'startDate' || meaning.startsWith('question.') ? dateKind({ ...f, label: f.label ?? label }, state.parts.has(f.key)) : null;
   if (how && (how.kind !== 'part' || meaning === 'startDate')) return dated(state, f, label, meaning, how);
+  // Another question with a calendar is about a day when it says so or was answered with one.
+  const aDay = () => meaning === 'startDate' || (meaning.startsWith('question.') && f.under === undefined && (/\b(date|day|when|birth\w*|since|until)\b/i.test(label) || wholeDate(readDate(lookup(state, meaning, []).answer?.value))));
+  if (!how && onCalendar(f) && !choices.length && aDay()) return dated(state, f, label, meaning, { kind: 'words' });
   // A text box where the form made a whole date of one without its year.
   if (meaning === 'startDate' && !choices.length && addsYear(f.value, lookup(state, meaning, choices).answer?.value)) return dated(state, f, label, meaning, { kind: 'words' });
   if (meaning === 'salaryExpectation') {
@@ -718,7 +748,11 @@ function phoneField(state, f, label, value) {
     askOnce(state, 'phoneCountry', f.codeLabel ?? 'What is the country code of your phone number?', f.codeOptions ?? []);
     return null;
   }
-  if (beside === dial) return textField(state, { ...f, dialled: dial }, label, value);
+  // Beside its own code the number goes without it: some boxes cut what is too long.
+  if (beside === dial) {
+    const own = { ...f, dialled: dial };
+    return textField(state, own, label, shows(own, value) ? value : withoutCode(value, dial));
+  }
   // The code first, in a field of its own or in the list beside the number, and then the
   // number: many pages take the code out of what is typed. A number that stands under
   // another code is not typed again before that is right.
@@ -757,7 +791,7 @@ function textField(state, f, label, value) {
   }
   if (shows(f, value)) return current;
   // The same date, as the form writes it, and a choice that only says to choose.
-  if (value !== '' ? !f.options && showsDate(current, value, { pattern: patternOf(f), typed: f.typed }) : isPrompt(f)) return current;
+  if (value !== '' ? !f.options && !(f.invalid && onCalendar(f)) && showsDate(current, value, { pattern: patternOf(f), typed: f.typed }) : isPrompt(f)) return current;
   if (value === '') {
     if (f.canClear === false) {
       state.block('capability', `An unsupported value cannot be removed: ${oneLine(label, 80)}`, 'Set it yourself on the page');
@@ -844,7 +878,7 @@ function upload(state, f, label, file) {
     state.later.push(() => act(state, f, label, { op: 'upload', path: file.path, digest: file.digest }));
     return;
   }
-  const { state: fate, why } = fateOf(f, record, now);
+  const { state: fate, why } = fateOf(f, record, now, form, given);
   if (fate === 'refused') state.block('capability', `The page says that a file was not taken: ${oneLine(why, 160) || 'without a reason'} (${called})`, 'Look there and upload it yourself');
   else if (fate === 'unclear') state.block('capability', `${why || 'The page does not show the file it was given'}: ${called}`, 'Look there and upload it yourself if it is missing');
   else if (record && record.digest !== file.digest && !has(f, file)) state.block('capability', `This got an earlier version of the file: ${called}`, 'Look there and replace it yourself');
@@ -1049,6 +1083,35 @@ function lastLook(state, fields) {
   }
 }
 
+// A field that nobody has to answer and that does not keep its answer is left empty, and
+// never stops a job, once that was tried (`tries`, in how many rounds). `kept` has what each
+// field will hold, as it is read before sending. Returns whether all that is left to do is to
+// empty such fields, which happens once.
+const WHO = ['email', 'fullName', 'firstName', 'lastName'];
+function leaveBlank(state, fields, kept) {
+  const { round, given } = state.input;
+  const free = fields.filter((f) => !f.required && !WHO.includes(f.meaning) && kept.has(f.key) && state.actions.some(({ key, op }) => key === f.key && op !== 'open'));
+  const leave = (f) => {
+    state.actions = state.actions.filter(({ key }) => key !== f.key);
+    kept.get(f.key).digest = sha256(f.type === 'checkbox' ? 'false' : isPrompt(f) ? f.value : '');
+    const { entry, line } = state.decided.get(f.key) ?? {};
+    state.demographics = state.demographics.filter((one) => one !== entry);
+    state.report = state.report.filter((one) => one !== line);
+    state.report.push(`Left blank, because the form does not keep your answer: ${wordsFor(f) ?? whereabouts(fields, f)}`);
+  };
+  // After the files, one that was left empty before them is not tried again.
+  const before = (f) => (round > 1 || f.tries > 0) && given?.some(({ left }) => left?.includes(f.key));
+  for (const f of free) if (!holds(f) && f.tries !== 0 && (round > state.rounds || f.tries >= (f.tried?.length > 1 ? state.rounds : MAX_ROUNDS) || before(f))) leave(f);
+  // One that shows something else by now. A country code stands for the number beside it.
+  const wrong = free.filter((f) => holds(f) && f.type !== 'checkbox' && f.canClear !== false && !fields.some((one) => one.codeKey === f.key));
+  if (round !== state.rounds + 1 || state.blockers.size || !state.actions.length || !state.actions.every(({ key }) => wrong.some((f) => f.key === key))) return false;
+  for (const f of wrong) {
+    leave(f);
+    act(state, f, '', { op: 'clear' });
+  }
+  return true;
+}
+
 function webForm(state, destination) {
   const { input } = state;
   const { form, files } = input;
@@ -1057,7 +1120,7 @@ function webForm(state, destination) {
   if (form.guardTripped) state.block('capability', 'The form tried to send itself', 'Check on the site whether it was sent, and if not, finish it by hand');
   // Some forms show the next step only once they have the file. Then it goes when all that
   // shows is answered.
-  const waits = (f) => { const record = givenTo(input.given ?? [], f, form.fields); return record ? fateOf(f, record, input.now).state === 'working' : !has(f, files.resume); };
+  const waits = (f) => { const record = givenTo(input.given ?? [], f, form.fields); return record ? fateOf(f, record, input.now, form, input.given).state === 'working' : !has(f, files.resume); };
   const first = form.moreAfterFile === true && form.allSectionsChecked !== true && form.fields.some((f) => kindOf(f) === 'resume' && f.visible !== false && waits(f));
   if (form.allSectionsChecked !== true && !first) state.block('capability', 'Not every section of the form could be checked', 'Go through its steps yourself and finish it there');
   // Read by inspect.js, never assumed: what is in there is not known.
@@ -1074,7 +1137,8 @@ function webForm(state, destination) {
   }
 
   // Once it has the file, a site may fill in what it reads there.
-  state.rounds = input.given?.length || form.fields.some((f) => f.type === 'file' && has(f, files.resume)) ? MAX_ROUNDS * 2 : MAX_ROUNDS;
+  // Several ways to write a day take several rounds.
+  state.rounds = input.given?.length || form.fields.some((f) => f.tried?.length > 1 || (f.type === 'file' && has(f, files.resume))) ? MAX_ROUNDS * 2 : MAX_ROUNDS;
   state.later = [];
   state.codes = [];
   state.working = [];
@@ -1086,11 +1150,13 @@ function webForm(state, destination) {
   const codeFor = (phone) => form.fields.find((f) => f.visible !== false && f.section === phone.section && (f.meaning === 'phoneCountry' ? codeOf(f.value).dial : f.meaning === 'country' && f.options?.length && /\+\s?\d/.test(f.value ?? '')));
 
   const values = [];
+  const kept = new Map();
   const names = new Map();
   const hold = (f, label, held) => {
     const seen = (names.get(label) ?? 0) + 1;
     names.set(label, seen);
     values.push({ name: seen > 1 ? `${label} (${seen})` : label, digest: sha256(held), ...(aboutOf(f) && { about: aboutOf(f) }) });
+    kept.set(f.key, values.at(-1));
   };
   const letterFields = [];
   let letterText = false;
@@ -1103,6 +1169,7 @@ function webForm(state, destination) {
   for (const f of form.fields) {
     const label = oneLine(f.label) || f.key;
     state.blank = '';
+    state.at = [f.key];
     if (f.visible === false) {
       if (f.look && f.opens === false) {
         if (f.required) state.report.push(`Left empty, because nobody can open the part of the page with it: ${oneLine(label, 120)}`);
@@ -1162,7 +1229,7 @@ function webForm(state, destination) {
       continue;
     }
     // A list whose options nobody saw yet.
-    if (f.closed) {
+    if (f.closed && !(f.options?.length && !f.barred)) {
       const last = f.barred || input.round >= MAX_ROUNDS;
       if (!last) state.actions.push({ op: 'open', key: f.key });
       else if (f.required && !(f.byPerson && (f.value || f.barred))) state.block('capability', `This list could not be opened: ${wordsFor(f) ?? whereabouts(form.fields, f)}`, 'Choose from it yourself on the page');
@@ -1206,6 +1273,12 @@ function webForm(state, destination) {
         if (value === '' && f.unsure) state.report.push(`Left as it is, because the page does not say which one is chosen: ${oneLine(called, 120)}`);
         held = f.meaning === 'phone' && !f.options && under === undefined ? phoneField(state, f, label, value) : textField(state, f.meaning === 'phone' ? { ...f, code: '' } : f, label, value);
       }
+    }
+    // Chosen twice, and the page still shows something else around the list.
+    if (f.near && (f.chose ?? 2) > 1 && (isMute(f) || state.actions.some(({ key }) => key === f.key))) {
+      state.actions = state.actions.filter(({ key }) => key !== f.key);
+      state.block('capability', `The page does not show your choice for "${oneLine(called, 120)}"`, 'Look at it on the page and choose it yourself');
+      held = null;
     }
     if (held !== null) hold(f, label, held);
   }
@@ -1271,8 +1344,11 @@ function webForm(state, destination) {
   }
   if (!uploaded && !letterText) state.permissions.delete('coverLetter');
 
-  if (state.actions.length && input.round > state.rounds) {
-    const changed = [...new Set(state.actions.map(({ key }) => form.fields.find((f) => f.key === key)).map((f) => `${wordsFor(f) ?? f.key}${f.meaning === 'phone' && f.value ? ` (it shows "${oneLine(f.value, 40)}")` : ''}`))];
+  const blank = leaveBlank(state, form.fields, kept);
+  // What shows for the first time in a later step was not changed by anything.
+  const again = state.actions.filter(({ key }) => input.round > MAX_ROUNDS * 4 || form.fields.find((f) => f.key === key).tries !== 0);
+  if (!blank && again.length && input.round > state.rounds) {
+    const changed = [...new Set(again.map(({ key }) => form.fields.find((f) => f.key === key)).map((f) => `${wordsFor(f) ?? f.key}${f.meaning === 'phone' && f.value ? ` (it shows "${oneLine(f.value, 40)}")` : ''}`))];
     state.block('capability', `The form keeps changing what was entered: ${oneLine(changed.join(', '), 200)}`, 'Check every field on the page and finish it by hand');
   }
   // Nothing is left to do, so what the page still calls wrong or empty stands.
@@ -1376,7 +1452,13 @@ export function prepare(input) {
   if (unsaid.length) {
     return refused(`Say in \`about\` whom these fields are about, "applicant", "other" or "unclear", from the page as a whole: ${oneLine(unsaid.map((f) => oneLine(f.label, 60) || f.key).join(', '), 400)}`);
   }
-  if (Array.isArray(input.form?.fields)) input = { ...input, form: { ...input.form, fields: oneAbout(input.form.fields) } };
+  if (Array.isArray(input.form?.fields)) {
+    const silent = lacksShown(input.form.fields);
+    if (silent.length) return refused(askShown(silent));
+    const days = input.form.fields.filter(lacksMonth);
+    if (days.length) return refused(askMonth(days));
+    input = { ...input, form: { ...input.form, fields: withShown(oneAbout(input.form.fields)) } };
+  }
   for (const f of Array.isArray(input.form?.fields) ? input.form.fields.filter((one) => !known(one)) : []) {
     const near = nearest(f.meaning);
     return refused(`There is no \`meaning\` "${oneLine(f.meaning, 60)}", given for "${oneLine(f.label, 80) || f.key}". Use ${near ? `"${near}"` : 'one from the table in prepare.md'}, or "question.<short-name>"`);

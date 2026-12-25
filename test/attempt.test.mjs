@@ -693,7 +693,7 @@ test('a file the site took out of its control counts only as one that was given'
   assert.equal(await sends({}), true);
   assert.equal(await sends({}, {}, null), false, 'never given');
   assert.equal(await sends({}, {}, { digest: sha256('older') }), false, 'an older file');
-  for (const over of [{ upload: { state: 'unclear' } }, { upload: { state: 'refused' } }, { upload: undefined }, { beside: [] }, { invalid: 'Too large' }]) assert.equal(await sends(over), false, JSON.stringify(over));
+  for (const over of [{ upload: { state: 'unclear' } }, { upload: { state: 'refused' } }, { upload: undefined }, { beside: [] }, { invalid: 'Too large' }, { beside: ['CV_7f2b.pdf', 'Upload failed'] }, { passed: ['resume.pdf failed to upload'] }]) assert.equal(await sends(over), false, JSON.stringify(over));
 });
 
 test('a form prepared without a résumé upload is sent only while it still has none', async () => {
