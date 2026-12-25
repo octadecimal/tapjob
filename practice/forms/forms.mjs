@@ -79,6 +79,7 @@ export async function createForms({ program, folder, launch = openBrowser, fetch
   let log = null;
   let site = '';
   let refused = '';
+  let lists = '';
   const ROBOTS = 'The site’s robots rules keep this page out.';
   const ONCE = 'That page was visited already. Each is visited once.';
   // Asked before the tab loads any page, whatever led there.
@@ -130,11 +131,26 @@ export async function createForms({ program, folder, launch = openBrowser, fetch
   // is clicked but the box, the choice or an entry of the field's own list.
   const act = async ({ op, key, value, path }) => {
     const { page } = browser;
+    if (op === 'open') return page.run('tapjobForm.lists()').then(() => 'opened and closed');
     const kind = await page.run(`(() => { const el = ${control(key)}; return el && { tag: el.tagName, type: el.type, list: el.getAttribute('role') === 'combobox' || el.getAttribute('aria-haspopup') === 'listbox' || Boolean(el.getAttribute('aria-autocomplete')) }; })()`);
     if (!kind) return 'the control is gone';
     if (op === 'upload') {
       await page.upload(control(key), isAbsolute(path) ? path : resolve(folder, path));
       return 'done';
+    }
+    if (op === 'choose') {
+      const shows = await page.run(`tapjobForm.choose(${JSON.stringify(key)}, ${JSON.stringify(value)})`);
+      const holds = async () => {
+        const f = (await page.run('tapjobForm.inspect()')).fields.find((one) => one.key === key);
+        return { f, chosen: [value].flat().join('\n') === (f?.several ? f.values ?? [] : [f?.value ?? '']).join('\n') };
+      };
+      const { f, chosen } = await holds();
+      if (chosen) return 'chosen';
+      if (f?.offers) return `its list offers ${f.offers.length} for that`;
+      // As a person would, once the script could not.
+      const pressed = typeof value === 'string' && await page.run(`(() => { const el = ${control(key, value)}; el?.click(); return Boolean(el); })()`);
+      if (pressed) await wait(300);
+      return pressed && (await holds()).chosen ? 'chosen by a click on the option itself' : `not chosen, it shows "${String(shows ?? '').slice(0, 80)}"`;
     }
     if (kind.type === 'file') return 'a file cannot be taken off here';
     if (op === 'check' || op === 'uncheck' || kind.type === 'radio') {
@@ -243,12 +259,15 @@ export async function createForms({ program, folder, launch = openBrowser, fetch
       await check('after the page asked', answer === 'nothing' ? [] : ['The page got an answer.']);
       await browser.page.run(INSPECT);
       await browser.page.run('tapjobForm.guard()');
+      // A list that cannot be opened leaves the form read in part, and no more.
+      lists = await browser.page.run('tapjobForm.lists()').then(() => 'read', (error) => error.message.slice(0, 200));
+      await check('while its lists were opened');
       log.cut = Date.now();
       // Last, so that nothing is filled when any of this went wrong.
       trusted = true;
-      return { cut: true, page: answer, targets: browser.targets() };
+      return { cut: true, page: answer, lists, targets: browser.targets() };
     },
-    read: async () => { offline(); return browser.page.run('tapjobForm.inspect()'); },
+    read: async () => { offline(); return { ...await browser.page.run('tapjobForm.inspect()'), lists }; },
     async fill({ actions }) {
       offline();
       const done = [];
@@ -261,6 +280,8 @@ export async function createForms({ program, folder, launch = openBrowser, fetch
       offline();
       const path = join(folder, `${basename(name)}.png`);
       writeFileSync(path, await browser.page.screenshot());
+      // What the page is made of, to find out later why it was read as it was.
+      writeFileSync(path.replace(/png$/, 'html'), await browser.page.run('document.documentElement.getHTML({ serializableShadowRoots: true, shadowRoots: [...document.querySelectorAll("*")].map((el) => el.shadowRoot).filter(Boolean) })'));
       return { path };
     },
     async end() {

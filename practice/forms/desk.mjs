@@ -3,19 +3,23 @@
 // between that Sheet and the scripts, as an agent's program would.
 //
 //   node practice/forms/desk.mjs <folder> new
+//   node practice/forms/desk.mjs <folder> jobs < jobs.json
 //   node practice/forms/desk.mjs <folder> <script> [command] < step.json
 //
-// The second form adds the account, file and tabs, runs the installed script,
+// The second puts postings on the approved list as they are, without a search or an
+// approval to try. The third form adds the account, file and tabs, runs the installed script,
 // saves what it asks for and prints the rest of its answer. No script here can
 // reach another machine (../apply/guard.mjs).
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { searched } from '../../skills/shared/practice/connector.mjs';
 import { practiceEnv } from '../apply/env.mjs';
 import { connected, install } from '../apply/rehearsal.mjs';
-import { PERSON, REPLIES, resumePdf } from './person.mjs';
+import { encodeRecord } from '../../skills/shared/lib/table.mjs';
+import { PERSON, REPLIES, resumePdf, usualAnswers } from './person.mjs';
 
 const GUARD = pathToFileURL(fileURLToPath(new URL('../apply/guard.mjs', import.meta.url))).href;
 const FIND_TABS = ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'];
@@ -57,6 +61,28 @@ export function openDesk(base) {
   };
 }
 
+const add = (drive, tab, records) => drive.append(tab, records.map((one) => encodeRecord(tab, one, drive.sheet().tabs[tab][0])));
+
+// Jobs of an approved batch, from { employer, title, place, url } each.
+export function queueJobs(desk, jobs, now = new Date().toISOString()) {
+  const [batchId, listId] = [randomUUID(), randomUUID()];
+  const made = jobs.map((job, i) => ({ ...job, jobId: randomUUID(), applicationId: randomUUID(), number: i + 1 }));
+  const profile = (key, value) => ({ key, value: JSON.stringify(value), scope: '', source: 'tapjob', updatedAt: now });
+  // The invented person never applied anywhere. Find would have asked that.
+  if (!desk.drive.records('Profile').some(({ key }) => key === 'historyCoverage')) add(desk.drive, 'Profile', [profile('historyCoverage', { confirmed: true, confirmedNoPriorHistory: true, sources: [], from: '', to: '', gaps: [] })]);
+  add(desk.drive, 'Profile', [profile(`batch/${batchId}`, { listId, mode: 'away', approvedAt: now, scope: { jobs: [] }, count: made.length, ready: true })]);
+  add(desk.drive, 'Jobs', made.map(({ jobId, employer, title, place, url, number }) => ({
+    jobId, employer, employerKey: employer.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), title, location: place ?? '', postingId: '', url, aliases: [], source: 'careers', checkedAt: now,
+    verification: 'verified', payMin: null, payMax: null, currency: '', period: '', basis: '', fit: 'strong', reason: '', history: [], listId, number, selected: true, dismissed: false,
+  })));
+  add(desk.drive, 'Applications', made.map(({ jobId, applicationId, title, url }) => ({
+    applicationId, jobId, batchId, runId: null, attemptId: null, channel: '', destination: '', state: 'queued', blockers: [], answerIds: [], nextAction: '', referencesUsed: [], proofDevice: null, proofPath: '', letterPath: '',
+    attemptedAt: null, mailDay: null, evidence: [{ at: now, kind: 'approved', detail: 'Written by the trial', title, url }], replyState: '', updatedAt: now,
+  })));
+  desk.save();
+  return made;
+}
+
 // Setup as the skill describes it, with the person's answers given up front.
 export async function newDesk(base) {
   mkdirSync(join(base, 'home'), { recursive: true });
@@ -75,6 +101,7 @@ export async function newDesk(base) {
     });
     runId = result.runId;
     if (result.step === 'done') {
+      add(drive, 'Answers', usualAnswers());
       desk.save();
       return desk;
     }
@@ -100,6 +127,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (script === 'new') {
     await newDesk(resolve(base));
     console.log('The desk is ready.');
+  } else if (script === 'jobs') {
+    console.log(JSON.stringify(queueJobs(openDesk(resolve(base)), JSON.parse(readFileSync(0, 'utf8'))), null, 1));
   } else {
     const { appends, updates, update, writes, append, rows, ...answer } = await openDesk(resolve(base)).step(script, JSON.parse(readFileSync(0, 'utf8') || '{}'), args);
     console.log(JSON.stringify(answer, null, 1));
