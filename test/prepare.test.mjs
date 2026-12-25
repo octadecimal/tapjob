@@ -594,6 +594,31 @@ test('a parked form stops being filled once it keeps changing or sends itself', 
   assert.deepEqual([tripped.status, tripped.actions], ['parked', []]);
 });
 
+test('a field nobody has to answer that does not keep its answer is left empty and never stops a job', () => {
+  const change = (r) => r.Answers.push(answer(34, 'fullName', 'Sam Example'), answer(35, 'location', 'Springfield, Illinois'), answer(36, 'workAuthorization', 'Yes'));
+  const at = (more, round, over = {}) => prepare(input([field('name', 'fullName', { value: 'Sam Example' }), field('place', 'location', { label: 'Current location', required: false, value: '', ...more }), ...(over.others ?? [])], { change, round, ...over }));
+  const told = (got) => got.report.filter((one) => /does not keep your answer/.test(one));
+  assert.deepEqual([at({}, 3).status, at({}, 3).actions.map(({ op }) => op), told(at({}, 3))], ['fill', ['set'], []]);
+  const got = at({}, 4);
+  assert.deepEqual([got.status, told(got)], ['prepared', ['Left blank, because the form does not keep your answer: Current location']]);
+  assert.equal(got.manifest.fields.find(({ name }) => name === 'Current location').digest, sha256(''));
+  // One that shows something else is emptied, once.
+  const other = at({ value: 'Spring' }, 4);
+  assert.deepEqual([other.status, other.actions, told(other).length], ['fill', [{ op: 'clear', key: 'place' }], 1]);
+  assert.match(at({ value: 'Spring' }, 5).reasons.join(), /keeps changing what was entered: Current location/);
+  assert.match(at({ value: 'Spring', canClear: false }, 4).reasons.join(), /keeps changing/);
+  const tick = at({}, 4, { others: [box('auth', 'workAuthorization', { label: 'I am authorized to work here', required: false })] });
+  assert.deepEqual([tick.status, tick.manifest.fields.at(-1).digest, told(tick).length], ['prepared', sha256('false'), 2]);
+  // Never what must be answered, or who applies.
+  assert.match(at({ required: true }, 4).reasons.join(), /keeps changing what was entered: Current location/);
+  assert.match(at({}, 4, { others: [field('mail', 'email', { required: false })] }).reasons.join(), /keeps changing what was entered: mail\./);
+  // A file does not start it over, and it is tried again when the job is taken up later.
+  const cv = file('cv', 'resume', { beside: ['resume.pdf'], upload: { state: 'taken', says: 'resume.pdf' } });
+  const given = withGiven([], [{ op: 'upload', key: 'cv', path: 'resume.pdf', digest: resumeDigest }], { fields: [field('place', 'location', { required: false }), file('cv', 'resume')] }, '2026-12-01T00:00:00Z');
+  assert.deepEqual([2, 5].map((round) => at({}, round, { others: [cv], given }).status), ['prepared', 'prepared']);
+  assert.deepEqual(at({}, 1, { others: [cv], given }).actions.map(({ key }) => key), ['place']);
+});
+
 test('a checkbox follows the saved answer, and a required one is never left unticked', () => {
   const auth = box('auth', 'workAuthorization', { label: 'I am authorized to work here' });
   const yes = run([auth], { change: (r) => r.Answers.push(answer(35, 'workAuthorization', 'Yes')) });

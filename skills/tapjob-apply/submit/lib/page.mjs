@@ -93,7 +93,7 @@ export function checkPage(page, manifest, { given = [], now } = {}) {
   for (const f of uploads.filter((one) => kindOf(one) && one.visible !== false)) {
     const record = givenTo(given, f, page.fields);
     if (!record && !f.files.some((file) => prepared.has(file.digest))) continue;
-    if (fateOf(f, record, now).state !== 'taken') return no(`The page does not show that it took the file for "${labelOf(f)}".`);
+    if (fateOf(f, record, now, page, given).state !== 'taken') return no(`The page does not show that it took the file for "${labelOf(f)}".`);
     if (record && !f.files.length) held.add(record.digest);
   }
   return held.symmetricDifference(prepared).size ? no('The files on the form are not the prepared ones.') : { ok: true };

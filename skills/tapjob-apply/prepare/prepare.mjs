@@ -844,7 +844,7 @@ function upload(state, f, label, file) {
     state.later.push(() => act(state, f, label, { op: 'upload', path: file.path, digest: file.digest }));
     return;
   }
-  const { state: fate, why } = fateOf(f, record, now);
+  const { state: fate, why } = fateOf(f, record, now, form, given);
   if (fate === 'refused') state.block('capability', `The page says that a file was not taken: ${oneLine(why, 160) || 'without a reason'} (${called})`, 'Look there and upload it yourself');
   else if (fate === 'unclear') state.block('capability', `${why || 'The page does not show the file it was given'}: ${called}`, 'Look there and upload it yourself if it is missing');
   else if (record && record.digest !== file.digest && !has(f, file)) state.block('capability', `This got an earlier version of the file: ${called}`, 'Look there and replace it yourself');
@@ -1049,6 +1049,30 @@ function lastLook(state, fields) {
   }
 }
 
+// A field that nobody has to answer and that does not keep its answer is left empty, and
+// never stops a job. `kept` has what each field will hold. Returns whether all that is left
+// to do is to empty such fields, which happens once.
+const WHO = ['email', 'fullName', 'firstName', 'lastName'];
+function leaveBlank(state, fields, kept) {
+  const { round, given } = state.input;
+  const free = fields.filter((f) => !f.required && !WHO.includes(f.meaning) && kept.has(f.key) && state.actions.some(({ key, op }) => key === f.key && op !== 'open'));
+  const leave = (f) => {
+    state.actions = state.actions.filter(({ key }) => key !== f.key);
+    kept.get(f.key).digest = sha256(f.type === 'checkbox' ? 'false' : '');
+    state.report.push(`Left blank, because the form does not keep your answer: ${wordsFor(f) ?? whereabouts(fields, f)}`);
+  };
+  // After the files, one that was left empty before them is not tried again.
+  for (const f of free) if (!holds(f) && (round > state.rounds || (round > 1 && given?.some(({ left }) => left?.includes(f.key))))) leave(f);
+  // One that shows something else by now. A country code stands for the number beside it.
+  const wrong = free.filter((f) => holds(f) && f.type !== 'checkbox' && f.canClear !== false && !fields.some((one) => one.codeKey === f.key));
+  if (round !== state.rounds + 1 || state.blockers.size || !state.actions.length || !state.actions.every(({ key }) => wrong.some((f) => f.key === key))) return false;
+  for (const f of wrong) {
+    leave(f);
+    act(state, f, '', { op: 'clear' });
+  }
+  return true;
+}
+
 function webForm(state, destination) {
   const { input } = state;
   const { form, files } = input;
@@ -1057,7 +1081,7 @@ function webForm(state, destination) {
   if (form.guardTripped) state.block('capability', 'The form tried to send itself', 'Check on the site whether it was sent, and if not, finish it by hand');
   // Some forms show the next step only once they have the file. Then it goes when all that
   // shows is answered.
-  const waits = (f) => { const record = givenTo(input.given ?? [], f, form.fields); return record ? fateOf(f, record, input.now).state === 'working' : !has(f, files.resume); };
+  const waits = (f) => { const record = givenTo(input.given ?? [], f, form.fields); return record ? fateOf(f, record, input.now, form, input.given).state === 'working' : !has(f, files.resume); };
   const first = form.moreAfterFile === true && form.allSectionsChecked !== true && form.fields.some((f) => kindOf(f) === 'resume' && f.visible !== false && waits(f));
   if (form.allSectionsChecked !== true && !first) state.block('capability', 'Not every section of the form could be checked', 'Go through its steps yourself and finish it there');
   // Read by inspect.js, never assumed: what is in there is not known.
@@ -1086,11 +1110,13 @@ function webForm(state, destination) {
   const codeFor = (phone) => form.fields.find((f) => f.visible !== false && f.section === phone.section && (f.meaning === 'phoneCountry' ? codeOf(f.value).dial : f.meaning === 'country' && f.options?.length && /\+\s?\d/.test(f.value ?? '')));
 
   const values = [];
+  const kept = new Map();
   const names = new Map();
   const hold = (f, label, held) => {
     const seen = (names.get(label) ?? 0) + 1;
     names.set(label, seen);
     values.push({ name: seen > 1 ? `${label} (${seen})` : label, digest: sha256(held), ...(aboutOf(f) && { about: aboutOf(f) }) });
+    kept.set(f.key, values.at(-1));
   };
   const letterFields = [];
   let letterText = false;
@@ -1271,7 +1297,7 @@ function webForm(state, destination) {
   }
   if (!uploaded && !letterText) state.permissions.delete('coverLetter');
 
-  if (state.actions.length && input.round > state.rounds) {
+  if (!leaveBlank(state, form.fields, kept) && state.actions.length && input.round > state.rounds) {
     const changed = [...new Set(state.actions.map(({ key }) => form.fields.find((f) => f.key === key)).map((f) => `${wordsFor(f) ?? f.key}${f.meaning === 'phone' && f.value ? ` (it shows "${oneLine(f.value, 40)}")` : ''}`))];
     state.block('capability', `The form keeps changing what was entered: ${oneLine(changed.join(', '), 200)}`, 'Check every field on the page and finish it by hand');
   }

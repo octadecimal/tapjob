@@ -1,9 +1,10 @@
 // Files that preparing gave to a form, in proof/<applicationId>/uploads.json:
-// { applicationId, given: [{ kind, key, label, name, digest, at, before }] }.
+// { applicationId, given: [{ kind, key, label, name, digest, at, before, left }] }.
 //
 //   kind     'resume' or 'letter'
 //   name     what the file is called here
 //   before   the lines the page showed before
+//   left     the keys of what was empty then and nobody has to answer
 //
 // It is written before anything is attached, and never changed: a site may take a file at
 // once, so none is given to the same upload again, whatever became of the page since. What
@@ -22,7 +23,7 @@ const SILENT = 30 * 1000;
 const text = (said) => String(said ?? '').replace(/\s+/g, ' ').trim();
 const lower = (said) => text(said).toLowerCase();
 const strings = (all) => Array.isArray(all) && all.every((one) => typeof one === 'string');
-const valid = (one) => isObject(one) && [one.kind, one.key, one.label, one.name, one.digest, one.at].every((said) => typeof said === 'string') && strings(one.before);
+const valid = (one) => isObject(one) && [one.kind, one.key, one.label, one.name, one.digest, one.at].every((said) => typeof said === 'string') && strings(one.before) && (one.left === undefined || strings(one.left));
 
 // What was given, or null when that cannot be known: then nothing is given any more.
 export function givenFiles(root, applicationId) {
@@ -36,9 +37,10 @@ export const kindOf = (f) => (f.type === 'file' && f.autofill !== true ? KINDS[f
 // The same with what `actions` give now.
 export function withGiven(given, actions, form, now) {
   const before = linesOf(form);
+  const left = form.fields.filter((f) => !f.required && !f.value && !f.checked && f.type !== 'file' && typeof f.key === 'string').map(({ key }) => key);
   return [...given, ...actions.filter(({ op }) => op === 'upload').map(({ key, path, digest }) => {
     const f = form.fields.find((one) => one.key === key);
-    return { kind: kindOf(f), key, label: text(f.label), name: path.split(/[\\/]/).at(-1), digest, at: now, before };
+    return { kind: kindOf(f), key, label: text(f.label), name: path.split(/[\\/]/).at(-1), digest, at: now, before, left };
   })];
 }
 export function saveGiven(root, applicationId, given) {
@@ -101,13 +103,13 @@ const READ = /pars(ed?|ing)(?!\p{L})|auto[ -]?(fill|complet)|pre[ -]?fill|(?<!\p
 const NOT = new RegExp(`${word('not?|nothing|none|never|cannot|failed|failure|rejected|error|invalid|unable|must|should|please|0|nicht|kein\\p{L}*|fehlgeschlagen|abgelehnt|non|pas|aucune?|\u00e9chec|erreur|refus\u00e9e?|ning\u00fan|rechazad[oa]|niet|geen|mislukt').source}|n['\\u2019]t(?!\\p{L})`, 'iu');
 const nameIn = (says) => new RegExp(`\\S*${FILE.source}`, 'iu').exec(says)?.[0].toLowerCase() ?? '';
 const PLAIN = /^(resume|r\u00e9sum\u00e9|cv|cover ?letter|letter|application)$/i;
-// Also the start of the name it was given with, when the page cuts it short.
-function named(says, { name } = {}) {
-  if (nameIn(says)) return true;
-  const own = lower(name).replace(/\.\w+$/, '');
-  if (own.length > 3 && !PLAIN.test(own.replace(/[_-]/g, ' ')) && lower(says).includes(own)) return true;
-  return [...lower(says).matchAll(/(\S{4,}?)(\u2026|\.{3})/g)].some(([, start]) => lower(name).startsWith(start));
+// Whether words have the name a file was given with, whole, without its ending or cut short.
+function calls(says, name) {
+  const [said, own] = [lower(says), lower(name)];
+  const stem = own.replace(/\.\w+$/, '');
+  return (own !== '' && said.includes(own)) || (stem.length > 3 && !PLAIN.test(stem.replace(/[_-]/g, ' ')) && said.includes(stem)) || [...said.matchAll(/(\S{4,}?)(\u2026|\.{3})/g)].some(([, start]) => own.startsWith(start));
 }
+const named = (says, record) => Boolean(nameIn(says)) || calls(says, record?.name);
 const WORDS = { resume: /resume|\bcvs?\b|\bcv[_-]|curriculum|lebenslauf/, letter: /(?<!news)letter|anschreiben|motivation|\blettre|\bcarta\b/ };
 const of = (kind, says) => WORDS[kind].test(lower(says).normalize('NFD').replace(/\p{M}/gu, ''));
 // Whether a line is about the other kind of file alone.
@@ -166,10 +168,38 @@ export function lacksFate(form, given, ours) {
   return twice ? `"${twice.says.slice(0, 80)}" cannot stand for two files. Give the name or words for each, or say "unclear" for ${name(twice.f)}` : '';
 }
 
+// Words for an upload that failed, in the infinitive too, and for what went wrong.
+const UP = 'upload\\p{L}*|attach\\p{L}*|hochlad\\p{L}*|hochgeladen|t\u00e9l\u00e9(vers|charg)\\p{L}*|joi(ndre|nte?)|sub(ir|id[oa])|cargad?[aor]*|adjunta\\p{L}*|ge\u00fcpload|bijgevoegd';
+const FAILED = word('fail(s|ed|ure)?|reject(s|ed)|refused|unsuccessful|unable|errors?|invalid|infected|cancell?ed|aborted|interrupted|timed out|went wrong|too (large|big|long)|exceed(s|ed)|fehler|fehlgeschlagen|abgelehnt|abgebrochen|ung\u00fcltig\\p{L}*|zu gro\u00df|\u00e9chec|\u00e9chou\u00e9e?|erreur|refus\u00e9e?|trop (gros|grand|lourd|volumineux)|fall(\u00f3|id[oa])|rechazad[oa]|demasiado grande|mislukt|geweigerd|fout|te groot');
+const DENIED = new RegExp(`((?<!\\p{L})(not|cannot|nicht|pas|niet|no (se|fue|ha|pudo|pudimos))|n['\\u2019]t)( \\S+){0,3} (${UP}|accept|support|allow|receiv|sav|process|akzept|angenommen|unterst\u00fctzt|gespeichert|empfangen|pris|enregistr|re\u00e7u|acept|admit|guarda|recib|geaccept|ondersteund|ontvangen|opgeslagen)`, 'iu');
+const UPFAILED = new RegExp(`(?<!\\p{L})(upload(s|ing)? (has |was |is )?(failed|unsuccessful|rejected|cancell?ed)|fail(ed|ure)? to upload)`, 'iu');
+// A condition, a warning, a question, or that nothing failed.
+const UNREAL = new RegExp(`\\?$|${word('yet|noch nicht|pas encore|(a\u00fan|todav\u00eda) no|nog niet|(will|would|may|might|can|could) fail').source}|(?<!\\p{L})((no(?! (se|fue|ha|pudo|pudimos) )|(?<!\\d)0(?= (files?|uploads?|errors?|failed))|zero|without|keine?|ohne|aucune?|sans|ninguna?|sin|geen|zonder)( \\S+){0,1} |(if|should|falls|wenn|si|als) (.* )?)(${UP}|${FAILED.source})`, 'iu');
+const ABOUT = word(`${THING}|${UP}`);
+// What a site does not take is a rule when it speaks of files in general.
+const THIS = word(`${THING.replaceAll('s?', '')}|${UP}`);
+const fails = (said, name) => !UNREAL.test(said) && (UPFAILED.test(said) || (!READ.test(said) && !/(?<!\p{L})read(?!\p{L})/iu.test(said) && ((FAILED.test(said) && ABOUT.test(said)) || (DENIED.test(said) && THIS.test(said)) || ((FAILED.test(said) || DENIED.test(said)) && calls(said, name)))));
+// The new line, wherever it stands, that says that this file failed: by its name or kind,
+// or by none and then for every file of the last round before it. `passed` has what showed
+// only for a moment.
+function failure(f, record, form, given) {
+  const lines = [...linesOf(form), ...(Array.isArray(f.passed) ? f.passed.filter((one) => typeof one === 'string') : [])];
+  const isNew = (line, one) => fresh(lines, one.before).some((i) => lines[i] === line);
+  return fresh(lines, record.before).map((i) => lines[i]).find((line) => {
+    const said = line.split(/(?<=[.!?;|\u2022\u00b7])\s+/u).find((one) => fails(one, record.name) || given.some(({ name }) => fails(one, name)));
+    if (!said || /(?<!\p{L})(retrying|trying again)(?!\p{L})/iu.test(line)) return false;
+    for (const words of [said, line]) if (given.some(({ name }) => calls(words, name))) return calls(words, record.name);
+    if (others(record.kind, line)) return false;
+    if (of(record.kind, line)) return true;
+    const beside = form.fields.filter((one) => kindOf(one) && one.beside?.includes(line));
+    return beside.length ? beside.some(({ key }) => key === f.key) : !given.some((one) => Date.parse(one.at) > Date.parse(record.at) && isNew(line, one));
+  }) ?? '';
+}
+
 // What became of the file on this upload: { state: 'taken' | 'working' | 'refused' | 'unclear', why }.
-export function fateOf(f, record, now) {
+export function fateOf(f, record, now, form = {}, given = []) {
   const { state, says } = f.upload ?? {};
-  const wrong = f.invalid || f.complaint;
+  const wrong = f.invalid || f.complaint || (record && failure(f, record, form, given));
   if (wrong) return { state: 'refused', why: text(wrong) };
   if (state === 'refused') return { state, why: text(says) };
   const age = record ? Date.parse(now) - Date.parse(record.at) : Infinity;

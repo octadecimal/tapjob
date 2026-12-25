@@ -274,7 +274,7 @@ const WIDGETS = `<style>
     const prompt = shown.textContent;
     let menu = null;
     const close = () => { menu?.remove(); menu = null; input.value = ''; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-controls'); };
-    const pickIt = (one) => { shown.textContent = one.shows || one.name || one; shown.className = 'shown single-value'; box.querySelector('.needs')?.remove(); close(); };
+    const pickIt = (one) => { if (one.html) shown.innerHTML = one.html; else shown.textContent = one.shows || one.name || one; shown.className = 'shown single-value'; box.querySelector('.needs')?.remove(); close(); };
     const draw = async () => {
       const all = await offers(input.value);
       if (document.activeElement !== input && !menu) return;
@@ -863,6 +863,13 @@ const YEARS = ['0 to 2', '3 to 5', 'More than 5'];
 const says2 = () => ['resume', 'letter'].map((id) => posts(id, find(`${id}-said`), { busy: '', shows: "el.value = ''; box.textContent = 'Uploaded ' + name;" })).join('');
 const STRIPS = "el.value = el.value.replace(/^\\+49 ?/, '0').replace(/^\\+1 ?/, '');";
 const ADDED = [{ state: 'unclear', says: '' }, { state: 'taken', says: 'Fichier ajouté' }];
+const NAMED = { state: 'taken', says: 'resume.pdf' };
+const CORNER = '<div id="corner" style="position:fixed;right:0;bottom:0"></div>';
+const corner = (says) => `document.getElementById('corner').innerHTML = '<h2>Error</h2><p>' + ${says} + '</p>';`;
+// A flag and a code in parts, beside an input as narrow as what is typed.
+const flag = (code) => `<i style="display:inline-block;width:20px;height:12px;margin-right:8px"></i><span>+<!-- -->${code}</span>`;
+const FLAGS = [['United States', 1], ['Canada', 1], ['Barbados', 1246], ['Germany', 49]].map(([name, code]) => ({ name: `${name} +${code}`, html: flag(code) }));
+const SMALL = { ...FULL, input: `${FULL.input} style="width:2px;min-width:2px"` };
 export const WHOLE = {
   'a card of links, with a letter as text': {
     markup: real(`<label><div>Résumé/CV ✱</div><a class="btn">Attach</a><input type="file" id="resume" class="away" name="resume"><span id="resume-said"></span></label>`, basics, text('xorg', 'Current company'), text('links', 'LinkedIn URL'), `<div><div>Will you travel?<span>✱</span></div>${radios('cards[b7][field0]', YES_NO)}</div>`, surveyBrowser, '<textarea id="letter" name="comments" aria-label="Additional information"></textarea>') + listed('resume'),
@@ -935,6 +942,35 @@ export const WHOLE = {
     markup: real(split, text('email', 'Email *', 'type="email"'), `<div class="field"><label for="phoneCode">Phone country</label><select id="phoneCode">${['United States', 'Canada', 'Germany'].map((one) => `<option>${one}</option>`).join('')}</select></div>`, text('phone', 'Phone *', 'type="tel"'), filed('resume', 'CV *')) + on('phone', STRIPS) + listed('resume'),
     means: { resume: 'resume', phoneCode: 'phoneCountry' }, saved: { phone: '+49 30 1234567', country: 'Germany' }, holds: { phoneCode: 'Germany', phone: '030 1234567' } },
   // Our own.
+  // What a page says of a file in a corner only, lists that show a code, and boxes that
+  // take nothing but an offer.
+  'a file that failed, said in a corner while its name stays': {
+    markup: real(basics, filed('resume', 'Resume *'), surveyBrowser) + CORNER + posts('resume', find('resume-said'), { to: 'refused', wait: 0, busy: '', shows: `box.innerHTML = '<b>' + file.name + '</b> <button type="button">Replace</button>'; ${corner("file.name + ' failed to upload'")}` }),
+    means: { resume: 'resume' }, sees: { resume: NAMED }, ends: /not taken: \S+ failed to upload \(Resume\).*yourself/ },
+  'the same for the second of two files': {
+    markup: real(basics, filed('resume', 'Resume *'), filed('letter', 'Cover letter')) + CORNER + posts('resume', find('resume-said'), { busy: '', wait: 0, shows: "box.innerHTML = '<b>' + file.name + '</b>';" }) + posts('letter', find('letter-said'), { to: 'refused', wait: 0, busy: '', shows: `box.innerHTML = '<b>' + file.name + '</b>'; ${corner("file.name + ' failed to upload'")}` }),
+    means: LETTERS, sees: { resume: NAMED, letter: { state: 'taken', says: 'letter.pdf' } }, ends: /^(?!.*\(Resume\)).*not taken: \S+ failed to upload \(Cover letter\).*yourself/ },
+  'the same with no name in it': {
+    markup: real(basics, filed('resume', 'Resume *')) + CORNER + posts('resume', find('resume-said'), { to: 'refused', wait: 0, busy: '', shows: `box.innerHTML = '<b>' + file.name + '</b>'; ${corner("'Your file could not be uploaded.'")}` }),
+    means: { resume: 'resume' }, sees: { resume: NAMED }, ends: /not taken: Your file could not be uploaded\. \(Resume\).*yourself/ },
+  'the same that shows for a moment only': {
+    markup: real(basics, filed('resume', 'Resume *')) + CORNER + posts('resume', find('resume-said'), { to: 'refused', wait: 0, busy: '', shows: `box.innerHTML = '<b>' + file.name + '</b>'; ${corner("file.name + ' failed to upload'")} setTimeout(() => { document.getElementById('corner').innerHTML = ''; }, 450);` }),
+    means: { resume: 'resume' }, sees: { resume: [{ state: 'working', says: '' }, NAMED] }, ends: /not taken: \S+ failed to upload \(Resume\).*yourself/ },
+  'a list of countries that shows a flag and a code': {
+    markup: real(split, text('email', 'Email *', 'type="email"'), `<fieldset><legend>Phone</legend>${search('country', 'Country', FLAGS, SMALL)}${text('phone', 'Phone *', 'type="tel"')}</fieldset>`, filed('resume', 'CV *')) + listed('resume'),
+    means: { resume: 'resume', country: 'country' }, saved: { phone: DUMMY, country: 'United States' }, holds: { country: 'United States +1', phone: DUMMY } },
+  'the same that starts on another country with that code': {
+    markup: real(split, text('email', 'Email *', 'type="email"'), `<fieldset><legend>Phone</legend>${search('country', 'Country', FLAGS, SMALL)}${text('phone', 'Phone *', 'type="tel"')}</fieldset>`, filed('resume', 'CV *')) + script(`document.querySelector('#country-box .shown').outerHTML = '<div class="shown single-value">${flag(1)}</div>';`) + listed('resume'),
+    means: { resume: 'resume', country: 'country' }, saved: { phone: DUMMY, country: 'United States' }, holds: { country: 'United States +1', phone: DUMMY } },
+  'a place nobody needs that takes only an offer, and offers none': {
+    markup: real(basics, `<div class="field"><label for="location">Current location</label><input id="location"><input type="hidden" name="chosen"></div>`, filed('resume', 'Resume *'), text('xnote', 'What would you like to learn? *')) + on('location', "el.value = '';") + listed('resume'),
+    means: { resume: 'resume' }, saved: { location: 'Springfield, Illinois' }, asks: [/^What would you like/], then: ['A trade'], holds: { location: '', xnote: 'A trade' }, reports: [/Left blank, because the form does not keep your answer: Current location/] },
+  'the same that must be answered': {
+    markup: real(basics, `<div class="field"><label for="location">Current location *</label><input id="location"></div>`, filed('resume', 'Resume *')) + on('location', "el.value = '';") + listed('resume'),
+    means: { resume: 'resume' }, saved: { location: 'Springfield, Illinois' }, parks: /keeps changing what was entered: Current location.*by hand/ },
+  'a box nobody needs that writes something else': {
+    markup: real(basics, text('site', 'Website'), filed('resume', 'Resume *')) + on('site', "if (el.value) el.value = 'www.example.test/you';") + listed('resume'),
+    means: { resume: 'resume', site: 'linkedinLink' }, saved: { linkedinLink: 'https://linkedin.example/in/sam' }, holds: { site: '' }, reports: [/does not keep your answer: Website/] },
   'a note at the edge of the window': {
     markup: real(basics, filed('resume', 'Resume *'), surveyBrowser) + '<div id="notes" role="status" style="position:fixed;right:0;bottom:0"></div>' + posts('resume', find('notes'), { busy: '', shows: "el.value = ''; box.innerHTML = '<p>' + name + ' was added to your application</p>';" }),
     means: { resume: 'resume' }, holds: { race: 'White' }, reports: [/was added to your application/] },

@@ -52,11 +52,33 @@
     if (event.key === 'Enter' && event.composedPath()[0]?.tagName !== 'TEXTAREA') event.preventDefault();
   };
   // Files chosen here: the page may take them out of their control, or the control away.
-  const chosenFiles = new Map(); // the control → { at, was }: when, and what turned beside it before
+  // The control → { at, was, lines, passed }: when, what turned beside it before, and the
+  // lines the page showed before and since.
+  const chosenFiles = new Map();
   const uploadsRead = new WeakMap(); // an upload → what the last reading that had it said, and what is around it
   const takes = (event) => {
     const el = event.composedPath()[0];
-    if (el?.type === 'file' && el.files?.length) chosenFiles.set(el, { at: Date.now(), was: turning(el) });
+    if (el?.type === 'file' && el.files?.length) {
+      const scopes = [...look().shown];
+      chosenFiles.set(el, { at: Date.now(), was: turning(el), lines: new Set(linesShown(scopes)), passed: new Set() });
+      watch(scopes);
+    }
+  };
+  // Some say only for a moment that a file failed. All that shows since it was chosen is
+  // noted, for some minutes.
+  const watched = new Set();
+  let noting = null;
+  const watch = (scopes) => {
+    for (const scope of scopes.filter((one) => !watched.has(one))) {
+      watched.add(scope);
+      new MutationObserver(() => {
+        const files = [...chosenFiles.values()].filter(({ at }) => Date.now() - at < 180000);
+        if (files.length) noting ??= setTimeout(() => {
+          noting = null;
+          for (const line of linesShown([...watched].filter((one) => one.host?.isConnected !== false))) for (const { lines, passed } of files) if (!lines.has(line) && passed.size < 100) passed.add(line);
+        }, 300);
+      }).observe(scope, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'] });
+    }
   };
   // What was last typed in a control, before the page made something else of it, and all
   // that it held before words were typed there.
@@ -301,6 +323,10 @@
     let root = el;
     const box = el.getBoundingClientRect();
     const typed = el.localName === 'input';
+    // An input may be as narrow as what is typed, in a part that holds the value too.
+    let room = el;
+    while (room.parentElement && room.getBoundingClientRect().width < 20) room = room.parentElement;
+    const end = Math.max(box.right, box.left + 12, room.getBoundingClientRect().right);
     const named = (el.getAttribute('aria-labelledby') ?? '').split(' ').filter(Boolean);
     for (let at = el.parentElement; at && !at.matches('form, fieldset, li, section, article, body, td, th, [role="group"], [role="radiogroup"], [role="dialog"]'); at = at.parentElement) {
       const inside = (what) => [...at.querySelectorAll(what)].filter((one) => one !== el && !el.contains(one) && visible(one));
@@ -312,7 +338,7 @@
       const framed = filled || parseFloat(css.borderTopWidth) > 0 || css.boxShadow !== 'none' || /control|select|combo|ctrl/i.test(at.getAttribute('class') ?? '');
       const own = (node) => {
         const said = rectOf(node);
-        return typed && (node.parentElement.closest(CHIP) || (said.top < box.bottom && said.bottom > box.top && (framed || said.left >= box.left - 12) && said.left < Math.max(box.right, box.left + 12)))
+        return typed && (node.parentElement.closest(CHIP) || (said.top < box.bottom && said.bottom > box.top && (framed || said.left >= box.left - 12) && said.left < end))
           || (text(node.parentElement.closest('button, [role="button"]')).length === 1);
       };
       if (!textsIn(at).every((node) => el.contains(node) || node.parentElement.closest(OUTSIDE) || rectOf(node).width <= 1 || own(node))) break;
@@ -751,9 +777,12 @@
       // It took the option when it shows something else than what was typed, or closed.
       if (el.value !== wrote || !typing.has(el)) wrote = '';
       const now = shownIn(el, info);
-      const part = now !== '' && (plain(name).includes(plain(now)) || plain(now).includes(plain(name)));
+      // A code alone is that of the option, and stays the same for another country with it.
+      const code = /^\+\s?(\d+)$/.exec(now)?.[1];
+      const coded = code !== undefined && new RegExp(`\\+\\s?${code}(?!\\d)`).test(name);
+      const part = now !== '' && (code === undefined ? plain(name).includes(plain(now)) || plain(now).includes(plain(name)) : coded);
       const says = async () => (await open(el)).filter((one) => isOn(one)).map(optionName).join() === name;
-      if (now && !same(now, name) && ((now !== was && part) || (info.twin && same(info.twin.selectedOptions[0]?.label ?? '', name)) || await says())) picked.set(el, { option: name, shows: now });
+      if (now && !same(now, name) && ((now !== was && part) || (coded && !isOpen(el)) || (info.twin && same(info.twin.selectedOptions[0]?.label ?? '', name)) || await says())) picked.set(el, { option: name, shows: now });
     }
     const native = info.twin && [...info.twin.options].find((one) => same(one.label, value));
     if (!option && native) {
@@ -1588,8 +1617,9 @@
   const fateOf = async (el, uploads) => {
     const files = el.isConnected ? await Promise.all([...el.files].map(async (one) => ({ name: one.name, digest: await digest(one) }))) : [];
     const wrong = refuses(el, uploads);
+    const passed = [...chosenFiles.get(el)?.passed ?? []];
     return {
-      files, beside: linesBeside(el, uploads), ...(working(el, uploads) && { working: true }),
+      files, beside: linesBeside(el, uploads), ...(passed.length && { passed }), ...(working(el, uploads) && { working: true }),
       ...(wrong && { [chosenFiles.has(el) || files.length ? 'invalid' : 'complaint']: wrong }),
     };
   };
@@ -1962,7 +1992,9 @@
     const captcha = scopes.some((scope) => [...scope.querySelectorAll(CAPTCHA)].some((el) => !unattended(el)));
     found = reading;
     const open = stuck() ? fields.find((f) => reading.get(f.key)[0] === leftOpen)?.label || 'a list' : '';
-    return { url: location.href, fields, captcha, guardTripped: tripped, ...judge(seen), ...(open && { leftOpen: open }), mentionsResume: mentions(seen), shows: linesShown(scopes.filter((scope) => seen.shown.has(scope))), toAdd: sectionsToAdd(seen, fields) };
+    const now = linesShown(scopes.filter((scope) => seen.shown.has(scope)));
+    for (const f of fields) if (f.passed && !(f.passed = f.passed.filter((one) => !now.includes(one))).length) delete f.passed;
+    return { url: location.href, fields, captcha, guardTripped: tripped, ...judge(seen), ...(open && { leftOpen: open }), mentionsResume: mentions(seen), shows: now, toAdd: sectionsToAdd(seen, fields) };
   };
 
   // Null when the control has gone since that reading: read the form again.
