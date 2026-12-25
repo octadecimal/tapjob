@@ -11,8 +11,8 @@ not used: it opens connections of its own that a proxy setting does not stop.
    Nothing is typed or attached. Only a control that plainly opens a form is
    pressed: never a submit button, one in or tied to a form, or one on a page with a
    visible field. A form that a page tries to send meanwhile is stopped, and so is a
-   new window. What was pressed, and every request that was not a plain page load,
-   is in the visit's record.
+   new window. What was pressed, and every request other than a GET, is in the
+   visit's record. A GET is not recorded, and a page can send statistics that way.
 2. **Cut.** The browser loses the network for good, in three ways that each hold
    without the others, the door first:
 

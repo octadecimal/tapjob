@@ -160,7 +160,7 @@ to go on with a form after the person answers. Both happen after the cut.
 | The proof, five times in a row before the trial | 5 of 5: 44 kinds of arrival without a cut, 0 with it. Of the forms that pages send while loading, 0 arrived |
 | The proof at the start of both sessions | 2 of 2 |
 | Page checks at the cut, while filling and at the end | Clean on all 13 visits that were cut |
-| Two loads from one site | At least 91 seconds apart. Different sites followed each other at once |
+| Two visits to one site | At least 91 seconds apart, a site's own redirect aside. Different sites followed each other at once |
 | Submit, sign-in, alerts, mail, real Google | None |
 | Refused by the site | SmartRecruiters only, and left at once |
 
@@ -177,10 +177,11 @@ buttons, and Kula's "Application form".
 
 ### Requests before the cut
 
-Nothing had been typed or attached yet, so none can hold anything of the person. These went
-out while pages loaded, plain page loads left out:
+Nothing had been typed or attached yet, so none can hold anything of the person. The tool
+records every request other than a GET. These went out while pages loaded. Requests by GET,
+such as page parts, tracking pixels and data calls, went out too and were not recorded:
 
-| System | Sent |
+| System | Sent, other than by GET |
 | --- | --- |
 | Greenhouse 1 and 2 | Usage statistics to Greenhouse's own collector |
 | Ashby | 4 calls to its own data service |
