@@ -81,9 +81,37 @@ test('a saved answer in other words is used when one option says the same, and s
     const result = run(field(over), { saved: SAVED });
     assert.deepEqual([result.status, result.held, result.asked], ['prepared', [holds], []], `${name}: ${result.reasons} ${result.report}`);
     const { value } = SAVED.find((one) => one.answerId === over.sameAs.answerId);
-    assert.ok(result.report.some((line) => line.includes(over.label) && line.includes(`"${value}" \u2192 "${holds}"`)), `${name} is shown: ${result.report}`);
+    assert.ok(result.report.some((line) => line.includes(over.label) && line.includes(`saved answer to "`) && line.endsWith(value === holds ? `"${value}"` : `"${value}" \u2192 "${holds}"`)), `${name} is shown: ${result.report}`);
     assert.ok(result.changes.answerIds.includes(over.sameAs.answerId), `${name} is relied on`);
   }
+});
+
+test('every saved answer on a form is shown under the question of that form, also when only its meaning led there', () => {
+  const YEARS = row(520, 'question.years', 'Years of support experience', '8');
+  const NAMES = [row(521, 'fullName', 'Full name', 'Sam Example'), row(522, 'phone', 'Phone', '+1 202 555 0143')];
+  const TOOLS = row(523, 'question.tools/any', 'Which tools do you know?', 'Mail;Chat', { choices: ['Mail', 'Chat', 'Phone'] });
+  const boxes = ['Mail', 'Chat', 'Phone'].map((label, i) => field({ key: `t${i}`, type: 'checkbox', label, meaning: 'question.tools', question: 'Which tools do you know?', group: 0, checked: false }));
+  const result = run([
+    field({ key: 'name', label: 'Full name', meaning: 'fullName' }),
+    field({ key: 'years', label: 'Years of relevant experience', meaning: 'question.years' }),
+    field({ key: 'code', label: 'Country', meaning: 'phoneCountry', options: ['+1 United States', '+44 United Kingdom'] }),
+    field({ key: 'adult', type: 'checkbox', label: 'Tick when you are an adult', meaning: 'question.adult', checked: false }),
+    field({ key: 'bound', type: 'checkbox', label: 'Bound by a non-compete', meaning: 'question.non-compete', required: false, checked: false }),
+    ...boxes,
+    field({ key: 'mail', label: 'Email', meaning: 'email' }),
+  ], { saved: [...SAVED, ...NAMES, YEARS, TOOLS] });
+  assert.equal(result.status, 'prepared', result.reasons?.join());
+  assert.deepEqual(result.report.filter((line) => /saved answer/.test(line)).sort(), [
+    'Bound by a non-compete: saved answer to "Are you bound by a non-compete agreement?", "No" \u2192 "not ticked"',
+    'Country: saved answer to "Phone", "+1 202 555 0143" and saved answer to "Country", "United States" \u2192 "+1 United States"',
+    'Full name: saved answer "Sam Example"',
+    'Tick when you are an adult: saved answer to "Are you at least 18 years old?", "Yes" \u2192 "ticked"',
+    'Which tools do you know?: saved answer "Mail;Chat" \u2192 "Mail, Chat"',
+    'Years of relevant experience: saved answer to "Years of support experience", "8"',
+  ]);
+  // One that the form does not keep is not said to stand there.
+  const open = run([field({ label: 'Years of relevant experience', meaning: 'question.years', options: ['0-5', '6+'] })], { saved: [YEARS] });
+  assert.deepEqual([open.status, open.report], ['parked', []]);
 });
 
 test('without one named option, or with anything against it, the question is asked', () => {

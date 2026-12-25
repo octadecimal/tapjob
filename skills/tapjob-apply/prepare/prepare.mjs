@@ -99,7 +99,7 @@ const page = (url) => `${canonicalUrl(url)}${/#[!/].*$/.exec(url)?.[0] ?? ''}`;
 function context(input, row, job) {
   const blockers = new Set(row.blockers.filter((b) => b === 'siteBlock' || b === 'mailLimit'));
   const state = {
-    input, row, job, blockers, reasons: [], report: [], actions: [], used: new Set(), blocking: new Set(),
+    input, row, job, blockers, reasons: [], report: [], actions: [], used: new Set(), takes: new Set(), blocking: new Set(),
     created: [], answers: [...input.store.answers], references: [], permissions: new Map(), demographics: [], decided: new Map(), asks: [], read: new Set(), others: new Map(),
   };
   // The field that is looked at now, by whom and what it asks, never by the answer.
@@ -107,6 +107,8 @@ function context(input, row, job) {
     state.of = digestOf([[f.pageTitle ?? []].flat(), f.section, state.others.get(f), f.meaning, asks, options].map((one) => [one ?? ''].flat().map(norm))).slice(0, 16);
     state.read.add(state.of);
   };
+  // A saved answer that the application relies on, and what the field looked at now takes.
+  state.uses = (id) => { state.used.add(id); state.takes.add(id); };
   state.note = (ask) => state.asks.push({ ...ask, ...(state.of && { of: state.of }) });
   // What is missing, so that the job is looked at again once it is not.
   state.wait = (ask) => {
@@ -288,16 +290,29 @@ function demographic(state, f, label, meaning, choices) {
   state.demographics.push(entry);
   const note = { entry };
   for (const key of state.at ?? []) state.decided.set(key, note);
-  if (value) state.used.add(answer.answerId);
+  if (value) state.uses(answer.answerId);
   if (value || found.unfit) {
     const why = found.unfit ? ', because your saved answer does not clearly fit its options'
       : norm(value) !== norm(answer.value) ? ` for your saved answer "${oneLine(answer.value, 120)}"` : '';
     const twice = choices.filter((one) => one === value).length < 2 ? ''
       : `, which the form lists more than once${f.mixed?.includes(value) ? ', with different values behind the same name: the first is taken' : ''}`;
+    state.takes.clear();
     note.line = `${oneLine(label, 120)}: ${value ? `chose "${oneLine(value, 120)}"` : 'left blank'}${twice}${why}`;
     state.report.push(note.line);
   }
   return value;
+}
+
+// The saved answers that what stands in these fields comes from, under the question as this
+// form asks it. The person sees every one, also when only the meaning led to it.
+function tell(state, keys, asks, held) {
+  const rows = [...state.takes].map((id) => state.answers.find((a) => a.answerId === id)).filter(Boolean);
+  state.takes.clear();
+  if (!rows.length || !held) return;
+  const from = rows.map(({ question, value }) => `saved answer ${rows.length === 1 && sameWords(question, asks) ? '' : `to "${oneLine(question, 80)}", `}"${oneLine(value, 120)}"`).join(' and ');
+  const line = `${oneLine(asks, 120)}: ${from}${rows.length === 1 && norm(rows[0].value) === norm(held) ? '' : ` \u2192 "${oneLine(held, 120)}"`}`;
+  state.report.push(line);
+  for (const key of keys) state.decided.set(key, { ...state.decided.get(key), line });
 }
 
 const unnamed = (title) => `${oneLine(title, 200)} (${UNNAMED})`;
@@ -334,7 +349,7 @@ function aboutOther(state, f, asks, choices) {
     state.decide({ answerId: answer.answerId, still: 'unticked' }, `Your saved answer does not tick this required box, so decide it on the form or skip this job: ${oneLine(asks, 120)}`);
     return null;
   }
-  state.used.add(answer.answerId);
+  state.uses(answer.answerId);
   return value;
 }
 
@@ -365,6 +380,7 @@ function tickGroups(state, fields) {
     const under = doubts.length > 1 ? unclear(group[0]) : doubts[0];
     const value = under === undefined ? demographic(state, form, inFull(asks), meaning, labels) : aboutOther(state, form, inFull(under, asks), labels);
     group.forEach((f, i) => ticks.set(f, value === null ? null : value === labels[i]));
+    tell(state, state.at, inFull(under, asks), value);
   }
   return ticks;
 }
@@ -409,7 +425,8 @@ function tickSeveral(state, fields, ticks) {
     } else {
       const value = [LEAVE_BLANK, DECLINE].includes(answer.value) ? without(state, { required }, asks, answer, labels.filter((one) => DECLINE_OPTION.test(one))) : answer.value;
       set(value === null ? null : value === '' ? [] : severalOf(labels, value));
-      if (value) state.used.add(answer.answerId);
+      if (value) state.uses(answer.answerId);
+      tell(state, group.map(({ key }) => key), asks, labels.filter((one, i) => ticks.get(group[i])).join(', '));
     }
   }
 }
@@ -519,8 +536,7 @@ function matched(state, f, label, choices) {
   if (is === 'unsure' && isLegal(f.asks ?? f.meaning, label, saved.question)) return no('only the person can say so');
   if (is === 'unsure' && only !== true) return no('nobody said that it is the only one that fits');
   const value = choices.length ? choices.find((one) => norm(one) === norm(option)) : saved.value;
-  state.used.add(saved.answerId);
-  state.report.push(`${oneLine(label, 120)}: saved answer to "${oneLine(saved.question, 80)}", "${oneLine(saved.value, 120)}" \u2192 "${oneLine(value, 120)}"`);
+  state.uses(saved.answerId);
   return value;
 }
 const inOrder = ({ y, m, d }) => y * 10000 + m * 100 + d;
@@ -564,7 +580,7 @@ function placed(state, f, label, meaning, choices) {
   if (fits.length) {
     const [{ answer, value }] = fits;
     if (value === LEAVE_BLANK || value === DECLINE) return without(state, f, label, answer, choices.filter((c) => DECLINE_OPTION.test(c)));
-    state.used.add(answer.answerId);
+    state.uses(answer.answerId);
     return value;
   }
   // Whether the plain fact is known, so that only this list lacks it.
@@ -579,7 +595,7 @@ function placed(state, f, label, meaning, choices) {
     told = Boolean(fact || lives);
     const value = pick(lives);
     if (value) {
-      if (home.answerId) state.used.add(home.answerId);
+      if (home.answerId) state.uses(home.answerId);
       return value;
     }
   } else if (meaning !== 'phoneType' && !rows.length) {
@@ -592,7 +608,7 @@ function placed(state, f, label, meaning, choices) {
     const value = fact ? pick(fact.value) : meaning === 'country' ? (choices.length ? countryOption(choices, country) : country && home.value.split(',').at(-1).trim())
       : choices.length ? dialOption(choices, dial || dialOf(country), country) : dial && `+${dial}`;
     if (value) {
-      for (const one of [phone, home, ...own]) if (one?.answerId && !fact) state.used.add(one.answerId);
+      for (const one of [phone, home, ...own]) if (one?.answerId && !fact) state.uses(one.answerId);
       return value;
     }
   }
@@ -618,7 +634,7 @@ function offeredTown(state, f, meaning) {
   const lives = now ? countryOf(country.value) : '';
   if (!longer.value || (now && country.value && !lives)) return undefined;
   const place = townOption(offers, longer.value, now ? region.value : '', lives);
-  if (place) for (const { answerId } of [longer, ...(now ? [region, country] : [])]) if (answerId) state.used.add(answerId);
+  if (place) for (const { answerId } of [longer, ...(now ? [region, country] : [])]) if (answerId) state.uses(answerId);
   return place;
 }
 
@@ -647,7 +663,7 @@ function heardAbout(state, f, label, choices) {
   const holding = choices.filter((one) => ` ${slug(one)} `.replaceAll('-', ' ').includes(` ${slug(answer.value).replaceAll('-', ' ')} `));
   const value = choices.length ? choices.find((one) => norm(one) === norm(answer.value)) ?? (holding.length === 1 ? holding[0] : undefined) : answer.value;
   if (value !== undefined) {
-    state.used.add(answer.answerId);
+    state.uses(answer.answerId);
     return value;
   }
   const other = like();
@@ -668,7 +684,7 @@ function severalChoices(state, f, label, meaning, choices) {
     return null;
   }
   const value = [LEAVE_BLANK, DECLINE].includes(answer.value) ? without(state, f, label, answer, choices.filter((one) => DECLINE_OPTION.test(one))) : severalOf(choices, answer.value);
-  if (value) state.used.add(answer.answerId);
+  if (value) state.uses(answer.answerId);
   return value;
 }
 
@@ -740,7 +756,7 @@ function dated(state, f, label, meaning, how) {
     use = saidIn(state, 'question.startDate').map((answer) => ({ answer, date: readDate(answer.value) })).find(({ date }) => wholeDate(date, kind) && order(date) >= order(today));
     if (!use) return request('question.startDate', true);
   }
-  state.used.add(use.answer.answerId);
+  state.uses(use.answer.answerId);
   if (how.kind === 'words') return onCalendar(f) ? dayOn(state, f, label, use.date) : inWords(use.date);
   const value = writeDate(use.date, how, f);
   if (value !== undefined) return value;
@@ -756,7 +772,7 @@ function desired(state, f, label) {
   if (DEMOGRAPHIC.test(meaning)) return f.under === undefined ? demographic(state, f, questionOf(f, label), meaning, choices) : aboutOther(state, f, inFull(f.under, questionOf(f, label)), choices);
   const stays = chosenBefore(state, f, label);
   if (stays) {
-    state.used.add(stays.answerId);
+    state.uses(stays.answerId);
     return f.value;
   }
   let note = '';
@@ -835,7 +851,7 @@ function desired(state, f, label) {
   }
   if (value === null) return null;
   if (value !== '') {
-    if (answer.answerId) state.used.add(answer.answerId);
+    if (answer.answerId) state.uses(answer.answerId);
     if (LINKS.includes(answer.scope.field)) state.references.push(`${value} in ${label}`);
   }
   return value;
@@ -990,7 +1006,7 @@ function checkbox(state, f, label, tick) {
     }
     const said = found.status === 'answered' ? norm(found.answer.value) : '';
     want = said === 'true' || said === 'yes';
-    if (want) state.used.add(found.answer.answerId);
+    if (want) state.uses(found.answer.answerId);
     if (f.required && !want) {
       if (found.status === 'answered') {
         state.decide({ answerId: found.answer.answerId, still: 'unticked' }, `Your saved answer does not tick this required box, so decide it on the form or skip this job: ${oneLine(label, 120)}`);
@@ -1002,7 +1018,7 @@ function checkbox(state, f, label, tick) {
       } else ask(state, meaning, label, []);
       return f.checked ? uncheck(state, f, label) : null;
     }
-    if (said === 'false' || said === 'no') state.used.add(found.answer.answerId);
+    if (said === 'false' || said === 'no') state.uses(found.answer.answerId);
   }
   if (Boolean(f.checked) !== want) act(state, f, label, { op: want ? 'check' : 'uncheck' });
   return String(want);
@@ -1065,7 +1081,7 @@ function checkLetter(state, text) {
     const answer = approved.find((a) => a.value === link);
     if (!answer) problems.push('The letter holds a link that is not an approved reference for this employer.');
     else {
-      if (answer.answerId) state.used.add(answer.answerId);
+      if (answer.answerId) state.uses(answer.answerId);
       state.references.push(`${link} in cover letter`);
     }
   }
@@ -1320,6 +1336,7 @@ function webForm(state, destination) {
     const label = oneLine(f.label) || f.key;
     state.blank = '';
     state.at = [f.key];
+    state.takes.clear();
     if (f.visible === false) {
       if (f.look && f.opens === false) {
         if (f.required) state.report.push(`Left empty, because nobody can open the part of the page with it: ${oneLine(label, 120)}`);
@@ -1430,6 +1447,7 @@ function webForm(state, destination) {
       state.block('capability', `The page does not show your choice for "${oneLine(called, 120)}"`, 'Look at it on the page and choose it yourself');
       held = null;
     }
+    tell(state, [f.key], asks, f.type === 'checkbox' && held ? { true: 'ticked', false: 'not ticked' }[held] : held);
     if (held !== null) hold(f, label, held);
   }
   for (const one of state.codes) one();
@@ -1534,12 +1552,12 @@ function emailApplication(state, destination) {
     if (!person?.conflict) ask(state, 'fullName', 'Your full name', []);
     return parked(state);
   }
-  state.used.add(person.answerId);
+  state.uses(person.answerId);
   const name = oneLine(person.value, 100);
   const links = [];
   for (const answer of LINKS.flatMap((meaning) => emailLinks(state, meaning))) {
     if (!/^https?:\/\/\S+$/.test(answer.value) || links.includes(answer.value)) continue;
-    if (answer.answerId) state.used.add(answer.answerId);
+    if (answer.answerId) state.uses(answer.answerId);
     state.references.push(`${answer.value} in email body`);
     links.push(answer.value);
   }

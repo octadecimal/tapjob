@@ -836,7 +836,7 @@ test('a form goes without the résumé only when the whole form was read and not
     const result = run(fields, { form, posting: { ...posting, ...more } });
     assert.equal(result.status, status, JSON.stringify([form, more]));
     if (reason) assert.match(result.reasons.join(), reason);
-    else assert.deepEqual([result.manifest.resumeUpload, result.report], [false, []]);
+    else assert.deepEqual([result.manifest.resumeUpload, result.report], [false, ['name: saved answer "Sam Example"']]);
     // An upload that took the résumé settles it.
     const taken = run([...fields, file('cv', 'resume')], { form, posting: { ...posting, ...more } });
     assert.equal(taken.status, 'prepared', JSON.stringify([form, more]));
