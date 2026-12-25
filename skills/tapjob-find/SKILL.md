@@ -171,7 +171,21 @@ Numbers are the ones on the list last shown. Run `lock`, then `trim` with that
 
 - "remove 4, 9": `{"listId": "…", "remove": [4, 9]}`
 - "add 7": `{"listId": "…", "keep": [7]}`
-- an answer for a waiting job: `{"listId": "…", "eligibility": {"2": "yes"}}`
+- an answer for a waiting job: `{"listId": "…", "eligibility": {"2": "yes"}}`.
+  A yes covers every question the job waits on. A no removes the job and is
+  saved only when the job waits on one question. For several, name them:
+  `{"2": {"Licensed?": "yes", "Cleared?": "no"}}`. Unnamed questions stay
+  waiting.
+- add back a job removed while waiting: `{"listId": "…", "keep": [2]}`. It
+  returns still waiting and unticked, and `message` says what is unanswered.
+  Add `"eligibility": {"2": "yes"}` to answer in the same call. A job removed
+  after a no comes back waiting; the question is asked again, in a later call.
+
+Each answer is saved in Answers (`source` `person`) for the same question and
+country, or the same employer when the country is unknown. Searches reuse it,
+and a saved answer that disagrees with a posting or another row asks again.
+Put the posting's country in a lead's `jurisdiction` only when it says so.
+Repeat a cut-short `trim` unchanged.
 
 Only the person decides these. Removing one job never filters its employer.
 Tell the person which numbers came back in `skipped`: those were already sent
