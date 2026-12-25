@@ -1125,6 +1125,31 @@ async function oldWorld() {
   return m;
 }
 
+// Two roles at one employer: remove the ticked one and tick the other, in one call.
+async function tickRow(m, posting, value) {
+  const header = (await m.input()).tabs.Jobs.pages[0].values[0];
+  const rows = (await m.input()).tabs.Jobs.pages.flatMap((p) => p.values);
+  const row = rows.findIndex((v) => v.includes(posting)) + 1;
+  await m.services.sheet.updateCells([{ tab: 'Jobs', row, column: header.indexOf('selected'), value }]);
+}
+async function swap({ answer, first }) {
+  const m = await machine();
+  const one1 = { postingId: 'R-echo-1', url: 'https://careers.echo.example.test/jobs/1' };
+  const two = { postingId: 'R-echo-2', url: 'https://careers.echo.example.test/jobs/2' };
+  // Number 1 is the one that ends ticked when it comes first.
+  const [gaining, losing] = first === 'waiting' ? [one1, two] : [two, one1];
+  const { summary } = await m.plan([lead('Echo', { ...gaining, ...(answer ? asks('Licensed?') : {}) }), lead('Echo', losing)]);
+  const store = await m.store();
+  const get = (posting) => store.jobs.find((j) => j.postingId === posting.postingId);
+  if (!answer) {
+    await tickRow(m, gaining.postingId, false);
+    await tickRow(m, losing.postingId, true);
+  }
+  const g = get(gaining).number;
+  const l = get(losing).number;
+  return { m, args: { listId: summary.listId, remove: [l], ...(answer ? { eligibility: { [g]: 'yes' } } : { keep: [g] }) } };
+}
+
 const forms = {
   'plain yes': async () => { const m = await machine(); const { summary } = await m.plan([lead('Alpha', asks('Licensed?'))]); return { m, args: { listId: summary.listId, eligibility: { 1: 'yes' } } }; },
   'plain no': async () => { const m = await machine(); const { summary } = await m.plan([lead('Alpha', asks('Licensed?'))]); return { m, args: { listId: summary.listId, eligibility: { 1: 'no' } }, guarded: true }; },
@@ -1144,6 +1169,15 @@ const forms = {
     const { summary } = await m.plan([lead('Alpha', { jurisdiction: 'US', ...generally('One?', 'Two?') })]);
     return { m, args: { listId: summary.listId, eligibility: { 1: { 'One?': 'yes', 'Two?': 'yes' } } } };
   },
+  'two answers in one call': async () => {
+    const m = await machine();
+    const { summary } = await m.plan([lead('Alpha', asks('Licensed?')), lead('Bravo', asks('Cleared?'))]);
+    return { m, args: { listId: summary.listId, eligibility: { 1: 'yes', 2: 'yes' } } };
+  },
+  'swap by answer, waiting role first': async () => swap({ answer: true, first: 'waiting' }),
+  'swap by answer, waiting role last': async () => swap({ answer: true, first: 'ticked' }),
+  'swap by keep, new role first': async () => swap({ answer: false, first: 'waiting' }),
+  'swap by keep, new role last': async () => swap({ answer: false, first: 'ticked' }),
   'changed answer': async () => {
     const m = await machine();
     const { summary } = await m.plan([lead('Alpha', asks('Licensed?')), lead('Alpha', { postingId: 'R-alpha-2', url: 'https://careers.alpha.example.test/jobs/2', ...asks('Licensed?') })]);
@@ -1167,6 +1201,8 @@ test('a save cut short after any single write is safe and finished by repeating 
       const result = await m.call('trim', { runId: m.runId, ...args });
       for (const step of steps(result).slice(0, k)) await applyStep(m, step);
       const state = await m.store();
+      const ticked = state.jobs.filter((j) => j.selected && !j.dismissed).map((j) => j.employerKey);
+      assert.equal(new Set(ticked).size, ticked.length, `${name} @${k}: two ticked roles at one employer`);
       for (const job of state.jobs) {
         const was = startJobs.find(([id]) => id === job.jobId);
         if (job.selected && !was[1]) for (const [id, value] of wantedAnswers) assert.equal(state.answers.find((a) => a.answerId === id)?.value, value, `${name} @${k}: ticked without its answer`);
@@ -1345,6 +1381,9 @@ async function consistent(m, listId, label) {
     assert.ok(!(job.selected && /^Waiting on /.test(job.reason)), `${label}: ticked while waiting`);
     assert.ok(!(job.selected && /^Removed: /.test(job.reason)), `${label}: ticked while removed`);
   }
+  const byEmployer = {};
+  for (const job of store.jobs.filter((j) => j.selected && !j.dismissed)) byEmployer[job.employerKey] = (byEmployer[job.employerKey] ?? 0) + 1;
+  assert.ok(Object.values(byEmployer).every((n) => n < 2), `${label}: two ticked roles at one employer`);
   const screen = await reportOf(m, { listId });
   const waiting = store.jobs.filter((j) => j.listId === listId && !j.dismissed && j.verification !== 'closed' && j.reason.startsWith('Waiting on eligibility'));
   const ticked = store.jobs.filter((j) => j.listId === listId && !j.dismissed && j.selected && j.verification !== 'closed');

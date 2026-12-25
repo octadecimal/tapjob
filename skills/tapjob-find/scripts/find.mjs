@@ -718,11 +718,27 @@ function trim(ctx, input, env) {
   };
 
   // Every check comes before anything is changed or saved.
+  // A repeated call skips a job its row already shows finished: a verified job
+  // with no waiting reason after a yes, or a job kept removed after a no.
+  const unchanged = [];
+  const yesOnly = (a) => a === 'yes' || (a && typeof a === 'object' && !Array.isArray(a) && Object.keys(a).length > 0 && Object.values(a).every((v) => v === 'yes'));
   const plans = answers.map(([number, answer]) => {
     const job = onList.get(number);
     const held = heldFor(job.reason);
-    if (!held) refuse(`Number ${number} is not waiting on that answer. Nothing was changed.`);
-    if (job.dismissed) refuse(`Number ${number} was removed. Nothing was changed.`);
+    if (!held) {
+      if (!job.dismissed && job.verification === 'verified' && yesOnly(answer) && !attempted(job)) {
+        unchanged.push(number);
+        return null;
+      }
+      refuse(`Number ${number} is not waiting on that answer. Nothing was changed.`);
+    }
+    if (job.dismissed) {
+      if (held.refused && answer === 'no') {
+        unchanged.push(number);
+        return null;
+      }
+      refuse(`Number ${number} was removed. Nothing was changed.`);
+    }
     if (job.verification === 'closed') refuse(`Number ${number} is closed. Nothing was changed.`);
     if (attempted(job)) refuse(`Number ${number} has an application. Nothing was changed.`);
     const sorted = verdict(number, answer, held);
@@ -730,7 +746,10 @@ function trim(ctx, input, env) {
     if (held.refused && !sorted.removing) refuse(`Number ${number} was removed after you said no. Add it back first, then answer the question again. Nothing was changed.`);
     if (!sorted.removing) settled(number, job);
     return { number, job, held, sorted };
-  });
+  }).filter(Boolean);
+  // Skipping is only for finishing a cut-short call. A call that changes no
+  // answer at all is refused, as it always was for a job that is not waiting.
+  if (!plans.length && unchanged.length) refuse(`Number ${unchanged[0]} is not waiting on that answer. Nothing was changed.`);
   for (const { number, job, held, sorted } of plans) {
     if (sorted.removing) {
       // The record of the no is the questions kept in the reason.
@@ -779,6 +798,9 @@ function trim(ctx, input, env) {
     }
     saved.push({ question, value, jurisdiction: scope.jurisdiction || null });
   }
+  // Rows that untick or dismiss go before rows that tick, so a cut between two
+  // rows never leaves two roles ticked at one employer.
+  const rows = [];
   for (const job of jobs) {
     const before = store.jobs.find((j) => j.jobId === job.jobId);
     let order = ['reason', 'dismissed', 'verification', 'selected'];
@@ -787,8 +809,9 @@ function trim(ctx, input, env) {
     // Back from a no: the job leaves removal first, so a cut here still reads as unfinished.
     else if (before.dismissed && !job.dismissed && before.reason.startsWith(REFUSED)) order = ['dismissed', 'reason', 'verification', 'selected'];
     const changes = Object.fromEntries(order.filter((key) => before[key] !== job[key]).map((key) => [key, job[key]]));
-    if (Object.keys(changes).length) out.update('Jobs', job.jobId, changes);
+    if (Object.keys(changes).length) rows.push({ id: job.jobId, changes, lowers: (before.selected && !job.selected) || (job.dismissed && !before.dismissed) });
   }
+  for (const { id, changes } of [...rows.filter((r) => r.lowers), ...rows.filter((r) => !r.lowers)]) out.update('Jobs', id, changes);
 
   const waiting = [...touched].map((number) => ({ number, job: onList.get(number) }))
     .filter(({ job }) => !job.dismissed && heldFor(job.reason))
@@ -796,8 +819,9 @@ function trim(ctx, input, env) {
   const message = [
     ...waiting.map(({ number, questions }) => `Number ${number} still needs an answer to: ${questions.join('; ')}. It is not ticked.`),
     ...unsaved.map((number) => `Number ${number} was removed. Your no was not saved because it waited on several questions.`),
+    ...unchanged.map((number) => `Number ${number} already shows that answer. Nothing was changed for it.`),
   ].join(' ');
-  return { ok: true, writes: out.writes, skipped, saved, waiting, unsaved, ...(message ? { message } : {}) };
+  return { ok: true, writes: out.writes, skipped, saved, waiting, unsaved, unchanged, ...(message ? { message } : {}) };
 }
 
 // After writing, on a fresh read: what still has to be written.
