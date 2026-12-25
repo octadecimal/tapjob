@@ -20,7 +20,7 @@ function answer(steps, decorate) {
     // The message is left out: it may hold private text.
     result = refuse(`The step stopped (${error.code ?? error.name}). Do not act. Check the result of any open attempt first.`);
   }
-  return decorate(input.step, result, env);
+  return decorate(input.step, result, env, input);
 }
 
 export function runCli(url, steps, decorate = (step, result) => result) {

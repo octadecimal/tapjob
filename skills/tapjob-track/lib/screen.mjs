@@ -1,12 +1,8 @@
 // The receipt report, in the shared layout. It counts only what the Sheet shows.
 import { LABELS, DISPATCHED, currentAttempt, displayState } from '../../shared/lib/states.mjs';
-import { renderScreen, external } from '../../shared/lib/render.mjs';
+import { renderScreen, external, screenTime, savedZone } from '../../shared/lib/render.mjs';
 import { attemptedAt, dueForCheck } from './receipts.mjs';
 
-export function clock(now, timeZone) {
-  const format = new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: timeZone ?? 'UTC' });
-  return `${format.format(new Date(now))}${timeZone ? '' : ' UTC'}`;
-}
 const day = (time, timeZone) => new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone }).format(new Date(time));
 
 const nameOf = (job) => [job.employer, job.title].filter(Boolean).map((v) => external(v, 60)).join(' · ');
@@ -43,7 +39,7 @@ export function trackScreen({ store, profile, now }, { search, stuck, first = []
   actions.push('Say “what’s my status?” for the full counts.');
 
   return renderScreen({
-    skill: 'Track', context: ['Receipts'], time: clock(now, timeZone), items, actions,
+    skill: 'Track', context: ['Receipts'], time: screenTime(now, timeZone), items, actions,
     tables: [{
       headers: ['Check first', 'Why'],
       rows: first.map(({ jobId, why }) => [nameOf(store.jobs.find((job) => job.jobId === jobId)), why]),
@@ -54,7 +50,7 @@ export function trackScreen({ store, profile, now }, { search, stuck, first = []
   });
 }
 
-export const refusalScreen = (reason, { now, timeZone }) => renderScreen({
-  skill: 'Track', context: ['Receipts'], time: clock(now, timeZone), items: ['! Receipts could not be checked', external(reason.replace(/\.$/, '')), 'Nothing was changed'],
+export const refusalScreen = (reason, { now, tabs }) => renderScreen({
+  skill: 'Track', context: ['Receipts'], time: screenTime(now, savedZone(tabs)), items: ['! Receipts could not be checked', external(reason.replace(/\.$/, '')), 'Nothing was changed'],
   actions: ['Say “check my receipts” to try again.', 'Say “what’s my status?” to see what is recorded.'],
 });

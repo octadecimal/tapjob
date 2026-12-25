@@ -5,6 +5,6 @@ import { searches } from '../lib/searches.mjs';
 import { refusalScreen } from '../lib/screen.mjs';
 import { runCli } from '../../shared/lib/cli.mjs';
 
-runCli(import.meta.url, { start, heartbeat, stop, stopped, searches, reconcile, reconciled }, (step, result, env) => (
-  result.ok ? result : { ...result, screen: refusalScreen(result.reason, env) }
+runCli(import.meta.url, { start, heartbeat, stop, stopped, searches, reconcile, reconciled }, (step, result, env, input) => (
+  result.ok ? result : { ...result, screen: refusalScreen(result.reason, { now: env.now, tabs: input.tabs }) }
 ));

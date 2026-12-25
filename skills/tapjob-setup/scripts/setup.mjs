@@ -20,7 +20,7 @@ import { sha256, digestOf } from '../../shared/lib/digest.mjs';
 import { LOCK_ROOT, acquireLocalLock, holdsLocalLock, localLockState, releaseLocalLock, renewLocalLock, takeOverLocalLock } from '../../shared/lib/local-lock.mjs';
 import { access, readSearches, trashStatus } from '../../shared/lib/sheet-file.mjs';
 import { checkWriter, claimLock, holdsLock, describeLock, checkAccount, checkSheet, STALE_AFTER_MINUTES } from '../../shared/lib/writer.mjs';
-import { renderScreen, external } from '../../shared/lib/render.mjs';
+import { renderScreen, external, screenTime, savedZone } from '../../shared/lib/render.mjs';
 
 // What the connected apps must be able to do before anything is created.
 export const CAPABILITIES = ['accountMetadata', 'fileMetadata', 'findFiles', 'createSheet', 'addTab', 'readRows', 'appendRows', 'updateCells'];
@@ -313,13 +313,8 @@ function readResume(path) {
 
 const dayIn = (now, timeZone) => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(now));
 
-function clock(now, timeZone) {
-  const format = new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: timeZone ?? 'UTC' });
-  return `${format.format(new Date(now))}${timeZone ? '' : ' UTC'}`;
-}
-
 function screen(c, context, items, actions, tables = []) {
-  const show = (more) => renderScreen({ skill: 'Setup', context: [context], time: clock(c.now, c.timeZone), items: [...items, ...more], tables, actions });
+  const show = (more) => renderScreen({ skill: 'Setup', context: [context], time: screenTime(c.now, c.timeZone), items: [...items, ...more], tables, actions });
   c.showWith = show;
   return show([]);
 }
@@ -773,7 +768,6 @@ function bound(c, binding) {
 
   const store = loadStore(input);
   const { profile } = store;
-  c.timeZone = profile.timeZone;
   const account = checkAccount(profile.mailbox, [mailbox]);
   if (!account.ok) stop(account.reason.replace(/\.$/, ''), 'Connect the account used for setup.');
   const writer = checkWriter(binding, profile);
@@ -1049,6 +1043,7 @@ function failedReads(c) {
 export function planSetup(input, { lockRoot, now = new Date().toISOString() } = {}) {
   const c = { input, now: now.replace(/\.\d+Z$/, 'Z'), runId: isUuid(input?.runId) ? input.runId : randomUUID() };
   c.locks = { root: lockRoot, now: c.now };
+  c.timeZone = savedZone(input?.tabs) ?? input?.timeZone;
   try {
     if (!isObject(input)) stop('Setup was given no readable input', `Go on in this thread, or in a new one after ${STALE_AFTER_MINUTES} minutes.`);
     c.project = checkProject(input);

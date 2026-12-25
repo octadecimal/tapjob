@@ -134,3 +134,84 @@ export function endFault({ exhausted, source, query, cursor, complete, gaps, emp
   const key = /[\p{L}\p{N}]/u.test(String(employer ?? '')) ? employerKey(employer) : null;
   return key && leads.every((lead) => lead.employer && employerKey(lead.employer) === key) ? null : 'needs the one `employer` whose list it is, and only leads of that employer';
 }
+
+// When a search stops with more left to search: enough jobs are ready to
+// approve, or it ran long enough. Both are for one run.
+export const ENOUGH = 25;
+export const MINUTES = 30;
+
+// entries also hold `ready`, the jobs each pass made ready, `gaps` and `cursor`.
+// left: what was not searched to an end, and why.
+export function ending(entries, sources, { enough = ENOUGH, started, now }) {
+  const base = progress(entries, sources);
+  const ready = entries.reduce((n, e) => n + (e.ready ?? 0), 0);
+  const long = Date.parse(now) - Date.parse(started) >= MINUTES * 60000;
+  const status = base.status !== 'continue' ? base.status : ready >= enough ? 'enough' : long ? 'time' : 'continue';
+  const early = status === 'enough' || status === 'time';
+  const left = sources.flatMap((source) => {
+    const last = lastOf(entries, source);
+    const why = !last ? 'not searched yet' : !last.complete ? (last.gaps ?? []).join('; ') || 'not finished'
+      : last.exhausted || !early ? '' : last.cursor ? 'has more pages' : 'can be searched more broadly';
+    return why ? [{ source, why }] : [];
+  });
+  return { ...base, status, ready, left };
+}
+
+// What every posting is read for by name. `ask` is the question for the person,
+// `general` whether their answer is about them and not about the job.
+export const REQUIREMENTS = {
+  languages: { ask: (what) => `Do you speak ${what}?`, general: true },
+  licences: { ask: (what) => `Do you hold ${what}?`, general: true },
+  degree: { ask: (what) => `Do you have ${what}?`, general: true },
+  level: { ask: (what) => `Does this level suit you: ${what}?`, general: false },
+  years: { ask: (what) => `Do you have ${what}?`, general: true },
+  travel: { ask: (what) => `Does this travel suit you: ${what}?`, general: false },
+};
+export const STATUSES = ['met', 'unmet', 'unknown'];
+const MET = ['yes', 'no', 'unknown'];
+export const TOPICS = ['workAuthorization', 'noSponsorship'];
+const words = (allowed) => allowed.map((word) => `\`${word}\``).join(', ');
+const has = (v) => typeof v === 'string' && /[\p{L}\p{N}]/u.test(v);
+
+// A word the script does not know would pass as unknown and be asked again.
+export function wordFault(lead) {
+  const takes = (field, allowed, value) => (value === undefined || allowed.includes(value) ? null : `${field} takes only ${words(allowed)}, not \`${value}\``);
+  for (const item of Array.isArray(lead?.eligibility) ? lead.eligibility : []) {
+    const fault = takes('`eligibility`: `status`', STATUSES, item?.status) ?? takes('`eligibility`: `topic`', TOPICS, item?.topic);
+    if (fault) return fault;
+  }
+  for (const item of Array.isArray(lead?.mustHaves) ? lead.mustHaves : []) {
+    const fault = takes('`mustHaves`: `met`', MET, item?.met);
+    if (fault) return fault;
+  }
+  for (const [name, value] of Object.entries(lead?.requirements ?? {})) {
+    if (value === undefined || value === 'none') continue;
+    if (name === 'staffing') {
+      if (!has(value)) return '`requirements`: `staffing` takes `none` or what kind of copy it is';
+      continue;
+    }
+    if (!Object.hasOwn(REQUIREMENTS, name)) return `\`requirements\` takes only ${words([...Object.keys(REQUIREMENTS), 'staffing'])}, not \`${name}\``;
+    for (const item of [value].flat()) {
+      if (!has(item?.asks)) return `\`requirements\`: \`${name}\` takes \`none\`, or what the posting asks for in \`asks\` with a \`status\``;
+      const fault = takes(`\`requirements\`: \`${name}\`: \`status\``, STATUSES, item.status);
+      if (fault) return fault;
+    }
+  }
+  return null;
+}
+
+// Which of them a reading left out.
+export const unread = (lead) => [...Object.keys(REQUIREMENTS), 'staffing'].filter((name) => {
+  const value = lead.requirements?.[name];
+  return value === undefined || (Array.isArray(value) && !value.length);
+});
+
+// What the posting asks of the person, as questions with a status.
+export const asked = (lead) => Object.entries(REQUIREMENTS).flatMap(([name, { ask, general }]) => {
+  const value = lead.requirements?.[name];
+  return value === undefined || value === 'none' ? [] : [value].flat().map(({ asks, status }) => ({ question: ask(asks.trim()), status, general, asks: asks.trim() }));
+});
+
+// A posting this old often stays up after the job is filled.
+const OLD_DAYS = 60;
+export const isOld = (postedAt, now) => Date.parse(now) - Date.parse(postedAt) > OLD_DAYS * 86400000;

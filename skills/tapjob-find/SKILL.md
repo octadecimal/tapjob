@@ -65,12 +65,15 @@ Profile back and check that `lock` is blank.
 ## A search
 
 1. `check`. It returns the saved search settings, what to ask about earlier
-   applications, the open list and where earlier searches of the same settings
-   stopped.
+   applications, the open list, its jobs that wait on an answer (`waiting`) and
+   where earlier searches of the same settings stopped.
 2. Ask how wide to queue. Default to `everything`.
    - `everything`: title, location and pay filters.
    - `mustHaves`: also evidence for every listed hard requirement.
    - `best`: the strongest matches among those.
+
+   What a posting asks and the person never claimed becomes a question in
+   `everything`, and leaves the job unticked with the reason in the others.
 3. When `historyQuestion` is set, ask it once, then carry on.
    - `inventory`: which places hold earlier applications, over what dates?
      Accept a private table of employer, posting ID or URL, role, date,
@@ -79,16 +82,27 @@ Profile back and check that `lock` is blank.
      nothing.
    - `gaps`: ask only about the listed gaps and `unsettled` matches.
    - `unsettled`: these matches are holding listed jobs. Ask about each.
-4. `lock`, make the writes, read back. All later steps take its `runId`. During
-   long waits run `heartbeat` at least every ten minutes. After 15 quiet minutes a
+4. `lock`, make the writes, read back. All later steps take its `runId`. `plan` and
+   `trim` also keep the run alive; between them run `heartbeat` at least every ten
+   minutes. After 15 quiet minutes a
    step asks for it before it goes on. `unlock` then answers `again: true`: make its
    writes, read again and run it once more. When done, or after any failure, run `unlock`
    and make its writes.
 5. Search one pass over every planned source, then `plan`. Repeat with broader
-   queries until `summary.progress.status` is `done` or `partial`.
+   queries while `summary.progress.status` is `continue`. The search stops at:
+   - `done`: two passes in a row found nothing new, or every source was read to
+     its end. `partial`: the same, with a source blocked.
+   - `enough`: 25 jobs are ready to approve. When the person asked for another
+     number, give it as `enough` in every `plan`.
+   - `time`: it ran for 30 minutes.
+
+   Never go on by yourself. The report says what is left to search: offer it, and
+   only when they say so start again at `check`.
 6. `unlock`, read again, then `report` with `{"summary": <last summary>}`. Show
-   `screen` exactly. Across passes, add each pass's `removed`, `held` and `ask`
-   into the summary you pass. Ask about everything in the waiting table and in
+   `screen` exactly. Across passes, add each pass's lists `removed`, `held` and
+   `ask` into the summary you pass. `held` names each job that could not be
+   verified, `why`, and what would `finish` it: do that and hand it in again while
+   the search runs. Ask about everything in the waiting table and in
    `summary.ask`, and record each answer as a resolution for its `jobId`.
 
 ## Sources
@@ -101,8 +115,8 @@ In order:
    the person has neither: setup saved both as `skipped`, or they say so. Make the
    one [search](../shared/operations.md#searching-mail)
    `from:(linkedin.com OR indeed.com)`, to the end of every result page. If the app
-   cannot take both at once, make `from:linkedin.com` and `from:indeed.com` a pass
-   each. Read only alert messages, and pass each one's exact sender.
+   cannot take both at once, make `from:linkedin.com` and `from:indeed.com`, and
+   give both in `query`. Read only alert messages, and pass each one's exact sender.
 2. The current monthly hiring thread, where it fits the person's field. Find it
    now and check its author and date. Never reuse a remembered link.
 3. Official career pages and application systems.
@@ -112,15 +126,18 @@ In order:
 Public pages only. No signed-in board search. A board listing is a lead:
 follow it to the employer's own page or application system, and read there
 whether it is open, the duties, the location and any posted pay. An
-aggregator's date, a "remote" label and estimated pay prove nothing.
+aggregator's date, a "remote" label and estimated pay prove nothing. Read
+[how real pages mislead](pages.md) before the first pass.
 
 Start from each source's `resume` cursor, only as `check` returned it. A source
 that is blocked, fails or needs a sign-in is `complete: false` with the reason
 in `gaps`. It did not come up empty.
 
 A pass counts only when that source was searched again in that pass, more
-broadly than before. `query` is the search that was run, word for word, or the
-address of the page that was read. Otherwise send `complete: false` with the reason
+broadly than before, and in this run: `searchedAt` is when. One searched before
+`lock` comes back in `summary.notCounted`; what it found stays. `query` is the
+search that was run, word for word, or the address of the page that was read, or
+a list of up to 20 of them made in that pass. Otherwise send `complete: false` with the reason
 in `gaps`, such as `not searched again`.
 One search is never two passes: `plan` refuses it. Then correct that pass and run
 `plan` again instead of stopping.
@@ -128,8 +145,8 @@ One search is never two passes: `plan` refuses it. Then correct that pass and ru
 Some sources end. Once one was read to its very end and no broader query is left,
 add `exhausted` to that complete pass, with an empty `cursor`:
 
-- `alertMail`, only for the source named `alerts`. `query` is the mail search. Made
-  apart, only the second of the two takes it.
+- `alertMail`, only for the source named `alerts`. `query` is the mail search, or
+  both.
 - `thread`, only for the source named `thread`. `query` is its address, and
   `thread` its `{"author", "postedAt", "verified"}`.
 - `list`, for a source that is one employer's own careers list or board. `query` is
@@ -174,15 +191,19 @@ for this. Read only sent applications and receipts. Add each match to `history.e
 ```json
 {
   "runId": "…", "width": "everything", "sources": ["alerts", "thread", "careers"],
-  "passes": [{ "source": "alerts", "pass": 1, "query": "…", "cursor": "…", "complete": true, "gaps": [] }],
+  "passes": [{ "source": "alerts", "pass": 1, "query": "…", "searchedAt": "2026-12-23T22:10:00Z", "cursor": "…", "complete": true, "gaps": [] }],
   "history": {},
   "candidates": [{
     "source": "alerts", "pass": 1, "sourceKind": "alert", "sender": "alert@indeed.com",
     "employer": "…", "title": "…", "location": "…", "postingId": "…",
     "url": "the employer's page", "aliases": ["the board link to this same posting"],
-    "destination": { "trusted": true, "open": true }, "checkedAt": "2026-12-23T22:30:00Z",
-    "titleMatch": "yes", "locationMatch": "unknown",
+    "destination": { "trusted": true, "open": true }, "checkedAt": "2026-12-23T22:30:00Z", "postedAt": "2026-12-01",
+    "titleMatch": "yes", "locationMatch": "unknown", "jurisdiction": "US",
     "eligibility": [{ "question": "Do you hold an active clearance?", "status": "unknown" }],
+    "requirements": {
+      "languages": [{ "asks": "Spanish", "status": "unknown" }], "licences": "none", "degree": "none",
+      "level": "none", "years": { "asks": "3 years of support", "status": "met" }, "travel": "none", "staffing": "none"
+    },
     "mustHaves": [{ "requirement": "SQL", "met": "yes" }],
     "pay": { "min": 120000, "max": 150000, "currency": "USD", "period": "year", "basis": "base" },
     "fit": "strong", "reason": "one line on how the duties match"
@@ -199,14 +220,26 @@ holds it back.
 
 - `trusted`: it is the employer's own page or application system, not a board,
   a look-alike or a suspicious destination. `open`: it says so now.
-- `eligibility`: every material requirement such as work authorization, licence
-  or clearance, judged from saved answers. `[]` only if the posting has none.
+- `eligibility`: every other material requirement, such as work authorization or
+  clearance, judged from saved answers. `[]` only if the posting has none.
+  `status` is `met`, `unmet` or `unknown`. Give `"topic": "workAuthorization"`
+  when it asks for permission to work in that country, and `"noSponsorship"` when
+  it offers none: setup's answers then settle it and nobody is asked again.
+- `requirements`: look for each of the seven in every posting on the list, and
+  say `none` for what it does not ask. `status` as above: `met` only when the
+  résumé or an answer shows it. `asks` is short and in the posting's words.
+  `level` is a seniority the person may not want, `years` the experience asked
+  for. `staffing` is `none`, or says that an agency posted it or that it copies
+  another posting: such a job is never ticked for them.
 - `mustHaves`: the listed hard requirements, judged from the résumé and saved
-  answers.
+  answers. `met` is `yes`, `no` or `unknown`.
 - `fit`: `strong`, `fair` or `stretch`, by responsibilities, not title.
 - Pay is numbers as posted, with basis `base` or `total` only when it says so.
   Leave out what is not posted.
 - `aliases` are links to this exact posting, never a general careers page.
+
+A listed job that waits may be handed in again once you know more. `met` clears
+its question, and `unmet` removes the job.
 
 ## Trimming
 

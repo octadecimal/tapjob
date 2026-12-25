@@ -192,10 +192,11 @@ async function search(world) {
     source: 'careers', pass: 1, sourceKind: 'careers', employer: job.employer, title: TITLE, location: 'Remote', postingId: job.postingId,
     url: job.url, aliases: [], destination: { trusted: true, open: true }, checkedAt: now(), titleMatch: 'yes', locationMatch: 'yes',
     eligibility: [], mustHaves: [], pay: {}, fit: 'strong', reason: 'Matches the practice role',
+    requirements: { languages: 'none', licences: 'none', degree: 'none', level: 'none', years: 'none', travel: 'none', staffing: 'none' },
   }));
   const planned = await find(world, 'plan', {
     runId, width: 'everything', sources: ['careers'], candidates,
-    passes: [{ source: 'careers', pass: 1, query: 'practice', cursor: '', complete: true, gaps: [] }],
+    passes: [{ source: 'careers', pass: 1, query: 'practice', cursor: '', searchedAt: now(), complete: true, gaps: [] }],
     history: { answered: true, noPriorHistory: true, sources: [], mail: { checked: true, complete: true }, entries: [] },
   });
   // The person removes one job by its number.

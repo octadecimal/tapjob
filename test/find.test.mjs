@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
-import { alertSender, belowFloor, progress, employerUrl } from '../skills/tapjob-find/scripts/leads.mjs';
+import { alertSender, belowFloor, progress, employerUrl, wordFault, unread, STATUSES, TOPICS, ENOUGH, MINUTES } from '../skills/tapjob-find/scripts/leads.mjs';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
 import { employerKey } from '../skills/shared/lib/employers.mjs';
 import { ALERT_SEARCH } from '../skills/shared/lib/mail-search.mjs';
@@ -41,13 +41,16 @@ function blank(r) {
   setProfile(r, 'search', SEARCH);
 }
 
+// A posting that asks for none of what is read by name.
+const NONE = { languages: 'none', licences: 'none', degree: 'none', level: 'none', years: 'none', travel: 'none', staffing: 'none' };
+
 function lead(name, over = {}) {
   const slug = name.toLowerCase().replace(/\W+/g, '-');
   return {
     employer: name, title: 'Example Role', location: 'Remote, US', postingId: `R-${slug}`,
     url: `https://careers.${slug}.example.test/jobs/1`, aliases: [], source: 'careers', sourceKind: 'careers', pass: 1,
     destination: { trusted: true, open: true }, checkedAt: NOW, titleMatch: 'yes', locationMatch: 'yes',
-    eligibility: [], mustHaves: [], pay: { min: 120000, max: 150000, currency: 'USD', period: 'year', basis: 'base' },
+    eligibility: [], requirements: NONE, mustHaves: [], pay: { min: 120000, max: 150000, currency: 'USD', period: 'year', basis: 'base' },
     fit: 'strong', reason: 'Matches the listed duties', ...over,
   };
 }
@@ -65,7 +68,8 @@ async function machine(change = blank, options = {}) {
     services, lockRoot, opts,
     async input(extra = {}) {
       const snapshot = await readSnapshot(services, TABS, 3);
-      return { now: NOW, binding, accounts: await services.mail.accounts(), file: await services.sheet.fileMetadata(), ...snapshot, ...extra };
+      const passes = extra.passes && { passes: extra.passes.map((pass) => ({ searchedAt: extra.now ?? NOW, ...pass })) };
+      return { now: NOW, binding, accounts: await services.mail.accounts(), file: await services.sheet.fileMetadata(), ...snapshot, ...extra, ...passes };
     },
     async call(command, extra) { return find(command, await m.input(extra), opts); },
     async write(result) {
@@ -1046,7 +1050,7 @@ test('a save cut short leaves no ticked job without its answer, and repeating ad
   assert.equal(result.ok, true, result.reason);
   // The answer is written before the job, and the tick is the last cell.
   assert.deepEqual(result.writes.appends.map((a) => a.tab), ['Answers']);
-  assert.deepEqual(result.writes.updates.map((u) => u.header), ['verification', 'selected', 'reason']);
+  assert.deepEqual(result.writes.updates.filter((u) => u.tab === 'Jobs').map((u) => u.header), ['verification', 'selected', 'reason']);
   // Only the answer lands.
   for (const { tab, records: added } of result.writes.appends) await m.services.sheet.appendRecords(tab, added);
   let store = await m.store();
@@ -1073,7 +1077,7 @@ test('a changed answer updates its one row, and the updates are ordered before t
   assert.equal(result.ok, true, result.reason);
   assert.deepEqual(result.writes.appends, []);
   assert.equal(result.writes.updates[0].tab, 'Answers');
-  assert.equal(result.writes.updates.at(-1).tab, 'Jobs');
+  assert.equal(result.writes.updates.filter((u) => u.tab !== 'Profile').at(-1).tab, 'Jobs');
   await m.write(result);
   store = await m.store();
   assert.deepEqual(answerRows(store), [['Licensed?', 'yes']]);
@@ -1186,10 +1190,11 @@ test('an answer is kept for one employer unless the posting marks it a general f
   void w;
 });
 
-// The writes of one call, one at a time.
+// The writes of one call, one at a time. The lock it renews with them settles
+// nothing about a job.
 const steps = (result) => [
   ...result.writes.appends.flatMap(({ tab, records: rows }) => rows.map((record) => ({ append: [tab, [record]] }))),
-  ...result.writes.updates.map((update) => ({ update })),
+  ...result.writes.updates.filter((u) => u.tab !== 'Profile').map((update) => ({ update })),
 ];
 async function applyStep(m, step) {
   if (step.append) await m.services.sheet.appendRecords(...step.append);
@@ -1657,7 +1662,7 @@ test('a source that was read to its end and then could not be read is not finish
   // Alone: done, then partial, then done once it was read again.
   const only = async (pass) => (await m.plan([], { sources: ['alerts'], passes: [pass] })).summary.progress;
   assert.equal((await only(alerts(1))).status, 'done');
-  assert.deepEqual(await only(alerts(2, broken)), { status: 'partial', blocked: ['alerts'] });
+  assert.deepEqual(await only(alerts(2, broken)), { status: 'partial', blocked: ['alerts'], ready: 0, left: [{ source: 'alerts', why: 'mail did not load' }] });
   assert.equal((await only(alerts(3))).status, 'done');
   // Beside another source that is finished, and beside one that is not.
   const row = (source, pass, more) => ({ source, pass, yield: 0, complete: true, ...more });
@@ -1728,4 +1733,291 @@ test('a search whose lock on this machine was taken over leaves the Sheet alone'
     assert.equal((await m.call('heartbeat', { runId: m.runId, now: at })).ok, false);
     assert.equal(localLockHolder(ids.sheet, { root: m.lockRoot }).runId, ids.otherRun);
   }
+});
+
+// ---- What the first trial on real postings found ----
+
+const minutes = (n) => new Date(Date.parse(NOW) + n * 60000).toISOString().replace(/\.\d+Z$/, 'Z');
+const planned = async (m, extra) => {
+  if (!m.runId) await m.lock();
+  return find('plan', await m.input({ runId: m.runId, width: 'everything', candidates: [], sources: SOURCES, history: inventory(), ...extra }), m.opts);
+};
+const needs = (question, status, over = {}) => ({ jurisdiction: 'US', eligibility: [{ question, status, ...over }] });
+const answerRow = (field, value, n = 900) => ({
+  answerId: ids.make(n), question: field, choices: [], value, source: 'setup', ownWording: true, answeredAt: NOW,
+  scope: { field, jurisdiction: 'US', recipient: 'any', reuse: 'reusable' },
+});
+
+test('a word the script does not know is refused by name, never taken as unknown', async () => {
+  const m = await machine();
+  for (const status of ['yes', 'no', 'Met', true]) {
+    const refused = await planned(m, { candidates: [lead('Alpha'), lead('Beta', needs('Licensed?', status))] });
+    assert.deepEqual([refused.ok, refused.writes], [false, undefined], String(status));
+    for (const word of ['Beta', 'eligibility', String(status), '`met`', '`unmet`', '`unknown`']) assert.ok(refused.reason.includes(word), `${status}: ${refused.reason}`);
+  }
+  assert.match((await planned(m, { candidates: [lead('Alpha', { mustHaves: [{ requirement: 'SQL', met: 'met' }] })] })).reason, /mustHaves.*`yes`/);
+  assert.match((await planned(m, { candidates: [lead('Alpha', needs('Licensed?', 'unknown', { topic: 'visa' }))] })).reason, /topic.*`workAuthorization`/);
+  assert.equal((await planned(m, { candidates: [lead('Alpha', needs('Licensed?', undefined))] })).ok, true, 'left out is unknown');
+});
+
+test('what setup already answered is used and not asked again', async () => {
+  const m = await machine((r) => { blank(r); r.Answers.push(answerRow('workAuthorization', 'Yes', 901), answerRow('sponsorshipRequired', 'No', 902)); });
+  const both = { jurisdiction: 'US', eligibility: [
+    { question: 'Are you authorized to work in the United States?', status: 'unknown' }, { question: 'Can you work without visa sponsorship?', status: 'unknown' },
+  ] };
+  await m.plan([
+    lead('Alpha', both),
+    lead('Beta', needs('Papers in order for this country?', 'unknown', { topic: 'workAuthorization' })),
+    lead('Gamma', needs('Must not need a visa', 'unknown', { topic: 'noSponsorship' })),
+    lead('Delta', { ...both, jurisdiction: 'CA' }),
+    lead('Echo', needs('Are you authorized to work here without sponsorship?', 'unknown')),
+    lead('Foxtrot', needs('Do you need sponsorship?', 'unknown')),
+  ]);
+  const store = await m.store();
+  assert.deepEqual(names(listed(store).filter((j) => j.selected)), ['Alpha', 'Beta', 'Echo', 'Gamma']);
+  assert.match(one(store, 'Delta').reason, /^Waiting on eligibility \(CA\)/, 'another country was not answered');
+  assert.match(one(store, 'Foxtrot').reason, /^Waiting/, 'a question the other way round is never turned');
+
+  const needy = await machine((r) => { blank(r); r.Answers.push(answerRow('workAuthorization', 'Yes', 901), answerRow('sponsorshipRequired', 'Yes', 902)); });
+  const { summary } = await needy.plan([lead('Alpha', both), lead('Beta', needs('Authorized to work?', 'unknown'))]);
+  assert.deepEqual(summary.removed.map((j) => j.employer), ['Alpha']);
+  assert.equal(one(await needy.store(), 'Beta').selected, true);
+  // Words that are neither yes nor no settle nothing.
+  const vague = await machine((r) => { blank(r); r.Answers.push(answerRow('workAuthorization', 'Yes, from March', 901)); });
+  await vague.plan([lead('Alpha', needs('Authorized to work?', 'unknown'))]);
+  assert.equal(one(await vague.store(), 'Alpha').selected, false);
+});
+
+test('a later finding clears a waiting job or removes it, and keeps its number', async () => {
+  const m = await machine();
+  const ask = (name, ...statuses) => lead(name, { jurisdiction: 'US', eligibility: statuses.map((status, i) => ({ question: `Question ${i + 1}?`, status })) });
+  await m.plan([ask('Alpha', 'unknown'), ask('Beta', 'unknown', 'unknown'), ask('Gamma', 'unknown'), lead('Delta', { locationMatch: 'unknown' }), ask('Echo', 'unknown'), ask('Foxtrot', 'unknown')]);
+  const numbers = Object.fromEntries((await m.store()).jobs.map((j) => [j.employer, j.number]));
+  const { listId } = await m.trim({ remove: [numbers.Foxtrot], listId: (await m.store()).jobs[0].listId }).then(async () => (await m.store()).jobs[0]);
+  const { summary } = await m.plan([ask('Alpha', 'met'), ask('Beta', 'met'), ask('Gamma', 'unmet'), lead('Delta'), lead('Echo', { eligibility: undefined }), ask('Foxtrot', 'met')]);
+  const store = await m.store();
+  assert.deepEqual(Object.fromEntries(store.jobs.map((j) => [j.employer, j.number])), numbers);
+  for (const name of ['Alpha', 'Delta']) assert.deepEqual([one(store, name).selected, one(store, name).verification, one(store, name).reason], [true, 'verified', 'Matches the listed duties'], name);
+  assert.match(one(store, 'Beta').reason, /^Waiting on eligibility \(US\): Question 2\?/, 'only what was found is settled');
+  assert.equal(one(store, 'Beta').selected, false);
+  assert.deepEqual([one(store, 'Gamma').dismissed, one(store, 'Gamma').selected], [true, false]);
+  assert.deepEqual(summary.removed.map((j) => [j.employer, j.reason]), [['Gamma', 'you do not meet a requirement']]);
+  assert.match(one(store, 'Echo').reason, /^Waiting/, 'a finding that says nothing settles nothing');
+  assert.deepEqual([one(store, 'Foxtrot').dismissed, one(store, 'Foxtrot').selected], [true, false], 'a job the person removed stays away');
+  // Requirements nobody had read are asked once they are.
+  await m.plan([ask('Echo', 'unknown')]);
+  assert.match(one(await m.store(), 'Echo').reason, /^Waiting on eligibility \(US\): Question 1\?/);
+  assert.deepEqual((await m.call('check', { runId: m.runId })).waiting.map((w) => [w.employer, w.questions]).sort(), [['Beta', ['Question 2?']], ['Echo', ['Question 1?']]]);
+  // The person can still have it back.
+  assert.equal((await m.trim({ listId, keep: [numbers.Gamma] })).ok, true);
+});
+
+const everyPass = (pass, over = {}) => SOURCES.map((source) => ({ source, pass, query: source === 'alerts' ? ALERT_SEARCH : `${source} ${pass}`, cursor: '', complete: true, gaps: [], ...over }));
+const passOf = (pass, over = {}) => everyPass(pass, over).slice(1);
+const some = (n, from = 0, over = {}) => Array.from({ length: n }, (_, i) => lead(`Employer ${from + i}`, over));
+
+test('a search stops when enough jobs are ready, says what is left, and goes on only in a new run', async () => {
+  const m = await machine();
+  const sources = ['thread', 'careers'];
+  const first = await m.plan([...some(20), ...some(5, 100, { locationMatch: 'unknown' })], { sources, passes: passOf(1) });
+  assert.equal(first.summary.progress.status, 'continue', 'waiting jobs are not ready');
+  const second = await m.plan(some(5, 20, { pass: 2 }), { sources, passes: [passOf(2)[1], { ...passOf(2)[0], complete: false, gaps: ['did not load'] }] });
+  assert.deepEqual([second.summary.progress.status, second.summary.progress.ready], ['enough', 25]);
+  assert.deepEqual(second.summary.progress.left, [{ source: 'thread', why: 'did not load' }, { source: 'careers', why: 'can be searched more broadly' }]);
+  const more = await planned(m, { sources, passes: passOf(3) });
+  assert.deepEqual([more.ok, more.writes], [false, undefined]);
+  assert.match(more.reason, /stopped.*`unlock`.*`report`/);
+  assert.equal((await planned(m, { sources, passes: [passOf(2)[0]] })).ok, true, 'the last pass may still be corrected');
+  await m.write(await m.call('unlock', { runId: m.runId }));
+  const { screen } = await m.call('report', { summary: second.summary });
+  assert.match(screen, /Search stopped · 25 jobs are ready to approve/);
+  assert.match(screen, /Left to search · thread \(did not load\), careers \(can be searched more broadly\)/);
+  assert.match(actions(screen).join(' '), /find more/);
+  // What was ready before does not stop the next one at once.
+  m.runId = undefined;
+  assert.equal((await m.plan(some(1, 50), { sources, passes: passOf(1, { query: 'other words' }) })).summary.progress.status, 'continue');
+  // The number the person asked for.
+  const few = await machine();
+  assert.equal((await few.plan(some(3), { enough: 3, passes: everyPass(1) })).summary.progress.status, 'enough');
+  for (const enough of [0, 2.5, '10', -1]) assert.match((await planned(few, { enough, passes: everyPass(2) })).reason, /`enough`/, String(enough));
+});
+
+test('a search stops after its time, and two empty passes still finish it', async () => {
+  const m = await machine();
+  const sources = ['thread', 'careers'];
+  await m.lock();
+  const at = async (minute, pass, candidates) => {
+    const now = minutes(minute);
+    if (minute) await m.write(await m.call('heartbeat', { runId: m.runId, now }));
+    const result = await m.call('plan', { runId: m.runId, width: 'everything', candidates, sources, history: inventory(), passes: passOf(pass), now });
+    if (result.ok) await m.write(result);
+    return result;
+  };
+  assert.equal((await at(0, 1, some(1))).summary.progress.status, 'continue');
+  assert.equal((await at(14, 2, some(1, 10, { pass: 2 }))).summary.progress.status, 'continue');
+  assert.equal((await at(28, 3, some(1, 20, { pass: 3 }))).summary.progress.status, 'continue');
+  const late = await at(31, 4, some(1, 30, { pass: 4 }));
+  assert.equal(late.summary.progress.status, 'time');
+  assert.equal(late.summary.progress.left.length, 2);
+  assert.match((await at(32, 5, [])).reason, /stopped/);
+  await m.write(await m.call('unlock', { runId: m.runId, now: minutes(33) }));
+  assert.match((await m.call('report', { summary: late.summary })).screen, /Search stopped · it ran for 30 minutes/);
+});
+
+test('a pass made before this run does not count, and what it found stays', async () => {
+  const m = await machine();
+  const old = { searchedAt: minutes(-20) };
+  const replayed = await m.plan([lead('Alpha')], { passes: [...everyPass(1, old), ...passOf(2, old)] });
+  assert.equal(replayed.summary.progress.status, 'continue');
+  assert.deepEqual(replayed.summary.notCounted.map((p) => `${p.source} ${p.pass}`), ['alerts 1', 'thread 1', 'careers 1', 'thread 2', 'careers 2']);
+  const store = await m.store();
+  assert.equal(one(store, 'Alpha').selected, true);
+  assert.deepEqual(Object.keys(store.profile).filter((key) => key.startsWith('coverage/')), []);
+  const blocked = await m.plan([], { passes: everyPass(1, { ...old, complete: false, gaps: ['blocked'] }) });
+  assert.equal(blocked.summary.progress.status, 'continue', 'nor does an old failure end the search');
+  for (const searchedAt of [undefined, 'today', minutes(5)]) assert.match((await planned(m, { passes: everyPass(1, { searchedAt }) })).reason, /`searchedAt`/, String(searchedAt));
+  assert.equal((await planned(m, { passes: everyPass(1) })).ok, true);
+});
+
+test('each job held back is named with why and what would finish it', async () => {
+  const m = await machine();
+  const { summary } = await m.plan([
+    lead('Board Only', { url: 'https://www.linkedin.com/jobs/view/1', postingId: '' }),
+    lead('Not Opened', { destination: { trusted: true } }),
+    lead('No Title', { titleMatch: 'unknown' }),
+    lead('Two Things', { destination: { trusted: true }, checkedAt: undefined }),
+    lead('Fine'),
+  ]);
+  assert.deepEqual(summary.held.map((h) => h.employer), ['Board Only', 'Not Opened', 'No Title', 'Two Things']);
+  for (const h of summary.held) assert.ok(h.jobId && h.title && h.why && h.finish, JSON.stringify(h));
+  assert.match(summary.held[0].finish, /employer’s own page/);
+  assert.match(summary.held[1].why, /open/);
+  assert.match(summary.held[2].why, /title/);
+  assert.match(summary.held[3].why, /open.*when/);
+  // Finished in a later pass, it is no longer shown as held.
+  await m.plan([lead('Not Opened', { pass: 2 })]);
+  await m.write(await m.call('unlock', { runId: m.runId }));
+  const { screen } = await m.call('report', { summary: { ...summary, held: [...summary.held, ...summary.held] } });
+  assert.match(screen, /Could not be verified, kept off the list · 3/);
+  assert.match(screen, /\| Not verified \| Why \| What would finish it \|/);
+  assert.match(screen, /\| Board Only · Example Role \|/);
+  assert.doesNotMatch(screen, /Not Opened · Example Role \| not/);
+});
+
+test('planning and trimming keep the run alive', async () => {
+  const m = await machine();
+  await m.lock();
+  const { listId } = (await m.plan([lead('Alpha'), lead('Beta')], { now: minutes(12) })).summary;
+  assert.equal((await m.store()).profile.lock.heartbeat, minutes(12));
+  assert.equal((await m.trim({ listId, remove: [1], now: minutes(24) })).ok, true);
+  assert.equal((await m.plan([], { now: minutes(36) })).ok, true);
+  assert.equal((await m.store()).profile.lock.start, NOW);
+});
+
+test('one pass may take several searches of one source, and needs a new one to count', async () => {
+  const m = await machine();
+  const sources = ['careers'];
+  const pass = (n, query, over = {}) => [{ source: 'careers', pass: n, query, cursor: '', complete: true, gaps: [], ...over }];
+  await m.plan([lead('Alpha')], { sources, passes: pass(1, ['support remote', 'Service  Remote', 'service remote']) });
+  assert.deepEqual((await m.store()).profile[`coverage/${m.runId}/careers/1`].query, ['support remote', 'Service  Remote']);
+  for (const again of [['service remote'], 'support remote', ['Support remote', 'service remote']]) assert.match((await planned(m, { sources, passes: pass(2, again) })).reason, /same search/, String(again));
+  assert.equal((await planned(m, { sources, passes: pass(2, ['support remote', 'help desk remote']) })).ok, true);
+  for (const none of [[], [' '], ['x', 3]]) assert.match((await planned(m, { sources, passes: pass(2, none) })).reason, /`query`/, JSON.stringify(none));
+  // The two alert searches, made apart, are one pass.
+  const mail = { source: 'alerts', pass: 1, query: ['from:linkedin.com', 'from:indeed.com'], cursor: '', complete: true, gaps: [], exhausted: 'alertMail' };
+  assert.equal((await planned(m, { sources: ['alerts'], passes: [mail] })).summary.progress.status, 'done');
+  assert.match((await planned(m, { sources: ['alerts'], passes: [{ ...mail, query: ['from:linkedin.com', 'job'] }] })).reason, /LinkedIn and Indeed/);
+  // One thread or one list has one address.
+  assert.equal((await planned(m, { passes: [{ ...readOnce()[1], query: [THREAD, 'https://news.example.test/item?id=2'] }] })).ok, false);
+  await m.write(await m.call('unlock', { runId: m.runId }));
+  assert.deepEqual((await m.call('check')).resume[0].query, ['support remote', 'Service  Remote']);
+});
+
+test('what a posting asks for is read by name, and is never ticked unclaimed', async () => {
+  const m = await machine();
+  const missing = await planned(m, { candidates: [lead('Alpha', { requirements: { ...NONE, languages: undefined, years: undefined } })] });
+  assert.equal(missing.ok, false);
+  for (const word of ['Alpha', 'languages', 'years', '`none`']) assert.ok(missing.reason.includes(word), missing.reason);
+  assert.doesNotMatch(missing.reason, /licences/);
+  assert.match((await planned(m, { candidates: [lead('Alpha', { requirements: undefined })] })).reason, /staffing/);
+  assert.match((await planned(m, { candidates: [lead('Alpha', { requirements: { ...NONE, degree: { asks: 'a degree', status: 'yes' } } })] })).reason, /degree.*`met`/);
+  assert.match((await planned(m, { candidates: [lead('Alpha', { requirements: { ...NONE, degree: { status: 'met' } } })] })).reason, /degree.*`asks`/);
+  // Nobody has to read this much of a job that is out anyway.
+  assert.equal((await planned(m, { candidates: [lead('Gone', { requirements: undefined, destination: { trusted: true, open: false } }), lead('Other', { requirements: undefined, titleMatch: 'no' })] })).ok, true);
+
+  const asking = (name, over) => lead(name, { jurisdiction: 'US', requirements: { ...NONE, ...over } });
+  const leads = () => [
+    asking('Claimed', { languages: { asks: 'Spanish', status: 'met' }, years: { asks: '2 years of support', status: 'met' } }),
+    asking('Unsaid', { languages: [{ asks: 'English', status: 'met' }, { asks: 'Spanish', status: 'unknown' }] }),
+    asking('Too Senior', { years: { asks: '10 years of support', status: 'unmet' }, degree: { asks: 'a degree', status: 'unknown' } }),
+    asking('Copied', { staffing: 'the same post for 40 cities' }),
+  ];
+  const seen = {};
+  for (const width of ['everything', 'mustHaves']) {
+    const n = await machine();
+    const { summary } = await n.plan(leads(), { width });
+    const store = await n.store();
+    assert.deepEqual(names(listed(store).filter((j) => j.selected)), ['Claimed'], width);
+    seen[width] = [one(store, 'Unsaid').reason, one(store, 'Too Senior').reason, one(store, 'Copied').reason];
+    if (width === 'mustHaves') continue;
+    const { screen } = await (async () => { await n.write(await n.call('unlock', { runId: n.runId })); return n.call('report', { summary }); })();
+    assert.match(screen, /\| # \| Not ticked \| Why \|/);
+    assert.match(screen, /Too Senior · Example Role \| asks for 10 years of support/);
+    // One answer serves the next posting, and does not tick what still fails.
+    n.runId = undefined;
+    await n.lock();
+    await n.trim({ listId: summary.listId, eligibility: { [one(store, 'Unsaid').number]: 'yes' } });
+    await n.plan([asking('Next One', { languages: { asks: 'Spanish', status: 'unknown' } })]);
+    assert.deepEqual(names(listed(await n.store()).filter((j) => j.selected)), ['Claimed', 'Next One', 'Unsaid']);
+    const kept = await n.trim({ listId: summary.listId, keep: [one(store, 'Copied').number] });
+    assert.equal(kept.ok, true, kept.reason);
+    assert.deepEqual([one(await n.store(), 'Copied').selected, one(await n.store(), 'Copied').reason], [true, 'Matches the listed duties']);
+  }
+  assert.match(seen.everything[0], /^Waiting on eligibility \(US\): Do you speak Spanish\? \[general\]/);
+  assert.match(seen.mustHaves[0], /Not ticked: asks for Spanish$/);
+  for (const width of ['everything', 'mustHaves']) {
+    assert.match(seen[width][1], /Not ticked: asks for 10 years of support, a degree$/);
+    assert.match(seen[width][2], /Not ticked: the same post for 40 cities$/);
+  }
+});
+
+test('an answer to one question does not tick a job that fails another requirement', async () => {
+  const m = await machine();
+  const { summary } = await m.plan([lead('Alpha', { ...needs('Licensed?', 'unknown'), requirements: { ...NONE, years: { asks: '10 years', status: 'unmet' } } })]);
+  const { number } = one(await m.store(), 'Alpha');
+  await m.trim({ listId: summary.listId, eligibility: { [number]: 'yes' } });
+  assert.deepEqual([one(await m.store(), 'Alpha').selected, one(await m.store(), 'Alpha').verification], [false, 'verified']);
+  await m.trim({ listId: summary.listId, keep: [number] });
+  assert.equal(one(await m.store(), 'Alpha').selected, true);
+});
+
+test('an old posting needs a fresh sign that it is open', async () => {
+  const m = await machine();
+  const { summary } = await m.plan([
+    lead('Old', { postedAt: '2026-10-01' }), lead('Old But Shown', { postedAt: '2023-05-01', openSign: 'on the employer’s job list today' }), lead('Recent', { postedAt: '2026-11-15' }), lead('No Date'),
+  ]);
+  assert.deepEqual(names(listed(await m.store())), ['No Date', 'Old But Shown', 'Recent']);
+  assert.match(summary.held[0].why, /posted 2026-10-01/);
+  assert.match(summary.held[0].finish, /`openSign`/);
+  assert.match((await planned(m, { candidates: [lead('Odd', { postedAt: 'last week' })] })).reason, /`postedAt`/);
+});
+
+test('a refusal shows the time where the person is, like every other screen', async () => {
+  const m = await machine();
+  assert.match((await m.call('plan', { runId: ids.run, width: 'everything', candidates: [] })).screen, /^\*\*Tapjob · Find · 14:30\*\*/);
+  assert.match(find('check', { ...(await m.input()), accounts: [] }, m.opts).screen, /^\*\*Tapjob · Find · 14:30\*\*/);
+  assert.match(find('nothing', await m.input(), m.opts).screen, /14:30\*\*/);
+});
+
+test('the instructions name every word the script takes, and their example is accepted', () => {
+  const text = readFileSync(new URL('../skills/tapjob-find/SKILL.md', import.meta.url), 'utf8');
+  const part = text.split('## Plan input')[1].split('\n## ')[0];
+  const example = JSON.parse(/```json\r?\n([\s\S]*?)```/.exec(part)[1]);
+  assert.equal(wordFault(example.candidates[0]), null);
+  assert.deepEqual(unread(example.candidates[0]), []);
+  for (const word of STATUSES) assert.ok(part.includes(`\`${word}\``), word);
+  for (const word of TOPICS) assert.ok(part.includes(word), word);
+  const search = text.split('## A search')[1].split('\n## ')[0];
+  assert.match(search, new RegExp(`${ENOUGH} jobs[\\s\\S]*${MINUTES} minutes[\\s\\S]*Never go on by yourself`));
+  assert.match(text, /\]\(pages\.md\)/);
 });
