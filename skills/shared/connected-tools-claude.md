@@ -46,7 +46,7 @@ the next step takes, go on in the same message:
 | The end of a search | FILE, READ, `unlock`, SAVE, FILE, READ, `report` |
 | Starting | FILE, READ, `start`, SAVE |
 | The next job | The page, `inspect.js`, and `guard`, `lists` and `inspect`. Later rounds: all `actions`, then `inspect` |
-| `prepared`, with every `report` line shown | SAVE, FILE, READ, `begin`, SAVE, READ, `record`, SAVE, then release and read the form |
+| `prepared` | First your words to the person: each `report` line and a link to `reportFile`. Then SAVE, FILE, READ, `begin`, SAVE, READ, `record`, SAVE, then release and read the form |
 | Before the action | READ, `dispatch`, and nothing after it. **Act only in the next message, once you saw it answer `act`** |
 | After the action | READ, `finish`, SAVE, READ, `next` with `closes`, SAVE |
 | `park` or `block` | READ, `park`, SAVE, READ, `next`, SAVE |

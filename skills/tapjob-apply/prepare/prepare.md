@@ -194,7 +194,10 @@ decline settles most of what has no fitting answer; the script asks the rest.
 
 Show the person every `report` line that says which option was chosen, or
 `saved answer to "…", "…" → "…"`, before that application is submitted. If one is wrong,
-change that answer or leave `sameAs` out, and prepare again.
+change that answer or leave `sameAs` out, and prepare again. These lines come once, with
+`prepared`, or `parked` without `actions`. With them, give the person a link to `reportFile`,
+which has every line: `onlyInFile` counts the saved answers that went unchanged to the
+same question and are named only there.
 
 ## Facts, drafts and the letter
 
