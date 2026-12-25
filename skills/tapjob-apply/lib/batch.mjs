@@ -17,7 +17,7 @@ import { isTime, isUuid } from '../../shared/lib/values.mjs';
 import { openRun, openSheet, beat, refuse } from '../../shared/lib/context.mjs';
 import { conflicts, madeAt, unfinished } from '../../shared/lib/evidence.mjs';
 import { readProof } from '../../shared/lib/proof.mjs';
-import { external, renderScreen } from '../../shared/lib/render.mjs';
+import { external, renderScreen, screenTime } from '../../shared/lib/render.mjs';
 import { groupQuestions } from '../prepare/prepare.mjs';
 import { site as siteOfHost } from '../../shared/lib/employers.mjs';
 import { mailSearches } from '../../shared/lib/mail-search.mjs';
@@ -30,7 +30,6 @@ const SPACE_SECONDS = 90;
 // How long a verification message stays usable.
 const FRESH_MS = 15 * 60000;
 const oneLine = (text, limit = 300) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
-const clockOf = (profile, now) => new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: profile.timeZone }).format(new Date(now));
 
 const siteOf = (row, job) => hostOf(row.destination || job.url);
 const originOf = (address) => {
@@ -123,7 +122,7 @@ export function offer(input, env) {
   const tables = [{ headers: ['#', 'Job'], rows: chosen.map((job) => [String(job.number), [job.employer, job.title].map((v) => external(v, 60)).join(' · ')]) }];
   const items = [`Jobs to apply to · ${chosen.length}`, ...left.map((job) => `Not included · ${job.number} ${external(job.employer, 40)} · ${job.why}`)];
   const screen = renderScreen({
-    skill: 'Apply', time: clockOf(profile, now), items, tables,
+    skill: 'Apply', time: screenTime(now, profile.timeZone), items, tables,
     actions: ['Answer “Away” or “Here” to apply to all of these.', 'Say “remove 4, 9” to drop jobs by number first.'],
   });
   return { ok: true, count: chosen.length, left, screen, appends: saved.appends, updates: [...saved.updates, ...beat(context)] };
@@ -552,5 +551,5 @@ export function report(input, env) {
   if (actions.length < 2) actions.push('Say “what’s my status?” at any time.');
 
   const where = { away: ['Away'], here: ['Here'] }[input.mode] ?? [];
-  return { ok: true, screen: renderScreen({ skill: 'Apply', context: where, time: clockOf(profile, now), items, tables, actions: actions.slice(0, 4) }), questions, handoffs };
+  return { ok: true, screen: renderScreen({ skill: 'Apply', context: where, time: screenTime(now, profile.timeZone), items, tables, actions: actions.slice(0, 4) }), questions, handoffs };
 }
