@@ -448,11 +448,40 @@ test('a wrong, shared or foreign Sheet stops before any write or saved content',
     complete(w);
     change(sheetOf(w));
     const count = w.writes.length;
-    const result = drive(w);
+    let result = drive(w);
+    // Not read whole is read again, and stops only when that never helps.
+    for (let n = 0; name === 'unknown sharing' && n < 2; n += 1) {
+      assert.deepEqual([result.step, result.need, result.screen], ['need', 'proof', undefined], name);
+      result = drive(w, {}, { runId: result.runId });
+    }
     assert.equal(result.step, 'blocked', name);
     assert.doesNotMatch(result.screen, /Example Analyst|Sam Example/, name);
     assert.equal(w.writes.length, count, name);
   }
+});
+
+test('tabs that nobody looked at do not start the count of failed reads anew', (t) => {
+  const w = world(t);
+  complete(w);
+  const bound = sheetOf(w);
+  const input = {
+    project: w.project, capabilities: [...CAPABILITIES], interpretsInput: false, accounts: { gmail: [MAILBOX], drive: [MAILBOX] },
+    file: meta(bound), tabNames: Object.keys(bound.tabs), tabs: pages(bound),
+  };
+  const cut = { ...input, tabs: { ...input.tabs, Jobs: { pages: input.tabs.Jobs.pages.map(({ grid, ...page }) => page) } } };
+  const call = (given, runId) => planSetup({ ...given, runId }, env(w));
+  const first = call(cut);
+  assert.equal(first.need, 'proof');
+  // Without the file, the tabs are not used. Each of these asks for the file.
+  assert.equal(call({ ...input, file: undefined }, first.runId).need, 'sheet');
+  assert.equal(call(cut, first.runId).need, 'proof');
+  assert.equal(call({ ...cut, file: undefined }, first.runId).need, 'sheet');
+  assert.equal(call(cut, first.runId).step, 'blocked');
+  // A read that was used does end it.
+  const again = call(cut).runId;
+  assert.equal(call(cut, again).need, 'proof');
+  assert.notEqual(call(input, again).step, 'blocked');
+  assert.equal(call(cut, again).need, 'proof');
 });
 
 test('refuses a second Sheet or binds this machine as a reader', (t) => {

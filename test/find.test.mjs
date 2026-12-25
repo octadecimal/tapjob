@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tempFolder } from '../practice/temp.mjs';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import { alertSender, belowFloor, progress, employerUrl, wordFault, unread, STATUSES, TOPICS, ENOUGH, MINUTES } from '../skills/tapjob-find/scripts/leads.mjs';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
@@ -61,7 +61,7 @@ async function machine(change = blank, options = {}) {
   const all = records();
   change(all);
   const services = createPracticeServices(all, { rowsPerRead: 3 });
-  const lockRoot = mkdtempSync(join(tmpdir(), 'tapjob-find-'));
+  const lockRoot = tempFolder('tapjob-find-');
   let next = 1000;
   const opts = { lockRoot, newId: () => ids.make(next++), canApply: true, ...options };
   const m = {
@@ -496,7 +496,7 @@ test('an uncovered history reports provisional counts and offers no applying', a
 
 test('the command reads standard input, writes no record files and runs when installed beside shared', async () => {
   const skills = fileURLToPath(new URL('../skills/', import.meta.url));
-  const root = mkdtempSync(join(tmpdir(), 'tapjob-find-install-'));
+  const root = tempFolder('tapjob-find-install-');
   try {
     const m = await machine();
     for (const how of ['copy', 'link']) {
@@ -513,7 +513,8 @@ test('the command reads standard input, writes no record files and runs when ins
       assert.equal(JSON.parse(good.stdout).ok, true);
       const bad = spawnSync(process.execPath, [script, 'check'], { cwd, input: 'not json', encoding: 'utf8' });
       assert.equal(bad.status, 2, how);
-      assert.match(JSON.parse(bad.stdout).screen, /could not be read/);
+      const told = JSON.parse(bad.stdout);
+      assert.deepEqual([told.missing, told.screen], [['tabs'], undefined]);
       assert.deepEqual(readdirSync(cwd), []);
     }
   } finally {
@@ -711,6 +712,49 @@ test('unlock writes only to a checked Sheet and always frees the local lock', as
     // Repeated with what it needs, it still clears the lock in the Sheet.
     await m.write(await m.call('unlock', { runId: m.runId }));
     assert.equal((await m.store()).profile.lock, undefined);
+  }
+});
+
+test('unlock names what it was not given, and a repeat with it clears both locks', async () => {
+  const m = await machine();
+  const { tabs, file } = await m.input();
+  const cut = { ...tabs, Jobs: { pages: tabs.Jobs.pages.map(({ grid, ...page }) => page) } };
+  for (const [over, missing] of [[{ tabs: undefined }, 'tabs'], [{ tabs: cut }, 'tabs.Jobs.pages.grid'], [{ accounts: undefined }, 'accounts'],
+    [{ file: { ...file, trashed: undefined } }, 'file.searches']]) {
+    await m.lock();
+    const result = await m.call('unlock', { runId: m.runId, ...over });
+    assert.deepEqual([result.ok, result.missing, result.screen], [false, [missing], undefined], missing);
+    assert.deepEqual(readdirSync(m.lockRoot), [], missing);
+    await m.write(await m.call('unlock', { runId: m.runId }));
+    assert.equal((await m.store()).profile.lock, undefined, missing);
+  }
+});
+
+test('unlock stops over a real problem, whatever is missing beside it, and frees the lock on this machine', async () => {
+  const m = await machine();
+  const { file } = await m.input();
+  const cases = [
+    [{ accounts: ['other@example.test'] }, /not the one set up/], [{ accounts: ['other@example.test'], file: undefined }, /not the one set up/],
+    [{ accounts: ['person@example.test', 'other@example.test'], tabs: undefined }, /More than one account/],
+    [{ file: { ...file, sharedWith: ['x@example.test'], trashed: undefined } }, /shared/],
+  ];
+  for (const [over, reason] of cases) {
+    await m.lock();
+    const result = await m.call('unlock', { runId: m.runId, ...over });
+    assert.deepEqual([result.ok, result.missing, result.writes], [false, undefined, undefined], `${reason}`);
+    assert.match(result.screen, reason);
+    assert.deepEqual(readdirSync(m.lockRoot), [], `${reason}`);
+    await m.write(await m.call('unlock', { runId: m.runId }));
+    assert.equal((await m.store()).profile.lock, undefined);
+  }
+});
+
+test('a step names the inputs of its own that it was not given', async () => {
+  const m = await machine();
+  const needs = { heartbeat: ['runId'], unlock: ['runId'], plan: ['runId', 'width', 'sources', 'candidates'], trim: ['runId', 'listId'], verify: ['writes'], report: ['summary'], searches: ['from'] };
+  for (const [step, missing] of Object.entries(needs)) {
+    const result = await m.call(step);
+    assert.deepEqual([result.ok, result.missing, result.screen], [false, missing, undefined], step);
   }
 });
 
@@ -1875,7 +1919,10 @@ test('a pass made before this run does not count, and what it found stays', asyn
   assert.deepEqual(Object.keys(store.profile).filter((key) => key.startsWith('coverage/')), []);
   const blocked = await m.plan([], { passes: everyPass(1, { ...old, complete: false, gaps: ['blocked'] }) });
   assert.equal(blocked.summary.progress.status, 'continue', 'nor does an old failure end the search');
-  for (const searchedAt of [undefined, 'today', minutes(5)]) assert.match((await planned(m, { passes: everyPass(1, { searchedAt }) })).reason, /`searchedAt`/, String(searchedAt));
+  for (const searchedAt of ['today', minutes(5)]) assert.match((await planned(m, { passes: everyPass(1, { searchedAt }) })).reason, /`searchedAt`/, String(searchedAt));
+  // Only the agent can add it, so no screen goes with it.
+  const untimed = await planned(m, { passes: [everyPass(1)[0], ...everyPass(1, { searchedAt: undefined }).slice(1)] });
+  assert.deepEqual([untimed.ok, untimed.missing, untimed.screen], [false, ['passes.1.searchedAt', 'passes.2.searchedAt'], undefined]);
   assert.equal((await planned(m, { passes: everyPass(1) })).ok, true);
 });
 
@@ -1978,7 +2025,7 @@ test('one pass may take several searches of one source, and needs a new one to c
 test('what a posting asks for is read by name, and is never ticked unclaimed', async () => {
   const m = await machine();
   const missing = await planned(m, { candidates: [lead('Alpha', { requirements: { ...NONE, languages: undefined, years: undefined } })] });
-  assert.equal(missing.ok, false);
+  assert.deepEqual([missing.ok, missing.missing, missing.screen], [false, ['candidates.0.requirements.languages', 'candidates.0.requirements.years'], undefined]);
   for (const word of ['Alpha', 'languages', 'years', '`none`']) assert.ok(missing.reason.includes(word), missing.reason);
   assert.doesNotMatch(missing.reason, /licences/);
   assert.match((await planned(m, { candidates: [lead('Alpha', { requirements: undefined })] })).reason, /staffing/);
@@ -2046,8 +2093,8 @@ test('an old posting needs a fresh sign that it is open', async () => {
 
 test('a refusal shows the time where the person is, like every other screen', async () => {
   const m = await machine();
-  assert.match((await m.call('plan', { runId: ids.run, width: 'everything', candidates: [] })).screen, /^\*\*Tapjob · Find · 14:30\*\*/);
-  assert.match(find('check', { ...(await m.input()), accounts: [] }, m.opts).screen, /^\*\*Tapjob · Find · 14:30\*\*/);
+  assert.match((await m.call('plan', { runId: ids.run, width: 'everything', sources: SOURCES, candidates: [] })).screen, /^\*\*Tapjob · Find · 14:30\*\*/);
+  assert.match(find('check', { ...(await m.input()), accounts: ['other@example.test'] }, m.opts).screen, /^\*\*Tapjob · Find · 14:30\*\*/);
   assert.match(find('nothing', await m.input(), m.opts).screen, /14:30\*\*/);
 });
 

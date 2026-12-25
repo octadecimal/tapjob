@@ -63,18 +63,77 @@ export function readSearches(searches) {
 
 // Searched for by its own title, and called that in the results too. A search for
 // anything else says nothing about this file.
-function searchedFor({ id, title }, { terms, active, trashed }) {
+function searchedFor({ title }, { terms }) {
   const own = `name = '${text(title)?.replace(/[\\']/g, '\\$&')}'`;
-  return Boolean(text(title)) && terms.includes(own) && terms.every((term) => term === own || /^mimeType = '[^']*'$/.test(term))
-    && [...active, ...trashed].every((f) => f.id !== id || f.title === undefined || f.title === title);
+  return Boolean(text(title)) && terms.includes(own) && terms.every((term) => term === own || /^mimeType = '[^']*'$/.test(term));
 }
+const sameTitle = ({ id, title }, { active, trashed }) => [...active, ...trashed].every((f) => f.id !== id || f.title === undefined || f.title === title);
 
 export function trashStatus(file) {
   const told = typeof file?.trashed === 'boolean' ? file.trashed : undefined;
   if (file?.searches === undefined) return told;
   const results = readSearches(file.searches);
-  const found = results && searchedFor(file, results) ? results.status(file.id) : undefined;
+  const found = results && searchedFor(file, results) && sameTitle(file, results) ? results.status(file.id) : undefined;
   return told === undefined || told === found ? found : undefined;
+}
+
+export const UNKNOWN_TRASH = 'Whether the Sheet is in the trash is unknown.';
+
+// What is wrong with the file by what was read of it, or undefined. It needs no
+// complete reading: one result in the trash or one other person is enough.
+// sheetId stands in for an ID that was not given, and without a mailbox nobody
+// is known to be the wrong owner.
+export function fileFault(file, { sheetId, mailbox } = {}) {
+  if (!isObject(file)) return undefined;
+  const id = text(file.id) ?? sheetId;
+  const title = text(file.title);
+  const searches = [file.searches?.active, file.searches?.trashed].map((search) => ({
+    trashed: readFilter(search?.query)?.trashed,
+    hits: (Array.isArray(search?.pages) ? search.pages : []).flatMap((page) => (Array.isArray(page?.files) ? page.files : [])).filter((f) => id && f?.id === id),
+  }));
+  const found = (trashed) => file.trashed === trashed || searches.some((search) => search.trashed === trashed && search.hits.length);
+  if (found(true)) return found(false) ? UNKNOWN_TRASH : 'The Sheet is in the trash.';
+  if (title && searches.some(({ hits }) => hits.some((f) => f.title !== undefined && f.title !== title))) return UNKNOWN_TRASH;
+  const results = title && id ? readSearches(file.searches) : null;
+  if (results && searchedFor(file, results) && results.status(id) === undefined) return UNKNOWN_TRASH;
+
+  const entries = (Array.isArray(file.permissions) ? file.permissions : []).filter((p) => text(p?.type) && text(p.role));
+  const owners = entries.filter((p) => p.role === 'owner');
+  if (file.shared === true || owners.length < entries.length || (Array.isArray(file.sharedWith) && file.sharedWith.length)) return 'The Sheet is shared, or its sharing could not be checked.';
+  const told = text(file.owner);
+  const wrong = (address) => !text(address) || (told && address !== told) || (mailbox && address !== mailbox);
+  if (owners.length > 1 || owners.some((p) => p.type !== 'user' || (p.deleted ?? false) !== false || wrong(p.emailAddress)) || (told && wrong(told))) {
+    return 'The Sheet is owned by another account, or its owner could not be checked.';
+  }
+  return undefined;
+}
+
+// What the caller left out of `file` or did not read whole, by name. An answer that
+// was read whole and is not good, such as a Sheet in both searches, is not among them.
+export function fileLacks(file) {
+  if (!isObject(file)) return ['file'];
+  const lacking = text(file.id) ? [] : ['file.id'];
+  const { searches } = file;
+  if (!isObject(searches)) {
+    if (searches !== undefined || typeof file.trashed !== 'boolean') lacking.push('file.searches');
+  } else {
+    const unread = ['active', 'trashed'].filter((name) => !readSearch(searches[name], name === 'trashed'));
+    if (!text(file.title)) lacking.push('file.title');
+    lacking.push(...unread.map((name) => `file.searches.${name}`));
+    if (!unread.length && text(file.title) && !(readSearches(searches) && searchedFor(file, readSearches(searches)))) lacking.push('file.searches');
+  }
+  const { permissions, sharedWith } = file;
+  if (permissions === undefined && file.owner === undefined && sharedWith === undefined) lacking.push('file.permissions');
+  else if (permissions === undefined) {
+    if (!text(file.owner)) lacking.push('file.owner');
+    if (!Array.isArray(sharedWith)) lacking.push('file.sharedWith');
+  } else {
+    const whole = Array.isArray(permissions) && permissions.length > 0 && permissions.every((p) => text(p?.type) && text(p.role));
+    if (!whole) lacking.push('file.permissions');
+    if (sharedWith !== undefined && !Array.isArray(sharedWith)) lacking.push('file.sharedWith');
+    else if (whole && permissions.length === 1 && !sharedWith?.length && typeof file.shared !== 'boolean') lacking.push('file.shared');
+  }
+  return lacking;
 }
 
 // Everyone but the owner counts as shared: people, groups, a domain, and

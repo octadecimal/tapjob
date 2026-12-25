@@ -309,7 +309,8 @@ test('proof kept while the Sheet was out of reach settles the attempt later', ()
   const { fileMetadata } = sheet;
   const finished = await applyOnce(world, manifest, { site: async (w) => { sheet.fileMetadata = async () => ({ id: ids.sheet }); return acknowledged(w); } });
   sheet.fileMetadata = fileMetadata;
-  assert.deepEqual([finished.ok, finished.updates, finished.reconcile], [false, undefined, true]);
+  assert.deepEqual([finished.ok, finished.updates, finished.reconcile], [false, undefined, undefined]);
+  assert.deepEqual(finished.missing, ['file.searches', 'file.permissions']);
   assert.equal((await world.row(app)).state, 'submitting');
   await laterRun(world, 1, ids.otherRun);
   await check(world);

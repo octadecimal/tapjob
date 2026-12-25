@@ -111,7 +111,7 @@ export async function reconcileRun(world, extra = {}) {
   const planned = await world.step('reconcile', extra);
   if (!planned.ok) return planned;
   await world.save(planned);
-  return { ...planned, confirmed: await world.step('reconciled', { search: extra.search }) };
+  return { ...planned, confirmed: await world.step('reconciled', { search: extra.search ?? { complete: false } }) };
 }
 
 // One application from claim to close. `site` is the fake form or mailbox: it

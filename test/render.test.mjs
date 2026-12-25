@@ -1,8 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { tempFolder } from '../practice/temp.mjs';
 import { renderScreen, external, screenTime } from '../skills/shared/lib/render.mjs';
 import { TABS } from '../skills/shared/lib/schema.mjs';
 import { encodeRecord } from '../skills/shared/lib/table.mjs';
@@ -45,7 +43,7 @@ test('text from outside cannot add lines, cells, links or formatting', () => {
 // machine's until that is saved. Setup saves this machine's.
 test('every screen shows the person’s own time, also when nothing is set up yet or the step is refused', () => {
   const before = process.env.TZ;
-  const lockRoot = mkdtempSync(join(tmpdir(), 'tapjob-screens-'));
+  const lockRoot = tempFolder('tapjob-screens-');
   process.env.TZ = 'Asia/Tokyo';
   try {
     const now = '2026-12-23T22:30:00Z';
@@ -59,7 +57,7 @@ test('every screen shows the person’s own time, also when nothing is set up ye
     const file = { id: ids.sheet, owner: 'person@example.test', sharedWith: [], trashed: false };
     const screens = (tabs) => ({
       status: statusScreen({ now, binding, accounts: ['person@example.test'], file, tabs }).text,
-      unread: statusScreen({ now, binding, tabs: { ...tabs, Profile: { ...tabs.Profile, pages: [{ ...tabs.Profile.pages[0], more: true }] } } }).text,
+      shared: statusScreen({ now, binding, accounts: ['person@example.test'], file: { ...file, sharedWith: ['other@example.test'] }, tabs }).text,
       find: find('check', { now, tabs }).screen,
       track: refusalScreen('Refused.', { now, tabs }),
       setup: planSetup({ tabs }, { now, lockRoot }).screen,
@@ -67,11 +65,10 @@ test('every screen shows the person’s own time, also when nothing is set up ye
     for (const [name, screen] of Object.entries(screens({ Profile }))) assert.match(screen, /· 14:30\*\*/, name);
     for (const [name, screen] of Object.entries(screens({ Profile: other }))) assert.match(screen, /· 07:30\*\*/, name);
     assert.match(planSetup({ timeZone: 'America/New_York' }, { now, lockRoot }).screen, /· 17:30\*\*/);
-    assert.match(statusScreen({ now }).text, /· 07:30\*\*/);
+    assert.match(statusScreen({ now, tabs: {} }).text, /· 07:30\*\*/);
     assert.equal(screenTime(now, 'UTC'), '22:30 UTC');
   } finally {
     if (before === undefined) delete process.env.TZ;
     else process.env.TZ = before;
-    rmSync(lockRoot, { recursive: true, force: true });
   }
 });

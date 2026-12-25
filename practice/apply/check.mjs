@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { rehearse } from './rehearsal.mjs';
-import { LETTER, PERSON } from './sites.mjs';
+import { LETTER, PERSON, othersOf } from './sites.mjs';
 
 const at = process.argv.indexOf('--prompt-minutes');
 const promptMinutes = at > 0 ? Number(process.argv[at + 1]) : 0;
@@ -23,6 +23,8 @@ for (const job of result.jobs) {
   if (!job.posts) continue;
   // The exact payload: nothing missing, nothing extra, marketing unticked.
   const extra = Object.fromEntries(job.fields.filter((f) => values[f] !== undefined).map((f) => [f, values[f]]));
+  // What is about a reference or an employer stays blank.
+  for (const field of [...othersOf(job), ...(job.fields.includes('employer') ? ['company'] : [])]) extra[field] = '';
   // The invisible challenge's own field, left empty without its script.
   const { 'g-recaptcha-response': token = '', ...sent } = posts[0];
   assert.equal(token, '', job.key);

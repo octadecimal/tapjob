@@ -198,11 +198,9 @@ test('failures count nothing and say what to do', async () => {
     [/more than once|same jobId twice/, await screen((r) => r.Jobs.push(r.Jobs[0]))],
     [/not the one set up/, statusScreen({ ...data, accounts: ['other@example.test'] })],
     [/shared/, statusScreen({ ...data, file: { ...data.file, sharedWith: ['x@example.test'] } })],
-    [/not read to the end/, statusScreen({ ...data, tabs: { ...data.tabs, Jobs: { pages: data.tabs.Jobs.pages.slice(0, 1) } } })],
     [/schema 9/, await screen((r) => { profile(r, 'schemaVersion').value = '9'; })],
     [/missing the "state" column/, statusScreen({ ...data, tabs: { ...data.tabs, Applications: wholeTab([Object.keys(TABS.Applications.columns).filter((c) => c !== 'state')]) } })],
     [/not set up on this machine/, statusScreen({ ...data, binding: undefined })],
-    [/could not be read/, statusScreen(null)],
     [/bound to another profile/, statusScreen({ ...data, binding: { ...binding, profileId: ids.make(9) } })],
   ];
   for (const [reason, result] of cases) {
@@ -211,6 +209,21 @@ test('failures count nothing and say what to do', async () => {
     if (`${reason}`.includes('not the one')) assert.match(result.text, /Status · 14:30/);
     assert.doesNotMatch(result.text, /Confirmed|Needs you · \d/);
     assertLayout(result.text);
+  }
+});
+
+test('what the caller left out is named for it and never shown as a screen', async () => {
+  const { data } = await input();
+  const cases = [
+    [['tabs'], null],
+    [['tabs.Jobs'], { ...data, tabs: { ...data.tabs, Jobs: { pages: data.tabs.Jobs.pages.slice(0, 1) } } }],
+    [['accounts'], { ...data, accounts: undefined }],
+    [['file'], { ...data, file: undefined }],
+  ];
+  for (const [missing, given] of cases) {
+    const result = statusScreen(given);
+    const told = JSON.parse(result.text);
+    assert.deepEqual([result.blocked, told.ok, told.missing, told.screen], [true, false, missing, undefined], `${missing}`);
   }
 });
 
@@ -232,7 +245,7 @@ test('the command reads standard input, prints the screen and writes no file', a
     assert.equal(good.stdout, statusScreen(data).text);
     const bad = run('not json');
     assert.equal(bad.status, 2);
-    assert.match(bad.stdout, /could not be read/);
+    assert.deepEqual(JSON.parse(bad.stdout).missing, ['tabs']);
     assert.deepEqual(readdirSync(cwd), []);
   } finally {
     rmSync(cwd, { recursive: true, force: true });

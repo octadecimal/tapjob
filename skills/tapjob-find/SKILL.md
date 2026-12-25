@@ -29,7 +29,14 @@ Every step takes the same base:
 {
   "binding": { "…": "from .tapjob/binding.json" },
   "accounts": ["address from account metadata"],
-  "file": { "id": "…", "owner": "…", "sharedWith": [], "trashed": false },
+  "file": {
+    "id": "…", "title": "…", "shared": false,
+    "permissions": [{ "type": "user", "role": "owner", "emailAddress": "…" }],
+    "searches": {
+      "active": { "query": "name = '…' and trashed = false", "pages": [{ "pageToken": null, "files": [{ "id": "…", "title": "…" }], "nextPageToken": null }] },
+      "trashed": { "query": "name = '…' and trashed = true", "pages": [{ "pageToken": null, "files": [], "nextPageToken": null }] }
+    }
+  },
   "tabs": {
     "Profile": { "pages": [{ "startRow": 1, "count": 1000, "values": [], "more": false, "grid": { "before": 1000, "after": 1000 } }] },
     "Answers": {}, "Jobs": {}, "Applications": {}, "Replies": {}
@@ -39,16 +46,17 @@ Every step takes the same base:
 
 Every tab has the same shape as `Profile`. Before every step, read the account
 and file metadata again, and all five tabs in one call with their grid row counts
-from before and after it ([reading](../shared/records.md#reading)). When Drive
-does not report `owner`, `sharedWith` or `trashed`, send
-[what it gave](../shared/connected-tools.md#the-file) instead. Copy cells exactly.
+from before and after it ([reading](../shared/records.md#reading)). `file` is
+[what Drive said](../shared/connected-tools.md#the-file), with both searches made for
+this step. Copy cells exactly.
 Add `"interpretsInput": true` if the app reads typed text as a formula, number or
 date.
 
-The script prints JSON. When it returns a `screen` with `ok` false, show it
-exactly and stop. If its `reason` only says that a tab changed during the read or
-was not read to the end, [read again](../shared/steps.md#when-a-read-is-not-accepted)
-first. If it asks for `heartbeat`, run that and repeat the step.
+The script prints JSON. When `ok` is false and it names something in `missing`,
+add that and run the step again without telling the person
+([how](../shared/steps.md#when-a-read-is-not-accepted)). Read again the same way when
+its `reason` only says that a tab changed during the read. Any other `screen` with
+`ok` false: show it exactly and stop. If it asks for `heartbeat`, run that and repeat the step.
 When it returns `writes`, make only those with the connected app:
 
 - `writes.appends`: add each tab's `rows` at the end of that tab.
