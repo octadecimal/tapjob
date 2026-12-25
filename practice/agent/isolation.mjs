@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { LIVE_TOOLS, NO_FILE } from './google.mjs';
+import { LIVE_TOOLS, NO_FILE, TRASH } from './google.mjs';
 import { BUILT_IN, SERVER, SKILLS } from './runtimes.mjs';
 import { inside, linksOut } from './world.mjs';
 
@@ -16,7 +16,7 @@ const same = (a, b) => a.length === b.length && a.toSorted().every((item, i) => 
 const list = (v) => (Array.isArray(v) ? v : stop('the process did not say what it was given.'));
 
 // connectors: with Claude's own Drive and Sheets, those six tools as well.
-export const expectedTools = (tools, connectors) => [...BUILT_IN, ...tools.map(({ name }) => `mcp__${SERVER}__${name}`), ...(connectors ? LIVE_TOOLS : [])];
+export const expectedTools = (tools, connectors) => [...BUILT_IN, ...tools.map(({ name }) => `mcp__${SERVER}__${name}`), ...(connectors ? LIVE_TOOLS : []), ...(connectors?.trash ? [TRASH] : [])];
 const GOOGLE = ['Google Drive', 'Google Sheets'];
 
 // The folder the agent works in. Runtimes also read instructions from every

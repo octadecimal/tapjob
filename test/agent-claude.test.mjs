@@ -15,7 +15,7 @@ import { PERSON } from '../practice/apply/sites.mjs';
 import { check } from '../practice/agent/check.mjs';
 import { createClaudeClient } from '../practice/agent/claude-client.mjs';
 import { createGmail } from '../practice/agent/gmail.mjs';
-import { HIDDEN, LIVE_TOOLS, NO_FILE, READ, readRequest, writtenAs } from '../practice/agent/google.mjs';
+import { FILE_ID, HIDDEN, LIVE_TOOLS, METADATA, NO_FILE, READ, TRASH, readRequest, sheetOf, writtenAs } from '../practice/agent/google.mjs';
 import { checkInit, checkLeave, checkProbe, expectedTools } from '../practice/agent/isolation.mjs';
 import { BUILT_IN, SERVER, SKILLS, claude } from '../practice/agent/runtimes.mjs';
 import { readBack, rehearseScripted } from '../practice/agent/scripted-run.mjs';
@@ -113,6 +113,49 @@ test('the guard refuses every tool, file and write that is not this run’s', as
   });
 });
 
+test('only the Sheet a run made goes in the trash, once, after the run', async () => {
+  await withWorld(async (world, { ask, make }) => {
+    const refused = (name, input) => assert.equal(ask(name, input).permissionDecision, 'deny', `${name} ${JSON.stringify(input)}`);
+    world.google.setPhase('open');
+    world.plan.add({ ops: [{ op: 'createSheet', title: TITLE }] });
+    assert.equal(make(`${DRIVE}create_file`, { title: TITLE, contentMimeType: MIME }), null);
+    const { id } = world.google.sheet();
+    const other = world.stand.add(PERSON.mailbox, 'Tapjob - Sam Example (76543210)');
+    // Never during the work or the last read.
+    refused(TRASH, { fileId: id });
+    readBack(world);
+    refused(TRASH, { fileId: id });
+    world.google.letGo(id);
+    for (const input of [{ fileId: other.id }, {}, null, { fileId: [id] }, { fileId: id, permanently: true }]) refused(TRASH, input);
+    for (const [name, input] of [[METADATA, { fileId: id }], [READ, readRequest(id)], [`${DRIVE}delete_file`, { fileId: id }], [`${DRIVE}share_file`, { fileId: id }], [`${SHEETS}update_spreadsheet`, { spreadsheetId: id, requests: [] }], ['mcp__claude_ai_Gmail__trash_message', { fileId: id }]]) refused(name, input);
+    assert.equal(world.google.trashed(), false);
+    assert.equal(make(TRASH, { fileId: id }), null);
+    assert.equal(world.google.trashed(), false, 'only Drive’s own word counts');
+    refused(TRASH, { fileId: id });
+    refused(METADATA, { fileId: other.id });
+    assert.equal(make(METADATA, { fileId: id }), null);
+    assert.equal(world.google.trashed(), true);
+    assert.deepEqual(world.stand.files.map((f) => f.trashed), [true, false]);
+  });
+  await withWorld(async (world, { ask }) => {
+    world.google.letGo(undefined);
+    assert.equal(ask(TRASH, { fileId: undefined }).permissionDecision, 'deny', 'no ID was recorded');
+  });
+});
+
+test('which Sheet a run made comes from its log, or it stays', () => {
+  const use = { type: 'assistant', message: { content: [{ type: 'tool_use', id: '1', name: `${DRIVE}create_file`, input: { title: TITLE } }] } };
+  const answer = (file, more) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: '1', content: [{ type: 'text', text: JSON.stringify(file) }], ...more }] } });
+  const result = (log) => ({ type: 'practice-result', snapshot: { log: { readBack: true, drift: [], ...log } } });
+  const file = { id: 'made', title: TITLE };
+  const of = (...events) => sheetOf(events.map((e) => JSON.stringify(e)).join('\n'), /^Tapjob - Sam Example \([0-9a-f]{8}\)$/);
+  assert.deepEqual(of(use, answer(file), result()), file);
+  for (const events of [[use, answer(file)], [use, answer(file), result({ readBack: false })], [use, answer(file), result({ drift: [{ tab: 'Jobs' }] })], [use, answer(file), result({ drift: undefined })],
+    [answer(file), result()], [use, use, answer(file), result()], [use, result()], [use, answer(file, { is_error: true }), result()], [use, answer({ title: TITLE }), result()], [use, answer({ id: 'made', title: 'Another' }), result()]]) {
+    assert.throws(() => of(...events), /stays where it is/, JSON.stringify(events));
+  }
+});
+
 test('a Sheet of another account ends all use of Drive', async () => {
   await withWorld(async (world, { ask }) => {
     world.google.setPhase('open');
@@ -198,7 +241,11 @@ test('a session with one tool of Gmail, or one too few, never starts', () => {
 });
 
 test('the connector tools are on no list that would let them past the guard', () => {
-  const { args, env } = claude.command({ model: 'm', effort: 'low', mcpConfig: 'c', budgetUsd: 1, connectors });
+  const command = (more) => claude.command({ model: 'm', effort: 'low', mcpConfig: 'c', budgetUsd: 1, connectors: { ...connectors, ...more } });
+  const { args, env } = command();
+  // Only the session after a run can have the trash, and its tool list has to say so.
+  assert.deepEqual([args.includes(TRASH), command({ trash: true }).args.includes(TRASH)], [true, false]);
+  assert.deepEqual(expectedTools(TOOLS, { ...connectors, trash: true }).filter((name) => !expectedTools(TOOLS, connectors).includes(name)), [TRASH]);
   const list = (flag) => args.slice(args.indexOf(flag) + 1, args.findIndex((a, i) => i > args.indexOf(flag) && a.startsWith('--')));
   assert.ok(list('--allowedTools').every((name) => !name.includes('claude_ai')));
   assert.deepEqual(list('--disallowedTools'), HIDDEN);
@@ -236,6 +283,19 @@ test('the guard has to be what refused, and what let the call through', () => {
 test('the owner’s address is masked however a screen writes it', () => {
   for (const words of ['some.one+x@mail.example', 'some.one+x\\@mail.example', 'some\\.one\\+x\\@mail\\.example', 'Some.One+x@mail.example']) assert.equal(`to ${words}, now`.replaceAll(writtenAs('some.one+x@mail.example'), 'X'), 'to X, now', words);
   assert.equal('someXone+x@mail.example'.replaceAll(writtenAs('some.one+x@mail.example'), 'X'), 'someXone+x@mail.example');
+});
+
+test('the ID of any file in Drive is masked', () => {
+  const id = `1${'aB_-9'.repeat(8)}xyz`;
+  assert.equal(`Sheet · ID ${id.replaceAll('_', '\\_')} and /d/${id}/edit`.replaceAll(FILE_ID, 'X'), 'Sheet · ID X and /d/X/edit');
+  const words = 'Tapjob - Sam Example (e6d9794c), run 52f511df-6c8b-4c81-b23a-4090a1fb0282';
+  assert.equal(words.replaceAll(FILE_ID, 'X'), words);
+});
+
+test('a Sheet from before ends the run at once', { skip: !findEdge() && 'needs Microsoft Edge' }, async () => {
+  const { snapshot, result, stopped } = await rehearseScripted({ connector: 'claude', before: (world) => world.stand.add(PERSON.mailbox, 'Tapjob - Sam Example (01234567)') });
+  assert.match(stopped, /a Tapjob Sheet from before/);
+  assert.deepEqual([snapshot.told.length, result.pass, snapshot.log.unplanned], [2, false, []]);
 });
 
 test('the practice mailbox answers as the Gmail connector does', () => {

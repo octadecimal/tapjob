@@ -4,7 +4,7 @@
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { plainEnv } from '../apply/env.mjs';
-import { HIDDEN } from './google.mjs';
+import { HIDDEN, TRASH } from './google.mjs';
 
 export const SERVER = 'practice';
 export const SKILLS = ['tapjob-apply', 'tapjob-find', 'tapjob-setup', 'tapjob-status', 'tapjob-track'];
@@ -19,9 +19,10 @@ const GUARD_HOOK = { type: 'command', command: `node "${fileURLToPath(own('live-
 // owner has it too. The practice tools ask for more room themselves (stub-server.mjs).
 // And Claude Code keeps its log of the session. Without one it puts that file in the
 // folder of another session, where the skills' hook rightly does not take it.
-const withConnectors = ({ real, url, token, home }) => ({
+// trash: for the session after a run that puts its Sheet away.
+const withConnectors = ({ real, url, token, home, trash = false }) => ({
   hooks: Object.fromEntries(['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].map((when) => [when, [{ matcher: when === 'PreToolUse' ? '*' : '^mcp__claude_ai_', hooks: [GUARD_HOOK] }]])),
-  args: ['--disallowedTools', ...HIDDEN, ...(real ? [] : ['--strict-mcp-config'])],
+  args: ['--disallowedTools', ...HIDDEN.filter((name) => !trash || name !== TRASH), ...(real ? [] : ['--strict-mcp-config'])],
   env: {
     ENABLE_CLAUDEAI_MCP_SERVERS: String(real), ENABLE_TOOL_SEARCH: 'false', MCP_CONNECTION_NONBLOCKING: 'false',
     TAPJOB_WORLD_URL: url, TAPJOB_HOOK_TOKEN: token, TAPJOB_HOOK_HOME: home, NODE_OPTIONS: `--import ${own('hook-home.mjs').href}`,

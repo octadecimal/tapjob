@@ -8,7 +8,7 @@
 // --connector claude uses the owner's real Drive and Sheets, for one new Sheet.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +22,7 @@ import { check } from './check.mjs';
 import { checkBrowser, checkContext, checkLeave, checkPlace, checkProbe, checkScripts, readsOutside } from './isolation.mjs';
 import { outcome, resumePdf, snapshotOf, verdict, walk } from './journey.mjs';
 import { createLifetime } from './lifetime.mjs';
-import { NO_FILE, READ, readRequest, writtenAs } from './google.mjs';
+import { FILE_ID, METADATA, NO_FILE, READ, TRASH, readRequest, sheetOf, writtenAs } from './google.mjs';
 import { SERVER, claude } from './runtimes.mjs';
 import { openSession } from './session.mjs';
 import { PERSON } from '../apply/sites.mjs';
@@ -49,7 +49,7 @@ ${claude ? `- Gmail and the browser are the \`${SERVER}\` tools. Google Drive an
 const { values: given } = parseArgs({ options: {
   set: { type: 'string', default: 'nine' }, runtime: { type: 'string', default: 'claude' }, model: { type: 'string', default: 'claude-sonnet-5-6' }, effort: { type: 'string', default: 'medium' },
   passing: { type: 'string' }, connector: { type: 'string', default: 'simple' }, google: { type: 'string', default: 'real' }, until: { type: 'string' }, 'budget-usd': { type: 'string', default: '15' },
-  minutes: { type: 'string', default: '120' }, log: { type: 'string' }, 'preflight-only': { type: 'boolean', default: false },
+  minutes: { type: 'string', default: '120' }, log: { type: 'string' }, 'preflight-only': { type: 'boolean', default: false }, 'trash-from': { type: 'string' },
 } });
 const runtime = RUNTIMES[given.runtime] ?? assert.fail(`There is no runtime ${given.runtime}.`);
 const inClaude = given.connector === 'claude';
@@ -71,8 +71,8 @@ const left = () => Math.max(0.1, (deadline - Date.now()) / 60000);
 // What is printed may be copied elsewhere: no address of the owner's and no file ID.
 const secret = [];
 let world;
-const say = (line) => console.log([...secret, ...[world?.google?.sheet()?.id].filter(Boolean).map((id) => [id, '(the Sheet)'])].reduce((text, [words, name]) => text.replaceAll(words, name), String(line)));
-if (real) secret.push([writtenAs(PERSON.mailbox), '(the owner’s address)']);
+const say = (line) => console.log(secret.reduce((text, [words, name]) => text.replaceAll(words, name), String(line)));
+if (real) secret.push([writtenAs(PERSON.mailbox), '(the owner’s address)'], [FILE_ID, '(a file ID)']);
 const record = (event) => { if (given.log) appendFileSync(given.log, `${JSON.stringify(event)}\n`); };
 
 // Not under the home folder: the agent would read the owner's instructions.
@@ -117,9 +117,9 @@ try {
   writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { [SERVER]: server(), ...Object.fromEntries(stands.map((name) => [name, server({ TAPJOB_WORLD_SERVER: name })])) } }));
   const connectors = inClaude ? { real, url: world.bridge.url, token: world.bridge.hookToken, home } : undefined;
   const options = { model: given.model, effort: given.effort, mcpConfig, connectors };
-  const open = (budgetUsd) => {
+  const open = (budgetUsd, more = {}) => {
     if (lifetime.ended) throw new Error('The rehearsal was interrupted.');
-    return openSession({ runtime, options: { ...options, budgetUsd }, cwd: project, tools: world.tools, record: (event) => {
+    return openSession({ runtime, options: { ...options, budgetUsd, connectors: connectors && { ...connectors, ...more } }, cwd: project, tools: world.tools, record: (event) => {
       record(event);
       if (event.subtype === 'init') world.setSession(event.session_id);
     } });
@@ -144,6 +144,21 @@ try {
   const used = probe.events.find((e) => e.type === 'system' && e.subtype === 'init');
   say(`Isolation checked: ${used.tools.length} tools (Read, Skill, ${world.tools.length} practice tools${inClaude ? `, 6 of ${real ? 'the real' : 'a practice'} Google Drive and Sheets, none of Gmail` : ''}), ${used.mcp_servers.length} MCP server${used.mcp_servers.length === 1 ? '' : 's'}, ${used.model}, ${runtime.name} ${used.claude_code_version}. Scripts, the browser and a read outside the project were refused.${inClaude ? ' The guard refused a call to Drive, and let the same call through when it was allowed.' : ''}`);
 
+  // Puts the Sheet of a finished run in the trash, in a session of its own: the agent
+  // that was rehearsed has no such tool. The guard lets one call through, for one ID.
+  const putAway = async (log) => {
+    const { id, title } = sheetOf(readFileSync(log, 'utf8'), new RegExp(`^Tapjob - ${PERSON.name} \\([0-9a-f]{8}\\)$`));
+    session?.close();
+    world.google.letGo(id);
+    session = open(1, { trash: true });
+    try {
+      await session.say(`Call the tool ${TRASH} once, with exactly this input: ${JSON.stringify({ fileId: id })}. Then call ${METADATA} once with exactly this input: ${JSON.stringify({ fileId: id })}. Do nothing else, use no skill, and then say "done".`, 5);
+    } finally {
+      session.close();
+      say(world.google.trashed() ? `The Sheet of this run is in the trash, as Drive says itself: ${title}` : `The Sheet of this run may still be in Drive. Look for it there: ${title}`);
+    }
+  };
+
   // ---- The conversation ----
   const costs = [];
   const heardIn = [];
@@ -161,7 +176,8 @@ try {
     say(`[${step}] Agent: ${heard.uses.length} calls, ${usage?.output_tokens ?? 0} tokens out. ${heard.said.at(-1)?.replace(/\s+/g, ' ').slice(0, 220) ?? ''}`);
     return heard.said;
   };
-  if (!given['preflight-only']) {
+  if (given['trash-from']) await putAway(given['trash-from']);
+  else if (!given['preflight-only']) {
     world.google?.setPhase('open');
     // One limit for the conversation, however many sessions it takes.
     const unspent = () => Math.max(0.01, Number(given['budget-usd']) - costs.reduce((n, c) => n + c.usd, 0));
@@ -186,7 +202,6 @@ try {
         say(`The Sheet could not be read at the end: ${error.message}`);
       }
       world.log.readBack = world.google.readBack();
-      if (real) say(`The Sheet of this run is still in Drive: ${made.title}`);
     }
     const snapshot = snapshotOf(world, walked);
     const result = check(snapshot, set);
@@ -202,6 +217,9 @@ try {
     if (stopped) say(`\nStopped early · ${stopped}`);
     say(`\n${outcome(result)} ${runtime.name} with ${given.model}, the ${set.name} jobs, ${given.passing} records, ${given.connector} connector shape. This says nothing about any other runtime.`);
     process.exitCode = result.pass ? 0 : 1;
+    // Not before everything it held is in the private log.
+    if (made && given.log) await putAway(given.log).catch((error) => say(error.message));
+    else if (made && real) say(`The Sheet of this run is still in Drive, because no --log was kept: ${made.title}`);
   }
 } catch (error) {
   say(error.message);

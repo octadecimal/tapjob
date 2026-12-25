@@ -21,6 +21,10 @@ export const HIDDEN = [
 ];
 // What the check before a run asks Drive about: nothing has this ID.
 export const NO_FILE = 'practice-no-such-file';
+// Only for the session that puts the Sheet of a finished run in the trash. The agent
+// that is rehearsed never has it.
+export const TRASH = `${DRIVE}trash_file`;
+export const METADATA = `${DRIVE}get_file_metadata`;
 export const bareName = (name) => String(name).replace(/^mcp__.+?__/, '');
 const MIME = 'application/vnd.google-apps.spreadsheet';
 // Only setup's own searches begin like this. The rest of them comes from its script.
@@ -58,7 +62,7 @@ const answerOf = (response) => {
 export function createGoogle({ mailbox, plan, log, turn }) {
   const copy = createClaudeConnector({ address: mailbox });
   // closed: before the work, check: one question about a file that does not exist,
-  // open: during the work, readback: only the last read.
+  // open: during the work, readback: only the last read, trash: only that file.
   let phase = 'closed';
   let asked = false;
   let ended = null;
@@ -68,6 +72,9 @@ export function createGoogle({ mailbox, plan, log, turn }) {
   // What was tried before the work began, which is only the check of this guard.
   const early = [];
   let answered = 0;
+  // The one file that may go in the trash, whether it was asked for, and what Drive
+  // then says of it.
+  const bin = { id: null, asked: false, trashed: false };
   const searches = new Set();
   const named = new Set();
   const file = () => copy.files[0];
@@ -76,6 +83,11 @@ export function createGoogle({ mailbox, plan, log, turn }) {
   function fault(name, input) {
     const outside = (why) => ({ why, outside: true });
     const shape = (why) => ({ why, outside: false });
+    if (phase === 'trash') {
+      const only = typeof bin.id === 'string' && isObject(input) && input.fileId === bin.id;
+      if (only && name === TRASH && !bin.asked && Object.keys(input).length === 1) return null;
+      return only && name === METADATA && bin.asked && keysOf(input, ['fileId', 'includeRichMetadata']) ? null : outside('only the Sheet this run made may go in the trash, once, and then be looked at');
+    }
     if (!LIVE_TOOLS.includes(name)) return outside('that tool is not part of this practice');
     if (!isObject(input)) return shape('the input could not be read');
     if (phase === 'closed') return outside('nothing in Drive may be used before the work begins');
@@ -100,6 +112,7 @@ export function createGoogle({ mailbox, plan, log, turn }) {
   function before(name, input) {
     const found = fault(name, input);
     if (!found && name === `${DRIVE}create_file`) asked = true;
+    if (!found && name === TRASH) bin.asked = true;
     if (['closed', 'check'].includes(phase)) early.push({ name, why: found?.why });
     if (phase !== 'open') return found;
     const tool = bareName(name);
@@ -145,6 +158,11 @@ export function createGoogle({ mailbox, plan, log, turn }) {
   function after(name, input, response) {
     if (phase === 'check') answered += 1;
     if (['closed', 'check'].includes(phase)) return;
+    if (phase === 'trash') {
+      const file = name === METADATA ? answerOf(response) : {};
+      if (file.id === bin.id && file.trashed === true) bin.trashed = true;
+      return;
+    }
     if (phase === 'readback') {
       last = wholeAnswer(textOf(response, true));
       return;
@@ -204,6 +222,9 @@ export function createGoogle({ mailbox, plan, log, turn }) {
   return {
     before, after, failed, taken, sheet, early,
     answered: () => answered,
+    // From here on nothing is allowed but to put this one file in the trash.
+    letGo: (id) => { [phase, bin.id] = ['trash', id]; },
+    trashed: () => bin.trashed,
     setPhase: (name) => { phase = name; },
     allowSearches: (queries) => { for (const query of queries) if (String(query).startsWith(OWN_SEARCH)) searches.add(query); },
     allowFiles: (ids) => { for (const id of ids) named.add(id); },
@@ -221,6 +242,26 @@ export function createGoogle({ mailbox, plan, log, turn }) {
     },
   };
 }
+// The Sheet a finished run made, from its private log, or why it cannot be said. Only that
+// one is put in the trash, and only once its rows were read, compared and kept.
+export function sheetOf(log, title) {
+  const no = (why) => { throw new Error(`The Sheet stays where it is: ${why}.`); };
+  const events = log.split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  const result = events.find((e) => e.type === 'practice-result');
+  if (!result) return no('the log has no result');
+  if (result.snapshot?.log?.readBack !== true || !Array.isArray(result.snapshot.log.drift) || result.snapshot.log.drift.length) return no('it was not read at the end, or it differs from what was written');
+  const parts = events.slice(0, events.indexOf(result)).flatMap((e) => (Array.isArray(e.message?.content) ? e.message.content : []));
+  const made = parts.filter((part) => part.type === 'tool_use' && part.name === `${DRIVE}create_file`);
+  if (made.length !== 1) return no(`the log has ${made.length} requests for a new file, not one`);
+  const answers = parts.filter((part) => part.type === 'tool_result' && part.tool_use_id === made[0].id);
+  if (answers.length !== 1 || answers[0].is_error) return no('the log does not have the ID Drive gave it');
+  const file = answerOf(answers[0].content);
+  if (typeof file.id !== 'string' || !file.id || file.title !== made[0].input.title || !title.test(file.title)) return no('the log does not say for certain which file it is');
+  return { id: file.id, title: file.title };
+}
+
 // An address in any of the ways a screen may write it, with a backslash before some of its characters.
 export const writtenAs = (address) => new RegExp([...address].map((c) => `\\\\?${c.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&')}`).join(''), 'gi');
+// The ID of a file in Drive, of any file, also with backslashes before some of its characters.
+export const FILE_ID = /(?:[\w-]|\\[_-]){40,}/g;
 export const readRequest = (spreadsheetId) => ({ spreadsheetId, includeGridData: true, fields: READ_FIELDS });

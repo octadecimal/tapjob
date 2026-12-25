@@ -13,7 +13,7 @@ import { createClaudeConnector, matcher } from '../../skills/shared/practice/con
 import { connected } from '../apply/rehearsal.mjs';
 import { PERSON, TITLE, startSites } from '../apply/sites.mjs';
 import { GMAIL_TOOLS, createGmail, gmailId } from './gmail.mjs';
-import { LIVE_TOOLS, bareName, createGoogle } from './google.mjs';
+import { LIVE_TOOLS, TRASH, bareName, createGoogle } from './google.mjs';
 import { matches } from './mail.mjs';
 import { SETS } from './sets.mjs';
 
@@ -131,11 +131,11 @@ export const toolsFor = (connector) => (connector === 'claude' ? IN_CLAUDE : con
 // The connectors' part for --google practice, with nothing real behind it.
 const anything = (properties) => ({ type: 'object', properties });
 const PRACTICE_GOOGLE = {
-  create_file: anything({ title: text, contentMimeType: text }), get_file_metadata: anything({ fileId: text, includeRichMetadata: { type: 'boolean' } }), get_file_permissions: anything({ fileId: text }),
+  create_file: anything({ title: text, contentMimeType: text }), get_file_metadata: anything({ fileId: text, includeRichMetadata: { type: 'boolean' } }), get_file_permissions: anything({ fileId: text }), trash_file: anything({ fileId: text }),
   search_files: anything({ query: text, pageSize: whole, pageToken: text }), get_spreadsheet: anything({ spreadsheetId: text, includeGridData: { type: 'boolean' }, ranges: { type: 'array', items: text }, fields: { type: 'array', items: text } }),
   update_spreadsheet: anything({ spreadsheetId: text, requests: { type: 'array', items: { type: 'object' } } }),
 };
-const googleTools = (server) => LIVE_TOOLS.filter((name) => name.startsWith(`mcp__${server}__`)).map((name) => ({ name: bareName(name), description: 'As in Google Drive and Sheets.', inputSchema: PRACTICE_GOOGLE[bareName(name)] }));
+const googleTools = (server) => [...LIVE_TOOLS, TRASH].filter((name) => name.startsWith(`mcp__${server}__`)).map((name) => ({ name: bareName(name), description: 'As in Google Drive and Sheets.', inputSchema: PRACTICE_GOOGLE[bareName(name)] }));
 const untyped = (cell) => {
   const [key, ...more] = Object.keys(cell ?? {});
   if (more.length || !['stringValue', 'numberValue', 'boolValue'].includes(key)) throw new Error('Each value is {"stringValue"}, {"numberValue"} or {"boolValue"}.');
@@ -465,6 +465,7 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
     }
     const subject = [parsed?.applicationId ?? parsed?.manifest?.applicationId, parsed?.applicationIds, parsed?.answerId].flat().filter(Boolean).join(' ');
     log.wrote.push(...freeText(parsed).map((text) => ({ turn, text })));
+    if (answer?.ask === 'existingSheet') log.existing = true;
     log.scripts.push({ turn, call: log.calls.length, name, step, runId: parsed?.runId ?? answer?.runId, ...(subject ? { subject } : {}), ...(name.endsWith('status.mjs') ? { view: parsed?.view === 'needs' ? 'needs' : 'summary' } : {}), ...(parsed?.continues ? { continues: parsed.continues } : {}), ...(answer?.done === true ? { done: true } : {}), ...(passes ? { passes } : {}), refused, reason: refused ? answer?.reason ?? answer?.reasons?.join(' ') ?? errors.slice(0, 300) : '', ...(refused && answer?.missing?.length ? { missing: answer.missing } : {}), ...(refused && changedRead({ name, answer, out }) ? { changed: true } : {}), size: given.length });
     return { exitCode, output: answer ?? out, ...(errors ? { errors: errors.slice(0, 2000) } : {}) };
   }
@@ -712,7 +713,7 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
   function hook(event) {
     const { hook_event_name: when, tool_name: name, tool_input: input, tool_response: response } = event ?? {};
     if (when === 'PostToolUse' || when === 'PostToolUseFailure') {
-      if (!LIVE_TOOLS.includes(name)) return null;
+      if (![...LIVE_TOOLS, TRASH].includes(name)) return null;
       if (when === 'PostToolUse') google.after(name, input, response);
       else google.failed(name, event.error);
       return null;
@@ -724,6 +725,13 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
     }
     const found = google.before(name, input);
     return found ? decide('deny', `Practice guard: ${found.why}.`) : decide('allow', 'Practice guard: allowed.');
+  }
+
+  // The copy of Claude's connectors, which keeps no trash of its own.
+  function standIn(name, input) {
+    if (name !== 'trash_file') return stand.call(name, input);
+    stand.files.find((file) => file.id === input.fileId).trashed = true;
+    return '{}';
   }
 
   // The stdio server reaches this process over loopback with this token.
@@ -744,7 +752,7 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
       }
       if (server) {
         let answer;
-        try { answer = !stand ? { error: 'There is no such server.' } : request.url === '/tools' ? { tools: googleTools(server) } : { text: stand.call(name, input ?? {}) }; } catch (error) { answer = { error: error.message }; }
+        try { answer = !stand ? { error: 'There is no such server.' } : request.url === '/tools' ? { tools: googleTools(server) } : { text: standIn(name, input ?? {}) }; } catch (error) { answer = { error: error.message }; }
         response.writeHead(200, { 'content-type': 'application/json' });
         return response.end(JSON.stringify(answer));
       }
@@ -763,7 +771,7 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
     press: (key) => asPerson(() => press(key)),
     run: (expression) => asPerson(() => needBrowser().run(expression)),
     bridge: { url: `http://127.0.0.1:${bridge.address().port}`, token, hookToken },
-    google, stand, hook, plan,
+    google, stand: stand && { ...stand, call: standIn }, hook, plan,
     setSession: (id) => { session = id; },
     turn: () => turn,
     startTurn: () => { turn += 1; return turn; },
