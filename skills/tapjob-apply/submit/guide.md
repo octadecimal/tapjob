@@ -18,9 +18,8 @@ If any step is refused or stops, do not act.
 
 Start the run with `scripts/submit.mjs`
 ([starting and ending a run](../../shared/steps.md#starting-and-ending-a-run)),
-then settle earlier attempts with the `tapjob-track` skill inside it, and again
-at the end. After a [short stop](../../shared/steps.md#starting-and-ending-a-run)
-this is needed only when `start` lists attempts under `unfinished`. `begin` refuses every application while any attempt is unfinished,
+then, if `start` lists attempts under `unfinished`, settle them with the
+`tapjob-track` skill inside it. Receipts are looked for at the end. `begin` refuses every application while any attempt is unfinished,
 or while one job has two attempts that may both have gone out and the person has
 not accepted them.
 

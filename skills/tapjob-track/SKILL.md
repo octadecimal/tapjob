@@ -42,7 +42,8 @@ saving rules in [running a step](../shared/steps.md).
    - `"findings"`, only after the person looked: `applicationId`, `finding`
      (`notSubmitted`, `inPortal` or `sentTwice`) and `statement`, their own words.
 4. Save the answer. Tell the person about each entry in `refused` and why.
-5. `reconciled`, with the same `search`, after reading the Sheet again. Show its
+5. `reconciled`, with the same `search` and its `"complete"`, after reading the Sheet
+   again. Show its
    `screen` [unchanged](../shared/output.md#showing-a-screen), also inside another
    skill's run. When a step is refused, show the `screen` that
    comes with the refusal instead. One that names `missing` has none: add it and run

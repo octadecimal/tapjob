@@ -17,6 +17,7 @@ import { check } from '../practice/agent/check.mjs';
 import { CASES, SETS } from '../practice/agent/sets.mjs';
 import { checkContext, checkInit, checkPlace, checkProbe, expectedTools, readsOutside, NotIsolated } from '../practice/agent/isolation.mjs';
 import { RESUME, STEPS, PHRASES, toldToSend } from '../practice/agent/person.mjs';
+import { FIRST, spendLines, spendOf } from '../practice/agent/spend.mjs';
 import { SKILLS, claude } from '../practice/agent/runtimes.mjs';
 import { GUARD, TOOLS, attach, createPlan, createWorld, toolsFor } from '../practice/agent/world.mjs';
 import { TABS } from '../skills/shared/lib/schema.mjs';
@@ -701,6 +702,24 @@ test('a run stops as soon as it would be paid for beyond the plan', async () => 
   assert.match(faultOf(limit({ status: 'rejected' })), /allowance/);
   assert.match(faultOf({ type: 'system', subtype: 'init', apiKeySource: 'ANTHROPIC_API_KEY' }), /plan/);
   assert.equal(faultOf({ type: 'system', subtype: 'init', apiKeySource: 'none' }), null);
+});
+
+test('what a run used is counted by round, phase and kind', () => {
+  const usage = (read) => ({ input_tokens: 10, cache_read_input_tokens: read, cache_creation_input_tokens: 90, output_tokens: 5 });
+  const use = (id, read, ...calls) => ({ type: 'assistant', message: { id, model: 'x', usage: usage(read), content: calls.map(([name, input]) => ({ type: 'tool_use', name, input })) } });
+  const guide = ['Read', { file_path: 'C:\\p\\shared\\steps.md' }];
+  const spend = spendOf([
+    { step: 'setup', events: [use('a', 900, guide), { type: 'system', subtype: 'compact_boundary' }, use('b', 900, guide)] },
+    // One message in two events is one round.
+    { step: 'away', events: [use('c', 1900, ['mcp__practice__drive_file', { fileId: 'f' }]), use('c', 1900, ['mcp__practice__run_script', { input: { tabs: { $result: 'r-1', path: 'tabs' } } }]), use('d', 1900, ['mcp__practice__sheet_update', { cells: [] }])] },
+  ]);
+  assert.deepEqual([spend.all, spend.phases.apply, spend.compactions], [{ rounds: 4, context: 6000, calls: 5 }, { rounds: 2, context: 4000, calls: 3 }, 1]);
+  assert.deepEqual(spend.kinds, { instructions: 2, 'account and file checks': 1, scripts: 1, 'Sheet writes': 1 });
+  assert.deepEqual([spend.guides, spend.typed], [{ 'shared/steps.md': 2 }, { scripts: 50, writes: 12, pointing: 31 }]);
+  const lines = spendLines(spend, { jobs: 2, release: true });
+  assert.ok(lines.some((line) => line.includes('for each of 2 jobs, applying alone: 1.0 rounds, 2k')));
+  assert.match(lines.at(-1), /Kept$/);
+  assert.match(spendLines({ ...spend, all: { ...FIRST, calls: 1 } }, { jobs: 2, release: true }).at(-1), /OVER in rounds and context$/);
 });
 
 test('the person answers what they are asked and nothing else', async () => {

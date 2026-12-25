@@ -12,6 +12,7 @@ const oneLine = (cell) => String(cell).replace(/\s+/g, ' ').trim().slice(0, 60);
 
 // A heading that is gone or was changed stops every step: without it, no cell can be
 // told from another. Only the person puts it back.
+const UNDO = 'Undo the last change to row 1 in the Sheet, or restore that row from its version history';
 export function headerColumns(tab, headerRow = []) {
   const columns = {};
   const names = Object.keys(TABS[tab].columns);
@@ -19,11 +20,11 @@ export function headerColumns(tab, headerRow = []) {
     const found = headerRow.indexOf(name);
     if (found < 0) {
       const there = headerRow[i] ?? '';
-      const fix = names.includes(there) ? 'Undo the last change to row 1 in the Sheet, or restore that row from its version history'
+      const fix = names.includes(there) ? UNDO
         : `Cell ${letter(i)}1 is ${there === '' ? 'empty' : `"${oneLine(there)}"`}. Let the person type ${name} there`;
       throw new TapjobError('HEADERS', `The ${tab} tab is missing the "${name}" column, so nothing was changed. ${fix}, then run this again.`);
     }
-    if (headerRow.indexOf(name, found + 1) >= 0) throw new TapjobError('HEADERS', `The ${tab} tab has two "${name}" columns.`);
+    if (headerRow.indexOf(name, found + 1) >= 0) throw new TapjobError('HEADERS', `The ${tab} tab has two "${name}" columns, so nothing was changed. ${UNDO}, then run this again.`);
     columns[name] = found;
   });
   return columns;

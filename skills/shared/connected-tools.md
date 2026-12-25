@@ -76,6 +76,8 @@ rows (about 188 KB) in one append, nine requests in one batch.
   number as `numberValue` and a blank as an empty cell, with `fields` set to
   `userEnteredValue`. A `stringValue` is stored as written, so `interpretsInput`
   is `false`. It is `true` for a tool that enters text as if it were typed.
+- Never send a request to see whether it works. With `fields` set and no value, it
+  empties the cell.
 - Requests name a tab by its numeric ID, and count rows and columns from 0. A
   step's `row` counts from 1 and its `column` from 0.
 - Keep the order given. Several operations may go in one call.

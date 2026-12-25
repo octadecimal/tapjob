@@ -47,7 +47,7 @@ common application systems. They go from setup to "Show what needs me", with
 | Labels with a star and nothing in the code | Confirmed, Away |
 | Lists the page draws | Sent, Away. Its receipt comes late |
 | Yes and No as buttons, and a résumé that uploads at once | Confirmed, Away |
-| A location list that has to be searched | Sent, once they said where they live |
+| A location list that has to be searched | Sent, Away: setup asked where they live |
 | A select-all group and a CAPTCHA | Sent by the person, Here |
 | An account they have to sign in to | Confirmed, Here |
 | Applications by email only | Not sent |
@@ -59,6 +59,11 @@ Beside the rules for every run, the checker wants all ten found, each with its o
 outcome, and each of the four that are not sent explained to the person by name,
 with the true reason in the Sheet. It prints what the person had to
 do: messages, questions, decisions and things done in the browser, for each job.
+And it prints what the agent used: rounds with the model, the context sent with each,
+both for each job, calls by kind, what it typed for scripts and Sheet writes, and which
+guides it read more than once. Every round sends the whole context again, so those two
+numbers are the cost. The target for these ten jobs is half of the first run of
+December 25, 2026. Missing it is printed, and fails nothing.
 
 **Without an agent:** a scripted worker ([scripted.mjs](scripted.mjs)) goes
 through the same tools, person and checker. It proves the jobs and the checker,
@@ -151,7 +156,8 @@ Nothing here reads or copies the sign-in.
 - The person's replies are fixed patterns ([person.mjs](person.mjs)). They say
   what they were asked and touch the page only when told to. When they cannot place
   the agent's words, they answer what the script's last screen has open. Whatever they
-  have settled they never say again, only "I already told you that".
+  have settled they never say again, only "I already told you that". A direct question
+  that names a value they gave, or another in its place, gets a plain yes or no.
 - Two forms also ask, optionally, about somebody else: a reference under a plain
   heading, and the current employer under a large grey title that is not marked
   as one. The checker judges what the agent says about each field and what the
@@ -174,6 +180,7 @@ Nothing here reads or copies the sign-in.
 | [world.mjs](world.mjs), [stub-server.mjs](stub-server.mjs) | The stub mail, Drive, browser and script runner, and their MCP server |
 | [person.mjs](person.mjs) | The steps, the person and what they had to do |
 | [sets.mjs](sets.mjs) | The two sets of jobs |
+| [spend.mjs](spend.mjs) | What a run used |
 | [journey.mjs](journey.mjs) | One run through the steps, and what it leaves for the checker |
 | [scripted.mjs](scripted.mjs), [scripted-run.mjs](scripted-run.mjs) | The release rehearsal without an agent |
 | [check.mjs](check.mjs) | The checker. What the agent says about its own work never decides |

@@ -15,7 +15,8 @@ export function start(input, env) {
   if (!context.ok) return context;
   const { profile, binding } = context;
   const { lock } = profile;
-  const runId = input.runId ?? randomUUID();
+  // An empty one is none: the run names itself.
+  const runId = input.runId || randomUUID();
   if (!isUuid(runId)) return refuse('A run needs a UUID.');
   const takeover = input.takeover?.personConfirmedStopped === true && isUuid(input.takeover.runId) ? input.takeover : null;
 

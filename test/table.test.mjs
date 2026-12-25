@@ -36,6 +36,20 @@ test('stops on a missing or duplicate header', () => {
   assert.throws(() => parseTable('Answers', []), code('HEADERS'));
 });
 
+test('a heading that was emptied or changed says which cell to put right', () => {
+  const says = (column, cell) => {
+    const values = sheetValues('Answers', [answer]);
+    values[0][values[0].indexOf(column)] = cell;
+    try { return parseTable('Answers', values); } catch (error) { return error.message; }
+  };
+  assert.match(says('answerId', ''), /missing the "answerId" column, so nothing was changed\. Cell A1 is empty\. Let the person type answerId there/);
+  assert.match(says('scope', 'Scope\nnote'), /Cell D1 is "Scope note"\. Let the person type scope there/);
+  // Another column stands there: typing over it would lose that one.
+  const undo = /so nothing was changed\. Undo the last change to row 1 in the Sheet, or restore that row/;
+  assert.match(says('scope', 'question'), undo);
+  assert.throws(() => parseTable('Answers', sheetValues('Answers', [answer]).map((row) => row.toSpliced(3, 1))), (error) => /"scope"/.test(error.message) && undo.test(error.message));
+});
+
 test('stops on duplicate IDs and malformed values', () => {
   assert.throws(() => parseTable('Answers', sheetValues('Answers', [answer, answer])), code('DUPLICATE_ID'));
   const bad = (column, cell) => {
