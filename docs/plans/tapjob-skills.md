@@ -705,7 +705,8 @@ None of the trials passes slice 8, 9 or 10.
 | Search, second | Ended by itself after 22 minutes with 11 listed, 2 ready and none wrong. The rules were loosened afterwards. Replaying its leads offline gives 6 ready, or 10 with the default width | [Second search](../validation/search-2.md) |
 | Forms, first | 12 forms on ten application systems, filled without submitting. None came out right: ten were parked, and two were called prepared with required questions empty. Slice 18 fixed its faults | [Fill only](../validation/fill-only.md) |
 | Forms, second | 11 forms on eight application systems. None was called ready wrongly. Three were ready but for the file, which cannot arrive in such a trial. Eight were parked, four of them for good because of faults in the skill. 33 questions were asked, 18 of them already answered | [#51](https://github.com/octadecimal/tapjob/pull/51) |
-| Agent rehearsal | No run has passed. The latest failed 1 of 28 checks. Every due application arrived once, and nothing else was sent | [Agent rehearsal](../validation/agent-rehearsal.md) |
+| Agent rehearsal, Dec 24 | No run passed. The last failed 1 of 28 checks. Every due application arrived once, and nothing else was sent | [Agent rehearsal](../validation/agent-rehearsal.md) |
+| Agent rehearsal, Dec 25, ten varied jobs | Not a pass: 32 of 34 checks. All six due applications arrived once with the right values, and none of the other four was sent. The agent blanked a Sheet heading and restored it itself, and it asked for the location again after it was given. It took 42 minutes, 1,210 tool calls and 2.3 messages to the person for each application sent. All its messages were read and matched the facts | Not written up yet |
 
 Open gaps:
 
@@ -715,7 +716,8 @@ Open gaps:
 - **Four application systems.** Workable, Comeet, Recruitee and SmartRecruiters could not
   be reached in that trial. Whether an upload arrives has not been seen anywhere.
 - **Release rehearsal.** A fresh agent must pass on the revision that is released,
-  after slice 18. One is running now. None has run on Codex, which members use.
+  after slice 18. The run of Dec 25 did not pass. Its two faults are to be fixed, and a
+  second run follows. None has run on Codex, which members use.
 
 Faults of the second form trial, most important first, with the number of forms:
 
