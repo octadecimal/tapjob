@@ -34,6 +34,8 @@ export function openSession({ runtime, options, cwd, tools, record = () => {} })
     let event;
     try { event = JSON.parse(line); } catch { return; }
     record(event);
+    const paid = runtime.paidFor?.(event);
+    if (paid) return void fail(new Error(paid));
     if (!current) return;
     current.events.push(event);
     try {

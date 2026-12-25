@@ -8,16 +8,11 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
-import { HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, currentAttempt, displayState } from '../../shared/lib/states.mjs';
+import { BLOCKER_NAMES, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, currentAttempt, displayState } from '../../shared/lib/states.mjs';
 import { historyCovered } from '../../shared/lib/history.mjs';
 import { checkWriter, checkAccount, checkSheet, checkSheetFile, describeLock } from '../../shared/lib/writer.mjs';
 import { renderScreen, external } from '../../shared/lib/render.mjs';
 
-const BLOCKER_NAMES = {
-  question: 'Question', signIn: 'Sign in', registration: 'Create an account', captcha: 'CAPTCHA', terms: 'Account terms',
-  history: 'Confirm earlier applications', consent: 'New consent', siteBlock: 'Site blocked', mailLimit: 'Email limit reached',
-  capability: 'Something Tapjob cannot do here',
-};
 const plural = (n, one, many = `${one}s`) => (n === 1 ? one : many);
 const AGAIN = 'Say “what’s my status?” again';
 

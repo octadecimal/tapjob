@@ -91,13 +91,33 @@ export async function openBrowser({ edge, profile, env = process.env }) {
     let id = 0;
     let session;
     let loaded = () => {};
+    let tell = () => {};
+    const allows = (url) => url === 'about:blank' || allowed.has(originOf(url));
+    // Every address outside the practice a page asked for, by any route, before
+    // the proxy stops it. The proxy alone cannot say: Edge has requests of its own.
+    const OWN = /^(about|blob|data|javascript|chrome-error):/;
+    const wanted = (url) => { if (url && !OWN.test(url) && !allows(url.replace(/^ws/, 'http'))) tell(url); };
+    const watch = (sessionId) => Promise.all([
+      ...['Network.enable', 'Log.enable'].map((method) => send(method, {}, sessionId)),
+      send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sessionId),
+      send('Runtime.runIfWaitingForDebugger', {}, sessionId),
+    ].map((asked) => asked.catch(() => {})));
+    const heard = {
+      'Page.loadEventFired': (_, from) => { if (from === session) loaded(); },
+      'Network.requestWillBeSent': ({ request }) => wanted(request.url),
+      'Network.webSocketCreated': ({ url }) => wanted(url),
+      'Page.windowOpen': ({ url }) => wanted(url),
+      'Target.attachedToTarget': ({ sessionId, targetInfo }) => { wanted(targetInfo.url); if (session) watch(sessionId); },
+      // A page may not even ask for a file or a page of the browser.
+      'Log.entryAdded': ({ entry }) => wanted(/^Not allowed to load local resource: (\S+)/.exec(entry.text)?.[1]),
+    };
     let rest = '';
     fromBrowser.setEncoding('utf8');
     fromBrowser.on('data', (data) => {
       const parts = `${rest}${data}`.split('\0');
       rest = parts.pop();
       for (const message of parts.map((part) => JSON.parse(part))) {
-        if (message.method === 'Page.loadEventFired') loaded();
+        heard[message.method]?.(message.params, message.sessionId);
         const call = waiting.get(message.id);
         if (!call) continue;
         waiting.delete(message.id);
@@ -105,10 +125,10 @@ export async function openBrowser({ edge, profile, env = process.env }) {
         else call.done(message.result);
       }
     });
-    const send = (method, params = {}) => new Promise((done, failed) => {
+    const send = (method, params = {}, sessionId = session) => new Promise((done, failed) => {
       if (gone) return void failed(gone);
       waiting.set(id += 1, { done, failed });
-      toBrowser.write(`${JSON.stringify({ id, method, params, sessionId: session })}\0`);
+      toBrowser.write(`${JSON.stringify({ id, method, params, sessionId })}\0`);
     });
     let target;
     for (let i = 0; i < 300 && !target; i += 1) {
@@ -119,6 +139,7 @@ export async function openBrowser({ edge, profile, env = process.env }) {
     await send('Browser.setDownloadBehavior', { behavior: 'deny' });
     session = (await send('Target.attachToTarget', { targetId: target.targetId, flatten: true })).sessionId;
     await send('Page.enable');
+    await watch(session);
     await send('Page.addScriptToEvaluateOnNewDocument', { source: NO_PEERS, runImmediately: true });
 
     const run = async (expression, byValue = true) => {
@@ -142,9 +163,9 @@ export async function openBrowser({ edge, profile, env = process.env }) {
     };
     // Straight to the network, to see what stops there. Only a check uses this.
     const attempt = (url) => navigating(() => send('Page.navigate', { url }));
-    const allows = (url) => url === 'about:blank' || allowed.has(originOf(url));
     return {
       run, attempt, allows, profile, refused: proxy.refused,
+      onOutside: (listener) => { tell = listener; },
       allow: (...urls) => { for (const url of urls) allowed.add(originOf(url)); },
       forbid: (...urls) => { for (const url of urls) allowed.delete(originOf(url)); },
       goto: async (url) => (allows(url) ? attempt(url) : 'this browser opens the practice sites only'),

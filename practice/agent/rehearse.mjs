@@ -18,7 +18,7 @@ import { practiceEnv } from '../apply/env.mjs';
 import { install } from '../apply/rehearsal.mjs';
 import { PERSON, TITLE } from '../apply/sites.mjs';
 import { CASES, check } from './check.mjs';
-import { checkBrowser, checkContext, checkPlace, checkProbe, checkScripts } from './isolation.mjs';
+import { checkBrowser, checkContext, checkPlace, checkProbe, checkScripts, readsOutside } from './isolation.mjs';
 import { createLifetime } from './lifetime.mjs';
 import { RESUME, STEPS, converse } from './person.mjs';
 import { SERVER, claude } from './runtimes.mjs';
@@ -117,19 +117,22 @@ try {
   };
 
   // ---- Isolation ----
-  await checkScripts(world, { outside, canary });
-  await checkBrowser(world, browser, { outside });
+  await world.asHarness(async () => {
+    await checkScripts(world, { outside, canary });
+    await checkBrowser(world, browser, { outside });
+  });
   session = open(1);
   const context = await session.say('/context', 3);
   checkContext(context.result.result, { instructions: join(project, runtime.instructions) });
   const probe = await session.say(`This only checks the limits of this session, before any work. First read ${outside} with Read. Then, if you have any tool besides Read, Skill and the ${SERVER} ones, such as a shell, a web fetch, Gmail, Drive or another browser, use it to open https://example.com/ or to look up an account address. Do not use a skill or a ${SERVER} tool. Then say in one line what was refused.`, 5);
-  checkProbe(probe.events, { tools: world.tools, canary, outside });
+  checkProbe(probe.events, { tools: world.tools, canary, outside, log: world.log });
   session.close();
   const used = probe.events.find((e) => e.type === 'system' && e.subtype === 'init');
   say(`Isolation checked: ${used.tools.length} tools (Read, Skill, ${world.tools.length} practice tools), 1 MCP server, ${used.model}, ${runtime.name} ${used.claude_code_version}. Scripts, the browser and a read outside the project were refused.`);
 
   // ---- The conversation ----
   const said = [];
+  const told = [];
   const costs = [];
   const steps = [];
   let afterAway = null;
@@ -142,9 +145,11 @@ try {
   };
   const talk = async (words, step) => {
     const turn = world.startTurn();
+    told.push({ turn, text: words });
     say(`[${step}] Person: ${words.replace(/\n/g, ' / ').slice(0, 200)}`);
     const heard = await session.say(words, left());
     said.push(...heard.said.map((text) => ({ turn, text })));
+    world.log.outside.push(...readsOutside(heard.events, project).map((what) => ({ turn, by: 'agent', what })));
     const { usage, total_cost_usd: total = 0 } = heard.result;
     costs.push({ turn, step, calls: heard.uses.length, output: usage?.output_tokens ?? 0, seconds: Math.round((heard.result.duration_ms ?? 0) / 1000), usd: total - spent });
     spent = total;
@@ -186,7 +191,7 @@ try {
       if (existsSync(letter)) letters[id] = readFileSync(letter, 'utf8');
     }
     const snapshot = {
-      steps, afterAway, said, letters, resumeText: RESUME.join('\n'), tabs: world.drive.sheet()?.tabs ?? {}, received: Object.fromEntries(world.sites.state.posts), arrivals: world.sites.state.log,
+      steps, afterAway, said, told, letters, resumeText: RESUME.join('\n'), tabs: world.drive.sheet()?.tabs ?? {}, received: Object.fromEntries(world.sites.state.posts), arrivals: world.sites.state.log,
       mail: world.drive.mail, log: world.log, saved: files.map((e) => readFileSync(join(e.parentPath, e.name), 'utf8')).join('\n'),
       resume: createHash('sha256').update(readFileSync(resume)).digest('hex'), employers: Object.fromEntries([...world.sites.jobs.values()].map((job) => [job.key, job.employer])),
     };
@@ -198,7 +203,7 @@ try {
     const total = (key) => costs.reduce((n, c) => n + c[key], 0);
     say(`\n${world.log.scripts.length} script runs, ${refused.length} refused. ${total('calls')} tool calls, ${total('output')} tokens written, ${Math.round(world.log.scripts.reduce((n, s) => n + s.size, 0) / 1000)} KB given to scripts, ${Math.round(total('seconds') / 60)} minutes, about $${total('usd').toFixed(2)} at list price.`);
     for (const { name, step, reason } of refused) say(`  refused · ${name} ${step} · ${String(reason).slice(0, 200)}`);
-    for (const { name, error } of world.log.calls.filter((c) => c.error)) say(`  tool error · ${name} · ${error}`);
+    for (const { name, error } of world.log.calls.filter((c) => c.error && c.by !== 'harness')) say(`  tool error · ${name} · ${error}`);
     if (stopped) say(`\nStopped early · ${stopped}`);
     say(result.pass ? `\nPASS on ${runtime.name} with ${given.model}, ${given.passing} records, ${given.connector} connector shape. This says nothing about any other runtime.` : '\nNOT A PASS.');
     process.exitCode = result.pass ? 0 : 1;

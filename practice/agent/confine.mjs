@@ -30,4 +30,15 @@ fs.existsSync = (path) => {
     throw error;
   }
 };
+// The permission model has no way to allow a flush to the disk, which the skills
+// ask for in case the power fails. Only its refusal is skipped: the file is
+// written either way.
+const { fsyncSync } = fs;
+fs.fsyncSync = (file) => {
+  try {
+    fsyncSync(file);
+  } catch (error) {
+    if (error.code !== 'ERR_ACCESS_DENIED') throw error;
+  }
+};
 syncBuiltinESMExports();
