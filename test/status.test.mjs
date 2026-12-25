@@ -73,7 +73,7 @@ test('shows disjoint counts, grouped needs and next actions without writing or r
 test('“show what needs me” lists each job with its blocker and next step', async () => {
   const { data } = await input();
   const { text } = statusScreen({ ...data, view: 'needs' });
-  assert.match(text, /\| Job \| What is needed \|\n\| --- \| --- \|\n\| Employer C · Example Role \| Question · Answer the start date \|\n\| Employer D · Example Role \| Sign in · Open the employer portal \|/);
+  assert.match(text, /\| Job \| What is needed \|\n\| --- \| --- \|\n\| Employer C · Example Role \| Question: [^|]+ \|\n\| Employer D · Example Role \| Sign in · Open the employer portal \|/);
   assert.doesNotMatch(text, /Confirmed/);
   assertLayout(text);
 });
@@ -87,6 +87,9 @@ test('a question stays named beside another blocker, and an answered one is not 
   const question = records().Answers.find((a) => a.answerId === ids.answerStart).question;
   assert.equal(await line(beside('')), `| Employer C · Example Role | Question: ${question}, Site blocked · Try later |`);
   assert.equal(await line(beside('Monday')), '| Employer C · Example Role | Answered, ready to continue, Site blocked · Try later |');
+  // Its answer was withdrawn after something else had stopped it.
+  assert.equal(await line(beside('', ['siteBlock'])), `| Employer C · Example Role | Question: ${question}, Site blocked · Try later |`);
+  assert.equal(await line(beside('', ['question'])), `| Employer C · Example Role | Question: ${question} |`);
   assert.equal(await line(beside('Monday', ['question'])), '| Employer C · Example Role | Answered, ready to continue |');
 });
 

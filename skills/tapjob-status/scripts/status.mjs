@@ -84,13 +84,12 @@ function needsGroups(store, needing) {
 }
 
 const READY = 'Answered, ready to continue';
-// The next step is that of the last blocker, so a question beside others is named.
+// What the summary counts for this job. The next step is that of the last blocker,
+// so a question says its own.
 function needDetail(store, { row }) {
-  const needs = needed(store, row, READY).map((one) => BLOCKER_NAMES[one] ?? one);
-  const alone = row.blockers.join() === 'question';
-  if (alone && needs.includes(READY)) return READY;
-  const names = alone || !row.blockers.includes('question') ? row.blockers.map((b) => BLOCKER_NAMES[b]) : needs;
-  return [names.join(', ') || 'Check the last attempt', external(row.nextAction)].filter(Boolean).join(' · ');
+  const names = needed(store, row, READY).map((one) => BLOCKER_NAMES[one] ?? one);
+  const next = names.length && row.blockers.join() === 'question' ? '' : external(row.nextAction);
+  return [names.join(', ') || 'Check the last attempt', next].filter(Boolean).join(' · ');
 }
 
 function screen(store, input, now) {

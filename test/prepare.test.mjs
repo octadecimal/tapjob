@@ -1090,6 +1090,18 @@ test('a part about somebody else is known by every heading above it, for every p
     for (const row of [r.Jobs.find((j) => j.jobId === ids.job.H), rowH(r).evidence[0]]) row.title = title;
   }, posting: { url: URL_H, title } }).status;
   assert.deepEqual([called('Partner', 'Partner'), called('Partner', 'Your partner'), called('Emergency Contact Lead', 'Emergency Contact Lead, Kent · You')], ['prepared', 'parked', 'prepared']);
+  // Nor does one called "Referee", in the title of the page.
+  const referee = (pageTitle) => run([field('mail', 'email', { pageTitle })], { change: (r) => {
+    for (const row of [r.Jobs.find((j) => j.jobId === ids.job.H), rowH(r).evidence[0]]) row.title = 'Referee';
+  }, posting: { url: URL_H, title: 'Referee' } }).status;
+  assert.deepEqual([referee(['Referee', 'Referee | Employer H']), referee(['Referee details'])], ['prepared', 'parked']);
+  // Whatever follows the word, the person's own answers stay out.
+  for (const said of ['Spouse Personal Details', 'Partner’s Personal Information', 'Spouse Demographics', 'Dependent Demographics', 'Partner Basic Information', 'Spouse’s Gender', 'Partner Zorblat']) {
+    for (const place of [{ section: said }, ...(said.endsWith('Zorblat') ? [] : [{ pageTitle: [said] }])]) {
+      const result = run(FIELDS.map((f) => ({ ...f, ...place, value: '' })), { change });
+      assert.deepEqual([result.status, ...result.form.map((f) => f.value)], ['parked', ...FIELDS.map(() => '')], said);
+    }
+  }
   const partner = (title) => run([field('mail', 'email', { section: `${title} · Your details` })], { change: (r) => {
     for (const row of [r.Jobs.find((j) => j.jobId === ids.job.H), rowH(r).evidence[0]]) row.title = 'Partner Manager';
   }, posting: { url: URL_H, title: 'Partner Manager' } });

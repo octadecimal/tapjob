@@ -70,7 +70,7 @@ function context(input, row, job) {
   const blockers = new Set(row.blockers.filter((b) => b === 'siteBlock' || b === 'mailLimit'));
   const state = {
     input, row, job, blockers, reasons: [], report: [], actions: [], used: new Set(), blocking: new Set(),
-    created: [], answers: [...input.store.answers], references: [], permissions: new Map(), demographics: [], asks: [],
+    created: [], answers: [...input.store.answers], references: [], permissions: new Map(), demographics: [], asks: [], read: [],
   };
   // What is missing, so that the job is looked at again once it is not.
   state.wait = (ask) => {
@@ -256,8 +256,10 @@ function demographic(state, f, label, meaning, choices) {
 function elsewhere(state, { section = '', pageTitle }) {
   const same = (s) => norm(s).replace(/[\u2018\u2019]/g, "'");
   const own = [state.job.title, state.input.posting?.title, state.job.employer].map(same).filter(Boolean).sort((a, b) => b.length - a.length);
-  // A title of one word, such as "Partner", only as the whole heading.
-  const without = (part) => own.reduce((all, one) => (one.includes(' ') ? all.replaceAll(one, ' ') : all === one ? '' : all), same(part));
+  // A title of one word, such as "Partner", only when the heading says nothing
+  // but these names: "Referee | Example Co".
+  const without = (part) => (same(part).split(/\s*[|\u00b7\u2022]\s*|\s+[\u2013\u2014-]\s+/).every((one) => own.includes(one)) ? ''
+    : own.filter((one) => one.includes(' ')).reduce((all, one) => all.replaceAll(one, ' '), same(part)));
   const parts = section.split(' · ').filter(Boolean);
   if (parts.some((part) => aboutSomebodyElse(without(part)))) return section;
   if (parts.some(namesApplicant)) return '';
@@ -524,14 +526,33 @@ function eligibility(input, row, job, channel, destination) {
 const result = (status, extra = {}) => ({ status, actions: [], save: { answers: [] }, reasons: [], report: [], ...extra });
 const refused = (reason) => result('refused', { reasons: [reason] });
 
+// Whether a reading saw the whole form. One that a sign-in cut short may still say
+// that every section was checked, so nothing that hides a part may be there.
+const sawAll = (form) => form.allSectionsChecked === true && !form.signIn && !form.registration && !form.guardTripped
+  && Array.isArray(form.unreadable) && !form.unreadable.length && form.fields.length > 0
+  && !form.fields.some((f) => f.visible === false && (f.required || holds(f)));
+
+// Whether this reading had the field of an ask that an earlier one noted.
+function readAgain(state, ask) {
+  const row = (id) => state.answers.find((a) => a.answerId === id);
+  if (ask.field) {
+    const asked = (one) => digestOf([one.field, one.question ?? row(one.answerId)?.question, one.choices ?? row(one.answerId)?.choices, one.required, one.boxes === true]);
+    return state.asks.some((now) => now.field && asked(now) === asked(ask));
+  }
+  if (!ask.still) return state.used.has(ask.answerId);
+  const kind = (field) => field.split('/')[0];
+  const about = [ask.answerId, ...(ask.answerIds ?? [])].map(row).filter(Boolean).map((a) => kind(a.scope.field));
+  return state.read.some(({ meaning, label }) => ask.say?.endsWith(`: ${label}`) && about.every((one) => one === kind(meaning)));
+}
+
 function parked(state) {
   const { row, input } = state;
   // A challenge alone does not park: submit hands it over after the claim.
   if (input.channel === 'web' && input.form?.captcha) state.block('captcha', 'A CAPTCHA needs you');
-  // What an earlier reading noted still counts, as it was, where this one did not
-  // see it all. A field that was read again counts as it is now.
+  // What an earlier reading noted still counts, as it was, unless this one saw the
+  // whole form. A field that was read again counts as it is now.
   const before = state.readAll ? { asks: [], jurisdiction: '' } : earlier(row);
-  const asks = [...before.asks, ...state.asks];
+  const asks = [...before.asks.filter((one) => !readAgain(state, one)), ...state.asks];
   const each = [...new Map(asks.map((one) => [digestOf({ ...one, met: undefined, still: undefined, say: undefined, ...(!one.answerId && { say: one.say }) }), one])).values()];
   const answerIds = [...new Set([...(state.readAll ? [] : row.answerIds), ...state.used, ...state.blocking])];
   // Nothing more is entered once the form sends itself or will not settle.
@@ -647,6 +668,7 @@ function webForm(state, destination) {
     const about = ABOUT_THEM.test(f.meaning ?? '') ? elsewhere(state, f) : '';
     const asks = about ? inFull(about, label) : label;
     const own = about ? { ...f, meaning: `question.${slug(label)}-${digestOf(asks).slice(0, 8)}`, about } : f;
+    state.read.push({ meaning: own.meaning || `question.${slug(label)}`, label: oneLine(asks, 120) });
     if (f.type === 'checkbox') held = checkbox(state, own, about ? asks : label, ticks.get(f));
     else held = textField(state, f, label, desired(state, own, asks));
     if (held === null) continue;
@@ -655,7 +677,7 @@ function webForm(state, destination) {
     values.push({ name: seen > 1 ? `${label} (${seen})` : label, digest: sha256(held) });
   }
 
-  state.readAll = form.allSectionsChecked === true;
+  state.readAll = sawAll(form);
 
   // Only a form that never showed one goes without the résumé. A control that is
   // hidden, gone since, not a file upload or of unknown use is for the person.

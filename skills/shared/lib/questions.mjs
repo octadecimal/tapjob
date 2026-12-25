@@ -52,17 +52,21 @@ function stand(answers, row, employerKey, jurisdiction, ask) {
   if (ask.still === 'decide') return { is: 'held' };
   const find = (id) => answers.find((a) => a.answerId === id);
   const saved = find(ask.answerId);
+  // All the answers to what a saved row asks, as preparing would see them.
+  const match = ({ scope: { field, jurisdiction: country }, choices }) => matchAnswer(country === 'any' ? answers : answers.filter((a) => a.scope.jurisdiction === country),
+    { field, choices, jurisdiction, employerKey, applicationId: row.applicationId });
   if (ask.still === 'disagree') {
-    const said = ask.answerIds.map(find).filter((a) => a && usable(a)).map((a) => a.value.trim().toLowerCase());
+    const rows = ask.answerIds.map(find).filter(Boolean);
+    // One that was added since may disagree with those that are left.
+    const others = rows.map(match).find((one) => one.status === 'ambiguous')?.answers ?? [];
+    const said = [...new Set([...rows, ...others])].filter(usable).map((a) => a.value.trim().toLowerCase());
     return new Set(said).size > 1 ? { is: 'held', now: said } : { is: 'over', now: said };
   }
   if (!ask.field) {
     if (!saved) return { is: 'over' };
     // Another row may answer the same question by now, or disagree, as preparing
     // would see.
-    const { field, jurisdiction: country } = saved.scope;
-    const rows = country === 'any' ? answers : answers.filter((a) => a.scope.jurisdiction === country);
-    const found = matchAnswer(rows, { field, choices: saved.choices, jurisdiction, employerKey, applicationId: row.applicationId });
+    const found = match(saved);
     if (found.status === 'ambiguous') return { is: 'anew', now: found.answers.map((a) => a.value) };
     if (found.status !== 'answered' && !usable(saved)) return { is: 'open', answer: found.answer ?? saved };
     const { value } = found.status === 'answered' ? found.answer : saved;
@@ -155,5 +159,5 @@ export function needed(store, row, ready) {
   const others = row.blockers.filter((b) => b !== 'question');
   const act = held.map(({ ask }) => `Decide: ${external(ask.say ?? row.nextAction, 200)}`);
   if (due && row.blockers.includes('question')) act.push(ready);
-  return [...asked, ...act, ...others];
+  return [...asked, ...new Set(act), ...others];
 }

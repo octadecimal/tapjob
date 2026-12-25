@@ -62,6 +62,7 @@ Work in one visible tab that you opened.
    ` · `, and `pageTitle` the title of the page and of its document: fill both
    the same way for a field you add. Under one about somebody else, such as
    "Emergency contact" or "References", no saved answer about the person is used.
+   A word beside it that is not known only leads to a question.
    For a tick box
    you add yourself, set `question` to the whole text above it.
    A field marked `secret` comes without its value. Keep the mark, never read

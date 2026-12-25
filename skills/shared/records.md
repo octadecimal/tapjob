@@ -43,7 +43,8 @@ Outreach and Certifications stay empty for now.
   `{at, kind: "approved", detail, title, url}`, the job's title and URL then.
 - A job parked for a question or with demographic fields keeps what its form
   asked, until it is prepared: `{at, kind: "waiting", detail, jurisdiction, asks}`,
-  at most one. Only preparing writes it. `lib/questions.mjs` describes `asks`. No answer is copied there.
+  at most one. Only preparing writes it. A reading that did not see the whole form
+  only adds to it. `lib/questions.mjs` describes `asks`. No answer is copied there.
 
 ## Profile values
 
