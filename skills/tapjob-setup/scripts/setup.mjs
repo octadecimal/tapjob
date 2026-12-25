@@ -19,7 +19,7 @@ import { cellUpdates } from '../../shared/lib/writes.mjs';
 import { LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
 import { isUuid, isTime, isDate, isObject } from '../../shared/lib/values.mjs';
 import { sha256, digestOf } from '../../shared/lib/digest.mjs';
-import { LOCK_ROOT, acquireLocalLock, holdsLocalLock, localLockState, releaseLocalLock, renewLocalLock, takeOverLocalLock } from '../../shared/lib/local-lock.mjs';
+import { LOCK_ROOT, acquireLocalLock, holdsLocalLock, localLockState, releaseLocalLock, renewLocalLock, standingLock, takeOverLocalLock } from '../../shared/lib/local-lock.mjs';
 import { access, readSearches, trashStatus } from '../../shared/lib/sheet-file.mjs';
 import { checkWriter, claimLock, holdsLock, describeLock, checkAccount, checkSheet, STALE_AFTER_MINUTES } from '../../shared/lib/writer.mjs';
 import { renderScreen, external, screenTime, savedZone } from '../../shared/lib/render.mjs';
@@ -292,7 +292,7 @@ function checkProject(input) {
 
 function checkTools(c, input) {
   // Claude shows no account. There the person names it, and the Sheet's owner proves it.
-  const missing = CAPABILITIES.filter((name) => !input.capabilities?.includes(name) && !(c.session && name === 'accountMetadata'));
+  const missing = CAPABILITIES.filter((name) => !(Array.isArray(input.capabilities) && input.capabilities.includes(name)) && !(c.session && name === 'accountMetadata'));
   if (missing.length) stop(`Gmail or Drive cannot do something setup needs here: ${missing.join(', ')}`, 'Turn on the Gmail and Google Drive apps for this session.');
   if (typeof input.interpretsInput !== 'boolean') stop('How the Sheet reads typed text is unknown, so nothing can be written safely', 'Ask for setup to check how the Drive app writes cells.');
 }
@@ -447,12 +447,18 @@ const hasOpenAttempt = (rows) => {
 // both: that run was last active long enough ago, has no attempt open, and a
 // person says it stopped. Returns their question, or null to go on.
 function oldRun(c, { held, lock, rows }) {
+  const attempt = () => hasOpenAttempt(rows) && stop('An application attempt is still open, so the lock its run left stays', 'Say “check my receipts” to settle that attempt.');
+  // That run ended itself, and only could not clear its lock in the Sheet.
+  if (!held && lock && !standingLock({ lock, writerEpoch: lock.epoch }, c.binding.sheetId, c.locks)) {
+    attempt();
+    return null;
+  }
   if (held && !held.holder) stop('A lock on this machine cannot be read', `Ask whoever set up Tapjob to delete ${external(held.dir, 300)} after checking nothing is running.`);
   const minutes = Math.min(held?.minutes ?? Infinity, lock ? describeLock(lock, { now: c.now }).minutes : Infinity);
   if (!(minutes >= STALE_AFTER_MINUTES)) {
     stop(`Another run on this machine was active ${minutes} minutes ago and may still be going`, `Wait ${STALE_AFTER_MINUTES - minutes} minutes, and finish or close other Tapjob threads.`);
   }
-  if (hasOpenAttempt(rows)) stop('An application attempt is still open, so the lock its run left stays', 'Say “check my receipts” to settle that attempt.');
+  attempt();
   if (c.input.oldRunStopped === true) return null;
   return ask(c, 'oldRunStopped', 'Paused', [`An earlier run on this machine did not finish · last active ${minutes} minutes ago`, 'Nothing more will be written until you say it has stopped'],
     ['Close the earlier thread, then say “the old run has stopped”.', 'Say “stop” to leave setup for now.']);

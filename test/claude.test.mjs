@@ -1089,6 +1089,25 @@ test('a search for jobs counts mail that was not found only in a mailbox shown t
   assert.deepEqual([found.ok, coverageOf(second).complete], [true, true], found.reason);
 });
 
+test('a search whose read was not accepted still lets go of this machine', (t) => {
+  const w = finished(t);
+  w.time = Date.now();
+  const step = (name, more = {}) => find(name, { root: w.project, file: w.file(w.sheet.id), read: nameOf(w.read(w.sheet.id)), ...more }, { ...w.env(), project: w.project });
+  const save = (result) => { for (const { tab, row, column, value } of result.writes.updates) rowsOf(w, tab)[row - 1][column] = value; };
+  const first = step('lock');
+  save(first);
+  assert.match(step('lock').reason, /Another run holds the lock/);
+  const failed = step('unlock', { runId: first.runId, read: 'never-kept' });
+  assert.deepEqual([failed.ok, failed.missing], [false, ['read']]);
+  // It may go on to clear the Sheet, and if it never can, the next one starts at once.
+  const next = step('lock');
+  assert.equal(next.ok, true, next.reason);
+  save(next);
+  assert.match(step('heartbeat', { runId: first.runId }).reason, /does not hold the lock/);
+  save(step('unlock', { runId: next.runId }));
+  assert.equal(storeOf(w).profile.lock, undefined);
+});
+
 test('application email is off, whatever a mail check recorded', (t) => {
   const w = world(t);
   const mail = { checkVersion: 1, check: 'tapjob-skills/8b', result: 'passed', checkedAt: w.now(), account: ME, deviceId: 'd', path: 'p' };

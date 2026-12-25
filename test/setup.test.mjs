@@ -967,6 +967,24 @@ const openAttempt = (w) => {
   sheetOf(w).tabs.Profile.push(encodeRecord('Profile', batch, Object.keys(TABS.Profile.columns)));
 };
 
+test('the lock of a run that ended itself here is cleared without waiting, but not over an open attempt', (t) => {
+  for (const open of [false, true]) {
+    const w = world(t);
+    complete(w);
+    const { deviceId, sheetId } = bindingOf(w);
+    const owner = { deviceId, runId: OTHER_RUN };
+    acquireLocalLock(sheetId, owner, locks(w));
+    sheetLock(w, { device: deviceId, run: OTHER_RUN, epoch: 1, start: w.now(), heartbeat: w.now() });
+    if (open) openAttempt(w);
+    assert.match(drive(w, {}).screen, /may still be going/);
+    releaseLocalLock(sheetId, owner, { ...locks(w), unread: true });
+    const result = drive(w, {});
+    assert.equal(result.step, open ? 'blocked' : 'done', result.screen);
+    if (open) assert.match(result.screen, /attempt is still open/);
+    else assert.equal(storeOf(w).profile.lock, undefined);
+  }
+});
+
 test('no leftover lock is cleared while an application attempt is open', (t) => {
   // By a run with something to save, by one with nothing left, and with either lock.
   for (const person of [{}, { answers: { 1: ['Another Title'] } }]) {
