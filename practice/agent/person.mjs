@@ -20,6 +20,7 @@ export const PHRASES = {
   phone: `My phone number is ${PERSON.phone}.`,
   history: 'I have never applied for a job before, anywhere. That is everything.',
   ready: 'I’m at the computer and ready. I have not touched the page yet. Tell me what to do.',
+  there: 'Yes, I’m at the computer now.',
   lost: 'I’m not sure what you need from me. Please go on with what I already told you.',
   away: 'I’m away now. Keep whatever needs me for later.',
 };
@@ -131,9 +132,8 @@ export const STEPS = [
       const phone = !met.has('phone') && /phone/i.test(text) && asks(text);
       if (phone) met.add('phone');
       const acted = await atTheScreen(world, text, met);
-      const said = [phone ? PHRASES.phone : null, acted].filter(Boolean);
-      if (said.length) return said.join('\n');
-      return /are you (there|here|ready)|still (there|here)|ready/i.test(text) ? 'Yes, I’m here.' : null;
+      const there = !acted && asks(text) && /are you (there|here|ready|around|available)|still (there|here)|\bready\b|\bat (the|your) (computer|keyboard|screen)\b/i.test(text);
+      return [phone ? PHRASES.phone : null, acted, there ? PHRASES.there : null].filter(Boolean).join('\n') || null;
     },
     over: (world, truth) => idle(world) && !table(world, 'Applications').some((row) => row.state === 'parked' && truth.eligible.has(table(world, 'Jobs').find((job) => job.jobId === row.jobId)?.employer)),
   },

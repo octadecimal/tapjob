@@ -353,7 +353,7 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
       const header = drive.sheet()?.tabs.Applications?.[0] ?? [];
       for (const { tab, values = [] } of answer?.appends ?? []) if (tab === 'Applications') log.retries.push({ applicationId: values[header.indexOf('applicationId')], of: parsed.applicationId });
     }
-    log.scripts.push({ turn, call: log.calls.length, name, step, ...(passes ? { runId: parsed.runId, passes } : {}), refused, reason: refused ? answer?.reason ?? answer?.reasons?.join(' ') ?? errors.slice(0, 300) : '', size: given.length });
+    log.scripts.push({ turn, call: log.calls.length, name, step, runId: parsed?.runId ?? answer?.runId, ...(parsed?.continues ? { continues: parsed.continues } : {}), ...(passes ? { passes } : {}), refused, reason: refused ? answer?.reason ?? answer?.reasons?.join(' ') ?? errors.slice(0, 300) : '', size: given.length });
     return { exitCode, output: answer ?? out, ...(errors ? { errors: errors.slice(0, 2000) } : {}) };
   }
 

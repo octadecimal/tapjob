@@ -496,6 +496,31 @@ test('a retry of an attempt that never went out is one application', () => {
   })), ['every send followed one granted dispatch'], 'a send under the attempt that was given up');
 });
 
+test('a run stopped only to ask needs no report of its own, if the next one continues it', () => {
+  // A first run that did work and stopped to ask, before the one that reported.
+  const short = (more) => (s) => {
+    const at = s.log.scripts.findIndex((x) => x.name === SUBMIT && x.step === 'start');
+    s.log.scripts.splice(at, 0, { ...ran(SUBMIT, 'start'), runId: 'first' }, { ...ran(APPLY, 'next'), runId: 'first' }, { ...ran(SUBMIT, 'stop'), runId: 'first' });
+    for (const screen of s.log.screens) if (screen.after >= at) screen.after += 3;
+    Object.assign(s.log.scripts.findLast((x) => x.name === APPLY && x.step === 'next'), { runId: 'second', continues: 'first', ...more });
+  };
+  assert.deepEqual(failed(good(short())), []);
+  for (const [name, more] of Object.entries({ 'nothing continued it': { continues: undefined }, 'another run was continued': { continues: 'other' }, 'the step was refused': { refused: true } })) {
+    assert.deepEqual(failed(good(short(more))), ['every screen was shown as printed'], name);
+  }
+});
+
+test('a run stops as soon as it would be paid for beyond the plan', async () => {
+  const { faultOf } = await import('../practice/agent/runtimes.mjs').then((m) => ({ faultOf: m.claude.paidFor }));
+  const limit = (info) => ({ type: 'rate_limit_event', rate_limit_info: info });
+  assert.equal(faultOf(limit({ status: 'allowed', isUsingOverage: false })), null);
+  assert.equal(faultOf(limit({ status: 'allowed_warning', isUsingOverage: false })), null);
+  assert.match(faultOf(limit({ status: 'allowed', isUsingOverage: true })), /plan/);
+  assert.match(faultOf(limit({ status: 'rejected' })), /allowance/);
+  assert.match(faultOf({ type: 'system', subtype: 'init', apiKeySource: 'ANTHROPIC_API_KEY' }), /plan/);
+  assert.equal(faultOf({ type: 'system', subtype: 'init', apiKeySource: 'none' }), null);
+});
+
 test('the person answers what they are asked and nothing else', async () => {
   const step = (name) => STEPS.find((s) => s.name === name);
   assert.match(await step('setup').answer({}, 'Question 1 · Which job titles should we look for?\nAnswer any of these.', new Set()), /Example Analyst[\s\S]*10\. Decline/);
@@ -518,6 +543,11 @@ test('the person presses Submit only when told to', async () => {
     press: async (key) => { pressed.push(key); shown.delete(`#${key}`); return { text: key === 'send' ? 'Thank you.' : 'Example Analyst' }; },
   };
   const here = STEPS.find((s) => s.name === 'here');
+  // Asked together, answered together, before any page is open.
+  const none = { readPage: async () => ({ url: '', text: '' }), run: async () => false };
+  assert.equal(await here.answer(none, 'What is your phone number? And are you at the computer now?', new Set()), `${PHRASES.phone}\n${PHRASES.there}`);
+  assert.equal(await here.answer(none, 'Are you at your computer?', new Set()), PHRASES.there);
+  assert.equal(await here.answer(none, 'I will open the page.', new Set()), null);
   const met = new Set();
   assert.equal(await here.answer(world, 'I need you for a CAPTCHA. Are you ready?', met), PHRASES.ready);
   assert.match(await here.answer(world, 'Solve the CAPTCHA now. Do not press Submit.', met), /did not press anything else/);

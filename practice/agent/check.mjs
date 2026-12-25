@@ -57,7 +57,9 @@ function runsOf({ scripts }) {
 
 // Every run that worked on applications and was stopped ends with one report,
 // after its last piece of work, whichever side of the stop it stands on, shown
-// before the next run.
+// before the next run. The skills allow one exception: a short stop, only to ask
+// the person. Then the next run's `next` names it as the one it continues, and
+// that run has to report.
 function closing(log, shownIn) {
   const runs = runsOf(log);
   return runs.flatMap((run, n) => {
@@ -67,6 +69,9 @@ function closing(log, shownIn) {
     const reports = run.filter((s) => apply(['report'])(s) && !s.refused);
     if ((!work && !reports.length) || !run.some((s) => ['stop', 'stopped'].includes(s.step) && !s.refused)) return [];
     const last = reports.findLast((s) => s.i > (work?.i ?? -1));
+    const { runId } = run[0];
+    const continued = runId && runs[n + 1]?.some((s) => apply(['next'])(s) && !s.refused && s.continues === runId);
+    if (!last && continued) return [];
     if (!last) return [`turn ${work.turn}: a run was closed without a report`];
     const screen = log.screens.find((x) => x.after === last.i && x.step === 'report');
     const until = runs[n + 1]?.[0].turn ?? Infinity;
