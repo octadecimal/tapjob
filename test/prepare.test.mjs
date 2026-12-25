@@ -1074,6 +1074,17 @@ test('a part about somebody else is known by every heading above it, for every p
     const result = run(FIELDS.map((f) => ({ ...f, section: other })), { change });
     assert.deepEqual([result.status, value(result, 'gender'), value(result, 'mail')], ['parked', '', ''], other);
   }
+  // The title of the page says it too, for every kind of field.
+  const titled = (pageTitle, section = '') => run([...FIELDS, box('v', 'demographics.veteran', { label: 'I am a protected veteran' }),
+    ...['Male', 'Female'].map((label) => box(`box${label}`, 'demographics.gender', { label, question: 'Gender (select one)', group: 1 }))].map((f) => ({ ...f, section, pageTitle })), { change });
+  const page = titled(['Emergency Contact', 'Example Co']);
+  assert.equal(page.status, 'parked');
+  assert.equal(page.saved.length, FIELDS.length + 2);
+  assert.ok(page.saved.every((a) => a.question.startsWith('Emergency Contact: ')), page.saved.map((a) => a.question).join());
+  for (const own of [titled(['Emergency Contact'], 'Your details'), titled(['Emergency Medicine Careers'])]) {
+    assert.ok(own.trace.some((action) => action.key === 'gender' && action.value === 'Male'));
+    assert.ok(own.trace.some((action) => action.key === 'boxMale' && action.op === 'check'));
+  }
   // A job called "Partner" does not hide the applicant's own.
   const called = (title, section) => run([field('mail', 'email', { section })], { change: (r) => {
     for (const row of [r.Jobs.find((j) => j.jobId === ids.job.H), rowH(r).evidence[0]]) row.title = title;

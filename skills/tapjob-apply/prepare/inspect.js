@@ -443,7 +443,8 @@
       .filter((one) => one.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)];
   };
   // The title of the page: its first heading of level 1, unless fields of the form
-  // stand before it. It names the page, not a part of the form.
+  // stand before it. It names the page, not a part of the form, so it is given
+  // apart, with the title of the document: an employer may be called "Partner".
   const titleOf = (el, headings) => {
     const doc = el.ownerDocument;
     const all = [...shownHeadings(doc), ...headings.filter((one) => one.ownerDocument === doc)];
@@ -452,20 +453,26 @@
     return title && first && first.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING ? null : title;
   };
   const NAMED = `${GROUP}, [role="region"], section, details, table, [aria-label], [aria-labelledby]`;
-  const sectionOf = (el) => {
+  const placeOf = (el) => {
     const path = pathOf(el);
     const headings = headingsOf(el);
-    const titles = new Set(path.filter((one) => one === el || one.matches('iframe, frame')).map((one) => titleOf(one, headings)));
+    const pages = path.filter((one) => one === el || one.matches('iframe, frame'));
+    const titles = new Set(pages.map((one) => titleOf(one, headings)));
+    const pageTitle = pages.map((one) => one.ownerDocument.title);
     const open = [];
     for (const one of headings) {
       const box = boxOf(one);
-      if (titles.has(one) || (box && !path.includes(box))) continue;
+      const closed = box && !path.includes(box);
+      // A banner around the title does not close it. A part with fields does.
+      if (titles.has(one) && !(closed && box.querySelector(CONTROLS))) pageTitle.unshift(text(one));
+      if (closed) continue;
       const around = pathOf(one);
       const ended = (was) => levelOf(was.one) >= levelOf(one) && !(was.box && was.box !== box && !was.box.matches('form') && around.includes(was.box));
-      open.splice(0, open.length, ...open.filter((was) => !ended(was)), { one, box });
+      open.splice(0, open.length, ...open.filter((was) => !ended(was)), ...(titles.has(one) ? [] : [{ one, box }]));
     }
     const names = path.filter((one) => one !== el && one.matches(NAMED)).map(nameOf).reverse();
-    return [...new Set([...open.map(({ one }) => text(one)), ...names].filter(Boolean).map((said) => said.slice(0, 1000)))].join(' · ');
+    const list = (all) => [...new Set(all.map((said) => said.replace(/\s+/g, ' ').trim().slice(0, 1000)).filter(Boolean))];
+    return { section: list([...open.map(({ one }) => text(one)), ...names]).join(' · '), pageTitle: list(pageTitle) };
   };
   // Options with one name and different values behind it: `mixed` names them.
   const mixed = (field, options) => {
@@ -508,8 +515,9 @@
         key: el.type === 'radio' && known.has(el.name) ? '' : unique(el.type === 'radio' ? el.name : el.id || el.name, index), label: labelOf(el), type: el.tagName === 'SELECT' ? 'select' : el.type,
         required: required(el) && !off, visible: shown && visible(el) && !off, submitsForm: submits(el),
       };
-      const section = sectionOf(el);
+      const { section, pageTitle } = placeOf(el);
       if (section) field.section = section;
+      if (pageTitle.length) field.pageTitle = pageTitle;
       if (el.type === 'radio' || el.type === 'checkbox') {
         const { first, question } = questionOf(el, around.get(scope));
         if (question) field.question = question;

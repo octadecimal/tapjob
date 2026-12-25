@@ -10,7 +10,7 @@ import { validateManifest, mayTakeResume, takesResume, withoutResume, MANIFEST_V
 import { earlier, openQuestions, withWaiting } from '../../shared/lib/questions.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
 import { checkAccount } from '../../shared/lib/writer.mjs';
-import { aboutSomebodyElse } from './somebody.mjs';
+import { aboutSomebodyElse, namesApplicant, titleAboutSomebodyElse } from './somebody.mjs';
 
 const MAX_ROUNDS = 3;
 export const OPEN_STATES = ['queued', 'prepared', 'parked'];
@@ -249,15 +249,20 @@ function demographic(state, f, label, meaning, choices) {
   return value;
 }
 
-// The section when it is about somebody else, or '': "Gender" there is not the
-// person's. The job's own title and employer are left out: "Partner Manager" is not
-// about anybody's partner.
-function elsewhere(state, section = '') {
+// The section of a field when it is about somebody else, or '': "Gender" there is
+// not the person's. So is a page whose title says so, unless the section names the
+// applicant. The job's own title and employer are left out: "Partner Manager" is
+// not about anybody's partner.
+function elsewhere(state, { section = '', pageTitle }) {
   const same = (s) => norm(s).replace(/[\u2018\u2019]/g, "'");
   const own = [state.job.title, state.input.posting?.title, state.job.employer].map(same).filter(Boolean).sort((a, b) => b.length - a.length);
   // A title of one word, such as "Partner", only as the whole heading.
   const without = (part) => own.reduce((all, one) => (one.includes(' ') ? all.replaceAll(one, ' ') : all === one ? '' : all), same(part));
-  return section.split(' · ').some((part) => aboutSomebodyElse(without(part))) ? section : '';
+  const parts = section.split(' · ').filter(Boolean);
+  if (parts.some((part) => aboutSomebodyElse(without(part)))) return section;
+  if (parts.some(namesApplicant)) return '';
+  const title = [pageTitle ?? []].flat().find((one) => titleAboutSomebodyElse(without(one)));
+  return title ? [title, ...parts].join(' · ') : '';
 }
 // What an answer about the person fills. In a part about somebody else such a
 // field is a question of its own, with the name of that part. Their reference and
@@ -275,7 +280,7 @@ const unnamed = (title) => `${oneLine(title, 200)} (${UNNAMED})`;
 // can only be answered for this application.
 function questionOf(state, f, label) {
   const asks = (f.type === 'radio' && f.question) || (f.unlabelled === true ? unnamed(label) : f.label || label);
-  return inFull(elsewhere(state, f.section), asks);
+  return inFull(elsewhere(state, f), asks);
 }
 
 // Tick boxes with one demographic topic under one question are that question,
@@ -299,7 +304,7 @@ function tickGroups(state, fields) {
     }
     const title = meaning.replace(/^demographics\.?/, '').replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').toLowerCase();
     const asks = oneLine(question) ? question : unnamed(`${title.slice(0, 1).toUpperCase()}${title.slice(1)}`);
-    const value = demographic(state, { required: group.some((f) => f.required), boxes: true }, questionOf(state, { section: group[0].section, label: asks }), meaning, labels);
+    const value = demographic(state, { required: group.some((f) => f.required), boxes: true }, questionOf(state, { section: group[0].section, pageTitle: group[0].pageTitle, label: asks }), meaning, labels);
     group.forEach((f, i) => ticks.set(f, value === null ? null : value === labels[i]));
   }
   return ticks;
@@ -394,7 +399,7 @@ function checkbox(state, f, label, tick) {
     // One box alone is a question of its own, under its heading if it has one. A
     // single word without a heading is none.
     const asks = f.question || /^(yes,? )?i\b|\byou\b/i.test(label) ? inFull(f.question, f.label || label) : unnamed(label);
-    const said = demographic(state, { required: f.required, mustTick: f.required }, questionOf(state, { section: f.section, label: asks }), meaning, ['Yes', 'No']);
+    const said = demographic(state, { required: f.required, mustTick: f.required }, questionOf(state, { section: f.section, pageTitle: f.pageTitle, label: asks }), meaning, ['Yes', 'No']);
     want = said === 'Yes';
     if (said === null || (f.required && !want)) return f.checked ? uncheck(state, f, label) : null;
   } else if (CONSENTS.includes(meaning) || (meaning === 'retentionConsent' && /\b(fee|payment|arbitrat)/i.test(label))) {
@@ -639,7 +644,7 @@ function webForm(state, destination) {
       continue;
     }
     let held;
-    const about = ABOUT_THEM.test(f.meaning ?? '') ? elsewhere(state, f.section) : '';
+    const about = ABOUT_THEM.test(f.meaning ?? '') ? elsewhere(state, f) : '';
     const asks = about ? inFull(about, label) : label;
     const own = about ? { ...f, meaning: `question.${slug(label)}-${digestOf(asks).slice(0, 8)}`, about } : f;
     if (f.type === 'checkbox') held = checkbox(state, own, about ? asks : label, ticks.get(f));

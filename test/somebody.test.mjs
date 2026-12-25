@@ -1,7 +1,7 @@
 // Which headings are about somebody other than the applicant.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { aboutSomebodyElse } from '../skills/tapjob-apply/prepare/somebody.mjs';
+import { aboutSomebodyElse, namesApplicant, titleAboutSomebodyElse } from '../skills/tapjob-apply/prepare/somebody.mjs';
 
 const SOMEBODY = [
   'Emergency Contact', 'Emergency contacts', 'EMERGENCY CONTACT INFORMATION', 'Emergency Contact 1', 'Emergency details', 'Section 4: Emergency contact details', 'In case of emergency', 'Who should we contact in an emergency?', 'Person to notify',
@@ -21,4 +21,16 @@ const NOBODY = [
 test('a part is about somebody else by what its whole heading says', () => {
   for (const heading of SOMEBODY) assert.equal(aboutSomebodyElse(heading), true, heading);
   for (const heading of NOBODY) assert.equal(aboutSomebodyElse(heading), false, heading);
+});
+
+test('the title of a page is judged alike, but a word an employer or a job may be called is not enough', () => {
+  const alone = ['Partner', 'Children', 'Emergency', 'Parents', 'Family', 'Guardian', 'The Guardian', 'Parent & Child', 'Family First', 'Friend', 'Referral', 'Example Co | Partner', 'Partner – Example Co'];
+  for (const title of [...NOBODY, ...alone]) assert.equal(titleAboutSomebodyElse(title), false, title);
+  for (const title of ['Emergency Contact', 'Emergency details', 'Your References', 'References', 'Next of kin', 'Spouse', 'Dependants', 'Your partner', 'Partner details', 'Your children', 'Parent/Guardian information',
+    'Emergency Contact | Example Co', 'Example Co – References', 'Step 3: Next of kin', 'Referred by', 'Professional references']) assert.equal(titleAboutSomebodyElse(title), true, title);
+});
+
+test('only a heading that plainly names the applicant ends the title of a page', () => {
+  for (const heading of ['Your details', 'About you', 'Applicant', 'Applicant’s details', 'Your personal information', 'Candidate information', 'Your contact details', 'Step 1: About you', 'Tell us about yourself', 'My details']) assert.equal(namesApplicant(heading), true, heading);
+  for (const heading of ['Details', 'Contact details', 'Personal details', 'Your emergency contact', 'Your references', 'Your application', 'Voluntary questions', 'Your partner’s details', 'Details of the person', 'Their details', '']) assert.equal(namesApplicant(heading), false, heading);
 });

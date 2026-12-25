@@ -31,14 +31,29 @@ const HEADS = /^(references|referees|dependan?ts|spouse|beneficiaries|family mem
 
 const words = (said) => said.normalize('NFKC').toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/'s\b|(?<=s)'/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
+const parts = (text) => text.replace(REFERENCE_KINDS, '').split(' ').filter(Boolean);
+
 export function aboutSomebodyElse(heading) {
   const said = words(heading).replace(NOBODY, ' # ').trim();
   if (PHRASES.some((one) => one.test(said))) return true;
   const only = (text) => {
-    const all = text.replace(REFERENCE_KINDS, '').split(' ').filter(Boolean);
+    const all = parts(text);
     return all.some((one) => PERSON.has(one)) && all.every((one) => PERSON.has(one) || FILLER.has(one) || /^([a-z]|\d{1,2})$/.test(one));
   };
   if (only(said)) return true;
   const [head, ...rest] = String(heading).split(/\s*[:(\u2013\u2014]\s*|\s+-\s+/);
   return rest.length > 0 && HEADS.test(words(head).replace(REFERENCE_KINDS, '').trim());
 }
+
+// An employer or a job may be called "Partner", "Children" or "Emergency". As the
+// title of a page such a word counts only beside one that makes it a person here.
+const CERTAIN = /^(references|referees|dependan?ts|spouses?|beneficiar(y|ies)|relatives|referrers?)$/;
+const WHOSE = /^(your|my|his|her|their|details?|info|information|contacts?|names?|address|relationship)$/;
+
+// The title of a page, or of its document: "Emergency Contact | Example Co".
+export const titleAboutSomebodyElse = (title) => title.split(/\s*[|:]\s*|\s+[\u00b7\u2022\u2013\u2014-]\s+/).some((part) => aboutSomebodyElse(part)
+  && (PHRASES.some((one) => one.test(words(part))) || parts(words(part)).some((one) => CERTAIN.test(one) || WHOSE.test(one))));
+
+// A heading that says that what follows is about the applicant after all.
+const APPLICANT = /^((section|step|part) \w{1,2} )?((tell us )?(more )?about )?(you|yourself|me|(the )?(applicant|candidate)|(your|my|(the )?(applicant|candidate)) (own |personal |basic |contact )*(details?|information|info|particulars|profile))$/;
+export const namesApplicant = (heading) => APPLICANT.test(words(heading));

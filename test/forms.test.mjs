@@ -417,7 +417,7 @@ test('a part added after the guard started is guarded by the next reading, befor
 });
 
 const withPart = async (markup, script = '') => {
-  pages.set('/part.html', `<!doctype html><title>Part</title>${markup}`);
+  pages.set('/part.html', `<!doctype html>${/<title>/.test(markup) ? '' : '<title>Part</title>'}${markup}`);
   await open('part');
   if (script) await evaluate(script);
   return evaluate('tapjobForm.inspect()');
@@ -890,7 +890,7 @@ test('a heading counts only inside the part of the page it stands in', { skip },
   for (const [markup, section] of cases) assert.equal((await partOf(markup)).g, section, markup);
 });
 
-test('the title of the page is no part of the form', { skip }, async () => {
+test('the title of the page is no heading of a part of the form', { skip }, async () => {
   const form = (inside) => `<form>${inside}${CONTACT}${LIST}${SUBMIT}</form>`;
   const cases = [
     [`<h1>Emergency Medicine Careers</h1>${form('')}`, ''],
@@ -904,6 +904,37 @@ test('the title of the page is no part of the form', { skip }, async () => {
     [`${custom('x-page', draws('open', `<h1>Emergency Medicine Careers</h1><form>${CONTACT}${LIST}${SUBMIT}</form>`))}</x-page>`, ''],
   ];
   for (const [markup, section] of cases) assert.equal((await partOf(markup)).g, section, markup);
+});
+
+test('a page whose title is about somebody else gets no answer about the person', { skip }, async () => {
+  const form = (inside = '') => `<form>${inside}${CONTACT}${SUBMIT}</form>`;
+  const asks = [
+    `<h1>Emergency Contact</h1>${form()}`, `<h1>Your References</h1>${form()}`, `<h1>Next of kin</h1>${form()}`, `<h1>References</h1>${form()}`, form('<h1>Emergency Contact</h1>'),
+    // The title of the document alone, and beside the name of the employer or a step.
+    `<title>Emergency Contact</title>${form()}`, `<title>Your references | Example Co</title><h1>Step 3 of 5</h1>${form()}`, `<title>Example Co - Next of kin</title><h2>Contact</h2>${form()}`,
+    // A heading that does not say whose details follow.
+    `<h1>Emergency Contact</h1>${form('<h2>Contact details</h2>')}`, `<h1>Emergency Contact</h1>${form('<h2>Personal details</h2>')}`,
+    // Within a frame's own page, and around the text of a banner.
+    `<section><h1>Emergency Contact</h1><p>Two minutes left</p></section>${form()}`, `<h2>Your details</h2><h1>Emergency Contact</h1>${form()}`,
+  ];
+  const fills = [
+    `<h1>Emergency Medicine Careers</h1>${form()}`, `<h1>Children’s Services</h1>${form()}`, `<h1>Partner Manager</h1>${form()}`, `<title>Partner Manager - Example Co</title>${form()}`,
+    `<h1>Partner</h1>${form()}`, `<h1>Children</h1>${form()}`, `<title>Emergency | Apply</title><h1>Emergency</h1>${form()}`,
+    `<h1>Emergency Contact</h1>${form('<h2>Your details</h2>')}`, `<h1>Your References</h1>${form('<fieldset><legend>About you</legend></fieldset><h3>Applicant’s information</h3>')}`,
+    `<section><h1>Emergency Contact</h1><form><input id="other" aria-label="Name"></form></section>${form()}`, `${form()}<h1>Emergency Contact</h1>`,
+  ];
+  const outcome = async (markup) => {
+    const page = await withPart(markup);
+    // Asked where the form insists, and otherwise taken out again.
+    page.fields.find((f) => f.key === 'name').required = true;
+    const result = prepared(page);
+    const out = result.actions.filter(({ key, op }) => op === 'clear' && ['name', 'email'].includes(key));
+    assert.equal(result.reasons.some((reason) => reason.includes('Full name')), out.length > 0, markup);
+    assert.ok([0, 2].includes(out.length), markup);
+    return out.length > 0;
+  };
+  for (const markup of asks) assert.equal(await outcome(markup), true, markup);
+  for (const markup of fills) assert.equal(await outcome(markup), false, markup);
 });
 
 test('a field comes with every heading it stands under, and the names of its groups', { skip }, async () => {
