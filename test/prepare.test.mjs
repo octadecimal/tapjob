@@ -1463,6 +1463,7 @@ test('a choice the page draws is chosen, opened first, or left to the person', (
   // One that is never pressed is the person's at once, and theirs when they chose.
   const barred = (over) => prepare(input([list({ closed: true, barred: true, ...over })], { round: 1 }));
   assert.deepEqual([barred().status, barred().actions, barred({ required: false }).status, barred({ byPerson: true }).status], ['parked', [], 'prepared', 'prepared']);
+  assert.match(barred({ required: false, value: 'Accept terms' }).report.join(), /could not be opened: Which shift/);
   // Buttons that do not say which is chosen.
   const pair = (over, more = { round: 1 }) => prepare(input([list({ type: 'radio', drawn: 'buttons', options: ['Day', 'Night'], canClear: false, unsure: true, ...over })], more));
   assert.deepEqual(pair({}, told('Night')).actions, [{ op: 'choose', key: 'shift', value: 'Night' }]);

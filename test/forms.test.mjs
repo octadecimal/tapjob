@@ -15,7 +15,7 @@ import { prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { sha256 } from '../skills/shared/lib/digest.mjs';
 import { snapshot, ids, NOW } from '../skills/shared/fixtures/records.mjs';
-import { DISABILITY, ORDINARY as LAYOUTS, OTHERS, REAL, REVIEWED, STUCK, VETERAN } from './layouts.mjs';
+import { DISABILITY, ORDINARY as LAYOUTS, OTHERS, REAL, REVIEWED, STUCK, VETERAN, WAYS, keeping } from './layouts.mjs';
 
 const edge = findEdge();
 const skip = edge ? false : 'Microsoft Edge is not installed';
@@ -1149,6 +1149,24 @@ test('choices the page draws are opened and changed only under the guard, and re
     return [...all, await read()];
   })()`);
   assert.deepEqual(byKey, ['', '', 'Blue team']);
+  // The same with a real mouse, whichever of its events the page listens to.
+  for (const by of WAYS) for (const deaf of [false, true]) {
+    await withPart(`<form>${keeping('xteam', 'Which team? *', ['Blue team', 'Red team'], { by, deaf })}</form>`);
+    await evaluate('tapjobForm.lists()');
+    await evaluate('tapjobForm.inspect()');
+    const [x, y] = await evaluate(`(() => {
+      const el = document.getElementById('xteam');
+      el.focus();
+      el.value = 'Blue team';
+      el.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      const box = document.querySelector('#xteam-menu [role=option]').getBoundingClientRect();
+      return [box.left + 5, box.top + 5];
+    })()`);
+    for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+    assert.equal((await evaluate('tapjobForm.inspect()')).fields.find((f) => f.key === 'xteam').value, deaf ? '' : 'Blue team', `${by}, ${deaf ? 'ignored' : 'taken'}`);
+    await evaluate("document.getElementById('xteam').blur()");
+    assert.equal((await evaluate('tapjobForm.inspect()')).fields.find((f) => f.key === 'xteam').value, deaf ? '' : 'Blue team', `${by}, ${deaf ? 'ignored' : 'taken'}, after leaving it`);
+  }
 });
 
 // The rule for every layout there is.

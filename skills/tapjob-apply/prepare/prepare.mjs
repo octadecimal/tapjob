@@ -990,7 +990,7 @@ function webForm(state, destination) {
       const last = f.barred || input.round >= MAX_ROUNDS;
       if (!last) state.actions.push({ op: 'open', key: f.key });
       else if (f.required && !(f.byPerson && (f.value || f.barred))) state.block('capability', `This list could not be opened: ${wordsFor(f) ?? whereabouts(form.fields, f)}`, 'Choose from it yourself on the page');
-      else if (!f.value) state.report.push(`Left as it is, because this list could not be opened: ${oneLine(label, 120)}`);
+      else if (!f.value || f.barred) state.report.push(`Left as it is, because this list could not be opened: ${oneLine(label, 120)}`);
       if (last) hold(f, label, f.value ?? '');
       continue;
     }

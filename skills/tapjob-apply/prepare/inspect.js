@@ -47,8 +47,6 @@
   const enter = (event) => {
     if (event.key === 'Enter' && event.composedPath()[0]?.tagName !== 'TEXTAREA') event.preventDefault();
   };
-  // A submit event never leaves its shadow root, and a frame has a window of
-  // its own. Covering one twice changes nothing.
   // What was last typed in a control, before the page made something else of it, and all
   // that it held before words were typed there.
   const typing = new WeakMap();
@@ -58,20 +56,38 @@
   const typed = (event) => {
     const el = event.composedPath()[0];
     if (el?.localName !== 'input' || !/^(text|search|tel|url)$/.test(el.type)) return;
-    if (event.type === 'input') typing.set(el, el.value);
+    // A page that takes an option may say so in the way typing does.
+    if (event.type === 'input' && !taking.get(el)?.size) typing.set(el, el.value);
     heldBefore(el);
   };
-  // An option was taken, so what stands there is no longer only typed.
+  // An option that is pressed is taken when its list closes for it, on whichever event the
+  // page waits for: then what stands there is no longer only typed. A list that closes
+  // because its control lost the focus took nothing.
+  const PRESSES = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'];
+  const taking = new Map(); // a list → the presses on its options that are not settled
+  const left = (event) => { for (const one of taking.get(event.composedPath()[0]) ?? []) one.left ||= isOpen(one.el); };
   const took = (event) => {
-    const option = event.composedPath().find((one) => one.matches?.('[role="option"]'));
-    if (option) for (const [el, { kind }] of drawn) if (kind === 'list' && typing.has(el) && optionsOf(el).includes(option)) typing.delete(el);
+    const path = event.composedPath();
+    for (const [el, { kind }] of drawn) {
+      if (kind !== 'list' || !typing.has(el) || !optionsOf(el).some((one) => path.includes(one))) continue;
+      const one = { el, left: false };
+      taking.set(el, (taking.get(el) ?? new Set()).add(one));
+      one.settled = comes(() => one.left || !isOpen(el), 400).then(() => {
+        if (!one.left && !isOpen(el)) typing.delete(el);
+        taking.get(el).delete(one);
+      });
+    }
   };
+  const settled = () => Promise.all([...taking.values()].flatMap((all) => [...all].map((one) => one.settled)));
+  // A submit event never leaves its shadow root, and a frame has a window of
+  // its own. Covering one twice changes nothing.
   const cover = (scope) => {
     const target = scope.defaultView ?? scope;
     target.addEventListener('submit', stop, true);
     target.addEventListener('keydown', enter, true);
     for (const name of ['input', 'focusin']) target.addEventListener(name, typed, true);
-    target.addEventListener('click', took, true);
+    target.addEventListener('blur', left, true);
+    for (const name of PRESSES) target.addEventListener(name, took, true);
     targets.add(target);
     const proto = scope.defaultView?.HTMLFormElement.prototype;
     if (!proto || originals.has(proto)) return;
@@ -89,7 +105,8 @@
       target.removeEventListener('submit', stop, true);
       target.removeEventListener('keydown', enter, true);
       for (const name of ['input', 'focusin']) target.removeEventListener(name, typed, true);
-      target.removeEventListener('click', took, true);
+      target.removeEventListener('blur', left, true);
+      for (const name of PRESSES) target.removeEventListener(name, took, true);
     }
     for (const [proto, before] of originals) Object.assign(proto, before);
     targets.clear();
@@ -385,7 +402,7 @@
   // Whether buttons look so that one may be chosen, with nothing to say which.
   const css = (el) => { const one = getComputedStyle(el); return [one.backgroundColor, one.backgroundImage, one.borderTopColor, one.color, one.boxShadow, one.opacity, one.fontWeight].join(); };
   const canPress = (el) => !el.disabled && !el.closest('[aria-disabled="true"]') && !leads(el);
-  const alike = (info) => new Set(info.all.filter((one) => !one.disabled).map(css)).size < 2;
+  const alike = (info) => new Set(info.all.map(css)).size < 2;
   const unsure = (el, info = drawn.get(el)) => info.kind === 'buttons' && !info.barred && chosenIn(el, info) === '' && !info.all.some((one) => STATES.some((state) => one.hasAttribute(state))) && !alike(info);
   const vague = new WeakMap(); // buttons → the answer that was pressed, and changed nothing that tells
   const chosenIn = (el, info = drawn.get(el)) => {
@@ -534,9 +551,9 @@
       press(option);
       await comes(() => shownIn(el, info) !== was || (wrote && !isOpen(el)), 500);
       await pause(30);
+      await settled();
       // It took the option when it shows something else than what was typed, or closed.
-      if (el.value !== wrote || !isOpen(el)) wrote = '';
-      else typing.set(el, wrote);
+      if (el.value !== wrote || !typing.has(el)) wrote = '';
       const now = shownIn(el, info);
       const part = now !== '' && (plain(name).includes(plain(now)) || plain(now).includes(plain(name)));
       const says = async () => (await open(el)).filter((one) => isOn(one)).map(optionName).join() === name;
@@ -1384,6 +1401,7 @@
     .map((b) => b.toString(16).padStart(2, '0')).join('');
 
   const inspect = async () => {
+    await settled();
     const seen = look();
     if (guarding) seen.scopes.forEach(cover);
     once = new Map();
