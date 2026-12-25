@@ -3,7 +3,7 @@
 // below does only what ../skills/shared/connected-tools-claude.md says.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -54,7 +54,7 @@ function world(t, { address = ME } = {}) {
       const path = join(w.project, '.tapjob', name);
       return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
     },
-    kept: () => (existsSync(join(w.project, '.tapjob', 'reads')) ? readdirSync(join(w.project, '.tapjob', 'reads')) : []),
+    kept: () => (existsSync(join(w.project, '.tapjob', 'reads')) ? readdirSync(join(w.project, '.tapjob', 'reads')).filter((name) => name.endsWith('.json')) : []),
     // The hook, as Claude Code calls it after a tool.
     event: (tool_input, tool_response, over = {}) => ({
       session_id: w.session, transcript_path: join(root, 'claude', `${w.session}.jsonl`), cwd: w.project, hook_event_name: 'PostToolUse',
@@ -594,6 +594,172 @@ test('the hook runs as a command and answers in the form Claude Code takes', (t)
     assert.deepEqual([odd.status, odd.stderr], [0, ''], input);
     assert.match(JSON.parse(odd.stdout).hookSpecificOutput.updatedMCPToolOutput, /^Not kept/, input);
   }
+});
+
+// ---- Several skills in one session ----
+
+// Each skill registers the hook, and Claude Code starts it once for each one loaded, at
+// the same moment for the same call. ROUNDS=100 repeats the races as often.
+const ROUNDS = Number(process.env.ROUNDS ?? 4);
+const HOOK = fileURLToPath(new URL('../skills/shared/keep-read.mjs', import.meta.url));
+const SECRET = 'SECRETROW';
+const together = (w, events) => Promise.all(events.map((event) => new Promise((done, fail) => {
+  const child = spawn(process.execPath, [HOOK], { env: { ...process.env, CLAUDE_PROJECT_DIR: w.project }, stdio: ['pipe', 'pipe', 'pipe'] });
+  let out = '';
+  child.stdout.on('data', (data) => { out += data; });
+  child.on('error', fail);
+  child.on('close', (code) => done({ code, out, said: out && JSON.parse(out).hookSpecificOutput.updatedMCPToolOutput }));
+  child.stdin.end(JSON.stringify(event));
+})));
+const secretSheet = (t) => {
+  const w = finished(t);
+  w.time = Date.now();
+  rowsOf(w, 'Profile').push([SECRET, SECRET, SECRET]);
+  w.request = { spreadsheetId: w.sheet.id, ...ASKED };
+  w.answer = w.connector.call('get_spreadsheet', w.request);
+  w.taken = (name) => takeRead({ root: w.project, read: name }, { ...w.env(), now: new Date().toISOString() }, { partial: true });
+  // As Claude Code passes on an answer too long for it.
+  w.long = () => {
+    const folder = join(w.root, 'claude', w.session, 'tool-results');
+    mkdirSync(folder, { recursive: true });
+    const file = join(folder, `call-${w.calls}.txt`);
+    writeFileSync(file, w.answer);
+    return { file, text: `Error: result exceeds maximum allowed tokens. Output has been saved to ${file}.` };
+  };
+  return w;
+};
+
+for (const count of [2, 3, 5]) {
+  test(`${count} skills in one session keep each read once and say the same`, async (t) => {
+    const w = secretSheet(t);
+    for (let round = 0; round < ROUNDS; round += 1) {
+      const long = round % 2 ? w.long() : null;
+      const event = w.event(w.request, long?.text ?? w.answer);
+      const answers = await together(w, Array(count).fill(event));
+      const at = `round ${round}: ${answers.map((one) => one.said).join(' | ')}`;
+      assert.deepEqual([...new Set(answers.map((one) => one.code))], [0], at);
+      assert.equal(new Set(answers.map((one) => one.said)).size, 1, at);
+      const name = nameOf(answers[0].said);
+      assert.ok(name, at);
+      assert.doesNotMatch(at, new RegExp(SECRET));
+      assert.deepEqual(w.kept(), [`${name}.json`], at);
+      assert.equal(long ? existsSync(long.file) : false, false, at);
+      // One of them comes late, while and after a script takes the read.
+      const late = together(w, [event]);
+      const { input, refusal } = w.taken(name);
+      assert.equal(refusal, undefined, `${at} ${refusal?.reason}`);
+      assert.ok(input.tabs.Profile.pages[0].values.some((row) => row[0] === SECRET));
+      assert.equal((await late)[0].said, answers[0].said, at);
+      assert.deepEqual(w.kept(), [], at);
+      assert.match(w.taken(name).refusal.reason, /used before/, at);
+    }
+  });
+}
+
+test('two reads at once never leave a half-written one, and the last can be used', async (t) => {
+  const w = secretSheet(t);
+  for (let round = 0; round < ROUNDS; round += 1) {
+    const [a, b] = [w.event(w.request, w.answer), w.event(w.request, w.answer)];
+    const answers = await together(w, [a, b, a, b]);
+    const names = answers.map((one) => nameOf(one.said));
+    assert.deepEqual([names[0], names[1]], [names[2], names[3]], answers.map((one) => one.said).join(' | '));
+    assert.notEqual(names[0], names[1]);
+    const left = w.kept();
+    assert.ok(left.length >= 1 && left.every((file) => names.includes(file.slice(0, -5))), left.join());
+    assert.equal(w.taken(left[0].slice(0, -5)).refusal, undefined);
+  }
+});
+
+test('a read is used once though two scripts take it at the same moment', async (t) => {
+  const w = secretSheet(t);
+  const lib = new URL('../skills/shared/lib/claude-reads.mjs', import.meta.url).href;
+  for (let round = 0; round < ROUNDS; round += 1) {
+    const name = nameOf(w.hook(w.event(w.request, w.answer)));
+    // Both wait for the same moment, so that starting them does not order them.
+    const code = `import { takeRead } from ${JSON.stringify(lib)}; while (Date.now() < ${Date.now() + 400}); const { input } = takeRead(${JSON.stringify({ root: w.project, read: name })}, { session: ${JSON.stringify(w.session)}, lockRoot: ${JSON.stringify(w.lockRoot)} }, { partial: true }); process.stdout.write(input ? 'used' : 'refused');`;
+    const outcomes = await Promise.all([1, 2, 3].map(() => new Promise((done) => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
+      let out = '';
+      child.stdout.on('data', (data) => { out += data; });
+      child.on('close', () => done(out));
+    })));
+    assert.deepEqual(outcomes.sort(), ['refused', 'refused', 'used'], `round ${round}`);
+    assert.deepEqual(w.kept(), []);
+  }
+});
+
+test('a second run waits for the first, and says so when the first one never finishes', async (t) => {
+  const w = secretSheet(t);
+  const folder = join(w.project, '.tapjob', 'reads');
+  mkdirSync(folder, { recursive: true });
+  const ask = (event) => keepRead(event, { project: w.project, now: w.now(), lockRoot: w.lockRoot, wait: 60 })?.hookSpecificOutput.updatedMCPToolOutput;
+  // The first run was killed: it left its claim, and perhaps half of a read.
+  const long = w.long();
+  const dead = w.event(w.request, long.text);
+  const mark = nameOf(w.hook(w.event(w.request, w.answer))).split('-')[0];
+  const claim = join(folder, `${mark}-${dead.tool_use_id}.call`);
+  writeFileSync(claim, '');
+  writeFileSync(join(folder, `${mark}-${dead.tool_use_id}.json`), `{"answer":"${SECRET}`);
+  const said = ask(dead);
+  assert.match(said, /^Not kept: another run/);
+  assert.doesNotMatch(said, new RegExp(SECRET));
+  assert.equal(existsSync(long.file), false);
+  // Another call leaves alone what may still be in the middle of being written ...
+  const next = nameOf(ask(w.event(w.request, w.answer)));
+  assert.deepEqual(w.kept().sort(), [`${mark}-${dead.tool_use_id}.json`, `${next}.json`].sort());
+  assert.equal(w.taken(`${mark}-${dead.tool_use_id}`).input, undefined);
+  // ... and clears it once nobody can be writing it.
+  writeFileSync(join(folder, `${mark}-${dead.tool_use_id}.json`), `{"answer":"${SECRET}`);
+  utimesSync(claim, new Date(Date.now() - 300000), new Date(Date.now() - 300000));
+  const last = nameOf(ask(w.event(w.request, w.answer)));
+  assert.deepEqual(w.kept(), [`${last}.json`]);
+  // The words of a call are half written while they are awaited.
+  const slow = w.event(w.request, w.answer);
+  const half = join(folder, `${mark}-${slow.tool_use_id}.call`);
+  writeFileSync(half, '{"said":"Kept for');
+  const waiting = together(w, [slow]);
+  await new Promise((done) => { setTimeout(done, 300); });
+  writeFileSync(half, JSON.stringify({ said: 'Kept for the test.' }));
+  assert.equal((await waiting)[0].said, 'Kept for the test.');
+});
+
+test('a read that fails says so in every run, and its rows stay hidden', async (t) => {
+  const w = secretSheet(t);
+  for (const [request, response, words] of [
+    [{ ...w.request, ranges: ['Profile!A1:Z9'] }, w.answer, /^Not kept, and its rows are not shown/],
+    [w.request, w.answer.replace(/"rowMetadata":\[/, '"rowMetadata":[{},'), /^Not kept: a tab was not read/],
+    [w.request, 'no answer', /^Not kept: the answer was not one/],
+  ]) {
+    const answers = await together(w, Array(3).fill(w.event(request, response)));
+    assert.equal(new Set(answers.map((one) => one.said)).size, 1);
+    assert.match(answers[0].said, words);
+    assert.doesNotMatch(answers[0].said, new RegExp(SECRET));
+    assert.deepEqual(w.kept(), []);
+  }
+  // Nothing can be written there.
+  writeFileSync(join(w.root, 'plain'), '');
+  rmSync(join(w.project, '.tapjob', 'reads'), { recursive: true, force: true });
+  writeFileSync(join(w.project, '.tapjob', 'reads'), '');
+  for (const { said } of await together(w, Array(3).fill(w.event(w.request, w.answer)))) assert.match(said, /^Not kept/);
+});
+
+test('a binding that cannot be read hides the rows, as it may be of this very Sheet', (t) => {
+  const w = secretSheet(t);
+  writeFileSync(join(w.project, '.tapjob', 'binding.json'), '{"sheetId":');
+  assert.match(w.hook(w.event(w.request, w.answer)), /^Not kept, and not shown/);
+});
+
+test('what a call was told is cleared after a day, and holds no row', (t) => {
+  const w = secretSheet(t);
+  const folder = join(w.project, '.tapjob', 'reads');
+  const name = nameOf(w.hook(w.event(w.request, w.answer)));
+  assert.equal(w.taken(name).refusal, undefined);
+  for (const file of readdirSync(folder)) {
+    assert.doesNotMatch(readFileSync(join(folder, file), 'utf8'), new RegExp(SECRET));
+    utimesSync(join(folder, file), new Date(Date.now() - 25 * 3600000), new Date(Date.now() - 25 * 3600000));
+  }
+  const next = nameOf(w.hook(w.event(w.request, w.answer)));
+  assert.ok(readdirSync(folder).every((file) => file.startsWith(next)), readdirSync(folder).join());
 });
 
 test('every skill carries the hook, and only for that one tool', () => {

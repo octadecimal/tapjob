@@ -4,8 +4,15 @@
 //
 //   .tapjob/reads/<name>.json   one read: { session, run, sheetId, request, at, answer },
 //                               `run` being the one that held the lock then
+//   .tapjob/reads/<name>.call   what the agent was told of that call: { said }, empty
+//                               until then. Never a row
+//   .tapjob/reads/<name>.used   a script took that read
 //
-// `keepRead` is that hook (../keep-read.mjs) and `takeRead` the only reader. A read
+// `keepRead` is that hook (../keep-read.mjs) and `takeRead` the only reader. Every
+// skill registers the hook, so with several in use it runs several times at once for
+// one call, and the agent sees the answer of whichever ends last. The run that makes
+// `.call` does the work and the others repeat its words. That file outlives the read,
+// so a late run cannot make a used read again. A read
 // is used once, by a script of the same session, and deleted before anything is
 // made of it. The rows never enter the conversation, and rows the agent typed
 // are refused. Codex uses none of this: see ../connected-tools.md.
@@ -25,6 +32,12 @@ export const READ_FIELDS = [
   'sheets.data.startRow', 'sheets.data.startColumn', 'sheets.data.rowMetadata.pixelSize', 'sheets.data.rowData.values.effectiveValue',
 ];
 export const READ_MINUTES = 10;
+// How long a run of the hook waits for the one that does the work, and how long that
+// one may be writing. Claude Code gives a hook a minute at the least.
+const WAIT_MS = 20000;
+const WRITING_MS = 60000;
+// `.call` and `.used` stay longer than any late run could take.
+const MARK_MINUTES = 24 * 60;
 // Setup's own tab, read beside the seven.
 const TABS_KEPT = [...TAB_NAMES, 'Setup check'];
 const HOW = `Read the Sheet again: ${SHEETS_READ} with the \`spreadsheetId\`, \`includeGridData\` true, no \`ranges\` and \`fields\` ${JSON.stringify(READ_FIELDS)}. Its answer gives the name to send as \`read\`, once.`;
@@ -66,31 +79,77 @@ function staysInside(project) {
 }
 const LINKED = 'the folder .tapjob of this project is a link or holds one, so nothing in it was read, written or deleted. Ask whoever set up Tapjob to put a real folder there';
 
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+// Windows refuses a file for a moment while another process replaces it.
+const isHeld = (error) => ['EPERM', 'EACCES', 'EBUSY'].includes(error.code);
+
+// undefined: there is none. null: it cannot be read.
 function local(project, name) {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      const value = JSON.parse(readFileSync(join(project, '.tapjob', name), 'utf8').replace(/^\uFEFF/, ''));
+      return isObject(value) ? value : null;
+    } catch (error) {
+      if (error.code === 'ENOENT') return undefined;
+      if (!isHeld(error) || tries >= 10) return null;
+      pause(25);
+    }
+  }
+}
+// The Sheet this project uses, or the one its unfinished setup is looking at. null
+// when that cannot be told.
+const sheetsOf = (project) => {
+  const binding = local(project, 'binding.json');
+  const from = binding === undefined ? local(project, 'setup.json') : binding;
+  return from === null ? null : [binding ? binding.sheetId : from?.reading].filter(text);
+};
+
+// Makes an empty file that only one process can make. Whether it was this one.
+function claim(path) {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      writeFileSync(path, '', { flag: 'wx', mode: 0o600 });
+      return true;
+    } catch (error) {
+      if (error.code === 'EEXIST') return false;
+      if (!isHeld(error) || tries >= 10) throw error;
+      pause(25);
+    }
+  }
+}
+// What the agent was told of a call, or null while that is not written, or half.
+function wordsOf(path) {
   try {
-    const value = JSON.parse(readFileSync(join(project, '.tapjob', name), 'utf8').replace(/^\uFEFF/, ''));
-    return isObject(value) ? value : null;
+    const { said } = isPlain(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+    return text(said) ? said : null;
   } catch {
     return null;
   }
 }
-// The Sheet this project uses, or the one its unfinished setup is looking at.
-const sheetsOf = (project) => {
-  const binding = local(project, 'binding.json');
-  return [binding ? binding.sheetId : local(project, 'setup.json')?.reading].filter(text);
-};
+function awaitWords(path, wait) {
+  for (const end = Date.now() + wait; ; pause(25)) {
+    const said = wordsOf(path);
+    if (said || Date.now() >= end) return said;
+  }
+}
 
-// Reads nobody will take any more: those of this session, and any that are old. Only
-// plain files with a name the hook gives. Whatever else is there stays.
+// Reads nobody will take any more: those of this session, and any that are old, but
+// none that may still be in the middle of being written. Only plain files with a name
+// the hook gives. Whatever else is there stays.
 const NAME = /^[0-9a-f]{12}-[\w-]{1,100}$/;
+const OURS = /\.(json|call|used)$/;
+const isBeingWritten = (call) => isPlain(call) && Date.now() - entry(call).mtimeMs < WRITING_MS && !wordsOf(call);
 function sweep(project, { session, now }) {
   const folder = folderOf(project);
   if (!existsSync(folder)) return;
   for (const file of readdirSync(folder)) {
     const path = join(folder, file);
-    if (!file.endsWith('.json') || !NAME.test(file.slice(0, -5)) || !isPlain(path)) continue;
-    const minutes = (Date.parse(now) - (entry(path)?.mtimeMs ?? 0)) / 60000;
-    if ((session && file.startsWith(mark(session))) || Math.abs(minutes) > READ_MINUTES) discard(path);
+    const [ending, kind] = OURS.exec(file) ?? [''];
+    if (!ending || !NAME.test(file.slice(0, -ending.length)) || !isPlain(path)) continue;
+    const minutes = Math.abs(Date.parse(now) - (entry(path)?.mtimeMs ?? 0)) / 60000;
+    if (kind !== 'json') {
+      if (minutes > MARK_MINUTES) discard(path);
+    } else if (((session && file.startsWith(mark(session))) || minutes > READ_MINUTES) && !isBeingWritten(path.replace(OURS, '.call'))) discard(path);
   }
 }
 
@@ -195,38 +254,76 @@ const replace = (message) => ({ hookSpecificOutput: { hookEventName: 'PostToolUs
 export const withheld = (why) => replace(`Not kept, and not shown: ${why} Stop, and tell the person.`);
 
 // event: what Claude Code gives a hook. Returns what the hook prints, or null to
-// leave the answer as it is: another tool, another Sheet, or no rows in it.
-export function keepRead(event, { project, now = new Date().toISOString(), lockRoot } = {}) {
+// leave the answer as it is: another tool, another Sheet, or no rows in it. However
+// often it runs for one call, each time it says the same.
+export function keepRead(event, { project, now = new Date().toISOString(), lockRoot, wait = WAIT_MS } = {}) {
   const request = event?.tool_input;
   if (event?.hook_event_name !== 'PostToolUse' || event.tool_name !== SHEETS_READ || !text(project)) return null;
   // Whose Sheet it is cannot be told then.
   if (!staysInside(project)) return withheld(`${LINKED}.`);
-  if (!sheetsOf(project).includes(request?.spreadsheetId)) return null;
+  const sheets = sheetsOf(project);
+  if (!sheets) return withheld('the record of which Sheet this project uses cannot be read.');
+  if (!sheets.includes(request?.spreadsheetId)) return null;
   if (request.includeGridData !== true && Array.isArray(request.fields) && request.fields.every((field) => /^sheets\.properties(\.|$)/.test(field))) return null;
+  const { session_id: session, tool_use_id: id } = event;
+  const name = text(session) && /^[\w-]{1,100}$/.test(id ?? '') ? `${mark(session)}-${id}` : null;
+  let call = null;
+  try {
+    if (name) {
+      mkdirSync(folderOf(project), { recursive: true });
+      if (!staysInside(project)) return withheld(`${LINKED}.`);
+      call = join(folderOf(project), `${name}.call`);
+      if (!claim(call)) {
+        const said = awaitWords(call, wait);
+        if (said) return replace(said);
+        // The run that was to do the work is gone.
+        dropSaved(event);
+        return replace('Not kept: another run of this hook did not finish, so nothing was read. Try once more. If it repeats, stop and tell the person.');
+      }
+    }
+  } catch (error) {
+    dropSaved(event);
+    return replace(failed(error));
+  }
+  const said = keep(event, { project, name, now, lockRoot });
+  try {
+    if (call) writeFileSync(call, JSON.stringify({ said }));
+  } catch {
+    // The others wait, and then say that it was not kept. This run is right all the same.
+  }
+  return replace(said);
+}
+
+const failed = (error) => `Not kept (${error.code ?? error.name}), so nothing was read. Try once more. If it repeats, stop and tell the person.`;
+function dropSaved(event) {
+  const answer = unwrapped(textOf(event.tool_response));
+  const saved = /^\s*\{/.test(answer) ? null : savedByClaude(answer, event);
+  if (saved) discard(saved);
+}
+
+// Keeps the answer of one call, and returns what the agent is told.
+function keep(event, { project, name, now, lockRoot }) {
+  const { tool_input: request, session_id: session } = event;
   let saved = null;
   try {
     let answer = unwrapped(textOf(event.tool_response));
     if (!/^\s*\{/.test(answer)) {
       saved = savedByClaude(answer, event);
-      if (!saved) return replace(`Not kept: the answer was not one that can be read. ${HOW}`);
+      if (!saved) return `Not kept: the answer was not one that can be read. ${HOW}`;
       answer = unwrapped(readFileSync(saved, 'utf8'));
     }
-    if (!asAsked(request)) return replace(`Not kept, and its rows are not shown. ${HOW}`);
+    if (!asAsked(request)) return `Not kept, and its rows are not shown. ${HOW}`;
     const tabs = wholeAnswer(answer);
-    if (!tabs) return replace(`Not kept: a tab was not read to its last row. ${HOW} After three such answers, stop.`);
-    const { session_id: session, tool_use_id: id } = event;
-    if (!text(session) || !/^[\w-]{1,100}$/.test(id ?? '')) return replace(`Not kept: Claude Code did not name the session or the call. Stop, and tell the person that this version of Claude Code cannot run Tapjob.`);
+    if (!tabs) return `Not kept: a tab was not read to its last row. ${HOW} After three such answers, stop.`;
+    if (!name) return 'Not kept: Claude Code did not name the session or the call. Stop, and tell the person that this version of Claude Code cannot run Tapjob.';
     sweep(project, { session, now });
-    const name = `${mark(session)}-${id}`;
-    mkdirSync(folderOf(project), { recursive: true });
-    if (!staysInside(project)) return withheld(`${LINKED}.`);
     const path = join(folderOf(project), `${name}.json`);
     const kept = { session, run: localLockHolder(request.spreadsheetId, { root: lockRoot })?.runId ?? null, sheetId: request.spreadsheetId, request, at: now, answer };
     writeFileSync(path, JSON.stringify(kept), { flag: 'wx', mode: 0o600 });
     chmodSync(path, 0o600);
-    return replace(`Kept for the Tapjob script. Send "read": "${name}" with the next step, once, within ${READ_MINUTES} minutes. Tabs: ${JSON.stringify(tabs.map(({ title, sheetId, rows }) => ({ title, sheetId, rows })))}`);
+    return `Kept for the Tapjob script. Send "read": "${name}" with the next step, once, within ${READ_MINUTES} minutes. Tabs: ${JSON.stringify(tabs.map(({ title, sheetId, rows }) => ({ title, sheetId, rows })))}`;
   } catch (error) {
-    return replace(`Not kept (${error.code ?? error.name}), so nothing was read. Try once more. If it repeats, stop and tell the person.`);
+    return failed(error);
   } finally {
     if (saved) discard(saved);
   }
@@ -271,8 +368,15 @@ export function takeRead(input, { session, now = new Date().toISOString(), lockR
     sweep(project, { session, now });
     return { refusal: again('That read was used before, or was never kept.') };
   }
-  // First of all, whatever is wrong with it.
+  // First of all, whatever is wrong with it. Of two scripts at once, one gets it.
+  let first = false;
+  try {
+    first = claim(join(folderOf(project), `${read}.used`));
+  } catch {
+    return { refusal: again('That read could not be marked as used, so it was not used.') };
+  }
   sweep(project, { session, now });
+  if (!first) return { refusal: again('That read was used before, or was never kept.') };
   if (!discard(path)) return { refusal: again('That read could not be deleted, so it was not used.') };
   try {
     kept = JSON.parse(kept);
@@ -284,7 +388,7 @@ export function takeRead(input, { session, now = new Date().toISOString(), lockR
   // that is over is taken over with such a read, so it need not be this one.
   if (kept.session !== session || kept.run !== (localLockHolder(kept.sheetId, { root: lockRoot })?.runId ?? null)) return { refusal: again('That read was made for another run.') };
   if (!(minutes >= -1 && minutes <= READ_MINUTES)) return { refusal: again(`That read is more than ${READ_MINUTES} minutes old.`) };
-  if (!sheetsOf(project).includes(kept.sheetId) || kept.request?.spreadsheetId !== kept.sheetId || !asAsked(kept.request)) return { refusal: again('That read is not one of the bound Sheet.') };
+  if (!sheetsOf(project)?.includes(kept.sheetId) || kept.request?.spreadsheetId !== kept.sheetId || !asAsked(kept.request)) return { refusal: again('That read is not one of the bound Sheet.') };
   const tabs = wholeAnswer(kept.answer);
   if (!tabs) return { refusal: again('A tab was not read to its last row.') };
   const gone = TAB_NAMES.filter((name) => !tabs.some((tab) => tab.title === name));
