@@ -15,6 +15,9 @@ const NAMES_RESUME = /resume|curriculum|vitae|lebenslauf| cv/;
 const plain = (s) => ` ${String(s ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')}`;
 export const takesResume = (f) => f.meaning === 'resume' || (f.type === 'file' && NAMES_RESUME.test(plain(f.label) + plain(f.key)));
 export const mayTakeResume = (f) => takesResume(f) || (f.type === 'file' && !f.meaning);
+// Whether a reading without such a control shows that the form takes no résumé:
+// the whole form was there and nothing on the page speaks of one.
+export const withoutResume = (page) => page.completeForm === true && page.mentionsResume === false;
 
 const text = (v) => typeof v === 'string' && v !== '';
 const hash = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);

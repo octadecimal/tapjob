@@ -76,7 +76,7 @@ test('a web form that preparation filled is submitted once, as prepared', () => 
     field('cv', 'Résumé', 'file', { meaning: 'resume', accept: '.pdf', files: [] }),
     field('dob', 'Date of birth', 'text', { required: false, secret: true, value: '', hasValue: false }),
   ];
-  const form = { url: 'https://jobs.example.test/H?utm_source=x', fields, captcha: false, guardTripped: 0, allSectionsChecked: true, unreadable: [] };
+  const form = { url: 'https://jobs.example.test/H?utm_source=x', fields, captcha: false, guardTripped: 0, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false };
   let result;
   for (let round = 1; round <= 4 && result?.status !== 'prepared'; round += 1) {
     result = await prepare({ channel: 'web', form, round });

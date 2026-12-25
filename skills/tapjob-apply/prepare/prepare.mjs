@@ -4,7 +4,7 @@
 import { checkPermission, matchAnswer, LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
 import { digestOf, sha256 } from '../../shared/lib/digest.mjs';
 import { canonicalUrl, historyCovered } from '../../shared/lib/history.mjs';
-import { validateManifest, mayTakeResume, takesResume, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
+import { validateManifest, mayTakeResume, takesResume, withoutResume, MANIFEST_VERSION, SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
 import { checkAccount } from '../../shared/lib/writer.mjs';
 
@@ -453,8 +453,8 @@ function webForm(state, destination) {
   if (form.allSectionsChecked !== true) state.block('capability', 'Not every section of the form could be checked');
   // Read by inspect.js, never assumed: what is in there is not known.
   if (!Array.isArray(form.unreadable) || form.unreadable.length) {
-    const parts = Array.isArray(form.unreadable) ? form.unreadable.map((part) => oneLine(part, 80)).join(', ') : 'which parts is not known';
-    state.block('capability', `Part of the form could not be read (${oneLine(parts, 200)})`);
+    const parts = Array.isArray(form.unreadable) ? form.unreadable.map((part) => oneLine(part, 120)).join(', ') : 'which parts is not known';
+    state.block('capability', `Part of the form could not be read (${oneLine(parts, 300)})`);
   }
 
   if (new Set(form.fields.map((f) => f.key)).size !== form.fields.length) {
@@ -529,6 +529,11 @@ function webForm(state, destination) {
     const unclear = form.fields.find(mayTakeResume);
     if (unclear && !form.fields.some(takesResume)) state.block('capability', `This upload may be for the résumé: ${oneLine(unclear.label, 80) || unclear.key}`);
     else if (unclear || input.resumeSeen) state.block('capability', 'The form takes a résumé, or may, but it could not be uploaded or checked');
+    else if (!withoutResume(form) || input.posting.mentionsResume === true) {
+      state.block('capability', form.completeForm === true || input.posting.mentionsResume === true
+        ? 'The page or posting mentions a résumé, but no upload for it was found: look for one'
+        : 'No complete form was read, so it is not known whether it takes a résumé');
+    } else if (input.posting.mentionsResume !== false) state.report.push('This form takes no résumé, and nobody noted whether the posting asks for one.');
   }
 
   let letter;
@@ -634,8 +639,8 @@ function emailApplication(state, destination) {
 
 // input: {
 //   store, applicationId, now, accounts, jurisdiction, channel: 'web'|'email',
-//   posting: { url, title, applyUrl? }   the approved posting as it reads now,
-//   form: { url, fields, allSectionsChecked, unreadable, captcha?, signIn?, registration?, guardTripped? },
+//   posting: { url, title, applyUrl?, mentionsResume? }   the approved posting as it reads now,
+//   form: { url, fields, allSectionsChecked, unreadable, completeForm, mentionsResume, captcha?, signIn?, registration?, guardTripped? },
 //   email: { requestedByPosting, recipients, keywords? },
 //   facts: [{ meaning, value, source: 'resume'|'profile' }],
 //   drafts: { <field key>: { value, support: [...] } },

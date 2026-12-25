@@ -1,10 +1,10 @@
 // The form as it is now, compared with what was prepared. `page` is a new
 // reading in the shape preparation uses (../../prepare/inspect.js): { url,
-// fields, allSectionsChecked, unreadable }, with the `meaning` and `secret` marks kept.
+// fields, allSectionsChecked, unreadable, completeForm, mentionsResume }, with the `meaning` and `secret` marks kept.
 import { isObject } from '../../../shared/lib/values.mjs';
 import { sha256 } from '../../../shared/lib/digest.mjs';
 import { canonicalUrl } from '../../../shared/lib/history.mjs';
-import { mayTakeResume } from '../../../shared/lib/manifest.mjs';
+import { mayTakeResume, withoutResume } from '../../../shared/lib/manifest.mjs';
 
 const no = (reason) => ({ ok: false, reason });
 const CHANGED = 'The form no longer shows what was prepared.';
@@ -55,6 +55,7 @@ export function checkPage(page, manifest) {
   // Prepared without the résumé, because the form had no upload for it.
   const without = manifest.resumeUpload === false;
   if (without && page.fields.some(mayTakeResume)) return { ...no('The form now takes a résumé. Prepare this application again.'), prepareAgain: true };
+  if (without && !withoutResume(page)) return { ...no('The page mentions a résumé, or does not show the whole form. Prepare this application again.'), prepareAgain: true };
   if (page.allSectionsChecked !== true) return no('Not every section of the form was read back.');
   if (!Array.isArray(page.unreadable) || page.unreadable.length) return no('Part of the form could not be read, so it was not checked.');
   if (page.fields.some((f) => f.visible === false && (f.required || holds(f)))) return no('A hidden part of the form was not checked.');

@@ -484,7 +484,7 @@ function earlier(world, id, { attemptId, manifest: used = { resumeUpload: false 
   const folder = join(world.root, 'proof', id);
   mkdirSync(join(folder, 'claim'), { recursive: true });
   const files = {
-    'manifest.json': used, 'claim/begun.json': { applicationId: id, attemptId, runId: ids.run, deviceId: ids.device, ...over },
+    'manifest.json': { applicationId: id, ...used }, 'claim/begun.json': { applicationId: id, attemptId, runId: ids.run, deviceId: ids.device, ...over },
     'claim/decision.json': { kind: 'dispatch', attemptId }, 'claim/outcome.json': { state: 'rejected', attemptId }, 'claim/closed.json': { state: 'rejected' },
   };
   for (const [name, value] of Object.entries(files)) writeFileSync(join(folder, name), JSON.stringify(value));
@@ -707,14 +707,17 @@ const bare = { ...manifest, resumeUpload: false };
 const barePage = pageOf(manifest, { fields: [name, link] });
 const record = (world, value, id = app) => {
   mkdirSync(join(world.root, 'proof', id), { recursive: true });
-  writeFileSync(join(world.root, 'proof', id, 'resume-upload.json'), typeof value === 'string' ? value : JSON.stringify(value));
+  const whole = { applicationId: id, at: '2026-12-23T00:00:00Z', certain: false, unclear: [], settled: [], ...value };
+  writeFileSync(join(world.root, 'proof', id, 'resume-upload.json'), typeof value === 'string' ? value : JSON.stringify(whole));
 };
 const SEEN = {
-  'a résumé upload': { at: '2026-12-23T00:00:00Z', certain: true, unclear: [] },
-  'an upload of unknown use': { at: '2026-12-23T00:00:00Z', certain: false, unclear: [{ key: 'x', label: 'Attachment' }] },
+  'a résumé upload': { certain: true },
+  'an upload of unknown use': { unclear: [{ key: 'x', label: 'Attachment' }] },
   'a damaged record': '{"at":',
   'an empty record': '',
-  'an older record': { at: '2026-12-23T00:00:00Z' },
+  'an older record': { certain: undefined, unclear: undefined, settled: undefined, applicationId: undefined },
+  'a record without its application': { applicationId: undefined },
+  'the record of another application': { applicationId: ids.app.A },
 };
 
 test('submission itself refuses to leave the résumé out once an upload for it was ever seen', async () => {
@@ -737,7 +740,7 @@ test('submission itself refuses to leave the résumé out once an upload for it 
   }
   await inWorld({}, async (world) => {
     await startRun(world, ids.run);
-    record(world, { at: '2026-12-23T00:00:00Z', certain: false, unclear: [] });
+    record(world, {});
     assert.equal((await send(world)).ok, true, 'every upload was identified as something else');
   });
 });
@@ -757,6 +760,9 @@ test('a retry does not leave the résumé out when an earlier attempt’s form t
     ['the first form took it', { [first]: { manifest: { resumeUpload: true } } }, false],
     ['an older manifest that does not say', { [middle]: { manifest: {} } }, false],
     ['a manifest that is gone', { [middle]: { gone: true } }, false],
+    ['the manifest of another application', { [middle]: { manifest: { applicationId: ids.app.A, resumeUpload: false } } }, false],
+    ['an upload between them that was never settled', { [first]: { marker: { unclear: [{ key: 'x', label: 'Attachment' }] } }, [middle]: { marker: {} } }, false],
+    ['an upload the second form settled', { [first]: { marker: { unclear: [{ key: 'x', label: 'Attachment' }] } }, [middle]: { marker: { settled: [{ key: 'x', label: 'Attachment' }] } } }, true],
     ...Object.entries(SEEN).map(([label, value]) => [`${label} on the first form`, { [first]: { marker: value } }, false]),
   ];
   for (const [label, more, ok] of cases) {
@@ -775,6 +781,21 @@ test('a retry does not leave the résumé out when an earlier attempt’s form t
   }
 });
 
+test('the last reading must show the whole form and no mention of a résumé when none was uploaded', async () => {
+  for (const over of [{ mentionsResume: true }, { mentionsResume: undefined }, { completeForm: false }, { completeForm: undefined }]) {
+    await inWorld({}, async (world) => {
+      await startRun(world, ids.run);
+      const result = await applyOnce(world, bare, { site: acknowledged, show: { page: { ...barePage, ...over } } });
+      assert.deepEqual([result.ok, result.prepareAgain, world.submits], [false, true, 0], JSON.stringify(over));
+    });
+    // With the résumé uploaded, neither matters.
+    await inWorld({}, async (world) => {
+      await startRun(world, ids.run);
+      assert.equal((await applyOnce(world, manifest, { site: acknowledged, show: { page: pageOf(manifest, over) } })).ok, true);
+    });
+  }
+});
+
 test('an upload that appears on the last reading is remembered for the next try', async () => {
   const attachment = input('Attachment', 'file', { files: [] });
   for (const [files, certain, unclear] of [[[{ ...resume, files: [] }], true, []], [[attachment], false, [{ key: 'Attachment', label: 'Attachment' }]]]) {
@@ -783,7 +804,7 @@ test('an upload that appears on the last reading is remembered for the next try'
       const result = await applyOnce(world, bare, { site: acknowledged, show: { page: { ...barePage, fields: [{ ...name, value: 'changed too' }, ...files] } } });
       assert.deepEqual([result.ok, result.prepareAgain, world.submits], [false, true, 0]);
       const { at, ...saved } = JSON.parse(readFileSync(proof(world, 'resume-upload.json'), 'utf8'));
-      assert.deepEqual(saved, { certain, unclear });
+      assert.deepEqual(saved, { applicationId: app, certain, unclear, settled: [] });
     });
   }
 });

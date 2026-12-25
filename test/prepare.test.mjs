@@ -35,7 +35,7 @@ function input(fields, over = {}) {
   return {
     store: loadStore(snapshot(queued(change))), applicationId: app, now: NOW, accounts: ['person@example.test'], jurisdiction: 'US',
     channel: 'web', posting: { url: URL_H, title: 'Example Role' }, facts, files: { resume },
-    form: { url: URL_H, allSectionsChecked: true, unreadable: [], fields, ...form }, ...rest,
+    form: { url: URL_H, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false, fields, ...form }, ...rest,
   };
 }
 
@@ -662,4 +662,27 @@ test('a pre-selected secret choice is cleared, or parks when it cannot be or mus
 
 test('a challenge alone does not stop preparation, so the claim can come before anyone solves it', () => {
   assert.equal(run([], { form: { captcha: true } }).status, 'prepared');
+});
+
+test('a form goes without the résumé only when the whole form was read and nothing mentions one', () => {
+  const fields = [field('name', 'fullName')];
+  const posting = { url: URL_H, title: 'Example Role' };
+  const cases = [
+    [{}, { mentionsResume: false }, 'prepared'],
+    [{ mentionsResume: true }, { mentionsResume: false }, 'parked', /mentions a résumé/],
+    [{ mentionsResume: undefined }, { mentionsResume: false }, 'parked', /mentions a résumé/],
+    [{}, { mentionsResume: true }, 'parked', /mentions a résumé/],
+    [{ completeForm: false }, { mentionsResume: false }, 'parked', /No complete form/],
+    [{ completeForm: undefined }, { mentionsResume: false }, 'parked', /No complete form/],
+  ];
+  for (const [form, more, status, reason] of cases) {
+    const result = run(fields, { form, posting: { ...posting, ...more } });
+    assert.equal(result.status, status, JSON.stringify([form, more]));
+    if (reason) assert.match(result.reasons.join(), reason);
+    else assert.deepEqual([result.manifest.resumeUpload, result.report], [false, []]);
+    // An upload that took the résumé settles it.
+    const taken = run([...fields, file('cv', 'resume')], { form, posting: { ...posting, ...more } });
+    assert.equal(taken.status, 'prepared', JSON.stringify([form, more]));
+  }
+  assert.match(run(fields).report.join(), /whether the posting asks for one/);
 });

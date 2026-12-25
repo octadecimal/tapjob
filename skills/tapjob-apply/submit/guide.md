@@ -64,7 +64,7 @@ do not press Submit again.
 
 `page` is a new reading of the form, made just before acting in
 [the way preparation reads it](../prepare/prepare.md#read-the-form): `url` and
-`fields`, `captcha` and `unreadable` from `inspect.js`, and
+everything else from `inspect.js`, joined over the sections, and
 `allSectionsChecked: true` only when every section was read again. Anything in
 `unreadable` refuses the form. Give each field the same `meaning` and `secret` marks as
 before. Read every section, then return to the one with Submit. It must match
@@ -77,9 +77,9 @@ the manifest:
   took the résumé and does not show it as uploaded is refused. The person can
   finish that one by hand.
 - A form prepared without a résumé upload (`resumeUpload: false`) still has none,
-  and no earlier reading of it, or of an earlier attempt's form, showed one.
-  If one has appeared, `abort`, then [try again](#trying-again) and prepare the
-  new row.
+  and no earlier reading of it, or of an earlier attempt's form, showed one. The
+  reading shows the complete form and no mention of a résumé. If that changed,
+  `abort`, then [try again](#trying-again) and prepare the new row.
 
 `message` is the draft read back: `from`, `to`, `cc`, `bcc`, `subject`, `body`
 and `attachments`, the paths in `proof/<applicationId>/email.json`.

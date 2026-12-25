@@ -36,7 +36,7 @@ result. Stop on either kind of refusal.
 | `answers.mjs` | `matchAnswer`, `checkPermission`, `LEAVE_BLANK`, `DECLINE` |
 | `states.mjs` | `checkTransition`, `currentAttempt`, `displayState`, `LABELS` and the state groups |
 | `history.mjs` | `samePosting`, `canonicalUrl`, `priorAttempt`, `employerReservation`, `mayStartAttempt` |
-| `manifest.mjs` | `validateManifest(manifest, { store, now, fileDigests })`, `mayTakeResume` |
+| `manifest.mjs` | `validateManifest(manifest, { store, now, fileDigests })`, `mayTakeResume`, `withoutResume` |
 | `writer.mjs` | `checkWriter`, `claimLock`, `holdsLock`, `heartbeat`, `releaseLock`, `describeLock`, `planTransfer`, `planLostWriterRecovery`, `checkAccount`, `checkSheet` |
 | `local-lock.mjs` | `acquireLocalLock`, `localLockHolder`, `releaseLocalLock` |
 | `digest.mjs` | `sha256`, `digestOf`, `uuidFrom` |

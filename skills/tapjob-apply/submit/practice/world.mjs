@@ -20,7 +20,7 @@ export const FORM = [
   field('Portfolio link', 'url', { value: 'https://portfolio.example.test' }),
   field('Résumé', 'file', { meaning: 'resume', accept: '.pdf', files: [{ name: 'resume.pdf', digest: resumeDigest }] }),
 ];
-export const pageOf = (manifest, over = {}) => ({ url: manifest.destination, fields: FORM, captcha: false, guardTripped: 0, allSectionsChecked: true, unreadable: [], ...over });
+export const pageOf = (manifest, over = {}) => ({ url: manifest.destination, fields: FORM, captcha: false, guardTripped: 0, allSectionsChecked: true, unreadable: [], unreadNotes: [], completeForm: true, mentionsResume: false, ...over });
 // The fixtures name the résumé without its folder, which differs in every world.
 const located = (list, path) => list?.map((a) => (a === 'resume.pdf' ? path : a.path === 'resume.pdf' ? { ...a, path } : a));
 const inFolder = (path) => (key, value) => (key === 'attachments' && Array.isArray(value) ? located(value, path) : value);

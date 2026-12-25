@@ -58,8 +58,6 @@ export async function step(input) {
     if (readProof(project, applicationId).exists) return answerOf('refused', ['An attempt was already made here. Settle it with tapjob-track instead.']);
     const { state } = store.applications.find((a) => a.applicationId === applicationId);
     if (!OPEN_STATES.includes(state)) return answerOf('refused', [`A ${state} application is not prepared again.`]);
-    // Whatever this preparation finds or wherever it stops, the last one is over.
-    for (const name of ['manifest.json', 'email.json']) rmSync(join(project, folder, name), { force: true });
 
     const files = { resume: { path: resumeFile, digest: sha256(readFileSync(resumeFile)) } };
     const now = input.now ?? new Date().toISOString();
@@ -72,8 +70,16 @@ export async function step(input) {
     const draft = typeof text === 'string'
       ? { text, path: `${folder}letter.pdf`, textPath: `${folder}letter.txt`, digest: '0'.repeat(64) } : undefined;
     let result = decide(draft, input.noLetter);
-    if (result.formRead && (uploadSeen(uploads) || uploadSeen(known))) saveUploads(project, applicationId, uploads, now);
-    if (result.status === 'refused' || result.status === 'letter') return { ...answerOf(result.status, result.reasons), rows: [], questions: [] };
+    // A refused call changes nothing.
+    if (result.status === 'refused') return { ...answerOf('refused', result.reasons), rows: [], questions: [] };
+    // This preparation goes ahead. Wherever it stops, what it saw is kept and
+    // the last one is over.
+    try {
+      if (result.formRead && (uploadSeen(uploads) || uploadSeen(known))) saveUploads(project, applicationId, uploads, now);
+    } finally {
+      for (const name of ['manifest.json', 'email.json']) rmSync(join(project, folder, name), { force: true });
+    }
+    if (result.status === 'letter') return { ...answerOf('letter', result.reasons), rows: [], questions: [] };
 
     if (result.usesLetter) {
       try {
