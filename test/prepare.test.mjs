@@ -1460,6 +1460,15 @@ test('a choice the page draws is chosen, opened first, or left to the person', (
   const free = prepare(input([list({ closed: true, required: false })], { round: 3 }));
   assert.equal(free.status, 'prepared');
   assert.match(free.report.join(), /Left as it is.*Which shift/);
+  // One that is never pressed is the person's at once, and theirs when they chose.
+  const barred = (over) => prepare(input([list({ closed: true, barred: true, ...over })], { round: 1 }));
+  assert.deepEqual([barred().status, barred().actions, barred({ required: false }).status, barred({ byPerson: true }).status], ['parked', [], 'prepared', 'prepared']);
+  // Buttons that do not say which is chosen.
+  const pair = (over, more = { round: 1 }) => prepare(input([list({ type: 'radio', drawn: 'buttons', options: ['Day', 'Night'], canClear: false, unsure: true, ...over })], more));
+  assert.deepEqual(pair({}, told('Night')).actions, [{ op: 'choose', key: 'shift', value: 'Night' }]);
+  assert.match(pair({ unsure: 'Night' }, told('Night')).changes.nextAction, /cannot be told whether "Night" is chosen for "Which shift\?"\. Look at it on the page and choose it yourself/);
+  assert.deepEqual([pair({ byPerson: true }).status, pair({}).changes.blockers, pair({ required: false }).status], ['prepared', ['question'], 'prepared']);
+  assert.match(pair({ required: false }).report.join(), /does not say which one is chosen: Which shift/);
   // One that offers something for what is typed.
   const place = (over) => [field('town', 'location', { label: 'City', type: 'select', drawn: 'list', search: true, canClear: true, ...over })];
   const lives = { round: 1, change: (r) => r.Answers.push(answer(70, 'location', 'Springfield, Illinois', { scope: { jurisdiction: 'any' } })) };

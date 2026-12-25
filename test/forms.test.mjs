@@ -1012,7 +1012,7 @@ const prepareLayout = (page, { saved = {}, rows = [], round = 1, about = () => '
     store, applicationId: ids.app.H, now: NOW, accounts: ['person@example.test'], jurisdiction: 'US', channel: 'web', round,
     posting: { url: 'https://jobs.example.test/H', title: 'Example Role', mentionsResume: true }, facts: [],
     files: { resume: { path: 'resume.pdf', digest: sha256('synthetic resume bytes') } },
-    form: { ...page, allSectionsChecked: true, fields: page.fields.map((f) => ({ ...f, meaning: means[f.key] ?? meant(f), about: about(f.key) })) },
+    form: { ...page, allSectionsChecked: true, fields: page.fields.map((f) => ({ ...f, meaning: means[f.key] ?? means[f.label] ?? meant(f), about: about(f.key) })) },
   });
 };
 const layout = async (markup, about) => {
@@ -1076,10 +1076,14 @@ const settle = async (markup, saved, rows = [], about = undefined, means = {}) =
 test('no layout leaves a job stuck with nothing for the person to do', { skip }, async () => {
   const wrong = [];
   // Also when everything is called the applicant's.
-  for (const careless of [false, true]) for (const [name, { markup, saved, holds = {}, asks = [], then = [], says, still, reads = {}, means, page, shows }] of Object.entries({ ...STUCK, ...REAL, ...REVIEWED })) {
+  for (const careless of [false, true]) for (const [name, { markup, saved, holds = {}, asks = [], then = [], says, still, reads = {}, means, page, shows, reports = [] }] of Object.entries({ ...STUCK, ...REAL, ...REVIEWED })) {
     if (careless && !/ id="o\w+"/.test(markup)) continue;
     const say = (what) => wrong.push(`${name}${careless ? ', carelessly' : ''}: ${what}`);
     const fill = (rows) => settle(markup, saved, rows, (key) => (key.startsWith('o') && !careless ? 'other' : 'applicant'), means);
+    const shown = async () => {
+      if (await evaluate('window.wrongly')) say(`pressed ${await evaluate('window.wrongly')}`);
+      if (page && await evaluate(page) !== shows) say(`the page shows "${await evaluate(page)}"`);
+    };
     let got = await fill([]);
     for (const [key, wanted] of Object.entries(reads)) {
       const read = got.first.fields.find((f) => f.key === key) ?? {};
@@ -1087,8 +1091,8 @@ test('no layout leaves a job stuck with nothing for the person to do', { skip },
     }
     const open = got.rows.filter((a) => a.value === '');
     if (open.length !== asks.length || !asks.every((ask, i) => ask.test(open[i].question))) say(`asks ${JSON.stringify(open.map((a) => a.question))}`);
-    if (await evaluate('window.wrongly')) say(`pressed ${await evaluate('window.wrongly')}`);
     if (says) {
+      await shown();
       if (got.status !== 'parked' || !says.test(got.changes.nextAction)) say(`${got.status}: ${got.reasons.join('; ')}`);
       continue;
     }
@@ -1099,7 +1103,8 @@ test('no layout leaves a job stuck with nothing for the person to do', { skip },
     }
     if (still ? got.status !== 'parked' || !still.test(got.changes.nextAction) : got.status !== 'prepared') say(`${got.status}: ${got.reasons.join('; ')}`);
     for (const [key, value] of Object.entries(holds)) if ((held(got, key)?.value ?? held(got, key)?.checked) !== value) say(`${key} holds "${held(got, key)?.value ?? held(got, key)?.checked}"`);
-    if (page && await evaluate(page) !== shows) say(`the page shows "${await evaluate(page)}"`);
+    for (const one of reports) if (!got.report.some((line) => one.test(line))) say(`reports ${JSON.stringify(got.report)}`);
+    await shown();
   }
   assert.deepEqual(wrong, []);
 });
@@ -1128,6 +1133,22 @@ test('choices the page draws are opened and changed only under the guard, and re
     return [before, fields.find((f) => f.key === 'xauth').options, option];
   })()`);
   assert.deepEqual(byHand, [null, ['Yes', 'No'], 'Yes']);
+  // What is only typed is no answer until an option is taken for it, by whoever does it.
+  await withPart(REVIEWED['a list that keeps what was typed'].markup);
+  await evaluate('tapjobForm.lists()');
+  const byKey = await evaluate(`(async () => {
+    const el = document.getElementById('xteam');
+    const read = async () => (await tapjobForm.inspect()).fields.find((f) => f.key === 'xteam').value;
+    const all = [];
+    for (const said of ['Blue', 'Blue team']) {
+      el.value = said;
+      el.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      all.push(await read());
+    }
+    document.querySelector('#xteam-menu [role=option]').click();
+    return [...all, await read()];
+  })()`);
+  assert.deepEqual(byKey, ['', '', 'Blue team']);
 });
 
 // The rule for every layout there is.

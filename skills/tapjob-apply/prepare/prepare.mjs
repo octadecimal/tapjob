@@ -604,7 +604,7 @@ function act(state, f, label, action) {
 }
 
 // A choice that stands on its instruction, such as "Select...", holds nothing.
-const PROMPT = /^[\s\-\u2013\u2014.]*((please )?(select|choose|pick)( (one( of [\p{L} ]{1,30})?|options?|(an?|your|the) [\p{L} ]{1,20}|from (the )?list|here|below))?|none selected|not selected)?[\s\-\u2013\u2014.\u2026:]*$/iu;
+const PROMPT = /^[\s\-\u2013\u2014.]*((please )?(select|choose|pick)( (one( of [\p{L} ]{1,30})?|options?|(an?|your|the) [\p{L} ]{1,20}|from (the )?list|here|below))?|none selected|not selected|(select|choose|pick|search|find|type|enter)( [\p{L} ,/]{1,40})?(\.{3}|\u2026))?[\s\-\u2013\u2014.\u2026:]*$/iu;
 const isPrompt = (f) => f.type === 'select' && Boolean(f.value) && PROMPT.test(f.value);
 const holds = (f) => (Boolean(f.value) && !isPrompt(f)) || f.checked === true || Boolean(f.files?.length) || f.hasValue === true;
 
@@ -887,9 +887,8 @@ function lastLook(state, fields) {
   const name = (f) => wordsFor(f) ?? whereabouts(fields, f);
   const mates = (f) => (f.type === 'checkbox' && f.question && !f.itself ? seen.filter((one) => one.type === 'checkbox' && one.question === f.question && one.group === f.group) : [f]);
   for (const f of seen) {
-    if (f.unsure) state.block('capability', `It cannot be told what is chosen for "${oneLine(name(f), 120)}"`, 'Look at it on the page and choose it yourself');
     if (f.invalid) state.block('capability', `The page does not accept what "${oneLine(name(f), 120)}" holds${typeof f.invalid === 'string' ? ` (${oneLine(f.invalid, 160)})` : ''}`, 'Correct it yourself on the page');
-    else if (f.required && !mates(f).some(holds) && !state.blockers.size) state.block('capability', `This is required and still empty: ${oneLine(name(f), 160)}`, 'Fill it in yourself on the page');
+    else if (f.required && !(f.byPerson === true && (f.unsure || f.barred)) && !mates(f).some(holds) && !state.blockers.size) state.block('capability', `This is required and still empty: ${oneLine(name(f), 160)}`, 'Fill it in yourself on the page');
   }
 }
 
@@ -988,10 +987,16 @@ function webForm(state, destination) {
     }
     // A list whose options nobody saw yet.
     if (f.closed) {
-      if (input.round < MAX_ROUNDS) state.actions.push({ op: 'open', key: f.key });
-      else if (f.required && !(f.byPerson && f.value)) state.block('capability', `This list could not be opened: ${wordsFor(f) ?? whereabouts(form.fields, f)}`, 'Choose from it yourself on the page');
+      const last = f.barred || input.round >= MAX_ROUNDS;
+      if (!last) state.actions.push({ op: 'open', key: f.key });
+      else if (f.required && !(f.byPerson && (f.value || f.barred))) state.block('capability', `This list could not be opened: ${wordsFor(f) ?? whereabouts(form.fields, f)}`, 'Choose from it yourself on the page');
       else if (!f.value) state.report.push(`Left as it is, because this list could not be opened: ${oneLine(label, 120)}`);
-      if (input.round >= MAX_ROUNDS) hold(f, label, f.value ?? '');
+      if (last) hold(f, label, f.value ?? '');
+      continue;
+    }
+    // Buttons that do not say which of them is chosen, after the person chose.
+    if (f.unsure && f.byPerson === true) {
+      hold(f, label, '');
       continue;
     }
     let held;
@@ -1008,7 +1013,7 @@ function webForm(state, destination) {
     if (f.search && f.offers?.length) own.options = f.offers;
     state.reads(f, [f.question, label], f.options ?? []);
     // A choice that starts on an answer and has no blank gets one from the person.
-    if (['select', 'radio'].includes(f.type) && f.canClear === false && (f.value || f.unsure) && f.byPerson !== true && !isPrompt(f)) own.required = true;
+    if (['select', 'radio'].includes(f.type) && f.canClear === false && f.value && f.byPerson !== true && !isPrompt(f)) own.required = true;
     if (f.type === 'checkbox') held = checkbox(state, own, asks, ticks.get(f));
     else {
       const value = desired(state, own, asks);
@@ -1016,7 +1021,13 @@ function webForm(state, destination) {
         if (f.required) state.block('capability', `The list offers nothing for your answer: ${called}`, 'Choose from it yourself on the page');
         else state.report.push(`Left blank, because its list offers nothing for your answer: ${oneLine(called, 120)}`);
         held = f.required ? null : f.value ?? '';
-      } else held = textField(state, f, label, value);
+      } else if (value && f.unsure === value) {
+        state.block('capability', `It cannot be told whether "${oneLine(value, 60)}" is chosen for "${oneLine(called, 120)}"`, 'Look at it on the page and choose it yourself');
+        held = null;
+      } else {
+        if (value === '' && f.unsure) state.report.push(`Left as it is, because the page does not say which one is chosen: ${oneLine(called, 120)}`);
+        held = textField(state, f, label, value);
+      }
     }
     if (held !== null) hold(f, label, held);
   }
