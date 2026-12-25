@@ -99,7 +99,7 @@ const page = (url) => `${canonicalUrl(url)}${/#[!/].*$/.exec(url)?.[0] ?? ''}`;
 function context(input, row, job) {
   const blockers = new Set(row.blockers.filter((b) => b === 'siteBlock' || b === 'mailLimit'));
   const state = {
-    input, row, job, blockers, reasons: [], report: [], actions: [], used: new Set(), takes: new Set(), told: new Set(), explained: new Set(), blocking: new Set(),
+    input, row, job, blockers, reasons: [], report: [], actions: [], used: new Set(), takes: new Set(), told: new Set(), trail: [], explained: new Set(), blocking: new Set(),
     created: [], answers: [...input.store.answers], references: [], permissions: new Map(), demographics: [], decided: new Map(), asks: [], read: new Set(), others: new Map(),
   };
   // The field that is looked at now, by whom and what it asks, never by the answer.
@@ -778,6 +778,23 @@ function dated(state, f, label, meaning, how) {
   return null;
 }
 
+// "If you answered "Yes" to the question above, ..." after a saved No to that very question:
+// the one option that says so, or undefined to ask. The question must stand right before it,
+// in the same part. A bare "If yes" may mean an earlier one too, when that was answered Yes.
+const IF_YES = /^\W*if (you (have )?(answered|selected|chose|said|checked) )?["'\u201c\u2018]?yes["'\u201d\u2019]?(?<which> (to|for) (the )?((question|one) above|above( question)?|(previous|preceding) (question|one)))?\s*[,:]\s*(?!(or|and)\b)(?!.*\bif (no|not)\b)/i;
+const NO_YES = /^(n\/?a|not applicable|(i )?(did not|didn.t) (answer|select|choose|say|check) \W?yes\W?)( to the (question above|above question|previous question))?$/;
+function afterNo(state, f, label, choices) {
+  const link = IF_YES.exec(label);
+  const [older, last] = [undefined, undefined, ...state.trail.slice(0, -1)].slice(-2);
+  const yesNo = (one) => ['radio', 'select'].includes(one?.f.type) && !one.f.several && ['yes', 'no'].every((word) => one.f.options?.filter((option) => norm(option) === word).length === 1);
+  const none = choices.filter((one) => NO_YES.test(norm(one)));
+  if (!f.required || !link || none.length !== 1 || !yesNo(last) || norm(last.held) !== 'no' || !last.from.length || state.others.has(last.f) || f.under !== undefined) return undefined;
+  if (/^\W*if\b/i.test(last.f.label ?? '') || (last.f.section ?? '') !== (f.section ?? '') || JSON.stringify(last.f.pageTitle) !== JSON.stringify(f.pageTitle)) return undefined;
+  if (!link.groups.which && yesNo(older) && norm(older.held) !== 'no') return undefined;
+  for (const id of last.from) state.uses(id);
+  return none[0];
+}
+
 // The value a field should hold: a string, or null to leave the field alone.
 function desired(state, f, label) {
   const choices = (f.options ?? []).filter((one) => !isNone(f, one));
@@ -847,6 +864,8 @@ function desired(state, f, label) {
     return unanswered();
   }
   if (!answer) {
+    const none = afterNo(state, f, label, choices);
+    if (none !== undefined) return none;
     found = lookup(state, meaning, choices);
     // A blank reusable pay row is not linked: answering it would fill other employers' forms.
     const shared = meaning.startsWith('salaryExpectation/') && found.answer?.scope.reuse === 'reusable';
@@ -1379,6 +1398,8 @@ function webForm(state, destination) {
     state.at = [f.key];
     state.takes.clear();
     const lines = state.report.length;
+    // What stands between two questions parts them, whatever becomes of it.
+    if (f.visible !== false) state.trail.push({ f, held: null, from: [] });
     if (f.visible === false) {
       if (f.look && f.opens === false) {
         if (f.required) state.report.push(`Left empty, because nobody can open the part of the page with it: ${oneLine(label, 120)}`);
@@ -1490,6 +1511,7 @@ function webForm(state, destination) {
       held = null;
     }
     if (state.report.length > lines) state.explained.add(f.key);
+    Object.assign(state.trail.at(-1), { held, from: [...state.takes] });
     tell(state, [f.key], asks, f.type === 'checkbox' && held ? { true: 'ticked', false: 'not ticked' }[held] : held);
     if (held !== null) hold(f, label, held);
   }

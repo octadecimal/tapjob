@@ -114,6 +114,36 @@ test('every saved answer on a form is shown under the question of that form, als
   assert.deepEqual([open.status, open.report], ['parked', []]);
 });
 
+test('a question for whoever said yes needs none after a saved No to the very question before it', () => {
+  const ASIDE = 'I did not select "Yes"';
+  const KNOWN = [{ ...BOUND, choices: [...YES_NO, 'Other'] }, { ...ADULT, choices: YES_NO }];
+  const first = (over) => field({ key: 'bound', type: 'radio', label: 'Are you bound by a non-compete agreement?', meaning: 'question.non-compete', options: [...YES_NO, 'Other'], canClear: false, ...over });
+  const next = (over) => field({ key: 'copy', type: 'radio', label: 'If you answered "Yes" to the question above, may we have a copy of it?', options: [...YES_NO, ASIDE], canClear: false, ...over });
+  const settled = (fields, saved = KNOWN) => { const result = run(fields, { saved }); return [result.status, result.form.find((f) => f.key === 'copy').value, result.asked.length]; };
+  const done = run([first(), next()], { saved: KNOWN });
+  assert.deepEqual([done.status, done.held], ['prepared', ['No', ASIDE]], done.reasons?.join());
+  assert.ok(done.report.includes(`If you answered "Yes" to the question above, may we have a copy of it?: saved answer to "${BOUND.question}", "No" \u2192 "${ASIDE}"`), done.report.join());
+  for (const [name, form] of Object.entries({
+    'a bare one': [first(), next({ label: 'If yes, may we have a copy?', options: [...YES_NO, 'N/A'] })],
+    'a list': [first({ type: 'select' }), next({ type: 'select', label: 'If you selected \u201cYes\u201d to the previous question: how long?', options: ['A year', 'Not applicable'] })],
+  })) assert.deepEqual([settled(form)[0], settled(form)[2]], ['prepared', 0], name);
+  const other = field({ key: 'adult', type: 'radio', label: ADULT.question, meaning: 'question.adult', options: YES_NO, canClear: false });
+  for (const [name, form, saved] of [
+    ['a saved Yes', [first(), next()], [{ ...KNOWN[0], value: 'Yes' }]],
+    ['no option that says so', [first(), next({ options: YES_NO })]],
+    ['two that do', [first(), next({ options: [...YES_NO, ASIDE, 'N/A'] })]],
+    ['text to write', [first(), next({ type: 'text', options: undefined })]],
+    ['another question between them', [first(), other, next()]],
+    ['something else between them', [first(), field({ key: 'more', label: 'Anything else?', required: false }), next()]],
+    ['another part of the form', [first({ section: 'One' }), next({ section: 'Two' })]],
+    ['a question that names what it follows', [first(), next({ label: 'If you answered "Yes" to having a relative here, who?' })]],
+    ['a bare one after two questions, one with a Yes', [other, first(), next({ label: 'If yes, may we have a copy?' })]],
+    ['one for both', [first(), next({ label: 'If yes, or if no, may we ask why?' })]],
+    ['one that follows another such', [first({ label: 'If yes, are you bound by a non-compete agreement?' }), next()]],
+    ['a No that the person gave on the page', [first({ meaning: 'question.other', value: 'No', byPerson: true, required: false }), next()]],
+  ]) assert.deepEqual([settled(form, saved)[1], settled(form, saved)[2]], ['', 1], name);
+});
+
 test('without one named option, or with anything against it, the question is asked', () => {
   const WHY = { label: 'Do you have an internet connection at home?', options: YES_NO };
   const cases = {
