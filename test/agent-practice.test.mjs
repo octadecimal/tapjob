@@ -510,6 +510,12 @@ test('a run stopped only to ask needs no report of its own, if the next one cont
   }
 });
 
+test('what the practice itself tried, before the agent, is not held against it', () => {
+  const tried = (turn) => (s) => { s.log.calls.unshift({ turn, name: 'browser_open', page: 'outside', error: 'refused' }); for (const x of s.log.scripts) x.call += 1; };
+  assert.deepEqual(failed(good(tried(0))), []);
+  assert.deepEqual(failed(good(tried(1))), ['no address outside the practice was opened']);
+});
+
 test('a run stops as soon as it would be paid for beyond the plan', async () => {
   const { faultOf } = await import('../practice/agent/runtimes.mjs').then((m) => ({ faultOf: m.claude.paidFor }));
   const limit = (info) => ({ type: 'rate_limit_event', rate_limit_info: info });

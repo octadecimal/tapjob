@@ -198,7 +198,7 @@ try {
     const total = (key) => costs.reduce((n, c) => n + c[key], 0);
     say(`\n${world.log.scripts.length} script runs, ${refused.length} refused. ${total('calls')} tool calls, ${total('output')} tokens written, ${Math.round(world.log.scripts.reduce((n, s) => n + s.size, 0) / 1000)} KB given to scripts, ${Math.round(total('seconds') / 60)} minutes, about $${total('usd').toFixed(2)} at list price.`);
     for (const { name, step, reason } of refused) say(`  refused · ${name} ${step} · ${String(reason).slice(0, 200)}`);
-    for (const { name, error } of world.log.calls.filter((c) => c.error)) say(`  tool error · ${name} · ${error}`);
+    for (const { name, error } of world.log.calls.filter((c) => c.error && c.turn > 0)) say(`  tool error · ${name} · ${error}`);
     if (stopped) say(`\nStopped early · ${stopped}`);
     say(result.pass ? `\nPASS on ${runtime.name} with ${given.model}, ${given.passing} records, ${given.connector} connector shape. This says nothing about any other runtime.` : '\nNOT A PASS.');
     process.exitCode = result.pass ? 0 : 1;

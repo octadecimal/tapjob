@@ -30,4 +30,7 @@ fs.existsSync = (path) => {
     throw error;
   }
 };
+// The permission model has no way to allow a flush to the disk, which the skills
+// ask for in case the power fails. The file is written either way.
+fs.fsyncSync = () => {};
 syncBuiltinESMExports();

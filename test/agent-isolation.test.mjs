@@ -237,11 +237,34 @@ test('the installed skills hold up inside the confinement', { skip }, async () =
   writeFileSync(join(project, 'resume.pdf'), '%PDF-1.4 x');
   const world = await createWorld({ project, home, env: { ...env, TAPJOB_PRACTICE: '1', TAPJOB_EDGE: findEdge() }, passing: 'typed', connector: 'live', keys: ['plain'] });
   try {
+    const lib = (name) => pathToFileURL(join(project, '.agents', 'skills', 'shared', 'lib', `${name}.mjs`)).href;
     const finished = await setUp(world, project);
     assert.equal(finished.step, 'done', finished.screen ?? JSON.stringify(finished));
     assert.equal(world.drive.files.length, 1, 'one Sheet');
     assert.deepEqual([world.log.unplanned, world.log.stale, world.log.repeated], [[], [], []], 'nothing setup did not ask for');
     assert.ok(existsSync(join(project, '.tapjob')), 'it kept its own file');
+    // What the skills must not lose they also flush to the disk.
+    const kept = `import { claim, closeClaim, readProof, writeConfirmation, writePending, writeShown } from ${JSON.stringify(lib('proof'))};
+      import { saveUploads } from ${JSON.stringify(lib('resume-upload'))};
+      import { acquireLocalLock, releaseLocalLock, renewLocalLock, takeOverLocalLock } from ${JSON.stringify(lib('local-lock'))};
+      import { writeFileSync } from 'node:fs';
+      const [root, id, sheetId] = [${JSON.stringify(project)}, '11111111-1111-4111-8111-111111111111', 'sheet-1'];
+      saveUploads(root, id, { certain: true, unclear: [], settled: [] }, 'now');
+      claim(root, id, { applicationId: id });
+      writePending(root, id, { applicationId: id });
+      writeShown(root, id, { applicationId: id });
+      writeConfirmation(root, id, 'Received.');
+      closeClaim(root, id, { applicationId: id });
+      const [first, second] = ['r-1', 'r-2'].map((runId) => ({ deviceId: 'd-1', runId }));
+      acquireLocalLock(sheetId, first);
+      renewLocalLock(sheetId, first);
+      const taken = takeOverLocalLock(sheetId, first, second);
+      releaseLocalLock(sheetId, second);
+      let outside = 'written';
+      try { writeFileSync(${JSON.stringify(join(base, 'outside.txt'))}, 'x', { flush: true }); } catch (error) { outside = error.code; }
+      console.log(JSON.stringify([Boolean(readProof(root, id).exists), taken.ok, outside]));`;
+    const written = await world.node(['--input-type=module', '-e', kept]);
+    assert.equal(written.out.trim(), '[true,true,"ERR_ACCESS_DENIED"]', written.errors);
     // The one script that starts Edge still can.
     const letter = `import { renderLetter } from ${JSON.stringify(pathToFileURL(join(project, '.agents', 'skills', 'tapjob-apply', 'prepare', 'letter.mjs')).href)};
       console.log(JSON.stringify(await renderLetter({ text: 'A letter.', project: ${JSON.stringify(project)}, folder: 'proof/a-1/' }).catch((error) => error.message)));`;
