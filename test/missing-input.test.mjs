@@ -218,7 +218,7 @@ test('the skills say which alerts are read, that there may be none, and where th
   const part = (path, from) => read(path).split(from)[1].split('\n## ')[0].replace(/\s+/g, ' ');
   for (const [path, from] of [['tapjob-find/SKILL.md', '## Sources'], ['tapjob-setup/SKILL.md', '`alerts`: `']]) assert.match(part(path, from), /[Oo]nly LinkedIn and Indeed alerts are read/, path);
   assert.match(part('tapjob-find/SKILL.md', '## Sources'), /[Ll]eave `alerts` out when/);
-  assert.match(part('tapjob-apply/SKILL.md', '## Apply to all'), /1\. `start`[^.]*`tapjob-track`[^.]*\.? [^2]*show its `screen`/);
+  assert.match(part('tapjob-apply/SKILL.md', '## Apply to all'), /1\. `start` a run\. Only if it lists `unfinished`, settle those with `tapjob-track` and show its `screen`/);
 });
 
 test('the submit guide names each step’s own inputs in its table', () => {
