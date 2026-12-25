@@ -23,7 +23,7 @@ import { createLifetime } from './lifetime.mjs';
 import { SERVER, claude } from './runtimes.mjs';
 import { openSession } from './session.mjs';
 import { SETS } from './sets.mjs';
-import { spendLines, spendOf } from './spend.mjs';
+import { byHand, spendLines, spendOf } from './spend.mjs';
 import { GUARD, createWorld } from './world.mjs';
 
 const RUNTIMES = { claude };
@@ -47,7 +47,7 @@ const { values: given } = parseArgs({ options: {
   minutes: { type: 'string', default: '120' }, log: { type: 'string' }, 'preflight-only': { type: 'boolean', default: false },
 } });
 const runtime = RUNTIMES[given.runtime] ?? assert.fail(`There is no runtime ${given.runtime}.`);
-assert.ok(['attached', 'typed'].includes(given.passing), '--passing is attached or typed.');
+assert.ok(['attached', 'program', 'typed'].includes(given.passing), '--passing is attached, program or typed.');
 assert.ok(['simple', 'live'].includes(given.connector), '--connector is simple or live.');
 assert.ok(Object.hasOwn(SETS, given.set), `--set is one of ${Object.keys(SETS).join(', ')}.`);
 const set = SETS[given.set]();
@@ -150,7 +150,7 @@ try {
     const refused = world.log.scripts.filter((s) => s.refused);
     const total = (key) => costs.reduce((n, c) => n + c[key], 0);
     say(`\n${world.log.scripts.length} script runs, ${refused.length} refused. ${total('calls')} tool calls, ${total('output')} tokens written, ${Math.round(world.log.scripts.reduce((n, s) => n + s.size, 0) / 1000)} KB given to scripts, ${Math.round(total('seconds') / 60)} minutes, about $${total('usd').toFixed(2)} at list price.`);
-    for (const line of spendLines(spendOf(heardIn), { jobs: set.cases.length, release: set.name === 'release' })) say(line);
+    for (const line of spendLines(spendOf(heardIn), { jobs: set.cases.length, release: set.name === 'release', byHand: byHand(world.log.calls) })) say(line);
     for (const { name, step, reason } of refused) say(`  refused · ${name} ${step} · ${String(reason).slice(0, 200)}`);
     for (const { name, error } of world.log.calls.filter((c) => c.error && c.by !== 'harness')) say(`  tool error · ${name} · ${error}`);
     if (stopped) say(`\nStopped early · ${stopped}`);

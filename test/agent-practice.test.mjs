@@ -17,7 +17,7 @@ import { check } from '../practice/agent/check.mjs';
 import { CASES, SETS } from '../practice/agent/sets.mjs';
 import { checkContext, checkInit, checkPlace, checkProbe, expectedTools, readsOutside, NotIsolated } from '../practice/agent/isolation.mjs';
 import { RESUME, STEPS, PHRASES, toldToSend } from '../practice/agent/person.mjs';
-import { FIRST, spendLines, spendOf } from '../practice/agent/spend.mjs';
+import { FIRST, byHand, spendLines, spendOf } from '../practice/agent/spend.mjs';
 import { SKILLS, claude } from '../practice/agent/runtimes.mjs';
 import { GUARD, TOOLS, attach, createPlan, createWorld, toolsFor } from '../practice/agent/world.mjs';
 import { TABS } from '../skills/shared/lib/schema.mjs';
@@ -720,6 +720,69 @@ test('what a run used is counted by round, phase and kind', () => {
   assert.ok(lines.some((line) => line.includes('for each of 2 jobs, applying alone: 1.0 rounds, 2k')));
   assert.match(lines.at(-1), /Kept$/);
   assert.match(spendLines({ ...spend, all: { ...FIRST, calls: 1 } }, { jobs: 2, release: true }).at(-1), /OVER in rounds and context$/);
+});
+
+test('several calls may go together: one write, then reads, then one script, each by its own name', async () => {
+  const script = (input) => ({ as: 'ran', tool: 'run_script', input: { script: 'tapjob-echo/scripts/echo.mjs', input } });
+  const reads = (id) => ({ as: 'read', tool: 'sheet_read', input: { sheetId: id, ranges: [{ tab: 'Jobs', startRow: 1, rowCount: 10 }] } });
+  await withWorld({ passing: 'program' }, async (world) => {
+    const { id } = await ok(world, 'sheet_create', { title: 'Tapjob - Someone' });
+    await ok(world, 'sheet_add_tab', { sheetId: id, tab: 'Jobs' });
+    world.log.unplanned.length = 0;
+    const first = await ok(world, 'run_script', { script: 'tapjob-echo/scripts/echo.mjs', input: { step: 'go' } });
+    const write = { as: 'saved', tool: 'sheet_append', input: { sheetId: id, tab: 'Jobs', rows: [{ $result: first.resultId, path: 'output.appends[0].values' }] } };
+    const from = world.log.calls.length;
+    const done = await ok(world, 'calls_together', { calls: [write, reads(id), script({ step: 'go', tabs: { $result: 'read', path: 'ranges' } })] });
+    assert.deepEqual(done.ran.output.given.tabs[0].values, [['a', 'b']], 'the script had the row just written');
+    assert.deepEqual(world.log.calls.slice(from).map((c) => c.name), ['sheet_append', 'sheet_read', 'run_script'], 'each is on record as itself');
+    assert.equal(world.log.unplanned.length, 0);
+    const size = byHand(world.log.calls);
+    assert.ok(size.scripts > 100 && size.writes > 50, JSON.stringify(size));
+
+    // The same checks as alone, and nothing after a failure.
+    const bad = await ok(world, 'calls_together', { calls: [{ as: 'saved', tool: 'sheet_update', input: { sheetId: id, cells: [{ tab: 'None', row: 1, column: 0, value: 'x' }] } }, reads(id), script({ step: 'go' })] });
+    assert.equal(bad.stopped.at, 'saved');
+    assert.equal(bad.ran, undefined);
+    assert.equal(world.log.calls.at(-1).name, 'sheet_update');
+    await ok(world, 'calls_together', { calls: [{ as: 'saved', tool: 'sheet_update', input: { sheetId: id, cells: [{ tab: 'Jobs', row: 1, column: 0, value: 'mine' }] } }, reads(id)] });
+    assert.equal(world.log.unplanned.length, 1, 'a cell no script asked for');
+
+    const refused = {
+      'two writes': [write, { ...write, as: 'more' }],
+      'a write after a script': [script({ step: 'go' }), write],
+      'two scripts': [{ ...script({ step: 'go' }), as: 'one' }, script({ step: 'go' })],
+      'a press on the page': [reads(id), { as: 'pressed', tool: 'browser_click', input: { element: 'submit' } }],
+      'mail': [{ as: 'mail', tool: 'mail_search', input: { query: 'x' } }, reads(id)],
+      'itself': [reads(id), { as: 'more', tool: 'calls_together', input: { calls: [] } }],
+      'one name for two': [reads(id), reads(id)],
+      'the name of an earlier result': [{ ...reads(id), as: first.resultId }, script({ step: 'go' })],
+      'no name': [{ ...reads(id), as: undefined }, script({ step: 'go' })],
+      'one alone': [reads(id)],
+    };
+    for (const [what, calls] of Object.entries(refused)) {
+      const before = world.log.scripts.length;
+      assert.ok((await world.call('calls_together', { calls })).error, what);
+      assert.equal(world.log.scripts.length, before, what);
+    }
+    assert.match((await ok(world, 'calls_together', { calls: [reads(id), script({ tabs: { $result: 'latest' } })] })).stopped.error, /no result latest/);
+  });
+  await withWorld({ passing: 'attached' }, async (world) => {
+    assert.ok(!world.tools.some((tool) => tool.name === 'calls_together'));
+    assert.match((await world.call('calls_together', { calls: [] })).error, /no tool/);
+  });
+});
+
+test('what the practice’s own shortcut spares is told apart and still counts against the target', () => {
+  const calls = [{ as: 's', tool: 'sheet_update', input: { cells: [] } }, { as: 'a', tool: 'sheet_read', input: {} }, { as: 'b', tool: 'sheet_tabs', input: {} }, { as: 'r', tool: 'run_script', input: { script: 'x' } }];
+  const event = { type: 'assistant', message: { id: 'a', model: 'x', usage: { input_tokens: 1000 }, content: [{ type: 'tool_use', name: 'mcp__practice__calls_together', input: { calls } }] } };
+  const spend = spendOf([{ step: 'away', events: [event] }]);
+  assert.deepEqual(spend.harness, { calls: 1, stoodFor: 4, rounds: 2, context: 2000 });
+  assert.deepEqual([spend.all, spend.kinds, spend.typed.writes], [{ rounds: 1, context: 1000, calls: 4 }, { 'Sheet writes': 1, 'Sheet reads': 1, 'account and file checks': 1, scripts: 1 }, 12]);
+  const near = { ...spend, all: { ...spend.all, rounds: FIRST.rounds / 2 - 1 } };
+  const lines = spendLines(near, { jobs: 1, release: true, byHand: { scripts: 5000, writes: 2000 } });
+  assert.ok(lines.some((line) => /harness savings, not the skills': 1 calls stood for 4, which spared about 2 rounds/.test(line)));
+  assert.ok(lines.some((line) => /would write 5k characters for scripts and 2k for Sheet writes/.test(line)));
+  assert.match(lines.at(-1), /OVER in rounds$/);
 });
 
 test('the person answers what they are asked and nothing else', async () => {
