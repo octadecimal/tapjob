@@ -68,6 +68,12 @@ function released(entries) {
     .every((open) => ends.some((end) => (open.outcome === 'uncertain' ? when(end) > when(open) : when(end) >= when(open))));
 }
 
+// Whether its history says an application on this record is still open.
+export function openHistory(job) {
+  const entries = job.history.filter(counts);
+  return entries.length > 0 && !released(entries);
+}
+
 function holds(store, other, now, ignore) {
   const old = (time) => Number.isNaN(time) || now - time > NINETY_DAYS;
   const rows = store.applications.filter((r) => r.jobId === other.jobId && !ignore.includes(r.applicationId));
@@ -88,7 +94,7 @@ function holds(store, other, now, ignore) {
 
   let unresolved = rows.some((r) => UNRESOLVED.includes(r.state));
   const entries = other.history.filter(counts);
-  if (entries.length && !released(entries)) {
+  if (openHistory(other)) {
     held = true;
     ask ||= entries.some((h) => old(when(h)));
     unresolved ||= entries.some((h) => h.outcome === 'uncertain' || !sure(h));
@@ -116,4 +122,48 @@ export function employerReservation(store, job, { now, ignore = [] }) {
 // losing it never permits a retry.
 export function mayStartAttempt(rows) {
   return rows.every((r) => ['queued', 'skipped', ...RESOLVED_NEGATIVE].includes(r.state));
+}
+
+export const unsettled = (h) => h.confidence === 'ambiguous' || h.outcome === 'uncertain' || !HISTORY_OUTCOMES.includes(h.outcome);
+
+// Records whose unsettled history holds this job. Released history holds no one.
+// Each record is asked about alone, without its ticks and applications.
+export const holders = (store, jobs, job, now) => jobs.filter((other) => {
+  if (!other.history.some(unsettled)) return false;
+  const alone = { ...store, jobs: [{ ...other, selected: false }], applications: [], replies: [] };
+  if (other.jobId === job.jobId || samePosting(other, job)) return ['history', 'unresolved'].includes(priorAttempt(alone, job)?.reason);
+  return employerReservation(alone, job, { now }).reserved;
+});
+
+// Closed postings nobody applied to hold no employer.
+export function reservable(store, jobs) {
+  const applied = new Set(store.applications.map((a) => a.jobId));
+  return { ...store, jobs: jobs.filter((j) => j.verification !== 'closed' || applied.has(j.jobId) || j.history.length) };
+}
+
+// What earlier applications and other roles at its employer say against a job:
+// `past` to ask about first, then `prior` on this posting, then `taken`.
+export const standing = (store, jobs, job, { now, ignore = [] }) => ({
+  past: holders(store, jobs, job, now),
+  prior: priorAttempt({ ...store, jobs }, job, { ignore }),
+  taken: employerReservation(reservable(store, jobs), job, { now, ignore }),
+});
+
+// Whether that, or history nobody confirmed, stops one more attempt at the job of
+// this row. Its own attempts do not count.
+export function stopsRetry(store, row, now) {
+  const ignore = store.applications.filter((r) => r.jobId === row.jobId).map((r) => r.applicationId);
+  const { past, prior, taken } = standing(store, store.jobs, store.jobs.find((j) => j.jobId === row.jobId), { now, ignore });
+  return !historyCovered(store.profile) || past.length > 0 || prior !== null || taken.reserved;
+}
+
+export const ANSWERS = ['applied', 'notApplied', ...ENDED];
+// A record's history once the person said what became of it. An ending covers
+// every application on the record, dated or not, so the release rule needs no
+// date to compare. Otherwise only what was unsettled changes.
+export function settleHistory(history, { outcome, date }, now) {
+  const ended = ENDED.includes(outcome);
+  const covered = (h) => (ended ? counts(h) : unsettled(h));
+  const settled = history.map((h) => (covered(h) ? { ...h, outcome, confidence: 'confirmed', was: h.was ?? h.outcome } : h));
+  return ended ? [...settled, { source: 'your answer', date: isDate(date) ? date : now.slice(0, 10), outcome, confidence: 'confirmed' }] : settled;
 }

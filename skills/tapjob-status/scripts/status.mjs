@@ -63,14 +63,14 @@ function collect(store) {
 
 const jobName = ({ job }) => [job.employer, job.title].filter(Boolean).map((v) => external(v, 60)).join(' · ');
 
-function needsGroups(store, needing) {
+function needsGroups(store, needing, now) {
   const groups = new Map();
   const add = (name, entry) => {
     if (!groups.has(name)) groups.set(name, new Set());
     groups.get(name).add(entry);
   };
   for (const entry of needing) {
-    const needs = needed(store, entry.row, READY);
+    const needs = needed(store, entry.row, READY, now);
     for (const one of needs) add(BLOCKER_NAMES[one] ?? one, entry);
     if (!needs.length) add('Check the last attempt', entry);
   }
@@ -85,8 +85,8 @@ function needsGroups(store, needing) {
 const READY = 'Answered, ready to continue';
 // What the summary counts for this job. The next step is that of the last blocker,
 // so a question says its own.
-function needDetail(store, { row }) {
-  const names = needed(store, row, READY).map((one) => BLOCKER_NAMES[one] ?? one);
+function needDetail(store, { row }, now) {
+  const names = needed(store, row, READY, now).map((one) => BLOCKER_NAMES[one] ?? one);
   const next = names.length && row.blockers.join() === 'question' ? '' : external(row.nextAction);
   return [names.join(', ') || 'Check the last attempt', next].filter(Boolean).join(' · ');
 }
@@ -132,8 +132,8 @@ function screen(store, input, now) {
       rows: twice.filter((e) => e.label !== 'Uncertain').map((e) => [jobName(e), e.label]),
     },
     needsView
-      ? { headers: ['Job', 'What is needed'], rows: needing.map((e) => [jobName(e), needDetail(store, e)]) }
-      : { headers: ['What needs you', 'Jobs waiting'], rows: needsGroups(store, needing) },
+      ? { headers: ['Job', 'What is needed'], rows: needing.map((e) => [jobName(e), needDetail(store, e, now)]) }
+      : { headers: ['What needs you', 'Jobs waiting'], rows: needsGroups(store, needing, now) },
     {
       headers: ['Uncertain', 'What is known'],
       rows: unsure.map((e) => [jobName(e), e.conflict ? 'More than one attempt is on record. Check before anything else.'

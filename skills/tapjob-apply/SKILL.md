@@ -24,7 +24,7 @@ the jobs waiting and stop. Never work around it.
 | Script | Steps |
 | --- | --- |
 | `submit/scripts/submit.mjs` | run control and [submission](submit/guide.md) |
-| `scripts/apply.mjs` | the batch: `offer`, `approve`, `ready`, `next`, `park`, `block`, `answer`, `verify`, `cancel`, `report` |
+| `scripts/apply.mjs` | the batch: `offer`, `approve`, `ready`, `next`, `park`, `block`, `answer`, `history`, `verify`, `cancel`, `report` |
 | `prepare/cli.mjs` | [preparation](prepare/prepare.md) |
 
 `scripts/apply.mjs` takes the step input of [running a step](../shared/steps.md).
@@ -36,16 +36,31 @@ Save its `appends` in order, then its `updates`. Receipts are settled with the
 1. `start` a run, then settle earlier attempts with `tapjob-track` and show its
    `screen` in your next message.
 2. `offer` with `listId`. Save, then show `screen` exactly: it lists every job
-   "apply to all" would cover, and records that list.
+   "apply to all" would cover, and records that list. Jobs in `left` are not
+   covered. Where one has `ask`, ask that along with step 3, without waiting for it:
+   see [earlier applications](#earlier-applications).
 3. Ask **Away** or **Here**, once, unless they already said. Away saves what
    needs them for later. Here calls for them once the other jobs are done.
    See [waiting](#waiting-for-the-person). If they remove jobs, use
    `tapjob-find`'s `trim` with this run's `runId`, then `offer` and show it again.
 4. `approve` with `listId` and `mode`. It takes only what the last `offer`
-   listed. Tell them what `left` holds and why.
+   listed. Tell them what `left` holds and what they can decide.
 5. Save, then `ready` with `batchId`. Save again and repeat until `ready` is
    `true`. Nothing is prepared before that. If `offer` or `approve` says the
    list is already approved, run `ready` with the `batchId` it gives and go on.
+
+### Earlier applications
+
+`ask` lists earlier applications only the person can explain. Ask about each once,
+then `history` with `"resolutions": [{"jobId", "outcome", "date"}]`, `jobId` from
+`ask`. `outcome` is `notApplied`, `applied`, `rejected`, `withdrawn` or `closed`;
+`date` is when it ended, if they know. Save. In `jobs`, each `ready` one goes ahead
+without another question: with an `applicationId`, `next` with it, or `retry` where
+`next` lists it there. Without one, steps 2, 4 and 5 again with its `listId`, also
+when that list is already approved.
+
+An open application without `ask` is recorded with `tapjob-track`. Of two roles
+picked at one employer, `trim` the one they do not want.
 
 ## Each job
 
@@ -103,7 +118,9 @@ Do not wait for them. Save every gap you can reach, then close that tab.
 with its choices, the employers and how many jobs it unlocks. If anything else
 needs them, ask there too whether they are at the computer now. When they reply,
 start a run and settle with `tapjob-track`, whose `screen` belongs in your next
-message to them. Then `answer` with the `answerId` and their own words, and save.
+message to them. `earlier` lists the jobs that wait for an answer about
+[earlier applications](#earlier-applications): ask those here too. Then `answer`
+with the `answerId` and their own words, and save.
 One answer serves every linked job; their other blockers remain.
 Offer what is in `also` beside the choices. With `several`, more than one may be
 given, separated by ";". Of several

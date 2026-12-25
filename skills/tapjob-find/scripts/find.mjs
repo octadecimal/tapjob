@@ -12,7 +12,7 @@ import { parseTable, assemblePages, encodeCell, encodeRecord } from '../../share
 import { cellUpdates, reconcileAppend } from '../../shared/lib/writes.mjs';
 import { parseCell, isTime, isDate } from '../../shared/lib/values.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
-import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
+import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, holders, reservable, settleHistory, standing, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
 import { COME_BACK, lacks, proven } from '../../shared/lib/context.mjs';
@@ -136,16 +136,6 @@ function guard(ctx, input, env, runId = input.runId) {
 
 // ---- Earlier applications ----
 
-const unsettled = (h) => h.confidence === 'ambiguous' || h.outcome === 'uncertain' || !HISTORY_OUTCOMES.includes(h.outcome);
-// Records whose unsettled history holds this job. The shared rules decide
-// whether history still holds: released history holds no one. Each record is
-// asked about alone, without its ticks and applications.
-const holders = (store, jobs, job, now) => jobs.filter((other) => {
-  if (!other.history.some(unsettled)) return false;
-  const alone = { ...store, jobs: [{ ...other, selected: false }], applications: [], replies: [] };
-  if (other.jobId === job.jobId || samePosting(other, job)) return ['history', 'unresolved'].includes(priorAttempt(alone, job)?.reason);
-  return employerReservation(alone, job, { now }).reserved;
-});
 const about = (job) => ({ jobId: job.jobId, employer: job.employer, role: job.title });
 const onHold = (job) => Boolean(job.listId) && !job.dismissed && !job.selected && job.verification !== 'closed';
 
@@ -185,16 +175,8 @@ function intake(jobs, history, env, now) {
   // What the person said about one earlier application.
   for (const { jobId, outcome, date } of list(history?.resolutions)) {
     const job = jobs.find((j) => j.jobId === jobId);
-    if (!job || !['applied', 'notApplied', 'rejected', 'withdrawn', 'closed'].includes(outcome)) refuse('That answer about an earlier application could not be matched.');
-    // An ending covers every application on this record, dated or not, so the
-    // shared release rule needs no date to compare. Otherwise only what was
-    // unsettled changes.
-    const ended = outcome !== 'applied' && outcome !== 'notApplied';
-    const covered = (h) => (ended ? h.outcome !== 'notApplied' || h.confidence === 'ambiguous' : unsettled(h));
-    job.history = job.history.map((h) => (covered(h) ? { ...h, outcome, confidence: 'confirmed', was: h.was ?? h.outcome } : h));
-    if (ended) {
-      job.history.push({ source: 'your answer', date: isDate(date) ? date : now.slice(0, 10), outcome, confidence: 'confirmed' });
-    }
+    if (!job || !ANSWERS.includes(outcome)) refuse('That answer about an earlier application could not be matched.');
+    job.history = settleHistory(job.history, { outcome, date }, now);
   }
 }
 
@@ -559,10 +541,9 @@ function place(job, where, questions, text) {
 // What earlier applications and other roles at its employer say against a job. It
 // loses its tick to them, with the reason. Returns the ones to ask about.
 function bar(store, jobs, job, now) {
-  const past = holders(store, jobs, job, now);
-  const taken = employerReservation(reservable(store, jobs), job, { now });
+  const { past, prior, taken } = standing(store, jobs, job, { now });
   if (past.length) Object.assign(job, { selected: false, reason: job.reason.startsWith(WAIT_HISTORY) ? job.reason : noted(`${WAIT_HISTORY}: confirm the earlier application`, job.reason) });
-  else if (priorAttempt({ ...store, jobs }, job)) Object.assign(job, { selected: false, reason: both(job.reason, `${NOT_TICKED}you applied to it before`) });
+  else if (prior) Object.assign(job, { selected: false, reason: both(job.reason, `${NOT_TICKED}you applied to it before`) });
   else if (taken.reserved) Object.assign(job, { selected: false, reason: both(job.reason, `${NOT_TICKED}another role at this employer is picked or open`) });
   return !past.length && taken.reserved && taken.ask ? taken.by : [];
 }
@@ -572,12 +553,6 @@ function tick(store, jobs, job, now) {
   if (!ready && !holders(store, jobs, job, now).length) return [];
   job.selected = ready;
   return bar(store, jobs, job, now);
-}
-
-// Closed postings nobody applied to hold no employer.
-function reservable(store, jobs) {
-  const applied = new Set(store.applications.map((a) => a.jobId));
-  return { ...store, jobs: jobs.filter((j) => j.verification !== 'closed' || applied.has(j.jobId) || j.history.length) };
 }
 
 const openLists = (store) => {

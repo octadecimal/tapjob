@@ -9,7 +9,8 @@ import { ids, jobRecord, applicationRecord, NOW } from '../skills/shared/fixture
 import { createWorld, startRun, stopRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
 import { claim } from '../skills/shared/lib/proof.mjs';
-import { TAB_NAMES } from '../skills/shared/lib/schema.mjs';
+import { TABS, TAB_NAMES } from '../skills/shared/lib/schema.mjs';
+import { statusScreen } from '../skills/tapjob-status/scripts/status.mjs';
 import { readSnapshot } from '../skills/shared/practice/services.mjs';
 
 // A trimmed, unapproved list: A, B and C on three sites, D removed.
@@ -475,4 +476,157 @@ test('a message with a code is never answered by opening its other link', () => 
   world.later(2 / 60);
   const answer = await call('verify', { ...asked, message: message({ hasCode: true, links: ['https://jobs.example.test/privacy'] }) });
   assert.deepEqual([answer.enterCode, answer.open], [true, undefined]);
+}));
+
+// ---- Earlier applications and one role at each employer ----
+
+const past = (over = {}) => ({ source: 'mail', date: '2026-12-01', outcome: 'applied', confidence: 'ambiguous', ...over });
+// An application at one of these employers, known only from its history.
+const known = (letter, over = {}) => jobRecord(letter, {
+  jobId: ids.make(7700), title: 'Older Role', postingId: 'OLD', url: `https://${letter.toLowerCase()}.example.test/old`,
+  selected: false, listId: null, number: null, history: [past()], ...over,
+});
+const numbers = (jobs) => jobs.map((job) => job.number);
+
+test('a doubtful match is named with its question, and the rest is approved', async () => {
+  for (const [name, change, jobId] of [
+    ['this posting', (r) => { r.Jobs[0].history = [past()]; }, ids.job.A],
+    ['another role there', (r) => { r.Jobs.push(known('A')); }, ids.make(7700)],
+  ]) {
+    await inWorld(open(change), async (world, call) => {
+      const offered = await offer(call);
+      assert.deepEqual([offered.count, numbers(offered.left)], [2, [1]], name);
+      assert.deepEqual(offered.left[0].ask.map((one) => [one.jobId, one.date]), [[jobId, '2026-12-01']], name);
+      assert.match(offered.screen, /Not included · 1 Employer A · You may have applied .*2026-12-01.* Say whether you did/, name);
+      const made = await approve(call);
+      assert.deepEqual([made.count, numbers(made.left)], [2, [1]], name);
+      assert.equal(await rowFor(world, 'A'), undefined, name);
+    });
+  }
+});
+
+test('a yes to a doubtful match is asked once, and the job goes ahead', async () => {
+  const change = open((r) => { r.Jobs.push(known('A')); });
+  const yes = { resolutions: [{ jobId: ids.make(7700), outcome: 'notApplied' }] };
+  // Before "Away" or "Here", and after the others were approved without it.
+  for (const late of [false, true]) {
+    await inWorld(change, async (world, call) => {
+      if (late) await approved(call);
+      else await offer(call);
+      const said = await call('history', yes);
+      assert.equal(said.ok, true, said.reason);
+      assert.deepEqual(said.jobs, [{ jobId: ids.job.A, number: 1, employer: 'Employer A', listId: ids.list, ready: true }]);
+      assert.deepEqual((await call('history', yes)).jobs, [], 'said again, it changes nothing');
+      const offered = await offer(call);
+      assert.deepEqual([offered.count, offered.left], [late ? 1 : 3, []]);
+      const batchId = await approved(call);
+      assert.equal((await rowFor(world, 'A')).batchId, batchId);
+      assert.equal((await rowsOf(world)).length, 3);
+      const again = await offer(call);
+      assert.deepEqual([again.ok, again.batchId], [false, batchId]);
+      assert.match(again.reason, /already approved/);
+    });
+  }
+});
+
+test('a second save of the same list never starts before the first is finished', () => inWorld(open((r) => {
+  r.Jobs[2].selected = false;
+}), async (world, call) => {
+  const first = await approve(call);
+  await tick(world, 'C', true);
+  const early = await offer(call);
+  assert.deepEqual([early.ok, early.batchId], [false, first.batchId]);
+  assert.equal((await call('ready', { batchId: first.batchId })).ready, true);
+  assert.equal((await offer(call)).count, 1);
+  // The first list shown covers nothing new.
+  const second = await approved(call);
+  assert.notEqual(second, first.batchId);
+  assert.deepEqual([(await rowFor(world, 'A')).batchId, (await rowFor(world, 'C')).batchId], [first.batchId, second]);
+}));
+
+test('two ticked roles at one employer wait for a choice, and an open application there for its end', async () => {
+  const twin = (letter, over) => jobRecord(letter, { employer: 'Employer A', employerKey: 'employer-a', url: `https://a.example.test/${letter}`, ...over });
+  await inWorld(open((r) => { r.Jobs[1] = twin('B'); }), async (world, call) => {
+    const made = await approve(call);
+    assert.deepEqual([made.count, numbers(made.left)], [1, [1, 2]]);
+    assert.match(made.left[0].why, /number 2.*Say which/i);
+    assert.match(made.left[1].why, /number 1.*Say which/i);
+    assert.equal((await call('ready', { batchId: made.batchId })).ready, true);
+    await tick(world, 'B', false);
+    assert.equal((await approve(call)).count, 1);
+  });
+  await inWorld(open((r) => { r.Jobs.push(known('A', { history: [past({ confidence: 'confirmed' })] })); }), async (world, call) => {
+    const { left } = await offer(call);
+    assert.deepEqual(numbers(left), [1]);
+    assert.match(left[0].why, /Older Role.*one role at each employer.*Say if it has ended/);
+    const no = await call('history', { resolutions: [{ jobId: left[0].ask[0].jobId, outcome: 'rejected' }] });
+    assert.deepEqual(no.jobs.map((job) => job.ready), [true]);
+    assert.equal((await offer(call)).count, 3);
+  });
+  await inWorld(open((r) => {
+    r.Jobs.push(known('A', { history: [] }));
+    r.Applications = [applicationRecord('A', 'submitted', { jobId: ids.make(7700) })];
+    r.Profile.push({ key: `batch/${ids.batch}`, value: JSON.stringify({ listId: ids.make(7800), mode: 'away', approvedAt: NOW, count: 1, ready: true, scope: { jobs: [] } }), scope: '', source: 'tapjob', updatedAt: NOW });
+  }), async (world, call) => {
+    const { left } = await offer(call);
+    assert.deepEqual([numbers(left), left[0].ask], [[1], undefined]);
+    assert.match(left[0].why, /Older Role.*one role at each employer/);
+  });
+  await inWorld(open((r) => {
+    r.Jobs[1] = twin('B');
+    r.Profile.find((p) => p.key === 'onePerEmployer').value = 'false';
+  }), async (world, call) => assert.equal((await offer(call)).count, 3));
+});
+
+test('only an earlier application on record is answered about', () => inWorld(open((r) => {
+  r.Jobs[0].history = [past()];
+}), async (world, call) => {
+  for (const resolutions of [[], 'yes', [{ jobId: ids.make(9), outcome: 'applied' }], [{ jobId: ids.job.B, outcome: 'notApplied' }], [{ jobId: ids.job.A, outcome: 'perhaps' }]]) {
+    assert.equal((await call('history', { resolutions })).ok, false);
+  }
+  const did = await call('history', { resolutions: [{ jobId: ids.job.A, outcome: 'applied' }] });
+  assert.deepEqual(did.jobs.map((job) => [job.number, job.ready]), [[1, false]]);
+  assert.match(did.jobs[0].why, /Already applied/);
+  assert.equal((await offer(call)).count, 2);
+}));
+
+test('a job stopped for its history waits for an answer, not for another try', () => inWorld(open((r) => {
+  r.Jobs.push(known('A', { history: [] }));
+}), async (world, call) => {
+  await approved(call);
+  const row = await rowFor(world, 'A');
+  const cells = async (tab, id, changes) => {
+    const store = await world.store();
+    const record = store[tab === 'Jobs' ? 'jobs' : 'applications'].find((r) => r[tab === 'Jobs' ? 'jobId' : 'applicationId'] === id);
+    const headers = Object.keys(TABS[tab].columns);
+    await world.services.sheet.updateCells(Object.entries(changes).map(([header, value]) => ({ tab, row: record._row, column: headers.indexOf(header), header, value })));
+  };
+  await cells('Applications', row.applicationId, { state: 'aborted', evidence: JSON.stringify([...row.evidence, { at: NOW, kind: 'preDispatchAbort', detail: 'Prior history stops this' }]) });
+  assert.deepEqual((await call('next', { mode: 'here' })).retry, [row.applicationId]);
+  await cells('Jobs', ids.make(7700), { history: JSON.stringify([past()]) });
+
+  const stopped = await call('report', { mode: 'here' });
+  assert.match(stopped.screen, /Confirm earlier applications · Employer A \| 1/);
+  assert.doesNotMatch(stopped.screen, /Ready to try again|Apply by hand/);
+  assert.deepEqual(stopped.earlier.map((one) => [one.applicationId, one.ask[0].jobId]), [[row.applicationId, ids.make(7700)]]);
+  assert.deepEqual((await call('next', { mode: 'here' })).retry, []);
+  const { tabs } = await readSnapshot(world.services);
+  assert.match(statusScreen({ now: world.now(), binding: { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true }, accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), tabs }).text, /Confirm earlier applications · Employer A/);
+
+  const said = await call('history', { resolutions: [{ jobId: ids.make(7700), outcome: 'notApplied' }] });
+  assert.deepEqual(said.jobs, [{ jobId: ids.job.A, number: 1, employer: 'Employer A', listId: ids.list, applicationId: row.applicationId, ready: true }]);
+  assert.deepEqual((await call('next', { mode: 'here' })).retry, [row.applicationId]);
+  assert.doesNotMatch((await call('report', { mode: 'here' })).screen, /Confirm earlier/);
+}));
+
+test('jobs left out of an approved list for their history are still asked about at the end', () => inWorld(open((r) => {
+  r.Jobs[0].history = [past()];
+}), async (world, call) => {
+  assert.deepEqual((await call('report', {})).earlier, [], 'nothing is approved yet');
+  await approved(call);
+  const { screen, earlier } = await call('report', { mode: 'away' });
+  assert.match(screen, /Confirm earlier applications · Employer A \| 1/);
+  assert.deepEqual(earlier.map((one) => [one.number, one.listId, one.ask.length]), [[1, ids.list, 1]]);
+  await tick(world, 'A', false);
+  assert.deepEqual((await call('report', {})).earlier, []);
 }));
