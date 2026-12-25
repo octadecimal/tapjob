@@ -101,7 +101,9 @@ applicationId?}`: the meaning of the question, a country code or `"any"`,
 `(leave blank)` or `(decline to answer)`. `matchAnswer` requires the same
 meaning, choices, country, recipient and reuse. `demographics.<topic>` answers
 are saved for `"any"` country and recipient, and `matchDemographic` also accepts
-a fixed list of equivalent options.
+a fixed list of equivalent options. A row left blank may be settled by another
+one: `settledBy` says so. `demographics.<topic>/asked` is a question asked because
+saved answers disagree.
 
 Find saves a yes or no to an eligibility question with `field`
 `eligibility/<whole normalized question>` and `source` `person`. The scope is

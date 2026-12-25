@@ -515,7 +515,7 @@ test('looking for a closed part does not get in the way of a component that asks
 const BUTTON = 'width="220" height="44"';
 test('a small frame of a known sign-in or autofill provider is noted, not blocked, also inside the form', { skip }, async () => {
   const providers = ['www.linkedin.com/talentwidgets/apply', 'apply.indeed.com/indeedapply/button', 'accounts.google.com/gsi/button', 'www.facebook.com/plugins/login_button.php', 'appleid.apple.com/auth/button', 'www.seek.com.au/apply-with', 'www.xing.com/plugins/login'];
-  const sizes = { 'a button': BUTTON, 'the largest button': 'style="border:0;width:420px;height:64px"', 'not displayed': `${BUTTON} style="display:none"`, 'titled for a résumé': `${BUTTON} title="Autofill with your résumé" name="apply"` };
+  const sizes = { 'a button': BUTTON, 'the largest button': 'style="border:0;width:420px;height:64px"', 'small': 'style="border:0;width:40px;height:24px"', 'titled for a résumé': `${BUTTON} title="Autofill with your résumé" name="apply"` };
   for (const src of providers) {
     for (const [size, more] of Object.entries(sizes)) {
       for (const place of ['inside', 'between', 'before']) {
@@ -525,8 +525,23 @@ test('a small frame of a known sign-in or autofill provider is noted, not blocke
       }
     }
   }
-  const large = { 'as large as a form': 'width="600" height="400"', 'too wide': 'style="border:0;width:421px;height:44px"', 'too high': 'style="border:0;width:220px;height:65px"', 'large but not displayed': 'width="600" height="400" style="display:none"', 'no size given, not displayed': 'style="display:none"', 'no height yet': 'width="100%" height="0"' };
+  const large = { 'as large as a form': 'width="600" height="400"', 'too wide': 'style="border:0;width:421px;height:44px"', 'too high': 'style="border:0;width:220px;height:65px"', 'drawn smaller than it is': 'style="border:0;width:600px;height:400px;transform:scale(.1)"' };
   for (const [size, more] of Object.entries(large)) assert.equal((await withPart(PLACES.inside(from(providers[0], more)))).unreadable.length, 1, size);
+  // Without a size of its own on the page, nobody knows yet what it is.
+  const unknown = {
+    'not displayed': `${BUTTON} style="display:none"`, 'large but not displayed': 'width="600" height="400" style="display:none"', 'no size given, not displayed': 'style="display:none"', 'percentages, not displayed': 'style="width:50%;height:40%;display:none"',
+    'no height yet': 'width="100%" height="0" style="border:0"', 'no size': 'style="border:0;width:0;height:0"', 'one pixel': 'style="border:0;width:1px;height:1px"', 'a line': 'style="border:0;width:300px;height:2px"', 'invisible': `${BUTTON} style="visibility:hidden"`, 'see-through': `${BUTTON} style="opacity:0"`,
+  };
+  for (const [size, more] of Object.entries(unknown)) {
+    const { unreadable, unreadNotes } = await withPart(PLACES.inside(from(providers[0], more)));
+    assert.deepEqual([unreadable, unreadNotes], [['a frame from www.linkedin.com that is not loaded yet: scroll to it and read again'], []], size);
+  }
+  for (const around of ['display:none', 'visibility:hidden', 'opacity:0', 'width:0;height:0;overflow:hidden']) {
+    assert.equal((await withPart(PLACES.inside(`<div style="${around}">${from(providers[0], BUTTON)}</div>`))).unreadable.length, 1, around);
+  }
+  // Still loading: its first, empty page can be read.
+  const lazy = await withPart(PLACES.inside(`<div style="height:9000px"></div>${from(providers[0], `${BUTTON} loading="lazy"`)}`));
+  assert.match(lazy.unreadable.join(), /not loaded yet: scroll to it and read again/);
   // Another host does not become one by its title, name, path or a similar address.
   for (const src of ['linkedin.com.example.test/x', 'notlinkedin.com/x', 'www.example.test/www.linkedin.com', 'www.google.com/x', 'apple.com/x']) {
     assert.equal((await withPart(PLACES.inside(from(src, `${BUTTON} title="Apply with LinkedIn" name="linkedin"`)))).unreadable.length, 1, src);
@@ -805,4 +820,40 @@ test('waiting for the browser ends when it is silent, gone or disconnected', { s
   } finally {
     one.close();
   }
+});
+
+test('tick boxes come with the question they stand under, and a name in the code is not one', { skip }, async () => {
+  const boxes = (...labels) => labels.map((label, i) => `<label><input type="checkbox" id="t${i}"> ${label}</label>`).join('');
+  const PAIR = boxes('Male', 'Female');
+  const cases = [
+    [`<fieldset><legend>Gender</legend>${PAIR}</fieldset>`, 'Gender'],
+    [`<fieldset><legend>Sex assigned at birth</legend><div>${PAIR}</div></fieldset>`, 'Sex assigned at birth'],
+    [`<fieldset><legend>Gender</legend><p>of your emergency contact</p>${PAIR}</fieldset>`, 'Gender of your emergency contact'],
+    [`<div role="group" aria-label="Gender">${PAIR}</div>`, 'Gender'],
+    [`<p id="q">Gender of your spouse</p><div role="group" aria-labelledby="q">${PAIR}</div>`, 'Gender of your spouse'],
+    [`<h3>Gender</h3><div>${PAIR}</div>`, 'Gender'],
+    [`<div><p>What is your gender?</p><ul><li>${boxes('Male')}</li><li><label><input type="checkbox" id="t1"> Female</label></li></ul></div>`, 'What is your gender?'],
+    [`<div><span>Gender</span>${PAIR}</div>`, 'Gender'],
+    [`<fieldset><legend>Your emergency contact</legend><p>Gender</p><div>${PAIR}</div></fieldset>`, 'Your emergency contact Gender'],
+    [`<fieldset><legend>Your emergency contact</legend><fieldset><legend>Gender</legend>${PAIR}</fieldset></fieldset>`, 'Your emergency contact Gender'],
+    [`<div>${PAIR}</div>`, ''],
+    [`<label>Phone <input id="ph"></label><div>${PAIR}</div>`, ''],
+  ];
+  for (const [markup, question] of cases) {
+    const { fields } = await withPart(`<form>${CONTACT}<div>${markup}</div>${SUBMIT}</form>`);
+    const read = fields.filter((f) => f.type === 'checkbox');
+    assert.deepEqual(read.map((f) => [f.label, f.question ?? '']), [['Male', question], ['Female', question]], markup);
+    assert.equal(new Set(read.map((f) => f.group)).size, 1, markup);
+  }
+  // Two lists under two headings are two questions.
+  const two = await withPart(`<form>${CONTACT}<fieldset><legend>Race</legend>${boxes('White', 'Asian')}</fieldset><fieldset><legend>Veteran status</legend><label><input type="checkbox" id="v"> Veteran</label></fieldset>${SUBMIT}</form>`);
+  assert.deepEqual(two.fields.filter((f) => f.type === 'checkbox').map((f) => f.question), ['Race', 'Race', 'Veteran status']);
+  // Where a field stands, and what it is really called.
+  const LIST = '<option value=""></option><option value="m">Male</option>';
+  const other = await withPart(`<form>${CONTACT}<fieldset><legend>Emergency contact</legend><label>Gender <select id="s1">${LIST}</select></label></fieldset><select name="gender">${LIST}</select>
+    <p>Gender of your spouse</p><label><input type="radio" name="gender2" value="1"> Male</label><label><input type="radio" name="gender2" value="2"> Female</label>${SUBMIT}</form>`);
+  const by = (key) => other.fields.find((f) => f.key === key);
+  assert.deepEqual([by('s1').label, by('s1').section, by('s1').unlabelled], ['Gender', 'Emergency contact', undefined]);
+  assert.deepEqual([by('gender').label, by('gender').unlabelled], ['gender', true]);
+  assert.deepEqual([by('gender2').label, by('gender2').unlabelled], ['gender2', true]);
 });

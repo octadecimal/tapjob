@@ -34,7 +34,7 @@ result. Stop on either kind of refusal.
 | `writes.mjs` | `cellUpdates` (changes by ID), `reconcileAppend` |
 | `profile.mjs` | `parseProfile`, `profileType(key)` |
 | `answers.mjs` | `matchAnswer`, `checkPermission`, `LEAVE_BLANK`, `DECLINE` |
-| `demographics.mjs` | `matchDemographic` (one saved answer over differently worded options), `declines` |
+| `demographics.mjs` | `resolveDemographic` (what one form field gets from the saved answers), `matchDemographic`, `settledBy` (an open question answered in other words), `TOPICS`, `declines` |
 | `states.mjs` | `checkTransition`, `currentAttempt`, `displayState`, `LABELS` and the state groups |
 | `history.mjs` | `samePosting`, `canonicalUrl`, `priorAttempt`, `employerReservation`, `mayStartAttempt` |
 | `manifest.mjs` | `validateManifest(manifest, { store, now, fileDigests })`, `mayTakeResume`, `withoutResume` |

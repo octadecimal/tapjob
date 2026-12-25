@@ -50,7 +50,7 @@ function run(fields, over = {}) {
     const result = prepare(args);
     trace.push(...result.actions);
     saved = [...saved, ...result.save.answers];
-    if (result.status !== 'fill') return { ...result, form, trace, saved, args };
+    if (result.status !== 'fill') return { ...result, form, trace, saved, args: { ...args, change: over.change } };
     for (const action of result.actions) {
       const f = form.find((x) => x.key === action.key);
       if (action.op === 'set') f.value = action.value;
@@ -742,37 +742,193 @@ test('demographic answers that disagree are asked and both are linked', () => {
   const change = withAnswers(genderIs('Man'), old);
   const result = run([pick('Gender', ['Male', 'Female'])], { change });
   assert.deepEqual([result.status, value(result, 'gender'), result.reasons], ['parked', '', ['Saved answers disagree: Gender']]);
-  assert.deepEqual(new Set(result.changes.answerIds), new Set([ids.make(70), ids.make(71)]));
+  assert.deepEqual(new Set(result.changes.answerIds), new Set([ids.make(70), ids.make(71), result.saved[0].answerId]));
   assert.equal(value(run([pick('Gender', ['Male', 'Female'])], { change, jurisdiction: 'CA' }), 'gender'), 'Male');
 });
 
-test('a demographic tick box follows only an answer to that box', () => {
-  const boxes = () => [box('w', 'demographics.race', { label: 'White', required: false }), box('b', 'demographics.race', { label: 'Black or African American', required: false })];
-  const tick = answer(72, 'demographics.race', 'yes', { scope: { jurisdiction: 'any' } });
-  const result = run(boxes(), { change: withAnswers({ ...tick, question: 'White' }) });
-  assert.deepEqual([isChecked(result, 'w'), isChecked(result, 'b')], [true, false]);
-  assert.ok(result.report.includes('Ticked "White"'));
-  // Without one the boxes are a single question, with their labels to choose from.
-  const asked = run([...boxes(), box('n', 'demographics.race', { label: 'Decline to answer', required: false, checked: true })]);
-  assert.deepEqual([asked.status, asked.saved.map((a) => [a.question, a.choices])], ['parked', [['Race', ['White', 'Black or African American', 'Decline to answer']]]]);
-  const answered = (value, options = {}) => run(boxes(), { ...options, change: withAnswers({ ...asked.saved[0], value, source: 'person', answeredAt: NOW }) });
-  assert.deepEqual(['w', 'b'].map((key) => isChecked(answered('Black or African American'), key)), [false, true]);
-  for (const choice of [LEAVE_BLANK, DECLINE]) assert.deepEqual([answered(choice).status, ...['w', 'b'].map((key) => isChecked(answered(choice), key))], ['prepared', false, false]);
-  // A general "yes" ticks nothing.
-  const general = run(boxes(), { change: withAnswers({ ...tick, question: 'Race' }) });
-  assert.deepEqual([general.status, isChecked(general, 'w'), isChecked(general, 'b')], ['parked', false, false]);
-  // The boxes of a list answered elsewhere.
-  const listed = run(boxes(), { change: withAnswers({ ...tick, question: 'Race', choices: ['White', 'Black', 'Asian'], value: 'Black' }) });
-  assert.deepEqual([listed.status, isChecked(listed, 'w'), isChecked(listed, 'b')], ['prepared', false, true]);
-  // One box alone is a question of its own.
-  const alone = (change) => run([box('v', 'demographics.veteran', { label: 'I am a protected veteran', required: false })], { change });
+// Tick boxes, as inspect.js reads them: with the question they stand under.
+const tickBoxes = (question, labels, meaning = 'demographics.race') => labels.map((label, i) => box(`b${i}`, meaning, { label, required: false, ...(question && { question }) }));
+const ticked = (result) => result.form.filter((f) => f.checked).map((f) => f.label);
+const given = (question, choices, value, over = {}) => genderIs(value, { question, choices, ...over });
+const inTopic = (topic, answers) => answers.map((a, i) => ({ ...a, answerId: ids.make(80 + i), scope: { ...a.scope, field: `demographics.${topic}` } }));
+
+test('demographic tick boxes are one question, by the heading they stand under', () => {
+  const RACES = ['White', 'Black or African American', 'Decline to answer'];
+  const asked = run(tickBoxes('Race', RACES));
+  assert.deepEqual([asked.status, asked.saved.map((a) => [a.question, a.choices])], ['parked', [['Race', RACES]]]);
+  const answered = (value) => run(tickBoxes('Race', RACES), { change: withAnswers({ ...asked.saved[0], value, source: 'person', answeredAt: NOW }) });
+  const chosen = answered('Black or African American');
+  assert.deepEqual([chosen.status, ticked(chosen)], ['prepared', ['Black or African American']]);
+  assert.ok(chosen.report.includes('Race: chose "Black or African American"'), chosen.report.join());
+  assert.deepEqual(validates(chosen), { ok: true, errors: [] });
+  assert.deepEqual([answered(LEAVE_BLANK).status, ticked(answered(LEAVE_BLANK)), ticked(answered(DECLINE))], ['prepared', [], ['Decline to answer']]);
+  // The answer to a list elsewhere.
+  const listed = (choices) => run(tickBoxes('What is your race?', RACES), { change: withAnswers(...inTopic('race', [given('Race', choices, 'White')])) });
+  assert.deepEqual([listed(['White', 'Black']).status, ticked(listed(['White', 'Black']))], ['parked', []], '"Black or African American" was not offered');
+  assert.deepEqual([listed(['White', 'Black or African American', 'Asian']).status, ticked(listed(['White', 'Black or African American', 'Asian']))], ['prepared', ['White']]);
+});
+
+test('tick boxes under another question, or none, never take the answer to the topic', () => {
+  const change = withAnswers(given('Gender', ['Male', 'Female'], 'Male'));
+  const LABELS = ['Male', 'Female'];
+  for (const question of ['Sex assigned at birth', 'Gender of your emergency contact', 'Emergency contact: Gender']) {
+    const result = run(tickBoxes(question, LABELS, 'demographics.gender'), { change });
+    assert.deepEqual([result.status, ticked(result), result.saved.map((a) => a.question)], ['parked', [], [question]]);
+  }
+  const unnamed = run(tickBoxes('', LABELS, 'demographics.gender'), { change });
+  assert.deepEqual([unnamed.status, ticked(unnamed)], ['parked', []]);
+  const [question] = unnamed.saved;
+  assert.match(question.question, /gives no question/);
+  assert.deepEqual([question.choices, question.scope.reuse, question.scope.applicationId], [LABELS, 'application', app]);
+  // The person’s answer holds for this application, whatever they said of the topic.
+  const reply = (over = {}) => ({ ...question, value: 'Female', source: 'person', answeredAt: NOW, ...over });
+  const done = run(tickBoxes('', LABELS, 'demographics.gender'), { change: withAnswers(given('Gender', LABELS, 'Male'), reply()) });
+  assert.deepEqual([done.status, ticked(done)], ['prepared', ['Female']]);
+  const elsewhere = run(tickBoxes('', LABELS, 'demographics.gender'), { change: withAnswers(reply({ scope: { ...question.scope, applicationId: ids.app.A } })) });
+  assert.equal(elsewhere.status, 'parked');
+  // A list in a part of the form about somebody else.
+  const section = run([pick('Gender', LABELS, { section: 'Emergency contact' })], { change });
+  assert.deepEqual([section.status, value(section, 'gender')], ['parked', '']);
+  assert.equal(value(run([pick('Gender', LABELS, { section: 'Voluntary self-identification' })], { change }), 'gender'), 'Male');
+  // A name in the page’s code is not a question.
+  const unlabelled = run([pick('gender', LABELS, { unlabelled: true })], { change });
+  assert.deepEqual([unlabelled.status, value(unlabelled, 'gender'), unlabelled.saved[0].scope.reuse], ['parked', '', 'application']);
+});
+
+test('long questions that begin the same are not taken for each other', () => {
+  const intro = 'We are an equal opportunity employer and ask the following only for our reports. '.repeat(5);
+  const asked = (question) => run([pick(`${intro}${question}`, ['Male', 'Female'])]).saved[0];
+  const change = withAnswers({ ...asked('Gender'), value: 'Male', source: 'person', answeredAt: NOW });
+  assert.equal(value(run([pick(`${intro}Gender`, ['Male', 'Female'])], { change }), 'gender'), 'Male');
+  assert.equal(value(run([pick(`${intro}Sex recorded at birth`, ['Male', 'Female'])], { change }), 'gender'), '');
+  assert.equal(value(run([pick('Gender', ['Male', 'Female'])], { change }), 'gender'), '');
+  const boxes = (question) => run(tickBoxes(`${intro}${question}`, ['Male', 'Female'], 'demographics.gender'), { change });
+  assert.deepEqual([ticked(boxes('Gender')), ticked(boxes('Sex recorded at birth'))], [['Male'], []]);
+});
+
+test('answers that disagree are asked for tick boxes as for lists', () => {
+  const LABELS = ['White', 'Asian', 'Decline to answer'];
+  const tick = (label, said, choices = []) => given(label, choices, said);
+  const list = (said) => given('Race', ['White', 'Asian'], said);
+  const cases = [
+    [tick('White', 'yes'), tick('White', 'No', ['Yes', 'No'])], [tick('White', 'yes'), tick('Asian', 'yes')], [tick('White', 'yes'), list('Asian')], [tick('White', 'No', ['Yes', 'No']), list('White')],
+    [list('White'), given('Race', LABELS, 'Asian')], [list('White'), given('Race in your passport', LABELS, 'Asian')], [tick('White', 'yes')],
+  ];
+  for (const rows of cases) {
+    const result = run(tickBoxes('Race', LABELS), { change: withAnswers(...inTopic('race', rows)) });
+    assert.deepEqual([result.status, ticked(result), result.saved.length], ['parked', [], 1], JSON.stringify(rows.map((a) => [a.question, a.value])));
+  }
+  const every = inTopic('race', [tick('White', 'yes'), tick('Asian', 'no')]);
+  assert.deepEqual(ticked(run(tickBoxes('Race', LABELS), { change: withAnswers(...every) })), ['White'], 'every box was answered');
+  // One the person ticked stays, and nothing is added to it.
+  const own = tickBoxes('Race', LABELS);
+  Object.assign(own[1], { byPerson: true, checked: true });
+  const kept = run(own, { change: withAnswers(...inTopic('race', [list('White')])) });
+  assert.deepEqual([kept.status, ticked(kept)], ['prepared', ['Asian']]);
+  const twice = run(tickBoxes('Race', ['White', 'White', 'Asian']), { change: withAnswers(...inTopic('race', [list('White')])) });
+  assert.deepEqual([twice.status, ticked(twice), twice.changes.blockers], ['parked', [], ['capability']]);
+});
+
+test('one demographic tick box alone is a question of its own', () => {
+  const LABEL = 'I am a protected veteran';
+  const alone = (change, over = {}) => run([box('v', 'demographics.veteran', { label: LABEL, required: false, ...over })], { change });
   const [question] = alone().saved;
-  assert.deepEqual([question.question, question.choices], ['I am a protected veteran', ['Yes', 'No']]);
-  for (const [value, ticked] of [['Yes', true], ['No', false], [LEAVE_BLANK, false]]) {
+  assert.deepEqual([question.question, question.choices], [LABEL, ['Yes', 'No']]);
+  for (const [value, expected] of [['Yes', [LABEL]], ['No', []], [LEAVE_BLANK, []]]) {
     const done = alone(withAnswers({ ...question, value, source: 'person', answeredAt: NOW }));
-    assert.deepEqual([done.status, isChecked(done, 'v')], ['prepared', ticked], value);
+    assert.deepEqual([done.status, ticked(done)], ['prepared', expected], value);
+    assert.deepEqual(validates(done), { ok: true, errors: [] });
   }
   assert.deepEqual(alone(withAnswers(saved(56, 'demographics', LEAVE_BLANK))).saved, []);
+  const rows = (...all) => withAnswers(...inTopic('veteran', all));
+  const status = given('Veteran status', ['I am a protected veteran', 'I am not a protected veteran'], 'I am not a protected veteran');
+  for (const all of [[given(LABEL, [], 'yes'), given(LABEL, ['Yes', 'No'], 'No')], [given(LABEL, [], 'yes'), status]]) {
+    const result = alone(rows(...all));
+    assert.deepEqual([result.status, ticked(result), result.reasons], ['parked', [], [`Saved answers disagree: ${LABEL}`]]);
+  }
+  assert.deepEqual(ticked(alone(rows(given(LABEL, [], 'yes')))), [LABEL], 'an older answer without choices');
+  // Under a heading, the heading is part of the question.
+  assert.equal(alone(rows(given(LABEL, [], 'yes')), { question: 'About your spouse' }).saved[0].question, `About your spouse: ${LABEL}`);
+  // A label that says nothing by itself, without a heading, is for this application.
+  const word = alone(rows(given('Veteran', ['Yes', 'No'], 'Yes')), { label: 'Veteran' });
+  assert.deepEqual([word.status, ticked(word), word.saved[0].scope.reuse], ['parked', [], 'application']);
+  assert.match(word.saved[0].question, /^Veteran \(the form gives no question/);
+  const must = alone(rows(given(LABEL, ['Yes', 'No'], 'No')), { required: true });
+  assert.deepEqual([must.status, ticked(must)], ['parked', []]);
+});
+
+test('saved answers that disagree are asked once for each form, and correcting one settles them all', () => {
+  const [a, b] = [given('Gender', ['Male', 'Female'], 'Male'), given('Gender in your passport', ['Male', 'Female'], 'Female', { answerId: ids.make(71) })];
+  const form = () => [pick('What is your gender?', ['Man', 'Woman'])];
+  const first = run(form(), { change: withAnswers(a, b) });
+  assert.deepEqual([first.status, value(first, 'gender'), first.reasons], ['parked', '', ['Saved answers disagree: What is your gender?']]);
+  const [asked] = first.saved;
+  assert.deepEqual(new Set(first.changes.answerIds), new Set([a.answerId, b.answerId, asked.answerId]));
+  const again = run(form(), { jurisdiction: 'CA', change: withAnswers(a, b, asked) });
+  assert.deepEqual([again.status, again.saved], ['parked', []]);
+  const done = run(form(), { change: withAnswers(a, b, { ...asked, value: 'Woman', source: 'person', answeredAt: NOW }) });
+  assert.deepEqual([done.status, value(done, 'gender'), done.changes.answerIds], ['prepared', 'Woman', [asked.answerId]]);
+  assert.equal(value(run(form(), { change: withAnswers(a, { ...b, value: 'Male' }, asked) }), 'gender'), 'Man');
+  const [shown] = groupQuestions({ answers: [a, b, asked], jobs: records().Jobs, applications: [{ ...rowH(records()), ...first.changes }] });
+  assert.deepEqual(shown.differs, [{ answerId: a.answerId, question: 'Gender', value: 'Male' }, { answerId: b.answerId, question: 'Gender in your passport', value: 'Female' }]);
+});
+
+test('a prepared application is refused once any demographic outcome would differ', () => {
+  const standing = (value) => saved(56, 'demographics', value);
+  const OPTIONS = ['Man', 'Woman', 'Prefer not to say'];
+  const blank = given('Gender', OPTIONS, LEAVE_BLANK);
+  const man = given('Gender', ['Male', 'Female'], 'Male', { answerId: ids.make(75) });
+  const cases = [
+    ['a blank answer changed', [blank], [{ ...blank, value: 'Man' }]],
+    ['a blank answer changed to a decline', [blank], [{ ...blank, value: DECLINE }]],
+    ['a standing choice changed', [standing(LEAVE_BLANK)], [standing(DECLINE)]],
+    ['a standing choice withdrawn', [standing(LEAVE_BLANK)], []],
+    ['a real answer added', [standing(LEAVE_BLANK)], [standing(LEAVE_BLANK), man]],
+    ['an answer added that disagrees', [man], [man, given('What is your gender?', ['Man', 'Woman', 'Non-binary'], 'Non-binary')]],
+    ['a decline added', [man], [man, given('What is your gender?', ['Man', 'Woman'], DECLINE)]],
+  ];
+  for (const [name, before, after] of cases) {
+    for (const form of [[pick('Gender', OPTIONS, { required: false })], tickBoxes('Gender', OPTIONS, 'demographics.gender')]) {
+      const result = run(form, { change: withAnswers(...before) });
+      assert.equal(result.status, 'prepared', `${name}: ${result.reasons}`);
+      const checked = (rows) => validates({ ...result, args: { change: withAnswers(...rows) } }).errors.map((e) => e.code);
+      assert.deepEqual([checked(before), checked(after)], [[], ['ANSWERS']], name);
+    }
+  }
+  // What the person ticked is theirs, and no saved answer is bound to it.
+  const theirs = run([box('v', 'demographics.veteran', { label: 'I am a veteran', required: false, byPerson: true, checked: true })]);
+  assert.deepEqual([theirs.status, theirs.manifest.demographics], ['prepared', []]);
+  // A manifest that does not say, such as an older one, is made again when it matters.
+  const old = run([pick('Gender', OPTIONS)], { change: withAnswers(man) });
+  const { demographics, ...older } = old.manifest;
+  assert.deepEqual([demographics.length, demographics[0].digest], [1, sha256('Man')]);
+  assert.deepEqual(validates({ ...old, manifest: older }).errors.map((e) => e.code), ['ANSWERS']);
+});
+
+test('only a listed demographic topic is taken, and only for such a question', () => {
+  const yesNo = { type: 'radio', options: ['Yes', 'No'] };
+  const reused = (name) => withAnswers({ ...answer(74, name, 'Yes', { choices: ['Yes', 'No'] }), scope: { field: name, jurisdiction: 'any', recipient: 'any', reuse: 'reusable' } });
+  for (const [name, label] of [
+    ['demographics.workAuthorization', 'Are you authorized to work?'], ['demographics.sponsorship', 'Sponsorship'], ['demographics', 'Demographics'], ['demographics.', 'X'],
+    ['demographics.race', 'Are you legally authorized to work in this country?'], ['demographics.ethnicity', 'Do you need a visa?'], ['demographics.veteran', 'Are you a US citizen?'],
+  ]) {
+    for (const required of [true, false]) {
+      const result = run([field('x', name, { label, required, ...yesNo })], { change: reused(name) });
+      assert.deepEqual([result.status, value(result, 'x'), result.saved, result.changes.blockers], ['parked', '', [], ['capability']], `${name}: ${label}`);
+      assert.ok(result.reasons.join().includes(name), result.reasons.join());
+    }
+  }
+  const consent = run([box('c', 'demographics.race', { label: 'I consent to the processing of my data', required: false })]);
+  assert.deepEqual([consent.status, consent.saved], ['parked', []]);
+});
+
+test('an entry a list holds twice is chosen and said to be there twice', () => {
+  const change = withAnswers(given('Gender', ['Male', 'Female'], 'Male'));
+  const result = run([pick('Gender', ['Male', 'Male', 'Female'])], { change });
+  assert.equal(value(result, 'gender'), 'Male');
+  assert.ok(result.report.includes('Gender: chose "Male", which the form lists more than once'), result.report.join());
+  const spelled = run([pick('Gender', ['Male', 'MALE', 'Female'])], { change });
+  assert.deepEqual([spelled.status, value(spelled, 'gender'), spelled.saved[0].choices], ['parked', '', ['Male', 'MALE', 'Female']]);
 });
 
 test('without a standing choice every demographic question is asked, together, and once', () => {

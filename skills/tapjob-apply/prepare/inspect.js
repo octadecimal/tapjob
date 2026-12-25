@@ -15,6 +15,9 @@
 //   completeForm    one form, not plainly for something else, was read with
 //                   contact fields and its button to send them
 //   mentionsResume  text on the page mentions a résumé or CV
+// A tick box or radio button has the `question` it stands under, and any field
+// the `section` around it. `unlabelled` says that the label is only a name in the
+// page's code.
 (() => {
   let tripped = 0;
   let guarding = false;
@@ -99,10 +102,16 @@
   // Who else offers to sign in or to fill a form. The host alone decides, and
   // only for a frame no larger than their buttons.
   const PROVIDER = /(^|\.)(linkedin\.com|indeed\.com|facebook\.com|xing\.com|seek\.(com|com\.au|co\.nz))$|^(accounts\.google\.com|appleid\.apple\.com)$/;
-  const buttonSized = (el) => {
-    const shown = el.getClientRects().length > 0;
-    const { width, height } = shown ? el.getBoundingClientRect() : getComputedStyle(el);
-    return parseFloat(width) <= 420 && parseFloat(height) <= 64;
+  // Both the size on the page and the one before any scaling.
+  const sizesOf = (el) => { const { width, height } = el.getBoundingClientRect(); return { across: [width, el.offsetWidth], down: [height, el.offsetHeight] }; };
+  const buttonSized = (el) => { const { across, down } = sizesOf(el); return Math.max(...across) <= 420 && Math.max(...down) <= 64; };
+  // Whether a frame has its size and can be seen. Until then nobody knows what it
+  // will be.
+  const drawn = (el) => {
+    const { across, down } = sizesOf(el);
+    return Math.min(...across) >= 20 && Math.min(...down) >= 16 && pathOf(el).every((one) => (one === el || one.matches(isFrame)
+      ? one.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+      : getComputedStyle(one).overflow === 'visible' || (one.clientWidth >= 20 && one.clientHeight >= 16)));
   };
 
   const up = (el) => {
@@ -137,10 +146,11 @@
     const signs = telling(plain(from, el.getAttribute('name') ?? '', el.id, el.title, given(el)))
       || (url !== null && url.host !== location.host && APPLICANT_HOST.test(url.hostname));
     if (!signs && /captcha|challenge|turnstile/i.test(from)) return {};
-    if (url && PROVIDER.test(url.hostname) && buttonSized(el)) {
+    const provider = url !== null && PROVIDER.test(url.hostname);
+    if (provider && doc === null && drawn(el) && buttonSized(el)) {
       return { part: { el, button: true, name: `a sign-in or autofill button from ${url.host}: never press it` } };
     }
-    return { part: { el, signs, pending: doc !== null, frame: true, name: `a frame${url ? ` from ${url.host}` : ''}` } };
+    return { part: { el, signs, pending: doc !== null || (provider && !drawn(el)), frame: true, name: `a frame${url ? ` from ${url.host}` : ''}` } };
   };
 
   // Whether a component without an open shadow root keeps a closed one. The
@@ -380,6 +390,47 @@
     || (el.tagName === 'IFRAME' && (/[?&#]size=invisible(&|$)/.test(el.src) || (/\/bframe\?|[#&]frame=challenge(&|$)/.test(el.src) && !visible(el))))
     || (el.matches('textarea.g-recaptcha-response') && !visible(el));
   const required = (el) => el.required || el.getAttribute('aria-required') === 'true';
+
+  // What stands around a field, in the words of the page. `parts` are the texts
+  // and controls of one document or shadow root in order, without the labels.
+  const GROUP = 'fieldset, [role="group"], [role="radiogroup"]';
+  const partsOf = (scope) => {
+    const parts = [];
+    const walk = document.createTreeWalker(scope, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) {
+      const node = walk.currentNode;
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        if (node.matches(`${CONTROLS}, button`) && node.type !== 'hidden') parts.push({ node, control: true });
+      } else if (node.data.trim() && node.parentElement && !node.parentElement.closest('script, style, noscript, select, textarea, button') && visible(node.parentElement)) {
+        const label = node.parentElement.closest('label');
+        if (!label?.control && !label?.querySelector(CONTROLS)) parts.push({ node, said: node.data.replace(/\s+/g, ' ').trim() });
+      }
+    }
+    return parts;
+  };
+  const short = (said) => said.slice(-2000);
+  const nameOf = (group) => text(group.querySelector(':scope > legend')) || given(group);
+  const groupsOf = (el) => pathOf(el).filter((one) => one !== el && one.matches(GROUP));
+  // The text right before a run of boxes or radio buttons, and the names of the
+  // groups around them.
+  const questionOf = (el, parts) => {
+    const groups = groupsOf(el);
+    const area = groups[0] ?? el.form ?? el.getRootNode();
+    const same = ({ node }) => node.type === el.type && (el.type === 'checkbox' || node.name === el.name);
+    let at = parts.findIndex(({ node }) => node === el);
+    while (at > 0 && parts[at - 1].control && same(parts[at - 1]) && area.contains(parts[at - 1].node)) at -= 1;
+    const first = parts[at]?.node;
+    const said = [];
+    while (at > 0 && !parts[at - 1].control && area.contains(parts[at - 1].node)) said.unshift(parts[at -= 1].said);
+    const before = said.join(' ');
+    return { first, question: short([...groups.map(nameOf).filter((name) => name && !before.includes(name)).reverse(), before].join(' ').trim()) };
+  };
+  // The part of the form a field is in: its groups and the last heading.
+  const sectionOf = (el, scope) => {
+    const headings = [...(el.form ?? scope).querySelectorAll('h2, h3, h4, h5, h6, [role="heading"]')]
+      .filter((one) => visible(one) && one.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+    return short([text(headings.at(-1)), ...groupsOf(el).map(nameOf).reverse()].filter(Boolean).join(' · '));
+  };
   const submits = (el) => ['onchange', 'oninput', 'onblur'].some((name) => /submit/i.test(el.getAttribute(name) ?? '')
     || /submit/i.test(el.form?.getAttribute(name) ?? ''));
   const digest = async (file) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))]
@@ -400,6 +451,9 @@
       keys.add(key);
       return key;
     };
+    // Boxes of one run have one `group`.
+    const around = new Map(scopes.map((scope) => [scope, partsOf(scope)]));
+    const runs = [];
     let index = 0;
     for (const { el, scope, shown } of controls) {
       const known = groups.get(scope);
@@ -411,6 +465,17 @@
         key: el.type === 'radio' && known.has(el.name) ? '' : unique(el.type === 'radio' ? el.name : el.id || el.name, index), label: labelOf(el), type: el.tagName === 'SELECT' ? 'select' : el.type,
         required: required(el) && !off, visible: shown && visible(el) && !off, submitsForm: submits(el),
       };
+      const section = sectionOf(el, scope);
+      if (section) field.section = section;
+      if (el.type === 'radio' || el.type === 'checkbox') {
+        const { first, question } = questionOf(el, around.get(scope));
+        if (question) field.question = question;
+        if (el.type === 'checkbox') {
+          if (!runs.includes(first)) runs.push(first);
+          field.group = runs.indexOf(first);
+        }
+      }
+      if (field.label === el.name) field.unlabelled = true;
       if (el.type === 'radio') {
         const name = el.name || field.key;
         if (known.has(name)) continue;
@@ -422,6 +487,8 @@
           required: all.some(required), visible: shown && all.some(visible), submitsForm: all.some(submits),
           value: all.filter((r) => r.checked).map(labelOf)[0] ?? '', canClear: false,
         });
+        if (field.label === name) field.unlabelled = true;
+        else delete field.unlabelled;
         if (secretField(el, field.label)) Object.assign(field, { secret: true, value: '', hasValue: all.some((r) => r.checked) });
       } else if (el.type === 'checkbox') Object.assign(field, { checked: el.checked }, secretField(el, field.label) && { secret: true });
       else if (el.type !== 'file' && secretField(el, field.label)) {

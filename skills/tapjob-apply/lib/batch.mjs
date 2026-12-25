@@ -9,7 +9,7 @@ import { checkTransition, currentAttempt, displayState, LABELS, NEVER_DISPATCHED
 import { retryOf } from '../../shared/lib/store.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { checkPermission, DECLINE, LEAVE_BLANK } from '../../shared/lib/answers.mjs';
-import { followers, followsFrom } from '../../shared/lib/demographics.mjs';
+import { optionFor, settledBy } from '../../shared/lib/demographics.mjs';
 import { SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { BLOCKERS } from '../../shared/lib/schema.mjs';
 import { isTime, isUuid } from '../../shared/lib/values.mjs';
@@ -220,10 +220,16 @@ const live = (store, row) => {
     && currentAttempt(store.applications.filter((r) => r.jobId === row.jobId)).row === row;
 };
 
-// The newest answer time among a row's answers, or null while one is blank.
+// The answer to a saved question, which may be one given in other words.
+const answerTo = (answers, id) => {
+  const row = answers.find((a) => a.answerId === id);
+  return row.value === '' ? settledBy(answers, row) : row;
+};
+
+// The newest answer time among a row's answers, or null while one is open.
 function answeredSince(store, row) {
-  const linked = row.answerIds.map((id) => store.answers.find((a) => a.answerId === id));
-  if (!linked.length || linked.some((a) => a.value === '')) return null;
+  const linked = row.answerIds.map((id) => answerTo(store.answers, id));
+  if (!linked.length || linked.includes(null)) return null;
   return Math.max(...linked.map((a) => (a.answeredAt ? Date.parse(a.answeredAt) : 0)));
 }
 
@@ -350,28 +356,29 @@ export function answer(input, env) {
   if (!found) return refuse('There is no such question.');
   if (SENSITIVE.test(found.question)) return refuse('That is for you to type on the site. It is never saved.');
   if (found.value !== '' && input.replace !== true) return refuse('That question already has an answer. Change it only if the person asks.');
-  const value = typeof input.value === 'string' ? input.value.trim() : '';
+  let value = typeof input.value === 'string' ? input.value.trim() : '';
   // The write keeps it literal, so a phone number may start with "+".
   if (!value || value.length > 4000) return refuse('The answer is empty or too long.');
   const allowed = [LEAVE_BLANK, DECLINE, ...found.choices].map((c) => c.toLowerCase());
   if (found.choices.length && !allowed.includes(value.toLowerCase())) return refuse('The answer is not one of the choices.', { choices: found.choices });
 
-  // The same demographic answer may settle open questions in other words. When it
-  // changes, those it settled follow, or are asked again.
-  const same = found.scope.field.startsWith('demographics.') ? followers(store.answers, { ...found, value }) : [];
-  const settled = same.filter((one) => one.value !== '').map((one) => one.answer.answerId);
-  const reopened = same.filter((one) => one.value === '').map((one) => one.answer.answerId);
+  const demographic = found.scope.field.startsWith('demographics.');
+  if (demographic && found.choices.length && ![LEAVE_BLANK, DECLINE].includes(value.toLowerCase())) {
+    value = optionFor(found.choices, value);
+    if (!value) return refuse('Two choices differ only in capitals. Give one exactly as it is written.', { choices: found.choices });
+  }
+
+  // The same demographic answer may settle open questions in other words. Only
+  // this row is written: the others are worked out from it each time.
+  const answers = store.answers.map((a) => (a === found ? { ...a, value, answeredAt: now } : a));
+  const settled = demographic ? answers.filter((a) => a.scope.field.replace(/\/asked$/, '') === found.scope.field.replace(/\/asked$/, '') && settledBy(answers, a)).map((a) => a.answerId) : [];
   const done = [found.answerId, ...settled];
   const jobs = store.applications.filter((row) => row.state === 'parked' && row.answerIds.some((id) => done.includes(id)) && live(store, row)).map((row) => ({
     applicationId: row.applicationId, jobId: row.jobId, employer: jobOf(store, row).employer, blockers: row.blockers,
-    stillWaiting: row.answerIds.filter((id) => !done.includes(id) && (reopened.includes(id) || store.answers.find((a) => a.answerId === id).value === '')),
+    stillWaiting: row.answerIds.filter((id) => !answerTo(answers, id)),
   }));
   // The value goes last: a save cut short leaves the question open.
-  const updates = context.update('Answers', found.answerId, { source: 'person', ownWording: false, answeredAt: now, value });
-  const others = same.flatMap((one) => context.update('Answers', one.answer.answerId, one.value === ''
-    ? { value: '', source: '', answeredAt: null }
-    : { source: followsFrom(found.answerId), ownWording: false, answeredAt: now, value: one.value }));
-  return { ok: true, jobs, settled, updates: [...updates, ...others, ...beat(context)] };
+  return { ok: true, jobs, settled, updates: [...context.update('Answers', found.answerId, { source: 'person', ownWording: false, answeredAt: now, value }), ...beat(context)] };
 }
 
 // Whether the sender's domain belongs to the site's.
@@ -453,7 +460,7 @@ export function report(input, env) {
   const handoffs = [];
   let minutes = questions.length * NEEDS.question[1];
   for (const { row, job, label } of entries.filter((e) => e.label === 'Needs you')) {
-    const blank = row.answerIds.map((id) => store.answers.find((a) => a.answerId === id)).filter((a) => a.value === '');
+    const blank = row.answerIds.filter((id) => !answerTo(store.answers, id)).map((id) => store.answers.find((a) => a.answerId === id));
     const names = row.blockers.flatMap((blocker) => {
       if (blocker !== 'question') return [NEEDS[blocker][0]];
       return blank.length ? blank.map((a) => `Question: ${external(a.question, 80)}`) : ['Ready to try again'];

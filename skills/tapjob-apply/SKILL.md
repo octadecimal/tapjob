@@ -97,7 +97,8 @@ choices, the employers and how many jobs it unlocks. `answer` with the
 `answerId` and their own words, then save. One answer serves every linked job;
 their other blockers remain. Offer what is in `also` beside the choices. Of several
 questions on one demographic topic, ask the one with the most choices first, and
-skip those that `settled` then lists.
+skip those that `settled` then lists. With `differs`, show those saved answers. If
+one is wrong, change that one: `answer` with its `answerId` and `"replace": true`.
 
 Then call `next` with `"mode": "here"` and handle one site at a time. Prepare
 the form as far as you can before calling for them. Run `tapjobForm.release()`

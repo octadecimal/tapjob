@@ -42,7 +42,8 @@ Work in one visible tab that you opened.
      window, a cookie frame or a video. They stop nothing. Compare the page with
      the reading: if one of them asks for anything for this application, move it
      to `unreadable`. A "sign-in or autofill button", such as Apply with
-     LinkedIn, is another company's: never press it.
+     LinkedIn, is another company's: never press it. One without its size yet is
+     in `unreadable`: scroll to it and read again.
 
    If the page shows a control the reading lacks, add it in the same shape. If
    you cannot read one, report `allSectionsChecked: false`.
@@ -56,6 +57,8 @@ Work in one visible tab that you opened.
    Without an upload, an application goes out only when a complete form was read
    and neither the page nor the posting mentions a résumé or CV. Otherwise look
    for the upload, then ask the person, who can finish by hand.
+   Keep `question`, `group`, `section` and `unlabelled` as read. For a tick box
+   you add yourself, set `question` to the whole text above it.
    A field marked `secret` comes without its value. Keep the mark, never read
    the value another way, and mark `secret` any such control you add yourself.
 5. Set `signIn` or `registration` on the form when the site requires either.
@@ -109,23 +112,27 @@ the question asks, never by its options:
 | `ethnicity` | Whether the person is Hispanic or Latino, or an ethnic group |
 | `raceAndEthnicity` | Both in one question, or Hispanic or Latino beside races |
 | `veteran` | Veteran or protected veteran status |
+| `sexAndGender` | Sex and gender in one question |
+| `ageRange`, `religion` | As named. Being old enough to work is not an age range |
 
-- Give any other combined question a topic of its own, such as
-  `demographics.sexAndGender`, never that of one part. Name another subject the
-  same way, such as `demographics.religion`.
-- A question about something else that uses the same words is not the topic, such
-  as an accommodation for a disability or the gender of a partner. Use
-  `question.<short-name>`.
+- No other topic is taken. Use `question.<short-name>` for any other subject or
+  combination, and for a question about something else in the same words, such as
+  an accommodation for a disability or the gender of a partner.
 - Never derive one topic from another, or from the résumé, a name or a photo.
-- Pass the full question as `label` and every option as the form words it. The
-  same options in other words are matched against a fixed list in
-  [`demographics.mjs`](../../shared/lib/demographics.mjs). Do not translate an
-  option yourself or add to that list.
+- Pass the full question as `label` and every option as the form words it, signs
+  included. The same options in other words are matched against a fixed list in
+  [`demographics.mjs`](../../shared/lib/demographics.mjs), also from a narrower
+  answer to the standard category around it, such as "Black" to "Black or African
+  American", and never back. Do not translate an option yourself or add to that list.
 
 Whatever does not clearly mean the same is asked, optional questions included:
 the person wants their own answers used. The questions of one form are asked
-together, and each is asked once. Boxes with one topic are one question, with
-their labels as its options.
+together, and each is asked once. Boxes with one topic under one heading are one
+question, with their labels as its options. Without a heading the answer holds for
+this application only.
+
+Saved answers on one topic that disagree are never chosen between. The person is
+asked once more for each form, and `differs` shows them the answers.
 
 A standing `demographics` choice to blank or decline changes that. It settles
 every topic without an answer, and an optional question the saved answer does not
@@ -207,7 +214,9 @@ Always pass the same `letterText` again once written, or the step asks for it.
 Run `tapjobForm.release()`. A `prepared` application leaves
 `proof/<applicationId>/manifest.json`, and for email `email.json`, for
 submission to check again. Its `resumeUpload` says whether the form took the
-résumé. `resume-upload.json` there remembers the uploads any reading showed: if
+résumé, and `demographics` binds what every demographic question got, blank ones
+too: when a saved answer would now give anything else, prepare again.
+`resume-upload.json` there remembers the uploads any reading showed: if
 one is gone later, the job parks for the person. A `refused` call keeps the last
 `manifest.json` and `email.json`. Any other removes them before it goes on, also
 when it then stops. In Away, close a parked job's tab. Report `report`
@@ -215,7 +224,9 @@ items, such as a letter that was left out.
 
 `questions` lists each waiting question once, with its choices, the employers
 and the jobs it holds up. Offer what is in `also` beside the choices: to leave a
-demographic question blank or to decline it. Ask each once, save the answer on that Answers row,
+demographic question blank or to decline it. `differs` lists saved answers that
+disagree: show them, and if one is wrong, change that one with `answer` and
+`replace`, which settles this question everywhere. Ask each once, save the answer on that Answers row,
 then prepare the linked jobs again. Show it in
 [the shared layout](../../shared/output.md), passing outside text through
 `external()`.

@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DECLINE, LEAVE_BLANK } from '../skills/shared/lib/answers.mjs';
-import { MEANINGS, declines, dependsOnWording, followers, followsFrom, matchDemographic, plain } from '../skills/shared/lib/demographics.mjs';
+import { BROADER, MEANINGS, askedOver, declines, dependsOnWording, matchDemographic, plain, resolveDemographic, sameQuestion, settledBy } from '../skills/shared/lib/demographics.mjs';
 import { ids } from '../skills/shared/fixtures/records.mjs';
 
 let next = 500;
@@ -28,8 +28,9 @@ const FORMS = {
     us: ['Please identify your race', ['American Indian or Alaskan Native', 'Asian', 'Black or African American', 'White', 'Native Hawaiian or Other Pacific Islander', 'Two or More Races', 'Decline To Self Identify']],
     long: ['Race', [
       'White - A person having origins in any of the original peoples of Europe, the Middle East, or North Africa', 'Black or African American - A person having origins in any of the black racial groups of Africa',
-      'Asian - A person having origins in any of the original peoples of the Far East', 'American Indian or Alaska Native - A person having origins in any of the original peoples of North and South America',
-      'Native Hawaiian or Other Pacific Islander - A person having origins in any of the peoples of Hawaii', 'Two or More Races - All persons who identify with more than one of the above five races', 'I do not wish to answer',
+      'Asian - A person having origins in any of the original peoples of the Far East, Southeast Asia, or the Indian Subcontinent, including, for example, Cambodia, China, India, Japan, Korea, Malaysia, Pakistan, the Philippine Islands, Thailand, and Vietnam.',
+      'American Indian or Alaska Native - A person having origins in any of the original peoples of North and South America (including Central America), and who maintain tribal affiliation or community attachment.',
+      'Native Hawaiian or Other Pacific Islander - A person having origins in any of the peoples of Hawaii, Guam, Samoa, or other Pacific Islands.', 'Two or More Races - All persons who identify with more than one of the above five races', 'I do not wish to answer',
     ]],
     short: ['Race', ['White', 'Black', 'Asian', 'Other', 'Prefer not to say']],
     split: ['Race', ['White', 'Black', 'East Asian', 'South Asian', 'Southeast Asian', 'Prefer not to say']],
@@ -94,7 +95,6 @@ test('an equivalent option is chosen, in the form’s own words', () => [
   ['gender', 'letters', 'F', 'us', 'Female'],
   ['race', 'us', 'White', 'long', FORMS.race.long[1][0]],
   ['race', 'long', FORMS.race.long[1][1], 'us', 'Black or African American'],
-  ['race', 'us', 'Black or African American', 'short', 'Black'],
   ['race', 'long', FORMS.race.long[1][5], 'us', 'Two or More Races'],
   ['race', 'long', FORMS.race.long[1][3], 'us', 'American Indian or Alaskan Native'],
   ['ethnicity', 'us', 'No', 'named', 'Not Hispanic or Latino'],
@@ -107,6 +107,14 @@ test('an equivalent option is chosen, in the form’s own words', () => [
   ['veteran', 'protectedYesNo', 'Yes', 'us', FORMS.veteran.us[1][1]],
   ['disability', 'us', FORMS.disability.us[1][1], 'old', FORMS.disability.old[1][1]],
   ['disability', 'old', FORMS.disability.old[1][0], 'us', FORMS.disability.us[1][0]],
+  // The broader standard category is certainly true too.
+  ['veteran', 'yesNo', 'No', 'us', 'I am not a protected veteran'],
+  ['veteran', 'yesNo', 'No', 'protectedYesNo', 'No'],
+  ['veteran', 'three', FORMS.veteran.three[1][1], 'yesNo', 'Yes'],
+  ['disability', 'us', FORMS.disability.us[1][1], 'older', FORMS.disability.older[1][1]],
+  ['disability', 'us', FORMS.disability.us[1][1], 'yesNo', 'No'],
+  ['disability', 'yesNo', 'Yes', 'us', FORMS.disability.us[1][0]],
+  ['sexualOrientation', 'us', 'Gay', 'joined', 'Gay or Lesbian'],
   ['transgender', 'us', 'No', 'said', 'No, I do not identify as transgender'],
   ['transgender', 'said', 'Yes, I identify as transgender', 'us', 'Yes'],
   ['sexualOrientation', 'us', 'Heterosexual', 'uk', 'Heterosexual/Straight'],
@@ -124,9 +132,9 @@ test('what is split, combined, unclear or newly offered is asked', () => [
   ['race', 'us', 'Asian', 'split', 'none'],
   ['race', 'split', 'South Asian', 'us', 'none'],
   ['race', 'us', 'White', 'split', 'none'],
+  ['race', 'us', 'Black or African American', 'short', 'none'],
   ['race', 'us', 'White', 'beside', 'none'],
   ['race', 'us', 'White', 'mixed', 'none'],
-  ['sexualOrientation', 'us', 'Gay', 'joined', 'none'],
   ['sexualOrientation', 'joined', 'Gay or Lesbian', 'us', 'none'],
   ['raceAndEthnicity', 'eeo', 'White (Not Hispanic or Latino)', 'plain', 'none'],
   ['raceAndEthnicity', 'plain', 'White', 'eeo', 'none'],
@@ -134,13 +142,11 @@ test('what is split, combined, unclear or newly offered is asked', () => [
   // Several statuses in one option, or another question.
   ['veteran', 'us', 'I am not a protected veteran', 'three', 'none'],
   ['veteran', 'us', 'I am not a protected veteran', 'yesNo', 'none'],
-  ['veteran', 'yesNo', 'No', 'us', 'none'],
-  ['veteran', 'yesNo', 'No', 'protectedYesNo', 'none'],
   ['veteran', 'protectedYesNo', 'No', 'yesNo', 'none'],
-  ['veteran', 'three', FORMS.veteran.three[1][1], 'yesNo', 'none'],
   ['disability', 'us', FORMS.disability.us[1][0], 'yesNo', 'none'],
-  ['disability', 'us', FORMS.disability.us[1][1], 'older', 'none'],
   ['disability', 'yesNo', 'No', 'us', 'none'],
+  ['disability', 'older', FORMS.disability.older[1][1], 'us', 'none'],
+  ['veteran', 'yesNo', 'Yes', 'us', 'none'],
   ['disability', 'yesNo', 'Yes', 'care', 'none'],
   // A "No" to the opposite question.
   ['transgender', 'us', 'No', 'opposite', 'none'],
@@ -189,21 +195,17 @@ test('a choice to decline or leave blank is for its own options, and for the top
   assert.equal(sent(both, on('gender', ...FORMS.gender.us)), 'none');
 });
 
-test('one answer settles the open questions it clearly fits, and they follow when it changes', () => {
+test('one answer settles the open questions it clearly fits, worked out each time', () => {
   const given = row('gender', ...FORMS.gender.us, 'Male');
   const open = row('gender', ...FORMS.gender.startup, '');
   const unclear = row('gender', 'Gender', ['Man', 'Woman', 'Transgender man'], '');
   const race = row('race', ...FORMS.race.us, '');
-  const own = row('gender', ...FORMS.gender.startup, '', { recipient: ['employer-a'], reuse: 'application', applicationId: ids.app.A });
-  const all = [given, open, unclear, race, own];
-  assert.deepEqual(followers(all, given), [{ answer: open, value: 'Man' }]);
-  Object.assign(open, { value: 'Man', source: followsFrom(given.answerId) });
-  assert.deepEqual(followers(all, given), []);
-  assert.deepEqual(followers(all, { ...given, value: 'Female' }), [{ answer: open, value: 'Woman' }]);
-  assert.deepEqual(followers(all, { ...given, value: DECLINE }).find((one) => one.answer === open).value, DECLINE);
-  // What the person said themselves is never changed.
-  open.source = 'person';
-  assert.deepEqual(followers(all, { ...given, value: 'Female' }), []);
+  const all = [given, open, unclear, race];
+  assert.deepEqual(all.map((one) => settledBy(all, one)), [null, given, null, null]);
+  for (const value of ['Female', DECLINE, LEAVE_BLANK]) assert.equal(settledBy([{ ...given, value }, open], open).value, value);
+  // Nothing settles it while the answers disagree.
+  const other = row('gender', 'Gender in your passport', ['Male', 'Female'], 'Female');
+  assert.equal(settledBy([...all, other], open), null);
 });
 
 test('the same question with the same options takes the saved answer, whatever its options', () => {
@@ -223,24 +225,34 @@ test('the same question with the same options takes the saved answer, whatever i
 test('no saved answer ever ends up on an option that means something else', () => {
   // Every answer of every form against every other form of its topic, judged by
   // a list written apart from the code.
-  const sense = (option) => plain(option).replace(/ a person having.*| all persons who.*/, '');
+  const sense = (option) => plain(option).replace(/ a person having origins in any of .*| all persons who identify with more than one of .*/, '');
   const SAME = [
     ['male', 'man', 'm'], ['female', 'woman', 'f'], ['non binary', 'non binary person'],
-    ['american indian or alaskan native', 'american indian or alaska native'], ['black or african american', 'black'],
-    ['hispanic or latino', 'hispanic latinx'], ['white not hispanic or latino', 'white non hispanic'],
-    ['black or african american not hispanic or latino', 'black non hispanic'], ['asian not hispanic or latino', 'asian non hispanic'],
+    ['american indian or alaskan native', 'american indian or alaska native'],
+    ['hispanic or latino', 'hispanic latinx'],
     ['i identify as one or more of the classifications of a protected veteran', 'i identify as one or more of the classifications of protected veteran listed above', 'i am a protected veteran'],
     ['yes i have a disability or have had one in the past', 'yes i have a disability or have a history record of having a disability', 'yes i have a disability or previously had a disability'],
     ['no i do not have a disability and have not had one in the past', 'no i do not have a disability or a history record of having a disability'],
     ['heterosexual', 'straight', 'heterosexual straight'], ['she her', 'she her hers'], ['he him', 'he him his'], ['they them', 'they them theirs'],
   ];
+  // Certainly true too, in this direction only.
+  const ONE_WAY = [
+    ['black', 'black or african american'], ['white not hispanic or latino', 'white non hispanic'], ['asian not hispanic or latino', 'asian non hispanic'],
+    ['gay', 'gay or lesbian'], ['lesbian', 'gay or lesbian'], ['i am not a veteran', 'i am not a protected veteran'], ['i am a protected veteran', 'i am a veteran'],
+    ['i identify as one or more of the classifications of a protected veteran', 'i am a veteran'], ['i identify as one or more of the classifications of protected veteran listed above', 'i am a veteran'],
+    ['i identify as a veteran just not a protected veteran', 'i am a veteran'], ['i identify as a veteran just not a protected veteran', 'i am not a protected veteran'],
+    ['yes i have a disability', 'yes i have a disability or have had one in the past'], ['yes i have a disability', 'yes i have a disability or have a history record of having a disability'], ['yes i have a disability', 'yes i have a disability or previously had a disability'],
+    ['no i do not have a disability and have not had one in the past', 'no i do not have a disability'], ['no i do not have a disability or a history record of having a disability', 'no i do not have a disability'],
+  ];
   const BARE = {
+    'are you a veteran': ['i am a veteran', 'i am not a veteran'], 'do you have a disability': ['yes i have a disability', 'no i do not have a disability'],
     'are you hispanic latino': ['hispanic or latino', 'not hispanic or latino'], 'are you a protected veteran': ['i am a protected veteran', 'i am not a protected veteran'],
     'do you identify as transgender': ['yes i identify as transgender', 'no i do not identify as transgender'],
   };
   const whole = (question, option) => {
     const at = ['yes', 'no'].indexOf(plain(option));
-    return at < 0 ? sense(option) : BARE[plain(question)]?.[at] ?? `${plain(question)}: ${plain(option)}`;
+    const asks = plain(question.replace('?', ''));
+    return at < 0 ? sense(option) : BARE[asks]?.[at] ?? `${asks}: ${plain(option)}`;
   };
   let mapped = 0;
   for (const [topic, forms] of Object.entries(FORMS)) {
@@ -252,7 +264,7 @@ test('no saved answer ever ends up on an option that means something else', () =
           mapped += 1;
           assert.ok(c2.includes(found.value), found.value);
           const [a, b] = [whole(q1, value), whole(q2, found.value)];
-          assert.ok(a === b || SAME.some((set) => set.includes(a) && set.includes(b)), `${topic}: "${a}" became "${b}"`);
+          assert.ok(a === b || SAME.some((set) => set.includes(a) && set.includes(b)) || ONE_WAY.some(([from, to]) => a === from && b === to), `${topic}: "${a}" became "${b}"`);
         }
       }
     }
@@ -321,11 +333,11 @@ test('old answers saved with a country work there, and a disagreement is asked',
 test('an answer that passed over an option stops another answer from choosing it', () => {
   const binary = row('gender', 'Gender', ['Man', 'Woman'], 'Woman');
   const wider = row('gender', ...FORMS.gender.startup, 'Non-binary');
-  assert.equal(sent([binary, wider], on('gender', ...FORMS.gender.us)), 'none', 'in other words');
-  assert.equal(sent([binary, wider], on('gender', 'Gender', ['Man', 'Woman'])), 'Woman', 'the form it was given for');
-  assert.equal(sent([binary, wider], on('gender', ...FORMS.gender.uk)), 'Non-binary');
+  for (const form of [FORMS.gender.us, ['Gender', ['Man', 'Woman']], FORMS.gender.uk]) assert.equal(sent([binary, wider], on('gender', ...form)), 'ambiguous', form[0]);
   const unknown = row('gender', 'Gender', ['Man', 'Woman', 'Two-spirit'], 'Two-spirit');
-  assert.equal(sent([binary, unknown], on('gender', ...FORMS.gender.us)), 'none');
+  assert.equal(sent([binary, unknown], on('gender', ...FORMS.gender.us)), 'ambiguous');
+  // One that did not offer it says nothing against it.
+  assert.equal(sent([row('race', ...FORMS.race.us, 'Asian'), row('race', ...FORMS.race.split, 'South Asian')], on('race', ...FORMS.race.long)), FORMS.race.long[1][2]);
 });
 
 test('text answers and ticks', () => {
@@ -340,7 +352,7 @@ test('text answers and ticks', () => {
     for (const [q, c] of [['Race', []], ['Black', []], ...Object.values(FORMS.race)]) assert.equal(sent(tick, on('race', q, c)), 'none', `${value} on ${q}`);
   }
   assert.equal(sent(row('veteran', 'Are you a veteran?', [], 'No'), on('veteran', ...FORMS.veteran.yesNo)), 'No');
-  assert.equal(sent(row('veteran', 'Are you a veteran?', [], 'No'), on('veteran', ...FORMS.veteran.protectedYesNo)), 'none');
+  assert.equal(sent(row('veteran', 'Are you a veteran?', [], 'No'), on('veteran', ...FORMS.veteran.protectedYesNo)), 'No');
 });
 
 test('an open question is shared only when it offers everything the new one does', () => {
@@ -367,4 +379,187 @@ test('the list is unambiguous and written as options are compared', () => {
   assert.equal(dependsOnWording('demographics.gender', ...FORMS.gender.startup), false);
   assert.equal(dependsOnWording('demographics.veteran', ...FORMS.veteran.yesNo), true);
   assert.equal(dependsOnWording('demographics.race', ...FORMS.race.split), true);
+  for (const [topic, wider] of Object.entries(BROADER)) for (const name of [...Object.keys(wider), ...Object.values(wider).flat()]) assert.ok(MEANINGS[topic][name], `${topic}: ${name}`);
+});
+
+// Whether each saved value ends up on `expected` on the other form.
+const goes = (topic, from, value, to, expected, note) => assert.equal(sent(row(topic, ...from, value), on(topic, ...to)), expected, note ?? `${topic}: "${value}" on ${JSON.stringify(to)}`);
+
+test('text after a standard race definition makes an option unclear', () => {
+  const [, long] = FORMS.race.long;
+  const us = ['Race', ['White', 'Black or African American', 'Asian', 'American Indian or Alaska Native', 'Native Hawaiian or Other Pacific Islander', 'Two or More Races']];
+  goes('race', us, 'White', ['Race', long], long[0]);
+  goes('race', us, 'Asian', ['Race', long], long[2]);
+  for (const more of [' (Not Hispanic or Latino)', ', excluding the Middle East and North Africa', ' only', ' or Hispanic']) {
+    const changed = long.map((option) => (option.startsWith('White') ? option + more : option));
+    goes('race', us, 'White', ['Race', changed], 'none');
+    goes('race', ['Race', changed], changed[0], us, 'none');
+  }
+  for (const [value, option] of [
+    ['Asian', 'Asian - A person having origins in any of the original peoples of East Asia only'],
+    ['White', 'White - A person having origins in any of the original peoples of Europe'],
+    ['White', 'White - A person having origins in any of the black racial groups of Africa'],
+    ['Two or More Races', 'Two or More Races - All persons who identify with more than one of the above races, except Asian'],
+  ]) goes('race', us, value, ['Race', [option, ...us[1].filter((one) => one !== value)]], 'none');
+  const hispanic = 'Hispanic or Latino - A person of Cuban, Mexican, Puerto Rican, South or Central American, or other Spanish culture or origin regardless of race';
+  goes('ethnicity', FORMS.ethnicity.named, 'Hispanic or Latino', ['Ethnicity', [hispanic, 'Not Hispanic or Latino']], hispanic);
+  goes('ethnicity', FORMS.ethnicity.named, 'Hispanic or Latino', ['Ethnicity', [`${hispanic}, born abroad`, 'Not Hispanic or Latino']], 'none');
+});
+
+test('a named country or force is another question', () => {
+  for (const question of ['Are you a US military veteran?', 'Are you a U.S. veteran?', 'Are you a military veteran?', 'US veteran status', 'Military status', 'Are you a veteran of the armed forces?', 'Are you a Canadian veteran?', 'UK Armed Forces veteran status']) {
+    goes('veteran', FORMS.veteran.yesNo, 'Yes', [question, ['Yes', 'No']], 'none');
+    goes('veteran', ['Veteran status', ['I am a veteran', 'I am not a veteran']], 'I am a veteran', [question, ['I am a veteran', 'I am not a veteran']], 'none');
+  }
+  goes('race', ['Race', ['White', 'Asian']], 'Asian', ['US race category', ['White', 'Asian']], 'none');
+});
+
+test('options that say the same are not chosen between', () => {
+  const pair = ['Gender', ['Male', 'Female']];
+  for (const options of [['Male', 'MALE', 'Female'], ['Male', 'Man', 'Female'], ['Male', 'M', 'Female'], ['Male', 'male', 'Female', 'Prefer not to say']]) {
+    goes('gender', pair, 'Male', ['Gender', options], 'none');
+    goes('gender', pair, 'Female', ['Gender', options], 'Female');
+  }
+  goes('race', ['Race', ['White', 'Asian']], 'White', ['Race', ['White', 'Caucasian', 'Asian']], 'none');
+  // The very same entry twice in one control is one option.
+  goes('gender', pair, 'Male', ['Gender', ['Male', 'Male', 'Female']], 'Male');
+  // Chosen on that form, the option in its own spelling stands.
+  goes('gender', ['Gender', ['Male', 'MALE', 'Female']], 'MALE', ['Gender', ['Male', 'MALE', 'Female']], 'MALE');
+});
+
+test('signs beyond ordinary punctuation make an option or question unclear', () => {
+  const is = ['Veteran status', ['Veteran', 'Not a veteran']];
+  for (const sign of ['❌ ', '✓ ', '¬', '!', '~', '≠', '🏳️‍⚧️ ', '†', '\u200b', '^', '<']) {
+    goes('veteran', is, 'Veteran', ['Veteran status', [`${sign}Veteran`, 'Not a veteran']], 'none', sign);
+    goes('gender', ['Gender', ['Man', 'Woman']], 'Man', ['Gender', [`${sign}Man`, 'Woman']], 'none', sign);
+    goes('gender', ['Gender', [`${sign}Man`, 'Woman']], `${sign}Man`, ['Gender', ['Male', 'Female']], 'none', sign);
+    assert.equal(declines(`${sign}Prefer not to say`), false, sign);
+    if (sign !== '!') assert.equal(sameQuestion(`${sign}Veteran`, 'Veteran'), false, sign);
+  }
+  goes('gender', ['Gender', ['Man', 'Woman']], 'Man', ['Gender', ['M\u0336a\u0336n\u0336', 'Woman']], 'none', 'struck through');
+  goes('gender', ['Gender', ['Man', 'Woman']], 'Man', ['Gender', ['Man*', 'Woman']], 'none', 'a footnote');
+  for (const option of ['- Man', '• Man', 'Man.', '"Man"', '(Man)', '\u00a0Man ', '1. Man'].slice(0, 6)) goes('gender', ['Gender', ['Man', 'Woman']], 'Man', ['Gender *', [option, 'Woman']], option);
+});
+
+test('any two saved answers that disagree are asked, however they were given', () => {
+  const main = row('gender', 'Gender', ['Male', 'Female'], 'Male');
+  const forms = [['Gender', ['Male', 'Female']], ['What is your gender?', ['Man', 'Woman']], FORMS.gender.uk];
+  const disagree = [
+    row('gender', 'Gender shown in your passport', ['Male', 'Female'], 'Female'), row('gender', 'Gender at work', ['Man', 'Woman', 'Non-binary'], 'Woman'),
+    row('gender', 'What is your gender?', ['Man', 'Woman'], LEAVE_BLANK), row('gender', ...FORMS.gender.letters, DECLINE),
+    row('gender', 'Which gender, if any?', ['Male', 'Female', 'Prefer not to say'], 'Prefer not to say'),
+    row('gender', 'Gender', [], 'Female'), row('gender', 'Gender', [], LEAVE_BLANK), row('gender', 'Gender', [], 'fluid'), row('gender', 'Female', ['Yes', 'No'], 'Yes'), row('gender', 'Are you male?', ['Yes', 'No'], 'No'),
+  ];
+  for (const other of disagree) {
+    for (const form of forms) {
+      for (const rows of [[main, other], [other, main]]) {
+        const found = match(rows, on('gender', ...form));
+        assert.equal(found.status, 'ambiguous', `${other.question}: ${other.value}, on ${form[0]}`);
+        assert.deepEqual(new Set(found.answers), new Set(rows));
+      }
+    }
+  }
+  const veteran = row('veteran', ...FORMS.veteran.yesNo, 'No');
+  for (const other of [row('veteran', 'Are you a US military veteran?', ['Yes', 'No'], 'Yes'), row('veteran', ...FORMS.veteran.us, FORMS.veteran.us[1][1]), row('veteran', ...FORMS.veteran.three, FORMS.veteran.three[1][1])]) {
+    assert.equal(sent([veteran, other], on('veteran', ...FORMS.veteran.yesNo)), 'ambiguous', other.question);
+  }
+  // Questions in the opposite sense.
+  for (const form of ['uk', 'opposite']) {
+    const both = (birth, said) => sent([row('transgender', ...FORMS.transgender[form], birth), row('transgender', ...FORMS.transgender.us, said)], on('transgender', ...FORMS.transgender.said));
+    assert.deepEqual([both('Yes', 'Yes'), both('No', 'No'), both('Yes', 'No'), both('No', 'Yes')], ['ambiguous', 'ambiguous', FORMS.transgender.said[1][1], FORMS.transgender.said[1][0]], form);
+  }
+  // These say the same, or no more than the other form allowed.
+  const agree = [row('gender', 'Gender shown in your passport', ['Male', 'Female'], 'Male'), row('gender', 'Male', ['Yes', 'No'], 'Yes'), row('gender', 'Gender', ['Male', 'Female', 'Transgender man'], LEAVE_BLANK)];
+  for (const other of agree) assert.equal(sent([main, other], on('gender', ...forms[1])), 'Man', other.question);
+  assert.equal(sent([row('veteran', ...FORMS.veteran.us, 'I am not a protected veteran'), row('veteran', ...FORMS.veteran.yesNo, 'Yes')], on('veteran', ...FORMS.veteran.protectedYesNo)), 'No');
+});
+
+test('ordinary wordings of declining and asking are known', () => {
+  for (const said of ["I'd rather not say", 'I’d prefer not to say', 'I choose not to identify my race or ethnicity', 'I do not wish to self-identify', "I don't want to disclose", 'Prefer to not say', 'I prefer not to disclose my gender identity', 'I choose not to disclose', 'Decline to self-identify at this time', "I'd rather not answer"]) assert.equal(declines(said), true, said);
+  for (const said of ["I'd rather say", 'I choose not to identify as Hispanic', 'I choose not to identify my race or other', 'I would prefer not to say no', 'I do not want']) assert.equal(declines(said), false, said);
+  const gender = ['Gender', ['Male', 'Female']];
+  for (const asks of ['EEO Gender', 'EEOC: Gender', 'Personal gender identity', 'How would you describe your gender identity?', 'With which gender do you most closely identify?', 'I identify my gender as', 'Gender (select one)']) goes('gender', gender, 'Male', [asks, ['Man', 'Woman']], 'Man');
+  for (const asks of ['Are you of Hispanic or Latino origin?', 'Are you Hispanic or Latino?', 'Do you consider yourself Hispanic or Latino?', 'Hispanic/Latino', 'Hispanic or Latino?']) {
+    goes('ethnicity', FORMS.ethnicity.named, 'Not Hispanic or Latino', [asks, ['Yes', 'No']], 'No');
+    goes('ethnicity', [asks, ['Yes', 'No']], 'Yes', FORMS.ethnicity.named, 'Hispanic or Latino');
+  }
+  goes('veteran', FORMS.veteran.us, FORMS.veteran.us[1][0], ['Veteran Status (VEVRAA)', FORMS.veteran.us2[1]], FORMS.veteran.us2[1][1]);
+  goes('disability', FORMS.disability.us, FORMS.disability.us[1][1], ['Voluntary Self-Identification of Disability (Form CC-305)', FORMS.disability.old[1]], FORMS.disability.old[1][1]);
+  goes('disability', FORMS.disability.us, FORMS.disability.us[1][1], ['Voluntary Self-Identification of Disability Form CC-305 OMB Control Number 1250-0005 Expires 04/30/2026', FORMS.disability.old[1]], FORMS.disability.old[1][1]);
+  goes('pronouns', FORMS.pronouns.a, 'She/Her', ['Personal Pronouns', FORMS.pronouns.b[1]], 'she/her/hers');
+  goes('race', ['Race', ['White', 'Asian']], 'Asian', ['Race (check all that apply)', ['Asian', 'White', 'Other']], 'Asian');
+  for (const asks of ['Gender you apply for', 'Gender on your ID', 'Which gender would you like to work with?', 'Preferred gender of your manager', 'EEO contact gender']) goes('gender', gender, 'Male', [asks, ['Man', 'Woman']], 'none');
+});
+
+test('a broader standard category takes a narrower answer, never the reverse', () => {
+  const pair = (topic, question, narrow, broad, rest = [], restBroad = rest) => {
+    goes(topic, [question, [narrow, ...rest]], narrow, [question, [broad, ...restBroad]], broad);
+    goes(topic, [question, [broad, ...restBroad]], broad, [question, [narrow, ...rest]], 'none');
+    // Two that fit are not chosen between.
+    goes(topic, [question, [narrow, ...rest]], narrow, [question, [narrow, broad, ...restBroad]], 'none');
+  };
+  for (const topic of ['race', 'raceAndEthnicity']) {
+    const question = topic === 'race' ? 'Race' : 'Race/Ethnicity';
+    pair(topic, question, 'Black', 'Black or African American', ['White', 'Asian']);
+    pair(topic, question, 'African American', 'Black or African American', ['White', 'Asian']);
+    pair(topic, question, 'American Indian', 'American Indian or Alaska Native', ['White']);
+    pair(topic, question, 'Alaska Native', 'American Indian or Alaska Native', ['White']);
+    pair(topic, question, 'Native Hawaiian', 'Native Hawaiian or Other Pacific Islander', ['White']);
+    pair(topic, question, 'Pacific Islander', 'Native Hawaiian or Other Pacific Islander', ['White']);
+    pair(topic, question, 'Middle Eastern', 'Middle Eastern or North African', ['White']);
+    pair(topic, question, 'North African', 'Middle Eastern or North African', ['White']);
+    for (const [a, b] of [['Black', 'African American'], ['African American', 'Black'], ['American Indian', 'Alaska Native'], ['Native Hawaiian', 'Pacific Islander'], ['Middle Eastern', 'North African']]) {
+      goes(topic, [question, [a, 'White']], a, [question, [b, 'White']], 'none');
+    }
+  }
+  pair('ethnicity', 'Ethnicity', 'Hispanic', 'Hispanic or Latino', ['Not Hispanic'], ['Not Hispanic or Latino']);
+  pair('ethnicity', 'Ethnicity', 'Latino', 'Hispanic or Latino', [], ['Not Hispanic or Latino']);
+  pair('ethnicity', 'Ethnicity', 'Not Hispanic or Latino', 'Not Hispanic', ['Hispanic or Latino'], ['Hispanic']);
+  pair('raceAndEthnicity', 'Race/Ethnicity', 'White (Not Hispanic or Latino)', 'White (non-Hispanic)', ['Asian (Not Hispanic or Latino)', 'Hispanic or Latino'], ['Asian (non-Hispanic)', 'Hispanic or Latino']);
+  pair('raceAndEthnicity', 'Race/Ethnicity', 'Black (Not Hispanic or Latino)', 'Black or African American (Not Hispanic or Latino)', ['Hispanic or Latino']);
+  pair('sexualOrientation', 'Sexual orientation', 'Gay', 'Gay or Lesbian', ['Straight', 'Bisexual']);
+  pair('sexualOrientation', 'Sexual orientation', 'Lesbian', 'Gay or Lesbian', ['Straight', 'Bisexual']);
+  const v = { p: 'I am a protected veteran', np: 'I am not a protected veteran', only: 'I am a veteran but not a protected veteran', v: 'I am a veteran', n: 'I am not a veteran' };
+  pair('veteran', 'Veteran status', v.p, v.v, [v.np], [v.n]);
+  pair('veteran', 'Veteran status', v.only, v.v, [v.p, v.n], [v.n]);
+  pair('veteran', 'Veteran status', v.n, v.np, [v.v], [v.p]);
+  pair('veteran', 'Veteran status', v.only, v.np, [v.p, v.n], [v.p]);
+  const d = { ever: 'Yes, I have a disability, or have had one in the past', never: 'No, I do not have a disability and have not had one in the past', now: 'Yes, I have a disability', not: 'No, I do not have a disability' };
+  pair('disability', 'Disability status', d.now, d.ever, [d.not], [d.never]);
+  pair('disability', 'Disability status', d.never, d.not, [d.ever], [d.now]);
+  // White and Caucasian are one, but not beside a new option for part of them.
+  goes('race', ['Race', ['White', 'Asian']], 'White', ['Race', ['Caucasian', 'Asian']], 'Caucasian');
+  goes('race', ['Race', ['Caucasian', 'Asian']], 'Caucasian', ['Race', ['White', 'Asian']], 'White');
+  goes('race', ['Race', ['White', 'Asian']], 'White', ['Race', ['White', 'Middle Eastern or North African', 'Asian']], 'none');
+  goes('race', ['Race', ['White', 'Middle Eastern or North African', 'Asian']], 'White', ['Race', ['Caucasian', 'Asian']], 'Caucasian');
+});
+
+test('an answer given over a disagreement counts for that form, until one of the others changes', () => {
+  const [a, b] = [row('gender', 'Gender', ['Male', 'Female'], 'Male'), row('gender', 'Gender in your passport', ['Male', 'Female'], 'Female')];
+  const need = { ...on('gender', 'What is your gender?', ['Man', 'Woman', 'Prefer not to say']), required: true };
+  const asked = resolveDemographic([a, b], need);
+  assert.deepEqual([asked.status, asked.answers], ['disputed', [a, b]]);
+  const again = { ...row('gender', need.question, need.choices, 'Woman', { field: asked.field }), answerId: asked.answerId };
+  assert.deepEqual(askedOver([a, b, { ...again, value: '' }], { ...again, value: '' }), [a, b]);
+  const outcome = (rows, over = {}) => { const found = resolveDemographic(rows, { ...need, ...over }); return found.status === 'answered' ? found.value : found.status; };
+  assert.equal(outcome([a, b, again]), 'Woman');
+  for (const value of [DECLINE, 'Prefer not to say']) assert.equal(outcome([a, b, { ...again, value }]), 'Prefer not to say');
+  assert.equal(outcome([a, b, again], { choices: ['Man', 'Woman'] }), 'disputed', 'another form');
+  assert.equal(outcome([a, { ...b, value: LEAVE_BLANK }, again]), 'disputed');
+  assert.equal(outcome([a, b, row('gender', 'Gender', ['Man', 'Woman', 'Non-binary'], 'Non-binary'), again]), 'disputed', 'one more that disagrees');
+  // Corrected, the others count again.
+  assert.equal(outcome([a, { ...b, value: 'Male' }, again]), 'Man');
+});
+
+test('only demographic questions are taken, by a fixed list of topics', () => {
+  const refused = (topic, question, choices = ['Yes', 'No']) => resolveDemographic([], { ...on(topic, question, choices), required: true }).status === 'refused';
+  for (const topic of ['workAuthorization', 'sponsorshipRequired', 'citizenship', 'salary', 'consent', '', 'Gender', 'gender.x', 'gender/asked', 'constructor', 'gender ']) assert.ok(refused(topic, 'Gender', ['Man', 'Woman']), topic);
+  for (const topic of ['gender', 'sex', 'transgender', 'sexualOrientation', 'pronouns', 'race', 'ethnicity', 'raceAndEthnicity', 'veteran', 'disability', 'sexAndGender', 'ageRange', 'religion']) assert.ok(!refused(topic, 'A question', ['One', 'Two']), topic);
+  for (const question of ['Are you legally authorized to work in the US?', 'Will you require visa sponsorship?', 'What is your citizenship?', 'Are you a US citizen?', 'Expected salary', 'Desired pay', 'I consent to the processing of my race data', 'I agree to these terms', 'Do you have the right to work in the UK?', 'Are you 18 years of age or older?', 'Are you at least 18?', 'Nationality']) {
+    assert.ok(refused('ethnicity', question), question);
+    assert.ok(refused('ageRange', question), question);
+  }
+  assert.ok(refused('ethnicity', 'Status', ['US citizen', 'Permanent resident']));
+  for (const forms of Object.values(FORMS)) for (const [question, choices] of Object.values(forms)) assert.ok(!refused(Object.keys(FORMS).find((t) => FORMS[t] === forms), question, choices), question);
+  assert.ok(!refused('ageRange', 'Age range', ['Under 18', '18-24', '25-34', '65 or older']));
 });
