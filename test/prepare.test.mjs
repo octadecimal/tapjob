@@ -1397,6 +1397,26 @@ test('what is said about whom a field is counts also where it need not be said',
   assert.match(strange.reasons.join(), /I certify/);
 });
 
+test('what nobody has to answer and stays empty is named once, all together', () => {
+  const change = withAnswers(saved(83, 'phone', LEAVE_BLANK), saved(84, 'demographics', LEAVE_BLANK), saved(85, 'question.team', 'No'));
+  const free = (key, label, over) => field(key, undefined, { label, required: false, ...over });
+  const boxes = (labels, group, question, on) => labels.map((label, i) => box(`g${group}${i}`, 'question.tools', { label, question, group, required: false, checked: label === on, byPerson: label === on }));
+  const result = run([
+    field('mail', 'email', { label: 'Email' }), free('note', 'Anything to add?'), free('note2', 'Anything to add?', { section: 'More' }), free('zone', 'Which zone?', { type: 'select', options: ['North', 'South'] }),
+    field('ph', 'phone', { label: 'Phone', required: false }), pick('Gender', ['Male', 'Female'], { required: false }), ...boxes(['Mail', 'Chat'], 0, 'Which tools?'), ...boxes(['Bus', 'Car'], 1, 'How do you travel?', 'Car'),
+    box('lead', 'question.team', { label: 'I have led a team', required: false }), box('news', 'retentionConsent', { label: 'Keep my details', required: false }), free('mine', 'My site', { byPerson: true }),
+  ], { change });
+  assert.equal(result.status, 'prepared', result.reasons?.join());
+  assert.deepEqual(result.report.filter((line) => /blank/.test(line)), ['Left blank, as you chose: Phone; Gender', 'Optional and left blank: Anything to add?; Which zone?; Which tools?']);
+  // One that has a line of its own is not named again.
+  const twice = run([field('mail', 'email', { label: 'Email' }), field('kin', 'phone', { label: 'Phone', section: 'Emergency contact', required: false })], { change });
+  assert.deepEqual([twice.status, twice.report.filter((line) => /Phone/.test(line)).length], ['prepared', 1], twice.report.join());
+  const many = run([field('mail', 'email', { label: 'Email' }), ...Array.from({ length: 15 }, (_, i) => free(`q${i}`, `Question ${'abcdefghijklmno'[i]}`))]);
+  assert.match(many.report.at(-1), /^Optional and left blank: Question a; .*Question l; and 3 more$/);
+  // What must be answered, and is asked, is not among them.
+  assert.ok(!run([field('must', undefined, { label: 'Why here?' })]).report.some((line) => /blank/.test(line)));
+});
+
 test('a part that asks how the applicant knows a person is about that person', () => {
   const change = withAnswers(given('Gender', ['Male', 'Female'], 'Male'), saved(83, 'phone', '+1 555 0100'));
   const part = (section, label, over = {}) => run([

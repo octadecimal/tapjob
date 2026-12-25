@@ -34,7 +34,7 @@ Work in one visible tab that you opened.
    just show another section. If one might send anything, do not use it and
    report `allSectionsChecked: false`.
 3. Run `await tapjobForm.inspect()` in every section and join the readings: all
-   `fields`, `toAdd`, `unreadable` and `unreadNotes`, `shows` as a list of one list
+   `fields`, `toAdd`, `switchedOff`, `unreadable` and `unreadNotes`, `shows` as a list of one list
    for each section, and `true` for `captcha`, `completeForm` or `mentionsResume` if
    any reading says so. It reads the page, open shadow roots and frames of the same
    origin.
@@ -277,7 +277,8 @@ Then, in order:
 Many sites take a file at once, so files go as late as the form allows, and each upload
 gets its file one time: `upload` is recorded before you do it and never given again, on a
 new page or in a new run either. Never attach one yourself. An optional field that does
-not keep its answer ends up empty, and `report` says so. `actions` are the only changes
+not keep its answer ends up empty, and `report` says so. It also names the optional
+questions left blank, and what the site requires but has switched off. `actions` are the only changes
 allowed: `set` and `clear` a value, `check` and `uncheck` a box, `upload` a file,
 and for what the page draws:
 

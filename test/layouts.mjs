@@ -956,6 +956,8 @@ const NORTH = ['Harbor time', 'Hill time'];
 const CODES = ['Canada +1', 'United States +1', 'Germany +49'];
 const dialling = (how) => real(basics, coded('phoneCode', 'Country code', CODES, how), filed('resume', 'Resume *')) + listed('resume');
 const FROM_US = { means: { phoneCode: 'phoneCountry' }, saved: { phone: '(202) 555-0143', phoneCountry: '+1', country: 'United States' }, page: 'window.dialled' };
+// A drawn list that is switched off, whose own box is then out of sight.
+const hiddenBox = (id, label, chosen) => `<div class="field"><label id="${id}-label" for="${id}">${label}</label><div class="select" style="width:300px"><div class="control" style="border:1px solid" aria-disabled="true"><div class="values">${chosen ? `<div class="single-value">${chosen}</div>` : '<div class="placeholder">Start typing</div>'}<div class="input-container" style="visibility:hidden"><input id="${id}" role="combobox" aria-autocomplete="list" aria-haspopup="true" aria-expanded="false" aria-required="true" aria-labelledby="${id}-label" value="" disabled></div></div></div></div></div>`;
 export const WHOLE = {
   'lists that take several, whose rows nothing calls options': {
     markup: real(basics, unsaid('xkind', 'What kind of work? *', ['Full days', 'Half days', 'Seasonal']), unsaid('xshift', 'Which shift? *', ['1st', '2nd', '3rd']), filed('resume', 'Resume *')) + listed('resume'),
@@ -967,6 +969,10 @@ export const WHOLE = {
     markup: real(basics, pictured('xlevel', 'How well do you speak English?', ['Well', 'Very well']), pictured('xhow', 'How did you hear about us?', ['A friend', 'Radio']), filed('resume', 'Resume *')) + listed('resume'),
     names: { xlevel: 'How well do you speak English?', xhow: 'How did you hear about us?' }, needs: ['xlevel', 'xhow'], asks: [/^How well do you speak English\?$/], then: ['Very well'], offers: [['Well', 'Very well']],
     saved: { heardAbout: 'Radio' }, holds: { xlevel: 'Very well', xhow: 'Radio' } },
+  'a needed field that the site switched off, and questions nobody has to answer': {
+    markup: real(basics, '<div><label for="xtown">Town *</label><input id="xtown" required disabled></div><div><label for="xset">Region *</label><input id="xset" required disabled value="North"></div><div><label for="xsoon">Shift lead *</label><select id="xsoon" required disabled><option value="">Select...</option><option>Ada</option></select></div>',
+      '<div><label for="xnote">Anything to add?</label><textarea id="xnote"></textarea></div><div><label for="xlast">Extra language?</label><input id="xlast"></div>', hiddenBox('xplace', 'Work place *', ''), hiddenBox('xarea', 'Area *', 'Hill side'), filed('resume', 'Resume *')) + listed('resume'),
+    reports: [/^Required, but switched off by the site and so left empty: Town; Shift lead; Work place$/, /^Optional and left blank: Anything to add\?; Extra language\?$/] },
   'an amount that the page writes with a comma': {
     markup: real(basics, text('xpay', 'What pay do you expect, in USD per month? *'), filed('resume', 'Resume *')) + on('xpay', "el.value = Number(el.value.replace(/,/g, '')).toLocaleString('en-US');") + listed('resume'),
     asks: [/^What pay do you expect, in USD per month\?/], then: ['3750'], holds: { xpay: '3,750' } },

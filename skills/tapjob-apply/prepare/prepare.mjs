@@ -99,7 +99,7 @@ const page = (url) => `${canonicalUrl(url)}${/#[!/].*$/.exec(url)?.[0] ?? ''}`;
 function context(input, row, job) {
   const blockers = new Set(row.blockers.filter((b) => b === 'siteBlock' || b === 'mailLimit'));
   const state = {
-    input, row, job, blockers, reasons: [], report: [], actions: [], used: new Set(), takes: new Set(), blocking: new Set(),
+    input, row, job, blockers, reasons: [], report: [], actions: [], used: new Set(), takes: new Set(), told: new Set(), explained: new Set(), blocking: new Set(),
     created: [], answers: [...input.store.answers], references: [], permissions: new Map(), demographics: [], decided: new Map(), asks: [], read: new Set(), others: new Map(),
   };
   // The field that is looked at now, by whom and what it asks, never by the answer.
@@ -246,12 +246,15 @@ function postedPay(job) {
   return oneLine(`posted ${range.join(' to ')} ${job.currency} ${job.period ? `per ${job.period}` : ''}${job.basis ? `, ${job.basis}` : ''}`);
 }
 
+// Nothing goes in the fields looked at now, because the person said so.
+const asTold = (state) => { for (const key of state.at ?? []) state.told.add(key); return ''; };
+
 // The text for a choice to leave a field blank or to decline, given the form's
 // options that decline: null when the person must decide.
 function without(state, f, label, answer, declining) {
   const choice = answer.value;
   if (choice === DECLINE && declining.length === 1) return declining[0];
-  if (!f.required) return '';
+  if (!f.required) return asTold(state);
   state.decide({ answerId: answer.answerId, still: 'blank' }, choice === DECLINE
     ? `You chose to decline, but the form offers no clear way. Change that answer or finish by hand: ${oneLine(label, 120)}`
     : `You chose to leave this blank, but it is required. Change that answer or finish by hand: ${oneLine(label, 120)}`);
@@ -299,7 +302,7 @@ function demographic(state, f, label, meaning, choices) {
     state.takes.clear();
     note.line = `${oneLine(label, 120)}: ${value ? `chose "${oneLine(value, 120)}"` : 'left blank'}${twice}${why}`;
     state.report.push(note.line);
-  }
+  } else asTold(state);
   return value;
 }
 
@@ -332,6 +335,7 @@ function aboutOther(state, f, asks, choices) {
   const meaning = ofOthers(asks);
   const found = matchAnswer(state.answers, need(state, meaning, choices));
   if (found.status !== 'answered' && f.required !== true) {
+    for (const key of state.at ?? []) state.explained.add(key);
     state.report.push(`Left blank, as it is not clearly about the applicant: ${oneLine(asks, 120)}`);
     return '';
   }
@@ -399,6 +403,7 @@ function togetherOf(fields) {
 function tickSeveral(state, fields, ticks) {
   for (const group of togetherOf(fields)) {
     const told = state.apart.get(group[0]);
+    state.at = group.map(({ key }) => key);
     const meaning = told?.meaning ?? (new Set(group.map((f) => f.meaning)).size === 1 ? group[0].meaning : undefined);
     const question = told?.asks ?? group[0].question;
     const labels = group.map((f) => oneLine(f.label) || f.key);
@@ -1247,6 +1252,22 @@ function tellAgainst(state, filled) {
   if (asked.length) state.report.push(`${says} filled only with the answer to that very question: ${named(asked)}`);
 }
 
+// The questions that nobody has to answer and that stay empty, each once and all together.
+// `kept` has what each field will hold. Whatever has a line of its own is left out.
+function tellBlank(state, fields, kept) {
+  const empty = (f) => kept.has(f.key) && [sha256(''), sha256('false'), ...(isPrompt(f) ? [sha256(f.value)] : [])].includes(kept.get(f.key).digest);
+  const mates = (f) => (f.type === 'checkbox' && f.question && !f.itself ? fields.filter((one) => one.type === 'checkbox' && one.question === f.question && one.group === f.group) : [f]);
+  const free = fields.filter((f) => !f.required && f.byPerson !== true && !CONSENT.test(f.meaning ?? '') && !state.against.includes(f) && mates(f).every(empty)
+    && !mates(f).some(({ key }) => state.explained.has(key) || state.decided.get(key)?.line));
+  const names = (list) => {
+    const all = [...new Set(list.map((f) => oneLine((mates(f).length > 1 && joined(f.question)) || wordsFor(f) || 'one whose words could not be read', 80)))];
+    return `${all.slice(0, 12).join('; ')}${all.length > 12 ? `; and ${all.length - 12} more` : ''}`;
+  };
+  const { true: told = [], false: open = [] } = Object.groupBy(free, (f) => mates(f).some(({ key }) => state.told.has(key)));
+  if (told.length) state.report.push(`Left blank, as you chose: ${names(told)}`);
+  if (open.length) state.report.push(`Optional and left blank: ${names(open)}`);
+}
+
 // No form is prepared while it calls a value wrong or a required question is empty,
 // whatever was decided about it before.
 function lastLook(state, fields) {
@@ -1273,6 +1294,7 @@ function leaveBlank(state, fields, kept) {
     const { entry, line } = state.decided.get(f.key) ?? {};
     state.demographics = state.demographics.filter((one) => one !== entry);
     state.report = state.report.filter((one) => one !== line);
+    state.explained.add(f.key);
     state.report.push(`Left blank, because the form does not keep your answer: ${wordsFor(f) ?? whereabouts(fields, f)}`);
   };
   // After the files, one that was left empty before them is not tried again.
@@ -1347,6 +1369,7 @@ function webForm(state, destination) {
     state.blank = '';
     state.at = [f.key];
     state.takes.clear();
+    const lines = state.report.length;
     if (f.visible === false) {
       if (f.look && f.opens === false) {
         if (f.required) state.report.push(`Left empty, because nobody can open the part of the page with it: ${oneLine(label, 120)}`);
@@ -1457,6 +1480,7 @@ function webForm(state, destination) {
       state.block('capability', `The page does not show your choice for "${oneLine(called, 120)}"`, 'Look at it on the page and choose it yourself');
       held = null;
     }
+    if (state.report.length > lines) state.explained.add(f.key);
     tell(state, [f.key], asks, f.type === 'checkbox' && held ? { true: 'ticked', false: 'not ticked' }[held] : held);
     if (held !== null) hold(f, label, held);
   }
@@ -1524,6 +1548,8 @@ function webForm(state, destination) {
 
   const blank = leaveBlank(state, form.fields, kept);
   const nothing = [sha256(''), sha256('false')];
+  tellBlank(state, form.fields, kept);
+  if (form.switchedOff?.length) state.report.push(`Required, but switched off by the site and so left empty: ${form.switchedOff.map((one) => oneLine(one, 80)).join('; ')}`);
   tellAgainst(state, (f) => kept.has(f.key) && !nothing.includes(kept.get(f.key).digest));
   // What shows for the first time in a later step was not changed by anything.
   const again = state.actions.filter(({ key }) => input.round > MAX_ROUNDS * 4 || form.fields.find((f) => f.key === key).tries !== 0);

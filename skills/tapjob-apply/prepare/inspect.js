@@ -2015,6 +2015,18 @@
     const runs = [];
     const uploads = [...new Set([...controls.map(({ el }) => el).filter((el) => el.type === 'file'), ...chosenFiles.keys()])];
     let index = 0;
+    // What must be answered, is empty, and cannot be: the page switched it off.
+    const away = new Set();
+    const switchedOff = (el, scope, parts) => {
+      const all = el.type === 'radio' && el.name ? controls.filter((c) => c.scope === scope && c.el.type === 'radio' && c.el.name === el.name).map((c) => c.el) : [el];
+      // A list the page draws hides its box then, and shows beside it what is chosen.
+      const list = el.localName === 'input' && el.matches(LIST);
+      const held = isTick(el) ? all.some((one) => one.checked) : el.value !== '' || (list && shownIn(el, { root: rootOf(el, controls.map((one) => one.el)) }) !== '');
+      const names = [...el.labels ?? [], ...(el.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => el.getRootNode().getElementById?.(id))];
+      if (held || !all.every((one) => one.disabled) || !(all.some(shows) || (list && names.some((one) => one && visible(one))))) return;
+      const { said, nodes, unlabelled } = titled(el, all, parts);
+      if (!unlabelled && said && (all.some(required) || demand(all, parts, nodes) === 'must')) away.add(unmarked(said) || said);
+    };
     // How the page marks each: `must`, `may` or not at all, and what the code says.
     const marks = new Map();
     for (const { el, scope, shown } of controls) {
@@ -2023,8 +2035,11 @@
       // An upload that is switched off is still there: report it as out of reach.
       const info = drawn.get(el);
       const off = el.disabled && !info?.barred;
-      if (skip.includes(typeOf(el)) || (off && el.type !== 'file')) continue;
-      if (calendars.some((one) => one.contains(el))) continue;
+      if (skip.includes(typeOf(el)) || calendars.some((one) => one.contains(el))) continue;
+      if (off && el.type !== 'file') {
+        if (shown) switchedOff(el, scope, around.get(scope));
+        continue;
+      }
       const [parts, type] = [around.get(scope), typeOf(el)];
       if (type === 'radio' && !info && named.has(el.name || el)) continue;
       const all = type === 'radio' && el.name && !info ? controls.filter((c) => c.scope === scope && c.el.type === 'radio' && c.el.name === el.name && !drawn.has(c.el)).map((c) => c.el) : [el];
@@ -2187,7 +2202,7 @@
     const open = stuck() ? fields.find((f) => reading.get(f.key)[0] === leftOpen)?.label || 'a list' : '';
     const now = linesShown(scopes.filter((scope) => seen.shown.has(scope)));
     for (const f of fields) if (f.passed && !(f.passed = f.passed.filter((one) => !now.includes(one))).length) delete f.passed;
-    return { url: location.href, fields, captcha, guardTripped: tripped, ...judge(seen), ...(open && { leftOpen: open }), mentionsResume: mentions(seen), shows: now, toAdd: sectionsToAdd(seen, fields) };
+    return { url: location.href, fields, captcha, guardTripped: tripped, ...judge(seen), ...(open && { leftOpen: open }), mentionsResume: mentions(seen), shows: now, toAdd: sectionsToAdd(seen, fields), switchedOff: [...away] };
   };
 
   // Null when the control has gone since that reading: read the form again.
