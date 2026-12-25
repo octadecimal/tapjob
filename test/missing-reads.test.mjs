@@ -134,10 +134,10 @@ const every = (value, name, found = []) => {
 
 test('each example of `file` is what Drive reports, and passes the check', () => {
   const files = examples.flatMap(({ guide, value }) => [...every(value, 'file'), ...(value.permissions ? [value] : [])].map((one) => [guide, one]));
-  assert.deepEqual([...new Set(files.map(([guide]) => guide))].sort(), ['shared/connected-tools-claude.md', 'shared/connected-tools.md', 'tapjob-find/SKILL.md', 'tapjob-status/SKILL.md']);
+  assert.deepEqual([...new Set(files.map(([guide]) => guide))].sort(), ['shared/connected-tools.md', 'tapjob-find/SKILL.md', 'tapjob-status/SKILL.md']);
   for (const [guide, one] of files) {
     assert.deepEqual([fileLacks(one), trashStatus(one)], [[], false], guide);
-    for (const name of ['owner', 'sharedWith', 'trashed']) if (!guide.endsWith('-claude.md')) assert.equal(name in one, false, `${guide}: Drive reports no ${name}`);
+    for (const name of ['owner', 'sharedWith', 'trashed']) assert.equal(name in one, false, `${guide}: Drive reports no ${name}`);
   }
 });
 

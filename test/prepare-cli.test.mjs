@@ -76,7 +76,7 @@ test('the script saves answers, fills and then writes a manifest that validates 
     assert.equal(second.status, 'prepared', second.reasons?.join());
     await write(second);
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    assert.deepEqual(manifest, second.manifest);
+    assert.equal('manifest' in second, false, 'it is in its file, and not printed again');
     const store = loadStore(await readSnapshot(services));
     assert.equal(store.applications.find((a) => a.applicationId === app).state, 'prepared');
     assert.deepEqual(validateManifest(manifest, { store, now: NOW, fileDigests: { [resume]: resumeDigest } }), { ok: true, errors: [] });
@@ -389,7 +389,7 @@ test('an upload of unknown use that disappears is still demanded, until a readin
     ['the résumé upload is never settled', [[cvField], [{ ...cvField, meaning: 'question.other', label: 'Document' }], []], false, true],
   ];
   for (const [name, readings, ok, given] of cases) {
-    const { root, run, write } = setup();
+    const { root, run, write, manifestPath } = setup();
     try {
       let result;
       for (const files of [...readings, readings.at(-1)]) {
@@ -397,7 +397,7 @@ test('an upload of unknown use that disappears is still demanded, until a readin
         await write(result);
       }
       assert.equal(result.status, ok ? 'prepared' : given ? 'refused' : 'parked', `${name}: ${result.reasons.join()}`);
-      if (ok) assert.equal(result.manifest.resumeUpload, false, name);
+      if (ok) assert.equal(JSON.parse(readFileSync(manifestPath, 'utf8')).resumeUpload, false, name);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

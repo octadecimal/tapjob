@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { TABS, TAB_NAMES, PERMISSION_KINDS, SCHEMA_VERSION, TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
+import { forgetKept, keepSave } from '../../shared/lib/claude-saves.mjs';
 import { proven } from '../../shared/lib/context.mjs';
 import { assemblePages, parseTable, encodeCell, encodeRecord } from '../../shared/lib/table.mjs';
 import { cellUpdates } from '../../shared/lib/writes.mjs';
@@ -1194,8 +1195,11 @@ function failedReads(c) {
   return tries;
 }
 
-export function planSetup(given, { lockRoot, session, now = new Date().toISOString() } = {}) {
-  const { input, refusal } = takeRead(given, { session, now, lockRoot }, { project: given?.project, partial: true });
+// onRead: told which Sheet and tabs a read in Claude Code was of.
+export function planSetup(given, { lockRoot, session, now = new Date().toISOString(), onRead = () => {} } = {}) {
+  // What Drive said may be asked for again, in `resend`.
+  const { input, refusal, taken } = takeRead(given, { session, now, lockRoot }, { project: given?.project, partial: true, keep: ['file'] });
+  onRead(taken);
   const c = { input: input ?? { ...given, tabs: undefined, tabNames: undefined }, session, now: now.replace(/\.\d+Z$/, 'Z'), runId: isUuid(given?.runId) ? given.runId : randomUUID() };
   c.locks = { root: lockRoot, now: c.now };
   c.timeZone = savedZone(c.input?.tabs) ?? given?.timeZone;
@@ -1248,8 +1252,13 @@ function main() {
   } catch {
     input = null;
   }
-  const result = planSetup(input, { session: claudeSession() });
-  process.stdout.write(`${JSON.stringify(result)}\n`);
+  const session = claudeSession();
+  let taken;
+  const result = planSetup(input, { session, onRead: (read) => { taken = read; } });
+  if (session && result.step !== 'blocked' && !result.resend?.includes('file')) forgetKept(input.project, session, ['file']);
+  const { ops, ...answer } = result;
+  const shown = taken && ops && !ops.some(({ op }) => op === 'createSheet') ? keepSave(answer, { ops }, { session, project: input.project, taken }) : result;
+  process.stdout.write(`${JSON.stringify(shown)}\n`);
   process.exitCode = result.step === 'blocked' ? 2 : 0;
 }
 

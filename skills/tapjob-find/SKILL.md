@@ -2,8 +2,13 @@
 name: tapjob-find
 description: Use when a Tapjob user asks to "find jobs" or "find more", or to remove, keep or add back jobs on the list they were shown.
 hooks:
+  PreToolUse:
+    - matcher: "^mcp__claude_ai_Google_Sheets__(get|update)_spreadsheet$"
+      hooks:
+        - type: command
+          command: node "${CLAUDE_PROJECT_DIR}/.claude/skills/shared/keep-read.mjs"
   PostToolUse:
-    - matcher: "^mcp__claude_ai_Google_Sheets__get_spreadsheet$"
+    - matcher: "^mcp__claude_ai_Google_(Sheets__get_spreadsheet|Drive__get_file_(metadata|permissions))$"
       hooks:
         - type: command
           command: node "${CLAUDE_PROJECT_DIR}/.claude/skills/shared/keep-read.mjs"

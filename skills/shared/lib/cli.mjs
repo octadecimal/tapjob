@@ -3,6 +3,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { claudeSession, forClaude, takeRead } from './claude-reads.mjs';
+import { keepSave } from './claude-saves.mjs';
 import { forget, problem } from './context.mjs';
 
 function answer(steps, decorate) {
@@ -29,7 +30,13 @@ function answer(steps, decorate) {
   if (result.missing) result = problem(input) ?? result;
   if (!result.ok && !result.missing) forget(input, env);
   if (env.session) result = forClaude(result, input);
-  return decorate(input.step, result, env, input);
+  return saved(decorate(input.step, result, env, input), { ...env, project: input.root, taken: taken.taken });
+}
+
+// In Claude Code the hook writes it: see claude-saves.mjs.
+function saved({ appends = [], updates = [], ...result }, given) {
+  if (!given.session || !given.taken) return { ...result, ...(appends.length && { appends }), ...(updates.length && { updates }) };
+  return keepSave(result, { appends: appends.map(({ record, ...append }) => append), updates }, { ...given, ok: result.ok });
 }
 
 export function runCli(url, steps, decorate = (step, result) => result) {

@@ -2,8 +2,13 @@
 name: tapjob-status
 description: Use when a Tapjob user asks "what's my status?", "show what needs me", or how their job applications stand.
 hooks:
+  PreToolUse:
+    - matcher: "^mcp__claude_ai_Google_Sheets__(get|update)_spreadsheet$"
+      hooks:
+        - type: command
+          command: node "${CLAUDE_PROJECT_DIR}/.claude/skills/shared/keep-read.mjs"
   PostToolUse:
-    - matcher: "^mcp__claude_ai_Google_Sheets__get_spreadsheet$"
+    - matcher: "^mcp__claude_ai_Google_(Sheets__get_spreadsheet|Drive__get_file_(metadata|permissions))$"
       hooks:
         - type: command
           command: node "${CLAUDE_PROJECT_DIR}/.claude/skills/shared/keep-read.mjs"

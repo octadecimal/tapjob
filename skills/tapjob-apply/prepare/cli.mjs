@@ -5,6 +5,7 @@ import { readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
+import { keepSave } from '../../shared/lib/claude-saves.mjs';
 import { checkIdentity, forget, holdLocks, lacks, proven, readsFor, remember } from '../../shared/lib/context.mjs';
 import { sha256 } from '../../shared/lib/digest.mjs';
 import { TapjobError, WORK_TABS } from '../../shared/lib/schema.mjs';
@@ -48,9 +49,10 @@ function problem(input) {
   return proven(input, binding, { setup: false });
 }
 
-export async function step(given, { session } = {}) {
-  const { input, refusal: unread } = takeRead(given, { session }, { project: given.project });
+export async function step(given, { session, onRead = () => {} } = {}) {
+  const { input, refusal: unread, taken } = takeRead(given, { session }, { project: given.project });
   if (unread) return refusal(unread);
+  onRead(taken);
   const result = await run(input, session);
   const found = result.missing && problem(input);
   if (result.status === 'refused' && (found || !result.missing)) forget({ ...input, root: input.project }, {});
@@ -161,9 +163,13 @@ async function main() {
   } catch {
     // Reported below.
   }
-  const { append, ...result } = await step(input ?? {}, { session: claudeSession() });
-  // `rows` holds the same answers, ready to save.
-  process.stdout.write(JSON.stringify(result));
+  const session = claudeSession();
+  let taken;
+  // `rows` holds the same answers, ready to save, and the manifest is in its file.
+  const { append, manifest, ...result } = await step(input ?? {}, { session, onRead: (read) => { taken = read; } });
+  const { rows, update, ...answer } = result;
+  const asked = { appends: rows.length ? [{ tab: 'Answers', rows }] : [], updates: update };
+  process.stdout.write(JSON.stringify(taken ? keepSave(answer, asked, { session, project: input.project, taken, ok: result.status !== 'refused' }) : result));
   process.exitCode = result.status === 'refused' ? 2 : 0;
 }
 

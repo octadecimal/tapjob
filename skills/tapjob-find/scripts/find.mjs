@@ -16,6 +16,7 @@ import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCo
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
+import { keepSave, lastSave } from '../../shared/lib/claude-saves.mjs';
 import { COME_BACK, lacks, proven } from '../../shared/lib/context.mjs';
 import { acquireLocalLock, localLockHolder, localLockState, releaseLocalLock, renewLocalLock } from '../../shared/lib/local-lock.mjs';
 import { scopeApplies } from '../../shared/lib/answers.mjs';
@@ -1379,9 +1380,15 @@ const WAYS_ON = [
 // binding and the rows come from the project, and every mail search names the mailbox.
 export function find(command, given, options = {}) {
   const { session, project = process.cwd() } = options;
-  const taken = takeRead(given, { session, lockRoot: options.lockRoot }, { project: given?.root ?? project, bound: true });
+  const root = given?.root ?? project;
+  // There the writes to check are the ones the last step kept, and stay until they landed.
+  const checking = Boolean(session) && command === 'verify';
+  const writes = checking && given?.writes === 'latest' ? lastSave(root, session)?.writes : given?.writes;
+  const taken = takeRead(given, { session, lockRoot: options.lockRoot }, { project: root, bound: true, keep: checking ? ['sent'] : [] });
   if (taken.refusal?.missing) return taken.refusal;
   let { input } = taken;
+  options.onRead?.(taken.taken);
+  if (checking && input) input = { ...input, writes };
   const mailbox = session && input?.binding?.mailbox;
   // Inside, an alert search goes by its plain name. One made without the account is none.
   const plain = (query) => ALERT_SEARCHES.find((search) => inMailbox(search, mailbox, session) === query) ?? (ALERT_SEARCHES.includes(query) ? `${query}, in no known mailbox` : query);
@@ -1389,7 +1396,6 @@ export function find(command, given, options = {}) {
     input = { ...input, passes: input.passes.map((pass) => (sourceName(pass?.source) === 'alerts' && pass.query !== undefined
       ? { ...pass, query: Array.isArray(pass.query) ? pass.query.map(plain) : plain(pass.query) } : pass)) };
   }
-  const root = given?.root ?? project;
   const result = steps(command, taken.refusal ? {} : input, { ...options, mailbox, project: root }, taken.refusal?.reason);
   if (session && !result.ok && !result.missing && input?.binding?.sheetId) forgetMailbox({ binding: input.binding, runId: input.runId, lockRoot: options.lockRoot });
   return session ? forClaude(result, input) : result;
@@ -1432,8 +1438,12 @@ function main() {
   } catch {
     input = null;
   }
-  const result = find(process.argv[2], input, { session: claudeSession() });
-  process.stdout.write(`${JSON.stringify(result)}\n`);
+  const session = claudeSession();
+  let taken;
+  const result = find(process.argv[2], input, { session, onRead: (read) => { taken = read; } });
+  const { writes, ...answer } = result;
+  const shown = taken ? keepSave(answer, { ...writes, writes }, { session, project: input?.root ?? process.cwd(), taken, ok: result.ok }) : result;
+  process.stdout.write(`${JSON.stringify(shown)}\n`);
   process.exitCode = result.ok ? 0 : 2;
 }
 
