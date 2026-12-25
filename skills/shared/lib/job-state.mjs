@@ -1,7 +1,8 @@
 // Where each job stands and what comes next, decided here only: the report, the
 // status and "show what needs me" all show this. It reads the Sheet and nothing else.
-import { historyCovered, openHistory, priorAttempt, ruledOut, samePosting, standing } from './history.mjs';
+import { historyCovered, openHistory, priorAttempt, samePosting, standing, toldApplied, withoutStops } from './history.mjs';
 import { judge, needed } from './questions.mjs';
+import { HISTORY_STOPS } from './schema.mjs';
 import { external } from './render.mjs';
 import { BLOCKER_NAMES, closedUnsent, currentAttempt, DISPATCHED, displayState, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, RESOLVED_NEGATIVE } from './states.mjs';
 
@@ -9,7 +10,7 @@ const plural = (n, one) => (n === 1 ? one : `${one}s`);
 
 // About how many minutes each takes the person. Questions are counted once for all
 // the jobs that wait for them.
-const MINUTES = { question: 0, signIn: 2, registration: 5, captcha: 1, terms: 2, history: 2, consent: 1, siteBlock: 0, mailLimit: 0, capability: 5 };
+const MINUTES = { question: 0, signIn: 2, registration: 5, captcha: 1, terms: 2, history: 2, consent: 1, siteBlock: 0, mailLimit: 0, capability: 5, historyRule: 2, historyCoverage: 2 };
 const HELD = { history: [BLOCKER_NAMES.history, 2], choose: ['Choose one role', 1], open: ['Already open at this employer', 1] };
 const minutesOf = (blockers) => blockers.reduce((sum, b) => sum + MINUTES[b], 0);
 
@@ -38,7 +39,8 @@ function twinOf(store, job) {
 // record twice say against a job, or null. `why` says what the person can decide,
 // and `ask` lists the earlier applications that `history` takes their answer about.
 export function barred(store, job, now) {
-  const { past, prior, taken } = standing(store, store.jobs, job, { now, ignore: rowsOf(store, job).map((row) => row.applicationId) });
+  const { past: known, prior, taken } = standing(store, store.jobs, job, { now, ignore: rowsOf(store, job).map((row) => row.applicationId) });
+  const past = [...new Set([...toldApplied(store, job), ...known])];
   const ask = (jobs) => jobs.map((one) => ({ jobId: one.jobId, employer: one.employer, role: one.title, date: lastDate(one) }));
   if (prior?.reason === 'applied') return { kind: 'applied', why: 'Already applied to this posting.' };
   if (past.length) {
@@ -75,27 +77,31 @@ export function jobState(store, job, { now, here }) {
   if (row && (cancelled(store, row) || !job.selected)) return is('Skipped');
   if (!row && !(job.selected && job.verification === 'verified')) return is(null);
 
-  const held = !row || tried || row.blockers.includes('history') ? barred(store, job, now) : null;
+  const isStop = (b) => HISTORY_STOPS.includes(b);
+  const held = !row || tried || row.blockers.some(isStop) ? barred(store, job, now) : null;
   if (held?.kind === 'twin') return is('Skipped', { done: 'twin' });
   const [word, time] = HELD[held?.kind ?? 'history'];
   if (!row) return held ? is('Needs you', { needs: [word], minutes: time, next: held.why, held }) : is('Queued');
   // What stopped it for its history may be over, such as another role unticked since.
   const stopped = held || !historyCovered(store.profile);
-  const others = row.blockers.filter((b) => b !== 'history');
+  const others = row.blockers.filter((b) => !isStop(b));
   if (tried) {
     const names = [...(stopped ? [word] : []), ...others.map((b) => BLOCKER_NAMES[b])];
     return is(label, {
       needs: names.length ? names : [here(row) ? 'Ready to try again' : 'Apply by hand, then say so'],
-      minutes: (stopped ? time : 0) + minutesOf(others), next: held?.why ?? external(row.nextAction), held,
+      minutes: (stopped ? time : 0) + minutesOf(others), next: held?.why ?? external(row.nextAction), held, waits: Boolean(stopped),
     });
   }
   if (row.state === 'parked') {
-    const waits = row.blockers.includes('history') && (stopped || !ruledOut(row));
+    const waits = row.blockers.some(isStop) && Boolean(stopped);
     const ready = 'Answered, ready to continue';
-    const needs = needed(store, row, ready).filter((one) => one !== 'history' || waits).map((one) => (one === 'history' ? word : BLOCKER_NAMES[one] ?? one));
-    if (!needs.length && row.blockers.includes('history')) return is(label, { needs: [ready] });
+    const needs = needed(store, row, ready).filter((one) => !isStop(one) || waits).map((one) => (isStop(one) ? word : BLOCKER_NAMES[one] ?? one));
+    if (!needs.length && row.blockers.some(isStop)) return is(label, { needs: [ready] });
     // A question says its own next step.
-    const next = held?.why ?? (needs.length && row.blockers.join() === 'question' ? '' : external(row.nextAction));
+    const note = external(waits && !held ? row.nextAction : withoutStops(row.nextAction));
+    // What the site said goes before the question about it, while nothing else is noted.
+    const why = held && row.blockers.join() === 'history' && note ? `${note.replace(/[.\s]*$/, '.')} ${held.why}` : held?.why;
+    const next = why ?? (needs.length && row.blockers.join() === 'question' ? '' : note);
     return is(label, { needs: needs.length ? needs : ['Check the last attempt'], minutes: (waits ? time : 0) + minutesOf(others), next, held, waits });
   }
   // Ready, and still theirs to send.

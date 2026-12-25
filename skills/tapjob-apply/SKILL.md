@@ -98,7 +98,9 @@ refused because the attempt was made on another computer, follow
 and `answerIds` if a saved question holds it. `blocker` is one or more of
 `question`, `signIn`, `registration`, `captcha`, `terms`, `history`, `consent`,
 `siteBlock`, `mailLimit` and `capability`, or `closed` alone for a posting that
-closed, only for the attempt `next` gave you. Use `capability` for whatever cannot
+closed, only for the attempt `next` gave you. `history` is for one thing: the
+employer's site, or the person, says they applied to this job before. Only
+`history` with `notApplied` for that job lifts it. Use `capability` for whatever cannot
 be done here, such as an email application while application email is off.
 
 An attempt that may have gone out is never parked, queued or repeated. Settle it

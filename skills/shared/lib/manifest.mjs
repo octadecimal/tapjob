@@ -3,7 +3,7 @@
 import { isUuid, isTime, isObject } from './values.mjs';
 import { ABOUT } from './about.mjs';
 import { retryOf } from './store.mjs';
-import { priorAttempt, employerReservation, historyCovered, RULED_OUT } from './history.mjs';
+import { priorAttempt, employerReservation, historyCovered, RULED_OUT, toldApplied } from './history.mjs';
 import { checkPermission, scopeApplies } from './answers.mjs';
 import { resolveDemographic } from './demographics.mjs';
 import { sha256 } from './digest.mjs';
@@ -121,7 +121,7 @@ export function validateManifest(manifest, { store, now, fileDigests }) {
   if (stale || needed.some((kind) => !listed.has(kind))) fail('PERMISSION', 'A permission is missing or has changed.');
 
   const ignore = [row.applicationId];
-  if (!historyCovered(profile) || priorAttempt(store, job, { ignore }) || employerReservation(store, job, { now, ignore }).reserved) {
+  if (!historyCovered(profile) || priorAttempt(store, job, { ignore }) || employerReservation(store, job, { now, ignore }).reserved || toldApplied(store, job).length) {
     fail('HISTORY', RULED_OUT);
   }
   return result();
