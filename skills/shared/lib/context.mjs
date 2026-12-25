@@ -5,12 +5,12 @@
 // env: { now, lockRoot? }
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { TapjobError } from './schema.mjs';
+import { TAB_NAMES, TapjobError } from './schema.mjs';
 import { assemblePages, encodeRecord, parseTable } from './table.mjs';
 import { loadStore } from './store.mjs';
 import { cellUpdates } from './writes.mjs';
 import { checkWriter, checkAccount, checkSheet, holdsLock, heartbeat, describeLock } from './writer.mjs';
-import { localLockHolder } from './local-lock.mjs';
+import { acquireLocalLock, localLockHolder } from './local-lock.mjs';
 import { isUuid } from './values.mjs';
 
 export const refuse = (reason, more = {}) => ({ ok: false, reason, ...more });
@@ -52,9 +52,8 @@ export function openSheet(input, env) {
   const values = {};
   try {
     store = loadStore({ tabs: input.tabs });
-    for (const tab of Object.keys(input.tabs)) {
-      const entry = input.tabs[tab];
-      values[tab] = entry.pages ? assemblePages(tab, entry.pages) : entry.values;
+    for (const tab of TAB_NAMES) {
+      values[tab] = assemblePages(tab, input.tabs[tab].pages);
       tables[tab] = parseTable(tab, values[tab]);
     }
   } catch (error) {
@@ -101,6 +100,8 @@ export function openRun(input, env, { after, needs = [], late = false } = {}) {
     return refuse(`This run was quiet for too long. It can only record what it already did and stop. Then start another. ${lastActivity(profile.lock, { now: env.now, timeZone: profile.timeZone })}`);
   }
   if (quiet) return { ...context, late: true };
+  // Every step counts as activity, so another run never takes this for a dead one.
+  acquireLocalLock(binding.sheetId, owner, { root: env.lockRoot, now: env.now });
   if (after && !(Date.parse(profile.lock.heartbeat) >= Date.parse(after))) return refuse('The last save is not in the Sheet yet. Read it again.');
   return context;
 }

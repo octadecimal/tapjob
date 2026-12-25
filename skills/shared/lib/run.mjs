@@ -1,14 +1,15 @@
 // Starting, refreshing and ending a run. Each answers with the cells to save.
 import { randomUUID } from 'node:crypto';
-import { acquireLocalLock, localLockHolder, releaseLocalLock } from './local-lock.mjs';
-import { claimLock, describeLock, releaseLock } from './writer.mjs';
+import { acquireLocalLock, localLockState, releaseLocalLock, takeOverLocalLock } from './local-lock.mjs';
+import { claimLock, describeLock, releaseLock, STALE_AFTER_MINUTES } from './writer.mjs';
 import { isUuid } from './values.mjs';
 import { openSheet, openRun, beat, lacks, lastActivity, refuse } from './context.mjs';
 import { unfinished } from './evidence.mjs';
 
 // takeover: { runId, personConfirmedStopped: true } continues after a run that
 // died on this machine. A person has checked that it really stopped. Its
-// attempts still block every new one until they are reconciled.
+// attempts still block every new one until they are reconciled. `staleRun` names
+// the run to ask about, and is given only when it can be taken over.
 export function start(input, env) {
   const context = openSheet(input, env);
   if (!context.ok) return context;
@@ -18,19 +19,26 @@ export function start(input, env) {
   if (!isUuid(runId)) return refuse('A run needs a UUID.');
   const takeover = input.takeover?.personConfirmedStopped === true && isUuid(input.takeover.runId) ? input.takeover : null;
 
-  if (lock) {
-    if (describeLock(lock, { now: env.now }).state !== 'stale') return refuse('Another run holds the lock.');
-    const active = lastActivity(lock, { now: env.now, timeZone: profile.timeZone });
-    if (!takeover) return refuse(`A stale lock needs a person to check it. ${active}`, { staleRun: lock.run });
-    if (lock.device !== binding.deviceId || lock.epoch !== profile.writerEpoch || lock.run !== takeover.runId) return refuse(`The stale lock belongs to another machine or run. ${active}`, { staleRun: lock.run });
+  const options = { root: env.lockRoot, now: env.now };
+  const owner = { deviceId: binding.deviceId, runId };
+  const held = localLockState(binding.sheetId, options);
+  if (held && !held.holder) return refuse(`A lock on this machine cannot be read. Ask whoever set up Tapjob to delete ${held.dir} after checking nothing is running.`);
+  if (lock || held) {
+    // The Sheet and this machine may each show a later activity than the other.
+    const latest = { heartbeat: [lock?.heartbeat, held?.at].filter(Boolean).reduce((a, b) => (Date.parse(a) > Date.parse(b) ? a : b)) };
+    const active = lastActivity(latest, { now: env.now, timeZone: profile.timeZone });
+    if (lock && (lock.device !== binding.deviceId || lock.epoch !== profile.writerEpoch)) {
+      return refuse(`The lock belongs to another machine or an earlier writer. ${active} Finish or stop that run there. If that machine is gone, ask whoever set up Tapjob to recover the writer.`);
+    }
+    const { state, minutes } = describeLock(latest, { now: env.now });
+    if (state !== 'stale') return refuse(`Another run holds the lock. ${active} Let it finish, or close it. Start again in ${STALE_AFTER_MINUTES - minutes} minutes.`);
+    // The local lock may be from an earlier try at taking over from that run.
+    const staleRun = lock?.run ?? held.holder.runId;
+    if (takeover?.runId !== staleRun) return refuse(`A stale lock needs a person to check it. ${active}`, { staleRun });
   }
-  if (lock?.run === runId || takeover?.runId === runId) return refuse('A new run needs its own ID.');
-
-  const options = { root: env.lockRoot };
-  const holder = localLockHolder(binding.sheetId, options);
-  if (holder && takeover && holder.deviceId === binding.deviceId && holder.runId === takeover.runId) releaseLocalLock(binding.sheetId, holder, options);
-  const local = acquireLocalLock(binding.sheetId, { deviceId: binding.deviceId, runId }, options);
-  if (!local.ok) return refuse('Another run holds the lock on this machine.', { staleRun: local.holder?.runId });
+  if (lock?.run === runId || held?.holder.runId === runId) return refuse('A new run needs its own ID.');
+  const local = held ? takeOverLocalLock(binding.sheetId, held.holder, owner, options) : acquireLocalLock(binding.sheetId, owner, options);
+  if (!local.ok) return refuse('Another run has just taken the lock on this machine. Let it finish.');
 
   const claimed = claimLock({ binding, profile: { ...profile, lock: undefined }, runId, now: env.now });
   const cells = { value: JSON.stringify(claimed.value), updatedAt: env.now };

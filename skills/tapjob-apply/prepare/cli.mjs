@@ -20,11 +20,8 @@ import { groupQuestions, OPEN_STATES, prepare } from './prepare.mjs';
 
 const answerOf = (status, reasons = []) => ({ status, reasons, actions: [], report: [], append: [], update: [] });
 
-const read = (snapshot, tab) => {
-  const entry = snapshot.tabs[tab];
-  return parseTable(tab, entry.pages ? assemblePages(tab, entry.pages) : entry.values);
-};
-const header = (snapshot, tab) => (snapshot.tabs[tab].pages?.[0] ?? snapshot.tabs[tab]).values[0];
+const read = (snapshot, tab) => parseTable(tab, assemblePages(tab, snapshot.tabs[tab].pages));
+const header = (snapshot, tab) => snapshot.tabs[tab].pages[0].values[0];
 
 const write = (path, data) => {
   writeFileSync(`${path}.tmp`, data);

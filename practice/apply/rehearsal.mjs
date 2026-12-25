@@ -14,6 +14,7 @@ import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { searched } from '../../skills/shared/practice/connector.mjs';
 import { findEdge } from '../../skills/tapjob-apply/prepare/letter.mjs';
 import { openBrowser } from './browser.mjs';
 import { practiceEnv } from './env.mjs';
@@ -61,7 +62,7 @@ export function connected() {
   const meta = ({ tabs, ...file }) => file;
   const sheet = () => files[0];
   const pages = (tabs = Object.keys(sheet().tabs)) => Object.fromEntries(tabs.map((tab) => [tab, {
-    pages: [{ startRow: 1, count: sheet().tabs[tab].length, values: sheet().tabs[tab].map((r) => [...r]), more: false }],
+    pages: [{ startRow: 1, count: 1000, values: sheet().tabs[tab].map((r) => [...r]), more: false, grid: { before: 1000, after: 1000 } }],
   }]));
   const append = (tab, rows) => sheet().tabs[tab].push(...rows.map((r) => [...r]));
   const set = (cells) => { for (const c of cells) sheet().tabs[c.tab][c.row - 1][c.column] = c.value; };
@@ -148,7 +149,7 @@ async function setup(world) {
     runId = result.runId;
     if (result.step === 'done') return resume;
     if (result.step === 'need') {
-      if (result.need === 'found') known.found = drive.files.map(drive.meta);
+      if (result.need === 'found') known.found = searched(drive.files, result.queries);
       else {
         assert.ok(['candidate', 'sheet'].includes(result.need), result.need);
         Object.assign(known, { file: drive.meta(drive.sheet()), tabNames: Object.keys(drive.sheet().tabs), tabs: drive.pages(), bound: true });
@@ -159,7 +160,6 @@ async function setup(world) {
     for (const op of result.ops) {
       if (op.op === 'createSheet') {
         drive.files.push({ id: 'sheet-practice', title: op.title, owner: PERSON.mailbox, sharedWith: [], trashed: false, tabs: {} });
-        known.found = drive.files.map(drive.meta);
       } else if (op.op === 'addTab') drive.sheet().tabs[op.tab] ??= [];
       else if (op.op === 'writeHeader') drive.sheet().tabs[op.tab][0] = [...op.header];
       else if (op.op === 'appendRows') drive.append(op.tab, op.rows);

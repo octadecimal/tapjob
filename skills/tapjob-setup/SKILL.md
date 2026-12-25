@@ -24,6 +24,9 @@ on standard input only. Never save it to a file. Do what the reply says, then
 run it again with the same `runId`. Repeat until `step` is `ask`, `done` or
 `blocked`. Exit code 2 means `blocked`.
 
+`need` and `do` also name an `account`. Use only that account's link in both
+apps. `need` always means a new read, also of something you read before.
+
 | `step` | Do |
 | --- | --- |
 | `need` | Read what `need` names and add it to the input |
@@ -33,17 +36,24 @@ run it again with the same `runId`. Repeat until `step` is `ask`, `done` or
 
 Never write a cell, create a file or edit `.tapjob/` except as `ops` says.
 
+In a new thread, or when you no longer have the `runId`, leave it out and use the
+one the script returns. Never guess it or look for it in `.tapjob/`, a lock or
+the Sheet. Setup continues from what was saved. If the earlier run may still hold
+a lock, the script asks the person whether that run has stopped and writes
+nothing until they say so and 15 minutes have passed
+([a lost run ID](../shared/writers.md#a-lost-run-id)).
+
 ## Input
 
 Always send:
 
 | Field | Value |
 | --- | --- |
-| `runId` | From the last reply. Leave out on a thread's first run |
+| `runId` | From the last reply. Leave out on a thread's first run, or if you lost it |
 | `project` | Full path of the person's Tapjob project folder |
 | `capabilities` | Which of these a connected tool really does: `accountMetadata`, `fileMetadata`, `findFiles`, `createSheet`, `addTab`, `readRows`, `appendRows`, `updateCells` |
-| `interpretsInput` | `true` if the write tool reads text as typed (formulas, numbers, dates), `false` if it stores raw values. Leave out if unknown |
-| `accounts` | `{"gmail": [...], "drive": [...]}`, every connected address from each app |
+| `interpretsInput` | `false` if the write tool stores typed text cells as they are, `true` if it enters text as a person typing would (formulas, numbers, dates). Read it from [the tool's own description](../shared/connected-tools.md#cells) before the first run. Leave out if unknown |
+| `accounts` | `{"gmail": [...], "drive": [...]}`, every address each app shows, read now: Gmail one call per link, Drive [its current profile](../shared/connected-tools.md) |
 | `name` | The person's name, for the Sheet's title |
 | `resumeFile` | Full path of the one résumé file they chose |
 
@@ -51,16 +61,26 @@ Never offer a different file when theirs is missing.
 
 For `need`:
 
-- `found`: list the account's own spreadsheets whose title starts with
-  `Tapjob - `, **including trashed ones**, as `found`:
-  `[{id, title, owner, sharedWith, trashed}]`. Leave out a value you could not
-  read; setup stops rather than guess an ID, title or owner. After creating a Sheet, search again.
-- `candidate` or `sheet`: for `read: "metadata"` send `file`
-  (`{id, owner, sharedWith, trashed}`) of `sheetId` and nothing from its rows.
-  For `read: "rows"` also send `tabNames` (every tab the file has) and `tabs`,
-  each of the seven that exists read to its end as
-  `{"Profile": {"pages": [...]}}` ([reading](../shared/records.md#reading)).
-  Read again after every `do`.
+- `again`: a tab changed during the read. Drop `file`, `tabNames`, `tabs` and
+  `found`, and run the script without them to read everything anew. Say nothing to
+  the person yet.
+- `proof`: a tab was not shown to be read to its end. `reason` says what is
+  missing. Correct that in your call, then do the same as for `again`. After three
+  of these in a row the script stops by itself.
+- `found`: run both `queries` exactly as given, through every page, and send
+  `found: {"searches": {"active": …, "trashed": …}, "files": []}` in
+  [this shape](../shared/connected-tools.md#the-file). Then for
+  `read: "metadata"` send the same `found` with `files` holding the metadata of
+  each of `sheetIds`. Leave out a value you could not read; setup stops rather
+  than guess an ID, title, owner or an unfinished search. After creating a
+  Sheet, search again.
+- `candidate` or `sheet`: for `read: "metadata"` send `file` of `sheetId`, with
+  [its two searches](../shared/connected-tools.md#the-file), and nothing from its
+  rows. For `read: "rows"` also send `tabNames` (every tab the file has) and
+  `tabs`, each tab in the reply's `tabs` that exists, read in one call as
+  `{"Profile": {"pages": [...]}}` with its grid row counts
+  ([reading](../shared/records.md#reading)). Read again after every `do`, and
+  [after a failed read](../shared/steps.md#when-a-read-fails) wait first.
 - `facts`: read the résumé file and send
   `facts: {"stated": {...}, "provisional": {...}}`. `stated` holds only what it
   says directly. Inferred roles, seniority and industry go in `provisional`.
@@ -76,7 +96,12 @@ For `need`:
 | `addTab` | Add a tab named `tab` |
 | `writeHeader` | Write `header` as row 1 of `tab` |
 | `appendRows` | Append `rows` to `tab`, in the order given |
-| `updateCells` | Set each `{tab, row, column, value}`; `row` counts from 1, `column` from 0 |
+| `updateCells` | Set each `{tab, row, column, value}`; `row` counts from 1, `column` from 0. A blank `value` empties the cell |
+
+Text goes in exactly as given: no conversion, trimming or formatting. On a new
+Sheet the script first writes sample text to a `Setup check` tab, reads it back
+and empties it. Do not tidy that tab. If the text came back changed, setup stops
+before saving anything else.
 
 ## The person's replies
 
@@ -117,9 +142,11 @@ Other fields, only after the person says so:
 
 | Field | When |
 | --- | --- |
+| `useAccount: "<address>"` | They name the account to use, after the `account` question. Setup asks again if the accounts have changed since. Give the address they chose exactly as listed. Never choose it for them, even when only one is possible, and leave it out again in a later thread: the choice is saved |
 | `confirmResume: true` | They confirm the changed or new résumé; send `facts` read from it |
 | `useExisting: "<id>"` | They say a listed Sheet is theirs |
-| `noSheetInDrive: true` | They looked, including the trash, and the Sheet is not there |
+| `noSheetInDrive: true` | They looked, including the trash, and the Sheet is not there. It counts only after the `sheetMissing` question, for that Sheet |
+| `startOver: true` | They say “start setup over”, to use another account before a Sheet exists. After the `startedOver` screen, leave it and `useAccount` out |
 | `oldRunStopped: true` | They say the earlier run is closed, and its attempts are checked. Never decide this yourself. A lock under 15 minutes old still stops setup |
 
 To change a saved answer later, run the same loop with just that reply.

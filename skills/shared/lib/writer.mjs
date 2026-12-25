@@ -1,4 +1,5 @@
 import { isUuid } from './values.mjs';
+import { access, trashStatus } from './sheet-file.mjs';
 
 // One designated writer. These functions decide; the caller writes the result
 // to the Sheet, then reads it back before relying on it.
@@ -71,25 +72,28 @@ export function planLostWriterRecovery({ profile, applications, newDeviceId, ver
   };
 }
 
-// accounts: the addresses the connected app reports, from account metadata.
+// accounts: the address read, for this step, from the profile of the very link
+// the step's operations use. More than one is a refusal.
 export function checkAccount(mailbox, accounts) {
   if (accounts.length > 1) return no('More than one account is connected. Confirm which one Tapjob should use.');
   if (mailbox && accounts[0] === mailbox) return { ok: true };
   return no('The connected account is not the one set up for Tapjob.');
 }
 
-// file: { id, owner, sharedWith, trashed } from file metadata.
+// file: what Drive said about the Sheet (sheet-file.mjs).
 // The checks that need no mailbox, for a setup that has not recorded one yet.
 export function checkSheetFile(binding, file) {
   if (typeof binding.sheetId !== 'string' || !binding.sheetId || file?.id !== binding.sheetId) return no('This is not the bound Sheet.');
-  if (file.trashed !== false) return no('The Sheet is in the trash or its status is unknown.');
-  if (!Array.isArray(file.sharedWith) || file.sharedWith.length) return no('The Sheet is shared, or its sharing could not be checked.');
+  const trashed = trashStatus(file);
+  if (trashed !== false) return no(trashed ? 'The Sheet is in the trash.' : 'Whether the Sheet is in the trash is unknown.');
+  const { sharedWith } = access(file);
+  if (!sharedWith || sharedWith.length) return no('The Sheet is shared, or its sharing could not be checked.');
   return { ok: true };
 }
 
 export function checkSheet(binding, file, mailbox) {
   const found = checkSheetFile(binding, file);
   if (!found.ok) return found;
-  if (!mailbox || file.owner !== mailbox) return no('The Sheet is owned by another account.');
+  if (!mailbox || access(file).owner !== mailbox) return no('The Sheet is owned by another account, or its owner could not be checked.');
   return { ok: true };
 }

@@ -1,7 +1,10 @@
 # Records
 
-The Sheet is authoritative. It has seven tabs with exactly these headers. The
-types are in `lib/schema.mjs`.
+The Sheet is authoritative. These seven tabs are required, each with exactly
+these headers. The types are in `lib/schema.mjs`. Two other tabs may remain,
+empty: the one every new Sheet starts with, whose name depends on the language,
+and `Setup check`. Tapjob does not use them after setup. Find a tab by name,
+never by its position or the number of tabs.
 
 | Tab | Columns |
 | --- | --- |
@@ -110,11 +113,33 @@ matches `matchAnswer`.
 
 ## Reading
 
-Read each tab to its end. Start at row 1, the header, and take the next range
-until one comes back with no rows. Pass every page as
-`{ startRow, count, values, more }`, with `more: false` only on the last.
-`count` is the number of rows requested. A snapshot is
-`{ tabs: { <Tab>: { pages } } }`.
+Read every tab a step needs to its last grid row, in one go:
+
+1. Read the grid row count of each tab.
+2. Read row 1, the header, to that last row of every tab, in one call
+   ([Codex tools](connected-tools.md#reading-every-tab)). Use unformatted values.
+3. Read the grid row counts again.
+
+Pass each tab as pages. Copy both counts as they were given, even when they
+differ:
+
+```json
+{ "tabs": { "Jobs": { "pages": [
+  { "startRow": 1, "count": 1001, "values": [], "more": false, "grid": { "before": 1001, "after": 1001 } }
+] } } }
+```
+
+`count` is the number of rows requested, not returned: blank rows at the end of a
+range are left out. A tab too large for one range takes several pages without a
+gap, with `more: false` and `grid` on the last.
+
+The script accepts a tab only when the pages reach exactly its last grid row and
+both counts agree. An empty range proves nothing: records can follow blank rows.
+If the counts differ, the tab changed. A read it refuses says what is missing
+([a read that is not accepted](steps.md#when-a-read-is-not-accepted)).
+
+A failed call, a rate limit or an answer cut short is never an empty page. Leave
+it out and [read everything again](steps.md#when-a-read-fails).
 
 Find columns by header name and records by ID. A row number only says where a
 record was just seen. Stop on a missing or repeated header, a repeated ID, a

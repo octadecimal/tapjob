@@ -127,6 +127,11 @@ records [by program](../../shared/steps.md#passing-the-rows).
 }
 ```
 
+Read `tabs` in one call, each as pages with the grid row counts from before and
+after it ([reading](../../shared/records.md#reading)). When Drive does not report
+`owner`, `sharedWith` or `trashed`, send `file` as
+[Drive gave it](../../shared/connected-tools.md#the-file).
+
 Send `captcha` as `inspect.js` read it. It is `false` for badge and invisible
 widgets, which the person never has to solve. A CAPTCHA alone does not park a form:
 [submission](../submit/guide.md) then hands the send to the person.

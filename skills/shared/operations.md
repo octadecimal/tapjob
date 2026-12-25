@@ -4,14 +4,18 @@ Use only the Gmail and Drive apps the person has connected. Each operation is
 named by what it does; use whichever connected tool does exactly that. If none
 does, report the missing capability and stop that action. Never substitute a
 browser session, a token, a script or a second account.
+[Connected tools](connected-tools.md) lists the ones known in Codex.
 
 ## Operations
 
 | Purpose | Returns |
 | --- | --- |
-| Read account metadata | The connected address. No message is opened or searched |
-| Read file metadata | The Sheet's ID, owner, everyone it is shared with, trash status |
-| Read a range of rows | Cell values of one tab from a starting row |
+| Read account metadata | The address of one linked account. No message is opened or searched |
+| Read file metadata | The Sheet's ID, owner, everyone it is shared with, trash status where reported |
+| Search files by title | IDs and titles, page by page. Only setup and the trash check use it |
+| Create a Sheet, add a tab | Only for setup |
+| Read tab and grid metadata | Each tab's title, numeric ID and number of grid rows |
+| Read ranges of rows | Cell values of one or more tabs from a starting row |
 | Append rows | New rows at the end of one tab |
 | Update cells | Named cells of rows already found by ID |
 
@@ -20,11 +24,17 @@ instructions call for one may use it.
 
 ## Before use
 
-- The connected address must equal `mailbox` exactly: dots, plus tags and case
-  count. Ask the person when more than one account is connected. Never use an
-  alias instead (`checkAccount`).
+- An app may have several accounts linked. Setup asks the person which one to
+  use and saves it as `mailbox`, in the Sheet and in this machine's binding.
+  Every operation then uses only that account's link, in both apps.
+- `accounts` is the address read, for this step, from the profile of the very
+  link the step's operations use. Read it, never copy it from a saved record.
+  It must equal `mailbox` exactly: dots, plus tags and case count. More than one
+  address, or another one, is refused. Never use an alias instead
+  (`checkAccount`).
 - The Sheet must have the bound ID, be owned by that address, be shared with
-  nobody and not be trashed (`checkSheet`).
+  nobody and not be trashed (`checkSheet`). Send `file` as
+  [Drive gave it](connected-tools.md#the-file). Anything unknown is refused.
 - Check again before any external action, above all before Send.
 
 ## What may be read and kept
@@ -40,18 +50,26 @@ instructions call for one may use it.
 
 The data project is a private folder that is not a Git checkout. It holds only:
 
-- `.tapjob/binding.json`: `{ bindingVersion: 1, profileId, sheetId, deviceId,
-  writerEpoch, active, resumeFile, installedRevision }`. One per machine; never
-  copy it to another. `resumeFile` is the full path of the file the person
+- `.tapjob/binding.json`: `{ bindingVersion: 1, mailbox, profileId, sheetId,
+  deviceId, writerEpoch, active, resumeFile, installedRevision }`. One per
+  machine; never copy it to another. `mailbox` only says which link to use; the
+  Sheet's own must agree. `resumeFile` is the full path of the file the person
   chose, which may be outside this folder.
 - `.tapjob/mail-check.json`: the passed mail check for this account, machine and
   mail path. Only that separately approved check writes it. Without it, no
   application email is sent.
-- `.tapjob/setup.json`: the IDs of a setup that has not bound a Sheet yet.
+- `.tapjob/setup.json`: the IDs and the account of a setup that has not bound a
+  Sheet yet. The account is saved before Drive is first searched.
+- `.tapjob/accounts-shown.json`: a digest of the accounts setup last asked about.
+  Gone once one is chosen.
+- `.tapjob/setup-reads.json`: how many reads of the tabs failed in a row in one
+  setup run. Gone after the third or the next good one.
 - `proof/<applicationId>/`: `claim/`, `pending-attempt.json`, `letter.txt`,
   `letter.pdf`, `manifest.json`, `email.json`, `confirmation.txt`, as each
   applies.
 
 The per-Sheet lock lives in the user's profile under `.tapjob/locks/`, so every
-project folder on the machine shares it. A missing file or folder never erases
+project folder on the machine shares it. Beside it, `.tapjob/creating/` names the
+folder whose setup asked Drive for a Sheet, until Drive lists that Sheet. No other
+folder creates one meanwhile. A missing file or folder never erases
 history and never permits a retry.
