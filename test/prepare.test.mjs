@@ -715,6 +715,7 @@ test('a setup link goes only where its placements allow', () => {
   assert.equal(allowed.status, 'prepared', allowed.reasons?.join());
   assert.equal(allowed.form[0].value, 'https://work.example.test');
   assert.deepEqual(allowed.changes.referencesUsed, ['https://work.example.test in Portfolio']);
+  assert.ok(allowed.report.includes('Portfolio: link from your setup "https://work.example.test"'), allowed.report.join());
   for (const placements of [['cover letter'], ['not in the portfolio field'], []]) {
     const denied = run([link()], { change: noLinkAnswer(links([portfolio(placements)])), facts: [{ meaning: 'portfolioLink', value: 'https://work.example.test', source: 'resume' }] });
     assert.deepEqual([denied.status, denied.trace], ['parked', []], placements.join());

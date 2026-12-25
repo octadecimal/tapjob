@@ -311,9 +311,9 @@ function demographic(state, f, label, meaning, choices) {
 function tell(state, keys, asks, held) {
   const rows = [...state.takes].map((id) => state.answers.find((a) => a.answerId === id)).filter(Boolean);
   state.takes.clear();
-  if (!rows.length || !held) return;
+  if (!held || !(rows.length || state.link)) return;
   const from = rows.map(({ question, value }) => `saved answer ${rows.length === 1 && sameWords(question, asks) ? '' : `to "${oneLine(question, 80)}", `}"${oneLine(value, 120)}"`).join(' and ');
-  const line = `${oneLine(asks, 120)}: ${from}${rows.length === 1 && norm(rows[0].value) === norm(held) ? '' : ` \u2192 "${oneLine(held, 120)}"`}`;
+  const line = `${oneLine(asks, 120)}: ${from || `link from your setup "${oneLine(state.link, 120)}"`}${!rows.length || rows.length === 1 && norm(rows[0].value) === norm(held) ? '' : ` \u2192 "${oneLine(held, 120)}"`}`;
   state.report.push(line);
   for (const key of keys) state.decided.set(key, { ...state.decided.get(key), line });
 }
@@ -885,6 +885,7 @@ function desired(state, f, label) {
   if (value === null) return null;
   if (value !== '') {
     if (answer.answerId) state.uses(answer.answerId);
+    else state.link = value;
     if (LINKS.includes(answer.scope.field)) state.references.push(`${value} in ${label}`);
   }
   return value;
@@ -1397,6 +1398,7 @@ function webForm(state, destination) {
     state.blank = '';
     state.at = [f.key];
     state.takes.clear();
+    state.link = '';
     const lines = state.report.length;
     // What stands between two questions parts them, whatever becomes of it.
     if (f.visible !== false) state.trail.push({ f, held: null, from: [] });
