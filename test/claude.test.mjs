@@ -4,7 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -743,10 +744,116 @@ test('a read that fails says so in every run, and its rows stay hidden', async (
   for (const { said } of await together(w, Array(3).fill(w.event(w.request, w.answer)))) assert.match(said, /^Not kept/);
 });
 
-test('a binding that cannot be read hides the rows, as it may be of this very Sheet', (t) => {
+test('a record that names no Sheet hides the rows, as it may be of this very one', (t) => {
   const w = secretSheet(t);
-  writeFileSync(join(w.project, '.tapjob', 'binding.json'), '{"sheetId":');
-  assert.match(w.hook(w.event(w.request, w.answer)), /^Not kept, and not shown/);
+  const put = (name, value) => writeFileSync(join(w.project, '.tapjob', name), value);
+  const said = () => w.hook(w.event(w.request, w.answer));
+  for (const value of ['{"sheetId":', '{}', '{"sheetId":null}', '{"sheetId":""}', '[]', 'null']) {
+    put('binding.json', value);
+    assert.match(said() ?? 'shown', /^Not kept, and not shown/, value);
+  }
+  rmSync(join(w.project, '.tapjob', 'binding.json'));
+  for (const value of ['{"reading":', '{"reading":null}', '{"reading":7}']) {
+    put('setup.json', value);
+    assert.match(said() ?? 'shown', /^Not kept, and not shown/, value);
+  }
+  // Setup looks at no Sheet yet, so this one is another.
+  put('setup.json', '{}');
+  assert.equal(said(), undefined);
+});
+
+// One function of node:fs as another process can make it behave. change(real, ...args).
+const meddle = (t, name, change) => {
+  const real = fs[name];
+  fs[name] = (...args) => change(real, ...args);
+  syncBuiltinESMExports();
+  const undo = () => { fs[name] = real; syncBuiltinESMExports(); };
+  t.after(undo);
+  return undo;
+};
+const held = () => { throw Object.assign(new Error('held'), { code: 'EPERM' }); };
+
+test('files that another process deletes in the middle of a look break nothing', (t) => {
+  const w = secretSheet(t);
+  const folder = join(w.project, '.tapjob', 'reads');
+  const old = nameOf(w.hook(w.event(w.request, w.answer)));
+  writeFileSync(join(folder, `${old}.call`), '');
+  // Whatever is looked at once is gone at the second look.
+  for (const gone of [`${old}.call`, `${old}.json`]) {
+    const looks = new Set();
+    const undo = meddle(t, 'lstatSync', (real, path, options) => {
+      if (!String(path).endsWith(gone)) return real(path, options);
+      if (looks.has(path)) return undefined;
+      looks.add(path);
+      return real(path, options);
+    });
+    const name = nameOf(w.hook(w.event(w.request, w.answer)));
+    assert.ok(name, gone);
+    looks.clear();
+    assert.equal(w.taken(name).refusal, undefined, gone);
+    undo();
+  }
+  let looks = 0;
+  const undo = meddle(t, 'lstatSync', (real, path, options) => (String(path).endsWith('setup.json') && (looks += 1) > 1 ? undefined : real(path, options)));
+  writeFileSync(join(w.project, '.tapjob', 'setup.json'), '{}');
+  assert.ok(nameOf(w.hook(w.event(w.request, w.answer))));
+  undo();
+});
+
+test('files held for a moment are tried again, and a note that cannot be written keeps nothing', (t) => {
+  const w = secretSheet(t);
+  const ask = (event) => keepRead(event, { project: w.project, now: w.now(), lockRoot: w.lockRoot, wait: 60 }).hookSpecificOutput.updatedMCPToolOutput;
+  const isNote = (path, data) => String(path).endsWith('.call') && data !== '';
+  let left = 3;
+  let undo = meddle(t, 'writeFileSync', (real, path, data, options) => (isNote(path, data) && (left -= 1) >= 0 ? held() : real(path, data, options)));
+  const event = w.event(w.request, w.answer);
+  const said = ask(event);
+  assert.ok(nameOf(said), said);
+  assert.equal(ask(event), said);
+  undo();
+
+  // For good: no run says that it was kept, and nothing is left of it.
+  undo = meddle(t, 'writeFileSync', (real, path, data, options) => (isNote(path, data) ? held() : real(path, data, options)));
+  const lost = w.event(w.request, w.answer);
+  assert.match(ask(lost), /^Not kept \(EPERM\)/);
+  assert.match(ask(lost), /^Not kept/);
+  assert.deepEqual(w.kept(), []);
+  undo();
+
+  // The long answer, and the read itself.
+  const long = w.long();
+  let times = {};
+  undo = meddle(t, 'readFileSync', (real, path, ...more) => {
+    const which = path === long.file ? 'long' : /reads.*\.json$/.test(String(path)) && 'read';
+    if (which && (times[which] = (times[which] ?? 0) + 1) <= 3) held();
+    return real(path, ...more);
+  });
+  const name = nameOf(ask(w.event(w.request, long.text)));
+  assert.ok(name);
+  assert.equal(w.taken(name).refusal, undefined);
+  assert.deepEqual(times, { long: 4, read: 4 });
+  undo();
+});
+
+test('a run that cannot make its claim leaves the long answer to the one that has it', (t) => {
+  const w = secretSheet(t);
+  const long = w.long();
+  const event = w.event(w.request, long.text);
+  const ask = () => keepRead(event, { project: w.project, now: w.now(), lockRoot: w.lockRoot, wait: 60 }).hookSpecificOutput.updatedMCPToolOutput;
+  let taken = true;
+  const undo = meddle(t, 'writeFileSync', (real, path, data, options) => {
+    if (!String(path).endsWith('.call') || data !== '') return real(path, data, options);
+    if (taken) real(path, data, { ...options, flag: 'a' });
+    throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+  });
+  assert.match(ask(), /^Not kept/);
+  assert.equal(existsSync(long.file), true);
+  // Nobody has it, so nobody would delete it.
+  rmSync(join(w.project, '.tapjob', 'reads'), { recursive: true, force: true });
+  taken = false;
+  assert.match(ask(), /^Not kept \(ENOSPC\)/);
+  assert.equal(existsSync(long.file), false);
+  undo();
 });
 
 test('what a call was told is cleared after a day, and holds no row', (t) => {

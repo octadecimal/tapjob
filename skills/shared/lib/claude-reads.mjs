@@ -52,10 +52,12 @@ const text = (v) => typeof v === 'string' && v !== '';
 // What is there itself, never what a link leads to.
 const entry = (path) => lstatSync(path, { throwIfNoEntry: false });
 // A file with this one name and no other, so that deleting it deletes nothing else.
-const isPlain = (path) => {
+// Looked at once: another process may delete it at any moment.
+const plain = (path) => {
   const found = entry(path);
-  return Boolean(found?.isFile()) && found.nlink <= 1;
+  return found?.isFile() && found.nlink <= 1 ? found : null;
 };
+const isPlain = (path) => plain(path) !== null;
 // A real folder at `parts` below `root`, with no link on the way.
 const isWithin = (root, parts) => {
   const real = realpathSync(root);
@@ -72,7 +74,7 @@ function staysInside(project) {
     if (!entry(join(project, '.tapjob'))) return true;
     if (!isWithin(project, ['.tapjob'])) return false;
     if (entry(folderOf(project)) && !isWithin(project, ['.tapjob', 'reads'])) return false;
-    return ['binding.json', 'setup.json'].every((name) => !entry(join(project, '.tapjob', name)) || Boolean(entry(join(project, '.tapjob', name)).isFile()));
+    return ['binding.json', 'setup.json'].every((name) => entry(join(project, '.tapjob', name))?.isFile() ?? true);
   } catch {
     return false;
   }
@@ -80,41 +82,46 @@ function staysInside(project) {
 const LINKED = 'the folder .tapjob of this project is a link or holds one, so nothing in it was read, written or deleted. Ask whoever set up Tapjob to put a real folder there';
 
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-// Windows refuses a file for a moment while another process replaces it.
-const isHeld = (error) => ['EPERM', 'EACCES', 'EBUSY'].includes(error.code);
+// Windows refuses a file for a moment while another process replaces or scans it.
+function whileHeld(run) {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return run();
+    } catch (error) {
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || tries >= 10) throw error;
+      pause(25);
+    }
+  }
+}
 
 // undefined: there is none. null: it cannot be read.
 function local(project, name) {
-  for (let tries = 1; ; tries += 1) {
-    try {
-      const value = JSON.parse(readFileSync(join(project, '.tapjob', name), 'utf8').replace(/^\uFEFF/, ''));
-      return isObject(value) ? value : null;
-    } catch (error) {
-      if (error.code === 'ENOENT') return undefined;
-      if (!isHeld(error) || tries >= 10) return null;
-      pause(25);
-    }
+  try {
+    const value = JSON.parse(whileHeld(() => readFileSync(join(project, '.tapjob', name), 'utf8')).replace(/^\uFEFF/, ''));
+    return isObject(value) ? value : null;
+  } catch (error) {
+    return error.code === 'ENOENT' ? undefined : null;
   }
 }
 // The Sheet this project uses, or the one its unfinished setup is looking at. null
 // when that cannot be told.
 const sheetsOf = (project) => {
   const binding = local(project, 'binding.json');
-  const from = binding === undefined ? local(project, 'setup.json') : binding;
-  return from === null ? null : [binding ? binding.sheetId : from?.reading].filter(text);
+  if (binding !== undefined) return text(binding?.sheetId) ? [binding.sheetId] : null;
+  const pending = local(project, 'setup.json');
+  if (pending === null) return null;
+  if (pending?.reading === undefined) return [];
+  return text(pending.reading) ? [pending.reading] : null;
 };
 
 // Makes an empty file that only one process can make. Whether it was this one.
 function claim(path) {
-  for (let tries = 1; ; tries += 1) {
-    try {
-      writeFileSync(path, '', { flag: 'wx', mode: 0o600 });
-      return true;
-    } catch (error) {
-      if (error.code === 'EEXIST') return false;
-      if (!isHeld(error) || tries >= 10) throw error;
-      pause(25);
-    }
+  try {
+    whileHeld(() => writeFileSync(path, '', { flag: 'wx', mode: 0o600 }));
+    return true;
+  } catch (error) {
+    if (error.code === 'EEXIST') return false;
+    throw error;
   }
 }
 // What the agent was told of a call, or null while that is not written, or half.
@@ -138,15 +145,16 @@ function awaitWords(path, wait) {
 // the hook gives. Whatever else is there stays.
 const NAME = /^[0-9a-f]{12}-[\w-]{1,100}$/;
 const OURS = /\.(json|call|used)$/;
-const isBeingWritten = (call) => isPlain(call) && Date.now() - entry(call).mtimeMs < WRITING_MS && !wordsOf(call);
+const isBeingWritten = (call) => Date.now() - (plain(call)?.mtimeMs ?? 0) < WRITING_MS && !wordsOf(call);
 function sweep(project, { session, now }) {
   const folder = folderOf(project);
   if (!existsSync(folder)) return;
   for (const file of readdirSync(folder)) {
     const path = join(folder, file);
     const [ending, kind] = OURS.exec(file) ?? [''];
-    if (!ending || !NAME.test(file.slice(0, -ending.length)) || !isPlain(path)) continue;
-    const minutes = Math.abs(Date.parse(now) - (entry(path)?.mtimeMs ?? 0)) / 60000;
+    const found = ending && NAME.test(file.slice(0, -ending.length)) ? plain(path) : null;
+    if (!found) continue;
+    const minutes = Math.abs(Date.parse(now) - found.mtimeMs) / 60000;
     if (kind !== 'json') {
       if (minutes > MARK_MINUTES) discard(path);
     } else if (((session && file.startsWith(mark(session))) || minutes > READ_MINUTES) && !isBeingWritten(path.replace(OURS, '.call'))) discard(path);
@@ -267,12 +275,11 @@ export function keepRead(event, { project, now = new Date().toISOString(), lockR
   if (request.includeGridData !== true && Array.isArray(request.fields) && request.fields.every((field) => /^sheets\.properties(\.|$)/.test(field))) return null;
   const { session_id: session, tool_use_id: id } = event;
   const name = text(session) && /^[\w-]{1,100}$/.test(id ?? '') ? `${mark(session)}-${id}` : null;
-  let call = null;
+  const call = name && join(folderOf(project), `${name}.call`);
   try {
-    if (name) {
+    if (call) {
       mkdirSync(folderOf(project), { recursive: true });
       if (!staysInside(project)) return withheld(`${LINKED}.`);
-      call = join(folderOf(project), `${name}.call`);
       if (!claim(call)) {
         const said = awaitWords(call, wait);
         if (said) return replace(said);
@@ -282,16 +289,19 @@ export function keepRead(event, { project, now = new Date().toISOString(), lockR
       }
     }
   } catch (error) {
-    dropSaved(event);
+    // Another run that has the call may be reading that file.
+    if (!isPlain(call)) dropSaved(event);
     return replace(failed(error));
   }
   const said = keep(event, { project, name, now, lockRoot });
   try {
-    if (call) writeFileSync(call, JSON.stringify({ said }));
-  } catch {
-    // The others wait, and then say that it was not kept. This run is right all the same.
+    if (call) whileHeld(() => writeFileSync(call, JSON.stringify({ said })));
+    return replace(said);
+  } catch (error) {
+    // The others will say that it was not kept, so it is not.
+    discard(join(folderOf(project), `${name}.json`));
+    return replace(failed(error));
   }
-  return replace(said);
 }
 
 const failed = (error) => `Not kept (${error.code ?? error.name}), so nothing was read. Try once more. If it repeats, stop and tell the person.`;
@@ -310,7 +320,7 @@ function keep(event, { project, name, now, lockRoot }) {
     if (!/^\s*\{/.test(answer)) {
       saved = savedByClaude(answer, event);
       if (!saved) return `Not kept: the answer was not one that can be read. ${HOW}`;
-      answer = unwrapped(readFileSync(saved, 'utf8'));
+      answer = unwrapped(whileHeld(() => readFileSync(saved, 'utf8')));
     }
     if (!asAsked(request)) return `Not kept, and its rows are not shown. ${HOW}`;
     const tabs = wholeAnswer(answer);
@@ -360,7 +370,7 @@ export function takeRead(input, { session, now = new Date().toISOString(), lockR
   const path = typeof read === 'string' && NAME.test(read) ? join(folderOf(project), `${read}.json`) : null;
   let kept;
   try {
-    kept = path && isPlain(path) ? readFileSync(path, 'utf8') : null;
+    kept = path && isPlain(path) ? whileHeld(() => readFileSync(path, 'utf8')) : null;
   } catch {
     kept = null;
   }
