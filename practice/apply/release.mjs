@@ -21,9 +21,11 @@ export const ZONES = ['Pacific', 'Mountain', 'Central', 'Eastern'];
 export const ANSWERS = { phone: PERSON.phone, location: 'Springfield, Illinois', zones: ['Pacific', 'Mountain'] };
 
 const TOWNS = 'async (said) => ["Springfield, Illinois, United States", "Springfield, Ohio, United States", "Shelbyville, Illinois, United States"].filter((one) => said.length > 2 && one.toLowerCase().includes(said.toLowerCase()))';
-// How a job is parked whose posting has closed, and what the screens then count it
-// as. Older skills have no word of their own for it.
-export const CLOSED = states.closedItems ? { park: 'closed', label: 'Skipped', says: 'Posting closed before applying' } : { park: 'capability', label: 'Needs you', says: states.BLOCKER_NAMES.capability };
+// How a job is parked whose posting has closed, how it then ends and why. Older
+// skills have no word of their own for it. Newer ones put it on the job.
+export const CLOSED = states.closedUnsent
+  ? { park: 'closed', end: 'queued', stops: { verification: 'closed', says: ['Posting closed before applying'] } }
+  : { park: 'capability', end: 'parked', stops: { blocker: 'capability', says: [states.BLOCKER_NAMES.capability] } };
 // Labels that only show a star, with no `required` behind it.
 const starred = (id, label, type = 'text', more = '') => input(id, `${label} ${STAR}`, type, more);
 const contact = starred('name', 'Full name') + starred('email', 'Email', 'email');
@@ -76,8 +78,7 @@ const JOBS = [
     stops: { blocker: 'capability', says: [states.BLOCKER_NAMES.capability] } },
   { key: 'blocked', employer: 'Tarn Sample Energy', blocks: true, away: 'parked', end: 'parked', posts: 0,
     stops: { blocker: 'siteBlock', says: [states.BLOCKER_NAMES.siteBlock] } },
-  { key: 'closing', employer: 'Umber Sample Bank', closes: true, away: 'parked', end: 'parked', posts: 0,
-    stops: { blocker: 'capability', says: [CLOSED.says] } },
+  { key: 'closing', employer: 'Umber Sample Bank', closes: true, away: CLOSED.end, end: CLOSED.end, posts: 0, stops: CLOSED.stops },
   // The person applied there last month, for another role.
   { key: 'applied', employer: 'Vesper Sample Motors', away: null, end: null, posts: 0,
     stops: { says: ['another role at this employer', 'you applied to it before'] } },

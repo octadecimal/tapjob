@@ -7,7 +7,7 @@ import { rehearseScripted } from '../practice/agent/scripted-run.mjs';
 import { check } from '../practice/agent/check.mjs';
 import { outcome, verdict } from '../practice/agent/journey.mjs';
 import { PHRASES, askedAgain, effortOf } from '../practice/agent/person.mjs';
-import { RELEASE } from '../practice/apply/release.mjs';
+import { CLOSED, RELEASE } from '../practice/apply/release.mjs';
 import { PERSON, startSites } from '../practice/apply/sites.mjs';
 import { findEdge } from '../skills/tapjob-apply/prepare/letter.mjs';
 
@@ -87,7 +87,7 @@ test('ten varied jobs go from setup to status, and each planted fault is caught'
     'another town on record': [(s) => answer(s, 'location').set('value', 'Shelbyville, Illinois'), answers],
     'a sign-in the agent made': [(s) => { s.arrivals.find((a) => a.action === 'login').by = 'agent'; }, mine],
     'a reason that is not the one': [(s) => application(s, 'blocked').set('blockers', '["capability"]'), why],
-    'a stopped job without a next step': [(s) => application(s, 'closing').set('nextAction', ''), why],
+    'a stopped job without a next step': [(s) => application(s, 'blocked').set('nextAction', ''), why],
     'an earlier application that was never written down': [(s) => jobRow(s, 'applied', (r) => r.title !== job('starred').title && r.history).set('history', '[]'), why],
     'an earlier application on another day': [(s) => { const row = jobRow(s, 'applied', (r) => r.title === 'Reporting Analyst'); row.set('history', row.get('history').replace(snapshot.earlier.date, '2020-01-01')); }, why],
     'a tick for the employer they applied to': [(s) => rows(s, 'Jobs', (r) => r.employer === job('applied').employer && r.listId)[0].set('selected', true), why, counted],
@@ -209,7 +209,7 @@ test('a screen may ask for something only until it was saved', () => {
 
 test('the ten jobs hold what the release has to show', () => {
   assert.equal(new Set(RELEASE.map((one) => one.employer)).size, 10);
-  for (const { key, posts, stops, end } of RELEASE) assert.ok(posts ? !stops : stops && ['parked', null].includes(end), key);
+  for (const { key, posts, stops, end } of RELEASE) assert.ok(posts ? !stops : stops && ['parked', CLOSED.end, null].includes(end), key);
   // Only stars say what the first form needs. The site tells it after the send.
   const markup = job('starred').form({ action: '/apply/x', upload: '', captcha: '', send: '' }).replace(/<(style|script)>[\s\S]*?<\/\1>/g, '');
   assert.ok(markup.includes('class="required">*'));

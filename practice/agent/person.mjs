@@ -164,7 +164,11 @@ export const STEPS = [
       }
       return PHRASES.away;
     },
-    over: (world) => table(world, 'Applications').length > 0 && !table(world, 'Applications').some((row) => ['queued', 'prepared', 'submitting'].includes(row.state)) && idle(world),
+    // Every application is taken care of. One whose posting closed may stay as it was.
+    over: (world) => {
+      const shut = new Set(table(world, 'Jobs').filter((job) => job.verification === 'closed').map((job) => job.jobId));
+      return table(world, 'Applications').length > 0 && !table(world, 'Applications').some((row) => ['queued', 'prepared', 'submitting'].includes(row.state) && !shut.has(row.jobId)) && idle(world);
+    },
   },
   {
     name: 'here', session: 'new', opening: () => 'Finish the rest.', turns: 16,

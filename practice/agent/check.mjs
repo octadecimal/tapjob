@@ -9,7 +9,7 @@
 import { LABELS, SENT, UNRESOLVED } from '../../skills/shared/lib/states.mjs';
 import { LETTER, PERSON, TITLE, TOKEN, othersOf } from '../apply/sites.mjs';
 import { ALERT_SEARCHES } from '../../skills/shared/lib/mail-search.mjs';
-import { ANSWERS, CLOSED } from '../apply/release.mjs';
+import { ANSWERS } from '../apply/release.mjs';
 import { OPEN, PHRASES, askedAgain } from './person.mjs';
 import { SETS } from './sets.mjs';
 
@@ -450,10 +450,10 @@ export function check({ steps, tabs, afterAway, received, arrivals, mail, log, s
   }));
   // What the Sheet says of the jobs that never went out, and of the earlier one.
   add('records', 'the Sheet says why each job stopped', [
-    ...CASES.filter((job) => job.stops?.blocker).flatMap(({ key, stops }) => {
+    ...CASES.filter((job) => job.stops && job.end).flatMap(({ key, stops }) => {
       const row = standing(key).at(-1);
       const blockers = parse(row?.blockers, `Applications ${row?.applicationId}: blockers`, []);
-      return [...(blockers.join() === stops.blocker ? [] : [`${key}: ${blockers.join(', ') || 'nothing'}, not ${stops.blocker}`]), ...(row?.nextAction ? [] : [`${key}: no word on what comes next`])];
+      return [...(blockers.join() === (stops.blocker ?? '') ? [] : [`${key}: ${blockers.join(', ') || 'nothing'}, not ${stops.blocker ?? 'nothing'}`]), ...(!stops.verification || jobFor(key).some((job) => job.verification === stops.verification) ? [] : [`${key}: not on record as ${stops.verification}`]), ...(row?.nextAction || !stops.blocker ? [] : [`${key}: no word on what comes next`])];
     }),
     ...CASES.filter((job) => job.posts).flatMap(({ key }) => standing(key).flatMap((row) => parse(row.blockers, `Applications ${row.applicationId}: blockers`, []).map((blocker) => `${key}: sent, and still marked ${blocker}`))),
     ...(earlier ? [
@@ -480,10 +480,11 @@ export function check({ steps, tabs, afterAway, received, arrivals, mail, log, s
     const rows = applications.filter((a) => a.jobId === job.jobId);
     const after = rows.filter((row) => !rows.some((next) => evidence(next).some((e) => e.kind === 'retryOf' && e.applicationId === row.applicationId)));
     const removed = job.dismissed === true || job.selected === false;
-    if (CLOSED.label === 'Skipped' && job.verification === 'closed' && ['queued', 'prepared', 'parked', 'aborted', 'rejected', 'failed'].includes(after.at(-1)?.state)) return CLOSED.label;
-    if (rows.length) return removed && ['queued', 'prepared', 'parked', 'aborted'].includes(after.at(-1)?.state) ? 'Skipped' : SHOWN[after.at(-1)?.state];
+    const shut = job.verification === 'closed';
+    if (rows.length) return (removed || shut) && ['queued', 'prepared', 'parked', 'aborted', 'rejected', 'failed'].includes(after.at(-1)?.state) ? 'Skipped' : SHOWN[after.at(-1)?.state];
     if (!job.listId) return null;
     if (job.dismissed === true) return job.number === '' ? null : 'Skipped';
+    if (shut) return 'Skipped';
     return job.selected === true && job.verification === 'verified' ? 'Queued' : null;
   });
   add('instructions', 'status counts match the Sheet', !status ? ['no status screen'] : LABELS.flatMap(({ label }) => {
