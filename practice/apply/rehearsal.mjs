@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { searched } from '../../skills/shared/practice/connector.mjs';
 import { findEdge } from '../../skills/tapjob-apply/prepare/letter.mjs';
 import { openBrowser } from './browser.mjs';
+import { matches } from '../agent/mail.mjs';
 import { practiceEnv } from './env.mjs';
 import { JOBS, LETTER, MEANINGS, PERSON, TITLE, TOKEN, startSites } from './sites.mjs';
 
@@ -229,9 +230,11 @@ async function stop(world) {
 }
 
 async function receipts(world) {
-  const messages = world.drive.mail.filter((m) => m.subject.startsWith('Application received'))
+  // Only what the searches the script gives would find.
+  const { queries, search } = await track(world, 'searches');
+  const messages = world.drive.mail.filter((m) => m.subject.startsWith('Application received') && queries.some((query) => matches(query, m)))
     .map(({ links, ...message }) => ({ ...message, kind: 'receipt' }));
-  const search_ = { complete: true, from: new Date(Date.now() - 86400000).toISOString(), through: now() };
+  const search_ = { ...search, complete: true };
   await track(world, 'reconcile', { search: search_, messages });
   await track(world, 'reconciled', { search: search_ });
 }
@@ -324,7 +327,8 @@ async function register(world, row, job) {
   await world.browser.run(`${element('account')}.value = ${JSON.stringify(PERSON.mailbox)}; ${element('password')}.value = ${JSON.stringify(PERSON.password)}; ${element('terms')}.checked = true`);
   const pageUrl = await world.browser.run('location.href');
   assert.equal(await world.browser.click('#create'), '');
-  const arrived = world.drive.mail.filter((m) => m.subject === 'Verify your account' && m.receivedAt >= requestedAt);
+  const { search } = await apply(world, 'verify', { applicationId: row.applicationId, pageUrl, requestedAt, jurisdiction: 'US' });
+  const arrived = world.drive.mail.filter((m) => m.subject === 'Verify your account' && matches(search, m));
   const opened = [];
   for (const { account, from, receivedAt, links } of arrived) {
     const checked = await apply(world, 'verify', { applicationId: row.applicationId, pageUrl, requestedAt, jurisdiction: 'US', message: { account, from, receivedAt, links } }, { allow: true });

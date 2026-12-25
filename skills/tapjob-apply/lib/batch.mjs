@@ -5,7 +5,7 @@
 // Every step but `report` needs the run that holds the lock and takes a fresh
 // read (see ../../shared/steps.md).
 import { historyCovered, priorAttempt } from '../../shared/lib/history.mjs';
-import { checkTransition, currentAttempt, displayState, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
+import { BLOCKER_NAMES, checkTransition, currentAttempt, displayState, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
 import { retryOf } from '../../shared/lib/store.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { checkPermission, DECLINE, LEAVE_BLANK } from '../../shared/lib/answers.mjs';
@@ -17,6 +17,7 @@ import { conflicts, madeAt, unfinished } from '../../shared/lib/evidence.mjs';
 import { readProof } from '../../shared/lib/proof.mjs';
 import { external, renderScreen } from '../../shared/lib/render.mjs';
 import { groupQuestions } from '../prepare/prepare.mjs';
+import { mailSearches } from '../../shared/lib/mail-search.mjs';
 import { localDay } from '../submit/lib/mail.mjs';
 import { hostOf, siteBlocks } from './sites.mjs';
 
@@ -404,11 +405,12 @@ function opens(link, page) {
   }
 }
 
-// input adds { applicationId, pageUrl, requestedAt, jurisdiction?,
-// message: { account, from, receivedAt, links?, hasCode? } }. Nothing from the
+// input adds { applicationId, pageUrl, requestedAt, jurisdiction? }, and once
+// the mail was read message: { account, from, receivedAt, links?, hasCode? }. Without it
+// the answer is the one search to make for it. Nothing from the
 // message is saved or repeated: the answer only says which link to open.
 export function verify(input, env) {
-  const context = openRun(input, env, { needs: ['applicationId', 'pageUrl', 'requestedAt', 'message'] });
+  const context = openRun(input, env, { needs: ['applicationId', 'pageUrl', 'requestedAt'] });
   if (!context.ok) return context;
   const { store, profile, now } = context;
   const { message, pageUrl, requestedAt } = input;
@@ -418,7 +420,11 @@ export function verify(input, env) {
   const permission = checkPermission(profile, 'emailVerification', { now, jurisdiction: input.jurisdiction, recipient: job.employerKey });
   if (!permission.allowed) return refuse(`Email verification is ${permission.reason}.`);
   if (originOf(pageUrl) === '' || originOf(pageUrl) !== originOf(row.destination || job.url)) return refuse('The page is not the site of this job. Let the person finish it.');
-  if (message?.account !== profile.mailbox) return refuse('The message is not from the set-up account.');
+  if (!message) {
+    if (!isTime(requestedAt)) return refuse('Say when the message was asked for.');
+    return { ok: true, search: mailSearches([{ urls: [pageUrl], since: requestedAt }])[0] };
+  }
+  if (message.account !== profile.mailbox) return refuse('The message is not from the set-up account.');
   const received = isTime(message.receivedAt) && isTime(requestedAt) ? Date.parse(message.receivedAt) : NaN;
   if (!(received >= Date.parse(requestedAt) && received <= Date.parse(now) && Date.parse(now) - received <= FRESH_MS)) {
     return refuse('The message is not a fresh answer to this request.');
@@ -435,11 +441,9 @@ export function verify(input, env) {
   return { ok: true, open: usable[0] };
 }
 
-const NEEDS = {
-  question: ['Question', 1], signIn: ['Sign in', 2], registration: ['Create an account', 5], captcha: ['CAPTCHA', 1], terms: ['Account terms', 2],
-  history: ['Confirm earlier applications', 2], consent: ['New consent', 1], siteBlock: ['Site blocked, try later', 0],
-  mailLimit: ['Email limit reached, try later', 0], capability: ['Finish by hand', 5],
-};
+// About how many minutes each takes the person.
+const MINUTES = { question: 1, signIn: 2, registration: 5, captcha: 1, terms: 2, history: 2, consent: 1, siteBlock: 0, mailLimit: 0, capability: 5 };
+const NEEDS = Object.fromEntries(Object.entries(MINUTES).map(([blocker, minutes]) => [blocker, [BLOCKER_NAMES[blocker], minutes]]));
 
 // input adds { mode?, batchId? }. Read-only: no lock is needed.
 export function report(input, env) {

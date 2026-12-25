@@ -97,11 +97,10 @@ Name each planned source (letters, digits, spaces, `.`, `_`, `-`) and keep the
 names for the whole search. Always name the first two `alerts` and `thread`. In
 order:
 
-1. Job alert mail. Search it by sender, such as
-   `from:(linkedin.com OR indeed.com)`, to the end of every result page. Never
-   list the mailbox or search it for a word like "job": that shows private mail.
-   Read only alert messages. Pass each one's exact sender; only LinkedIn and
-   Indeed addresses count.
+1. Job alert mail. Make the one [search](../shared/operations.md#searching-mail)
+   `from:(linkedin.com OR indeed.com)`, to the end of every result page. Read only
+   alert messages. Pass each one's exact sender; only LinkedIn and Indeed
+   addresses count.
 2. The current monthly hiring thread, where it fits the person's field. Find it
    now and check its author and date. Never reuse a remembered link.
 3. Official career pages and application systems.
@@ -138,8 +137,11 @@ use `exhausted` for a web search or a source you could still ask for more.
 
 ## Earlier applications
 
-Before each `plan`, search sent mail and receipts, read-only, for the employers
-of this pass. Add each match to `history.entries`. Use `confidence:
+Before each `plan`, run `searches` with
+`{"employers": [{"employer": "…", "url": "…"}]}`, one for each employer of this
+pass. It needs no other input. Make each search in its `history`, read-only and
+as given, through every page: they are the only [mail searches](../shared/operations.md#searching-mail)
+for this. Read only sent applications and receipts. Add each match to `history.entries`. Use `confidence:
 "confirmed"` only when the posting ID or URL and what happened are certain.
 
 ```json

@@ -22,6 +22,18 @@ browser session, a token, a script or a second account.
 Search, read and send mail are separate operations. Only a skill whose own
 instructions call for one may use it.
 
+## Searching mail
+
+A mailbox is private, and most of it has nothing to do with jobs.
+
+- Search only with a query a script gave for this step, or the one for alert
+  mail in `tapjob-find`. Each names senders or employers and, where it can, a time.
+- Run it word for word. It is a Gmail search. For a tool that takes the sender,
+  the words or the time apart, say the same there.
+- Never list the mailbox, search it by time alone or for a word such as "job",
+  or widen a search that found nothing.
+- If a tool cannot search by sender or name, mail cannot be checked. Say so.
+
 ## Before use
 
 - An app may have several accounts linked. Setup asks the person which one to

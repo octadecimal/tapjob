@@ -2,12 +2,14 @@
 // verification mail and the closing screen. All synthetic and offline.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ids, jobRecord, applicationRecord, NOW } from '../skills/shared/fixtures/records.mjs';
 import { createWorld, startRun, stopRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
 import { claim } from '../skills/shared/lib/proof.mjs';
+import { TAB_NAMES } from '../skills/shared/lib/schema.mjs';
+import { readSnapshot } from '../skills/shared/practice/services.mjs';
 
 // A trimmed, unapproved list: A, B and C on three sites, D removed.
 const open = (more) => (r) => {
@@ -262,6 +264,22 @@ test('an attempt that may have gone out cannot be parked or handed out again', (
 
 const message = (over = {}) => ({ account: 'person@example.test', from: 'noreply@jobs.example.test', receivedAt: '2026-12-23T22:31:00Z', links: ['https://jobs.example.test/verify?t=abc'], ...over });
 const asked = { applicationId: ids.app.F, pageUrl: 'https://jobs.example.test/F', requestedAt: '2026-12-23T22:30:00Z' };
+
+test('a blocker has one name on every screen', async () => {
+  const { BLOCKER_NAMES } = await import('../skills/shared/lib/states.mjs');
+  const { statusScreen } = await import('../skills/tapjob-status/scripts/status.mjs');
+  const { BLOCKERS } = await import('../skills/shared/lib/schema.mjs');
+  assert.deepEqual(Object.keys(BLOCKER_NAMES).toSorted(), BLOCKERS.toSorted());
+  for (const blocker of BLOCKERS.filter((b) => b !== 'question')) {
+    await inWorld(open(), async (world, call) => {
+      await approved(call);
+      const { job } = await call('next', { mode: 'away' });
+      await call('park', { applicationIds: [job.applicationId], blocker, nextAction: 'Later' });
+      const shown = [(await call('report')).screen, statusScreen({ now: world.now(), binding: JSON.parse(readFileSync(join(world.root, '.tapjob', 'binding.json'), 'utf8')), accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), ...await readSnapshot(world.services, TAB_NAMES) })];
+      for (const screen of shown) assert.ok((screen.text ?? screen).includes(`| ${BLOCKER_NAMES[blocker]} · `), `${blocker}: ${screen.text ?? screen}`);
+    });
+  }
+});
 
 test('only a fresh verification link for this site and account is opened', () => inWorld(undefined, async (world, call) => {
   world.later(2 / 60);

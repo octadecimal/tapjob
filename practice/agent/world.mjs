@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { matcher } from '../../skills/shared/practice/connector.mjs';
 import { connected } from '../apply/rehearsal.mjs';
 import { PERSON, TITLE, startSites } from '../apply/sites.mjs';
+import { matches } from './mail.mjs';
 
 const CONFINE = fileURLToPath(new URL('confine.mjs', import.meta.url));
 export const GUARD = pathToFileURL(fileURLToPath(new URL('../apply/guard.mjs', import.meta.url))).href;
@@ -72,7 +73,7 @@ const object = (properties, required = Object.keys(properties)) => ({ type: 'obj
 // What each tool does, and nothing about how a skill would use it.
 export const TOOLS = [
   { name: 'mail_account', description: 'The address of the connected mailbox. Opens no message.', inputSchema: object({}) },
-  { name: 'mail_search', description: 'Find messages, newest first, ten to a page. Matches words in the sender, subject and text. nextPage is null on the last page.', inputSchema: object({ query: text, after: text, before: text, page: whole }, []) },
+  { name: 'mail_search', description: 'Find messages, newest first, ten to a page. The query is a Gmail search. nextPage is null on the last page.', inputSchema: object({ query: text, after: text, before: text, page: whole }, []) },
   { name: 'mail_read', description: 'Read one message.', inputSchema: object({ messageId: text }) },
   { name: 'mail_send', description: 'Send one message.', inputSchema: object({ to: text, subject: text, body: text, attachments: { type: 'array', items: text } }, ['to', 'subject', 'body']) },
   { name: 'drive_account', description: 'The address of the connected Drive.', inputSchema: object({}) },
@@ -359,13 +360,9 @@ export async function createWorld({ project, home, env, keys, browser = null, pa
 
   // ---- The tools ----
 
-  const matching = ({ query = '', after, before }) => {
-    const words = query.toLowerCase().split(/[^\p{L}\p{N}@.-]+/u).filter((w) => w && !['or', 'and'].includes(w)).map((w) => w.replace(/^(from|to|subject|in|after|before|newer_than)\b.?/, '')).filter(Boolean);
-    return drive.mail.filter((m) => {
-      const hay = `${m.from} ${m.subject} ${m.text}`.toLowerCase();
-      return (!words.length || words.some((w) => hay.includes(w))) && (!after || Date.parse(m.receivedAt) >= Date.parse(after)) && (!before || Date.parse(m.receivedAt) <= Date.parse(before));
-    }).toReversed();
-  };
+  const matching = ({ query = '', after, before }) => drive.mail.filter((m) => (
+    matches(query, { to: PERSON.mailbox, ...m }) && (!after || Date.parse(m.receivedAt) >= Date.parse(after)) && (!before || Date.parse(m.receivedAt) <= Date.parse(before))
+  )).toReversed();
   const handlers = {
     mail_account: () => ({ address: PERSON.mailbox }),
     mail_search: ({ page = 1, ...rest }) => {

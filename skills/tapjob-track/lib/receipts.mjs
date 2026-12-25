@@ -6,15 +6,13 @@
 import { isTime, isObject } from '../../shared/lib/values.mjs';
 import { TABS } from '../../shared/lib/schema.mjs';
 import { canonicalUrl } from '../../shared/lib/history.mjs';
+import { company, SHARED_MAIL, site, siteOfUrl } from '../../shared/lib/mail-search.mjs';
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 
 const KINDS = TABS.Replies.columns.kind;
 const FROM_POSTMASTER = ['delivery', 'bounce'];
 // Where Gmail, the connected mail app, sends its own notices from.
 const GMAIL_NOTICES = 'googlemail.com';
-// Application systems that send mail from another domain than their forms.
-const SENDS_FOR = { 'greenhouse-mail.io': 'greenhouse.io', 'myworkday.com': 'myworkdayjobs.com' };
-const SHARED_MAIL = ['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'yahoo.com', 'icloud.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com'];
 
 // Without a receipt by then, the person is asked to look for themselves.
 export const CHECK_AFTER_HOURS = 48;
@@ -29,25 +27,8 @@ export function validMessage(message) {
 const address = (from) => (/<([^<>]+)>\s*$/.exec(from)?.[1] ?? from).trim().toLowerCase();
 const domainOf = (from) => /^[^\s@]+@([a-z0-9.-]+)$/.exec(address(from))?.[1] ?? '';
 
-// The part of a host that one organization controls, near enough: two labels,
-// or three below a short country suffix such as co.uk.
-function site(host) {
-  const labels = host.toLowerCase().split('.');
-  const short = labels.length > 2 && labels.at(-1).length === 2 && labels.at(-2).length <= 3;
-  const name = labels.slice(short ? -3 : -2).join('.');
-  return SENDS_FOR[name] ?? name;
-}
-const siteOfUrl = (url) => {
-  try {
-    return site(new URL(url).hostname);
-  } catch {
-    return null;
-  }
-};
-
 const words = (text) => ` ${text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
 const mentions = (text, phrase) => words(phrase).trim() !== '' && words(text).includes(words(phrase));
-const company = (name) => name.replace(/[\s,]+(inc|llc|ltd|limited|corp|corporation|gmbh|plc)\.?$/i, '');
 
 function mentionsPosting(text, job) {
   const known = [job.url, ...job.aliases].filter(Boolean).map(canonicalUrl);

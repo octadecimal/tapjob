@@ -168,9 +168,10 @@ Use the harness's question prompt, or chat if there is none.
 
 ## Email verification
 
-Only for the request you just made on the site in your tab. Search mail for the
-one message answering it, then `verify` with `applicationId`, `pageUrl`,
-`requestedAt`, the job's `jurisdiction` and
+Only for the request you just made on the site in your tab. Run `verify` with
+`applicationId`, `pageUrl`, `requestedAt` and the job's `jurisdiction`. It gives in
+`search` the only [mail search](../shared/operations.md#searching-mail) to make. Read
+the one message answering the request, then `verify` again, adding
 `"message": {"account", "from", "receivedAt", "links": [...], "hasCode"}`, with
 `from` as the header gives it and `pageUrl` the address in your tab. Type the
 code when `enterCode` is true, else open only `links[open]`. Never open any
