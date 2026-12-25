@@ -10,7 +10,7 @@ its script with Node.js 24. Pass JSON on standard input only, never in a file:
   "runId": "from the start step",
   "accounts": ["address of the link these operations use"],
   "file": { "id": "…", "owner": "…", "sharedWith": [], "trashed": false },
-  "tabs": { "Profile": { "pages": [] } }
+  "tabs": { "Profile": { "pages": [{ "startRow": 1, "count": 1000, "values": [], "more": false, "grid": { "before": 1000, "after": 1000 } }] } }
 }
 ```
 
@@ -29,6 +29,21 @@ same answer again: read the Sheet again and repeat the step.
 If a step is refused, do what its reason says. Do not work around it and do not
 write to the Sheet by hand. Never delete or edit anything under `proof/` or
 `.tapjob/`.
+
+## When a read fails
+
+Google allows 120 Sheets reads a minute for each person. Read all the tabs in one
+call, never one tab at a time. When a call fails or is limited (HTTP 429):
+
+1. Wait a minute. Wait longer after each further failure, up to five minutes.
+2. Read everything for that step again: account, file, grid counts and every
+   tab. Never mix pages from before and after the wait, and never send what is
+   missing as empty or partial.
+
+Inside a run, make [`heartbeat`](#starting-and-ending-a-run) the first step after
+a wait, and save it within ten minutes of the last one. It needs a full read too.
+If none succeeds in time, act no further: after 15 minutes without a heartbeat
+the run is stale and a person has to check it.
 
 ## Starting and ending a run
 

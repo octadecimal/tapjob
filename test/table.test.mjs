@@ -51,11 +51,62 @@ test('stops on duplicate IDs and malformed values', () => {
 test('assembles pages past a read limit and refuses an incomplete read', () => {
   const rows = Array.from({ length: 250 }, (_, i) => ({ ...answer, answerId: ids.make(1000 + i) }));
   const values = sheetValues('Answers', rows);
-  const pages = [0, 100, 200].map((start) => ({ startRow: start + 1, values: values.slice(start, start + 100), more: start < 200 }));
+  const pages = [0, 100, 200, 300].map((start) => ({ startRow: start + 1, count: 100, values: values.slice(start, start + 100), more: start < 300 }));
   assert.equal(parseTable('Answers', assemblePages('Answers', pages)).records.length, 250);
   assert.throws(() => assemblePages('Answers', pages.slice(0, 2)), code('INCOMPLETE_READ'));
   assert.throws(() => assemblePages('Answers', [pages[0], pages[2]]), code('INCOMPLETE_READ'));
   assert.throws(() => assemblePages('Answers', []), code('INCOMPLETE_READ'));
+});
+
+const rowsUpTo = (n, from = 1) => Array.from({ length: n - from + 1 }, (_, i) => [`row ${from + i}`]);
+const page = (startRow, count, values, over = {}) => ({ startRow, count, values, more: false, ...over });
+const grid = (before, after = before) => ({ grid: { before, after } });
+const refused = (pages, name) => assert.throws(() => assemblePages('Jobs', pages), code('INCOMPLETE_READ'), name);
+
+test('a read is complete at an empty range or at the last row of the grid', () => {
+  const complete = {
+    'an empty range after the records': [page(1, 100, rowsUpTo(51), { more: true }), page(101, 100, [])],
+    'an empty range, with a larger grid': [page(1, 100, rowsUpTo(51), { more: true }), page(101, 100, [], grid(1000))],
+    'one range to the last grid row': [page(1, 1001, rowsUpTo(1001), grid(1001))],
+    'several ranges to the last grid row': [page(1, 600, rowsUpTo(600), { more: true }), page(601, 401, rowsUpTo(1001, 601), grid(1001))],
+    'blank rows left out before the last grid row': [page(1, 1000, rowsUpTo(51), grid(1000))],
+    'blank rows left out in the middle': [page(1, 100, rowsUpTo(51), { more: true }), page(101, 900, rowsUpTo(140, 101), grid(1000))],
+    'a new tab': [page(1, 1000, [], grid(1000))],
+  };
+  for (const [name, pages] of Object.entries(complete)) {
+    const rows = assemblePages('Jobs', pages);
+    const last = pages.at(-1);
+    assert.equal(rows.length, last.startRow + last.count - 1, name);
+    assert.equal(rows.filter((r) => r.length).length, pages.reduce((n, p) => n + p.values.length, 0), name);
+  }
+});
+
+test('a cut, stale or failed read is refused', () => {
+  const cases = {
+    'records up to the end of the range, and no proof': [page(1, 1001, rowsUpTo(1001))],
+    'a short range and no proof': [page(1, 1001, rowsUpTo(51))],
+    'stopped before the last grid row': [page(1, 1000, rowsUpTo(1000), grid(1001))],
+    'rows appended after the count was read': [page(1, 1001, rowsUpTo(1001), grid(1001, 1002))],
+    'rows removed after the count was read': [page(1, 1001, rowsUpTo(1001), grid(1001, 1000))],
+    'a count read only once': [page(1, 1001, rowsUpTo(1001), { grid: { before: 1001 } })],
+    'only a number': [page(1, 1001, rowsUpTo(1001), { grid: 1001 })],
+    'a count as text': [page(1, 1001, rowsUpTo(1001), grid('1001'))],
+    'a count that is not a row count': [page(1, 1001, rowsUpTo(1001), grid(1001.5))],
+    'a range past the last grid row': [page(1, 1500, rowsUpTo(1001), grid(1001))],
+    'an empty range past the last grid row': [page(1, 1001, rowsUpTo(1001), { more: true }), page(1002, 1, [], grid(1001))],
+    'counts that disagree': [page(1, 1001, rowsUpTo(1001), { more: true, ...grid(1001) }), page(1002, 1, rowsUpTo(1002, 1002), grid(1002))],
+    'an error in place of rows': [page(1, 1001, rowsUpTo(1001), { more: true }), { startRow: 1002, count: 1, error: 'exceeds grid limits', more: false }],
+    'an error passed off with no rows': [page(1, 1001, rowsUpTo(1001), { more: true }), page(1002, 1, [], { error: 'HTTP 429' })],
+    'an empty range of unknown size': [page(1, 100, rowsUpTo(100), { more: true }), { startRow: 101, values: [], more: false }],
+    'a gap': [page(1, 100, rowsUpTo(100), { more: true }), page(102, 900, rowsUpTo(1001, 102), grid(1001))],
+    'a gap before an empty range': [page(1, 100, rowsUpTo(100), { more: true }), page(201, 100, [])],
+    'an overlap': [page(1, 100, rowsUpTo(100), { more: true }), page(100, 100, [])],
+    'an empty range with unread counts': [page(1, 100, rowsUpTo(100), { more: true }), page(101, 100, [], { grid: {} })],
+    'an answer marked as cut short': [page(1, 1001, rowsUpTo(600), { truncated: true, ...grid(1001) })],
+    'a missing page': [undefined],
+    'not a list': 'all rows',
+  };
+  for (const [name, pages] of Object.entries(cases)) refused(pages, name);
 });
 
 test('writes external text literally, including formula-like values', () => {

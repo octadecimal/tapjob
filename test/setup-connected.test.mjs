@@ -1,12 +1,17 @@
 // Setup from start to finish through an offline connector shaped like the real
-// apps: two Gmail accounts, no trash or owner fields, paged searches and typed
-// cells. The agent below does only what the setup skill says.
+// apps: two Gmail accounts, no trash or owner fields, paged searches, typed
+// cells, exact grids and a limit on reads. The agent below does only what the setup skill says.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { planSetup, CAPABILITIES, CHECK_TAB } from '../skills/tapjob-setup/scripts/setup.mjs';
+import { find } from '../skills/tapjob-find/scripts/find.mjs';
+import { statusScreen } from '../skills/tapjob-status/scripts/status.mjs';
+import { openSheet } from '../skills/shared/lib/context.mjs';
+import { encodeRecord } from '../skills/shared/lib/table.mjs';
+import { jobRecord, ids } from '../skills/shared/fixtures/records.mjs';
 import { createConnector } from '../skills/shared/practice/connector.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { TAB_NAMES } from '../skills/shared/lib/schema.mjs';
@@ -26,7 +31,7 @@ const CHOSEN = { ...REPLIES, useAccount: ME };
 const STOPPED = { ...CHOSEN, oldRunStopped: true };
 
 class Lost extends Error {}
-const WRITES = ['practice_create_spreadsheet', 'google_drive_batch_update_spreadsheet'];
+const WRITES = ['google_drive_create_file', 'google_drive_batch_update_spreadsheet'];
 
 function world(t, options = {}) {
   const root = mkdtempSync(join(tmpdir(), 'tapjob-connected-'));
@@ -53,6 +58,7 @@ function world(t, options = {}) {
     locks: () => (existsSync(w.lockRoot) ? readdirSync(w.lockRoot) : []),
   };
   w.connector = createConnector({
+    clock: () => w.time,
     gmail: [{ link_id: 'g-work', address: WORK }, { link_id: 'g-me', address: ME }],
     drive: [{ link_id: 'd-me', address: ME }],
     around(name, run) {
@@ -69,6 +75,42 @@ function world(t, options = {}) {
   return w;
 }
 
+// Tab names, numeric IDs and grid sizes.
+const gridsOf = (w, link_id, spreadsheetId) => w.connector.call('google_drive_get_spreadsheet_metadata', { link_id, spreadsheetId })
+  .sheets.map(({ properties: p }) => ({ title: p.title, sheetId: p.sheetId, rows: p.gridProperties.rowCount }));
+
+// The documented way: grid sizes, every tab in one call, grid sizes again.
+function readTabs(w, link_id, spreadsheetId, wanted, between = () => {}) {
+  const before = gridsOf(w, link_id, spreadsheetId);
+  const names = wanted.filter((name) => before.some((g) => g.title === name));
+  const rowsOfTab = (list, name) => list.find((g) => g.title === name)?.rows;
+  const { valueRanges } = w.connector.call('google_drive_get_spreadsheet_ranges', {
+    link_id, spreadsheetId, ranges: names.map((name) => `'${name}'!A1:Z${rowsOfTab(before, name)}`), valueRenderOption: 'UNFORMATTED_VALUE',
+  });
+  between();
+  const after = gridsOf(w, link_id, spreadsheetId);
+  return {
+    tabNames: before.map((g) => g.title),
+    tabs: Object.fromEntries(names.map((name, i) => [name, {
+      pages: [{ startRow: 1, count: rowsOfTab(before, name), values: valueRanges[i].values, more: false, grid: { before: rowsOfTab(before, name), after: rowsOfTab(after, name) } }],
+    }])),
+  };
+}
+
+// On a rate limit: wait, then do the whole read again.
+function patiently(w, read) {
+  for (let tries = 0; tries < 5; tries += 1) {
+    try {
+      return read();
+    } catch (error) {
+      if (!error.message.startsWith('HTTP 429')) throw error;
+      w.waits = (w.waits ?? 0) + 1;
+      w.tick(1);
+    }
+  }
+  throw new Error('Still limited');
+}
+
 const typed = (value) => ({ userEnteredValue: value === '' ? {} : { [{ string: 'stringValue', boolean: 'boolValue', number: 'numberValue' }[typeof value]]: value } });
 
 // One session. It forgets everything when it ends, the runId included.
@@ -76,7 +118,7 @@ function session(w, person = {}, { runId, override = {}, onOp } = {}) {
   const { call } = w.connector;
   let id = runId;
   let known = {};
-  const linkFor = (account) => w.drive.find((l) => call('practice_drive_get_profile', { link_id: l }).emailAddress === account);
+  const linkFor = (account) => w.drive.find((l) => call('google_drive_get_profile', { link_id: l }).emailAddress === account);
   const searchAll = (link_id, query) => {
     const pages = [];
     let pageToken = null;
@@ -88,18 +130,9 @@ function session(w, person = {}, { runId, override = {}, onOp } = {}) {
     return { query, pages };
   };
   const both = (link, queries) => ({ active: searchAll(link, queries.active), trashed: searchAll(link, queries.trashed) });
-  const tabsOf = (link_id, spreadsheetId) => call('practice_list_tabs', { link_id, spreadsheetId });
-  const readTab = (link_id, spreadsheetId, name) => {
-    const pages = [];
-    for (let startRow = 1; ; startRow += 100) {
-      const { values } = call('google_drive_get_spreadsheet_range', { link_id, spreadsheetId, range: `'${name}'!A${startRow}:Z${startRow + 99}`, valueRenderOption: 'UNFORMATTED_VALUE' });
-      pages.push({ startRow, count: 100, values, more: values.length > 0 });
-      if (!values.length) return { pages };
-    }
-  };
   const write = (link_id, op) => {
-    if (op.op === 'createSheet') return call('practice_create_spreadsheet', { link_id, title: op.title });
-    const grid = (name) => tabsOf(link_id, op.sheetId).find((t) => t.title === name).sheetId;
+    if (op.op === 'createSheet') return call('google_drive_create_file', { link_id, title: op.title, mimeType: 'application/vnd.google-apps.spreadsheet' });
+    const grid = (name) => patiently(w, () => gridsOf(w, link_id, op.sheetId)).find((t) => t.title === name).sheetId;
     const rows = (list) => list.map((row) => ({ values: row.map(typed) }));
     const requests = {
       addTab: () => [{ addSheet: { properties: { title: op.tab } } }],
@@ -115,7 +148,7 @@ function session(w, person = {}, { runId, override = {}, onOp } = {}) {
       now: w.now(), project: w.project, runId: id, capabilities: [...CAPABILITIES], interpretsInput: false,
       accounts: {
         gmail: w.gmail.map((l) => call('gmail_get_profile', { link_id: l }).emailAddress),
-        drive: w.drive.map((l) => call('practice_drive_get_profile', { link_id: l }).emailAddress),
+        drive: w.drive.map((l) => call('google_drive_get_profile', { link_id: l }).emailAddress),
       },
       name: 'Sam O\'Example', resumeFile: w.resume, facts: { stated: { name: 'Sam O\'Example' }, provisional: {} }, timeZone: 'America/Los_Angeles',
       ...person, ...known, ...override,
@@ -132,9 +165,7 @@ function session(w, person = {}, { runId, override = {}, onOp } = {}) {
         const file2 = { ...file, searches: both(link, { active: `${name} and trashed = false`, trashed: `${name} and trashed = true` }) };
         known = { ...known, file: file2 };
       } else if (result.read === 'rows') {
-        const tabNames = tabsOf(link, result.sheetId).map((x) => x.title);
-        known.tabNames = tabNames;
-        known.tabs = Object.fromEntries(result.tabs.filter((name) => tabNames.includes(name)).map((name) => [name, readTab(link, result.sheetId, name)]));
+        Object.assign(known, patiently(w, () => readTabs(w, link, result.sheetId, result.tabs)));
       } else return result;
       continue;
     }
@@ -162,6 +193,7 @@ function assertFinished(w, name = '') {
   assert.ok(blank(rowsOf(w, CHECK_TAB)), `${name}: no check text left`);
   for (const tab of TAB_NAMES) assert.ok(!JSON.stringify(rowsOf(w, tab)).includes('=1+1'), `${name}: ${tab}`);
   assert.equal(new Set(rowsOf(w, 'Answers').slice(1).map((r) => r[0])).size, rowsOf(w, 'Answers').length - 1, name);
+  assert.ok(blank(w.connector.files[0].tabs[0].rows), `${name}: the default tab is left alone`);
   assert.deepEqual(w.locks(), [], `${name}: locks`);
   assert.equal(w.local('setup.json'), null, name);
 }
@@ -178,7 +210,7 @@ test('asks once which account to use, then finishes with only that account', (t)
   const done = session(w, CHOSEN, { runId: asked.runId });
   assert.equal(done.step, 'done', done.screen);
   assertFinished(w);
-  const used = w.connector.log.filter(({ name }) => /^google_drive|spreadsheet|list_tabs/.test(name));
+  const used = w.connector.log.filter(({ name }) => /^google_drive/.test(name));
   assert.deepEqual([...new Set(used.map(({ input }) => input.link_id))], ['d-me']);
 
   // A new session is not asked again, and writes nothing.
@@ -354,7 +386,7 @@ test('the check covers appends and updates, and stops on text it did not write',
   Object.assign(typedIn, { stopAt: 2, landed: true });
   assert.throws(() => session(typedIn, CHOSEN), Lost);
   typedIn.tick(20);
-  typedIn.connector.files[0].tabs.push({ sheetId: 77, title: CHECK_TAB, rows: [['my own note']] });
+  typedIn.connector.files[0].tabs.push({ sheetId: 77, title: CHECK_TAB, rowCount: 1000, rows: [['my own note']] });
   assert.equal(session(typedIn, STOPPED).step, 'blocked');
   assert.deepEqual(rowsOf(typedIn, CHECK_TAB), [['my own note']]);
   typedIn.connector.files[0].tabs.pop();
@@ -417,4 +449,65 @@ test('a second interruption while recovering is no worse', (t) => {
       assertFinished(w, name);
     }
   }
+});
+
+test('setup finishes under a tight read limit, whatever the default tab is called', (t) => {
+  for (const [defaultTab, readsPerMinute] of [['Tabelle1', 120], ['Feuille 1', 3], ['シート1', 5]]) {
+    const w = world(t, { defaultTab, readsPerMinute });
+    assert.equal(session(w, CHOSEN).step, 'done', defaultTab);
+    assert.equal(w.waits > 0, readsPerMinute < 120, defaultTab);
+    assertFinished(w, defaultTab);
+  }
+});
+
+test('a thousand jobs are read to the last grid row by every reader', (t) => {
+  const w = world(t);
+  assert.equal(session(w, CHOSEN).step, 'done');
+  const [file] = w.connector.files;
+  const sheet = { link_id: 'd-me', spreadsheetId: file.id };
+  const { sheetId } = gridsOf(w, 'd-me', file.id).find((g) => g.title === 'Jobs');
+  const jobs = Array.from({ length: 1000 }, (_, i) => jobRecord('A', {
+    jobId: ids.make(5000 + i), employer: `Employer ${i}`, employerKey: `employer-${i}`, postingId: `P-${i}`, url: `https://jobs.example.test/n${i}`, number: i + 1,
+  }));
+  const add = (list) => w.connector.call('google_drive_batch_update_spreadsheet', {
+    ...sheet, requests: [{ appendCells: { sheetId, rows: list.map((j) => ({ values: encodeRecord('Jobs', j, rowsOf(w, 'Jobs')[0]).map(typed) })), fields: 'userEnteredValue' } }],
+  });
+  for (let i = 0; i < 1000; i += 250) add(jobs.slice(i, i + 250));
+  assert.equal(gridsOf(w, 'd-me', file.id).find((g) => g.title === 'Jobs').rows, 1001);
+  // The read the records page once asked for is an error here, not an empty page.
+  assert.throws(() => w.connector.call('google_drive_get_spreadsheet_range', { ...sheet, range: "'Jobs'!A1002:W1002", valueRenderOption: 'UNFORMATTED_VALUE' }), /exceeds grid limits/);
+
+  const meta = w.connector.call('google_drive_get_file_metadata', { link_id: 'd-me', fileId: file.id });
+  const query = `name = '${file.title.replace(/'/g, "\\'")}' and trashed = `;
+  const search = (trashed) => ({ query: `${query}${trashed}`, pages: [{ pageToken: null, files: w.connector.call('google_drive_search', { link_id: 'd-me', query: `${query}${trashed}` }).files, nextPageToken: null }] });
+  const binding = w.local('binding.json');
+  const base = { now: w.now(), root: w.project, binding, accounts: [ME], file: { ...meta, searches: { active: search(false), trashed: search(true) } } };
+  const readers = {
+    store: ({ tabs }) => loadStore({ tabs }).jobs.length === 1000,
+    status: ({ tabs }) => statusScreen({ ...base, tabs }).text.includes('Queued · 1000'),
+    find: ({ tabs }) => find('check', { ...base, tabs }, { lockRoot: w.lockRoot }).ok,
+    'apply and track': ({ tabs }) => openSheet({ ...base, tabs }, { now: w.now() }).ok,
+    setup: ({ tabs, tabNames }) => planSetup({ ...base, project: w.project, capabilities: CAPABILITIES, interpretsInput: false, accounts: { gmail: [WORK, ME], drive: [ME] }, tabs, tabNames }, { lockRoot: w.lockRoot }).step === 'done',
+  };
+  const passes = (read, tabs) => {
+    try {
+      return read(tabs);
+    } catch (error) {
+      if (error.code !== 'INCOMPLETE_READ') throw error;
+      return false;
+    }
+  };
+  const whole = readTabs(w, 'd-me', file.id, TAB_NAMES);
+  // One more job lands after the rows were read.
+  const extra = jobRecord('A', { jobId: ids.make(7000), employerKey: 'late', postingId: 'late', url: 'https://jobs.example.test/late', number: 1001 });
+  const stale = readTabs(w, 'd-me', file.id, TAB_NAMES, () => add([extra]));
+  const cut = structuredClone(whole);
+  Object.assign(cut.tabs.Jobs.pages[0], { count: 1000, values: cut.tabs.Jobs.pages[0].values.slice(0, 1000) });
+  const unproven = structuredClone(whole);
+  delete unproven.tabs.Jobs.pages[0].grid;
+  for (const [name, read] of Object.entries(readers)) {
+    assert.equal(passes(read, whole), true, name);
+    for (const [why, tabs] of Object.entries({ stale, cut, unproven })) assert.equal(passes(read, tabs), false, `${name}: ${why}`);
+  }
+  assert.equal(loadStore(readTabs(w, 'd-me', file.id, TAB_NAMES)).jobs.length, 1001);
 });

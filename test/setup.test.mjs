@@ -75,7 +75,7 @@ const bindingOf = (w) => {
 const sheetOf = (w) => w.files.find((f) => f.id === bindingOf(w)?.sheetId);
 const snapshotOf = (file) => ({ tabs: Object.fromEntries(Object.entries(file.tabs).map(([tab, values]) => [tab, { values, complete: true }])) });
 const storeOf = (w) => loadStore(snapshotOf(sheetOf(w)));
-const pages = (file) => Object.fromEntries(Object.entries(file.tabs).map(([tab, values]) => [tab, { pages: [{ startRow: 1, count: values.length, values: values.map((r) => [...r]), more: false }] }]));
+const pages = (file) => Object.fromEntries(Object.entries(file.tabs).map(([tab, values]) => [tab, { pages: [{ startRow: 1, count: 1000, values: values.map((r) => [...r]), more: false, grid: { before: 1000, after: 1000 } }] }]));
 
 // The app reads typed text, so a leading apostrophe keeps a value literal.
 const typed = (w, value) => (w.interprets && typeof value === 'string' ? value.replace(/^'/, '') : value);

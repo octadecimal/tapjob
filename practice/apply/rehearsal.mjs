@@ -60,7 +60,7 @@ function connected() {
   const meta = ({ tabs, ...file }) => file;
   const sheet = () => files[0];
   const pages = (tabs = Object.keys(sheet().tabs)) => Object.fromEntries(tabs.map((tab) => [tab, {
-    pages: [{ startRow: 1, count: sheet().tabs[tab].length, values: sheet().tabs[tab].map((r) => [...r]), more: false }],
+    pages: [{ startRow: 1, count: 1000, values: sheet().tabs[tab].map((r) => [...r]), more: false, grid: { before: 1000, after: 1000 } }],
   }]));
   const append = (tab, rows) => sheet().tabs[tab].push(...rows.map((r) => [...r]));
   const set = (cells) => { for (const c of cells) sheet().tabs[c.tab][c.row - 1][c.column] = c.value; };

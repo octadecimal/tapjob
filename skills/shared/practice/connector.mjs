@@ -1,8 +1,9 @@
 // An offline stand-in for the connected Gmail and Drive apps, with the answers
 // shaped as the real ones were on Dec 24, 2026 (../connected-tools.md): one
 // link per call, no trash or owner field, paged searches that give only an ID
-// and a title, and typed cells. Everything is in memory and synthetic. Names
-// starting with `practice_` stand in for tools whose real name was not recorded.
+// and a title, typed cells, a default tab, grids that end at the last record and
+// a limit on reads. Tool names are the real ones; argument names are only close.
+// Everything is in memory and synthetic.
 
 // Google's day count, for a cell that was read as a date.
 const serial = (date) => Date.parse(`${date}T00:00Z`) / 86400000 + 25569;
@@ -36,7 +37,11 @@ function matcher(query) {
 
 // gmail, drive: [{ link_id, address }]. interprets: the app reads typed text.
 // around(name, run): wraps each call, so a test can lose it before or after.
-export function createConnector({ gmail, drive, interprets = false, pageSize = 2, around = (name, run) => run() }) {
+// readsPerMinute counts calls that read a Sheet, by the time clock() gives.
+export function createConnector({
+  gmail, drive, interprets = false, pageSize = 2, around = (name, run) => run(), defaultTab = 'Sheet1',
+  readsPerMinute = 120, clock = () => 0,
+}) {
   const files = [];
   const log = [];
   const link = (app, id) => app.find((l) => l.link_id === id) ?? (() => { throw new Error('Unknown link_id'); })();
@@ -48,7 +53,7 @@ export function createConnector({ gmail, drive, interprets = false, pageSize = 2
   const add = (address, title, over = {}) => {
     const file = {
       id: `practice-file-${files.length + 1}`, title, mimeType: MIME, trashed: false, shared: false,
-      permissions: [{ type: 'user', role: 'owner', emailAddress: address }], tabs: [{ sheetId: 0, title: 'Sheet1', rows: [] }], ...over,
+      permissions: [{ type: 'user', role: 'owner', emailAddress: address }], tabs: [{ sheetId: 0, title: defaultTab, rowCount: 1000, rows: [] }], ...over,
     };
     files.push(file);
     return file;
@@ -61,11 +66,14 @@ export function createConnector({ gmail, drive, interprets = false, pageSize = 2
     addSheet(file, { properties }) {
       if (file.tabs.some((t) => t.title === properties.title)) throw new Error('A tab with that name already exists');
       const sheetId = 1000 + file.tabs.length;
-      file.tabs.push({ sheetId, title: properties.title, rows: [] });
+      file.tabs.push({ sheetId, title: properties.title, rowCount: 1000, rows: [] });
       return { addSheet: { properties: { sheetId, title: properties.title } } };
     },
     appendCells(file, { sheetId, rows }) {
-      file.tabs.find((t) => t.sheetId === sheetId).rows.push(...rows.map((r) => r.values.map(cell)));
+      const tab = file.tabs.find((t) => t.sheetId === sheetId);
+      tab.rows.push(...rows.map((r) => r.values.map(cell)));
+      // The grid grows only as far as the last record.
+      tab.rowCount = Math.max(tab.rowCount, tab.rows.length);
       return {};
     },
     updateCells(file, { start, rows }) {
@@ -81,11 +89,31 @@ export function createConnector({ gmail, drive, interprets = false, pageSize = 2
     },
   };
 
+  const reads = [];
+  const countRead = () => {
+    while (reads.length && reads[0] <= clock() - 60000) reads.shift();
+    if (reads.length >= readsPerMinute) throw new Error('HTTP 429: Quota exceeded for read requests per minute per user');
+    reads.push(clock());
+  };
+  // Blank cells and rows at the end are left out. A row past the grid is an error.
+  const readRange = (file, range, valueRenderOption) => {
+    const [, name, first, last] = range.match(/^'(.+)'!A(\d+):[A-Z]+(\d+)$/);
+    const tab = file.tabs.find((t) => t.title === name);
+    if (Number(last) > tab.rowCount) throw new Error(`HTTP 400: Range (${range}) exceeds grid limits. Max rows: ${tab.rowCount}`);
+    const rows = tab.rows.slice(first - 1, last).map((r) => r.slice(0, r.findLastIndex((v) => v !== '') + 1));
+    const values = rows.slice(0, rows.findLastIndex((r) => r.length) + 1);
+    return { range, values: valueRenderOption === 'UNFORMATTED_VALUE' ? structuredClone(values) : values.map((r) => r.map(String)) };
+  };
+
   const tools = {
     gmail_get_profile: ({ link_id }) => ({ emailAddress: link(gmail, link_id).address }),
-    practice_drive_get_profile: ({ link_id }) => ({ emailAddress: link(drive, link_id).address }),
-    practice_create_spreadsheet: ({ link_id, title }) => ({ spreadsheetId: add(link(drive, link_id).address, title).id }),
-    practice_list_tabs: ({ link_id, spreadsheetId }) => reach(link_id, spreadsheetId).tabs.map(({ sheetId, title }) => ({ sheetId, title })),
+    google_drive_get_profile: ({ link_id }) => ({ emailAddress: link(drive, link_id).address }),
+    google_drive_create_file: ({ link_id, title, mimeType }) => ({ id: add(link(drive, link_id).address, title, { mimeType }).id }),
+    google_drive_get_spreadsheet_metadata({ link_id, spreadsheetId }) {
+      const file = reach(link_id, spreadsheetId);
+      countRead();
+      return { sheets: file.tabs.map(({ sheetId, title, rowCount }) => ({ properties: { sheetId, title, gridProperties: { rowCount, columnCount: 26 } } })) };
+    },
     // Trash status is never reported, whatever is asked for.
     google_drive_get_file_metadata({ link_id, fileId }) {
       const { id, title, mimeType, shared, permissions } = reach(link_id, fileId);
@@ -109,13 +137,16 @@ export function createConnector({ gmail, drive, interprets = false, pageSize = 2
         throw error;
       }
     },
-    // Blank cells and rows at the end are left out, as the real app does.
     google_drive_get_spreadsheet_range({ link_id, spreadsheetId, range, valueRenderOption }) {
-      const [, name, first, last] = range.match(/^'(.+)'!A(\d+):[A-Z]+(\d+)$/);
-      if (Number(last) > 1000) throw new Error('Range exceeds grid limits');
-      const rows = reach(link_id, spreadsheetId).tabs.find((t) => t.title === name).rows.slice(first - 1, last).map((r) => r.slice(0, r.findLastIndex((v) => v !== '') + 1));
-      const values = rows.slice(0, rows.findLastIndex((r) => r.length) + 1);
-      return { values: valueRenderOption === 'UNFORMATTED_VALUE' ? values : values.map((r) => r.map(String)) };
+      const file = reach(link_id, spreadsheetId);
+      countRead();
+      return readRange(file, range, valueRenderOption);
+    },
+    // Several ordered ranges, counted as one read.
+    google_drive_get_spreadsheet_ranges({ link_id, spreadsheetId, ranges, valueRenderOption }) {
+      const file = reach(link_id, spreadsheetId);
+      countRead();
+      return { valueRanges: ranges.map((range) => readRange(file, range, valueRenderOption)) };
     },
   };
 

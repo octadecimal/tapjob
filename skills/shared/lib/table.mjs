@@ -1,7 +1,7 @@
 // Header-based reading and literal writing. Row numbers are never identities:
 // `_row` is only where a record was last seen.
 import { TABS, TapjobError } from './schema.mjs';
-import { parseCell, malformed } from './values.mjs';
+import { parseCell, malformed, isObject } from './values.mjs';
 
 const blankRow = (row) => row.every((c) => c === '' || c === null || c === undefined);
 
@@ -35,21 +35,34 @@ export function parseTable(tab, values) {
   return { records, columns };
 }
 
-// pages: [{ startRow, values, more, count? }], in order. `count` is how many
-// rows were asked for, when the app omits trailing blank rows.
+// pages: [{ startRow, count, values, more, grid? }], in order and without a gap.
+// `count` is how many rows were asked for: the app leaves out blank rows at the
+// end of a range, so fewer rows can come back. `more` only orders the pages and
+// proves nothing. The end is proven by a last range that came back empty, or by
+// reading exactly to the last row of the grid. `grid` is that tab's row count as
+// the app gave it, { before, after } the ranges were read. A tab that changed
+// size meanwhile may have rows nobody read, so it is refused.
 export function assemblePages(tab, pages) {
-  const incomplete = () => new TapjobError('INCOMPLETE_READ', `The ${tab} tab was not read to the end.`);
+  const incomplete = (what = 'was not read to the end') => new TapjobError('INCOMPLETE_READ', `The ${tab} tab ${what}.`);
+  if (!Array.isArray(pages) || !pages.length) throw incomplete();
   const values = [];
-  let next = 1;
-  pages.forEach((page, i) => {
-    if (page.startRow !== next || page.more !== (i < pages.length - 1)) throw incomplete();
+  let rows;
+  for (const [i, page] of pages.entries()) {
+    // A failed or shortened answer is never a page, whatever came with it.
+    if (!isObject(page) || !Array.isArray(page.values) || !page.values.every(Array.isArray) || page.error || page.truncated) throw incomplete();
+    if (page.startRow !== values.length + 1 || page.more !== (i < pages.length - 1)) throw incomplete();
+    if (page.grid !== undefined) {
+      const { before, after } = page.grid ?? {};
+      if (!Number.isInteger(before) || before < 1 || before !== after || (rows ?? before) !== before) throw incomplete('changed size while it was read, or its size is not known');
+      rows = before;
+    }
     const size = page.count ?? page.values.length;
     // Rows beyond the count would be dropped unseen.
-    if (!Number.isInteger(size) || page.values.length > size) throw incomplete();
+    if (!Number.isInteger(size) || size < 1 || page.values.length > size) throw incomplete();
     for (let r = 0; r < size; r += 1) values.push(page.values[r] ?? []);
-    next += size;
-  });
-  if (!pages.length) throw incomplete();
+  }
+  if (rows !== undefined && values.length > rows) throw incomplete('changed size while it was read, or its size is not known');
+  if (values.length !== rows && !pages.at(-1).values.every(blankRow)) throw incomplete();
   return values;
 }
 

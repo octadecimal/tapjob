@@ -71,9 +71,10 @@ For `need`:
 - `candidate` or `sheet`: for `read: "metadata"` send `file` of `sheetId`, with
   [its two searches](../shared/connected-tools.md#the-file), and nothing from its
   rows. For `read: "rows"` also send `tabNames` (every tab the file has) and
-  `tabs`, each tab in the reply's `tabs` that exists, read to its end as
-  `{"Profile": {"pages": [...]}}` ([reading](../shared/records.md#reading)).
-  Read again after every `do`.
+  `tabs`, each tab in the reply's `tabs` that exists, read in one call as
+  `{"Profile": {"pages": [...]}}` with its grid row counts
+  ([reading](../shared/records.md#reading)). Read again after every `do`, and
+  [after a failed read](../shared/steps.md#when-a-read-fails) wait first.
 - `facts`: read the résumé file and send
   `facts: {"stated": {...}, "provisional": {...}}`. `stated` holds only what it
   says directly. Inferred roles, seniority and industry go in `provisional`.

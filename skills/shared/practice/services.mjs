@@ -17,12 +17,13 @@ export function createPracticeServices(records, options = {}) {
   }));
 
   const sheet = {
-    // startRow counts from 1, the header row.
+    // startRow counts from 1, the header row. As documented, a read goes on until
+    // a range comes back empty.
     async readRows(tab, startRow, count) {
       const size = Math.min(count, rowsPerRead);
       log.reads.push({ tab, startRow, count: size });
       const values = grid[tab].slice(startRow - 1, startRow - 1 + size).map((r) => [...r]);
-      return { startRow, count: size, values, more: startRow - 1 + size < grid[tab].length };
+      return { startRow, count: size, values, more: values.length > 0 };
     },
     // failAfterRows drops the connection once, partway through an append.
     async appendRecords(tab, added) {

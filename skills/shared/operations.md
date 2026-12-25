@@ -14,7 +14,8 @@ browser session, a token, a script or a second account.
 | Read file metadata | The Sheet's ID, owner, everyone it is shared with, trash status where reported |
 | Search files by title | IDs and titles, page by page. Only setup and the trash check use it |
 | Create a Sheet, add a tab | Only for setup |
-| Read a range of rows | Cell values of one tab from a starting row |
+| Read tab and grid metadata | Each tab's title, numeric ID and number of grid rows |
+| Read ranges of rows | Cell values of one or more tabs from a starting row |
 | Append rows | New rows at the end of one tab |
 | Update cells | Named cells of rows already found by ID |
 
