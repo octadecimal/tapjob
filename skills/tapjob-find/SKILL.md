@@ -40,8 +40,7 @@ again before every step. Copy cells exactly. Add
 date.
 
 The script prints JSON. When it returns a `screen` with `ok` false, show it
-exactly and stop. If the reason is a search pass, correct the pass and run `plan`
-again instead.
+exactly and stop.
 When it returns `writes`, make only those with the connected app:
 
 - `writes.appends`: add each tab's `rows` at the end of that tab.
@@ -108,7 +107,8 @@ in `gaps`. It did not come up empty.
 A pass counts only when that source was searched again in that pass, more
 broadly than before. `query` is the search that was run, word for word. Otherwise
 send `complete: false` with the reason in `gaps`, such as `not searched again`.
-One search is never two passes: `plan` refuses it.
+One search is never two passes: `plan` refuses it. Then correct that pass and run
+`plan` again instead of stopping.
 
 ## Earlier applications
 

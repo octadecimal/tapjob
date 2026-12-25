@@ -20,8 +20,6 @@ import { groupQuestions, OPEN_STATES, prepare } from './prepare.mjs';
 
 const answerOf = (status, reasons = []) => ({ status, reasons, actions: [], report: [], append: [], update: [] });
 
-const NEEDS = ['project', 'tabs', 'accounts', 'file', 'applicationId', 'runId', 'posting', 'posting.url', 'posting.title', 'round'];
-
 const read = (snapshot, tab) => {
   const entry = snapshot.tabs[tab];
   return parseTable(tab, entry.pages ? assemblePages(tab, entry.pages) : entry.values);
@@ -32,6 +30,8 @@ const write = (path, data) => {
   writeFileSync(`${path}.tmp`, data);
   renameSync(`${path}.tmp`, path);
 };
+
+const NEEDS = ['project', 'tabs', 'accounts', 'file', 'applicationId', 'runId', 'posting', 'posting.url', 'posting.title', 'round'];
 
 export async function step(input) {
   try {
