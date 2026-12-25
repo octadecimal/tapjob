@@ -46,6 +46,8 @@ When it returns `writes`, make only those with the connected app:
 - `writes.appends`: add each tab's `rows` at the end of that tab.
 - `writes.updates`: set each `value` at its `row` (from 1) and `column`
   (from 0).
+  Save the updates that share an `id` in one batch call, so a row is wholly old
+  or wholly new. If the app cannot, stop and say so.
 
 Then read the tabs again and run `verify` with `{"writes": <the same writes>}`.
 If it returns more `writes`, make only those and verify again. If they will not
@@ -178,7 +180,9 @@ Numbers are the ones on the list last shown. Run `lock`, then `trim` with that
   ones stay waiting. A question over 200 characters, or more than ten on a job,
   shows as "too long to show": no yes covers it and nothing is saved, so remove
   the job. A job from an older version can take only a plain yes or no, which
-  saves nothing.
+  saves nothing. A question that had to be
+  changed to be kept (it held `;`, `·` or brackets) is shown as "answer is not
+  saved": it is answered for its job only.
 - add back a job removed while waiting: `{"listId": "…", "keep": [2]}`. It
   returns still waiting and unticked, and `message` says what is unanswered.
   Add `"eligibility": {"2": "yes"}` to answer in the same call. A job removed

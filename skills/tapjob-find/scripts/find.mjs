@@ -31,6 +31,7 @@ const UNCLEAR = 'An unclear requirement';
 // Not requirements the person's answer can stand for on another posting.
 const UNSHOWN = 'A requirement too long to show here';
 const GENERAL = ' [general]';
+const LOCAL = ' [this job only]';
 const NOT_SAVED = [LOCATION, UNCHECKED, UNCLEAR, UNSHOWN];
 
 class Refusal extends Error {}
@@ -247,6 +248,14 @@ function mergeAliases(job, lead) {
   }
 }
 
+// A posting's own words never form a reserved marker in a reason.
+const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
+function noteOf(raw) {
+  const flat = (typeof raw === 'string' ? raw : '').replace(INVISIBLE, '').replace(/\s+/g, ' ').trim().slice(0, 500)
+    .replace(/\[\s*general\s*\]/gi, '(general)').replace(/\[\s*this job only\s*\]/gi, '(this job only)');
+  return /^(waiting\s+on|removed\s*:)/i.test(flat) ? `Posting note: ${flat}` : flat;
+}
+
 function facts(job, found) {
   const { lead } = found;
   const pay = lead.pay ?? {};
@@ -255,7 +264,7 @@ function facts(job, found) {
     url: found.url || job.url, source: string(lead.source, 120), checkedAt: isTime(lead.checkedAt) ? lead.checkedAt : null,
     verification: found.verification, payMin: Number.isFinite(pay.min) ? pay.min : null, payMax: Number.isFinite(pay.max) ? pay.max : null,
     currency: string(pay.currency, 10), period: string(pay.period, 10), basis: string(pay.basis, 10),
-    fit: FITS.includes(lead.fit) ? lead.fit : '', reason: string(lead.reason),
+    fit: FITS.includes(lead.fit) ? lead.fit : '', reason: noteOf(lead.reason),
   });
 }
 
@@ -274,13 +283,22 @@ function questionOf(raw) {
   if (!flat) return UNCLEAR;
   return flat.length > MAX_QUESTION ? UNSHOWN : flat;
 }
+// Whether the question had to be changed to be kept. Its original is not kept,
+// so it is answered for its job only and never saved or reused.
+function altered(raw) {
+  if (typeof raw !== 'string') return false;
+  const flat = raw.replace(/\s+/g, ' ').trim();
+  return Boolean(flat) && questionOf(raw) !== flat;
+}
 // The key of a saved answer is the whole normalized question.
 const fieldOf = (question) => `eligibility/${normal(question)}`;
 
 function unanswered(lead) {
   const items = [];
-  const add = (question, general = false) => {
-    if (!items.some((i) => normal(i.question) === normal(question))) items.push({ question, general });
+  const add = (question, general = false, local = false) => {
+    const same = items.find((i) => normal(i.question) === normal(question));
+    if (!same) items.push({ question, general: general && !local, local });
+    else if (local && !same.local) Object.assign(same, { local: true, general: false });
   };
   if (lead.locationMatch !== 'yes') add(LOCATION);
   if (!Array.isArray(lead.eligibility)) add(UNCHECKED);
@@ -289,13 +307,14 @@ function unanswered(lead) {
     for (const item of lead.eligibility) {
       if (item?.status === 'met') continue;
       const question = questionOf(item?.question);
-      add(question, Boolean(where) && item?.general === true && !placeholder(question));
+      const local = altered(item?.question);
+      add(question, Boolean(where) && item?.general === true && !placeholder(question) && !local, local);
     }
   }
   return items.length > MAX_QUESTIONS ? [...items.slice(0, MAX_QUESTIONS - 1), { question: UNSHOWN, general: false }] : items;
 }
 
-const waitReason = (jurisdiction, items) => `${WAIT_ELIGIBILITY} (${jurisdiction || '-'}): ${items.map((i) => i.question + (i.general ? GENERAL : '')).join('; ')}`;
+const waitReason = (jurisdiction, items) => `${WAIT_ELIGIBILITY} (${jurisdiction || '-'}): ${items.map((i) => i.question + (i.local ? LOCAL : '') + (i.general ? GENERAL : '')).join('; ')}`;
 const WAITING = /^Waiting on eligibility \(([A-Z]{2}|-)\): (.*?)(?: · (.*))?$/s;
 // What a job waits on, from its reason. A reason from before this format keeps
 // its text whole: it can be answered for that one job and nothing more. A job
@@ -304,7 +323,12 @@ function heldFor(reason) {
   const refused = reason.startsWith(REFUSED);
   const text = refused ? reason.slice(REFUSED.length) : reason;
   const found = WAITING.exec(text);
-  const items = found?.[2].split('; ').map((q) => (q.endsWith(GENERAL) ? { question: q.slice(0, -GENERAL.length), general: true } : { question: q, general: false }));
+  const items = found?.[2].split('; ').map((q) => {
+    const general = q.endsWith(GENERAL);
+    const rest = general ? q.slice(0, -GENERAL.length) : q;
+    const local = rest.endsWith(LOCAL);
+    return { question: local ? rest.slice(0, -LOCAL.length) : rest, general, local };
+  });
   if (found && items.every((i) => i.question.trim())) return { legacy: false, jurisdiction: found[1] === '-' ? '' : found[1], items, note: found[3] ?? '', refused };
   if (!text.startsWith(WAIT_ELIGIBILITY)) return null;
   const [first, ...rest] = text.split(' · ');
@@ -336,7 +360,7 @@ function settle(lead, employerKey, answers) {
   const where = country(lead.jurisdiction);
   return lead.eligibility.map((item) => {
     const question = questionOf(item?.question);
-    if (placeholder(question)) return item;
+    if (placeholder(question) || altered(item?.question)) return item;
     const saved = savedAnswer(answers, { question, general: Boolean(where) && item?.general === true }, where, employerKey);
     if (saved === null) return item;
     if (saved === 'ask') return item.status === 'met' ? { ...item, status: 'unknown' } : item;
@@ -683,7 +707,7 @@ function trim(ctx, input, env) {
   const decided = new Map();
   const unsaved = [];
   const record = (job, held, item, value) => {
-    if (placeholder(item.question)) return;
+    if (placeholder(item.question) || item.local) return;
     const field = fieldOf(item.question);
     const everyone = item.general && held.jurisdiction;
     const scope = { field, jurisdiction: held.jurisdiction, recipient: everyone ? 'any' : [job.employerKey], reuse: 'reusable' };
@@ -714,7 +738,7 @@ function trim(ctx, input, env) {
       Object.assign(job, { dismissed: true, selected: false, reason });
       if (sorted.plain === 'no' && !sorted.no.length) unsaved.push(number);
     } else if (sorted.rest.length) {
-      job.reason = withNote(held, sorted.rest);
+      Object.assign(job, { reason: withNote(held, sorted.rest), selected: false });
       touched.add(number);
     } else {
       Object.assign(job, { verification: 'verified', reason: held.note });
@@ -760,6 +784,8 @@ function trim(ctx, input, env) {
     let order = ['reason', 'dismissed', 'verification', 'selected'];
     if ((job.selected && !before.selected) || (job.verification === 'verified' && before.verification !== 'verified')) order = ['dismissed', 'verification', 'selected', 'reason'];
     else if (job.dismissed && !before.dismissed) order = ['selected', 'reason', 'dismissed', 'verification'];
+    // Back from a no: the job leaves removal first, so a cut here still reads as unfinished.
+    else if (before.dismissed && !job.dismissed && before.reason.startsWith(REFUSED)) order = ['dismissed', 'reason', 'verification', 'selected'];
     const changes = Object.fromEntries(order.filter((key) => before[key] !== job[key]).map((key) => [key, job[key]]));
     if (Object.keys(changes).length) out.update('Jobs', job.jobId, changes);
   }
@@ -822,16 +848,17 @@ function report(ctx, input, env) {
   const { store } = ctx;
   const { profile } = store;
   const summary = input.summary ?? {};
-  const listed = store.jobs.filter((j) => summary.listId && j.listId === summary.listId && !j.dismissed).sort((a, b) => a.number - b.number);
+  const listed = store.jobs.filter((j) => summary.listId && j.listId === summary.listId && !j.dismissed && !heldFor(j.reason)?.refused).sort((a, b) => a.number - b.number);
   const closed = listed.filter((j) => j.verification === 'closed');
-  const ticked = listed.filter((j) => j.selected && j.verification !== 'closed');
-  const waiting = listed.filter((j) => onHold(j) && (heldFor(j.reason)
-    || (j.reason.startsWith(WAIT_HISTORY) && holders(store, store.jobs, j, input.now).length)));
+  const waits = (j) => Boolean(heldFor(j.reason));
+  const ticked = listed.filter((j) => j.selected && j.verification !== 'closed' && !waits(j));
+  const waiting = listed.filter((j) => (waits(j) && j.verification !== 'closed')
+    || (onHold(j) && j.reason.startsWith(WAIT_HISTORY) && holders(store, store.jobs, j, input.now).length));
   // One row for each question, shown whole.
   const needed = (job) => {
     const held = heldFor(job.reason);
     if (held?.legacy) return [external(held.text, LEGACY_SHOWN)];
-    if (held) return held.items.map((i) => external(i.question, MAX_QUESTION) + (i.general ? ` (for every employer in ${held.jurisdiction})` : ''));
+    if (held) return held.items.map((i) => external(i.question, MAX_QUESTION) + (i.general ? ` (for every employer in ${held.jurisdiction})` : '') + (i.local ? ' (answer is not saved)' : ''));
     const [past] = holders(store, store.jobs, job, input.now);
     return [`Confirm your earlier application at ${[past.employer, past.title].filter(Boolean).map((v) => external(v, 60)).join(' · ')}`];
   };
