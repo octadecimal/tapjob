@@ -1671,6 +1671,7 @@ export function prepare(input) {
         if (!covered) state.block('historyCoverage', UNCONFIRMED);
         if (covered || rulesOut(store, row, input.now)) state.block('historyRule', message);
       }
+      else if (code === 'PERMISSION' && input.session) state.block('capability', 'Email applications are off in Claude Code. Look at the posting and apply by hand');
       else if (code === 'PERMISSION') state.block('consent', 'Email applications are not permitted for this employer');
       else state.block('capability', message);
     }

@@ -67,6 +67,9 @@ const PERMISSIONS = {
   emailApplication: ['Email applications', 'Send your application by email when a posting asks for it'],
   coverLetter: ['Cover letters', 'Write truthful tailored cover letters'],
 };
+// Claude Code cannot send an application email (checkMailReady), so its permission is
+// not asked for there. One saved elsewhere stays, and can still be changed.
+const offered = (c) => PERMISSION_KINDS.filter((kind) => !(c.session && kind === 'emailApplication'));
 const SITES = { linkedin: 'LinkedIn', indeed: 'Indeed' };
 const OUTCOMES = ['verified', 'skipped', 'incomplete'];
 const PERIODS = ['year', 'month', 'week', 'day', 'hour'];
@@ -387,7 +390,15 @@ function screen(c, context, items, actions, tables = []) {
 }
 const ask = (c, name, context, items, actions, tables) => ({ step: 'ask', ask: name, screen: screen(c, context, items, actions, tables) });
 const need = (name, more = {}) => ({ step: 'need', need: name, ...more });
-const needRows = (name, sheetId) => need(name, { sheetId, read: 'rows', tabs: [...TAB_NAMES, CHECK_TAB] });
+// What the agent already sent and sends again as it was is in `resend`. In Claude Code
+// the file and its rows are asked for at once: its search has shown whose the file
+// is, and the hook shows no row before the file is judged here.
+function needSheet(c, name, sheetId, read = 'metadata') {
+  const rows = { sheetId, read: 'rows', tabs: [...TAB_NAMES, CHECK_TAB] };
+  if (!c.session) return need(name, read === 'rows' ? rows : { sheetId, read });
+  const resend = [...(name === 'candidate' ? ['found'] : []), ...(read === 'rows' ? ['file'] : [])];
+  return need(name, { ...rows, read: read === 'rows' ? read : 'both', resend });
+}
 // A Sheet that is not bound yet. The hook of Claude Code keeps the rows only of the
 // one named here (claude-reads.mjs).
 function needCandidate(c, sheetId, read) {
@@ -395,7 +406,7 @@ function needCandidate(c, sheetId, read) {
     c.pendingFile = { ...c.pendingFile, reading: sheetId };
     writeJson(c.project.at('setup.json'), c.pendingFile);
   }
-  return read === 'rows' ? needRows('candidate', sheetId) : need('candidate', { sheetId, read });
+  return needSheet(c, 'candidate', sheetId, read);
 }
 const perform = (ops) => ({ step: 'do', ops });
 
@@ -775,7 +786,7 @@ function createOrAdopt(c) {
   forgetCreating(c);
 
   const [file] = mine;
-  if (input.file?.id !== file.id) return needCandidate(c, file.id, 'metadata');
+  if (input.file?.id !== file.id) return needCandidate(c, file.id);
   ownedSheet(c, file.id, (raw) => {
     if (Object.keys(raw).length && raw.profileId !== pending.profileId) stop('That Sheet already holds another profile’s records', 'Ask whoever set up Tapjob to look at it.');
   });
@@ -791,14 +802,14 @@ function createOrAdopt(c) {
   });
   rmSync(pendingPath, { force: true });
   unlockLocal(c, lockKey, pending.deviceId);
-  return need('sheet', { sheetId: file.id, read: 'metadata' });
+  return needSheet(c, 'sheet', file.id);
 }
 
 // A second machine reads the Sheet that exists. Moving the writer is separate.
 function adoptExisting(c, file) {
   const { input, mailbox } = c;
   if (!file || file.trashed === true) stop('That Sheet was not found among your own Tapjob Sheets', 'Name one of the listed Sheets.');
-  if (input.file?.id !== file.id) return needCandidate(c, file.id, 'metadata');
+  if (input.file?.id !== file.id) return needCandidate(c, file.id);
   let profile;
   ownedSheet(c, file.id, (raw) => {
     profile = raw;
@@ -822,7 +833,7 @@ function adoptExisting(c, file) {
   });
   rmSync(c.project.at('setup.json'), { force: true });
   unlockLocal(c, lockKey, deviceId);
-  return need('sheet', { sheetId: file.id, read: 'metadata' });
+  return needSheet(c, 'sheet', file.id);
 }
 
 function mayWrite(binding, profile) {
@@ -852,7 +863,7 @@ function checkBound(c, binding) {
 
 function bound(c, binding) {
   const { input, mailbox } = c;
-  if (!input.file) return need('sheet', { sheetId: binding.sheetId, read: 'metadata' });
+  if (!input.file) return needSheet(c, 'sheet', binding.sheetId);
   if (binding.active !== true) stop('This machine has been turned off as a writer', 'Continue setup on the machine that is set up as the writer.');
   let raw = {};
   ownedSheet(c, binding.sheetId, (seen) => {
@@ -864,16 +875,16 @@ function bound(c, binding) {
     if (c.built) mayWrite(binding, { ...raw, writerEpoch: Number(raw.writerEpoch) });
   });
   const rows = readTabs(c);
-  if (!rows) return needRows('sheet', binding.sheetId);
+  if (!rows) return needSheet(c, 'sheet', binding.sheetId, 'rows');
 
-  const reread = needRows('sheet', binding.sheetId);
+  const reread = needSheet(c, 'sheet', binding.sheetId, 'rows');
 
   // Nothing is recorded yet: build the tabs, then say who the writer is.
   // Before the first record, the app also has to show that it saves text as
   // written. Its proof is cleared in the batch that writes that record.
   let cleared = [];
   if (!hasData(rows.Profile)) {
-    if (input.tabNames.includes(CHECK_TAB) && !input.tabs?.[CHECK_TAB]?.pages) return needRows('sheet', binding.sheetId);
+    if (input.tabNames.includes(CHECK_TAB) && !input.tabs?.[CHECK_TAB]?.pages) return needSheet(c, 'sheet', binding.sheetId, 'rows');
     const ops = structure(binding.sheetId, rows);
     const paused = localLock(c, binding.sheetId, binding.deviceId, { rows, reread });
     if (paused) return paused;
@@ -942,7 +953,8 @@ function guided(c, binding, rows, store) {
     refuse('The time zone');
   }
   const today = dayIn(c.now, zone);
-  const grants = Object.entries(input.permissions ?? {}).map(([kind, value]) => (PERMISSION_KINDS.includes(kind) ? [kind, grant(kind, value, today)] : refuse('An unknown permission')));
+  const grants = Object.entries(input.permissions ?? {}).map(([kind, value]) => (PERMISSION_KINDS.includes(kind) ? [kind, grant(kind, value, today)] : refuse('An unknown permission')))
+    .filter(([kind]) => offered(c).includes(kind) || profile[`permission/${kind}`]);
   const alerts = Object.entries(input.alerts ?? {}).map(([site, value]) => {
     if (!SITES[site] || !OUTCOMES.includes(value?.outcome)) refuse('An alert result');
     // Verified only when the person saw it listed; otherwise nothing is assumed.
@@ -1033,7 +1045,7 @@ function locked(c, binding, rows, store, ops, local) {
   if (profile.lock && !holdsLock(profile, owner)) return staleLock(c, binding, rows, store);
   // Its first claim adds a row, which another run may have done since this read.
   const first = !rows.Profile.some((row) => row[0] === 'lock');
-  const paused = localLock(c, binding.sheetId, binding.deviceId, { rows, reread: first ? needRows('sheet', binding.sheetId) : null });
+  const paused = localLock(c, binding.sheetId, binding.deviceId, { rows, reread: first ? needSheet(c, 'sheet', binding.sheetId, 'rows') : null });
   if (paused) return paused;
   if (!holdsLock(profile, owner)) {
     const claim = claimLock({ binding, profile, runId: c.runId, now: c.now });
@@ -1053,7 +1065,7 @@ function settled(c, binding, rows, store, answered, contact) {
   const { profile } = store;
   const owner = { deviceId: binding.deviceId, runId: c.runId };
   const open = QUESTIONS.map((_, i) => i + 1).filter((n) => !answered.has(n));
-  const missing = PERMISSION_KINDS.filter((kind) => !profile[`permission/${kind}`]);
+  const missing = offered(c).filter((kind) => !profile[`permission/${kind}`]);
   const unset = Object.keys(SITES).filter((site) => !OUTCOMES.includes(profile.alerts?.[site]));
   // Completion is the one write still ahead once nothing is left to ask.
   const finishing = !profile.setupComplete && !open.length && !missing.length && !unset.length;
@@ -1105,7 +1117,7 @@ function settled(c, binding, rows, store, answered, contact) {
       && 'payFloor' in profile.search && Array.isArray(profile.search.skipEmployers)
       && Array.isArray(profile.search.employerExceptions)
       && ['resumeName', 'resumeDigest', 'timeZone'].every((k) => profile[k]) && profile.onePerEmployer !== undefined
-      && PERMISSION_KINDS.every((k) => isDate(profile[`permission/${k}`].date) || isTime(profile[`permission/${k}`].date));
+      && offered(c).every((k) => isDate(profile[`permission/${k}`].date) || isTime(profile[`permission/${k}`].date));
     if (!complete) stop('Some saved settings are missing or not in the expected form', 'Ask to change the answer that is missing, or ask whoever set up Tapjob to check the Profile tab.');
     const plan = planner(c, rows);
     plan.set('setupComplete', 'true', 'setup');
@@ -1117,7 +1129,8 @@ function settled(c, binding, rows, store, answered, contact) {
 }
 
 function done(c, binding, profile) {
-  const granted = PERMISSION_KINDS.filter((k) => profile[`permission/${k}`].enabled).map((k) => PERMISSIONS[k][0]);
+  const granted = PERMISSION_KINDS.filter((k) => profile[`permission/${k}`]?.enabled)
+    .map((k) => `${PERMISSIONS[k][0]}${offered(c).includes(k) ? '' : ' (no effect in Claude Code)'}`);
   const items = [
     'Setup is complete',
     `[Your private Tapjob Sheet](https://docs.google.com/spreadsheets/d/${encodeURIComponent(binding.sheetId)})`,

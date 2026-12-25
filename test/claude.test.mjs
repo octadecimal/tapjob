@@ -29,7 +29,7 @@ const PERSON = {
     1: ['Example Analyst'], 2: ['Remote'], 3: 'none', 4: { amount: 85000, currency: 'USD', period: 'year', basis: 'base' },
     5: { US: 'Yes', CA: 'No' }, 6: { US: 'No', CA: 'Yes' }, 7: { US: '=not a formula' }, 8: { startDate: '2027-01-04', relocate: 'No', excluded: [] }, 9: [], 10: 'decline', 11: { phone: null, city: null, state: null, country: null },
   },
-  permissions: { standardConsent: permission, emailVerification: permission, emailApplication: permission, coverLetter: permission },
+  permissions: { standardConsent: permission, emailVerification: permission, coverLetter: permission },
   alerts: { linkedin: { outcome: 'skipped' }, indeed: { outcome: 'verified', seenInList: true } },
 };
 const ASKED = { includeGridData: true, fields: READ_FIELDS };
@@ -136,8 +136,10 @@ function setup(w, person = PERSON, { ahead = {}, runId, onResult } = {}) {
     if (result.step === 'ask' && result.ask === 'account' && !told && connectedAccount) told = true;
     else if (['again', 'proof'].includes(result.need)) known = {};
     else if (result.need === 'found') known.found = { searches: { active: searchAll(result.queries.active), trashed: searchAll(result.queries.trashed) }, files: [] };
-    else if (result.step === 'need' && result.read === 'metadata') known.file = w.file(result.sheetId);
-    else if (result.step === 'need' && result.read === 'rows') {
+    else if (result.step === 'need' && ['both', 'rows'].includes(result.read)) {
+      // It sends again what the answer says, as it was, and nothing else.
+      known = Object.fromEntries(result.resend.map((name) => [name, known[name]]));
+      if (result.read === 'both') known.file = w.file(result.sheetId);
       const said = w.read(result.sheetId);
       assert.ok(nameOf(said), said);
       known.read = nameOf(said);
@@ -185,6 +187,65 @@ test('a guided setup makes one Sheet for the account the person named, and keeps
   w.session = 'session-2';
   assert.equal(setup(w, {}).step, 'done');
   assert.equal(w.writes, writes);
+});
+
+test('setup asks for the file and its rows at once, and says what to send again', (t) => {
+  const w = world(t);
+  const needs = [];
+  const searched = [];
+  const done = setup(w, PERSON, { onResult: (result) => {
+    if (result.step !== 'need') return;
+    needs.push(`${result.need} ${result.read ?? ''}`.trim());
+    if (result.need === 'found') searched.push(w.connector.files.length);
+    // Searches made for this very answer are never old ones.
+    assert.deepEqual(result.resend, { found: undefined, 'candidate both': ['found'], 'sheet both': [], 'sheet rows': ['file'] }[needs.at(-1)], needs.at(-1));
+    if (result.read) assert.deepEqual([result.tabs.length, typeof result.sheetId], [TAB_NAMES.length + 1, 'string']);
+  } });
+  assert.equal(done.step, 'done', done.screen);
+  assert.ok(!needs.some((one) => /metadata/.test(one)), needs.join());
+  assert.deepEqual(needs.slice(0, 5), ['found', 'found', 'found', 'candidate both', 'sheet both']);
+  assert.deepEqual(searched, [0, 0, 1], 'twice before the Sheet is made, and once after');
+});
+
+test('a file that is not theirs alone stops setup though its rows came with it', (t) => {
+  const w = world(t);
+  const answer = setup(w, PERSON, { onResult: (result) => {
+    if (result.need === 'candidate') w.connector.files[0].permissions.push({ emailAddress: 'other@example.test', id: '2', role: 'writer', type: 'user' });
+  } });
+  assert.equal(answer.step, 'blocked', answer.screen);
+  assert.equal(w.local('binding.json'), null);
+  assert.deepEqual(w.kept(), []);
+});
+
+test('application email is not offered in Claude Code, and a permission for it from elsewhere stays', (t) => {
+  const w = world(t);
+  const asked = setup(w, { ...PERSON, permissions: undefined });
+  assert.equal(asked.ask, 'permissions');
+  assert.doesNotMatch(asked.screen, /Email applications/);
+  assert.match(asked.screen, /Email verification[^]*Cover letters/);
+  // Not even when it is sent all the same: nobody was shown it.
+  const all = setup(w, { permissions: { ...PERSON.permissions, emailApplication: permission }, alerts: PERSON.alerts });
+  assert.equal(all.step, 'done', all.screen);
+  assert.doesNotMatch(all.screen, /Email applications/);
+  assert.equal(storeOf(w).profile['permission/emailApplication'], undefined);
+
+  // Saved on another host, it stays as it is and is shown with what it is worth here.
+  const save = (value) => {
+    const rows = rowsOf(w, 'Profile', w.connector.files[0]);
+    const at = rows.findIndex(([key]) => key === 'permission/emailApplication');
+    const like = rows.find(([key]) => key === 'permission/coverLetter');
+    const row = like.with(0, 'permission/emailApplication').with(1, JSON.stringify({ ...JSON.parse(like[1]), ...value }));
+    if (at < 0) rows.push(row); else rows[at] = row;
+    return row[1];
+  };
+  const was = save({ enabled: true });
+  const later = setup(w, {});
+  assert.match(later.screen, /Permissions on · .*Email applications \(no effect in Claude Code\)/);
+  assert.equal(rowsOf(w, 'Profile', w.connector.files[0]).find(([key]) => key === 'permission/emailApplication')[1], was);
+  // They can still turn it off.
+  assert.equal(setup(w, { permissions: { emailApplication: { ...permission, enabled: false } } }).step, 'done');
+  assert.equal(storeOf(w).profile['permission/emailApplication'].enabled, false);
+  assert.doesNotMatch(setup(w, {}).screen, /Email applications/);
 });
 
 test('an address counts only after the question, whole, and never changes later', (t) => {

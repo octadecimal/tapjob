@@ -579,6 +579,14 @@ test('email is refused for an unsupported recipient, keyword or permission', () 
   }
 });
 
+test('without the permission an email is parked for its true reason in Claude Code', () => {
+  const change = off('permission/emailApplication');
+  assert.deepEqual(runEmail({ change }).changes.blockers, ['consent']);
+  const there = runEmail({ change, session: 'session-1' });
+  assert.deepEqual([there.status, there.changes.blockers], ['parked', ['capability']]);
+  assert.match(there.reasons.join(), /off in Claude Code/);
+});
+
 test('without a letter permission an email carries the résumé only', () => {
   const result = runEmail({ change: off('permission/coverLetter') });
   assert.equal(result.status, 'prepared', result.reasons?.join());

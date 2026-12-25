@@ -69,9 +69,9 @@ else leave it out: the script then asks. Never read the tab another way for it.
 Tell the person to open a new Claude Code session in this project, and stop. Never
 type rows into an input.
 
-Make the calls of one step in one message: metadata, permissions and the read. When
-setup asks for something of the `sheet`, make all three. Of a `candidate`, read only
-what it names. Until setup answers `do`, keep `file` and `found` in the input.
+Make the calls of one step in one message: metadata, permissions and the read. For
+setup's `read: "both"`, make all three and send `file` and `read` together. `resend`
+names what you already sent of Drive: send it again unchanged, without reading it again.
 
 ## Writing
 
@@ -109,4 +109,5 @@ what it names. Until setup answers `do`, keep `file` and `found` in the input.
 - A search is complete only when `nextPageToken` was followed to the end. Use the
   smallest `view` that serves: `THREAD_VIEW_IDS_ONLY` to see whether there is any,
   `THREAD_VIEW_METADATA_ONLY` for senders and dates. Open only messages a guide lets you read.
-- Email applications are off, since the sending account cannot be checked.
+- Email applications are off, since the sending account cannot be checked. Setup does not
+  offer that permission here. One saved elsewhere stays saved and has no effect here.

@@ -92,6 +92,8 @@ For `need`:
   `{"Profile": {"pages": [...]}}` with its grid row counts
   ([reading](../shared/records.md#reading)). Read again after every `do`, and
   [after a failed read](../shared/steps.md#when-a-read-fails) wait first.
+  With a `candidate`, send the `found` you already sent again, unchanged. Do not
+  repeat its searches unless the script asks for `found`.
 - `facts`: read the résumé file and send
   `facts: {"stated": {...}, "provisional": {...}}`. `stated` holds only what it
   says directly. Inferred roles, seniority and industry go in `provisional`.
@@ -145,7 +147,8 @@ separate; never derive one from another.
 `permissions`, for `standardConsent`, `emailVerification`, `emailApplication`
 and `coverLetter`:
 `{enabled, jurisdictions: "any" or ["US"], recipients: "any" or [employerKey], expiresAt?}`.
-Save only what the person confirmed after seeing the scope and date.
+Save only what the person confirmed after seeing the scope and date. Send only
+the ones the screen lists, or one they ask to change.
 
 `alerts`: `{"linkedin": {outcome, seenInList?}, "indeed": {…}}`, where
 `outcome` is `verified`, `skipped` or `incomplete`. The person creates alerts
