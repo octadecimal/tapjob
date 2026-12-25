@@ -1,4 +1,5 @@
 // Attempt states, the evidence each one needs and how a job is shown.
+import { digestOf } from './digest.mjs';
 import { isTime } from './values.mjs';
 
 export const SENT = ['emailed', 'delivered', 'submitted', 'confirmed'];
@@ -57,17 +58,28 @@ export function checkTransition(row, to, changes = {}) {
 
 const latest = (rows) => rows.reduce((a, b) => (Date.parse(b.updatedAt) >= Date.parse(a.updatedAt) ? b : a));
 
+// The person looked and accepts that a job's attempts may all have gone out. The
+// entry names those attempts and how much contrary evidence each had, so another
+// attempt or new doubt is not covered. It counts once every one of them has it.
+export const ACCEPTED = 'acceptedTwice';
+export const namedAttempts = (rows) => rows.map(({ applicationId, attemptId, evidence }) => (
+  { applicationId, attemptId, contrary: evidence.filter((e) => e.kind === 'contrary').length }
+)).sort((a, b) => a.applicationId.localeCompare(b.applicationId));
+export const covers = (entry, rows) => entry.kind === ACCEPTED && digestOf(entry.attempts ?? null) === digestOf(namedAttempts(rows));
+const accepted = (rows) => rows.every((row) => row.evidence.some((entry) => covers(entry, rows)));
+
 // The one row that speaks for a job. A retry supersedes only an attempt that is
-// still resolved as not sent.
+// still resolved as not sent. `sent` holds the attempts that may have gone out:
+// more than one is a conflict until the person accepts them.
 export function currentAttempt(rows) {
-  if (!rows.length) return { row: null, conflict: false };
+  if (!rows.length) return { row: null, conflict: false, sent: [] };
   const superseded = new Set(rows.flatMap((r) => r.evidence.filter((e) => e.kind === 'retryOf').map((e) => e.applicationId)));
   const kept = rows.filter((r) => !(superseded.has(r.applicationId) && RESOLVED_NEGATIVE.includes(r.state)));
   const live = kept.length ? kept : rows;
   const dispatched = live.filter((r) => DISPATCHED.includes(r.state));
-  if (!dispatched.length) return { row: latest(live), conflict: false };
+  if (!dispatched.length) return { row: latest(live), conflict: false, sent: [] };
   const unresolved = dispatched.filter((r) => UNRESOLVED.includes(r.state));
-  return { row: latest(unresolved.length ? unresolved : dispatched), conflict: dispatched.length > 1 };
+  return { row: latest(unresolved.length ? unresolved : dispatched), conflict: dispatched.length > 1 && !accepted(dispatched), sent: dispatched };
 }
 
 // Primary labels, in the order they are counted.

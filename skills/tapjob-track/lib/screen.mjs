@@ -15,10 +15,11 @@ export function trackScreen({ store, profile, now }, { search, stuck, first = []
   const { timeZone } = profile;
   const shown = [];
   for (const job of store.jobs) {
-    const { row } = currentAttempt(store.applications.filter((a) => a.jobId === job.jobId));
-    if (row && DISPATCHED.includes(row.state)) shown.push({ job, row, label: displayState(row, job).label });
+    const { row, conflict, sent } = currentAttempt(store.applications.filter((a) => a.jobId === job.jobId));
+    if (row && DISPATCHED.includes(row.state)) shown.push({ job, row, label: displayState(row, job).label, accepted: sent.length > 1 && !conflict });
   }
-  const due = shown.filter(({ row }) => dueForCheck(row, now));
+  // Two attempts the person already looked at and accepted are not asked about.
+  const due = shown.filter(({ row, accepted }) => !accepted && dueForCheck(row, now));
   const waiting = shown.filter(({ row }) => row.state === 'uncertain').length - due.length;
   const unclear = store.replies.filter((reply) => reply.match === 'ambiguous').length;
 

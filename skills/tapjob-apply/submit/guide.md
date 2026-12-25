@@ -20,7 +20,8 @@ Start the run with `scripts/submit.mjs`
 ([starting and ending a run](../../shared/steps.md#starting-and-ending-a-run)),
 then settle earlier attempts with the `tapjob-track` skill inside it, and again
 at the end. `begin` refuses every application while any attempt is unfinished,
-or while one job has two attempts that may both have gone out.
+or while one job has two attempts that may both have gone out and the person has
+not accepted them.
 
 ## Steps
 
@@ -114,3 +115,10 @@ finding. It refuses when other evidence says the attempt may have gone through,
 when a permission it used is off, or when no more email can go out that day.
 Append and save its answer. The new row then needs preparing and every
 step above. Never use it because time passed or a receipt is missing.
+
+- Refused for the manifest: pass the one in `proof/<applicationId>/manifest.json`,
+  unchanged.
+- Refused with `otherComputer: true`: the attempt was made on another computer, its
+  record is not on this one, and it is never tried again here. Never copy or
+  recreate `proof/`. Tell the person they can apply by hand on the employer's
+  site. Once they see it there, record it with `tapjob-track` as `inPortal`.

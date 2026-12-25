@@ -32,7 +32,10 @@ Outreach and Certifications stay empty for now.
   Use confidence `ambiguous` to hold a match for the person. An unknown date is
   `""`.
 - `evidence` entries are `{at, kind, detail}`. A retry adds
-  `{kind: "retryOf", applicationId}`, at most one, never looping.
+  `{kind: "retryOf", applicationId}`, at most one, never looping. Two attempts the
+  person accepts each get `{at, kind: "acceptedTwice", detail, attempts}`, naming
+  every attempt covered as `{applicationId, attemptId, contrary}`, with `contrary`
+  the number of such entries it had.
 - The first row of each job in a batch records what the person approved:
   `{at, kind: "approved", detail, title, url}`, the job's title and URL then.
 

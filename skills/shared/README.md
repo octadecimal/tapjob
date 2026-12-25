@@ -36,14 +36,14 @@ result. Stop on either kind of refusal.
 | `answers.mjs` | `matchAnswer`, `checkPermission`, `LEAVE_BLANK`, `DECLINE` |
 | `states.mjs` | `checkTransition`, `currentAttempt`, `displayState`, `LABELS` and the state groups |
 | `history.mjs` | `samePosting`, `canonicalUrl`, `priorAttempt`, `employerReservation`, `mayStartAttempt` |
-| `manifest.mjs` | `validateManifest(manifest, { store, now, fileDigests })` |
+| `manifest.mjs` | `validateManifest(manifest, { store, now, fileDigests })`, `mayTakeResume` |
 | `writer.mjs` | `checkWriter`, `claimLock`, `holdsLock`, `heartbeat`, `releaseLock`, `describeLock`, `planTransfer`, `planLostWriterRecovery`, `checkAccount`, `checkSheet` |
 | `local-lock.mjs` | `acquireLocalLock`, `localLockHolder`, `releaseLocalLock` |
 | `digest.mjs` | `sha256`, `digestOf`, `uuidFrom` |
 | `context.mjs` | `openSheet`, `openRun`, `beat`, `lastActivity`, `refuse` (what every step checks first) |
 | `run.mjs` | `start`, `heartbeat`, `stop`, `stopped` |
 | `proof.mjs` | `readProof`, `scanProof` and the write-once markers in `proof/` |
-| `evidence.mjs` | `unfinished`, `conflicts`, `reopened`, `disputed`, `answered` |
+| `evidence.mjs` | `unfinished`, `conflicts`, `reopened`, `disputed`, `madeElsewhere`, `answered` |
 | `cli.mjs` | `runCli(url, steps, decorate)` |
 | `render.mjs` | `renderScreen`, `external` |
 

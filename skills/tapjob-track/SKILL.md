@@ -38,7 +38,7 @@ saving rules in [running a step](../shared/steps.md).
      `delivery` or `bounce` for a mail system's notice, `rejection`,
      `interview`, or `other`. Never include codes or verification links.
    - `"findings"`, only after the person looked: `applicationId`, `finding`
-     (`notSubmitted` or `inPortal`) and `statement`, their own words.
+     (`notSubmitted`, `inPortal` or `sentTwice`) and `statement`, their own words.
 4. Save the answer. Tell the person about each entry in `refused` and why.
 5. `reconciled`, with the same `search`, after reading the Sheet again. Show its
    `screen` exactly as printed. When a step is refused, show the `screen` that
@@ -54,10 +54,18 @@ be sent until those are settled, so ask about them first. In Here, for one
 application at a time, open the employer's site at the application or its
 history page and ask what they see. If they are unsure, record nothing.
 
-- **It is there:** `inPortal`.
+- **It is there:** `inPortal`. Also when they applied by hand after an attempt
+  that failed or was made on another computer, and see it there.
 - **It is not there and they say it did not go through:** `notSubmitted`. It is
   accepted only two days or more after the attempt, with a complete mail search
   from the last hour. For a job under “Check first”, it is accepted only after
   `reconciled` printed that job there: show the screen, let the person look
   again, and record what they say then. A new attempt is then possible, and only through
-  the normal preparation and submission steps.
+  the normal preparation and submission steps, on the computer that made this one.
+- **Two attempts both went out, or may have, and they accept that:** `sentTwice`,
+  once, for either attempt. It is accepted only for a job `reconciled` printed under
+  “Check first” with two attempts, unchanged since, and after any difference with
+  this machine's record is settled. Both attempts stay as they are, the job still
+  counts as applied to, and neither can be sent again or recorded as not sent.
+  Another attempt or new doubt puts the job back under “Check first”. Never
+  suggest it to get on with other jobs: they must have looked.

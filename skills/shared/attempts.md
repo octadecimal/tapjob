@@ -47,7 +47,11 @@ Only the run that claimed an attempt can abort it, so pass its `runId`.
 | `failed` | Needs you | `personNotSubmitted`: the person checked and says it did not go through |
 
 A job counts once, under its latest valid attempt. Two sent or unresolved
-attempts for one job are flagged, and nothing is applied until checked. Blockers are `question`,
+attempts for one job are flagged, and nothing is applied until the person has
+looked. When both did go out, their `sentTwice` finding adds `acceptedTwice` to
+each attempt and ends only that flag: no state changes, nothing may be retried
+and the employer stays reserved until both have ended. Another attempt or new
+`contrary` evidence on either flags the job again. Blockers are `question`,
 `signIn`, `registration`, `captcha`, `terms`, `history`, `consent`,
 `siteBlock`, `mailLimit` and `capability`; release a job only when all clear.
 
@@ -61,6 +65,13 @@ open or closed, that says something else than the row. The person is shown it
 first, and nothing is applied until they settle it. A mail system's delivery
 notice is not an employer's answer unless it is later than the bounce. A dispatched email counts
 against that day even if it failed. Never retry on a timer.
+
+A retry also needs the proof of the attempt it follows, on this machine. After
+the writer moves, an attempt made on the old computer is refused with
+`otherComputer: true`, and one whose record was lost here is refused too. Proof
+is not copied to get around that. The person can apply by hand on the employer's
+site and say so once it shows there: `tapjob-track` records it as `inPortal`,
+which needs no local proof.
 
 ## History
 

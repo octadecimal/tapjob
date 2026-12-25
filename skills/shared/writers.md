@@ -31,7 +31,8 @@ verified, stay read-only. Treat a leftover local lock folder the same way.
 
 Only when idle. Turn off the old writer first (`active: false` in its binding),
 then `planTransfer`, write the new `writerDevice` and `writerEpoch`, and verify
-them from the new machine. Each machine creates its own device ID.
+them from the new machine. Each machine creates its own device ID. Attempts made
+on the old machine [cannot be retried](attempts.md#retries) on the new one.
 
 ## A lost writer
 

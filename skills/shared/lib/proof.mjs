@@ -1,5 +1,5 @@
 // Local evidence for one application, in proof/<applicationId>/ of the data
-// project. Every marker but shown.json is written once, and none is cleared.
+// project. Every marker but the two shown ones is written once, and none is cleared.
 //
 //   claim/                the claim: creating this folder is exclusive
 //     begun.json          who claimed it, for which manifest
@@ -8,6 +8,7 @@
 //     closed.json         the Sheet was read back with that result
 //     shown.json          the last dispute printed for the person, by its time
 //   pending-attempt.json  the identity the Sheet's submitting row must match
+//   both-shown.json       the two attempts last printed for the person, by digest
 //   confirmation.txt      what the site or mailbox showed
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -21,7 +22,7 @@ const places = (root, applicationId) => {
   const dir = proofDir(root, applicationId);
   const claim = join(dir, 'claim');
   return {
-    dir, claim, pending: join(dir, 'pending-attempt.json'), confirmation: join(dir, 'confirmation.txt'),
+    dir, claim, pending: join(dir, 'pending-attempt.json'), confirmation: join(dir, 'confirmation.txt'), bothShown: join(dir, 'both-shown.json'),
     begun: join(claim, 'begun.json'), decision: join(claim, 'decision.json'), outcome: join(claim, 'outcome.json'), closed: join(claim, 'closed.json'), shown: join(claim, 'shown.json'),
   };
 };
@@ -48,7 +49,7 @@ function readMarker(path) {
 export function readProof(root, applicationId) {
   const at = places(root, applicationId);
   const proof = { applicationId, claimed: existsSync(at.claim) };
-  for (const name of ['begun', 'pending', 'decision', 'outcome', 'closed', 'shown']) proof[name] = readMarker(at[name]);
+  for (const name of ['begun', 'pending', 'decision', 'outcome', 'closed', 'shown', 'bothShown']) proof[name] = readMarker(at[name]);
   proof.exists = proof.claimed || proof.pending !== null;
   proof.open = proof.exists && (proof.closed === null || proof.closed === DAMAGED);
   // Any decision that is not clearly an abort may have been a dispatch.
@@ -119,6 +120,13 @@ export function writeShown(root, applicationId, shown) {
   const at = places(root, applicationId);
   mkdirSync(at.claim, { recursive: true });
   writeFileSync(at.shown, json(shown), { flush: true });
+}
+
+// Beside the claim, not in it: an attempt made elsewhere has no claim here.
+export function writeBothShown(root, applicationId, shown) {
+  const at = places(root, applicationId);
+  mkdirSync(at.dir, { recursive: true });
+  writeFileSync(at.bothShown, json(shown), { flush: true });
 }
 
 export function writeConfirmation(root, applicationId, text) {
