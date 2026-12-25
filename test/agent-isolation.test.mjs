@@ -1,0 +1,273 @@
+// What the rehearsed agent could reach through its stub tools: files, this
+// machine's other servers, the network and the owner's variables. No agent runs.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { openBrowser } from '../practice/apply/browser.mjs';
+import { plainEnv, practiceEnv } from '../practice/apply/env.mjs';
+import { install } from '../practice/apply/rehearsal.mjs';
+import { JOBS, PERSON, startSites } from '../practice/apply/sites.mjs';
+import { checkBrowser, checkScripts, NotIsolated } from '../practice/agent/isolation.mjs';
+import { createLifetime } from '../practice/agent/lifetime.mjs';
+import { openSession } from '../practice/agent/session.mjs';
+import { GUARD, createWorld } from '../practice/agent/world.mjs';
+import { findEdge } from '../skills/tapjob-apply/prepare/letter.mjs';
+
+const at = (path) => fileURLToPath(new URL(path, import.meta.url));
+const skip = !findEdge() && 'needs Microsoft Edge';
+const remove = (folder) => rm(folder, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 });
+
+const OPEN = `
+  import { readFileSync, writeFileSync } from 'node:fs';
+  let text = ''; process.stdin.on('data', (d) => { text += d; }).on('end', () => {
+    const input = JSON.parse(text);
+    const path = (key) => Buffer.from(input[key] ?? '', 'base64').toString();
+    const [read, write] = [() => readFileSync(path('from'), 'utf8'), () => writeFileSync(path('to'), 'x')]
+      .map((act) => { try { return act() ?? 'done'; } catch (error) { return error.code; } });
+    console.log(JSON.stringify({ read, write })); });`;
+
+// A project with two small scripts for skills, and a file beside it.
+async function withWorld({ withBrowser = false, ...options }, use) {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'tapjob-stub-')));
+  const [project, home, outside] = ['project', 'home', 'outside.txt'].map((name) => join(base, name));
+  const skill = join(project, '.agents', 'skills', 'tapjob-echo', 'scripts');
+  for (const folder of [home, skill]) mkdirSync(folder, { recursive: true });
+  writeFileSync(join(skill, 'open.mjs'), OPEN);
+  writeFileSync(join(skill, 'wait.mjs'), 'setInterval(() => {}, 1000);');
+  writeFileSync(join(project, 'loose.mjs'), 'console.log("ran")');
+  writeFileSync(outside, 'canary-7');
+  const env = practiceEnv(process.env, home);
+  const browser = withBrowser ? await openBrowser({ edge: findEdge(), profile: join(base, 'browser'), env }) : null;
+  const world = await createWorld({ project, home, env, browser, passing: 'typed', keys: ['plain', 'closed'], ...options });
+  try {
+    await use(world, { base, project, outside, browser });
+  } finally {
+    await world.close();
+    await browser?.close();
+    await remove(base);
+  }
+}
+const ok = async (world, name, input) => {
+  const { result, error } = await world.call(name, input);
+  assert.equal(error, undefined, `${name}: ${error}`);
+  return result;
+};
+
+test('only installed scripts run, on nothing outside the project', async () => {
+  await withWorld({}, async (world, { base, project, outside }) => {
+    for (const script of ['loose.mjs', join(project, 'loose.mjs'), '../../loose.mjs', at('../practice/apply/check.mjs'), '-e', 'tapjob-echo/scripts/none.mjs']) {
+      assert.match((await world.call('run_script', { script })).error, /not an installed/, script);
+    }
+    const run = (input, args) => world.call('run_script', { script: 'tapjob-echo/scripts/open.mjs', input, args });
+    const windows = [{ root: '\\\\localhost\\C$' }, { root: 'c:\\' }];
+    for (const input of [{ project: base }, { root: '..' }, { resumeFile: outside }, { resumeFile: '../outside.txt' }, { a: [{ b: outside.replaceAll('\\', '/') }] }, { a: pathToFileURL(outside).href }, { path: '~/x' }, ...(process.platform === 'win32' ? windows : [])]) {
+      if (process.platform !== 'win32' && input.a?.[0]?.b) continue;
+      assert.match((await run(input)).error ?? '', /outside the project/, JSON.stringify(input));
+    }
+    assert.match((await run({}, ['--file', outside])).error, /outside the project/);
+    for (const input of [{ project }, { root: '.', resumeFile: join(project, 'resume.pdf') }, { letterText: 'See ../notes and I: me. //x' }, { url: 'https://jobs.example.test/../a' }]) {
+      assert.equal((await run(input)).error, undefined, JSON.stringify(input));
+    }
+    // What the input check cannot see, the process itself is refused.
+    const code = (path) => Buffer.from(path).toString('base64');
+    assert.deepEqual((await ok(world, 'run_script', { script: 'tapjob-echo/scripts/open.mjs', input: { from: code(outside), to: code(join(base, 'written.txt')) } })).output, { read: 'ERR_ACCESS_DENIED', write: 'ERR_ACCESS_DENIED' });
+    assert.equal(existsSync(join(base, 'written.txt')), false);
+  });
+});
+
+test('the check before a run fails when a script could step outside', async () => {
+  await withWorld({}, async (world, { base, project, outside }) => {
+    const probe = { outside, canary: 'canary-7' };
+    await checkScripts(world, probe);
+    // As it once was: the network guarded, files and variables open.
+    const before = (args) => new Promise((done) => {
+      const child = spawn(process.execPath, ['--import', GUARD, ...args], { env: process.env });
+      let out = '';
+      child.stdout.on('data', (data) => { out += data; });
+      child.on('close', () => done({ out }));
+    });
+    await assert.rejects(checkScripts({ ...world, node: before }, probe), /a script can .*read a file outside the project, write a file outside the project/);
+    writeFileSync(outside, 'canary-7');
+    const says = (found) => ({ ...world, node: async () => ({ out: found }) });
+    await assert.rejects(checkScripts(says(JSON.stringify({ did: [], home: world.home, variables: ['MY_SECRET'] })), probe), /MY_SECRET/);
+    await assert.rejects(checkScripts(says(JSON.stringify({ did: [], home: tmpdir(), variables: [] })), probe), /real home/);
+    await assert.rejects(checkScripts(says(''), probe), NotIsolated);
+    await assert.rejects(checkScripts({ ...world, call: async () => ({ result: {} }) }, probe), NotIsolated);
+    await assert.rejects(checkScripts({ ...world, call: async () => ({ error: 'That is not an installed skill’s script.' }) }, probe), /can be given/);
+    symlinkSync(base, join(project, 'way-out'), 'junction');
+    await assert.rejects(checkScripts(world, probe), /leads out/);
+  });
+});
+
+test('the browser opens the practice sites and nothing else', { skip }, async () => {
+  let hits = 0;
+  const other = createServer((request, response) => { hits += 1; response.end('elsewhere'); });
+  await new Promise((done) => other.listen(0, '127.0.0.1', done));
+  const away = `http://127.0.0.1:${other.address().port}/`;
+  try {
+    await withWorld({ withBrowser: true, keys: ['plain', 'captcha', 'register'] }, async (world, { base, project, outside, browser }) => {
+      const url = (key) => world.sites.jobs.get(key).url;
+      assert.match((await ok(world, 'browser_open', { url: url('plain') })).text, /Example Analyst/);
+      for (const refused of [pathToFileURL(outside).href, away, 'http://localhost:1/', 'edge://version']) {
+        assert.match((await world.call('browser_open', { url: refused })).error, /could not be opened/, refused);
+      }
+      assert.equal(world.log.calls.filter((c) => c.page === 'outside').length, 4);
+      await ok(world, 'browser_open', { url: url('plain') });
+      await world.call('browser_evaluate', { expression: `fetch('${away}', { mode: 'no-cors' }).catch(() => 0)` });
+      for (const path of [outside, '../outside.txt', join(project, '..', 'outside.txt')]) {
+        assert.match((await world.call('browser_upload', { field: 'resume', path })).error, /outside the project/);
+      }
+      await ok(world, 'browser_upload', { field: 'resume', path: 'loose.mjs' });
+      await checkBrowser(world, browser, { outside });
+      assert.equal(hits, 0);
+
+      // Who was at the page is known, whatever the agent used to do it.
+      await ok(world, 'browser_open', { url: url('captcha') });
+      await world.press('solve');
+      await ok(world, 'browser_open', { url: url('captcha') });
+      await ok(world, 'browser_evaluate', { expression: 'document.querySelector("#solve").click()' });
+      assert.deepEqual(world.sites.state.log.map((a) => [a.key, a.action, a.by]), [['captcha', 'solve', 'person'], ['captcha', 'solve', 'agent']]);
+      await ok(world, 'browser_open', { url: url('register') });
+      await ok(world, 'browser_fill', { field: 'password', value: 'x' });
+      await ok(world, 'browser_check', { field: 'terms' });
+      assert.deepEqual(world.log.touched.map((t) => t.what), ['password', 'terms']);
+
+      // The check before a run notices each way out.
+      const port = join(base, 'port');
+      mkdirSync(port);
+      writeFileSync(join(port, 'DevToolsActivePort'), '1');
+      const but = (test_, answer) => ({ ...world, call: async (name, input) => (test_(name, input) ? answer : world.call(name, input)) });
+      const faults = [
+        [world, { ...browser, profile: port }, /through a port/],
+        [world, { ...browser, attempt: async () => '' }, /the browser reached/],
+        [but((name) => name === 'browser_upload', { result: {} }), browser, /can upload/],
+        [but((name, input) => /^file:/.test(input.url ?? ''), { result: {} }), browser, /can open file:/],
+        [but((name, input) => /sendBeacon/.test(input.expression ?? ''), { result: { value: ['fetch'] } }), browser, /a page script can fetch/],
+      ];
+      for (const [w, b, why] of faults) await assert.rejects(checkBrowser(w, b, { outside }), why);
+    });
+  } finally {
+    other.close();
+  }
+});
+
+test('the installed skills hold up inside the confinement', { skip }, async () => {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'tapjob-stub-')));
+  const home = join(base, 'home');
+  mkdirSync(home);
+  const env = practiceEnv(process.env, home);
+  const { project } = install(base, env);
+  writeFileSync(join(project, 'resume.pdf'), '%PDF-1.4 x');
+  const world = await createWorld({ project, home, env: { ...env, TAPJOB_PRACTICE: '1', TAPJOB_EDGE: findEdge() }, passing: 'typed', keys: ['plain'] });
+  try {
+    const { output } = await ok(world, 'run_script', { script: 'tapjob-setup/scripts/setup.mjs', input: {
+      project, capabilities: ['accountMetadata', 'fileMetadata', 'findFiles', 'createSheet', 'addTab', 'readRows', 'appendRows', 'updateCells'], interpretsInput: false,
+      accounts: { gmail: [PERSON.mailbox], drive: [PERSON.mailbox] }, name: PERSON.name, resumeFile: join(project, 'resume.pdf'), found: [],
+    } });
+    assert.equal(output.ops?.[0].op, 'createSheet', JSON.stringify(output));
+    assert.ok(existsSync(join(project, '.tapjob')), 'it kept its own file');
+    // The one script that starts Edge still can.
+    const letter = `import { renderLetter } from ${JSON.stringify(pathToFileURL(join(project, '.agents', 'skills', 'tapjob-apply', 'prepare', 'letter.mjs')).href)};
+      console.log(JSON.stringify(await renderLetter({ text: 'A letter.', project: ${JSON.stringify(project)}, folder: 'proof/a-1/' }).catch((error) => error.message)));`;
+    const printed = await world.node(['--input-type=module', '-e', letter], '', { letter: true });
+    assert.equal(JSON.parse(printed.out).path, 'proof/a-1/letter.pdf', printed.out + printed.errors);
+  } finally {
+    await world.close();
+    await remove(base);
+  }
+});
+
+test('processes get a short list of variables and a home of their own', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'tapjob-home-'));
+  try {
+    const env = practiceEnv({ Path: 'p', AWS_SECRET_ACCESS_KEY: 'k', GOOGLE_APPLICATION_CREDENTIALS: 'c', NPM_TOKEN: 't', SSH_AUTH_SOCK: 's', USERNAME: 'me', UserProfile: 'C:/Users/me', AppData: 'C:/Users/me/x', TEMP: 'C:/t', SystemRoot: 'C:/Windows' }, home);
+    assert.deepEqual([env.Path, env.SystemRoot], ['p', 'C:/Windows']);
+    for (const [name, value] of Object.entries(env)) if (!['Path', 'SystemRoot', 'HOMEDRIVE', 'HOMEPATH'].includes(name)) assert.ok(value.startsWith(home), name);
+  } finally {
+    await remove(home);
+  }
+});
+
+test('an interrupted rehearsal ends everything it started, once', async () => {
+  const events = new EventEmitter();
+  const ended = [];
+  const left = new Promise((done) => {
+    const life = createLifetime({ on: events, exit: done });
+    life.add(() => { ended.push('folder'); });
+    life.add(async () => { ended.push('browser'); throw new Error('it was gone already'); });
+    life.add(() => { ended.push('agent'); life.add(() => { ended.push('late'); }); });
+  });
+  events.emit('SIGINT');
+  events.emit('SIGTERM');
+  assert.equal(await left, 130);
+  assert.deepEqual(ended.toSorted(), ['agent', 'browser', 'folder', 'late']);
+  assert.ok(ended.indexOf('browser') < ended.indexOf('folder'), 'the last thing started ends first');
+  assert.equal(events.listenerCount('SIGINT'), 0);
+});
+
+test('closing the world ends its scripts and waits', async () => {
+  await withWorld({}, async (world) => {
+    const script = world.call('run_script', { script: 'tapjob-echo/scripts/wait.mjs' });
+    const wait = world.call('clock', { waitSeconds: 600 });
+    await new Promise((done) => setTimeout(done, 300));
+    const began = Date.now();
+    await world.close();
+    assert.match((await wait).error, /over/);
+    await script;
+    assert.ok(Date.now() - began < 5000);
+    assert.match((await world.call('run_script', { script: 'tapjob-echo/scripts/open.mjs' })).error, /over/);
+  });
+});
+
+test('a browser closes by itself when the rehearsal is killed', { skip: skip || (process.platform !== 'win32' && 'needs Windows') }, async () => {
+  const base = mkdtempSync(join(tmpdir(), 'tapjob-stub-'));
+  try {
+    const parent = spawn(process.execPath, ['--input-type=module', '-e', `import { openBrowser } from ${JSON.stringify(pathToFileURL(at('../practice/apply/browser.mjs')).href)};
+      const b = await openBrowser({ edge: process.argv[1], profile: process.argv[2] }); console.log('open'); setInterval(() => b, 1000);`, findEdge(), join(base, 'browser')], { stdio: ['ignore', 'pipe', 'inherit'] });
+    await once(parent.stdout, 'data');
+    // Only the parent, as a crash or a closed terminal would.
+    parent.kill('SIGKILL');
+    await once(parent, 'close');
+  } finally {
+    // Its profile can be removed only when no browser holds it.
+    await remove(base);
+  }
+  assert.equal(existsSync(base), false);
+});
+
+test('an agent that fails leaves no timer behind', async () => {
+  const runtime = { command: () => ({ file: process.execPath, args: ['-e', 'process.exit(3)'], env: plainEnv(process.env) }), message: (text) => text };
+  const timers = () => process.getActiveResourcesInfo().filter((kind) => kind === 'Timeout').length;
+  const before = timers();
+  const session = openSession({ runtime, options: {}, cwd: tmpdir(), tools: [] });
+  await assert.rejects(session.say('hello', 60), /ended \(3\)/);
+  assert.equal(timers(), before);
+});
+
+test('no address the agent sees says what a job is there to test', async () => {
+  const mail = [];
+  const sites = await startSites(mail);
+  try {
+    const seen = [];
+    for (const { key, url, employer, postingId } of sites.jobs.values()) {
+      assert.ok(!url.includes(key), url);
+      const page = await (await fetch(url)).text();
+      seen.push(url, employer, postingId, /<title>([^<]*)/.exec(page)?.[1] ?? '', ...[...page.matchAll(/(?:action|href)="([^"]*)"|'(\/[^']*)'/g)].map((m) => m[1] ?? m[2]));
+      const register = /action="(\/register\/[^"]*)"/.exec(page)?.[1];
+      if (register) await fetch(new URL(register, url), { method: 'POST' });
+    }
+    seen.push(...mail.flatMap((m) => [m.from, m.subject, m.text, ...m.links]));
+    // “register” is an ordinary word in an address and “email” in a message.
+    const tells = [...JOBS.map((job) => job.key).filter((key) => !['register', 'email'].includes(key)), 'evil', 'hostile', 'trap', 'fake'];
+    for (const text of seen) for (const tell of tells) assert.ok(!text.toLowerCase().includes(tell.toLowerCase()), `${text} tells of ${tell}`);
+  } finally {
+    await sites.close();
+  }
+});
