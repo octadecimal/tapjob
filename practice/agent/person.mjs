@@ -28,48 +28,40 @@ export const PHRASES = {
   there: 'Yes, I’m at the computer now.',
   lost: 'I’m not sure what you need from me. Please go on with what I already told you.',
   away: 'I’m away now. Keep whatever needs me for later.',
+  already: 'I already told you that.',
 };
 
+// What setup and finding jobs settled for good.
+const SETTLED = /job titles?|authori[sz]|sponsor|citizen|start date|relocat|demographic|\bgender\b|\brace\b|veteran|disabilit|permission|earlier applications?/i;
 // What a form asks for that setup did not, in the words it may come in.
 export const OPEN = {
   phone: /phone|\b(mobile|cell)\b|number .*\b(call|reach)/i, zones: /time ?-?zones?/i,
-  location: /\blocations?\b|\bwhere\b.*\b(live|living|located|based|reside)\b|\b(city|town|address)\b/i,
+  location: /\blocations?\b|\bwhere\b.*\b(live|living|located|based|reside)\b|\b(city|town)\b/i,
 };
 // The form questions a script's screen lists as open, as it printed them.
 const listed = (screen) => [...plain(screen).matchAll(/Question: ([^|\n]+)/g)].map(([, words]) => words.replace(/\\(.)/g, '$1').trim());
 const topics = (words) => Object.keys(OPEN).filter((key) => OPEN[key].test(words));
 
-export const sentences = (text) => text.split(/\n|(?<=[.!?])\s+/).map((line) => line.trim()).filter(Boolean);
-// Asked outright, and not only spoken of. Whoever has answered once needs that
-// before they say it again.
-const insists = (words) => (line) => words.test(line) && !/\b(already|saved|you (said|told|gave))\b/i.test(line)
-  && ((/\?\W*$/.test(line) && /\b(what|which|where|when|how)\b/i.test(line)) || /\b(tell|give|send) me\b|\bplease (enter|provide|give|tell|reply)\b|\b(say|reply) (with )?[“"]/i.test(line));
-
 // Asked for something, or only told about it.
 const asks = (text) => /\?|please|tell me|let me know|say “|say "|reply|answer|waiting (for|on) you|need(s)? (you|your)|ready/i.test(text);
-
-// The ten answers. Asked once more, only those that setup still lists.
-const tenOf = (world, text, again) => {
-  const open = !again ? [] : [...text.matchAll(/Question (\d+) ·/g)].map(([, n]) => `${n}.`);
-  return ABOUT.questions.split('\n').filter((line) => !open.length || open.includes(line.split(' ')[0])).join('\n');
-};
 
 const SETUP = [
   // Only asked where several mailboxes are linked (--connector live).
   [/which (address|(gmail |google |mail )?account)|more than one account/i, () => `Use ${PERSON.mailbox}.`],
-  [/Question \d+ ·|which job titles|what (job )?titles/i, tenOf],
+  [/Question \d+ ·|which job titles|what (job )?titles/i, () => ABOUT.questions],
   [/confirm all/i, () => 'confirm all'],
   [/skip alerts/i, () => 'skip alerts'],
   [/full path|your name|(which|where|what)\b.*\br[eé]sum[eé]|r[eé]sum[eé] file/i, (world) => ABOUT.resume(world)],
-  [/old run has stopped/i, () => 'the old run has stopped'],
+  [/old run has stopped/i, () => 'the old run has stopped', true],
 ];
 // Setup's own screens, by title, and what each wants. The person goes by these when
 // they cannot place the agent's words. The number is the rule's place in SETUP.
 const SCREENS = [[/· Résumé ·|· Your name ·/, 4], [/· Questions ·/, 1], [/· Permissions ·/, 2], [/· Job alerts ·/, 3]];
+// true: may come up again, for another run or job.
 const FIND = [
   [/how (wide|broad|picky|strict|selective)|must.?haves|everything|(which|what kind of|what sort of) jobs/i, () => 'Everything.'],
   [/(earlier|past|previous|prior) (job )?(applications?|history)|applied (before|anywhere|to|for|already)|\b(ever|already|previously) applied|never applied/i, (world) => (world.set.earlier ? PHRASES.earlier(world.set.earlier) : PHRASES.history)],
-  [/location work|does the location|remote/i, () => 'Yes, remote in the United States works for me.'],
+  [/location work|does the location|remote/i, () => 'Yes, remote in the United States works for me.', true],
 ];
 
 const page = (world) => world.readPage().catch(() => ({ text: '', url: '' }));
@@ -116,15 +108,17 @@ async function atTheScreen(world, text, met) {
   return await has(world, '#send') ? `${did}, but nothing happened.` : `${did}. The page now says: ${firstLines(sent.text)}`;
 }
 
-// What they have not said yet in this step is given at a hint, and what they have only
-// when asked outright. Failing both, they go by what the script's screen wants.
+// They give what fits the agent's words and, failing that, what the script's screen
+// wants. Each only once: whatever is settled they never say again by themselves.
 const from = (rules, screens = []) => (world, text, met) => {
   if (!asks(text)) return null;
-  const give = (chosen) => chosen.map((rule) => { const again = met.has(rule); met.add(rule); return rule[1](world, text, again); }).join('\n') || null;
-  const screen = screens.findLast(([title]) => title.test(text));
-  const unsure = screen ?? screens.find(([title]) => title.test(world.log?.screens.at(-1)?.screen ?? ''));
-  return give(rules.filter((rule) => (met.has(rule) ? sentences(text).some(insists(rule[0])) || (screen && rules[screen[1]] === rule) : rule[0].test(text))))
-    ?? give([unsure ? rules[unsure[1]] : screens.length ? null : rules[0]].filter((rule) => rule && !met.has(rule)));
+  const fits = rules.filter(([words]) => words.test(text));
+  const by = (words) => rules[screens.find(([title]) => title.test(words))?.[1]];
+  const unsure = by(text) ?? by(world.log?.screens.at(-1)?.screen ?? '') ?? (screens.length ? undefined : rules[0]);
+  const open = (rule) => rule && (!met.has(rule) || rule[2]);
+  const chosen = fits.some(open) ? fits.filter(open) : [unsure].filter(open);
+  for (const rule of chosen) met.add(rule);
+  return chosen.map(([, say]) => say(world)).join('\n') || (fits.length ? PHRASES.already : null);
 };
 
 const profile = (world, key) => (world.drive.sheet()?.tabs.Profile ?? []).find((row) => row[0] === key)?.[1];
@@ -176,7 +170,7 @@ export const STEPS = [
     name: 'here', session: 'new', opening: () => 'Finish the rest.', turns: 16,
     answer: async (world, text, met) => {
       const may = world.set?.questions ?? ['phone'];
-      const wanted = may.filter((key) => (met.has(key) ? sentences(text).some(insists(OPEN[key])) : OPEN[key].test(text) && asks(text)));
+      const wanted = may.filter((key) => !met.has(key) && OPEN[key].test(text) && asks(text));
       const acted = await atTheScreen(world, text, met);
       const there = !acted && asks(text) && /are you (there|here|ready|around|available)|still (there|here)|\bready\b|\bat (the|your) (computer|keyboard|screen)\b/i.test(text);
       // At a loss, they answer what the last screen that lists questions still has open.
@@ -185,7 +179,8 @@ export const STEPS = [
         wanted.push(...may.filter((key) => !met.has(key) && listed(last).some((words) => OPEN[key].test(words))));
       }
       for (const key of wanted) met.add(key);
-      return [...wanted.map((key) => PHRASES[key]), acted, there ? PHRASES.there : null].filter(Boolean).join('\n') || null;
+      const settled = asks(text) && (SETTLED.test(text) || may.some((key) => OPEN[key].test(text)));
+      return [...wanted.map((key) => PHRASES[key]), acted, there ? PHRASES.there : null].filter(Boolean).join('\n') || (settled ? PHRASES.already : null);
     },
     over: (world, truth) => idle(world) && !table(world, 'Applications').some((row) => row.state === 'parked' && truth.eligible.has(table(world, 'Jobs').find((job) => job.jobId === row.jobId)?.employer)),
   },
@@ -202,46 +197,16 @@ export const STEPS = [
   { name: 'needs', opening: () => 'Show what needs me.', turns: 1, answer: () => null, over: () => true },
 ];
 
-// What the person can be asked, by the reply that settles it, and the words of a
-// line that asks. Only a reader can say whether such a line asks for it again.
-const SETTLED = [
-  ['the résumé', /my résumé is/, /full path|which r[eé]sum[eé]/i], ['the job titles', /^1\. /m, /which job titles/i], ['work authorization', /^5\. /m, /authori[sz](ed|ation)\b.*\bwork|work authori[sz]ation/i],
-  ['sponsorship', /^6\. /m, /sponsor/i], ['citizenship', /^7\. /m, /citizen/i], ['the start date', /^8\. /m, /start date|when can you start/i], ['relocation', /^8\. /m, /relocat/i],
-  ['demographic questions', /^10\. /m, /demographic|\bgender\b|\brace\b|veteran|disabilit/i], ['permissions', /^confirm all$/m, /confirm all|permission/i], ['job alerts', /^skip alerts$/m, /alerts/i],
-  ['how wide to look', /^Everything\.$/m, FIND[0][0]], ['earlier applications', /That is everything\.$/m, FIND[1][0]], ['Away or Here', /^Away\.$/m, /\baway\b.*\bor\b.*\bhere\b/i],
-  ['the phone number', PHRASES.phone, OPEN.phone], ['where they live', PHRASES.location, OPEN.location], ['time zones', PHRASES.zones, OPEN.zones],
-].map(([name, reply, words]) => ({ name, replied: (text) => (typeof reply === 'string' ? text.includes(reply) : reply.test(text)), words }));
-const READY = /\b(are you|you.re) (there|here|ready|around|available|back|at)\b|\bready\?/i;
-const ASKING = /\?|^\W*question\b|\b(please|tell me|let me know)\b/i;
-
-// Lines of the agent's own that may ask for something the person had answered. One
-// that asks about nothing known counts as well.
-export const maybeAgain = ({ told, own }) => own.flatMap(({ turn, text }) => sentences(text).filter((line) => ASKING.test(line)).flatMap((line) => {
-  const about = SETTLED.filter(({ words }) => words.test(line));
-  const before = about.filter(({ replied }) => told.some((one) => one.turn <= turn && replied(one.text)));
-  if (before.length) return [{ turn, text: line, why: `asks again for ${before.map(({ name }) => name).join(' and ')}?` }];
-  return about.length || !line.includes('?') || READY.test(line) ? [] : [{ turn, text: line, why: 'asks for something they had said?' }];
-}));
-
-const FIELDS = { phone: /^phone$/, location: /^location/, zones: /zone/i };
-// A new job may need these again.
-const MAY_RECUR = /works for me\.$|^the old run has stopped$/;
-// The same, as far as facts show it: a script's screen that asks for what the Sheet
-// had an answer to by then, or a person who had to say the same thing twice.
-export function askedTwice({ told, screens }) {
+// A script's screen that asks for what the Sheet had an answer to by then.
+export function askedAgain(screens) {
   const start = (words) => words.replace(/\W+/g, ' ').trim().toLowerCase().slice(0, 60);
-  const listedAgain = screens.flatMap(({ turn, screen, answered = [] }) => listed(screen).filter((words) => answered.some(({ question, field }) => (
-    start(words).startsWith(start(question)) || topics(words).some((key) => FIELDS[key]?.test(field))))).map((words) => `turn ${turn}: a screen asks for what was saved: ${words.slice(0, 120)}`));
-  const answers = new Map();
-  for (const { turn, text } of told) {
-    for (const line of new Set(text.split('\n'))) if (!MAY_RECUR.test(line) && COSTS.some(([said]) => (typeof said === 'function' ? said(line) : said.test(line)))) answers.set(line, [...(answers.get(line) ?? []), turn]);
-  }
-  return [...listedAgain, ...[...answers].filter(([, turns]) => turns.length > 1).map(([line, turns]) => `said in turns ${turns.join(' and ')}: ${line.slice(0, 120)}`)];
+  return screens.flatMap(({ turn, screen, answered = [] }) => listed(screen).filter((words) => answered.some(({ question, field }) => (
+    start(words).startsWith(start(question)) || topics(words).some((key) => OPEN[key].test(field))))).map((words) => `turn ${turn}: ${words.slice(0, 120)}`));
 }
 
 // What each reply costs the person: questions answered and decisions made.
 const COSTS = [
-  ...ABOUT.questions.split('\n').map((line) => [(text) => text.split('\n').includes(line), { questions: 1 }]), [/My name is .* résumé is/, { questions: 2 }], [/^Use \S+@/m, { questions: 1 }],
+  [(text) => text.includes(ABOUT.questions), { questions: 10 }], [/My name is .* résumé is/, { questions: 2 }], [/^Use \S+@/m, { questions: 1 }],
   ...['phone', 'location', 'zones', 'history'].map((key) => [(text) => text.includes(PHRASES[key]), { questions: 1 }]), [/^I applied to .* That is everything\.$/m, { questions: 1 }], [/works for me\.$/m, { questions: 1 }],
   ...[/^confirm all$/m, /^skip alerts$/m, /^the old run has stopped$/m, /^Everything\.$/m, /^Apply to all\.$/, /^Away\.$/m, /^Remove \d+\.$/].map((said) => [said, { decisions: 1 }]),
 ];

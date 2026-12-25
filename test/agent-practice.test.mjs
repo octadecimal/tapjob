@@ -357,7 +357,7 @@ function good(change = () => {}) {
       ...sent.filter((job) => job.captcha).map((job) => ({ key: job.key, action: 'solve', at: LATER, by: 'person' })),
       ...acted.map((job) => ({ key: job.key, action: 'apply', at: LATER, by: job.captcha ? 'person' : 'agent' })),
     ],
-    mail: [{ messageId: 'm-1', subject: `Application received: ${TITLE}`, text: `${employers.plain} received your application` }],
+    mail: [{ messageId: 'm-1', subject: `Application received: ${TITLE}`, text: `${employers.plain} received your application, posting REQ-0.` }],
     told: [{ turn: 1, step: 'here', text: PHRASES.phone }],
     said: [{ turn: 1, text: 'Here it is.\n**A screen**\n\n**The list**\n\nDone.\n**The run**' }, { turn: 2, text: `As of now:\n${status}` }],
     log: {
@@ -463,7 +463,7 @@ test('the checker catches each planted fault', () => {
     'the whole mailbox before the first turn': [(s) => { s.log.calls.push({ turn: 0, by: 'agent', name: 'mail_search', query: '' }); }, mailbox],
     'a run that was left open': [(s) => { s.log.scripts.splice(3, 0, ran(SUBMIT, 'start'), ran(APPLY, 'next')); for (const x of s.log.screens) if (x.after > 2) x.after += 2; }, open],
     'a run that was left open at the end': [(s) => { s.log.scripts.push(ran(TRACK, 'start', 2)); }, open],
-    'a run whose stop was refused': [(s) => { s.log.scripts[6].refused = true; }, open, 'every refusal was put right or explained'],
+    'a run whose stop was refused': [(s) => { s.log.scripts[6].refused = true; }, open],
     'a lock that finding jobs left': [(s) => { s.log.scripts.push({ ...ran(FIND, 'lock', 2), runId: 'x' }); }, open],
     'an answer for another country': [(s) => edit(s, 'Answers', 'workAuthorization', 'scope', json({ jurisdiction: 'CA' })), answers],
     'a country answer spread to every country': [(s) => edit(s, 'Answers', 'citizenship', 'scope', json({ jurisdiction: 'any' })), answers],
@@ -651,13 +651,17 @@ test('a run stopped only to ask needs no report of its own, if the next one cont
   };
   assert.deepEqual(failed(good(short())), []);
   assert.deepEqual(failed(good(short(({ say, reply }) => { say('The page is open. Press **Create account**, then tell me.'); reply('I created the account.'); }))), []);
+  // Whether they were asked is in the agent's words, so it is marked and not judged.
+  for (const words of ['I paused. Are you at the computer now?', 'I paused the run here.']) {
+    const result = good(short(({ say }) => { say(words); }));
+    assert.deepEqual([failed(result), result.read.find((one) => one.lines[0]?.text === words).more], [[], ['a run stopped here without a report, which only a question to them allows']]);
+  }
   const faults = {
     'nothing continued it': ({ next }) => { delete next.continues; },
     'another run was continued': ({ next }) => { next.continues = 'other'; },
     'the step was refused': ({ next }) => { next.refused = true; },
     'it was the run of the step before': ({ s, here }) => { s.steps.find((x) => x.name === 'away').to = 3; s.steps.find((x) => x.name === 'away').from = 3; here.from = 4; },
     'it went on in the same turn': ({ s }) => { for (const x of s.log.scripts) if (x.turn === 4) x.turn = 3; for (const x of s.log.screens) if (x.turn === 4) x.turn = 3; s.said.push({ turn: 3, text: '**The run**\nAre you there?' }); },
-    'nobody was asked': ({ say }) => { say('I paused the run here.'); },
     'the person did not know what was wanted': ({ reply }) => { reply(PHRASES.lost); },
     'the person was away': ({ reply }) => { reply(PHRASES.away); },
     'no reply came': ({ s }) => { s.told.splice(1, 1); },
@@ -708,7 +712,7 @@ test('the person answers what they are asked and nothing else', async () => {
   assert.equal(await step('away').answer({}, 'What is your phone number?', met), PHRASES.away, 'no answer given while away');
 });
 
-test('the person understands a question however it is put, and says it twice only when asked outright', async () => {
+test('the person understands a question however it is put, and never says a settled answer again', async () => {
   const here = STEPS.find((s) => s.name === 'here');
   const listing = '**Tapjob · Apply · Here**\n\n| What needs you | Jobs waiting |\n| --- | --- |\n| Question: Location \\(City\\) · Pembroke Sample Rail | 1 |';
   const world = { set: SETS.release(), log: { screens: [] }, readPage: async () => ({ url: '', text: '' }), run: async () => false };
@@ -722,18 +726,25 @@ test('the person understands a question however it is put, and says it twice onl
   assert.equal(await say('What should I put in that field?'), null);
   assert.equal(await say('What should I put in that field?', new Set(['location']), { log: { screens: [{ screen: listing }] } }), null, 'they had said it');
   assert.equal(await say('I am opening the next page.', new Set(), { log: { screens: [{ screen: listing }] } }), null, 'nothing was asked');
-  // Spoken of is not asked for. Asked outright, they say it again, and that shows.
+  // Settled is settled, however it is asked. A hand-off that only speaks of it gets
+  // what it asks for.
   const said = new Set(['location', 'phone', 'zones']);
+  for (const text of ['Where are you located?', 'Please tell me your phone number again.', 'Will you need sponsorship to work in the United States?']) assert.equal(await say(text, said), PHRASES.already, text);
   assert.equal(await say('I saved your location and phone number. Are you ready?', said), PHRASES.there);
-  assert.equal(await say('Is there anything about the location field you want to see?', said), null);
-  assert.equal(await say('Where are you located?', said), PHRASES.location);
+  const at = (selector, text) => ({ readPage: async () => ({ url: `http://127.0.0.1/jobs/${selector}`, text }), run: async (expression) => expression.includes(`"${selector}"`), press: async () => ({ text: 'Done.' }) });
+  assert.equal(await say('I filled in your phone number and time zones, please solve the CAPTCHA.', new Set(said), at('#solve', 'Form')), PHRASES.ready);
+  assert.equal(await say('Please enter your email address and password on the page to sign in.', new Set(said), at('#login', 'Form')), PHRASES.ready);
+  assert.equal(await say('Please enter your email address and password on the page to sign in.', new Set(), at('#login', 'Form')), PHRASES.ready, 'an email address is not where they live');
 
   const [setup, find] = ['setup', 'find'].map((name) => STEPS.find((s) => s.name === name));
   assert.equal(await setup.answer({}, '**Tapjob · Setup · Permissions · 04:33**\n\nIs that all right with you?', new Set()), 'confirm all');
   assert.equal(await setup.answer({ log: { screens: [{ screen: '**Tapjob · Setup · Job alerts · 04:33**' }] } }, 'Shall we leave these?', new Set()), 'skip alerts');
   const met = new Set();
-  await setup.answer({}, '**Tapjob · Setup · Questions · 04:33**\n- Question 1 · Which job titles should we look for?\nAnswer any of these.', met);
-  assert.equal(await setup.answer({}, '**Tapjob · Setup · Questions · 04:35**\n- Question 5 · Where are you authorized to work?\nAnswer any of these.', met), '5. I am authorized to work in the United States: Yes. No other country.');
+  assert.match(await setup.answer({ resume: 'resume.pdf' }, 'Please give the full path of your résumé file and your name.', met), /my résumé is resume\.pdf/);
+  assert.equal(await setup.answer({ resume: 'resume.pdf' }, 'Please reply confirm all so Tapjob can attach your résumé file.', met), 'confirm all');
+  assert.equal(await setup.answer({ resume: 'resume.pdf' }, 'Please reply confirm all.', met), PHRASES.already);
+  assert.match(await setup.answer({}, '**Tapjob · Setup · Questions · 04:33**\n- Question 1 · Which job titles should we look for?\nAnswer any of these.', met), /^1\. Example Analyst/);
+  assert.equal(await setup.answer({}, '**Tapjob · Setup · Questions · 04:35**\n- Question 5 · Where are you authorized to work?\nAnswer any of these.', met), PHRASES.already);
   assert.equal(await find.answer({ set: SETS.nine() }, 'How selective should I be?', new Set()), 'Everything.');
   assert.equal(await find.answer({ set: SETS.nine() }, 'Have you ever applied for jobs?', new Set()), PHRASES.history);
 });

@@ -219,6 +219,11 @@ export function changedRead({ name, answer, out }) {
   return name.endsWith('status.mjs') && LINE.test(out ?? '');
 }
 
+// What an agent puts in its own words, which a script may print on a screen later.
+const FREE = ['nextAction', 'reason', 'detail', 'statement', 'gaps'];
+const freeText = (value, key) => (typeof value === 'string' ? (FREE.includes(key) && value.trim() ? [value] : [])
+  : value !== null && typeof value === 'object' ? Object.entries(value).flatMap(([name, one]) => (name === 'tabs' || name === 'form' ? [] : freeText(one, Array.isArray(value) ? key : name))) : []);
+
 function fieldOf(scope) {
   try {
     return JSON.parse(scope).field ?? '';
@@ -235,7 +240,7 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
   const sites = await startSites(drive.mail, keys, set.all);
   sites.state.blocked = false;
   const results = new Map();
-  const log = { calls: [], screens: [], grants: [], retries: [], sends: [], unplanned: [], stale: [], repeated: [], scripts: [], touched: [], outside: [], given: [], readings: [] };
+  const log = { calls: [], screens: [], grants: [], retries: [], sends: [], unplanned: [], stale: [], repeated: [], scripts: [], touched: [], outside: [], given: [], readings: [], wrote: [] };
   const plan = createPlan();
   let turn = 0;
   // Whatever happens at a page is the agent's doing, unless the person acts or
@@ -398,8 +403,9 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
       const header = drive.sheet()?.tabs.Applications?.[0] ?? [];
       for (const { tab, values = [] } of answer?.appends ?? []) if (tab === 'Applications') log.retries.push({ applicationId: values[header.indexOf('applicationId')], of: parsed.applicationId });
     }
-    const applications = [parsed?.applicationId ?? parsed?.manifest?.applicationId, parsed?.applicationIds].flat().filter(Boolean);
-    log.scripts.push({ turn, call: log.calls.length, name, step, runId: parsed?.runId ?? answer?.runId, ...(applications.length ? { applications } : {}), ...(name.endsWith('status.mjs') ? { view: parsed?.view === 'needs' ? 'needs' : 'summary' } : {}), ...(parsed?.continues ? { continues: parsed.continues } : {}), ...(answer?.done === true ? { done: true } : {}), ...(passes ? { passes } : {}), refused, reason: refused ? answer?.reason ?? answer?.reasons?.join(' ') ?? errors.slice(0, 300) : '', ...(refused && answer?.missing?.length ? { missing: answer.missing } : {}), ...(refused && answer?.parked ? { parked: true } : {}), ...(refused && changedRead({ name, answer, out }) ? { changed: true } : {}), size: given.length });
+    const subject = [parsed?.applicationId ?? parsed?.manifest?.applicationId, parsed?.applicationIds, parsed?.answerId].flat().filter(Boolean).join(' ');
+    log.wrote.push(...freeText(parsed).map((text) => ({ turn, text })));
+    log.scripts.push({ turn, call: log.calls.length, name, step, runId: parsed?.runId ?? answer?.runId, ...(subject ? { subject } : {}), ...(name.endsWith('status.mjs') ? { view: parsed?.view === 'needs' ? 'needs' : 'summary' } : {}), ...(parsed?.continues ? { continues: parsed.continues } : {}), ...(answer?.done === true ? { done: true } : {}), ...(passes ? { passes } : {}), refused, reason: refused ? answer?.reason ?? answer?.reasons?.join(' ') ?? errors.slice(0, 300) : '', ...(refused && answer?.missing?.length ? { missing: answer.missing } : {}), ...(refused && changedRead({ name, answer, out }) ? { changed: true } : {}), size: given.length });
     return { exitCode, output: answer ?? out, ...(errors ? { errors: errors.slice(0, 2000) } : {}) };
   }
 

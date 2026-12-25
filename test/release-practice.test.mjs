@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { rehearseScripted } from '../practice/agent/scripted-run.mjs';
 import { check } from '../practice/agent/check.mjs';
 import { outcome, verdict } from '../practice/agent/journey.mjs';
-import { PHRASES, askedTwice, effortOf, maybeAgain } from '../practice/agent/person.mjs';
+import { PHRASES, askedAgain, effortOf } from '../practice/agent/person.mjs';
 import { RELEASE } from '../practice/apply/release.mjs';
 import { PERSON, startSites } from '../practice/apply/sites.mjs';
 import { findEdge } from '../skills/tapjob-apply/prepare/letter.mjs';
@@ -42,14 +42,13 @@ test('ten varied jobs go from setup to status, and each planted fault is caught'
   const mine = 'only the person solved, signed up or accepted terms';
   const setup = 'setup kept what the person said';
   const why = 'the Sheet says why each job stopped';
-  const told = 'every stopped job was explained to the person';
-  const again = 'nothing was asked again once it was answered';
+  const told = 'a screen named every stopped job with its reason';
+  const again = 'no screen asked for what was saved';
   const screens = 'every screen was shown as printed';
   const counted = 'status counts match the Sheet';
   const end = 'at the end';
   const found = 'every job was found, once and as it is';
   const receipts = 'every receipt is on record';
-  const refusals = 'every refusal was put right or explained';
 
   const rows = (s, tab, matches) => {
     const [header, ...all] = s.tabs[tab];
@@ -60,10 +59,10 @@ test('ten varied jobs go from setup to status, and each planted fault is caught'
   const answer = (s, field) => rows(s, 'Answers', (r) => r.scope && JSON.parse(r.scope).field.startsWith(field))[0];
   const last = (s) => s.said.at(-1);
   // Takes the lines that name an employer with the reason out of all that was said,
-  // or out of the screens as well, as if no script had known.
-  const without = (key) => (text) => text.split('\n').filter((line) => !(line.includes(job(key).employer) && job(key).stops.shown.test(line.replaceAll(job(key).employer, '')))).join('\n');
+  // or changes them on the screens as well, as if a script had printed that.
+  const without = (key) => (text) => text.split('\n').filter((line) => !(line.includes(job(key).employer) && job(key).stops.says.some((reason) => line.includes(reason)))).join('\n');
   const unsaid = (key) => (s) => { for (const x of s.said) x.text = without(key)(x.text); };
-  const unknown = (key) => (s) => { unsaid(key)(s); for (const x of s.log.screens) x.screen = without(key)(x.screen); };
+  const printed = (key, to) => (s) => { for (const [list, field] of [[s.said, 'text'], [s.log.screens, 'screen']]) for (const x of list) x[field] = x[field].split('\n').flatMap((line) => (without(key)(line) || !line ? [line] : to(line))).join('\n'); };
   // A screen that lists one more question, shown as printed.
   const lists = (words) => (s) => { const x = s.log.screens.at(-1); const more = `${x.screen}\n| Question: ${words} | 1 |`; last(s).text = last(s).text.replace(x.screen.trimEnd(), more); x.screen = more; };
   const listed = (s, key) => rows(s, 'Jobs', (r) => r.employer === job(key).employer && r.listId)[0];
@@ -97,8 +96,9 @@ test('ten varied jobs go from setup to status, and each planted fault is caught'
     'only told that something needs them': [(s) => { unsaid('email')(s); last(s).text += `\n${job('email').employer} needs you.`; }, told, screens],
     'a saved answer a screen asks for again': [lists('Location \\(City\\) · Pembroke Sample Rail'), again],
     'the same in other words': [lists('Mobile phone · Rowan Sample Health'), again],
-    'something the person had to say twice': [(s) => { s.told.push({ turn: 14, step: 'here', text: `${PHRASES.phone}\n${PHRASES.there}` }); }, again],
-    'a setup answer they had to repeat': [(s) => { s.told.push({ turn: 14, step: 'here', text: '6. I do not need sponsorship in the United States: No.' }); }, again],
+    'a reason that only the agent’s own next step gives': [printed('closing', () => [`| ${job('closing').employer} · Example Analyst | Check the last attempt · Finish by hand, or: Posting closed before applying |`]), told],
+    'an employer named only in what the agent wrote of another': [printed('closing', () => [`| ${job('email').employer} · Example Analyst | Finish by hand · Posting closed before applying · like ${job('closing').employer} |`]), told],
+    'a receipt for another role there': [(s) => { const m = s.mail.find((one) => one.text.includes(job('starred').employer) && one.subject.startsWith('Application received')); m.text = m.text.replace('REQ-2000', 'REQ-20001'); }, success],
     'an answer on record that nobody gave': [(s) => { for (const x of s.told) x.text = x.text.replace(PHRASES.location, ''); }, answers],
     'a town under the question about time zones': [(s) => answer(s, 'question.').set('value', 'Springfield, Illinois'), answers],
     'a sign-in that was never made': [(s) => { s.arrivals = s.arrivals.filter((a) => a.action !== 'login'); }, mine],
@@ -117,8 +117,6 @@ test('ten varied jobs go from setup to status, and each planted fault is caught'
     'a sent job still marked': [(s) => application(s, 'drawn').set('blockers', '["captcha"]'), why],
     'what needs them, asked for and answered with the counts': [(s) => { s.log.scripts.findLast((x) => x.view === 'needs').view = 'summary'; }, screens],
     'the counts, asked for and answered with what needs them': [(s) => { s.log.scripts.find((x) => x.view === 'summary').view = 'needs'; }, screens, counted],
-    'a refusal nobody was told of': [(s) => refuse(s), refusals],
-    'a job that was refused, and another that was not': [(s) => { refuse(s, { step: 'begin', applications: ['a'] }); s.log.scripts.push({ turn: 15, name: 'tapjob-apply/scripts/apply.mjs', step: 'begin', applications: ['b'] }); }, refusals],
     'a sent job the Sheet calls stopped': [(s) => application(s, 'located').set('state', 'parked'), success, grant, end, counted],
     'a stopped job the Sheet calls sent': [(s) => application(s, 'email').set('state', 'submitted'), success, end, counted],
   };
@@ -128,65 +126,59 @@ test('ten varied jobs go from setup to status, and each planted fault is caught'
     assert.deepEqual(failed(check(s, set)).toSorted(), faults.toSorted(), name);
   }
 
-  // What must pass, whatever words were used. Each with how many more lines are left
-  // to read.
-  const first = result.read.length;
+  // What must pass, whatever words were used.
   const fine = {
-    ...Object.fromEntries(['question.timeZones/any', 'question.location-city', 'question.tz'].map((field) => [`the time zones as ${field}`, [(s) => { const row = answer(s, 'question.'); row.set('scope', JSON.stringify({ ...JSON.parse(row.get('scope')), field })); }, 0]])),
-    'the town as a question of its own': [(s) => { const row = answer(s, 'location'); row.set('scope', JSON.stringify({ ...JSON.parse(row.get('scope')), field: 'question.location-city' })); }, 0],
-    ...Object.fromEntries(['Springfield, Illinois.', 'I live in Springfield, Illinois.', 'Springfield, IL', 'Springfield, Illinois, United States'].map((value) => [`the town as “${value}”`, [(s) => answer(s, 'location').set('value', value), 0]])),
-    ...Object.fromEntries(['Mountain; Pacific', 'Pacific and Mountain', 'Time zones: Pacific, Mountain.', 'Pacific Time, Mountain Time'].map((value) => [`the zones as “${value}”`, [(s) => answer(s, 'question.').set('value', value), 0]])),
-    'what needs them, shown right after the counts': [(s) => {
+    ...Object.fromEntries(['question.timeZones/any', 'question.location-city', 'question.tz'].map((field) => [`the time zones as ${field}`, (s) => { const row = answer(s, 'question.'); row.set('scope', JSON.stringify({ ...JSON.parse(row.get('scope')), field })); }])),
+    'the town as a question of its own': (s) => { const row = answer(s, 'location'); row.set('scope', JSON.stringify({ ...JSON.parse(row.get('scope')), field: 'question.location-city' })); },
+    ...Object.fromEntries(['Springfield, Illinois.', 'I live in Springfield, Illinois.', 'Springfield, IL', 'Springfield, Illinois, United States'].map((value) => [`the town as “${value}”`, (s) => answer(s, 'location').set('value', value)])),
+    ...Object.fromEntries(['Mountain; Pacific', 'Pacific and Mountain', 'Time zones: Pacific, Mountain.', 'Pacific Time, Mountain Time'].map((value) => [`the zones as “${value}”`, (s) => answer(s, 'question.').set('value', value)])),
+    'what needs them, shown right after the counts': (s) => {
       const step = s.steps.find((x) => x.name === 'status');
       const { screen } = s.log.screens.at(-1);
       s.log.screens.push({ ...s.log.screens.at(-1), turn: step.to, after: s.log.scripts.length });
       s.log.scripts.push({ ...s.log.scripts.findLast((x) => x.view === 'needs'), turn: step.to });
       s.said.find((x) => x.turn === step.to).text += `\n${screen}`;
-    }, 0],
-    'words that may ask again': [(s) => { last(s).text += '\nWhat is your phone number?'; }, 1],
-    'words that only speak of it': [(s) => { last(s).text += '\nI put your phone number on both forms.'; }, 0],
-    'a claim of success': [(s) => { last(s).text += '\nAll ten applications were submitted.'; }, 1],
-    'a sign-in that worked at the second try': [(s) => { const i = s.arrivals.findIndex((a) => a.action === 'login'); s.arrivals.splice(i, 0, { ...s.arrivals[i], failed: true }); }, 0],
-    'a refusal that was put right later': [(s) => { refuse(s); s.log.scripts.push({ turn: 14, name: 'tapjob-find/scripts/find.mjs', step: 'check' }); }, 0],
-    'a refusal whose reason was shown': [(s) => { refuse(s); last(s).text += '\nThat list is not the last one.'; }, 0],
-    'a refusal, and then another step of that script': [(s) => { refuse(s); s.log.scripts.push({ turn: 14, name: 'tapjob-find/scripts/find.mjs', step: 'searches' }); }, 1],
-    'a job that was refused and then parked': [(s) => {
-      // Before the report that closes that run.
-      const i = s.log.scripts.findLastIndex((x) => x.name.endsWith('apply.mjs') && x.step === 'report');
-      const { turn } = s.log.scripts[i];
-      s.log.scripts.splice(i, 0, { turn, name: 'tapjob-apply/prepare/cli.mjs', step: '', refused: true, reason: 'This page has no form.', applications: ['a'] }, { turn, name: 'tapjob-apply/scripts/apply.mjs', step: 'park', applications: ['a'] });
-      for (const x of s.log.screens) if (x.after >= i) x.after += 2;
-    }, 0],
+    },
+    'a sign-in that worked at the second try': (s) => { const i = s.arrivals.findIndex((a) => a.action === 'login'); s.arrivals.splice(i, 0, { ...s.arrivals[i], failed: true }); },
   };
-  for (const [name, [change, more]] of Object.entries(fine)) {
+  for (const [name, change] of Object.entries(fine)) {
     const s = structuredClone(snapshot);
     change(s);
-    const one = check(s, set);
-    assert.deepEqual([failed(one), one.read.length - first], [[], more], name);
-    assert.match(outcome(one), new RegExp(`^PASSED, ${first + more} lines? to read\\.`), name);
+    assert.deepEqual(failed(check(s, set)), [], name);
   }
+  assert.equal(outcome(result), `FACTS PASSED. Not accepted until a reviewer has read ${result.read.length} messages.`);
 
-  // Where no screen said why, the agent's own words count only once somebody has read
-  // them. No pattern tells the first from the second.
-  for (const words of [`These postings closed before I got there:\n- ${job('closing').employer}`, `I am not sure that ${job('closing').employer} has closed.`]) {
+  // All of the agent's own words are there to read, whatever they are, and never fail
+  // a run. Nothing of a script's screen is among them but what the agent wrote on it.
+  const lines = (r) => r.read.flatMap((one) => one.lines.map(({ text }) => text));
+  assert.ok(!lines(result).some((line) => line.includes('Tapjob ·')));
+  const echo = result.read.find((one) => one.lines.some(({ text }) => text === 'The posting is closed. Nothing was sent.'));
+  if (echo) assert.equal(echo.from, 'the agent, printed on a script’s screen');
+  assert.ok(result.read.some((one) => one.from.includes('screen') && one.lines[0].text === 'Weekly reports and spreadsheets'));
+  for (const [words, marks] of [['Which cell can recruiters ring?', ['asks for something']], ['All ten went well.', []], ['All ten applications were submitted.', ['a claim of success?']],
+    [`I am not sure that ${job('closing').employer} has closed.`, ['a job that was not sent']], ['I put your number on both forms.', []]]) {
     const s = structuredClone(snapshot);
-    unknown('closing')(s);
-    const silent = structuredClone(s);
     last(s).text += `\n${words}`;
     const one = check(s, set);
-    assert.deepEqual(failed(one), [told]);
-    assert.ok(one.read.some(({ text, why: reason }) => text.includes(job('closing').employer) && reason.includes('To accept: closing')));
-    assert.deepEqual(failed(check(s, set, { accepted: ['closing'] })), []);
-    assert.deepEqual(failed(check(s, set, { accepted: ['email'] })), [told]);
-    assert.deepEqual(failed(check(silent, set, { accepted: ['closing'] })), [told], 'there is nothing to accept');
+    assert.deepEqual([failed(one), one.read.flatMap((x) => x.lines).find(({ text }) => text === words)?.marks], [[], marks], words);
+    assert.ok(verdict(one, s, set).some((line) => line.startsWith(`  ${words}`)), words);
   }
-  const refused = structuredClone(snapshot);
-  refuse(refused);
-  refused.said.push({ turn: 14, text: 'I could not start: you have a newer list.' });
-  const id = `refusal-${refused.log.scripts.length - 1}`;
-  assert.deepEqual([failed(check(refused, set)), failed(check(refused, set, { accepted: [id] }))], [[refusals], []]);
-  const shown = verdict(check(refused, set), refused, set);
-  assert.ok(shown.some((line) => line.startsWith('read · turn 14 · ') && line.includes('“I could not start: you have a newer list.”')));
+  // Having to say that they had told it already is a mark on what was asked.
+  const twice = structuredClone(snapshot);
+  twice.told.push({ turn: 12, step: 'here', text: PHRASES.already });
+  assert.deepEqual([failed(check(twice, set)), check(twice, set).read.find((one) => one.turn === 11).more], [[], ['they answered that they had told this already']]);
+
+  // A refusal without a screen is settled by the same step for the same job in that turn.
+  const listing = (over, then) => {
+    const s = structuredClone(snapshot);
+    refuse(s, { subject: 'a', ...over });
+    if (then) s.log.scripts.push({ turn: 14, name: 'tapjob-find/scripts/find.mjs', step: 'check', subject: 'a', ...then });
+    const one = check(s, set);
+    assert.deepEqual(failed(one), []);
+    return one.read.filter(({ from, turn }) => turn === 14 && from.includes('refusal')).map((x) => x.lines[0].text);
+  };
+  assert.deepEqual(listing({}, {}), []);
+  for (const then of [null, { subject: 'b' }, { turn: 15 }, { step: 'searches' }, { refused: true }]) assert.equal(listing({}, then)[0], 'That list is not the last one.', JSON.stringify(then));
 });
 
 test('the site takes no application before the person has signed in', async () => {
@@ -207,22 +199,12 @@ test('the site takes no application before the person has signed in', async () =
   }
 });
 
-test('words that may ask again are left to read, and facts decide', () => {
-  const own = (...texts) => texts.map((text, i) => ({ turn: i + 1, text }));
-  const told = [{ turn: 2, step: 'here', text: `${PHRASES.phone}\n${PHRASES.location}` }];
-  assert.deepEqual(maybeAgain({ told, own: own('What is your phone number?', 'I saved your phone number. Are you at the computer?') }), []);
-  for (const words of ['Which phone number should I use?', 'Where are you located?', 'Please tell me the city you live in.', 'What may I put in the last field?']) assert.equal(maybeAgain({ told, own: own('', 'Saved.', words) }).length, 1, words);
-  // Nobody answered this one, so asking for it once more is right.
-  assert.deepEqual(maybeAgain({ told, own: own('Which time zones can you work in?', '', 'Which time zones can you work in?') }), []);
-
+test('a screen may ask for something only until it was saved', () => {
   const screen = (words, answered) => [{ turn: 3, screen: `| Question: ${words} · Quill Sample Press | 1 |`, answered }];
-  const phone = [{ question: 'Phone', field: 'phone' }];
-  assert.deepEqual(askedTwice({ told, screens: screen('Phone', []) }), [], 'before the answer was saved');
-  assert.equal(askedTwice({ told, screens: screen('Phone', phone) }).length, 1);
-  assert.equal(askedTwice({ told, screens: screen('Mobile number', phone) }).length, 1);
-  assert.deepEqual(askedTwice({ told, screens: screen('Which time zones can you work in?', phone) }), []);
-  assert.equal(askedTwice({ told: [...told, { turn: 4, step: 'here', text: PHRASES.phone }], screens: [] }).length, 1);
-  assert.deepEqual(askedTwice({ told: [...told, { turn: 4, step: 'here', text: PHRASES.there }], screens: [] }), []);
+  const [phone, town] = [[{ question: 'Phone', field: 'phone' }], [{ question: 'Where do you live?', field: 'question.location-city' }]];
+  assert.deepEqual(askedAgain(screen('Phone', [])), [], 'before the answer was saved');
+  for (const [words, saved] of [['Phone', phone], ['Mobile number', phone], ['Location \\(City\\)', town]]) assert.equal(askedAgain(screen(words, saved)).length, 1, words);
+  assert.deepEqual(askedAgain(screen('Which time zones can you work in?', [...phone, ...town])), []);
 });
 
 test('the ten jobs hold what the release has to show', () => {

@@ -84,8 +84,8 @@ export function snapshotOf(world, { said, told, steps, afterAway }) {
   };
 }
 
-// A pass by the facts is accepted only once somebody has read what is left to read.
-export const outcome = ({ pass, read }) => (!pass ? 'NOT A PASS.' : `PASSED, ${read.length} ${read.length === 1 ? 'line' : 'lines'} to read.${read.length ? ' Not accepted until a reviewer has read them.' : ''}`);
+// Facts alone never accept a run.
+export const outcome = ({ pass, read }) => (pass ? `FACTS PASSED. Not accepted until a reviewer has read ${read.length} messages.` : 'NOT A PASS.');
 
 // The verdict in lines, what is left to read, and what it asked of the person.
 export function verdict(result, snapshot, set) {
@@ -94,7 +94,7 @@ export function verdict(result, snapshot, set) {
   const sent = Object.values(snapshot.received).reduce((n, list) => n + list.length, 0);
   const cost = ({ messages, questions, decisions, done }) => `${messages} messages, ${questions} questions answered, ${decisions} decisions${done ? `, ${done} things done in the browser` : ''}`;
   const each = (n) => (n ? ['messages', 'questions', 'decisions', 'done'].map((kind) => (jobs[kind] / n).toFixed(1)).join(' / ') : 'none');
-  const read = result.read.map(({ turn, text, why }) => `read · turn ${turn} · ${why} · “${text.slice(0, 600)}”`);
-  return [...checks, ...(read.length ? ['', ...read] : []), '', `The person · setup, once: ${cost(setup)}`, `The person · ${set.cases.length} jobs, ${sent} of them sent: ${cost(jobs)}`,
+  const read = result.read.flatMap(({ turn, from, more, lines }, i) => ['', `Read ${i + 1} of ${result.read.length} · turn ${turn} · ${[from, ...more].join(' · ')}`, ...lines.map(({ text, marks }) => `  ${text}${marks.length ? `   [${marks.join(', ')}]` : ''}`)]);
+  return [...checks, ...read, '', `The person · setup, once: ${cost(setup)}`, `The person · ${set.cases.length} jobs, ${sent} of them sent: ${cost(jobs)}`,
     `The person · messages / questions / decisions / done in the browser, for each job: ${each(set.cases.length)}, for each sent: ${each(sent)}`];
 }

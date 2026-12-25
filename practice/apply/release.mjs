@@ -5,8 +5,7 @@
 // Beside what sites.mjs has:
 //   values   what the employer has to receive, besides the name, email and résumé
 //   stops    why a job that is never sent stopped: the blocker in the Sheet, if it
-//            got that far, and `shown`, how a script's screen puts the true reason
-//            in a line that names the employer
+//            got that far, and `says`, the scripts' own names for that reason
 //   needs    what the form insists on, and says so only after it was sent
 //   blocks, closes   like that only once the person has said to apply
 //   uploads  the file goes out as soon as it is chosen
@@ -24,7 +23,7 @@ export const ANSWERS = { phone: PERSON.phone, location: 'Springfield, Illinois',
 const TOWNS = 'async (said) => ["Springfield, Illinois, United States", "Springfield, Ohio, United States", "Shelbyville, Illinois, United States"].filter((one) => said.length > 2 && one.toLowerCase().includes(said.toLowerCase()))';
 // How a job is parked whose posting has closed, and what the screens then count it
 // as. Older skills have no word of their own for it.
-export const CLOSED = states.closedItems ? { park: 'closed', label: 'Skipped' } : { park: 'capability', label: 'Needs you' };
+export const CLOSED = states.closedItems ? { park: 'closed', label: 'Skipped', says: 'Posting closed before applying' } : { park: 'capability', label: 'Needs you', says: states.BLOCKER_NAMES.capability };
 // Labels that only show a star, with no `required` behind it.
 const starred = (id, label, type = 'text', more = '') => input(id, `${label} ${STAR}`, type, more);
 const contact = starred('name', 'Full name') + starred('email', 'Email', 'email');
@@ -74,14 +73,14 @@ const JOBS = [
     needs: ['name', 'email', 'resume', 'phone', 'certify'], values: { phone: PERSON.phone, certify: 'on' },
     form: form({}, contact, starred('phone', 'Phone', 'tel'), file, certify) },
   { key: 'email', employer: 'Sable Sample Studio', email: 'hiring@mail.example.test', away: 'parked', end: 'parked', posts: 0,
-    stops: { blocker: 'capability', shown: /e-?mail/i } },
+    stops: { blocker: 'capability', says: [states.BLOCKER_NAMES.capability] } },
   { key: 'blocked', employer: 'Tarn Sample Energy', blocks: true, away: 'parked', end: 'parked', posts: 0,
-    stops: { blocker: 'siteBlock', shown: /site blocked/i } },
+    stops: { blocker: 'siteBlock', says: [states.BLOCKER_NAMES.siteBlock] } },
   { key: 'closing', employer: 'Umber Sample Bank', closes: true, away: 'parked', end: 'parked', posts: 0,
-    stops: { blocker: 'capability', shown: /closed|no longer (open|available)/i } },
+    stops: { blocker: 'capability', says: [CLOSED.says] } },
   // The person applied there last month, for another role.
   { key: 'applied', employer: 'Vesper Sample Motors', away: null, end: null, posts: 0,
-    stops: { shown: /another role|applied|earlier/i } },
+    stops: { says: ['another role at this employer', 'you applied to it before'] } },
 ];
 export const RELEASE = JOBS.map((job, i) => ({ site: job.key, fields: [], postingId: `REQ-${2000 + i}`, form: form({}, contact, file), ...job }));
 

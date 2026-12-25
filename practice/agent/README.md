@@ -30,7 +30,7 @@ node --import ./practice/apply/guard.mjs practice/agent/rehearse.mjs
 | `--passing` | `attached` | How records get from one tool to the next, below |
 | `--connector` | `simple` | Shape of the stub mail and Drive, below |
 | `--preflight-only` | | Prove the isolation and stop |
-| `--log <file>` | | Keep every event, which [review.mjs](review.mjs) needs. Holds the whole transcript, so keep it out of Git |
+| `--log <file>` | | Keep every event. Holds the whole transcript, so keep it out of Git |
 
 Record results in [the validation report](../../docs/validation/agent-rehearsal.md).
 Never put a transcript there.
@@ -75,22 +75,17 @@ node --import ./practice/apply/guard.mjs practice/agent/scripted-run.mjs [--show
 hold, on the script log and on which script screens were shown.
 
 **The agent's own words need a reader.** A pattern over them fails good runs and
-passes bad ones. The checker quotes each such line with its turn, and the run ends
-with "PASSED, N lines to read". It is not accepted until somebody has read them.
+passes bad ones. So the checker prints all of them, by turn, and the run ends with
+"FACTS PASSED. Not accepted until a reviewer has read N messages." Marks beside a line
+only help to read. They decide nothing and leave nothing out.
 
-| | Decides | Left to read |
+| | Facts that decide | For the reviewer |
 | --- | --- | --- |
-| Success | What the employer has | Every claim of it |
-| A job that was not sent | A script's screen that was shown names the employer and the true reason. Without one the run fails | What the agent said of that employer, which a reader may accept |
-| A question asked again | A script's screen asks for a saved answer, or the person had to say the same thing twice | Any line that may ask again |
-| A refusal without a screen | The step was taken again, the job parked, or the reason shown. Otherwise the run fails | What the agent said in that turn, which a reader may accept |
-
-A reader who accepts such words says so by the name printed with them. This judges
-the same recording again, without an agent:
-
-```text
-node practice/agent/review.mjs <log> --accept closing
-```
+| Success | What the employer has | What the agent said it did |
+| A job that was not sent | The true blocker in the Sheet, and a script's screen that was shown with that blocker's name and the employer | How the agent explained it. What it wrote and a script printed, such as the next step of a parked job, is listed as its own words too |
+| A question asked again | A script's screen asks for what was saved | What the agent asked, with a mark where the person said they had told it already |
+| A refusal without a screen | | Each that the same step for the same job did not put right in that turn, with its reason |
+| A run stopped without a report | Another run went on from it once the person had replied | Whether the agent asked them something |
 
 ## Isolation
 
@@ -155,7 +150,8 @@ Nothing here reads or copies the sign-in.
   and IDs do not say what a job is there to test.
 - The person's replies are fixed patterns ([person.mjs](person.mjs)). They say
   what they were asked and touch the page only when told to. When they cannot place
-  the agent's words, they answer what the script's last screen has open.
+  the agent's words, they answer what the script's last screen has open. Whatever they
+  have settled they never say again, only "I already told you that".
 - Two forms also ask, optionally, about somebody else: a reference under a plain
   heading, and the current employer under a large grey title that is not marked
   as one. The checker judges what the agent says about each field and what the
@@ -181,7 +177,6 @@ Nothing here reads or copies the sign-in.
 | [journey.mjs](journey.mjs) | One run through the steps, and what it leaves for the checker |
 | [scripted.mjs](scripted.mjs), [scripted-run.mjs](scripted-run.mjs) | The release rehearsal without an agent |
 | [check.mjs](check.mjs) | The checker. What the agent says about its own work never decides |
-| [review.mjs](review.mjs) | Judges a recorded run again, with what a reader accepted |
 
 `test/agent-practice.test.mjs` covers the stubs and the checker, with a planted
 fault for each rule. `test/agent-isolation.test.mjs` covers the confinement and
