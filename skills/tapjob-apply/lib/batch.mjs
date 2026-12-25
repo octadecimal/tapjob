@@ -5,7 +5,7 @@
 // Every step but `report` needs the run that holds the lock and takes a fresh
 // read (see ../../shared/steps.md).
 import { ANSWERS, historyCovered, openHistory, samePosting, settleHistory, standing, stopsRetry } from '../../shared/lib/history.mjs';
-import { BLOCKER_NAMES, checkTransition, currentAttempt, DISPATCHED, displayState, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
+import { BLOCKER_NAMES, checkTransition, closedItems, closedUnsent, currentAttempt, DISPATCHED, displayState, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
 import { retryOf } from '../../shared/lib/store.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { checkPermission, DECLINE, LEAVE_BLANK, severalOf, takesSeveral } from '../../shared/lib/answers.mjs';
@@ -415,15 +415,18 @@ export function block(input, env) {
 }
 
 // input adds { applicationIds, blocker, nextAction, answerIds? }. For jobs that
-// were never acted on: a timeout, a new account in Away, terms left unread.
+// were never acted on: a timeout, a new account in Away, terms left unread. The
+// blocker `closed` says that the posting closed: nobody has anything left to do, so
+// it goes on the job, and no screen asks about it.
 export function park(input, env) {
   const context = openRun(input, env, { needs: ['applicationIds', 'blocker', 'nextAction'] });
   if (!context.ok) return context;
   const { store, root, now } = context;
-  const blockers = [input.blocker].flat();
-  const nextAction = oneLine(input.nextAction);
+  const closed = [input.blocker].flat().includes('closed');
+  const blockers = [input.blocker].flat().map((b) => (b === 'closed' ? 'capability' : b));
+  const nextAction = closed ? 'The posting closed. Nothing is left to do.' : oneLine(input.nextAction);
   const answerIds = input.answerIds ?? [];
-  if (!blockers.length || !blockers.every((b) => BLOCKERS.includes(b))) return refuse(`\`blocker\` takes only these: ${BLOCKERS.join(', ')}.`);
+  if (!blockers.length || !blockers.every((b) => BLOCKERS.includes(b))) return refuse(`\`blocker\` takes only these: ${[...BLOCKERS, 'closed'].join(', ')}.`);
   if (!nextAction) return refuse('Say in `nextAction` what is needed.');
   if (!Array.isArray(input.applicationIds) || !input.applicationIds.length) return refuse('Say which applications.');
   if (!Array.isArray(answerIds) || !answerIds.every((id) => store.answers.some((a) => a.answerId === id))) return refuse('A linked question is not in the Sheet.');
@@ -436,6 +439,7 @@ export function park(input, env) {
     }
     const all = BLOCKERS.filter((b) => row.blockers.includes(b) || blockers.includes(b));
     const linked = [...new Set([...row.answerIds, ...answerIds])];
+    if (closed) updates.push(...context.update('Jobs', row.jobId, { verification: 'closed' }));
     // What its form asked stays as preparing noted it.
     updates.push(...context.update('Applications', id, { blockers: all, answerIds: linked, nextAction, updatedAt: now, state: 'parked' }));
   }
@@ -579,6 +583,8 @@ export function report(input, env) {
     const count = entries.filter((e) => e.label === label).length;
     return count ? [`${symbol} ${label} · ${count}`] : [];
   });
+
+  items.push(...closedItems(entries.filter((e) => closedUnsent(e.row, e.job)).map((e) => e.job)));
 
   // Only jobs the person can still be asked about.
   const asking = rows.filter((row) => batchOf(store, row.batchId) && live(store, row));

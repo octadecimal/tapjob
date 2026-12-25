@@ -348,7 +348,7 @@ async function handle(world, handed, mode) {
   const park = (blocker, nextAction) => apply(world, 'park', { applicationIds: [row.applicationId], blocker, nextAction });
   assert.equal(await world.browser.goto(job.url), '');
   if (await has(world, '#limit')) return apply(world, 'block', { site: job.url });
-  if (await has(world, '#closed')) return park('capability', 'The posting is closed');
+  if (await has(world, '#closed')) return park('closed', 'The posting is closed');
   if (job.email) {
     const result = await prepare(world, row, job, { channel: 'email' });
     return result.status === 'prepared' ? submit(world, row, job, mode) : undefined;

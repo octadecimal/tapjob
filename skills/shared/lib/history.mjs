@@ -78,7 +78,8 @@ function holds(store, other, now, ignore) {
   const old = (time) => Number.isNaN(time) || now - time > NINETY_DAYS;
   const rows = store.applications.filter((r) => r.jobId === other.jobId && !ignore.includes(r.applicationId));
   const { row, sent } = currentAttempt(rows);
-  const picked = other.selected && !other.dismissed;
+  // A closed posting nobody applied to holds no employer.
+  const picked = other.selected && !other.dismissed && other.verification !== 'closed';
   let held = false;
   let ask = false;
   if (!row) held = picked && other.listId !== null;

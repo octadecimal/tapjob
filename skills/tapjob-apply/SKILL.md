@@ -70,8 +70,8 @@ picked at one employer, `trim` the one they do not want.
      then ask again.
    - `done`: go to [the end of a run](#ending-a-run).
    - `reconcile`: settle with `tapjob-track` first.
-2. Read the posting on the employer's page. If it is closed, or its role or
-   recipient changed, `park` it and move on.
+2. Read the posting on the employer's page. If it is closed, `park` it as `closed`.
+   If its role or recipient changed, `park` it as `capability`. Then move on.
 3. [Prepare](prepare/prepare.md) in one visible tab you opened.
 4. When `prepared`, [submit](submit/guide.md). `dispatch` grants one action,
    once. Then `finish` with what you saw and `close`. A form whose reading
@@ -94,8 +94,9 @@ refused because the attempt was made on another computer, follow
 `park` is for a job never acted on: `applicationIds`, `blocker`, `nextAction`,
 and `answerIds` if a saved question holds it. `blocker` is one or more of
 `question`, `signIn`, `registration`, `captcha`, `terms`, `history`, `consent`,
-`siteBlock`, `mailLimit` and `capability`. Use `capability` for whatever cannot
-be done here, such as an email application while application email is off.
+`siteBlock`, `mailLimit` and `capability`, or `closed` alone for a posting that
+closed. Use `capability` for whatever cannot be done here, such as an email
+application while application email is off.
 
 An attempt that may have gone out is never parked, queued or repeated. Settle it
 with `tapjob-track`.

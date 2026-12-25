@@ -82,8 +82,8 @@ employer is reserved while an application is selected, waiting, open or sent,
 until a recorded rejection, withdrawal or closure (`employerReservation`).
 `standing` gives both, and what to ask first; finding, approving and reporting use
 it. An ended history entry releases only entries dated no later than it; an ambiguous
-or unreadable one keeps the employer reserved. Removal or a cancelled batch
-releases only what was never dispatched. Ask
+or unreadable one keeps the employer reserved. Removal, a posting that closed or a
+cancelled batch releases only what was never dispatched. Ask
 once about undated history or open entries over 90 days old. Age never clears
 uncertainty. An employer exception or `onePerEmployer: false` never overrides
 the same posting or an unresolved attempt. A closed posting does not close an

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { missingInput, TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
 import { proven } from '../../shared/lib/context.mjs';
-import { BLOCKER_NAMES, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, currentAttempt, displayState } from '../../shared/lib/states.mjs';
+import { BLOCKER_NAMES, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, closedItems, closedUnsent, currentAttempt, displayState } from '../../shared/lib/states.mjs';
 import { historyCovered } from '../../shared/lib/history.mjs';
 import { checkWriter, checkAccount, checkSheet, checkSheetFile, describeLock } from '../../shared/lib/writer.mjs';
 import { isOpen, judge, needed } from '../../shared/lib/questions.mjs';
@@ -96,6 +96,7 @@ function screen(store, input, now) {
   const { entries, aside } = collect(store);
   const count = (label) => entries.filter((e) => e.label === label).length;
   // Counted as prepared, and still the person's to send.
+  const closed = entries.filter((e) => e.row && closedUnsent(e.row, e.job));
   const toSend = entries.filter((e) => e.label === 'Prepared' && e.row?.nextAction === HANDOFF_WAITS).map((e) => ({ ...e, row: { ...e.row, blockers: ['captcha'] } }));
   const needing = [...entries.filter((e) => e.label === 'Needs you'), ...toSend];
   const unsure = entries.filter((e) => e.label === 'Uncertain');
@@ -115,13 +116,14 @@ function screen(store, input, now) {
   if (twice.length) items.push(`More than one attempt on record · ${twice.length} ${plural(twice.length, 'job')} · check before anything else`);
   if (!needsView) {
     for (const { symbol, label } of LABELS) if (count(label)) items.push(`${symbol} ${label} · ${count(label)}`);
-    const flagged = entries.filter((e) => e.label !== 'Needs you' && e.row?.blockers.length).length;
+    const flagged = entries.filter((e) => e.label !== 'Needs you' && !closed.includes(e) && e.row?.blockers.length).length;
     if (flagged) items.push(`Also flagged · ${flagged} with a blocker still recorded`);
     if (aside) items.push(`Saved, not queued · ${aside}`);
   }
+  items.push(...closedItems(closed.map((e) => e.job)));
   if (!store.jobs.length) items.push('No jobs saved yet');
   else if (!covered) items.push('Earlier applications not confirmed · new job counts are provisional');
-  const linked = new Set(needing.filter((e) => e.row.state === 'parked').flatMap((e) => [...e.row.answerIds, ...judge(store, e.row).open.map((one) => one.answer.answerId)]));
+  const linked = new Set([...needing, ...closed].filter((e) => e.row.state === 'parked').flatMap((e) => [...e.row.answerIds, ...judge(store, e.row).open.map((one) => one.answer.answerId)]));
   const unlinked = store.answers.filter((a) => !linked.has(a.answerId) && isOpen(store.answers, a)).length;
   if (unlinked) items.push(`Other unanswered questions · ${unlinked}`);
   if (needsView && !needing.length && !unsure.length && !twice.length) items.push('Nothing needs you right now');

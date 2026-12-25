@@ -630,3 +630,30 @@ test('jobs left out of an approved list for their history are still asked about 
   await tick(world, 'A', false);
   assert.deepEqual((await call('report', {})).earlier, []);
 }));
+
+test('a closed posting says so on every screen, asks nothing, takes no time and frees its employer', () => inWorld(open((r) => {
+  r.Answers = [question('startDate')];
+  r.Jobs[1] = jobRecord('B', { url: 'https://b.example.test/job', selected: false, employer: 'Employer A', employerKey: 'employer-a' });
+}), async (world, call) => {
+  await approved(call);
+  const { applicationId } = await rowFor(world, 'A');
+  // It waited for an answer first, and closed meanwhile.
+  await call('park', { applicationIds: [applicationId], blocker: 'question', nextAction: 'Answer', answerIds: [ids.answerStart] });
+  const parked = await call('park', { applicationIds: [applicationId], blocker: 'closed', nextAction: 'Closed' });
+  assert.equal(parked.ok, true, parked.reason);
+  const statusOf = async (extra) => {
+    const { tabs } = await readSnapshot(world.services);
+    return statusScreen({ now: world.now(), binding: { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true }, accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), tabs, ...extra }).text;
+  };
+  const report = await call('report', { mode: 'here' });
+  for (const text of [report.screen, await statusOf(), await statusOf({ view: 'needs' })]) {
+    assert.match(text, /Posting closed before applying · Employer A\n/);
+    assert.doesNotMatch(text, /Finish by hand|! Needs you|Estimated time|flagged|unanswered questions|finish the rest/i);
+  }
+  assert.match(report.screen, /– Skipped · 1/);
+  assert.deepEqual([report.questions, report.handoffs, report.earlier], [[], [], []]);
+  const next = await call('next', { mode: 'here', applicationId });
+  assert.equal(next.job.jobId, ids.job.C);
+  await tick(world, 'B', true);
+  assert.deepEqual((await offer(call)).left, []);
+}));
