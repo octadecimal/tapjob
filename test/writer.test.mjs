@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkWriter, describeLock, claimLock, heartbeat, releaseLock, holdsLock, planTransfer, planLostWriterRecovery, checkAccount, checkSheet } from '../skills/shared/lib/writer.mjs';
-import { acquireLocalLock, localLockHolder, releaseLocalLock } from '../skills/shared/lib/local-lock.mjs';
+import { acquireLocalLock, localLockHolder, localLockState, releaseLocalLock, takeOverLocalLock } from '../skills/shared/lib/local-lock.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { snapshot, ids, NOW } from '../skills/shared/fixtures/records.mjs';
 
@@ -90,6 +90,55 @@ test('the local lock admits one holder per Sheet across projects', () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('of two runs taking over the same dead run, one wins at every point', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'tapjob-lock-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const run = (n) => ({ deviceId: ids.device, runId: ids.make(n) });
+  const [dead, a, b, c] = [1, 2, 3, 4].map(run);
+  const take = (from, owner, options) => takeOverLocalLock(ids.sheet, from, owner, { root, ...options }).ok;
+  acquireLocalLock(ids.sheet, dead, { root });
+  // B takes it between A's look at the holder and A's claim.
+  let rival;
+  assert.equal(take(dead, a, { beforeClaim: () => { rival = take(dead, b); } }), false);
+  assert.equal(rival, true);
+  assert.deepEqual(localLockHolder(ids.sheet, { root }), b);
+  // A still believes the dead run holds it.
+  assert.equal(take(dead, a), false);
+  for (const loser of [a, dead]) {
+    assert.equal(releaseLocalLock(ids.sheet, loser, { root }).ok, false);
+    assert.equal(acquireLocalLock(ids.sheet, loser, { root }).ok, false);
+  }
+  // Released and claimed anew by a run with the dead one's place in the folder.
+  assert.equal(take(b, a, { beforeClaim: () => { releaseLocalLock(ids.sheet, b, { root }); rival = acquireLocalLock(ids.sheet, c, { root }).ok; } }), false);
+  assert.equal(rival, true);
+  assert.deepEqual(localLockHolder(ids.sheet, { root }), c);
+  // Released and left free.
+  assert.equal(take(c, a, { beforeClaim: () => releaseLocalLock(ids.sheet, c, { root }) }), false);
+  assert.equal(localLockState(ids.sheet, { root }), null);
+  // A second dead run later on, and one that already had it once.
+  acquireLocalLock(ids.sheet, dead, { root });
+  assert.deepEqual([take(dead, a), take(a, b), take(b, a), take(a, dead)], [true, true, true, true]);
+  assert.deepEqual(localLockHolder(ids.sheet, { root }), dead);
+  for (const nobody of [{}, { deviceId: ids.device }, undefined]) assert.equal(take(dead, { ...nobody, runId: '' }), false);
+  assert.equal(releaseLocalLock(ids.sheet, dead, { root }).ok, true);
+  assert.deepEqual(readdirSync(root), []);
+});
+
+test('the local lock tells when its holder was last active', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'tapjob-lock-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const at = (minute) => ({ root, now: new Date(Date.parse(NOW) + minute * 60000).toISOString() });
+  const mine = { deviceId: ids.device, runId: ids.run };
+  assert.equal(localLockState(ids.sheet, at(0)), null);
+  const { dir } = acquireLocalLock(ids.sheet, mine, at(0));
+  assert.deepEqual(localLockState(ids.sheet, at(20)), { holder: mine, minutes: 20, dir });
+  acquireLocalLock(ids.sheet, { ...mine, runId: ids.otherRun }, at(20));
+  assert.equal(localLockState(ids.sheet, at(20)).minutes, 20, 'another run asking is not activity');
+  acquireLocalLock(ids.sheet, mine, at(20));
+  assert.equal(localLockState(ids.sheet, at(21)).minutes, 1);
+  assert.equal(localLockState(ids.sheet, at(-9)).minutes, 0, 'a clock set back');
 });
 
 test('a lock release without identifiers or a readable holder is refused', () => {

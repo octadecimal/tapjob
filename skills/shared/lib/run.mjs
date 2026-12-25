@@ -1,7 +1,7 @@
 // Starting, refreshing and ending a run. Each answers with the cells to save.
 import { randomUUID } from 'node:crypto';
-import { acquireLocalLock, localLockHolder, releaseLocalLock } from './local-lock.mjs';
-import { claimLock, describeLock, releaseLock } from './writer.mjs';
+import { acquireLocalLock, localLockState, releaseLocalLock, takeOverLocalLock } from './local-lock.mjs';
+import { claimLock, describeLock, releaseLock, STALE_AFTER_MINUTES } from './writer.mjs';
 import { isUuid } from './values.mjs';
 import { openSheet, openRun, beat, lastActivity, refuse } from './context.mjs';
 import { unfinished } from './evidence.mjs';
@@ -26,10 +26,16 @@ export function start(input, env) {
   }
   if (lock?.run === runId || takeover?.runId === runId) return refuse('A new run needs its own ID.');
 
-  const options = { root: env.lockRoot };
-  const holder = localLockHolder(binding.sheetId, options);
-  if (holder && takeover && holder.deviceId === binding.deviceId && holder.runId === takeover.runId) releaseLocalLock(binding.sheetId, holder, options);
-  const local = acquireLocalLock(binding.sheetId, { deviceId: binding.deviceId, runId }, options);
+  const options = { root: env.lockRoot, now: env.now };
+  const owner = { deviceId: binding.deviceId, runId };
+  const held = localLockState(binding.sheetId, options);
+  // The run the person named, or an earlier try at taking over from it. The Sheet
+  // may show older activity than this machine does, and the later one counts.
+  const dead = takeover && held?.holder?.deviceId === binding.deviceId && (held.holder.runId === takeover.runId || lock);
+  if (dead && held.minutes < STALE_AFTER_MINUTES) {
+    return refuse(`A run on this machine was active ${held.minutes} minutes ago. Start again in ${STALE_AFTER_MINUTES - held.minutes} minutes.`, { staleRun: takeover.runId });
+  }
+  const local = dead ? takeOverLocalLock(binding.sheetId, held.holder, owner, options) : acquireLocalLock(binding.sheetId, owner, options);
   if (!local.ok) return refuse('Another run holds the lock on this machine.', { staleRun: local.holder?.runId });
 
   const claimed = claimLock({ binding, profile: { ...profile, lock: undefined }, runId, now: env.now });

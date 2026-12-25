@@ -40,7 +40,7 @@ result. Stop on either kind of refusal.
 | `manifest.mjs` | `validateManifest(manifest, { store, now, fileDigests })` |
 | `writer.mjs` | `checkWriter`, `claimLock`, `holdsLock`, `heartbeat`, `releaseLock`, `describeLock`, `planTransfer`, `planLostWriterRecovery`, `checkAccount`, `checkSheet` |
 | `sheet-file.mjs` | `access`, `trashStatus`, `readSearches` (what Drive said about a file; `checkSheet` uses them) |
-| `local-lock.mjs` | `acquireLocalLock`, `localLockHolder`, `releaseLocalLock` |
+| `local-lock.mjs` | `acquireLocalLock`, `localLockHolder`, `localLockState`, `takeOverLocalLock`, `releaseLocalLock` |
 | `digest.mjs` | `sha256`, `digestOf`, `uuidFrom` |
 | `context.mjs` | `openSheet`, `openRun`, `beat`, `lastActivity`, `refuse` (what every step checks first) |
 | `run.mjs` | `start`, `heartbeat`, `stop`, `stopped` |

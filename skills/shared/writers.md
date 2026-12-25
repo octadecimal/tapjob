@@ -25,7 +25,13 @@ Setup, before a binding exists, runs once under the owner's supervision.
 After 15 minutes without a heartbeat a lock is stale. It still refuses every
 claim. Show the last activity. A person verifies that the old run has stopped,
 and its attempts are reconciled, before the lock is cleared. If that cannot be
-verified, stay read-only. Treat a leftover local lock folder the same way.
+verified, stay read-only. A lock that another machine or an earlier writer left is
+never cleared from here.
+
+Treat a leftover lock on this machine the same way. Its folder's time is its
+run's last activity, which every step renews. When both locks are left, the later
+activity counts. Take a dead run's local lock with `takeOverLocalLock`, never by
+releasing and claiming it: of two runs that try, only one gets it.
 
 ## A lost run ID
 

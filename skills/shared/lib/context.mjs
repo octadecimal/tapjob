@@ -10,7 +10,7 @@ import { assemblePages, encodeRecord, parseTable } from './table.mjs';
 import { loadStore } from './store.mjs';
 import { cellUpdates } from './writes.mjs';
 import { checkWriter, checkAccount, checkSheet, holdsLock, heartbeat, describeLock } from './writer.mjs';
-import { localLockHolder } from './local-lock.mjs';
+import { acquireLocalLock, localLockHolder } from './local-lock.mjs';
 import { isUuid } from './values.mjs';
 
 export const refuse = (reason, more = {}) => ({ ok: false, reason, ...more });
@@ -80,6 +80,8 @@ export function openRun(input, env, { after } = {}) {
   if (describeLock(profile.lock, { now: env.now }).state !== 'active') {
     return refuse(`This run was quiet for too long. A person needs to check it before it continues. ${lastActivity(profile.lock, { now: env.now, timeZone: profile.timeZone })}`);
   }
+  // Every step counts as activity, so another run never takes this for a dead one.
+  acquireLocalLock(binding.sheetId, owner, { root: env.lockRoot, now: env.now });
   if (after && !(Date.parse(profile.lock.heartbeat) >= Date.parse(after))) return refuse('The last save is not in the Sheet yet. Read it again.');
   return context;
 }
