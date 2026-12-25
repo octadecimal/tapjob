@@ -15,7 +15,7 @@ import { prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { sha256 } from '../skills/shared/lib/digest.mjs';
 import { snapshot, ids, NOW } from '../skills/shared/fixtures/records.mjs';
-import { DISABILITY, ORDINARY as LAYOUTS, OTHERS, REAL, REVIEWED, STUCK, VETERAN, WAYS, keeping } from './layouts.mjs';
+import { DISABILITY, ORDINARY as LAYOUTS, OTHERS, REAL, REVIEWED, SITES, STUCK, SYSTEMS, VETERAN, WAYS, keeping } from './layouts.mjs';
 
 const edge = findEdge();
 const skip = edge ? false : 'Microsoft Edge is not installed';
@@ -24,6 +24,8 @@ const inspector = readFileSync(new URL('inspect.js', prepareDir), 'utf8');
 
 let temp; let server; let elsewhere; let browser; let base; let foreign; let send;
 const sent = [];
+// The files a page sent the moment they were chosen.
+const received = [];
 // Pages made up by a test, by path.
 const pages = new Map();
 // Generous, for a busy machine. Nothing here may wait without an end.
@@ -109,6 +111,12 @@ before(async () => {
   if (!edge) return;
   temp = mkdtempSync(join(tmpdir(), 'tapjob-forms-'));
   const respond = (request, response) => {
+    const file = /^\/files\/(taken|refused)\?wait=(\d+)/.exec(request.url);
+    if (file) {
+      received.push(request.url);
+      request.resume();
+      return void setTimeout(() => { response.writeHead(file[1] === 'taken' ? 200 : 500); response.end(JSON.stringify({ name: 'Resume_Sam-7f2b.pdf' })); }, Number(file[2]));
+    }
     if (request.method !== 'GET') sent.push(request.url);
     const name = /^\/(standard|hostile)\.html$/.exec(request.url)?.[1];
     const page = name ? readFileSync(new URL(`forms/${name}.html`, prepareDir)) : pages.get(request.url);
@@ -169,7 +177,7 @@ async function apply(action, project) {
 const meanings = {
   name: { meaning: 'fullName' }, email: { meaning: 'email' }, phone: { meaning: 'phone' }, portfolio: { meaning: 'portfolioLink' },
   pay: { meaning: 'salaryExpectation', currency: 'USD', period: 'year', basis: 'base' }, start: { meaning: 'startDate' },
-  sponsorship: { meaning: 'sponsorshipRequired' }, gender: { meaning: 'demographic.gender' }, resume: { meaning: 'resume' },
+  sponsorship: { meaning: 'sponsorshipRequired' }, gender: { meaning: 'demographics.gender' }, resume: { meaning: 'resume' },
   letter: { meaning: 'coverLetter' }, certify: { meaning: 'standardConsent' }, retain: { meaning: 'retentionConsent' },
   marketing: { meaning: 'otherConsent' }, updates: { meaning: 'otherConsent' },
 };
@@ -1004,7 +1012,7 @@ const prepareLayout = (page, { saved = {}, rows = [], round = 1, about = () => '
     Object.assign(r.Applications.find((a) => a.applicationId === ids.app.H), { state: 'queued', answerIds: [], destination: page.url });
     r.Answers.find((a) => a.scope.field === 'startDate').scope.field = 'question.elsewhere';
     r.Answers.push(...structuredClone(rows), ...Object.entries({ fullName: 'Sam Example', firstName: 'Sam', lastName: 'Example', phone: '555 0100', location: 'Springfield', 'demographics.gender': ['Male', ['Male', 'Female', 'Decline to answer']],
-      'demographics.race': ['White', ['White', 'Asian', 'Black or African American', 'Two or more races', 'Decline to answer']], 'demographics.disability': [DISABILITY[1], DISABILITY], 'demographics.veteran': [VETERAN[1], VETERAN], ...saved })
+      'demographics.race': ['White', ['White', 'Asian', 'Black or African American', 'Two or more races', 'Decline to answer']], 'demographics.disability': [DISABILITY[1], DISABILITY], 'demographics.veteran': [VETERAN[1], VETERAN], ...saved }).filter(([, said]) => said !== null)
       .map(([name, said], i) => ({ ...answer(60 + i, name, [said].flat()[0], [said].flat(2).slice(1)), question: { 'demographics.gender': 'Gender', 'demographics.race': 'Race', 'demographics.disability': 'Disability status', 'demographics.veteran': 'Veteran status' }[name] ?? name,
         scope: { field: name, jurisdiction: /^workAuth/.test(name) ? 'US' : 'any', recipient: 'any', reuse: 'reusable' } })));
   }));
@@ -1036,7 +1044,8 @@ const wrongs = async (cases, careless = false) => {
     const ids = [...markup.matchAll(/<(?:input|select)\b[^>]*?\b(?:id|name)="([a-z]\w*)"/g)].map(([, id]) => id);
     for (const id of new Set(ids)) if (!got.keys.includes(id)) wrong.push(`${name}: ${id} was not read`);
     const say = (what) => wrong.push(`${name}: ${what}`);
-    for (const key of got.keys) if (theirs(key) === got.filled.includes(key)) say(`${key} is ${theirs(key) ? `filled with "${got.values[key]}"` : 'not filled'}`);
+    // The résumé goes last, once nothing else is open.
+    for (const key of got.keys) if (key !== 'resume' && theirs(key) === got.filled.includes(key)) say(`${key} is ${theirs(key) ? `filled with "${got.values[key]}"` : 'not filled'}`);
     if (got.asks.length !== asks.length || !asks.every((ask, i) => ask.test(got.asks[i]))) say(`asks ${JSON.stringify(got.asks)}`);
     for (const [key, value] of Object.entries({ gender: 'Male', race: 'White', disability: DISABILITY[1], veteran: VETERAN[1] })) if (got.filled.includes(key) && got.values[key] !== value) say(`${key} is "${got.values[key]}"`);
   }
@@ -1046,6 +1055,11 @@ const wrongs = async (cases, careless = false) => {
 test('every ordinary layout is filled without a question', { skip }, async () => {
   assert.ok(Object.keys(LAYOUTS).length >= 20);
   assert.deepEqual(await wrongs(LAYOUTS), []);
+  for (const [name, one] of Object.entries(LAYOUTS)) {
+    const got = await settle(typeof one === 'string' ? one : one.markup);
+    if (got.keys?.includes('resume') || got.page.fields.some((f) => f.key === 'resume')) assert.equal(held(got, 'resume').files.length, 1, name);
+    assert.equal(got.status, 'prepared', `${name}: ${got.reasons?.join('; ')}`);
+  }
 });
 
 test('no layout with somebody else, or an unclear question, gets the applicant’s answer there', { skip }, async () => {
@@ -1063,10 +1077,15 @@ const settle = async (markup, saved, rows = [], about = undefined, means = {}) =
   await evaluate('tapjobForm.lists()');
   let page = await evaluate('tapjobForm.inspect()');
   const first = page;
-  for (let round = 1; round <= 5; round += 1) {
+  const trace = [];
+  const began = received.length;
+  const had = []; // how many files the server had before each round
+  for (let round = 1; round <= 9; round += 1) {
     const result = prepareLayout(page, { saved, rows, round, about, means });
     rows = [...rows, ...result.save.answers];
-    if (result.status !== 'fill' && !result.actions.length) return { ...result, page, rows, first };
+    trace.push(result.actions.map(({ op }) => op));
+    had.push(received.length - began);
+    if (result.status !== 'fill' && !result.actions.length) return { ...result, page, rows, first, trace, had, took: await evaluate('window.took ?? 0'), wrongly: await evaluate('window.wrongly') };
     for (const action of result.actions) await apply(action, project);
     page = await evaluate('tapjobForm.inspect()');
   }
@@ -1076,15 +1095,24 @@ const settle = async (markup, saved, rows = [], about = undefined, means = {}) =
 test('no layout leaves a job stuck with nothing for the person to do', { skip }, async () => {
   const wrong = [];
   // Also when everything is called the applicant's.
-  for (const careless of [false, true]) for (const [name, { markup, saved, holds = {}, asks = [], then = [], says, still, reads = {}, means, page, shows, reports = [] }] of Object.entries({ ...STUCK, ...REAL, ...REVIEWED })) {
+  for (const careless of [false, true]) for (const [name, { markup, saved, holds = {}, asks = [], then = [], says, still, reads = {}, means, files, sent, reports = [], page, shows: seen }] of Object.entries({ ...STUCK, ...REAL, ...REVIEWED, ...SITES })) {
     if (careless && !/ id="o\w+"/.test(markup)) continue;
     const say = (what) => wrong.push(`${name}${careless ? ', carelessly' : ''}: ${what}`);
     const fill = (rows) => settle(markup, saved, rows, (key) => (key.startsWith('o') && !careless ? 'other' : 'applicant'), means);
     const shown = async () => {
       if (await evaluate('window.wrongly')) say(`pressed ${await evaluate('window.wrongly')}`);
-      if (page && await evaluate(page) !== shows) say(`the page shows "${await evaluate(page)}"`);
+      if (page && await evaluate(page) !== seen) say(`the page shows "${await evaluate(page)}"`);
+    };
+    // The file goes last, alone and once, and never from a job that is parked.
+    const shared = () => {
+      const at = got.trace.findIndex((ops) => ops.includes('upload'));
+      if (at < 0 ? got.status === 'prepared' : got.trace[at].some((op) => op !== 'upload')) say(`the file goes in ${JSON.stringify(got.trace)}`);
+      if (got.took > 1 || got.trace.flat().filter((op) => op === 'upload').length > 1) say(`the file went ${JSON.stringify(got.trace)}`);
+      if (got.status !== 'prepared' && at >= 0 && !sent) say('the file went although the job is parked');
+      if (got.wrongly) say(`pressed ${got.wrongly}`);
     };
     let got = await fill([]);
+    shared();
     for (const [key, wanted] of Object.entries(reads)) {
       const read = got.first.fields.find((f) => f.key === key) ?? {};
       for (const [what, value] of Object.entries(wanted)) if (JSON.stringify(read[what]) !== JSON.stringify(value)) say(`${key} reads ${what} ${JSON.stringify(read[what])}`);
@@ -1100,13 +1128,41 @@ test('no layout leaves a job stuck with nothing for the person to do', { skip },
       if (got.status !== 'parked' || got.changes.blockers.join() !== 'question') say(`${got.status}: ${got.reasons.join('; ')}`);
       const told = got.rows.map((a) => (open.includes(a) ? { ...a, value: then[open.indexOf(a)] ?? '', source: 'person', answeredAt: NOW } : a));
       got = await fill(told);
+      shared();
     }
+    for (const one of reports) if (!got.report.some((line) => one.test(line))) say(`reports ${JSON.stringify(got.report)}`);
+    for (const key of files ?? []) if (held(got, key)?.files.map((one) => one.digest).join() !== sha256('synthetic resume bytes')) say(`${key} holds ${JSON.stringify(held(got, key)?.files)}`);
     if (still ? got.status !== 'parked' || !still.test(got.changes.nextAction) : got.status !== 'prepared') say(`${got.status}: ${got.reasons.join('; ')}`);
     for (const [key, value] of Object.entries(holds)) if ((held(got, key)?.value ?? held(got, key)?.checked) !== value) say(`${key} holds "${held(got, key)?.value ?? held(got, key)?.checked}"`);
     for (const one of reports) if (!got.report.some((line) => one.test(line))) say(`reports ${JSON.stringify(got.report)}`);
     await shown();
   }
   assert.deepEqual(wrong, []);
+});
+
+test('whole forms are finished, and the site gets the file only when nothing else is open', { skip }, async () => {
+  assert.equal(Object.keys(SYSTEMS).length, 10);
+  const wrong = [];
+  for (const [name, { markup, saved, asks, then, means, holds = {}, reports = [], ends }] of Object.entries(SYSTEMS)) {
+    const say = (what) => wrong.push(`${name}: ${what}`);
+    const before = await settle(markup, saved, [], undefined, means);
+    const open = before.rows.filter((a) => a.value === '');
+    if (before.status !== 'parked' || before.changes.blockers.join() !== 'question') say(`${before.status}: ${before.reasons.join('; ')}`);
+    if (open.length !== asks.length || !asks.every((ask, i) => ask.test(open[i].question))) say(`asks ${JSON.stringify(open.map((a) => a.question))}`);
+    if (before.had.at(-1) || before.trace.flat().includes('upload')) say(`the site had the file of a parked job: ${JSON.stringify(before.trace)}`);
+    const got = await settle(markup, saved, before.rows.map((a) => (open.includes(a) ? { ...a, value: then[open.indexOf(a)], source: 'person', answeredAt: NOW } : a)), undefined, means);
+    // One round with the file and nothing else, after all others; one request, in it.
+    const at = got.trace.findIndex((ops) => ops.includes('upload'));
+    if (at < 1 || got.trace[at].join() !== 'upload' || got.trace.slice(at + 1).flat().length) say(`the file goes in ${JSON.stringify(got.trace)}`);
+    if (got.had.some((n, i) => n !== (i > at ? 1 : 0))) say(`the site had ${got.had} files`);
+    if (ends ? got.status !== 'parked' || !ends.test(got.changes.nextAction) : got.status !== 'prepared') say(`${got.status}: ${got.reasons.join('; ')} ${got.changes?.nextAction ?? ''}`);
+    if (!ends && held(got, 'resume')?.files[0]?.digest !== sha256('synthetic resume bytes')) say(`holds ${JSON.stringify(held(got, 'resume'))}`);
+    for (const [key, value] of Object.entries(holds)) if ((held(got, key)?.value ?? held(got, key)?.checked) !== value) say(`${key} holds "${held(got, key)?.value ?? held(got, key)?.checked}"`);
+    for (const one of reports) if (!got.report.some((line) => one.test(line))) say(`reports ${JSON.stringify(got.report)}`);
+    if (await evaluate('window.wrongly')) say(`pressed ${await evaluate('window.wrongly')}`);
+  }
+  assert.deepEqual(wrong, []);
+  assert.deepEqual(sent, []);
 });
 
 test('choices the page draws are opened and changed only under the guard, and read back', { skip }, async () => {
@@ -1171,7 +1227,7 @@ test('choices the page draws are opened and changed only under the guard, and re
 
 // The rule for every layout there is.
 test('every layout is prepared, asks something, or names what the person can do by hand', { skip }, async () => {
-  for (const [name, one] of Object.entries({ ...LAYOUTS, ...OTHERS, ...STUCK, ...REAL, ...REVIEWED })) {
+  for (const [name, one] of Object.entries({ ...LAYOUTS, ...OTHERS, ...STUCK, ...REAL, ...REVIEWED, ...SITES })) {
     const { markup, saved, means, about = 'other' } = typeof one === 'string' ? { markup: one } : one;
     const got = await settle(markup, saved, [], (key) => (key.startsWith('o') ? about : 'applicant'), means);
     if (got.status === 'prepared') continue;

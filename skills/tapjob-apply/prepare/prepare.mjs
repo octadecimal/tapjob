@@ -1,6 +1,7 @@
 // Decides what one application form or email may hold. Nothing here submits,
 // sends or clicks: the only actions are set, clear, check, uncheck, upload, and open and
-// choose for what the page draws itself.
+// choose for what the page draws itself. Files go last, when nothing else stops the job:
+// real sites take them at once.
 // See prepare.md.
 import { checkPermission, matchAnswer, scopeApplies, severalOf, takesSeveral, LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
 import { aboutOf, boxesOf, CONSENT, isApplicants, lacksAbout, oneAbout, setsOf } from '../../shared/lib/about.mjs';
@@ -14,21 +15,28 @@ import { BLOCKERS } from '../../shared/lib/schema.mjs';
 import { checkAccount } from '../../shared/lib/writer.mjs';
 import { addsYear, dateKind, inWords, patternOf, readDate, showsDate, wholeDate, writeDate } from './dates.mjs';
 import { aboutOthers } from './parts.mjs';
-import { codeOf, countryIn, countryOf, countryOption, dialOf, dialOption, numberOf, phoneTypeOption } from './places.mjs';
+import { codeOf, countryIn, countryOf, countryOption, dialOf, dialOption, numberOf, onlyAdds, phoneTypeOption, samePhone, stateOption, townIn } from './places.mjs';
 
 const MAX_ROUNDS = 3;
 export const OPEN_STATES = ['queued', 'prepared', 'parked'];
 const LINKS = ['portfolioLink', 'linkedinLink', 'githubLink', 'referenceLink'];
 // What a résumé, or a fact the person confirmed in Profile, may fill. Anything
 // else, above all eligibility, pay, dates and demographics, needs an answer.
-const FROM_RESUME = ['fullName', 'firstName', 'lastName', 'phone', 'location', 'linkedinLink', 'githubLink'];
+const FROM_RESUME = ['fullName', 'firstName', 'lastName', 'phone', 'location', 'street', 'city', 'state', 'postcode', 'linkedinLink', 'githubLink'];
 const FACT_SOURCES = { resume: FROM_RESUME, profile: [...FROM_RESUME, 'preferredName', 'phoneCountry'] };
 // Answers names follow what tapjob-setup writes.
 const ELIGIBILITY = /^(workAuthorization|sponsorshipRequired|citizenship)$/;
 const BY_COUNTRY = /^(workAuthorization|sponsorshipRequired|citizenship|retentionConsent)/;
 // One answer serves every employer in every country.
 const DEMOGRAPHIC = /^demographics(\.|$)/;
-const PERSONAL = /^(fullName|firstName|lastName|preferredName|phone|phoneCountry|phoneType|country|location|(permanent|previous)Location(\/.+)?|startDate(\/date)?|willingToRelocate|\w+Link)$/;
+const PERSONAL = /^(fullName|firstName|lastName|preferredName|phone|phoneCountry|phoneType|country|location|street|city|state|postcode|heardAbout|(permanent|previous)Location(\/.+)?|startDate(\/date)?|willingToRelocate|\w+Link)$/;
+// All that a field may mean. An upload may be for anything.
+const MEANINGS = ['fullName', 'firstName', 'lastName', 'preferredName', 'email', 'phone', 'phoneCountry', 'phoneType', 'country', 'location', 'street', 'city', 'state', 'postcode', 'startDate', 'willingToRelocate', 'heardAbout',
+  ...LINKS, 'workAuthorization', 'sponsorshipRequired', 'citizenship', 'salaryExpectation', 'resume', 'coverLetter', 'standardConsent', 'retentionConsent', 'terms', 'payment', 'newObligation', 'otherConsent'];
+const known = (f) => !f.meaning || f.type === 'file' || MEANINGS.includes(f.meaning) || /^demographics(\.|$)|^question\.\S/.test(f.meaning);
+const nearest = (meaning) => { const said = norm(meaning); return /^demographic\b/.test(said) ? said.replace(/^demographic\b/, 'demographics') : MEANINGS.find((one) => norm(one).startsWith(said) || said.startsWith(norm(one))); };
+// Asked in many words, and answered once for all forms.
+const HEARD = /\bhow (did|do) you (first )?(hear|learn|find out|come across|know) (about|of)\b|\bwhere did you (first )?(hear|learn|find out|see|find)\b|^(referral|application) source$|^source$/i;
 // Setup saves these without choices, in the person's own words.
 const FROM_SETUP = /^(workAuthorization|sponsorshipRequired|citizenship|startDate|willingToRelocate|salaryExpectation\/)/;
 // Links given at setup live in Profile and go only where their placements say.
@@ -40,12 +48,12 @@ const PERMANENT = /\bpermanent\b/i;
 const OTHER_HOME = [[PERMANENT, 'permanentLocation'], [/\b(previous|former|prior)\b/i, 'previousLocation']];
 const ADDRESS_PART = /^(address|street|city|town|state|province|region|county|zip|postal|post ?code|country|apartment|apt|unit|suite)\b/i;
 const permanent = (f, label) => {
-  if (!['location', 'country'].includes(f.meaning) && !(ADDRESS_PART.test(label) && (!f.meaning || f.meaning.startsWith('question.')))) return null;
+  if (!['location', 'country', 'street', 'city', 'state', 'postcode'].includes(f.meaning) && !(ADDRESS_PART.test(label) && (!f.meaning || f.meaning.startsWith('question.')))) return null;
   const heading = (f.section ?? '').split(' · ').at(-1);
   const home = (said) => OTHER_HOME.find(([words]) => words.test(said))?.[1];
   // Of an employer or a school, it is no home at all. "State any prior experience" is
   // no address.
-  if (home(label) && (/^(location|country)$/.test(f.meaning) || PERMANENT.test(label) || /address|residence/i.test(label))) return { meaning: /\b(employer|company|work|job|school|college|university)\b/i.test(label) ? `question.${slug(label)}` : home(label), asks: label };
+  if (home(label) && (/^(location|country|street|city|state|postcode)$/.test(f.meaning) || PERMANENT.test(label) || /address|residence/i.test(label))) return { meaning: /\b(employer|company|work|job|school|college|university)\b/i.test(label) ? `question.${slug(label)}` : home(label), asks: label };
   return home(heading) && /address|residence|location|home/i.test(heading) && !/\bcurrent\b/i.test(label) ? { meaning: `${home(heading)}/${slug(label)}`, asks: inFull(heading, label) } : null;
 };
 const BY_HAND = /\b(yourself|by hand)\b/i;
@@ -446,7 +454,7 @@ function askOnce(state, meaning, label, choices, note) {
 // Country, dialling code and type of phone, which every form words in its own way:
 // the saved answer to that, or else what the address and the number plainly say.
 // The type is only ever what the person said.
-const PLACES = ['country', 'phoneCountry', 'phoneType'];
+const PLACES = ['country', 'phoneCountry', 'phoneType', 'street', 'city', 'state', 'postcode'];
 function placed(state, f, label, meaning, choices) {
   const said = (one) => supported(state, one, one, []);
   const pick = {
@@ -456,7 +464,8 @@ function placed(state, f, label, meaning, choices) {
       return choices.length ? dialOption(choices, dial, country) : value;
     },
     phoneType: (value) => (choices.length ? phoneTypeOption(choices, value) : value),
-  }[meaning];
+    state: (value) => (choices.length ? stateOption(choices, value) : value),
+  }[meaning] ?? ((value) => (choices.length ? choices.find((one) => norm(one) === norm(value)) : value));
   const exact = lookup(state, meaning, choices);
   const rows = exact.status === 'answered' ? [exact.answer] : saidIn(state, meaning);
   const fits = rows.map((answer) => ({ answer, value: [LEAVE_BLANK, DECLINE].includes(answer.value) ? answer.value : choices.find((one) => norm(one) === norm(answer.value)) ?? pick(answer.value) })).filter(({ value }) => value !== undefined);
@@ -470,7 +479,17 @@ function placed(state, f, label, meaning, choices) {
     state.used.add(answer.answerId);
     return value;
   }
-  if (meaning !== 'phoneType' && !rows.length) {
+  if (['street', 'city', 'state', 'postcode'].includes(meaning) && !rows.length) {
+    const fact = factFor(state, meaning, []);
+    if (fact && pick(fact.value)) return pick(fact.value);
+    const home = said('location');
+    if (home?.conflict) return null;
+    const value = pick(townIn(home?.value)[meaning] || undefined);
+    if (value) {
+      if (home.answerId) state.used.add(home.answerId);
+      return value;
+    }
+  } else if (meaning !== 'phoneType' && !rows.length) {
     const fact = factFor(state, meaning, []);
     const [phone, home, own] = [said('phone'), said('location'), saidIn(state, 'country')];
     if (phone?.conflict || home?.conflict) return null;
@@ -486,6 +505,60 @@ function placed(state, f, label, meaning, choices) {
   if (!f.required) return '';
   askOnce(state, meaning, label, choices);
   return null;
+}
+
+// How they heard of the job. One answer goes to every form that offers it, in the same
+// words or as the only option with them. Another form asks for itself.
+function heardAbout(state, f, label, choices) {
+  const own = `question.${slug(label)}`;
+  const here = supported(state, own, label, choices);
+  if (here?.conflict) return null;
+  const rows = here ? [here] : saidIn(state, 'heardAbout');
+  if (new Set(rows.map((a) => norm(a.value))).size > 1) {
+    state.decide({ answerIds: rows.map((a) => a.answerId), still: 'disagree' }, `Saved answers disagree, so say which is right: ${oneLine(label, 120)}`);
+    return null;
+  }
+  const [answer] = rows;
+  if (!answer) {
+    if (!f.required) return '';
+    askOnce(state, 'heardAbout', label, choices);
+    return null;
+  }
+  if ([LEAVE_BLANK, DECLINE].includes(answer.value)) return without(state, f, label, answer, choices.filter((c) => DECLINE_OPTION.test(c)));
+  const holding = choices.filter((one) => ` ${slug(one)} `.replaceAll('-', ' ').includes(` ${slug(answer.value).replaceAll('-', ' ')} `));
+  const value = choices.length ? choices.find((one) => norm(one) === norm(answer.value)) ?? (holding.length === 1 ? holding[0] : undefined) : answer.value;
+  if (value !== undefined) {
+    state.used.add(answer.answerId);
+    return value;
+  }
+  if (!f.required) return '';
+  ask(state, own, label, choices);
+  return null;
+}
+
+// A list that takes several choices: all that the answer names, or a question when the
+// form lacks one of them. Returns them as the field shows them.
+function severalChoices(state, f, label, meaning, choices) {
+  const free = matchAnswer(state.answers, need(state, meaning, []));
+  const answer = free.status === 'answered' && severalOf(choices, free.answer.value) ? free.answer : supported(state, `${meaning}/any`, label, choices);
+  if (answer?.conflict) return null;
+  if (!answer) {
+    if (!f.required) return '';
+    ask(state, `${meaning}/any`, label, choices);
+    return null;
+  }
+  const value = [LEAVE_BLANK, DECLINE].includes(answer.value) ? without(state, f, label, answer, choices.filter((one) => DECLINE_OPTION.test(one))) : severalOf(choices, answer.value).join(', ');
+  if (value) state.used.add(answer.answerId);
+  return value;
+}
+
+// What a first or last name may be, for the person to confirm once.
+function fromFullName(state, meaning) {
+  const found = lookup(state, 'fullName', []);
+  const full = oneLine(found.status === 'answered' ? found.answer.value : factFor(state, 'fullName', [])?.value ?? '', 100);
+  if (!full || full === LEAVE_BLANK || full === DECLINE) return '';
+  const words = full.split(' ');
+  return `your full name is ${full}${words.length === 2 ? `, so "${words[meaning === 'firstName' ? 0 : 1]}"?` : ''}`;
 }
 
 // A field that takes a date, whole or in parts. A saved date without its year, or
@@ -545,6 +618,8 @@ function desired(state, f, label) {
   // "Country" beside a phone number, by what it offers.
   if (meaning === 'country' && choices.length && choices.filter((one) => /\+\d{1,3}\b/.test(one)).length * 2 > choices.length) meaning = 'phoneCountry';
   if (PLACES.includes(meaning)) return placed(state, f, label, meaning, choices);
+  if (meaning === 'heardAbout' || (meaning.startsWith('question.') && f.under === undefined && !f.several && HEARD.test(label))) return heardAbout(state, f, label, choices);
+  if (f.several && choices.length && meaning.startsWith('question.')) return severalChoices(state, f, label, meaning, choices);
   const how = meaning === 'startDate' || meaning.startsWith('question.') ? dateKind({ ...f, label: f.label ?? label }, state.parts.has(f.key)) : null;
   if (how && (how.kind !== 'part' || meaning === 'startDate')) return dated(state, f, label, meaning, how);
   // A text box where the form made a whole date of one without its year.
@@ -557,6 +632,7 @@ function desired(state, f, label) {
   }
   const unanswered = () => {
     if (!f.required) return '';
+    if (/^(first|last)Name$/.test(meaning)) note = fromFullName(state, meaning);
     ask(state, meaning, label, choices, note);
     return null;
   };
@@ -600,17 +676,24 @@ function act(state, f, label, action) {
     return;
   }
   const value = { set: action.value, clear: '', check: true, uncheck: false }[action.op];
-  state.actions.push(f.drawn ? { op: 'choose', key: f.key, value } : { op: action.op, key: f.key, ...action });
+  if (f.several && f.options) state.actions.push({ op: 'choose', key: f.key, value: value ? severalOf(f.options, value) ?? [value] : [] });
+  else state.actions.push(f.drawn ? { op: 'choose', key: f.key, value } : { op: action.op, key: f.key, ...action });
 }
 
 // A choice that stands on its instruction, such as "Select...", holds nothing.
-const PROMPT = /^[\s\-\u2013\u2014.]*((please )?(select|choose|pick)( (one( of [\p{L} ]{1,30})?|options?|(an?|your|the) [\p{L} ]{1,20}|from (the )?list|here|below))?|none selected|not selected|(select|choose|pick|search|find|type|enter)( [\p{L} ,/]{1,40})?(\.{3}|\u2026))?[\s\-\u2013\u2014.\u2026:]*$/iu;
+const PROMPT = /^[\s\-\u2013\u2014.]*((please )?(select|choose|pick)( (one( of [\p{L} ]{1,30})?|options?|(an?|your|the) [\p{L} ]{1,20}|(all|any|as many|those|what|one or more)( (of (these|them)|that|which|as|may))* apply|one or more|from (the )?list|here|below))?|none selected|not selected|(select|choose|pick|search|find|type|enter)( [\p{L} ,/]{1,40})?(\.{3}|\u2026))?[\s\-\u2013\u2014.\u2026:]*$/iu;
 const isPrompt = (f) => f.type === 'select' && Boolean(f.value) && PROMPT.test(f.value);
 const holds = (f) => (Boolean(f.value) && !isPrompt(f)) || f.checked === true || Boolean(f.files?.length) || f.hasValue === true;
 
-// Whether a field shows a value. A list of places adds the rest of the name.
 const PLACE = /^(location|(permanent|previous)Location(\/.+)?)$/;
-const shows = (f, value) => (f.value ?? '') === value || (f.search === true && PLACE.test(f.meaning ?? '') && value !== '' && norm(f.value).startsWith(`${norm(value)},`));
+// Whether a field shows a value, also as the site writes it: a phone number in its own
+// notation, a link with its scheme, other spaces. A list of places adds the rest of the
+// name.
+const spaced = (said) => String(said ?? '').replace(/\s+/g, ' ').trim();
+const bareLink = (said) => spaced(said).replace(/^https?:\/\//i, '').replace(/\/$/, '');
+const shows = (f, value) => (f.value ?? '') === value
+  || (value !== '' && !f.options && (spaced(f.value) === spaced(value) || (f.meaning === 'phone' && samePhone(f.value, value, f.code)) || (LINKS.includes(f.meaning) && bareLink(f.value) === bareLink(value))))
+  || (f.search === true && PLACE.test(f.meaning ?? '') && value !== '' && norm(f.value).startsWith(`${norm(value)},`));
 
 // Returns the text the field will hold, for the manifest, or null to omit it.
 function textField(state, f, label, value) {
@@ -697,10 +780,16 @@ function uncheck(state, f, label) {
   return null;
 }
 
+// Whether a control already has the file. One it was given before is not given again:
+// the site may have taken it.
+const has = (f, file) => f.files?.length === 1 && f.files[0].digest === file.digest;
 function upload(state, f, label, file) {
-  const attached = f.files ?? [];
-  if (attached.length === 1 && attached[0].digest === file.digest) return;
-  act(state, f, label, { op: 'upload', path: file.path, digest: file.digest });
+  if (f.invalid) state.block('capability', `The page says that a file was not taken: ${oneLine(f.invalid, 160)} (${oneLine(label, 80)})`, 'Look there and upload it yourself');
+  else if (has(f, file)) {
+    if (f.shownAs) state.report.push(`The page lists the file for "${oneLine(label, 80)}" as "${oneLine(f.shownAs, 80)}".`);
+  }
+  else if (f.gone) state.block('capability', `The page does not show the file it was given: ${oneLine(label, 80)}`, 'Look there and upload it yourself if it is missing');
+  else state.later.push(() => act(state, f, label, { op: 'upload', path: file.path, digest: file.digest }));
 }
 
 function clearFiles(state, f, label) {
@@ -760,6 +849,13 @@ function letterFor(state, wanted) {
   return { use: true, letter: files.letter };
 }
 
+// The title now, or the approved one when only a place or level was added or left out and
+// the number of the posting is the same.
+function titleNow(posting, job) {
+  const numbered = Boolean(job.postingId) && (posting.postingId === job.postingId || new RegExp(`(^|[^\\p{L}\\p{N}])${RegExp.escape(job.postingId)}($|[^\\p{L}\\p{N}])`, 'u').test(posting.url));
+  return numbered && onlyAdds(posting.title, job.title, job.location) ? job.title : posting.title;
+}
+
 function eligibility(input, row, job, channel, destination) {
   const { store, posting, files, now, jurisdiction } = input;
   const permissions = channel === 'email'
@@ -770,7 +866,7 @@ function eligibility(input, row, job, channel, destination) {
   const skeleton = {
     manifestVersion: MANIFEST_VERSION, profileId: store.profile.profileId, batchId: row.batchId, jobId: row.jobId,
     applicationId: row.applicationId, preparedAt: now, account: store.profile.mailbox, jurisdiction, channel, destination,
-    postingUrl: sameUrl ? job.url : posting.url, postingTitle: posting.title, fields: [], demographics: [], answers: [],
+    postingUrl: sameUrl ? job.url : posting.url, postingTitle: titleNow(posting, job), fields: [], demographics: [], answers: [],
     attachments: [{ kind: 'resume', path: files.resume.path, digest: files.resume.digest }], permissions,
   };
   const applications = store.applications.map((a) => (a === row ? { ...a, state: 'prepared', blockers: [], answerIds: [], channel, destination } : a));
@@ -800,7 +896,7 @@ function parked(state) {
   const settled = idsOf(again).filter((id) => !idsOf(asks).includes(id));
   const answerIds = [...new Set([...(state.readAll ? [] : row.answerIds.filter((id) => !settled.includes(id))), ...state.used, ...state.blocking])];
   // Nothing more is entered once the form sends itself or will not settle.
-  const stop = input.form?.guardTripped || input.round > MAX_ROUNDS;
+  const stop = input.form?.guardTripped || input.round > (state.rounds ?? MAX_ROUNDS);
   return result('parked', {
     actions: stop ? [] : state.actions, save: { answers: state.created }, reasons: state.reasons, report: state.report,
     changes: {
@@ -818,7 +914,7 @@ function finish(state, { channel, destination, fields, attachments, resumeUpload
   const manifest = {
     manifestVersion: MANIFEST_VERSION, profileId: input.store.profile.profileId, batchId: row.batchId, jobId: row.jobId,
     applicationId: row.applicationId, preparedAt: input.now, account: input.store.profile.mailbox, jurisdiction: input.jurisdiction,
-    channel, destination, postingUrl: job.url, postingTitle: input.posting.title, fields, demographics: state.demographics,
+    channel, destination, postingUrl: job.url, postingTitle: titleNow(input.posting, job), fields, demographics: state.demographics,
     answers: answerIds.map((id) => ({ answerId: id, digest: sha256(state.answers.find((a) => a.answerId === id).value) })),
     attachments, resumeUpload, permissions: [...state.permissions].map(([kind, version]) => ({ kind, version })),
   };
@@ -834,6 +930,7 @@ function finish(state, { channel, destination, fields, attachments, resumeUpload
     for (const error of errors) state.block('capability', error.message);
     return parked(state);
   }
+  if (input.posting.title !== manifest.postingTitle) state.report.push(`The page now calls this job "${oneLine(input.posting.title, 120)}". Its number is the same.`);
   return result('prepared', { changes, manifest, email, report: state.report });
 }
 
@@ -912,6 +1009,16 @@ function webForm(state, destination) {
     return parked(state);
   }
 
+  // Once it has the file, a site may fill in what it reads there.
+  state.rounds = form.fields.some((f) => f.type === 'file' && has(f, files.resume)) ? MAX_ROUNDS * 2 : MAX_ROUNDS;
+  state.later = [];
+  for (const { label, required } of form.toAdd ?? []) {
+    if (required) state.block('capability', `The form wants at least one entry under "${oneLine(label, 120)}"`, 'Add it yourself on the page');
+    else state.report.push(`Left empty, because its rows are only added by hand: ${oneLine(label, 120)}`);
+  }
+  // The country code of a phone number may be a field of its own.
+  const code = form.fields.find((f) => f.visible !== false && /\+\s?\d/.test(f.value ?? '') && (f.meaning === 'phoneCountry' || (f.meaning === 'country' && f.options?.length)))?.value;
+
   const values = [];
   const names = new Map();
   const hold = (f, label, held) => {
@@ -972,6 +1079,7 @@ function webForm(state, destination) {
       letterFields.push({ f, label });
       continue;
     }
+    if (f.autofill) continue;
     if (f.type === 'file') {
       if (f.meaning === 'resume') {
         resumeUpload = true;
@@ -1008,6 +1116,7 @@ function webForm(state, destination) {
     const called = words ?? label;
     const told = under === undefined && !home ? state.apart.get(f) : undefined;
     const asks = other ? inFull(under, called) : home ? home.asks : DEMOGRAPHIC.test(f.meaning ?? '') ? label : told?.asks ?? called;
+    if (code && f.meaning === 'phone' && !f.code) f.code = code;
     const own = under === undefined ? { ...f, ...(home && { meaning: home.meaning }), ...(told && { meaning: told.meaning }) } : { ...f, under, ...(other && { meaning: ofOthers(asks) }) };
     // What a list offered for what was typed there.
     if (f.search && f.offers?.length) own.options = f.offers;
@@ -1092,13 +1201,20 @@ function webForm(state, destination) {
   }
   if (!uploaded && !letterText) state.permissions.delete('coverLetter');
 
-  if (state.actions.length && input.round > MAX_ROUNDS) {
-    const changed = [...new Set(state.actions.map(({ key }) => form.fields.find((f) => f.key === key)).map((f) => wordsFor(f) ?? f.key))];
+  if (state.actions.length && input.round > state.rounds) {
+    const changed = [...new Set(state.actions.map(({ key }) => form.fields.find((f) => f.key === key)).map((f) => `${wordsFor(f) ?? f.key}${f.meaning === 'phone' && f.value ? ` (it shows "${oneLine(f.value, 40)}")` : ''}`))];
     state.block('capability', `The form keeps changing what was entered: ${oneLine(changed.join(', '), 200)}`, 'Check every field on the page and finish it by hand');
   }
   // Nothing is left to do, so what the page still calls wrong or empty stands.
   if (!state.actions.length && !state.blockers.has('question')) lastLook(state, form.fields);
   if (state.blockers.size) return parked(state);
+  if (!state.actions.length && state.later.length) {
+    // In Away nobody solves the challenge now, so the employer gets no file yet.
+    if (form.captcha && input.mode === 'away') return parked(state);
+    if (input.round > MAX_ROUNDS * 2) state.block('capability', 'The file could not be attached', 'Upload it yourself on the page');
+    for (const one of state.later) one();
+    if (state.blockers.size) return parked(state);
+  }
   if (state.actions.length || state.created.length) {
     return result('fill', { actions: state.actions, save: { answers: state.created }, report: state.report });
   }
@@ -1156,13 +1272,13 @@ function emailApplication(state, destination) {
 
 // input: {
 //   store, applicationId, now, accounts, jurisdiction, channel: 'web'|'email',
-//   posting: { url, title, applyUrl?, mentionsResume? }   the approved posting as it reads now,
+//   posting: { url, title, postingId?, applyUrl?, mentionsResume? }   the approved posting as it reads now,
 //   form: { url, fields, allSectionsChecked, unreadable, completeForm, mentionsResume, captcha?, signIn?, registration?, guardTripped? },
 //   email: { requestedByPosting, recipients, keywords? },
 //   facts: [{ meaning, value, source: 'resume'|'profile' }],
 //   drafts: { <field key>: { value, support: [...] } },
 //   files: { resume: { path, digest }, letter?: { text, path, digest, textPath } },
-//   noLetter?: why none is written,  round: 1, 2, ...
+//   noLetter?: why none is written,  round: 1, 2, ...,  mode?: 'away'|'here', with a CAPTCHA
 //   resumeSeen?: a reading of this form had an upload that is, or may be, for the
 //   résumé (../../shared/lib/resume-upload.mjs),
 // }
@@ -1189,7 +1305,15 @@ export function prepare(input) {
     return refused(`Say in \`about\` whom these fields are about, "applicant", "other" or "unclear", from the page as a whole: ${oneLine(unsaid.map((f) => oneLine(f.label, 60) || f.key).join(', '), 400)}`);
   }
   if (Array.isArray(input.form?.fields)) input = { ...input, form: { ...input.form, fields: oneAbout(input.form.fields) } };
+  for (const f of Array.isArray(input.form?.fields) ? input.form.fields.filter((one) => !known(one)) : []) {
+    const near = nearest(f.meaning);
+    return refused(`There is no \`meaning\` "${oneLine(f.meaning, 60)}", given for "${oneLine(f.label, 80) || f.key}". Use ${near ? `"${near}"` : 'one from the table in prepare.md'}, or "question.<short-name>"`);
+  }
+  for (const [key, draft] of Object.entries(input.drafts ?? {})) {
+    if (typeof draft?.value !== 'string' || !Array.isArray(draft.support) || !draft.support.length || !draft.support.every((one) => typeof one === 'string')) return refused(`The draft for "${oneLine(key, 80)}" needs \`value\`, a text, and \`support\`, a list of what it relies on`);
+  }
   const channel = row.channel || input.channel;
+  if (channel === 'web' && input.form?.captcha === true && !['away', 'here'].includes(input.mode)) return refused('Say in `mode` whether the person is `away` or `here`: a form with a CAPTCHA gets no file while they are away.');
   if (channel !== 'web' && channel !== 'email') return refused('Say whether this is a web form or an email.');
   const state = context(input, row, job);
   const park = (blocker, reason) => {

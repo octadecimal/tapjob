@@ -10,9 +10,9 @@ import { aboutEmployer, aboutSomebodyElse, namesApplicant, namesSomebodyElse, pa
 const DEMOGRAPHIC = /^demographics(\.|$)/;
 // What an answer about the person fills. Their reference and portfolio links are
 // theirs in any part.
-const ABOUT_THEM = /^(email|fullName|firstName|lastName|preferredName|phone|phoneCountry|phoneType|country|location|startDate|willingToRelocate|linkedinLink|githubLink|workAuthorization|sponsorshipRequired|citizenship|salaryExpectation)$/;
+const ABOUT_THEM = /^(email|fullName|firstName|lastName|preferredName|phone|phoneCountry|phoneType|country|location|street|city|state|postcode|startDate|willingToRelocate|linkedinLink|githubLink|workAuthorization|sponsorshipRequired|citizenship|salaryExpectation)$/;
 // Fields whose own label may name another person: "Referee's email".
-const CONTACT = /^(email|fullName|firstName|lastName|preferredName|phone|phoneCountry|phoneType|country|location)$/;
+const CONTACT = /^(email|fullName|firstName|lastName|preferredName|phone|phoneCountry|phoneType|country|location|street|city|state|postcode)$/;
 const NAME = /^(fullName|firstName|lastName)$/;
 const own = (f) => !f.meaning || f.meaning.startsWith('question.');
 const RELATION = /^((what is|please state|state) )?((your|the|their|his|her) )?relation(ship)?( type)?$|\brelation(ship)? (to|with) (you|me|yourself|((the|this|your) )?(applicant|candidate|person|contact|referee|reference|him|her|them)|him|her|them)\b|\bhow (do|did|long have|have) (you|they) know(n)? (this|the|him|her|them|you|your|each)\b|\bhow (are|were) you (related|connected|acquainted)\b/;
@@ -186,7 +186,7 @@ export function aboutOthers(fields, names) {
   // so is an address. `kind` says whether the part names the applicant.
   const employers = (place, kind) => {
     for (const f of place.fields.filter((one) => CONTACT.test(one.meaning ?? '') && !others.has(one) && !OWN_FIELD.test(words(one.label ?? '')))) {
-      if ((kind !== 'own' && /^(location|country)$/.test(f.meaning)) || left.some((one) => one !== place && one.fields.some((it) => it.meaning === f.meaning))) others.set(f, under(place));
+      if ((kind !== 'own' && /^(location|country|street|city|state|postcode)$/.test(f.meaning)) || left.some((one) => one !== place && one.fields.some((it) => it.meaning === f.meaning))) others.set(f, under(place));
     }
   };
   if (!named.length) {

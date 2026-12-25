@@ -58,6 +58,50 @@ export function countryIn(location, phone) {
   return '';
 }
 
+// The state or province a text names, as its code, or ''.
+const regionOf = (said) => REGIONS.map(([, regions]) => regions.get(String(said ?? '').trim()) ?? regions.get(plain(said))).find(Boolean) ?? '';
+// The one option for a state, such as "IL", "Illinois" or "IL - Illinois".
+export const stateOption = (options, said) => {
+  const code = regionOf(said);
+  return code ? only(options.filter((one) => regionOf(one) === code || one.split(/\s*[-\u2013(),]\s*/).filter(Boolean).every((part) => regionOf(part) === code))) : undefined;
+};
+// { city, state } of an address without a street, with '' for what it does not plainly say.
+export function townIn(location) {
+  const parts = String(location ?? '').split(/[,\n]/).map((one) => one.trim()).filter(Boolean);
+  if (parts.length > 1 && (countryOf(parts.at(-1)) || /^(U\.?S\.?A?\.?|UK)$/.test(parts.at(-1))) && !(parts.length === 2 && regionOf(parts[1]))) parts.pop();
+  const state = parts.length === 2 && regionOf(parts[1]) ? parts[1] : '';
+  const plainly = parts.length === (state ? 2 : 1) && String(location).includes(',') && !/\d/.test(parts[0]);
+  return plainly ? { city: parts[0], state } : { city: '', state: '' };
+}
+
+// Whether one title is the other with only a place, a way of working or a level behind it:
+// "Example Role" and "Example Role II - Berlin, Germany". `place` is where the job is.
+const WAY = /^(remote|hybrid|on ?site|in office|i{1,3}|iv|v|[1-5]|(level|grade|l) ?[1-9]|senior|sr|junior|jr|mid( level)?|entry( level)?|full ?time|part ?time)$/;
+export function onlyAdds(one, other, place = '') {
+  const [short, long] = [one, other].map((said) => String(said ?? '').replace(/\s+/g, ' ').trim()).sort((a, b) => a.length - b.length);
+  if (!short || short === long || !long.toLowerCase().startsWith(short.toLowerCase())) return false;
+  const rest = long.slice(short.length);
+  if (!/^\s*[-\u2013\u2014|,(/\u00b7]|^ ([IV]{1,3}|[1-5])\b/.test(rest)) return false;
+  const where = plain(place).split(' ');
+  const parts = rest.split(/\s+[-\u2013\u2014]\s+|^\s*[-\u2013\u2014]\s*|[|,()/;\u00b7]|\bor\b|(?<=^ (?:[IV]{1,3}|[1-5]))\s/).map((part) => part.trim()).filter(Boolean);
+  return parts.length > 0 && parts.every((part) => WAY.test(plain(part)) || countryOf(part) || regionOf(part) || (where.length && plain(part) && ` ${where.join(' ')} `.includes(` ${plain(part)} `)));
+}
+
+// Whether a phone field shows this number in another notation. `beside` is the country
+// code the form shows with it. A number without its country is another number, and so
+// is one that lost a digit.
+export function samePhone(shown, value, beside = '') {
+  const [a, all] = [shown, value].map((one) => String(one ?? '').replace(/\D/g, '').replace(/^00/, ''));
+  if (!a || !all) return false;
+  if (a === all) return true;
+  const { dial } = numberOf(value);
+  const code = beside ? codeOption(beside).dial : '';
+  if (!dial) return Boolean(code) && a === code + all;
+  const rest = all.startsWith(dial) && /^\s*(\+|00)/.test(value) ? all.slice(dial.length) : all;
+  if (a === dial + rest || a === `${dial}0${rest}`) return true;
+  return (a === rest || a === `0${rest}`) && (code || numberOf(shown).dial) === dial;
+}
+
 // What an option for a dialling code offers.
 function codeOption(option) {
   const dial = /\+\s?(\d{1,3})(?!\d)/.exec(option)?.[1] ?? /^\(?(\d{1,3})\)?$/.exec(option.trim())?.[1] ?? '';

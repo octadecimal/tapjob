@@ -89,6 +89,8 @@ test('the offer lists the whole queue, not the first ten, and is what gets appro
   const offered = await offer(call);
   assert.equal(offered.count, 12, offered.reason);
   assert.match(offered.screen, /\| 12 \| Firm 12 /);
+  // Said before anything is approved, as a site may get it all at once.
+  assert.match(offered.screen, /Many sites get your details as they are filled in and your résumé as it is attached/);
   assert.equal((await call('approve', { listId: ids.list, mode: 'here' })).count, 12);
 }));
 

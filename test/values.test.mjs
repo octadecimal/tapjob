@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { addsYear, dateKind, readDate, showsDate, wholeDate, writeDate } from '../skills/tapjob-apply/prepare/dates.mjs';
-import { codeOf, countryIn, countryOf, countryOption, dialOption, numberOf, phoneTypeOption } from '../skills/tapjob-apply/prepare/places.mjs';
+import { codeOf, countryIn, countryOf, countryOption, dialOption, numberOf, onlyAdds, phoneTypeOption, samePhone, stateOption, townIn } from '../skills/tapjob-apply/prepare/places.mjs';
 
 test('a date is read only as it was said', () => {
   const day = { y: 2027, m: 1, d: 4 };
@@ -70,4 +70,23 @@ test('a dialling code and a type of phone fit one option or none', () => {
   assert.deepEqual([codeOf('+49').dial, codeOf('Germany').dial, codeOf('Mobile').dial], ['49', '49', '']);
   assert.deepEqual([countryOption(['USA', 'Canada'], 'US'), countryOption(['US', 'CA'], 'US'), countryOption(['USA', 'United States'], 'US'), countryOption(['Canada'], 'US')], ['USA', 'US', undefined, undefined]);
   assert.deepEqual([phoneTypeOption(['Landline', 'Cell phone'], 'Mobile'), phoneTypeOption(['Mobile', 'Cell'], 'Mobile'), phoneTypeOption(['Home', 'Work'], 'Mobile'), phoneTypeOption(['Mobile'], 'whatever')], ['Cell phone', undefined, undefined, undefined]);
+});
+
+test('a phone number is the same in another notation, and never with a digit less', () => {
+  const said = '+1 217 555 0100';
+  for (const [shown, beside] of [['(217) 555-0100', '+1'], ['+12175550100'], ['1 217-555-0100'], ['217 555 0100', 'United States (+1)']]) assert.ok(samePhone(shown, said, beside), shown);
+  for (const [shown, beside] of [['217 555 010', '+1'], ['217 555 0100', '+49'], ['30 0100100'], ['', '+1']]) assert.ok(!samePhone(shown, said, beside), shown);
+  assert.ok(samePhone('030 0100100', '+49 30 0100100', 'Germany (+49)'));
+});
+
+test('the parts of an address are used only when they are plain', () => {
+  assert.deepEqual([townIn('Springfield, Illinois'), townIn('Springfield, IL, United States'), townIn('Berlin, Germany')], [{ city: 'Springfield', state: 'Illinois' }, { city: 'Springfield', state: 'IL' }, { city: 'Berlin', state: '' }]);
+  for (const said of ['Springfield', '1 Main Street, Springfield, IL', '']) assert.deepEqual(townIn(said), { city: '', state: '' }, said);
+  assert.deepEqual([stateOption(['IL - Illinois', 'IN - Indiana'], 'Illinois'), stateOption(['Illinois', 'Indiana'], 'IL'), stateOption(['Ohio'], 'IL')], ['IL - Illinois', 'Illinois', undefined]);
+});
+
+test('a title gains or loses only a place or a level', () => {
+  for (const [other, place] of [['Example Role - Germany'], ['Example Role, Springfield', 'Springfield, Illinois'], ['Example Role II - Remote (US)'], ['Example Role, Senior']]) assert.ok(onlyAdds('Example Role', other, place) && onlyAdds(other, 'Example Role', place), other);
+  for (const other of ['Example Role', 'Example Roles', 'Example Role Manager', 'Example Role - Payments', 'Example Role, Springfield', 'Senior Example Role']) assert.ok(!onlyAdds('Example Role', other), other);
+  assert.ok(!onlyAdds('Example Role II', 'Example Role III') && !onlyAdds('Example Role - Berlin', 'Example Role - Paris', 'Berlin'));
 });
