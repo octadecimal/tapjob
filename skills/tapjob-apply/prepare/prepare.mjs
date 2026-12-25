@@ -18,7 +18,7 @@ import { checkAccount } from '../../shared/lib/writer.mjs';
 import { addsYear, dateKind, inWords, mayBe, monthSeen, patternOf, readDate, showsDate, twoWays, waysToWrite, wholeDate, writeDate } from './dates.mjs';
 import { compare, crowded, dependsOn, inFull, isCut, isLegal, joined, neverGeneral, opposed, payFits, sameWords } from './match.mjs';
 import { aboutOthers } from './parts.mjs';
-import { allCountries, allStates, codeOf, countriesIn, countryIn, countryName, countryOf, countryOption, countryWith, dialOf, dialOption, numberOf, onlyAdds, phoneTypeOption, samePhone, sharedDial, stateOption, townIn, townOption, withoutCode } from './places.mjs';
+import { allCountries, allStates, codeOf, countriesIn, countryIn, countryName, countryOf, countryOption, countryWith, dialOf, dialOption, numberOf, onlyAdds, phoneTypeOption, sameAmount, samePhone, sharedDial, stateOption, townIn, townOption, withoutCode } from './places.mjs';
 
 const MAX_ROUNDS = 3;
 export const OPEN_STATES = ['queued', 'prepared', 'parked'];
@@ -861,12 +861,12 @@ const holds = (f) => (Boolean(f.value) && !isPrompt(f)) || f.checked === true ||
 
 const PLACE = /^(location|(permanent|previous)Location(\/.+)?)$/;
 // Whether a field shows a value, also as the site writes it: a phone number in its own
-// notation, a link with its scheme, other spaces. A list of places adds the rest of the
-// name.
+// notation, a link with its scheme, other spaces, an amount with its thousands set apart. A
+// list of places adds the rest of the name.
 const spaced = (said) => String(said ?? '').replace(/\s+/g, ' ').trim();
 const bareLink = (said) => spaced(said).replace(/^https?:\/\//i, '').replace(/\/$/, '');
 const shows = (f, value) => (value !== '' && f.meaning === 'phone' && !f.options ? samePhone(f.value, value, f.code, f.dialled)
-  : (f.value ?? '') === value || (value !== '' && !f.options && (spaced(f.value) === spaced(value) || (LINKS.includes(f.meaning) && bareLink(f.value) === bareLink(value)))))
+  : (f.value ?? '') === value || (value !== '' && !f.options && (spaced(f.value) === spaced(value) || sameAmount(spaced(f.value), value) || (LINKS.includes(f.meaning) && bareLink(f.value) === bareLink(value)))))
   || (f.search === true && PLACE.test(f.meaning ?? '') && value.includes(',') && townOption([f.value ?? ''], value) !== undefined);
 const sameSet = (one, other) => one.length === other.length && one.every((name) => other.includes(name));
 

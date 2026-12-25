@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { addsYear, dateKind, readDate, showsDate, wholeDate, writeDate } from '../skills/tapjob-apply/prepare/dates.mjs';
-import { codeOf, countryIn, countryOf, countryOption, dialOption, numberOf, onlyAdds, phoneTypeOption, samePhone, stateOption, townIn } from '../skills/tapjob-apply/prepare/places.mjs';
+import { codeOf, countryIn, countryOf, countryOption, dialOption, numberOf, onlyAdds, phoneTypeOption, sameAmount, samePhone, stateOption, townIn } from '../skills/tapjob-apply/prepare/places.mjs';
 
 test('a date is read only as it was said', () => {
   const day = { y: 2027, m: 1, d: 4 };
@@ -80,6 +80,11 @@ test('a phone number is the same in another notation, and never with a digit les
   // The code beside it is that of another country, also when the digits are all there.
   for (const [shown, other, beside, own] of [['(202) 555-0143', '202-555-0143', 'Germany (+49)', '1'], ['+49 555 0100', '555 0100', 'Germany (+49)', ''], ['555 0100', '555 0100', 'Germany (+49)', ''], ['1 (202) 555-0143', '+1 202 555 0143', 'Germany: +49', '']]) assert.ok(!samePhone(shown, other, beside, own), shown);
   assert.ok(samePhone('(202) 555-0143', '202-555-0143', 'United States (+1)', '1'));
+});
+
+test('an amount is the same with its thousands set apart, and never another one', () => {
+  for (const [shown, value] of [['3,750', '3750'], ['45 000', '45000'], ["1'250'000", '1250000'], ['1,250.50', '1250.50']]) assert.equal(sameAmount(shown, value), true, shown);
+  for (const [shown, value] of [['3,75', '375'], ['3.750', '3750'], ['37,50', '3750'], ['3,700', '3750'], ['1,250 000', '1250000'], ['3,750', '3.750'], ['$3,750', '3750'], ['3,750', 'about 3750'], ['', '']]) assert.equal(sameAmount(shown, value), false, shown);
 });
 
 test('the parts of an address are used only when they are plain', () => {

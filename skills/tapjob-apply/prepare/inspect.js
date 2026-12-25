@@ -167,9 +167,10 @@
   const visible = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
   const text = (node) => (node?.innerText ?? '').replace(/\s+/g, ' ').trim();
   const formOf = (el) => el.form ?? el.closest('form');
-  // A label that wraps a box or a list would repeat what it holds.
+  // A label that wraps a box or a list would repeat what it holds. What stands in for a
+  // picture is not to be seen.
   const ownText = (node) => {
-    const inside = (one) => one.closest('select, textarea') || [...roots.keys()].some((root) => root !== node && node.contains(root) && root.contains(one));
+    const inside = (one) => one.closest('select, textarea, script, style, svg :is(title, desc, metadata)') || [...roots.keys()].some((root) => root !== node && node.contains(root) && root.contains(one));
     if (!node?.querySelector?.('select, textarea') && ![...roots.keys()].some((root) => node?.contains(root))) return text(node);
     const walk = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
     const parts = [];
@@ -685,8 +686,8 @@
   // there before it was opened. Never those of another list.
   const boxesOf = (el) => {
     const root = el.getRootNode();
-    const ids = `${about(el, 'aria-controls')} ${about(el, 'aria-owns')}`.split(' ').filter(Boolean);
-    const named = ids.map((id) => root.getElementById?.(id) ?? document.getElementById(id)).filter((one) => one && visible(one));
+    const ids = new Set(`${about(el, 'aria-controls')} ${about(el, 'aria-owns')}`.split(' ').filter(Boolean));
+    const named = [...ids].map((id) => root.getElementById?.(id) ?? document.getElementById(id)).filter((one) => one && visible(one));
     const { before } = known.get(el) ?? {};
     return named.length ? named : before ? boxesShown().filter((one) => !before.includes(one)) : [];
   };
@@ -720,9 +721,12 @@
       el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true, cancelable: true, composed: true }));
       all = await comes(there, 400);
     }
-    // Some do not say of their options that they are any.
-    if (!all && about(el, 'aria-expanded') === 'true' && !boxesOf(el).length) {
+    // Some do not say of their options that they are any. In a part that the list names,
+    // only what is in it counts.
+    const named = boxesOf(el);
+    if (!all && about(el, 'aria-expanded') === 'true' && !named.some((box) => rowsIn(box).length)) {
       all = opened(el, was, 2);
+      if (named.length && !all.every((one) => named.some((box) => box.contains(one)))) all = [];
       if (all.length) note(el, { panel: all[0].parentElement });
     }
     return all ?? [];
@@ -738,7 +742,8 @@
     await pause(30);
     const maybe = () => isOpen(el) || about(el, 'aria-expanded') === 'true';
     if (maybe()) for (const name of ['pointerdown', 'mousedown', 'mouseup', 'click']) el.ownerDocument.body.dispatchEvent(new MouseEvent(name, { bubbles: true, cancelable: true }));
-    await pause(30);
+    // One that takes its time to close would open again at a press.
+    await comes(() => !isOpen(el), 500);
     if (isOpen(el)) press(el);
     await pause(30);
     if (maybe()) for (const name of ['keydown', 'keyup']) el.dispatchEvent(new KeyboardEvent(name, { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true, composed: true }));
