@@ -64,7 +64,9 @@ test('one job shows its latest valid attempt once', () => {
 test('every state has a label, and an unfinished one is never shown as sent', () => {
   for (const state of STATES) assert.ok(displayState({ state }, { selected: true, dismissed: false }).label, state);
   assert.equal(displayState({ state: 'submitting' }, {}).label, 'Uncertain');
-  assert.equal(displayState({ state: 'aborted' }, { dismissed: true }).label, 'Skipped');
+  for (const state of ['parked', 'aborted', 'rejected', 'failed']) {
+    for (const removed of [{ dismissed: true }, { selected: false }]) assert.equal(displayState({ state }, removed).label, 'Skipped', state);
+  }
   assert.equal(displayState({ state: 'aborted' }, { selected: true }).label, 'Needs you');
   assert.equal(displayState({ state: 'failed' }, { selected: true }).label, 'Needs you');
   assert.equal(displayState({ state: 'rejected' }, { selected: true }).label, 'Needs you');

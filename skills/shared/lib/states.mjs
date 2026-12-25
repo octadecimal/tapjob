@@ -104,9 +104,12 @@ const SHOWN = {
   rejected: 'Needs you', failed: 'Needs you', aborted: 'Needs you',
 };
 
+// A posting that closed before anything reached it leaves nothing to do for anyone.
+export const closedUnsent = (row, job) => job.verification === 'closed' && [...NEVER_DISPATCHED, ...RESOLVED_NEGATIVE].includes(row.state);
+
 export function displayState(row, job) {
   let label = SHOWN[row.state];
   const removed = job.dismissed === true || job.selected === false;
-  if (removed && NEVER_DISPATCHED.includes(row.state)) label = 'Skipped';
+  if ((removed && [...NEVER_DISPATCHED, ...RESOLVED_NEGATIVE].includes(row.state)) || closedUnsent(row, job)) label = 'Skipped';
   return LABELS.find((l) => l.label === label);
 }

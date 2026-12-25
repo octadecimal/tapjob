@@ -60,7 +60,7 @@ test('shows disjoint counts, grouped needs and next actions without writing or r
     '---', '',
     '**What you can do next**', '',
     '- Say “finish the rest” to answer once and continue the jobs that need you.',
-    '- Check your email or the employer’s site for the uncertain application and say what you find.',
+    '- Say “check my receipts” for the uncertain application. Nothing is sent again.',
     '- Say “show what needs me” to see each job that needs you.',
     '- Say “apply to all” to continue with the 2 jobs not yet sent.', '',
   ].join('\n'));
@@ -229,7 +229,7 @@ test('what the caller left out is named for it and never shown as a screen', asy
 
 test('an interrupted append shows what landed and nothing more', async () => {
   const { services, data } = await input(undefined, { failAfterRows: 1 });
-  await assert.rejects(services.sheet.appendRecords('Jobs', [1, 2].map((n) => jobRecord('F', { jobId: ids.make(600 + n), number: 8 + n }))));
+  await assert.rejects(services.sheet.appendRecords('Jobs', [1, 2].map((n) => jobRecord('F', { jobId: ids.make(600 + n), number: 8 + n, employerKey: `new-${n}`, postingId: `NEW-${n}`, url: `https://new-${n}.example.test/job` }))));
   const fresh = await readSnapshot(services, tabs);
   assert.match(statusScreen({ ...data, ...fresh }).text, /- ○ Queued · 2\n/);
 });
