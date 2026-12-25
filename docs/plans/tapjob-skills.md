@@ -2,8 +2,10 @@
 
 **Status:** active
 
-Dec 24, 2026. Slices 1 to 7 are built and merged on synthetic data. No
-other slice is authorized. Each gated trial needs its own approval.
+Dec 25, 2026. Slices 1 to 7, 11 to 17 and 19 are built and merged on
+synthetic data. Slice 18 is in progress, with its first part merged. Slices 8 to
+10 have not passed. Each gated trial needs its own approval.
+See [trial results](#trial-results).
 No change to the demo, accounts, permissions or real applications follows
 from approving this document.
 
@@ -466,8 +468,8 @@ batch steps: "apply to all", taking sites in turn, blocked sites, Away parking,
 "finish the rest" with each question asked once, verification mail and the
 closing screen. An [offline rehearsal](../../practice/apply/README.md) goes from
 setup to a reconciled batch through the installed scripts, with a scripted
-worker, loopback forms in headless Edge and an in-memory Sheet and mailbox. An
-agent following the skill has not been rehearsed.
+worker, loopback forms in headless Edge and an in-memory Sheet and mailbox.
+Slice 13 rehearses an agent.
 
 Rules:
 
@@ -488,48 +490,219 @@ Rules:
 
 ### Slice 11: Submission dead ends
 
-- **Status:** proposed
+- **Status:** merged in #36
 - **Depends on:** Slice 6, Slice 7
 
-Found while building [#29](https://github.com/octadecimal/tapjob/pull/29) and [#30](https://github.com/octadecimal/tapjob/pull/30). Each case refuses safely but
-leaves the person no way forward.
+Merged on Dec 24, 2026. A web form that never showed a résumé upload can be
+submitted without one, the person can accept two attempts that both went out for
+one job, and an attempt made on another computer is refused with the way to finish
+it by hand.
 
-- A web form that shows no résumé upload is refused at submission, because
-  every manifest lists the résumé. Record during preparation whether the form
-  took it.
-- Two attempts that both went out for one job block all applying. Let the
-  person record that they accept it.
-- After the writer moves to another machine, an attempt that failed on the old
-  one cannot be retried, because a missing record never permits a retry.
-  Decide whether that stays or how its proof moves.
+Rules:
+
+- Submit without the résumé only when `resumeUpload` is `false` and submission
+  confirms it itself. Never while the page or posting mentions a résumé.
+- Pass `unreadable` on without dropping an entry. A form with anything on it, or a
+  reading without the list, is the person's.
+- Reach controls through `tapjobForm.element(key)`, which also works in frames and
+  shadow roots.
+- Bind every local record to its `applicationId`, and treat one that does not match
+  as the unsafe answer. Submit only the manifest that is in `proof/` now.
+- Read conflicts through `conflicts` or `currentAttempt`, which know what the person
+  accepted.
+- Repeat an attempt only where `madeAt` says `here`. Never copy or recreate
+  `proof/`.
 
 ### Slice 12: List trimming gaps
 
-- **Status:** proposed
+- **Status:** merged in #35
 - **Depends on:** Slice 4
 
-Found while building [#28](https://github.com/octadecimal/tapjob/pull/28). A job removed while waiting on an eligibility
-answer cannot be added back through the skill. Eligibility answers update the
-job but are not saved to Answers, so another posting asks again.
+Merged on Dec 24, 2026. A job removed while waiting can be added back, still
+waiting. Eligibility answers are saved to Answers and reused.
+
+Rules:
+
+- A waiting job is never ticked. A job removed after a no is asked again before it
+  can return.
+- A plain yes covers only questions the screen showed whole.
+- An answer serves that employer only, unless the posting marks the question
+  `general` in a known country.
+- Nothing on an approved list is ticked or added back by trimming.
+- Answers are written before the job, and a repeated call finishes a save that was
+  cut short.
 
 ### Slice 13: Agent rehearsal of the installed skills
 
-- **Status:** proposed
+- **Status:** merged in #38
 - **Depends on:** Slice 7
 
-Gap reported by [#30](https://github.com/octadecimal/tapjob/pull/30): a script performed the skill steps, and no agent has
-followed the written instructions. The same applies to the setup, find and
-preparation skills. Rehearse them with a fresh agent, on synthetic data, with
-live connectors disabled. Stop if that isolation cannot be enforced.
+Merged on Dec 24, 2026. Added a rehearsal in which a fresh agent follows the
+installed skills on synthetic data, cut off from live connectors.
+[#41](https://github.com/octadecimal/tapjob/pull/41) and
+[#44](https://github.com/octadecimal/tapjob/pull/44) fixed what later runs found.
+The slice delivered the rehearsal, not a pass: see [trial results](#trial-results).
+
+Rules:
+
+- `practice/agent/rehearse.mjs` starts only after its isolation checks pass. Never
+  loosen a check in `isolation.mjs` or `check.mjs` to get a pass.
+- Never run it from `npm test` or CI. Record only aggregate results.
+- A pass counts only for the runtime, model, record passing and connector shape it
+  used.
+- A skill script that needs another folder, process or the network fails there until
+  `practice/agent/world.mjs` allows exactly that.
+- Every mail search comes from a script, word for word (`mail-search.mjs`).
+- `employers.mjs` holds the one rule for comparing a sender with an employer's site.
+- An input the agent left out is named in `missing` and is never a screen for the
+  person.
 
 ### Slice 14: Local lock release without identifiers
 
-- **Status:** proposed
+- **Status:** merged in #34
 - **Depends on:** Slice 1
 
-Found while building [#29](https://github.com/octadecimal/tapjob/pull/29): `releaseLocalLock` called without identifiers
-could delete a lock folder that has no owner file. Current callers always pass
-both. Refuse the release when either is missing.
+Merged on Dec 24, 2026. A local lock is no longer released without both identifiers
+or without a readable owner that matches them.
+
+Rules:
+
+- Only a named device and run that match the readable owner file release a local
+  lock.
+- A release never clears a lock folder that has no readable owner.
+
+### Slice 15: Setup with the real connected tools
+
+- **Status:** merged in #37
+- **Depends on:** Slice 3
+
+Merged on Dec 24, 2026. Setup asks once which linked account to use, takes owner,
+sharing and trash status from Drive's own answers, and continues in a new session
+without the run ID. An offline connector in the shape of the real tools tests it. A
+[live check](#trial-results) is still open.
+
+Rules:
+
+- Decide owner, sharing and trash status only through
+  `skills/shared/lib/sheet-file.mjs`, from what Drive gave.
+- Pass each tab's grid row count from before and after the read, and let
+  `assemblePages` decide whether the read is complete. An error is never an empty
+  page.
+- Keep a run's local lock as long as the Sheet may show that run. Take over a dead
+  run's lock only with `takeOverLocalLock`.
+- Never store or guess a `runId`.
+- Record a newly seen tool or answer shape in
+  [connected tools](../../skills/shared/connected-tools.md), and test it through
+  `skills/shared/practice/connector.mjs`.
+
+### Slice 16: Reusable demographic answers
+
+- **Status:** merged in #39
+- **Depends on:** Slice 5, Slice 7
+
+Merged on Dec 25, 2026. A demographic answer is given once and reused across
+countries, employers and wording through a fixed list. Anything that is not certain
+to match is asked.
+
+Rules:
+
+- Say in `about` whom each field is about. Only `applicant`, without a doubt by the
+  rules, is filled from the person's answers.
+- Add an equivalent to `demographics.mjs` only when both options say exactly the
+  same, or one way when one is the standard broader category, with a test for each
+  direction.
+- Never store an answer worked out from another one.
+- Count, list and wait for open questions only through `questions.mjs`.
+- Never pick between answers that disagree.
+- Never press another company's sign-in or autofill button.
+
+### Slice 17: Clear steps for a fresh agent
+
+- **Status:** merged in #40
+- **Depends on:** Slice 13
+
+Merged on Dec 24, 2026. Steps name a missing input, the skills say how to show
+screens and wait for the person, a late reply about a handed-over form is recorded,
+and a new run keeps what the last one learned.
+
+Rules:
+
+- A step that lacks an input refuses, names it in `missing` and saves nothing. Every
+  input is checked before anything is saved.
+- Never wait for the person with a claim open, except after a hand-off. Then it stays
+  open until they reply or the page shows the result.
+- Write proof only while both locks are this run's. A quiet run may only record what
+  it already did and stop.
+- Paste a script's `screen` unchanged, also when one skill runs inside another.
+- Rows move between the connected app and the scripts by program, never retyped and
+  never through a file.
+
+### Slice 18: Reading real forms
+
+- **Status:** in progress
+- **Depends on:** Slice 5, Slice 6
+
+Fixes the faults that the [form trial](../validation/fill-only.md) found. Part one
+merged in [#43](https://github.com/octadecimal/tapjob/pull/43) on Dec 25, 2026:
+required marks, drawn choices, the words of each question and the page's own
+complaints. Part two is open in
+[#46](https://github.com/octadecimal/tapjob/pull/46): uploads, traps, values that a
+site rewrites and lists without a name.
+
+**Verify** Build each form that failed as a made-up layout and run all of them in a
+headless browser. The [repeat form trial](#trial-results) follows part two.
+
+Rules from part one:
+
+- When in doubt a field is required.
+- Ask nothing in words the person cannot understand.
+- Change what the page draws only through `choose`, and trust only what the page
+  shows afterwards.
+- Press nothing but the opener or an option of one list.
+- Two questions of one form never share an answer because their words are the same.
+
+### Slice 19: Search that ends and explains itself
+
+- **Status:** merged in #45
+- **Depends on:** Slice 4
+
+Merged on Dec 25, 2026. Fixed the ten faults of the
+[first search trial](../validation/search.md). A search ends by itself and says why,
+asks for each requirement by name, and says why a job is held or not ticked.
+
+Rules:
+
+- A search ends when two passes find nothing new, enough jobs are ready or 30 minutes
+  are over. Going on is offered, never automatic.
+- `eligibility` takes only `met`, `unmet` and `unknown`. Setup's answers settle an
+  unknown one only when its `topic` is named. Nothing is read from a posting's words.
+- One rule places a job, whether it is new, read again or answered. A yes settles only
+  its own question.
+- All readings of a posting count together, with the strictest answer to each.
+- An earlier application that is told late takes the tick from the jobs it touches.
+- Every listed job is in one of the tables, and every held one is named with what
+  would finish it.
+
+## Trial results
+
+All trials so far used an invented person. Nothing was submitted or sent, and
+nobody signed in. None of them passes slice 8, 9 or 10.
+
+| Trial | Result | Report |
+| --- | --- | --- |
+| Search, first | 21 jobs listed in 16 minutes, 16 ready. Two were wrong, and the search never reported an end. Slice 19 fixed its ten faults | [Search](../validation/search.md) |
+| Search, second | Ended by itself after 22 minutes with 11 listed, 2 ready and none wrong. The rules were loosened afterwards. Replaying its leads offline gives 6 ready, or 10 with the default width | [Second search](../validation/search-2.md) |
+| Forms, filled without submitting | 12 forms on ten application systems. None came out right: ten were parked, and two were called prepared with required questions empty. Slice 18 fixes its faults | [Fill only](../validation/fill-only.md) |
+| Agent rehearsal | No run has passed. The latest failed 1 of 28 checks. Every due application arrived once, and nothing else was sent | [Agent rehearsal](../validation/agent-rehearsal.md) |
+
+Open gaps:
+
+- **Live Google check.** No report shows the skills working with a real Sheet and
+  mailbox. The connected part of slice 8 and slice 8a are still to run.
+- **Form trial on new postings.** Repeat it once part two of slice 18 is merged, on
+  the same ten application systems and at least two others.
+- **Release rehearsal.** A fresh agent must pass on the revision that is released,
+  after slice 18. None has run on Codex, which members use.
 
 ## Trial boundaries
 
@@ -545,6 +718,9 @@ operation, unsolicited contact or deployment.
 - **Status:** proposed
 - **Depends on:** Slice 1, Slice 2, Slice 3, Slice 4
 - **Gates:** Explicit owner approval for a disposable test Sheet and scoped read-only search trial.
+
+Two [search trials](#trial-results) ran without a Google account. The connected
+setup part has not run, so this slice has not passed.
 
 **Outcome** Establish what the installed setup and find skills can do
 with real app capabilities. They must exist to measure this path.
@@ -601,6 +777,9 @@ path. A web-only trial skips this slice and makes no email readiness claim.
 - **Status:** proposed
 - **Depends on:** Slice 8, Slice 8a
 - **Gates:** Explicit owner permission to fill about ten real forms on the agreed sample, with data exposure and upload limits agreed.
+
+One [form trial](#trial-results) ran with an invented person. No form came out
+right, so this slice has not passed. It is repeated after slice 18.
 
 **Outcome** Measure form coverage after successful practice and a verified
 source of fresh roles. Own `docs/validation/fill-only.md`.
