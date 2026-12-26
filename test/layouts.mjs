@@ -917,11 +917,69 @@ const coded = (id, label, all, { forgets = false, deaf = false, plain = false, m
     box.querySelector('.control').append(menu); el.setAttribute('aria-controls', menu.id); el.setAttribute('aria-expanded', 'true'); });
   el.addEventListener('blur', close); show();
   ${forgets ? "document.addEventListener('change', (event) => { if (event.target.type === 'file') setTimeout(() => { at = 0; show(); }, 60); });" : ''} })();`)}`;
+// One that takes several and names the part that opens, in which nothing says that it
+// is an option. `empty` has none, and shows how to type beside it, and `nameless` does
+// not name the part.
+const unsaid = (id, label, all, { empty = false, nameless = false } = {}) => `<div class="field" id="${id}-box"><label for="${id}"><span>${label}</span></label><div class="shell"><div class="control" style="position:relative;display:flex;min-height:36px;width:280px;border:1px solid #aaa"><div class="values select__value-container--is-multi"><span class="chips"></span><span class="placeholder">Select...</span><input id="${id}" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" style="width:4px;border:0"></div></div></div></div>${script(`(() => {
+  const box = ${find(`${id}-box`)}; const input = ${find(id)}; const held = []; let menu = null;
+  const draw = () => { window.held = held.join('|'); box.querySelector('.chips').innerHTML = held.map((one) => '<span class="select__multi-value"><span>' + one + '</span><span role="button" aria-label="Remove ' + one + '">x</span></span>').join(''); box.querySelector('.placeholder').hidden = held.length > 0; };
+  const close = () => { menu?.remove(); menu = null; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-controls'); };
+  box.querySelector('.control').addEventListener('mousedown', (event) => {
+    event.preventDefault();
+    const out = event.target.closest('[role=button]');
+    if (out) { held.splice(held.indexOf(out.previousSibling.textContent), 1); return draw(); }
+    if (event.target.closest('.menu')) return;
+    input.focus(); if (menu) return close();
+    menu = Object.assign(document.createElement('div'), { className: 'menu', id: '${id}-listbox', innerHTML: '<div></div>', style: 'position:absolute;top:100%;left:0;right:0;background:white;z-index:2' });
+    for (const one of ${list(all)}.filter((name) => !held.includes(name))) { const row = Object.assign(document.createElement('div'), { textContent: one, tabIndex: -1 }); row.addEventListener('click', () => { held.push(one); draw(); close(); }); menu.firstChild.append(row); }
+    ${empty ? "menu.firstChild.textContent = 'Nothing here'; box.append(Object.assign(document.createElement('div'), { innerHTML: '<p>Press Enter</p><p>Press Tab</p>', style: 'margin-top:30px' }));" : ''}
+    box.querySelector('.control').append(menu); ${nameless ? '' : "input.setAttribute('aria-controls', menu.id);"} input.setAttribute('aria-expanded', 'true');
+  });
+  input.addEventListener('blur', close);
+})();`)}`;
+// One whose label holds nothing but the words that stand in for its picture, that names its
+// rows twice, and that takes a moment to close: a press on it meanwhile opens it again.
+const pictured = (id, label, all) => `<div class="field"><span><strong>*</strong></span> <span id="${id}-name"><strong>${label}</strong></span><div id="${id}-box" style="position:relative;width:300px"><label><div><input id="${id}" role="combobox" readonly aria-haspopup="listbox" aria-expanded="false" aria-owns="${id}-rows" aria-controls="${id}-rows" aria-autocomplete="none" aria-labelledby="${id}-name" placeholder="Select an option&hellip;"><svg viewBox="0 0 20 20" width="20" height="20"><desc aria-hidden="true"></desc><path d="M2 6l8 8 8-8"/></svg></div></label><input name="${id}-is" required tabindex="-1" aria-hidden="true" class="away"></div></div>${script(`(() => {
+  const box = ${find(`${id}-box`)}; const input = ${find(id)}; let menu = null; let going = 0;
+  const instead = document.createElementNS('http://www.w3.org/2000/svg', 'p'); instead.textContent = 'Pictures are not shown by this browser.'; box.querySelector('desc').append(instead);
+  const gone = () => { menu?.remove(); menu = null; input.setAttribute('aria-expanded', 'false'); };
+  const close = () => { if (menu && !going) going = setTimeout(() => { going = 0; gone(); }, 200); };
+  input.addEventListener('click', () => {
+    if (going) { clearTimeout(going); going = 0; return; }
+    if (menu) return;
+    menu = Object.assign(document.createElement('div'), { innerHTML: '<ul role="listbox" id="${id}-rows"></ul>', style: 'position:absolute;top:100%;left:0;background:white;z-index:2' });
+    for (const one of ${list(all)}) { const row = Object.assign(document.createElement('li'), { textContent: one }); row.setAttribute('role', 'option'); row.addEventListener('click', () => { input.value = one; box.querySelector('[required]').value = one; close(); }); menu.firstChild.append(row); }
+    box.append(menu); input.setAttribute('aria-expanded', 'true');
+  });
+  document.addEventListener('mousedown', (event) => { if (!box.contains(event.target)) close(); });
+})();`)}`;
 const NORTH = ['Harbor time', 'Hill time'];
 const CODES = ['Canada +1', 'United States +1', 'Germany +49'];
 const dialling = (how) => real(basics, coded('phoneCode', 'Country code', CODES, how), filed('resume', 'Resume *')) + listed('resume');
 const FROM_US = { means: { phoneCode: 'phoneCountry' }, saved: { phone: '(202) 555-0143', phoneCountry: '+1', country: 'United States' }, page: 'window.dialled' };
+// A drawn list that is switched off, whose own box is then out of sight.
+const hiddenBox = (id, label, chosen) => `<div class="field"><label id="${id}-label" for="${id}">${label}</label><div class="select" style="width:300px"><div class="control" style="border:1px solid" aria-disabled="true"><div class="values">${chosen ? `<div class="single-value">${chosen}</div>` : '<div class="placeholder">Start typing</div>'}<div class="input-container" style="visibility:hidden"><input id="${id}" role="combobox" aria-autocomplete="list" aria-haspopup="true" aria-expanded="false" aria-required="true" aria-labelledby="${id}-label" value="" disabled></div></div></div></div></div>`;
 export const WHOLE = {
+  'lists that take several, whose rows nothing calls options': {
+    markup: real(basics, unsaid('xkind', 'What kind of work? *', ['Full days', 'Half days', 'Seasonal']), unsaid('xshift', 'Which shift? *', ['1st', '2nd', '3rd']), filed('resume', 'Resume *')) + listed('resume'),
+    asks: [/^What kind of work\?$/, /^Which shift\?$/], then: ['Full days', '1st; 2nd'], offers: [['Full days', 'Half days', 'Seasonal'], ['1st', '2nd', '3rd']], page: 'window.held', shows: '1st|2nd', holds: { xkind: 'Full days', xshift: '1st, 2nd' } },
+  'the same when all of them are wanted, so that one is left at the end': {
+    markup: real(basics, unsaid('xmode', 'How can you work? *', ['Remote', 'Hybrid'], { nameless: true }), unsaid('xshift', 'Which shift? *', ['1st', '2nd', '3rd']), filed('resume', 'Resume *')) + listed('resume'),
+    asks: [/^How can you work\?$/, /^Which shift\?$/], then: ['Remote; Hybrid', '1st; 2nd; 3rd'], offers: [['Remote', 'Hybrid'], ['1st', '2nd', '3rd']], page: 'window.held', shows: '1st|2nd|3rd', holds: { xmode: 'Remote, Hybrid', xshift: '1st, 2nd, 3rd' } },
+  'the same with nothing in the part it names, and other words beside it': {
+    markup: real(basics, unsaid('xkind', 'What kind of work? *', [], { empty: true }), filed('resume', 'Resume *')) + listed('resume'),
+    asks: [/^What kind of work\?$/], then: ['Full days'], offers: [[]], parks: /offers nothing for your answer: What kind of work.*yourself/ },
+  'lists named by the words for a picture, that are slow to close': {
+    markup: real(basics, pictured('xlevel', 'How well do you speak English?', ['Well', 'Very well']), pictured('xhow', 'How did you hear about us?', ['A friend', 'Radio']), filed('resume', 'Resume *')) + listed('resume'),
+    names: { xlevel: 'How well do you speak English?', xhow: 'How did you hear about us?' }, needs: ['xlevel', 'xhow'], asks: [/^How well do you speak English\?$/], then: ['Very well'], offers: [['Well', 'Very well']],
+    saved: { heardAbout: 'Radio' }, holds: { xlevel: 'Very well', xhow: 'Radio' } },
+  'a needed field that the site switched off, and questions nobody has to answer': {
+    markup: real(basics, '<div><label for="xtown">Town *</label><input id="xtown" required disabled></div><div><label for="xset">Region *</label><input id="xset" required disabled value="North"></div><div><label for="xsoon">Shift lead *</label><select id="xsoon" required disabled><option value="">Select...</option><option>Ada</option></select></div>',
+      '<div><label for="xnote">Anything to add?</label><textarea id="xnote"></textarea></div><div><label for="xlast">Extra language?</label><input id="xlast"></div>', hiddenBox('xplace', 'Work place *', ''), hiddenBox('xarea', 'Area *', 'Hill side'), filed('resume', 'Resume *')) + listed('resume'),
+    reports: [/^Required, but switched off by the site and so left empty: Town; Shift lead; Work place$/, /^Optional and left blank: Anything to add\?; Extra language\?$/] },
+  'an amount that the page writes with a comma': {
+    markup: real(basics, text('xpay', 'What pay do you expect, in USD per month? *'), filed('resume', 'Resume *')) + on('xpay', "el.value = Number(el.value.replace(/,/g, '')).toLocaleString('en-US');") + listed('resume'),
+    asks: [/^What pay do you expect, in USD per month\?/], then: ['3750'], holds: { xpay: '3,750' } },
   'a calendar that reads the day first and does not say so': {
     markup: real(basics, dayFirst('start', 'Earliest start date *'), filed('resume', 'Resume *')) + listed('resume'),
     saved: { startDate: 'January 4, 2027' }, holds: { start: '04/01/2027' }, page: "document.getElementById('start-iso').value", shows: '2027-01-04' },

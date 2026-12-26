@@ -363,7 +363,8 @@ export async function openBrowser({ program, profile, env, local = [], open = fa
       front: () => send('Page.bringToFront', {}, sessionId),
       leave: () => send('Page.navigate', { url: 'about:blank' }, sessionId),
       shut: () => send('Target.closeTarget', { targetId: sessions.get(sessionId)?.targetId }),
-      screenshot: async () => Buffer.from((await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true }, sessionId)).data, 'base64'),
+      // Of the whole page, or of the window alone.
+      screenshot: async (whole = true) => Buffer.from((await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: whole }, sessionId)).data, 'base64'),
     };
   };
 

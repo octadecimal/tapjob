@@ -523,6 +523,10 @@ test('a letter may carry only approved references, and placements are recorded',
   assert.equal(result.status, 'prepared', result.reasons?.join());
   assert.deepEqual(result.changes.referencesUsed, ['https://portfolio.example.test in Portfolio', 'https://portfolio.example.test in cover letter']);
   assert.ok(result.changes.answerIds.includes(ids.answerLink));
+  assert.ok(result.report.some((line) => /^Cover letter: saved answer to ".+", "https:\/\/portfolio\.example\.test"$/.test(line)), result.report.join());
+  // A letter that does not fit goes nowhere, and neither does what it cites.
+  const long = run([field('note', 'coverLetter', { type: 'textarea', maxLength: 10, required: false })], { files: { resume, letter: good } });
+  assert.deepEqual([long.status, long.changes.referencesUsed, long.changes.answerIds.includes(ids.answerLink), long.report.filter((line) => /^Cover letter:/.test(line))], ['prepared', [], false, []]);
   for (const text of ['See https://unapproved.example.test', 'Write to someone@evil.test', 'Dear [Hiring Manager],', 'Hello {{name}}', '  ']) {
     const bad = prepare(input([file('letter', 'coverLetter')], { files: { resume, letter: letter(text) } }));
     assert.deepEqual([bad.status, bad.actions], ['letter', []], text);
@@ -558,6 +562,32 @@ test('an email application is prepared locally with the advertised recipient, su
   assert.deepEqual(result.manifest.permissions.map((p) => p.kind).sort(), ['coverLetter', 'emailApplication']);
   assert.deepEqual(result.actions, []);
   assert.deepEqual(validates(result), { ok: true, errors: [] });
+  assert.ok(result.report.some((line) => /^Name in the email: saved answer to ".+", "Sam Example"$/.test(line)), result.report.join());
+  assert.ok(result.report.some((line) => /^Link in the email: saved answer to ".+", "https:\/\/portfolio\.example\.test"$/.test(line)), result.report.join());
+});
+
+test('a saved choice to decline is shown and relied on wherever the form offers it', () => {
+  for (const [meaning, label, options] of [['heardAbout', 'How did you hear about us?', ['Radio', 'Website', 'Prefer not to say']], ['country', 'Country', ['United States', 'Canada', 'Prefer not to say']]]) {
+    const result = run([field('q', meaning, { label, type: 'select', options })], { change: withAnswers(saved(83, meaning, DECLINE)) });
+    assert.deepEqual([result.status, value(result, 'q'), result.changes.answerIds], ['prepared', 'Prefer not to say', [ids.make(83)]], result.reasons?.join());
+    assert.match(result.report[0], /saved answer .* \u2192 "Prefer not to say"$/);
+  }
+});
+
+test('a country is named beside a phone number only when it was needed there', () => {
+  const phone = (over) => field('tel', 'phone', { label: 'Phone', ...over });
+  const lines = (fields, ...rows) => { const got = run(fields, { change: withAnswers(...rows) }); assert.equal(got.status, 'prepared', got.reasons?.join()); return got.report.filter((line) => /saved answer/.test(line)); };
+  const [local, full, lives] = [saved(83, 'phone', '020 7946 0018'), saved(84, 'phone', '+1 202 555 0143'), saved(85, 'country', 'United States')];
+  const british = saved(89, 'country', 'United Kingdom');
+  assert.match(lines([phone({ code: '+44 United Kingdom', dial: true })], local, british).join(), /^Phone: saved answer to "phone", "020 7946 0018" and saved answer to "country", "United Kingdom"/);
+  // Of the countries that share a code, theirs is chosen in the list beside it.
+  assert.match(lines([phone({ code: '+1 United States', dial: true })], full, lives).join(), /to "country", "United States"/);
+  for (const [code, dial, number] of [['+1', true, full], ['+1 United States', undefined, full], ['+49 Germany', true, saved(83, 'phone', '+49 30 1234567')]]) assert.doesNotMatch(lines([phone({ code, dial })], number, lives).join(), /to "country"/, code);
+  // The town says the country, whatever the number does.
+  assert.deepEqual(lines([field('land', 'country', { label: 'Country', type: 'select', options: ['Germany', 'United States'] })], full, saved(86, 'location', 'Berlin, Germany')), ['Country: saved answer to "location", "Berlin, Germany" \u2192 "Germany"']);
+  assert.deepEqual(lines([field('code', 'phoneCountry', { label: 'Code', type: 'select', options: ['+49 Germany', '+44 United Kingdom'] })], saved(87, 'phone', '+49 30 1234567'), saved(86, 'location', 'Berlin, Germany')), ['Code: saved answer to "phone", "+49 30 1234567" \u2192 "+49 Germany"']);
+  // A saved code that several countries have needs theirs.
+  assert.match(lines([field('code', 'phoneCountry', { label: 'Code', type: 'select', options: ['+1 Canada', '+1 United States'] })], saved(88, 'phoneCountry', '+1'), lives).join(), /^Code: saved answer to "phoneCountry", "\+1" and saved answer to "country", "United States"/);
 });
 
 test('email is refused for an unsupported recipient, keyword or permission', () => {
@@ -715,6 +745,7 @@ test('a setup link goes only where its placements allow', () => {
   assert.equal(allowed.status, 'prepared', allowed.reasons?.join());
   assert.equal(allowed.form[0].value, 'https://work.example.test');
   assert.deepEqual(allowed.changes.referencesUsed, ['https://work.example.test in Portfolio']);
+  assert.ok(allowed.report.includes('Portfolio: link from your setup "https://work.example.test"'), allowed.report.join());
   for (const placements of [['cover letter'], ['not in the portfolio field'], []]) {
     const denied = run([link()], { change: noLinkAnswer(links([portfolio(placements)])), facts: [{ meaning: 'portfolioLink', value: 'https://work.example.test', source: 'resume' }] });
     assert.deepEqual([denied.status, denied.trace], ['parked', []], placements.join());
@@ -728,6 +759,7 @@ test('a setup link goes only where its placements allow', () => {
 test('an email carries a setup link only when email is one of its placements', () => {
   const body = (placements) => runEmail({ change: noLinkAnswer(links([portfolio(placements)])) }).email.body;
   assert.match(body(['application email']), /work\.example\.test/);
+  assert.ok(runEmail({ change: noLinkAnswer(links([portfolio(['application email'])])) }).report.includes('Link in the email: link from your setup "https://work.example.test"'));
   assert.doesNotMatch(body(['portfolio field']), /work\.example\.test/);
 });
 
@@ -836,7 +868,7 @@ test('a form goes without the résumé only when the whole form was read and not
     const result = run(fields, { form, posting: { ...posting, ...more } });
     assert.equal(result.status, status, JSON.stringify([form, more]));
     if (reason) assert.match(result.reasons.join(), reason);
-    else assert.deepEqual([result.manifest.resumeUpload, result.report], [false, []]);
+    else assert.deepEqual([result.manifest.resumeUpload, result.report], [false, ['name: saved answer "Sam Example"']]);
     // An upload that took the résumé settles it.
     const taken = run([...fields, file('cv', 'resume')], { form, posting: { ...posting, ...more } });
     assert.equal(taken.status, 'prepared', JSON.stringify([form, more]));
@@ -1328,6 +1360,14 @@ test('a field is filled only when the reader says it is the applicant’s and no
   const careless = run([...own, ...more({ section: 'Emergency contact' })], { change });
   assert.deepEqual([careless.status, filled(careless, 'ph'), filled(careless, 'gender')], ['parked', '', '']);
   assert.ok(careless.report.includes("Read as the applicant's, but the form points at somebody else, so not filled from their answers: Phone, Gender"), careless.report.join());
+  // Once they answered that very question, nothing says that it is empty.
+  const theirs = careless.saved.filter((a) => a.value === '').map((a) => ({ ...a, value: a.choices.length ? 'Female' : '+1 555 0199', source: 'person', answeredAt: NOW }));
+  const settled = run([...own, ...more({ section: 'Emergency contact' })], { change: (r) => { change(r); r.Answers.push(...theirs); } });
+  assert.deepEqual([settled.status, value(settled, 'ph'), value(settled, 'gender')], ['prepared', '+1 555 0199', 'Female']);
+  assert.deepEqual(settled.report.filter((line) => /^Read as/.test(line)), ["Read as the applicant's, but the form points at somebody else, so filled only with the answer to that very question: Phone, Gender"]);
+  // A list that still says to choose holds nothing.
+  const prompted = run([...own, field('gender', 'demographics.gender', { label: 'Gender', section: 'Emergency contact', type: 'select', required: false, options: ['Select...', 'Female', 'Male'], value: 'Select...', canClear: false })], { change });
+  assert.deepEqual([prompted.status, prompted.report.filter((line) => /Gender/.test(line))], ['prepared', ['Left blank, as it is not clearly about the applicant: Emergency contact: Gender', "Read as the applicant's, but the form points at somebody else, so not filled from their answers: Gender"]]);
   const strange = run([...own, field('ph', 'phone', { label: 'Your phone', about: 'other' })], { change });
   assert.deepEqual([strange.status, filled(strange, 'ph')], ['parked', '']);
   assert.ok(strange.report.includes("Read as somebody else's, but the form speaks to the applicant: Your phone"), strange.report.join());
@@ -1390,6 +1430,67 @@ test('what is said about whom a field is counts also where it need not be said',
   const strange = prepare(input([...own, consent({ about: 'me' })]));
   assert.equal(strange.status, 'refused');
   assert.match(strange.reasons.join(), /I certify/);
+});
+
+test('boxes that all ask for the country are one question, which the saved country answers', () => {
+  const LANDS = ['Mexico', 'United States', 'Canada', 'Others'];
+  const boxes = (over = {}, labels = LANDS) => labels.map((label, i) => box(`c${i}`, 'country', { label, question: 'What is your country of residence?', group: 0, ...over }));
+  const lives = (where) => ({ change: withAnswers(saved(83, 'country', where)) });
+  const known = run(boxes(), lives('USA'));
+  assert.deepEqual([known.status, ticked(known), known.saved], ['prepared', ['United States'], []], known.reasons?.join());
+  assert.ok(known.report.includes('What is your country of residence?: saved answer to "country", "USA" \u2192 "United States"'), known.report.join());
+  // One the page ticked before is taken away.
+  const other = boxes();
+  other[0].checked = true;
+  assert.deepEqual(ticked(run(other, lives('United States'))), ['United States']);
+  // Unknown, or not among them: one question and one reason, and what they say is ticked.
+  for (const over of [{}, lives('France')]) {
+    const asked = run(boxes(), over);
+    const open = asked.saved.filter((a) => a.value === '');
+    assert.deepEqual([asked.status, ticked(asked), open.length, asked.reasons.length], ['parked', [], 1, 1], asked.reasons.join());
+    const said = open.map((a) => ({ ...a, value: a.choices.length ? 'Others' : 'Canada', source: 'person', answeredAt: NOW }));
+    const done = run(boxes(), { change: (r) => { over.change?.(r); r.Answers.push(...said); } });
+    assert.deepEqual([done.status, ticked(done)], ['prepared', [open[0].choices.length ? 'Others' : 'Canada']], done.reasons?.join());
+  }
+  // Nobody has to say, two boxes have one name, or the question is about more than one.
+  assert.deepEqual([run(boxes({ required: false })).status, ticked(run(boxes({ required: false })))], ['prepared', []]);
+  assert.match(run(boxes({}, ['Canada', 'Canada']), lives('Canada')).reasons.join(), /names of its boxes do not tell them apart/);
+  const all = run(boxes({ question: 'Select all countries you have worked in' }), lives('Canada'));
+  assert.deepEqual([all.status, ticked(all), all.saved.map((a) => [a.question, a.scope.field])], ['parked', [], [['Select all countries you have worked in', 'question.select-all-countries-you-have-worked-in/any']]]);
+  // Another home than the one they have now is asked for itself, and that is what goes there.
+  for (const [over, meaning, asks] of [
+    [{ question: 'What is your permanent country of residence?' }, 'permanentLocation', 'What is your permanent country of residence?'],
+    [{ question: 'Country', section: 'Previous Address' }, 'previousLocation/country', 'Previous Address: Country'],
+  ]) {
+    const asked = run(boxes(over), lives('Canada'));
+    assert.deepEqual([asked.status, ticked(asked), asked.saved.map((a) => [a.question, a.scope.field])], ['parked', [], [[asks, meaning]]]);
+    const done = run(boxes(over), { change: (r) => { lives('Canada').change(r); r.Answers.push(...asked.saved.map((a) => ({ ...a, value: 'Mexico', source: 'person', answeredAt: NOW }))); } });
+    assert.deepEqual([done.status, ticked(done), done.report.filter((line) => /saved answer/.test(line))], ['prepared', ['Mexico'], [`${asks}: saved answer "Mexico"`]], done.reasons?.join());
+  }
+  const before = run(boxes({ question: 'Country (select all that apply)', section: 'Previous Address' }), lives('Canada'));
+  assert.deepEqual([ticked(before), before.saved.map((a) => a.question)], [[], ['Previous Address: Country (select all that apply)']]);
+  // Somebody else's country is not theirs.
+  assert.deepEqual(ticked(run(boxes({ about: 'other' }), lives('Canada'))), []);
+});
+
+test('what nobody has to answer and stays empty is named once, all together', () => {
+  const change = withAnswers(saved(83, 'phone', LEAVE_BLANK), saved(84, 'demographics', LEAVE_BLANK), saved(85, 'question.team', 'No'));
+  const free = (key, label, over) => field(key, undefined, { label, required: false, ...over });
+  const boxes = (labels, group, question, on) => labels.map((label, i) => box(`g${group}${i}`, 'question.tools', { label, question, group, required: false, checked: label === on, byPerson: label === on }));
+  const result = run([
+    field('mail', 'email', { label: 'Email' }), free('note', 'Anything to add?'), free('note2', 'Anything to add?', { section: 'More' }), free('zone', 'Which zone?', { type: 'select', options: ['North', 'South'] }),
+    field('ph', 'phone', { label: 'Phone', required: false }), pick('Gender', ['Male', 'Female'], { required: false }), ...boxes(['Mail', 'Chat'], 0, 'Which tools?'), ...boxes(['Bus', 'Car'], 1, 'How do you travel?', 'Car'),
+    box('lead', 'question.team', { label: 'I have led a team', required: false }), box('news', 'retentionConsent', { label: 'Keep my details', required: false }), free('mine', 'My site', { byPerson: true }),
+  ], { change });
+  assert.equal(result.status, 'prepared', result.reasons?.join());
+  assert.deepEqual(result.report.filter((line) => /blank/.test(line)), ['Left blank, as you chose: Phone; Gender', 'Optional and left blank: Anything to add?; Which zone?; Which tools?']);
+  // One that has a line of its own is not named again.
+  const twice = run([field('mail', 'email', { label: 'Email' }), field('kin', 'phone', { label: 'Phone', section: 'Emergency contact', required: false })], { change });
+  assert.deepEqual([twice.status, twice.report.filter((line) => /Phone/.test(line)).length], ['prepared', 1], twice.report.join());
+  const many = run([field('mail', 'email', { label: 'Email' }), ...Array.from({ length: 15 }, (_, i) => free(`q${i}`, `Question ${'abcdefghijklmno'[i]}`))]);
+  assert.match(many.report.at(-1), /^Optional and left blank: Question a; .*Question l; and 3 more$/);
+  // What must be answered, and is asked, is not among them.
+  assert.ok(!run([field('must', undefined, { label: 'Why here?' })]).report.some((line) => /blank/.test(line)));
 });
 
 test('a part that asks how the applicant knows a person is about that person', () => {

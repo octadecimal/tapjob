@@ -167,9 +167,10 @@
   const visible = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
   const text = (node) => (node?.innerText ?? '').replace(/\s+/g, ' ').trim();
   const formOf = (el) => el.form ?? el.closest('form');
-  // A label that wraps a box or a list would repeat what it holds.
+  // A label that wraps a box or a list would repeat what it holds. What stands in for a
+  // picture is not to be seen.
   const ownText = (node) => {
-    const inside = (one) => one.closest('select, textarea') || [...roots.keys()].some((root) => root !== node && node.contains(root) && root.contains(one));
+    const inside = (one) => one.closest('select, textarea, script, style, svg :is(title, desc, metadata)') || [...roots.keys()].some((root) => root !== node && node.contains(root) && root.contains(one));
     if (!node?.querySelector?.('select, textarea') && ![...roots.keys()].some((root) => node?.contains(root))) return text(node);
     const walk = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
     const parts = [];
@@ -672,12 +673,13 @@
   // What opened near a plain list: rows of one kind with short words, in one part.
   const inPage = () => look().scopes.flatMap((scope) => [...scope.querySelectorAll('*')]);
   const linesIn = (panel) => [...panel.children].filter((one) => inSight(one) && text(one) && text(one).length <= 120 && !one.matches(`${CONTROLS}, script, style`) && !one.querySelector(CONTROLS) && !leads(one) && !one.querySelector('a[href]:not([href^="#"])'));
-  const opened = (el, before, least) => {
+  // `parts` are where they have to be, when the list says so.
+  const opened = (el, before, least, parts = []) => {
     const own = drawn.get(el).root.getBoundingClientRect();
     const fresh = inPage().filter((one) => !before.has(one) && inSight(one));
     const near = (panel) => { const box = panel.getBoundingClientRect(); return box.left < own.right && box.right > own.left && box.top < own.bottom + 80 && box.bottom > own.top - 80; };
     const panels = [...new Set(fresh.map((one) => one.parentElement).filter(Boolean))].filter((one) => { const pops = one.closest('dialog, [role="dialog"], table'); return (!pops || pops.contains(el)) && !el.contains(one) && near(one); });
-    const rows = panels.map((panel) => linesIn(panel).filter((one) => fresh.includes(one))).filter((all) => all.length >= least && all.every((one) => one.localName === all[0].localName) && !all.some((one) => /^(ok|okay|cancel|close|done|accept|submit|send|save|continue)$/i.test(text(one))));
+    const rows = panels.map((panel) => linesIn(panel).filter((one) => fresh.includes(one))).filter((all) => all.length >= least && (!parts.length || all.every((one) => parts.some((part) => part.contains(one)))) && all.every((one) => one.localName === all[0].localName) && !all.some((one) => /^(ok|okay|cancel|close|done|accept|submit|send|save|continue)$/i.test(text(one))));
     return rows.sort((a, b) => b.length - a.length || (a[0].contains(b[0]) ? 1 : b[0].contains(a[0]) ? -1 : 0))[0] ?? [];
   };
   const boxesShown = () => look().scopes.flatMap((scope) => [...scope.querySelectorAll('[role="listbox"]')]).filter((box) => rowsIn(box).length);
@@ -685,8 +687,8 @@
   // there before it was opened. Never those of another list.
   const boxesOf = (el) => {
     const root = el.getRootNode();
-    const ids = `${about(el, 'aria-controls')} ${about(el, 'aria-owns')}`.split(' ').filter(Boolean);
-    const named = ids.map((id) => root.getElementById?.(id) ?? document.getElementById(id)).filter((one) => one && visible(one));
+    const ids = new Set(`${about(el, 'aria-controls')} ${about(el, 'aria-owns')}`.split(' ').filter(Boolean));
+    const named = [...ids].map((id) => root.getElementById?.(id) ?? document.getElementById(id)).filter((one) => one && visible(one));
     const { before } = known.get(el) ?? {};
     return named.length ? named : before ? boxesShown().filter((one) => !before.includes(one)) : [];
   };
@@ -699,7 +701,9 @@
   // Open is what shows its options, whatever the code says.
   const isOpen = (el) => (drawn.get(el)?.flat ? false : drawn.get(el)?.plain || known.get(el)?.panel ? optionsOf(el).length > 0 : boxesOf(el).some((box) => rowsIn(box).length > 0));
   const note = (el, more) => known.set(el, { ...known.get(el), ...more });
-  const open = async (el) => {
+  // `least` is how many rows without a name make a list. One alone may be a word that there is
+  // none, so it counts only for whoever looks for a choice by its name.
+  const open = async (el, least = 2) => {
     if (leads(el) || drawn.get(el)?.barred) return [];
     const now = optionsOf(el);
     if (now.length || drawn.get(el)?.flat) return now;
@@ -720,9 +724,11 @@
       el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true, cancelable: true, composed: true }));
       all = await comes(there, 400);
     }
-    // Some do not say of their options that they are any.
-    if (!all && about(el, 'aria-expanded') === 'true' && !boxesOf(el).length) {
-      all = opened(el, was, 2);
+    // Some do not say of their options that they are any. In a part that the list names,
+    // only what is in it counts.
+    const named = boxesOf(el);
+    if (!all && about(el, 'aria-expanded') === 'true' && !named.some((box) => rowsIn(box).length)) {
+      all = opened(el, was, named.length || known.get(el)?.panel ? least : 2, named);
       if (all.length) note(el, { panel: all[0].parentElement });
     }
     return all ?? [];
@@ -738,7 +744,8 @@
     await pause(30);
     const maybe = () => isOpen(el) || about(el, 'aria-expanded') === 'true';
     if (maybe()) for (const name of ['pointerdown', 'mousedown', 'mouseup', 'click']) el.ownerDocument.body.dispatchEvent(new MouseEvent(name, { bubbles: true, cancelable: true }));
-    await pause(30);
+    // One that takes its time to close would open again at a press.
+    await comes(() => !isOpen(el), 500);
     if (isOpen(el)) press(el);
     await pause(30);
     if (maybe()) for (const name of ['keydown', 'keyup']) el.dispatchEvent(new KeyboardEvent(name, { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true, composed: true }));
@@ -809,7 +816,8 @@
       await comes(() => names().length < was, 400);
     }
     for (const value of wanted.filter((name) => !names().some((one) => same(one, name)))) {
-      const option = fitting(await open(el), value);
+      // Many leave out what is chosen, so the last one stands alone.
+      const option = fitting(await open(el, 1), value);
       if (!option) break;
       if (!lit(option)) press(option);
       await pause(50);
@@ -2010,6 +2018,18 @@
     const runs = [];
     const uploads = [...new Set([...controls.map(({ el }) => el).filter((el) => el.type === 'file'), ...chosenFiles.keys()])];
     let index = 0;
+    // What must be answered, is empty, and cannot be: the page switched it off.
+    const away = new Set();
+    const switchedOff = (el, scope, parts) => {
+      const all = el.type === 'radio' && el.name ? controls.filter((c) => c.scope === scope && c.el.type === 'radio' && c.el.name === el.name).map((c) => c.el) : [el];
+      // A list the page draws hides its box then, and shows beside it what is chosen.
+      const list = el.localName === 'input' && el.matches(LIST);
+      const held = isTick(el) ? all.some((one) => one.checked) : el.value !== '' || (list && shownIn(el, { root: rootOf(el, controls.map((one) => one.el)) }) !== '');
+      const names = [...el.labels ?? [], ...(el.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => el.getRootNode().getElementById?.(id))];
+      if (held || !all.every((one) => one.disabled) || !(all.some(shows) || (list && names.some((one) => one && visible(one))))) return;
+      const { said, nodes, unlabelled } = titled(el, all, parts);
+      if (!unlabelled && said && (all.some(required) || demand(all, parts, nodes) === 'must')) away.add(unmarked(said) || said);
+    };
     // How the page marks each: `must`, `may` or not at all, and what the code says.
     const marks = new Map();
     for (const { el, scope, shown } of controls) {
@@ -2018,8 +2038,11 @@
       // An upload that is switched off is still there: report it as out of reach.
       const info = drawn.get(el);
       const off = el.disabled && !info?.barred;
-      if (skip.includes(typeOf(el)) || (off && el.type !== 'file')) continue;
-      if (calendars.some((one) => one.contains(el))) continue;
+      if (skip.includes(typeOf(el)) || calendars.some((one) => one.contains(el))) continue;
+      if (off && el.type !== 'file') {
+        if (shown) switchedOff(el, scope, around.get(scope));
+        continue;
+      }
       const [parts, type] = [around.get(scope), typeOf(el)];
       if (type === 'radio' && !info && named.has(el.name || el)) continue;
       const all = type === 'radio' && el.name && !info ? controls.filter((c) => c.scope === scope && c.el.type === 'radio' && c.el.name === el.name && !drawn.has(c.el)).map((c) => c.el) : [el];
@@ -2182,7 +2205,7 @@
     const open = stuck() ? fields.find((f) => reading.get(f.key)[0] === leftOpen)?.label || 'a list' : '';
     const now = linesShown(scopes.filter((scope) => seen.shown.has(scope)));
     for (const f of fields) if (f.passed && !(f.passed = f.passed.filter((one) => !now.includes(one))).length) delete f.passed;
-    return { url: location.href, fields, captcha, guardTripped: tripped, ...judge(seen), ...(open && { leftOpen: open }), mentionsResume: mentions(seen), shows: now, toAdd: sectionsToAdd(seen, fields) };
+    return { url: location.href, fields, captcha, guardTripped: tripped, ...judge(seen), ...(open && { leftOpen: open }), mentionsResume: mentions(seen), shows: now, toAdd: sectionsToAdd(seen, fields), switchedOff: [...away] };
   };
 
   // Null when the control has gone since that reading: read the form again.

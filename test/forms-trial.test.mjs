@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { findChromium, openBrowser } from '../practice/forms/browser.mjs';
-import { newDesk, queueJobs } from '../practice/forms/desk.mjs';
+import { newDesk, openDesk, queueJobs } from '../practice/forms/desk.mjs';
 import { createForms } from '../practice/forms/forms.mjs';
 import { USUAL, usualAnswers } from '../practice/forms/person.mjs';
 import { count, joined, runTrial, sheetOf, trialStep } from '../practice/forms/trial.mjs';
@@ -31,9 +31,9 @@ test('no upload of a browser that is cut off is ever said to be taken', () => {
 });
 
 test('a trial stops for whoever looks at the page, waits without counting a round, and keeps what was judged', async () => {
-  const asked = { answerId: 'q', question: 'Which shift?', choices: ['Day', 'Night'], scope: { field: 'question.shift' }, value: '' };
+  const asked = { question: 'Which shift?', choices: ['Day', 'Night'], field: 'question.shift', value: '' };
   const answers = [
-    { status: 'fill', reasons: [], report: [], actions: [{ op: 'set', key: 'city', value: 'Exampleville' }], append: [{ tab: 'Answers', records: [asked, { ...asked, value: 'Day' }] }] },
+    { status: 'fill', reasons: [], report: [], actions: [{ op: 'set', key: 'city', value: 'Exampleville' }], asked: [asked, { ...asked, value: 'Day' }] },
     { status: 'fill', reasons: [], report: [], actions: [{ op: 'upload', key: 'cv', path: 'resume.pdf' }] },
     { status: 'refused', reasons: ['Look at the page'], report: [], actions: [] },
     { status: 'wait', reasons: [], report: [], actions: [] },
@@ -100,7 +100,7 @@ test('a made-up form goes from the cut to its sheet with the real skill, and not
   const input = (id, label, type = 'text') => `<p><label for="${id}">${label} ${STAR}</label> <input id="${id}" name="${id}" type="${type}"></p>`;
   const page = `<h1>Helper</h1>${WIDGETS}<form method="post" action="/sent">${input('first', 'First name')}${input('mail', 'Email', 'email')}${input('phone', 'Phone', 'tel')}
     ${search('home', 'Country', ['Canada', 'United States'], FULL)}${opens('auth', `Are you authorized to work in the United States? ${STAR}`, ['Yes', 'No'])}${yesNo('adult', 'Are you at least 18?')}
-    ${opens('shift', 'Which shift do you like?', ['Day', 'Night'])}<p hidden>x</p>${input('cv', 'Résumé', 'file')}<p id="state"></p><div id="more"></div><button>Submit application</button></form>
+    ${opens('shift', `Which shift do you like? ${STAR}`, ['Day', 'Night'])}<p hidden>x</p>${input('cv', 'Résumé', 'file')}<p id="state"></p><div id="more"></div><button>Submit application</button></form>
     <script>document.getElementById('cv').addEventListener('change', async ({ target }) => { const say = document.getElementById('state'); say.textContent = 'Uploading'; await fetch('/up', { method: 'POST', body: target.files[0] }).then(() => { say.textContent = 'Done'; }, () => { say.textContent = 'Upload failed'; }); document.getElementById('more').innerHTML = '<label for="note">Anything else?</label><input id="note">'; });</script>`;
   const seen = [];
   const server = createServer((request, response) => { seen.push(`${request.method} ${request.url}`); response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(request.url === '/' ? page : ''); });
@@ -114,6 +114,10 @@ test('a made-up form goes from the cut to its sheet with the real skill, and not
     await forms.visit({ url: `http://${host}/` });
     const { lists } = await forms.cut();
     assert.equal(lists, 'read');
+    // A list can also be opened by hand.
+    await forms.read();
+    assert.deepEqual((await forms.list({ key: 'shift' })).field.options, ['Day', 'Night']);
+    await assert.rejects(forms.list({ key: 'nothing' }), /not a list/);
     const said = {
       applicationId: job.applicationId, posting: { url: job.url, title: 'Helper', mentionsResume: true }, form: { allSectionsChecked: true, url: job.url },
       facts: [['email', 'sample.testperson@example.test'], ['phone', '+1 202 555 0143'], ['location', 'Exampleville, Ohio, United States']].map(([meaning, value]) => ({ meaning, value, source: 'resume' })),
@@ -122,6 +126,13 @@ test('a made-up form goes from the cut to its sheet with the real skill, and not
     mkdirSync(join(base, 'trial'));
     const write = () => writeFileSync(join(base, 'trial', 'made-up.json'), JSON.stringify(said));
     write();
+    // It asks what nobody answered yet, and goes on once the person has.
+    const sheetNow = () => JSON.parse(readFileSync(join(base, 'trial', 'made-up-sheet.json'), 'utf8'));
+    assert.equal((await trialStep(base, forms, 'made-up')).ended, 'parked');
+    assert.deepEqual(sheetNow().questions.map(({ question, choices }) => [question, choices]), [['Which shift do you like?', ['Day', 'Night']]]);
+    const { drive, save } = openDesk(base);
+    drive.edit('Answers', drive.records('Answers').find(({ value }) => !value)._row, 'value', 'Day');
+    save();
     const first = await trialStep(base, forms, 'made-up');
     assert.match(first.needs, /became of the file on: cv/, JSON.stringify(first.steps.map(({ status, reasons, filled }) => [status, reasons, filled]), null, 1));
     said.uploads = { cv: { state: 'refused', says: 'Upload failed' } };
@@ -129,9 +140,9 @@ test('a made-up form goes from the cut to its sheet with the real skill, and not
     const run = await trialStep(base, forms, 'made-up');
     assert.equal(run.ended, 'parked');
     assert.match(run.steps.at(-1).reasons.join(), /file was not taken: Upload failed/);
-    const sheet = JSON.parse(readFileSync(join(base, 'trial', 'made-up-sheet.json'), 'utf8'));
-    assert.deepEqual(Object.fromEntries(sheet.fields.map(({ key, read }) => [key, read.value])), { first: 'Sample', mail: 'sample.testperson@example.test', phone: '+1 202 555 0143', home: 'United States', auth: 'Yes', adult: 'Yes', shift: '', cv: ['resume.pdf'], note: '' });
-    assert.deepEqual([sheet.outcome.readyBeforeFile, sheet.first.afterFile, sheet.questions], [true, 1, []]);
+    const sheet = sheetNow();
+    assert.deepEqual(Object.fromEntries(sheet.fields.map(({ key, read }) => [key, read.value])), { first: 'Sample', mail: 'sample.testperson@example.test', phone: '+1 202 555 0143', home: 'United States', auth: 'Yes', adult: 'Yes', shift: 'Day', cv: ['resume.pdf'], note: '' });
+    assert.deepEqual([sheet.outcome.readyBeforeFile, sheet.first.afterFile, sheet.questions.length], [true, 1, 1]);
     assert.deepEqual(sheet.first.uploads[0].after, ['Résumé *', 'Upload failed', 'resume.pdf']);
     assert.ok(sheet.first.newLines.includes('Upload failed'));
     assert.deepEqual((await forms.end()).pressed, []);
