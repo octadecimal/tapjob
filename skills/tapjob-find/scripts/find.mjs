@@ -252,7 +252,7 @@ function normalize(lead, jobs, now, ignored) {
   }
   const open = trusted ? lead.destination.open : undefined;
   const { list: ownList, unread: notRead } = lead.lookedUp ?? {};
-  const looked = webUrl(ownList) ? 'not on its own list' : string(notRead, 150) ? `its own list was not read: ${string(notRead, 150)}` : '';
+  const looked = webUrl(ownList) ? 'not on its own list' : string(notRead, 150) ? `its own list was not read, ${string(notRead, 150)}` : '';
   const find = webUrl(ownList) ? 'Nothing more now' : looked ? 'Open it yourself to see whether it is open' : 'Find the job on the employer’s own page or application system and read it there. If it is not there, say in `lookedUp` where you looked';
   // Nobody could read it, so nothing else was to be compared.
   const doubts = open === false ? [] : !trusted && looked && !webUrl(ownList) ? [{ why: 'not read on the employer’s own page', finish: find }] : [

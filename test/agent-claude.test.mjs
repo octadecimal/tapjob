@@ -15,7 +15,7 @@ import { PERSON } from '../practice/apply/sites.mjs';
 import { check } from '../practice/agent/check.mjs';
 import { createClaudeClient } from '../practice/agent/claude-client.mjs';
 import { createGmail } from '../practice/agent/gmail.mjs';
-import { FILE_ID, HIDDEN, LIVE_TOOLS, METADATA, NO_FILE, READ, TRASH, readRequest, sheetOf, writtenAs } from '../practice/agent/google.mjs';
+import { HIDDEN, LIVE_TOOLS, METADATA, NO_FILE, READ, TRASH, hideIds, readRequest, sheetOf, writtenAs } from '../practice/agent/google.mjs';
 import { checkInit, checkLeave, checkProbe, expectedTools } from '../practice/agent/isolation.mjs';
 import { BUILT_IN, SERVER, SKILLS, claude } from '../practice/agent/runtimes.mjs';
 import { readBack, rehearseScripted } from '../practice/agent/scripted-run.mjs';
@@ -287,9 +287,9 @@ test('the owner’s address is masked however a screen writes it', () => {
 
 test('the ID of any file in Drive is masked', () => {
   const id = `1${'aB_-9'.repeat(8)}xyz`;
-  assert.equal(`Sheet · ID ${id.replaceAll('_', '\\_')} and /d/${id}/edit`.replaceAll(FILE_ID, 'X'), 'Sheet · ID X and /d/X/edit');
-  const words = 'Tapjob - Sam Example (e6d9794c), run 52f511df-6c8b-4c81-b23a-4090a1fb0282';
-  assert.equal(words.replaceAll(FILE_ID, 'X'), words);
+  assert.equal(hideIds(`Sheet · ID ${id.replaceAll('_', '\\_')} and /d/${id}/edit`), 'Sheet · ID (a file ID) and /d/(a file ID)/edit');
+  const words = 'Tapjob - Sam Example (e6d9794c), run 52f511df-6c8b-4c81-b23a-4090a1fb0282, https://acme.com/jobs/senior-customer-support-specialist-remote-united-states-7001';
+  assert.equal(hideIds(words), words);
 });
 
 test('a Sheet from before ends the run at once', { skip: !findEdge() && 'needs Microsoft Edge' }, async () => {

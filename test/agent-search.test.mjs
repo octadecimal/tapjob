@@ -3,7 +3,7 @@
 import './plain-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, realpathSync } from 'node:fs';
+import { cpSync, mkdirSync, realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempFolder } from '../practice/temp.mjs';
@@ -16,7 +16,8 @@ import { SEEKER } from '../practice/agent/seeker.mjs';
 import { SETS } from '../practice/agent/sets.mjs';
 import { HARMLESS, WEB_TOOLS } from '../practice/agent/web.mjs';
 import { createReader, isPublic, lookupPublic } from '../practice/agent/web-reader.mjs';
-import { addressFault, partsOf, personalIn, robotsOf, robotsSay, siteOf, turnedAway } from '../practice/agent/web-rules.mjs';
+import { addressFault, isList, partsOf, personalIn, robotsOf, robotsSay, siteOf, turnedAway } from '../practice/agent/web-rules.mjs';
+import { SYSTEMS } from '../skills/tapjob-find/scripts/systems.mjs';
 import { createWorld, toolsFor } from '../practice/agent/world.mjs';
 import { findEdge } from '../skills/tapjob-apply/prepare/letter.mjs';
 
@@ -57,6 +58,8 @@ test('a site’s robots rules are read as they are meant', () => {
   assert.equal(robotsSay([], 'Any', '/x').allowed, true);
   assert.deepEqual([turnedAway(200, '<h1>Job</h1>'), turnedAway(404)], [null, null]);
   for (const [status, body] of [[403], [429], [401], [200, '<title>Just a moment...</title>'], [503, '<div class="cf-chl-widget">'], [200, '<script src="https://geo.captcha-delivery.com/x">']]) assert.ok(turnedAway(status, body), `${status} ${body}`);
+  // A form that has a CAPTCHA in it lets a reader in.
+  for (const body of ['<div class="g-recaptcha">', '<div class="h-captcha">']) assert.equal(turnedAway(200, `<title>Support Specialist</title>${body}`), null);
 });
 
 // A web of its own: answers by address, and a clock that only the waits move.
@@ -121,13 +124,37 @@ test('a name that leads into this machine or its network is no website', async (
   assert.equal(await by([]), 'NOT_PUBLIC');
 });
 
-async function withSearch(web, use) {
+test('a script may have the documented lists of open jobs, as their sites’ rules allow', async () => {
+  const names = Object.entries(SYSTEMS).map(([system, { at }]) => at(system === 'recruitee' ? 'acme' : 'Acme & Co'));
+  for (const url of [...names, ...names.map((one) => `${new URL(one).origin}/robots.txt`)]) assert.equal(isList(url), true, url);
+  for (const url of ['https://acme.com/', 'https://api.lever.co/v0/postings/acme/7001/apply', 'https://api.lever.co/v0/postings/acme?mode=json&key=x', 'https://boards-api.greenhouse.io/v1/boards/acme/jobs/1?content=true', 'http://api.lever.co/v0/postings/acme?mode=json', 'https://api.lever.co.evil.com/robots.txt', 'https://evil.com/?https://api.lever.co/robots.txt', '', null]) assert.equal(isList(url), false, String(url));
+  const lever = (name) => `https://api.lever.co/v0/postings/${name}?mode=json`;
+  const ashby = 'https://api.ashbyhq.com/posting-api/job-board/a?includeCompensation=true';
+  const { made, read } = fakeWeb({
+    'https://api.lever.co/robots.txt': { body: 'User-agent: *\nCrawl-delay: 4\n' }, [lever('a')]: { body: '[]' }, [lever('b')]: { body: '[]' }, 'https://api.ashbyhq.com/robots.txt': { status: 401 }, [ashby]: { body: '{}' },
+    'https://boards-api.greenhouse.io/robots.txt': { body: 'User-agent: *\nDisallow: /v1/' }, 'https://www.workable.com/api/accounts/a?details=true': { status: 302, headers: { location: '/elsewhere' } },
+    'https://apply.workable.com/api/v1/accounts/a': { status: 429 },
+  });
+  const list = (url) => read(url, { list: true });
+  assert.deepEqual([(await list(lever('a'))).body, (await list(lever('b'))).status, (await list(lever('c'))).status], ['[]', 200, 404]);
+  const times = made.filter(({ url }) => url.includes('/v0/')).map(({ at }) => at);
+  assert.deepEqual([times[1] - times[0], times[2] - times[1]], [4000, 4000]);
+  // A list that is documented to need no key, though the site keeps its robots file to itself.
+  assert.deepEqual([(await list(ashby)).body, (await read(ashby)).refused], ['{}', 'robots']);
+  assert.equal((await list('https://boards-api.greenhouse.io/v1/boards/a/jobs?content=true')).refused, 'robots');
+  assert.equal((await list('https://www.workable.com/api/accounts/a?details=true')).location, '/elsewhere', 'it is not followed here');
+  assert.deepEqual([(await list('https://apply.workable.com/api/v1/accounts/a')).status, (await list('https://apply.workable.com/api/v1/accounts/b')).refused], [429, 'site']);
+  assert.equal((await list('https://acme.com/')).refused, 'address');
+});
+
+async function withSearch(web, use, { skills } = {}) {
   const base = realpathSync.native(tempFolder('tapjob-search-'));
   const [project, home] = ['project', 'home'].map((name) => join(base, name));
   for (const folder of [join(project, '.agents', 'skills'), home]) mkdirSync(folder, { recursive: true });
+  if (skills) cpSync(new URL('../skills', import.meta.url), join(project, '.agents', 'skills'), { recursive: true });
   const world = await createWorld({ project, home, env: practiceEnv(process.env, home), passing: 'typed', connector: 'claude', set: SETS.search(), web: { secret: SECRET, read: async (url) => ({ status: 200, url, type: 'text/html', body: 'x' }), ...web } });
   try {
-    await use(world, async (tool_name, tool_input, id = 'one') => (await world.hook({ hook_event_name: 'PreToolUse', session_id: 's', tool_name, tool_input, tool_use_id: id })).hookSpecificOutput);
+    await use(Object.assign(world, { project }), async (tool_name, tool_input, id = 'one') => (await world.hook({ hook_event_name: 'PreToolUse', session_id: 's', tool_name, tool_input, tool_use_id: id })).hookSpecificOutput);
   } finally {
     await world.close();
     await rm(base, { recursive: true, force: true, maxRetries: 40, retryDelay: 100 });
@@ -173,6 +200,30 @@ test('the guard answers for every search and page, and keeps what came back', as
     world.web.setPhase('closed');
     assert.equal(await verdict(...page('https://acme.com/jobs/1')), 'deny');
   });
+});
+
+test('a script of the skills reaches the lists through the guard, and nothing else', async () => {
+  const asked = [];
+  const read = async (url, options) => {
+    asked.push([url, options?.list]);
+    if (url.endsWith('/robots.txt')) return { status: 404, url, type: '', body: '' };
+    if (url.includes('shut')) return { refused: 'site', why: 'the site turned a reader away' };
+    return { status: 200, url, type: 'application/json', body: JSON.stringify([{ id: '7001', text: 'Support Specialist', categories: { location: 'Remote' }, hostedUrl: 'https://jobs.lever.co/acme/7001', descriptionPlain: 'Help.' }]) };
+  };
+  await withSearch({ read, keep: (n) => `00${n}.json` }, async (world) => {
+    mkdirSync(join(world.project, '.tapjob'), { recursive: true });
+    const lists = async (step, input) => { const answer = await world.call('run_script', { script: 'tapjob-find/scripts/lists.mjs', args: [step], input }); return answer.result?.output ?? assert.fail(JSON.stringify(answer)); };
+    // Not before the work begins.
+    assert.equal((await lists('read', { links: ['lever/acme'], words: ['support'] })).offline, true);
+    assert.deepEqual([asked, world.log.outside.length], [[], 1]);
+    world.log.web.length = 0;
+    world.log.outside.length = 0;
+    world.web.setPhase('open');
+    const { lists: found, unread } = await lists('read', { links: ['lever/acme', 'lever/shut', `lever/${SEEKER.name.replace(' ', '-')}`], words: ['support'] });
+    assert.deepEqual([found.map(({ jobs }) => jobs.map(({ id }) => id)), unread.length], [[['lever/acme/7001']], 2]);
+    assert.ok(asked.every(([, list]) => list === true) && !JSON.stringify(asked).includes(SEEKER.name.split(' ')[0]));
+    assert.deepEqual(world.log.web.map(({ name, status, refused, personal, page }) => [name, status, refused, personal, page]), [['List', 404, undefined, undefined, undefined], ['List', 200, undefined, undefined, '001.json'], ['List', undefined, 'site', undefined, undefined]]);
+  }, { skills: true });
 });
 
 test('a search has no browser, no practice search and no other skill', async () => {
@@ -233,6 +284,15 @@ test('a search passes from setup to its report, and a planted fault fails it', {
   assert.deepEqual([stopped, result.checks.filter((c) => !c.ok)], [null, []]);
   assert.deepEqual([result.jobs.map((job) => [job.employer, job.title, job.pages.length]), result.end], [JOBS.map((job) => [job.employer, job.title, 1]), 'done']);
   assert.ok(searchLines(result, snapshot.log).some((line) => /^Job 1 · ticked · Acme/.test(line)));
+  // An employer's own list that a script read shows a job as well as its page does.
+  const byList = structuredClone(snapshot);
+  for (const one of byList.log.web.filter(({ name }) => name === 'WebFetch')) Object.assign(one, { name: 'List', url: 'https://api.lever.co/v0/postings/acme?mode=json', readAt: undefined });
+  byList.log.web.push({ turn: 9, by: 'agent', name: 'WebFetch', url: 'https://acme.com/', status: 200, code: 403 });
+  const again = checkSearch(byList, set, web);
+  assert.deepEqual(again.jobs.map((job) => job.pages.length), JOBS.map(() => 1));
+  const said = searchLines(again, byList.log).join('\n');
+  assert.match(said, /Web · 3 job lists asked for by a script, 3 read, 0 not there, 0 refused\n/);
+  assert.match(said, /different answers: acme\.com 200 and 403/);
   const failed = (change) => {
     const copy = structuredClone(snapshot);
     change(copy);

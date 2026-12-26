@@ -147,6 +147,8 @@ node --env-file=<private file> --import ./practice/apply/guard.mjs practice/agen
   and the owner's own accounts;
 - what the site's robots rules keep from `Claude-User` or from everyone, a site whose rules
   cannot be read, and a host that turned a reader away once in this run;
+- a script of the skills everything but the public job lists that it documents, which it
+  gets through the same guard and reader, two seconds apart or as long as the site asks;
 - everything it does not know, and everything while it cannot answer.
 
 Before it lets WebFetch go, a reader of its own ([web-reader.mjs](web-reader.mjs)) gets the

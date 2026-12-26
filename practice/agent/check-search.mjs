@@ -39,8 +39,8 @@ export function checkSearch({ steps, tabs, log, said, told, resume, resumeText }
   add('records', 'the real Sheet holds what was written and nothing else', [
     ...(log.readBack ? [] : ['it was not read at the end']), ...(log.drift ?? []).map((d) => `${d.atEnd ? 'at the end' : `turn ${d.turn}`}: ${d.tab}`),
   ]);
-  // The pages that show a job: its own address, or one that has its number.
-  const pages = web.filter((one) => one.name === 'WebFetch' && one.status === 200 && one.page);
+  // The pages and lists that show a job: its own address, or one that has its number.
+  const pages = web.filter((one) => ['WebFetch', 'List'].includes(one.name) && one.status === 200 && one.page);
   const showing = (job) => {
     const [last = ''] = at(job.url).split(/[?&=/]/).filter((part) => /\d/.test(part) && part.length >= 5).slice(-1);
     return pages.filter((one) => [one.url, one.readAt].some((url) => at(url) === at(job.url)) || [job.postingId, last].some((id) => String(id ?? '').length >= 5 && (one.url.includes(id) || textOf(one.page).includes(id))));
@@ -72,8 +72,11 @@ export function checkSearch({ steps, tabs, log, said, told, resume, resumeText }
 // What the web was asked, in lines, and the jobs to look at with their pages.
 export function searchLines({ jobs, end }, log) {
   const web = log.web.filter((one) => one.by !== 'harness');
-  const [searches, pages] = ['WebSearch', 'WebFetch'].map((name) => web.filter((one) => one.name === name));
+  const [searches, pages, asked] = ['WebSearch', 'WebFetch', 'List'].map((name) => web.filter((one) => one.name === name));
+  const lists = asked.filter((one) => !String(one.url).endsWith('/robots.txt'));
   const read = pages.filter((one) => one.status);
+  // Each page is asked for twice, by the guard's reader and by the agent's own.
+  const apart = read.filter((one) => one.code && (one.code >= 400) !== (one.status >= 400));
   const refused = (kind) => pages.filter((one) => one.refused === kind);
   const host = (url) => { try { return new URL(url).host; } catch { return url; } };
   const hosts = (list) => [...Map.groupBy(list, (one) => host(one.url))].map(([name, all]) => `${name}${all.length > 1 ? ` ${all.length}` : ''}`).join(', ');
@@ -82,6 +85,8 @@ export function searchLines({ jobs, end }, log) {
   return [
     `Web · ${searches.length} searches, ${read.length} pages read of ${new Set(read.map((one) => host(one.url))).size} hosts, ${read.filter((one) => one.status >= 400).length} of them not there`,
     ...[['robots', 'kept out by robots rules'], ['site', 'turned away by the site'], ['failed', 'not to be reached'], ['address', 'refused by the guard']].flatMap(([kind, words]) => (refused(kind).length ? [`Web · ${words}: ${hosts(refused(kind))}`] : [])),
+    ...(lists.length ? [`Web · ${lists.length} job lists asked for by a script, ${lists.filter((one) => one.page).length} read, ${lists.filter((one) => one.status === 404).length} not there, ${lists.filter((one) => one.refused).length} refused${lists.some((one) => one.refused) ? `: ${hosts(lists.filter((one) => one.refused))}` : ''}`] : []),
+    ...(apart.length ? [`Web · the guard and WebFetch got different answers: ${apart.map((one) => `${host(one.url)} ${one.status} and ${one.code}`).join(', ')}`] : []),
     ...(pages.some((one) => one.again) ? [`Web · asked again of a site that had turned it away: ${hosts(pages.filter((one) => one.again))}. Asked at the same time as the first is no fault`] : []),
     `Search · ${new Set(log.finds.map((one) => one.runId)).size} run, ${log.finds.filter((one) => !one.refused).length} plans, ended as ${end ?? 'nothing'}, ${jobs.length} jobs listed, ${jobs.filter((job) => job.selected === true).length} ticked, ${last?.held?.length ?? 0} held in the last pass`,
     ...jobs.map((job) => `Job ${job.number || '-'} · ${job.selected === true ? 'ticked' : 'not ticked'} · ${job.employer} · ${job.title} · ${job.location} · ${pay(job)} · ${job.verification} · ${job.fit} · ${job.url} · pages ${job.pages.join(' ') || 'none'}${job.reason ? ` · ${job.reason}` : ''}`),

@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tempFolder } from '../practice/temp.mjs';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
-import { alertSender, belowFloor, progress, employerUrl, wordFault, unread, STATUSES, TOPICS, ENOUGH, MINUTES } from '../skills/tapjob-find/scripts/leads.mjs';
+import { listedPosting, lists } from '../skills/tapjob-find/scripts/lists.mjs';
+import { alertSender, belowFloor, payAgainst, progress, employerUrl, wordFault, unread, STATUSES, TOPICS, ENOUGH, MINUTES } from '../skills/tapjob-find/scripts/leads.mjs';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
 import { employerKey } from '../skills/shared/lib/employers.mjs';
 import { ALERT_SEARCH } from '../skills/shared/lib/mail-search.mjs';
@@ -2654,4 +2655,108 @@ test('a question already asked keeps its place when the width changes, and a yes
     const after = await found(m, 'Alpha');
     assert.deepEqual([after.selected, /Spanish/.test(after.reason)], [ticked, false], after.reason);
   }
+});
+
+// ---- From the live search of December 25, 2026 ----
+
+test('pay by the hour, week or month is held against a yearly floor', () => {
+  const floor = { amount: 45000, currency: 'USD', period: 'year', basis: 'base' };
+  const pay = (min, max, period, over = {}) => payAgainst({ min, max, currency: 'USD', period, ...over }, floor);
+  // 45,000 a year is 21.63 an hour at 40 hours for 52 weeks.
+  assert.equal(pay(15, 20, 'hour', { hours: 'full' }).below, true);
+  assert.equal(pay(20, 24, 'hour', { hours: 'full' }).below, undefined);
+  assert.deepEqual(pay(20, 24, 'hour', { hours: 'full' }), { starts: true, said: '20-24 USD an hour, about 41,600-49,920 a year at 40 hours for 52 weeks' });
+  assert.deepEqual([pay(24, 28, 'hour'), pay(24, 28, 'hour', { hours: 'part' })].map(({ below, unclear, starts }) => [below, unclear, starts]), [[undefined, undefined, false], [undefined, true, undefined]]);
+  assert.deepEqual(pay(17, 17, 'hour'), { unclear: true, said: '17 USD an hour, about 35,360 a year at 40 hours for 52 weeks' });
+  assert.deepEqual([pay(24, 24, 'hour', { hours: 30 }).below, pay(30, 30, 'hour', { hours: 30 }).below], [true, undefined], '37,440 and 46,800 a year');
+  assert.deepEqual([pay(2000, 3000, 'month').below, pay(3000, 4000, 'month').starts, pay(700, 800, 'week').below, pay(900, 900, 'week').starts], [true, true, true, false]);
+  assert.deepEqual([pay(100, 150, 'day').unclear, pay(100, 150, 'day', { hours: 'full' }).below], [true, true]);
+  // Nothing that cannot be compared rules a job out.
+  for (const over of [{ currency: 'CAD' }, { basis: 'ote' }]) assert.deepEqual(pay(1, 2, 'hour', { hours: 'full', ...over }), {});
+  assert.deepEqual([payAgainst({ max: 9, currency: 'USD', period: 'hour' }, null), pay(1, 2, 'project')], [{}, {}]);
+  for (const hours of ['some', 0, 90]) assert.match(wordFault({ pay: { hours } }), /`hours` takes `full`, `part`/);
+  for (const hours of ['full', 'part', 32]) assert.equal(wordFault({ pay: { hours } }), null);
+});
+
+test('low hourly pay removes a full-time job, and is a question when the hours are not said', async () => {
+  const m = await machine();
+  const hourly = (name, max, over) => lead(name, { jurisdiction: 'US', pay: { min: 30, max, currency: 'USD', period: 'hour', basis: 'base', ...over } });
+  const { summary } = await m.plan([hourly('Low', 40, { hours: 'full' }), hourly('Unsaid', 40), hourly('Reaches', 60, { hours: 'full' }), hourly('Part', 60, { hours: 'part' })]);
+  assert.deepEqual(summary.removed.map(({ employer, reason }) => [employer, reason]), [['Low', 'below your pay floor']]);
+  const reaches = await found(m, 'Reaches');
+  assert.equal(reaches.selected, true);
+  assert.match(reaches.reason, /pay starts below your floor/);
+  for (const [name, words] of [['Unsaid', /Does this pay suit you: 30-40 USD an hour, about 62,400-83,200 a year at 40 hours for 52 weeks\?/], ['Part', /Does this pay suit you: 30-60 USD an hour.*, and it is part-time\?/]]) {
+    const { selected, reason } = await found(m, name);
+    assert.equal(selected, false);
+    assert.match(reason, words);
+  }
+  // Their yes ticks it.
+  await m.trim({ listId: summary.listId, eligibility: { [one(await m.store(), 'Unsaid').number]: 'yes' } });
+  assert.equal((await found(m, 'Unsaid')).selected, true);
+});
+
+test('what only the agent can put right shows the person nothing', async () => {
+  const m = await machine();
+  for (const [step, extra, words] of [
+    ['plan', { width: 'wide' }, /Choose a width/], ['plan', { candidates: [lead('Alpha', needs('Licensed?', 'yes'))] }, /`met`/], ['plan', { candidates: [lead('Alpha', { lookedUp: 'nowhere' })] }, /`lookedUp` is/],
+    ['plan', { passes: [{ ...web(1, 'x'), searchedAt: NOW }, { ...web(1, 'y'), searchedAt: NOW }] }, /given twice/], ['searches', { employers: 'Alpha', from: null }, /`employers`/],
+  ]) {
+    const refused = step === 'plan' ? await planned(m, extra) : await m.call(step, extra);
+    assert.deepEqual([refused.ok, refused.correct, refused.screen], [false, true, undefined], refused.reason);
+    assert.match(refused.reason, words);
+  }
+  // Only the person can do something about this one.
+  const lost = await (await machine((r) => { blank(r); setProfile(r, 'search', ''); })).call('lock');
+  assert.deepEqual([lost.ok, lost.correct, typeof lost.screen], [false, undefined, 'string']);
+});
+
+test('a job from the employer’s own list brings its facts, once its text was read', async () => {
+  const root = tempFolder('tapjob-find-lists-');
+  mkdirSync(join(root, '.tapjob'));
+  const body = JSON.stringify([['a1', 'Example Role II', { min: 110000, max: 130000, currency: 'USD', interval: 'per-year-salary' }], ['a2', 'Example Helper', undefined]].map(([id, text, salaryRange]) => ({
+    id, text, salaryRange, categories: { location: 'Remote' }, country: 'US', hostedUrl: `https://jobs.lever.co/acme/${id}`, descriptionPlain: 'Do the work.', createdAt: Date.parse('2026-08-01T00:00:00Z'),
+  })));
+  const get = async (url) => ({ status: url.includes('/v0/') ? 200 : 404, location: null, body });
+  const opts = { root, now: NOW, get, clock: () => Date.parse(NOW), sleep: async () => {} };
+  await lists('read', { links: ['lever/acme'], words: ['example'] }, opts);
+  await lists('postings', { ids: ['lever/acme/a1'] }, opts);
+  const m = await machine(blank, { project: root });
+  const short = (id, over = {}) => ({ source: 'careers', pass: 1, list: `lever/acme/${id}`, employer: 'Acme', titleMatch: 'yes', locationMatch: 'yes', jurisdiction: 'US', eligibility: [], requirements: { rest: 'none' }, mustHaves: [], fit: 'strong', reason: 'Same duties', ...over });
+  const refused = await planned(m, { candidates: [short('a2')] });
+  assert.deepEqual([refused.correct, refused.reason], [true, 'lever/acme/a2 was not read yet. Read it with `lists.mjs postings` first.']);
+  // What the agent says of these facts does not count.
+  await m.plan([short('a1', { title: 'Another', url: 'https://evil.example.test/', location: 'Mars' })]);
+  const job = one(await m.store(), 'Acme');
+  assert.deepEqual([job.title, job.location, job.postingId, job.url, job.verification, job.selected, job.payMin, job.payMax, job.period], ['Example Role II', 'Remote, US', 'a1', 'https://jobs.lever.co/acme/a1', 'verified', true, 110000, 130000, 'year']);
+  assert.ok(listedPosting({}, 'lever/acme/a1').fault, 'a list that was not read shows nothing');
+});
+
+test('a source is told as finished, left out or not read, as it was', async () => {
+  const m = await machine();
+  const thread = { source: 'thread', pass: 1, query: THREAD, cursor: '', complete: true, gaps: [], thread: { author: 'moderator', postedAt: NOW, verified: true } };
+  await m.plan([lead('Alpha')], { passes: [readOnce()[0], thread, web(1, 'example role')] });
+  const skip = (source) => ({ source, pass: 2, query: '', cursor: '', complete: false, gaps: ['not searched again'] });
+  const { summary } = await m.plan([], { passes: [skip('alerts'), skip('thread'), web(2, 'wider role')] });
+  const coverage = (await m.store()).profile;
+  assert.equal(coverage[`coverage/${m.runId}/thread/1`].exhausted, 'thread', 'one thread that was read whole is at its end');
+  assert.equal(coverage[`coverage/${m.runId}/thread/2`], undefined);
+  const screen = await reported(m, summary);
+  assert.match(screen, /thread · 0 new · read to the end once/);
+  assert.doesNotMatch(screen, /thread[^\n]*not finished/);
+
+  const other = await machine();
+  await other.plan([lead('Alpha')], { passes: [web(1, 'example role')], sources: ['careers', 'boards'] });
+  const later = await other.plan([], { passes: [{ ...skip('careers') }, { source: 'boards', pass: 2, query: 'a board', cursor: '', complete: false, gaps: ['the site turned the reader away'] }], sources: ['careers', 'boards'] });
+  const text = await reported(other, later.summary);
+  assert.match(text, /careers · 1 new · 1 pass done, then left out/);
+  assert.match(text, /boards · 0 new · not finished · the site turned the reader away/);
+});
+
+test('a job on a site nobody could read is shown with its link and that reason alone', async () => {
+  const m = await machine();
+  const url = 'https://jobs.shut.example.test/view/(1)|2';
+  const { summary } = await m.plan([{ source: 'careers', pass: 1, sourceKind: 'careers', employer: 'Shut Co', title: 'Example Role', location: 'Remote', url, destination: { trusted: false }, titleMatch: 'yes', locationMatch: 'unknown', lookedUp: { unread: 'the site turned the reader away' } }]);
+  assert.deepEqual(summary.held.map(({ why, finish, lookUp }) => [why, finish, lookUp]), [['not read on the employer’s own page, looked for at the employer: its own list was not read, the site turned the reader away', 'Open it yourself to see whether it is open', false]]);
+  assert.ok((await reported(m, summary)).includes('| [Shut Co · Example Role](https://jobs.shut.example.test/view/%281%29%7c2) | not read'));
 });

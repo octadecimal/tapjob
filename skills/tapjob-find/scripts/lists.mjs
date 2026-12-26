@@ -20,8 +20,10 @@ const HOPS = 4;
 const BUDGET = 75000;
 const MOST_LISTS = 60;
 const MOST_POSTINGS = 15;
-const MOST_TEXT = 7000;
-// Of one list at a time.
+const MOST_TEXT = 6000;
+// A longer answer would be cut by the app that runs the script.
+const ROOM = 27000;
+// Of one list in one answer.
 const MOST_JOBS = 25;
 // Older than this, a list is read again, and no longer shows that a job is open.
 export const FRESH = 3 * 60 * 60 * 1000;
@@ -176,7 +178,7 @@ async function read(input, { root, now, ...options }) {
   }
   const fits = { title: holds(words), not: without.length ? holds(without) : () => false, place: places.length ? holdsPlace(places) : () => true };
   const { clock = Date.now } = options;
-  const reader = createReader(options);
+  const reader = createReader({ ...options, now: clock });
   const start = clock();
   const [unknown, later, addresses] = [[], [], []];
   const isRight = (title) => fits.title(title) && !fits.not(title);
@@ -202,28 +204,34 @@ async function read(input, { root, now, ...options }) {
   }));
   const lists = [];
   let nothingNew = 0;
+  let toShow = 0;
+  let room = ROOM;
   for (const { key } of wanted.values()) {
     const from = saved[key];
     if (!from) continue;
     const right = from.rows.filter((row) => isRight(row.title));
     const near = right.filter((row) => isNear(whereOf(row)));
     const unseen = near.filter((row) => again || !row.shown);
-    const fresh = unseen.slice(0, MOST_JOBS);
-    for (const row of fresh) row.shown = true;
-    if (!fresh.length) {
+    if (!unseen.length) {
       nothingNew += 1;
       continue;
     }
-    lists.push({
-      list: key, employer: from.employer, open: from.titles.length, ...(right.length > near.length && { elsewhere: right.length - near.length }), ...(unseen.length > fresh.length && { more: unseen.length - fresh.length }),
-      jobs: fresh.map((row) => ({ id: `${key}/${row.id}`, title: row.title, place: whereOf(row) || undefined, pay: payText(row.pay), posted: row.posted || undefined })),
-    });
+    const jobs = [];
+    for (const row of unseen.slice(0, MOST_JOBS)) {
+      const job = { id: `${key}/${row.id}`, title: row.title.slice(0, 150), place: whereOf(row).slice(0, 150) || undefined, pay: payText(row.pay), posted: row.posted || undefined };
+      room -= JSON.stringify(job).length + 1;
+      if (room < 0) break;
+      row.shown = true;
+      jobs.push(job);
+    }
+    toShow += unseen.length - jobs.length;
+    if (jobs.length) lists.push({ list: key, employer: from.employer, open: from.titles.length, ...(right.length > near.length && { elsewhere: right.length - near.length }), jobs });
   }
   save(root, saved);
   const gone = postings.filter(({ key, id }) => saved[key] && !saved[key].titles.some(([one, , , slug]) => one === id || slug === id)).map(({ key, id }) => `${key}/${id}`);
   const offline = tried > 0 && addresses.length === tried;
   return {
-    ok: true, lists, ...(nothingNew && { nothingNew }), ...(gone.length && { closed: gone }), ...(unknown.length && { unknown }), ...(unread.length && { unread }), ...(later.length && { later }),
+    ok: true, lists, ...(toShow && { toShow }), ...(nothingNew && { nothingNew }), ...(gone.length && { closed: gone }), ...(unknown.length && { unknown }), ...(unread.length && { unread }), ...(later.length && { later }),
     ...(offline && { offline: true, addresses }),
   };
 }
@@ -233,6 +241,8 @@ function postings({ ids }, { root, now }) {
   const saved = readSaved(root, now);
   const jobs = [];
   const missing = [];
+  const next = [];
+  let room = ROOM;
   for (const id of new Set(ids)) {
     const found = listOf(id);
     const from = found && saved[found.key];
@@ -241,14 +251,20 @@ function postings({ ids }, { root, now }) {
       missing.push(id);
       continue;
     }
-    row.judged = true;
-    jobs.push({
+    const job = {
       id, employer: from.employer, title: row.title, place: whereOf(row) || undefined, type: row.type || undefined, pay: payText(row.pay), posted: row.posted || undefined, text: row.text.slice(0, MOST_TEXT),
       ...(row.text.length > MOST_TEXT && { cut: `the rest is at ${row.url}` }), ...(!row.text && { cut: `the list has no text: read ${row.url}` }), ...(row.left && { left: `${row.left} lines that most of its postings share` }),
-    });
+    };
+    room -= JSON.stringify(job).length;
+    if (room < 0 && jobs.length) {
+      next.push(id);
+      continue;
+    }
+    row.judged = true;
+    jobs.push(job);
   }
   save(root, saved);
-  return { ok: true, jobs, ...(missing.length && { missing, reason: 'The missing ones are on no list read in the last hours. Read their lists again.' }) };
+  return { ok: true, jobs, ...(next.length && { next }), ...(missing.length && { missing, reason: 'The missing ones are on no list read in the last hours. Read their lists again.' }) };
 }
 
 const STEPS = { read, postings };

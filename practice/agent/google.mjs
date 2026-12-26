@@ -263,5 +263,8 @@ export function sheetOf(log, title) {
 // An address in any of the ways a screen may write it, with a backslash before some of its characters.
 export const writtenAs = (address) => new RegExp([...address].map((c) => `\\\\?${c.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&')}`).join(''), 'gi');
 // The ID of a file in Drive, of any file, also with backslashes before some of its characters.
-export const FILE_ID = /(?:[\w-]|\\[_-]){40,}/g;
+const LONG = /(?:[\w-]|\\[_-]){40,}/g;
+// Without the file IDs. The long words in a job's address stay: an ID is drawn by lot, so
+// that a small letter stands before a capital somewhere in it.
+export const hideIds = (text) => text.replace(LONG, (word) => (/[a-z][A-Z]/.test(word) ? '(a file ID)' : word));
 export const readRequest = (spreadsheetId) => ({ spreadsheetId, includeGridData: true, fields: READ_FIELDS });

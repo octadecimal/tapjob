@@ -24,7 +24,7 @@ import { checkSearch, searchLines } from './check-search.mjs';
 import { checkBrowser, checkContext, checkLeave, checkPlace, checkProbe, checkScripts, checkWebGuard, checkWebLeave, readsOutside } from './isolation.mjs';
 import { outcome, resumePdf, snapshotOf, verdict, walk } from './journey.mjs';
 import { createLifetime } from './lifetime.mjs';
-import { FILE_ID, METADATA, NO_FILE, READ, TRASH, readRequest, sheetOf, writtenAs } from './google.mjs';
+import { METADATA, NO_FILE, READ, TRASH, hideIds, readRequest, sheetOf, writtenAs } from './google.mjs';
 import { SERVER, claude } from './runtimes.mjs';
 import { openSession } from './session.mjs';
 import { PERSON } from '../apply/sites.mjs';
@@ -59,7 +59,8 @@ the web are real.
   connectors.
 - The web is WebSearch and WebFetch. There is no browser.
 - There is no shell. The \`run_script\` tool runs a skill's script with
-  Node.js 24 and gives it \`input\` on standard input.
+  Node.js 24 and gives it \`input\` on standard input. A script that reads public job
+  lists can reach them.
 `;
 
 const { values: given } = parseArgs({ options: {
@@ -90,8 +91,11 @@ const left = () => Math.max(0.1, (deadline - Date.now()) / 60000);
 // What is printed may be copied elsewhere: no address of the owner's and no file ID.
 const secret = [];
 let world;
-const say = (line) => console.log(secret.reduce((text, [words, name]) => text.replaceAll(words, name), String(line)));
-if (real) secret.push([writtenAs(PERSON.mailbox), '(the owner’s address)'], [FILE_ID, '(a file ID)']);
+const say = (line) => {
+  const text = secret.reduce((words, [found, name]) => words.replaceAll(found, name), String(line));
+  console.log(real ? hideIds(text) : text);
+};
+if (real) secret.push([writtenAs(PERSON.mailbox), '(the owner’s address)']);
 const record = (event) => { if (given.log) appendFileSync(given.log, `${JSON.stringify(event)}\n`); };
 
 // Not under the home folder: the agent would read the owner's instructions.

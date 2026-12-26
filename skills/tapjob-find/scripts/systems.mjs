@@ -148,7 +148,7 @@ export function rowsOf(system, name, body) {
 
 // ---- What a posting says of its own ----
 
-const KEPT = /authori[sz]|sponsor|visa|citizen|\breside|\bstates?\b|locat|travel|shift|weekend|evening|overnight|night|holiday|on.?call|\bhours?\b|hourly|schedule|degree|diploma|\byears?\b|languag|fluen|bilingual|salary|\bpay\b|compensation|[$€£]\s?\d|background|clearance|licen[sc]e|certif|time ?zone|contract|temporary|part.?time|full.?time|agency|equipment|internet/i;
+const KEPT = /authori[sz]|sponsor|visa|citizen|\breside|\blive\b|\bbased\b|\bmust\b|\brequire|\bstates?\b|locat|travel|shift|weekend|evening|overnight|night|holiday|on.?call|\bhours?\b|hourly|schedule|degree|diploma|\byears?\b|languag|fluen|bilingual|salary|\bpay\b|compensation|[$€£]\s?\d|background|clearance|licen[sc]e|certif|time ?zone|contract|temporary|part.?time|full.?time|agency|equipment|internet/i;
 const LEGAL = /equal.{0,20}opportunity|discriminat|protected veteran|reasonable accommodation|privacy (policy|notice)/i;
 // Without the lines that most of the employer's other postings have too, such as who
 // they are. A line that may hold a condition stays.
