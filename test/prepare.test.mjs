@@ -523,6 +523,10 @@ test('a letter may carry only approved references, and placements are recorded',
   assert.equal(result.status, 'prepared', result.reasons?.join());
   assert.deepEqual(result.changes.referencesUsed, ['https://portfolio.example.test in Portfolio', 'https://portfolio.example.test in cover letter']);
   assert.ok(result.changes.answerIds.includes(ids.answerLink));
+  assert.ok(result.report.some((line) => /^Cover letter: saved answer to ".+", "https:\/\/portfolio\.example\.test"$/.test(line)), result.report.join());
+  // A letter that does not fit goes nowhere, and neither does what it cites.
+  const long = run([field('note', 'coverLetter', { type: 'textarea', maxLength: 10, required: false })], { files: { resume, letter: good } });
+  assert.deepEqual([long.status, long.changes.referencesUsed, long.changes.answerIds.includes(ids.answerLink), long.report.filter((line) => /^Cover letter:/.test(line))], ['prepared', [], false, []]);
   for (const text of ['See https://unapproved.example.test', 'Write to someone@evil.test', 'Dear [Hiring Manager],', 'Hello {{name}}', '  ']) {
     const bad = prepare(input([file('letter', 'coverLetter')], { files: { resume, letter: letter(text) } }));
     assert.deepEqual([bad.status, bad.actions], ['letter', []], text);
@@ -558,6 +562,32 @@ test('an email application is prepared locally with the advertised recipient, su
   assert.deepEqual(result.manifest.permissions.map((p) => p.kind).sort(), ['coverLetter', 'emailApplication']);
   assert.deepEqual(result.actions, []);
   assert.deepEqual(validates(result), { ok: true, errors: [] });
+  assert.ok(result.report.some((line) => /^Name in the email: saved answer to ".+", "Sam Example"$/.test(line)), result.report.join());
+  assert.ok(result.report.some((line) => /^Link in the email: saved answer to ".+", "https:\/\/portfolio\.example\.test"$/.test(line)), result.report.join());
+});
+
+test('a saved choice to decline is shown and relied on wherever the form offers it', () => {
+  for (const [meaning, label, options] of [['heardAbout', 'How did you hear about us?', ['Radio', 'Website', 'Prefer not to say']], ['country', 'Country', ['United States', 'Canada', 'Prefer not to say']]]) {
+    const result = run([field('q', meaning, { label, type: 'select', options })], { change: withAnswers(saved(83, meaning, DECLINE)) });
+    assert.deepEqual([result.status, value(result, 'q'), result.changes.answerIds], ['prepared', 'Prefer not to say', [ids.make(83)]], result.reasons?.join());
+    assert.match(result.report[0], /saved answer .* \u2192 "Prefer not to say"$/);
+  }
+});
+
+test('a country is named beside a phone number only when it was needed there', () => {
+  const phone = (over) => field('tel', 'phone', { label: 'Phone', ...over });
+  const lines = (fields, ...rows) => { const got = run(fields, { change: withAnswers(...rows) }); assert.equal(got.status, 'prepared', got.reasons?.join()); return got.report.filter((line) => /saved answer/.test(line)); };
+  const [local, full, lives] = [saved(83, 'phone', '020 7946 0018'), saved(84, 'phone', '+1 202 555 0143'), saved(85, 'country', 'United States')];
+  const british = saved(89, 'country', 'United Kingdom');
+  assert.match(lines([phone({ code: '+44 United Kingdom', dial: true })], local, british).join(), /^Phone: saved answer to "phone", "020 7946 0018" and saved answer to "country", "United Kingdom"/);
+  // Of the countries that share a code, theirs is chosen in the list beside it.
+  assert.match(lines([phone({ code: '+1 United States', dial: true })], full, lives).join(), /to "country", "United States"/);
+  for (const [code, dial, number] of [['+1', true, full], ['+1 United States', undefined, full], ['+49 Germany', true, saved(83, 'phone', '+49 30 1234567')]]) assert.doesNotMatch(lines([phone({ code, dial })], number, lives).join(), /to "country"/, code);
+  // The town says the country, whatever the number does.
+  assert.deepEqual(lines([field('land', 'country', { label: 'Country', type: 'select', options: ['Germany', 'United States'] })], full, saved(86, 'location', 'Berlin, Germany')), ['Country: saved answer to "location", "Berlin, Germany" \u2192 "Germany"']);
+  assert.deepEqual(lines([field('code', 'phoneCountry', { label: 'Code', type: 'select', options: ['+49 Germany', '+44 United Kingdom'] })], saved(87, 'phone', '+49 30 1234567'), saved(86, 'location', 'Berlin, Germany')), ['Code: saved answer to "phone", "+49 30 1234567" \u2192 "+49 Germany"']);
+  // A saved code that several countries have needs theirs.
+  assert.match(lines([field('code', 'phoneCountry', { label: 'Code', type: 'select', options: ['+1 Canada', '+1 United States'] })], saved(88, 'phoneCountry', '+1'), lives).join(), /^Code: saved answer to "phoneCountry", "\+1" and saved answer to "country", "United States"/);
 });
 
 test('email is refused for an unsupported recipient, keyword or permission', () => {
@@ -729,6 +759,7 @@ test('a setup link goes only where its placements allow', () => {
 test('an email carries a setup link only when email is one of its placements', () => {
   const body = (placements) => runEmail({ change: noLinkAnswer(links([portfolio(placements)])) }).email.body;
   assert.match(body(['application email']), /work\.example\.test/);
+  assert.ok(runEmail({ change: noLinkAnswer(links([portfolio(['application email'])])) }).report.includes('Link in the email: link from your setup "https://work.example.test"'));
   assert.doesNotMatch(body(['portfolio field']), /work\.example\.test/);
 });
 
@@ -1334,6 +1365,9 @@ test('a field is filled only when the reader says it is the applicant’s and no
   const settled = run([...own, ...more({ section: 'Emergency contact' })], { change: (r) => { change(r); r.Answers.push(...theirs); } });
   assert.deepEqual([settled.status, value(settled, 'ph'), value(settled, 'gender')], ['prepared', '+1 555 0199', 'Female']);
   assert.deepEqual(settled.report.filter((line) => /^Read as/.test(line)), ["Read as the applicant's, but the form points at somebody else, so filled only with the answer to that very question: Phone, Gender"]);
+  // A list that still says to choose holds nothing.
+  const prompted = run([...own, field('gender', 'demographics.gender', { label: 'Gender', section: 'Emergency contact', type: 'select', required: false, options: ['Select...', 'Female', 'Male'], value: 'Select...', canClear: false })], { change });
+  assert.deepEqual([prompted.status, prompted.report.filter((line) => /Gender/.test(line))], ['prepared', ['Left blank, as it is not clearly about the applicant: Emergency contact: Gender', "Read as the applicant's, but the form points at somebody else, so not filled from their answers: Gender"]]);
   const strange = run([...own, field('ph', 'phone', { label: 'Your phone', about: 'other' })], { change });
   assert.deepEqual([strange.status, filled(strange, 'ph')], ['parked', '']);
   assert.ok(strange.report.includes("Read as somebody else's, but the form speaks to the applicant: Your phone"), strange.report.join());
@@ -1423,6 +1457,18 @@ test('boxes that all ask for the country are one question, which the saved count
   assert.match(run(boxes({}, ['Canada', 'Canada']), lives('Canada')).reasons.join(), /names of its boxes do not tell them apart/);
   const all = run(boxes({ question: 'Select all countries you have worked in' }), lives('Canada'));
   assert.deepEqual([all.status, ticked(all), all.saved.map((a) => [a.question, a.scope.field])], ['parked', [], [['Select all countries you have worked in', 'question.select-all-countries-you-have-worked-in/any']]]);
+  // Another home than the one they have now is asked for itself, and that is what goes there.
+  for (const [over, meaning, asks] of [
+    [{ question: 'What is your permanent country of residence?' }, 'permanentLocation', 'What is your permanent country of residence?'],
+    [{ question: 'Country', section: 'Previous Address' }, 'previousLocation/country', 'Previous Address: Country'],
+  ]) {
+    const asked = run(boxes(over), lives('Canada'));
+    assert.deepEqual([asked.status, ticked(asked), asked.saved.map((a) => [a.question, a.scope.field])], ['parked', [], [[asks, meaning]]]);
+    const done = run(boxes(over), { change: (r) => { lives('Canada').change(r); r.Answers.push(...asked.saved.map((a) => ({ ...a, value: 'Mexico', source: 'person', answeredAt: NOW }))); } });
+    assert.deepEqual([done.status, ticked(done), done.report.filter((line) => /saved answer/.test(line))], ['prepared', ['Mexico'], [`${asks}: saved answer "Mexico"`]], done.reasons?.join());
+  }
+  const before = run(boxes({ question: 'Country (select all that apply)', section: 'Previous Address' }), lives('Canada'));
+  assert.deepEqual([ticked(before), before.saved.map((a) => a.question)], [[], ['Previous Address: Country (select all that apply)']]);
   // Somebody else's country is not theirs.
   assert.deepEqual(ticked(run(boxes({ about: 'other' }), lives('Canada'))), []);
 });

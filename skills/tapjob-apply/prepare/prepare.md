@@ -195,8 +195,8 @@ decline settles most of what has no fitting answer; the script asks the rest.
 Show the person every `report` line that says which option was chosen or which saved
 answer was used, before that application is submitted. It has the form's question, then
 `saved answer to "…"` when that was asked in other words, its value, and `→` with what the
-form holds when that differs. If one is wrong, change that answer or leave `sameAs` out,
-and prepare again.
+form holds when that differs. What stands in a letter or an email is named as well. If one
+is wrong, change that answer or leave `sameAs` out, and prepare again.
 
 ## Facts, drafts and the letter
 
