@@ -44,7 +44,7 @@ const refuse = (reason) => ({ ok: false, reason });
 
 // A list that is too old stays, so that a `ref` never comes to name another posting. It
 // only no longer counts until it is read again.
-export const isFresh = (list, now) => Date.parse(now) - Date.parse(list.readAt) < FRESH && Date.parse(list.readAt) <= Date.parse(now) + 60000;
+const isFresh = (list, now) => Date.parse(now) - Date.parse(list.readAt) < FRESH && Date.parse(list.readAt) <= Date.parse(now) + 60000;
 export const freshOf = (file, now) => ({ ...file, lists: Object.fromEntries(Object.entries(file.lists).filter(([, one]) => isFresh(one, now))) });
 export const readSaved = (root, run, now) => freshOf(listsOf(root, run), now);
 
@@ -99,7 +99,7 @@ function fitting(row, asks) {
 
 // The Sheet's own word on a posting: its address, when that was last checked, and whether it
 // speaks for the same job in other places too. A posting that changed since is open again.
-export const wordOn = (row, known) => {
+const wordOn = (row, known) => {
   const found = known.get(canonicalUrl(row.url));
   return found && !(row.changed && Date.parse(row.changed) > Date.parse(found.at)) ? found : undefined;
 };

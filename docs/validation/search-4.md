@@ -114,7 +114,8 @@ In the practice:
 
 ## What was changed since
 
-Each cause above has been put right and is covered by tests. No live search has shown it yet.
+Each cause above has been put right and is covered by tests. The [next trial](search-5.md) shows
+what came of it.
 
 - A listed job is handed in by a short reference. Its facts come from what the script read,
   and cannot be typed.

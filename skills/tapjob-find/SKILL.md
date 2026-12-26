@@ -106,8 +106,8 @@ the same way.
 
    What a posting asks and the person never claimed becomes a question in
    `everything`, and leaves the job unticked with the reason in the others. A level
-   they never spoke of, unstated pay and, in `everything`, a must-have that is not
-   shown are only notes on the job.
+   they never spoke of, unstated pay and, in `everything`, experience, a tool or a
+   must-have that the résumé does not show are only notes on the job.
 3. When `historyQuestion` is set, ask it once, then carry on.
    - `inventory`: which places hold earlier applications, over what dates?
      Accept a private table of employer, posting ID or URL, role, date,
@@ -179,21 +179,26 @@ needs no reading of the Sheet. This gives the most open jobs for the least work:
    place one of `places` or none. Give all the words such titles may have, not only
    the person's own, and in `without` only what makes a job certainly wrong. `hidden`
    counts what it kept back: take a word out when it hides jobs that may fit.
-3. Each job has a short `ref`, such as `12k`. Judge the titles and places yourself. Then
-   `postings` with the fitting ones and the near ones:
-   `{"root": "…", "refs": ["12k", "13d"]}`, up to 15 at once. It gives what each
-   posting says. Ask again for what comes back in `next`.
-4. Hand each job that fits to `plan` by its `ref` with your judgment, and type none of its
-   facts ([input](#plan-input)): employer, title, places, number, link, date and pay come
-   from the list. One job posted for several cities is one `ref`.
+3. Each posting has a short `ref`, such as `12k`, for good. The same job posted for other
+   places stands on the same line, in `also`, each with its own `ref` and place. Judge the
+   titles and places yourself. Then `postings` with one `ref` of each fitting and near
+   line: `{"root": "…", "refs": ["12k", "13d"]}`, up to 15 at once. It gives what each
+   posting says, for all its places. Ask again for what comes back in `next`. With `cut`,
+   read the rest at that address, or say `"rest": "unread"`.
+4. Hand each job that fits to `plan` with your judgment, by the `ref` of the place that
+   fits the person best: that one gives the link. The others on its line are settled with
+   it. Hand in none by a place that does not fit. Type none of its facts
+   ([input](#plan-input)): employer, title, place, number, link, date and pay come from
+   the list. One that changed since comes back with `changed`: read and judge it again.
 5. Drop nothing without a word. Whatever was shown and is not handed in goes in
-   `leftOut` with why, one line for each kind. A job whose title is only near what they
+   `leftOut` with why, one line for each kind. One `ref` stands for its whole line. A job whose title is only near what they
    asked for, but whose work may suit them, is no such case: hand it in with
    `"titleMatch": "near"`, and the person is asked.
 
 The lists belong to this run, for three hours. When you no longer have what was shown,
-`open` with `{"root": "…"}` names each `ref` you have not decided on, and `postings` gives
-a text again. [Ask the script](../shared/steps.md#using-few-rounds) for a lost detail,
+`open` with `{"root": "…"}` names each `ref` that is not decided, and `postings` gives
+a text again. A job counts as decided once a read shows its save in the Sheet, so after a
+save that was lost it is open again. [Ask the script](../shared/steps.md#using-few-rounds) for a lost detail,
 never the app's own files.
 
 `toShow`: more fit than were shown, so run the same `read` again. `later`: lists it had
@@ -246,8 +251,8 @@ that is blocked, fails or needs a sign-in is `complete: false` with the reason
 in `gaps`. It did not come up empty.
 
 A pass counts only when that source was searched again in that pass, more
-broadly than before, and in this run: `searchedAt` is when. One searched before
-`lock` comes back in `summary.notCounted`; what it found stays. `query` is the
+broadly than before, and in this run, after `lock`. Leave `searchedAt` out: it is now.
+`query` is the
 search that was run, word for word, or the address of the list or thread that was
 read, or a list of up to 40 of them made in that pass, never the postings they led to. If a posting has the list's own address, add
 `isList: true`. Otherwise send `complete: false` with the reason
@@ -306,7 +311,7 @@ for this. Read only sent applications and receipts. Add each match to `history.e
 ```json
 {
   "runId": "…", "width": "everything", "sources": ["alerts", "thread", "careers"],
-  "passes": [{ "source": "alerts", "pass": 1, "query": "…", "searchedAt": "2026-12-23T22:10:00Z", "cursor": "…", "complete": true, "gaps": [] }],
+  "passes": [{ "source": "alerts", "pass": 1, "query": "…", "cursor": "…", "complete": true, "gaps": [] }],
   "history": {},
   "candidates": [{
     "source": "alerts", "pass": 1, "sourceKind": "alert", "sender": "alert@indeed.com",
@@ -337,7 +342,8 @@ for this. Read only sent applications and receipts. Add each match to `history.e
 ```
 
 The second candidate is from an employer's own list, and needs no more than that. Give
-`pay` too when only its text states it, `employer` when `postings` gave a `listName` instead, and
+`pay` too when only its text states it, or `"pay": "none"` when a sum in it is no pay,
+`employer` when `postings` gave a `listName` instead, and
 `source` and `pass` when this round has more than one pass the job may be from.
 
 `leftOut` says for each kind what was shown and not handed in: by `refs`, as a whole `list` once
@@ -345,11 +351,12 @@ the fitting ones of it are handed in, or how many `jobs` `at` which place for pa
 read yourself. Its `why` is shown to the person.
 
 When something is wrong, `plan` names all of it at once, saves nothing yet and keeps the
-rest. Then send only what changes, with the `runId`:
+rest until it is put right. Then send only what changes, with the `runId`:
 `{"corrected": [{"ref": "12k", "fit": "fair"}, {"candidate": 3, "pay": {…}}], "drop": ["13d"]}`,
 where `candidate` is the number it named. `drop` also takes out a pass, by its
-`{"source": "…", "pass": 1}`. `passes`, `leftOut` and `history` may stand
-beside it, also only with what changes. A later round needs `width`, `sources` and
+`{"source": "…", "pass": 1}`. `passes` and `history` may stand beside it, also only with
+what changes, `leftOut` as a whole, and more `candidates`, each in full. Judge again what
+you read only after that. A later round needs `width`, `sources` and
 `enough` no more, and of `history` only `mail` and what is new.
 
 `sourceKind` is `alert`, `thread`, `careers` or `board`; any other lead is
@@ -377,21 +384,26 @@ holds it back.
   résumé or an answer shows it. `asks` is short and in the posting's words.
   `level` is a seniority above or below what they do. When the person named a level
   they want or do not want, judge it `met` or `unmet`; `unknown` is only noted.
-  `years` is the experience asked for. `staffing` is `none`, or says that an agency posted it or that it copies
+  `years` is the experience asked for, also in a named field or with a tool, each for
+  itself. Years of remote work are met when the years are. When the posting could not be
+  read to its end, give what you saw and `"rest": "unread"`: it is never ticked. `staffing` is `none`, or says that an agency posted it or that it copies
   another posting: such a job is never ticked for them.
 - `mustHaves`: only what the posting says is required, judged from the résumé and
   saved answers. `met` is `yes`, `no` or `unknown`. What it calls a plus, desirable or
   the mark of a strong candidate is no must-have: leave it out or put it in `reason`.
 - `fit`: `strong`, `fair` or `stretch`, by responsibilities, not title.
-- Pay is numbers as posted, with `period` `hour`, `day`, `week`, `month` or `year` and
-  basis `base` or `total` only when it says so.
-  Leave out what is not posted. For pay by the hour or day add `hours`: `full`, `part`
-  or the hours a week, only when the posting says it. The script compares it with a
-  yearly floor at 40 hours for 52 weeks, and asks the person when low pay comes
-  without hours or for part-time work.
+- Pay is numbers as posted, `currency` as a code such as `USD`, and `period` one of
+  `year`, `6 months`, `3 months`, `month`, `half month`, `2 weeks`, `week`, `day` and
+  `hour`. Basis is `base` or `total`, only when it says so. Leave out what is not posted.
+  For pay by the hour or day add `hours`: `full`, `part` or the hours a week, only when the
+  posting says it. Five shifts of six hours are 30. The script compares it with the floor
+  for 52 weeks, and asks the person about all that cannot be compared: another currency,
+  only a lowest figure under the floor, or hours that are not said.
 - `titleMatch`: `yes`, `near` or `no` ([titles](pages.md)). A near one becomes a question
   in `everything`, and leaves the job unticked in the others.
-- `locationMatch`: `no` only when the place clearly fails. It removes the job.
+- `locationMatch`: `no` only when the place clearly fails. It removes the job, for that
+  place alone. When a posting takes only some places and names none, it is `yes`: say so
+  in `reason`.
 - `aliases` are links to this exact posting, never a general careers page.
 
 Hand a listed job in again once you know more, with everything the posting says: it

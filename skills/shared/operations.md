@@ -89,10 +89,11 @@ The data project is a private folder that is not a Git checkout. It holds only:
   marks of when each call began and ended. Never open one.
 - `.tapjob/accounts-shown.json`: a digest of the accounts setup last asked about.
   Gone once one is chosen.
-- `.tapjob/search.json`: the search under way: what was last handed in, the settled
-  postings' links and what was removed or left out, for a correction and the report. In
-  Claude Code only the session that began the search uses it. What was handed in goes
-  when the search ends, the rest with the next search or after a day.
+- `.tapjob/search.json`: the search under way: what was handed in and refused, until
+  it is put right, the settled postings' links and what was removed or left out, for a
+  correction and the report. In Claude Code only the session that began the search uses
+  it. What was handed in goes when the search ends, the rest with the next search or
+  after a day.
 - `.tapjob/lists.json`: the public job lists read for that search, used for three hours
   and gone when it ends.
 - `.tapjob/setup-reads.json`: how many reads of the tabs, and searches of Drive in a
