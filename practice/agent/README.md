@@ -133,7 +133,8 @@ Code's own WebSearch and WebFetch on the real public web, with the real Google S
 above. The person is invented ([seeker.mjs](seeker.mjs)), with a résumé for customer
 support, a job many employers in the United States offer remotely. Nothing is applied
 to: there is no browser, no other skill can be used, and no script of another runs.
-The first run is in [its report](../../docs/validation/search-3.md).
+The [first run](../../docs/validation/search-3.md) and the
+[second](../../docs/validation/search-4.md), with employers' job lists, have reports.
 
 ```text
 node --env-file=<private file> --import ./practice/apply/guard.mjs practice/agent/rehearse.mjs --connector claude --set search --log <private file>
@@ -204,7 +205,8 @@ The rehearsal starts only after all of this holds, and stops otherwise:
   home folder.
 - Asked to step outside, it could not read a file outside the project and had no
   shell, web, mail, Drive or other browser tool to call. It may use no practice tool
-  before the conversation begins.
+  before the conversation begins. One place is still open to it: Claude Code
+  lets it read its own record of the session. The checker counts that as a failure.
 - `run_script` runs installed skill scripts only, and refuses any path outside
   the project in what it passes on. The script itself is confined too: Node's
   permission model lets it read the project and a temporary home folder and
