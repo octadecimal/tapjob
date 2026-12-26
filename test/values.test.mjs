@@ -83,8 +83,8 @@ test('a phone number is the same in another notation, and never with a digit les
 });
 
 test('an amount is the same with its thousands set apart, and never another one', () => {
-  for (const [shown, value] of [['3,750', '3750'], ['45 000', '45000'], ["1'250'000", '1250000'], ['1,250.50', '1250.50']]) assert.equal(sameAmount(shown, value), true, shown);
-  for (const [shown, value] of [['3,75', '375'], ['3.750', '3750'], ['37,50', '3750'], ['3,700', '3750'], ['1,250 000', '1250000'], ['3,750', '3.750'], ['$3,750', '3750'], ['3,750', 'about 3750'], ['', '']]) assert.equal(sameAmount(shown, value), false, shown);
+  for (const [shown, value] of [['3,750', '3750'], ['45 000', '45000'], ["1'250'000", '1250000'], ['1,250.50', '1250.50'], ['45000', '45,000'], ['1250.50', '1,250.50'], ['45 000', '45,000']]) assert.equal(sameAmount(shown, value), true, shown);
+  for (const [shown, value] of [['3,75', '375'], ['3.750', '3750'], ['37,50', '3750'], ['3,700', '3750'], ['1,250 000', '1250000'], ['3,750', '3.750'], ['$3,750', '3750'], ['3,750', 'about 3750'], ['375', '3,75'], ['3750', '3.750'], ['3750', '3,700'], ['', '']]) assert.equal(sameAmount(shown, value), false, shown);
 });
 
 test('the parts of an address are used only when they are plain', () => {

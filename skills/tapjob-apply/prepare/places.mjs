@@ -124,8 +124,9 @@ export function withoutCode(value, dial) {
 // The digits behind the code, less what is only dialled within the country.
 const national = (digits, dial) => (dial === '1' ? digits.replace(/^1(?=\d{10}$)/, '') : KEEPS_ZERO.includes(dial) ? digits : digits.replace(/^0/, ''));
 
-// Whether a page shows the amount that was entered, with its thousands set apart.
-export const sameAmount = (shown, value) => /^\d+(\.\d+)?$/.test(value) && /^\d{1,3}(([, '\u2019])\d{3})(\2\d{3})*(\.\d+)?$/.test(shown) && shown.replace(/[, '\u2019]/g, '') === value;
+// Whether a page shows the amount that was entered, when either has its thousands set apart.
+const amountIn = (said) => (/^\d+(\.\d+)?$/.test(said) ? said : /^\d{1,3}(([, '\u2019])\d{3})(\2\d{3})*(\.\d+)?$/.test(said) ? said.replace(/[, '\u2019]/g, '') : null);
+export const sameAmount = (shown, value) => amountIn(shown) !== null && amountIn(shown) === amountIn(value);
 
 // Whether a phone field shows this number in another notation. `beside` is the country
 // code the form shows with it, which must be that of the number, or `own` when the number
