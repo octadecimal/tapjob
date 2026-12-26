@@ -81,9 +81,72 @@ test('a saved answer in other words is used when one option says the same, and s
     const result = run(field(over), { saved: SAVED });
     assert.deepEqual([result.status, result.held, result.asked], ['prepared', [holds], []], `${name}: ${result.reasons} ${result.report}`);
     const { value } = SAVED.find((one) => one.answerId === over.sameAs.answerId);
-    assert.ok(result.report.some((line) => line.includes(over.label) && line.includes(`"${value}" \u2192 "${holds}"`)), `${name} is shown: ${result.report}`);
+    assert.ok(result.report.some((line) => line.includes(over.label) && line.includes(`saved answer to "`) && line.endsWith(value === holds ? `"${value}"` : `"${value}" \u2192 "${holds}"`)), `${name} is shown: ${result.report}`);
     assert.ok(result.changes.answerIds.includes(over.sameAs.answerId), `${name} is relied on`);
   }
+});
+
+test('every saved answer on a form is shown under the question of that form, also when only its meaning led there', () => {
+  const YEARS = row(520, 'question.years', 'Years of support experience', '8');
+  const NAMES = [row(521, 'fullName', 'Full name', 'Sam Example'), row(522, 'phone', 'Phone', '+1 202 555 0143')];
+  const TOOLS = row(523, 'question.tools/any', 'Which tools do you know?', 'Mail;Chat', { choices: ['Mail', 'Chat', 'Phone'] });
+  const boxes = ['Mail', 'Chat', 'Phone'].map((label, i) => field({ key: `t${i}`, type: 'checkbox', label, meaning: 'question.tools', question: 'Which tools do you know?', group: 0, checked: false }));
+  const result = run([
+    field({ key: 'name', label: 'Full name', meaning: 'fullName' }),
+    field({ key: 'years', label: 'Years of relevant experience', meaning: 'question.years' }),
+    field({ key: 'code', label: 'Country', meaning: 'phoneCountry', options: ['+1 Canada', '+1 United States', '+44 United Kingdom'] }),
+    field({ key: 'adult', type: 'checkbox', label: 'Tick when you are an adult', meaning: 'question.adult', checked: false }),
+    field({ key: 'bound', type: 'checkbox', label: 'Bound by a non-compete', meaning: 'question.non-compete', required: false, checked: false }),
+    ...boxes,
+    field({ key: 'mail', label: 'Email', meaning: 'email' }),
+  ], { saved: [...SAVED, ...NAMES, YEARS, TOOLS] });
+  assert.equal(result.status, 'prepared', result.reasons?.join());
+  assert.deepEqual(result.report.filter((line) => /saved answer/.test(line)).sort(), [
+    'Bound by a non-compete: saved answer to "Are you bound by a non-compete agreement?", "No" \u2192 "not ticked"',
+    'Country: saved answer to "Phone", "+1 202 555 0143" and saved answer to "Country", "United States" \u2192 "+1 United States"',
+    'Full name: saved answer "Sam Example"',
+    'Tick when you are an adult: saved answer to "Are you at least 18 years old?", "Yes" \u2192 "ticked"',
+    'Which tools do you know?: saved answer "Mail;Chat" \u2192 "Mail, Chat"',
+    'Years of relevant experience: saved answer to "Years of support experience", "8"',
+  ]);
+  // One that the form does not keep is not said to stand there.
+  const open = run([field({ label: 'Years of relevant experience', meaning: 'question.years', options: ['0-5', '6+'] })], { saved: [YEARS] });
+  assert.deepEqual([open.status, open.report], ['parked', []]);
+});
+
+test('a question for whoever said yes needs none after a saved No to the very question before it', () => {
+  const ASIDE = 'I did not select "Yes"';
+  const KNOWN = [{ ...BOUND, choices: [...YES_NO, 'Other'] }, { ...ADULT, choices: YES_NO }];
+  const first = (over) => field({ key: 'bound', type: 'radio', label: 'Are you bound by a non-compete agreement?', meaning: 'question.non-compete', options: [...YES_NO, 'Other'], canClear: false, ...over });
+  const next = (over) => field({ key: 'copy', type: 'radio', label: 'If you answered "Yes" to the question above, may we have a copy of it?', options: [...YES_NO, ASIDE], canClear: false, ...over });
+  const settled = (fields, saved = KNOWN) => { const result = run(fields, { saved }); return [result.status, result.form.find((f) => f.key === 'copy').value, result.asked.length]; };
+  const done = run([first(), next()], { saved: KNOWN });
+  assert.deepEqual([done.status, done.held], ['prepared', ['No', ASIDE]], done.reasons?.join());
+  assert.ok(done.report.includes(`If you answered "Yes" to the question above, may we have a copy of it?: saved answer to "${BOUND.question}", "No" \u2192 "${ASIDE}"`), done.report.join());
+  for (const [name, form] of Object.entries({
+    'a bare one': [first(), next({ label: 'If yes, may we have a copy?', options: [...YES_NO, 'N/A'] })],
+    'a list': [first({ type: 'select' }), next({ type: 'select', label: 'If you selected \u201cYes\u201d to the previous question: how long?', options: ['A year', 'Not applicable'] })],
+  })) assert.deepEqual([settled(form)[0], settled(form)[2]], ['prepared', 0], name);
+  const other = field({ key: 'adult', type: 'radio', label: ADULT.question, meaning: 'question.adult', options: YES_NO, canClear: false });
+  for (const [name, form, saved] of [
+    ['a saved Yes', [first(), next()], [{ ...KNOWN[0], value: 'Yes' }]],
+    ['no option that says so', [first(), next({ options: YES_NO })]],
+    ['two that do', [first(), next({ options: [...YES_NO, ASIDE, 'N/A'] })]],
+    ['one that may be a region', [first(), next({ type: 'select', label: 'If yes, which region?', options: ['NA', 'EMEA', 'APAC'] })]],
+    ['the same with a stroke', [first(), next({ type: 'select', label: 'If yes, which region?', options: ['N/A', 'EMEA', 'APAC'] })]],
+    ['text to write', [first(), next({ type: 'text', options: undefined })]],
+    ['another question between them', [first(), other, next()]],
+    ['something else between them', [first(), field({ key: 'more', label: 'Anything else?', required: false }), next()]],
+    ['another part of the form', [first({ section: 'One' }), next({ section: 'Two' })]],
+    ['a question that names what it follows', [first(), next({ label: 'If you answered "Yes" to having a relative here, who?' })]],
+    ['a bare one after two questions, one with a Yes', [other, first(), next({ label: 'If yes, may we have a copy?' })]],
+    ['a bare one after a Yes further up', [other, field({ key: 'net', type: 'radio', label: INTERNET.question, meaning: 'question.internet', options: YES_NO, canClear: false }), first(), next({ label: 'If yes, may we have a copy?' })], [...KNOWN, { ...INTERNET, value: 'No', choices: YES_NO }]],
+    ['one for both', [first(), next({ label: 'If yes, or if no, may we ask why?' })]],
+    ['one for both, said in full', [first(), next({ label: 'If you answered "Yes" to the question above, when? If you answered "No", why?' })]],
+    ['one for the others too', [first(), next({ label: 'If yes, may we have a copy? Otherwise, may we ask why?' })]],
+    ['one that follows another such', [first({ label: 'If yes, are you bound by a non-compete agreement?' }), next()]],
+    ['a No that the person gave on the page', [first({ meaning: 'question.other', value: 'No', byPerson: true, required: false }), next()]],
+  ]) assert.deepEqual([settled(form, saved)[1], settled(form, saved)[2]], ['', 1], name);
 });
 
 test('without one named option, or with anything against it, the question is asked', () => {

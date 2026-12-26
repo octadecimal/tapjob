@@ -61,6 +61,9 @@ field means, whom it is about, and `system`. Then run `trial.mjs` until it says
 it was `refused`, is `working` or is `unclear`. Nothing arrives from a browser that is
 cut off, so `taken` is not accepted. What the page claims goes in `pageSays`.
 
+Where the reading lacks a list's choices, send `list` to open it as a person would. Each
+picture also has a `-window.png`, which shows messages that stay in a corner.
+
 `<name>-sheet.json` lists what to compare with the screenshots, from before, during
 and after filling:
 
@@ -81,8 +84,9 @@ and after filling:
 Keep the folder outside the repository. Reports in `docs/validation/` hold
 totals only. So far: [search](../../docs/validation/search.md), a
 [second search](../../docs/validation/search-2.md),
-[filling](../../docs/validation/fill-only.md) and a
-[second filling](../../docs/validation/fill-only-2.md). Each page is visited once, after
+[filling](../../docs/validation/fill-only.md), a
+[second filling](../../docs/validation/fill-only-2.md) and a
+[third](../../docs/validation/fill-only-3.md). Each page is visited once, after
 its site's robots rules, with at least 90 seconds between two loads from one
 site, or longer where those rules ask for it.
 The tool keeps to this itself, also where a link or a redirect leads, and only one
