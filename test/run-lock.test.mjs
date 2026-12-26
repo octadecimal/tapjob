@@ -1,12 +1,15 @@
 // The lock on this machine during a run, and taking over from a dead one.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ids } from '../skills/shared/fixtures/records.mjs';
-import { acquireLocalLock, localLockHolder, localLockState, standingLock } from '../skills/shared/lib/local-lock.mjs';
-import { stopped } from '../skills/shared/lib/run.mjs';
-import { createWorld, startRun, stopRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
+import { acquireLocalLock, localLockHolder, localLockState, releaseLocalLock, renewLocalLock, standingLock } from '../skills/shared/lib/local-lock.mjs';
+import { start, stopped } from '../skills/shared/lib/run.mjs';
+import { readProof } from '../skills/shared/lib/proof.mjs';
+import { readSnapshot } from '../skills/shared/practice/services.mjs';
+import { find } from '../skills/tapjob-find/scripts/find.mjs';
+import { createWorld, pageOf, startRun, stopRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
 
 const minutes = (world, n) => world.later(n / 60);
 const locks = (world) => ({ root: world.lockRoot, now: world.now() });
@@ -79,6 +82,152 @@ test('a run that cannot read lets go by itself, and the next one starts at once'
   world.runId = ids.otherRun;
   assert.equal((await world.step('heartbeat')).ok, true);
   assert.match((await world.step('start', { runId: ids.run })).reason, /Another run holds the lock/);
+});
+
+// A search that could not read the Sheet at `unlock`, in the same Sheet and on the
+// same machine as the applications.
+async function searched(t) {
+  const world = createWorld({
+    change(all) {
+      all.Profile.find((p) => p.key === 'search').value = JSON.stringify({ titles: ['Example Role'], locations: ['Remote, US'], skipEmployers: [], employerExceptions: [], payFloor: { amount: 100000, currency: 'USD', period: 'year', basis: 'base' } });
+    },
+  });
+  t.after(() => world.cleanup());
+  const binding = { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true };
+  const search = {
+    async input(extra = {}) {
+      return { now: world.now(), binding, runId: ids.run, accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), ...await readSnapshot(world.services, ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies']), ...extra };
+    },
+    step(command, input) { return find(command, input, { lockRoot: world.lockRoot, newId: () => ids.run }); },
+    async write({ writes }) {
+      for (const { tab, records } of writes.appends) await world.services.sheet.appendRecords(tab, records);
+      if (writes.updates.length) await world.services.sheet.updateCells(writes.updates);
+    },
+  };
+  await search.write(search.step('lock', await search.input()));
+  const { tabs, ...unread } = await search.input();
+  assert.deepEqual(search.step('unlock', unread).missing, ['tabs']);
+  return { world, search };
+}
+const clears = ({ writes }) => writes.updates.some((u) => u.header === 'value' && u.value === '');
+const words = (world) => readdirSync(world.lockRoot).filter((name) => name.endsWith('.over.json'));
+
+test('a search that unlocks again is in the way until the Sheet is cleared, so no result is lost', async (t) => {
+  const { world, search } = await searched(t);
+  const old = await search.input();
+  const cleared = search.step('unlock', old);
+  assert.ok(clears(cleared));
+  assert.deepEqual(words(world), []);
+  const early = await world.step('start', { runId: ids.otherRun });
+  assert.equal(early.ok, false);
+  assert.match(early.reason, /Another run holds the lock/);
+  await search.write(cleared);
+  assert.equal(search.step('verify', await search.input({ writes: cleared.writes })).ok, true);
+
+  assert.equal((await startRun(world, ids.otherRun)).ok, true);
+  const manifest = JSON.parse(readFileSync(new URL('../skills/shared/fixtures/manifest.valid.json', import.meta.url), 'utf8'));
+  for (const step of ['begin', 'record']) await world.save(await world.step(step, { manifest, transport: world.transport }));
+  assert.equal((await world.step('dispatch', { manifest, transport: world.transport, action: 'submit', page: pageOf(manifest) })).ok, true);
+  // With whatever read, the search clears nothing now.
+  for (const input of [old, await search.input()]) assert.equal(clears(search.step('unlock', input)), false);
+  const finished = await world.step('finish', { applicationId: manifest.applicationId, outcome: { kind: 'nativeSuccess', acknowledgement: 'Application received #42' } });
+  assert.equal(finished.ok, true, finished.reason);
+  assert.ok(readProof(world.root, manifest.applicationId).outcome);
+});
+
+test('a second `unlock` clears nothing once another run started, also with an old read', async (t) => {
+  const { world, search } = await searched(t);
+  const old = await search.input();
+  const begun = await world.step('start', { runId: ids.otherRun });
+  assert.equal(begun.ok, true, begun.reason);
+  // Its lock is not in the Sheet yet, and then it is.
+  assert.equal(clears(search.step('unlock', await search.input())), false);
+  await world.save(begun);
+  for (const input of [old, await search.input()]) assert.equal(clears(search.step('unlock', input)), false);
+  world.runId = ids.otherRun;
+  assert.equal((await world.step('heartbeat')).ok, true);
+});
+
+test('a run that starts while the one before it takes its lock again waits', async (t) => {
+  const { world, search } = await searched(t);
+  const old = await search.input();
+  let cleared;
+  const input = {
+    ...old, root: world.root, runId: ids.otherRun,
+    // Between its look at the locks and its claim.
+    get takeover() {
+      cleared ??= search.step('unlock', old);
+      return undefined;
+    },
+  };
+  const refused = start(input, { now: world.now(), lockRoot: world.lockRoot });
+  assert.ok(clears(cleared));
+  assert.equal(refused.ok, false);
+  assert.match(refused.reason, /read the Sheet again/);
+  assert.equal(localLockHolder(ids.sheet, locks(world)), null);
+});
+
+test('what a run says about being over goes when it holds its lock again, and at a crash the lock counts', (t) => {
+  const world = createWorld();
+  t.after(() => world.cleanup());
+  const owner = { deviceId: ids.device, runId: ids.run };
+  const options = locks(world);
+  const lock = { device: ids.device, run: ids.run, epoch: 1 };
+  const counts = () => standingLock({ lock, writerEpoch: 1 }, ids.sheet, options) !== undefined;
+  const over = () => {
+    acquireLocalLock(ids.sheet, owner, options);
+    assert.equal(releaseLocalLock(ids.sheet, owner, { ...options, unread: true }).ok, true);
+    assert.equal(counts(), false);
+  };
+  over();
+  assert.equal(acquireLocalLock(ids.sheet, owner, options).ok, true);
+  assert.deepEqual([counts(), words(world)], [true, []]);
+  assert.equal(renewLocalLock(ids.sheet, owner, options).ok, true);
+  assert.equal(releaseLocalLock(ids.sheet, owner, options).ok, true);
+  assert.deepEqual([counts(), words(world)], [true, []]);
+  // It died between its claim and taking back its word, and then came back.
+  for (const renews of [false, true]) {
+    over();
+    const { dir } = acquireLocalLock(ids.sheet, { ...owner, runId: ids.otherRun }, options);
+    writeFileSync(join(dir, 'owner.json'), JSON.stringify(owner));
+    assert.equal(counts(), true);
+    if (renews) assert.equal(renewLocalLock(ids.sheet, owner, options).ok, true);
+    else assert.equal(releaseLocalLock(ids.sheet, owner, options).ok, true);
+    assert.deepEqual([counts(), words(world)], [true, []]);
+  }
+  releaseLocalLock(ids.sheet, owner, options);
+  // That of another run stays: its lock may still be the one in the Sheet.
+  over();
+  acquireLocalLock(ids.sheet, { ...owner, runId: ids.otherRun }, options);
+  releaseLocalLock(ids.sheet, { ...owner, runId: ids.otherRun }, options);
+  assert.equal(counts(), false);
+});
+
+test('a word that cannot be written or taken back never keeps the lock, nor lets another run in', (t) => {
+  const world = createWorld();
+  t.after(() => world.cleanup());
+  const owner = { deviceId: ids.device, runId: ids.run };
+  const options = locks(world);
+  const { dir } = acquireLocalLock(ids.sheet, owner, options);
+  // A folder in its place stands for a file that stays held.
+  mkdirSync(`${dir}.over.json`);
+  assert.equal(releaseLocalLock(ids.sheet, owner, { ...options, unread: true }).ok, true);
+  assert.equal(localLockState(ids.sheet, options), null);
+  assert.ok(standingLock({ lock: { device: ids.device, run: ids.run, epoch: 1 }, writerEpoch: 1 }, ids.sheet, options));
+  assert.equal(acquireLocalLock(ids.sheet, owner, options).ok, false);
+  assert.equal(localLockState(ids.sheet, options), null);
+});
+
+test('a run that was about to clear the Sheet leaves its lock there counting', async (t) => {
+  const world = await started(t);
+  const ending = await world.step('stop');
+  assert.equal(ending.ok, true, ending.reason);
+  assert.equal(stopped({ root: world.root, runId: ids.run, unread: true }, { now: world.now(), lockRoot: world.lockRoot }).ok, true);
+  assert.equal(localLockHolder(ids.sheet, locks(world)), null);
+  // Its save may still land, on top of whatever is there then.
+  assert.match((await world.step('start', { runId: ids.otherRun })).reason, /Another run holds the lock/);
+  await world.save(ending);
+  assert.equal((await world.step('start', { runId: ids.otherRun })).ok, true);
 });
 
 test('a run lets go unread only of a lock on this machine and with no attempt of its own open', async (t) => {
