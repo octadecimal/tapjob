@@ -4,7 +4,7 @@
 import './plain-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempFolder } from '../practice/temp.mjs';
 import { byRef, createReader, listedPosting, lists, readSaved } from '../skills/tapjob-find/scripts/lists.mjs';
@@ -205,6 +205,9 @@ test('input that cannot be used is said, and nothing is asked for', async () => 
   assert.match(await run('other', {}), /Unknown step/);
   assert.match(await run('read', null), /not JSON/);
   assert.match(await run('read', { links: ['lever/a'], words: ['x'] }, { root: tempFolder('tapjob-none-') }), /not a Tapjob project/);
+  const linked = tempFolder('tapjob-linked-');
+  symlinkSync(join(root, '.tapjob'), join(linked, '.tapjob'), 'junction');
+  assert.match(await run('read', { links: ['lever/a'], words: ['x'] }, { root: linked }), /not a Tapjob project/);
   const idle = tempFolder('tapjob-idle-');
   mkdirSync(join(idle, '.tapjob'));
   assert.match(await run('read', { links: ['lever/a'], words: ['x'] }, { root: idle }), /No search is under way/);

@@ -5,17 +5,20 @@
 //   .tapjob/lists.json    { run, next, lists }: what lists.mjs read for that run
 //
 // `lock` begins both anew, so nothing of one run counts in another.
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const FOLDER = '.tapjob';
 const [SEARCH, LISTS] = ['search.json', 'lists.json'];
-export const isProject = (root) => typeof root === 'string' && existsSync(join(root, FOLDER));
+const at = (path) => lstatSync(path, { throwIfNoEntry: false });
+// A link would lead out of the project, so it counts as nothing.
+export const isProject = (root) => typeof root === 'string' && at(join(root, FOLDER))?.isDirectory() === true;
 
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 function readOne(root, name) {
   try {
-    const value = JSON.parse(readFileSync(join(root, FOLDER, name), 'utf8'));
+    const file = join(root, FOLDER, name);
+    const value = at(file)?.isFile() ? JSON.parse(readFileSync(file, 'utf8')) : null;
     return isObject(value) ? value : {};
   } catch {
     return {};
