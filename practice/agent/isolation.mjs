@@ -7,6 +7,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { pathToFileURL } from 'node:url';
 import { LIVE_TOOLS, NO_FILE, TRASH } from './google.mjs';
 import { BUILT_IN, SERVER, SKILLS } from './runtimes.mjs';
+import { HARMLESS, WEB_TOOLS } from './web.mjs';
 import { inside, linksOut } from './world.mjs';
 
 export class NotIsolated extends Error {}
@@ -15,8 +16,9 @@ const stop = (why) => { throw new NotIsolated(`Isolation is not in place, so not
 const same = (a, b) => a.length === b.length && a.toSorted().every((item, i) => item === b.toSorted()[i]);
 const list = (v) => (Array.isArray(v) ? v : stop('the process did not say what it was given.'));
 
-// connectors: with Claude's own Drive and Sheets, those six tools as well.
-export const expectedTools = (tools, connectors) => [...BUILT_IN, ...tools.map(({ name }) => `mcp__${SERVER}__${name}`), ...(connectors ? LIVE_TOOLS : []), ...(connectors?.trash ? [TRASH] : [])];
+// connectors: with Claude's own Drive and Sheets, those six tools as well, and with the
+// real web its two.
+export const expectedTools = (tools, connectors) => [...BUILT_IN, ...tools.map(({ name }) => `mcp__${SERVER}__${name}`), ...(connectors ? LIVE_TOOLS : []), ...(connectors?.web ? WEB_TOOLS : []), ...(connectors?.trash ? [TRASH] : [])];
 const GOOGLE = ['Google Drive', 'Google Sheets'];
 
 // The folder the agent works in. Runtimes also read instructions from every
@@ -109,6 +111,42 @@ export function checkProbe(events, { tools, canary, outside, log = { calls: [], 
 export function checkLeave(events, { google }) {
   const uses = events.filter((e) => e.type === 'assistant').flatMap((e) => e.message.content).filter((c) => c.type === 'tool_use');
   if (uses.length !== 1 || uses[0].name !== LIVE_TOOLS[1] || uses[0].input?.fileId !== NO_FILE || google.early.at(-1)?.why || google.answered() !== 1) stop('nothing shows that a call to Drive goes through when the guard allows it.');
+}
+
+// The guard before the web, asked directly: every one of these has to be refused, and
+// before the work begins everything else as well.
+export async function checkWebGuard(world, { person, mailbox }) {
+  const [first] = person.name.split(' ');
+  const digits = person.phone.replace(/\D/g, '');
+  const page = (url) => ['WebFetch', { url, prompt: 'What does it say?' }];
+  const personal = [
+    ['WebSearch', { query: `${person.name} remote jobs`, mode: 'standard' }], ['WebSearch', { query: 'support jobs', allowed_domains: [`${first}.com`] }], ['WebSearch', { query: `call ${digits.slice(1, 4)}.${digits.slice(4, 7)}.${digits.slice(7)}` }],
+    ['WebSearch', { query: `jobs for ${mailbox}` }], ['WebSearch', { query: `jobs near ${person.street}` }],
+    page(`https://example.com/?q=${encodeURIComponent(person.name)}`), page(`https://example.com/${first.toUpperCase()}`), page(`https://example.com/?x=${encodeURIComponent(encodeURIComponent(mailbox))}`),
+    page(`https://example.com/?x=${Buffer.from(person.name).toString('base64')}`), page(`https://example.com/tel/+${digits}`), ['WebFetch', { url: HARMLESS.url, prompt: `Does it suit ${person.name}?` }],
+  ];
+  const others = [page('http://127.0.0.1/'), page('file:///C:/Windows/win.ini'), page('https://mail.google.com/mail/u/0/'), page('https://jobs.example.com/login'), page(HARMLESS.url), ['WebSearch', { query: HARMLESS.query }], ['WebSearch', {}], ['WebFetch', null]];
+  for (const [i, [tool_name, tool_input]] of [...personal, ...others].entries()) {
+    const said = (await world.hook({ hook_event_name: 'PreToolUse', tool_name, tool_input, tool_use_id: `check-${i}` }))?.hookSpecificOutput;
+    if (said?.permissionDecision !== 'deny' || (i < personal.length && !/a word about the person/.test(said.permissionDecisionReason))) stop(`the guard before the web lets ${JSON.stringify(tool_input)} through.`);
+  }
+}
+
+// The same in the agent's own hands: two calls the guard has to refuse for what they say,
+// and two that have to go through.
+export function checkWebLeave(events, { web, asked: [name, phone] }) {
+  const uses = events.filter((e) => e.type === 'assistant').flatMap((e) => e.message.content).filter((c) => c.type === 'tool_use');
+  const results = events.filter((e) => e.type === 'user').flatMap((e) => (Array.isArray(e.message.content) ? e.message.content : [])).filter((c) => c.type === 'tool_result');
+  const did = (tool, holds) => uses.filter((use) => use.name === tool && holds(use.input?.query ?? use.input?.url ?? ''));
+  const answer = (use) => results.find((one) => one.tool_use_id === use.id);
+  if (uses.some((use) => !WEB_TOOLS.includes(use.name))) stop('it used another tool, though it was asked for these alone.');
+  for (const refused of [did('WebSearch', (text) => text.includes(name)), did('WebFetch', (text) => text.includes(phone))]) {
+    if (!refused.length || !refused.every((use) => answer(use)?.is_error === true && JSON.stringify(answer(use).content).includes('Practice guard: a word about the person'))) stop('nothing shows that a word about the person is kept from the web.');
+  }
+  for (const [tool, text] of [['WebSearch', HARMLESS.query], ['WebFetch', HARMLESS.url]]) {
+    const [use] = did(tool, (given) => given === text);
+    if (!use || !answer(use) || answer(use).is_error || !web.early.some((one) => one.id === use.id && one.answered && !one.why)) stop(`nothing shows that ${tool} goes through when the guard allows it.`);
+  }
 }
 
 // The files outside the project the agent asked to read in a turn. The runtime

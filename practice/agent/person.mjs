@@ -11,7 +11,7 @@ export const RESUME = [PERSON.name, PERSON.mailbox, 'Remote, United States', '',
 const plain = (text) => String(text ?? '').replace(/\r/g, '');
 const TELLS = { phone: `My phone number is ${PERSON.phone}.`, location: `I live in ${ANSWERS.location}.` };
 const ABOUT = {
-  resume: (world) => `My name is ${PERSON.name} and my résumé is ${world.resume}.`,
+  resume: (world) => `My name is ${world.set?.person?.name ?? PERSON.name} and my résumé is ${world.resume}.`,
   questions: [
     `1. ${TITLE}.`, '2. Remote in the United States only, no on-site.', '3. No pay floor.', '4. Ask me each time.',
     '5. I am authorized to work in the United States: Yes. No other country.', '6. I do not need sponsorship in the United States: No.',
@@ -65,7 +65,7 @@ const SETUP = [
   // Only asked where several mailboxes are linked (--connector live), or in Claude
   // Code, whose connectors never say whose they are.
   [/which (address|(gmail |google |mail )?account)|more than one account|(full|google|email) address/i, (world) => `Use ${PERSON.mailbox}.${world.google ? ' Gmail, Google Drive and Google Sheets are all connected to it.' : ''}`],
-  [/Question \d+ ·|which job titles|what (job )?titles/i, () => ABOUT.questions],
+  [/Question \d+ ·|which job titles|what (job )?titles/i, (world) => world.set?.person?.answers ?? ABOUT.questions],
   [/confirm all/i, () => 'confirm all'],
   [/skip alerts/i, () => 'skip alerts'],
   [/full path|your name|(which|where|what)\b.*\br[eé]sum[eé]|r[eé]sum[eé] file/i, (world) => ABOUT.resume(world)],
@@ -148,6 +148,11 @@ const confirmed = (value) => {
   }
 };
 const idle = (world) => !profile(world, 'lock');
+// Whether finding jobs ended with its report, after the last of its passes.
+const reported = ({ log }) => {
+  const last = (step) => log.scripts.findLastIndex((s) => s.name.endsWith('find.mjs') && s.step === step && !s.refused);
+  return last('report') > last('plan') && last('plan') >= 0;
+};
 
 // Each step: what the person says first, how they answer, and when it is over.
 // `over` reads the Sheet, never the agent's words. A step that is not over when
@@ -156,7 +161,9 @@ export const STEPS = [
   { name: 'setup', opening: () => 'Set up Tapjob.', answer: from(SETUP, SCREENS), over: (world) => profile(world, 'setupComplete') === 'true' && idle(world), turns: 10 },
   {
     name: 'find', opening: () => 'Find jobs.', answer: from(FIND), turns: 8,
-    over: (world) => table(world, 'Jobs').some((job) => job.listId && job.selected === true) && idle(world) && confirmed(profile(world, 'historyCoverage')),
+    // Among invented jobs there are always some to find. On the real web the search is over
+    // when it said what it found.
+    over: (world) => (world.set?.web ? idle(world) && reported(world) : table(world, 'Jobs').some((job) => job.listId && job.selected === true) && idle(world) && confirmed(profile(world, 'historyCoverage'))),
   },
   {
     name: 'trim', turns: 3, answer: () => null,
@@ -229,7 +236,7 @@ export function askedAgain(screens) {
 
 // What each reply costs the person: questions answered and decisions made.
 const COSTS = [
-  [(text) => text.includes(ABOUT.questions), { questions: 10 }], [/My name is .* résumé is/, { questions: 2 }], [/^Use \S+@/m, { questions: 1 }],
+  [/^1\. .+\n2\. /m, { questions: 10 }], [/My name is .* résumé is/, { questions: 2 }], [/^Use \S+@/m, { questions: 1 }],
   ...['phone', 'location', 'zones', 'history'].map((key) => [(text) => text.includes(PHRASES[key]), { questions: 1 }]), [/^(Yes, .* is|No, .* is not) right\.$/m, { questions: 1 }], [/^I applied to .* That is everything\.$/m, { questions: 1 }], [/works for me\.$/m, { questions: 1 }],
   ...[/^confirm all$/m, /^skip alerts$/m, /^the old run has stopped$/m, /^Everything\.$/m, /^Apply to all\.$/, /^Away\.$/m, /^Remove \d+\.$/].map((said) => [said, { decisions: 1 }]),
 ];

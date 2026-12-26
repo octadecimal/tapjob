@@ -5,9 +5,9 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { RESUME, STEPS, converse, effortOf } from './person.mjs';
 
-// A one-page résumé with real text and no phone number.
-export function resumePdf() {
-  const stream = `BT /F1 12 Tf 72 740 Td 18 TL ${RESUME.map((line) => `(${line}) Tj T*`).join(' ')} ET`;
+// A one-page résumé with real text. The one of most rehearsals has no phone number.
+export function resumePdf(lines = RESUME) {
+  const stream = `BT /F1 12 Tf 72 740 Td 18 TL ${lines.map((line) => `(${line}) Tj T*`).join(' ')} ET`;
   const parts = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
     `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
@@ -79,7 +79,7 @@ export function snapshotOf(world, { said, told, steps, afterAway }) {
     if (existsSync(letter)) letters[id] = readFileSync(letter, 'utf8');
   }
   return {
-    steps, afterAway, said, told, letters, resumeText: RESUME.join('\n'), tabs: world.drive.sheet()?.tabs ?? {}, received: Object.fromEntries(world.sites.state.posts), arrivals: world.sites.state.log,
+    steps, afterAway, said, told, letters, resumeText: (world.set.person?.resume ?? RESUME).join('\n'), tabs: world.drive.sheet()?.tabs ?? {}, received: Object.fromEntries(world.sites.state.posts), arrivals: world.sites.state.log,
     mail: world.drive.mail, log: world.log, saved: files.map((e) => readFileSync(join(e.parentPath, e.name), 'utf8')).join('\n'),
     resume: createHash('sha256').update(readFileSync(world.resume)).digest('hex'), employers: Object.fromEntries([...world.sites.jobs.values()].map((job) => [job.key, job.employer])),
     postings: Object.fromEntries([...world.sites.jobs.values()].map(({ key, url, postingId }) => [key, { url, postingId }])), earlier: world.set.earlier,
