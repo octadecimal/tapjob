@@ -194,12 +194,12 @@ export function createClaudeConnector({ address, pageSize = 50, around = (name, 
   const refuse = (message) => { throw new Error(message); };
   const update = batchUpdate();
   const reach = (id) => files.find((f) => f.id === id && f.permissions.some((p) => p.emailAddress === address)) ?? refuse('Requested entity was not found.');
-  const about = ({ id, title, mimeType, trashed, permissions }) => ({
-    capabilities: { canEdit: true, canTrash: true }, fileSize: '1024', id, mimeType, owner: permissions.find((p) => p.role === 'owner').emailAddress, title, trashed,
+  const about = ({ id, title, mimeType, trashed, permissions, createdTime }) => ({
+    capabilities: { canEdit: true, canTrash: true }, createdTime, fileSize: '1024', id, mimeType, owner: permissions.find((p) => p.role === 'owner').emailAddress, title, trashed,
   });
   const add = (owner, title, over = {}) => {
     const file = {
-      id: `claude-file-${files.length + 1}`, title, mimeType: MIME, trashed: false,
+      id: `claude-file-${files.length + 1}`, title, mimeType: MIME, trashed: false, createdTime: new Date().toISOString(),
       permissions: [{ displayName: 'Person', emailAddress: owner, id: '1', role: 'owner', type: 'user' }], tabs: [{ sheetId: 0, title: 'Sheet1', rowCount: 1000, rows: [] }], ...over,
     };
     files.push(file);

@@ -92,10 +92,12 @@ node --env-file=<private file> --import ./practice/apply/guard.mjs practice/agen
   Sheet get it. Keep that file and any `--log` out of Git.
 - Setup stops when an earlier "Tapjob - ..." Sheet is there, so put it in the trash first.
 - The run makes one Sheet with the invented person's applications. With `--log`, it puts
-  that Sheet in the trash once its rows were read, compared and kept in the log. A session
-  of its own does that after the agent has finished: only it has the tool, and the guard
-  allows one call for the one ID in the log. Without a log, or with any doubt, the Sheet
-  stays and the run says so. `--trash-from <log>` does it later for a finished run.
+  that Sheet in the trash once its rows were read, compared and kept in the log, or when
+  the run ended early. A session of its own does that after the agent has finished: only it
+  has the tool, and the guard allows one call for the one ID in the log. Just before, Drive
+  has to say that this file has the title of the log, was created during the run, belongs
+  to that account and is shared with nobody. Without a log, or with any doubt, the Sheet
+  stays and the run says so. `--trash-from <log>` does it later, such as after a crash.
 - Claude Code keeps its own log of these sessions in the home folder, as it does for a
   member. It holds that address and the Sheet's ID.
 - `--preflight-only` shows that all of the below holds and needs no private file. It asks
