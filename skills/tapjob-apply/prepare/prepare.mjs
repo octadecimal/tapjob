@@ -99,7 +99,7 @@ const page = (url) => `${canonicalUrl(url)}${/#[!/].*$/.exec(url)?.[0] ?? ''}`;
 function context(input, row, job) {
   const blockers = new Set(row.blockers.filter((b) => b === 'siteBlock' || b === 'mailLimit'));
   const state = {
-    input, row, job, blockers, reasons: [], report: [], actions: [], used: new Set(), takes: new Set(), told: new Set(), trail: [], explained: new Set(), blocking: new Set(),
+    input, row, job, blockers, reasons: [], report: [], shown: new Map(), actions: [], used: new Set(), takes: new Set(), told: new Set(), trail: [], explained: new Set(), blocking: new Set(),
     created: [], answers: [...input.store.answers], references: [], permissions: new Map(), demographics: [], decided: new Map(), asks: [], read: new Set(), others: new Map(),
   };
   // The field that is looked at now, by whom and what it asks, never by the answer.
@@ -305,6 +305,7 @@ function demographic(state, f, label, meaning, choices) {
     state.takes.clear();
     note.line = `${oneLine(label, 120)}: ${value ? `chose "${oneLine(value, 120)}"` : 'left blank'}${twice}${why}`;
     state.report.push(note.line);
+    state.shown.set(note.line, { question: oneLine(label, 200), answer: value ? oneLine(value, 200) : 'left blank', same: Boolean(value) && !why && !twice && sameWords(answer.question, label) });
   } else asTold(state);
   return value;
 }
@@ -318,6 +319,8 @@ function tell(state, keys, asks, held) {
   const from = rows.map(({ question, value }) => `saved answer ${rows.length === 1 && sameWords(question, asks) ? '' : `to "${oneLine(question, 80)}", `}"${oneLine(value, 120)}"`).join(' and ');
   const line = `${oneLine(asks, 120)}: ${from || `link from your setup "${oneLine(state.link, 120)}"`}${!rows.length || rows.length === 1 && norm(rows[0].value) === norm(held) ? '' : ` \u2192 "${oneLine(held, 120)}"`}`;
   state.report.push(line);
+  const same = rows.length < 2 && (!rows.length || (sameWords(rows[0].question, asks) && norm(rows[0].value) === norm(held)));
+  state.shown.set(line, { question: oneLine(asks, 200), answer: oneLine(held, 200), same });
   for (const key of keys) state.decided.set(key, { ...state.decided.get(key), line });
 }
 
@@ -1208,6 +1211,8 @@ function eligibility(input, row, job, channel, destination) {
 
 const result = (status, extra = {}) => ({ status, actions: [], save: { answers: [] }, reasons: [], report: [], ...extra });
 const refused = (reason) => result('refused', { reasons: [reason] });
+// The saved answers in the form, as the closing screen of the batch tells them.
+const shownOf = ({ report, shown }) => [...new Set(report)].flatMap((line) => shown.get(line) ?? []);
 
 // Whether a reading saw the whole form. One that a sign-in cut short may still say
 // that every section was checked. A hidden field is there to see, so it hides nothing.
@@ -1231,7 +1236,7 @@ function parked(state) {
   // Nothing more is entered once the form sends itself or will not settle.
   const stop = input.form?.guardTripped || input.round > (state.rounds ?? MAX_ROUNDS);
   return result('parked', {
-    actions: stop ? [] : state.actions.filter(({ op }) => op !== 'upload'), save: { answers: state.created }, reasons: state.reasons, report: state.report,
+    actions: stop ? [] : state.actions.filter(({ op }) => op !== 'upload'), save: { answers: state.created }, reasons: state.reasons, report: state.report, shown: shownOf(state),
     changes: {
       state: 'parked', blockers: BLOCKERS.filter((b) => state.blockers.has(b)), answerIds,
       nextAction: oneLine(state.reasons.join('. '), 500), updatedAt: input.now,
@@ -1264,7 +1269,7 @@ function finish(state, { channel, destination, fields, attachments, resumeUpload
     return parked(state);
   }
   if (input.posting.title !== manifest.postingTitle) state.report.push(`The page now calls this job "${oneLine(input.posting.title, 120)}". Its number is the same.`);
-  return result('prepared', { changes, manifest, email, report: state.report });
+  return result('prepared', { changes, manifest, email, report: state.report, shown: shownOf(state) });
 }
 
 // The words a person gets for a field, or null when the page shows none that anybody

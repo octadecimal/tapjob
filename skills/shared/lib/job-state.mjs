@@ -1,6 +1,6 @@
 // Where each job stands and what comes next, decided here only: the report, the
 // status and "show what needs me" all show this. It reads the Sheet and nothing else.
-import { historyCovered, openHistory, priorAttempt, samePosting, standing, toldApplied, withoutStops } from './history.mjs';
+import { historyCovered, oneRoleRule, openHistory, priorAttempt, samePosting, standing, toldApplied, withoutStops } from './history.mjs';
 import { judge, needed } from './questions.mjs';
 import { HISTORY_STOPS } from './schema.mjs';
 import { external } from './render.mjs';
@@ -51,12 +51,14 @@ export function barred(store, job, now) {
   if (twin) return { kind: 'twin', why: `The same posting as ${twin.listId === job.listId ? `number ${twin.number}` : `${external(twin.employer, 60)}, ${external(twin.title, 60)}`}, so it is applied to once.` };
   if (prior) return { kind: 'twin', why: 'An earlier attempt at this posting is not settled.' };
   if (!taken.reserved) return null;
+  // Where more than one is allowed, only an attempt that is not settled is in the way.
+  const rule = store.profile.onePerEmployer === false || store.profile.search?.employerExceptions?.includes(job.employerKey) ? '' : `${oneRoleRule(store)}. `;
   const others = store.jobs.filter((one) => taken.by.includes(one.jobId));
   const told = others.filter(openHistory);
   const open = others.filter((one) => told.includes(one) || rowsOf(store, one).some((row) => DISPATCHED.includes(row.state)));
-  if (open.length) return { kind: told.length ? 'history' : 'open', open: true, why: `Open at this employer: ${roleNames(open)}. You apply to one role at each employer at a time. Say if it has ended.`, ...(told.length && { ask: ask(told) }) };
+  if (open.length) return { kind: told.length ? 'history' : 'open', open: true, why: `Open at this employer: ${roleNames(open)}. ${rule}Say if it has ended.`, ...(told.length && { ask: ask(told) }) };
   const names = others.map((one) => (one.listId === job.listId ? `number ${one.number}` : external(one.title, 60)));
-  return { kind: 'choose', why: `Also picked at this employer: ${names.join(', ')}. Say which one to keep.` };
+  return { kind: 'choose', why: `Also picked at this employer: ${names.join(', ')}. ${rule}Say which one to keep.` };
 }
 
 // `label` is one of LABELS, or null for a job that is only saved. `done` says why

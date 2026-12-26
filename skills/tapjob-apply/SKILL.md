@@ -240,7 +240,8 @@ to finish it.
 
 1. Check mail again with `tapjob-track` and show its `screen` too.
 2. `report` with `mode` and show `screen` exactly. It counts each job once,
-   groups what needs them and estimates their time.
+   groups what needs them, estimates their time and lists the saved answers that went
+   on forms.
 3. `stop`, save, read again, then `stopped`.
 
 Do all of this at `done`, when they pause or when you cannot go on. A

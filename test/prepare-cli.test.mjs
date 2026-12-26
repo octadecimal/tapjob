@@ -546,9 +546,14 @@ test('which saved answer was used is told once, at the end, and all of it is in 
     const lines = readFileSync(reportFile, 'utf8').trimEnd().split('\n');
     assert.deepEqual(last.report.filter((line) => !lines.includes(line)), []);
     assert.equal(lines.length, last.report.length + (last.onlyInFile ?? 0), 'what is not printed is counted');
+    // The same for the closing screen of the batch.
+    const usedFile = join(project, 'proof', app, 'used.json');
+    const used = JSON.parse(readFileSync(usedFile, 'utf8'));
+    assert.deepEqual(used.find((one) => one.question === field.label), { question: field.label, answer: 'Yes', same: false });
+    assert.equal(used.filter((one) => one.same).length, last.onlyInFile ?? 0);
     // The next preparation starts without it.
     await run({ posting, form: formOf(nameField, field) });
-    assert.equal(existsSync(reportFile), false);
+    assert.deepEqual([existsSync(reportFile), existsSync(usedFile)], [false, false]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

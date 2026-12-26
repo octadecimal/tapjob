@@ -49,7 +49,7 @@ In Claude Code, first read [its tools](../shared/connected-tools-claude.md).
    `unchecked` names employers without a safe search: tell the person their mail
    was not checked, and send `"complete": false` in step 3.
 3. `reconcile`, adding:
-   - `"search"`: its `search` and `"complete": true`. Use `false` when any page
+   - `"search"`: its `search` with `"complete": true` added. Use `false` when any page
      or search failed, `unchecked` named an employer, or mail is unavailable.
    - `"messages"`: for each one `messageId`, `account`, `from`, `subject`,
      `text`, `receivedAt` and `kind`. `account` is the mailbox it was read from.
@@ -63,8 +63,8 @@ In Claude Code, first read [its tools](../shared/connected-tools-claude.md).
 5. `reconciled`, after reading the Sheet again. It knows the `search` of step 3. Show its
    `screen` [unchanged](../shared/output.md#showing-a-screen), also inside another
    skill's run. When a step is refused, show the `screen` that
-   comes with the refusal instead. One that names `missing` has none: add it and run
-   the step again ([how](../shared/steps.md#when-a-read-is-not-accepted)).
+   comes with the refusal instead. One without a `screen` is
+   about your input: put right what it says and run the step again ([how](../shared/steps.md#when-a-read-is-not-accepted)).
    `mailFirst` in its answer names attempts that nothing may follow yet. `askAbout` lists
    the messages that may be about one: [ask](#asking-the-person-to-check). Without it, the
    search did not cover them: ask for `noConfirmation` if mail cannot be searched, or start

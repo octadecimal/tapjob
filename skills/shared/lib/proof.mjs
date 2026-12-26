@@ -13,6 +13,7 @@
 //   uploads.json          the files given to the form, see uploads.mjs
 //   manifest.json         the last complete preparation, with email.json and letter.*
 //   report.txt            how that preparation filled each field
+//   used.json             the saved answers in it: [{ question, answer, same }]
 //   confirmation.txt      what the site or mailbox showed
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -25,7 +26,8 @@ export const proofDir = (root, applicationId) => {
 };
 // Whether writes under proof/<applicationId>/ stay there: no folder or file on
 // the way may be a link or junction.
-const REPLACED = ['letter.txt', 'letter.pdf', 'manifest.json', 'email.json', 'report.txt', 'resume-upload.json', 'uploads.json', 'both-shown.json'];
+export const USED = 'used.json';
+const REPLACED = ['letter.txt', 'letter.pdf', 'manifest.json', 'email.json', 'report.txt', USED, 'resume-upload.json', 'uploads.json', 'both-shown.json'];
 export const LINKED = 'The proof folder is a link to somewhere else.';
 export function contained(root, applicationId) {
   const real = realpathSync(root);
@@ -75,6 +77,21 @@ export function readProof(root, applicationId) {
   // Any decision that is not clearly an abort may have been a dispatch.
   proof.mayHaveActed = proof.decision !== null && proof.decision.kind !== 'abort';
   return proof;
+}
+
+// The saved answers that went into an application, and the file that says how each field
+// was filled, if there is one. null: this machine has no record of it.
+export function readUsed(root, applicationId) {
+  try {
+    if (!contained(root, applicationId)) return null;
+    const { dir } = places(root, applicationId);
+    const used = JSON.parse(readFileSync(join(dir, USED), 'utf8'));
+    if (!Array.isArray(used) || !used.every((one) => isObject(one) && typeof one.question === 'string' && typeof one.answer === 'string')) return null;
+    const file = join(dir, 'report.txt');
+    return { used, file: existsSync(file) ? file : null };
+  } catch {
+    return null;
+  }
 }
 
 // Whether this is the manifest preparing left here last. A new preparation
