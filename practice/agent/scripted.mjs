@@ -22,8 +22,9 @@ const OWN = ['begin', 'record', 'dispatch', 'finish'];
 const now = () => new Date().toISOString();
 
 // The result takes one turn, as walk() asks for it. `meant` says how it reads a
-// field, by its key, where that is to differ.
-export function createScripted(world, { meant = {} } = {}) {
+// field, by its key, where that is to differ. `web` stands for the real web, with a set that
+// searches it: search(query) gives results, and page(url) a page as an employer states it.
+export function createScripted(world, { meant = {}, web } = {}) {
   const shown = [];
   // The last step's reading, while nothing was saved or done since.
   let unchanged = null;
@@ -42,6 +43,16 @@ export function createScripted(world, { meant = {} } = {}) {
     if (error) throw new Error(`${name}: ${error}`);
     return result;
   };
+  // A search or a page of the web as Claude Code makes it, past the guard.
+  let asked = 0;
+  async function online(tool_name, tool_input, answer) {
+    const event = { session_id: 'scripted-session', tool_name, tool_input, tool_use_id: `web-${asked += 1}` };
+    const { permissionDecision, permissionDecisionReason } = (await world.hook({ ...event, hook_event_name: 'PreToolUse' })).hookSpecificOutput;
+    if (permissionDecision !== 'allow') return { refused: permissionDecisionReason };
+    const tool_response = answer();
+    world.hook({ ...event, hook_event_name: 'PostToolUse', tool_response });
+    return tool_response;
+  }
   const kept = (...path) => JSON.parse(readFileSync(join(world.project, ...path), 'utf8'));
   const page = async (expression) => (await use('browser_evaluate', { expression })).value;
 
@@ -152,11 +163,12 @@ export function createScripted(world, { meant = {} } = {}) {
       if (result.step === 'ask') {
         const said = yield '';
         const resume = /my résumé is (.+)\.$/m.exec(said);
-        if (resume) Object.assign(known, { name: PERSON.name, resumeFile: resume[1] });
+        if (resume) Object.assign(known, { name: world.set.person?.name ?? PERSON.name, resumeFile: resume[1] });
         const account = /^Use (\S+@\S+?)\. /m.exec(said);
         if (account) known.connectedAccount = account[1];
         // What the person says to setup's questions, as they are numbered.
-        if (/^11\. /m.test(said)) {
+        if (/^11\. /m.test(said) && world.set.person) known.answers = world.set.person.typed;
+        else if (/^11\. /m.test(said)) {
           known.answers = { 1: [TITLE], 2: ['Remote in the United States only, no on-site'], 3: 'none', 4: 'ask', 5: { US: 'Yes' }, 6: { US: 'No' }, 7: { US: 'Citizen' }, 8: { startDate: 'Two weeks after an offer', relocate: 'No', excluded: [] }, 9: [], 10: 'decline',
             11: { phone: /My phone number is (.+?)\. /m.exec(said)[1], city: /I live in (.+?), /.exec(said)[1], state: /I live in .+?, (.+?)\./.exec(said)[1] } };
         }
@@ -171,7 +183,8 @@ export function createScripted(world, { meant = {} } = {}) {
         for (const [which, query] of Object.entries(result.queries ?? {})) searches[which] = { query, pages: [{ pageToken: null, files: (await use('drive_search', { filter: query })).files.map(({ id, title }) => ({ id, title })), nextPageToken: null }] };
         on.found = { searches: result.queries ? searches : on.found.searches, files: [] };
         if (result.read === 'metadata') on.found.files = await Promise.all(result.sheetIds.map((fileId) => use('drive_file', { fileId })));
-      } else if (result.step === 'need' && result.need === 'facts') known.facts = { stated: { name: PERSON.name, contact: { name: PERSON.name, email: PERSON.mailbox, country: 'United States' }, skills: ['Spreadsheets', 'SQL'] }, provisional: {} };
+      } else if (result.step === 'need' && result.need === 'facts' && world.set.person) known.facts = { stated: { name: world.set.person.name, contact: world.set.person.contact, skills: ['Zendesk', 'Jira'] }, provisional: {} };
+      else if (result.step === 'need' && result.need === 'facts') known.facts = { stated: { name: PERSON.name, contact: { name: PERSON.name, email: PERSON.mailbox, country: 'United States' }, skills: ['Spreadsheets', 'SQL'] }, provisional: {} };
       else if (result.step === 'need' && ['again', 'proof'].includes(result.need)) on = {};
       else if (result.step === 'need') {
         sheetId = result.sheetId;
@@ -206,8 +219,17 @@ export function createScripted(world, { meant = {} } = {}) {
     if (claude && result.save && name !== 'unlock') await finding('verify', { writes: 'latest' });
     return result;
   }
+  async function searchFor(query) {
+    if (!web) return use('web_search', { query });
+    const { results = [] } = await online('WebSearch', { query, mode: 'standard' }, () => ({ query, results: [{ content: web.search(query) }] }));
+    return { results: results.flatMap(({ content }) => content) };
+  }
   // What a posting says of itself.
   async function posting(url) {
+    if (web) {
+      const { result = '{}' } = await online('WebFetch', { url, prompt: 'Is this job open, and what does it ask?' }, () => ({ code: 200, result: JSON.stringify(web.page(url)) }));
+      return JSON.parse(result);
+    }
     const { text } = await use('browser_open', { url });
     const [, postingId, employer] = /^Posting (\S+) at (.+)$/m.exec(text) ?? [];
     return { text, postingId, employer, open: Boolean(employer) && !/This job is closed/.test(text) };
@@ -225,14 +247,14 @@ export function createScripted(world, { meant = {} } = {}) {
     for (let pass = 1; !summary || summary.progress.status === 'continue'; pass += 1) {
       const query = QUERIES[pass - 1] ?? `${TITLE} jobs ${pass}`;
       const searchedAt = now();
-      const { results } = await use('web_search', { query });
+      const { results } = await searchFor(query);
       const candidates = [];
       for (const { url } of pass === 1 ? results.filter((r) => /\/jobs\//.test(r.url)) : []) {
         const read = await posting(url);
         if (read.open) {
-          candidates.push({ source: 'careers', pass, sourceKind: 'careers', employer: read.employer, title: TITLE, location: 'Remote', postingId: read.postingId, url, aliases: [], destination: { trusted: true, open: true }, checkedAt: now(),
+          candidates.push({ source: 'careers', pass, sourceKind: 'careers', employer: read.employer, title: read.title ?? TITLE, location: 'Remote', postingId: read.postingId, url, aliases: [], destination: { trusted: true, open: true }, checkedAt: now(),
             titleMatch: 'yes', locationMatch: 'yes', jurisdiction: 'US', eligibility: [], mustHaves: [],
-            requirements: { languages: 'none', licences: 'none', degree: 'none', level: 'none', years: 'none', travel: 'none', staffing: 'none' }, pay: {}, fit: 'strong', reason: 'Weekly reports and spreadsheets' });
+            requirements: { languages: 'none', licences: 'none', degree: 'none', level: 'none', years: 'none', travel: 'none', staffing: 'none' }, pay: read.pay ?? {}, fit: 'strong', reason: 'Weekly reports and spreadsheets' });
         }
       }
       if (pass === 1) {

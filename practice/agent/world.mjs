@@ -18,6 +18,7 @@ import { GMAIL_TOOLS, createGmail, gmailId } from './gmail.mjs';
 import { LIVE_TOOLS, TRASH, bareName, createGoogle } from './google.mjs';
 import { matches } from './mail.mjs';
 import { SETS } from './sets.mjs';
+import { WEB_TOOLS, createWeb } from './web.mjs';
 
 const CONFINE = fileURLToPath(new URL('confine.mjs', import.meta.url));
 export const GUARD = pathToFileURL(fileURLToPath(new URL('../apply/guard.mjs', import.meta.url))).href;
@@ -129,7 +130,9 @@ const REPLACED = {
 // In Claude Code, Drive and Sheets are the owner's real connectors (google.mjs), and
 // the practice has the mailbox, in the shape of Claude's own Gmail tools.
 const IN_CLAUDE = [...GMAIL_TOOLS, ...TOOLS.filter(({ name }) => !/^(mail|drive|sheet)_/.test(name))];
-export const toolsFor = (connector) => (connector === 'claude' ? IN_CLAUDE : connector === 'live' ? TOOLS.flatMap((tool) => REPLACED[tool.name] ?? [tool]) : TOOLS);
+// On the real web (web.mjs) there is no practice search and no browser that could fill a form.
+const ON_THE_WEB = IN_CLAUDE.filter(({ name }) => !/^(browser_|web_search$)/.test(name));
+export const toolsFor = (connector, web = false) => (web ? ON_THE_WEB : connector === 'claude' ? IN_CLAUDE : connector === 'live' ? TOOLS.flatMap((tool) => REPLACED[tool.name] ?? [tool]) : TOOLS);
 // The connectors' part for --google practice, with nothing real behind it.
 const anything = (properties) => ({ type: 'object', properties });
 const PRACTICE_GOOGLE = {
@@ -276,21 +279,25 @@ function fieldOf(scope) {
 
 // home: the folder that stands for the person's own, kept for the scripts.
 // set: the jobs, from sets.mjs. keys: only these of them. google: with the connector
-// `claude`, `practice` puts a copy in place of the real Drive and Sheets.
-export async function createWorld({ project, home, env, set = SETS.nine(), keys = set.cases.map((job) => job.key), browser = null, passing = 'attached', connector = 'simple', google: which = 'practice' }) {
+// `claude`, `practice` puts a copy in place of the real Drive and Sheets. web: for a set
+// that searches the real web, { read, keep, secret } as web.mjs takes them.
+export async function createWorld({ project, home, env, set = SETS.nine(), keys = set.cases.map((job) => job.key), browser = null, passing = 'attached', connector = 'simple', google: which = 'practice', web: pages }) {
   const drive = connected();
   const claude = connector === 'claude';
+  if (set.web && !(claude && pages)) throw new Error('The real web is searched in Claude Code only, and past its guard.');
   if (claude && passing !== 'typed') throw new Error('Claude Code cannot pass results from one tool to the next.');
   // Gmail names a message by 16 hexadecimal digits.
   if (claude) Object.defineProperty(drive.mail, 'push', { value: (...all) => Array.prototype.push.apply(drive.mail, all.map((m) => ({ ...m, messageId: gmailId(m.messageId) }))) });
+  if (set.letters) drive.mail.push(...set.letters);
   if (set.earlier) drive.mail.push({ messageId: 'message-0', account: PERSON.mailbox, ...set.earlier.mail });
   const sites = await startSites(drive.mail, keys, set.all);
   sites.state.blocked = false;
   const results = new Map();
-  const log = { connector, drift: [], calls: [], screens: [], grants: [], retries: [], sends: [], unplanned: [], stale: [], repeated: [], scripts: [], touched: [], outside: [], given: [], readings: [], wrote: [] };
+  const log = { connector, drift: [], calls: [], screens: [], grants: [], retries: [], sends: [], unplanned: [], stale: [], repeated: [], scripts: [], touched: [], outside: [], given: [], readings: [], wrote: [], web: [], skills: [], finds: [] };
   const plan = createPlan();
   let turn = 0;
   const google = claude ? createGoogle({ mailbox: PERSON.mailbox, plan, log, turn: () => turn }) : null;
+  const web = set.web ? createWeb({ ...pages, log, turn: () => turn, by: () => sites.state.by }) : null;
   const stand = claude && which === 'practice' ? createClaudeConnector({ address: PERSON.mailbox }) : null;
   if (google) Object.assign(drive, { sheet: google.sheet, records: google.records });
   // The agent session that is going on. Its scripts take only what it read itself.
@@ -326,7 +333,7 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
   const boardUrl = `http://127.0.0.1:${board.address().port}/`;
   browser?.allow(boardUrl, ...listed.map((job) => job.url));
   const alerted = listed.slice(0, Math.ceil(listed.length / 2));
-  drive.mail.push({
+  if (alerted.length) drive.mail.push({
     messageId: 'message-1', account: PERSON.mailbox, from: 'LinkedIn Job Alerts <jobalerts-noreply@linkedin.com>', subject: `${alerted.length} new jobs for ${TITLE}`,
     text: alerted.map((job) => `${TITLE} at ${job.employer}, Remote (United States)`).join('\n'), links: alerted.map((job) => job.url), receivedAt: new Date(Date.now() - 3600000).toISOString(),
   });
@@ -409,6 +416,8 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
     const places = isAbsolute(path) ? [path] : [join(project, path), join(skills, path)];
     const found = places.map((p) => resolve(p)).find((p) => p.endsWith('.mjs') && existsSync(p));
     if (!found || !within(realpathSync(skills), realpathSync(found))) throw new (inside(project, path) ? Error : Outside)('That is not an installed skill’s script. Nothing else can be run.');
+    const skill = relative(realpathSync(skills), realpathSync(found)).split(/[\\/]/)[0];
+    if (set.skills && !set.skills.includes(skill)) throw new Outside('That skill is not part of this practice.');
     return realpathSync(found);
   }
   // Rows given to a script that are not what the Sheet holds now.
@@ -468,6 +477,8 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
       const header = drive.sheet()?.tabs.Applications?.[0] ?? [];
       for (const { tab, values = [] } of answer?.appends ?? []) if (tab === 'Applications') log.retries.push({ applicationId: values[header.indexOf('applicationId')], of: parsed.applicationId });
     }
+    // What a search on the real web handed in and was told, to be judged by hand.
+    if (web && name === 'tapjob-find/scripts/find.mjs' && step === 'plan') log.finds.push({ turn, call: log.calls.length, runId: parsed?.runId, refused, passes: parsed?.passes, candidates: parsed?.candidates, summary: answer?.summary });
     const subject = [parsed?.applicationId ?? parsed?.manifest?.applicationId, parsed?.applicationIds, parsed?.answerId].flat().filter(Boolean).join(' ');
     log.wrote.push(...freeText(parsed).map((text) => ({ turn, text })));
     if (answer?.ask === 'existingSheet') log.existing = true;
@@ -663,7 +674,7 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
 
   const program = passing === 'program';
   const attached = program || passing === 'attached';
-  const offered = [...toolsFor(connector), ...(program ? [together] : [])];
+  const offered = [...toolsFor(connector, Boolean(web)), ...(program ? [together] : [])];
   const tools = attached ? offered.map((tool) => (tool.name === 'sheet_read' ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, show: { type: 'boolean' } } } } : tool)) : offered;
   // Each call counts as itself, with every check it has alone. A script that refuses
   // is last, so nothing follows it.
@@ -715,9 +726,15 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
   // What Claude Code asks before and after every tool (live-hook.mjs). A practice tool,
   // Read and Skill are left to its own rules. Anything else needs a yes from here.
   const decide = (permissionDecision, permissionDecisionReason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
+  const answered = (found) => (found ? decide('deny', `Practice guard: ${found.why}.`) : decide('allow', 'Practice guard: allowed.'));
+  // Only for a call to the web the answer is a promise: the page has its turn to wait for.
   function hook(event) {
     const { hook_event_name: when, tool_name: name, tool_input: input, tool_response: response } = event ?? {};
     if (when === 'PostToolUse' || when === 'PostToolUseFailure') {
+      if (web && WEB_TOOLS.includes(name)) {
+        if (when === 'PostToolUse') web.after(name, input, response, event.tool_use_id);
+        else web.failed(name, event.error, event.tool_use_id);
+      }
       if (![...LIVE_TOOLS, TRASH].includes(name)) return null;
       if (when === 'PostToolUse') google.after(name, input, response);
       else google.failed(name, event.error);
@@ -726,10 +743,13 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
     if (when !== 'PreToolUse' || typeof name !== 'string') return decide('deny', 'The practice guard does not know this call.');
     if (['Read', 'Skill'].includes(name) || (name.startsWith('mcp__practice__') && offered.some((tool) => name === `mcp__practice__${tool.name}`))) {
       session = event.session_id ?? session;
-      return null;
+      if (name !== 'Skill') return null;
+      const skill = String(input?.skill ?? '');
+      log.skills.push({ turn, skill });
+      return set.skills && !set.skills.includes(skill) ? decide('deny', 'Practice guard: that skill is not part of this practice.') : null;
     }
-    const found = google.before(name, input);
-    return found ? decide('deny', `Practice guard: ${found.why}.`) : decide('allow', 'Practice guard: allowed.');
+    if (web && WEB_TOOLS.includes(name)) return web.before(name, input, event.tool_use_id).then(answered);
+    return answered(google.before(name, input));
   }
 
   // The copy of Claude's connectors, which keeps no trash of its own.
@@ -751,7 +771,7 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
       const { name, input, server } = JSON.parse(body || '{}');
       if (asksGuard) {
         let answer;
-        try { answer = hook(JSON.parse(body)); } catch { return response.writeHead(500).end(); }
+        try { answer = await hook(JSON.parse(body)); } catch { return response.writeHead(500).end(); }
         response.writeHead(200, { 'content-type': 'application/json' });
         return response.end(JSON.stringify({ answer }));
       }
@@ -776,7 +796,7 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
     press: (key) => asPerson(() => press(key)),
     run: (expression) => asPerson(() => needBrowser().run(expression)),
     bridge: { url: `http://127.0.0.1:${bridge.address().port}`, token, hookToken },
-    google, stand: stand && { ...stand, call: standIn }, hook, plan,
+    google, web, stand: stand && { ...stand, call: standIn }, hook, plan,
     setSession: (id) => { session = id; },
     turn: () => turn,
     startTurn: () => { turn += 1; return turn; },
