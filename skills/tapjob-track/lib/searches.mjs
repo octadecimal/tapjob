@@ -5,15 +5,15 @@ import { inMailbox, mailSearches } from '../../shared/lib/mail-search.mjs';
 import { mailboxFirst } from '../../shared/lib/mailbox.mjs';
 import { readProof } from '../../shared/lib/proof.mjs';
 import { DISPATCHED, RESOLVED_NEGATIVE } from '../../shared/lib/states.mjs';
-import { attemptedAt } from './receipts.mjs';
+import { attemptedAt, CLOCK_AHEAD_SECONDS } from './receipts.mjs';
 
 // What to search for about one attempt. An attempt cut short may have its time only
-// on this machine.
+// on this machine. It starts early enough for an answer that looks older.
 export function aboutAttempt(row, store, proof = null) {
   const job = store.jobs.find((j) => j.jobId === row.jobId);
   const times = [attemptedAt(row), ...[proof?.begun, proof?.pending].map((part) => Date.parse(usable(part)?.at))].filter(Number.isFinite);
   const byMail = row.channel === 'email';
-  return { employer: job.employer, urls: [job.url, ...(byMail ? [] : [row.destination])], addresses: byMail ? [row.destination] : [], since: new Date(Math.min(...times)).toISOString() };
+  return { employer: job.employer, urls: [job.url, ...(byMail ? [] : [row.destination])], addresses: byMail ? [row.destination] : [], since: new Date(Math.min(...times) - CLOCK_AHEAD_SECONDS * 1000).toISOString() };
 }
 
 // The attempts that mail may still say something about.
