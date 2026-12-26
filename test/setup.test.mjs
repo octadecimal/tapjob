@@ -389,6 +389,52 @@ test('asked for the searches a second time, it says that the first ones were rig
   assert.equal(step({ found }, first.runId).ops[0].op, 'createSheet');
 });
 
+test('searches sent in a wrong form are refused by what is wrong, and the run goes on from there', (t) => {
+  const begin = () => {
+    const w = world(t);
+    const step = (more, runId) => planSetup({ project: w.project, runId, capabilities: [...CAPABILITIES], interpretsInput: false, accounts: { gmail: [MAILBOX], drive: [MAILBOX] }, name: 'Sam Example', resumeFile: w.resume, ...more }, env(w));
+    const { runId, queries } = step({});
+    const { searches } = searched(w.files, queries);
+    return { w, runId, searches, page: searches.active.pages[0], send: (given) => step({ found: { files: [], searches: given } }, runId), held: () => localLockHolder(`setup:${MAILBOX}`, { root: w.lockRoot }) };
+  };
+  const wrong = [
+    [({ active, trashed }, page) => ({ active: { files: page.files }, trashed }), /`searches\.active` needs its `query`/],
+    [({ active, trashed }, page) => ({ active: { query: active.query, files: page.files, nextPageToken: null }, trashed }), /`searches\.active` needs `pages`/],
+    [({ active, trashed }) => ({ active, trashed: { ...trashed, pages: [{ ...trashed.pages[0], nextPageToken: undefined }] } }), /`searches\.trashed` needs `"nextPageToken": null`/],
+    [({ active, trashed }, page) => ({ active: { ...active, pages: [{ ...page, files: [{ title: 'x' }] }] }, trashed }), /has its `id`/], [({ active }) => ({ active }), /`searches\.trashed` is missing/], [() => undefined, /`searches` is an object/],
+    [({ active, trashed }, page) => ({ active: { ...active, pages: [{ ...page, pageToken: 'x' }] }, trashed }), /first page is null/], [({ active, trashed }, page) => ({ active: { ...active, pages: [{ ...page, incompleteSearch: true }] }, trashed }), /not completed/],
+    [({ active, trashed }) => ({ active: { ...active, query: `${active.query} ` }, trashed }), /word for word/],
+  ];
+  // Three wrong ones before setup took its lock, and three after.
+  for (const three of [0, 3, 6].map((at) => wrong.slice(at, at + 3))) {
+    for (const early of [true, false]) {
+      const { w, runId, searches, page, send, held } = begin();
+      if (!early) assert.match(send(searches).reason, /once more/);
+      const lock = held();
+      assert.equal(lock?.runId, early ? undefined : runId);
+      for (const [change, words] of three) {
+        const refused = send(change(searches, page));
+        assert.deepEqual([refused.step, refused.need, refused.runId, refused.screen], ['need', 'found', runId, undefined]);
+        assert.match(refused.reason, words);
+        assert.deepEqual(held(), lock, 'the lock stays as it was');
+      }
+      if (early) assert.match(send(searches).reason, /once more/);
+      // Nothing is asked for again.
+      const { ops } = send(searches);
+      assert.deepEqual(ops.map(({ op }) => op), ['createSheet']);
+      assert.equal(existsSync(join(w.project, '.tapjob', 'setup-reads.json')), false, 'a right one ends the count');
+      perform(w, ops[0]);
+      assert.equal(drive(w, {}, { runId }).ask, 'questions');
+      assert.equal(w.files.length, 1);
+    }
+  }
+  // One that never comes right ends the run, and leaves no lock.
+  const { searches, send, held } = begin();
+  send(searches);
+  assert.deepEqual(Array.from({ length: 6 }, () => send({}).step), ['need', 'need', 'need', 'need', 'need', 'blocked']);
+  assert.equal(held(), null);
+});
+
 test('asks a person to look before creating again when a created Sheet is not found', (t) => {
   const w = world(t);
   drive(w, {}, { crash: (op) => op.op === 'createSheet' });

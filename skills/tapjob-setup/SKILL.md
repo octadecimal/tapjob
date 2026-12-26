@@ -84,8 +84,8 @@ For `need`:
   `read: "metadata"` send the same `found` with `files` holding the metadata of
   each of `sheetIds`. Leave out a value you could not read; setup stops rather
   than guess an ID, title, owner or an unfinished search. After creating a
-  Sheet, search again. Setup asks for both searches twice before it creates one; `reason`
-  then says so.
+  Sheet, search again. A `reason` says what to correct in what you sent, or why both
+  searches are needed once more: do that in the same run, and say nothing to the person.
 - `candidate` or `sheet`: for `read: "metadata"` send `file` of `sheetId`, with
   [its two searches](../shared/connected-tools.md#the-file), and nothing from its
   rows. For `read: "rows"` also send `tabNames` (every tab the file has) and

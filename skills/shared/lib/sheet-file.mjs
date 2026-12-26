@@ -26,23 +26,42 @@ function readFilter(query) {
   return { trashed: states[at] === 'true', rest: rest.map((term) => term.replace(/\?(\d+)/g, (_, i) => quoted[i])) };
 }
 
-// The results of one search read from its first page to its last, or null. The
-// last page must say there is no next one.
-function readSearch(search, trashed) {
-  const filter = readFilter(search?.query);
-  if (filter?.trashed !== trashed || !Array.isArray(search.pages) || !search.pages.length) return null;
+// Why the pages of a search are not all of it, from its first to its last, or null.
+// The last page must say there is no next one.
+function pagesFault(pages) {
+  if (!Array.isArray(pages) || !pages.length) return 'needs `pages`, a list with one entry for each page of results';
   let next = null;
   const seen = new Set();
-  for (const [i, page] of search.pages.entries()) {
-    const last = i === search.pages.length - 1;
-    if (!isObject(page) || (page.pageToken || null) !== next || (page.incompleteSearch ?? false) !== false) return null;
-    if (!Array.isArray(page.files) || !page.files.every((f) => text(f?.id))) return null;
-    if (last ? page.nextPageToken !== null && page.nextPageToken !== '' : !text(page.nextPageToken)) return null;
+  for (const [i, page] of pages.entries()) {
+    const last = i === pages.length - 1;
+    if (!isObject(page)) return `has a page ${i + 1} that is no object`;
+    if ((page.pageToken || null) !== next) return `has a \`pageToken\` on page ${i + 1} that is not the \`nextPageToken\` of the page before it, which for the first page is null`;
+    if ((page.incompleteSearch ?? false) !== false) return 'was not completed by Drive';
+    if (!Array.isArray(page.files) || !page.files.every((f) => text(f?.id))) return `needs \`files\` on page ${i + 1}, a list in which every file has its \`id\`, and \`[]\` for none`;
+    if (last ? page.nextPageToken !== null && page.nextPageToken !== '' : !text(page.nextPageToken)) return last ? 'needs `"nextPageToken": null` on its last page. If Drive gave a token there, read that page too' : `needs the \`nextPageToken\` of page ${i + 1}`;
     // A token that comes back leads round in a circle, not to the end.
-    if (seen.has(page.nextPageToken)) return null;
+    if (seen.has(page.nextPageToken)) return 'has the same `nextPageToken` twice';
     next = page.nextPageToken;
     seen.add(next);
   }
+  return null;
+}
+// What to put right in the two searches, whose queries are known, or null.
+export function searchesFault(searches, queries) {
+  if (!isObject(searches)) return '`searches` is an object with `active` and `trashed`';
+  for (const [name, query] of Object.entries(queries)) {
+    if (!isObject(searches[name])) return `\`searches.${name}\` is missing`;
+    if (searches[name].query !== query) return `\`searches.${name}\` needs its \`query\`, word for word as it was asked for`;
+    const fault = pagesFault(searches[name].pages);
+    if (fault) return `\`searches.${name}\` ${fault}`;
+  }
+  return null;
+}
+
+// The results of one search read from its first page to its last, or null.
+function readSearch(search, trashed) {
+  const filter = readFilter(search?.query);
+  if (filter?.trashed !== trashed || pagesFault(search.pages)) return null;
   return { rest: filter.rest, files: search.pages.flatMap((page) => page.files) };
 }
 

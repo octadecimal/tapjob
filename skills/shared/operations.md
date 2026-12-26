@@ -89,8 +89,9 @@ The data project is a private folder that is not a Git checkout. It holds only:
   Gone once one is chosen.
 - `.tapjob/lists.json`: the public job lists read in the last three hours, for the next
   steps of the search.
-- `.tapjob/setup-reads.json`: how many reads of the tabs failed in a row in one
-  setup run. Gone after the third or the next good one.
+- `.tapjob/setup-reads.json`: how many reads of the tabs, and searches of Drive in a
+  wrong form, failed in a row in one setup run. Gone after the last try or the next good
+  read.
 - `proof/<applicationId>/`: `claim/`, `pending-attempt.json`, `letter.txt`,
   `letter.pdf`, `manifest.json`, `email.json`, `uploads.json`, `confirmation.txt`, as
   each applies. Never delete `uploads.json`: it keeps a file from going twice.

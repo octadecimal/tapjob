@@ -985,6 +985,7 @@ const EXITS = {
   'résumé gone': (i, p) => edit(p.at('binding.json'), { resumeFile: join(p.root, 'gone.pdf') }),
   'résumé changed': (i, p) => { writeFileSync(join(p.root, 'new.pdf'), 'other bytes'); edit(p.at('binding.json'), { resumeFile: join(p.root, 'new.pdf') }); },
   'one search missing': (i) => searches(i, (s) => { delete s.trashed; }),
+  'one search missing for the sixth time': (i, p) => { searches(i, (s) => { delete s.trashed; }); writeFileSync(p.at('setup-reads.json'), JSON.stringify({ runId: i.runId, searches: 5 })); },
   'renamed meanwhile': (i) => searches(i, (s, files) => { for (const f of files) f.title += ' x'; }),
   'owner unread': (i) => eachFound(i, (f) => { delete f.permissions; }),
   'in both searches': (i) => searches(i, (s) => { s.trashed.pages = structuredClone(s.active.pages); }),
