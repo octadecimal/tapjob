@@ -2280,12 +2280,17 @@ test('the instructions name every word the script takes, and their example is ac
   const example = JSON.parse(/```json\r?\n([\s\S]*?)```/.exec(part)[1]);
   assert.equal(wordFault(example.candidates[0]), null);
   assert.deepEqual(unread(example.candidates[0]), []);
+  assert.deepEqual([wordFault(example.candidates[1]), unread(example.candidates[1])], [null, []]);
+  const ownLists = text.split("## Employers' own lists")[1].split('\n## ')[0];
+  const request = JSON.parse(/```json\r?\n([\s\S]*?)```/.exec(ownLists)[1]);
+  assert.deepEqual(Object.keys(request), ['root', 'links', 'words', 'without', 'places']);
+  for (const word of ['toShow', 'later', 'closed', 'unknown', 'unread', 'offline', 'addresses', 'next']) assert.ok(ownLists.includes(`\`${word}\``), word);
   for (const word of STATUSES) assert.ok(part.includes(`\`${word}\``), word);
   for (const word of [...TOPICS, 'openSign', 'locationMatch']) assert.ok(part.includes(word), word);
   const search = text.split('## A search')[1].split('\n## ')[0];
   assert.match(search, new RegExp(`${ENOUGH} jobs[\\s\\S]*${MINUTES} minutes[\\s\\S]*Never go on by yourself`));
   assert.match(text, /\]\(pages\.md\)/);
-  for (const word of ['lookUp', 'lookedUp']) assert.ok(search.includes(`\`${word}`), word);
+  for (const word of ['lookUp', 'lookedUp']) assert.ok(search.includes(word), word);
 });
 
 // ---- One decision for every job ----

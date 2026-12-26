@@ -62,7 +62,9 @@ date.
 
 The script prints JSON. When `ok` is false and it names something in `missing`,
 add that and run the step again without telling the person
-([how](../shared/steps.md#when-a-read-is-not-accepted)). Read again the same way when
+([how](../shared/steps.md#when-a-read-is-not-accepted)). With `correct: true`, the
+`reason` says what is wrong in your input: put it right, run it again and tell the
+person nothing. If the same reason comes back, stop and say it. Read again the same way when
 its `reason` only says that a tab changed during the read. Any other `screen` with
 `ok` false: show it exactly and stop. If it asks for `heartbeat`, run that and repeat the step.
 When it returns `writes`, make only those with the connected app, as returned and
@@ -109,10 +111,13 @@ the same way.
    writes, read again and run it once more. When done, or after any failure, run `unlock`
    and make its writes. Run it also when the Sheet cannot be read: it still ends the
    run on this computer, and the next search can start at once.
-5. Search one pass over every planned source, then `plan`. Before the next pass, look
+5. Search one pass over every planned source, and read [the employers' own
+   lists](#employers-own-lists) that it leads to. Judge every job that fits, then `plan`
+   them all together. Before the next pass, look
    up each job in `summary.held` that has `lookUp`, first those from `check`: read it on
-   the employer's own list and hand it in again. If it is not there or the site keeps
-   you out, hand it in with `lookedUp`, such as `not on the employer's list`. Then
+   the employer's own list and hand it in again. If it is not there, hand it in with
+   `"lookedUp": {"list": "<the address of the list you read>"}`. If that list could not
+   be found or read, with `"lookedUp": {"unread": "<why>"}`. Then
    repeat with broader queries while `summary.progress.status` is `continue`. The
    search stops at:
    - `done`: two passes in a row found nothing new, not even a job to look up, or every source was read to
@@ -129,6 +134,47 @@ the same way.
    verified, `why`, and what would `finish` it. Ask about everything in the waiting table and in
    `summary.ask`, and record each answer as a resolution for its `jobId`.
 
+## Employers' own lists
+
+Most postings a web search finds are closed, but each names an employer who hires for
+the work. Greenhouse, Lever, Ashby, Workable and Recruitee publish every open job of
+an employer as a public list for programs, and `scripts/lists.mjs` reads those. It
+needs no reading of the Sheet. This gives the most open jobs for the least work:
+
+1. Search the web in one message for several titles, the person's and what others call
+   the same work, each limited to the hiring systems: `site:`, or `allowed_domains`
+   with `job-boards.greenhouse.io`, `boards.greenhouse.io`, `jobs.lever.co`,
+   `jobs.ashbyhq.com`, `apply.workable.com` and `recruitee.com`.
+2. `read`, once, with every link of these systems from every source, closed or not.
+   Open none of them yourself:
+
+   ```json
+   {
+     "root": "…", "links": ["https://jobs.lever.co/acme/0b1f…", "greenhouse/acme"],
+     "words": ["support", "customer service", "help desk"], "without": ["engineer", "manager"],
+     "places": ["Remote", "United States", "US"]
+   }
+   ```
+
+   A job is shown when its title has one of `words` and none of `without`, and its
+   place one of `places` or none. Give all the words such titles may have, not only
+   the person's own, and in `without` only what makes a job certainly wrong.
+3. Judge the titles and places yourself. Then `postings` with the fitting ones:
+   `{"root": "…", "ids": ["lever/acme/0b1f…"]}`, up to 15 at once. It gives what each
+   posting says. Ask again for what comes back in `next`.
+4. Hand each job that fits to `plan` with its `id` as `list` ([input](#plan-input)). Its
+   title, place, number, address, date and posted pay come from the list.
+
+`toShow`: more fit than were shown, so run the same `read` again. `later`: lists it had
+no time for, so run it again with those as `links`. `closed` counts the links to jobs
+no longer open. `unknown`: there is no such list. `unread`: a list or link it could not
+read, and why. A link of another site is for the page reader. A list that turned the
+script away stays unread: put it in `gaps`. `offline`: the script has no way to the
+web here. Then read `addresses` with the page reader, asking for every job that may
+fit with its title, place, number and link.
+
+The `query` of such a pass is the web searches, not the lists.
+
 ## Sources
 
 Name each planned source (letters, digits, spaces, `.`, `_`, `-`) and keep the
@@ -143,7 +189,8 @@ In order:
    give both in `query`. Read only alert messages, and pass each one's exact sender.
 2. The current monthly hiring thread, where it fits the person's field. Find it
    now and check its author and date. Never reuse a remembered link.
-3. Official career pages and application systems.
+3. Official career pages and application systems, by [their lists](#employers-own-lists)
+   first.
 4. Specialist and startup boards for the field.
 5. General boards.
 
@@ -153,6 +200,14 @@ whether it is open, the duties, the location and any posted pay. An
 aggregator's date, a "remote" label and estimated pay prove nothing. Read
 [how real pages mislead](pages.md) before the first pass.
 
+When you have a board or list read for you, ask for every job that may fit, in other
+common words for the work too, with place, pay and link. Asked for the exact titles, a
+reader leaves out most of what fits.
+
+Hand in every job that fits by what you saw, also when its site keeps you out: with
+`"trusted": false`, its link and `"lookedUp": {"unread": "<why>"}`. The report then
+gives the person the link. Never say of a list or site you did not read what is on it.
+
 Start from each source's `resume` cursor, only as `check` returned it. A source
 that is blocked, fails or needs a sign-in is `complete: false` with the reason
 in `gaps`. It did not come up empty.
@@ -161,7 +216,7 @@ A pass counts only when that source was searched again in that pass, more
 broadly than before, and in this run: `searchedAt` is when. One searched before
 `lock` comes back in `summary.notCounted`; what it found stays. `query` is the
 search that was run, word for word, or the address of the list or thread that was
-read, or a list of up to 20 of them made in that pass, never the postings they led to. Otherwise send `complete: false` with the reason
+read, or a list of up to 40 of them made in that pass, never the postings they led to. Otherwise send `complete: false` with the reason
 in `gaps`, such as `not searched again`.
 One search is never two passes: `plan` refuses it. Then correct that pass and run
 `plan` again instead of stopping.
@@ -175,6 +230,8 @@ add `exhausted` to that complete pass, with an empty `cursor`:
   `thread` its `{"author", "postedAt", "verified"}`.
 - `list`, for a source that is one employer's own careers list or board. `query` is
   its address and `employer` the name. Never a job site such as Indeed or LinkedIn.
+
+A thread whose pass is `complete` counts as read to its end by itself.
 
 Leave the source out of later passes: it counts as finished. If you read it again
 all the same and it fails, record that pass: the search is then `partial`. Never
@@ -231,9 +288,17 @@ for this. Read only sent applications and receipts. Add each match to `history.e
     "mustHaves": [{ "requirement": "SQL", "met": "yes" }],
     "pay": { "min": 120000, "max": 150000, "currency": "USD", "period": "year", "basis": "base" },
     "fit": "strong", "reason": "one line on how the duties match"
+  }, {
+    "source": "careers", "pass": 1, "list": "lever/acme/0b1f…", "employer": "Acme",
+    "titleMatch": "yes", "locationMatch": "yes", "jurisdiction": "US", "eligibility": [],
+    "requirements": { "years": { "asks": "2 years of support", "status": "met" }, "rest": "none" },
+    "mustHaves": [], "fit": "fair", "reason": "…"
   }]
 }
 ```
+
+The second one is from an employer's own list, and needs no more than that. Give `pay`
+too when only its text states it.
 
 `sourceKind` is `alert`, `thread`, `careers` or `board`; any other lead is
 ignored. A `thread` lead also
@@ -256,7 +321,7 @@ holds it back.
   reads nothing from the words, so without a `topic` the person is asked. A question
   that asks two things gets no `topic`: split it, or leave it whole.
 - `requirements`: look for each of the seven in every posting on the list, and
-  say `none` for what it does not ask. `status` as above: `met` only when the
+  say `none` for what it does not ask, or `"rest": "none"` for all not named. `status` as above: `met` only when the
   résumé or an answer shows it. `asks` is short and in the posting's words.
   `level` is a seniority above or below what they do. When the person named a level
   they want or do not want, judge it `met` or `unmet`; `unknown` is only noted.
@@ -266,8 +331,12 @@ holds it back.
   saved answers. `met` is `yes`, `no` or `unknown`. What it calls a plus, desirable or
   the mark of a strong candidate is no must-have: leave it out or put it in `reason`.
 - `fit`: `strong`, `fair` or `stretch`, by responsibilities, not title.
-- Pay is numbers as posted, with basis `base` or `total` only when it says so.
-  Leave out what is not posted.
+- Pay is numbers as posted, with `period` `hour`, `day`, `week`, `month` or `year` and
+  basis `base` or `total` only when it says so.
+  Leave out what is not posted. For pay by the hour or day add `hours`: `full`, `part`
+  or the hours a week, only when the posting says it. The script compares it with a
+  yearly floor at 40 hours for 52 weeks, and asks the person when low pay comes
+  without hours or for part-time work.
 - `locationMatch`: `no` only when the place clearly fails. It removes the job.
 - `aliases` are links to this exact posting, never a general careers page.
 

@@ -4,7 +4,7 @@
 import './plain-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempFolder } from '../practice/temp.mjs';
 import { createReader, listedPosting, lists, readSaved } from '../skills/tapjob-find/scripts/lists.mjs';
@@ -117,7 +117,7 @@ test('from a list only the jobs that fit are shown, once, and their text only wh
   const words = ['support', 'Help desk'];
   const first = await run('read', { links: ['https://jobs.lever.co/acme/s1', 'https://jobs.lever.co/acme/gone', 'https://jobs.lever.co/none', 'https://acme.com/careers'], words, without: ['engineer'], places: ['US', 'United States'] });
   assert.deepEqual(first, {
-    ok: true, closed: ['lever/acme/gone'], unknown: ['lever/none'], unread: [{ link: 'https://acme.com/careers', why: 'this script knows no public list of that site' }],
+    ok: true, closed: 1, unknown: ['lever/none'], unread: [{ link: 'https://acme.com/careers', why: 'this script knows no public list of that site' }],
     lists: [{ list: 'lever/acme', employer: 'acme', open: 6, elsewhere: 1, jobs: [{ id: 'lever/acme/s1', title: 'Customer Support Specialist', place: 'Remote, US', pay: undefined, posted: '2026-12-20' }, { id: 'lever/acme/s6', title: 'Help Desk Agent', place: undefined, pay: undefined, posted: '2026-12-20' }] }],
   });
   const asked = made.length;
@@ -157,6 +157,19 @@ test('an answer stays short enough to be read whole, and says what is left', asy
   assert.ok(JSON.stringify(jobs).length < 30000);
   assert.deepEqual([...jobs.map(({ id }) => id), ...next], ids);
   assert.match(jobs[0].cut, /the rest is at https:/);
+});
+
+test('two calls side by side lose nothing of each other', async () => {
+  const root = project();
+  const { options } = web(Object.fromEntries(['a', 'b'].map((name) => [lever(name), JSON.stringify([job(`${name}1`, 'Support Agent')])])));
+  const run = (step, input) => lists(step, input, { root, now: NOW, ...options });
+  await Promise.all(['a', 'b'].map((name) => run('read', { links: [`lever/${name}`], words: ['support'] })));
+  await run('postings', { ids: ['lever/a/a1'] });
+  // Read again for other words, it keeps what is known of its jobs.
+  await run('read', { links: ['lever/a'], words: ['agent'] });
+  const saved = readSaved(root, NOW);
+  assert.deepEqual([Object.keys(saved).toSorted(), saved['lever/a'].rows[0].judged, saved['lever/b'].rows[0].shown], [['lever/a', 'lever/b'], true, true]);
+  assert.equal(existsSync(join(root, '.tapjob', 'lists.json.lock')), false);
 });
 
 test('without a way to the web it gives the addresses, and it stops in time', async () => {

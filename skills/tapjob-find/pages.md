@@ -5,8 +5,8 @@
   says it is no longer open. `open` is `true` only when this job shows with a way
   to apply.
 - **A page that needs its script.** One that comes back empty, or as only a
-  shell, was not read. Open it in the browser or read the job system's own public
-  list. Otherwise leave `open` out.
+  shell, was not read. Read the employer's own list with `lists.mjs`, or open the page
+  in the browser. Otherwise leave `open` out.
 - **Old dates.** For a posting older than 60 days, give what shows it is still
   open, seen today, in `openSign`: it is on the employer's current list, or its
   form opens. Without that it is not verified. Leave `postedAt` out when no date
@@ -21,7 +21,7 @@
   Give the other links as `aliases`.
 - **Where to look.** In two trials, 70% to 90% of the postings a web search found
   were closed. It is best at naming employers who hire for the job: then read
-  that employer's current list, where nearly everything is open. Posts by
+  that employer's [own list](SKILL.md#employers-own-lists), where everything is open. Posts by
   employers in their own trade's community, and small boards for the field, also
   gave mostly open jobs. A general board gave many agency posts and jobs that
   could not be found at the employer. Repeats of a search gave little; other
