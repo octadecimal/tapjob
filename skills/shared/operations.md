@@ -87,8 +87,10 @@ The data project is a private folder that is not a Git checkout. It holds only:
   The script deletes it when it takes it. Never open one.
 - `.tapjob/accounts-shown.json`: a digest of the accounts setup last asked about.
   Gone once one is chosen.
-- `.tapjob/lists.json`: the public job lists read in the last three hours, for the next
-  steps of the search.
+- `.tapjob/search.json`: the search under way: what was last handed in, the settled
+  postings' links and what was removed or left out, for a correction and the report. The
+  next search begins it anew.
+- `.tapjob/lists.json`: the public job lists read for that search, used for three hours.
 - `.tapjob/setup-reads.json`: how many reads of the tabs, and searches of Drive in a
   wrong form, failed in a row in one setup run. Gone after the last try or the next good
   read.

@@ -112,6 +112,22 @@ In the practice:
    counts as a failure. What was read is the agent's own conversation and
    technical details of it. No password or key was in it.
 
+## What was changed since
+
+Each cause above has been put right and is covered by tests. No live search has shown it yet.
+
+- A listed job is handed in by a short reference. Its facts come from what the script read,
+  and cannot be typed.
+- `plan` names everything that is wrong at once, keeps the rest and takes only the corrections.
+- `report` needs nothing from the agent, and gives the reason for each removed job and
+  what was left out.
+- After each round the script asks for the next one. It ends the search early only with a reason that
+  the person sees.
+- One text for several cities is one job. A near title becomes a question.
+- The practice refuses every read outside the project, the client's record included.
+
+Still open when this was written: `verify` wants the writes back whole.
+
 ## What this does not prove
 
 - **A pass**, or the aim.

@@ -36,7 +36,8 @@ function merged(saved, given) {
     else faults.push(`\`corrected\`: no candidate ${candidate ?? '(without `ref` or `candidate`)'} was handed in.`);
   }
   const gone = new Set(list(drop).map((one) => find(isRef(one) ? { ref: one } : { candidate: one })));
-  const passes = list(saved.passes).map((pass) => ({ ...pass }));
+  const undone = list(drop).filter(isObject).map(passOf);
+  const passes = list(saved.passes).filter((pass) => !undone.includes(passOf(pass))).map((pass) => ({ ...pass }));
   for (const pass of list(given.passes)) {
     const known = passes.find((one) => passOf(one) === passOf(pass));
     if (known) Object.assign(known, pass);
@@ -201,7 +202,7 @@ export function prepare(given, { root, now }) {
 
 // The answer for what is wrong.
 export const askedFor = (faults, mine) => (faults.length === 1 ? faults[0] : `${faults.length} things to put right, all at once:\n${faults.map((fault) => `- ${fault}`).join('\n')}`)
-  + (mine ? '\nThe rest is kept and nothing is saved yet. Run `plan` again with only `{"corrected": [{"ref": "…", <what changes>}]}`, where a candidate without a `ref` goes by `{"candidate": <its number>}`, with `leftOut` or the `passes` that change, and `"drop": ["…"]` for one to take out.' : '');
+  + (mine ? '\nThe rest is kept and nothing is saved yet. Run `plan` again with only `{"corrected": [{"ref": "…", <what changes>}]}`, where a candidate without a `ref` goes by `{"candidate": <its number>}`, with `leftOut` or the `passes` that change, and `"drop": ["…"]` for one to take out, or `{"source": "…", "pass": 1}` for a pass.' : '');
 
 // ---- Once a pass is planned ----
 

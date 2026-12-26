@@ -1083,7 +1083,7 @@ const generally = (...questions) => ({ eligibility: questions.map((question) => 
 const asks = (...questions) => ({ eligibility: questions.map((question) => ({ question, status: 'unknown' })) });
 const eligibilityRows = (store) => store.answers.filter((a) => String(a.scope.field).startsWith('eligibility/'));
 const answerRows = (store) => eligibilityRows(store).map((a) => [a.question, a.value]);
-const reportOf = async (m, summary) => (await m.call('report')).screen;
+const reportOf = async (m) => (await m.call('report')).screen;
 
 test('a job removed while waiting comes back still waiting, never ticked, and the screen says so', async () => {
   const m = await machine();
@@ -1097,7 +1097,7 @@ test('a job removed while waiting comes back still waiting, never ticked, and th
   const job = one(await m.store(), 'Alpha');
   assert.deepEqual([job.dismissed, job.selected, job.verification], [false, false, 'unverified']);
   assert.match(job.reason, /^Waiting on eligibility \(-\): Licensed\?/);
-  assert.match(await reportOf(m, summary), /Waiting on you · 1[\s\S]*Alpha · Example Role \| Licensed\? \|/);
+  assert.match(await reportOf(m), /Waiting on you · 1[\s\S]*Alpha · Example Role \| Licensed\? \|/);
   // A plain add-back of a job still waiting stays refused.
   assert.match((await m.trim({ listId: summary.listId, keep: [alpha.number] })).reason, /not answered/);
   assert.deepEqual(answerRows(await m.store()), []);
@@ -1379,7 +1379,7 @@ test('the screen shows every waiting question in full, and a plain yes never cov
   const three = [padded('A', 190), padded('B', 190), padded('C', 190)];
   const many = Array.from({ length: 12 }, (_, i) => `Requirement number ${i + 1}?`);
   const { summary } = await m.plan([lead('Alpha', asks(...three)), lead('Bravo', asks(...many))]);
-  const screen = await reportOf(m, summary);
+  const screen = await reportOf(m);
   for (const q of three) assert.ok(screen.includes(q), 'a long question is shown whole');
   assert.equal(screen.split('\n').filter((l) => l.includes('Are you able to confirm')).length, 3, 'each question has its own row');
   const bravo = one(await m.store(), 'Bravo');
@@ -1688,7 +1688,7 @@ test('a waiting job is never counted as ticked, and any trim that touches it unt
     const row = rows.findIndex((v) => v.includes(job.employer)) + 1;
     await m.services.sheet.updateCells([{ tab: 'Jobs', row, column: header.indexOf('selected'), value: true }]);
   }
-  const screen = await reportOf(m, summary);
+  const screen = await reportOf(m);
   assert.match(screen, /- Ticked · 0/);
   assert.match(screen, /Waiting on you · 2/);
   const partial = await m.trim({ listId: summary.listId, eligibility: { [a.number]: { 'One?': 'yes' } } });
@@ -2349,13 +2349,15 @@ test('the instructions name every word the script takes, and their example is ac
   const ownLists = text.split("## Employers' own lists")[1].split('\n## ')[0];
   const request = JSON.parse(/```json\r?\n([\s\S]*?)```/.exec(ownLists)[1]);
   assert.deepEqual(Object.keys(request), ['root', 'links', 'words', 'without', 'places']);
-  for (const word of ['toShow', 'later', 'closed', 'unknown', 'unread', 'offline', 'addresses', 'next']) assert.ok(ownLists.includes(`\`${word}\``), word);
+  assert.deepEqual([Object.keys(example.candidates[1])[0], example.leftOut.length], ['ref', 3]);
+  for (const word of ['near', 'corrected', 'drop', 'listName']) assert.ok(part.includes(word), word);
+  for (const word of ['hidden', 'open', 'onYourList', 'refs', 'leftOut', 'toShow', 'later', 'closed', 'unknown', 'unread', 'offline', 'addresses', 'next']) assert.match(ownLists, new RegExp(`[\`"]${word}[\`"]`), word);
   for (const word of STATUSES) assert.ok(part.includes(`\`${word}\``), word);
   for (const word of [...TOPICS, 'openSign', 'locationMatch']) assert.ok(part.includes(word), word);
   const search = text.split('## A search')[1].split('\n## ')[0];
-  assert.match(search, new RegExp(`${ENOUGH} jobs[\\s\\S]*${MINUTES} minutes[\\s\\S]*Never go on by yourself`));
+  assert.match(search, new RegExp(`${ENOUGH} jobs[\\s\\S]*${MINUTES} minutes[\\s\\S]*never go on by yourself`));
   assert.match(text, /\]\(pages\.md\)/);
-  for (const word of ['lookUp', 'lookedUp']) assert.ok(search.includes(word), word);
+  for (const word of ['lookUp', 'lookedUp', '`next`', '"stop"']) assert.ok(search.includes(word), word);
 });
 
 // ---- One decision for every job ----
@@ -2364,7 +2366,7 @@ const LEVEL = { requirements: { ...NONE, level: { asks: 'Senior', status: 'unkno
 const must = (requirement, met) => ({ mustHaves: [{ requirement, met }] });
 const unknown = (question, over = {}) => ({ jurisdiction: 'US', eligibility: [{ question, status: 'unknown', ...over }] });
 const found = async (m, name) => { const { selected, dismissed, verification, reason } = one(await m.store(), name); return { selected, dismissed, verification, reason }; };
-const reported = async (m, summary) => {
+const reported = async (m) => {
   await m.write(await m.call('unlock', { runId: m.runId }));
   m.runId = undefined;
   return (await m.call('report')).screen;
@@ -2383,7 +2385,7 @@ test('a yes settles its own question and nothing else that keeps a job unticked'
     assert.equal((await m.trim({ listId: summary.listId, eligibility: { 1: 'yes' } })).ok, true);
     const after = await found(m, 'Alpha');
     assert.deepEqual([after.selected, after.verification], [false, 'verified'], width);
-    const screen = await reported(m, summary);
+    const screen = await reported(m);
     for (const part of why) { assert.match(after.reason, part); assert.match(screen, part); }
   }
 });
@@ -2525,7 +2527,7 @@ test('a pass that listed only waiting jobs, or found one to look up, found somet
   await m.plan([lead('Alpha', { locationMatch: 'unknown' })], { sources, passes: passOf(1) });
   const { summary } = await m.plan([lead('Beta', { locationMatch: 'unknown', pass: 2 })], { sources, passes: passOf(2) });
   assert.equal(summary.progress.status, 'continue');
-  assert.match(await reported(m, summary), /careers · 2 new/);
+  assert.match(await reported(m), /careers · 2 new/);
   const board = (name, pass) => lead(name, { pass, destination: { trusted: false, open: true } });
   const n = await machine();
   await n.plan([], { sources, passes: passOf(1) });
@@ -2535,7 +2537,7 @@ test('a pass that listed only waiting jobs, or found one to look up, found somet
   assert.equal(last.summary.progress.status, 'continue');
   const done = await n.plan([board('Alpha', 4)], { sources, passes: passOf(4) });
   assert.equal(done.summary.progress.status, 'done');
-  assert.match(await reported(n, done.summary), /careers · 0 new · /);
+  assert.match(await reported(n), /careers · 0 new · /);
 });
 
 test('jobs nobody looked up at the employer are counted, kept for the next run and offered', async () => {
@@ -2544,14 +2546,14 @@ test('jobs nobody looked up at the employer are counted, kept for the next run a
   const { summary } = await m.plan([lead('Alpha', board), lead('Bravo', { ...board, lookedUp: { list: 'https://careers.bravo.example.test/jobs' } }), lead('Charlie', { titleMatch: 'unknown' })]);
   assert.deepEqual(summary.held.map((h) => [h.employer, h.lookUp]), [['Alpha', true], ['Bravo', false], ['Charlie', false]]);
   assert.match(summary.held[1].why, /not on its own list/);
-  const screen = await reported(m, summary);
+  const screen = await reported(m);
   assert.match(screen, /Not looked up at the employer yet · 1\n/);
   assert.match(actions(screen).join(' '), /find more.*look/);
   assert.deepEqual((await m.call('check')).lookUp.map((j) => [j.employer, j.links]), [['Alpha', ['https://careers.alpha.example.test/jobs/1']]]);
   // Removed later by its title, it is held no more.
   await m.lock();
   await m.plan([lead('Alpha', { ...board, titleMatch: 'no' })]);
-  assert.doesNotMatch(await reported(m, summary), /Alpha · Example Role/);
+  assert.doesNotMatch(await reported(m), /Alpha · Example Role/);
 });
 
 test('a level nobody spoke about, and pay nobody states, are notes on a ticked job', async () => {
@@ -2563,7 +2565,7 @@ test('a level nobody spoke about, and pay nobody states, are notes on a ticked j
     assert.deepEqual([(await found(m, 'Alpha')).selected, (await found(m, 'Alpha')).reason], [true, 'Matches the listed duties · Note: asks for Senior, pay not stated']);
     assert.match((await found(m, 'Bravo')).reason, /Not ticked: asks for Junior$/);
     assert.equal((await found(m, 'Charlie')).selected, width === 'everything');
-    const screen = await reported(m, summary);
+    const screen = await reported(m);
     assert.match(screen, /Alpha · Example Role \| strong \| Matches the listed duties · asks for Senior, pay not stated \|/);
     assert.match(screen, /Charlie · Example Role \|.*not shown: fraud work/);
   }
@@ -2594,7 +2596,7 @@ test('words of a posting never keep it unticked, and every listed job is in a ta
   const rows = (await m.input()).tabs.Jobs.pages.flatMap((p) => p.values);
   await m.services.sheet.updateCells([{ tab: 'Jobs', row: rows.findIndex((v) => v.includes('By Hand')) + 1, column: rows[0].indexOf('selected'), value: false }]);
   await m.plan([lead('Shut', { destination: { trusted: true, open: false } })]);
-  const screen = await reported(m, summary);
+  const screen = await reported(m);
   for (const job of listed(await m.store())) assert.match(screen, new RegExp(`\\| ${job.number} \\| ${job.employer} · `), job.employer);
   assert.match(screen, /Twin · Example Role \| another role at this employer is picked or open/);
 });
@@ -2704,7 +2706,7 @@ test('an answer that is for one job only is remembered on that job', async () =>
   await m.plan([ask('unknown', other)]);
   assert.equal((await found(m, 'Alpha')).selected, true);
   assert.deepEqual((await m.store()).answers, []);
-  assert.doesNotMatch(await reported(m, summary), /nights/);
+  assert.doesNotMatch(await reported(m), /nights/);
   // The posting now says no: that is for the person.
   await m.lock();
   await m.plan([ask('unmet', other)]);
@@ -2842,7 +2844,9 @@ test('everything that is wrong is named in one answer, and only that is typed ag
   // What is still wrong is asked for again, and the rest stays right.
   const again = await handIn(m, { sources: undefined, passes: [{ source: 'careers', pass: 1, searchedAt: NOW }], corrected: [{ ref: ref['Example Role'], fit: 'fair', pay: { min: 52000, max: 58000, currency: 'USD', period: 'year' } }, { ref: ref['Example Role II'], requirements: { rest: 'none' } }, { candidate: 5, requirements: NONE }, { candidate: 9 }], drop: ['99b'] });
   assert.match(again.reason, /^2 things to put right.*\n- `corrected`: no candidate 9.*\n- 1 shown to you and not mentioned/s);
-  const right = await m.call('plan', { runId: m.runId, corrected: [], leftOut: [{ list: 'lever/acme', why: 'sales work' }] });
+  const [wrongPass, last] = [round(4, { searchedAt: 'soon' }), { source: 'careers', pass: 4 }];
+  assert.match((await m.call('plan', { runId: m.runId, corrected: [], passes: [wrongPass] })).reason, /Pass 4 of careers needs/);
+  const right = await m.call('plan', { runId: m.runId, corrected: [], drop: [last], leftOut: [{ list: 'lever/acme', why: 'sales work' }] });
   assert.equal(right.ok, true, right.reason);
   await m.write(right);
   const store = await m.store();
@@ -2943,14 +2947,14 @@ test('a source is told as finished, left out or not read, as it was', async () =
   const coverage = (await m.store()).profile;
   assert.equal(coverage[`coverage/${m.runId}/thread/1`].exhausted, 'thread', 'one thread that was read whole is at its end');
   assert.equal(coverage[`coverage/${m.runId}/thread/2`], undefined);
-  const screen = await reported(m, summary);
+  const screen = await reported(m);
   assert.match(screen, /thread · 0 new · read to the end once/);
   assert.doesNotMatch(screen, /thread[^\n]*not finished/);
 
   const other = await machine();
   await other.plan([lead('Alpha')], { passes: [web(1, 'example role')], sources: ['careers', 'boards'] });
   const later = await other.plan([], { passes: [{ ...skip('careers') }, { source: 'boards', pass: 2, query: 'a board', cursor: '', complete: false, gaps: ['the site turned the reader away'] }], sources: ['careers', 'boards'] });
-  const text = await reported(other, later.summary);
+  const text = await reported(other);
   assert.match(text, /careers · 1 new · 1 pass done, then left out/);
   assert.match(text, /boards · 0 new · not finished · the site turned the reader away/);
 });
@@ -2960,5 +2964,5 @@ test('a job on a site nobody could read is shown with its link and that reason a
   const url = 'https://jobs.shut.example.test/view/(1)|2';
   const { summary } = await m.plan([{ source: 'careers', pass: 1, sourceKind: 'careers', employer: 'Shut Co', title: 'Example Role', location: 'Remote', url, destination: { trusted: false }, titleMatch: 'yes', locationMatch: 'unknown', lookedUp: { unread: 'the site turned the reader away' } }]);
   assert.deepEqual(summary.held.map(({ why, finish, lookUp }) => [why, finish, lookUp]), [['not read on the employer’s own page, looked for at the employer: its own list was not read, the site turned the reader away', 'Open it yourself to see whether it is open', false]]);
-  assert.ok((await reported(m, summary)).includes('| [Shut Co · Example Role](https://jobs.shut.example.test/view/%281%29%7c2) | not read'));
+  assert.ok((await reported(m)).includes('| [Shut Co · Example Role](https://jobs.shut.example.test/view/%281%29%7c2) | not read'));
 });

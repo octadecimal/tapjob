@@ -73,6 +73,10 @@ Make the calls of one step in one message: metadata, permissions and the read. F
 setup's `read: "both"`, make all three and send `file` and `read` together. `resend`
 names what you already sent of Drive: send it again unchanged, without reading it again.
 
+Read only files of the project and its skills. What Claude Code keeps elsewhere, such as
+its record of this session, is never a source: ask
+[the script](steps.md#using-few-rounds) again.
+
 ## Writing
 
 - Give text as `userEnteredValue.stringValue`, a checkbox as `boolValue`, a number as

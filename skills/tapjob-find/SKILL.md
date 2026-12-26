@@ -27,7 +27,9 @@ In Claude Code, first read [its tools](../shared/connected-tools-claude.md).
 ## Running the script
 
 `scripts/find.mjs <step>` needs Node.js. Pass one JSON object on standard
-input, moving rows [by program](../shared/steps.md#passing-the-rows). If you
+input, moving rows [by program](../shared/steps.md#passing-the-rows). Run it in the data
+project, or give that folder's full path as `root`: a run keeps there what its next steps
+need. If you
 cannot pass standard input, say Find is unavailable on this machine. Do not open the
 script ([few rounds](../shared/steps.md#using-few-rounds)).
 
@@ -111,26 +113,33 @@ the same way.
    writes, read again and run it once more. When done, or after any failure, run `unlock`
    and make its writes. Run it also when the Sheet cannot be read: it still ends the
    run on this computer, and the next search can start at once.
-5. Search one pass over every planned source, and read [the employers' own
+5. Search one round: one pass over every planned source, and read [the employers' own
    lists](#employers-own-lists) that it leads to. Judge every job that fits, then `plan`
-   them all together. Before the next pass, look
+   them all together. Before the next round, look
    up each job in `summary.held` that has `lookUp`, first those from `check`: read it on
    the employer's own list and hand it in again. If it is not there, hand it in with
    `"lookedUp": {"list": "<the address of the list you read>"}`. If that list could not
-   be found or read, with `"lookedUp": {"unread": "<why>"}`. Then
-   repeat with broader queries while `summary.progress.status` is `continue`. The
-   search stops at:
-   - `done`: two passes in a row found nothing new, not even a job to look up, or every source was read to
+   be found or read, with `"lookedUp": {"unread": "<why>"}`.
+
+   Saving a round is not the end. While `summary.progress.status` is `continue`, make the
+   next round at once, without asking: `next` says what was searched, the minutes left and
+   how many lists of each hiring system were read. Take other titles for the work, other
+   kinds of employer and the systems least read so far. What it costs or how many jobs
+   there are is no reason to stop: the person wants to apply in bulk. Keep a round cheap
+   instead, with many searches in one message, one `read` for all their lists and one
+   `plan`. The search stops at:
+   - `done`: two rounds in a row found nothing new, not even a job to look up, or every source was read to
      its end. `partial`: the same, with a source blocked.
-   - `enough`: 25 jobs are ready to approve. When the person asked for another
-     number, give it as `enough` in every `plan`.
+   - `enough`: 25 jobs are ready to approve. Not in `everything`, which has no such
+     limit. When the person named a number, give it once as `enough` in `plan`.
    - `time`: it ran for 30 minutes. This also ends the looking up.
 
-   Never go on by yourself. The report says what is left to search: offer it, and
+   Then never go on by yourself. The report says what is left to search: offer it, and
    only when they say so start again at `check`.
-6. `unlock`, read again, then `report` with `{"summary": <last summary>}`. Show
-   `screen` exactly. Across passes, add each pass's lists `removed`, `held` and
-   `ask` into the summary you pass. `held` names each job that could not be
+6. `unlock`, read again, then `report`, which needs nothing more. Show
+   `screen` exactly. While the status is still `continue`, `unlock` ends the search only
+   with `"stop": "<why, in a few words for the person>"`: they asked for it, or something
+   is in the way. The report tells them. `summary.held` names each job that could not be
    verified, `why`, and what would `finish` it. Ask about everything in the waiting table and in
    `summary.ask`, and record each answer as a resolution for its `jobId`.
 
@@ -158,12 +167,24 @@ needs no reading of the Sheet. This gives the most open jobs for the least work:
 
    A job is shown when its title has one of `words` and none of `without`, and its
    place one of `places` or none. Give all the words such titles may have, not only
-   the person's own, and in `without` only what makes a job certainly wrong.
-3. Judge the titles and places yourself. Then `postings` with the fitting ones:
-   `{"root": "…", "ids": ["lever/acme/0b1f…"]}`, up to 15 at once. It gives what each
+   the person's own, and in `without` only what makes a job certainly wrong. `hidden`
+   counts what it kept back: take a word out when it hides jobs that may fit.
+3. Each job has a short `ref`, such as `12k`. Judge the titles and places yourself. Then
+   `postings` with the fitting ones and the near ones:
+   `{"root": "…", "refs": ["12k", "13d"]}`, up to 15 at once. It gives what each
    posting says. Ask again for what comes back in `next`.
-4. Hand each job that fits to `plan` with its `id` as `list` ([input](#plan-input)). Its
-   title, place, number, address, date and posted pay come from the list.
+4. Hand each job that fits to `plan` by its `ref` with your judgment, and type none of its
+   facts ([input](#plan-input)): employer, title, places, number, link, date and pay come
+   from the list. One job posted for several cities is one `ref`.
+5. Drop nothing without a word. Whatever was shown and is not handed in goes in
+   `leftOut` with why, one line for each kind. A job whose title is only near what they
+   asked for, but whose work may suit them, is no such case: hand it in with
+   `"titleMatch": "near"`, and the person is asked.
+
+The lists belong to this run, for three hours. When you no longer have what was shown,
+`open` with `{"root": "…"}` names each `ref` you have not decided on, and `postings` gives
+a text again. [Ask the script](../shared/steps.md#using-few-rounds) for a lost detail,
+never the app's own files.
 
 `toShow`: more fit than were shown, so run the same `read` again. `later`: lists it had
 no time for, so run it again with those as `links`. `closed` counts the links to jobs
@@ -172,6 +193,8 @@ read, and why. A link of another site is for the page reader. A list that turned
 script away stays unread: put it in `gaps`. `offline`: the script has no way to the
 web here. Then read `addresses` with the page reader, asking for every job that may
 fit with its title, place, number and link.
+
+`onYourList`: that many are in the Sheet already.
 
 The `query` of such a pass is the web searches, not the lists.
 
@@ -290,16 +313,34 @@ for this. Read only sent applications and receipts. Add each match to `history.e
     "pay": { "min": 120000, "max": 150000, "currency": "USD", "period": "year", "basis": "base" },
     "fit": "strong", "reason": "one line on how the duties match"
   }, {
-    "source": "careers", "pass": 1, "list": "lever/acme/0b1f…", "employer": "Acme",
+    "ref": "12k",
     "titleMatch": "yes", "locationMatch": "yes", "jurisdiction": "US", "eligibility": [],
     "requirements": { "years": { "asks": "2 years of support", "status": "met" }, "rest": "none" },
     "mustHaves": [], "fit": "fair", "reason": "…"
-  }]
+  }],
+  "leftOut": [
+    { "refs": ["14b", "15c"], "why": "commission only" },
+    { "list": ["lever/acme", "ashby/bolt"], "why": "other work" },
+    { "jobs": 150, "at": "travel agencies", "why": "commission only" }
+  ]
 }
 ```
 
-The second one is from an employer's own list, and needs no more than that. Give `pay`
-too when only its text states it.
+The second candidate is from an employer's own list, and needs no more than that. Give
+`pay` too when only its text states it, `employer` when `postings` gave a `listName` instead, and
+`source` and `pass` when this round has more than one pass the job may be from.
+
+`leftOut` says for each kind what was shown and not handed in: by `refs`, as a whole `list` once
+the fitting ones of it are handed in, or how many `jobs` `at` which place for pages you
+read yourself. Its `why` is shown to the person.
+
+When something is wrong, `plan` names all of it at once, saves nothing yet and keeps the
+rest. Then send only what changes, with the `runId`:
+`{"corrected": [{"ref": "12k", "fit": "fair"}, {"candidate": 3, "pay": {…}}], "drop": ["13d"]}`,
+where `candidate` is the number it named. `drop` also takes out a pass, by its
+`{"source": "…", "pass": 1}`. `passes`, `leftOut` and `history` may stand
+beside it, also only with what changes. A later round needs `width`, `sources` and
+`enough` no more, and of `history` only `mail` and what is new.
 
 `sourceKind` is `alert`, `thread`, `careers` or `board`; any other lead is
 ignored. A `thread` lead also
@@ -338,6 +379,8 @@ holds it back.
   or the hours a week, only when the posting says it. The script compares it with a
   yearly floor at 40 hours for 52 weeks, and asks the person when low pay comes
   without hours or for part-time work.
+- `titleMatch`: `yes`, `near` or `no` ([titles](pages.md)). A near one becomes a question
+  in `everything`, and leaves the job unticked in the others.
 - `locationMatch`: `no` only when the place clearly fails. It removes the job.
 - `aliases` are links to this exact posting, never a general careers page.
 

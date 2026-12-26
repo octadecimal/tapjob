@@ -1468,7 +1468,7 @@ export function find(command, given, options = {}) {
   if (command === 'plan' && given && typeof given === 'object') {
     prepared = prepare(given, { root: folder, now: at });
     const { mine, faults, missing } = prepared;
-    if ((mine || given.corrected !== undefined) && faults.length) return { ok: false, correct: true, reason: askedFor(faults, mine), ...(missing?.length && { missing }) };
+    if ((mine || given.corrected !== undefined) && faults.length) return { ok: false, correct: true, reason: `${askedFor(faults, mine)}${session && given.read ? '\nThe `read` you sent was not used up: send it again.' : ''}`, ...(missing?.length && { missing }) };
     given = prepared.input;
   }
   if (command === 'unlock') {

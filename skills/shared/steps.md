@@ -71,6 +71,9 @@ small calls cost far more than a few large ones.
   answer says what is next or what is missing.
 - Read a guide when you first need it, and again only when you no longer have it.
 - Never print rows you only pass on.
+- When you no longer have a detail, such as after the conversation was shortened, run the
+  step that gave it again. Never look for it in the files of the app you run in, such as
+  its record of this session: they are not part of the project.
 
 ## When a read is not accepted
 
