@@ -1331,6 +1331,45 @@ test('choices the page draws are opened and changed only under the guard, and re
   }
 });
 
+test('a page that is drawn anew while it is read is read as it is then', { skip }, async () => {
+  const read = async () => { const page = await evaluate('tapjobForm.inspect()'); return (key) => page.fields.find((f) => f.key === key); };
+  const chosen = `const give = (name) => { const all = new DataTransfer(); all.items.add(new File([name], name)); document.getElementById('cv').files = all.files; };`;
+  // The page acts each time a file is being read.
+  const whenRead = (then) => `(() => { ${chosen} let times = 0; const real = SubtleCrypto.prototype.digest; give('cv.pdf'); SubtleCrypto.prototype.digest = function (...all) { times += 1; (${then})(times); return real.apply(this, all); }; })()`;
+  const anew = "const was = document.getElementById('city'); const el = was.cloneNode(); el.value = 'Exampleville'; was.replaceWith(el);";
+  const markup = `<form>${CONTACT}<p><label for="cv">Résumé</label><input type="file" id="cv"></p><div><p id="note">Reading your file</p><p>Where do you live? *</p><input id="city" value="Old Town"></div>${SUBMIT}</form>`;
+  await withPart(markup);
+  await evaluate(whenRead(`(n) => { if (n > 1) return; document.getElementById('note').textContent = ''; ${anew} }`));
+  let field = await read();
+  assert.deepEqual([field('city').value, field('city').label, field('city').visible, field('city').required], ['Exampleville', 'Where do you live?', true, true]);
+  assert.equal(field('city').before, undefined);
+  assert.equal(field('cv').files[0].digest, sha256('cv.pdf'));
+  assert.equal(await evaluate("tapjobForm.element('city') === document.getElementById('city')"), true);
+  // A file that is exchanged meanwhile is never the one that was there before.
+  await withPart(markup);
+  await evaluate(whenRead("(n) => { if (n === 1) give('other.pdf'); }"));
+  field = await read();
+  assert.deepEqual(field('cv').files, [{ name: 'other.pdf', digest: sha256('other.pdf') }]);
+  // One that never comes to rest is not read at all, and says what to do.
+  await withPart(markup);
+  await evaluate(whenRead("(n) => { if (n < 100 && !window.rests) give(`cv${n}.pdf`); }"));
+  await assert.rejects(evaluate('tapjobForm.inspect()'), /keeps changing the files.*inspect\(\) again.*allSectionsChecked: false/);
+  await evaluate('window.rests = true');
+  assert.equal((await read())('cv').files.length, 1);
+  // Also while a list is opened to see which of its rows is marked.
+  await withPart(WHOLE['a code alone, over a list that marks its row'].markup);
+  await evaluate('tapjobForm.lists()');
+  assert.equal(await evaluate("tapjobForm.choose('phoneCode', 'United States +1')"), 'United States +1');
+  await evaluate("document.getElementById('phoneCode-box').addEventListener('mousedown', () => { const was = document.getElementById('name'); const el = was.cloneNode(); el.value = 'Sam Example'; was.replaceWith(el); }, { once: true })");
+  field = await read();
+  assert.deepEqual([field('name').value, field('name').visible, field('phoneCode').value], ['Sam Example', true, 'United States +1']);
+  // What was pressed and drawn anew says nothing of what stands there now.
+  await withPart(`<form>${CONTACT}<div id="box"><div role="checkbox" id="fit" tabindex="0" aria-checked="false" style="width:200px">I can lift boxes</div></div>${SUBMIT}</form>`);
+  await evaluate("document.getElementById('fit').addEventListener('click', ({ target }) => { target.setAttribute('aria-checked', 'true'); const el = target.cloneNode(true); el.setAttribute('aria-checked', 'false'); target.replaceWith(el); })");
+  assert.equal(await evaluate("tapjobForm.choose('fit', true)"), null);
+  assert.equal((await read())('fit').checked, false);
+});
+
 // The rule for every layout there is.
 test('every layout is prepared, asks something, or names what the person can do by hand', { skip }, async () => {
   for (const [name, one] of Object.entries({ ...LAYOUTS, ...OTHERS, ...STUCK, ...REAL, ...REVIEWED, ...SITES })) {
