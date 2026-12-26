@@ -1228,12 +1228,13 @@ test('no layout leaves a job stuck with nothing for the person to do', { skip },
 test('whole forms are finished, and the site gets the file only when nothing else is open', { skip }, async () => {
   assert.equal(Object.keys(SYSTEMS).length, 10);
   const wrong = [];
-  for (const [name, { markup, asks = [], then, holds = {}, reports = [], ends, parks, again, page, shows, names = {}, needs = [], gives = 'resume', later, ...how }] of Object.entries({ ...SYSTEMS, ...WHOLE })) {
+  for (const [name, { markup, asks = [], then, holds = {}, reports = [], ends, parks, again, page, shows, names = {}, needs = [], offers = [], gives = 'resume', later, ...how }] of Object.entries({ ...SYSTEMS, ...WHOLE })) {
     const say = (what) => wrong.push(`${name}: ${what}`);
     const before = asks.length ? await settle(markup, how) : { rows: [], had: [], trace: [] };
     const open = before.rows.filter((a) => a.value === '');
     if (asks.length && (before.status !== 'parked' || !before.changes.blockers.includes('question'))) say(`${before.status}: ${before.reasons.join('; ')}`);
     if (open.length !== asks.length || !asks.every((ask, i) => ask.test(open[i].question))) say(`asks ${JSON.stringify(open.map((a) => a.question))}`);
+    for (const [i, all] of offers.entries()) if (JSON.stringify(open[i]?.choices) !== JSON.stringify(all)) say(`offers ${JSON.stringify(open[i]?.choices)}`);
     if (before.had.at(-1) || before.trace.flat().includes('upload')) say(`the site had the file of a parked job: ${JSON.stringify(before.trace)}`);
     const got = await settle(markup, { ...how, rows: before.rows.map((a) => (open.includes(a) ? { ...a, value: then[open.indexOf(a)], source: 'person', answeredAt: NOW } : a)) });
     // One round with the files and nothing else, after all others, unless there is another

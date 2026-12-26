@@ -34,7 +34,7 @@ Work in one visible tab that you opened.
    just show another section. If one might send anything, do not use it and
    report `allSectionsChecked: false`.
 3. Run `await tapjobForm.inspect()` in every section and join the readings: all
-   `fields`, `toAdd`, `unreadable` and `unreadNotes`, `shows` as a list of one list
+   `fields`, `toAdd`, `switchedOff`, `unreadable` and `unreadNotes`, `shows` as a list of one list
    for each section, and `true` for `captcha`, `completeForm` or `mentionsResume` if
    any reading says so. It reads the page, open shadow roots and frames of the same
    origin.
@@ -192,12 +192,14 @@ the person wants their own answers used. So is a topic whose saved answers
 disagree: never choose between them. A standing `demographics` choice to blank or
 decline settles most of what has no fitting answer; the script asks the rest.
 
-Show the person every `report` line that says which option was chosen, or
-`saved answer to "…", "…" → "…"`, before that application is submitted. If one is wrong,
-change that answer or leave `sameAs` out, and prepare again. These lines come once, with
-`prepared`, or `parked` without `actions`. With them, give the person a link to `reportFile`,
-which has every line: `onlyInFile` counts the saved answers that went unchanged to the
-same question and are named only there.
+Show the person every `report` line that says which option was chosen or which saved
+answer was used, before that application is submitted. It has the form's question, then
+`saved answer to "…"` when that was asked in other words, its value, and `→` with what the
+form holds when that differs. What stands in a letter or an email is named as well. If one
+is wrong, change that answer or leave `sameAs` out, and prepare again. These lines come
+once, with `prepared`, or `parked` without `actions`. With them, give the person a link to
+`reportFile`, which has every line: `onlyInFile` counts those only there, saved answers
+that went unchanged to the same question.
 
 ## Facts, drafts and the letter
 
@@ -278,7 +280,8 @@ Then, in order:
 Many sites take a file at once, so files go as late as the form allows, and each upload
 gets its file one time: `upload` is recorded before you do it and never given again, on a
 new page or in a new run either. Never attach one yourself. An optional field that does
-not keep its answer ends up empty, and `report` says so. `actions` are the only changes
+not keep its answer ends up empty, and `report` says so. It also names the optional
+questions left blank, and what the site requires but has switched off. `actions` are the only changes
 allowed: `set` and `clear` a value, `check` and `uncheck` a box, `upload` a file,
 and for what the page draws:
 

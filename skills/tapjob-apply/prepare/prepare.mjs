@@ -18,7 +18,7 @@ import { checkAccount } from '../../shared/lib/writer.mjs';
 import { addsYear, dateKind, inWords, mayBe, monthSeen, patternOf, readDate, showsDate, twoWays, waysToWrite, wholeDate, writeDate } from './dates.mjs';
 import { compare, crowded, dependsOn, inFull, isCut, isLegal, joined, neverGeneral, opposed, payFits, sameWords } from './match.mjs';
 import { aboutOthers } from './parts.mjs';
-import { allCountries, allStates, codeOf, countriesIn, countryIn, countryName, countryOf, countryOption, countryWith, dialOf, dialOption, numberOf, onlyAdds, phoneTypeOption, samePhone, sharedDial, stateOption, townIn, townOption, withoutCode } from './places.mjs';
+import { allCountries, allStates, codeOf, countriesIn, countryIn, countryName, countryOf, countryOption, countryWith, dialOf, dialOption, numberOf, onlyAdds, phoneTypeOption, sameAmount, samePhone, sharedDial, stateOption, townIn, townOption, withoutCode } from './places.mjs';
 
 const MAX_ROUNDS = 3;
 export const OPEN_STATES = ['queued', 'prepared', 'parked'];
@@ -99,7 +99,7 @@ const page = (url) => `${canonicalUrl(url)}${/#[!/].*$/.exec(url)?.[0] ?? ''}`;
 function context(input, row, job) {
   const blockers = new Set(row.blockers.filter((b) => b === 'siteBlock' || b === 'mailLimit'));
   const state = {
-    input, row, job, blockers, reasons: [], report: [], actions: [], used: new Set(), blocking: new Set(),
+    input, row, job, blockers, reasons: [], report: [], actions: [], used: new Set(), takes: new Set(), told: new Set(), trail: [], explained: new Set(), blocking: new Set(),
     created: [], answers: [...input.store.answers], references: [], permissions: new Map(), demographics: [], decided: new Map(), asks: [], read: new Set(), others: new Map(),
   };
   // The field that is looked at now, by whom and what it asks, never by the answer.
@@ -107,6 +107,8 @@ function context(input, row, job) {
     state.of = digestOf([[f.pageTitle ?? []].flat(), f.section, state.others.get(f), f.meaning, asks, options].map((one) => [one ?? ''].flat().map(norm))).slice(0, 16);
     state.read.add(state.of);
   };
+  // A saved answer that the application relies on, and what the field looked at now takes.
+  state.uses = (id) => { state.used.add(id); state.takes.add(id); };
   state.note = (ask) => state.asks.push({ ...ask, ...(state.of && { of: state.of }) });
   // What is missing, so that the job is looked at again once it is not.
   state.wait = (ask) => {
@@ -244,12 +246,18 @@ function postedPay(job) {
   return oneLine(`posted ${range.join(' to ')} ${job.currency} ${job.period ? `per ${job.period}` : ''}${job.basis ? `, ${job.basis}` : ''}`);
 }
 
+// Nothing goes in the fields looked at now, because the person said so.
+const asTold = (state) => { for (const key of state.at ?? []) state.told.add(key); return ''; };
+
 // The text for a choice to leave a field blank or to decline, given the form's
 // options that decline: null when the person must decide.
 function without(state, f, label, answer, declining) {
   const choice = answer.value;
-  if (choice === DECLINE && declining.length === 1) return declining[0];
-  if (!f.required) return '';
+  if (choice === DECLINE && declining.length === 1) {
+    state.uses(answer.answerId);
+    return declining[0];
+  }
+  if (!f.required) return asTold(state);
   state.decide({ answerId: answer.answerId, still: 'blank' }, choice === DECLINE
     ? `You chose to decline, but the form offers no clear way. Change that answer or finish by hand: ${oneLine(label, 120)}`
     : `You chose to leave this blank, but it is required. Change that answer or finish by hand: ${oneLine(label, 120)}`);
@@ -288,16 +296,29 @@ function demographic(state, f, label, meaning, choices) {
   state.demographics.push(entry);
   const note = { entry };
   for (const key of state.at ?? []) state.decided.set(key, note);
-  if (value) state.used.add(answer.answerId);
+  if (value) state.uses(answer.answerId);
   if (value || found.unfit) {
     const why = found.unfit ? ', because your saved answer does not clearly fit its options'
       : norm(value) !== norm(answer.value) ? ` for your saved answer "${oneLine(answer.value, 120)}"` : '';
     const twice = choices.filter((one) => one === value).length < 2 ? ''
       : `, which the form lists more than once${f.mixed?.includes(value) ? ', with different values behind the same name: the first is taken' : ''}`;
+    state.takes.clear();
     note.line = `${oneLine(label, 120)}: ${value ? `chose "${oneLine(value, 120)}"` : 'left blank'}${twice}${why}`;
     state.report.push(note.line);
-  }
+  } else asTold(state);
   return value;
+}
+
+// The saved answers that what stands in these fields comes from, under the question as this
+// form asks it. The person sees every one, also when only the meaning led to it.
+function tell(state, keys, asks, held) {
+  const rows = [...state.takes].map((id) => state.answers.find((a) => a.answerId === id)).filter(Boolean);
+  state.takes.clear();
+  if (!held || !(rows.length || state.link)) return;
+  const from = rows.map(({ question, value }) => `saved answer ${rows.length === 1 && sameWords(question, asks) ? '' : `to "${oneLine(question, 80)}", `}"${oneLine(value, 120)}"`).join(' and ');
+  const line = `${oneLine(asks, 120)}: ${from || `link from your setup "${oneLine(state.link, 120)}"`}${!rows.length || rows.length === 1 && norm(rows[0].value) === norm(held) ? '' : ` \u2192 "${oneLine(held, 120)}"`}`;
+  state.report.push(line);
+  for (const key of keys) state.decided.set(key, { ...state.decided.get(key), line });
 }
 
 const unnamed = (title) => `${oneLine(title, 200)} (${UNNAMED})`;
@@ -317,6 +338,7 @@ function aboutOther(state, f, asks, choices) {
   const meaning = ofOthers(asks);
   const found = matchAnswer(state.answers, need(state, meaning, choices));
   if (found.status !== 'answered' && f.required !== true) {
+    for (const key of state.at ?? []) state.explained.add(key);
     state.report.push(`Left blank, as it is not clearly about the applicant: ${oneLine(asks, 120)}`);
     return '';
   }
@@ -334,7 +356,7 @@ function aboutOther(state, f, asks, choices) {
     state.decide({ answerId: answer.answerId, still: 'unticked' }, `Your saved answer does not tick this required box, so decide it on the form or skip this job: ${oneLine(asks, 120)}`);
     return null;
   }
-  state.used.add(answer.answerId);
+  state.uses(answer.answerId);
   return value;
 }
 
@@ -365,26 +387,33 @@ function tickGroups(state, fields) {
     const under = doubts.length > 1 ? unclear(group[0]) : doubts[0];
     const value = under === undefined ? demographic(state, form, inFull(asks), meaning, labels) : aboutOther(state, form, inFull(under, asks), labels);
     group.forEach((f, i) => ticks.set(f, value === null ? null : value === labels[i]));
+    tell(state, state.at, inFull(under, asks), value);
   }
   return ticks;
 }
 
 // Other boxes under one question are that question too: whoever answers it names all
 // that apply. A box that says something in the first person stands for itself.
-// Unless the question asks for all that apply.
+// Unless the question asks for all that apply. Boxes that all ask for the country the
+// person lives in are that one question, which their saved country answers.
 const FIRST_PERSON = /^\W*(yes,? )?(i|we|by)\b/i;
 const ASKS_ALL = /\b(select|check|tick|choose|mark|pick) (all|any|each|every)\b|\ball that apply\b|\bwhich (of|ones)\b/i;
 function togetherOf(fields) {
-  const own = (f) => !f.meaning || f.meaning.startsWith('question.');
+  const own = (f) => !f.meaning || f.meaning.startsWith('question.') || f.meaning === 'country';
   const boxes = fields.filter((f) => f.type === 'checkbox' && f.visible !== false && f.secret !== true && f.question && f.group !== undefined && f.itself !== true);
   return [...Map.groupBy(boxes, (f) => JSON.stringify([f.pageTitle ?? '', f.section ?? '', f.question, f.group])).values()]
-    .filter((group) => group.length > 1 && group.every(own) && (ASKS_ALL.test(group[0].question) || (group.every((f) => !FIRST_PERSON.test(f.label ?? '')) && new Set(group.map((f) => f.meaning ?? '')).size === 1)));
+    .filter((group) => group.length > 1 && group.every(own) && (ASKS_ALL.test(group[0].question) || oneCountry(group) || (group.every((f) => !FIRST_PERSON.test(f.label ?? '')) && new Set(group.map((f) => f.meaning ?? '')).size === 1)));
 }
+const oneCountry = (group) => group.every((f) => f.meaning === 'country');
 function tickSeveral(state, fields, ticks) {
   for (const group of togetherOf(fields)) {
     const told = state.apart.get(group[0]);
+    state.at = group.map(({ key }) => key);
     const meaning = told?.meaning ?? (new Set(group.map((f) => f.meaning)).size === 1 ? group[0].meaning : undefined);
-    const question = told?.asks ?? group[0].question;
+    const under = state.others.get(group[0]);
+    // Another home than the one they have now is a question of its own (permanent).
+    const home = under === undefined && permanent({ ...group[0], meaning }, group[0].question);
+    const question = home ? home.asks : told?.asks ?? group[0].question;
     const labels = group.map((f) => oneLine(f.label) || f.key);
     state.reads(group[0], [question], labels);
     if (group.some((f) => f.byPerson === true && f.checked)) {
@@ -397,10 +426,16 @@ function tickSeveral(state, fields, ticks) {
       set(group.some((f) => f.required) ? null : []);
       continue;
     }
-    const under = state.others.get(group[0]);
     const asks = inFull(under, question);
-    const field = `${under === undefined ? meaning ?? `question.${slug(question)}` : ofOthers(asks)}/any`;
+    const field = `${under !== undefined ? ofOthers(asks) : home ? home.meaning : meaning && meaning !== 'country' ? meaning : `question.${slug(question)}`}/any`;
     const required = group.some((f) => f.required);
+    // One box, as from a list. A question for all that apply is asked for itself.
+    if (under === undefined && oneCountry(group) && !ASKS_ALL.test(question)) {
+      const value = home ? desired(state, { key: group[0].key, type: 'select', options: labels, required, meaning: home.meaning }, asks) : placed(state, { required }, asks, 'country', labels);
+      set(value === null ? null : [value]);
+      tell(state, state.at, asks, value);
+      continue;
+    }
     const answer = supported(state, field, asks, labels);
     if (answer?.conflict) set(null);
     else if (!answer) {
@@ -409,7 +444,8 @@ function tickSeveral(state, fields, ticks) {
     } else {
       const value = [LEAVE_BLANK, DECLINE].includes(answer.value) ? without(state, { required }, asks, answer, labels.filter((one) => DECLINE_OPTION.test(one))) : answer.value;
       set(value === null ? null : value === '' ? [] : severalOf(labels, value));
-      if (value) state.used.add(answer.answerId);
+      if (value) state.uses(answer.answerId);
+      tell(state, group.map(({ key }) => key), asks, labels.filter((one, i) => ticks.get(group[i])).join(', '));
     }
   }
 }
@@ -519,8 +555,7 @@ function matched(state, f, label, choices) {
   if (is === 'unsure' && isLegal(f.asks ?? f.meaning, label, saved.question)) return no('only the person can say so');
   if (is === 'unsure' && only !== true) return no('nobody said that it is the only one that fits');
   const value = choices.length ? choices.find((one) => norm(one) === norm(option)) : saved.value;
-  state.used.add(saved.answerId);
-  state.report.push(`${oneLine(label, 120)}: saved answer to "${oneLine(saved.question, 80)}", "${oneLine(saved.value, 120)}" \u2192 "${oneLine(value, 120)}"`);
+  state.uses(saved.answerId);
   return value;
 }
 const inOrder = ({ y, m, d }) => y * 10000 + m * 100 + d;
@@ -564,7 +599,10 @@ function placed(state, f, label, meaning, choices) {
   if (fits.length) {
     const [{ answer, value }] = fits;
     if (value === LEAVE_BLANK || value === DECLINE) return without(state, f, label, answer, choices.filter((c) => DECLINE_OPTION.test(c)));
-    state.used.add(answer.answerId);
+    state.uses(answer.answerId);
+    // A code that several countries have is found by theirs.
+    const code = codeOf(answer.value);
+    if (meaning === 'phoneCountry' && choices.length && !code.country && !choices.some((one) => norm(one) === norm(answer.value)) && !dialOption(choices, code.dial)) for (const id of dialled(state).lives) state.uses(id);
     return value;
   }
   // Whether the plain fact is known, so that only this list lacks it.
@@ -579,7 +617,7 @@ function placed(state, f, label, meaning, choices) {
     told = Boolean(fact || lives);
     const value = pick(lives);
     if (value) {
-      if (home.answerId) state.used.add(home.answerId);
+      if (home.answerId) state.uses(home.answerId);
       return value;
     }
   } else if (meaning !== 'phoneType' && !rows.length) {
@@ -592,7 +630,9 @@ function placed(state, f, label, meaning, choices) {
     const value = fact ? pick(fact.value) : meaning === 'country' ? (choices.length ? countryOption(choices, country) : country && home.value.split(',').at(-1).trim())
       : choices.length ? dialOption(choices, dial || dialOf(country), country) : dial && `+${dial}`;
     if (value) {
-      for (const one of [phone, home, ...own]) if (one?.answerId && !fact) state.used.add(one.answerId);
+      const lives = own.length && country === countryOf(own[0].value) ? own : country && countryIn(home?.value) === country ? [home] : [home, phone];
+      const from = meaning === 'country' || !dial ? lives : choices.length && !dialOption(choices, dial) ? [phone, ...lives] : [phone];
+      for (const one of from) if (one?.answerId && !fact) state.uses(one.answerId);
       return value;
     }
   }
@@ -618,7 +658,7 @@ function offeredTown(state, f, meaning) {
   const lives = now ? countryOf(country.value) : '';
   if (!longer.value || (now && country.value && !lives)) return undefined;
   const place = townOption(offers, longer.value, now ? region.value : '', lives);
-  if (place) for (const { answerId } of [longer, ...(now ? [region, country] : [])]) if (answerId) state.used.add(answerId);
+  if (place) for (const { answerId } of [longer, ...(now ? [region, country] : [])]) if (answerId) state.uses(answerId);
   return place;
 }
 
@@ -647,7 +687,7 @@ function heardAbout(state, f, label, choices) {
   const holding = choices.filter((one) => ` ${slug(one)} `.replaceAll('-', ' ').includes(` ${slug(answer.value).replaceAll('-', ' ')} `));
   const value = choices.length ? choices.find((one) => norm(one) === norm(answer.value)) ?? (holding.length === 1 ? holding[0] : undefined) : answer.value;
   if (value !== undefined) {
-    state.used.add(answer.answerId);
+    state.uses(answer.answerId);
     return value;
   }
   const other = like();
@@ -668,7 +708,7 @@ function severalChoices(state, f, label, meaning, choices) {
     return null;
   }
   const value = [LEAVE_BLANK, DECLINE].includes(answer.value) ? without(state, f, label, answer, choices.filter((one) => DECLINE_OPTION.test(one))) : severalOf(choices, answer.value);
-  if (value) state.used.add(answer.answerId);
+  if (value) state.uses(answer.answerId);
   return value;
 }
 
@@ -740,12 +780,34 @@ function dated(state, f, label, meaning, how) {
     use = saidIn(state, 'question.startDate').map((answer) => ({ answer, date: readDate(answer.value) })).find(({ date }) => wholeDate(date, kind) && order(date) >= order(today));
     if (!use) return request('question.startDate', true);
   }
-  state.used.add(use.answer.answerId);
+  state.uses(use.answer.answerId);
   if (how.kind === 'words') return onCalendar(f) ? dayOn(state, f, label, use.date) : inWords(use.date);
   const value = writeDate(use.date, how, f);
   if (value !== undefined) return value;
   state.block('capability', `The form does not offer your date: ${oneLine(label, 80)}`, 'Choose it yourself on the page');
   return null;
+}
+
+// "If you answered "Yes" to the question above, ..." after a saved No to that very question:
+// the one option that says so, or undefined to ask. The question must stand right before it,
+// in the same part, and nothing in it may be for those who said No. A bare "If yes" may mean an
+// earlier one too, when any was answered Yes.
+const IF_YES = /^\W*if (you (have )?(answered|selected|chose|said|checked) )?["'\u201c\u2018]?yes["'\u201d\u2019]?(?<which> (to|for) (the )?((question|one) above|above( question)?|(previous|preceding) (question|one)))?\s*[,:]\s*(?!(or|and)\b)(?!.*\b(if|otherwise|else|no|not)\b)/i;
+// "NA" is also a region and a code, so it says so only beside nothing but Yes and No.
+const NO_YES = /^(not applicable|(i )?(did not|didn.t) (answer|select|choose|say|check) \W?yes\W?)( to the (question above|above question|previous question))?$/;
+function afterNo(state, f, label, choices) {
+  const link = IF_YES.exec(label);
+  const last = state.trail.at(-2);
+  const yesNo = (one) => ['radio', 'select'].includes(one?.f.type) && !one.f.several && ['yes', 'no'].every((word) => one.f.options?.filter((option) => norm(option) === word).length === 1);
+  const bare = (one) => /^n\/?a$/.test(norm(one));
+  const plain = choices.every((one) => bare(one) || /^(yes|no)$/.test(norm(one)) || NO_YES.test(norm(one)));
+  const none = choices.filter((one) => NO_YES.test(norm(one)) || (plain && bare(one)));
+  if (!f.required || !link || none.length !== 1 || !yesNo(last) || norm(last.held) !== 'no' || !last.from.length || state.others.has(last.f) || f.under !== undefined) return undefined;
+  const beside = (one) => (one.f.section ?? '') === (f.section ?? '') && JSON.stringify(one.f.pageTitle) === JSON.stringify(f.pageTitle);
+  if (/^\W*if\b/i.test(last.f.label ?? '') || !beside(last)) return undefined;
+  if (!link.groups.which && state.trail.slice(0, -2).some((one) => beside(one) && (yesNo(one) ? norm(one.held) !== 'no' : /^yes\b/i.test(one.held ?? '')))) return undefined;
+  for (const id of last.from) state.uses(id);
+  return none[0];
 }
 
 // The value a field should hold: a string, or null to leave the field alone.
@@ -756,7 +818,7 @@ function desired(state, f, label) {
   if (DEMOGRAPHIC.test(meaning)) return f.under === undefined ? demographic(state, f, questionOf(f, label), meaning, choices) : aboutOther(state, f, inFull(f.under, questionOf(f, label)), choices);
   const stays = chosenBefore(state, f, label);
   if (stays) {
-    state.used.add(stays.answerId);
+    state.uses(stays.answerId);
     return f.value;
   }
   let note = '';
@@ -817,6 +879,8 @@ function desired(state, f, label) {
     return unanswered();
   }
   if (!answer) {
+    const none = afterNo(state, f, label, choices);
+    if (none !== undefined) return none;
     found = lookup(state, meaning, choices);
     // A blank reusable pay row is not linked: answering it would fill other employers' forms.
     const shared = meaning.startsWith('salaryExpectation/') && found.answer?.scope.reuse === 'reusable';
@@ -835,7 +899,8 @@ function desired(state, f, label) {
   }
   if (value === null) return null;
   if (value !== '') {
-    if (answer.answerId) state.used.add(answer.answerId);
+    if (answer.answerId) state.uses(answer.answerId);
+    else state.link = value;
     if (LINKS.includes(answer.scope.field)) state.references.push(`${value} in ${label}`);
   }
   return value;
@@ -857,34 +922,43 @@ const PROMPT = /^[\s\-\u2013\u2014.]*((please )?(select|choose|pick)( (one( of [
 // `placeholder` is one that whoever read the page saw to be none, such as "No answer".
 const isNone = (f, one) => f.placeholder !== undefined && norm(one) === norm(f.placeholder);
 const isPrompt = (f) => ['select', 'radio'].includes(f.type) && Boolean(f.value) && ((f.type === 'select' && PROMPT.test(f.value)) || isNone(f, f.value));
+// Whether that is all a field will hold, by what is recorded of it (`kept`).
+const staysEmpty = (kept, f) => kept.has(f.key) && [sha256(''), sha256('false'), ...(isPrompt(f) ? [sha256(f.value)] : [])].includes(kept.get(f.key).digest);
 const holds = (f) => (Boolean(f.value) && !isPrompt(f)) || f.checked === true || Boolean(f.files?.length) || f.hasValue === true;
 
 const PLACE = /^(location|(permanent|previous)Location(\/.+)?)$/;
 // Whether a field shows a value, also as the site writes it: a phone number in its own
-// notation, a link with its scheme, other spaces. A list of places adds the rest of the
-// name.
+// notation, a link with its scheme, other spaces, an amount with its thousands set apart. A
+// list of places adds the rest of the name.
 const spaced = (said) => String(said ?? '').replace(/\s+/g, ' ').trim();
 const bareLink = (said) => spaced(said).replace(/^https?:\/\//i, '').replace(/\/$/, '');
 const shows = (f, value) => (value !== '' && f.meaning === 'phone' && !f.options ? samePhone(f.value, value, f.code, f.dialled)
-  : (f.value ?? '') === value || (value !== '' && !f.options && (spaced(f.value) === spaced(value) || (LINKS.includes(f.meaning) && bareLink(f.value) === bareLink(value)))))
+  : (f.value ?? '') === value || (value !== '' && !f.options && (spaced(f.value) === spaced(value) || sameAmount(spaced(f.value), value) || (LINKS.includes(f.meaning) && bareLink(f.value) === bareLink(value)))))
   || (f.search === true && PLACE.test(f.meaning ?? '') && value.includes(',') && townOption([f.value ?? ''], value) !== undefined);
 const sameSet = (one, other) => one.length === other.length && one.every((name) => other.includes(name));
 
 // The dialling code of the person's own number, and its country: from the number, what was
-// saved, or their country.
+// saved, or their country. Beside the number, `by` are the saved answers that say the code,
+// `where` those that say which of its countries, and `lives` where the person lives.
 function dialled(state) {
-  const said = (meaning) => { const rows = saidIn(state, meaning); return new Set(rows.map((a) => norm(a.value))).size === 1 ? rows[0].value : ''; };
-  const [phone, code] = [said('phone'), codeOf(said('phoneCountry'))];
-  const country = countryOf(said('country')) || countryIn(said('location'), phone);
-  const dial = numberOf(phone).dial || code.dial || dialOf(country);
-  return { dial, country: [code.country, country].find((one) => one && dialOf(one) === dial) ?? countryWith(dial) };
+  const said = (meaning) => { const rows = saidIn(state, meaning); return new Set(rows.map((a) => norm(a.value))).size === 1 ? rows[0] : { value: '' }; };
+  const [number, saved, land, place] = ['phone', 'phoneCountry', 'country', 'location'].map(said);
+  const [phone, code] = [number.value, codeOf(saved.value)];
+  const country = countryOf(land.value) || countryIn(place.value, phone);
+  const own = numberOf(phone).dial;
+  const dial = own || code.dial || dialOf(country);
+  const lives = [countryOf(land.value) ? land.answerId : country && place.answerId].filter(Boolean);
+  const is = [code.country, country].find((one) => one && dialOf(one) === dial) ?? countryWith(dial);
+  const by = own ? [] : code.dial ? [saved.answerId] : lives;
+  const where = !is || !sharedDial(dial) ? [] : is === code.country ? [saved.answerId] : lives;
+  return { dial, country: is, by, where, lives };
 }
 // A phone number is right only under the code of its own country. Returns the text it holds,
 // or null.
 function phoneField(state, f, label, value) {
   const beside = codeOf(f.code).dial;
   if (!value || !beside || f.byPerson === true) return textField(state, f, label, value);
-  const { dial, country } = dialled(state);
+  const { dial, country, by, where } = dialled(state);
   if (!dial) {
     askOnce(state, 'phoneCountry', f.codeLabel ?? 'What is the country code of your phone number?', f.codeOptions ?? []);
     return null;
@@ -892,6 +966,7 @@ function phoneField(state, f, label, value) {
   // Beside its own code the number goes without it: some boxes cut what is too long.
   if (beside === dial) {
     const own = { ...f, dialled: dial };
+    for (const id of [...by, ...(f.dial && codeOf(f.code).country === country ? where : [])]) state.uses(id);
     return textField(state, own, label, shows(own, value) ? value : withoutCode(value, dial));
   }
   // The code first, in a field of its own or in the list beside the number, and then the
@@ -909,6 +984,7 @@ function phoneField(state, f, label, value) {
   if (f.dial && state.input.round <= MAX_ROUNDS) {
     act(state, f, label, { op: 'choose', value: `+${dial} ${countryName(country)}`.trim() });
     if (!f.value) act(state, f, label, { op: 'set', value });
+    for (const id of [...by, ...where]) state.uses(id);
     return value;
   }
   wrong();
@@ -990,7 +1066,7 @@ function checkbox(state, f, label, tick) {
     }
     const said = found.status === 'answered' ? norm(found.answer.value) : '';
     want = said === 'true' || said === 'yes';
-    if (want) state.used.add(found.answer.answerId);
+    if (want) state.uses(found.answer.answerId);
     if (f.required && !want) {
       if (found.status === 'answered') {
         state.decide({ answerId: found.answer.answerId, still: 'unticked' }, `Your saved answer does not tick this required box, so decide it on the form or skip this job: ${oneLine(label, 120)}`);
@@ -1002,7 +1078,7 @@ function checkbox(state, f, label, tick) {
       } else ask(state, meaning, label, []);
       return f.checked ? uncheck(state, f, label) : null;
     }
-    if (said === 'false' || said === 'no') state.used.add(found.answer.answerId);
+    if (said === 'false' || said === 'no') state.uses(found.answer.answerId);
   }
   if (Boolean(f.checked) !== want) act(state, f, label, { op: want ? 'check' : 'uncheck' });
   return String(want);
@@ -1059,17 +1135,30 @@ function checkLetter(state, text) {
     if (found.status === 'ambiguous') return [];
     const own = found.status === 'answered' ? [found.answer] : [];
     const fact = found.status === 'none' ? factFor(state, meaning, []) : undefined;
-    return [...own, ...(fact ? [{ value: fact.value }] : []), ...profileLinks(state, meaning, 'letter').map((value) => ({ value }))];
+    return [...own, ...(fact ? [{ value: fact.value }] : []), ...profileLinks(state, meaning, 'letter').map((value) => ({ value, setup: true }))];
   }) : [];
-  for (const link of links) {
+  state.cited = [];
+  for (const link of new Set(links)) {
     const answer = approved.find((a) => a.value === link);
     if (!answer) problems.push('The letter holds a link that is not an approved reference for this employer.');
-    else {
-      if (answer.answerId) state.used.add(answer.answerId);
-      state.references.push(`${link} in cover letter`);
-    }
+    else state.cited.push(answer);
   }
   return problems;
+}
+// What the letter relies on, once it goes with the application.
+function cite(state) {
+  for (const { answerId, value, setup } of state.cited ?? []) {
+    state.references.push(`${value} in cover letter`);
+    tellLink(state, 'Cover letter', { answerId, value: answerId || setup ? value : '' });
+  }
+}
+// One link outside the fields of a form, by the saved answer or the setup that it is from.
+function tellLink(state, asks, { answerId, value }) {
+  state.takes.clear();
+  state.link = answerId ? '' : value;
+  if (answerId) state.uses(answerId);
+  tell(state, [], asks, value);
+  state.link = '';
 }
 
 // 'use' with the letter, 'omit', or 'write' when one is wanted and not drafted.
@@ -1206,19 +1295,45 @@ const unclear = (f) => `Not clear about whom${placeName(f)}`;
 // doubt about one control is a doubt about all that are one question with it.
 function whose(state, fields, doubted) {
   const all = new Map(doubted);
-  const [against, own] = [new Set(), new Set()];
+  const own = new Set();
+  state.against = [];
   for (const set of setsOf(fields)) if (set.some((f) => all.has(f))) for (const f of set) if (!all.has(f)) all.set(f, unclear(f));
   for (const f of fields.filter((one) => one.visible !== false && one.about !== undefined)) {
     if (f.about === 'applicant') {
-      if (all.has(f)) against.add(oneLine(f.label, 80) || f.key);
+      if (all.has(f)) state.against.push(f);
     } else if (!all.has(f)) {
       all.set(f, f.about === 'other' ? `Somebody else${placeName(f)}` : unclear(f));
       if (/^your (own )?\b/i.test(f.label ?? '')) own.add(oneLine(f.label, 80));
     }
   }
-  if (against.size) state.report.push(`Read as the applicant's, but the form points at somebody else, so not filled from their answers: ${[...against].join(', ')}`);
   if (own.size) state.report.push(`Read as somebody else's, but the form speaks to the applicant: ${[...own].join(', ')}`);
   return all;
+}
+
+// Where the form and whoever read it disagree, once it is known what each field will hold.
+// One that was asked for itself holds the answer to that very question.
+function tellAgainst(state, filled) {
+  const named = (list) => [...new Set(list.map((f) => oneLine(f.label, 80) || f.key))].join(', ');
+  const { true: asked = [], false: empty = [] } = Object.groupBy(state.against, (f) => filled(f));
+  const says = "Read as the applicant's, but the form points at somebody else, so";
+  if (empty.length) state.report.push(`${says} not filled from their answers: ${named(empty)}`);
+  if (asked.length) state.report.push(`${says} filled only with the answer to that very question: ${named(asked)}`);
+}
+
+// The questions that nobody has to answer and that stay empty, each once and all together.
+// `kept` has what each field will hold. Whatever has a line of its own is left out.
+function tellBlank(state, fields, kept) {
+  const empty = (f) => staysEmpty(kept, f);
+  const mates = (f) => (f.type === 'checkbox' && f.question && !f.itself ? fields.filter((one) => one.type === 'checkbox' && one.question === f.question && one.group === f.group) : [f]);
+  const free = fields.filter((f) => !f.required && f.byPerson !== true && !CONSENT.test(f.meaning ?? '') && !state.against.includes(f) && mates(f).every(empty)
+    && !mates(f).some(({ key }) => state.explained.has(key) || state.decided.get(key)?.line));
+  const names = (list) => {
+    const all = [...new Set(list.map((f) => oneLine((mates(f).length > 1 && joined(f.question)) || wordsFor(f) || 'one whose words could not be read', 80)))];
+    return `${all.slice(0, 12).join('; ')}${all.length > 12 ? `; and ${all.length - 12} more` : ''}`;
+  };
+  const { true: told = [], false: open = [] } = Object.groupBy(free, (f) => mates(f).some(({ key }) => state.told.has(key)));
+  if (told.length) state.report.push(`Left blank, as you chose: ${names(told)}`);
+  if (open.length) state.report.push(`Optional and left blank: ${names(open)}`);
 }
 
 // No form is prepared while it calls a value wrong or a required question is empty,
@@ -1247,6 +1362,7 @@ function leaveBlank(state, fields, kept) {
     const { entry, line } = state.decided.get(f.key) ?? {};
     state.demographics = state.demographics.filter((one) => one !== entry);
     state.report = state.report.filter((one) => one !== line);
+    state.explained.add(f.key);
     state.report.push(`Left blank, because the form does not keep your answer: ${wordsFor(f) ?? whereabouts(fields, f)}`);
   };
   // After the files, one that was left empty before them is not tried again.
@@ -1320,6 +1436,11 @@ function webForm(state, destination) {
     const label = oneLine(f.label) || f.key;
     state.blank = '';
     state.at = [f.key];
+    state.takes.clear();
+    state.link = '';
+    const lines = state.report.length;
+    // What stands between two questions parts them, whatever becomes of it.
+    if (f.visible !== false) state.trail.push({ f, held: null, from: [] });
     if (f.visible === false) {
       if (f.look && f.opens === false) {
         if (f.required) state.report.push(`Left empty, because nobody can open the part of the page with it: ${oneLine(label, 120)}`);
@@ -1430,6 +1551,9 @@ function webForm(state, destination) {
       state.block('capability', `The page does not show your choice for "${oneLine(called, 120)}"`, 'Look at it on the page and choose it yourself');
       held = null;
     }
+    if (state.report.length > lines) state.explained.add(f.key);
+    Object.assign(state.trail.at(-1), { held, from: [...state.takes] });
+    tell(state, [f.key], asks, f.type === 'checkbox' && held ? { true: 'ticked', false: 'not ticked' }[held] : isPrompt(f) && held === f.value ? '' : held);
     if (held !== null) hold(f, label, held);
   }
   for (const one of state.codes) one();
@@ -1492,9 +1616,13 @@ function webForm(state, destination) {
       values.push({ name: label, digest: sha256(text) });
     }
   }
-  if (!uploaded && !letterText) state.permissions.delete('coverLetter');
+  if (uploaded || letterText) cite(state);
+  else state.permissions.delete('coverLetter');
 
   const blank = leaveBlank(state, form.fields, kept);
+  tellBlank(state, form.fields, kept);
+  if (form.switchedOff?.length) state.report.push(`Required, but switched off by the site and so left empty: ${form.switchedOff.map((one) => oneLine(one, 80)).join('; ')}`);
+  tellAgainst(state, (f) => kept.has(f.key) && !staysEmpty(kept, f));
   // What shows for the first time in a later step was not changed by anything.
   const again = state.actions.filter(({ key }) => input.round > MAX_ROUNDS * 4 || form.fields.find((f) => f.key === key).tries !== 0);
   if (!blank && again.length && input.round > state.rounds) {
@@ -1534,12 +1662,13 @@ function emailApplication(state, destination) {
     if (!person?.conflict) ask(state, 'fullName', 'Your full name', []);
     return parked(state);
   }
-  state.used.add(person.answerId);
   const name = oneLine(person.value, 100);
+  state.uses(person.answerId);
+  tell(state, [], 'Name in the email', name);
   const links = [];
   for (const answer of LINKS.flatMap((meaning) => emailLinks(state, meaning))) {
     if (!/^https?:\/\/\S+$/.test(answer.value) || links.includes(answer.value)) continue;
-    if (answer.answerId) state.used.add(answer.answerId);
+    tellLink(state, 'Link in the email', answer);
     state.references.push(`${answer.value} in email body`);
     links.push(answer.value);
   }
@@ -1548,7 +1677,8 @@ function emailApplication(state, destination) {
     if (input.round > MAX_ROUNDS) state.block('capability', 'No acceptable cover letter could be made');
     else return result('letter', { reasons: plan.problems ?? [] });
   }
-  if (!plan.use) state.permissions.delete('coverLetter');
+  if (plan.use) cite(state);
+  else state.permissions.delete('coverLetter');
   if (state.blockers.size) return parked(state);
   if (state.created.length) return result('fill', { save: { answers: state.created }, report: state.report });
 

@@ -53,7 +53,11 @@ export function openDesk(base) {
       const binding = JSON.parse(readFileSync(join(project, '.tapjob', 'binding.json'), 'utf8'));
       const answer = await run(path, { root: project, project, binding, ...reads(path.startsWith('tapjob-find') ? FIND_TABS : undefined), ...input }, args);
       for (const { tab, values, rows } of [...(answer.appends ?? []), ...(answer.writes?.appends ?? [])]) drive.append(tab, rows ?? [values]);
-      if (path.endsWith('cli.mjs')) drive.append('Answers', answer.rows ?? []);
+      if (path.endsWith('cli.mjs')) {
+        drive.append('Answers', answer.rows ?? []);
+        // What was saved, in plain form: the script prints only the rows.
+        answer.asked = answer.rows?.length ? drive.records('Answers').slice(-answer.rows.length).map(({ question, choices, scope, value }) => ({ question, choices: JSON.parse(choices || '[]'), field: JSON.parse(scope).field, value })) : [];
+      }
       drive.set([...(answer.updates ?? []), ...(answer.update ?? []), ...(answer.writes?.updates ?? [])]);
       save();
       return answer;
