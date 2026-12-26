@@ -375,6 +375,8 @@ test('only a fresh verification link for this site and account is opened', () =>
     ['another sender', { from: 'noreply@evil.example' }],
     ['another account', { account: 'other@example.test' }],
     ['older than the request', { receivedAt: '2026-12-23T22:00:00Z' }],
+    // No allowance for the clock, as for receipts: it may be the code before this one.
+    ['a second older than the request', { receivedAt: new Date(Date.parse(asked.requestedAt) - 1000).toISOString() }],
     ['no time', { receivedAt: undefined }],
   ]) {
     const refused = await call('verify', { ...asked, message: message(over) });

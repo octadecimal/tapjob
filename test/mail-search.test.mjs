@@ -64,11 +64,12 @@ test('checking for receipts gives its searches ready to use', () => inWorld((r) 
 }, async (world) => {
   const given = await world.step('searches');
   assert.equal(given.ok, true, given.reason);
-  assert.deepEqual([given.search.from, given.search.through], ['2026-12-21T17:00:00Z', world.now()]);
+  // Two minutes early, for a clock on this machine that is ahead.
+  assert.deepEqual([given.search.from, given.search.through], ['2026-12-21T16:58:00Z', world.now()]);
   const all = given.queries.join(' ');
   for (const letter of ['A', 'B', 'E']) assert.ok(all.includes(`"Employer ${letter}"`), letter);
   for (const letter of ['C', 'D']) assert.ok(!all.includes(`"Employer ${letter}"`), letter);
-  assert.ok(all.endsWith(`after:${epoch('2026-12-21T17:00:00Z')}`));
+  assert.ok(all.endsWith(`after:${epoch('2026-12-21T16:58:00Z')}`));
 }));
 
 test('with no attempt to settle there is no mail to search', () => inWorld((r) => { r.Applications = []; }, async (world) => {
