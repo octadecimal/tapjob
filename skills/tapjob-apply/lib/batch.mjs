@@ -6,7 +6,7 @@
 // read (see ../../shared/steps.md).
 import { ANSWERS, historyCovered, RULED_OUT, settleHistory, stopsRetry, toldApplied, UNCONFIRMED } from '../../shared/lib/history.mjs';
 import { barred, countItems, doneItems, jobStates, needsTable, nextSteps, picked } from '../../shared/lib/job-state.mjs';
-import { checkTransition, currentAttempt, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
+import { checkTransition, currentAttempt, DISPATCHED, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
 import { retryOf } from '../../shared/lib/store.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { checkPermission, DECLINE, LEAVE_BLANK, severalOf, takesSeveral } from '../../shared/lib/answers.mjs';
@@ -17,9 +17,9 @@ import { BLOCKERS, HISTORY_STOPS, OWN_STOPS, PARKED_BY_AGENT } from '../../share
 import { isTime, isUuid } from '../../shared/lib/values.mjs';
 import { openRun, openSheet, beat, lacks, mailRun, problem, refuse } from '../../shared/lib/context.mjs';
 import { conflicts, madeAt, unfinished } from '../../shared/lib/evidence.mjs';
-import { readProof } from '../../shared/lib/proof.mjs';
+import { readProof, readUsed } from '../../shared/lib/proof.mjs';
 import { heldByMail, mailFirst, onlyTheyKnow, refuseForMail } from '../../shared/lib/late-mail.mjs';
-import { external, renderScreen, screenTime } from '../../shared/lib/render.mjs';
+import { external, fileLink, renderScreen, screenTime } from '../../shared/lib/render.mjs';
 import { groupQuestions } from '../prepare/prepare.mjs';
 import { site as siteOfHost } from '../../shared/lib/employers.mjs';
 import { inMailbox, mailSearches } from '../../shared/lib/mail-search.mjs';
@@ -610,6 +610,43 @@ export function verify(input, env) {
   return { ok: true, open: usable[0] };
 }
 
+// What of the person's saved answers went out on forms since the last batch was approved:
+// each question a form asked in other words, or with an option chosen for it, once for all
+// jobs with the same answer. It comes from what preparing left on this machine, so it does
+// not rest on the agent having said it.
+const MOST = 25;
+function answersUsed({ store, profile, root }, batchId) {
+  const batches = Object.entries(profile).filter(([key]) => key.startsWith('batch/')).map(([key, { approvedAt }]) => ({ id: key.slice('batch/'.length), at: Date.parse(approvedAt) }));
+  const last = batches.sort((a, b) => b.at - a.at)[0];
+  const rows = store.applications.filter((row) => [...DISPATCHED, 'prepared'].includes(row.state)
+    && (batchId ? row.batchId === batchId : row.batchId === last?.id || Date.parse(row.attemptedAt ?? row.updatedAt) >= last?.at));
+  const groups = new Map();
+  const files = [];
+  let same = 0;
+  let unknown = 0;
+  for (const row of rows) {
+    const { employer } = jobOf(store, row);
+    const found = readUsed(root, row.applicationId);
+    if (!found) { unknown += 1; continue; }
+    if (found.file) files.push(fileLink(employer, found.file));
+    for (const one of found.used) {
+      if (one.same === true) { same += 1; continue; }
+      const key = JSON.stringify([one.question.toLowerCase().replace(/[\s*:?.]+/g, ' ').trim(), one.answer]);
+      if (!groups.has(key)) groups.set(key, { ...one, employers: new Set() });
+      groups.get(key).employers.add(employer);
+    }
+  }
+  const all = [...groups.values()].sort((a, b) => b.employers.size - a.employers.size);
+  const named = (employers) => [...employers].slice(0, 3).map((name) => external(name, 40)).join(', ') + (employers.size > 3 ? ` and ${employers.size - 3} more` : '');
+  const items = [
+    ...(same ? [`Saved answers used for the very same question · ${same}`] : []),
+    ...(files.length ? [`Every answer, by job · ${files.slice(0, MOST).join(' · ')}${files.length > MOST ? ` · ${files.length - MOST} more in the proof folder` : ''}`] : []),
+    ...(unknown ? [`Applications without a record of their answers on this machine · ${unknown}`] : []),
+  ];
+  const cells = all.slice(0, MOST).map(({ question, answer, employers }) => [`${external(question, 120)} → ${external(answer, 80)}`, named(employers)]);
+  return { items, table: { headers: ['Your saved answers on forms', 'Jobs'], rows: [...cells, ...(all.length > MOST ? [[`${all.length - MOST} more in the files above`, '']] : [])] } };
+}
+
 // input adds { mode?, batchId? }. Read-only: no lock is needed.
 export function report(input, env) {
   const context = openSheet(input, env);
@@ -642,11 +679,13 @@ export function report(input, env) {
   if (needing.length) items.push(`Estimated time with you · about ${Math.max(1, minutes)} ${minutes > 1 ? 'minutes' : 'minute'}`);
   if (entries.some((e) => SENT.includes(e.row?.state) && e.row.state !== 'confirmed')) items.push('A sent application without a receipt is not proof either way');
   if (!batches.length) items.push('No approved batch yet');
+  const used = answersUsed(context, input.batchId);
+  items.push(...used.items);
 
   const { rest, receipts, needs, ready: more, find } = nextSteps(entries);
   const actions = [...rest, ...receipts, ...needs, ...more, ...find];
   if (actions.length < 2) actions.push('Say “what’s my status?” at any time.');
 
   const where = { away: ['Away'], here: ['Here'] }[input.mode] ?? [];
-  return { ok: true, screen: renderScreen({ skill: 'Apply', context: where, time: screenTime(now, profile.timeZone), items, tables: [needsTable(entries)], actions: actions.slice(0, 4) }), questions, earlier, handoffs };
+  return { ok: true, screen: renderScreen({ skill: 'Apply', context: where, time: screenTime(now, profile.timeZone), items, tables: [needsTable(entries), used.table], actions: actions.slice(0, 4) }), questions, earlier, handoffs };
 }

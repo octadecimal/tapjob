@@ -33,5 +33,5 @@ export function searches(input, env) {
     .map((row) => aboutAttempt(row, store, open.includes(row.applicationId) ? readProof(root, row.applicationId) : null));
   const from = about.map((one) => one.since).sort()[0]?.replace('.000Z', 'Z') ?? now;
   const { queries, unchecked } = mailSearches(about);
-  return { ok: true, ...(queries.length && mailboxFirst(mailRun(context))), queries: queries.map((query) => inMailbox(query, profile.mailbox, session)), unchecked, search: { from, through: now } };
+  return { ok: true, ...(queries.length && mailboxFirst(mailRun(context))), queries: queries.map((query) => inMailbox(query, profile.mailbox, session)), unchecked, search: { from, through: now }, then: 'Send `search` to `reconcile` with `"complete"` added: true only when every page of every search was read and `unchecked` is empty, else false.' };
 }

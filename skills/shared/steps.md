@@ -80,6 +80,8 @@ Nothing is wrong with the Sheet, so do not tell the person yet.
   such as a search for the trash, a tab, its `grid` or the accounts. It comes
   without a `screen`. Correct your call, read all the step's inputs again and run
   the same step again.
+- **`track.mjs` or `setup.mjs` refuses without a `screen`:** the step was called wrongly or too
+  early. Do what the reason says.
 - **A tab changed during the read:** read all the step's inputs again and repeat it.
 
 A refusal that names neither, such as a shared Sheet, one in the trash or the wrong

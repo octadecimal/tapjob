@@ -1,5 +1,7 @@
 // The one text layout every Tapjob skill uses. See ../output.md.
 
+import { pathToFileURL } from 'node:url';
+
 // Text from the Sheet, a posting or mail: one line, shortened, never Markdown.
 export function external(value, limit = 120) {
   const flat = String(value ?? '').replace(/\s+/g, ' ').trim();
@@ -10,6 +12,9 @@ export function external(value, limit = 120) {
     .replace(/^[-+=]/, '\\$&')
     .replace(/^(\d+)\./, '$1\\.');
 }
+
+// A link to a file on this machine. Its name is outside text.
+export const fileLink = (name, path) => `[${external(name, 40)}](${pathToFileURL(path).href.replace(/[()]/g, (c) => (c === '(' ? '%28' : '%29'))})`;
 
 const zoned = (now, timeZone) => new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone }).format(new Date(now));
 

@@ -9,7 +9,7 @@ import { keepSave } from '../../shared/lib/claude-saves.mjs';
 import { checkIdentity, forget, holdLocks, lacks, needsFull, proven, readsFor, remember } from '../../shared/lib/context.mjs';
 import { sha256 } from '../../shared/lib/digest.mjs';
 import { TapjobError, WORK_TABS } from '../../shared/lib/schema.mjs';
-import { contained, LINKED, readProof } from '../../shared/lib/proof.mjs';
+import { contained, LINKED, readProof, USED } from '../../shared/lib/proof.mjs';
 import { knownUploads, saveUploads, uploadSeen, withReading } from '../../shared/lib/resume-upload.mjs';
 import { givenFiles, saveGiven, withGiven, withLines } from '../../shared/lib/uploads.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
@@ -141,7 +141,7 @@ async function run(input, session) {
     try {
       if (result.formRead && (uploadSeen(uploads) || uploadSeen(known))) saveUploads(project, applicationId, uploads, now);
     } finally {
-      for (const name of ['manifest.json', 'email.json', 'report.txt']) rmSync(join(project, folder, name), { force: true });
+      for (const name of ['manifest.json', 'email.json', 'report.txt', USED]) rmSync(join(project, folder, name), { force: true });
     }
     if (result.status === 'letter') return { ...answerOf('letter', result.reasons), questions: [] };
 
@@ -162,7 +162,10 @@ async function run(input, session) {
     const rows = answers.map((a) => encodeRecord('Answers', a, header(input, 'Answers'), { interpretsInput }));
     const update = result.changes ? cellUpdates('Applications', read(input, 'Applications'), applicationId, result.changes, { interpretsInput }) : [];
     const last = ['prepared', 'parked'].includes(result.status) && !result.actions.length;
-    if (last) mkdirSync(join(project, folder), { recursive: true });
+    if (last) {
+      mkdirSync(join(project, folder), { recursive: true });
+      write(join(project, folder, USED), JSON.stringify(result.shown));
+    }
     if (result.status === 'prepared') {
       if (result.email) write(join(project, folder, 'email.json'), JSON.stringify(result.email, null, 2));
       write(join(project, folder, 'manifest.json'), JSON.stringify(result.manifest, null, 2));

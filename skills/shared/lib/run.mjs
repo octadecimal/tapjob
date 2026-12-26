@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { acquireLocalLock, localLockState, noteClearing, releaseLocalLock, standingLock, takeOverLocalLock } from './local-lock.mjs';
 import { claimLock, describeLock, releaseLock, STALE_AFTER_MINUTES } from './writer.mjs';
 import { isUuid } from './values.mjs';
-import { openSheet, openRun, beat, lacks, lastActivity, problem, readBinding, readsFor, refuse, remember } from './context.mjs';
+import { openSheet, openRun, beat, lacks, lastActivity, misused, problem, readBinding, readsFor, refuse, remember } from './context.mjs';
 import { unfinished, usable } from './evidence.mjs';
 import { scanProof } from './proof.mjs';
 import { mailFirst } from './late-mail.mjs';
@@ -19,7 +19,7 @@ export function start(input, env) {
   const lock = standingLock(profile, binding.sheetId, { root: env.lockRoot });
   // An empty one is none: the run names itself.
   const runId = input.runId || randomUUID();
-  if (!isUuid(runId)) return refuse('A run needs a UUID.');
+  if (!isUuid(runId)) return misused('A run needs a UUID.');
   const takeover = input.takeover?.personConfirmedStopped === true && isUuid(input.takeover.runId) ? input.takeover : null;
 
   const options = { root: env.lockRoot, now: env.now };
@@ -39,7 +39,7 @@ export function start(input, env) {
     const staleRun = lock?.run ?? held.holder.runId;
     if (takeover?.runId !== staleRun) return refuse(`A stale lock needs a person to check it. ${active}`, { staleRun });
   }
-  if (profile.lock?.run === runId || held?.holder.runId === runId) return refuse('A new run needs its own ID.');
+  if (profile.lock?.run === runId || held?.holder.runId === runId) return misused('A new run needs its own ID.');
   const local = held ? takeOverLocalLock(binding.sheetId, held.holder, owner, { ...options, step: held.step }) : acquireLocalLock(binding.sheetId, owner, options);
   if (!local.ok) return refuse('Another run has just taken the lock on this machine. Let it finish.');
   if (!lock && standingLock(profile, binding.sheetId, options)) {
@@ -95,8 +95,8 @@ export function stopped(input, env) {
   if (gap) return problem(input) ?? gap;
   const context = openSheet(input, env, { released: true, tabs: ['Profile'] });
   if (!context.ok) return context;
-  if (!isUuid(input.runId)) return refuse('No run has been started.');
-  if (context.profile.lock?.run === input.runId) return refuse('The Sheet still shows this run. Save the released lock first.');
+  if (!isUuid(input.runId)) return misused('No run has been started.');
+  if (context.profile.lock?.run === input.runId) return misused('The Sheet still shows this run. Save the released lock first.');
   const released = releaseLocalLock(context.binding.sheetId, context.owner, { root: env.lockRoot });
   return released.ok ? { ok: true } : refuse('This run does not hold the lock on this machine.');
 }

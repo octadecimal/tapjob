@@ -619,7 +619,7 @@ test('refuses facts that hold private identifiers', (t) => {
   const w = world(t);
   const result = drive(w, { facts: { stated: { passportNumber: 'X1234567' }, provisional: {} } });
   assert.equal(result.step, 'blocked');
-  assert.doesNotMatch(result.screen, /X1234567/);
+  assert.doesNotMatch(JSON.stringify(result), /X1234567/);
   assert.ok(!JSON.stringify(w.files).includes('X1234567'));
 });
 
@@ -813,12 +813,29 @@ test('6: a machine turned off as a writer builds and claims nothing', (t) => {
   }
 });
 
-test('7: an unknown time zone stops with a screen', (t) => {
+test('7: an unknown time zone, as any wrong input, stops without a screen for the person', (t) => {
   const w = world(t);
   const result = drive(w, { timeZone: 'Pacific Standard Time' });
   assert.equal(result.step, 'blocked');
-  assertLayout(result.screen);
-  assert.match(result.screen, /time zone/);
+  assert.equal(result.screen, undefined);
+  assert.match(result.reason, /time zone/);
+  const wrong = drive(world(t), { answers: { 1: 'not a list' } });
+  assert.deepEqual([wrong.step, wrong.screen], ['blocked', undefined]);
+  assert.match(wrong.reason, /question 1 could not be saved as given/);
+});
+
+test('one application per employer is shown as Tapjob’s own setting until the person sets it', (t) => {
+  const w = world(t);
+  const line = () => /- (One application per employer.*)/.exec(drive(w, answered).screen)[1];
+  assert.equal(line(), 'One application per employer · yes (standard, say “allow more than one application per employer” to change)');
+  const bad = drive(w, { onePerEmployer: 'no' });
+  assert.deepEqual([bad.step, bad.screen, storeOf(w).profile.onePerEmployer], ['blocked', undefined, true]);
+  for (const [value, shown] of [[true, 'yes'], [false, 'no'], [true, 'yes']]) {
+    assert.equal(drive(w, { onePerEmployer: value }).step, 'done');
+    const row = storeOf(w).profileRows.find(({ key }) => key === 'onePerEmployer');
+    assert.deepEqual([row.value, row.source], [String(value), 'person']);
+    assert.equal(line(), `One application per employer · ${shown}`);
+  }
 });
 
 test('8: answers that landed are not asked again when their marker did not', (t) => {

@@ -199,7 +199,8 @@ form holds when that differs. What stands in a letter or an email is named as we
 is wrong, change that answer or leave `sameAs` out, and prepare again. These lines come
 once, with `prepared`, or `parked` without `actions`. With them, give the person a link to
 `reportFile`, which has every line: `onlyInFile` counts those only there, saved answers
-that went unchanged to the same question.
+that went unchanged to the same question. The closing `report` of the batch shows them once
+more, from what is kept here. That comes after sending, so it does not replace this.
 
 ## Facts, drafts and the letter
 
