@@ -769,7 +769,7 @@ function plan(ctx, input, env) {
   const { faults = [], missing: unsaid = [], done, mine } = env.prepared ?? {};
   if (faults.length) correct(askedFor(faults, mine), unsaid.length ? unsaid : undefined);
   // What only shows beside the Sheet. It is named together too.
-  const wrong = openAfter(env.project, env.session, { done, now });
+  const wrong = openAfter(env.project, env.session, { done, candidates: input.candidates, now });
   const { enough = enoughFor(width) } = input;
   const open = openLists(store);
   if (open.length > 1) refuse('More than one list is waiting to be approved. Someone needs to look at the Jobs tab.');
@@ -1022,7 +1022,7 @@ function plan(ctx, input, env) {
     }
     if (value.complete) {
       const end = lastOf(recorded.filter((r) => r.pass !== pass.pass), source);
-      if (end?.exhausted && end.complete) wrong.push(`${which}: this source was read to its end in pass ${end.pass}. Leave it out of later passes.`);
+      if (end?.exhausted && end.complete) wrong.push(`${which}: this source was read to its end in pass ${end.pass}. \`drop\` this pass, and leave the source out of later ones.`);
       if (!queries.length || queries.length > MOST_QUERIES || ![pass.query].flat().every((q) => string(q))) wrong.push(`${which} does not say what was searched. Give \`query\`, word for word, or a list of up to ${MOST_QUERIES}.`);
       // What a search found is no search. A thread, and a list read to its end, are pages.
       // Whether a posting's address is also that of a list, only its reader can tell.
@@ -1042,7 +1042,7 @@ function plan(ctx, input, env) {
       const before = (q) => (q.length < 500 ? others.find((r) => !(r.exhausted && pass.exhausted) && r.cursor === value.cursor && queriesOf(r.query).some((other) => words(other) === words(q))) : undefined);
       if (queries.length && queries.every(before)) {
         const same = before(queries[0]);
-        wrong.push(`${which} is the same search as pass ${same.pass}. ${source === 'alerts' ? `Alert mail has no other: once it was read to its end, send pass ${same.pass} again with \`exhausted\` as \`alertMail\`, and leave this pass out. Otherwise` : `If that is one page or one employer's list, read to its end, there is nothing broader: send pass ${same.pass} again with \`exhausted\` as \`page\` or \`list\`, and leave this pass out. Otherwise search again more broadly, or`} send \`complete: false\` and say why in \`gaps\`.`);
+        wrong.push(`${which} is the same search as pass ${same.pass}. ${source === 'alerts' ? `Alert mail has no other: once it was read to its end, send pass ${same.pass} again with \`exhausted\` as \`alertMail\`, and \`drop\` this one. Otherwise` : `If that is one page or one employer's list, read to its end, there is nothing broader: send pass ${same.pass} again with \`exhausted\` as \`page\` or \`list\`, and \`drop\` this one. Otherwise search again more broadly, or`} send \`complete: false\` and say why in \`gaps\`.`);
       }
     }
     out.setProfile(`coverage/${input.runId}/${source}/${pass.pass}`, value, now);

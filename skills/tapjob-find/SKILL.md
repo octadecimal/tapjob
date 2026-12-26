@@ -186,8 +186,8 @@ needs no reading of the Sheet. This gives the most open jobs for the least work:
    posting says, for all its places. Ask again for what comes back in `next`. With `cut`,
    read the rest at that address, or say `"rest": "unread"`.
 4. Hand each job that fits to `plan` with your judgment, by the `ref` of the place that
-   fits the person best: that one gives the link. The others on its line are settled with
-   it. Hand in none by a place that does not fit. Type none of its facts
+   fits the person best: that one gives the link. The others on its line wait with it, and
+   come back when that place closes or does not work for them. Hand in none by a place that does not fit. Type none of its facts
    ([input](#plan-input)): employer, title, place, number, link, date and pay come from
    the list. One that changed since comes back with `changed`: read and judge it again.
 5. Drop nothing without a word. Whatever was shown and is not handed in goes in
@@ -270,7 +270,8 @@ add `exhausted` to that complete pass, with an empty `cursor`:
 - `list`, for a source that is one employer's own careers list or board. `query` is
   its address and `employer` the name. Never a job site such as Indeed or LinkedIn.
 - `page`, for a source that is one board of several employers, all on one page, with no
-  further page and no search. `query` is its address.
+  further page and no search. `query` is its address. Its postings may be read, and handed
+  in, from the employers' own lists.
 
 A thread whose pass is `complete` counts as read to its end by itself.
 
@@ -357,7 +358,7 @@ rest until it is put right. Then send only what changes, with the `runId`:
 `{"corrected": [{"ref": "12k", "fit": "fair"}, {"candidate": 3, "pay": {…}}], "drop": ["13d"]}`,
 where `candidate` is the number it named. `drop` also takes out a pass, by its
 `{"source": "…", "pass": 1}`. `passes` and `history` may stand beside it, also only with
-what changes, `leftOut` as a whole, and more `candidates`, each in full. Judge again what
+what changes (of a pass that has `exhausted`, that too), `leftOut` as a whole, and more `candidates`, each in full. Judge again what
 you read only after that. A later round needs `width`, `sources` and
 `enough` no more, and of `history` only `mail` and what is new.
 
@@ -397,10 +398,12 @@ holds it back.
 - Pay is numbers as posted, `currency` as a code such as `USD`, and `period` one of
   `year`, `6 months`, `3 months`, `month`, `half month`, `2 weeks`, `week`, `day` and
   `hour`. Basis is `base` or `total`, only when it says so. Leave out what is not posted.
-  For pay by the hour or day add `hours`: `full`, `part` or the hours a week, only when the
-  posting says it. Five shifts of six hours are 30. The script compares it with the floor
+  For pay by the hour add `hours`: `full`, `part` or the hours a week. Five shifts of six
+  hours are 30. For pay by the day add `days`, the days a week: hours do not count there.
+  Give either only when the posting says it. The script compares it with the floor
   for 52 weeks, and asks the person about all that cannot be compared: another currency,
-  only a lowest figure under the floor, or hours that are not said.
+  only a lowest figure under the floor, only a highest one, a total against a floor for
+  base pay, or hours or days that are not said.
 - `titleMatch`: `yes`, `near` or `no` ([titles](pages.md)). A near one becomes a question
   in `everything`, and leaves the job unticked in the others.
 - `locationMatch`: `no` only when the place clearly fails. It removes the job, for that

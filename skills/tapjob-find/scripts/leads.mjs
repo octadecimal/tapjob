@@ -51,7 +51,8 @@ const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a !== '
 const A_YEAR = { year: 1, '6 months': 2, '3 months': 4, month: 12, 'half month': 24, '2 weeks': 26, week: 52, day: 260, hour: 2080 };
 // A posting may pay by more periods than a floor is given in.
 export const PAY_PERIODS = Object.keys(A_YEAR);
-const FULL_WEEK = 40;
+// What a week of work is counted in, by how the pay is given, and how many make a full one.
+const WEEK_OF = { hour: ['hours', 40], day: ['days', 5] };
 const amount = (n) => Math.round(n).toLocaleString('en-US');
 export const aPeriod = (period) => (!period ? '' : period === 'hour' ? 'an hour' : /^\d/.test(period) ? `every ${period}` : `a ${period}`);
 export const HOURS = ['full', 'part'];
@@ -63,8 +64,10 @@ export const BASES = ['base', 'total'];
 // since base pay is no higher, and so does pay on an unsaid basis against a floor for base
 // pay: it is base pay, or a total that is under the floor too. No pay at all is kept, and
 // noted. Pay that is there and cannot be held against the floor is `unclear`, and so is a
-// lowest figure under the floor without a highest. Pay by the hour or day needs to know
-// how many hours a week: `hours` is `full`, `part` or their number.
+// lowest figure under the floor without a highest, a highest without a lowest, and a total
+// against a floor for base pay. Pay by the hour needs to know how many hours a week: `hours`
+// is `full`, `part` or their number. Pay by the day needs `days`, unless one or seven a week
+// come to the same.
 export function payAgainst(pay, floor) {
   const [min, max] = [pay?.min, pay?.max].map((n) => (Number.isFinite(n) ? n : undefined));
   if (!floor || (min === undefined && max === undefined)) return {};
@@ -74,21 +77,23 @@ export function payAgainst(pay, floor) {
   const unclear = (why) => ({ unclear: true, said: `${posted}, ${why}` });
   if (!same(pay.currency, floor.currency)) return unclear(pay.currency ? `and your floor is in ${floor.currency}` : 'in no named currency');
   if (!Object.hasOwn(A_YEAR, per) || !Object.hasOwn(A_YEAR, by)) return unclear('for no known period');
-  const loose = per === 'hour' || per === 'day';
-  const { hours } = pay;
-  const week = loose && Number.isFinite(hours) ? hours : FULL_WEEK;
-  const inYear = (n) => n * (per === by ? 1 : A_YEAR[per] / A_YEAR[by]) * (week / FULL_WEEK);
+  const [unit, full] = WEEK_OF[per] ?? [];
+  const worked = pay[unit];
+  const week = Number.isFinite(worked) ? worked : full;
+  const inYear = (n) => n * (per === by ? 1 : (A_YEAR[per] / A_YEAR[by]) * (unit ? week / full : 1));
   const [low, high] = [min, max].map((n) => (n === undefined ? undefined : inYear(n)));
   const yearly = (n) => amount(n * A_YEAR[by]);
   const about = high === undefined ? `from ${yearly(low)}` : low === undefined || low === high ? yearly(high) : `${yearly(low)}-${yearly(high)}`;
-  const said = per === by && week === FULL_WEEK && !loose ? posted : `${posted}, about ${about} a year${loose ? ` at ${week} hours for 52 weeks` : ''}`;
-  // By the same hour or day the hours do not matter, only whether it is a full week.
-  if (loose && per === by) return max < floor.amount ? comparable({ below: true, said }) : { unclear: max === undefined && min < floor.amount, starts: min < floor.amount, said };
-  const known = !loose || hours === 'full' || Number.isFinite(hours);
-  if (high !== undefined && high < floor.amount) return known ? comparable({ below: true, said }) : { unclear: true, said };
-  if (!known) return { unclear: true, said: `${said}, and ${hours === 'part' ? 'it is part-time' : 'it does not say how many hours'}` };
+  const said = per === by && !unit ? posted : `${posted}, about ${about} a year${unit ? ` at ${week} ${unit} for 52 weeks` : ''}`;
+  // By the same hour or day it does not matter how many there are.
+  const known = !unit || per === by || Number.isFinite(worked) || (per === 'hour' && worked === 'full');
+  const [fewest, most] = known || per === 'hour' ? [1, 1] : [1 / full, 7 / full];
+  if (high !== undefined && high * most < floor.amount) return known || per === 'day' ? comparable({ below: true, said }) : { unclear: true, said };
+  if (!known && (per === 'hour' || !(low * fewest >= floor.amount))) return { unclear: true, said: `${said}, and ${worked === 'part' ? 'it is part-time' : `it does not say how many ${unit}${per === 'day' ? ' a week' : ''}`}` };
+  if (low === undefined) return { unclear: true, said: `${said}, with no lowest figure` };
   if (high === undefined && low < floor.amount) return { unclear: true, said: `${said}, with no highest figure` };
-  return { starts: low !== undefined && low < floor.amount, said };
+  if (same(pay.basis, 'total') && same(floor.basis, 'base')) return { unclear: true, said: `${said}, total pay, and your floor is for base pay` };
+  return { starts: low < floor.amount, said };
   // Base pay under a floor for everything together may still reach it.
   function comparable(out) {
     return same(pay.basis, 'total') || same(pay.basis, floor.basis) || (!pay.basis && (!floor.basis || same(floor.basis, 'base'))) ? out : { unclear: true, said: `${said}, ${pay.basis ? `${pay.basis} pay` : 'not saying what it covers'}, and your floor ${floor.basis ? `is for ${floor.basis} pay` : 'does not say what it covers'}` };
@@ -152,13 +157,14 @@ export function progress(entries, sources) {
 }
 
 // What can be read to its very end: the alert mail, one hiring thread, one
-// employer's own list, or a small board that is one page. A web search and a job site are not among them: they can
-// always be asked something else. The names of the first two sources are fixed,
-// so that no other source passes for them.
-const ENDS = { alertMail: ['alert'], thread: ['thread'], list: ['careers', 'board'], page: ['board'] };
+// employer's own list, or a small board that is one page, whose postings may be read at
+// the employers. A web search and a job site are not among them: they can always be asked
+// something else. The names of the first two sources are fixed, so that no other source
+// passes for them.
+const ENDS = { alertMail: ['alert'], thread: ['thread'], list: ['careers', 'board'], page: ['careers', 'board'] };
 const NAMED = { alertMail: 'alerts', thread: 'thread' };
 const ENGINES = /(^|\.)(google|bing|yahoo|duckduckgo|ecosia|kagi|startpage|brave|baidu|yandex)\.[a-z.]+$/;
-const JOB_SITES = /(^|\.)(linkedin|indeed|glassdoor|ziprecruiter|monster|simplyhired|careerbuilder|dice|wellfound|builtin|jooble|adzuna|stepstone|seek|reed|talent|jobs)\.[a-z.]+$/;
+const JOB_SITES = /(^|\.)(linkedin|indeed|glassdoor|ziprecruiter|monster|simplyhired|careerbuilder|dice|wellfound|builtin|jooble|adzuna|stepstone|seek|reed|talent|jobs)\.(?:[a-z]+|(?:com?|ac|org)\.[a-z]{2})$/;
 export function endFault({ exhausted, source, query, cursor, complete, gaps, employer, thread }, leads, now) {
   if (!Object.hasOwn(ENDS, String(exhausted))) return `takes only ${Object.keys(ENDS).join(', ')}, and never a web search`;
   if (complete !== true || gaps.length) return 'needs `complete: true` and no `gaps`';
@@ -226,9 +232,9 @@ const has = (v) => typeof v === 'string' && /[\p{L}\p{N}]/u.test(v);
 // What is wrong in the pay as it was given. What cannot be compared would pass the floor.
 export function payFaults(pay) {
   if ([undefined, null, 'none'].includes(pay)) return [];
-  if (typeof pay !== 'object' || Array.isArray(pay)) return ['`pay` is `none`, or `{"min", "max", "currency", "period", "hours", "basis"}`'];
+  if (typeof pay !== 'object' || Array.isArray(pay)) return ['`pay` is `none`, or `{"min", "max", "currency", "period", "hours", "days", "basis"}`'];
   const faults = [];
-  const { min, max, currency, period, basis, hours } = pay;
+  const { min, max, currency, period, basis, hours, days } = pay;
   const given = [min, max].filter((n) => ![undefined, null].includes(n));
   if (given.some((n) => !Number.isFinite(n) || n <= 0)) faults.push('`min` and `max` are plain numbers, such as `52000`');
   else if (given.length === 2 && min > max) faults.push('`min` is above `max`');
@@ -236,6 +242,7 @@ export function payFaults(pay) {
   if ((given.length || ![undefined, null, ''].includes(period)) && !PAY_PERIODS.includes(period)) faults.push(`\`period\` takes only ${words(PAY_PERIODS)}, not \`${period ?? ''}\``);
   if (![undefined, null, '', ...BASES].includes(basis)) faults.push(`\`basis\` takes only ${words(BASES)}, not \`${basis}\`. Leave it out when the posting does not say`);
   if (hours !== undefined && !HOURS.includes(hours) && !(Number.isFinite(hours) && hours > 0 && hours <= 80)) faults.push(`\`hours\` takes ${words(HOURS)} or the number of hours a week. Leave it out when the posting does not say`);
+  if (days !== undefined && !(Number.isFinite(days) && days > 0 && days <= 7)) faults.push('`days` is the number of days a week, for pay by the day. Leave it out when the posting does not say');
   return faults.map((fault) => `\`pay\`: ${fault}`);
 }
 

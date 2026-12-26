@@ -20,6 +20,8 @@ const passOf = (pass) => `Pass ${pass?.pass} of ${sourceName(pass?.source)}`;
 // Kept this long for a correction. Later the person's own words may have changed.
 const KEPT_MINUTES = 30;
 const MOST_NAMED = 40;
+const isEnough = (v) => Number.isInteger(v) && v >= 1;
+const isDay = (v) => isDate(v) || isTime(v);
 
 // ---- With what is kept ----
 
@@ -28,7 +30,8 @@ const isSame = (a, b) => (a?.ref !== undefined || b?.ref !== undefined ? sameRef
   : (has(a?.url) && has(b?.url) && canonicalUrl(a.url) === canonicalUrl(b.url)) || (has(a?.postingId) && a.postingId === b?.postingId && text(a.employer) === text(b?.employer)));
 
 // What is sent again takes the place of what was there: `leftOut` as a whole, a candidate or
-// a pass by what names it. `corrected` changes only what it says of a candidate.
+// a pass by what names it. `corrected` changes only what it says of a candidate. Of a pass
+// that is sent again its time and its end hold no more: they are said again or left out.
 export function merged(saved, given) {
   const { corrected, drop, candidates: whole, ...all } = given;
   const rest = Object.fromEntries(Object.entries(all).filter(([, value]) => value !== undefined && value !== null));
@@ -60,8 +63,10 @@ export function merged(saved, given) {
   const passes = list(saved.passes).filter((pass) => !undone.includes(passOf(pass))).map((pass) => ({ ...pass }));
   for (const pass of list(given.passes)) {
     const known = passes.find((one) => passOf(one) === passOf(pass));
-    if (known) Object.assign(known, pass);
-    else passes.push(pass);
+    if (known) {
+      for (const what of ['searchedAt', 'exhausted']) delete known[what];
+      Object.assign(known, pass);
+    } else passes.push(pass);
   }
   return {
     faults, input: {
@@ -93,13 +98,17 @@ const SUM = '(?:[$€£]|\\b(?:USD|CAD|AUD|EUR|GBP)\\s?)\\s?(\\d[\\d,]*(?:\\.\\d
 const RANGE = new RegExp(`${SUM}(?:\\s?(?:/|per |an? )\\w+| ?(?:USD|CAD|AUD))?\\s*(?:-|–|—|to|and)\\s*(?:up to )?(?:${SUM}|(\\d[\\d,]*(?:\\.\\d+)?)\\s?(k\\b)?)`, 'i');
 // A line that is a range and nothing else, or that ends in a range with its currency named.
 const ONLY = new RegExp(`^\\W*${RANGE.source}\\s*(?:USD|CAD|AUD|EUR|GBP)?\\W*$|: ?${RANGE.source}\\s*(?:USD|CAD|AUD|EUR|GBP)\\W*$`, 'i');
-const likely = (sum) => (sum >= 2 && sum <= 250) || (sum >= 1000 && sum <= 1_000_000);
+// A range with its currency behind it.
+const BEHIND = /(?<![$€£\d.,]\s?)\b(\d[\d,.]*k?\s*(?:-|–|—|to)\s*\d[\d,.]*k?)\s*(USD|CAD|AUD|EUR|GBP)\b/gi;
 function payLine(words) {
-  for (const line of words.split(/\n|(?<=[a-z)][.!])\s/)) {
+  for (const said of words.split(/\n|(?<=[a-z)][.!])\s/)) {
+    const line = said.replace(BEHIND, '$2 $1');
+    // Between the pay of an hour and that of a month there is only that of a day or a week.
+    const isLong = (sum) => sum <= 1_000_000 && (sum >= 1000 || (sum > 250 && /\b(?:day|daily|week|weekly)\b/i.test(line)));
     const sums = [...line.matchAll(new RegExp(SUM, 'gi'))].map(([, digits, k]) => Number(digits.replace(/,/g, '')) * (k ? 1000 : 1));
-    if (!sums.some(likely) || NO_PAY.test(line)) continue;
+    if (!sums.some((sum) => isLong(sum) || (sum >= 2 && sum <= 250)) || NO_PAY.test(line)) continue;
     const isRange = RANGE.test(line);
-    if (ONLY.test(line) || (PAID.test(line) && (isRange || (!NO_SUM.test(line) && (sums.some((sum) => sum >= 1000) || /hour|\bhr\b|^\W*(pay|rate|wage|compensation)/i.test(line)))))) return line.trim().slice(0, 160);
+    if (ONLY.test(line) || (PAID.test(line) && (isRange || (!NO_SUM.test(line) && (sums.some(isLong) || /hour|\bhr\b|^\W*(pay|rate|wage|compensation)/i.test(line)))))) return said.trim().slice(0, 160);
   }
   return '';
 }
@@ -121,13 +130,13 @@ function payOf(typed, row) {
   const own = Object.fromEntries(Object.entries(row.pay ?? {}).filter(([, value]) => !['', null, undefined].includes(value)));
   const figures = figuresIn(row.text);
   const wrong = ['min', 'max'].filter((what) => own[what] === undefined).map((what) => given[what]).filter((n) => Number.isFinite(n) && !figures.has(n));
-  if (wrong.length) faults.push(`\`pay\`: ${wrong.join(' and ')} is not in the posting. Give the figures as posted, or leave \`pay\` out`);
+  if (wrong.length) faults.push(`\`pay\`: ${wrong.join(' and ')} is not in the posting. Give the figures as posted, or \`"pay": "none"\``);
   const line = !row.pay && typed === undefined ? payLine(row.text) : '';
   if (line) faults.push(`\`pay\`: the posting says “${line}”. Give it, or \`"pay": "none"\` if that is not what the job pays`);
   const type = /part/i.test(row.type) ? 'part' : /full/i.test(row.type) ? 'full' : undefined;
   const pay = { ...given, ...own, ...((given.hours ?? type) !== undefined && { hours: given.hours ?? type }) };
   const paid = [pay.min, pay.max].some(Number.isFinite);
-  const shift = paid && ['hour', 'day'].includes(pay.period) && !Number.isFinite(pay.hours) ? shortShift(row.text) : '';
+  const shift = paid && pay.period === 'hour' && !Number.isFinite(pay.hours) ? shortShift(row.text) : '';
   if (shift) faults.push(`\`pay\`: the posting says “${shift}”. Give \`hours\`, the number of hours a week its shifts come to, or 40 if that is no shift`);
   return { faults, pay: paid ? pay : undefined };
 }
@@ -239,14 +248,18 @@ export function prepare(given, { root, session, now }) {
     const same = new Map(goesOn ? search.plan.judged : []);
     const sent = sentIn(given);
     const judged = [...new Set(refs)].map((ref) => { const { row } = byRef(all, ref) ?? {}; return [ref, goesOn && !sent.has(ref) && same.has(ref) ? same.get(ref) : row && isRead(row) ? row.self : row && isShown(row) ? `${row.self} unread` : '']; });
-    changeSearch(root, session, run, (one) => { one.plan = { at: now, input: structuredClone(typed), judged }; });
+    // What is refused below and may be left out is not kept.
+    const keep = structuredClone(typed);
+    if (!isEnough(keep.enough)) delete keep.enough;
+    for (const lead of list(keep.candidates)) if (isObject(lead) && !isDay(lead.postedAt)) delete lead.postedAt;
+    changeSearch(root, session, run, (one) => { one.plan = { at: now, input: keep, judged }; });
     for (const what of ['width', 'sources', 'enough']) if (input[what] === undefined && search[what] !== undefined) input[what] = search[what];
   }
   const keeps = mine;
   if (!Array.isArray(input.candidates) || input.width === undefined || input.sources === undefined) return { mine, keeps, input, faults };
 
   if (!WIDTHS.includes(input.width)) faults.push('Choose a width: everything, mustHaves or best.');
-  if (input.enough !== undefined && (!Number.isInteger(input.enough) || input.enough < 1)) faults.push('`enough` is the number of jobs the person asked for. Leave it out when they named none.');
+  if (![undefined, null].includes(input.enough) && !isEnough(input.enough)) faults.push('`enough` is the number of jobs the person asked for. Leave it out when they named none.');
   const missing = [];
   const sources = list(input.sources).map(sourceName).filter(Boolean);
   // In the run's own record the time is known: it was searched since this search began.
@@ -265,6 +278,7 @@ export function prepare(given, { root, session, now }) {
 
   const file = freshOf(all, now);
   const lines = linesOf(file, knownOf(search));
+  const at = new Map(lines.flatMap(({ posts }) => posts.map(({ row }) => [canonicalUrl(row.url), row])));
   const handed = new Map();
   let lost = false;
   const names = [];
@@ -281,10 +295,15 @@ export function prepare(given, { root, session, now }) {
       if (row) handed.set(row, whole);
       lead = whole;
       said.push(...wrong);
-    } else if (lead.pay === 'none') lead = { ...lead, pay: undefined };
+    } else {
+      if (lead.pay === 'none') lead = { ...lead, pay: undefined };
+      // Typed, a posting of a list is that posting still.
+      const row = lead.destination?.open !== false && has(lead.url) && at.get(canonicalUrl(lead.url));
+      if (row && !handed.has(row)) handed.set(row, lead);
+    }
     if (passes.length && !(sources.includes(sourceName(lead.source)) && Number.isInteger(lead.pass) && lead.pass >= 1)) lost = true;
     said.push(...wordFaults(lead));
-    if (lead.postedAt !== undefined && !isDate(lead.postedAt) && !isTime(lead.postedAt)) said.push('`postedAt` is a date such as `2026-12-01`. Leave it out when the posting shows none');
+    if (lead.postedAt !== undefined && !isDay(lead.postedAt)) said.push('`postedAt` is a date such as `2026-12-01`. Leave it out when the posting shows none');
     const name = [ref ?? (mine ? `candidate ${i + 1}` : ''), [text(lead.employer), text(lead.title)].filter(Boolean).join(' · ') || (ref ? '' : 'A lead')].filter(Boolean).join(' · ');
     names.push(name);
     if (said.length) faults.push(`${name}: ${said.join('; ')}.`);
@@ -293,12 +312,11 @@ export function prepare(given, { root, session, now }) {
   // An uncounted job would make its pass look empty and end the search early.
   if (lost) faults.push('Each lead needs its source and pass, from the planned sources.');
 
-  // One job in several places is one row in the Sheet, which knows the others by their
-  // address. A place that does not fit stays by itself.
-  for (const { posts, open } of lines) {
+  // One job in several places is one row in the Sheet, by the one place that is handed in.
+  // The others stay postings of their own: what becomes of that one is not said of them.
+  for (const { posts } of lines) {
     const fits = posts.map(({ row }) => row).filter((row) => handed.has(row) && handed.get(row).locationMatch !== 'no');
-    if (fits.length > 1 && fits.some((row) => handed.get(row).locationMatch !== 'yes')) faults.push(`${fits.map(({ ref }) => ref).join(' and ')} are one job in several places. Hand in only the one whose place fits.`);
-    for (const row of fits) handed.get(row).aliases = open.filter((other) => other !== row && handed.get(other)?.locationMatch !== 'no').map(({ url }) => url);
+    if (fits.length > 1) faults.push(`${fits.map(({ ref, url }) => ref ?? url).join(' and ')} are one job in several places. Hand in only the one whose place fits best, and \`drop\` the others.`);
   }
 
   const { faults: unclear, rows, told } = leaving(input.leftOut, file, lines);
@@ -314,11 +332,11 @@ export function prepare(given, { root, session, now }) {
   // Which postings this settles, as they are now, once the Sheet shows it.
   const keyOf = new Map(Object.entries(file.lists).flatMap(([key, from]) => from.rows.map((row) => [row, key])));
   const mark = (row) => [keyOf.get(row), row.id, row.self];
-  const covered = lines.flatMap((line) => line.open.filter((row) => handed.has(row) || line.posts.some((post) => handed.has(post.row) && handed.get(post.row).locationMatch !== 'no')));
+  const covered = lines.flatMap((line) => (line.posts.some(({ row }) => handed.has(row) && handed.get(row).locationMatch !== 'no') ? line.open : []));
   return {
     mine, keeps, input, faults, missing, done: {
-      rows: [...new Set([...covered, ...rows.keys()])].filter((row) => keyOf.has(row)).map(mark), outs: [...rows].filter(([row]) => keyOf.has(row)).map(([row, { why }]) => [...mark(row), why]), told, passes: named,
-      urls: [...handed.values()].map(({ url }) => url), employers: [...handed].filter(([row]) => file.lists[keyOf.get(row)]?.unnamed).map(([row, { employer }]) => [keyOf.get(row), text(employer)]),
+      rows: [...new Set([...handed.keys(), ...covered, ...rows.keys()])].filter((row) => keyOf.has(row)).map(mark), outs: [...rows].filter(([row]) => keyOf.has(row)).map(([row, { why }]) => [...mark(row), why]), told, passes: named,
+      urls: [...handed.values()].filter(({ ref }) => ref).map(({ url }) => url), employers: [...handed].filter(([row]) => file.lists[keyOf.get(row)]?.unnamed).map(([row, { employer }]) => [keyOf.get(row), text(employer)]),
     },
   };
 }
@@ -338,13 +356,17 @@ function stale(judged, given, input, file) {
   return [...new Set(refs)].map((ref) => `${ref}: it was judged before it was read as it is now. Say again in \`corrected\` what you found in it, or name it in \`leftOut\`.`);
 }
 // Once the Sheet was read: what it does not show after all is open again, and is named too.
-export function openAfter(root, session, { done, now }) {
+// So is a job that it has already for another place, when what it says holds for them all.
+export function openAfter(root, session, { done, candidates, now }) {
   const search = searchOf(root, session);
   if (!search || search.over || !done) return [];
   const file = readSaved(root, search.run, now);
   const marks = new Set(done.rows.map(([key, id, self]) => `${key} ${id} ${self}`));
+  const known = knownOf(search);
+  const links = new Map(list(candidates).filter((lead) => lead?.locationMatch !== 'no' && lead?.destination?.open !== false && has(lead?.url)).map((lead) => [canonicalUrl(lead.url), lead]));
+  const again = linesOf(file, known).filter(({ isListed }) => isListed).flatMap(({ posts }) => posts.map(({ row }) => canonicalUrl(row.url))).filter((url) => links.has(url) && !known.has(url)).map((url) => links.get(url));
   const open = unmentioned(file, search).filter(({ key, open: rows }) => rows.some((row) => !marks.has(`${key} ${row.id} ${row.self}`)) && !rows.some((row) => marks.has(`${key} ${row.id} ${row.self}`)));
-  return open.length ? [askUnmentioned(open)] : [];
+  return [...again.map((lead) => `${lead.ref ?? `candidate ${candidates.indexOf(lead) + 1}`}: the Sheet has this job already, for another of its places. \`drop\` it.`), ...(open.length ? [askUnmentioned(open)] : [])];
 }
 
 // The answer for what is wrong.
