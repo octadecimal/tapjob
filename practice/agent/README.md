@@ -79,7 +79,7 @@ node --import ./practice/apply/guard.mjs practice/agent/scripted-run.mjs [--show
 ## In Claude Code with the real Google Sheet
 
 `--connector claude` is the closest to a member who uses Claude Code. The skills are
-installed with `--claude-code`, their hook keeps each read of the Sheet for the scripts,
+installed with `--claude-code`, their hook carries rows between the Sheet and the scripts,
 and Google Drive and Google Sheets are the account's own connectors. The person, the
 employers and the mailbox stay invented, and the mailbox answers the calls Gmail has.
 

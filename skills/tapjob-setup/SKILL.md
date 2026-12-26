@@ -2,8 +2,18 @@
 name: tapjob-setup
 description: Use when a Tapjob user says "set up Tapjob", wants to finish an interrupted setup, or changes a saved setup answer, permission, résumé or job alert.
 hooks:
+  PreToolUse:
+    - matcher: "^mcp__claude_ai_Google_(Sheets__(get|update)_spreadsheet|Drive__get_file_(metadata|permissions))$"
+      hooks:
+        - type: command
+          command: node "${CLAUDE_PROJECT_DIR}/.claude/skills/shared/keep-read.mjs"
   PostToolUse:
-    - matcher: "^mcp__claude_ai_Google_Sheets__get_spreadsheet$"
+    - matcher: "^mcp__claude_ai_Google_(Sheets__(get|update)_spreadsheet|Drive__get_file_(metadata|permissions))$"
+      hooks:
+        - type: command
+          command: node "${CLAUDE_PROJECT_DIR}/.claude/skills/shared/keep-read.mjs"
+  PostToolUseFailure:
+    - matcher: "^mcp__claude_ai_Google_(Sheets__(get|update)_spreadsheet|Drive__get_file_(metadata|permissions))$"
       hooks:
         - type: command
           command: node "${CLAUDE_PROJECT_DIR}/.claude/skills/shared/keep-read.mjs"

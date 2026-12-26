@@ -905,7 +905,7 @@
     if (option) { press(option); await pause(80); }
     await shut(dial);
     ready();
-    return dialShown(dial);
+    return dial.isConnected ? dialShown(dial) : null;
   };
   // Presses a button and waits until it looks as it will.
   const pressed = async (el) => {
@@ -915,7 +915,8 @@
     for (let i = 0, was = ''; i < 10 && was !== css(el); i += 1) { was = css(el); await pause(50); }
   };
   // Makes one choice in a drawn field and says what that shows afterwards: the name of
-  // an option, '' for none, or for a box whether it is ticked.
+  // an option, '' for none, or for a box whether it is ticked. Null when the page drew the
+  // control anew meanwhile: read the form again.
   const choose = async (key, value) => {
     ready();
     touched.add(key);
@@ -924,14 +925,15 @@
     const info = drawn.get(el);
     if (el?.multiple && el.isConnected && !stuck()) {
       await chooseSeveral(el, null, [value].flat());
-      return allChosen(el);
+      return el.isConnected ? allChosen(el) : null;
     }
     if (!info || !el.isConnected || stuck()) return null;
     if (info.barred && !info.twin) return chosenIn(el, info);
     if (info.kind === 'box') {
       if (isOn(el) !== (value === true)) press(el);
       await pause(50);
-      return isOn(el);
+      ready();
+      return drawn.has(el) ? isOn(el) : null;
     }
     if (info.kind === 'list') {
       ours.set(key, value);
@@ -1762,8 +1764,10 @@
     const last = Math.max(0, ...[...chosenFiles.values()].map(({ at }) => at));
     for (const end = last + 5000; Date.now() < end && (Date.now() - last < 300 || [...chosenFiles.keys()].some((el) => working(el)));) await pause(100);
   };
-  const fateOf = async (el, uploads) => {
-    const files = el.isConnected ? await Promise.all([...el.files].map(async (one) => ({ name: one.name, digest: await digest(one) }))) : [];
+  const digests = new WeakMap(); // a file → its digest, worked out before the page is read
+  const filesIn = (el) => (el.isConnected ? [...el.files] : []);
+  const fateOf = (el, uploads) => {
+    const files = filesIn(el).map((one) => ({ name: one.name, digest: digests.get(one) }));
     const wrong = refuses(el, uploads);
     const passed = [...chosenFiles.get(el)?.passed ?? []];
     return {
@@ -1990,14 +1994,31 @@
     return [{ label: unmarked(title).slice(0, 120), required: parts.some((one) => markOfLabel(one) === 'must') || markIn(words) === 'must' }];
   }).filter((one, i, all) => all.findIndex((other) => other.label === one.label) === i);
 
+  // The page may draw itself anew whenever something is waited for. So all that takes time
+  // comes first, and then the page is looked at and judged in one piece (readAll).
   const inspect = async () => {
     await pressesDone();
     await settled();
-    const seen = look();
-    if (guarding) seen.scopes.forEach(cover);
-    once = new Map();
-    draw(seen);
+    const glance = () => {
+      const seen = look();
+      if (guarding) seen.scopes.forEach(cover);
+      once = new Map();
+      draw(seen);
+      return seen;
+    };
+    glance();
     await lookAgain();
+    for (let i = 0; i < 5; i += 1) {
+      const seen = glance();
+      const uploads = [...new Set([...seen.controls.map(({ el }) => el).filter((el) => el.type === 'file'), ...chosenFiles.keys()])];
+      const files = uploads.flatMap(filesIn).filter((one) => !digests.has(one));
+      if (!files.length) return readAll(seen, uploads);
+      await Promise.all(files.map(async (one) => digests.set(one, await digest(one))));
+    }
+    throw new Error('The page keeps changing the files it holds while they are read. Wait a moment and run tapjobForm.inspect() again. If it goes on, report allSectionsChecked: false.');
+  };
+  // Nothing in here waits.
+  const readAll = (seen, uploads) => {
     for (const key of touched) tries.set(key, (tries.get(key) ?? 0) + 1);
     touched.clear();
     const { scopes, controls } = seen;
@@ -2016,7 +2037,6 @@
     // Boxes of one run have one `group`.
     const around = new Map(scopes.map((scope) => [scope, partsOf(scope)]));
     const runs = [];
-    const uploads = [...new Set([...controls.map(({ el }) => el).filter((el) => el.type === 'file'), ...chosenFiles.keys()])];
     let index = 0;
     // What must be answered, is empty, and cannot be: the page switched it off.
     const away = new Set();
@@ -2143,7 +2163,7 @@
         // Words the page adds once it has the file are not its name, and one it switched off
         // or hid because it has the file is no obstacle.
         if (chosenFiles.has(el) && uploadsRead.has(el)) field.label = uploadsRead.get(el).field.label;
-        Object.assign(field, await fateOf(el, uploads), chosenFiles.has(el) && shown && { visible: true });
+        Object.assign(field, fateOf(el, uploads), chosenFiles.has(el) && shown && { visible: true });
         const about = plain(text(spotOf(el)).slice(0, 400));
         if (AUTOFILL.test(about)) field.autofill = true;
         uploadsRead.set(el, { field: { ...field }, path: pathOf(el) });
@@ -2183,7 +2203,7 @@
     for (const el of [...chosenFiles.keys()].reverse()) {
       if (controls.some((one) => one.el === el) || !uploadsRead.has(el)) continue;
       const { field } = uploadsRead.get(el);
-      const fate = await fateOf(el, uploads);
+      const fate = fateOf(el, uploads);
       const next = fields.find((f) => f.type === 'file' && !f.files.length && !chosenFiles.has(reading.get(f.key)[0]) && (f.key === field.key || f.label === field.label));
       if (next) Object.assign(next, { visible: true }, fate);
       else if (!fields.some((f) => f.key === field.key)) {

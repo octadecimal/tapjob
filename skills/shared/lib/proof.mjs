@@ -12,6 +12,7 @@
 //   resume-upload.json    what readings of the form showed, see resume-upload.mjs
 //   uploads.json          the files given to the form, see uploads.mjs
 //   manifest.json         the last complete preparation, with email.json and letter.*
+//   report.txt            how that preparation filled each field
 //   confirmation.txt      what the site or mailbox showed
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -24,7 +25,7 @@ export const proofDir = (root, applicationId) => {
 };
 // Whether writes under proof/<applicationId>/ stay there: no folder or file on
 // the way may be a link or junction.
-const REPLACED = ['letter.txt', 'letter.pdf', 'manifest.json', 'email.json', 'resume-upload.json', 'uploads.json', 'both-shown.json'];
+const REPLACED = ['letter.txt', 'letter.pdf', 'manifest.json', 'email.json', 'report.txt', 'resume-upload.json', 'uploads.json', 'both-shown.json'];
 export const LINKED = 'The proof folder is a link to somewhere else.';
 export function contained(root, applicationId) {
   const real = realpathSync(root);

@@ -196,7 +196,10 @@ Show the person every `report` line that says which option was chosen or which s
 answer was used, before that application is submitted. It has the form's question, then
 `saved answer to "…"` when that was asked in other words, its value, and `→` with what the
 form holds when that differs. What stands in a letter or an email is named as well. If one
-is wrong, change that answer or leave `sameAs` out, and prepare again.
+is wrong, change that answer or leave `sameAs` out, and prepare again. These lines come
+once, with `prepared`, or `parked` without `actions`. With them, give the person a link to
+`reportFile`, which has every line: `onlyInFile` counts those only there, saved answers
+that went unchanged to the same question.
 
 ## Facts, drafts and the letter
 

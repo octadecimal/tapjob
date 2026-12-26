@@ -222,7 +222,7 @@ test('a script of the skills reaches the lists through the guard, and nothing el
   };
   await withSearch({ read, keep: (n) => `00${n}.json` }, async (world) => {
     mkdirSync(join(world.project, '.tapjob'), { recursive: true });
-    startSearch(world.project, { run: 'one', started: new Date().toISOString(), known: [] });
+    startSearch(world.project, 'none', { run: 'one', started: new Date().toISOString(), known: [] });
     const lists = async (step, input) => { const answer = await world.call('run_script', { script: 'tapjob-find/scripts/lists.mjs', args: [step], input }); return answer.result?.output ?? assert.fail(JSON.stringify(answer)); };
     // Not before the work begins.
     assert.equal((await lists('read', { links: ['lever/acme'], words: ['support'] })).offline, true);

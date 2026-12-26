@@ -4,7 +4,7 @@
 // (kept.mjs), so only the corrections are typed again.
 import { isDate, isTime } from '../../shared/lib/values.mjs';
 import { wordFaults, unread, FITS, WIDTHS } from './leads.mjs';
-import { changeLists, changeSearch, listsOf, searchOf } from './kept.mjs';
+import { changeLists, changeSearch, dropLists, listsOf, searchOf } from './kept.mjs';
 import { byRef, isOpen, isRef, listedPosting, notShown, readSaved, rowsIn, undecided } from './lists.mjs';
 
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -131,8 +131,10 @@ function leaving(entries, lists) {
 
 // given: what `plan` was given. Answers { input, faults, missing?, mine }: `mine` when the
 // record of this run is here. Nothing of the Sheet is needed for it.
-export function prepare(given, { root, now }) {
-  const search = searchOf(root, given?.runId ?? null);
+export function prepare(given, { root, session, now }) {
+  // Without its number, which a shortened conversation may have lost, it is the one under way.
+  const search = searchOf(root, session, given?.runId || undefined);
+  const run = search?.run;
   const mine = Boolean(search && !search.over);
   let input = { ...given };
   let faults = [];
@@ -148,7 +150,7 @@ export function prepare(given, { root, now }) {
   if (!Array.isArray(input.candidates) || input.width === undefined || input.sources === undefined) return { mine, input, faults };
   if (mine) {
     const { binding: _, accounts: __, file: ___, tabs: ____, read: _____, root: ______, now: _______, ...typed } = input;
-    changeSearch(root, given.runId, (one) => { one.plan = { at: now, input: typed }; });
+    changeSearch(root, session, run, (one) => { one.plan = { at: now, input: typed }; });
   }
 
   if (!WIDTHS.includes(input.width)) faults.push('Choose a width: everything, mustHaves or best.');
@@ -166,7 +168,7 @@ export function prepare(given, { root, now }) {
     } else if (!isTime(pass.searchedAt) || Date.parse(pass.searchedAt) > Date.parse(now) + 60000) faults.push(`${passOf(pass)} needs \`searchedAt\`, the time it was searched, such as \`2026-12-23T22:30:00Z\`.`);
   });
 
-  const lists = mine ? readSaved(root, given.runId, now) : {};
+  const lists = mine ? readSaved(root, run, now) : {};
   const handed = new Map();
   let lost = false;
   input.candidates = input.candidates.map((raw, i) => {
@@ -207,8 +209,8 @@ export const askedFor = (faults, mine) => (faults.length === 1 ? faults[0] : `${
 // ---- Once a pass is planned ----
 
 // What became of each posting, for the report and the next pass.
-export function settle(root, run, { done, input, summary, now }) {
-  if (!searchOf(root, run)) return {};
+export function settle(root, session, run, { done, input, summary, now }) {
+  if (!searchOf(root, session, run)) return {};
   const [handed, out] = [new Map(done?.handed), new Map(done?.out)];
   const lines = new Map();
   const add = (why, jobs, example) => {
@@ -217,7 +219,7 @@ export function settle(root, run, { done, input, summary, now }) {
     if (example && !line.examples.includes(example) && line.examples.length < 3) line.examples.push(example);
     lines.set(why, line);
   };
-  const { notSeen, bySystem } = changeLists(root, run, ({ lists }) => {
+  const { notSeen, bySystem } = !Object.keys(listsOf(root, run)).length ? {} : changeLists(root, run, ({ lists }) => {
     for (const { row, from } of rowsIn(lists)) {
       const lead = handed.get(row.ref);
       if (lead) {
@@ -233,7 +235,7 @@ export function settle(root, run, { done, input, summary, now }) {
     return { notSeen: notShown(lists).length, bySystem: Object.fromEntries(Map.groupBy(Object.keys(lists), (key) => key.split('/')[0]).entries().map(([system, keys]) => [system, keys.length])) };
   });
   for (const { why, jobs, at } of done?.told ?? []) add(why, jobs, at);
-  changeSearch(root, run, (search) => {
+  changeSearch(root, session, run, (search) => {
     for (const what of ['width', 'sources', 'enough']) if (input[what] !== undefined) search[what] = input[what];
     const before = search.summary ?? {};
     // By job: one that is planned again, or found out later, counts once.
@@ -252,9 +254,10 @@ export function settle(root, run, { done, input, summary, now }) {
 }
 
 // For the report: what the person was not offered, one line for each kind.
-export function leftLines(root, run) {
-  const search = searchOf(root, run);
+export function leftLines(root, session, run) {
+  const search = searchOf(root, session, run);
   if (!search) return [];
+  if (search.over) return list(search.leftOut);
   const lists = listsOf(root, run);
   const words = new Map();
   for (const { hidden = [] } of Object.values(lists)) for (const { word, jobs, such } of hidden) words.set(word, { jobs: (words.get(word)?.jobs ?? 0) + jobs, such: words.get(word)?.such ?? such });
@@ -263,4 +266,14 @@ export function leftLines(root, run) {
     ...list(search.leftOut), ...[...words].map(([word, { jobs, such }]) => ({ why: `the title has “${word}”`, jobs, examples: [such] })),
     ...lines(undecided(lists), 'seen, and nothing was decided'), ...lines(notShown(lists), 'the title fits, not looked at yet'),
   ];
+}
+
+// What the report needs stays, and the rest goes.
+export function endSearch(root, session, run, stop) {
+  const leftOut = leftLines(root, session, run);
+  changeSearch(root, session, run, (search) => {
+    Object.assign(search, { over: true, leftOut, ...(stop && { stop }) });
+    for (const what of ['plan', 'known']) delete search[what];
+    dropLists(root);
+  });
 }

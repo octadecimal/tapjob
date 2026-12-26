@@ -2,8 +2,18 @@
 name: tapjob-track
 description: Use when a Tapjob user asks "check my receipts" or "did my application go through?", reports what they found on an employer's site, or when a Tapjob run starts or ends with attempts to settle.
 hooks:
+  PreToolUse:
+    - matcher: "^mcp__claude_ai_Google_(Sheets__(get|update)_spreadsheet|Drive__get_file_(metadata|permissions))$"
+      hooks:
+        - type: command
+          command: node "${CLAUDE_PROJECT_DIR}/.claude/skills/shared/keep-read.mjs"
   PostToolUse:
-    - matcher: "^mcp__claude_ai_Google_Sheets__get_spreadsheet$"
+    - matcher: "^mcp__claude_ai_Google_(Sheets__(get|update)_spreadsheet|Drive__get_file_(metadata|permissions))$"
+      hooks:
+        - type: command
+          command: node "${CLAUDE_PROJECT_DIR}/.claude/skills/shared/keep-read.mjs"
+  PostToolUseFailure:
+    - matcher: "^mcp__claude_ai_Google_(Sheets__(get|update)_spreadsheet|Drive__get_file_(metadata|permissions))$"
       hooks:
         - type: command
           command: node "${CLAUDE_PROJECT_DIR}/.claude/skills/shared/keep-read.mjs"

@@ -4,7 +4,7 @@
 import './plain-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempFolder } from '../practice/temp.mjs';
 import { byRef, createReader, listedPosting, lists, readSaved } from '../skills/tapjob-find/scripts/lists.mjs';
@@ -109,7 +109,7 @@ const job = (id, text, over = {}) => ({ id, text, categories: { location: 'Remot
 const project = (known = []) => {
   const root = tempFolder('tapjob-lists-');
   mkdirSync(join(root, '.tapjob'));
-  startSearch(root, { run: RUN, started: NOW, known });
+  startSearch(root, undefined, { run: RUN, started: NOW, known });
   return root;
 };
 const saved = (root, now = NOW) => readSaved(root, RUN, now);
@@ -146,6 +146,12 @@ test('from a list only the jobs that fit are shown, once, and their text only wh
   assert.deepEqual(saved(root, '2026-12-26T02:00:00Z'), {});
   // Nor in another run.
   assert.deepEqual(readSaved(root, 'another', now), {});
+  // Nor to another session, nor after a day.
+  assert.equal(searchOf(root, 'another session'), null);
+  assert.match((await lists('open', {}, { root, now, session: 'another session' })).reason, /No search is under way/);
+  utimesSync(join(root, '.tapjob', 'search.json'), new Date(), new Date(Date.now() - 25 * 60 * 60 * 1000));
+  assert.equal(searchOf(root), null);
+  assert.equal(existsSync(join(root, '.tapjob', 'search.json')), false);
   assert.ok(!/cookie|session/i.test(readFileSync(join(root, '.tapjob', 'lists.json'), 'utf8')));
 });
 
@@ -208,6 +214,8 @@ test('input that cannot be used is said, and nothing is asked for', async () => 
   const linked = tempFolder('tapjob-linked-');
   symlinkSync(join(root, '.tapjob'), join(linked, '.tapjob'), 'junction');
   assert.match(await run('read', { links: ['lever/a'], words: ['x'] }, { root: linked }), /not a Tapjob project/);
+  linkSync(join(root, '.tapjob', 'search.json'), join(root, 'other.json'));
+  assert.equal(searchOf(root), null, 'a file with a second name may be anything');
   const idle = tempFolder('tapjob-idle-');
   mkdirSync(join(idle, '.tapjob'));
   assert.match(await run('read', { links: ['lever/a'], words: ['x'] }, { root: idle }), /No search is under way/);

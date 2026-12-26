@@ -6,6 +6,7 @@
 // that, `find.mjs plan` takes a job's facts from there.
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { claudeSession } from '../../shared/lib/claude-reads.mjs';
 import { canonicalUrl } from '../../shared/lib/history.mjs';
 import { changeLists, isProject, listsOf, searchOf } from './kept.mjs';
 import { robotsOf, robotsSay } from './robots.mjs';
@@ -351,11 +352,11 @@ function open(_, { root, run, now }) {
 }
 
 const STEPS = { read, postings, open };
-export async function lists(step, input, { root = input?.root ?? process.cwd(), now = new Date().toISOString(), ...options } = {}) {
+export async function lists(step, input, { session, root = input?.root ?? process.cwd(), now = new Date().toISOString(), ...options } = {}) {
   if (!Object.hasOwn(STEPS, step ?? '')) return refuse(`Unknown step. Use one of: ${Object.keys(STEPS).join(', ')}.`);
   if (!input || typeof input !== 'object') return refuse('The input is not JSON.');
   if (!isProject(root)) return refuse('This is not a Tapjob project folder. Run it there, or give its path as `root`.');
-  const search = searchOf(root);
+  const search = searchOf(root, session);
   if (!search || search.over) return refuse('No search is under way in this folder. Run `find.mjs` `check` and `lock` first: what is read here belongs to that run.');
   return STEPS[step](input, { root, run: search.run, known: new Set(search.known), now, ...options });
 }
@@ -365,7 +366,7 @@ async function main() {
   try { input = JSON.parse(readFileSync(0, 'utf8').replace(/^\uFEFF/, '')); } catch { /* said below */ }
   let result;
   try {
-    result = await lists(process.argv[2] ?? input?.step, input);
+    result = await lists(process.argv[2] ?? input?.step, input, { session: claudeSession() });
   } catch (error) {
     result = refuse(`The step stopped (${error.code ?? error.name}). Check that its input is as the guide says, then run it again.`);
   }

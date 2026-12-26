@@ -4,8 +4,9 @@
 import { readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
-import { checkIdentity, forget, holdLocks, lacks, proven, readsFor, remember } from '../../shared/lib/context.mjs';
+import { alsoFile, claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
+import { keepSave } from '../../shared/lib/claude-saves.mjs';
+import { checkIdentity, forget, holdLocks, lacks, needsFull, proven, readsFor, remember } from '../../shared/lib/context.mjs';
 import { sha256 } from '../../shared/lib/digest.mjs';
 import { TapjobError, WORK_TABS } from '../../shared/lib/schema.mjs';
 import { contained, LINKED, readProof } from '../../shared/lib/proof.mjs';
@@ -30,6 +31,19 @@ const write = (path, data) => {
   renameSync(`${path}.tmp`, path);
 };
 
+// What of `report` is printed. How each field was filled is told once, when nothing more
+// is to be done, and is all in proof/<applicationId>/report.txt: there alone when a saved
+// answer went to the same question as it is. What the agent has to look into is told at once.
+const FILLED = /^(Optional and left blank|Left blank, as you chose): |: (saved answer|link from your setup|chose) /;
+const UNCHANGED = /: (saved answer|link from your setup) "[^"]*"$/;
+function told(report, { path, last }) {
+  if (!last) return { report: report.filter((line) => !FILLED.test(line)) };
+  if (!report.length) return { report };
+  write(path, `${report.join('\n')}\n`);
+  const shown = report.filter((line) => !UNCHANGED.test(line));
+  return { first: 'Before anything else, write each line of `report` to the person, and a link to `reportFile`.', report: shown, reportFile: path, ...(shown.length < report.length && { onlyInFile: report.length - shown.length }) };
+}
+
 const NEEDS = ['applicationId', 'runId', 'posting', 'posting.url', 'posting.title', 'round'];
 
 // What the reading of the form and the posting must say. "Not checked" is an
@@ -48,15 +62,23 @@ function problem(input) {
   return proven(input, binding, { setup: false });
 }
 
-export async function step(given, { session } = {}) {
-  const { input, refusal: unread } = takeRead(given, { session }, { project: given.project });
-  if (unread) return refusal(unread);
+export async function step(given, { session, onRead = () => {} } = {}) {
+  const at = { root: given.project, runId: given.runId };
+  const env = { now: new Date().toISOString() };
+  const between = Boolean(session) && !needsFull({ ...given, ...at }, env);
+  const ended = (told) => {
+    if (session) forget(at, {}, { mailbox: false });
+    return between ? alsoFile(told) : told;
+  };
+  const { input, refusal: unread, taken } = takeRead(given, { session }, { project: given.project });
+  if (unread) return refusal(ended(unread));
+  onRead(taken);
   const result = await run(input, session);
   const found = result.missing && problem(input);
   if (result.status === 'refused' && (found || !result.missing)) forget({ ...input, root: input.project }, {});
   if (found) return refusal(found.refusal);
   if (!session || !result.missing) return result;
-  const told = forClaude({ reason: result.reasons[0], missing: result.missing }, input);
+  const told = ended(forClaude({ reason: result.reasons[0], missing: result.missing }, input));
   return { ...result, reasons: [told.reason], missing: told.missing };
 }
 
@@ -119,7 +141,7 @@ async function run(input, session) {
     try {
       if (result.formRead && (uploadSeen(uploads) || uploadSeen(known))) saveUploads(project, applicationId, uploads, now);
     } finally {
-      for (const name of ['manifest.json', 'email.json']) rmSync(join(project, folder, name), { force: true });
+      for (const name of ['manifest.json', 'email.json', 'report.txt']) rmSync(join(project, folder, name), { force: true });
     }
     if (result.status === 'letter') return { ...answerOf('letter', result.reasons), questions: [] };
 
@@ -139,14 +161,15 @@ async function run(input, session) {
     const append = answers.length ? [{ tab: 'Answers', records: answers }] : [];
     const rows = answers.map((a) => encodeRecord('Answers', a, header(input, 'Answers'), { interpretsInput }));
     const update = result.changes ? cellUpdates('Applications', read(input, 'Applications'), applicationId, result.changes, { interpretsInput }) : [];
+    const last = ['prepared', 'parked'].includes(result.status) && !result.actions.length;
+    if (last) mkdirSync(join(project, folder), { recursive: true });
     if (result.status === 'prepared') {
-      mkdirSync(join(project, folder), { recursive: true });
       if (result.email) write(join(project, folder, 'email.json'), JSON.stringify(result.email, null, 2));
       write(join(project, folder, 'manifest.json'), JSON.stringify(result.manifest, null, 2));
     }
     const applications = store.applications.map((a) => (a.applicationId === applicationId ? { ...a, ...result.changes } : a));
     const questions = groupQuestions({ ...store, answers: [...store.answers, ...answers], applications });
-    return { ...answerOf(result.status, result.reasons), actions: result.actions, report: result.report, append, rows, update, manifest: result.manifest, email: result.email, questions };
+    return { ...answerOf(result.status, result.reasons), actions: result.actions, ...told(result.report, { path: join(project, folder, 'report.txt'), last }), append, rows, update, manifest: result.manifest, email: result.email, questions };
   } catch (error) {
     if (error instanceof TapjobError) return refusal({ reason: error.message, missing: error.missing });
     // Other messages can quote private values.
@@ -161,9 +184,13 @@ async function main() {
   } catch {
     // Reported below.
   }
-  const { append, ...result } = await step(input ?? {}, { session: claudeSession() });
-  // `rows` holds the same answers, ready to save.
-  process.stdout.write(JSON.stringify(result));
+  const session = claudeSession();
+  let taken;
+  // `rows` holds the same answers, ready to save, and the manifest is in its file.
+  const { append, manifest, ...result } = await step(input ?? {}, { session, onRead: (read) => { taken = read; } });
+  const { rows, update, ...answer } = result;
+  const asked = { appends: rows.length ? [{ tab: 'Answers', rows }] : [], updates: update };
+  process.stdout.write(JSON.stringify(taken ? keepSave(answer, asked, { session, project: input.project, taken, step: 'prepare' }) : result));
   process.exitCode = result.status === 'refused' ? 2 : 0;
 }
 

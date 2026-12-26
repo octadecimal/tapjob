@@ -76,7 +76,7 @@ test('the script saves answers, fills and then writes a manifest that validates 
     assert.equal(second.status, 'prepared', second.reasons?.join());
     await write(second);
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    assert.deepEqual(manifest, second.manifest);
+    assert.equal('manifest' in second, false, 'it is in its file, and not printed again');
     const store = loadStore(await readSnapshot(services));
     assert.equal(store.applications.find((a) => a.applicationId === app).state, 'prepared');
     assert.deepEqual(validateManifest(manifest, { store, now: NOW, fileDigests: { [resume]: resumeDigest } }), { ok: true, errors: [] });
@@ -389,7 +389,7 @@ test('an upload of unknown use that disappears is still demanded, until a readin
     ['the résumé upload is never settled', [[cvField], [{ ...cvField, meaning: 'question.other', label: 'Document' }], []], false, true],
   ];
   for (const [name, readings, ok, given] of cases) {
-    const { root, run, write } = setup();
+    const { root, run, write, manifestPath } = setup();
     try {
       let result;
       for (const files of [...readings, readings.at(-1)]) {
@@ -397,7 +397,7 @@ test('an upload of unknown use that disappears is still demanded, until a readin
         await write(result);
       }
       assert.equal(result.status, ok ? 'prepared' : given ? 'refused' : 'parked', `${name}: ${result.reasons.join()}`);
-      if (ok) assert.equal(result.manifest.resumeUpload, false, name);
+      if (ok) assert.equal(JSON.parse(readFileSync(manifestPath, 'utf8')).resumeUpload, false, name);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -518,6 +518,37 @@ test('a run that was quiet for too long prepares nothing, and a live one keeps i
     assert.notEqual(localLockState(ids.sheet, { ...locks, now: at(15) }).minutes, 0, 'it does not look active again');
     assert.equal((await run({ round: 3, now: at(14), form: formOf(nameField) })).status, 'prepared');
     assert.equal(localLockState(ids.sheet, { ...locks, now: at(14) }).minutes, 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('which saved answer was used is told once, at the end, and all of it is in a file', async () => {
+  const { root, project, services, run, write } = setup();
+  const reportFile = join(project, 'proof', app, 'report.txt');
+  try {
+    const answerId = ids.make(504);
+    const adult = { answerId, question: 'Are you at least 18 years old?', choices: [], scope: { field: 'question.adult', jurisdiction: 'any', recipient: 'any', reuse: 'reusable' }, value: 'Yes', source: 'person', ownWording: false, answeredAt: NOW };
+    await services.sheet.appendRecords('Answers', [adult]);
+    const posting = { url: URL_H, title: 'Example Role', mentionsResume: false };
+    const field = { key: 'age', label: 'Are you 18 years of age or older?', type: 'select', options: ['Yes', 'No'], about: 'applicant', required: true, visible: true, value: '', sameAs: { answerId, option: 'Yes', only: true } };
+    const first = await run({ posting, form: formOf(nameField, field) });
+    await write(first);
+    assert.deepEqual([first.status, first.report, first.reportFile, existsSync(reportFile)], ['fill', [], undefined, false], 'the next round says it');
+    const other = await run({ posting, round: 2, form: formOf(nameField, { ...field, value: 'Yes' }) });
+    await write(other);
+    const last = other.status === 'prepared' ? other : await run({ posting, round: 3, form: formOf(nameField, { ...field, value: 'Yes' }) });
+    assert.equal(last.status, 'prepared', last.reasons.join());
+    assert.equal(last.reportFile, reportFile);
+    assert.match(last.first, /each line of `report` to the person/);
+    assert.equal(first.first, undefined);
+    assert.ok(last.report.some((line) => line.includes(field.label) && line.includes('saved answer to "Are you at least 18')), last.report.join());
+    const lines = readFileSync(reportFile, 'utf8').trimEnd().split('\n');
+    assert.deepEqual(last.report.filter((line) => !lines.includes(line)), []);
+    assert.equal(lines.length, last.report.length + (last.onlyInFile ?? 0), 'what is not printed is counted');
+    // The next preparation starts without it.
+    await run({ posting, form: formOf(nameField, field) });
+    assert.equal(existsSync(reportFile), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

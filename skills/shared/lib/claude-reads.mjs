@@ -15,11 +15,14 @@
 // so a late run cannot make a used read again. A read
 // is used once, by a script of the same session, and deleted before anything is
 // made of it. The rows never enter the conversation, and rows the agent typed
-// are refused. Codex uses none of this: see ../connected-tools.md.
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+// are refused. What goes the other way is in claude-saves.mjs. Codex uses none of
+// this: see ../connected-tools.md.
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import { sha256 } from './digest.mjs';
-import { localLockHolder, pause, whileHeld } from './local-lock.mjs';
+import { awaitWords, claim, discard, folderOf, isPlain, isWithin, LINKED, local, mark, plain, sheetsOf, staysInside, text } from './claude-files.mjs';
+import { callName, readBegins } from './claude-order.mjs';
+import { lookFor, stepBegins, takeFile } from './claude-saves.mjs';
+import { localLockHolder, whileHeld } from './local-lock.mjs';
 import { missingInput, TAB_NAMES } from './schema.mjs';
 import { access, fileLacks } from './sheet-file.mjs';
 import { isObject } from './values.mjs';
@@ -40,99 +43,19 @@ const WRITING_MS = 60000;
 const MARK_MINUTES = 24 * 60;
 // Setup's own tab, read beside the seven.
 const TABS_KEPT = [...TAB_NAMES, 'Setup check'];
-const HOW = `Read the Sheet again: ${SHEETS_READ} with the \`spreadsheetId\`, \`includeGridData\` true, no \`ranges\` and \`fields\` ${JSON.stringify(READ_FIELDS)}. Its answer gives the name to send as \`read\`, once.`;
-const NO_HOOK = 'If that tool answered with the rows themselves, the Tapjob hook is not running here: send nothing of them, tell the person to open a new Claude Code session in this project, and stop.';
+const HOW = `Read the Sheet again: ${SHEETS_READ} with the \`spreadsheetId\` alone, then send \`"read": "latest"\`, once.`;
+const NO_HOOK = 'If that tool answered with tabs or rows and not with “Kept”, the Tapjob hook is not running here: send nothing of them, tell the person to open a new Claude Code session in this project, and stop.';
 
 export const claudeSession = (variables = process.env) => (variables.CLAUDECODE === '1' ? variables.CLAUDE_CODE_SESSION_ID || 'unknown' : undefined);
 
-const folderOf = (project) => join(project, '.tapjob', 'reads');
-const mark = (session) => sha256(session).slice(0, 12);
-const text = (v) => typeof v === 'string' && v !== '';
-
-// What is there itself, never what a link leads to.
-const entry = (path) => lstatSync(path, { throwIfNoEntry: false });
-// A file with this one name and no other, so that deleting it deletes nothing else.
-// Looked at once: another process may delete it at any moment.
-const plain = (path) => {
-  const found = entry(path);
-  return found?.isFile() && found.nlink <= 1 ? found : null;
-};
-const isPlain = (path) => plain(path) !== null;
-// A real folder at `parts` below `root`, with no link on the way.
-const isWithin = (root, parts) => {
-  const real = realpathSync(root);
-  return parts.every((_, i) => {
-    const below = parts.slice(0, i + 1);
-    return Boolean(entry(join(root, ...below))?.isDirectory()) && realpathSync(join(root, ...below)) === join(real, ...below);
-  });
-};
-// Whether everything here stays in the project. Checked before anything in it is
-// read, written or deleted. What is not there yet is no link.
-function staysInside(project) {
-  try {
-    if (!existsSync(project)) return true;
-    if (!entry(join(project, '.tapjob'))) return true;
-    if (!isWithin(project, ['.tapjob'])) return false;
-    if (entry(folderOf(project)) && !isWithin(project, ['.tapjob', 'reads'])) return false;
-    return ['binding.json', 'setup.json'].every((name) => entry(join(project, '.tapjob', name))?.isFile() ?? true);
-  } catch {
-    return false;
-  }
-}
-const LINKED = 'the folder .tapjob of this project is a link or holds one, so nothing in it was read, written or deleted. Ask whoever set up Tapjob to put a real folder there';
-
-// undefined: there is none. null: it cannot be read.
-function local(project, name) {
-  try {
-    const value = JSON.parse(whileHeld(() => readFileSync(join(project, '.tapjob', name), 'utf8')).replace(/^\uFEFF/, ''));
-    return isObject(value) ? value : null;
-  } catch (error) {
-    return error.code === 'ENOENT' ? undefined : null;
-  }
-}
-// The Sheet this project uses, or the one its unfinished setup is looking at. null
-// when that cannot be told.
-const sheetsOf = (project) => {
-  const binding = local(project, 'binding.json');
-  if (binding !== undefined) return text(binding?.sheetId) ? [binding.sheetId] : null;
-  const pending = local(project, 'setup.json');
-  if (pending === null) return null;
-  if (pending?.reading === undefined) return [];
-  return text(pending.reading) ? [pending.reading] : null;
-};
-
-// Makes an empty file that only one process can make. Whether it was this one.
-function claim(path) {
-  try {
-    whileHeld(() => writeFileSync(path, '', { flag: 'wx', mode: 0o600 }));
-    return true;
-  } catch (error) {
-    if (error.code === 'EEXIST') return false;
-    throw error;
-  }
-}
-// What the agent was told of a call, or null while that is not written, or half.
-function wordsOf(path) {
-  try {
-    const { said } = isPlain(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
-    return text(said) ? said : null;
-  } catch {
-    return null;
-  }
-}
-function awaitWords(path, wait) {
-  for (const end = Date.now() + wait; ; pause(25)) {
-    const said = wordsOf(path);
-    if (said || Date.now() >= end) return said;
-  }
-}
-
-// Reads nobody will take any more: those of this session, and any that are old, but
-// none that may still be in the middle of being written. Only plain files with a name
-// the hook gives. Whatever else is there stays.
+// What nobody will take any more: the reads of this session, and all that is old,
+// but no read that may still be in the middle of being written. Only plain files with a
+// name the hook or a script gives. Whatever else is there stays. A save is looked for as
+// long as anybody may go on with it.
 const NAME = /^[0-9a-f]{12}-[\w-]{1,100}$/;
-const OURS = /\.(json|call|used)$/;
-const isBeingWritten = (call) => Date.now() - (plain(call)?.mtimeMs ?? 0) < WRITING_MS && !wordsOf(call);
+const OURS = /\.(json|call|used|asked|file|save|sent|began|writing|wrote)$/;
+const SHORT = ['json', 'asked', 'file'];
+const isBeingWritten = (call) => Date.now() - (plain(call)?.mtimeMs ?? 0) < WRITING_MS && !awaitWords(call);
 function sweep(project, { session, now }) {
   const folder = folderOf(project);
   if (!existsSync(folder)) return;
@@ -142,20 +65,20 @@ function sweep(project, { session, now }) {
     const found = ending && NAME.test(file.slice(0, -ending.length)) ? plain(path) : null;
     if (!found) continue;
     const minutes = Math.abs(Date.parse(now) - found.mtimeMs) / 60000;
-    if (kind !== 'json') {
+    if (!SHORT.includes(kind)) {
       if (minutes > MARK_MINUTES) discard(path);
-    } else if (((session && file.startsWith(mark(session))) || minutes > READ_MINUTES) && !isBeingWritten(path.replace(OURS, '.call'))) discard(path);
+    } else if (((session && kind === 'json' && file.startsWith(mark(session))) || minutes > READ_MINUTES) && !(kind === 'json' && isBeingWritten(path.replace(OURS, '.call')))) discard(path);
   }
 }
 
-// Whether it is gone. One that is still held goes with a later step.
-function discard(path) {
-  try {
-    rmSync(path, { force: true, maxRetries: 10, retryDelay: 25 });
-    return true;
-  } catch {
-    return false;
-  }
+// The name of the newest read kept for this session. Two of the same moment are both from
+// after the last write, or neither counts.
+export function newestRead(project, session) {
+  const folder = folderOf(project);
+  if (!existsSync(folder)) return null;
+  const [newest] = readdirSync(folder).filter((file) => file.startsWith(`${mark(session)}-`) && file.endsWith('.json'))
+    .map((file) => ({ name: file.slice(0, -5), at: plain(join(folder, file))?.mtimeMs ?? 0 })).sort((a, b) => b.at - a.at || (a.name < b.name ? 1 : -1));
+  return newest?.name ?? null;
 }
 
 const sameFields = (fields) => Array.isArray(fields) && fields.length === READ_FIELDS.length && READ_FIELDS.every((field) => fields.includes(field));
@@ -209,6 +132,18 @@ export function wholeAnswer(answer) {
 
 // ---- The hook ----------------------------------------------------------------
 
+// Before a read of this project's Sheet that says nothing but which one: the rest of
+// the request, always the same. Without the hook such a read shows no rows. Before any
+// read of it: which writes were over by then.
+export function fillRead(event, { project, now = new Date().toISOString() }) {
+  const { tool_input: input } = event;
+  if (!staysInside(project)) return null;
+  const name = callName(event.session_id, event.tool_use_id);
+  if (name && sheetsOf(project)?.includes(input?.spreadsheetId)) readBegins(project, name, { sheetId: input.spreadsheetId, now });
+  if (Object.keys(input ?? {}).join() !== 'spreadsheetId' || !sheetsOf(project)?.includes(input.spreadsheetId)) return null;
+  return { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { spreadsheetId: input.spreadsheetId, includeGridData: true, fields: READ_FIELDS } } };
+}
+
 // Claude Code writes a long answer to a file of its own and gives only the path. It is
 // taken, and deleted, only as a plain file in the folder of this very session, with no
 // link on the way. In any doubt it is left alone.
@@ -261,7 +196,7 @@ export function keepRead(event, { project, now = new Date().toISOString(), lockR
   if (!sheets.includes(request?.spreadsheetId)) return null;
   if (request.includeGridData !== true && Array.isArray(request.fields) && request.fields.every((field) => /^sheets\.properties(\.|$)/.test(field))) return null;
   const { session_id: session, tool_use_id: id } = event;
-  const name = text(session) && /^[\w-]{1,100}$/.test(id ?? '') ? `${mark(session)}-${id}` : null;
+  const name = callName(session, id);
   const call = name && join(folderOf(project), `${name}.call`);
   try {
     if (call) {
@@ -318,7 +253,7 @@ function keep(event, { project, name, now, lockRoot }) {
     const kept = { session, run: localLockHolder(request.spreadsheetId, { root: lockRoot })?.runId ?? null, sheetId: request.spreadsheetId, request, at: now, answer };
     writeFileSync(path, JSON.stringify(kept), { flag: 'wx', mode: 0o600 });
     chmodSync(path, 0o600);
-    return `Kept for the Tapjob script. Send "read": "${name}" with the next step, once, within ${READ_MINUTES} minutes. Tabs: ${JSON.stringify(tabs.map(({ title, sheetId, rows }) => ({ title, sheetId, rows })))}`;
+    return `Kept for the Tapjob script. Send "read": "latest" with the next step. Its name is "${name}".`;
   } catch (error) {
     return failed(error);
   } finally {
@@ -330,29 +265,40 @@ function keep(event, { project, name, now, lockRoot }) {
 
 const again = (why) => ({ ok: false, reason: `${why} ${HOW}`, missing: ['read'] });
 
-// The input of a step with the rows its `read` names, as { input }, or { refusal }.
+// The input of a step with the rows its `read` names, as { input, taken, drive }, or { refusal }.
+// taken: { sheetId, tabs, runId, left, look }, the Sheet with its rows and the saves they miss, and drive, what was kept of Drive, are
+// for claude-saves.mjs. No step but one that
+// only looks (`look`) goes on without the last save of its own run.
 // env: { session, now?, lockRoot? }; without a session, nothing is done. project:
 // the data project. partial: tabs may still be missing, as during setup. bound: the
-// step takes the `binding` itself.
+// step takes the `binding` itself. `"latest"` as `read` or `file` is the newest that was kept for this session.
+// `unsaved` beside a refusal: the rows were read, and only the last save is not in them.
 //
 // Neither an account, a tab’s name nor rows count when the agent gives them. The
 // account is the one person who can open the file: a tool that reads it works for
 // them. The binding is the one in the project.
-export function takeRead(input, { session, now = new Date().toISOString(), lockRoot } = {}, { project = input?.root, partial = false, bound = false } = {}) {
-  if (!session || !isObject(input)) return { input };
+export function takeRead(input, { session, now = new Date().toISOString(), lockRoot } = {}, { project = input?.root, partial = false, bound = false, look = false } = {}) {
+  if (!session) return { input };
+  const where = text(project) && isAbsolute(project) ? project : process.cwd();
+  stepBegins(where, session);
+  if (!isObject(input)) return { input };
   // Checked before anything there is touched.
   if (text(project) && isAbsolute(project) && !staysInside(project)) return { refusal: { ok: false, reason: `Nothing was changed: ${LINKED}.` } };
-  const { read, accounts, sheetId, tabNames, ...rest } = input;
+  const { read: asked, accounts, sheetId, tabNames, ...rest } = input;
+  const inProject = text(project) && isAbsolute(project);
+  const read = asked === 'latest' && inProject ? newestRead(project, session) ?? asked : asked;
+  const { file, records: drive = [] } = inProject ? takeFile(project, { session, now, lockRoot }) : {};
+  if (rest.file === 'latest') rest.file = file;
   if (rest.binding !== undefined || bound) rest.binding = (text(project) && local(project, 'binding.json')) || undefined;
   if (isObject(rest.tabs) && Object.keys(rest.tabs).length) {
     return { refusal: { ok: false, reason: 'The rows of the Sheet did not come from the Tapjob hook, so nothing was used or changed. Open a new Claude Code session in this project and try again. If it repeats, ask whoever set up Tapjob to check the installation.' } };
   }
   const { owner } = isObject(rest.file) ? access(rest.file) : {};
   const given = { ...rest, ...(owner && { accounts: [owner] }) };
-  if (!text(project) || !isAbsolute(project)) return { input: given };
+  if (!inProject) return { input: given, drive };
   if (read === undefined || read === null) {
     sweep(project, { now });
-    return { input: given };
+    return { input: given, drive };
   }
   const path = typeof read === 'string' && NAME.test(read) ? join(folderOf(project), `${read}.json`) : null;
   let kept;
@@ -390,7 +336,11 @@ export function takeRead(input, { session, now = new Date().toISOString(), lockR
   if (!tabs) return { refusal: again('A tab was not read to its last row.') };
   const gone = TAB_NAMES.filter((name) => !tabs.some((tab) => tab.title === name));
   if (gone.length && !partial) return { refusal: { ok: false, reason: `The Sheet has no tab named ${gone.join(' or ')}, so nothing was changed. Restore it from the Sheet’s version history.` } };
+  const { why, left } = lookFor(project, { session, runId: input.runId, sheetId: kept.sheetId, tabs, read, now, lockRoot, look });
+  if (why) return { refusal: again(why), unsaved: true };
   return {
+    drive,
+    taken: { sheetId: kept.sheetId, tabs, runId: input.runId, left, look },
     input: {
       ...given, sheetId: kept.sheetId, tabNames: tabs.map((tab) => tab.title),
       tabs: Object.fromEntries(tabs.filter((tab) => TABS_KEPT.includes(tab.title)).map(({ title, rows, values }) => (
@@ -400,6 +350,7 @@ export function takeRead(input, { session, now = new Date().toISOString(), lockR
   };
 }
 
+const FILE = 'Call get_file_metadata with `includeRichMetadata`, and get_file_permissions, both for this step, and send `"file": "latest"`.';
 // A result that names what is missing, in the names Claude Code has for it.
 const NAMES = { 'file.shared': 'file.visibility', 'file.sharedWith': 'file.permissions', 'file.owner': 'file.permissions' };
 export function forClaude(result, { file } = {}) {
@@ -413,8 +364,14 @@ export function forClaude(result, { file } = {}) {
   return {
     ...result,
     ...missingInput(names, [
-      names.some((name) => name.startsWith('file')) && 'Copy `file` from get_file_metadata, asked with `includeRichMetadata`, and add its `permissions` from get_file_permissions.',
+      names.some((name) => name.startsWith('file')) && FILE,
       names.includes('read') && `${HOW} ${NO_HOOK}`,
     ].filter(Boolean).join(' ')),
   };
+}
+// The same for a step between two full checks, after a refusal: the next one is a full
+// check, so it takes the file too.
+export function alsoFile(result) {
+  if (!result.missing || result.missing.some((name) => name.startsWith('file'))) return result;
+  return { ...result, reason: `${result.reason} After a refusal the file is looked at again too: ${FILE}`, missing: [...result.missing, 'file'] };
 }

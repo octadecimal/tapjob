@@ -126,7 +126,8 @@ Each cause above has been put right and is covered by tests. No live search has 
 - One text for several cities is one job. A near title becomes a question.
 - The practice refuses every read outside the project, the client's record included.
 
-Still open when this was written: `verify` wants the writes back whole.
+In Claude Code `verify` no longer wants the writes back: the script keeps them until the Sheet
+shows them (#64).
 
 ## What this does not prove
 

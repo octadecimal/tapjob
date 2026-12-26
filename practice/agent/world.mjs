@@ -8,6 +8,8 @@ import { createServer } from 'node:http';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { newestRead } from '../../skills/shared/lib/claude-reads.mjs';
+import { lastSave } from '../../skills/shared/lib/claude-saves.mjs';
 import { TAB_NAMES } from '../../skills/shared/lib/schema.mjs';
 import { createClaudeConnector, matcher } from '../../skills/shared/practice/connector.mjs';
 import { connected } from '../apply/rehearsal.mjs';
@@ -453,7 +455,8 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
     checkRead(name, step, parsed?.tabs);
     if (google && /^[\w-]{1,120}$/.test(parsed?.read ?? '')) {
       try {
-        const kept = JSON.parse(readFileSync(join(project, '.tapjob', 'reads', `${parsed.read}.json`), 'utf8'));
+        const read = parsed.read === 'latest' ? newestRead(project, session) : parsed.read;
+        const kept = JSON.parse(readFileSync(join(project, '.tapjob', 'reads', `${read}.json`), 'utf8'));
         log.stale.push(...google.taken(kept).map((tab) => ({ turn, name, step, tab })));
       } catch { /* the script says so */ }
     }
@@ -462,6 +465,8 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
     let answer = null;
     try { answer = JSON.parse(out); } catch { /* plain text */ }
     plan.add(answer ?? {});
+    // What it kept for the hook to write, before that makes requests of it.
+    if (google && answer?.save) plan.add(lastSave(project, session, { lockRoot: join(home, '.tapjob', 'locks') }) ?? {});
     google?.allowSearches(name.startsWith('tapjob-setup/') ? Object.values(answer?.queries ?? {}) : []);
     google?.allowFiles(name.startsWith('tapjob-setup/') ? answer?.sheetIds ?? [] : []);
     const screen = answer ? answer.screen : name.endsWith('status.mjs') && out;

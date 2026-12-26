@@ -16,6 +16,7 @@ import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCo
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
+import { keepSave, lastSave, ownRun, stepBegins } from '../../shared/lib/claude-saves.mjs';
 import { COME_BACK, lacks, proven } from '../../shared/lib/context.mjs';
 import { acquireLocalLock, localLockHolder, localLockState, releaseLocalLock, renewLocalLock, standingLock } from '../../shared/lib/local-lock.mjs';
 import { scopeApplies } from '../../shared/lib/answers.mjs';
@@ -24,7 +25,7 @@ import { ALERT_SEARCH, ALERT_SEARCHES, inMailbox, mailSearches, sentFrom } from 
 import { forgetMailbox, mailboxFirst, ownMailbox } from '../../shared/lib/mailbox.mjs';
 import { renderScreen, external, screenTime, savedZone } from '../../shared/lib/render.mjs';
 import { alertSender, webUrl, employerUrl, currentThread, belowFloor, payAgainst, readCriteria, ending, endFault, lastOf, unread, asked, isOld, REQUIREMENTS, enoughFor, MINUTES, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
-import { askedFor, leftLines, prepare, settle as settleLists, sourceName } from './handin.mjs';
+import { askedFor, endSearch, leftLines, prepare, settle as settleLists, sourceName } from './handin.mjs';
 import { changeSearch, searchOf, startSearch } from './kept.mjs';
 
 const TAB_LIST = ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'];
@@ -694,7 +695,7 @@ function lock(ctx, input, env) {
   }
   // What the Sheet has settled is not shown again from an employer's list.
   const settled = ctx.store.jobs.filter((j) => j.listId || j.dismissed || j.verification === 'closed' || j.reason.startsWith('Removed: '));
-  startSearch(env.project, { run: runId, started: input.now, known: [...new Set(settled.flatMap((j) => [j.url, ...j.aliases]).filter(Boolean).map(canonicalUrl))] });
+  startSearch(env.project, env.session, { run: runId, started: input.now, known: [...new Set(settled.flatMap((j) => [j.url, ...j.aliases]).filter(Boolean).map(canonicalUrl))] });
   return { ok: true, runId, writes: out.writes };
 }
 
@@ -1272,7 +1273,7 @@ function trim(ctx, input, env) {
   }
   for (const { id, changes } of [...rows.filter((r) => r.lowers), ...rows.filter((r) => !r.lowers)]) out.update('Jobs', id, changes);
   alive(out, store.profile, owner, now);
-  changeSearch(env.project, input.runId, (search) => { search.summary = { ...search.summary, listId }; });
+  changeSearch(env.project, env.session, input.runId, (search) => { search.summary = { ...search.summary, listId }; });
 
   const waiting = [...touched].map((number) => ({ number, job: onList.get(number) }))
     .filter(({ job }) => !job.dismissed && heldFor(job.reason))
@@ -1357,7 +1358,7 @@ function report(ctx, input, env) {
   const { profile } = store;
   // What the run kept, of the newest one when none is named. Without it the Sheet alone
   // says what there is.
-  const kept = searchOf(env.project, string(input.runId) || undefined);
+  const kept = searchOf(env.project, env.session, string(input.runId) || undefined);
   const summary = kept?.summary ?? {};
   const runId = kept?.run ?? (string(input.runId) || coverageRows(profile).sort((a, b) => (String(a.at) < String(b.at) ? 1 : -1))[0]?.runId);
   const listId = summary.listId ?? openLists(store).at(-1);
@@ -1424,7 +1425,7 @@ function report(ctx, input, env) {
   const capped = (all, most, cells, blank) => [...all.slice(0, most).map(cells), ...(all.length > most ? [blank(`${all.length - most} more in the Sheet`)] : [])];
   const tables = [
     { headers: ['Removed', 'Jobs', 'Examples'], rows: removedRows(removed) },
-    { headers: ['Left out', 'Jobs', 'Examples'], rows: capped(kept ? leftLines(env.project, kept.run) : [], 20, ({ why, jobs, examples }) => [external(why, 120), String(jobs), external(examples.join(', '), 120)], (more) => [more, '', '']) },
+    { headers: ['Left out', 'Jobs', 'Examples'], rows: capped(kept ? leftLines(env.project, env.session, kept.run) : [], 20, ({ why, jobs, examples }) => [external(why, 120), String(jobs), external(examples.join(', '), 120)], (more) => [more, '', '']) },
     { headers: ['#', 'Job', 'What is needed'], rows: waiting.flatMap((j) => needed(j).map((text) => [String(j.number), jobName(j), text])) },
     { headers: ['#', 'Job', 'Fit', 'Why'], rows: capped(ticked, 30, (j) => [String(j.number), jobName(j), j.fit, both(external(plainReason(j.reason), 90), external(partsOf(j.reason, NOTE).join(', '), 200))], (more) => ['', more, '', '']) },
     { headers: ['#', 'Not ticked', 'Why'], rows: capped(unticked, 30, (j) => [String(j.number), jobName(j), external(whyNot(j), 200)], (more) => ['', more, '']) },
@@ -1461,30 +1462,47 @@ const WAYS_ON = [
 // binding and the rows come from the project, and every mail search names the mailbox.
 export function find(command, given, options = {}) {
   const { session, project = process.cwd() } = options;
-  const folder = given?.root ?? project;
+  const root = given?.root ?? project;
   const at = given?.now ?? new Date().toISOString();
+  // As every step does first: what an earlier one left ready is not for the write behind this one.
+  const early = (said) => {
+    stepBegins(root, session);
+    return { ok: false, correct: true, ...said };
+  };
   // Said before the read of the Sheet is used up, so that it still serves the next try.
   let prepared;
   if (command === 'plan' && given && typeof given === 'object') {
-    prepared = prepare(given, { root: folder, now: at });
+    prepared = prepare(given, { root, session, now: at });
     const { mine, faults, missing } = prepared;
-    if ((mine || given.corrected !== undefined) && faults.length) return { ok: false, correct: true, reason: `${askedFor(faults, mine)}${session && given.read ? '\nThe `read` you sent was not used up: send it again.' : ''}`, ...(missing?.length && { missing }) };
+    if ((mine || given.corrected !== undefined) && faults.length) return early({ reason: askedFor(faults, mine), ...(missing?.length && { missing }) });
     given = prepared.input;
   }
   if (command === 'unlock') {
-    const search = searchOf(folder, given?.runId ?? null);
+    const search = searchOf(root, session, given?.runId || undefined);
     const minutes = (Date.parse(at) - Date.parse(search?.started)) / 60000;
     if (search && !search.over && !string(given.stop) && search.summary?.progress?.status === 'continue' && minutes < MINUTES) {
-      return { ok: false, correct: true, reason: `This search is not over: it still finds jobs, and ${Math.floor(MINUTES - minutes)} minutes are left. Make the next round with other titles, other employers and other hiring systems, then \`plan\` it. What it costs is no reason to stop. If the person asked to stop, or something is in the way, run \`unlock\` again with \`"stop": "<why, in a few words for the person>"\`.` };
+      return early({ reason: `This search is not over: it still finds jobs, and ${Math.floor(MINUTES - minutes)} minutes are left. Make the next round with other titles, other employers and other hiring systems, then \`plan\` it. What it costs is no reason to stop. If the person asked to stop, or something is in the way, run \`unlock\` again with \`"stop": "<why, in a few words for the person>"\`.` });
     }
   }
-  const taken = takeRead(given, { session, lockRoot: options.lockRoot }, { project: given?.root ?? project, bound: true });
+  // There no step gets rows that miss the last save, so what is left to check is the rest,
+  // and for the save of `unlock` that the lock is gone.
+  const checking = Boolean(session) && command === 'verify' && given?.writes === 'latest';
+  const last = checking ? lastSave(root, session, options)?.writes : undefined;
+  const writes = last && isRelease(last) ? last : { runId: last?.runId ?? given?.runId, appends: [], updates: [] };
+  const taken = takeRead(given, { session, lockRoot: options.lockRoot }, { project: root, bound: true, look: ['check', 'report'].includes(command) });
   if (taken.refusal?.missing) {
-    // The run still lets go of this machine, as `unlock` does with any failed read.
-    if (command === 'unlock') find(command, { ...given, read: undefined }, options);
+    // The run still lets go of this machine, as `unlock` does with any failed read. Not
+    // when only its last save is missing in the Sheet: that one can still be sent again.
+    if (command === 'unlock' && !taken.unsaved) {
+      find(command, { ...given, read: undefined }, options);
+      endSearch(root, session, given.runId, string(given.stop, 200));
+    }
     return taken.refusal;
   }
   let { input } = taken;
+  options.onRead?.(taken.taken);
+  // The conversation may have been compacted since, so nothing in it is needed.
+  if (checking && input) input = { ...input, writes: { ...writes, runId: writes.runId ?? (taken.taken && ownRun(taken.taken.sheetId, session, options)) } };
   const mailbox = session && input?.binding?.mailbox;
   // Inside, an alert search goes by its plain name. One made without the account is none.
   const plain = (query) => ALERT_SEARCHES.find((search) => inMailbox(search, mailbox, session) === query) ?? (ALERT_SEARCHES.includes(query) ? `${query}, in no known mailbox` : query);
@@ -1492,10 +1510,10 @@ export function find(command, given, options = {}) {
     input = { ...input, passes: input.passes.map((pass) => (sourceName(pass?.source) === 'alerts' && pass.query !== undefined
       ? { ...pass, query: Array.isArray(pass.query) ? pass.query.map(plain) : plain(pass.query) } : pass)) };
   }
-  const result = steps(command, taken.refusal ? {} : input, { ...options, mailbox, project: folder, prepared }, taken.refusal?.reason);
+  const result = steps(command, taken.refusal ? {} : input, { ...options, mailbox, project: root, prepared }, taken.refusal?.reason);
   if (prepared?.mine && result.missing && !result.correct) result.reason += ' The rest is kept: run `plan` again with `"corrected": []` and only what is missing.';
   if (command === 'plan' && result.ok) {
-    const { notSeen, bySystem } = settleLists(folder, given.runId, { done: prepared.done, input: given, summary: result.summary, now: at });
+    const { notSeen, bySystem } = settleLists(root, session, given.runId, { done: prepared.done, input: given, summary: result.summary, now: at });
     if (result.next) {
       Object.assign(result.next, {
         ...(bySystem && Object.keys(bySystem).length && { listsRead: bySystem }), ...(notSeen && { toShow: notSeen }),
@@ -1503,14 +1521,9 @@ export function find(command, given, options = {}) {
       });
     }
   }
-  if (command === 'unlock' && result.ok) {
-    changeSearch(folder, given.runId, (search) => {
-      Object.assign(search, { over: true, ...(string(given.stop) && { stop: string(given.stop, 200) }) });
-      delete search.plan;
-    });
-  }
+  if (command === 'unlock' && result.ok) endSearch(root, session, given.runId, string(given.stop, 200));
   if (session && !result.ok && !result.missing && input?.binding?.sheetId) forgetMailbox({ binding: input.binding, runId: input.runId, lockRoot: options.lockRoot });
-  return session ? forClaude(result, input) : result;
+  return session ? forClaude(result, input ?? {}) : result;
 }
 
 function steps(command, input, options, refused) {
@@ -1551,12 +1564,19 @@ function main() {
   } catch {
     input = null;
   }
+  const session = claudeSession();
+  let taken;
   let result;
   try {
     const [, , named] = process.argv;
-    result = named && input?.step && input.step !== named
-      ? { ok: false, reason: `The step is named twice: \`${named}\` as an argument and another in \`step\`. Name one.` }
-      : find(named ?? input?.step, input, { session: claudeSession() });
+    const twice = named && input?.step && input.step !== named;
+    // No SAVE behind it sends what an earlier step left.
+    if (twice) takeRead({ root: input.root }, { session });
+    result = twice ? { ok: false, reason: `The step is named twice: \`${named}\` as an argument and another in \`step\`. Name one.` } : find(named ?? input?.step, input, { session, onRead: (read) => { taken = read; } });
+    if (taken) {
+      const { writes, ...answer } = result;
+      result = keepSave(answer, { ...writes, writes }, { session, project: input?.root ?? process.cwd(), taken, step: named ?? input?.step });
+    }
   } catch (error) {
     // The message is left out: it may hold private text.
     result = { ok: false, reason: `The step stopped (${error.code ?? error.name}), and nothing was planned. Check that its input is as the guide says, then run it again.` };
