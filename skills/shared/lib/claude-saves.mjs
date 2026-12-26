@@ -3,24 +3,33 @@
 // for word, and everything it types or sees is sent again with every later call:
 //
 //   .tapjob/reads/<name>.save    what the last step wants saved, ready for the next write:
-//                                { session, run, step, sheetId, tabs, at, asked, parts, again?, tries? }
+//                                { session, run, held, step, sheetId, tabs, at, asked, parts, again?, tries? },
+//                                `run` having made it and `held` being who had the lock when it was handed out
 //   .tapjob/reads/<name>.sent    the same, once a write took it or the next step began
 //   .tapjob/reads/<name>.asked   Drive is asked about the file: { tool, fileId, run }
 //   .tapjob/reads/<name>.file    what it answered: { session, tool, fileId, run, at, answer }
 //
 // The agent writes SAVE in place of the cells, and the hook (../keep-read.mjs) puts the
 // kept ones there before the call is made (`fillWrite`), once. The record stays until a
-// step was given rows that show it (`unsaved`): until then no step of any skill goes on.
-// One that never arrived is sent again only under a name of its own, SAVE_AGAIN, so that a
-// call written before that was known sends nothing.
+// step was given rows that show it (`lookFor`). One rule for the steps until then:
+//
+//   the same session, and the same run that still goes on: a step that may write waits. It
+//       is told to send it again, only under a name of its own, SAVE_AGAIN, so that a call
+//       written before that was known sends nothing. Past SAVE_MINUTES, and where its cells
+//       were changed since, it is dropped, and the step says how to make it anew
+//   a step that only looks: never waits, and says that the save is not there
+//   anybody else, and once that run is over: never waits and never sends it. The first step
+//       that goes on says what was not saved (`keepSave`)
+//
+// So what a step plans rests on the rows it was given, never on such a record.
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { awaitWords, claim, discard, folderOf, isPlain, LINKED, mark, sheetsOf, staysInside, text } from './claude-files.mjs';
 import { callName, unseen, WRITE_MINUTES, writeBegins, writeEnds } from './claude-order.mjs';
 import { landed, partsOf } from './landed.mjs';
-import { localLockHolder, pause, whileHeld } from './local-lock.mjs';
-import { isObject } from './values.mjs';
+import { holdsLocalLock, keepWithLock, keptWithLock, localLockHolder, pause, whileHeld } from './local-lock.mjs';
+import { isObject, isUuid } from './values.mjs';
 
 export const SHEETS_WRITE = 'mcp__claude_ai_Google_Sheets__update_spreadsheet';
 export const FILE_READS = ['mcp__claude_ai_Google_Drive__get_file_metadata', 'mcp__claude_ai_Google_Drive__get_file_permissions'];
@@ -83,24 +92,58 @@ export function requestsFor(asked, tabs) {
 // A step's answer with `save` in place of the rows and cells, which are kept here, or
 // the answer as it is: outside Claude Code, and for a step that read no Sheet. taken:
 // what `takeRead` said of that read. `asked` may hold more, for `lastSave`. step: its name.
-export function keepSave(answer, asked, { session, project, taken, step, now = new Date().toISOString(), lockRoot }) {
-  if (!session || !taken || !cellsIn(asked).length) return answer;
+export function keepSave(given, asked, { session, project, taken, step, now = new Date().toISOString(), lockRoot }) {
+  if (!session || !taken) return given;
+  const answer = withNote(given, taken, { session, step, lockRoot });
+  if (!cellsIn(asked).length) return answer;
   const requests = requestsFor(asked, taken.tabs);
   mkdirSync(folderOf(project), { recursive: true });
   if (!staysInside(project)) throw new Error('linked');
   forgetKept(project, session, ['save', 'sent']);
-  put(project, session, { session, run: holder(taken.sheetId, lockRoot), step, sheetId: taken.sheetId, tabs: taken.tabs.map(({ title, sheetId }) => ({ title, sheetId })), at: now, asked, parts: partsOf(cellsIn(asked), taken.tabs) });
+  const held = holder(taken.sheetId, lockRoot);
+  const run = [answer.runId, taken.runId].find(isUuid) ?? held;
+  if (held && run === held) keepWithLock(taken.sheetId, WHOSE, { runId: run, session: mark(session) }, { root: lockRoot });
+  put(project, { session, run, held, step, sheetId: taken.sheetId, tabs: taken.tabs.map(({ title, sheetId }) => ({ title, sheetId })), at: now, asked, parts: partsOf(cellsIn(asked), taken.tabs) });
   return { ...answer, save: `${requests.length} change${requests.length === 1 ? '' : 's'} to save` };
 }
-function put(project, session, record) {
-  const path = join(folderOf(project), `${mark(session)}-${randomUUID()}.save`);
+// The run of this very session, for an agent that lost its ID when the conversation was
+// compacted. It is kept with the lock on this machine, and goes with it.
+const WHOSE = 'session.json';
+export function ownRun(sheetId, session, { lockRoot } = {}) {
+  const found = keptWithLock(sheetId, WHOSE, { root: lockRoot });
+  return found?.session === mark(session) && found.runId === holder(sheetId, lockRoot) ? found.runId : undefined;
+}
+function put(project, record) {
+  const path = join(folderOf(project), `${mark(record.session)}-${randomUUID()}.save`);
   writeFileSync(path, JSON.stringify(record), { flag: 'wx', mode: 0o600 });
   chmodSync(path, 0o600);
 }
+// With what the agent has to know of a save that did not arrive and that nobody sends any
+// more. A step that goes on says it once. One that only looks, or is refused, leaves it.
+function withNote(answer, { sheetId, left = [], look }, { session, step, lockRoot }) {
+  const run = answer.missing?.some((name) => /(^|\.)runId$/.test(name)) && ownRun(sheetId, session, { lockRoot });
+  const notes = run ? [`The run of this session is "runId": "${run}".`] : [];
+  const goesOn = answer.ok !== false && !['blocked', 'ask'].includes(answer.step) && answer.status !== 'refused';
+  for (const { path, kept } of left) {
+    const own = kept.session === session;
+    if (look) notes.push(own && kept.step === 'unlock' && !holdsLocalLock(kept.run, { root: lockRoot }) ? UNCLEARED(kept) : LOOKED(kept));
+    // Its run goes on, perhaps in another session: that is for those two.
+    else if (holdsLocalLock(kept.run, { root: lockRoot })) continue;
+    else if (goesOn) {
+      discard(path);
+      // Whoever goes on has a lock again, or gave it back.
+      if (!['unlock', 'stop'].includes(kept.step)) notes.push(`What \`${kept.step}\` wanted saved in an earlier run did not arrive in the Sheet, and it is not sent any more. Tell the person. What is planned now goes by what the Sheet says.`);
+    } else if (own && kept.step === 'unlock' && step !== 'unlock') notes.push(UNCLEARED(kept));
+  }
+  return notes.length ? { ...answer, note: notes.join(' ') } : answer;
+}
+const UNCLEARED = ({ run }) => `The Sheet still shows the lock of the last search, because what \`unlock\` wanted saved did not arrive. Run \`unlock\` again with \`"runId": "${run}"\` and SAVE, and nobody has to wait for that lock.`;
+const LOOKED = ({ step }) => `What \`${step}\` wanted saved is not in the Sheet, so this may be out of date.`;
+
 // What the last step of this session wanted saved, until a step was shown it in the Sheet.
 export function lastSave(project, session, { lockRoot } = {}) {
   if (!staysInside(project)) return null;
-  const kept = mine(project, session, 'save', 'sent').map(parsed).find((one) => one && sheetsOf(project)?.includes(one.sheetId) && one.run === holder(one.sheetId, lockRoot));
+  const kept = mine(project, session, 'save', 'sent').map(parsed).find((one) => one && sheetsOf(project)?.includes(one.sheetId) && one.held === holder(one.sheetId, lockRoot));
   return kept?.asked ?? null;
 }
 
@@ -111,45 +154,59 @@ export function stepBegins(project, session) {
   for (const path of mine(project, session, 'save')) whileHeld(() => renameSync(path, path.replace(/\.save$/, '.sent')));
 }
 
-// Why a step may not go on with these rows, or null. read: the name of the read they are
-// from, tabs: all of them. They have to be from after every write, and show the last save,
-// also one that another session of the same run made. What they show is done with.
-export function unsaved(project, { session, sheetId, tabs, read, now, lockRoot }) {
-  const run = holder(sheetId, lockRoot);
+// Whether these rows, which a step was given, show what was to be saved: { why } when the
+// step may not go on, else { left }, the saves they do not show. read: the name of that
+// read, tabs: all of them, runId: the run the step is for, if it said one, look: it only looks.
+export function lookFor(project, { session, runId, sheetId, tabs, read, now, lockRoot, look }) {
   const own = `${mark(session)}-`;
   let missed = unseen(project, read, { sheetId, now });
-  const open = [];
+  let damaged = false;
+  const held = [];
+  const left = [];
   for (const path of named(project, (name) => /\.(save|sent)$/.test(name))) {
     const kept = parsed(path);
     if (!kept) {
-      if (nameOf(path).startsWith(own)) open.push({ path });
+      damaged ||= !look && nameOf(path).startsWith(own) && discard(path);
       continue;
     }
-    if (kept.sheetId !== sheetId || (kept.session !== session && (!kept.run || kept.run !== run))) continue;
+    if (kept.sheetId !== sheetId) continue;
+    const goesOn = holdsLocalLock(kept.run, { root: lockRoot });
+    const isOwn = kept.session === session;
     const state = landed(kept.parts ?? [], tabs);
-    if (state !== 'landed') open.push({ path, kept, state });
-    else {
+    if (state !== 'landed') (!look && isOwn && goesOn && [undefined, null, '', kept.run].includes(runId) ? held : left).push({ path, kept, state });
+    // One that another session has not sent yet is left to it, whatever the rows say.
+    else if (path.endsWith('.sent')) {
       // It is there, so that write is over, whatever became of its answer.
       writeEnds(project, nameOf(path));
       missed = missed.filter(({ name }) => name !== nameOf(path));
       discard(path);
     }
   }
-  const left = Math.max(0, ...missed.map((write) => write.left));
-  if (left) return `Nothing was done: a write of the Sheet may still be on its way. Wait ${left} minute${left === 1 ? '' : 's'}.`;
-  if (missed.length) return 'Nothing was done: that read began before the last write was over, so it may not show it.';
-  const [first] = open;
-  if (!first) return null;
-  for (const { path } of open) discard(path);
-  const { kept, state } = first;
-  if (!kept) return 'Nothing was done: what the last step wanted saved cannot be read, so nobody can tell whether it arrived. Run that step again first.';
-  const of = kept.step ? `what \`${kept.step}\` wanted saved` : 'what the last step wanted saved';
-  if (kept.run !== run) return `Nothing was done: ${of} is not in the Sheet, and the run it was for is over. It is not sent any more. Tell the person what was not saved, then go on: the next step goes by what the Sheet says now.`;
-  if (state !== 'lost') return `Nothing was done: ${of} is not in the Sheet, and what it was made for was changed there since. It is not sent any more. Run that step again first, and it goes by what the Sheet says now.`;
-  const tries = (kept.tries ?? 1) + 1;
-  put(project, session, { ...kept, session, at: now, again: true, tries });
-  return `Nothing was done: ${of} is not in the Sheet. ${tries > 3 ? `It did not arrive ${tries - 1} times, so stop and tell the person. The run ends without a read (\`unlock\` of a search, else \`stopped\` with \`"unread": true\`). To try once more before that, send` : 'First send'} it again, with \`"requests": [{"updateCells": {"fields": "${SAVE_AGAIN}"}}]\`.`;
+  if (look) return { left };
+  const minutes = Math.max(0, ...missed.map((write) => write.left));
+  if (minutes) return { why: `Nothing was done: a write of the Sheet may still be on its way. Wait ${minutes} minute${minutes === 1 ? '' : 's'}.` };
+  if (missed.length) return { why: 'Nothing was done: that read began before the last write was over, so it may not show it.' };
+  if (damaged) return { why: 'Nothing was done: what the last step wanted saved cannot be read, so nobody can tell whether it arrived. Run that step again first.' };
+  for (const { path } of held) discard(path);
+  return held.length ? { why: missing(project, held[0], { runId, now }) } : { left };
 }
+// It is made ready to be sent again, or not, and this is what the agent is told.
+function missing(project, { path, kept, state }, { runId, now }) {
+  const of = `Nothing was done: what \`${kept.step}\` wanted saved is not in the Sheet`;
+  const anew = (ANEW[kept.step] ?? (() => `Run \`${kept.step}\` again first`))(kept.run);
+  if (state !== 'lost') return `${of}, and what it was made for was changed there since. It is not sent any more. ${anew}, and it goes by what the Sheet says now.`;
+  if (!soon(kept.at, now)) return `${of}, and it is more than ${SAVE_MINUTES} minutes old. It is not sent any more. ${anew}.`;
+  const tries = (kept.tries ?? 0) + (existsSync(join(folderOf(project), `${nameOf(path)}.writing`)) ? 1 : 0);
+  put(project, { ...kept, again: true, tries });
+  return `${of}. ${tries >= 3 ? `It was sent ${tries} times and did not arrive, so stop and tell the person. The run ends without a read (\`unlock\` of a search, else \`stopped\` with \`"unread": true\`). To try once more before that, send` : 'First send'} it again, with \`"requests": [{"updateCells": {"fields": "${SAVE_AGAIN}"}}]\`.${runId ? '' : ` Then go on in that run, with \`"runId": "${kept.run}"\`.`}`;
+}
+// What does the work of a step that is not done twice.
+const ANEW = {
+  start: (run) => `Run \`stopped\` with \`"runId": "${run}"\`, and then \`start\` again`,
+  lock: (run) => `Run \`unlock\` with \`"runId": "${run}"\`, and then \`lock\` again`,
+  begin: () => 'Run `heartbeat` and SAVE, and then go on with `record`',
+  record: () => 'Do not act. Run `abort` for that application',
+};
 
 const answered = (more) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...more } });
 export const refuseWrite = (why) => answered({ permissionDecision: 'deny', permissionDecisionReason: `Nothing was written: ${why}` });
@@ -186,18 +243,24 @@ export function fillWrite(event, { project, now = new Date().toISOString(), lock
   }
   const kept = parsed(sent);
   if (!kept) return refuseWrite('no step has an answer waiting to be saved. A refused step has none, and one that was sent is not sent twice. Look at the last answer of the script.');
-  if (kept.session !== session || kept.sheetId !== input.spreadsheetId || !sheetsOf(project)?.includes(kept.sheetId) || kept.run !== holder(kept.sheetId, lockRoot)) return refuseWrite(`that answer was made for another Sheet or run. ${RERUN}`);
+  if (kept.session !== session || kept.sheetId !== input.spreadsheetId || !sheetsOf(project)?.includes(kept.sheetId) || kept.held !== holder(kept.sheetId, lockRoot)) return refuseWrite(`that answer was made for another Sheet or run. ${RERUN}`);
   if (!soon(kept.at, now)) return refuseWrite(`that answer is more than ${SAVE_MINUTES} minutes old. ${RERUN}`);
   writeBegins(project, name, { sheetId: kept.sheetId, now });
   return answered({ updatedInput: { spreadsheetId: input.spreadsheetId, requests: requestsFor(kept.asked, kept.tabs) } });
 }
 
-// The hook after a write. One that failed is over only when Google itself refused it: a lost
-// answer says nothing of the write.
+// The hook after a write. It is over when Google says that it is made, or clearly that it is
+// not. Anything else says nothing of the write, in whatever event Claude Code tells it.
 const REFUSED = /\b(400|401|403|404|429)\b|INVALID_ARGUMENT|UNAUTHENTICATED|PERMISSION_DENIED|NOT_FOUND|RESOURCE_EXHAUSTED/;
+const UNSURE = /\b5\d\d\b|time[ds]?[ -]?out|DEADLINE_EXCEEDED|UNAVAILABLE|INTERNAL|socket|network|ECONN/i;
 export function endWrite(event, { project }) {
   const name = callName(event.session_id, event.tool_use_id);
-  if (name && staysInside(project) && (event.hook_event_name === 'PostToolUse' || REFUSED.test(String(event.error ?? '')))) writeEnds(project, name);
+  if (!name || !staysInside(project)) return null;
+  const isAfter = event.hook_event_name === 'PostToolUse';
+  const answer = isAfter ? objectIn(event.tool_response) : null;
+  const { replies, spreadsheetId } = answer?.content ?? answer ?? {};
+  const words = isAfter ? JSON.stringify(event.tool_response ?? '') : String(event.error ?? '');
+  if (Array.isArray(replies) ? spreadsheetId === event.tool_input?.spreadsheetId : REFUSED.test(words) && !UNSURE.test(words)) writeEnds(project, name);
   return null;
 }
 
@@ -257,8 +320,8 @@ export function keepFile(event, { project, now = new Date().toISOString(), lockR
 const KEPT = 'Kept for the Tapjob script. Send "file": "latest" with the next step.';
 function objectIn(response) {
   try {
-    const words = typeof response === 'string' ? response : (Array.isArray(response) ? response : response?.content)?.map((part) => part?.text ?? '').join('');
-    const value = JSON.parse(words);
+    const words = typeof response === 'string' ? response : [response, response?.content].find(Array.isArray)?.map((part) => part?.text ?? '').join('');
+    const value = words === undefined ? response : JSON.parse(words);
     const inner = isObject(value?.content) ? value.content : value;
     return isObject(inner) ? inner : null;
   } catch {

@@ -16,7 +16,7 @@ import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCo
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
-import { keepSave, lastSave } from '../../shared/lib/claude-saves.mjs';
+import { keepSave, lastSave, ownRun } from '../../shared/lib/claude-saves.mjs';
 import { COME_BACK, lacks, proven } from '../../shared/lib/context.mjs';
 import { acquireLocalLock, localLockHolder, localLockState, releaseLocalLock, renewLocalLock, standingLock } from '../../shared/lib/local-lock.mjs';
 import { scopeApplies } from '../../shared/lib/answers.mjs';
@@ -1432,7 +1432,7 @@ export function find(command, given, options = {}) {
   const checking = Boolean(session) && command === 'verify' && given?.writes === 'latest';
   const last = checking ? lastSave(root, session, options)?.writes : undefined;
   const writes = last && isRelease(last) ? last : { runId: last?.runId ?? given?.runId, appends: [], updates: [] };
-  const taken = takeRead(given, { session, lockRoot: options.lockRoot }, { project: root, bound: true });
+  const taken = takeRead(given, { session, lockRoot: options.lockRoot }, { project: root, bound: true, look: ['check', 'report'].includes(command) });
   if (taken.refusal?.missing) {
     // The run still lets go of this machine, as `unlock` does with any failed read. Not
     // when only its last save is missing in the Sheet: that one can still be sent again.
@@ -1441,7 +1441,8 @@ export function find(command, given, options = {}) {
   }
   let { input } = taken;
   options.onRead?.(taken.taken);
-  if (checking && input) input = { ...input, writes };
+  // The conversation may have been compacted since, so nothing in it is needed.
+  if (checking && input) input = { ...input, writes: { ...writes, runId: writes.runId ?? (taken.taken && ownRun(taken.taken.sheetId, session, options)) } };
   const mailbox = session && input?.binding?.mailbox;
   // Inside, an alert search goes by its plain name. One made without the account is none.
   const plain = (query) => ALERT_SEARCHES.find((search) => inMailbox(search, mailbox, session) === query) ?? (ALERT_SEARCHES.includes(query) ? `${query}, in no known mailbox` : query);

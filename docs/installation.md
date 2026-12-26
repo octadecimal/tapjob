@@ -114,10 +114,10 @@ place. If the folder has its own `.claude\skills`, the installer stops: move it 
 and before and after Drive is asked about a file. For the Sheet of this project it saves what
 was read in `.tapjob\reads\`, so the rows go straight to the Tapjob scripts and stay out
 of the conversation and its log. What a script wants saved goes the same way back: the
-script leaves it there, and the hook puts it into the write, once. No step goes on until
-the Sheet shows it. Such a file is deleted when it was used, and leftovers go within a day. A short note of each call, without
-rows, stays there for a day. With several Tapjob skills in use the hook runs once for each
-and still acts once. It opens no connection, allows nothing by itself, and leaves every
+script leaves it there, and the hook puts it into the write, once. A run goes on only once
+the Sheet shows it. Such a file is deleted when it was used, and leftovers go within a
+day. A short note of each call, without rows, stays there for a day. With several Tapjob
+skills in use the hook runs once for each and still acts once. It opens no connection, allows nothing by itself, and leaves every
 other tool and Sheet alone. Where Claude Code asks before a write, it shows what is
 written. Where hooks are turned off, Tapjob stops and says so.
 

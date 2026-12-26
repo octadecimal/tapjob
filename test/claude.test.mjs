@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import fs, { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +22,8 @@ import { inMailbox } from '../skills/shared/lib/mail-search.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { TAB_NAMES } from '../skills/shared/lib/schema.mjs';
 import { createClaudeConnector } from '../skills/shared/practice/connector.mjs';
-import { wholeTab } from '../skills/shared/fixtures/records.mjs';
+import { pageOf } from '../skills/tapjob-apply/submit/practice/world.mjs';
+import { ids, records, sheetValues, wholeTab } from '../skills/shared/fixtures/records.mjs';
 import { checkMailReady } from '../skills/tapjob-apply/submit/lib/mail.mjs';
 
 const ME = 'person@example.test';
@@ -78,12 +79,13 @@ function world(t, { address = ME } = {}) {
     // What the hook does before a read, with the call as it was made.
     before: (event) => fillRead({ ...event, hook_event_name: 'PreToolUse' }, w.hooks()),
     // One write that asks for the last save: lets it go, makes it, says it is over.
-    save(spreadsheetId, { again = false, lost, ended = true } = {}) {
+    save(spreadsheetId, { again = false, lost, ended = true, says } = {}) {
       const event = { ...w.event({ spreadsheetId, requests: [again ? SAVE_AGAIN_REQUEST : SAVE_REQUEST] }), hook_event_name: 'PreToolUse', tool_name: SHEETS_WRITE };
       const said = fillWrite(event, w.hooks()).hookSpecificOutput;
       if (!said.updatedInput) return said.permissionDecisionReason;
-      if (!lost) w.connector.call('update_spreadsheet', said.updatedInput);
-      if (ended) endWrite({ ...event, hook_event_name: lost ? 'PostToolUseFailure' : 'PostToolUse', error: lost }, w.hooks());
+      const made = lost ? undefined : w.connector.call('update_spreadsheet', said.updatedInput);
+      if (ended) endWrite({ ...event, ...(lost ? { hook_event_name: 'PostToolUseFailure', error: lost } : { hook_event_name: 'PostToolUse', tool_response: made }) }, w.hooks());
+      if (says) endWrite({ ...event, hook_event_name: 'PostToolUse', tool_response: says }, w.hooks());
       return 'sent';
     },
     // One look at the file: what each of the two calls answers. An Error is a failed one.
@@ -635,7 +637,7 @@ const ROUNDS = Number(process.env.ROUNDS ?? 4);
 const HOOK = fileURLToPath(new URL('../skills/shared/keep-read.mjs', import.meta.url));
 const SECRET = 'SECRETROW';
 const together = (w, events) => Promise.all(events.map((event) => new Promise((done, fail) => {
-  const child = spawn(process.execPath, [HOOK], { env: { ...process.env, CLAUDE_PROJECT_DIR: w.project }, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [HOOK], { env: { ...process.env, ...(w.home && { HOME: w.home, USERPROFILE: w.home }), CLAUDE_PROJECT_DIR: w.project }, stdio: ['pipe', 'pipe', 'pipe'] });
   let out = '';
   child.stdout.on('data', (data) => { out += data; });
   child.on('error', fail);
@@ -1200,9 +1202,16 @@ const next = (w, { read = true, ...input } = {}) => {
   if (read) w.read(w.sheet.id);
   return takeRead({ root: w.project, read: 'latest', ...input }, w.env());
 };
+// `running`: a run goes on, and what is saved is its own.
+const RUN = { deviceId: 'device', runId: '99999999-9999-4999-8999-999999999999' };
 const recent = (t) => {
   const w = finished(t);
   w.time = Date.now();
+  return w;
+};
+const running = (t) => {
+  const w = recent(t);
+  acquireLocalLock(w.sheet.id, RUN, { root: w.lockRoot });
   return w;
 };
 
@@ -1247,7 +1256,7 @@ test('a save goes only to its own Sheet, run and session, alone and soon', (t) =
   wanting(w);
   const [name] = saves(w);
   const path = join(w.project, '.tapjob', 'reads', name);
-  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), run: 'run-1' }));
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), held: 'run-1' }));
   refused(/another Sheet or run/);
   // The project was bound to another Sheet since.
   wanting(w);
@@ -1268,7 +1277,7 @@ test('a write makes an earlier read void, and any other write is left alone', (t
   assert.equal(w.fill(w.sheet.id, { tool_input: { spreadsheetId: w.sheet.id, requests }, tool_use_id: 'toolu_other' }), undefined);
   assert.deepEqual(next(w, { read: false }).refusal.missing, ['read']);
   assert.match(next(w).refusal.reason, /may still be on its way\. Wait 3 minutes/);
-  endWrite({ session_id: w.session, tool_use_id: 'toolu_other', hook_event_name: 'PostToolUse' }, w.hooks());
+  endWrite({ session_id: w.session, tool_use_id: 'toolu_other', hook_event_name: 'PostToolUse', tool_input: { spreadsheetId: w.sheet.id }, tool_response: JSON.stringify({ content: { replies: [{}], spreadsheetId: w.sheet.id } }) }, w.hooks());
   assert.ok(next(w).input.tabs.Profile);
   assert.deepEqual(next(w, { read: false }).refusal.missing, ['read'], 'once');
 });
@@ -1279,7 +1288,7 @@ const WITH_LINE = { appends: [{ tab: 'Profile', values: LINE }], updates: [CELL]
 
 test('a read that began before a write was over never counts, whichever of them ends first', (t) => {
   for (const last of ['the write', 'the read']) {
-    const w = recent(t);
+    const w = running(t);
     wanting(w, '', WITH_LINE);
     // Both calls of one message are under way: the read is answered from before the write.
     const write = { ...w.event({ spreadsheetId: w.sheet.id, requests: [SAVE_REQUEST] }), hook_event_name: 'PreToolUse', tool_name: SHEETS_WRITE };
@@ -1287,7 +1296,7 @@ test('a read that began before a write was over never counts, whichever of them 
     const read = w.event({ spreadsheetId: w.sheet.id, ...ASKED });
     w.before(read);
     const old = w.connector.call('get_spreadsheet', read.tool_input);
-    const ends = [() => { w.connector.call('update_spreadsheet', updatedInput); endWrite({ ...write, hook_event_name: 'PostToolUse' }, w.hooks()); }, () => w.hook({ ...read, tool_response: old })];
+    const ends = [() => { const tool_response = w.connector.call('update_spreadsheet', updatedInput); endWrite({ ...write, hook_event_name: 'PostToolUse', tool_response }, w.hooks()); }, () => w.hook({ ...read, tool_response: old })];
     if (last === 'the write') ends.reverse();
     for (const end of ends) end();
     const { refusal } = next(w, { read: false });
@@ -1298,7 +1307,7 @@ test('a read that began before a write was over never counts, whichever of them 
     assert.equal(lines(w), 1);
   }
   // Without the hook before it, nobody knows when a read began.
-  const w = recent(t);
+  const w = running(t);
   wanting(w);
   w.save(w.sheet.id);
   const event = w.event({ spreadsheetId: w.sheet.id, ...ASKED });
@@ -1322,13 +1331,15 @@ test('no step goes on until the last save is in its rows, and a lost one is sent
       assert.match(next(w).refusal.reason, /Wait 2 minutes/);
       w.tick(2);
     },
-    'it was too old to send': (w) => {
-      w.tick(11);
-      assert.match(w.save(w.sheet.id), /more than 10 minutes/);
+    'Claude Code gave its lost answer as any other': (w) => {
+      w.save(w.sheet.id, { lost: 'x', ended: false, says: [{ type: 'text', text: 'Error: 503 Service Unavailable (request 404)' }] });
+      assert.match(next(w).refusal.reason, /Wait 3 minutes/);
+      w.tick(3);
     },
+    'Google refused it in an answer like any other': (w) => w.save(w.sheet.id, { lost: 'x', ended: false, says: 'Error: 403 PERMISSION_DENIED' }),
   };
   for (const [name, lose] of Object.entries(cases)) {
-    const w = recent(t);
+    const w = running(t);
     wanting(w, '', WITH_LINE);
     lose(w);
     assert.match(next(w).refusal.reason, /what `plan` wanted saved is not in the Sheet\. First send it again.*tapjob:save:again/, name);
@@ -1343,7 +1354,7 @@ test('no step goes on until the last save is in its rows, and a lost one is sent
 });
 
 test('a save that arrived is seen, also when its answer was lost or a cell was edited since', (t) => {
-  const w = recent(t);
+  const w = running(t);
   wanting(w, '', { ...WITH_LINE, updates: [{ ...CELL, value: 'the new value' }] });
   const write = { ...w.event({ spreadsheetId: w.sheet.id, requests: [SAVE_REQUEST] }), hook_event_name: 'PreToolUse', tool_name: SHEETS_WRITE };
   w.connector.call('update_spreadsheet', fillWrite(write, w.hooks()).hookSpecificOutput.updatedInput);
@@ -1360,7 +1371,7 @@ test('a save that arrived is seen, also when its answer was lost or a cell was e
 });
 
 test('a lost save whose cells were edited since is not sent, and the run goes on', (t) => {
-  const w = recent(t);
+  const w = running(t);
   const edits = [
     () => { rowsOf(w, 'Profile')[1][1] = 'edited by the person'; },
     () => { rowsOf(w, 'Profile').splice(1, 0, ['another', '', '', '', '']); },
@@ -1370,34 +1381,52 @@ test('a lost save whose cells were edited since is not sent, and the run goes on
     w.save(w.sheet.id, { lost: '403 PERMISSION_DENIED' });
     edit();
     const before = structuredClone(rowsOf(w, 'Profile'));
-    assert.match(next(w).refusal.reason, /was changed there since\. It is not sent any more\. Run that step again/);
+    assert.match(next(w).refusal.reason, /was changed there since\. It is not sent any more\. Run `plan` again first/);
     for (const again of [false, true]) assert.match(w.save(w.sheet.id, { again }), /no step has an answer/);
     assert.deepEqual(rowsOf(w, 'Profile'), before);
     assert.ok(next(w).input, 'said once');
   }
 });
 
-test('a save that never arrives ends with the person, and one of a run that is over is not sent', (t) => {
-  const w = recent(t);
+test('a save that never arrives ends with the person, and its age is that of the first time', (t) => {
+  const w = running(t);
   wanting(w, 'new');
+  assert.match(next(w).refusal.reason, /First send it again/, 'not sent yet');
   for (let i = 1; i <= 3; i += 1) {
-    w.save(w.sheet.id, { again: i > 1, lost: '400 INVALID_ARGUMENT' });
-    assert.equal(/stop and tell the person/.test(next(w).refusal.reason), i === 3, `after ${i}`);
+    w.save(w.sheet.id, { again: true, lost: '400 INVALID_ARGUMENT' });
+    assert.equal(/sent 3 times and did not arrive, so stop and tell the person/.test(next(w).refusal.reason), i === 3, `after ${i}`);
   }
   assert.equal(w.save(w.sheet.id, { again: true }), 'sent');
   assert.ok(next(w).input);
-  // Another session of the same run has to see it too. Once the run is over, nobody sends it.
-  const owner = { deviceId: 'device', runId: 'run-1' };
-  acquireLocalLock(w.sheet.id, owner, { root: w.lockRoot });
+  // Asking for it again makes it no younger.
   wanting(w, 'newer');
+  w.tick(7);
+  assert.match(next(w).refusal.reason, /First send it again/);
+  w.tick(4);
+  assert.match(w.save(w.sheet.id, { again: true }), /more than 10 minutes old/);
+  assert.match(next(w).refusal.reason, /more than 10 minutes old\. It is not sent any more\. Run `plan` again first/);
+  assert.match(w.save(w.sheet.id, { again: true }), /no step has an answer/);
+  assert.ok(next(w).input);
+});
+
+test('only the run that made a save waits for it, only its session sends it, and a look never waits', (t) => {
+  const taken = (w, more) => { w.read(w.sheet.id); return takeRead({ root: w.project, read: 'latest', ...more }, w.env(), { look: more?.look }); };
+  const w = running(t);
+  wanting(w, 'new');
+  assert.ok(taken(w, { look: true }).taken.left.length, 'a look says that it is not there');
+  assert.ok(taken(w, { runId: ids.otherRun }).input, 'another run');
+  const { session } = w;
   w.session = 'session-2';
-  assert.match(next(w).refusal.reason, /is not in the Sheet/);
-  assert.equal(w.save(w.sheet.id, { again: true }), 'sent');
-  assert.ok(next(w).input);
-  wanting(w, 'newest');
-  releaseLocalLock(w.sheet.id, owner, { root: w.lockRoot });
-  assert.match(next(w).refusal.reason, /the run it was for is over/);
-  assert.ok(next(w).input);
+  const told = (answer) => keepSave(answer, {}, { ...w.env(), project: w.project, step: 'start', taken: taken(w).taken }).note;
+  assert.equal(told({ ok: true }), undefined, 'another session, while that run goes on');
+  for (const again of [false, true]) assert.match(w.save(w.sheet.id, { again }), /no step has an answer/);
+  // It is over. The next step that goes on says it, once.
+  releaseLocalLock(w.sheet.id, RUN, { root: w.lockRoot });
+  assert.equal(told({ ok: false }), undefined);
+  assert.match(told({ ok: true }), /`plan` wanted saved in an earlier run did not arrive.*Tell the person/);
+  assert.equal(told({ ok: true }), undefined);
+  w.session = session;
+  assert.ok(taken(w).input);
 });
 
 test('what an earlier step left is never sent behind a later one, whatever that one says', (t) => {
@@ -1405,6 +1434,8 @@ test('what an earlier step left is never sent behind a later one, whatever that 
   const home = join(w.root, 'home');
   const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: w.session };
   w.lockRoot = join(home, '.tapjob', 'locks');
+  mkdirSync(w.lockRoot, { recursive: true });
+  acquireLocalLock(w.sheet.id, RUN, { root: w.lockRoot });
   const scripts = {
     setup: 'tapjob-setup/scripts/setup.mjs', find: 'tapjob-find/scripts/find.mjs', apply: 'tapjob-apply/scripts/apply.mjs', prepare: 'tapjob-apply/prepare/cli.mjs',
     submit: 'tapjob-apply/submit/scripts/submit.mjs', track: 'tapjob-track/scripts/track.mjs', status: 'tapjob-status/scripts/status.mjs',
@@ -1425,6 +1456,8 @@ test('what an earlier step left is never sent behind a later one, whatever that 
   }
 });
 
+const SUBMIT = 'tapjob-apply/submit/scripts/submit.mjs';
+const FIND = 'tapjob-find/scripts/find.mjs';
 // Two jobs in a batch, ready to be handed out, by the scripts themselves.
 function batch(t) {
   const w = world(t);
@@ -1438,7 +1471,7 @@ function batch(t) {
   w.step = (script, step, { args = [], ...more } = {}) => {
     w.time = Date.now();
     w.read(w.sheet.id);
-    const run = spawnSync(process.execPath, [fileURLToPath(new URL(`../skills/${script}`, import.meta.url)), ...args], { input: JSON.stringify({ step, root: w.project, read: 'latest', runId: w.runId, ...more }), encoding: 'utf8', env });
+    const run = spawnSync(process.execPath, [fileURLToPath(new URL(`../skills/${script}`, import.meta.url)), ...args], { input: JSON.stringify({ step, root: w.project, read: 'latest', runId: w.runId, ...more }), encoding: 'utf8', env: { ...env, CLAUDE_CODE_SESSION_ID: w.session } });
     return JSON.parse(run.stdout);
   };
   w.apply = (...given) => w.step('tapjob-apply/scripts/apply.mjs', ...given);
@@ -1513,7 +1546,6 @@ test('mail is not called looked at while an earlier save is not in the Sheet', (
 });
 
 test('a run whose last save never arrived ends itself without the Sheet, and the next one goes on', (t) => {
-  const SUBMIT = 'tapjob-apply/submit/scripts/submit.mjs';
   const w = batch(t);
   const held = () => localLockHolder(w.sheet.id, { root: w.lockRoot })?.runId;
   assert.ok(w.step(SUBMIT, 'heartbeat').save);
@@ -1529,15 +1561,14 @@ test('a run whose last save never arrived ends itself without the Sheet, and the
   assert.equal(w.sheetNow(), before);
   // The next run is told once what is lost.
   const start = () => { w.drive(w.sheet.id); return w.step(SUBMIT, 'start', { file: 'latest', runId: undefined }); };
-  assert.match(start().reason, /`heartbeat` wanted saved is not in the Sheet, and the run it was for is over.*Tell the person/);
   const next = start();
   assert.equal(next.ok, true, next.reason);
+  assert.match(next.note, /`heartbeat` wanted saved in an earlier run did not arrive.*Tell the person/);
   assert.equal(w.save(w.sheet.id), 'sent');
 });
 
 test('a search lets go without the Sheet though its last save never arrived, and clears it when it can', (t) => {
   const w = batch(t);
-  const SUBMIT = 'tapjob-apply/submit/scripts/submit.mjs';
   assert.equal(w.step(SUBMIT, 'stop').ok, true);
   assert.equal(w.save(w.sheet.id), 'sent');
   assert.equal(w.step(SUBMIT, 'stopped').ok, true);
@@ -1557,14 +1588,18 @@ test('a search lets go without the Sheet though its last save never arrived, and
   const cleared = search('unlock');
   assert.equal(cleared.ok, true, cleared.reason);
   assert.equal(held(), undefined, 'let go before the write is handed out');
+  // Nobody waits for that save, and the way to clear the lock is said.
   assert.equal(search('verify', { writes: 'latest' }).ok, false, 'not cleared yet');
-  assert.equal(w.save(w.sheet.id, { again: true }), 'sent');
+  for (const step of ['check', 'report']) assert.match(search(step, { summary: {} }).note, new RegExp(`Run .unlock. again with .*${w.runId}`), step);
+  assert.match(w.save(w.sheet.id, { again: true }), /^Nothing was written/);
+  assert.equal(search('unlock').ok, true);
+  assert.equal(w.save(w.sheet.id), 'sent');
   assert.equal(storeOf(w).profile.lock, undefined);
 
   begin();
   assert.deepEqual([search('unlock', { read: undefined }).missing, held()], [['read'], undefined]);
   assert.match(w.save(w.sheet.id), /^Nothing was written/);
-  assert.match(search('lock').reason, /the run it was for is over/);
+  assert.equal(storeOf(w).profile.lock, undefined);
   begin();
   assert.equal(w.save(w.sheet.id), 'sent');
   assert.equal(search('unlock').ok, true);
@@ -1596,8 +1631,238 @@ test('a look at the mail that is refused its rows leaves no search of an earlier
   assert.deepEqual(w.step(TRACK, 'reconciled', { file: 'latest' }).missing, ['search']);
 });
 
+// Every way a save can go wrong, for every kind of step that made it and whoever comes next.
+// The agent here knows nothing: it does what the last answer says, and only that. Each way
+// ends with the lock free and a new run made, and until then a look at the Sheet always answers.
+const FATES = {
+  landed: {},
+  lost: { lost: 'Error 429 RESOURCE_EXHAUSTED' },
+  'answer unknown, not there': { lost: 'x', ended: false, says: 'Error: 503 (timed out)' },
+  'answer unknown, but there': { ended: false, says: 'Error: 503 (timed out)' },
+  'refused by the person': { lost: 'x', ended: false },
+  'never sent': null,
+};
+const NEXT = {
+  'the same session': {}, 'the same session, late': { after: 20 }, 'a new session': { fresh: true }, 'a new session after a crash': { fresh: true, after: 20 },
+  'the same session once the run ended itself': { ended: true }, 'a new session once the run ended itself': { ended: true, fresh: true },
+};
+const MADE_BY = {
+  start: { step: 'start' }, heartbeat: { first: 'start', step: 'heartbeat' }, stop: { first: 'start', step: 'stop' },
+  lock: { find: true, step: 'lock' }, unlock: { find: true, first: 'lock', step: 'unlock' },
+};
+const TIME = /\d{4}-\d\d-\d\dT[\d:.]+Z/g;
+function agent(t) {
+  const w = world(t);
+  assert.equal(setup(w).step, 'done');
+  [w.sheet] = w.connector.files;
+  const home = join(w.root, 'home');
+  w.lockRoot = join(home, '.tapjob', 'locks');
+  mkdirSync(w.lockRoot, { recursive: true });
+  w.call = (script, input, args = []) => new Promise((ended, failed) => {
+    w.time = Date.now();
+    if (input.read) { w.drive(w.sheet.id); w.read(w.sheet.id); }
+    const child = spawn(process.execPath, [fileURLToPath(new URL(`../skills/${script}`, import.meta.url)), ...args], { cwd: w.project, env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: w.session } });
+    let out = '';
+    child.stdout.on('data', (data) => { out += data; });
+    child.on('error', failed);
+    child.on('close', () => ended(out));
+    child.stdin.end(JSON.stringify({ root: w.project, ...input }));
+  });
+  w.step = async (step, more = {}) => JSON.parse(await w.call(['lock', 'unlock'].includes(step) ? FIND : SUBMIT, { step, file: 'latest', read: 'latest', runId: step === 'start' || step === 'lock' ? undefined : w.runId, ...more }));
+  // All that has a time gets older.
+  w.age = (minutes) => {
+    const old = (at) => new Date(Date.parse(at) - minutes * 60000).toISOString();
+    const reads = join(w.project, '.tapjob', 'reads');
+    for (const name of readdirSync(reads)) {
+      const path = join(reads, name);
+      const { mtime } = statSync(path);
+      const words = readFileSync(path, 'utf8');
+      if (/"at":/.test(words) && !name.endsWith('.json')) writeFileSync(path, words.replace(TIME, old));
+      utimesSync(path, mtime, new Date(old(mtime)));
+    }
+    for (const name of readdirSync(w.lockRoot)) { const { mtime } = statSync(join(w.lockRoot, name)); utimesSync(join(w.lockRoot, name), mtime, new Date(old(mtime))); }
+    const cells = rowsOf(w, 'Profile').find(([key]) => key === 'lock') ?? [];
+    cells.forEach((cell, i) => { cells[i] = String(cell).replace(TIME, old); });
+  };
+  // Runs a step until it is done, or until it says that this run is over.
+  w.follow = async (step, more = {}, told = [], turns = 1) => {
+    assert.ok(turns < 7, `no way on:\n${told.join('\n')}`);
+    const answer = await w.step(step, more);
+    const { ok, reason = '', note = '', missing } = answer;
+    told.push(`${step}: ${ok ? 'ok' : reason.slice(0, 260)} ${note}`);
+    const go = () => w.follow(step, more, told, turns + 1);
+    if (answer.save) assert.equal(w.save(w.sheet.id), 'sent');
+    if (ok) { if (['start', 'lock'].includes(step)) w.runId = answer.runId; return told; }
+    const [, minutes] = /Wait (\d) minutes?\./.exec(reason) ?? [];
+    if (minutes) { w.age(Number(minutes)); return go(); }
+    if (/send it again, with/.test(reason)) {
+      assert.equal(w.session, w.maker, 'only the session that made it sends it');
+      assert.equal(w.save(w.sheet.id, { again: true }), 'sent');
+      w.runId = /go on in that run, with `"runId": "([\w-]+)"/.exec(reason)?.[1] ?? w.runId;
+      return go();
+    }
+    const [, first, run] = /Run `(stopped|unlock)`(?: again)? with `"runId": "([\w-]+)"/.exec(reason + note) ?? [];
+    if (first) { w.runId = run; await w.follow(first, {}, told); if (/then `start` again/.test(reason) && step !== 'start') await w.follow('start', {}, told); return go(); }
+    const [, anew] = /Run `(\w+)` again first/.exec(reason) ?? [];
+    if (anew) { if (anew !== step) await w.follow(anew, {}, told); return go(); }
+    if (answer.again) return go();
+    if (/can only record what it already did and stop/.test(reason) && step !== 'stop') return w.follow('stop', {}, told);
+    if (answer.staleRun) return w.follow(step, { takeover: { runId: answer.staleRun, personConfirmedStopped: true } }, told);
+    // It says when that run was last active, and the guides say after how long it is over.
+    if (/Another run holds the lock/.test(reason)) { w.age(16); return go(); }
+    return assert.fail(`nothing to do (${missing}):\n${told.join('\n')}`);
+  };
+  return w;
+}
+for (const [name, { find: isSearch, first, step }] of Object.entries(MADE_BY)) {
+  test(`whatever becomes of what ${name} wanted saved, and whoever comes next, there is a way on`, async (t) => {
+    const cases = Object.keys(FATES).flatMap((fate) => Object.keys(NEXT).map((who) => [fate, who]));
+    const run = async ([fate, who]) => {
+      const label = `${fate} · ${who}`;
+      const w = agent(t);
+      w.maker = w.session;
+      if (first) await w.follow(first);
+      const made = await w.step(step);
+      assert.ok(made.save, `${label}: ${made.reason}`);
+      w.runId = made.runId ?? w.runId;
+      if (FATES[fate]) assert.equal(w.save(w.sheet.id, FATES[fate]), 'sent', label);
+      const { after, fresh, ended } = NEXT[who];
+      if (ended) await w.call(isSearch ? FIND : SUBMIT, { step: isSearch ? 'unlock' : 'stopped', unread: true, runId: w.runId });
+      if (after) w.age(after);
+      if (fresh) w.session = 'session-2';
+      const looks = async () => {
+        assert.match(await w.call('tapjob-status/scripts/status.mjs', { file: 'latest', read: 'latest' }), /^\*\*Tapjob · Status/, label);
+        const report = JSON.parse(await w.call(FIND, { file: 'latest', read: 'latest', summary: {} }, ['report']));
+        assert.equal(report.ok, true, `${label}: ${report.reason}`);
+      };
+      await looks();
+      const told = [];
+      try {
+        // The run goes on where it can, and ends. Then the next one starts and ends.
+        const goesOn = !fresh && !ended;
+        if (goesOn && isSearch && step === 'lock') await w.follow('unlock', {}, told);
+        else if (goesOn && !isSearch) {
+          if (step !== 'stop') await w.follow('heartbeat', {}, told);
+          if (step !== 'stop' && !told.some((line) => line.startsWith('stop: ok'))) await w.follow('stop', {}, told);
+          await w.follow('stopped', {}, told);
+        }
+        await looks();
+        await w.follow('start', {}, told);
+        await looks();
+        for (const one of ['heartbeat', 'stop', 'stopped']) await w.follow(one, {}, told);
+      } catch (error) {
+        error.message = `${label}\n${told.join('\n')}\n${error.message}`;
+        throw error;
+      }
+      assert.deepEqual([localLockHolder(w.sheet.id, { root: w.lockRoot }), storeOf(w).profile.lock], [null, undefined], label);
+      const isLost = !fate.includes('landed') && !fate.includes('but there');
+      const says = told.filter((line) => /in an earlier run did not arrive/.test(line)).length;
+      assert.equal(says, isLost && (fresh || ended) && !['stop', 'unlock'].includes(step) ? 1 : 0, `${label}: told once\n${told.join('\n')}`);
+      assert.equal(rowsOf(w, 'Profile').filter(([key]) => key === 'lock').length, 1, label);
+      assert.deepEqual(readdirSync(join(w.project, '.tapjob', 'reads')).filter((file) => /\.(save|sent)$/.test(file)), [], label);
+      if (process.env.SHOW) process.stdout.write(`${name} · ${label}\n  ${told.join('\n  ')}\n`);
+    };
+    // Several at once: most of the time goes into starting the scripts.
+    const lane = async () => { while (cases.length) await run(cases.shift()); };
+    await Promise.all(Array.from({ length: 8 }, lane));
+  });
+}
+
+test('setup clears the lock of a run that died before its save, in a new session, and sends nothing of it', async (t) => {
+  const w = agent(t);
+  assert.ok((await w.step('start')).save);
+  w.session = 'session-2';
+  w.age(20);
+  const before = JSON.stringify(w.sheet.tabs);
+  const next = JSON.parse(await w.call('tapjob-setup/scripts/setup.mjs', {
+    project: w.project, capabilities: CAPABILITIES.filter((c) => c !== 'accountMetadata'), interpretsInput: false, name: 'Sam Example', resumeFile: w.resume, oldRunStopped: true, file: 'latest', read: 'latest',
+  }));
+  assert.equal(next.step, 'done', next.screen);
+  for (const again of [false, true]) assert.match(w.save(w.sheet.id, { again }), /^Nothing was written/);
+  assert.equal(JSON.stringify(w.sheet.tabs), before);
+});
+
+test('a result that was not saved before a crash is found again, and nothing is pressed twice', async (t) => {
+  for (const [saw, fate] of [[true, null], [true, { lost: 'x', ended: false }], [false, null]]) {
+    const w = agent(t);
+    const TRACK = 'tapjob-track/scripts/track.mjs';
+    const label = `${saw} ${JSON.stringify(fate)}`;
+    // The records of the fixtures, on this computer and for this person.
+    const all = records();
+    const manifest = JSON.parse(readFileSync(new URL('../skills/shared/fixtures/manifest.valid.json', import.meta.url), 'utf8'));
+    const resume = join(w.root, 'resume-of-the-fixtures.pdf');
+    writeFileSync(resume, 'synthetic resume bytes');
+    const at = join(w.project, '.tapjob', 'binding.json');
+    const binding = JSON.parse(readFileSync(at, 'utf8'));
+    writeFileSync(at, JSON.stringify({ ...binding, profileId: ids.profile, deviceId: ids.device, writerEpoch: 1, resumeFile: resume }));
+    manifest.attachments[0].path = resume;
+    for (const [tab, list] of Object.entries(all)) w.sheet.tabs.find(({ title }) => title === tab).rows.splice(0, Infinity, ...sheetValues(tab, list));
+    const app = manifest.applicationId;
+    mkdirSync(join(w.project, 'proof', app), { recursive: true });
+    writeFileSync(join(w.project, 'proof', app, 'manifest.json'), JSON.stringify(manifest));
+    const given = { applicationId: app, transport: { name: 'practice-form', singleAction: true, automaticRetries: false } };
+    const run = async (script, step, more = {}) => {
+      const answer = JSON.parse(await w.call(script, { step, file: 'latest', read: 'latest', runId: w.runId, ...more }));
+      return answer;
+    };
+    const saved = async (...args) => {
+      const answer = await run(...args);
+      assert.equal(answer.ok, true, `${label} ${args[1]}: ${answer.reason}`);
+      if (answer.save) assert.equal(w.save(w.sheet.id), 'sent');
+      return answer;
+    };
+    w.runId = (await saved(SUBMIT, 'start', { runId: undefined })).runId;
+    await saved(SUBMIT, 'begin', given);
+    await saved(SUBMIT, 'record', given);
+    assert.equal((await run(SUBMIT, 'dispatch', { ...given, action: 'submit', page: pageOf(manifest) })).act, 'submit');
+    // The one press. Then the session is gone, before or after `finish`, and nothing was saved.
+    if (saw) assert.ok((await run(SUBMIT, 'finish', { applicationId: app, outcome: { kind: 'nativeSuccess', acknowledgement: 'We received your application' } })).save);
+    if (fate) w.save(w.sheet.id, fate);
+    const row = () => storeOf(w).applications.find((one) => one.applicationId === app);
+    assert.equal(row().state, 'submitting');
+    w.session = 'session-2';
+    w.age(20);
+    const again = async () => { for (const [step, more] of [['begin', given], ['dispatch', { ...given, action: 'submit', page: pageOf(manifest) }]]) assert.notEqual((await run(SUBMIT, step, more)).ok, true, `${label}: ${step}`); };
+    await again();
+    const { staleRun } = await run(SUBMIT, 'start', { runId: undefined });
+    assert.equal(staleRun, w.runId, label);
+    const next = await saved(SUBMIT, 'start', { runId: undefined, takeover: { runId: staleRun, personConfirmedStopped: true } });
+    w.runId = next.runId;
+    assert.deepEqual(next.unfinished?.includes(app), true, label);
+    assert.equal(/`finish` wanted saved/.test(next.note), saw, label);
+    await again();
+    await saved(TRACK, 'reconcile');
+    await saved(TRACK, 'reconciled', { search: { complete: false } });
+    assert.equal(row().state, saw ? 'submitted' : 'uncertain', label);
+    await again();
+  }
+});
+
+test('a session that lost its run gets it back from any step, and no other session does', (t) => {
+  const w = batch(t);
+  const { session } = w;
+  const lost = (script, step) => { w.drive(w.sheet.id); return w.step(script, step, { runId: undefined, file: 'latest', sources: ['x'], width: 'wide' }); };
+  for (const [script, step] of [[SUBMIT, 'heartbeat'], ['tapjob-track/scripts/track.mjs', 'reconcile'], ['tapjob-apply/scripts/apply.mjs', 'next'], [FIND, 'plan']]) {
+    const { missing, note } = lost(script, step);
+    assert.ok(missing.includes('runId'), step);
+    assert.equal(note, `The run of this session is "runId": "${w.runId}".`, step);
+  }
+  const as = w.runId;
+  w.session = 'session-2';
+  assert.equal(lost(SUBMIT, 'heartbeat').note, undefined);
+  w.session = session;
+  assert.equal(w.step(SUBMIT, 'stop', { runId: as }).ok, true);
+  assert.equal(w.save(w.sheet.id), 'sent');
+  assert.equal(w.step(SUBMIT, 'stopped', { runId: as }).ok, true);
+  assert.equal(lost(SUBMIT, 'heartbeat').note, undefined);
+});
+
 test('several skills put the same save into one write', async (t) => {
   const w = recent(t);
+  w.home = join(w.root, 'home');
+  w.lockRoot = join(w.home, '.tapjob', 'locks');
+  mkdirSync(w.lockRoot, { recursive: true });
+  acquireLocalLock(w.sheet.id, RUN, { root: w.lockRoot });
   for (let round = 0; round < ROUNDS; round += 1) {
     const again = round % 2 === 1;
     wanting(w, `round ${round}`);
@@ -1605,8 +1870,8 @@ test('several skills put the same save into one write', async (t) => {
     const event = { ...w.event({ spreadsheetId: w.sheet.id, requests: [again ? SAVE_AGAIN_REQUEST : SAVE_REQUEST] }), hook_event_name: 'PreToolUse', tool_name: SHEETS_WRITE };
     const answers = (await together(w, Array(5).fill(event))).map((one) => JSON.parse(one.out).hookSpecificOutput);
     assert.deepEqual(answers.map(cellsOf), Array(5).fill([`round ${round}`]));
-    w.connector.call('update_spreadsheet', answers[0].updatedInput);
-    assert.deepEqual((await together(w, Array(5).fill({ ...event, hook_event_name: 'PostToolUse', tool_response: '{}' }))).map((one) => one.out), Array(5).fill(''));
+    const made = w.connector.call('update_spreadsheet', answers[0].updatedInput);
+    assert.deepEqual((await together(w, Array(5).fill({ ...event, hook_event_name: 'PostToolUse', tool_response: made }))).map((one) => one.out), Array(5).fill(''));
     w.time = Date.now();
     assert.ok(next(w).input);
   }
@@ -1629,7 +1894,8 @@ test('whether a save landed is told by what only it can have written', () => {
   const tabs = [{ title: 'Profile', values: [['key', 'value'], ['a', 'old'], ['b', 1], ['c', '']] }];
   const cell = (row, value) => ({ tab: 'Profile', row, column: 1, value });
   const at = '2026-12-25T10:00:00Z';
-  for (const [name, cells, rows, says] of [
+  const other = (more) => ({ title: 'Other', values: [['a', 'b'], ...more] });
+  for (const [name, cells, rows, says, more = []] of [
     ['nothing it changes', [cell(2, 'old')], [['a', 'x']], 'landed'],
     ['all as it was', [cell(2, 'new'), cell(3, 2)], [['a', 'old'], ['b', 1], ['c']], 'lost'],
     ['all as wanted', [cell(2, 'new'), cell(3, 2)], [['a', 'new'], ['b', 2]], 'landed'],
@@ -1640,8 +1906,10 @@ test('whether a save landed is told by what only it can have written', () => {
     ['a line break as Google keeps it', [cell(2, 'x\r\ny')], [['a', 'x\ny']], 'landed'],
     ['a row that is new', [{ tab: 'Profile', rows: [['d', '1']] }], [['a', 'old'], ['d', 'edited']], 'landed'],
     ['a row that is not there', [{ tab: 'Profile', rows: [['d', '1']] }], [['a', 'old']], 'lost'],
+    ['a row without an ID that is not there', [{ tab: 'Other', rows: [['x', 1]] }], [], 'lost', []],
+    ['a row without an ID, edited since', [{ tab: 'Other', rows: [['x', 1]] }], [], 'changed', [['mine', 1]]],
     ['a new tab', [{ addTab: 'Jobs' }], [], 'lost'],
-  ]) assert.equal(landed(partsOf(cells, tabs), [{ title: 'Profile', values: [['key', 'value'], ...rows] }]), says, name);
+  ]) assert.equal(landed(partsOf(cells, [...tabs, other([])]), [{ title: 'Profile', values: [['key', 'value'], ...rows] }, other(more)]), says, name);
 });
 
 test('what a search wrote is checked without typing it again, and an edit since is left alone', (t) => {
@@ -1659,7 +1927,7 @@ test('what a search wrote is checked without typing it again, and an edit since 
   assert.equal(w.save(w.sheet.id, { again: true }), 'sent');
   const checked = run('verify', latest);
   assert.deepEqual([checked.ok, lastSave(w.project, w.session, w.env())], [true, null], checked.reason);
-  assert.equal(run('verify', latest).ok, false, 'it was seen before, so only the run is not known');
+  assert.equal(run('verify', latest).ok, true, 'it was seen before, and the run is that of this session');
   assert.equal(run('verify', { ...latest, runId }).ok, true);
 });
 

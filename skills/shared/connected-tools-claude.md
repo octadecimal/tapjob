@@ -42,7 +42,7 @@ the next step takes, go on in the same message:
 | When | One message |
 | --- | --- |
 | A setup reply | FILE, READ, `setup.mjs`, SAVE, and the same once more with the same input and the `runId` |
-| Find | FILE, READ, `lock` or `plan`, SAVE, FILE, READ, `verify` with `"writes": "latest"` and the `runId` |
+| Find | FILE, READ, `lock` or `plan`, SAVE, FILE, READ, `verify` with `"writes": "latest"` |
 | The end of a search | FILE, READ, `unlock`, SAVE, FILE, READ, `report` |
 | Starting | FILE, READ, `start`, SAVE |
 | The next job | The page, `inspect.js`, and `guard`, `lists` and `inspect`. Later rounds: all `actions`, then `inspect` |
@@ -57,13 +57,18 @@ the next step takes, go on in the same message:
 - Read the answers in order. After a refusal, or a SAVE that failed, the calls behind it
   change nothing: SAVE says that nothing was written, and the steps refuse too. Do what
   the **first** refusal says, and never act on a page then.
-- No step goes on until the Sheet shows the last SAVE. One that did not arrive is still
-  kept, and the step says what to do: SAVE AGAIN, wait, or run the earlier step again.
-  Then FILE, READ and the step. After any refusal a step takes the file too.
+- No step of a run goes on until the Sheet shows its last SAVE. The refusal says what to
+  do: SAVE AGAIN, wait, or run a step again. Do that, then FILE, READ and the step. After
+  any refusal a step takes the file too. `status`, `check` and `report` always answer, and
+  another session or run never sends that save.
+- A `note` in an answer says what did not arrive, and what to do or to tell the person.
+- After the conversation was compacted, go on as before: `"latest"` stands for the rows, the
+  file and what was saved, and a step sent without its `runId` names that of this session.
+  Never look for them in files of Claude Code.
 - Everything else waits for the answer it needs. Never guess an ID or a form.
-- Each SAVE, FILE and READ is used once, within ten minutes, by this session. A write
-  makes an earlier READ void. A step always takes a new one, also where a guide lets one
-  reading serve twice.
+- Each SAVE, FILE and READ is used once, within ten minutes, by this session. SAVE AGAIN
+  does not make a save younger. A write makes an earlier READ void. A step always takes a
+  new one, also where a guide lets one reading serve twice.
 - Send `root`, the full path of this data project, with every script. Setup and
   preparing call it `project`. Leave out `accounts`, `tabs`, `tabNames`, `sheetId` and
   `binding`.

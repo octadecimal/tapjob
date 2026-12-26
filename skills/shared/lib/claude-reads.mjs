@@ -21,7 +21,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import { dirname, isAbsolute, join } from 'node:path';
 import { awaitWords, claim, discard, folderOf, isPlain, isWithin, LINKED, local, mark, plain, sheetsOf, staysInside, text } from './claude-files.mjs';
 import { callName, readBegins } from './claude-order.mjs';
-import { stepBegins, takeFile, unsaved } from './claude-saves.mjs';
+import { lookFor, stepBegins, takeFile } from './claude-saves.mjs';
 import { localLockHolder, whileHeld } from './local-lock.mjs';
 import { missingInput, TAB_NAMES } from './schema.mjs';
 import { access, fileLacks } from './sheet-file.mjs';
@@ -266,8 +266,9 @@ function keep(event, { project, name, now, lockRoot }) {
 const again = (why) => ({ ok: false, reason: `${why} ${HOW}`, missing: ['read'] });
 
 // The input of a step with the rows its `read` names, as { input, taken, drive }, or { refusal }.
-// taken: { sheetId, tabs }, the Sheet with its rows, and drive, what was kept of Drive, are
-// for claude-saves.mjs. No step gets rows that miss the last save.
+// taken: { sheetId, tabs, runId, left, look }, the Sheet with its rows and the saves they miss, and drive, what was kept of Drive, are
+// for claude-saves.mjs. No step but one that
+// only looks (`look`) goes on without the last save of its own run.
 // env: { session, now?, lockRoot? }; without a session, nothing is done. project:
 // the data project. partial: tabs may still be missing, as during setup. bound: the
 // step takes the `binding` itself. `"latest"` as `read` or `file` is the newest that was kept for this session.
@@ -276,7 +277,7 @@ const again = (why) => ({ ok: false, reason: `${why} ${HOW}`, missing: ['read'] 
 // Neither an account, a tab’s name nor rows count when the agent gives them. The
 // account is the one person who can open the file: a tool that reads it works for
 // them. The binding is the one in the project.
-export function takeRead(input, { session, now = new Date().toISOString(), lockRoot } = {}, { project = input?.root, partial = false, bound = false } = {}) {
+export function takeRead(input, { session, now = new Date().toISOString(), lockRoot } = {}, { project = input?.root, partial = false, bound = false, look = false } = {}) {
   if (!session) return { input };
   const where = text(project) && isAbsolute(project) ? project : process.cwd();
   stepBegins(where, session);
@@ -335,11 +336,11 @@ export function takeRead(input, { session, now = new Date().toISOString(), lockR
   if (!tabs) return { refusal: again('A tab was not read to its last row.') };
   const gone = TAB_NAMES.filter((name) => !tabs.some((tab) => tab.title === name));
   if (gone.length && !partial) return { refusal: { ok: false, reason: `The Sheet has no tab named ${gone.join(' or ')}, so nothing was changed. Restore it from the Sheet’s version history.` } };
-  const why = unsaved(project, { session, sheetId: kept.sheetId, tabs, read, now, lockRoot });
+  const { why, left } = lookFor(project, { session, runId: input.runId, sheetId: kept.sheetId, tabs, read, now, lockRoot, look });
   if (why) return { refusal: again(why), unsaved: true };
   return {
     drive,
-    taken: { sheetId: kept.sheetId, tabs },
+    taken: { sheetId: kept.sheetId, tabs, runId: input.runId, left, look },
     input: {
       ...given, sheetId: kept.sheetId, tabNames: tabs.map((tab) => tab.title),
       tabs: Object.fromEntries(tabs.filter((tab) => TABS_KEPT.includes(tab.title)).map(({ title, rows, values }) => (

@@ -27,7 +27,7 @@ export function partsOf(cells, tabs) {
         const at = idAt(tab);
         const id = at < 0 ? '' : plain(line[at]);
         if (id !== '') parts.set(`row ${tab} ${id}`, { tab, at, id, had: withId(rowsOf(tabs, tab), at, id) });
-        else parts.set(`line ${tab} ${JSON.stringify(line)}`, { tab, line, had: count(rowsOf(tabs, tab), line) });
+        else parts.set(`line ${tab} ${JSON.stringify(line)}`, { tab, line, had: count(rowsOf(tabs, tab), line), rows: rowsOf(tabs, tab)?.length ?? 0 });
       }
     } else {
       const before = rowsOf(tabs, tab)?.[row - 1] ?? [];
@@ -45,7 +45,8 @@ function stands(part, tabs) {
   if (part.addTab) return rowsOf(tabs, part.addTab) ? 'own' : 'before';
   const rows = rowsOf(tabs, part.tab) ?? [];
   if (part.firstRow) return sameRow(rows[0], part.firstRow) ? 'in' : sameRow(rows[0], part.was) ? 'before' : 'other';
-  if (part.line) return count(rows, part.line) > part.had ? 'in' : 'before';
+  // A row that is new and not this one may be this one, edited since.
+  if (part.line) return count(rows, part.line) > part.had ? 'in' : rows.length > part.rows ? 'other' : 'before';
   if (part.column === undefined) return withId(rows, part.at, part.id) > part.had ? 'own' : 'before';
   // A row may have moved since. The save then no longer fits, but it can still be seen.
   const found = part.id === undefined ? part.row - 1 : rows.findIndex((one) => same(one[part.at], part.id));

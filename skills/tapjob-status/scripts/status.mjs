@@ -44,7 +44,8 @@ function setupScreen(now, timeZone) {
 
 const jobName = ({ job }) => [job.employer, job.title].filter(Boolean).map((v) => external(v, 60)).join(' · ');
 
-function screen(store, input, now, lockRoot) {
+// isBehind: something a run wanted saved is not in the Sheet.
+function screen(store, input, now, lockRoot, isBehind) {
   const { profile } = store;
   // The local record of an attempt is not read here: only the Sheet says where it was made.
   const states = jobStates(store, store.jobs, { now, here: (row) => row.proofDevice === input.binding.deviceId });
@@ -61,6 +62,7 @@ function screen(store, input, now, lockRoot) {
   const needsView = input.view === 'needs';
 
   const items = [];
+  if (isBehind) items.push('! The last save did not arrive in the Sheet, so this may be out of date');
   if (!profile.setupComplete) items.push('! Setup is not finished');
   if (lock.state === 'active') items.push(`Run in progress · last activity ${lock.minutes} ${plural(lock.minutes, 'minute')} ago`);
   if (lock.state === 'stale') items.push(`Run lock · no activity for ${lock.minutes} minutes · someone needs to check that run has stopped`);
@@ -131,11 +133,11 @@ function refused(now, { about, refusal }, timeZone) {
 // project: the data project, from which Claude Code takes the binding and the rows.
 export function statusScreen(given, { session, project = process.cwd(), lockRoot } = {}) {
   const now = given?.now ?? new Date().toISOString();
-  const { input, refusal } = takeRead(given, { session }, { project: given?.root ?? project, partial: true, bound: true });
+  const { input, refusal, taken } = takeRead(given, { session, now, lockRoot }, { project: given?.root ?? project, partial: true, bound: true, look: true });
   if (refusal?.missing) return { blocked: true, missing: refusal.missing, text: `${JSON.stringify(refusal)}\n` };
   if (refusal) return blocked(now, external(refusal.reason.replace(/\.$/, ''), 400), [`${AGAIN} in a new session.`]);
   if (session && !input?.tabs && !input?.binding) return blocked(now, NO_SHEET, FIRST);
-  const result = stateOf(input, now, lockRoot);
+  const result = stateOf(input, now, lockRoot, taken?.left?.length > 0);
   if (!session || !result.missing) return result;
   const told = forClaude({ ok: false, reason: '', missing: result.missing }, input);
   return { blocked: true, missing: told.missing, text: `${JSON.stringify(told)}\n` };
@@ -143,7 +145,7 @@ export function statusScreen(given, { session, project = process.cwd(), lockRoot
 const NO_SHEET = 'Tapjob is not set up on this machine, so no Sheet is bound';
 const FIRST = ['Say “set up Tapjob” to bind your Sheet.', `${AGAIN} after that.`];
 
-function stateOf(input, now, lockRoot) {
+function stateOf(input, now, lockRoot, isBehind) {
   if (!input?.tabs) return lacking(input, now, undefined, missingInput(['tabs']));
   const timeZone = savedZone(input.tabs);
   if (!input.binding) return blocked(now, NO_SHEET, FIRST, timeZone);
@@ -166,7 +168,7 @@ function stateOf(input, now, lockRoot) {
       if (!profile.setupComplete && ['HEADERS', 'INCOMPLETE_READ', 'CHANGED_READ'].includes(error.code)) return setupScreen(now, timeZone);
       throw error;
     }
-    return screen(store, input, now, lockRoot);
+    return screen(store, input, now, lockRoot, isBehind);
   } catch (error) {
     if (!(error instanceof TapjobError)) throw error;
     if (error.missing) return lacking(input, now, timeZone, { ok: false, reason: error.message, missing: error.missing });

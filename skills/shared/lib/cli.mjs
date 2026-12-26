@@ -8,6 +8,9 @@ import { forget, needsFull, problem } from './context.mjs';
 import { forgetSearch } from './late-mail.mjs';
 import { isObject } from './values.mjs';
 
+// Steps that only look at the Sheet.
+const LOOKS = ['report', 'searches'];
+
 function answer(steps, decorate) {
   const env = { now: new Date().toISOString(), session: claudeSession() };
   const refuse = (reason) => ({ ok: false, reason });
@@ -39,7 +42,7 @@ function answer(steps, decorate) {
   };
   // A look at the mail that is refused its rows has begun all the same.
   if (input.step === 'reconcile') forgetSearch(input, env);
-  const taken = takeRead(input, env);
+  const taken = takeRead(input, env, { look: LOOKS.includes(input.step) });
   if (taken.refusal) return decorate(input.step, refused(taken.refusal), env, input);
   input = taken.input;
   let result;
