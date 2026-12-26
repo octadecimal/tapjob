@@ -501,6 +501,8 @@ function readTabs(c) {
 
 const profileOf = (rows) => (hasData(rows) ? Object.fromEntries(parseTable('Profile', rows).records.map((r) => [r.key, r.value])) : {});
 
+// The first answer was right. Without this it looks as if it had been refused.
+const SEARCH_AGAIN = 'What you sent was read and is in the right shape. Setup has only now taken its lock on this computer, so make both searches once more and send `found` again in that shape.';
 const searchDrive = (c) => need('found', { titlePrefix: TITLE_PREFIX, owner: c.mailbox, queries: queriesFor(c) });
 
 // What the two searches for the account's Tapjob Sheets found, or what to read
@@ -772,7 +774,7 @@ function createOrAdopt(c) {
   }
 
   if (!mine.length) askedElsewhere(c);
-  const paused = localLock(c, lockKey, pending.deviceId, { reread: searchDrive(c) });
+  const paused = localLock(c, lockKey, pending.deviceId, { reread: { ...searchDrive(c), reason: SEARCH_AGAIN } });
   if (paused) return paused;
 
   if (!mine.length) {

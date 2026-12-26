@@ -377,6 +377,18 @@ test('resumes after an interruption at creation with one Sheet', (t) => {
   }
 });
 
+test('asked for the searches a second time, it says that the first ones were right', (t) => {
+  const w = world(t);
+  const step = (more, runId) => planSetup({ project: w.project, runId, capabilities: [...CAPABILITIES], interpretsInput: false, accounts: { gmail: [MAILBOX], drive: [MAILBOX] }, name: 'Sam Example', resumeFile: w.resume, ...more }, env(w));
+  const first = step({});
+  assert.deepEqual([first.need, first.reason], ['found', undefined]);
+  const found = searched(w.files, first.queries);
+  const second = step({ found }, first.runId);
+  assert.deepEqual([second.need, second.queries], ['found', first.queries]);
+  assert.match(second.reason, /in the right shape.*both searches once more/);
+  assert.equal(step({ found }, first.runId).ops[0].op, 'createSheet');
+});
+
 test('asks a person to look before creating again when a created Sheet is not found', (t) => {
   const w = world(t);
   drive(w, {}, { crash: (op) => op.op === 'createSheet' });
