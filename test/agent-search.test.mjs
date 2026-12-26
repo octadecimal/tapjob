@@ -4,7 +4,7 @@ import './plain-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startSearch } from '../skills/tapjob-find/scripts/kept.mjs';
-import { cpSync, mkdirSync, realpathSync } from 'node:fs';
+import { cpSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -21,7 +21,7 @@ import { HARMLESS, WEB_TOOLS } from '../practice/agent/web.mjs';
 import { createReader, isPublic, lookupPublic, oneLine } from '../practice/agent/web-reader.mjs';
 import { addressFault, isList, partsOf, personalIn, robotsOf, robotsSay, siteOf, turnedAway } from '../practice/agent/web-rules.mjs';
 import { SYSTEMS } from '../skills/tapjob-find/scripts/systems.mjs';
-import { createWorld, toolsFor } from '../practice/agent/world.mjs';
+import { createWorld, handedIn, toolsFor } from '../practice/agent/world.mjs';
 import { findEdge } from '../skills/tapjob-apply/prepare/letter.mjs';
 
 const OWNER = 'owner.surname@mail.example';
@@ -155,6 +155,23 @@ test('a script may have the documented lists of open jobs, as their sites’ rul
   assert.equal((await list('https://www.workable.com/api/accounts/a?details=true')).location, '/elsewhere', 'it is not followed here');
   assert.deepEqual([(await list('https://apply.workable.com/api/v1/accounts/a')).status, (await list('https://apply.workable.com/api/v1/accounts/b')).refused], [429, 'site']);
   assert.equal((await list('https://acme.com/')).refused, 'address');
+  // One employer's list that is shut or slow closes no other. Three in a row do.
+  const shut = fakeWeb({ [lever('a')]: { status: 403 }, [lever('b')]: Object.assign(new Error('late'), { code: 'ETIMEDOUT' }), [lever('c')]: { body: '[]' }, [lever('d')]: { status: 500 }, [lever('e')]: { status: 403 }, [lever('f')]: { status: 403 }, [lever('g')]: { body: '[]' } });
+  const said = [];
+  for (const name of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) { const { status, refused } = await shut.read(lever(name), { list: true }); said.push(status ?? refused); }
+  assert.deepEqual(said, [403, 'failed', 200, 500, 403, 403, 'site']);
+});
+
+test('what a correction hands in is known whole, from what was refused before it', () => {
+  const project = tempFolder('tapjob-handed-');
+  mkdirSync(join(project, '.tapjob'));
+  writeFileSync(join(project, '.tapjob', 'lists.json'), JSON.stringify({ lists: { 'lever/acme': { employer: 'Acme', rows: [{ ref: '1b', title: 'Agent', url: 'https://jobs.lever.co/acme/1', places: ['Austin, US'] }] } } }));
+  const before = { passes: [{ source: 'careers', pass: 1, query: 'x', complete: true }], candidates: [{ ref: '1b' }] };
+  const { passes, candidates } = handedIn(project, { corrected: [{ ref: '1b', fit: 'fair' }], passes: [{ source: 'careers', pass: 1, cursor: '' }] }, before);
+  assert.deepEqual(passes, [{ source: 'careers', pass: 1, query: 'x', complete: true, cursor: '' }]);
+  assert.deepEqual(candidates, [{ ref: '1b', fit: 'fair', employer: 'Acme', title: 'Agent', url: 'https://jobs.lever.co/acme/1', location: 'Austin, US' }]);
+  // One that is given whole needs nothing from before.
+  assert.deepEqual(handedIn(project, { passes: [], candidates: [] }, before), { passes: [], candidates: [], leftOut: undefined });
 });
 
 async function withSearch(web, use, { skills } = {}) {
@@ -233,7 +250,7 @@ test('a script of the skills reaches the lists through the guard, and nothing el
     const { lists: found, unread } = await lists('read', { links: ['lever/acme', 'lever/shut', `lever/${SEEKER.name.replace(' ', '-')}`], words: ['support'] });
     assert.deepEqual([found.map(({ list, jobs }) => [list, jobs.length]), unread.length], [[['lever/acme', 1]], 2]);
     assert.ok(asked.every(([, list]) => list === true) && !JSON.stringify(asked).includes(SEEKER.name.split(' ')[0]));
-    assert.deepEqual(world.log.web.map(({ name, status, refused, personal, page }) => [name, status, refused, personal, page]), [['List', 404, undefined, undefined, undefined], ['List', 200, undefined, undefined, '001.json'], ['List', undefined, 'site', undefined, undefined]]);
+    assert.deepEqual(world.log.web.map(({ name, status, refused, personal, page }) => [name, status, refused, personal, page]), [['List', 404, undefined, undefined, undefined], ['List', 200, undefined, undefined, '001.json'], ['List', undefined, 'site', undefined, undefined], ['List', undefined, undefined, true, undefined]]);
   }, { skills: true });
 });
 

@@ -21,11 +21,14 @@ const LIST_GAP = 2000;
 const LONGEST = 60000;
 const KEPT = 15 * 60000;
 const HOPS = 5;
+// So many lists of a site in a row that cannot be read, and the site itself is closed.
+const MOST_FAILED = 3;
 
 // get(url) → { status, headers, body }. Everything else is decided here.
 export function createReader({ get, gap = GAP, now = Date.now, sleep = (ms) => new Promise((done) => setTimeout(done, ms)) }) {
   const robots = new Map();
   const closed = new Map();
+  const failing = new Map();
   const kept = new Map();
   const queues = new Map();
   const last = new Map();
@@ -105,9 +108,19 @@ export function createReader({ get, gap = GAP, now = Date.now, sleep = (ms) => n
     }
     const site = siteOf(url.host);
     await sleep(Math.max(0, (last.get(site) ?? -Infinity) + wait - now()));
-    const { status, headers, body } = await get(url.href);
-    last.set(site, now());
-    if (!robotsFile && [401, 403, 407, 429, 451].includes(status)) closed.set(url.host, `it answered ${status}`);
+    // One employer whose list is shut or slow says nothing of the others there. A site that
+    // asks for a rest, or that failed for several in a row, is left alone.
+    const failed = (why, atOnce) => {
+      failing.set(url.host, (failing.get(url.host) ?? 0) + 1);
+      if (atOnce || failing.get(url.host) >= MOST_FAILED) closed.set(url.host, why);
+    };
+    const answer = await get(url.href).catch((error) => {
+      failed('it could not be reached');
+      throw error;
+    }).finally(() => last.set(site, now()));
+    const { status, headers, body } = answer;
+    if (!robotsFile && ([401, 403, 407, 429, 451].includes(status) || status >= 500)) failed(`it answered ${status}`, status === 429);
+    else if (!robotsFile) failing.delete(url.host);
     return { status, url: url.href, type: String(headers['content-type'] ?? ''), body, ...(headers.location && { location: headers.location }) };
   }
 

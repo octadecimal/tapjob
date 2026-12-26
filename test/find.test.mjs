@@ -3053,6 +3053,28 @@ test('a posting that changed after it was shown is shown and judged again, and n
   assert.deepEqual(back.map(({ ref, changed: again }) => [ref === one.ref, again]).filter(([same]) => same), [[true, true]]);
 });
 
+test('a judgment holds only for what the posting said when it was read', async () => {
+  const m = await withPosts([{ id: 'a' }, { id: 'b', text: 'Example Sales' }, { id: 'c', text: 'Guest Advocate' }]);
+  const jobs = await m.read(['example']);
+  const [role, sales] = ['Example Role', 'Example Sales'].map((title) => jobs.find((job) => job.title === title).ref);
+  // Judged unread, refused, then read: what was said of it is said again.
+  const plan = (extra) => m.call('plan', { runId: m.runId, ...extra });
+  assert.match((await handIn(m, { candidates: [judged(role)], leftOut: [{ refs: [sales], why: 'sales' }] })).reason, /was not read yet/);
+  await m.lists('postings', { refs: [role] });
+  assert.match((await plan({ corrected: [] })).reason, new RegExp(`^${role}: it was judged before it was read as it is now`));
+  assert.match((await plan({ corrected: [{ ref: role, fit: 'x' }] })).reason, /needs `fit`/);
+  // Both change, and are read again.
+  Object.assign(m.posts[0], { says: 'Now at night.' });
+  Object.assign(m.posts[1], { says: 'No sales after all.' });
+  const [advocate] = await m.read(['advocate']);
+  const left = [{ refs: [sales], why: 'sales' }, { refs: [advocate.ref], why: 'other' }];
+  assert.match((await plan({ corrected: [{ ref: role, fit: 'fair' }], leftOut: left })).reason, new RegExp(`^2 things.*${role} · .*says something else.*\`leftOut\`: ${sales} says something else`, 's'));
+  await m.lists('postings', { refs: [role, sales] });
+  assert.match((await plan({ corrected: [] })).reason, new RegExp(`^2 things.*- ${role}: it was judged before.*- ${sales}: it was judged before`, 's'));
+  const planned = await plan({ corrected: [{ ref: role, fit: 'fair' }, judged(sales, { titleMatch: 'near' })], leftOut: [left[1]] });
+  assert.equal(planned.ok, true, planned.reason);
+});
+
 test('two places of one job are one row, and a place that does not fit stays by itself', async () => {
   const cities = () => [{ id: 'a' }, { id: 'b', city: 'Reno' }, { id: 'c', city: 'Erie' }];
   const both = async (first, second) => {

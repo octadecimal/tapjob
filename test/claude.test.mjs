@@ -1952,6 +1952,12 @@ test('input of a search that is wrong as it stands sends nothing old, and what w
   assert.match(w.save(w.sheet.id), /no step has an answer/);
   assert.match(run('plan', { ...input, runId }).reason, /what `lock` wanted saved is not in the Sheet/);
   assert.equal(w.save(w.sheet.id, { again: true }), 'sent');
+  // To check the save behind a refused `plan` never says that all is well.
+  assert.equal(run('plan', { ...input, runId, width: 'wrong' }).correct, true);
+  for (let i = 0; i < 2; i += 1) {
+    const checked = run('verify', { writes: 'latest' });
+    assert.deepEqual([checked.ok, checked.correct, /The last `plan` was refused/.test(checked.reason)], [false, true, true], checked.reason);
+  }
   // The run was forgotten: what was typed is not lost with it.
   const lost = run('plan', input);
   assert.deepEqual(lost.missing, ['runId']);
@@ -1964,6 +1970,7 @@ test('input of a search that is wrong as it stands sends nothing old, and what w
   assert.ok(!readFileSync(join(w.project, '.tapjob', 'search.json'), 'utf8').includes(w.session));
   keepSave({}, { ...planned.writes, writes: planned.writes }, { ...w.env(), project: w.project, taken: w.took, step: 'plan' });
   assert.equal(w.save(w.sheet.id), 'sent');
+  assert.equal(run('verify', { writes: 'latest' }).ok, true);
   assert.equal(run('unlock', { runId }).ok, true);
   assert.equal(JSON.parse(readFileSync(join(w.project, '.tapjob', 'search.json'), 'utf8')).plan, undefined);
 });

@@ -1501,9 +1501,6 @@ export function find(command, given, options = {}) {
   // and for the save of `unlock` that the lock is gone.
   const checking = Boolean(session) && command === 'verify' && given?.writes === 'latest';
   const last = checking ? lastSave(root, session, options)?.writes : undefined;
-  // Nothing was handed out to save then, and to say that all is saved would hide it.
-  const refused = checking && !last && searchOf(root, session, given?.runId || undefined);
-  if (refused && !refused.over && refused.plan) return early({ reason: 'The last `plan` was refused, so nothing of it is saved. Put right what its answer named and run it again, before you go on.' });
   const writes = last && isRelease(last) ? last : { runId: last?.runId ?? given?.runId, appends: [], updates: [] };
   const taken = takeRead(given, { session, lockRoot: options.lockRoot }, { project: root, bound: true, look: ['check', 'report'].includes(command) });
   if (taken.refusal?.missing) {
@@ -1539,6 +1536,8 @@ export function find(command, given, options = {}) {
       });
     }
   }
+  // A `plan` that was refused handed out nothing to save. To say that all is saved would hide it.
+  if (checking && result.ok && searchOf(root, session)?.plan) return { ok: false, correct: true, reason: 'The last `plan` was refused, so nothing of it is saved. Put right what its answer named and run it again, before you go on.' };
   if (command === 'unlock' && result.ok) endSearch(root, session, given.runId, string(given.stop, 200));
   if (session && !result.ok && !result.missing && input?.binding?.sheetId) forgetMailbox({ binding: input.binding, runId: input.runId, lockRoot: options.lockRoot });
   return session ? forClaude(result, input ?? {}) : result;

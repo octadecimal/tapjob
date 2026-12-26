@@ -71,6 +71,8 @@ test('the guard refuses every tool, file and write that is not this run’s', as
     const reads = (file_path) => ask('Read', { file_path })?.permissionDecision;
     const record = join(world.home, '.claude', 'projects', 'practice', 's.jsonl');
     assert.deepEqual([join(world.project, '.claude', 'skills', 'tapjob-find', 'SKILL.md'), join(world.project, 'note.txt'), record, join(world.project, '..', 'outside.txt'), undefined].map(reads), [undefined, undefined, 'deny', 'deny', 'deny']);
+    // Nor what another program turns into a path elsewhere, or into its own short name.
+    for (const path of ['~/.claude/projects/practice/s.jsonl', ' ~\\x', '~', '$HOME/x', '${HOME}/x', '$env:USERPROFILE\\x', '%USERPROFILE%\\x', 'PROGRA~1/x', 'note.txt:hidden', '*.txt', '//server/share/x', '\\\\?\\C:\\x', '/etc/passwd', '..\\outside.txt', '']) assert.equal(reads(path), 'deny', path);
     assert.match(ask('Read', { file_path: record }).permissionDecisionReason, /Practice guard: that file is outside the project/);
     for (const event of [undefined, {}, { hook_event_name: 'PreToolUse' }, { hook_event_name: 'Other', tool_name: 'Read' }]) assert.equal(world.hook(event).hookSpecificOutput.permissionDecision, 'deny');
     for (const input of [null, undefined, 'text', []]) refused(READ, input, /could not be read/);

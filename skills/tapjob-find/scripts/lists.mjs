@@ -65,6 +65,7 @@ const whereOf = ({ place, way }) => [place, way && !place.toLowerCase().includes
 // What was shown, read or left out of a posting is kept as `self`, the digest of
 // what the posting said then. Once it says something else, none of it holds any more.
 const still = (row, mark) => row[mark] !== undefined && row[mark] === row.self;
+export const isShown = (row) => still(row, 'shown');
 export const isRead = (row) => still(row, 'shown') && still(row, 'read');
 
 // Whether a posting fits what was asked of its list, by its title and place as they are now.

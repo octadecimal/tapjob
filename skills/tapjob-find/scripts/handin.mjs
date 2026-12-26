@@ -7,7 +7,7 @@ import { canonicalUrl } from '../../shared/lib/history.mjs';
 import { isDate, isTime } from '../../shared/lib/values.mjs';
 import { payFaults, wordFaults, unread, FITS, WIDTHS } from './leads.mjs';
 import { changeLists, changeSearch, dropLists, listsOf, searchOf } from './kept.mjs';
-import { byRef, firstOf, freshOf, hiddenIn, isOut, isRef, knownOf, lineOf, linesOf, listedPosting, notShown, readSaved, undecided } from './lists.mjs';
+import { byRef, firstOf, freshOf, hiddenIn, isOut, isRead, isRef, isShown, knownOf, lineOf, linesOf, listedPosting, notShown, readSaved, undecided } from './lists.mjs';
 
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -29,7 +29,7 @@ const isSame = (a, b) => (a?.ref !== undefined || b?.ref !== undefined ? sameRef
 
 // What is sent again takes the place of what was there: `leftOut` as a whole, a candidate or
 // a pass by what names it. `corrected` changes only what it says of a candidate.
-function merged(saved, given) {
+export function merged(saved, given) {
   const { corrected, drop, candidates: whole, ...all } = given;
   const rest = Object.fromEntries(Object.entries(all).filter(([, value]) => value !== undefined && value !== null));
   const faults = [];
@@ -155,6 +155,8 @@ function withPass(lead, passes) {
 
 // Each says how many and why, in one line for the person. A `ref` stands for the whole line it
 // was shown in: the same job in its other places is left out with it.
+// One that says something else since it was shown is not among them: nobody judged that yet.
+const isSeen = (row) => !row.shown || isShown(row);
 function leaving(entries, file, lines) {
   const faults = [];
   const rows = new Map();
@@ -168,13 +170,14 @@ function leaving(entries, file, lines) {
     if (Array.isArray(one.refs)) {
       for (const ref of one.refs) {
         const { row } = byRef(file, ref) ?? {};
-        if (row) for (const other of [row, ...lineOf(lines, row)?.open ?? []]) rows.set(other, { why, own: other === row || rows.get(other)?.own });
+        if (row && !row.gone && !isShown(row)) faults.push(`\`leftOut\`: ${row.ref} says something else than when it was shown. Read it with \`lists.mjs postings\` first, then judge it.`);
+        else if (row) for (const other of [row, ...(lineOf(lines, row)?.open ?? []).filter(isSeen)]) rows.set(other, { why, own: other === row || rows.get(other)?.own });
         else faults.push(`\`leftOut\`: ${text(String(ref), 20)} is no \`ref\` of this run.`);
       }
     } else if ([one.list].flat().some(has)) {
       for (const name of [one.list].flat().map((key) => text(key))) {
         if (!file.lists[name]) faults.push(`\`leftOut\`: \`${name}\` was not read in this run. Give \`list\` as \`read\` showed it.`);
-        else for (const row of lines.filter(({ key }) => key === name).flatMap(({ open }) => open)) if (!rows.has(row)) rows.set(row, { why });
+        else for (const row of lines.filter(({ key }) => key === name).flatMap(({ open }) => open).filter(isSeen)) if (!rows.has(row)) rows.set(row, { why });
       }
     } else if (Number.isInteger(one.jobs) && one.jobs > 0 && has(one.at)) told.push({ why, jobs: one.jobs, at: text(one.at) });
     else faults.push('`leftOut` takes `refs`, or a `list` as `read` showed it, or for what no list showed how many `jobs` and `at` which place.');
@@ -212,13 +215,23 @@ export function prepare(given, { root, session, now }) {
   if (given.corrected !== undefined && !Array.isArray(given.corrected)) return { mine, keeps: Boolean(kept), input, faults: ['`corrected` is a list of the candidates that change, each with its `ref` or `candidate`.'] };
   if (![undefined, null].includes(given.candidates) && !Array.isArray(given.candidates)) return { mine, keeps: Boolean(kept), input, faults: ['The leads could not be read: `candidates` is a list.'] };
   // Without `candidates` it goes with what was refused before it.
-  if (kept && (given.corrected !== undefined || !Array.isArray(given.candidates))) ({ input, faults } = merged(kept, given));
+  const all = mine ? listsOf(root, run) : { asks: [], lists: {} };
+  const goesOn = kept && (given.corrected !== undefined || !Array.isArray(given.candidates));
+  if (goesOn) {
+    ({ input, faults } = merged(kept, given));
+    faults.push(...stale(search.plan.judged, given, input, all));
+  }
   else if (given.corrected !== undefined) {
     return { mine, input, faults: [mine ? 'Nothing is kept to correct: the last `plan` was not refused, or that is over half an hour ago. Hand in `candidates` and `passes` themselves, without `corrected`.' : 'Nothing is kept to correct. Hand in all `candidates` and `passes`.'] };
   }
   if (mine) {
     const { binding: _, accounts: __, file: ___, tabs: ____, read: _____, root: ______, now: _______, corrected: ________, drop: _________, ...typed } = input;
-    changeSearch(root, session, run, (one) => { one.plan = { at: now, input: structuredClone(typed) }; });
+    // With what each posting said when it was judged.
+    const refs = [...list(typed.candidates).map((lead) => lead?.ref), ...list(typed.leftOut).flatMap((one) => list(one?.refs))].filter(isRef).map((ref) => ref.trim().toLowerCase());
+    const same = new Map(goesOn ? search.plan.judged : []);
+    const sent = sentIn(given);
+    const judged = [...new Set(refs)].map((ref) => { const { row } = byRef(all, ref) ?? {}; return [ref, goesOn && !sent.has(ref) && same.has(ref) ? same.get(ref) : row && isRead(row) ? row.self : row && isShown(row) ? `${row.self} unread` : '']; });
+    changeSearch(root, session, run, (one) => { one.plan = { at: now, input: structuredClone(typed), judged }; });
     for (const what of ['width', 'sources', 'enough']) if (input[what] === undefined && search[what] !== undefined) input[what] = search[what];
   }
   const keeps = mine;
@@ -242,7 +255,6 @@ export function prepare(given, { root, session, now }) {
     else if (mine && Date.parse(pass.searchedAt) < Date.parse(search.started)) faults.push(`${passOf(pass)}: \`searchedAt\` is before this search began, at ${search.started}. Leave it out if you made that search in this run, and else make it again.`);
   });
 
-  const all = mine ? listsOf(root, run) : { asks: [], lists: {} };
   const file = freshOf(all, now);
   const lines = linesOf(file, knownOf(search));
   const handed = new Map();
@@ -301,6 +313,21 @@ export function prepare(given, { root, session, now }) {
       urls: [...handed.values()].map(({ url }) => url), employers: [...handed].filter(([row]) => file.lists[keyOf.get(row)]?.unnamed).map(([row, { employer }]) => [keyOf.get(row), text(employer)]),
     },
   };
+}
+// Every `ref` that a call names itself.
+const sentIn = (given) => new Set([...list(given.candidates), ...list(given.corrected)].map((one) => one?.ref).concat(list(given.leftOut).flatMap((one) => list(one?.refs))).filter(isRef).map((ref) => ref.trim().toLowerCase()));
+// What was said of a posting before it was read, or before it changed, does not hold for it now.
+function stale(judged, given, input, file) {
+  const was = new Map(list(judged));
+  const sent = sentIn(given);
+  const old = (ref, isJob) => {
+    const name = String(ref).trim().toLowerCase();
+    const { row } = byRef(file, name) ?? {};
+    if (!row || row.gone || sent.has(name) || !was.has(name)) return false;
+    return isJob ? isRead(row) && was.get(name) !== row.self : isShown(row) && was.get(name).split(' ')[0] !== row.self;
+  };
+  const refs = [...list(input.candidates).map((lead) => lead?.ref).filter((ref) => isRef(ref) && old(ref, true)), ...list(input.leftOut).flatMap((one) => list(one?.refs)).filter((ref) => isRef(ref) && old(ref, false))];
+  return [...new Set(refs)].map((ref) => `${ref}: it was judged before it was read as it is now. Say again in \`corrected\` what you found in it, or name it in \`leftOut\`.`);
 }
 // Once the Sheet was read: what it does not show after all is open again, and is named too.
 export function openAfter(root, session, { done, now }) {
