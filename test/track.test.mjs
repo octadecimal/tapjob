@@ -125,6 +125,44 @@ const twin = (r) => {
   batch.value = batch.value.replace('"count":7', '"count":8');
 };
 
+test('`reconciled` knows whether the search was complete from `reconcile` of the same run', () => inWorld({}, async (world) => {
+  const known = async (search) => {
+    const { missing, reason, screen } = await world.step('reconciled', { search });
+    return missing ?? (screen ? 'shown' : reason);
+  };
+  await lostResponse(world);
+  assert.deepEqual(await known(undefined), ['search']);
+  assert.deepEqual(await known({}), ['search.complete']);
+  const planned = { search: { from: '2026-12-20T00:00:00Z', through: world.now() } };
+  for (const complete of [true, false]) {
+    const saved = await world.step('reconcile', { search: { ...planned.search, complete }, messages: [] });
+    assert.equal(saved.ok, true, saved.reason);
+    await world.save(saved);
+    const given = await world.step('reconciled', { search: { ...planned.search, complete } });
+    for (const search of [undefined, {}, planned.search]) {
+      assert.equal(await known(search), 'shown', JSON.stringify(search));
+      assert.equal((await world.step('reconciled', { search })).screen.replace(/\d\d:\d\d/, ''), given.screen.replace(/\d\d:\d\d/, ''));
+    }
+    // Not another search, nor a word that is neither.
+    assert.deepEqual(await known({ ...planned.search, from: '2026-01-01T00:00:00Z' }), ['search.complete']);
+    assert.deepEqual(await known({ complete: 'yes' }), ['search.complete']);
+  }
+  // One that was refused leaves nothing of an earlier search, whatever it lacked.
+  const good = { search: { ...planned.search, complete: true }, messages: [] };
+  for (const bad of [{ messages: 'none' }, { findings: 'none' }, { tabs: {} }, { accounts: [] }]) {
+    await world.save(await world.step('reconcile', good));
+    assert.equal(await known({}), 'shown');
+    assert.equal((await world.step('reconcile', { ...good, ...bad })).ok, false, JSON.stringify(bad));
+    assert.deepEqual(await known({}), ['search.complete'], JSON.stringify(bad));
+  }
+  // Said to be unknown, it is not taken from there.
+  await world.save(await world.step('reconcile', good));
+  assert.deepEqual(await known({ complete: null }), ['search.complete']);
+  // A look without a search leaves nothing to go by.
+  await world.save(await world.step('reconcile', {}));
+  assert.deepEqual(await known({}), ['search.complete']);
+}));
+
 test('two possible matches stay ambiguous unless the message names the posting', () => inWorld({ change: twin }, async (world) => {
   await lostResponse(world);
   await check(world, { messages: [message({ receivedAt: world.now() })] });
@@ -266,13 +304,16 @@ const script = (name) => fileURLToPath(new URL(`../skills/${name}`, import.meta.
 
 test('the scripts take steps on standard input, use this machine’s clock and refuse in plain words', () => inWorld({ start: new Date().toISOString() }, async (world) => {
   const env = { ...process.env, USERPROFILE: world.base, HOME: world.base };
-  const call = async (file, body) => {
+  const call = async (file, body, ...args) => {
     const { tabs } = await readSnapshot(world.services);
     const input = { root: world.root, accounts: [ACCOUNT], file: await world.services.sheet.fileMetadata(), tabs, now: '2020-01-01T00:00:00Z', ...body };
-    const run = spawnSync(process.execPath, [script(file)], { input: JSON.stringify(input), encoding: 'utf8', env });
+    const run = spawnSync(process.execPath, [script(file), ...args], { input: JSON.stringify(input), encoding: 'utf8', env });
     return { status: run.status, stderr: run.stderr, ...JSON.parse(run.stdout) };
   };
-  const started = await call('tapjob-track/scripts/track.mjs', { step: 'start' });
+  // The step may also be an argument, as it is for `find.mjs`.
+  assert.match((await call('tapjob-track/scripts/track.mjs', { step: 'stop' }, 'start')).reason, /named twice/);
+  assert.match((await call('tapjob-track/scripts/track.mjs', {})).reason, /^Unknown step\. Give it as `step`/);
+  const started = await call('tapjob-track/scripts/track.mjs', {}, 'start');
   assert.equal(started.status, 0, started.reason ?? started.stderr);
   await world.save(started);
   const { lock } = (await world.store()).profile;
@@ -288,6 +329,8 @@ test('the scripts take steps on standard input, use this machine’s clock and r
   const twice = await call(submit, { step: 'begin', runId: started.runId, manifest: prepared, transport });
   assert.equal(twice.status, 2);
   assert.equal(twice.ok, false);
+  const beat = await call(submit, { runId: started.runId }, 'heartbeat');
+  assert.equal(beat.status, 0, beat.reason);
   const unknown = await call(submit, { step: 'press', runId: started.runId });
   assert.equal(unknown.status, 2);
   writeFileSync(join(world.root, 'proof', app, 'claim', 'begun.json'), 'x');

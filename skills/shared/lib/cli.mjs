@@ -14,7 +14,10 @@ function answer(steps, decorate) {
   } catch {
     return refuse('The input is not JSON.');
   }
-  if (!Object.hasOwn(steps, input?.step)) return refuse(`Unknown step. Use one of: ${Object.keys(steps).join(', ')}.`);
+  const [, , named] = process.argv;
+  if (named && input?.step && input.step !== named) return refuse(`The step is named twice: \`${named}\` as an argument and another in \`step\`. Name one.`);
+  if (named && input && typeof input === 'object') input.step = named;
+  if (!Object.hasOwn(steps, input?.step)) return refuse(`Unknown step. Give it as \`step\` in the input. Use one of: ${Object.keys(steps).join(', ')}.`);
   const taken = takeRead(input, env);
   if (taken.refusal) return decorate(input.step, taken.refusal, env, input);
   input = taken.input;
