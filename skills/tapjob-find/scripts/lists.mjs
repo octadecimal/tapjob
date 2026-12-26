@@ -2,12 +2,14 @@
 // (systems.mjs), and prints only the jobs that fit. The one script of these skills that
 // opens a connection: GET only, without cookies, a key or a word about the person, to
 // those systems alone, one address of a site at a time. It keeps the postings that fit
-// in `.tapjob/lists.json`, so that `find.mjs plan` takes a job's facts from there.
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+// in `.tapjob/lists.json` for the run (kept.mjs) and shows each under a short `ref`. With
+// that, `find.mjs plan` takes a job's facts from there.
+import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { canonicalUrl } from '../../shared/lib/history.mjs';
+import { changeLists, isProject, listsOf, searchOf } from './kept.mjs';
 import { robotsOf, robotsSay } from './robots.mjs';
-import { SYSTEMS, listOf, ownWords, rowsOf } from './systems.mjs';
+import { SYSTEMS, listOf, nameIn, ownWords, rowsOf } from './systems.mjs';
 
 export const READER = 'JobListReader';
 const HEADERS = { 'user-agent': `${READER}/1.0 (reads public job lists, one at a time)`, accept: 'application/json' };
@@ -27,52 +29,31 @@ const ROOM = 27000;
 const MOST_JOBS = 25;
 // Older than this, a list is read again, and no longer shows that a job is open.
 export const FRESH = 3 * 60 * 60 * 1000;
-const FILE = ['.tapjob', 'lists.json'];
 
 const strings = (v) => Array.isArray(v) && v.every((one) => typeof one === 'string' && one.trim());
 const refuse = (reason) => ({ ok: false, reason });
 
 // ---- What was read ----
 
-export function readSaved(root, now) {
-  try {
-    const { lists } = JSON.parse(readFileSync(join(root, ...FILE), 'utf8'));
-    return Object.fromEntries(Object.entries(lists).filter(([, one]) => Date.parse(now) - Date.parse(one.readAt) < FRESH && Date.parse(one.readAt) <= Date.parse(now) + 60000));
-  } catch {
-    return {};
-  }
-}
-// Two calls may run side by side: each changes what the file holds at that moment.
-function change(root, now, by) {
-  const file = join(root, ...FILE);
-  const lock = `${file}.lock`;
-  for (let tries = 0; ; tries += 1) {
-    try { mkdirSync(lock); break; } catch (error) {
-      if (error.code !== 'EEXIST' && error.code !== 'EPERM') throw error;
-      if (tries >= 200) throw error;
-      // One that a stopped call left behind.
-      try { if (Date.now() - statSync(lock).mtimeMs > 10000) rmSync(lock, { recursive: true, force: true }); } catch { /* gone by now */ }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-    }
-  }
-  try {
-    const lists = readSaved(root, now);
-    const result = by(lists);
-    writeFileSync(`${file}.new`, JSON.stringify({ lists }));
-    renameSync(`${file}.new`, file);
-    return result;
-  } finally {
-    rmSync(lock, { recursive: true, force: true });
-  }
-}
+const isFresh = (list, now) => Date.parse(now) - Date.parse(list.readAt) < FRESH && Date.parse(list.readAt) <= Date.parse(now) + 60000;
+export const readSaved = (root, run, now) => Object.fromEntries(Object.entries(listsOf(root, run)).filter(([, one]) => isFresh(one, now)));
+const forget = (lists, now) => { for (const [key, one] of Object.entries(lists)) if (!isFresh(one, now)) delete lists[key]; };
 
-// The posting a lead names in `list`, as its employer's own list has it, or why not.
-export function listedPosting(saved, given) {
-  const found = listOf(given);
-  const from = found && saved[found.key];
-  const row = from?.rows.find((one) => one.id === found.id);
-  if (!row) return { fault: 'is not a job that `lists.mjs read` showed in the last hours. Read its list again' };
-  return row.judged ? { row, from } : { fault: 'was not read yet. Read it with `lists.mjs postings` first' };
+// A number and a letter that depends on the posting, so that a slip of the pen names no
+// other posting.
+const LETTERS = 'bcdfghjkmnpqrstvwxyz';
+const letterOf = (id) => LETTERS[[...id].reduce((sum, char) => (sum * 31 + char.codePointAt(0)) % 9973, 7) % LETTERS.length];
+export const isRef = (v) => typeof v === 'string' && /^\d+[a-z]$/i.test(v.trim());
+export const rowsIn = (lists) => Object.entries(lists).flatMap(([key, from]) => from.rows.map((row) => ({ key, from, row })));
+export const byRef = (lists, ref) => (isRef(ref) ? rowsIn(lists).find(({ row }) => row.ref === ref.trim().toLowerCase()) : undefined);
+// Nobody said yet what becomes of it.
+export const isOpen = (row) => !row.handed && !row.out && !row.known;
+
+// The posting behind a `ref`, as its employer's own list has it, or why not.
+export function listedPosting(lists, ref) {
+  const found = byRef(lists, ref);
+  if (!found) return { fault: 'is no `ref` that `lists.mjs` showed in this run in the last hours. `lists.mjs open` says which there are' };
+  return found.row.judged ? found : { ...found, fault: 'was not read yet. Read it with `lists.mjs postings` first' };
 }
 
 // ---- The network ----
@@ -160,28 +141,70 @@ const holdsPlace = (places) => {
   return (text) => patterns.some((pattern) => pattern.test(text));
 };
 const payText = (pay) => (pay ? `${pay.min === pay.max ? pay.min : `${pay.min}-${pay.max}`} ${pay.currency} a ${pay.period}` : undefined);
-export const whereOf = (row) => [row.place, row.way && !row.place.toLowerCase().includes(row.way) ? row.way : ''].filter(Boolean).join(', ');
+const whereOf = ({ place, way }) => [place, way && !place.toLowerCase().includes(way) ? way : ''].filter(Boolean).join(', ');
+// Several places in one line, without the country they share: "3 places: Austin, Texas;
+// Reno, Nevada; Erie, Pennsylvania (United States), remote".
+function placesOf(places, way) {
+  if (places.length < 2) return whereOf({ place: places[0] ?? '', way });
+  const parts = places.map((place) => place.split(', '));
+  const shared = [];
+  while (parts.every((one) => one.length > 1 && one.at(-1) === parts[0].at(-1))) {
+    shared.unshift(parts[0].at(-1));
+    for (const one of parts) one.pop();
+  }
+  let text = '';
+  let left = parts.length;
+  for (const one of parts.map((part) => part.join(', '))) {
+    if (text && text.length + one.length > 110) break;
+    text += `${text ? '; ' : ''}${one}`;
+    left -= 1;
+  }
+  return `${places.length} places: ${text}${left ? `; ${left} more` : ''}${shared.length ? ` (${shared.join(', ')})` : ''}${way ? `, ${way}` : ''}`;
+}
 
-// What is kept of a list: every title, and each posting that fits with its own words.
+// One job for each posting, whatever number of places it is posted for: the rows of one
+// number, and those whose title, text, pay and way of working are the same.
+const flat = (text) => text.replace(/\s+/g, ' ').trim().toLowerCase();
+const linesOf = (row) => row.text().split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
+function jobsOf(rows) {
+  const numbers = new Map();
+  for (const row of rows) {
+    const known = numbers.get(row.id);
+    if (known) known.places.push(row.place);
+    else numbers.set(row.id, { ...row, text: linesOf(row), places: [row.place], ids: [row.id], links: [] });
+  }
+  const jobs = new Map();
+  for (const row of [...numbers.values()].sort((a, b) => (a.posted < b.posted ? 1 : a.posted > b.posted ? -1 : a.id < b.id ? -1 : 1))) {
+    const key = row.text ? JSON.stringify([flat(row.title), flat(row.text), row.pay, row.way]) : row.id;
+    const known = jobs.get(key);
+    if (!known) jobs.set(key, row);
+    else {
+      known.places.push(...row.places);
+      known.ids.push(row.id);
+      known.links.push(row.url);
+    }
+  }
+  return [...jobs.values()].map((job) => ({ ...job, places: [...new Set(job.places.filter(Boolean))] }));
+}
+
+// What is kept of a list: every title, and each job that fits with its own words.
 function kept({ rows, employer }, { name }, isWanted, readAt) {
-  const wanted = rows.filter(isWanted);
-  const wordsIn = (row) => row.text().split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
-  const lines = wanted.length && rows.length > 3 ? rows.map((row) => ({ id: row.id, set: new Set(wordsIn(row).split('\n')) })) : [];
+  const jobs = jobsOf(rows);
+  const wanted = jobs.filter(isWanted);
+  const lines = wanted.length && jobs.length > 3 ? jobs.map((job) => ({ id: job.id, set: new Set(job.text.split('\n')) })) : [];
+  const called = employer || nameIn(name, wanted.map((job) => job.text));
   return {
-    readAt, employer: employer || name, titles: rows.map((row) => [row.id, row.title, whereOf(row), row.slug]),
-    rows: wanted.map((one) => {
-      const { text: _, employer: __, ...row } = one;
-      return { ...row, ...ownWords(wordsIn(one), lines.filter(({ id }) => id !== row.id).map(({ set }) => set)) };
-    }),
+    readAt, employer: called || name, ...(!called && { unnamed: true }), titles: [...new Map(rows.map((row) => [`${row.id} ${row.place}`, [row.id, row.title, whereOf(row), row.slug]])).values()],
+    rows: wanted.map(({ employer: _, place: __, ...job }) => ({ ...job, ...ownWords(job.text, lines.filter(({ id }) => id !== job.id).map(({ set }) => set)) })),
   };
 }
 
-async function read(input, { root, now, ...options }) {
+async function read(input, { root, run, known, now, ...options }) {
   const { links, words, without = [], places = [], again = false } = input;
   if (!strings(links) || !links.length || links.length > 200) return refuse('`links` is a list of up to 200 addresses of postings or careers lists, or names such as `greenhouse/acme`.');
   if (!strings(words) || !words.length) return refuse('`words` is a list of words, one of which stands in the title of every job that may fit, such as `support`.');
   if (!strings(without) || !strings(places)) return refuse('`without` and `places` are lists of words, or left out.');
-  const before = readSaved(root, now);
+  const before = readSaved(root, run, now);
   const wanted = new Map();
   const unread = [];
   const postings = [];
@@ -203,7 +226,7 @@ async function read(input, { root, now, ...options }) {
   // A place that is not given is for whoever judges it.
   const isNear = (where) => !where || fits.place(where);
   // Only the postings asked for have their text here. Other words may want more of them.
-  const lacks = ({ titles, rows }) => titles.some(([id, title, where]) => isRight(title) && isNear(where) && !rows.some((row) => row.id === id));
+  const lacks = ({ titles, rows }) => titles.some(([id, title, where]) => isRight(title) && isNear(where) && !rows.some((row) => row.ids.includes(id)));
   const queues = Map.groupBy([...wanted.values()].filter(({ key }) => !before[key] || lacks(before[key])), ({ system, name }) => siteOf(SYSTEMS[system].host(name)));
   const got = new Map();
   let tried = 0;
@@ -217,90 +240,124 @@ async function read(input, { root, now, ...options }) {
       const found = await reader(one);
       if (found.unknown) unknown.push(one.key);
       else if (found.why) unread.push({ list: one.key, why: found.why });
-      else got.set(one.key, kept(found, one, (row) => isRight(row.title) || before[one.key]?.rows.some(({ id }) => id === row.id), new Date(clock()).toISOString()));
+      else got.set(one.key, kept(found, one, (job) => isRight(job.title) || before[one.key]?.rows.some(({ ids }) => ids.some((id) => job.ids.includes(id))), new Date(clock()).toISOString()));
       if (found.unreachable) addresses.push(SYSTEMS[one.system].at(one.name));
     }
   }));
-  return change(root, now, (saved) => {
+  return changeLists(root, run, (file) => {
+    const { lists: saved } = file;
+    forget(saved, now);
     for (const [key, list] of got) {
-      const known = new Map((saved[key]?.rows ?? []).map((row) => [row.id, row]));
+      // What was shown and decided of a job stays, also when it is put together otherwise now.
       for (const row of list.rows) {
-        const { shown, judged } = known.get(row.id) ?? {};
-        Object.assign(row, shown && { shown }, judged && { judged });
+        const same = (saved[key]?.rows ?? []).filter((old) => old.ids.some((id) => row.ids.includes(id)));
+        for (const what of ['ref', 'shown', 'judged', 'handed', 'out']) {
+          const [value] = same.map((old) => old[what]).filter(Boolean);
+          if (value) row[what] = value;
+        }
+        if ([row.url, ...row.links].some((url) => known.has(canonicalUrl(url)))) row.known = true;
       }
+      if (saved[key]?.unnamed === undefined && saved[key] && list.unnamed) Object.assign(list, { employer: saved[key].employer, unnamed: undefined });
       saved[key] = list;
     }
     const lists = [];
-    let nothingNew = 0;
-    let toShow = 0;
+    let [nothingNew, toShow, onYourList] = [0, 0, 0];
     let room = ROOM;
     for (const { key } of wanted.values()) {
       const from = saved[key];
       if (!from) continue;
       const right = from.rows.filter((row) => isRight(row.title));
-      const near = right.filter((row) => isNear(whereOf(row)));
-      const unseen = near.filter((row) => again || !row.shown);
-      if (!unseen.length) {
+      const near = right.filter((row) => !row.places.length || row.places.some((place) => isNear(whereOf({ place, way: row.way }))));
+      for (const row of from.rows) row.near = near.includes(row);
+      const hidden = new Map();
+      for (const [id, title, where] of from.titles) {
+        const word = fits.title(title) && isNear(where) && without.find((one) => title.toLowerCase().includes(one.trim().toLowerCase()));
+        if (word) hidden.set(word.trim(), (hidden.get(word.trim()) ?? new Map()).set(id, title));
+      }
+      from.hidden = [...hidden].map(([word, titles]) => ({ word, jobs: titles.size, such: [...titles.values()][0].slice(0, 80) }));
+      onYourList += near.filter((row) => row.known && !row.handed).length;
+      const unseen = near.filter((row) => again || (!row.shown && isOpen(row)));
+      const left = from.hidden.map(({ word, jobs: count, such }) => `${count} with “${word}”, such as ${such}`);
+      if (!unseen.length && (!left.length || from.told === left.join())) {
         nothingNew += 1;
         continue;
       }
       const jobs = [];
       for (const row of unseen.slice(0, MOST_JOBS)) {
-        const job = { id: `${key}/${row.id}`, title: row.title.slice(0, 150), place: whereOf(row).slice(0, 150) || undefined, pay: payText(row.pay), posted: row.posted || undefined };
+        row.where = placesOf(row.places.filter((place) => isNear(whereOf({ place, way: row.way }))), row.way).slice(0, 200);
+        const ref = row.ref ?? `${file.next}${letterOf(`${key}/${row.id}`)}`;
+        const job = { ref, title: row.title.slice(0, 150), place: row.where || undefined, pay: payText(row.pay), posted: row.posted || undefined };
         room -= JSON.stringify(job).length + 1;
         if (room < 0) break;
-        row.shown = true;
+        if (!row.ref) file.next += 1;
+        Object.assign(row, { ref, shown: true });
         jobs.push(job);
       }
       toShow += unseen.length - jobs.length;
-      if (jobs.length) lists.push({ list: key, employer: from.employer, open: from.titles.length, ...(right.length > near.length && { elsewhere: right.length - near.length }), jobs });
+      if (unseen.length && !jobs.length) continue;
+      from.told = left.join();
+      room -= JSON.stringify(left).length;
+      lists.push({ list: key, employer: from.employer, open: new Set(from.titles.map(([id]) => id)).size, ...(right.length > near.length && { elsewhere: right.length - near.length }), ...(left.length && { hidden: left }), ...(jobs.length && { jobs }) });
     }
     const gone = postings.filter(({ key, id }) => saved[key] && !saved[key].titles.some(([one, , , slug]) => one === id || slug === id)).length;
     const offline = tried > 0 && addresses.length === tried;
     return {
-      ok: true, lists, ...(toShow && { toShow }), ...(nothingNew && { nothingNew }), ...(gone && { closed: gone }), ...(unknown.length && { unknown }), ...(unread.length && { unread }), ...(later.length && { later }),
+      ok: true, lists, ...(toShow && { toShow }), ...(onYourList && { onYourList }), ...(nothingNew && { nothingNew }), ...(gone && { closed: gone }), ...(unknown.length && { unknown }), ...(unread.length && { unread }), ...(later.length && { later }),
       ...(offline && { offline: true, addresses }),
     };
   });
 }
 
-function postings({ ids }, { root, now }) {
-  if (!strings(ids) || !ids.length || ids.length > MOST_POSTINGS) return refuse(`\`ids\` is a list of up to ${MOST_POSTINGS} of the \`id\` that \`read\` gave.`);
-  return change(root, now, (saved) => {
+function postings({ refs }, { root, run, now }) {
+  if (!strings(refs) || !refs.length || refs.length > MOST_POSTINGS) return refuse(`\`refs\` is a list of up to ${MOST_POSTINGS} of the \`ref\` that \`read\` gave.`);
+  return changeLists(root, run, ({ lists: saved }) => {
+    forget(saved, now);
     const jobs = [];
     const missing = [];
     const next = [];
     let room = ROOM;
-    for (const id of new Set(ids)) {
-      const found = listOf(id);
-      const from = found && saved[found.key];
-      const row = from?.rows.find((one) => one.id === found.id);
+    for (const ref of new Set(refs)) {
+      const { row, from, key } = byRef(saved, ref) ?? {};
       if (!row) {
-        missing.push(id);
+        missing.push(ref);
         continue;
       }
       const job = {
-        id, employer: from.employer, title: row.title, place: whereOf(row) || undefined, type: row.type || undefined, pay: payText(row.pay), posted: row.posted || undefined, text: row.text.slice(0, MOST_TEXT),
+        ref: row.ref, ...(from.unnamed ? { listName: key.slice(key.indexOf('/') + 1) } : { employer: from.employer }), title: row.title, place: row.where || undefined, type: row.type || undefined, pay: payText(row.pay), posted: row.posted || undefined, text: row.text.slice(0, MOST_TEXT),
         ...(row.text.length > MOST_TEXT && { cut: `the rest is at ${row.url}` }), ...(!row.text && { cut: `the list has no text: read ${row.url}` }), ...(row.left && { left: `${row.left} lines that most of its postings share` }),
       };
       room -= JSON.stringify(job).length;
       if (room < 0 && jobs.length) {
-        next.push(id);
+        next.push(row.ref);
         continue;
       }
       row.judged = true;
       jobs.push(job);
     }
-    return { ok: true, jobs, ...(next.length && { next }), ...(missing.length && { missing, reason: 'The missing ones are on no list read in the last hours. Read their lists again.' }) };
+    return { ok: true, jobs, ...(next.length && { next }), ...(missing.length && { missing, reason: 'The missing ones were not shown in this run in the last hours. `open` says which there are.' }) };
   });
 }
 
-const STEPS = { read, postings };
+// What was shown and not decided yet, for whoever no longer has it.
+export const undecided = (lists) => rowsIn(lists).filter(({ row }) => row.shown && isOpen(row));
+export const notShown = (lists) => rowsIn(lists).filter(({ row }) => row.near && !row.shown && isOpen(row));
+function open(_, { root, run, now }) {
+  const lists = readSaved(root, run, now);
+  const jobs = undecided(lists).map(({ row, from }) => ({ ref: row.ref, employer: from.employer, title: row.title.slice(0, 100), place: row.where || undefined, pay: payText(row.pay), ...(row.judged && { read: true }) }));
+  let room = ROOM;
+  const shown = jobs.filter((job) => { room -= JSON.stringify(job).length + 1; return room > 0; });
+  const toShow = notShown(lists).length;
+  return { ok: true, jobs: shown, ...(jobs.length > shown.length && { more: jobs.length - shown.length }), ...(toShow && { toShow }) };
+}
+
+const STEPS = { read, postings, open };
 export async function lists(step, input, { root = input?.root ?? process.cwd(), now = new Date().toISOString(), ...options } = {}) {
   if (!Object.hasOwn(STEPS, step ?? '')) return refuse(`Unknown step. Use one of: ${Object.keys(STEPS).join(', ')}.`);
   if (!input || typeof input !== 'object') return refuse('The input is not JSON.');
-  if (!existsSync(join(root, FILE[0]))) return refuse('This is not a Tapjob project folder. Run it there, or give its path as `root`.');
-  return STEPS[step](input, { root, now, ...options });
+  if (!isProject(root)) return refuse('This is not a Tapjob project folder. Run it there, or give its path as `root`.');
+  const search = searchOf(root);
+  if (!search || search.over) return refuse('No search is under way in this folder. Run `find.mjs` `check` and `lock` first: what is read here belongs to that run.');
+  return STEPS[step](input, { root, run: search.run, known: new Set(search.known), now, ...options });
 }
 
 async function main() {

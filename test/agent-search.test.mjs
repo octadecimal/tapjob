@@ -3,6 +3,7 @@
 import './plain-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { startSearch } from '../skills/tapjob-find/scripts/kept.mjs';
 import { cpSync, mkdirSync, realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -221,6 +222,7 @@ test('a script of the skills reaches the lists through the guard, and nothing el
   };
   await withSearch({ read, keep: (n) => `00${n}.json` }, async (world) => {
     mkdirSync(join(world.project, '.tapjob'), { recursive: true });
+    startSearch(world.project, { run: 'one', started: new Date().toISOString(), known: [] });
     const lists = async (step, input) => { const answer = await world.call('run_script', { script: 'tapjob-find/scripts/lists.mjs', args: [step], input }); return answer.result?.output ?? assert.fail(JSON.stringify(answer)); };
     // Not before the work begins.
     assert.equal((await lists('read', { links: ['lever/acme'], words: ['support'] })).offline, true);
@@ -229,7 +231,7 @@ test('a script of the skills reaches the lists through the guard, and nothing el
     world.log.outside.length = 0;
     world.web.setPhase('open');
     const { lists: found, unread } = await lists('read', { links: ['lever/acme', 'lever/shut', `lever/${SEEKER.name.replace(' ', '-')}`], words: ['support'] });
-    assert.deepEqual([found.map(({ jobs }) => jobs.map(({ id }) => id)), unread.length], [[['lever/acme/7001']], 2]);
+    assert.deepEqual([found.map(({ list, jobs }) => [list, jobs.length]), unread.length], [[['lever/acme', 1]], 2]);
     assert.ok(asked.every(([, list]) => list === true) && !JSON.stringify(asked).includes(SEEKER.name.split(' ')[0]));
     assert.deepEqual(world.log.web.map(({ name, status, refused, personal, page }) => [name, status, refused, personal, page]), [['List', 404, undefined, undefined, undefined], ['List', 200, undefined, undefined, '001.json'], ['List', undefined, 'site', undefined, undefined]]);
   }, { skills: true });

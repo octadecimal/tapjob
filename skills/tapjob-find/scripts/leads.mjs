@@ -162,9 +162,11 @@ export function endFault({ exhausted, source, query, cursor, complete, gaps, emp
 }
 
 // When a search stops with more left to search: enough jobs are ready to
-// approve, or it ran long enough. Both are for one run.
+// approve, or it ran long enough. Both are for one run. The widest search has no number of
+// its own: it goes on for as long as it finds something.
 export const ENOUGH = 25;
 export const MINUTES = 30;
+export const enoughFor = (width) => (width === 'everything' ? Infinity : ENOUGH);
 
 // entries also hold `ready`, the jobs each pass made ready, `gaps` and `cursor`.
 // left: what was not searched to an end, and why.
@@ -200,38 +202,35 @@ export const TOPICS = ['workAuthorization', 'noSponsorship'];
 const words = (allowed) => allowed.map((word) => `\`${word}\``).join(', ');
 const has = (v) => typeof v === 'string' && /[\p{L}\p{N}]/u.test(v);
 
-// A word the script does not know would pass as unknown and be asked again.
-export function wordFault(lead) {
-  const takes = (field, allowed, value) => (value === undefined || allowed.includes(value) ? null : `${field} takes only ${words(allowed)}, not \`${value}\``);
+// Every word in a lead that the script does not know. Taken as unknown, it would be asked again.
+export function wordFaults(lead) {
+  const faults = [];
+  const takes = (field, allowed, value) => { if (value !== undefined && !allowed.includes(value)) faults.push(`${field} takes only ${words(allowed)}, not \`${value}\``); };
   for (const item of Array.isArray(lead?.eligibility) ? lead.eligibility : []) {
-    const fault = takes('`eligibility`: `status`', STATUSES, item?.status) ?? takes('`eligibility`: `topic`', TOPICS, item?.topic);
-    if (fault) return fault;
+    takes('`eligibility`: `status`', STATUSES, item?.status);
+    takes('`eligibility`: `topic`', TOPICS, item?.topic);
   }
-  for (const item of Array.isArray(lead?.mustHaves) ? lead.mustHaves : []) {
-    const fault = takes('`mustHaves`: `met`', MET, item?.met);
-    if (fault) return fault;
-  }
+  for (const item of Array.isArray(lead?.mustHaves) ? lead.mustHaves : []) takes('`mustHaves`: `met`', MET, item?.met);
   for (const [name, value] of Object.entries(lead?.requirements ?? {})) {
     if (value === undefined || value === 'none') continue;
-    if (name === 'rest') return '`requirements`: `rest` takes only `none`: the posting asks for nothing of the kind besides what is given';
-    if (name === 'staffing') {
-      if (!has(value)) return '`requirements`: `staffing` takes `none` or what kind of copy it is';
-      continue;
-    }
-    if (!Object.hasOwn(REQUIREMENTS, name)) return `\`requirements\` takes only ${words([...Object.keys(REQUIREMENTS), 'staffing'])}, not \`${name}\``;
-    for (const item of [value].flat()) {
-      if (!has(item?.asks)) return `\`requirements\`: \`${name}\` takes \`none\`, or what the posting asks for in \`asks\` with a \`status\``;
-      const fault = takes(`\`requirements\`: \`${name}\`: \`status\``, STATUSES, item.status);
-      if (fault) return fault;
-      // Setup answers nothing about a language or a licence.
-      if (item.topic !== undefined) return `\`requirements\`: \`${name}\` takes no \`topic\`. It belongs to \`eligibility\``;
+    if (name === 'rest') faults.push('`requirements`: `rest` takes only `none`: the posting asks for nothing of the kind besides what is given');
+    else if (name === 'staffing') {
+      if (!has(value)) faults.push('`requirements`: `staffing` takes `none` or what kind of copy it is');
+    } else if (!Object.hasOwn(REQUIREMENTS, name)) faults.push(`\`requirements\` takes only ${words([...Object.keys(REQUIREMENTS), 'staffing'])}, not \`${name}\``);
+    else {
+      for (const item of [value].flat()) {
+        if (!has(item?.asks)) faults.push(`\`requirements\`: \`${name}\` takes \`none\`, or what the posting asks for in \`asks\` with a \`status\``);
+        else takes(`\`requirements\`: \`${name}\`: \`status\``, STATUSES, item.status);
+        // Setup answers nothing about a language or a licence.
+        if (item?.topic !== undefined) faults.push(`\`requirements\`: \`${name}\` takes no \`topic\`. It belongs to \`eligibility\``);
+      }
     }
   }
   const { hours } = lead?.pay ?? {};
-  if (hours !== undefined && !HOURS.includes(hours) && !(Number.isFinite(hours) && hours > 0 && hours <= 80)) return `\`pay\`: \`hours\` takes ${words(HOURS)} or the number of hours a week. Leave it out when the posting does not say`;
+  if (hours !== undefined && !HOURS.includes(hours) && !(Number.isFinite(hours) && hours > 0 && hours <= 80)) faults.push(`\`pay\`: \`hours\` takes ${words(HOURS)} or the number of hours a week. Leave it out when the posting does not say`);
   const looked = lead?.lookedUp;
-  if (looked !== undefined && !has(looked?.unread) && !webUrl(looked?.list)) return '`lookedUp` is `{"list": "<the address of the employer’s own list that was read>"}` when the job is not on it, or `{"unread": "<why>"}` when that list could not be found or read';
-  return null;
+  if (looked !== undefined && !has(looked?.unread) && !webUrl(looked?.list)) faults.push('`lookedUp` is `{"list": "<the address of the employer’s own list that was read>"}` when the job is not on it, or `{"unread": "<why>"}` when that list could not be found or read');
+  return [...new Set(faults)];
 }
 
 // Which of them a reading left out. `"rest": "none"` says that all others were looked for.

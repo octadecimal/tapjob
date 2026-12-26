@@ -1068,8 +1068,16 @@ test('a search for jobs counts mail that was not found only in a mailbox shown t
   assert.equal(asks(), undefined);
   assert.equal(plan(first).ok, true, 'once');
   // A refused step has it shown again.
-  assert.equal(plan(first, { width: 'wrong' }).ok, false);
+  assert.equal(plan(first, { passes: [{ ...alerts[0], query: 'from:other.test' }] }).ok, false);
   assert.deepEqual(asks(), queries);
+  // What is wrong whatever the Sheet says is told before its read is used up.
+  const read = nameOf(w.read(w.sheet.id));
+  const bare = (more) => find('plan', { root: w.project, now: now(), file: w.file(w.sheet.id), read, runId: first, sources: ['alerts'], history: { answered: true, noPriorHistory: true, mail: { checked: true, complete: true } }, ...more }, { ...w.env(), project: w.project });
+  assert.deepEqual([bare({ width: 'wrong', candidates: [] }).correct, asks()], [true, queries]);
+  const lacking = bare({ width: 'everything', corrected: [] });
+  assert.deepEqual(lacking.missing, ['mailbox']);
+  assert.match(lacking.reason, /The rest is kept/);
+  assert.equal(step('plan', { runId: first, corrected: [], mailbox: { query: queries[0], found: true } }).ok, true, 'nothing else is typed again');
   assert.equal(plan(first, { mailbox: { query: queries[0], found: true } }).ok, true);
   later = 10;
   assert.equal(plan(first).ok, true);

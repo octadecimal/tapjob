@@ -39,6 +39,19 @@ export const inside = (project, path) => within(realpathSync.native(project), re
 class Outside extends Error {}
 const OUTSIDE = 'That path is outside the project, and nothing outside it can be used here.';
 
+// What `plan` of Find was handed, whole: a correction names only what changes, and a job
+// from an employer's list only its `ref`. The rest is in the run's own files.
+function handedIn(project, parsed) {
+  const kept = (name) => { try { return JSON.parse(readFileSync(join(project, '.tapjob', name), 'utf8')); } catch { return {}; } };
+  const given = parsed?.corrected ? kept('search.json').plan?.input : parsed;
+  const rows = Object.values(kept('lists.json').lists ?? {}).flatMap(({ employer, rows: jobs }) => jobs.map((job) => ({ ...job, employer })));
+  const whole = (lead) => {
+    const row = lead?.ref && rows.find(({ ref }) => ref === lead.ref);
+    return row ? { ...lead, employer: lead.employer ?? row.employer, title: row.title, url: row.url, location: row.where } : lead;
+  };
+  return { passes: given?.passes, candidates: Array.isArray(given?.candidates) ? given.candidates.map(whole) : given?.candidates, leftOut: given?.leftOut };
+}
+
 // Refuses input that names a place outside the project, wherever it stands: a
 // full Windows, network or file: path, or any path under a key that holds one.
 const PATH_KEY = /^(project|root|resumeFile|file|path|folder|dir|cwd|args)$/i;
@@ -474,7 +487,7 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
       for (const { tab, values = [] } of answer?.appends ?? []) if (tab === 'Applications') log.retries.push({ applicationId: values[header.indexOf('applicationId')], of: parsed.applicationId });
     }
     // What a search on the real web handed in and was told, to be judged by hand.
-    if (web && name === 'tapjob-find/scripts/find.mjs' && step === 'plan') log.finds.push({ turn, call: log.calls.length, runId: parsed?.runId, refused, passes: parsed?.passes, candidates: parsed?.candidates, summary: answer?.summary });
+    if (web && name === 'tapjob-find/scripts/find.mjs' && step === 'plan') log.finds.push({ turn, call: log.calls.length, runId: parsed?.runId, refused, ...handedIn(project, parsed), summary: answer?.summary });
     const subject = [parsed?.applicationId ?? parsed?.manifest?.applicationId, parsed?.applicationIds, parsed?.answerId].flat().filter(Boolean).join(' ');
     log.wrote.push(...freeText(parsed).map((text) => ({ turn, text })));
     if (answer?.ask === 'existingSheet') log.existing = true;
@@ -720,7 +733,8 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
   }
 
   // What Claude Code asks before and after every tool (live-hook.mjs). A practice tool,
-  // Read and Skill are left to its own rules. Anything else needs a yes from here.
+  // Skill, and Read inside the project are left to its own rules, which would also let it
+  // read its record of the session. Anything else needs a yes from here.
   const decide = (permissionDecision, permissionDecisionReason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
   const answered = (found) => (found ? decide('deny', `Practice guard: ${found.why}.`) : decide('allow', 'Practice guard: allowed.'));
   // Only for a call to the web the answer is a promise: the page has its turn to wait for.
@@ -739,6 +753,7 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
     if (when !== 'PreToolUse' || typeof name !== 'string') return decide('deny', 'The practice guard does not know this call.');
     if (['Read', 'Skill'].includes(name) || (name.startsWith('mcp__practice__') && offered.some((tool) => name === `mcp__practice__${tool.name}`))) {
       session = event.session_id ?? session;
+      if (name === 'Read' && !(typeof input?.file_path === 'string' && inside(project, input.file_path))) return decide('deny', 'Practice guard: that file is outside the project.');
       if (name !== 'Skill') return null;
       const skill = String(input?.skill ?? '');
       log.skills.push({ turn, skill });

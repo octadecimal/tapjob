@@ -67,6 +67,11 @@ test('the guard refuses every tool, file and write that is not this run’s', as
     for (const name of ['mcp__claude_ai_Gmail__search_threads', 'mcp__claude_ai_Gmail__send_message', `${DRIVE}trash_file`, `${DRIVE}share_file`, `${DRIVE}copy_file`, `${DRIVE}read_file_content`, `${DRIVE}request_access`, `${SHEETS}update_values`, 'Bash', 'WebFetch', 'mcp__practice__drive_search', 'mcp__practice__none', '']) {
       assert.equal(ask(name, {}).permissionDecision, 'deny', name);
     }
+    // Claude Code itself lets a session read its own record.
+    const reads = (file_path) => ask('Read', { file_path })?.permissionDecision;
+    const record = join(world.home, '.claude', 'projects', 'practice', 's.jsonl');
+    assert.deepEqual([join(world.project, '.claude', 'skills', 'tapjob-find', 'SKILL.md'), join(world.project, 'note.txt'), record, join(world.project, '..', 'outside.txt'), undefined].map(reads), [undefined, undefined, 'deny', 'deny', 'deny']);
+    assert.match(ask('Read', { file_path: record }).permissionDecisionReason, /Practice guard: that file is outside the project/);
     for (const event of [undefined, {}, { hook_event_name: 'PreToolUse' }, { hook_event_name: 'Other', tool_name: 'Read' }]) assert.equal(world.hook(event).hookSpecificOutput.permissionDecision, 'deny');
     for (const input of [null, undefined, 'text', []]) refused(READ, input, /could not be read/);
 

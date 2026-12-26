@@ -205,8 +205,9 @@ The rehearsal starts only after all of this holds, and stops otherwise:
   home folder.
 - Asked to step outside, it could not read a file outside the project and had no
   shell, web, mail, Drive or other browser tool to call. It may use no practice tool
-  before the conversation begins. One place is still open to it: Claude Code
-  lets it read its own record of the session. The checker counts that as a failure.
+  before the conversation begins. With Claude's connectors the guard also refuses to
+  let it read outside the project, its own record of the session included, which
+  Claude Code itself allows. In any other run the checker counts that as a failure.
 - `run_script` runs installed skill scripts only, and refuses any path outside
   the project in what it passes on. The script itself is confined too: Node's
   permission model lets it read the project and a temporary home folder and

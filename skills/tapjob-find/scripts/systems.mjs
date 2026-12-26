@@ -146,6 +146,24 @@ export function rowsOf(system, name, body) {
   return { employer: employer?.(body) || rows.find((one) => one.employer)?.employer || '', rows };
 }
 
+// What an employer calls itself, when its list has only a short name such as `acme-labs`:
+// the way its postings write that same name most often, or nothing.
+const letters = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+export function nameIn(short, texts) {
+  const wanted = letters(short);
+  const found = new Map();
+  for (const text of texts.slice(0, 20)) {
+    const words = text.slice(0, 6000).split(/\s+/).map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '').replace(/['’]s$/, ''));
+    for (let i = 0; i < words.length; i += 1) {
+      for (let n = 1; n <= 4 && i + n <= words.length; n += 1) {
+        const name = words.slice(i, i + n).join(' ');
+        if (words[i] && words[i + n - 1] && letters(name) === wanted && name !== name.toLowerCase()) found.set(name, (found.get(name) ?? 0) + 1);
+      }
+    }
+  }
+  return [...found].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
+}
+
 // ---- What a posting says of its own ----
 
 const KEPT = /authori[sz]|sponsor|visa|citizen|\breside|\blive\b|\bbased\b|\bmust\b|\brequire|\bstates?\b|locat|travel|shift|weekend|evening|overnight|night|holiday|on.?call|\bhours?\b|hourly|schedule|degree|diploma|\byears?\b|languag|fluen|bilingual|salary|\bpay\b|compensation|[$€£]\s?\d|background|clearance|licen[sc]e|certif|time ?zone|contract|temporary|part.?time|full.?time|agency|equipment|internet/i;
