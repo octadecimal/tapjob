@@ -83,15 +83,17 @@ The data project is a private folder that is not a Git checkout. It holds only:
   application email is sent.
 - `.tapjob/setup.json`: the IDs and the account of a setup that has not bound a
   Sheet yet. The account is saved before Drive is first searched.
-- `.tapjob/reads/`: only in Claude Code, one read of the Sheet on its way to a script.
-  The script deletes it when it takes it. Never open one.
+- `.tapjob/reads/`: only in Claude Code, one read of the Sheet and what Drive said of it
+  on their way to a script, and what the last step wants saved on its way to the Sheet.
+  Each is used once and deleted, a save once a step saw it in the Sheet. Beside them are
+  marks of when each call began and ended. Never open one.
 - `.tapjob/accounts-shown.json`: a digest of the accounts setup last asked about.
   Gone once one is chosen.
 - `.tapjob/setup-reads.json`: how many reads of the tabs failed in a row in one
   setup run. Gone after the third or the next good one.
 - `proof/<applicationId>/`: `claim/`, `pending-attempt.json`, `letter.txt`,
-  `letter.pdf`, `manifest.json`, `email.json`, `uploads.json`, `confirmation.txt`, as
-  each applies. Never delete `uploads.json`: it keeps a file from going twice.
+  `letter.pdf`, `manifest.json`, `email.json`, `report.txt`, `uploads.json`,
+  `confirmation.txt`, as each applies. Never delete `uploads.json`: it keeps a file from going twice.
 
 The per-Sheet lock lives in the user's profile under `.tapjob/locks/`, so every
 project folder on the machine shares it. In it a run keeps when it last checked the

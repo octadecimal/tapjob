@@ -13,76 +13,90 @@ it, so never send `accounts`.
 | Operation | Tool | Notes |
 | --- | --- | --- |
 | Read account metadata | None | Leave `accountMetadata` out of `capabilities`, and never look for the address yourself |
-| Read file metadata | Drive `get_file_metadata` with `includeRichMetadata`, and `get_file_permissions` | See [the file](#the-file) |
+| Read file metadata | Drive `get_file_metadata` with `includeRichMetadata`, and `get_file_permissions` | FILE |
 | Search files by title | Drive `search_files` | Its title field is `title`. Give each file's `id`, `title`, `owner` and `trashed` as answered. `{}` is an answer without files: write `"files": []` |
 | Create a Sheet | Drive `create_file` | `title` and `contentMimeType` `application/vnd.google-apps.spreadsheet`, nothing else |
-| Read every tab | Sheets `get_spreadsheet` | Only as in [reading](#reading) |
-| Add a tab, append rows, update cells | Sheets `update_spreadsheet` | Ordered requests: `addSheet`, `appendCells`, `updateCells`. All of one call is saved, or nothing |
+| Read every tab | Sheets `get_spreadsheet` | READ, [below](#one-message-for-each-turn) |
+| Add a tab, append rows, update cells | Sheets `update_spreadsheet` | SAVE. All of one call is saved, or nothing |
 | Search and read mail | Gmail `search_threads`, `get_thread`, `get_message` | See [mail](#mail) |
 
-Never use `update_values` or `append_values`, which change what is typed, or
-`get_values`, which cuts a range short without saying so.
+Never use `update_values`, `append_values` or `get_values`.
+
+## One message for each turn
+
+Everything so far is sent again with every message, so make few messages with many
+calls. Claude Code makes the calls of one message in the order you write them. The
+scripts take what a hook of these skills kept, so these calls need nothing you must
+see first:
+
+| Name | Call |
+| --- | --- |
+| SAVE | `update_spreadsheet` with the `spreadsheetId` and `"requests": [{"updateCells": {"fields": "tapjob:save"}}]`. The hook puts there what the last script wants saved. SAVE AGAIN is the same with `tapjob:save:again`, only when a script asks for it |
+| FILE | `get_file_metadata` with `includeRichMetadata` true, and `get_file_permissions`. Then the script takes `"file": "latest"` |
+| READ | `get_spreadsheet` with the `spreadsheetId` alone: every tab, whole. Then the script takes `"read": "latest"` |
+
+A step is SAVE where the last answer has `save`, FILE where the step asks for
+`accounts` and `file`, READ, then the script, all in one message. Where you know what
+the next step takes, go on in the same message:
+
+| When | One message |
+| --- | --- |
+| A setup reply | FILE, READ, `setup.mjs`, SAVE, and the same once more with the same input and the `runId` |
+| Find | FILE, READ, `lock` or `plan`, SAVE, FILE, READ, `verify` with `"writes": "latest"` |
+| The end of a search | FILE, READ, `unlock`, SAVE, FILE, READ, `report` |
+| Starting | FILE, READ, `start`, SAVE |
+| The next job | The page, `inspect.js`, and `guard`, `lists` and `inspect`. Later rounds: all `actions`, then `inspect` |
+| `prepared` | First your words to the person: each `report` line and a link to `reportFile`. Then SAVE, FILE, READ, `begin`, SAVE, READ, `record`, SAVE, then release and read the form |
+| Before the action | READ, `dispatch`, and nothing after it. **Act only in the next message, once you saw it answer `act`** |
+| After the action | READ, `finish`, SAVE, READ, `next` with `closes`, SAVE |
+| `park` or `block` | READ, `park`, SAVE, READ, `next`, SAVE |
+| Mail was searched | READ, `reconcile`, SAVE, READ, `reconciled` |
+| Ending a run | READ, `stop`, SAVE, READ, `stopped` |
+| The Sheet cannot be read, or a SAVE never arrives | `stopped` with `"unread": true`, or the `unlock` of a search, without `read` |
+
+- Read the answers in order. After a refusal, or a SAVE that failed, the calls behind it
+  change nothing: SAVE says that nothing was written, and the steps refuse too. Do what
+  the **first** refusal says, and never act on a page then.
+- No step of a run goes on until the Sheet shows its last SAVE. The refusal says what to
+  do: SAVE AGAIN, wait, or run a step again. Do that, then FILE, READ and the step. After
+  any refusal a step takes the file too. `status`, `check` and `report` always answer, and
+  another session or run never sends that save.
+- A `note` in an answer says what did not arrive, and what to do or to tell the person.
+- After the conversation was compacted, go on as before: `"latest"` stands for the rows, the
+  file and what was saved, and a step sent without its `runId` names that of this session.
+  Never look for them in files of Claude Code.
+- Everything else waits for the answer it needs. Never guess an ID or a form.
+- Each SAVE, FILE and READ is used once, within ten minutes, by this session. SAVE AGAIN
+  does not make a save younger. A write makes an earlier READ void. A step always takes a
+  new one, also where a guide lets one reading serve twice.
+- Send `root`, the full path of this data project, with every script. Setup and
+  preparing call it `project`. Leave out `accounts`, `tabs`, `tabNames`, `sheetId` and
+  `binding`.
 
 ## The file
 
-```json
-{
-  "id": "…", "title": "…", "owner": "…", "trashed": false, "visibility": "PRIVATE",
-  "permissions": [{ "type": "user", "role": "owner", "emailAddress": "…" }]
-}
-```
+Until setup has bound the Sheet, Drive's answers are shown too. Where setup asks for
+`file` in `resend`, send `"latest"` again without new calls. No searches are needed:
+`trashed` is plain, and a Sheet in the trash cannot be read ("Permission denied for
+document"); then send `file`, and the script says it. If an answer of Drive is shown and
+not kept, copy `id`, `title`, `owner`, `trashed`, `visibility` and the whole list of
+`permissions` into `file` as answered.
 
-Copy each value as answered, and the whole list of permissions. Leave out what was
-not answered. No searches are needed here: `trashed` is plain, and a Sheet in the
-trash cannot be read ("Permission denied for document"); then send `file`, and the
-script says it. Wherever a step asks for `accounts` and
-`file`, send `file` alone.
+## The rows
 
-## Reading
+The rows never pass through you, neither read nor written. So you cannot compare a form
+with the Answers tab. Use `sameAs` only for an answer whose `answerId` and words a
+script or the person gave you in this conversation, and else leave it out: the script
+then asks. Never read the tab another way for it, and never open `.tapjob/reads/`.
 
-The rows never pass through you. A hook of these skills keeps the answer for the
-script and shows you a name instead:
+**If a read answers with tabs or rows and not with "Kept", the hook is not running.**
+Use none of it. Tell the person to open a new Claude Code session in this project, and
+stop. Never type rows or cells, in an input or a write.
 
-1. Call `get_spreadsheet` with exactly this and the `spreadsheetId`:
-
-   ```json
-   {
-     "includeGridData": true,
-     "fields": ["sheets.properties.sheetId", "sheets.properties.title", "sheets.properties.gridProperties.rowCount", "sheets.data.startRow", "sheets.data.startColumn", "sheets.data.rowMetadata.pixelSize", "sheets.data.rowData.values.effectiveValue"]
-   }
-   ```
-
-   It is one read of every tab, so no other read or grid count is needed.
-2. Send the name it answers with as `"read"`, in place of `tabs`, `tabNames`,
-   `sheetId` and `binding`. It serves one step, of this session, for ten minutes. A
-   step after it takes a new read, also where a guide lets one reading serve twice.
-3. Send `root`, the full path of this data project, with every script. Setup and
-   preparing call it `project`.
-
-The answer also lists each tab with its numeric `sheetId`, for writing.
-
-So you cannot compare a form with the Answers tab. Use `sameAs` only for an answer
-whose `answerId` and words a script or the person gave you in this conversation, and
-else leave it out: the script then asks. Never read the tab another way for it.
-
-**If rows ever appear in the answer, the hook is not running.** Use none of them.
-Tell the person to open a new Claude Code session in this project, and stop. Never
-type rows into an input.
-
-Make the calls of one step in one message: metadata, permissions and the read. For
-setup's `read: "both"`, make all three and send `file` and `read` together. `resend`
-names what you already sent of Drive: send it again unchanged, without reading it again.
-
-## Writing
-
-- Give text as `userEnteredValue.stringValue`, a checkbox as `boolValue`, a number as
-  `numberValue` and a blank as an empty cell, with `fields` `userEnteredValue`. Text is
-  stored as written, so `interpretsInput` is `false`.
-- Requests name a tab by its numeric `sheetId` and count rows and columns from 0. A
-  step's `row` counts from 1 and its `column` from 0.
-- Give `addSheet` a `sheetId` of your own, a whole number no tab has, and later
-  requests of the same call can use it.
-- Put all operations of one answer in one call, in the order given. Never try one out.
+`save` in an answer stands for `appends`, `updates`, `rows`, `update`, `writes` or
+`ops` in the guides. If SAVE fails, or you cannot tell, READ and run the next step: it
+looks for the save in the Sheet and says what to do. Setup's `createSheet` is the one
+operation you make yourself. `interpretsInput` is `false`.
 
 ## Mail
 

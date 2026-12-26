@@ -16,6 +16,7 @@ import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCo
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
+import { keepSave, lastSave, ownRun } from '../../shared/lib/claude-saves.mjs';
 import { COME_BACK, lacks, proven } from '../../shared/lib/context.mjs';
 import { acquireLocalLock, localLockHolder, localLockState, releaseLocalLock, renewLocalLock, standingLock } from '../../shared/lib/local-lock.mjs';
 import { scopeApplies } from '../../shared/lib/answers.mjs';
@@ -1425,13 +1426,23 @@ const WAYS_ON = [
 // binding and the rows come from the project, and every mail search names the mailbox.
 export function find(command, given, options = {}) {
   const { session, project = process.cwd() } = options;
-  const taken = takeRead(given, { session, lockRoot: options.lockRoot }, { project: given?.root ?? project, bound: true });
+  const root = given?.root ?? project;
+  // There no step gets rows that miss the last save, so what is left to check is the rest,
+  // and for the save of `unlock` that the lock is gone.
+  const checking = Boolean(session) && command === 'verify' && given?.writes === 'latest';
+  const last = checking ? lastSave(root, session, options)?.writes : undefined;
+  const writes = last && isRelease(last) ? last : { runId: last?.runId ?? given?.runId, appends: [], updates: [] };
+  const taken = takeRead(given, { session, lockRoot: options.lockRoot }, { project: root, bound: true, look: ['check', 'report'].includes(command) });
   if (taken.refusal?.missing) {
-    // The run still lets go of this machine, as `unlock` does with any failed read.
-    if (command === 'unlock') find(command, { ...given, read: undefined }, options);
+    // The run still lets go of this machine, as `unlock` does with any failed read. Not
+    // when only its last save is missing in the Sheet: that one can still be sent again.
+    if (command === 'unlock' && !taken.unsaved) find(command, { ...given, read: undefined }, options);
     return taken.refusal;
   }
   let { input } = taken;
+  options.onRead?.(taken.taken);
+  // The conversation may have been compacted since, so nothing in it is needed.
+  if (checking && input) input = { ...input, writes: { ...writes, runId: writes.runId ?? (taken.taken && ownRun(taken.taken.sheetId, session, options)) } };
   const mailbox = session && input?.binding?.mailbox;
   // Inside, an alert search goes by its plain name. One made without the account is none.
   const plain = (query) => ALERT_SEARCHES.find((search) => inMailbox(search, mailbox, session) === query) ?? (ALERT_SEARCHES.includes(query) ? `${query}, in no known mailbox` : query);
@@ -1439,10 +1450,9 @@ export function find(command, given, options = {}) {
     input = { ...input, passes: input.passes.map((pass) => (sourceName(pass?.source) === 'alerts' && pass.query !== undefined
       ? { ...pass, query: Array.isArray(pass.query) ? pass.query.map(plain) : plain(pass.query) } : pass)) };
   }
-  const root = given?.root ?? project;
   const result = steps(command, taken.refusal ? {} : input, { ...options, mailbox, project: root }, taken.refusal?.reason);
   if (session && !result.ok && !result.missing && input?.binding?.sheetId) forgetMailbox({ binding: input.binding, runId: input.runId, lockRoot: options.lockRoot });
-  return session ? forClaude(result, input) : result;
+  return session ? forClaude(result, input ?? {}) : result;
 }
 
 function steps(command, input, options, refused) {
@@ -1482,12 +1492,19 @@ function main() {
   } catch {
     input = null;
   }
+  const session = claudeSession();
+  let taken;
   let result;
   try {
     const [, , named] = process.argv;
-    result = named && input?.step && input.step !== named
-      ? { ok: false, reason: `The step is named twice: \`${named}\` as an argument and another in \`step\`. Name one.` }
-      : find(named ?? input?.step, input, { session: claudeSession() });
+    const twice = named && input?.step && input.step !== named;
+    // No SAVE behind it sends what an earlier step left.
+    if (twice) takeRead({ root: input.root }, { session });
+    result = twice ? { ok: false, reason: `The step is named twice: \`${named}\` as an argument and another in \`step\`. Name one.` } : find(named ?? input?.step, input, { session, onRead: (read) => { taken = read; } });
+    if (taken) {
+      const { writes, ...answer } = result;
+      result = keepSave(answer, { ...writes, writes }, { session, project: input?.root ?? process.cwd(), taken, step: named ?? input?.step });
+    }
   } catch (error) {
     // The message is left out: it may hold private text.
     result = { ok: false, reason: `The step stopped (${error.code ?? error.name}), and nothing was planned. Check that its input is as the guide says, then run it again.` };

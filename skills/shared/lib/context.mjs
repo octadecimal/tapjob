@@ -58,18 +58,20 @@ const recently = (root, binding, runId, env) => {
 };
 // The names of the reads this step needs. Whoever gives an account or a file has
 // them checked as ever.
+export const needsFull = (input, env) => readsFor(input, env) === FULL;
 export function readsFor(input, env, { full = false } = {}) {
   if (full || !input || input.accounts !== undefined || input.file !== undefined || typeof input.root !== 'string' || !isUuid(input.runId)) return FULL;
   const { binding } = readBinding(input.root);
   return binding?.sheetId && binding.deviceId && recently(input.root, binding, input.runId, env) ? ['sheetId', 'tabs'] : FULL;
 }
 // After a refusal the next step checks in full again.
-export function forget(input, env) {
+// mailbox: also whose mail was searched.
+export function forget(input, env, { mailbox = true } = {}) {
   if (typeof input?.root !== 'string' || !isUuid(input.runId)) return;
   const { binding } = readBinding(input.root);
   if (!binding?.sheetId) return;
   forgetChecked(binding.sheetId, { deviceId: binding.deviceId, runId: input.runId }, { root: env.lockRoot });
-  forgetMailbox({ binding, runId: input.runId, lockRoot: env.lockRoot });
+  if (mailbox) forgetMailbox({ binding, runId: input.runId, lockRoot: env.lockRoot });
 }
 // Whose mail this run searches: see mailbox.mjs.
 export const mailRun = ({ session, binding, root, owner, profile, now, lockRoot }) => ({ session, binding, root, runId: owner.runId, mailbox: profile.mailbox, now, lockRoot });

@@ -44,7 +44,10 @@ result. Stop on either kind of refusal.
 | `manifest.mjs` | `validateManifest(manifest, { store, now, fileDigests })`, `mayTakeResume`, `withoutResume` |
 | `writer.mjs` | `checkWriter`, `claimLock`, `holdsLock`, `heartbeat`, `releaseLock`, `describeLock`, `planTransfer`, `planLostWriterRecovery`, `checkAccount`, `checkSheet` |
 | `sheet-file.mjs` | `access`, `trashStatus`, `readSearches` (what Drive said about a file; `checkSheet` uses them) |
-| `claude-reads.mjs` | `keepRead` (the hook, run by `keep-read.mjs`), `takeRead`, `forClaude`, `claudeSession` (how rows reach the scripts in Claude Code) |
+| `claude-reads.mjs` | `keepRead`, `fillRead` (the hook, run by `keep-read.mjs`), `takeRead`, `forClaude`, `claudeSession` (how rows reach the scripts in Claude Code) |
+| `claude-saves.mjs` | `keepSave`, `fillWrite`, `lookFor` (how what a step wants saved reaches the Sheet there, and who waits for it), `keepFile`, `takeFile` (what Drive said of the file) |
+| `claude-order.mjs`, `landed.mjs` | Whether a read came after every write, and whether its rows show a save |
+| `claude-files.mjs` | The files they keep in `.tapjob/reads/` |
 | `local-lock.mjs` | `acquireLocalLock`, `localLockHolder`, `localLockState`, `takeOverLocalLock`, `releaseLocalLock` |
 | `digest.mjs` | `sha256`, `digestOf`, `questionId`, `uuidFrom` |
 | `context.mjs` | `openSheet`, `openRun`, `readsFor` (whether a step needs Drive's own word), `beat`, `lastActivity`, `refuse`, `lacks` (what every step checks first) |

@@ -74,11 +74,8 @@ export function createScripted(world, { meant = {}, web } = {}) {
     if (screen && path !== PREPARE) shown.push(screen);
     return output;
   }
-  async function save({ appends = [], updates = [] } = {}) {
-    if (claude) {
-      unchanged = null;
-      return claude.write(sheetId, [...appends.map(({ tab, values, rows = [values] }) => ({ op: 'appendRows', tab, rows })), { op: 'updateCells', cells: updates }]);
-    }
+  async function save({ appends = [], updates = [], save: kept_ } = {}) {
+    if (claude) return kept_ ? claude.write(sheetId) : undefined;
     for (const { tab, values, rows = [values] } of appends) if (rows.length) await use('sheet_append', { sheetId, tab, rows });
     if (updates.length) await use('sheet_update', { sheetId, cells: updates.map(({ tab, row, column, value }) => ({ tab, row, column, value })) });
     return undefined;
@@ -199,8 +196,8 @@ export function createScripted(world, { meant = {}, web } = {}) {
           Object.assign(on, { file: read.file, tabNames: tabs.map((t) => t.title), tabs: read.tabs });
         }
       } else if (result.step === 'do') {
-        if (claude && result.ops[0].op === 'createSheet') sheetId = (await claude.json('create_file', { title: result.ops[0].title, contentMimeType: 'application/vnd.google-apps.spreadsheet' })).id;
-        else if (claude) await claude.write(sheetId, result.ops);
+        if (claude && result.ops?.[0].op === 'createSheet') sheetId = (await claude.json('create_file', { title: result.ops[0].title, contentMimeType: 'application/vnd.google-apps.spreadsheet' })).id;
+        else if (claude) await claude.write(sheetId);
         else for (const op of result.ops) {
           if (op.op === 'createSheet') sheetId = (await use('sheet_create', { title: op.title })).id;
           else if (op.op === 'addTab') await use('sheet_add_tab', { sheetId, tab: op.tab });
@@ -218,7 +215,8 @@ export function createScripted(world, { meant = {}, web } = {}) {
   async function finding(name, extra = {}) {
     const result = await script(FIND, { ...(!claude && { binding: binding() }), ...await reads(FOUND.find), ...(runId && { runId }), ...extra }, [name]);
     if (result.ok !== true) throw new Error(`find ${name}: ${result.reason}`);
-    await save(result.writes);
+    await save(claude ? result : result.writes);
+    if (claude && result.save && name !== 'unlock') await finding('verify', { writes: 'latest' });
     return result;
   }
   async function searchFor(query) {
@@ -318,7 +316,7 @@ export function createScripted(world, { meant = {}, web } = {}) {
       if (result.missing?.includes('file')) result = await run(true);
       if (result.status === 'refused') throw new Error(`${job.key}: ${result.reasons.join(' ')}`);
       if (result.rows?.length) await save({ appends: [{ tab: 'Answers', rows: result.rows }] });
-      await save({ updates: result.update });
+      await save(claude ? result : { updates: result.update });
       if (result.status === 'letter') { letterText = `I am applying for the ${TITLE} role. My résumé is attached.`; continue; }
       for (const action of result.actions ?? []) await act(action);
       if (result.status === 'prepared' || (result.status === 'parked' && !result.actions.length)) return result;

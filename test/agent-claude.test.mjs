@@ -205,11 +205,12 @@ for (const [size, long] of [['short', Infinity], ['long', 0]]) {
     const client = createClaudeClient(world, { long, ...options });
     for (const skill of skills) client.load(skill);
     for (let i = 0; i < 8; i += 1) {
-      const name = await client.read(id);
+      assert.equal(await client.read(id), 'latest');
       const folder = join(project, '.tapjob', 'reads');
       // Beside it are notes of what the agent was told, without rows.
-      assert.deepEqual(readdirSync(folder).filter((file) => file.endsWith('.json')), [`${name}.json`], 'the one read that was named, whole, and nothing else');
-      assert.deepEqual(JSON.parse(JSON.parse(readFileSync(join(folder, `${name}.json`), 'utf8')).answer), JSON.parse(world.stand.call('get_spreadsheet', readRequest(id))));
+      const kept = readdirSync(folder).filter((file) => file.endsWith('.json'));
+      assert.equal(kept.length, 1, 'the newest read, whole, and nothing else');
+      assert.deepEqual(JSON.parse(JSON.parse(readFileSync(join(folder, kept[0]), 'utf8')).answer), JSON.parse(world.stand.call('get_spreadsheet', readRequest(id))));
       const saved = join(home, 'claude', 'projects', 'practice', 'scripted-session', 'tool-results');
       assert.deepEqual(existsSync(saved) ? readdirSync(saved) : [], [], 'a file of Claude’s that nobody needs any more');
     }
