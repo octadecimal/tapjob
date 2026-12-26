@@ -918,8 +918,9 @@ const coded = (id, label, all, { forgets = false, deaf = false, plain = false, m
   el.addEventListener('blur', close); show();
   ${forgets ? "document.addEventListener('change', (event) => { if (event.target.type === 'file') setTimeout(() => { at = 0; show(); }, 60); });" : ''} })();`)}`;
 // One that takes several and names the part that opens, in which nothing says that it
-// is an option. `empty` has none, and shows how to type beside it.
-const unsaid = (id, label, all, { empty = false } = {}) => `<div class="field" id="${id}-box"><label for="${id}"><span>${label}</span></label><div class="shell"><div class="control" style="position:relative;display:flex;min-height:36px;width:280px;border:1px solid #aaa"><div class="values select__value-container--is-multi"><span class="chips"></span><span class="placeholder">Select...</span><input id="${id}" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" style="width:4px;border:0"></div></div></div></div>${script(`(() => {
+// is an option. `empty` has none, and shows how to type beside it, and `nameless` does
+// not name the part.
+const unsaid = (id, label, all, { empty = false, nameless = false } = {}) => `<div class="field" id="${id}-box"><label for="${id}"><span>${label}</span></label><div class="shell"><div class="control" style="position:relative;display:flex;min-height:36px;width:280px;border:1px solid #aaa"><div class="values select__value-container--is-multi"><span class="chips"></span><span class="placeholder">Select...</span><input id="${id}" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" style="width:4px;border:0"></div></div></div></div>${script(`(() => {
   const box = ${find(`${id}-box`)}; const input = ${find(id)}; const held = []; let menu = null;
   const draw = () => { window.held = held.join('|'); box.querySelector('.chips').innerHTML = held.map((one) => '<span class="select__multi-value"><span>' + one + '</span><span role="button" aria-label="Remove ' + one + '">x</span></span>').join(''); box.querySelector('.placeholder').hidden = held.length > 0; };
   const close = () => { menu?.remove(); menu = null; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-controls'); };
@@ -932,7 +933,7 @@ const unsaid = (id, label, all, { empty = false } = {}) => `<div class="field" i
     menu = Object.assign(document.createElement('div'), { className: 'menu', id: '${id}-listbox', innerHTML: '<div></div>', style: 'position:absolute;top:100%;left:0;right:0;background:white;z-index:2' });
     for (const one of ${list(all)}.filter((name) => !held.includes(name))) { const row = Object.assign(document.createElement('div'), { textContent: one, tabIndex: -1 }); row.addEventListener('click', () => { held.push(one); draw(); close(); }); menu.firstChild.append(row); }
     ${empty ? "menu.firstChild.textContent = 'Nothing here'; box.append(Object.assign(document.createElement('div'), { innerHTML: '<p>Press Enter</p><p>Press Tab</p>', style: 'margin-top:30px' }));" : ''}
-    box.querySelector('.control').append(menu); input.setAttribute('aria-controls', menu.id); input.setAttribute('aria-expanded', 'true');
+    box.querySelector('.control').append(menu); ${nameless ? '' : "input.setAttribute('aria-controls', menu.id);"} input.setAttribute('aria-expanded', 'true');
   });
   input.addEventListener('blur', close);
 })();`)}`;
@@ -962,6 +963,9 @@ export const WHOLE = {
   'lists that take several, whose rows nothing calls options': {
     markup: real(basics, unsaid('xkind', 'What kind of work? *', ['Full days', 'Half days', 'Seasonal']), unsaid('xshift', 'Which shift? *', ['1st', '2nd', '3rd']), filed('resume', 'Resume *')) + listed('resume'),
     asks: [/^What kind of work\?$/, /^Which shift\?$/], then: ['Full days', '1st; 2nd'], offers: [['Full days', 'Half days', 'Seasonal'], ['1st', '2nd', '3rd']], page: 'window.held', shows: '1st|2nd', holds: { xkind: 'Full days', xshift: '1st, 2nd' } },
+  'the same when all of them are wanted, so that one is left at the end': {
+    markup: real(basics, unsaid('xmode', 'How can you work? *', ['Remote', 'Hybrid'], { nameless: true }), unsaid('xshift', 'Which shift? *', ['1st', '2nd', '3rd']), filed('resume', 'Resume *')) + listed('resume'),
+    asks: [/^How can you work\?$/, /^Which shift\?$/], then: ['Remote; Hybrid', '1st; 2nd; 3rd'], offers: [['Remote', 'Hybrid'], ['1st', '2nd', '3rd']], page: 'window.held', shows: '1st|2nd|3rd', holds: { xmode: 'Remote, Hybrid', xshift: '1st, 2nd, 3rd' } },
   'the same with nothing in the part it names, and other words beside it': {
     markup: real(basics, unsaid('xkind', 'What kind of work? *', [], { empty: true }), filed('resume', 'Resume *')) + listed('resume'),
     asks: [/^What kind of work\?$/], then: ['Full days'], offers: [[]], parks: /offers nothing for your answer: What kind of work.*yourself/ },

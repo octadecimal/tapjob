@@ -673,12 +673,13 @@
   // What opened near a plain list: rows of one kind with short words, in one part.
   const inPage = () => look().scopes.flatMap((scope) => [...scope.querySelectorAll('*')]);
   const linesIn = (panel) => [...panel.children].filter((one) => inSight(one) && text(one) && text(one).length <= 120 && !one.matches(`${CONTROLS}, script, style`) && !one.querySelector(CONTROLS) && !leads(one) && !one.querySelector('a[href]:not([href^="#"])'));
-  const opened = (el, before, least) => {
+  // `parts` are where they have to be, when the list says so.
+  const opened = (el, before, least, parts = []) => {
     const own = drawn.get(el).root.getBoundingClientRect();
     const fresh = inPage().filter((one) => !before.has(one) && inSight(one));
     const near = (panel) => { const box = panel.getBoundingClientRect(); return box.left < own.right && box.right > own.left && box.top < own.bottom + 80 && box.bottom > own.top - 80; };
     const panels = [...new Set(fresh.map((one) => one.parentElement).filter(Boolean))].filter((one) => { const pops = one.closest('dialog, [role="dialog"], table'); return (!pops || pops.contains(el)) && !el.contains(one) && near(one); });
-    const rows = panels.map((panel) => linesIn(panel).filter((one) => fresh.includes(one))).filter((all) => all.length >= least && all.every((one) => one.localName === all[0].localName) && !all.some((one) => /^(ok|okay|cancel|close|done|accept|submit|send|save|continue)$/i.test(text(one))));
+    const rows = panels.map((panel) => linesIn(panel).filter((one) => fresh.includes(one))).filter((all) => all.length >= least && (!parts.length || all.every((one) => parts.some((part) => part.contains(one)))) && all.every((one) => one.localName === all[0].localName) && !all.some((one) => /^(ok|okay|cancel|close|done|accept|submit|send|save|continue)$/i.test(text(one))));
     return rows.sort((a, b) => b.length - a.length || (a[0].contains(b[0]) ? 1 : b[0].contains(a[0]) ? -1 : 0))[0] ?? [];
   };
   const boxesShown = () => look().scopes.flatMap((scope) => [...scope.querySelectorAll('[role="listbox"]')]).filter((box) => rowsIn(box).length);
@@ -700,7 +701,9 @@
   // Open is what shows its options, whatever the code says.
   const isOpen = (el) => (drawn.get(el)?.flat ? false : drawn.get(el)?.plain || known.get(el)?.panel ? optionsOf(el).length > 0 : boxesOf(el).some((box) => rowsIn(box).length > 0));
   const note = (el, more) => known.set(el, { ...known.get(el), ...more });
-  const open = async (el) => {
+  // `least` is how many rows without a name make a list. One alone may be a word that there is
+  // none, so it counts only for whoever looks for a choice by its name.
+  const open = async (el, least = 2) => {
     if (leads(el) || drawn.get(el)?.barred) return [];
     const now = optionsOf(el);
     if (now.length || drawn.get(el)?.flat) return now;
@@ -725,8 +728,7 @@
     // only what is in it counts.
     const named = boxesOf(el);
     if (!all && about(el, 'aria-expanded') === 'true' && !named.some((box) => rowsIn(box).length)) {
-      all = opened(el, was, 2);
-      if (named.length && !all.every((one) => named.some((box) => box.contains(one)))) all = [];
+      all = opened(el, was, named.length || known.get(el)?.panel ? least : 2, named);
       if (all.length) note(el, { panel: all[0].parentElement });
     }
     return all ?? [];
@@ -814,7 +816,8 @@
       await comes(() => names().length < was, 400);
     }
     for (const value of wanted.filter((name) => !names().some((one) => same(one, name)))) {
-      const option = fitting(await open(el), value);
+      // Many leave out what is chosen, so the last one stands alone.
+      const option = fitting(await open(el, 1), value);
       if (!option) break;
       if (!lit(option)) press(option);
       await pause(50);
