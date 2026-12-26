@@ -1,10 +1,11 @@
 // Starting, refreshing and ending a run. Each answers with the cells to save.
 import { randomUUID } from 'node:crypto';
-import { acquireLocalLock, localLockState, releaseLocalLock, takeOverLocalLock } from './local-lock.mjs';
+import { acquireLocalLock, localLockState, releaseLocalLock, standingLock, takeOverLocalLock } from './local-lock.mjs';
 import { claimLock, describeLock, releaseLock, STALE_AFTER_MINUTES } from './writer.mjs';
 import { isUuid } from './values.mjs';
-import { openSheet, openRun, beat, lacks, lastActivity, problem, readsFor, refuse, remember } from './context.mjs';
-import { unfinished } from './evidence.mjs';
+import { openSheet, openRun, beat, lacks, lastActivity, problem, readBinding, readsFor, refuse, remember } from './context.mjs';
+import { unfinished, usable } from './evidence.mjs';
+import { scanProof } from './proof.mjs';
 import { mailFirst } from './late-mail.mjs';
 
 // takeover: { runId, personConfirmedStopped: true } continues after a run that
@@ -15,7 +16,7 @@ export function start(input, env) {
   const context = openSheet(input, env, { full: true });
   if (!context.ok) return context;
   const { profile, binding } = context;
-  const { lock } = profile;
+  const lock = standingLock(profile, binding.sheetId, { root: env.lockRoot });
   // An empty one is none: the run names itself.
   const runId = input.runId || randomUUID();
   if (!isUuid(runId)) return refuse('A run needs a UUID.');
@@ -38,7 +39,7 @@ export function start(input, env) {
     const staleRun = lock?.run ?? held.holder.runId;
     if (takeover?.runId !== staleRun) return refuse(`A stale lock needs a person to check it. ${active}`, { staleRun });
   }
-  if (lock?.run === runId || held?.holder.runId === runId) return refuse('A new run needs its own ID.');
+  if (profile.lock?.run === runId || held?.holder.runId === runId) return refuse('A new run needs its own ID.');
   const local = held ? takeOverLocalLock(binding.sheetId, held.holder, owner, { ...options, step: held.step }) : acquireLocalLock(binding.sheetId, owner, options);
   if (!local.ok) return refuse('Another run has just taken the lock on this machine. Let it finish.');
   remember(context, runId, env);
@@ -69,8 +70,22 @@ export function stop(input, env) {
   return { ok: true, updates: context.update('Profile', 'lock', { value, updatedAt: env.now }), unfinished: unfinished(context) };
 }
 
+// A run that cannot read the Sheet ends itself here alone. It stays blocked by what it
+// left open, and the Sheet shows its lock until the next run replaces it.
+function stoppedUnread(input, env) {
+  const gap = lacks(input, ['root', 'runId']);
+  if (gap) return gap;
+  const found = readBinding(input.root);
+  if (!found.ok) return found;
+  const { sheetId, deviceId } = found.binding;
+  const isOwn = ({ begun }) => (usable(begun)?.runId ?? input.runId) === input.runId;
+  if (scanProof(input.root).some((proof) => proof.open && isOwn(proof))) return refuse('An attempt of this run is still open, so it keeps its lock. Read the Sheet again and record what came of it first.');
+  return releaseLocalLock(sheetId, { deviceId, runId: input.runId }, { root: env.lockRoot, unread: true }).ok ? { ok: true } : refuse('This run does not hold the lock on this machine.');
+}
+
 // The local lock goes last, once the Sheet no longer shows this run.
 export function stopped(input, env) {
+  if (input?.unread === true) return stoppedUnread(input, env);
   const gap = lacks(input, ['root', 'runId', ...readsFor(input, env)]);
   if (gap) return problem(input) ?? gap;
   const context = openSheet(input, env, { released: true, tabs: ['Profile'] });

@@ -195,6 +195,93 @@ test('planning needs this run to hold both locks, and a second run is refused', 
   assert.deepEqual(readdirSync(m.lockRoot), []);
 });
 
+test('what `unlock` returned can be checked like every other write', async () => {
+  const m = await machine();
+  await m.lock();
+  const released = await m.call('unlock', { runId: m.runId });
+  // Not saved: the lock is still there, and only `unlock` may clear it.
+  const early = await m.call('verify', { writes: released.writes });
+  assert.equal(early.ok, false);
+  assert.match(early.reason, /still shows this run.*`unlock` again/);
+  assert.equal(early.writes, undefined);
+  await m.write(released);
+  const landed = await m.call('verify', { writes: released.writes });
+  assert.equal(landed.ok, true, landed.reason);
+  assert.deepEqual([landed.writes.appends, landed.writes.updates], [[], []]);
+  // Nothing else is checked without the lock.
+  const [first] = released.writes.updates;
+  for (const other of [{ ...first, value: 'x' }, { ...first, id: 'search' }, { ...first, header: 'source' }]) {
+    const refused = await m.call('verify', { writes: { ...released.writes, updates: [...released.writes.updates, other] } });
+    assert.match(refused.reason, /does not hold the lock/, JSON.stringify(other));
+  }
+  // Another run may have started since.
+  await m.lock();
+  assert.equal((await m.call('verify', { writes: released.writes })).ok, true);
+});
+
+test('writes that were not passed on as returned are asked for in plain words', async () => {
+  const m = await machine();
+  await m.lock();
+  const planned = await m.call('plan', { runId: m.runId, width: 'everything', candidates: [lead('Alpha')], sources: SOURCES, history: inventory() });
+  const { runId, appends, updates } = planned.writes;
+  const jobs = appends.find((a) => a.tab === 'Jobs');
+  for (const [writes, missing] of [
+    [{ runId, appends: [{ tab: jobs.tab, rows: jobs.rows }], updates }, 'writes.appends.0.records'],
+    [{ runId, appends: [{ ...jobs, records: [null] }], updates }, 'writes.appends.0.records'],
+    [{ runId, appends: [{ ...jobs, tab: 'Elsewhere' }], updates }, 'writes.appends.0.tab'],
+    [{ runId, appends: [null], updates }, 'writes.appends.0.tab'],
+    [{ runId, updates }, 'writes.appends'],
+    [{ runId, appends }, 'writes.updates'],
+    [{ runId, appends, updates: [null] }, 'writes.updates.0'],
+    [{ runId, appends, updates: [{ ...updates[0], header: 'other' }] }, 'writes.updates.0'],
+  ]) {
+    const result = await m.call('verify', { writes });
+    assert.deepEqual([result.ok, result.missing, result.screen], [false, [missing], undefined], missing);
+    assert.match(result.reason, /as it was returned/);
+  }
+  await m.write(planned);
+  assert.equal((await m.call('verify', { writes: planned.writes })).ok, true);
+  for (const [summary, missing] of [[{ held: [null] }, 'summary.held'], [{ removed: 'none' }, 'summary.removed'], [{ progress: { left: [null] } }, 'summary.progress.left']]) {
+    assert.deepEqual((await m.call('report', { summary: { ...planned.summary, ...summary } })).missing, [missing]);
+  }
+});
+
+test('a pass that names only the postings it found names no search', async () => {
+  const m = await machine();
+  await m.lock();
+  const leads = [lead('Alpha'), lead('Beta', { aliases: ['https://jobs.example.test/beta'] })];
+  const plan = (pass, candidates = leads) => m.call('plan', { runId: m.runId, width: 'everything', candidates, sources: SOURCES, history: inventory(), passes: [{ source: 'careers', pass: 1, cursor: '', complete: true, gaps: [], ...pass }] });
+  const pages = leads.map((one) => one.url);
+  for (const query of [pages, pages[0], [`${pages[0]}?utm_source=x`, 'https://jobs.example.test/beta']]) {
+    const refused = await plan({ query });
+    assert.equal(refused.ok, false, JSON.stringify(query));
+    assert.match(refused.reason, /^Pass 1 of careers names only pages of single postings, not the search that led to them/);
+  }
+  for (const pass of [{ query: 'example role careers remote' }, { query: ['example role careers', ...pages] }, { query: 'https://careers.alpha.example.test/jobs' }, { query: pages, complete: false, gaps: ['no search was made'] }]) {
+    const planned = await plan(pass);
+    assert.equal(planned.ok, true, planned.reason);
+  }
+  // Also when they were found before.
+  await m.plan(leads, { passes: [{ source: 'careers', pass: 1, query: 'example role', cursor: '', complete: true, gaps: [] }] });
+  assert.match((await plan({ pass: 2, query: pages }, [])).reason, /^Pass 2 of careers names only pages/);
+});
+
+test('a search that could not read the Sheet lets go, and the next one starts at once', async () => {
+  const m = await machine();
+  await m.lock();
+  const { tabs, ...unread } = await m.input({ runId: m.runId });
+  const failed = find('unlock', unread, m.opts);
+  assert.deepEqual([failed.ok, failed.missing], [false, ['tabs']]);
+  assert.equal(localLockHolder(ids.sheet, { root: m.lockRoot }), null);
+  assert.equal((await m.store()).profile.lock.run, m.runId, 'the Sheet still shows it');
+  const before = m.runId;
+  assert.equal((await m.call('check')).ok, true);
+  await m.lock();
+  assert.notEqual(m.runId, before);
+  assert.equal((await m.call('heartbeat', { runId: m.runId })).ok, true);
+  assert.equal((await m.call('heartbeat', { runId: before })).ok, false);
+});
+
 const seeded = () => [
   lead('Alpha', { aliases: ['https://www.indeed.com/viewjob?jk=alpha'] }),
   // The same posting seen on a board, by alias.
@@ -796,7 +883,7 @@ test('unlock writes only to a checked Sheet and always frees the local lock', as
     await m.lock();
     const result = await m.call('unlock', { runId: m.runId, ...over });
     assert.deepEqual(result.writes?.updates ?? [], [], JSON.stringify(over));
-    assert.deepEqual(readdirSync(m.lockRoot), [], JSON.stringify(over));
+    assert.equal(localLockHolder(ids.sheet, { root: m.lockRoot }), null, JSON.stringify(over));
     // Repeated with what it needs, it still clears the lock in the Sheet.
     await m.write(await m.call('unlock', { runId: m.runId }));
     assert.equal((await m.store()).profile.lock, undefined);
@@ -812,7 +899,7 @@ test('unlock names what it was not given, and a repeat with it clears both locks
     await m.lock();
     const result = await m.call('unlock', { runId: m.runId, ...over });
     assert.deepEqual([result.ok, result.missing, result.screen], [false, [missing], undefined], missing);
-    assert.deepEqual(readdirSync(m.lockRoot), [], missing);
+    assert.equal(localLockHolder(ids.sheet, { root: m.lockRoot }), null, missing);
     await m.write(await m.call('unlock', { runId: m.runId }));
     assert.equal((await m.store()).profile.lock, undefined, missing);
   }
@@ -831,7 +918,7 @@ test('unlock stops over a real problem, whatever is missing beside it, and frees
     const result = await m.call('unlock', { runId: m.runId, ...over });
     assert.deepEqual([result.ok, result.missing, result.writes], [false, undefined, undefined], `${reason}`);
     assert.match(result.screen, reason);
-    assert.deepEqual(readdirSync(m.lockRoot), [], `${reason}`);
+    assert.equal(localLockHolder(ids.sheet, { root: m.lockRoot }), null, `${reason}`);
     await m.write(await m.call('unlock', { runId: m.runId }));
     assert.equal((await m.store()).profile.lock, undefined);
   }

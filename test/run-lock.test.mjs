@@ -1,10 +1,11 @@
 // The lock on this machine during a run, and taking over from a dead one.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ids } from '../skills/shared/fixtures/records.mjs';
-import { acquireLocalLock, localLockHolder, localLockState } from '../skills/shared/lib/local-lock.mjs';
+import { acquireLocalLock, localLockHolder, localLockState, standingLock } from '../skills/shared/lib/local-lock.mjs';
+import { stopped } from '../skills/shared/lib/run.mjs';
 import { createWorld, startRun, stopRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
 
 const minutes = (world, n) => world.later(n / 60);
@@ -55,6 +56,50 @@ test('a run whose last save was lost is not taken for a dead one', async (t) => 
   assert.equal(refused.staleRun, undefined, 'a fresh lock is not offered for takeover');
   minutes(world, 10);
   assert.equal((await startRun(world, ids.otherRun, { takeover })).ok, true);
+});
+
+test('a run that cannot read lets go by itself, and the next one starts at once', async (t) => {
+  const world = await started(t);
+  const next = () => world.step('start', { runId: ids.otherRun });
+  assert.match((await next()).reason, /Another run holds the lock/);
+  const giveUp = (over) => stopped({ root: world.root, runId: ids.run, unread: true, ...over }, { now: world.now(), lockRoot: world.lockRoot });
+  assert.equal(giveUp({ runId: ids.make(9) }).ok, false, 'only its own lock');
+  assert.match((await next()).reason, /Another run holds the lock/);
+  assert.equal(giveUp().ok, true);
+  assert.equal(giveUp().ok, false, 'once');
+  // It is over for good.
+  assert.equal((await world.step('heartbeat')).ok, false);
+  assert.equal((await world.step('stop')).lost, true);
+  assert.equal((await world.store()).profile.lock.run, ids.run);
+  const begun = await next();
+  assert.equal(begun.ok, true, begun.reason);
+  // Its save was lost, and it died. That one has to be waited for.
+  assert.match((await world.step('start', { runId: ids.make(903) })).reason, /Another run holds the lock/);
+  await world.save(begun);
+  world.runId = ids.otherRun;
+  assert.equal((await world.step('heartbeat')).ok, true);
+  assert.match((await world.step('start', { runId: ids.run })).reason, /Another run holds the lock/);
+});
+
+test('a run lets go unread only of a lock on this machine and with no attempt of its own open', async (t) => {
+  const world = await started(t);
+  const giveUp = () => stopped({ root: world.root, runId: ids.run, unread: true }, { now: world.now(), lockRoot: world.lockRoot });
+  const folder = join(world.root, 'proof', ids.make(41), 'claim');
+  mkdirSync(folder, { recursive: true });
+  for (const begun of [JSON.stringify({ runId: ids.run }), 'x']) {
+    writeFileSync(join(folder, 'begun.json'), begun);
+    const refused = giveUp();
+    assert.equal(refused.ok, false, begun);
+    assert.match(refused.reason, /attempt of this run is still open/);
+  }
+  writeFileSync(join(folder, 'begun.json'), JSON.stringify({ runId: ids.make(8) }));
+  assert.equal(giveUp().ok, true);
+  // The word of this machine counts for no other machine's lock and no other writer.
+  const lock = (await world.store()).profile.lock;
+  const options = { root: world.lockRoot };
+  const profile = { writerEpoch: 1, lock };
+  assert.equal(standingLock(profile, ids.sheet, options), undefined);
+  for (const other of [{ device: ids.make(7) }, { run: ids.make(7) }, { epoch: 2 }]) assert.ok(standingLock({ ...profile, lock: { ...lock, ...other } }, ids.sheet, options), JSON.stringify(other));
 });
 
 test('of two sessions that both take over, one wins, and a lost takeover can be taken over', async (t) => {

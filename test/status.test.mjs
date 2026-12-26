@@ -6,6 +6,7 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { acquireLocalLock, releaseLocalLock } from '../skills/shared/lib/local-lock.mjs';
 import { statusScreen } from '../skills/tapjob-status/scripts/status.mjs';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
 import { TABS, TAB_NAMES, STATES } from '../skills/shared/lib/schema.mjs';
@@ -166,6 +167,17 @@ test('an active run, a stale lock and lost proof are reported honestly', async (
   const lost = (await screen((r) => Object.assign(row(r, 'E'), { proofDevice: null, proofPath: '' }))).text;
   assert.match(lost, /It will not be sent again/);
   for (const text of [active, stale, lost]) assertLayout(text);
+});
+
+test('the lock of a run that ended itself on this machine holds nothing up', async (t) => {
+  const { data } = await input((r) => { r.Profile.push({ key: 'lock', value: lock('2026-12-23T22:27:00Z'), scope: '', source: '', updatedAt: null }); });
+  const lockRoot = mkdtempSync(join(tmpdir(), 'tapjob-status-'));
+  t.after(() => rmSync(lockRoot, { recursive: true, force: true }));
+  const { device: deviceId, run: runId } = JSON.parse(lock('2026-12-23T22:27:00Z'));
+  acquireLocalLock(data.binding.sheetId, { deviceId, runId }, { root: lockRoot });
+  assert.match(statusScreen(data, { lockRoot }).text, /Run in progress/);
+  releaseLocalLock(data.binding.sheetId, { deviceId, runId }, { root: lockRoot, unread: true });
+  assert.doesNotMatch(statusScreen(data, { lockRoot }).text, /Run in progress|Run lock/);
 });
 
 test('another machine, a transferred writer and a stale returning device only read', async () => {

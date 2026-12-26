@@ -77,6 +77,13 @@ export function mailFirst(context, jobs = goingOn(context)) {
   })).map((row) => row.applicationId);
 }
 
+// The search that `reconcile` was given last, for `reconciled`. null: it had none.
+export function noteSearch(context, search) {
+  const { complete, from, through } = search ?? {};
+  keep(context, { ...kept(context), search: typeof complete === 'boolean' ? { complete, from, through } : null });
+}
+export const lastSearch = (context) => kept(context).search ?? null;
+
 // What `reconcile` found out: { applicationId: "mail" | "person" }. It counts once the Sheet shows what it asked to save.
 export function noteLook(context, { ids, failed, states, replies }) {
   const found = kept(context);

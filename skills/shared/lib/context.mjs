@@ -32,7 +32,7 @@ const FULL = ['accounts', 'file', 'tabs'];
 
 const insideGit = (folder) => existsSync(join(folder, '.git')) || (dirname(folder) !== folder && insideGit(dirname(folder)));
 
-function readBinding(root) {
+export function readBinding(root) {
   if (typeof root !== 'string' || !isAbsolute(root)) return refuse('The data project folder is not known.');
   if (!existsSync(root)) return refuse('The data project folder is not there.');
   if (insideGit(resolve(root)) || insideGit(realpathSync(root))) return refuse('The data project is inside a Git checkout. Proof must stay out of Git.');

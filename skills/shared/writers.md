@@ -36,6 +36,12 @@ run, so the two are cleared together. Find's `unlock` frees the local lock in ev
 case but one: after a quiet time it answers `again: true` first. Repeat it with a
 good read to clear the one in the Sheet.
 
+A run that could not read the Sheet can still end itself on this machine: find's
+`unlock`, or `stopped` with `"unread": true`. Its word is kept beside the local locks, so
+the lock it left in the Sheet holds up no later run on this machine (`standingLock`).
+It counts only for that run, this device and this writer, and only while that run holds
+no local lock. A run with an open attempt cannot do it.
+
 Treat a leftover lock on this machine the same way. Its folder's time is its
 run's last activity, which every step renews. When both locks are left, the later
 activity counts. Take a dead run's local lock with `takeOverLocalLock`, never by

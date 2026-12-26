@@ -12,7 +12,7 @@ import { answered, attemptOf, conflictDigest, conflicts, disputed, madeAt, noted
 import { CHECK_AFTER_HOURS, attemptedAt, dueForCheck, matchMessage, validMessage } from './receipts.mjs';
 import { trackScreen } from './screen.mjs';
 import { aboutAttempt, waitingForMail } from './searches.mjs';
-import { confirmLook, heldByMail, mailFirst, mayHaveAnswer, NOT_ABOUT, noteLook, openMail } from '../../shared/lib/late-mail.mjs';
+import { NOT_ABOUT, confirmLook, heldByMail, lastSearch, mailFirst, mayHaveAnswer, noteLook, noteSearch, openMail } from '../../shared/lib/late-mail.mjs';
 import { mailSearches } from '../../shared/lib/mail-search.mjs';
 import { NOT_SHOWN, ownMailbox, withAccount } from '../../shared/lib/mailbox.mjs';
 
@@ -329,6 +329,7 @@ export function reconcile(input, env) {
   for (const [id, entry] of entries) {
     if (mayHaveAnswer(entry.row) && searchedAfter(entry.row, search, now) && searchable(entry) && !blind) looked[id] ??= 'mail';
   }
+  noteSearch(context, search);
   noteLook(context, { ids: looked, failed: search?.complete === false || blind, states: Object.fromEntries(changed.map(({ applicationId, to }) => [applicationId, to])), replies: added.map((one) => one.replyId) });
   return { ok: true, updates: [...updates, ...beat(context)], appends: added.map((record) => context.append('Replies', record)), changed, refused, needsPerson: stuck };
 }
@@ -337,9 +338,13 @@ export function reconcile(input, env) {
 // Proof that disputes the Sheet, open or closed, is shown and stops everything
 // else. An open claim stays open until the dispute is settled.
 export function reconciled(input, env) {
-  const context = openRun(input, env, { needs: ['search', 'search.complete'] });
+  const context = openRun(input, env);
   if (!context.ok) return context;
-  if (typeof input.search.complete !== 'boolean') return missingInput(['search.complete'], 'It is true or false.');
+  // Left out, it is what `reconcile` was told of the same search.
+  const known = lastSearch(context);
+  const isSame = known && ['from', 'through'].every((key) => [undefined, known[key]].includes(input.search?.[key]));
+  const search = { ...input.search, complete: input.search?.complete ?? (isSame ? known.complete : undefined) };
+  if (typeof search.complete !== 'boolean') return missingInput([input.search ? 'search.complete' : 'search'], '`complete` is true or false.');
   const { store, root, now } = context;
   const stuck = [];
   const settled = [];
@@ -364,7 +369,7 @@ export function reconciled(input, env) {
     ...disputes.map(({ jobId }) => ({ jobId, why: 'The record on this machine says something else' })),
   ];
   // Made before it is marked as shown, so a failure here leaves no such mark.
-  const screen = trackScreen(context, { search: input.search, stuck: stuck.length, first });
+  const screen = trackScreen(context, { search, stuck: stuck.length, first });
   for (const row of disputes) writeShown(root, row.applicationId, { at: row.evidence[notedAt(row)].at });
   for (const sent of pairs) for (const { applicationId } of sent) writeBothShown(root, applicationId, { digest: conflictDigest(sent), at: now });
   confirmLook(context);

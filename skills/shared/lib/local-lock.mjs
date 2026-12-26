@@ -161,8 +161,24 @@ export function renewLocalLock(sheetId, owner, options = {}) {
   return takeOverLocalLock(sheetId, holder, owner, { ...options, step });
 }
 
+const overFile = (dir) => `${dir}.over.json`;
+// The lock in the Sheet as it still counts. That of a run that let go on this machine
+// itself, and has not taken its lock here again, is only a cell nobody could clear.
+export function standingLock({ lock, writerEpoch }, sheetId, options = {}) {
+  if (!lock || lock.epoch !== writerEpoch) return lock;
+  const run = { deviceId: lock.device, runId: lock.run };
+  const { dir } = place(sheetId, options.root);
+  try {
+    return same(JSON.parse(readFileSync(overFile(dir), 'utf8')), run) && !same(holderOf(dir), run) ? undefined : lock;
+  } catch {
+    return lock;
+  }
+}
+
 // Only a named owner releases, and only a lock whose holder can be read and
-// matches. A folder with no readable owner is never cleared here.
+// matches. A folder with no readable owner is never cleared here. `unread`: the Sheet
+// may still show this run, which it could not clear there. Its word that it is over
+// is kept, so that the next run need not wait for it (standingLock).
 export function releaseLocalLock(sheetId, owner, options = {}) {
   const { dir } = place(sheetId, options.root);
   const holder = holderOf(dir);
@@ -171,6 +187,7 @@ export function releaseLocalLock(sheetId, owner, options = {}) {
   // Marked as let go first. A run that has just taken over keeps its lock.
   const gone = takeOverLocalLock(sheetId, holder, { deviceId, runId: randomUUID() }, options);
   if (!gone.ok) return gone;
+  if (options.unread) writeFileSync(overFile(dir), JSON.stringify({ deviceId, runId }));
   rmSync(dir, { recursive: true, maxRetries: 10, retryDelay: 25 });
   return { ok: true, dir };
 }

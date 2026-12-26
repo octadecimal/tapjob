@@ -87,10 +87,11 @@ account, is for the person: show it and stop. It comes first, also when somethin
 missing too.
 
 After three in a row, say what could not be read, or show the `screen` if there is
-one, and stop. Both locks stay. Go on
-in the same thread with the same `runId` within 15 minutes; after that, stop it and
-start another. A new thread has to
-[take over](#starting-and-ending-a-run) after 15 minutes.
+one, and stop. End your run first: `stopped` with `"unread": true` and only `root` and
+`runId`. It needs no read, and the next `start` can go on at once, here or in a new
+thread. It refuses while an attempt of yours is open. Then both locks stay: go on in the
+same thread with the same `runId` within 15 minutes. After that, stop it and start
+another. A new thread has to [take over](#starting-and-ending-a-run) after 15 minutes.
 
 ## When a read fails
 
@@ -120,7 +121,7 @@ uses that run.
   the save was lost, read the Sheet again. When `lock` does not show this run,
   run `stopped`, then start again.
 - `heartbeat`: run and save it at least every ten minutes of waiting.
-- `stop`, save, read again, then `stopped`.
+- `stop`, save, read again, then `stopped`, which also checks that the lock is gone.
 - **Short stop:** if you cannot act until the person replies, `stop`, save, read
   again and `stopped` before you ask, with nothing else around it. Their reply
   starts a new run. The one exception is an application form
