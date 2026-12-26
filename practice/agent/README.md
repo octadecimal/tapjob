@@ -131,6 +131,7 @@ Code's own WebSearch and WebFetch on the real public web, with the real Google S
 above. The person is invented ([seeker.mjs](seeker.mjs)), with a résumé for customer
 support, a job many employers in the United States offer remotely. Nothing is applied
 to: there is no browser, no other skill can be used, and no script of another runs.
+The first run is in [its report](../../docs/validation/search-3.md).
 
 ```text
 node --env-file=<private file> --import ./practice/apply/guard.mjs practice/agent/rehearse.mjs --connector claude --set search --log <private file>
