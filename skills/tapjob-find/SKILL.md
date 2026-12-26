@@ -269,6 +269,8 @@ add `exhausted` to that complete pass, with an empty `cursor`:
   `thread` its `{"author", "postedAt", "verified"}`.
 - `list`, for a source that is one employer's own careers list or board. `query` is
   its address and `employer` the name. Never a job site such as Indeed or LinkedIn.
+- `page`, for a source that is one board of several employers, all on one page, with no
+  further page and no search. `query` is its address.
 
 A thread whose pass is `complete` counts as read to its end by itself.
 

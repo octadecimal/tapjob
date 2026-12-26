@@ -140,10 +140,10 @@ function guard(ctx, input, env, runId = input.runId) {
   const { profile } = ctx.store;
   if (!runId || !holdsLock(profile, owner) || !same(localLockHolder(input.binding.sheetId, env.lockOptions), owner)) refuse('This run does not hold the lock.');
   // `ending`: this run came back from a quiet time only to end (see holdLocks).
-  if (profile.lock.ending) refuse('This run was quiet for too long. It can only stop: run `unlock`, then start another.');
+  if (profile.lock.ending) correct('This run was quiet for too long. It can only stop: run `unlock`, then start another.');
   // Another run may take over from one that was quiet. It searches on only after
   // it shows in both places that it is back.
-  if (isQuiet(profile, input.now)) refuse('This run was quiet for too long. Run `heartbeat`, make its writes, read the Sheet again and repeat this step.');
+  if (isQuiet(profile, input.now)) correct('This run was quiet for too long. Run `heartbeat`, make its writes, read the Sheet again and repeat this step.');
   if (!holdsLocal(input.binding.sheetId, owner, env.lockOptions)) refuse('This run does not hold the lock.');
   return owner;
 }
@@ -167,7 +167,7 @@ const keyFor = (jobs, name) => {
 function intake(jobs, history, env, now) {
   for (const entry of list(history?.entries)) {
     const employer = string(entry?.employer, 200);
-    if (!named(employer)) refuse('Each earlier application needs an employer name.');
+    if (!named(employer)) correct('Each earlier application needs an employer name.');
     const identity = { employerKey: keyFor(jobs, employer), postingId: string(entry.postingId, 200), url: webUrl(entry.url), aliases: [] };
     const identified = Boolean(identity.postingId || identity.url);
     const known = HISTORY_OUTCOMES.includes(entry.disposition);
@@ -1042,7 +1042,7 @@ function plan(ctx, input, env) {
       const before = (q) => (q.length < 500 ? others.find((r) => !(r.exhausted && pass.exhausted) && r.cursor === value.cursor && queriesOf(r.query).some((other) => words(other) === words(q))) : undefined);
       if (queries.length && queries.every(before)) {
         const same = before(queries[0]);
-        wrong.push(`${which} is the same search as pass ${same.pass}. ${source === 'alerts' ? `Alert mail has no other: once it was read to its end, send pass ${same.pass} again with \`exhausted\` as \`alertMail\`, and leave this pass out. Otherwise` : 'Search again more broadly, or'} send \`complete: false\` and say why in \`gaps\`.`);
+        wrong.push(`${which} is the same search as pass ${same.pass}. ${source === 'alerts' ? `Alert mail has no other: once it was read to its end, send pass ${same.pass} again with \`exhausted\` as \`alertMail\`, and leave this pass out. Otherwise` : `If that is one page or one employer's list, read to its end, there is nothing broader: send pass ${same.pass} again with \`exhausted\` as \`page\` or \`list\`, and leave this pass out. Otherwise search again more broadly, or`} send \`complete: false\` and say why in \`gaps\`.`);
       }
     }
     out.setProfile(`coverage/${input.runId}/${source}/${pass.pass}`, value, now);
@@ -1323,7 +1323,7 @@ function verify(ctx, input, env) {
   if (isRelease(writes)) {
     // This run holds no lock any more, and has nothing else to write.
     preflight(ctx, input);
-    if (ctx.store.profile.lock?.run === writes.runId) refuse('The Sheet still shows this run. Run `unlock` again, make its writes and read the Sheet again.');
+    if (ctx.store.profile.lock?.run === writes.runId) correct('The Sheet still shows this run. Run `unlock` again, make its writes and read the Sheet again.');
     return { ok: true, writes: writer(ctx, input, writes.runId).writes };
   }
   guard(ctx, input, env, writes.runId);
@@ -1406,13 +1406,13 @@ function report(ctx, input, env) {
     const found = passes.reduce((n, r) => n + r.yield, 0);
     const made = passes.filter((r) => !r.skipped);
     const last = made.at(-1) ?? passes.at(-1);
-    items.push(`${external(source)} · ${found} new · ${last.complete && passes.some((p) => p.exhausted) ? 'read to the end once' : last.complete ? `${made.length} ${made.length === 1 ? 'pass' : 'passes'} done${last === passes.at(-1) ? '' : ', then left out'}` : `not finished${last.gaps.length ? ` · ${external(last.gaps.join('; '), 80)}` : ''}`}`);
+    items.push(`${external(source)} · ${found} new · ${last.complete && passes.some((p) => p.exhausted) ? 'read to the end once' : last.complete ? `${made.length} ${made.length === 1 ? 'pass' : 'passes'} done${last === passes.at(-1) ? '' : ', then left out'}` : `${made.some((p) => p.complete) ? `${made.filter((p) => p.complete).length} done, the last ` : ''}not finished${last.gaps.length ? ` · ${external(last.gaps.join('; '), 80)}` : ''}`}`);
   }
   if (progress?.status === 'done') {
     const [ended, asked] = [rows.some((r) => r.exhausted), new Set(rows.map((r) => r.source)).size > new Set(rows.filter((r) => r.exhausted).map((r) => r.source)).size];
     items.push(asked ? `Search finished · two full passes found nothing new${ended ? ' beyond what was read to its end' : ''}` : 'Search finished · every source was read to its end');
   }
-  if (progress?.status === 'partial') items.push('Partial results · a source stayed blocked, so this is not everything');
+  if (progress?.status === 'partial') items.push(`Partial results · not searched to the end: ${[...new Set(list(progress.blocked).length ? progress.blocked : list(progress.left).map((l) => l.source))].map((s) => external(s)).join(', ')}`);
   if (progress?.status === 'enough') items.push(`Search stopped · ${Number(progress.ready)} jobs are ready to approve`);
   if (progress?.status === 'time') items.push(`Search stopped · it ran for ${MINUTES} minutes`);
   if (progress?.status === 'continue') items.push(`Search stopped early · ${external(kept.stop, 120) || 'it can go on'}`);
@@ -1566,7 +1566,7 @@ function steps(command, input, options, refused) {
     if (gap) return blocked(gap.reason, gap.missing);
     if (command === 'unlock') return unlock({ ...input, now }, env);
     if (command === 'searches') return searches({ ...input, now }, env);
-    if (!Object.hasOwn(COMMANDS, command)) return blocked('That step is not known.');
+    if (!Object.hasOwn(COMMANDS, command)) correct('That step is not known.');
     const ctx = read(input);
     prove(env.project, env.session, ctx.store);
     return COMMANDS[command](ctx, { ...input, now }, env);

@@ -151,11 +151,11 @@ export function progress(entries, sources) {
   return judge(entries, sources);
 }
 
-// What can be read to its very end: the alert mail, one hiring thread, or one
-// employer's own list. A web search and a job site are not among them: they can
+// What can be read to its very end: the alert mail, one hiring thread, one
+// employer's own list, or a small board that is one page. A web search and a job site are not among them: they can
 // always be asked something else. The names of the first two sources are fixed,
 // so that no other source passes for them.
-const ENDS = { alertMail: ['alert'], thread: ['thread'], list: ['careers', 'board'] };
+const ENDS = { alertMail: ['alert'], thread: ['thread'], list: ['careers', 'board'], page: ['board'] };
 const NAMED = { alertMail: 'alerts', thread: 'thread' };
 const ENGINES = /(^|\.)(google|bing|yahoo|duckduckgo|ecosia|kagi|startpage|brave|baidu|yandex)\.[a-z.]+$/;
 const JOB_SITES = /(^|\.)(linkedin|indeed|glassdoor|ziprecruiter|monster|simplyhired|careerbuilder|dice|wellfound|builtin|jooble|adzuna|stepstone|seek|reed|talent|jobs)\.[a-z.]+$/;
@@ -176,6 +176,8 @@ export function endFault({ exhausted, source, query, cursor, complete, gaps, emp
     return currentThread(thread, now) ? null : 'needs the `thread` it read: `author`, `postedAt` and `verified`, and not an old one';
   }
   if (!employerUrl(query)) return 'needs the employer’s own list as its `query`';
+  // A page with a search in its address shows what was asked for, not all there is.
+  if (exhausted === 'page') return page.search || /search/i.test(page.pathname) ? 'needs the address of the whole board as its `query`, without a search in it' : null;
   const key = /[\p{L}\p{N}]/u.test(String(employer ?? '')) ? employerKey(employer) : null;
   return key && leads.every((lead) => lead.employer && employerKey(lead.employer) === key) ? null : 'needs the one `employer` whose list it is, and only leads of that employer';
 }

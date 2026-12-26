@@ -1927,11 +1927,33 @@ test('only what can be read to its end is taken as such', async () => {
     assert.deepEqual([refused.ok, /`exhausted`/.test(refused.reason), refused.writes], [false, true, undefined], `${name}: ${refused.reason}`);
   }
   assert.equal((await ask([list()], [lead('Alpha', { sourceKind: 'board' })])).ok, true, 'one employer’s own board');
+  const page = (over) => list({ exhausted: 'page', employer: undefined, query: 'https://jobs-board.example.test/', ...over });
+  const two = [lead('Alpha', { sourceKind: 'board' }), lead('Beta', { sourceKind: 'board' })];
+  const board = await ask([page()], two);
+  assert.equal(board.ok, true, board.reason);
+  for (const query of ['https://jobs-board.example.test/?q=support', 'https://jobs-board.example.test/search/support', 'https://www.indeed.com/jobs', 'support jobs']) assert.match((await ask([page({ query })])).reason, /`exhausted`/, query);
   // Leads that came from somewhere else say it was not that kind of source.
   assert.equal((await ask(readOnce(), [lead('Alpha', { source: 'alerts', sourceKind: 'board' })])).ok, false);
   await m.plan([], { passes: readOnce() });
   const again = await ask([{ ...readOnce()[0], pass: 2, cursor: 'more', exhausted: undefined }]);
   assert.match(again.reason, /read to its end in pass 1/);
+});
+
+test('a board of one page is read to its end once, and the agent is told how to say so', async () => {
+  const m = await machine();
+  const sources = ['board'];
+  const pass = (number, over) => ({ source: 'board', pass: number, query: 'https://jobs-board.example.test/', cursor: '', complete: true, gaps: [], ...over });
+  const ask = async (over) => find('plan', await m.input({ runId: m.runId, width: 'everything', candidates: [], sources, history: inventory(), passes: [over] }), m.opts);
+  await m.plan([], { sources, passes: [pass(1)] });
+  const refused = await ask(pass(2));
+  assert.deepEqual([refused.ok, refused.screen, /pass 1 again with `exhausted` as `page`/.test(refused.reason)], [false, undefined, true], refused.reason);
+  const ended = await m.plan([], { sources, passes: [pass(1, { exhausted: 'page' })] });
+  assert.equal(ended.summary.progress.status, 'done');
+  assert.match((await m.call('report', { summary: ended.summary })).text ?? (await m.call('report', { summary: ended.summary })).screen, /read to the end once[\s\S]*Search finished/);
+  // One that did stop is named, and nothing says blocked.
+  const partial = await m.plan([], { sources, passes: [pass(2, { complete: false, gaps: ['the page did not load'] })] });
+  const said = await m.call('report', { summary: partial.summary });
+  assert.match(said.text ?? said.screen, /1 done, the last not finished · the page did not load[\s\S]*Partial results · not searched to the end: board/);
 });
 
 test('a source that was read to its end and then could not be read is not finished', async () => {
@@ -2341,7 +2363,8 @@ test('a refusal shows the time where the person is, like every other screen', as
   const m = await machine();
   assert.match((await m.call('plan', { runId: ids.run, width: 'everything', sources: SOURCES, candidates: [] })).screen, /^\*\*Tapjob · Find · 14:30\*\*/);
   assert.match(find('check', { ...(await m.input()), accounts: ['other@example.test'] }, m.opts).screen, /^\*\*Tapjob · Find · 14:30\*\*/);
-  assert.match(find('nothing', await m.input(), m.opts).screen, /14:30\*\*/);
+  // What only the agent can put right shows the person nothing.
+  assert.deepEqual(find('nothing', await m.input(), m.opts), { ok: false, correct: true, reason: 'That step is not known.' });
 });
 
 test('the instructions name every word the script takes, and their example is accepted', () => {
