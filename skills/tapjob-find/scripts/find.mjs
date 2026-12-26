@@ -24,8 +24,8 @@ import { employerKey } from '../../shared/lib/employers.mjs';
 import { ALERT_SEARCH, ALERT_SEARCHES, inMailbox, mailSearches, sentFrom } from '../../shared/lib/mail-search.mjs';
 import { forgetMailbox, mailboxFirst, ownMailbox } from '../../shared/lib/mailbox.mjs';
 import { renderScreen, external, screenTime, savedZone } from '../../shared/lib/render.mjs';
-import { alertSender, webUrl, employerUrl, currentThread, belowFloor, payAgainst, readCriteria, ending, endFault, lastOf, unread, asked, isOld, REQUIREMENTS, enoughFor, MINUTES, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
-import { askedFor, endSearch, leftLines, prepare, settle as settleLists, sourceName } from './handin.mjs';
+import { alertSender, webUrl, employerUrl, currentThread, belowFloor, payAgainst, readCriteria, ending, endFault, lastOf, unread, isCut, isCurrency, asked, isOld, REQUIREMENTS, PAY_PERIODS, BASES, enoughFor, MINUTES, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
+import { ONLY_MISSING, askedFor, endSearch, leftLines, openAfter, prepare, prove, settle as settleLists, settledIn, sourceName } from './handin.mjs';
 import { changeSearch, searchOf, startSearch } from './kept.mjs';
 
 const TAB_LIST = ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'];
@@ -45,6 +45,8 @@ const LOCAL = ' [this job only]';
 const NOT_TICKED = 'Not ticked: ';
 const HELD = 'Not verified: ';
 const NOTE = 'Note: ';
+// No question can settle this one: somebody has to read it.
+const CUT = 'could not be read to its end';
 const ANSWERED = 'Answered yes: ';
 const LOOKED = 'looked for at the employer: ';
 const BY_PERSON = 'you added it';
@@ -324,15 +326,17 @@ function together(readings) {
   const STATUS = ['unmet', 'unknown', 'met'];
   const eligibility = all((lead) => lead.eligibility);
   const mustHaves = all((lead) => lead.mustHaves);
+  const allCut = leads.every(isCut);
   const requirements = Object.fromEntries([...Object.keys(REQUIREMENTS), 'staffing'].map((name) => {
-    const given = leads.filter((lead) => !unread(lead).includes(name)).map((lead) => lead.requirements[name]);
+    // One that was not read to its end says nothing of what it does not name.
+    const given = leads.filter((lead) => !unread(lead).includes(name)).map((lead) => lead.requirements[name] ?? (isCut(lead) && !allCut ? undefined : 'none')).filter((value) => value !== undefined);
     const asks = given.flat().filter((value) => value !== 'none');
     if (!asks.length) return [name, given.length ? 'none' : undefined];
     return [name, name === 'staffing' ? [...new Set(asks)].join(', ') : strictest(asks, ({ asks: what }) => normal(what), 'status', STATUS)];
   }));
   const places = new Set(leads.map((lead) => country(lead.jurisdiction)).filter(Boolean));
   return {
-    ...newest, requirements,
+    ...newest, requirements: { ...requirements, ...(allCut && { rest: 'unread' }) },
     eligibility: eligibility && strictest(eligibility, (item) => `${item?.topic ?? ''} ${normal(questionOf(item?.question))}`, 'status', STATUS),
     mustHaves: mustHaves && strictest(mustHaves, (item) => normal(questionOf(item?.requirement)), 'met', ['no', 'unknown', 'yes']),
     // An answer for one country is not used when the readings name two.
@@ -367,7 +371,7 @@ function facts(job, found) {
     title: string(lead.title, 200), location: string(lead.location, 200), postingId: found.postingId || job.postingId,
     url: found.url || job.url, source: string(lead.source, 120), checkedAt: isTime(lead.checkedAt) ? lead.checkedAt : null,
     verification: found.verification, payMin: Number.isFinite(pay.min) ? pay.min : null, payMax: Number.isFinite(pay.max) ? pay.max : null,
-    currency: string(pay.currency, 10), period: string(pay.period, 10), basis: string(pay.basis, 10),
+    currency: isCurrency(pay.currency) ? pay.currency : '', period: PAY_PERIODS.includes(pay.period) ? pay.period : '', basis: BASES.includes(pay.basis) ? pay.basis : '',
     fit: FITS.includes(lead.fit) ? lead.fit : '', reason: noteOf(lead.reason),
   });
 }
@@ -504,7 +508,11 @@ function weigh(lead, employerKey, answers, width, { asking = [], here = [], floo
   // Another name than the person gave, for work that may suit them: they say. Their answer is
   // about them, so it serves every employer.
   const title = lead.titleMatch === 'near' ? [{ name: 'title', question: `Would you also take a job called “${string(lead.title, 120)}”?`, status: 'unknown', general: true, asks: 'only a near title' }] : [];
-  const wanted = settle([...asked(lead), ...title, ...pay], lead.jurisdiction, employerKey, answers, here);
+  const all = settle([...asked(lead), ...title, ...pay], lead.jurisdiction, employerKey, answers, here);
+  // In the widest search what they did before never keeps a job from them, as with a must-have
+  // that the résumé does not show: it is only said. Nothing is claimed for them.
+  const isPast = (item) => item.name === 'years' && item.status !== 'met' && width === 'everything' && !asking.some((q) => normal(q) === normal(questionOf(item.question)));
+  const wanted = all.filter((item) => !isPast(item));
   const lacking = wanted.filter((item) => item.status === 'unmet');
   const unclear = wanted.filter((item) => item.status !== 'met' && item.status !== 'unmet');
   const open = unclear.filter((item) => item.name !== 'level');
@@ -516,14 +524,16 @@ function weigh(lead, employerKey, answers, width, { asking = [], here = [], floo
   const why = [...(short.length ? [`asks for ${short.join(', ')}`] : []), ...against.filter((item) => own.includes(item.name)).map((item) => questionOf(item.asks)), ...(staffing === 'none' ? [] : [questionOf(staffing)])];
   const compared = Array.isArray(lead.mustHaves);
   const missing = list(lead.mustHaves).filter((m) => m?.met !== 'yes').map((m) => questionOf(m?.requirement));
-  const must = missing.length ? [`not shown: ${missing.join(', ')}`] : [];
+  const notShown = [...new Set([...all.filter(isPast).map((item) => questionOf(item.asks)), ...missing])];
+  const must = notShown.length ? [`not shown: ${notShown.join(', ')}`] : [];
   const level = unclear.filter((item) => item.name === 'level').map((item) => questionOf(item.asks));
   return {
     // Open questions are kept with the others: one answer settles either kind.
     questions: unanswered({ ...lead, eligibility: Array.isArray(eligibility) ? [...eligibility, ...open.filter(isAsked)] : eligibility }),
-    found: [...list(eligibility), ...wanted],
+    found: [...list(eligibility), ...all],
     unmet: list(eligibility).some((item) => item?.status === 'unmet'),
     against: [
+      ...(isCut(lead) ? [CUT] : []),
       ...(why.length ? [why.join(', ')] : []),
       ...(width === 'everything' ? [] : compared ? must : ['its must-haves were not compared']),
       ...(width === 'best' && lead.fit !== 'strong' ? ['not a strong match'] : []),
@@ -694,8 +704,7 @@ function lock(ctx, input, env) {
     refuse('The run that was over has just taken its lock again to clear it. Wait a minute, then read the Sheet again.');
   }
   // What the Sheet has settled is not shown again from an employer's list.
-  const settled = ctx.store.jobs.filter((j) => j.listId || j.dismissed || j.verification === 'closed' || j.reason.startsWith('Removed: '));
-  startSearch(env.project, env.session, { run: runId, started: input.now, known: [...new Set(settled.flatMap((j) => [j.url, ...j.aliases]).filter(Boolean).map(canonicalUrl))] });
+  startSearch(env.project, env.session, { run: runId, started: input.now, known: settledIn(ctx.store.jobs) });
   return { ok: true, runId, writes: out.writes };
 }
 
@@ -724,6 +733,7 @@ function unlock(input, env) {
   try {
     const ctx = read(input);
     const { profile } = ctx.store;
+    prove(env.project, env.session, ctx.store);
     const out = writer(ctx, input, runId);
     const checks = [checkWriter(binding, profile), checkAccount(profile.mailbox, input.accounts), checkSheet(binding ?? {}, input.file, profile.mailbox)];
     // Refused, it leaves the lock in the Sheet. Run again once that is put right, or
@@ -759,7 +769,7 @@ function plan(ctx, input, env) {
   const { faults = [], missing: unsaid = [], done, mine } = env.prepared ?? {};
   if (faults.length) correct(askedFor(faults, mine), unsaid.length ? unsaid : undefined);
   // What only shows beside the Sheet. It is named together too.
-  const wrong = [];
+  const wrong = openAfter(env.project, env.session, { done, now });
   const { enough = enoughFor(width) } = input;
   const open = openLists(store);
   if (open.length > 1) refuse('More than one list is waiting to be approved. Someone needs to look at the Jobs tab.');
@@ -974,6 +984,7 @@ function plan(ctx, input, env) {
   const lastAt = recorded.map((r) => String(r.at)).sort().at(-1);
   const stopped = recorded.length > 0 && ['enough', 'time'].includes(ending(recorded, sources, { enough, started, now: lastAt }).status);
   const notCounted = [];
+  const saved = [];
   // With its fragment: a list may show each posting at an anchor of its own page.
   const address = (url) => `${canonicalUrl(url)}${URL.canParse(url) ? new URL(url).hash : ''}`;
   const postings = new Set([...input.candidates, ...store.jobs].flatMap((one) => [one?.url, ...list(one?.aliases)]).filter((url) => string(url)).map(address));
@@ -1035,6 +1046,7 @@ function plan(ctx, input, env) {
       }
     }
     out.setProfile(`coverage/${input.runId}/${source}/${pass.pass}`, value, now);
+    saved.push([`coverage/${input.runId}/${source}/${pass.pass}`, now]);
     const entry = { ...value, runId: input.runId, source, pass: pass.pass };
     if (earlier < 0) recorded.push(entry);
     else recorded[earlier] = entry;
@@ -1046,6 +1058,7 @@ function plan(ctx, input, env) {
   return {
     ok: true,
     writes: out.writes,
+    saved,
     // Worked out from the record, so that the next round needs nothing remembered.
     ...(state?.status === 'continue' && {
       next: {
@@ -1422,13 +1435,13 @@ function report(ctx, input, env) {
   // One that came back since is on the list above.
   const removed = list(summary.removed).filter((one) => !listed.some((j) => j.jobId === one.jobId))
     .map((one) => ({ ...one, reason: one.reason || partsOf(store.jobs.find((j) => j.jobId === one.jobId)?.reason ?? '', 'Removed: ')[0] || 'no reason was kept' }));
-  const capped = (all, most, cells, blank) => [...all.slice(0, most).map(cells), ...(all.length > most ? [blank(`${all.length - most} more in the Sheet`)] : [])];
+  const capped = (all, most, cells, blank, more = (rest) => `${rest.length} more in the Sheet`) => [...all.slice(0, most).map(cells), ...(all.length > most ? [blank(more(all.slice(most)))] : [])];
   const tables = [
     { headers: ['Removed', 'Jobs', 'Examples'], rows: removedRows(removed) },
-    { headers: ['Left out', 'Jobs', 'Examples'], rows: capped(kept ? leftLines(env.project, env.session, kept.run) : [], 20, ({ why, jobs, examples }) => [external(why, 120), String(jobs), external(examples.join(', '), 120)], (more) => [more, '', '']) },
+    { headers: ['Left out', 'Jobs', 'Examples'], rows: capped(kept ? leftLines(env.project, env.session, kept.run) : [], 20, ({ why, jobs, examples }) => [external(why, 120), String(jobs), external(examples.join(', '), 120)], (more) => [more, '', ''], (rest) => `${rest.length} more reasons, ${rest.reduce((n, { jobs }) => n + jobs, 0)} jobs`) },
     { headers: ['#', 'Job', 'What is needed'], rows: waiting.flatMap((j) => needed(j).map((text) => [String(j.number), jobName(j), text])) },
     { headers: ['#', 'Job', 'Fit', 'Why'], rows: capped(ticked, 30, (j) => [String(j.number), jobName(j), j.fit, both(external(plainReason(j.reason), 90), external(partsOf(j.reason, NOTE).join(', '), 200))], (more) => ['', more, '', '']) },
-    { headers: ['#', 'Not ticked', 'Why'], rows: capped(unticked, 30, (j) => [String(j.number), jobName(j), external(whyNot(j), 200)], (more) => ['', more, '']) },
+    { headers: ['#', 'Not ticked', 'Why'], rows: capped(unticked, 30, (j) => [String(j.number), partsOf(j.reason, NOT_TICKED).includes(CUT) ? linked(jobName(j), j.url) : jobName(j), external(whyNot(j), 200)], (more) => ['', more, '']) },
     { headers: ['Not verified', 'Why', 'What would finish it'], rows: capped(held, 50, (h) => [linked(jobName(h), h.link), external(h.why, 160), external(h.finish, 300)], (more) => [more, '', '']) },
   ];
 
@@ -1473,14 +1486,14 @@ export function find(command, given, options = {}) {
   let prepared;
   if (command === 'plan' && given && typeof given === 'object') {
     prepared = prepare(given, { root, session, now: at });
-    const { mine, faults, missing } = prepared;
-    if ((mine || given.corrected !== undefined) && faults.length) return early({ reason: askedFor(faults, mine), ...(missing?.length && { missing }) });
+    const { mine, keeps, faults, missing } = prepared;
+    if ((mine || given.corrected !== undefined) && faults.length) return early({ reason: askedFor(faults, keeps), ...(missing?.length && { missing }) });
     given = prepared.input;
   }
   if (command === 'unlock') {
     const search = searchOf(root, session, given?.runId || undefined);
     const minutes = (Date.parse(at) - Date.parse(search?.started)) / 60000;
-    if (search && !search.over && !string(given.stop) && search.summary?.progress?.status === 'continue' && minutes < MINUTES) {
+    if (search && !search.over && !string(given.stop) && (search.sent ?? search).summary?.progress?.status === 'continue' && minutes < MINUTES) {
       return early({ reason: `This search is not over: it still finds jobs, and ${Math.floor(MINUTES - minutes)} minutes are left. Make the next round with other titles, other employers and other hiring systems, then \`plan\` it. What it costs is no reason to stop. If the person asked to stop, or something is in the way, run \`unlock\` again with \`"stop": "<why, in a few words for the person>"\`.` });
     }
   }
@@ -1488,6 +1501,9 @@ export function find(command, given, options = {}) {
   // and for the save of `unlock` that the lock is gone.
   const checking = Boolean(session) && command === 'verify' && given?.writes === 'latest';
   const last = checking ? lastSave(root, session, options)?.writes : undefined;
+  // Nothing was handed out to save then, and to say that all is saved would hide it.
+  const refused = checking && !last && searchOf(root, session, given?.runId || undefined);
+  if (refused && !refused.over && refused.plan) return early({ reason: 'The last `plan` was refused, so nothing of it is saved. Put right what its answer named and run it again, before you go on.' });
   const writes = last && isRelease(last) ? last : { runId: last?.runId ?? given?.runId, appends: [], updates: [] };
   const taken = takeRead(given, { session, lockRoot: options.lockRoot }, { project: root, bound: true, look: ['check', 'report'].includes(command) });
   if (taken.refusal?.missing) {
@@ -1497,6 +1513,7 @@ export function find(command, given, options = {}) {
       find(command, { ...given, read: undefined }, options);
       endSearch(root, session, given.runId, string(given.stop, 200));
     }
+    if (prepared?.keeps) taken.refusal.reason += ONLY_MISSING;
     return taken.refusal;
   }
   let { input } = taken;
@@ -1511,9 +1528,10 @@ export function find(command, given, options = {}) {
       ? { ...pass, query: Array.isArray(pass.query) ? pass.query.map(plain) : plain(pass.query) } : pass)) };
   }
   const result = steps(command, taken.refusal ? {} : input, { ...options, mailbox, project: root, prepared }, taken.refusal?.reason);
-  if (prepared?.mine && result.missing && !result.correct) result.reason += ' The rest is kept: run `plan` again with `"corrected": []` and only what is missing.';
+  if (prepared?.keeps && result.missing && !result.correct) result.reason += ONLY_MISSING;
   if (command === 'plan' && result.ok) {
-    const { notSeen, bySystem } = settleLists(root, session, given.runId, { done: prepared.done, input: given, summary: result.summary, now: at });
+    const { notSeen, bySystem } = settleLists(root, session, given.runId, { done: prepared.done, input: given, saved: result.saved, summary: result.summary, now: at });
+    delete result.saved;
     if (result.next) {
       Object.assign(result.next, {
         ...(bySystem && Object.keys(bySystem).length && { listsRead: bySystem }), ...(notSeen && { toShow: notSeen }),
@@ -1549,7 +1567,9 @@ function steps(command, input, options, refused) {
     if (command === 'unlock') return unlock({ ...input, now }, env);
     if (command === 'searches') return searches({ ...input, now }, env);
     if (!Object.hasOwn(COMMANDS, command)) return blocked('That step is not known.');
-    return COMMANDS[command](read(input), { ...input, now }, env);
+    const ctx = read(input);
+    prove(env.project, env.session, ctx.store);
+    return COMMANDS[command](ctx, { ...input, now }, env);
   } catch (error) {
     if (error instanceof Correction) return { ok: false, correct: true, reason: error.message, ...(error.missing && { missing: error.missing }) };
     if (!(error instanceof TapjobError) && !(error instanceof Refusal)) throw error;

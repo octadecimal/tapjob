@@ -4,12 +4,12 @@
 import './plain-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, utimesSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempFolder } from '../practice/temp.mjs';
-import { byRef, createReader, listedPosting, lists, readSaved } from '../skills/tapjob-find/scripts/lists.mjs';
+import { byRef, createReader, isRead, listedPosting, lists, readSaved } from '../skills/tapjob-find/scripts/lists.mjs';
 import { canonicalUrl } from '../skills/shared/lib/history.mjs';
-import { searchOf, startSearch } from '../skills/tapjob-find/scripts/kept.mjs';
+import { listsOf, searchOf, startSearch } from '../skills/tapjob-find/scripts/kept.mjs';
 import { listOf, nameIn, ownWords, rowsOf, wordsOf } from '../skills/tapjob-find/scripts/systems.mjs';
 
 const NOW = '2026-12-25T20:00:00.000Z';
@@ -125,7 +125,7 @@ test('from a list only the jobs that fit are shown, once, and their text only wh
   const { lists: [one], ...first } = await run('read', { links: ['https://jobs.lever.co/acme/s1', 'https://jobs.lever.co/acme/gone', 'https://jobs.lever.co/none', 'https://acme.com/careers'], words, without: ['engineer'], places: ['US', 'United States'] });
   assert.deepEqual(first, { ok: true, closed: 1, unknown: ['lever/none'], unread: [{ link: 'https://acme.com/careers', why: 'this script knows no public list of that site' }] });
   // What `without` keeps from the screen is counted.
-  assert.deepEqual({ ...one, jobs: one.jobs.map(plainRef) }, { list: 'lever/acme', employer: 'acme', open: 6, elsewhere: 1, hidden: ['1 with “engineer”, such as Support Engineer'], jobs: [{ ref: '1', title: 'Customer Support Specialist', place: 'Remote, US', pay: undefined, posted: '2026-12-20' }, { ref: '2', title: 'Help Desk Agent', place: undefined, pay: undefined, posted: '2026-12-20' }] });
+  assert.deepEqual({ ...one, jobs: one.jobs.map(plainRef) }, { list: 'lever/acme', employer: 'acme', open: 6, elsewhere: 1, hidden: ['1 with “engineer”, such as Support Engineer'], jobs: [{ ref: '1', title: 'Customer Support Specialist', place: 'Remote, US', also: undefined, pay: undefined, posted: '2026-12-20' }, { ref: '2', title: 'Help Desk Agent', place: undefined, also: undefined, pay: undefined, posted: '2026-12-20' }] });
   const asked = made.length;
   assert.deepEqual(await run('read', { links: ['lever/acme'], words, without: ['engineer'], places: ['US'] }), { ok: true, lists: [], nothingNew: 1 });
   assert.equal(made.length, asked, 'a list read lately is not asked for again');
@@ -133,19 +133,20 @@ test('from a list only the jobs that fit are shown, once, and their text only wh
   // What was not wanted before has no text here yet.
   assert.deepEqual((await run('read', { links: ['lever/acme'], words: ['advocate'] })).lists[0].jobs.map(({ title }) => title), ['Guest Advocate']);
   assert.equal(byRef(saved(root), one.jobs[0].ref).row.id, 's1');
-  const { ref } = saved(root)['lever/acme'].rows.find(({ id }) => id === 's4');
+  const { ref } = saved(root).lists['lever/acme'].rows.find(({ id }) => id === 's4');
   assert.match(ref, /^3[a-z]$/);
   assert.deepEqual(made.slice(asked).map(({ url }) => url), ['https://api.lever.co/robots.txt', lever('acme')]);
-  assert.match(listedPosting(saved(root), ref).fault, /was not read yet/);
+  assert.match(listedPosting(saved(root), ref, NOW).fault, /was not read yet/);
   // A slip of the pen names no other job.
-  for (const wrong of ['3', '9b', ref.replace(/.$/, (letter) => (letter === 'b' ? 'c' : 'b')), 'lever/acme/s4']) assert.match(listedPosting(saved(root), wrong).fault, /is no `ref`/);
+  for (const wrong of ['3', '9b', ref.replace(/.$/, (letter) => (letter === 'b' ? 'c' : 'b')), 'lever/acme/s4']) assert.match(listedPosting(saved(root), wrong, NOW).fault, /is no `ref`/);
   const texts = await run('postings', { refs: [ref.toUpperCase(), '9b'] });
   assert.deepEqual([texts.jobs.map((said) => [said.ref, said.text]), texts.missing], [[[ref, 'About s4.']], ['9b']]);
-  assert.equal(listedPosting(saved(root), ref).row.title, 'Guest Advocate');
+  assert.equal(listedPosting(saved(root), ref, NOW).row.title, 'Guest Advocate');
+  assert.match(listedPosting(listsOf(root, RUN), ref, '2026-12-26T02:00:00Z').fault, /more than three hours ago/);
   // Hours later it shows nothing any more.
-  assert.deepEqual(saved(root, '2026-12-26T02:00:00Z'), {});
+  assert.deepEqual(saved(root, '2026-12-26T02:00:00Z').lists, {});
   // Nor in another run.
-  assert.deepEqual(readSaved(root, 'another', now), {});
+  assert.deepEqual(readSaved(root, 'another', now).lists, {});
   // Nor to another session, nor after a day.
   assert.equal(searchOf(root, 'another session'), null);
   assert.match((await lists('open', {}, { root, now, session: 'another session' })).reason, /No search is under way/);
@@ -157,7 +158,7 @@ test('from a list only the jobs that fit are shown, once, and their text only wh
 
 test('an answer stays short enough to be read whole, and says what is left', async () => {
   const root = project();
-  const many = (name) => JSON.stringify(Array.from({ length: 40 }, (_, i) => job(`${name}-${i}`, `Support Specialist ${i} ${'x'.repeat(100)}`, { descriptionPlain: `${i} words `.repeat(1200) })));
+  const many = (name) => JSON.stringify(Array.from({ length: 40 }, (_, i) => job(`${name}-${i}`, `Support Specialist ${i} ${'x'.repeat(100)}`, { descriptionPlain: `${i} words `.repeat(2400) })));
   const names = Array.from({ length: 12 }, (_, i) => `co${i}`);
   const { options } = web(Object.fromEntries(names.map((name) => [lever(name), many(name)])));
   const run = (step, input) => lists(step, input, { root, now: NOW, ...options });
@@ -182,11 +183,11 @@ test('two calls side by side lose nothing of each other', async () => {
   const { options } = web(Object.fromEntries(['a', 'b'].map((name) => [lever(name), JSON.stringify([job(`${name}1`, 'Support Agent')])])));
   const run = (step, input) => lists(step, input, { root, now: NOW, ...options });
   await Promise.all(['a', 'b'].map((name) => run('read', { links: [`lever/${name}`], words: ['support'] })));
-  await run('postings', { refs: [saved(root)['lever/a'].rows[0].ref] });
+  await run('postings', { refs: [saved(root).lists['lever/a'].rows[0].ref] });
   // Read again for other words, it keeps what is known of its jobs.
   await run('read', { links: ['lever/a'], words: ['agent'] });
-  const both = saved(root);
-  assert.deepEqual([Object.keys(both).toSorted(), both['lever/a'].rows[0].judged, both['lever/b'].rows[0].shown], [['lever/a', 'lever/b'], true, true]);
+  const both = saved(root).lists;
+  assert.deepEqual([Object.keys(both).toSorted(), isRead(both['lever/a'].rows[0]), both['lever/b'].rows[0].shown], [['lever/a', 'lever/b'], true, both['lever/b'].rows[0].self]);
   assert.equal(new Set(Object.values(both).map(({ rows }) => rows[0].ref)).size, 2);
   assert.equal(existsSync(join(root, '.tapjob', 'lists.json.lock')), false);
 });
@@ -231,9 +232,14 @@ test('one job in many places is one job, with its places', async () => {
   const run = (step, input) => lists(step, input, { root, now: NOW, ...options });
   const { lists: [{ jobs, open }] } = await run('read', { links: ['lever/acme'], words: ['support'], places: ['US'] });
   assert.equal(open, 6);
-  assert.deepEqual(jobs.map(({ place, pay }) => [place, pay]), [['3 places: Austin; Reno; Erie (US)', undefined], ['Austin, US', undefined], ['Boise, US', '20-24 USD a hour']]);
-  const { row } = byRef(saved(root), jobs[0].ref);
-  assert.deepEqual([row.id, row.ids, row.links.length], ['a', ['a', 'b', 'c', 'd'], 3]);
+  const line = ({ ref, place, also, pay }) => [ref.slice(0, -1), place, also?.replace(/(\d)[a-z] /g, '$1 '), pay];
+  assert.deepEqual(jobs.map(line), [['1', 'Austin, US', '2 Reno, US; 3 Erie, US', undefined], ['4', 'Austin, US', undefined, undefined], ['5', 'Boise, US', undefined, '20-24 USD an hour']]);
+  // Each stays the posting it is, with its own address. The one elsewhere is not named.
+  const refs = [jobs[0].ref, ...jobs[0].also.match(/\d+[a-z]/g)];
+  assert.deepEqual(refs.map((ref) => { const { row } = byRef(saved(root), ref); return [row.id, row.places, row.url]; }), [['a', ['Austin, US'], 'https://jobs.lever.co/acme/a'], ['b', ['Reno, US'], 'https://jobs.lever.co/acme/b'], ['c', ['Erie, US'], 'https://jobs.lever.co/acme/c']]);
+  // Read once, it is read for each of them.
+  const { jobs: [text] } = await run('postings', { refs: [refs[1], refs[0]] });
+  assert.deepEqual([text.ref, text.place, text.also.includes(refs[0]), refs.map((ref) => isRead(byRef(saved(root), ref).row))], [refs[1], 'Reno, US', true, [true, true, true]]);
   // The rows of one number are one job too.
   const again = project();
   const workable = (city) => ({ ...BODIES.workable.jobs[0], city });
@@ -243,7 +249,7 @@ test('one job in many places is one job, with its places', async () => {
 });
 
 test('what the Sheet has settled, and what was decided, is not shown again', async () => {
-  const root = project([canonicalUrl('https://jobs.lever.co/acme/s1')]);
+  const root = project([[canonicalUrl('https://jobs.lever.co/acme/s1'), '2026-12-01T00:00:00Z', true]]);
   const { options } = web({ [lever('acme')]: JSON.stringify([job('s1', 'Support Agent'), job('s2', 'Support Lead'), job('s3', 'Support Clerk')]) });
   const run = (step, input) => lists(step, input, { root, now: NOW, ...options });
   const input = { links: ['lever/acme'], words: ['support'] };
@@ -260,4 +266,113 @@ test('what the Sheet has settled, and what was decided, is not shown again', asy
 test('an employer is named as its own postings name it', () => {
   assert.equal(nameIn('blueharbor', ['Blue Harbor is hiring. At Blue Harbor we help.', 'Join Blue Harbor.']), 'Blue Harbor');
   assert.equal(nameIn('bhx', ['Blue Harbor is hiring.']), '');
+});
+
+test('a posting keeps its own number, place and address, however often its list is read', async () => {
+  const root = project();
+  const city = (id, location, over = {}) => job(id, 'Support Agent', { categories: { location }, descriptionPlain: 'Help guests.', ...over });
+  const pages = {};
+  const post = (...jobs) => { pages[lever('acme')] = JSON.stringify(jobs); };
+  const { options } = web(pages);
+  const advocate = job('z', 'Guest Advocate');
+  // Read anew each time: other words are asked for.
+  let words = 0;
+  const run = (step, input) => lists(step, input, { root, now: NOW, ...options });
+  const again = () => { words += 1; return run('read', { links: ['lever/acme'], words: ['support', `word ${words}`], places: ['US', 'Remote'], again: true }); };
+  const reread = async () => { const file = join(root, '.tapjob', 'lists.json'); const kept = JSON.parse(readFileSync(file, 'utf8')); kept.lists['lever/acme'].readAt = '2026-12-25T10:00:00Z'; writeFileSync(file, JSON.stringify(kept)); return again(); };
+  const byId = (id) => saved(root).lists['lever/acme'].rows.find((row) => row.id === id);
+
+  // The first of the two is abroad and newer. It gives neither its address nor its place.
+  post(city('p', 'Paris', { country: 'FR', createdAt: Date.parse('2026-12-21') }), city('a', 'Austin'), city('b', 'Reno'));
+  const { lists: [{ jobs: [one], elsewhere }] } = await again();
+  assert.deepEqual([one.place, byRef(saved(root), one.ref).row.id, JSON.stringify(one).includes('Paris'), elsewhere], ['Austin, US', 'a', false, 1]);
+  const [a, b] = [byId('a').ref, byId('b').ref];
+  await run('postings', { refs: [a] });
+  assert.deepEqual([isRead(byId('a')), isRead(byId('b')), byId('p').ref], [true, true, undefined]);
+  const own = (ref) => { const { row, where, fault } = listedPosting(saved(root), ref, NOW); return [row.id, row.url, where, fault]; };
+  const were = [['a', 'https://jobs.lever.co/acme/a', 'Austin, US', undefined], ['b', 'https://jobs.lever.co/acme/b', 'Reno, US', undefined]];
+  assert.deepEqual([own(a), own(b)], were);
+
+  // For another word the list is read again. Nothing of the first ones is lost.
+  post(city('p', 'Paris', { country: 'FR', createdAt: Date.parse('2026-12-21') }), city('a', 'Austin'), city('b', 'Reno'), advocate);
+  await reread();
+  await run('read', { links: ['lever/acme'], words: ['advocate'], places: ['Remote'] });
+  assert.deepEqual([own(a), own(b), byId('a').ref, byId('b').ref], [...were, a, b]);
+  assert.deepEqual((await run('open', {})).jobs.map(({ ref, place, also, read }) => [ref, place, also, read]), [[a, 'Austin, US', `${b} Reno, US`, true], [byId('z').ref, 'Remote, US', undefined, undefined]]);
+
+  // One of them says something else now. It is a job of its own, under its own number, and
+  // is shown and read again before anything is said of it.
+  post(city('a', 'Austin'), city('b', 'Reno', { descriptionPlain: 'Help guests at night.' }), advocate);
+  const { lists: [{ jobs }] } = await reread();
+  assert.deepEqual(jobs.map(({ ref, changed }) => [ref, changed]), [[a, undefined], [b, true]]);
+  assert.equal(isRead(byId('a')), true);
+  assert.match(listedPosting(saved(root), b, NOW).fault, /was not read yet/);
+  const { jobs: [text] } = await run('postings', { refs: [b] });
+  assert.deepEqual([text.ref, text.text, text.also], [b, 'Help guests at night.', undefined]);
+  assert.deepEqual(own(b), were[1]);
+
+  // One that is gone is closed, and its number goes to nobody else.
+  post(city('b', 'Reno', { descriptionPlain: 'Help guests at night.' }), city('n', 'Austin', { descriptionPlain: 'New.' }), advocate);
+  await reread();
+  assert.match(listedPosting(saved(root), a, NOW).fault, /is closed/);
+  assert.ok(![a, b].includes(byId('n').ref));
+  assert.deepEqual((await run('postings', { refs: [a] })).missing, [`${a} (closed)`]);
+  assert.ok(!(await run('open', {})).jobs.some(({ ref }) => ref === a));
+});
+
+test('the same words for a job on site and one from home are two jobs', async () => {
+  const root = project();
+  const { options } = web({ [lever('acme')]: JSON.stringify([job('c', 'Help Desk Agent', { categories: { location: 'Chicago, IL' }, descriptionPlain: 'Same.' }), job('d', 'Help Desk Agent', { descriptionPlain: 'Same.' })]) });
+  const run = (places) => lists('read', { links: ['lever/acme'], words: ['help desk'], places }, { root, now: NOW, ...options });
+  const { lists: [{ jobs: [one, ...none], elsewhere }] } = await run(['Remote']);
+  assert.deepEqual([one.place, none, elsewhere, byRef(saved(root), one.ref).row.url], ['Remote, US', [], 1, 'https://jobs.lever.co/acme/d']);
+  const { lists: [{ jobs: [other, ...rest] }] } = await run(['US']);
+  assert.deepEqual([other.place, other.also, rest], ['Chicago, IL, US', undefined, []]);
+});
+
+test('what the Sheet says of one place holds for the others only when it is about the job', async () => {
+  const at = '2026-12-01T00:00:00Z';
+  const city = (id, location) => job(id, 'Support Agent', { categories: { location }, descriptionPlain: 'Help guests.' });
+  const shown = async (whole) => {
+    const root = project([[canonicalUrl('https://jobs.lever.co/acme/a'), at, whole]]);
+    const { options } = web({ [lever('acme')]: JSON.stringify([city('a', 'Austin'), city('b', 'Reno')]) });
+    const { lists: found, onYourList } = await lists('read', { links: ['lever/acme'], words: ['support'] }, { root, now: NOW, ...options });
+    return [found.flatMap(({ jobs }) => jobs).length, onYourList, (await lists('open', {}, { root, now: NOW })).jobs.map(({ ref }) => byRef(saved(root), ref).row.id)];
+  };
+  assert.deepEqual(await shown(true), [0, 1, []]);
+  assert.deepEqual(await shown(false), [1, undefined, ['b']]);
+});
+
+test('the robots file is followed where it moved, and one employer that fails closes no other', async () => {
+  const good = JSON.stringify(BODIES.recruitee);
+  const offers = (name) => `https://${name}.recruitee.com/api/offers/`;
+  const moved = web({
+    'https://acme.recruitee.com/robots.txt': { status: 301, location: '/rules.txt' }, 'https://acme.recruitee.com/rules.txt': 'User-agent: *\nDisallow: /\n', [offers('acme')]: good,
+    'https://far.recruitee.com/robots.txt': { status: 302, location: 'https://other.com/robots.txt' }, [offers('far')]: good,
+    'https://loop.recruitee.com/robots.txt': { status: 302, location: '/robots.txt' }, [offers('loop')]: good,
+    'https://fine.recruitee.com/robots.txt': { status: 301, location: 'https://www.recruitee.com/robots.txt' }, 'https://www.recruitee.com/robots.txt': 'User-agent: *\nAllow: /\n', [offers('fine')]: good,
+  });
+  const read = createReader({ ...moved.options, now: moved.options.clock });
+  assert.match((await read(listOf('recruitee/acme'))).why, /robots rules keep readers out/);
+  for (const name of ['far', 'loop']) assert.match((await read(listOf(`recruitee/${name}`))).why, /did not say/);
+  assert.equal((await read(listOf('recruitee/fine'))).rows.length, 1);
+  assert.deepEqual(moved.made.map(({ url }) => url).filter((url) => /other\.com|(acme|far|loop)\.recruitee\.com\/api/.test(url)), []);
+
+  const list = JSON.stringify(BODIES.lever);
+  const [slow, shut, broken] = [new Error('late'), { status: 403 }, { status: 500 }];
+  const some = web({ [lever('a')]: slow, [lever('b')]: shut, [lever('c')]: list, [lever('d')]: broken, [lever('e')]: slow, [lever('f')]: shut, [lever('g')]: list });
+  const one = createReader({ ...some.options, now: some.options.clock });
+  const said = [];
+  for (const name of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) said.push((await one(listOf(`lever/${name}`))).rows ? 'read' : 'not');
+  assert.deepEqual(said, ['not', 'not', 'read', 'not', 'not', 'not', 'not']);
+  assert.equal(some.made.some(({ url }) => url === lever('g')), false, 'after three in a row the site is left alone');
+});
+
+test('pay is for the time and in the money that the list says, and nothing is guessed', () => {
+  const pay = (interval, over = {}) => rowsOf('ashby', 'acme', { jobs: [{ id: '1', title: 'Support', compensation: { summaryComponents: [{ compensationType: 'Salary', minValue: 2000, maxValue: 2500, currencyCode: 'USD', interval, ...over }] } }] }).rows[0].pay;
+  for (const [interval, period] of [['1 YEAR', 'year'], ['2 WEEKS', '2 weeks'], ['1 WEEK', 'week'], ['6 MONTHS', '6 months'], ['3 MONTHS', '3 months'], ['1 MONTH', 'month'], ['0.5 MONTH', 'half month'], ['1 HOUR', 'hour'], ['1 DAY', 'day'], ['4 WEEKS', ''], ['2 YEARS', ''], ['', ''], ['per-hour-wage', 'hour'], ['per-year-salary', 'year'], ['bi-week-salary', '2 weeks'], ['bi-month-salary', ''], ['semi-month-salary', 'half month'], ['daily', 'day'], ['constructor', '']]) assert.equal(pay(interval).period, period, interval);
+  assert.equal(pay('NONE'), null);
+  assert.deepEqual(pay('1 YEAR', { maxValue: null }), { min: 2000, currency: 'USD', period: 'year' });
+  assert.deepEqual(pay('1 YEAR', { minValue: null, currencyCode: '$' }), { max: 2500, currency: '', period: 'year' });
+  assert.equal(pay('1 YEAR', { minValue: null, maxValue: null }), null);
 });

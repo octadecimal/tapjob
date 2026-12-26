@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { tempFolder } from '../practice/temp.mjs';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import { listedPosting, lists } from '../skills/tapjob-find/scripts/lists.mjs';
-import { alertSender, belowFloor, payAgainst, progress, employerUrl, wordFaults, unread, STATUSES, TOPICS, ENOUGH, MINUTES } from '../skills/tapjob-find/scripts/leads.mjs';
+import { alertSender, belowFloor, payAgainst, progress, employerUrl, payFaults, wordFaults, unread, STATUSES, TOPICS, ENOUGH, MINUTES } from '../skills/tapjob-find/scripts/leads.mjs';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
 import { employerKey } from '../skills/shared/lib/employers.mjs';
 import { ALERT_SEARCH } from '../skills/shared/lib/mail-search.mjs';
@@ -2152,7 +2152,12 @@ test('a search stops after its time, and two empty passes still finish it', asyn
 });
 
 test('a pass made before this run does not count, and what it found stays', async () => {
-  const m = await machine();
+  // Where the run left no record of its own. With one, such a pass is named at once.
+  const known = await machine();
+  const early = await planned(known, { candidates: [lead('Alpha')], passes: passOf(2, { searchedAt: minutes(-20) }) });
+  assert.match(early.reason, /Pass 2 of thread: `searchedAt` is before this search began, at .*Leave it out if you made that search in this run/);
+  assert.equal((await known.call('plan', { runId: known.runId, corrected: [], passes: passOf(2, { searchedAt: '' }) })).summary.progress.status, 'continue');
+  const m = await machine(blank, { project: tempFolder('tapjob-find-bare-') });
   const old = { searchedAt: minutes(-20) };
   const replayed = await m.plan([lead('Alpha')], { passes: [...everyPass(1, old), ...passOf(2, old)] });
   assert.equal(replayed.summary.progress.status, 'continue');
@@ -2292,7 +2297,7 @@ test('what a posting asks for is read by name, and is never ticked unclaimed', a
     if (width === 'mustHaves') continue;
     const { screen } = await (async () => { await n.write(await n.call('unlock', { runId: n.runId })); return n.call('report'); })();
     assert.match(screen, /\| # \| Not ticked \| Why \|/);
-    assert.match(screen, /Too Senior · Example Role \| asks for 10 years of support/);
+    assert.match(screen, /Too Senior · Example Role \| Do you have a degree\?/);
     // One answer serves the next posting, and does not tick what still fails.
     n.runId = undefined;
     await n.lock();
@@ -2305,15 +2310,15 @@ test('what a posting asks for is read by name, and is never ticked unclaimed', a
   }
   assert.match(seen.everything[0], /^Waiting on eligibility \(US\): Do you speak Spanish\? \[general\]/);
   assert.match(seen.mustHaves[0], /Not ticked: asks for Spanish$/);
-  for (const width of ['everything', 'mustHaves']) {
-    assert.match(seen[width][1], /Not ticked: asks for 10 years of support, a degree$/);
-    assert.match(seen[width][2], /Not ticked: the same post for 40 cities$/);
-  }
+  // What the résumé does not show of earlier work is only said in the widest search.
+  assert.match(seen.everything[1], /^Waiting on eligibility \(US\): Do you have a degree\? \[general\] · .*Note: not shown: 10 years of support$/);
+  assert.match(seen.mustHaves[1], /Not ticked: asks for 10 years of support, a degree$/);
+  for (const width of ['everything', 'mustHaves']) assert.match(seen[width][2], /Not ticked: the same post for 40 cities$/);
 });
 
 test('an answer to one question does not tick a job that fails another requirement', async () => {
   const m = await machine();
-  const { summary } = await m.plan([lead('Alpha', { ...needs('Licensed?', 'unknown'), requirements: { ...NONE, years: { asks: '10 years', status: 'unmet' } } })]);
+  const { summary } = await m.plan([lead('Alpha', { ...needs('Licensed?', 'unknown'), requirements: { ...NONE, degree: { asks: 'a degree', status: 'unmet' } } })]);
   const { number } = one(await m.store(), 'Alpha');
   await m.trim({ listId: summary.listId, eligibility: { [number]: 'yes' } });
   assert.deepEqual([one(await m.store(), 'Alpha').selected, one(await m.store(), 'Alpha').verification], [false, 'verified']);
@@ -2738,16 +2743,27 @@ test('pay by the hour, week or month is held against a yearly floor', () => {
   assert.equal(pay(15, 20, 'hour', { hours: 'full' }).below, true);
   assert.equal(pay(20, 24, 'hour', { hours: 'full' }).below, undefined);
   assert.deepEqual(pay(20, 24, 'hour', { hours: 'full' }), { starts: true, said: '20-24 USD an hour, about 41,600-49,920 a year at 40 hours for 52 weeks' });
-  assert.deepEqual([pay(24, 28, 'hour'), pay(24, 28, 'hour', { hours: 'part' })].map(({ below, unclear, starts }) => [below, unclear, starts]), [[undefined, undefined, false], [undefined, true, undefined]]);
+  // Unknown hours a week leave it open, also when a full week would reach the floor.
+  assert.deepEqual([pay(24, 28, 'hour'), pay(24, 28, 'hour', { hours: 'part' })].map(({ below, unclear }) => [below, unclear]), [[undefined, true], [undefined, true]]);
   assert.deepEqual(pay(17, 17, 'hour'), { unclear: true, said: '17 USD an hour, about 35,360 a year at 40 hours for 52 weeks' });
   assert.deepEqual([pay(24, 24, 'hour', { hours: 30 }).below, pay(30, 30, 'hour', { hours: 30 }).below], [true, undefined], '37,440 and 46,800 a year');
   assert.deepEqual([pay(2000, 3000, 'month').below, pay(3000, 4000, 'month').starts, pay(700, 800, 'week').below, pay(900, 900, 'week').starts], [true, true, true, false]);
   assert.deepEqual([pay(100, 150, 'day').unclear, pay(100, 150, 'day', { hours: 'full' }).below], [true, true]);
-  // Nothing that cannot be compared rules a job out.
-  for (const over of [{ currency: 'CAD' }, { basis: 'ote' }]) assert.deepEqual(pay(1, 2, 'hour', { hours: 'full', ...over }), {});
-  assert.deepEqual([payAgainst({ max: 9, currency: 'USD', period: 'hour' }, null), pay(1, 2, 'project')], [{}, {}]);
-  for (const hours of ['some', 0, 90]) assert.match(wordFaults({ pay: { hours } }).join(), /`hours` takes `full`, `part`/);
-  for (const hours of ['full', 'part', 32]) assert.deepEqual(wordFaults({ pay: { hours } }), []);
+  assert.deepEqual([pay(1600, 1700, '2 weeks').below, pay(1700, 1750, '2 weeks').starts, pay(1900, 2000, 'half month').starts, pay(12000, 12500, '3 months').starts, pay(20000, 22000, '6 months').below], [true, true, false, false, true]);
+  // What cannot be held against the floor is no reason to remove a job, and never passes.
+  for (const [over, said] of [[{ currency: 'CAD' }, /floor is in USD/], [{ currency: '' }, /no named currency/], [{ period: 'project' }, /no known period/], [{ period: 'hourly' }, /no known period/], [{ basis: 'ote' }, /your floor is for base pay/]]) {
+    const { below, unclear, said: words } = pay(20000, 25000, 'year', over);
+    assert.deepEqual([below, unclear], [undefined, true], JSON.stringify(over));
+    assert.match(words, said);
+  }
+  assert.match(pay(15000, undefined, 'year').said, /^from 15000 USD a year.*with no highest figure/);
+  assert.deepEqual([pay(50000, undefined, 'year'), pay(undefined, 50000, 'year')].map(({ unclear, starts }) => [unclear, starts]), [[undefined, false], [undefined, false]]);
+  assert.deepEqual([payAgainst({ max: 9, currency: 'USD', period: 'hour' }, null), pay(undefined, undefined, 'year')], [{}, {}]);
+  for (const hours of ['some', 0, 90]) assert.match(payFaults({ hours }).join(), /`hours` takes `full`, `part`/);
+  for (const hours of ['full', 'part', 32]) assert.deepEqual(payFaults({ hours }), []);
+  const right = { min: 1, max: 2, currency: 'USD', period: 'hour' };
+  for (const [over, said] of [[{ period: 'hourly' }, /`period` takes only .*`2 weeks`.*not `hourly`/], [{ period: undefined }, /`period`/], [{ currency: '$' }, /three letters/], [{ basis: 'salary' }, /`basis` takes only `base`, `total`/], [{ min: '20' }, /plain numbers/], [{ min: 3 }, /`min` is above `max`/]]) assert.match(payFaults({ ...right, ...over }).join(), said);
+  for (const fine of [undefined, null, 'none', right, { ...right, max: undefined, basis: 'total' }]) assert.deepEqual(payFaults(fine), []);
 });
 
 test('low hourly pay removes a full-time job, and is a question when the hours are not said', async () => {
@@ -2817,9 +2833,9 @@ test('a job from an employer’s own list is handed in by its reference, and its
   await m.write(planned);
   const [role, second] = byEmployer(await m.store(), 'Acme').sort((a, b) => (a.title < b.title ? -1 : 1));
   // One row for one job, whatever number of places it is posted for.
-  assert.deepEqual([role.title, role.location, role.url, role.aliases.length, role.reason.includes('below')], ['Example Role', '3 places: Austin; Reno; Erie (US)', 'https://jobs.lever.co/acme/c0', 2, true]);
+  assert.deepEqual([role.title, role.location, role.url, role.aliases.length, role.reason.includes('below')], ['Example Role', 'Austin, US', 'https://jobs.lever.co/acme/c0', 2, true]);
   assert.deepEqual([second.postingId, second.verification, second.payMin, second.payMax, second.currency, second.period, second.basis], ['p1', 'verified', 110000, 130000, 'USD', 'year', 'base']);
-  assert.ok(listedPosting({}, ref['Example Role']).fault, 'a list that was not read shows nothing');
+  assert.ok(listedPosting({ lists: {} }, ref['Example Role'], NOW).fault, 'a list that was not read shows nothing');
 });
 
 test('everything that is wrong is named in one answer, and only that is typed again', async () => {
@@ -2835,14 +2851,14 @@ test('everything that is wrong is named in one answer, and only that is typed ag
   });
   assert.deepEqual([refused.ok, refused.correct, refused.writes, refused.screen], [false, true, undefined, undefined]);
   for (const said of [
-    /^7 things to put right, all at once/, /Pass 1 of careers needs `searchedAt`/, new RegExp(`${ref['Example Role']} · Acme · Example Role: \`pay\`: 62000 is not in the posting.*needs \`fit\``), new RegExp(`${ref['Example Role II']} · .*\`years\``), /99b: is no `ref`/,
+    /^7 things to put right, all at once/, /Pass 1 of careers needs `searchedAt`/, new RegExp(`${ref['Example Role']} · Acme · Example Role: \`pay\`: \`min\` is above \`max\`; \`pay\`: 62000 is not in the posting.*needs \`fit\``), new RegExp(`${ref['Example Role II']} · .*\`years\``), /99b: is no `ref`/,
     new RegExp(`${ref['Example Helper']} · .*was not read yet`), /candidate 5 · Beta · Example Role: `requirements`: `rest` takes only `none`/, new RegExp(`1 shown to you and not mentioned: ${ref['Example Seller']} Acme, Example Seller`), /nothing is saved yet/,
   ]) assert.match(refused.reason, said);
   assert.doesNotMatch(refused.reason, /Gamma/);
   assert.equal((await m.store()).jobs.length, 0);
   await m.lists('postings', { refs: [ref['Example Helper']] });
   // What is still wrong is asked for again, and the rest stays right.
-  const again = await handIn(m, { sources: undefined, passes: [{ source: 'careers', pass: 1, searchedAt: NOW }], corrected: [{ ref: ref['Example Role'], fit: 'fair', pay: { min: 52000, max: 58000, currency: 'USD', period: 'year' } }, { ref: ref['Example Role II'], requirements: { rest: 'none' } }, { candidate: 5, requirements: NONE }, { candidate: 9 }], drop: ['99b'] });
+  const again = await handIn(m, { sources: undefined, passes: [{ source: 'careers', pass: 1, searchedAt: NOW }], corrected: [{ ref: ref['Example Role'], fit: 'fair', pay: { min: 52000, max: 58000, currency: 'USD', period: 'year' } }, { ref: ref['Example Role II'], requirements: { rest: 'none' } }, { ref: ref['Example Helper'], pay: 'none' }, { candidate: 5, requirements: NONE }, { candidate: 9 }], drop: ['99b'] });
   assert.match(again.reason, /^2 things to put right.*\n- `corrected`: no candidate 9.*\n- 1 shown to you and not mentioned/s);
   const [wrongPass, last] = [round(4, { searchedAt: 'soon' }), { source: 'careers', pass: 4 }];
   assert.match((await m.call('plan', { runId: m.runId, corrected: [], passes: [wrongPass] })).reason, /Pass 4 of careers needs/);
@@ -2873,7 +2889,7 @@ test('a near title is a question, or stays unticked with that reason', async () 
   const { ref } = m;
   await m.lists('postings', { refs: [ref['Example Helper']] });
   const rest = { list: 'lever/acme', why: 'other work' };
-  const candidates = [judged(ref['Example Helper'], { titleMatch: 'near' })];
+  const candidates = [judged(ref['Example Helper'], { titleMatch: 'near', pay: 'none' })];
   const asking = await handIn(m, { candidates, leftOut: [rest] });
   await m.write(asking);
   assert.match(await reported(m), /Would you also take a job called “Example Helper”\?/);
@@ -2897,7 +2913,9 @@ test('nothing is dropped without a word, and the report says why, from what was 
   });
   assert.equal(planned.ok, true, planned.reason);
   await m.write(planned);
-  // Decided is decided: not shown again.
+  // It counts once the Sheet shows it. Decided is decided then: not shown again.
+  assert.equal((await m.lists('open', {})).jobs.length, 4);
+  await m.call('verify', { runId: m.runId, writes: planned.writes });
   assert.deepEqual((await m.lists('open', {})).jobs, []);
   const screen = await reported(m);
   for (const row of ['| employer you skip | 1 | Blocked Co |', '| location | 1 | Far Co |', '| pays too little | 1 | Acme |', '| other work | 2 | Acme |', '| commission only | 150 | travel agencies |', '| the title has “engineer” | 1 | Example Engineer |']) assert.ok(screen.includes(row), row);
@@ -2965,4 +2983,238 @@ test('a job on a site nobody could read is shown with its link and that reason a
   const { summary } = await m.plan([{ source: 'careers', pass: 1, sourceKind: 'careers', employer: 'Shut Co', title: 'Example Role', location: 'Remote', url, destination: { trusted: false }, titleMatch: 'yes', locationMatch: 'unknown', lookedUp: { unread: 'the site turned the reader away' } }]);
   assert.deepEqual(summary.held.map(({ why, finish, lookUp }) => [why, finish, lookUp]), [['not read on the employer’s own page, looked for at the employer: its own list was not read, the site turned the reader away', 'Open it yourself to see whether it is open', false]]);
   assert.ok((await reported(m)).includes('| [Shut Co · Example Role](https://jobs.shut.example.test/view/%281%29%7c2) | not read'));
+});
+
+// ---- From the review of the list reading ----
+
+// The same for lists that the test gives, which may change from one reading to the next.
+async function withPosts(posts, options = {}) {
+  const m = await machine(blank, options);
+  await m.lock();
+  m.posts = posts;
+  const post = ({ id, text = 'Example Role', city = 'Austin', country = 'US', says = 'Same text.', ...over }) => ({ id, text, categories: { location: city }, country, hostedUrl: `https://jobs.lever.co/acme/${id}`, descriptionPlain: `Acme\n${says}`, createdAt: Date.parse('2026-12-20T00:00:00Z'), ...over });
+  let now = Date.parse(NOW);
+  const opts = { root: m.project, now: NOW, get: async (url) => ({ status: url.includes('/v0/') ? 200 : 404, location: null, body: JSON.stringify(m.posts.map(post)) }), clock: () => now, sleep: async () => {} };
+  m.lists = (step, input) => lists(step, input, { ...opts, now: new Date(now).toISOString() });
+  m.later = (minutesOn) => { now += minutesOn * 60000; };
+  m.read = async (words, over = {}) => (await m.lists('read', { links: ['lever/acme'], words, ...over })).lists.flatMap(({ jobs = [] }) => jobs);
+  return m;
+}
+const settledRows = async (m) => (await m.store()).jobs.map(({ postingId, url, location, aliases, selected, reason }) => ({ postingId, url: url.split('/').at(-1), location, aliases: aliases.map((one) => one.split('/').at(-1)), selected, reason })).sort((a, b) => (a.postingId < b.postingId ? -1 : 1));
+
+test('the place that fits gives a job its number and its link, and the one abroad gives nothing', async () => {
+  const m = await withPosts([{ id: 'a', city: 'Paris', country: 'FR', createdAt: Date.parse('2026-12-21') }, { id: 'b' }, { id: 'c', text: 'Help Desk Agent', city: 'Chicago, IL' }, { id: 'd', text: 'Help Desk Agent', city: 'Remote' }]);
+  const jobs = await m.read(['example role', 'help desk'], { places: ['US'] });
+  assert.deepEqual(jobs.map(({ place }) => place), ['Austin, US', 'Chicago, IL, US', 'Remote, US']);
+  await m.lists('postings', { refs: jobs.map(({ ref }) => ref) });
+  const planned = await handIn(m, { candidates: [judged(jobs[0].ref), judged(jobs[1].ref, { locationMatch: 'no' }), judged(jobs[2].ref)] });
+  assert.equal(planned.ok, true, planned.reason);
+  await m.write(planned);
+  assert.deepEqual((await settledRows(m)).map(({ postingId, url, location, aliases }) => [postingId, url, location, aliases]), [['b', 'b', 'Austin, US', []], ['c', 'c', 'Chicago, IL, US', []], ['d', 'd', 'Remote, US', []]]);
+});
+
+test('a list read again for another word changes nothing of what was judged', async () => {
+  const m = await withPosts([{ id: 's1', city: 'Remote', workplaceType: 'remote' }, { id: 's2', text: 'Guest Advocate' }]);
+  const [first] = await m.read(['example'], { places: ['US'] });
+  await m.lists('postings', { refs: [first.ref] });
+  const [second] = await m.read(['advocate'], { places: ['US'] });
+  await m.lists('postings', { refs: [second.ref] });
+  assert.deepEqual((await m.lists('open', {})).jobs.map(({ place, read }) => [place, read]), [['Remote, US', true], ['Austin, US', true]]);
+  await m.write(await handIn(m, { candidates: [judged(first.ref), judged(second.ref)] }));
+  assert.deepEqual((await settledRows(m)).map(({ location }) => location), ['Remote, US', 'Austin, US']);
+});
+
+test('a posting that changed after it was shown is shown and judged again, and no other goes with it', async () => {
+  const m = await withPosts([{ id: 'a' }, { id: 'b', city: 'Reno' }, { id: 'c', text: 'Guest Advocate' }]);
+  const [one] = await m.read(['example']);
+  const reno = one.also.split(' ')[0];
+  await m.lists('postings', { refs: [one.ref] });
+  m.posts[1].says = 'Now at night.';
+  const [advocate] = await m.read(['advocate']);
+  const hand = (candidates, leftOut = [{ refs: [advocate.ref], why: 'other work' }]) => handIn(m, { candidates, leftOut });
+  assert.match((await hand([judged(one.ref), judged(reno)])).reason, new RegExp(`${reno} · .*says something else than when it was shown`));
+  const planned = await hand([judged(one.ref)]);
+  assert.equal(planned.ok, true, planned.reason);
+  assert.equal(planned.next.toShow, 1);
+  await m.write(planned);
+  const [changed, ...none] = await m.read(['example']);
+  assert.deepEqual([changed.ref, changed.changed, none], [reno, true, []]);
+  await m.lists('postings', { refs: [reno] });
+  await m.call('verify', { runId: m.runId, writes: planned.writes });
+  assert.deepEqual((await m.lists('open', {})).jobs.map(({ ref }) => ref), [reno]);
+  // One that the Sheet has, and that says something else since, comes back too.
+  m.later(20);
+  m.posts[0].says = 'Now on weekends.';
+  m.posts.push({ id: 'z', text: 'Example Newcomer' });
+  await m.write(await handIn(m, { candidates: [judged(reno)], passes: [round(2)], leftOut: [] }));
+  await m.call('verify', { runId: m.runId, writes: { runId: m.runId, appends: [], updates: [] } });
+  m.later(180);
+  const back = await m.read(['example']);
+  assert.deepEqual(back.map(({ ref, changed: again }) => [ref === one.ref, again]).filter(([same]) => same), [[true, true]]);
+});
+
+test('two places of one job are one row, and a place that does not fit stays by itself', async () => {
+  const cities = () => [{ id: 'a' }, { id: 'b', city: 'Reno' }, { id: 'c', city: 'Erie' }];
+  const both = async (first, second) => {
+    const m = await withPosts(cities());
+    const [{ ref, also }] = await m.read(['example']);
+    await m.lists('postings', { refs: [ref] });
+    const planned = await handIn(m, { candidates: [judged(ref, { locationMatch: first }), judged(also.split(' ')[0], { locationMatch: second })] });
+    if (!planned.ok) return planned.reason;
+    await m.write(planned);
+    await m.call('verify', { runId: m.runId, writes: planned.writes });
+    return { rows: await settledRows(m), open: (await m.lists('open', {})).jobs.length };
+  };
+  const yes = await both('yes', 'yes');
+  assert.deepEqual([yes.rows.length, yes.rows[0].aliases.length, yes.open], [1, 2, 0]);
+  assert.match(await both('yes', 'unknown'), /are one job in several places/);
+  const apart = await both('no', 'yes');
+  assert.deepEqual(apart.rows.map(({ postingId, aliases, selected, reason }) => [postingId, aliases, selected, reason.split(' · ')[0]]), [['a', [], false, 'Removed: location'], ['b', ['c'], true, 'Same duties']]);
+  // With only a no, the others are still to be told.
+  const m = await withPosts(cities());
+  const [{ ref, also }] = await m.read(['example']);
+  await m.lists('postings', { refs: [ref] });
+  assert.match((await handIn(m, { candidates: [judged(ref, { locationMatch: 'no' })] })).reason, new RegExp(`1 shown to you and not mentioned: ${also.split(' ')[0]} `));
+  assert.match((await handIn(m, { candidates: [judged(ref)], leftOut: [{ refs: [ref], why: 'too far' }] })).reason, /is handed in too/);
+  assert.equal((await handIn(m, { candidates: [], leftOut: [{ refs: [also.split(' ')[0]], why: 'too far' }] })).ok, true, 'left out by one of its places, the job is left out');
+});
+
+test('pay that is not in the fixed words is named, and what cannot be compared is never ticked', async () => {
+  const m = await machine((r) => { blank(r); setProfile(r, 'search', { ...SEARCH, payFloor: { amount: 45000, currency: 'USD', period: 'year', basis: 'base' } }); });
+  const paid = (name, over) => lead(name, { pay: { min: 20000, max: 25000, currency: 'USD', period: 'year', basis: 'base', ...over } });
+  const refused = await planned(m, { candidates: [paid('Hourly', { period: 'hourly' }), paid('Dollar', { currency: '$' }), paid('Salary', { basis: 'salary' }), paid('Annual', { period: 'annual' }), paid('Under')] });
+  assert.match(refused.reason, /^4 things to put right.*Hourly.*`period` takes only.*Dollar.*`currency`.*Salary.*`basis` takes only.*Annual.*`period`/s);
+  await m.plan([paid('Lowest', { max: undefined }), paid('Abroad', { currency: 'CAD' }), paid('Under')]);
+  const store = await m.store();
+  assert.deepEqual(['Lowest', 'Abroad', 'Under'].map((name) => [one(store, name).selected, one(store, name).reason.split(' · ')[0].replace(/^(Waiting).*Does this pay suit you: /, '$1: ')]), [
+    [false, 'Waiting: from 20000 USD a year, with no highest figure?'], [false, 'Waiting: 20000-25000 CAD a year, and your floor is in USD?'], [false, 'Removed: below your pay floor'],
+  ]);
+});
+
+test('what the text of a posting says of pay and hours is not passed over', async () => {
+  const says = async (text, over, more = {}) => {
+    const m = await withPosts([{ id: 'a', says: text, ...more }]);
+    const [{ ref }] = await m.read(['example']);
+    await m.lists('postings', { refs: [ref] });
+    const planned = await handIn(m, { candidates: [judged(ref, over)] });
+    return planned.ok ? 'fine' : planned.reason;
+  };
+  const hourly = { min: 18, max: 20, currency: 'USD', period: 'hour' };
+  assert.match(await says('Great team.\nThe pay range is $18.00 - $20.00 per hour.'), /the posting says “The pay range is \$18\.00 - \$20\.00 per hour\.”/);
+  assert.match(await says('The base salary is $62,000 to $70,000.'), /the posting says/);
+  assert.equal(await says('The base salary is $62,000 to $70,000.', { pay: 'none' }), 'fine');
+  for (const text of ['We raised $40 million last year.', 'You get a $1,000 home office stipend a year.', 'A sign-on bonus of $2,000, on top of your salary.', 'Our customers pay $50 a month.', 'You handle budgets of $90,000 a year.']) assert.equal(await says(text), 'fine', text);
+  assert.match(await says('Pay: $18 to $20 an hour. You work 12:00 PM to 6:00 PM.', { pay: hourly }), /says “12:00 PM to 6:00 PM”\. Give `hours`/);
+  assert.equal(await says('Pay: $18 to $20 an hour. You work 12:00 PM to 6:00 PM.', { pay: { ...hourly, hours: 30 } }), 'fine');
+  assert.equal(await says('Pay: $18 to $20 an hour. You work 9 am to 5:30 pm.', { pay: hourly }), 'fine');
+});
+
+test('a posting that could not be read to its end is never ticked and never a question about that', async () => {
+  const m = await machine();
+  await m.plan([lead('Cut Off', { requirements: { rest: 'unread' } }), lead('Whole', { requirements: { rest: 'none' } })]);
+  const cut = one(await m.store(), 'Cut Off');
+  assert.deepEqual([cut.selected, cut.reason], [false, 'Matches the listed duties · Not ticked: could not be read to its end']);
+  assert.match(await reported(m), /\| 1 \| \[Cut Off · Example Role\]\(https:[^)]*\) \| could not be read to its end \|/);
+  // Another reading of the same posting that was whole is enough.
+  const other = await machine();
+  await other.plan([lead('Twice', { requirements: { rest: 'unread' } }), lead('Twice', { requirements: { rest: 'none' }, reason: 'Whole' })]);
+  assert.equal(one(await other.store(), 'Twice').selected, true);
+});
+
+test('what the résumé does not show of earlier work is told and ticked in the widest search alone', async () => {
+  const seen = {};
+  for (const width of ['everything', 'mustHaves', 'best']) {
+    const m = await machine();
+    await m.plan([lead('Tools', { jurisdiction: 'US', requirements: { ...NONE, years: [{ asks: 'two years with a ticket tool', status: 'unknown' }, { asks: 'work in insurance', status: 'unmet' }] } })], { width });
+    const { selected, reason } = one(await m.store(), 'Tools');
+    seen[width] = [selected, reason.split(' · ').slice(1).join(' · ')];
+  }
+  assert.deepEqual(seen.everything, [true, 'Note: not shown: two years with a ticket tool, work in insurance']);
+  for (const width of ['mustHaves', 'best']) assert.deepEqual(seen[width], [false, 'Not ticked: asks for work in insurance, two years with a ticket tool']);
+});
+
+test('what is sent again takes the place of what was there', async () => {
+  const m = await withPosts([{ id: 's1' }, { id: 's2', text: 'Example Sales' }]);
+  const jobs = await m.read(['example']);
+  const [role, sales] = ['Example Role', 'Example Sales'].map((title) => jobs.find((job) => job.title === title).ref);
+  await m.lists('postings', { refs: [role] });
+  const elsewhere = { jobs: 150, at: 'boards', why: 'commission only' };
+  const wrong = await handIn(m, { candidates: [judged(role, { fit: undefined })], leftOut: [{ refs: ['99b'], why: 'sales' }, elsewhere] });
+  assert.match(wrong.reason, /^3 things/);
+  // `leftOut` as a whole, and a candidate by its `ref`, also without `corrected`.
+  const right = await m.call('plan', { runId: m.runId, corrected: [{ ref: role, fit: 'strong' }], leftOut: [{ refs: [sales], why: 'sales' }, elsewhere] });
+  assert.equal(right.ok, true, right.reason);
+  await m.write(right);
+  assert.match((await reported(m)), /\| commission only \| 150 \| boards \|/);
+
+  // The same round planned twice counts what no list showed once.
+  const n = await machine();
+  await n.lock();
+  for (let i = 0; i < 2; i += 1) await n.write(await handIn(n, { candidates: [lead('Alpha')], leftOut: [elsewhere] }));
+  await n.write(await handIn(n, { candidates: [], passes: [round(2)], leftOut: [elsewhere] }));
+  assert.match(await reported(n), /\| commission only \| 300 \| boards \|/);
+});
+
+test('what was refused is kept until it is put right, and never comes back after that', async () => {
+  const m = await machine();
+  await m.lock();
+  const plan = (extra) => m.call('plan', { runId: m.runId, ...extra });
+  await m.write(await handIn(m, { candidates: [lead('Alpha')] }));
+  // Nothing of round 1 is kept now.
+  assert.match((await plan({ corrected: [], candidates: [lead('Beta', { pass: 2 })] })).reason, /Nothing is kept to correct: the last `plan` was not refused/);
+  const missed = await plan({ passes: [round(2)] });
+  assert.deepEqual(missed.missing, ['candidates']);
+  assert.match(missed.reason, /The rest is kept: run `plan` again with `"corrected": \[\]` and only what is missing/);
+  const second = await plan({ corrected: [], candidates: [lead('Beta', { pass: 2 })] });
+  assert.equal(second.ok, true, second.reason);
+  await m.write(second);
+  const store = await m.store();
+  assert.deepEqual([names(store.jobs), store.profile[`coverage/${m.runId}/careers/2`].yield], [['Alpha', 'Beta'], 1]);
+  // Added to what was refused, and in the place of the same one.
+  assert.equal((await plan({ passes: [round(3)], candidates: [lead('Gamma', { pass: 3, requirements: undefined }), lead('Delta', { pass: 3, fit: 'x', pay: { min: 'x' } })] })).ok, false);
+  const third = await plan({ corrected: [], candidates: [lead('Gamma', { pass: 3 }), lead('Epsilon', { pass: 3 })], drop: [2] });
+  assert.equal(third.ok, true, third.reason);
+  await m.write(third);
+  assert.deepEqual(names((await m.store()).jobs), ['Alpha', 'Beta', 'Epsilon', 'Gamma']);
+  assert.equal((await plan({ passes: [round(4, { searchedAt: 'x' })], candidates: [] })).ok, false);
+  assert.match((await plan({ corrected: [], drop: [7, { source: 'boards', pass: 9 }] })).reason, /`drop`: 7 was not handed in.*`drop`: Pass 9 of boards was not handed in/s);
+  assert.match((await plan({ corrected: 'x' })).reason, /`corrected` is a list/);
+});
+
+test('a save that never reached the Sheet leaves its jobs open', async () => {
+  const m = await withPosts([{ id: 's1' }, { id: 's2', text: 'Example Sales' }]);
+  const jobs = await m.read(['example']);
+  const [role, sales] = ['Example Role', 'Example Sales'].map((title) => jobs.find((job) => job.title === title).ref);
+  await m.lists('postings', { refs: [role] });
+  const extra = { candidates: [judged(role)], leftOut: [{ refs: [sales], why: 'sales' }, { jobs: 5, at: 'boards', why: 'commission only' }] };
+  const lost = await handIn(m, extra);
+  assert.equal(lost.ok, true, lost.reason);
+  const open = async () => (await m.lists('open', {})).jobs.map(({ ref }) => ref).toSorted();
+  assert.deepEqual(await open(), [role, sales].toSorted());
+  // The next step sees that the Sheet has none of it.
+  const round2 = await handIn(m, { candidates: [], passes: [round(2)], leftOut: [] });
+  assert.match(round2.reason, /2 shown to you and not mentioned/);
+  const { appends, updates } = lost.writes;
+  // Half of it is not the save either.
+  await m.write({ writes: { appends: appends.filter(({ tab }) => tab === 'Jobs'), updates: [] } });
+  await m.call('verify', { runId: m.runId, writes: lost.writes });
+  assert.deepEqual(await open(), [sales], 'the job is in the Sheet, and that the other was left out is not');
+  await m.write({ writes: { appends: appends.filter(({ tab }) => tab !== 'Jobs'), updates } });
+  await m.call('verify', { runId: m.runId, writes: lost.writes });
+  assert.deepEqual(await open(), []);
+  assert.match(await reported(m), /\| sales \| 1 \| Acme \|[^]*\| commission only \| 5 \| boards \|/);
+
+  // Without a save the report names what was seen and not decided.
+  const none = await withPosts([{ id: 's1' }]);
+  const [{ ref }] = await none.read(['example']);
+  await none.lists('postings', { refs: [ref] });
+  assert.equal((await handIn(none, { candidates: [judged(ref)] })).ok, true);
+  assert.match(await reported(none), /\| seen, and nothing was decided \| 1 \| Acme \|/);
+});
+
+test('what is left out past the end of the table is counted by jobs, and not said to be in the Sheet', async () => {
+  const m = await machine();
+  await m.lock();
+  await m.write(await handIn(m, { candidates: [], leftOut: Array.from({ length: 23 }, (_, i) => ({ jobs: 2, at: 'boards', why: `reason ${i}` })) }));
+  assert.match(await reported(m), /\| 3 more reasons, 6 jobs \|/);
 });

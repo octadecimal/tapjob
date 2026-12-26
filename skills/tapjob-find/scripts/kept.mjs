@@ -1,8 +1,14 @@
 // What this project folder keeps of the search it is in, so that no step needs anything
 // typed twice. The Sheet stays the state: lost, these files cost only another reading.
 //
-//   .tapjob/search.json   { run, session, started, known, width?, sources?, enough?, plan?, summary?, leftOut?, stop?, over? }
-//   .tapjob/lists.json    { run, next, lists }: what lists.mjs read for that run
+//   .tapjob/search.json   { run, session, started, known, width?, sources?, enough?, plan?, sent?, summary?, told?, leftOut?, stop?, over? }
+//                         known: the addresses of the postings that the Sheet has settled, as
+//                         of the last read of it. plan: what a refused `plan` was handed, until
+//                         it is put right. sent: what the last `plan` settled, until the Sheet
+//                         shows its save (handin.mjs)
+//   .tapjob/lists.json    { run, next, asks, lists }: what lists.mjs read for that run. Each
+//                         posting is a row of its own, for good, and what was shown or decided of
+//                         it holds only while it says the same
 //
 // The rules are those of claude-files.mjs: plain files, never through a link, and in Claude
 // Code for the session that began the search alone. `lock` begins both anew, `unlock` ends
@@ -54,7 +60,6 @@ function change(root, name, by) {
   }
 }
 
-// known: the addresses of the postings that the Sheet has settled.
 export function startSearch(root, session, { run, started, known }) {
   if (!isProject(root)) return;
   change(root, SEARCH, (search) => {
@@ -74,8 +79,8 @@ export function changeSearch(root, session, run, by) {
 }
 
 // Whoever asks for the lists has the run from `searchOf`, so they are of its session too.
-const own = (kept, run) => (kept.run === run && isObject(kept.lists) ? kept : { run, next: 1, lists: {} });
-export const listsOf = (root, run) => own(isProject(root) ? readOne(root, LISTS) : {}, run).lists;
+const own = (kept, run) => (kept.run === run && isObject(kept.lists) ? kept : { run, next: 1, asks: [], lists: {} });
+export const listsOf = (root, run) => own(isProject(root) ? readOne(root, LISTS) : {}, run);
 export const changeLists = (root, run, by) => change(root, LISTS, (kept) => {
   const mine = { ...own(kept, run) };
   for (const key of Object.keys(kept)) delete kept[key];

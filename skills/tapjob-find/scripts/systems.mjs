@@ -8,17 +8,30 @@
 // - Recruitee: https://docs.recruitee.com/reference/offers
 // Left out: SmartRecruiters (its robots rules keep readers out of the list, and it asks
 // for a key), and Rippling, Workday, BambooHR and others without such a list.
+import { isCurrency } from './leads.mjs';
 
 const string = (v) => (typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '');
 const list = (v) => (Array.isArray(v) ? v : []);
 const joined = (...parts) => [...new Set(parts.flat().map(string).filter(Boolean))].join(', ');
 const day = (v) => { const at = typeof v === 'number' ? v : Date.parse(string(v)); return Number.isFinite(at) ? new Date(at).toISOString().slice(0, 10) : ''; };
 const number = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) || Number(v) <= 0 ? undefined : Number(v));
+// What a system calls the time that its figures are for: number and unit, such as `1 YEAR`,
+// `2 WEEKS` or `per-hour-wage`. '' when that is not known, since a guess may double the pay,
+// and null when the figures are no regular pay.
+const TIMES = { '1 year': 'year', '12 month': 'year', '6 month': '6 months', '3 month': '3 months', '1 month': 'month', '0.5 month': 'half month', '2 week': '2 weeks', '1 week': 'week', '1 day': 'day', '1 hour': 'hour' };
+function periodOf(given) {
+  const text = string(given).toLowerCase().replace(/[-_\s]+/g, ' ').replace(/^per /, '').replace(/ (salary|wage)$/, '');
+  if (['one time', 'none'].includes(text)) return null;
+  if (/^(bi ?week|fortnight)(ly)?$/.test(text)) return '2 weeks';
+  if (/^semi ?month(ly)?$/.test(text)) return 'half month';
+  const [, number = '1', unit] = /^(\d+(?:\.\d+)?)?\s*(year|month|week|day|hour|annum|annual)(?:s|ly)?$/.exec(text.replace('daily', 'day')) ?? [];
+  return TIMES[`${Number(number)} ${unit?.replace(/annu.*/, 'year')}`] ?? '';
+}
 function payOf({ min, max, currency, period }) {
   const [low, high] = [number(min), number(max)];
-  const per = /hour|month|week|day|year|annual/i.exec(string(period))?.[0].toLowerCase();
-  if ((low === undefined && high === undefined) || !per || !string(currency)) return null;
-  return { min: low ?? high, max: high ?? low, currency: string(currency).toUpperCase(), period: per === 'annual' ? 'year' : per };
+  const [per, code] = [periodOf(period), string(currency).toUpperCase()];
+  if ((low === undefined && high === undefined) || per === null) return null;
+  return { ...(low !== undefined && { min: low }), ...(high !== undefined && { max: high }), currency: isCurrency(code) ? code : '', period: per };
 }
 const WAYS = [[/hybrid/i, 'hybrid'], [/remote/i, 'remote'], [/on.?site|office/i, 'on-site']];
 const wayOf = (v) => WAYS.find(([pattern]) => pattern.test(string(v)))?.[1] ?? '';
