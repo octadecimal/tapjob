@@ -11,7 +11,8 @@
 // Google gives up on a request after three minutes, so after that it is over too.
 import { mkdirSync, readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { claim, folderOf, isPlain, mark, staysInside, whileHeld } from './claude-files.mjs';
+import { claim, folderOf, isPlain, mark, staysInside } from './claude-files.mjs';
+import { whileHeld } from './local-lock.mjs';
 
 export const WRITE_MINUTES = 3;
 const ID = /^[\w-]{1,100}$/;

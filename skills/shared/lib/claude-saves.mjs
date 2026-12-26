@@ -16,10 +16,10 @@
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { awaitWords, claim, discard, folderOf, isPlain, LINKED, mark, pause, sheetsOf, staysInside, text, whileHeld } from './claude-files.mjs';
+import { awaitWords, claim, discard, folderOf, isPlain, LINKED, mark, sheetsOf, staysInside, text } from './claude-files.mjs';
 import { callName, unseen, WRITE_MINUTES, writeBegins, writeEnds } from './claude-order.mjs';
 import { landed, partsOf } from './landed.mjs';
-import { localLockHolder } from './local-lock.mjs';
+import { localLockHolder, pause, whileHeld } from './local-lock.mjs';
 import { isObject } from './values.mjs';
 
 export const SHEETS_WRITE = 'mcp__claude_ai_Google_Sheets__update_spreadsheet';
@@ -144,10 +144,11 @@ export function unsaved(project, { session, sheetId, tabs, read, now, lockRoot }
   const { kept, state } = first;
   if (!kept) return 'Nothing was done: what the last step wanted saved cannot be read, so nobody can tell whether it arrived. Run that step again first.';
   const of = kept.step ? `what \`${kept.step}\` wanted saved` : 'what the last step wanted saved';
-  if (state !== 'lost' || kept.run !== run) return `Nothing was done: ${of} is not in the Sheet, and ${state === 'lost' ? 'that run is over' : 'what it was made for was changed there since'}. It is not sent any more. Run that step again first, and it goes by what the Sheet says now.`;
+  if (kept.run !== run) return `Nothing was done: ${of} is not in the Sheet, and the run it was for is over. It is not sent any more. Tell the person what was not saved, then go on: the next step goes by what the Sheet says now.`;
+  if (state !== 'lost') return `Nothing was done: ${of} is not in the Sheet, and what it was made for was changed there since. It is not sent any more. Run that step again first, and it goes by what the Sheet says now.`;
   const tries = (kept.tries ?? 1) + 1;
   put(project, session, { ...kept, session, at: now, again: true, tries });
-  return `Nothing was done: ${of} is not in the Sheet. ${tries > 3 ? `It did not arrive ${tries - 1} times, so stop and tell the person. To try once more, send` : 'First send'} it again, with \`"requests": [{"updateCells": {"fields": "${SAVE_AGAIN}"}}]\`.`;
+  return `Nothing was done: ${of} is not in the Sheet. ${tries > 3 ? `It did not arrive ${tries - 1} times, so stop and tell the person. The run ends without a read (\`unlock\` of a search, else \`stopped\` with \`"unread": true\`). To try once more before that, send` : 'First send'} it again, with \`"requests": [{"updateCells": {"fields": "${SAVE_AGAIN}"}}]\`.`;
 }
 
 const answered = (more) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...more } });

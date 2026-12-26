@@ -60,8 +60,7 @@ In Claude Code, first read [its tools](../shared/connected-tools-claude.md).
      (`notSubmitted`, `inPortal`, `sentTwice`, `noConfirmation`, `about` or `notAbout`)
      and `statement`, their own words. The last two also need the `messageId`.
 4. Save the answer. Tell the person about each entry in `refused` and why.
-5. `reconciled`, with the same `search` and its `"complete"`, after reading the Sheet
-   again. Show its
+5. `reconciled`, after reading the Sheet again. It knows the `search` of step 3. Show its
    `screen` [unchanged](../shared/output.md#showing-a-screen), also inside another
    skill's run. When a step is refused, show the `screen` that
    comes with the refusal instead. One that names `missing` has none: add it and run

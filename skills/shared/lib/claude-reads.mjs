@@ -19,10 +19,10 @@
 // this: see ../connected-tools.md.
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import { awaitWords, claim, discard, folderOf, isPlain, isWithin, LINKED, local, mark, pause, plain, sheetsOf, staysInside, text, whileHeld } from './claude-files.mjs';
+import { awaitWords, claim, discard, folderOf, isPlain, isWithin, LINKED, local, mark, plain, sheetsOf, staysInside, text } from './claude-files.mjs';
 import { callName, readBegins } from './claude-order.mjs';
 import { stepBegins, takeFile, unsaved } from './claude-saves.mjs';
-import { localLockHolder } from './local-lock.mjs';
+import { localLockHolder, whileHeld } from './local-lock.mjs';
 import { missingInput, TAB_NAMES } from './schema.mjs';
 import { access, fileLacks } from './sheet-file.mjs';
 import { isObject } from './values.mjs';
@@ -271,6 +271,7 @@ const again = (why) => ({ ok: false, reason: `${why} ${HOW}`, missing: ['read'] 
 // env: { session, now?, lockRoot? }; without a session, nothing is done. project:
 // the data project. partial: tabs may still be missing, as during setup. bound: the
 // step takes the `binding` itself. `"latest"` as `read` or `file` is the newest that was kept for this session.
+// `unsaved` beside a refusal: the rows were read, and only the last save is not in them.
 //
 // Neither an account, a tab’s name nor rows count when the agent gives them. The
 // account is the one person who can open the file: a tool that reads it works for
@@ -335,7 +336,7 @@ export function takeRead(input, { session, now = new Date().toISOString(), lockR
   const gone = TAB_NAMES.filter((name) => !tabs.some((tab) => tab.title === name));
   if (gone.length && !partial) return { refusal: { ok: false, reason: `The Sheet has no tab named ${gone.join(' or ')}, so nothing was changed. Restore it from the Sheet’s version history.` } };
   const why = unsaved(project, { session, sheetId: kept.sheetId, tabs, read, now, lockRoot });
-  if (why) return { refusal: again(why) };
+  if (why) return { refusal: again(why), unsaved: true };
   return {
     drive,
     taken: { sheetId: kept.sheetId, tabs },

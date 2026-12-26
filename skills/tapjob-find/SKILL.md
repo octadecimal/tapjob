@@ -86,8 +86,8 @@ without trying one out first:
 
 Then read the tabs again and run `verify` with `{"writes": <the same writes>}`.
 If it returns more `writes`, make only those and verify again. If they will not
-land, stop and say so. Never repeat a whole append. After `unlock`, read
-Profile back and check that `lock` is blank.
+land, stop and say so. Never repeat a whole append. Check what `unlock` returned
+the same way.
 
 ## A search
 
@@ -117,7 +117,8 @@ Profile back and check that `lock` is blank.
    minutes. After 15 quiet minutes a
    step asks for it before it goes on. `unlock` then answers `again: true`: make its
    writes, read again and run it once more. When done, or after any failure, run `unlock`
-   and make its writes.
+   and make its writes. Run it also when the Sheet cannot be read: it still ends the
+   run on this computer, and the next search can start at once.
 5. Search one pass over every planned source, then `plan`. Before the next pass, look
    up each job in `summary.held` that has `lookUp`, first those from `check`: read it on
    the employer's own list and hand it in again. If it is not there or the site keeps
@@ -169,8 +170,9 @@ in `gaps`. It did not come up empty.
 A pass counts only when that source was searched again in that pass, more
 broadly than before, and in this run: `searchedAt` is when. One searched before
 `lock` comes back in `summary.notCounted`; what it found stays. `query` is the
-search that was run, word for word, or the address of the page that was read, or
-a list of up to 20 of them made in that pass. Otherwise send `complete: false` with the reason
+search that was run, word for word, or the address of the list or thread that was
+read, or a list of up to 20 of them made in that pass, never the postings they led to. If a posting has the list's own address, add
+`isList: true`. Otherwise send `complete: false` with the reason
 in `gaps`, such as `not searched again`.
 One search is never two passes: `plan` refuses it. Then correct that pass and run
 `plan` again instead of stopping.

@@ -15,7 +15,7 @@ import { statusScreen } from '../skills/tapjob-status/scripts/status.mjs';
 import { fillRead, forClaude, keepRead, READ_FIELDS, SHEETS_READ, takeRead, wholeAnswer } from '../skills/shared/lib/claude-reads.mjs';
 import { askFile, endWrite, FILE_READS, fillWrite, giveBack, keepFile, keepSave, lastSave, requestsFor, SAVE_AGAIN_REQUEST, SAVE_REQUEST, SHEETS_WRITE, takeFile } from '../skills/shared/lib/claude-saves.mjs';
 import { landed, partsOf } from '../skills/shared/lib/landed.mjs';
-import { acquireLocalLock, releaseLocalLock } from '../skills/shared/lib/local-lock.mjs';
+import { acquireLocalLock, localLockHolder, releaseLocalLock } from '../skills/shared/lib/local-lock.mjs';
 import { encodeRecord } from '../skills/shared/lib/table.mjs';
 import { access, fileLacks } from '../skills/shared/lib/sheet-file.mjs';
 import { inMailbox } from '../skills/shared/lib/mail-search.mjs';
@@ -1121,6 +1121,25 @@ test('a search for jobs counts mail that was not found only in a mailbox shown t
   assert.deepEqual([found.ok, coverageOf(second).complete], [true, true], found.reason);
 });
 
+test('a search whose read was not accepted still lets go of this machine', (t) => {
+  const w = finished(t);
+  w.time = Date.now();
+  const step = (name, more = {}) => find(name, { root: w.project, file: w.file(w.sheet.id), read: nameOf(w.read(w.sheet.id)), ...more }, { ...w.env(), project: w.project });
+  const save = (result) => { for (const { tab, row, column, value } of result.writes.updates) rowsOf(w, tab)[row - 1][column] = value; };
+  const first = step('lock');
+  save(first);
+  assert.match(step('lock').reason, /Another run holds the lock/);
+  const failed = step('unlock', { runId: first.runId, read: 'never-kept' });
+  assert.deepEqual([failed.ok, failed.missing], [false, ['read']]);
+  // It may go on to clear the Sheet, and if it never can, the next one starts at once.
+  const next = step('lock');
+  assert.equal(next.ok, true, next.reason);
+  save(next);
+  assert.match(step('heartbeat', { runId: first.runId }).reason, /does not hold the lock/);
+  save(step('unlock', { runId: next.runId }));
+  assert.equal(storeOf(w).profile.lock, undefined);
+});
+
 test('application email is off, whatever a mail check recorded', (t) => {
   const w = world(t);
   const mail = { checkVersion: 1, check: 'tapjob-skills/8b', result: 'passed', checkedAt: w.now(), account: ME, deviceId: 'd', path: 'p' };
@@ -1377,7 +1396,7 @@ test('a save that never arrives ends with the person, and one of a run that is o
   assert.ok(next(w).input);
   wanting(w, 'newest');
   releaseLocalLock(w.sheet.id, owner, { root: w.lockRoot });
-  assert.match(next(w).refusal.reason, /that run is over/);
+  assert.match(next(w).refusal.reason, /the run it was for is over/);
   assert.ok(next(w).input);
 });
 
@@ -1416,10 +1435,10 @@ function batch(t) {
   w.time = Date.now();
   [w.sheet] = w.connector.files;
   const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: w.session };
-  w.step = (script, step, more = {}) => {
+  w.step = (script, step, { args = [], ...more } = {}) => {
     w.time = Date.now();
     w.read(w.sheet.id);
-    const run = spawnSync(process.execPath, [fileURLToPath(new URL(`../skills/${script}`, import.meta.url))], { input: JSON.stringify({ step, root: w.project, read: 'latest', runId: w.runId, ...more }), encoding: 'utf8', env });
+    const run = spawnSync(process.execPath, [fileURLToPath(new URL(`../skills/${script}`, import.meta.url)), ...args], { input: JSON.stringify({ step, root: w.project, read: 'latest', runId: w.runId, ...more }), encoding: 'utf8', env });
     return JSON.parse(run.stdout);
   };
   w.apply = (...given) => w.step('tapjob-apply/scripts/apply.mjs', ...given);
@@ -1491,6 +1510,90 @@ test('mail is not called looked at while an earlier save is not in the Sheet', (
   const refused = track('reconciled', { search: { complete: true } });
   assert.equal(refused.ok, false);
   assert.match(refused.reason, /what `heartbeat` wanted saved is not in the Sheet/);
+});
+
+test('a run whose last save never arrived ends itself without the Sheet, and the next one goes on', (t) => {
+  const SUBMIT = 'tapjob-apply/submit/scripts/submit.mjs';
+  const w = batch(t);
+  const held = () => localLockHolder(w.sheet.id, { root: w.lockRoot })?.runId;
+  assert.ok(w.step(SUBMIT, 'heartbeat').save);
+  assert.match(w.save(w.sheet.id, { lost: 'Error: 403 PERMISSION_DENIED' }), /sent/);
+  assert.equal(w.step(SUBMIT, 'stop').ok, false);
+  assert.equal(held(), w.runId);
+  // Also with a read that shows the save is not there, and with one still ready to go.
+  const ended = w.step(SUBMIT, 'stopped', { unread: true });
+  assert.equal(ended.ok, true, ended.reason);
+  assert.equal(held(), undefined);
+  const before = w.sheetNow();
+  for (const again of [false, true]) assert.match(w.save(w.sheet.id, { again }), /^Nothing was written/);
+  assert.equal(w.sheetNow(), before);
+  // The next run is told once what is lost.
+  const start = () => { w.drive(w.sheet.id); return w.step(SUBMIT, 'start', { file: 'latest', runId: undefined }); };
+  assert.match(start().reason, /`heartbeat` wanted saved is not in the Sheet, and the run it was for is over.*Tell the person/);
+  const next = start();
+  assert.equal(next.ok, true, next.reason);
+  assert.equal(w.save(w.sheet.id), 'sent');
+});
+
+test('a search lets go without the Sheet though its last save never arrived, and clears it when it can', (t) => {
+  const w = batch(t);
+  const SUBMIT = 'tapjob-apply/submit/scripts/submit.mjs';
+  assert.equal(w.step(SUBMIT, 'stop').ok, true);
+  assert.equal(w.save(w.sheet.id), 'sent');
+  assert.equal(w.step(SUBMIT, 'stopped').ok, true);
+  const held = () => localLockHolder(w.sheet.id, { root: w.lockRoot })?.runId;
+  const search = (step, more) => { w.drive(w.sheet.id); return w.step('tapjob-find/scripts/find.mjs', step, { file: 'latest', ...more }); };
+  const begin = () => {
+    const found = search('lock');
+    assert.equal(found.ok, true, found.reason);
+    w.runId = found.runId;
+    assert.equal(held(), found.runId);
+  };
+  begin();
+  // Its rows can be read, so the save is sent again first, and the lock here stays for that.
+  assert.match(search('unlock').reason, /send it again/);
+  assert.equal(held(), w.runId);
+  assert.equal(w.save(w.sheet.id, { again: true }), 'sent');
+  const cleared = search('unlock');
+  assert.equal(cleared.ok, true, cleared.reason);
+  assert.equal(held(), undefined, 'let go before the write is handed out');
+  assert.equal(search('verify', { writes: 'latest' }).ok, false, 'not cleared yet');
+  assert.equal(w.save(w.sheet.id, { again: true }), 'sent');
+  assert.equal(storeOf(w).profile.lock, undefined);
+
+  begin();
+  assert.deepEqual([search('unlock', { read: undefined }).missing, held()], [['read'], undefined]);
+  assert.match(w.save(w.sheet.id), /^Nothing was written/);
+  assert.match(search('lock').reason, /the run it was for is over/);
+  begin();
+  assert.equal(w.save(w.sheet.id), 'sent');
+  assert.equal(search('unlock').ok, true);
+  assert.equal(w.save(w.sheet.id), 'sent');
+  const checked = search('verify', { writes: 'latest' });
+  assert.equal(checked.ok, true, checked.reason);
+  assert.equal(checked.save, undefined);
+});
+
+test('a step named twice does nothing, and what was ready before it is not sent', (t) => {
+  const w = batch(t);
+  assert.ok(w.step('tapjob-apply/submit/scripts/submit.mjs', 'heartbeat').save);
+  for (const script of ['tapjob-apply/submit/scripts/submit.mjs', 'tapjob-find/scripts/find.mjs']) {
+    assert.match(w.step(script, 'heartbeat', { args: ['stop'] }).reason, /named twice/);
+    assert.match(w.save(w.sheet.id), /^Nothing was written/);
+  }
+});
+
+test('a look at the mail that is refused its rows leaves no search of an earlier one', (t) => {
+  const w = batch(t);
+  const TRACK = 'tapjob-track/scripts/track.mjs';
+  const search = { complete: true, from: w.now(), through: w.now() };
+  w.drive(w.sheet.id);
+  const looked = w.step(TRACK, 'reconcile', { file: 'latest', messages: [], search });
+  assert.equal(looked.ok, true, looked.reason);
+  if (looked.save) assert.equal(w.save(w.sheet.id), 'sent');
+  assert.equal(w.step(TRACK, 'reconcile', { read: 'never-kept', messages: [], search: { ...search, complete: false } }).ok, false);
+  w.drive(w.sheet.id);
+  assert.deepEqual(w.step(TRACK, 'reconciled', { file: 'latest' }).missing, ['search']);
 });
 
 test('several skills put the same save into one write', async (t) => {

@@ -156,7 +156,7 @@ test('a retry takes the manifest from where it was left, and refuses without one
 test('every step names a missing run or read', () => inWorld(async (world) => {
   const env = { now: world.now(), lockRoot: world.lockRoot };
   for (const name of ['heartbeat', 'stop']) names(world.steps[name]({ root: world.root }, env), 'runId', 'accounts', 'file', 'tabs');
-  names(world.steps.reconciled({ root: world.root }, env), 'runId', 'accounts', 'file', 'tabs', 'search');
+  names(world.steps.reconciled({ root: world.root }, env), 'runId', 'accounts', 'file', 'tabs');
   names(world.steps.stopped({}, { now: world.now(), lockRoot: world.lockRoot }), 'root', 'runId', 'accounts', 'file', 'tabs');
 }));
 

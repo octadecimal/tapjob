@@ -4,6 +4,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256 } from './digest.mjs';
+import { pause, whileHeld } from './local-lock.mjs';
 import { isObject } from './values.mjs';
 
 export const folderOf = (project) => join(project, '.tapjob', 'reads');
@@ -41,19 +42,6 @@ export function staysInside(project) {
   }
 }
 export const LINKED = 'the folder .tapjob of this project is a link or holds one, so nothing in it was read, written or deleted. Ask whoever set up Tapjob to put a real folder there';
-
-export const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-// Windows refuses a file for a moment while another process replaces or scans it.
-export function whileHeld(run) {
-  for (let tries = 1; ; tries += 1) {
-    try {
-      return run();
-    } catch (error) {
-      if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || tries >= 10) throw error;
-      pause(25);
-    }
-  }
-}
 
 // undefined: there is none. null: it cannot be read.
 export function local(project, name) {

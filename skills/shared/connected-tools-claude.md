@@ -52,6 +52,7 @@ the next step takes, go on in the same message:
 | `park` or `block` | READ, `park`, SAVE, READ, `next`, SAVE |
 | Mail was searched | READ, `reconcile`, SAVE, READ, `reconciled` |
 | Ending a run | READ, `stop`, SAVE, READ, `stopped` |
+| The Sheet cannot be read, or a SAVE never arrives | `stopped` with `"unread": true`, or the `unlock` of a search, without `read` |
 
 - Read the answers in order. After a refusal, or a SAVE that failed, the calls behind it
   change nothing: SAVE says that nothing was written, and the steps refuse too. Do what

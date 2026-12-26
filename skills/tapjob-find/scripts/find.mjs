@@ -18,7 +18,7 @@ import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat,
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { keepSave, lastSave } from '../../shared/lib/claude-saves.mjs';
 import { COME_BACK, lacks, proven } from '../../shared/lib/context.mjs';
-import { acquireLocalLock, localLockHolder, localLockState, releaseLocalLock, renewLocalLock } from '../../shared/lib/local-lock.mjs';
+import { acquireLocalLock, localLockHolder, localLockState, releaseLocalLock, renewLocalLock, standingLock } from '../../shared/lib/local-lock.mjs';
 import { scopeApplies } from '../../shared/lib/answers.mjs';
 import { employerKey } from '../../shared/lib/employers.mjs';
 import { ALERT_SEARCH, ALERT_SEARCHES, inMailbox, mailSearches, sentFrom } from '../../shared/lib/mail-search.mjs';
@@ -123,6 +123,8 @@ function holdsLocal(sheetId, owner, options) {
   acquireLocalLock(sheetId, owner, options);
   return same(localLockHolder(sheetId, options), owner);
 }
+// For a claim: without the lock of a run that let go here and could not clear the Sheet.
+const claimable = (profile, sheetId, options) => ({ ...profile, lock: standingLock(profile, sheetId, options) });
 const isQuiet = (profile, now) => describeLock(profile.lock, { now }).state !== 'active';
 
 function guard(ctx, input, env, runId = input.runId) {
@@ -604,13 +606,13 @@ function historyQuestion(profile, jobs, waiting) {
 }
 
 const LOOK_UP = /not read on the employer’s own page|not seen to be open/;
-function check(ctx, input) {
+function check(ctx, input, env) {
   preflight(ctx, input);
   const { store } = ctx;
   const { profile } = store;
   const { criteria } = need(readCriteria(profile.search));
   // Another run's lock stops the search before it starts.
-  if (profile.lock && !holdsLock(profile, { deviceId: input.binding.deviceId, runId: input.runId })) need(claimLock({ binding: input.binding, profile, runId: '', now: input.now }));
+  if (profile.lock && !holdsLock(profile, { deviceId: input.binding.deviceId, runId: input.runId })) need(claimLock({ binding: input.binding, profile: claimable(profile, input.binding.sheetId, env.lockOptions), runId: '', now: input.now }));
   const waiting = new Set(store.jobs.filter((j) => onHold(j) && j.reason.startsWith('Waiting on')).flatMap((j) => holders(store, store.jobs, j, input.now)));
   const open = openLists(store);
   if (open.length > 1) refuse('More than one list is waiting to be approved. Someone needs to look at the Jobs tab.');
@@ -661,14 +663,20 @@ function searches({ employers = [], from: saved, history, now, binding }, env) {
 function lock(ctx, input, env) {
   preflight(ctx, input);
   need(readCriteria(ctx.store.profile.search));
+  const profile = claimable(ctx.store.profile, input.binding.sheetId, env.lockOptions);
   const runId = env.newId();
-  const { value } = need(claimLock({ binding: input.binding, profile: ctx.store.profile, runId, now: input.now }));
+  const { value } = need(claimLock({ binding: input.binding, profile, runId, now: input.now }));
   const out = writer(ctx, input, runId);
   out.setProfile('lock', value, input.now);
-  const local = acquireLocalLock(input.binding.sheetId, { deviceId: input.binding.deviceId, runId }, env.lockOptions);
+  const owner = { deviceId: input.binding.deviceId, runId };
+  const local = acquireLocalLock(input.binding.sheetId, owner, env.lockOptions);
   if (!local.ok) {
     refuse(local.holder ? `Another run holds the lock on this machine. It was last active ${localLockState(input.binding.sheetId, env.lockOptions)?.minutes ?? 0} minutes ago.`
       : `A lock on this machine cannot be read. Ask whoever set up Tapjob to delete ${local.dir} after checking nothing is running.`);
+  }
+  if (!profile.lock && claimable(ctx.store.profile, input.binding.sheetId, env.lockOptions).lock) {
+    releaseLocalLock(input.binding.sheetId, owner, env.lockOptions);
+    refuse('The run that was over has just taken its lock again to clear it. Wait a minute, then read the Sheet again.');
   }
   return { ok: true, runId, writes: out.writes };
 }
@@ -694,6 +702,7 @@ function unlock(input, env) {
   const { binding, runId } = input;
   const owner = { deviceId: binding?.deviceId, runId };
   let keep = false;
+  let unread = true;
   try {
     const ctx = read(input);
     const { profile } = ctx.store;
@@ -703,11 +712,15 @@ function unlock(input, env) {
     // with what it lacked, it still clears it.
     if (holdsLock(profile, owner)) checks.forEach(need);
     const allowed = holdsLock(profile, owner);
+    unread = false;
     // Free after an earlier unlock that could not read the Sheet: taken again, so
     // that no other run starts before the Sheet is cleared.
     if (allowed && (same(localLockHolder(binding.sheetId, env.lockOptions), owner) || acquireLocalLock(binding.sheetId, owner, env.lockOptions).ok)) {
-      if (!isQuiet(profile, input.now)) out.setProfile('lock', '', input.now);
-      else if (renewLocalLock(binding.sheetId, owner, env.lockOptions).ok) {
+      if (!isQuiet(profile, input.now)) {
+        // Handed out only once no other run can start before it is saved.
+        if (!releaseLocalLock(binding.sheetId, owner, env.lockOptions).ok) refuse('This run could not let go of its lock on this machine. Run `unlock` again.');
+        out.setProfile('lock', '', input.now);
+      } else if (renewLocalLock(binding.sheetId, owner, env.lockOptions).ok) {
         keep = true;
         out.setProfile('lock', need(heartbeat(profile, owner, input.now)).value, input.now);
         return { ok: false, again: true, reason: `${COME_BACK} Make these writes, read the Sheet again and run \`unlock\` again.`, writes: out.writes };
@@ -715,7 +728,7 @@ function unlock(input, env) {
     }
     return { ok: true, writes: out.writes };
   } finally {
-    if (binding?.sheetId && !keep) releaseLocalLock(binding.sheetId, owner, env.lockOptions);
+    if (binding?.sheetId && !keep) releaseLocalLock(binding.sheetId, owner, { ...env.lockOptions, unread });
   }
 }
 
@@ -955,6 +968,9 @@ function plan(ctx, input, env) {
   const lastAt = recorded.map((r) => String(r.at)).sort().at(-1);
   const stopped = recorded.length > 0 && ['enough', 'time'].includes(ending(recorded, sources, { enough, started, now: lastAt }).status);
   const notCounted = [];
+  // With its fragment: a list may show each posting at an anchor of its own page.
+  const address = (url) => `${canonicalUrl(url)}${URL.canParse(url) ? new URL(url).hash : ''}`;
+  const postings = new Set([...input.candidates, ...store.jobs].flatMap((one) => [one?.url, ...list(one?.aliases)]).filter((url) => string(url)).map(address));
   for (const pass of list(input.passes)) {
     const source = sourceName(pass?.source);
     if (!sources.includes(source) || !Number.isInteger(pass.pass) || pass.pass < 1) refuse('Each pass needs a number and one of the planned sources.');
@@ -985,6 +1001,11 @@ function plan(ctx, input, env) {
       const end = lastOf(recorded.filter((r) => r.pass !== pass.pass), source);
       if (end?.exhausted && end.complete) refuse(`${which}: this source was read to its end in pass ${end.pass}. Leave it out of later passes.`);
       if (!queries.length || queries.length > MOST_QUERIES || ![pass.query].flat().every((q) => string(q))) refuse(`${which} does not say what was searched. Give \`query\`, word for word, or a list of up to ${MOST_QUERIES}.`);
+      // What a search found is no search. A thread, and a list read to its end, are pages.
+      // Whether a posting's address is also that of a list, only its reader can tell.
+      if (source !== 'thread' && !value.exhausted && pass.isList !== true && queries.every((q) => postings.has(address(q)))) {
+        refuse(`${which} names only pages of single postings, not the search that led to them. Give in \`query\` the words that were searched or the address of the list that was read. If one of these is the address of a list that was read, add \`isList: true\` to the pass. If there was neither, send \`complete: false\` and say why in \`gaps\`.`);
+      }
       // Anything wider goes through private mail that has nothing to do with jobs.
       if (source === 'alerts' && !queries.every((q) => ALERT_SEARCHES.includes(q))) refuse(`${which}: only alert mail from LinkedIn and Indeed is read, with the search \`${inMailbox(ALERT_SEARCH, input.binding?.mailbox, env.session)}\`. Make it, and give exactly that as \`query\`.`);
       const others = recorded.filter((r) => r.source === source && r.pass !== pass.pass && r.complete);
@@ -1244,18 +1265,40 @@ function trim(ctx, input, env) {
 }
 
 // After writing, on a fresh read: what still has to be written.
+// The part of `writes` that is not as a step returned it, or undefined.
+function lostPart({ appends, updates }) {
+  if (!Array.isArray(appends)) return 'appends';
+  if (!Array.isArray(updates)) return 'updates';
+  const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+  const faults = [
+    ...appends.map((one, i) => (!TAB_LIST.includes(one?.tab) ? `appends.${i}.tab` : !Array.isArray(one.records) || !one.records.every((r) => isObject(r) && string(r[TABS[one.tab].id])) ? `appends.${i}.records` : null)),
+    ...updates.map((one, i) => (TAB_LIST.includes(one?.tab) && string(one.id) && Object.hasOwn(TABS[one.tab].columns, String(one.header)) ? null : `updates.${i}`)),
+  ];
+  return faults.find(Boolean);
+}
+// What `unlock` returned to clear the lock.
+const isRelease = ({ appends, updates }) => !appends.length && updates.some((u) => u.header === 'value')
+  && updates.every((u) => u.tab === 'Profile' && u.id === 'lock' && (u.header === 'updatedAt' || (u.header === 'value' && u.value === '')));
+
 function verify(ctx, input, env) {
   const { writes } = input;
-  if (!writes) refuse('There is nothing to check.');
+  const lost = lostPart(writes);
+  if (lost) refuse(missingInput([`writes.${lost}`], 'Give `writes` whole, as it was returned.').reason, [`writes.${lost}`]);
+  if (isRelease(writes)) {
+    // This run holds no lock any more, and has nothing else to write.
+    preflight(ctx, input);
+    if (ctx.store.profile.lock?.run === writes.runId) refuse('The Sheet still shows this run. Run `unlock` again, make its writes and read the Sheet again.');
+    return { ok: true, writes: writer(ctx, input, writes.runId).writes };
+  }
   guard(ctx, input, env, writes.runId);
   const out = writer(ctx, input, writes.runId);
   const conflicting = [];
-  for (const { tab, records } of list(writes.appends)) {
+  for (const { tab, records } of writes.appends) {
     const result = reconcileAppend(tab, records, ctx.tables[tab].records);
     conflicting.push(...result.conflicting);
     for (const record of records) if (result.missing.includes(record[TABS[tab].id])) out.append(tab, record);
   }
-  for (const { tab, id, header, value } of list(writes.updates)) {
+  for (const { tab, id, header, value } of writes.updates) {
     const record = ctx.tables[tab].records.find((r) => r[TABS[tab].id] === id);
     if (!record) {
       conflicting.push(id);
@@ -1289,6 +1332,9 @@ function report(ctx, input, env) {
   const { store } = ctx;
   const { profile } = store;
   const summary = input.summary ?? {};
+  for (const [name, entries] of Object.entries({ removed: summary.removed, held: summary.held, 'progress.left': summary.progress?.left })) {
+    if (![undefined, null].includes(entries) && !(Array.isArray(entries) && entries.every((one) => one && typeof one === 'object'))) refuse(missingInput([`summary.${name}`], 'It is a list, as `plan` returned it.').reason, [`summary.${name}`]);
+  }
   const listed = store.jobs.filter((j) => summary.listId && j.listId === summary.listId && !j.dismissed && !heldFor(j.reason)?.refused).sort((a, b) => a.number - b.number);
   const closed = listed.filter((j) => j.verification === 'closed');
   const waits = (j) => Boolean(heldFor(j.reason));
@@ -1351,7 +1397,7 @@ function report(ctx, input, env) {
   ];
 
   const writes = checkWriter(input.binding, profile).ok;
-  const able = writes && describeLock(profile.lock, { now: input.now }).state === 'free';
+  const able = writes && describeLock(claimable(profile, input.binding?.sheetId, env.lockOptions).lock, { now: input.now }).state === 'free';
   const actions = [];
   if (able && !covered) actions.push('Answer the questions about your earlier applications, so new jobs can be counted.');
   if (able && covered && ticked.length && env.canApply) actions.push(`Say “apply to all” to apply to the ${ticked.length} ticked ${ticked.length === 1 ? 'job' : 'jobs'}.`);
@@ -1381,11 +1427,18 @@ const WAYS_ON = [
 export function find(command, given, options = {}) {
   const { session, project = process.cwd() } = options;
   const root = given?.root ?? project;
-  // There no step gets rows that miss the last save, so what is left to check is the rest.
+  // There no step gets rows that miss the last save, so what is left to check is the rest,
+  // and for the save of `unlock` that the lock is gone.
   const checking = Boolean(session) && command === 'verify' && given?.writes === 'latest';
-  const writes = checking ? { runId: lastSave(root, session, options)?.writes?.runId ?? given.runId, appends: [], updates: [] } : undefined;
+  const last = checking ? lastSave(root, session, options)?.writes : undefined;
+  const writes = last && isRelease(last) ? last : { runId: last?.runId ?? given?.runId, appends: [], updates: [] };
   const taken = takeRead(given, { session, lockRoot: options.lockRoot }, { project: root, bound: true });
-  if (taken.refusal?.missing) return taken.refusal;
+  if (taken.refusal?.missing) {
+    // The run still lets go of this machine, as `unlock` does with any failed read. Not
+    // when only its last save is missing in the Sheet: that one can still be sent again.
+    if (command === 'unlock' && !taken.unsaved) find(command, { ...given, read: undefined }, options);
+    return taken.refusal;
+  }
   let { input } = taken;
   options.onRead?.(taken.taken);
   if (checking && input) input = { ...input, writes };
@@ -1440,10 +1493,22 @@ function main() {
   }
   const session = claudeSession();
   let taken;
-  const result = find(process.argv[2], input, { session, onRead: (read) => { taken = read; } });
-  const { writes, ...answer } = result;
-  const shown = taken ? keepSave(answer, { ...writes, writes }, { session, project: input?.root ?? process.cwd(), taken, step: process.argv[2] }) : result;
-  process.stdout.write(`${JSON.stringify(shown)}\n`);
+  let result;
+  try {
+    const [, , named] = process.argv;
+    const twice = named && input?.step && input.step !== named;
+    // No SAVE behind it sends what an earlier step left.
+    if (twice) takeRead({ root: input.root }, { session });
+    result = twice ? { ok: false, reason: `The step is named twice: \`${named}\` as an argument and another in \`step\`. Name one.` } : find(named ?? input?.step, input, { session, onRead: (read) => { taken = read; } });
+    if (taken) {
+      const { writes, ...answer } = result;
+      result = keepSave(answer, { ...writes, writes }, { session, project: input?.root ?? process.cwd(), taken, step: named ?? input?.step });
+    }
+  } catch (error) {
+    // The message is left out: it may hold private text.
+    result = { ok: false, reason: `The step stopped (${error.code ?? error.name}), and nothing was planned. Check that its input is as the guide says, then run it again.` };
+  }
+  process.stdout.write(`${JSON.stringify(result)}\n`);
   process.exitCode = result.ok ? 0 : 2;
 }
 
