@@ -147,6 +147,17 @@ test('`reconciled` knows whether the search was complete from `reconcile` of the
     assert.deepEqual(await known({ ...planned.search, from: '2026-01-01T00:00:00Z' }), ['search.complete']);
     assert.deepEqual(await known({ complete: 'yes' }), ['search.complete']);
   }
+  // One that was refused leaves nothing of an earlier search, whatever it lacked.
+  const good = { search: { ...planned.search, complete: true }, messages: [] };
+  for (const bad of [{ messages: 'none' }, { findings: 'none' }, { tabs: {} }, { accounts: [] }]) {
+    await world.save(await world.step('reconcile', good));
+    assert.equal(await known({}), 'shown');
+    assert.equal((await world.step('reconcile', { ...good, ...bad })).ok, false, JSON.stringify(bad));
+    assert.deepEqual(await known({}), ['search.complete'], JSON.stringify(bad));
+  }
+  // Said to be unknown, it is not taken from there.
+  await world.save(await world.step('reconcile', good));
+  assert.deepEqual(await known({ complete: null }), ['search.complete']);
   // A look without a search leaves nothing to go by.
   await world.save(await world.step('reconcile', {}));
   assert.deepEqual(await known({}), ['search.complete']);

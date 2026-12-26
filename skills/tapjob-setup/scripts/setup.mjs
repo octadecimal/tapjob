@@ -1027,7 +1027,13 @@ function staleLock(c, binding, rows, store) {
   const held = othersLock(c, binding.sheetId, binding.deviceId);
   const paused = oldRun(c, { held, lock, rows });
   if (paused) return paused;
+  const counts = () => Boolean(standingLock({ lock, writerEpoch: lock.epoch }, binding.sheetId, c.locks));
+  const counted = counts();
   claimLocal(c, binding.sheetId, binding.deviceId, held);
+  if (!counted && counts()) {
+    unlockLocal(c, binding.sheetId, binding.deviceId);
+    stop('The run that was over has just taken its lock again to clear it', 'Wait a minute, then say “set up Tapjob” again.');
+  }
   return perform(lockCell(c, binding, rows, '').ops(binding.sheetId));
 }
 
