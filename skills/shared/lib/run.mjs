@@ -1,6 +1,6 @@
 // Starting, refreshing and ending a run. Each answers with the cells to save.
 import { randomUUID } from 'node:crypto';
-import { acquireLocalLock, localLockState, releaseLocalLock, standingLock, takeOverLocalLock } from './local-lock.mjs';
+import { acquireLocalLock, localLockState, noteClearing, releaseLocalLock, standingLock, takeOverLocalLock } from './local-lock.mjs';
 import { claimLock, describeLock, releaseLock, STALE_AFTER_MINUTES } from './writer.mjs';
 import { isUuid } from './values.mjs';
 import { openSheet, openRun, beat, lacks, lastActivity, problem, readBinding, readsFor, refuse, remember } from './context.mjs';
@@ -42,6 +42,10 @@ export function start(input, env) {
   if (profile.lock?.run === runId || held?.holder.runId === runId) return refuse('A new run needs its own ID.');
   const local = held ? takeOverLocalLock(binding.sheetId, held.holder, owner, { ...options, step: held.step }) : acquireLocalLock(binding.sheetId, owner, options);
   if (!local.ok) return refuse('Another run has just taken the lock on this machine. Let it finish.');
+  if (!lock && standingLock(profile, binding.sheetId, options)) {
+    releaseLocalLock(binding.sheetId, owner, options);
+    return refuse('The run that was over has just taken its lock again to clear it. Wait a minute, then read the Sheet again.');
+  }
   remember(context, runId, env);
 
   const claimed = claimLock({ binding, profile: { ...profile, lock: undefined }, runId, now: env.now });
@@ -67,6 +71,7 @@ export function stop(input, env) {
   const context = openRun(input, env, { late: true });
   if (!context.ok) return context;
   const { value } = releaseLock(context.profile, context.owner);
+  noteClearing(context.binding.sheetId, context.owner, { root: env.lockRoot });
   return { ok: true, updates: context.update('Profile', 'lock', { value, updatedAt: env.now }), unfinished: unfinished(context) };
 }
 

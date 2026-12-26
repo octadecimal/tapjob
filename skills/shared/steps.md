@@ -89,7 +89,7 @@ missing too.
 After three in a row, say what could not be read, or show the `screen` if there is
 one, and stop. End your run first: `stopped` with `"unread": true` and only `root` and
 `runId`. It needs no read, and the next `start` can go on at once, here or in a new
-thread. It refuses while an attempt of yours is open. Then both locks stay: go on in the
+thread, unless you had already run `stop`: then it waits 15 minutes. It refuses while an attempt of yours is open. Then both locks stay: go on in the
 same thread with the same `runId` within 15 minutes. After that, stop it and start
 another. A new thread has to [take over](#starting-and-ending-a-run) after 15 minutes.
 

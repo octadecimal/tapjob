@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { Readable } from 'node:stream';
 import { tempFolder } from '../practice/temp.mjs';
 import { practiceEnv } from '../practice/apply/env.mjs';
 import { checkSearch, searchLines } from '../practice/agent/check-search.mjs';
@@ -15,7 +17,7 @@ import { rehearseScripted } from '../practice/agent/scripted-run.mjs';
 import { SEEKER } from '../practice/agent/seeker.mjs';
 import { SETS } from '../practice/agent/sets.mjs';
 import { HARMLESS, WEB_TOOLS } from '../practice/agent/web.mjs';
-import { createReader, isPublic, lookupPublic } from '../practice/agent/web-reader.mjs';
+import { createReader, isPublic, lookupPublic, oneLine } from '../practice/agent/web-reader.mjs';
 import { addressFault, isList, partsOf, personalIn, robotsOf, robotsSay, siteOf, turnedAway } from '../practice/agent/web-rules.mjs';
 import { SYSTEMS } from '../skills/tapjob-find/scripts/systems.mjs';
 import { createWorld, toolsFor } from '../practice/agent/world.mjs';
@@ -111,6 +113,13 @@ test('the reader keeps to robots rules and refusals, waits between pages and sta
   assert.deepEqual([again.refused, again.again, made.length], ['site', true, asked]);
   assert.equal((await read('https://f.shut.com/1')).status, 200);
   assert.deepEqual([(await read('https://down.com/x')).refused, (await read('https://html.com/x')).status, (await read('nothing')).refused], ['failed', 200, 'address']);
+});
+
+test('a page with a character that ends a line somewhere is still one message', async () => {
+  const message = { id: 1, page: { body: 'one\u2028two\u2029three\nfour' } };
+  const lines = [];
+  for await (const line of createInterface({ input: Readable.from([`${oneLine(message)}\n`]) })) lines.push(line);
+  assert.deepEqual(lines.map((line) => JSON.parse(line)), [message]);
 });
 
 test('a name that leads into this machine or its network is no website', async () => {

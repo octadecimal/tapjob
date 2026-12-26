@@ -172,10 +172,14 @@ const get = (address) => new Promise((done, failed) => {
   request.on('error', failed);
 });
 
+// One message on one line. A page may hold a character that ends a line for whoever reads
+// line by line, though not in JSON.
+export const oneLine = (message) => JSON.stringify(message).replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const read = createReader({ get });
   createInterface({ input: process.stdin }).on('line', async (line) => {
     const { id, url, list } = JSON.parse(line);
-    process.stdout.write(`${JSON.stringify({ id, page: await read(url, { list }) })}\n`);
+    process.stdout.write(`${oneLine({ id, page: await read(url, { list }) })}\n`);
   }).on('close', () => process.exit());
 }

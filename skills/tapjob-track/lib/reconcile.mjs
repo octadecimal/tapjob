@@ -12,7 +12,7 @@ import { answered, attemptOf, conflictDigest, conflicts, disputed, madeAt, noted
 import { CHECK_AFTER_HOURS, attemptedAt, dueForCheck, matchMessage, validMessage } from './receipts.mjs';
 import { trackScreen } from './screen.mjs';
 import { aboutAttempt, waitingForMail } from './searches.mjs';
-import { NOT_ABOUT, confirmLook, heldByMail, lastSearch, mailFirst, mayHaveAnswer, noteLook, noteSearch, openMail } from '../../shared/lib/late-mail.mjs';
+import { NOT_ABOUT, confirmLook, forgetSearch, heldByMail, lastSearch, mailFirst, mayHaveAnswer, noteLook, noteSearch, openMail } from '../../shared/lib/late-mail.mjs';
 import { mailSearches } from '../../shared/lib/mail-search.mjs';
 import { NOT_SHOWN, ownMailbox, withAccount } from '../../shared/lib/mailbox.mjs';
 
@@ -237,6 +237,7 @@ function applyFinding(entry, { finding, statement, messageId, noMail }, { mail, 
 // input adds { messages?, search?: { complete, from, through }, findings?, mailbox? },
 // `mailbox` only in Claude Code (see ownMailbox).
 export function reconcile(input, env) {
+  forgetSearch(input, env);
   const context = openRun(input, env);
   if (!context.ok) return context;
   const { store, profile, root, now } = context;
@@ -343,7 +344,7 @@ export function reconciled(input, env) {
   // Left out, it is what `reconcile` was told of the same search.
   const known = lastSearch(context);
   const isSame = known && ['from', 'through'].every((key) => [undefined, known[key]].includes(input.search?.[key]));
-  const search = { ...input.search, complete: input.search?.complete ?? (isSame ? known.complete : undefined) };
+  const search = { ...input.search, complete: input.search?.complete === undefined && isSame ? known.complete : input.search?.complete };
   if (typeof search.complete !== 'boolean') return missingInput([input.search ? 'search.complete' : 'search'], '`complete` is true or false.');
   const { store, root, now } = context;
   const stuck = [];

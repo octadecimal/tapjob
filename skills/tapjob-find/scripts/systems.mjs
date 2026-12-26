@@ -142,7 +142,7 @@ export function rowsOf(system, name, body) {
   const { jobs, row, page, employer } = SYSTEMS[system];
   const found = jobs(body);
   if (!found) return null;
-  const rows = found.filter((job) => job && typeof job === 'object').map((job) => { const one = row(job); return { ...one, url: /^https:\/\//.test(one.url) ? one.url : page(name, one.id, job) }; }).filter((one) => one.id && one.title);
+  const rows = found.filter((job) => job && typeof job === 'object').map((job) => { const one = row(job); return { ...one, title: one.title.replace(/\s+/g, ' '), url: /^https:\/\//.test(one.url) ? one.url : page(name, one.id, job) }; }).filter((one) => one.id && one.title);
   return { employer: employer?.(body) || rows.find((one) => one.employer)?.employer || '', rows };
 }
 

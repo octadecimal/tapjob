@@ -673,14 +673,20 @@ function searches({ employers = [], from: saved, history, now, binding }, env) {
 function lock(ctx, input, env) {
   preflight(ctx, input);
   need(readCriteria(ctx.store.profile.search));
+  const profile = claimable(ctx.store.profile, input.binding.sheetId, env.lockOptions);
   const runId = env.newId();
-  const { value } = need(claimLock({ binding: input.binding, profile: claimable(ctx.store.profile, input.binding.sheetId, env.lockOptions), runId, now: input.now }));
+  const { value } = need(claimLock({ binding: input.binding, profile, runId, now: input.now }));
   const out = writer(ctx, input, runId);
   out.setProfile('lock', value, input.now);
-  const local = acquireLocalLock(input.binding.sheetId, { deviceId: input.binding.deviceId, runId }, env.lockOptions);
+  const owner = { deviceId: input.binding.deviceId, runId };
+  const local = acquireLocalLock(input.binding.sheetId, owner, env.lockOptions);
   if (!local.ok) {
     refuse(local.holder ? `Another run holds the lock on this machine. It was last active ${localLockState(input.binding.sheetId, env.lockOptions)?.minutes ?? 0} minutes ago.`
       : `A lock on this machine cannot be read. Ask whoever set up Tapjob to delete ${local.dir} after checking nothing is running.`);
+  }
+  if (!profile.lock && claimable(ctx.store.profile, input.binding.sheetId, env.lockOptions).lock) {
+    releaseLocalLock(input.binding.sheetId, owner, env.lockOptions);
+    refuse('The run that was over has just taken its lock again to clear it. Wait a minute, then read the Sheet again.');
   }
   return { ok: true, runId, writes: out.writes };
 }
@@ -720,8 +726,11 @@ function unlock(input, env) {
     // Free after an earlier unlock that could not read the Sheet: taken again, so
     // that no other run starts before the Sheet is cleared.
     if (allowed && (same(localLockHolder(binding.sheetId, env.lockOptions), owner) || acquireLocalLock(binding.sheetId, owner, env.lockOptions).ok)) {
-      if (!isQuiet(profile, input.now)) out.setProfile('lock', '', input.now);
-      else if (renewLocalLock(binding.sheetId, owner, env.lockOptions).ok) {
+      if (!isQuiet(profile, input.now)) {
+        // Handed out only once no other run can start before it is saved.
+        if (!releaseLocalLock(binding.sheetId, owner, env.lockOptions).ok) refuse('This run could not let go of its lock on this machine. Run `unlock` again.');
+        out.setProfile('lock', '', input.now);
+      } else if (renewLocalLock(binding.sheetId, owner, env.lockOptions).ok) {
         keep = true;
         out.setProfile('lock', need(heartbeat(profile, owner, input.now)).value, input.now);
         return { ok: false, again: true, reason: `${COME_BACK} Make these writes, read the Sheet again and run \`unlock\` again.`, writes: out.writes };
@@ -981,7 +990,9 @@ function plan(ctx, input, env) {
   const lastAt = recorded.map((r) => String(r.at)).sort().at(-1);
   const stopped = recorded.length > 0 && ['enough', 'time'].includes(ending(recorded, sources, { enough, started, now: lastAt }).status);
   const notCounted = [];
-  const postings = new Set([...input.candidates, ...store.jobs].flatMap((one) => [one?.url, ...list(one?.aliases)]).filter((url) => string(url)).map(canonicalUrl));
+  // With its fragment: a list may show each posting at an anchor of its own page.
+  const address = (url) => `${canonicalUrl(url)}${URL.canParse(url) ? new URL(url).hash : ''}`;
+  const postings = new Set([...input.candidates, ...store.jobs].flatMap((one) => [one?.url, ...list(one?.aliases)]).filter((url) => string(url)).map(address));
   for (const pass of list(input.passes)) {
     const source = sourceName(pass?.source);
     if (!sources.includes(source) || !Number.isInteger(pass.pass) || pass.pass < 1) correct('Each pass needs a number and one of the planned sources.');
@@ -1021,8 +1032,9 @@ function plan(ctx, input, env) {
       if (end?.exhausted && end.complete) correct(`${which}: this source was read to its end in pass ${end.pass}. Leave it out of later passes.`);
       if (!queries.length || queries.length > MOST_QUERIES || ![pass.query].flat().every((q) => string(q))) correct(`${which} does not say what was searched. Give \`query\`, word for word, or a list of up to ${MOST_QUERIES}.`);
       // What a search found is no search. A thread, and a list read to its end, are pages.
-      if (source !== 'thread' && !value.exhausted && queries.every((q) => postings.has(canonicalUrl(q)))) {
-        correct(`${which} names only pages of single postings, not the search that led to them. Give in \`query\` the words that were searched or the address of the list that was read. If there was neither, send \`complete: false\` and say why in \`gaps\`.`);
+      // Whether a posting's address is also that of a list, only its reader can tell.
+      if (source !== 'thread' && !value.exhausted && pass.isList !== true && queries.every((q) => postings.has(address(q)))) {
+        correct(`${which} names only pages of single postings, not the search that led to them. Give in \`query\` the words that were searched or the address of the list that was read. If one of these is the address of a list that was read, add \`isList: true\` to the pass. If there was neither, send \`complete: false\` and say why in \`gaps\`.`);
       }
       // Anything wider goes through private mail that has nothing to do with jobs.
       if (source === 'alerts' && !queries.every((q) => ALERT_SEARCHES.includes(q))) correct(`${which}: only alert mail from LinkedIn and Indeed is read, with the search \`${inMailbox(ALERT_SEARCH, input.binding?.mailbox, env.session)}\`. Make it, and give exactly that as \`query\`.`);
@@ -1507,7 +1519,10 @@ function main() {
   }
   let result;
   try {
-    result = find(process.argv[2] ?? input?.step, input, { session: claudeSession() });
+    const [, , named] = process.argv;
+    result = named && input?.step && input.step !== named
+      ? { ok: false, reason: `The step is named twice: \`${named}\` as an argument and another in \`step\`. Name one.` }
+      : find(named ?? input?.step, input, { session: claudeSession() });
   } catch (error) {
     // The message is left out: it may hold private text.
     result = { ok: false, reason: `The step stopped (${error.code ?? error.name}), and nothing was planned. Check that its input is as the guide says, then run it again.` };

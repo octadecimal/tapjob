@@ -10,6 +10,19 @@ import { sha256 } from './digest.mjs';
 export const LOCK_ROOT = join(homedir(), '.tapjob', 'locks');
 const place = (sheetId, root = LOCK_ROOT) => ({ root, dir: join(root, sha256(sheetId).slice(0, 32)) });
 
+// Windows refuses a file for a moment while another process replaces or scans it.
+export const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+export function whileHeld(run) {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return run();
+    } catch (error) {
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || tries >= 10) throw error;
+      pause(25);
+    }
+  }
+}
+
 const named = (value) => typeof value === 'string' && value !== '';
 
 const same = (a, b) => Boolean(a && b) && a.deviceId === b.deviceId && a.runId === b.runId;
@@ -58,6 +71,11 @@ export function acquireLocalLock(sheetId, { deviceId, runId }, options = {}) {
   }
   writeFileSync(join(dir, 'owner.json'), JSON.stringify({ deviceId, runId }), { flag: 'wx' });
   touch(dir, options.now);
+  // From here on its lock counts, so a crash before its word is gone lets nobody in.
+  if (!takeBackWord(dir, { deviceId, runId })) {
+    rmSync(dir, REMOVE);
+    return { ok: false, holder: null, dir: overFile(dir) };
+  }
   return { ok: true, dir };
 }
 
@@ -156,20 +174,40 @@ export function takeOverLocalLock(sheetId, from, { deviceId, runId }, options = 
 export function renewLocalLock(sheetId, owner, options = {}) {
   const { dir } = place(sheetId, options.root);
   const { holder, step } = lastOwner(dir);
-  if (!same(holder, owner)) return { ok: false, holder, dir };
+  if (!same(holder, owner) || !takeBackWord(dir, owner)) return { ok: false, holder, dir };
   touch(dir, options.now);
   return takeOverLocalLock(sheetId, holder, owner, { ...options, step });
 }
 
+const REMOVE = { recursive: true, maxRetries: 10, retryDelay: 25 };
+// A run's own word that it is over, see `releaseLocalLock`. It ends when that run takes
+// its lock again. False when one may still stand. That of another run is left.
 const overFile = (dir) => `${dir}.over.json`;
+const overRun = (dir) => JSON.parse(whileHeld(() => readFileSync(overFile(dir), 'utf8')));
+function takeBackWord(dir, owner) {
+  try {
+    if (!same(overRun(dir), owner)) return true;
+  } catch (error) {
+    if (error.code === 'ENOENT') return true;
+  }
+  try {
+    whileHeld(() => rmSync(overFile(dir), { force: true }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // The lock in the Sheet as it still counts. That of a run that let go on this machine
 // itself, and has not taken its lock here again, is only a cell nobody could clear.
+// Whoever goes on over it asks again once it holds the lock here: until then that run
+// may have come back, planned to clear the cell and let go.
 export function standingLock({ lock, writerEpoch }, sheetId, options = {}) {
   if (!lock || lock.epoch !== writerEpoch) return lock;
   const run = { deviceId: lock.device, runId: lock.run };
   const { dir } = place(sheetId, options.root);
   try {
-    return same(JSON.parse(readFileSync(overFile(dir), 'utf8')), run) && !same(holderOf(dir), run) ? undefined : lock;
+    return same(overRun(dir), run) && !same(holderOf(dir), run) ? undefined : lock;
   } catch {
     return lock;
   }
@@ -178,16 +216,30 @@ export function standingLock({ lock, writerEpoch }, sheetId, options = {}) {
 // Only a named owner releases, and only a lock whose holder can be read and
 // matches. A folder with no readable owner is never cleared here. `unread`: the Sheet
 // may still show this run, which it could not clear there. Its word that it is over
-// is kept, so that the next run need not wait for it (standingLock).
+// is kept, so that the next run need not wait for it (standingLock). Not when it was
+// about to clear the lock there: that save could still land on the next run's.
 export function releaseLocalLock(sheetId, owner, options = {}) {
   const { dir } = place(sheetId, options.root);
   const holder = holderOf(dir);
   const { deviceId, runId } = owner ?? {};
   if (!named(deviceId) || !named(runId) || !same(holder, { deviceId, runId })) return { ok: false, holder, dir };
+  // Before the lock goes, so that at no time it is free and the word still stands.
+  if (!options.unread && !takeBackWord(dir, holder)) return { ok: false, holder, dir };
+  // One that cannot be read may be its own.
+  const clearing = existsSync(join(dir, CLEARING)) && same(keptWithLock(sheetId, CLEARING, options) ?? holder, holder);
   // Marked as let go first. A run that has just taken over keeps its lock.
   const gone = takeOverLocalLock(sheetId, holder, { deviceId, runId: randomUUID() }, options);
   if (!gone.ok) return gone;
-  if (options.unread) writeFileSync(overFile(dir), JSON.stringify({ deviceId, runId }));
-  rmSync(dir, { recursive: true, maxRetries: 10, retryDelay: 25 });
+  if (options.unread && !clearing) {
+    try {
+      whileHeld(() => writeFileSync(overFile(dir), JSON.stringify({ deviceId, runId })));
+    } catch {
+      // Without it the next run waits, as after any run that just stopped.
+    }
+  }
+  rmSync(dir, REMOVE);
   return { ok: true, dir };
 }
+const CLEARING = 'clearing.json';
+// This run is about to clear its lock in the Sheet, and still holds the one here.
+export const noteClearing = (sheetId, { deviceId, runId }, options = {}) => keepWithLock(sheetId, CLEARING, { deviceId, runId }, options);

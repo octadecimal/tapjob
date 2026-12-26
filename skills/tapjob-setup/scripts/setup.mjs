@@ -1025,9 +1025,15 @@ function staleLock(c, binding, rows, store) {
       'Finish or stop the run on that machine.', 'If that machine is gone, ask whoever set up Tapjob to recover the writer.');
   }
   const held = othersLock(c, binding.sheetId, binding.deviceId);
+  const counts = () => Boolean(standingLock({ lock, writerEpoch: lock.epoch }, binding.sheetId, c.locks));
+  const counted = counts();
   const paused = oldRun(c, { held, lock, rows });
   if (paused) return paused;
   claimLocal(c, binding.sheetId, binding.deviceId, held);
+  if (!counted && counts()) {
+    unlockLocal(c, binding.sheetId, binding.deviceId);
+    stop('Another run has just taken the lock on this machine', 'Wait for that run to finish.');
+  }
   return perform(lockCell(c, binding, rows, '').ops(binding.sheetId));
 }
 

@@ -216,7 +216,8 @@ A pass counts only when that source was searched again in that pass, more
 broadly than before, and in this run: `searchedAt` is when. One searched before
 `lock` comes back in `summary.notCounted`; what it found stays. `query` is the
 search that was run, word for word, or the address of the list or thread that was
-read, or a list of up to 40 of them made in that pass, never the postings they led to. Otherwise send `complete: false` with the reason
+read, or a list of up to 40 of them made in that pass, never the postings they led to. If a posting has the list's own address, add
+`isList: true`. Otherwise send `complete: false` with the reason
 in `gaps`, such as `not searched again`.
 One search is never two passes: `plan` refuses it. Then correct that pass and run
 `plan` again instead of stopping.

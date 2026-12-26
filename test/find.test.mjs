@@ -267,6 +267,59 @@ test('a pass that names only the postings it found names no search', async () =>
   assert.match((await plan({ pass: 2, query: pages }, [])).reason, /^Pass 2 of careers names only pages/);
 });
 
+test('postings on the page of a list are no reason to refuse the list', async () => {
+  const page = (slug) => `https://careers.${slug}.example.test/jobs`;
+  const posting = (name, slug, url) => lead(name, { postingId: 'R-1', url });
+  const cases = {
+    'a list with further pages': [{ query: page('alpha'), cursor: 'page=2' }, [posting('Alpha', 'alpha', `${page('alpha')}#role-1`)]],
+    'the lists of two employers': [{ query: [page('alpha'), page('beta')], cursor: '' }, [posting('Alpha', 'alpha', `${page('alpha')}#role-1`), posting('Beta', 'beta', `${page('beta')}#role-1`)]],
+  };
+  for (const [name, [pass, leads]] of Object.entries(cases)) {
+    const m = await machine();
+    await m.lock();
+    const plan = (over, candidates = leads) => m.call('plan', { runId: m.runId, width: 'everything', sources: ['careers'], history: inventory(), candidates, passes: [{ source: 'careers', pass: 1, complete: true, gaps: [], ...pass, ...over }] });
+    const planned = await plan({});
+    assert.equal(planned.ok, true, `${name}: ${planned.reason}`);
+    assert.match((await plan({ query: leads.map((one) => one.url) })).reason, /names only pages of single postings/, name);
+    // Also once they are in the Sheet.
+    await m.write(planned);
+    const next = await plan({ pass: 2, query: [pass.query].flat().map((url) => `${url}?team=2`), cursor: '' }, []);
+    assert.equal(next.ok, true, `${name}: ${next.reason}`);
+    assert.equal((await plan({}, [])).ok, true, name);
+  }
+});
+
+test('an address that is both a posting and a list counts once it is said to be a list', async () => {
+  const list = 'https://careers.alpha.example.test/jobs';
+  const m = await machine();
+  await m.lock();
+  const plan = (over) => m.call('plan', { runId: m.runId, width: 'everything', sources: ['careers'], history: inventory(), candidates: [lead('Alpha', { url: list })], passes: [{ source: 'careers', pass: 1, query: list, cursor: 'page=2', complete: true, gaps: [], ...over }] });
+  for (const isList of [undefined, false, 'yes']) {
+    const refused = await plan({ isList });
+    assert.equal(refused.ok, false);
+    assert.match(refused.reason, /add `isList: true`/);
+  }
+  const planned = await plan({ isList: true });
+  assert.equal(planned.ok, true, planned.reason);
+});
+
+test('a search that starts while the one before it takes its lock again waits', async () => {
+  const m = await machine();
+  await m.lock();
+  const old = await m.input({ runId: m.runId });
+  const { tabs, ...unread } = old;
+  find('unlock', unread, m.opts);
+  let cleared;
+  const refused = find('lock', old, { ...m.opts, newId() {
+    cleared = find('unlock', old, m.opts);
+    return ids.make(999);
+  } });
+  assert.equal(cleared.writes.updates.find((u) => u.header === 'value').value, '');
+  assert.equal(refused.ok, false);
+  assert.match(refused.reason, /read the Sheet again/);
+  assert.equal(localLockHolder(ids.sheet, { root: m.lockRoot }), null);
+});
+
 test('a search that could not read the Sheet lets go, and the next one starts at once', async () => {
   const m = await machine();
   await m.lock();
@@ -607,6 +660,8 @@ test('the command reads standard input, writes no record files and runs when ins
       assert.equal(bad.status, 2, how);
       const told = JSON.parse(bad.stdout);
       assert.deepEqual([told.missing, told.screen], [['tabs'], undefined]);
+      const twice = spawnSync(process.execPath, [script, 'check'], { cwd, input: JSON.stringify({ ...await m.input(), step: 'lock' }), encoding: 'utf8' });
+      assert.deepEqual([twice.status, JSON.parse(twice.stdout).reason.slice(0, 24)], [2, 'The step is named twice:']);
       assert.deepEqual(readdirSync(cwd), []);
     }
   } finally {

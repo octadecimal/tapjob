@@ -3,7 +3,7 @@
 // run has looked for that mail. What it looked for is kept beside the lock on this
 // machine and goes with it. The time is the script's own.
 import { realpathSync } from 'node:fs';
-import { refuse } from './context.mjs';
+import { readBinding, refuse } from './context.mjs';
 import { madeAt } from './evidence.mjs';
 import { samePosting } from './history.mjs';
 import { keepWithLock, keptWithLock } from './local-lock.mjs';
@@ -81,6 +81,12 @@ export function mailFirst(context, jobs = goingOn(context)) {
 export function noteSearch(context, search) {
   const { complete, from, through } = search ?? {};
   keep(context, { ...kept(context), search: typeof complete === 'boolean' ? { complete, from, through } : null });
+}
+// A look that begins leaves nothing of the last one's search, however it ends.
+export function forgetSearch(input, env) {
+  const sheetId = typeof input?.root === 'string' ? readBinding(input.root).binding?.sheetId : null;
+  const found = sheetId && keptWithLock(sheetId, FILE, { root: env.lockRoot });
+  if (found?.search && found.runId === input.runId) keepWithLock(sheetId, FILE, { ...found, search: null }, { root: env.lockRoot });
 }
 export const lastSearch = (context) => kept(context).search ?? null;
 

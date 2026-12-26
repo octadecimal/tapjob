@@ -110,9 +110,11 @@ export function startReader({ env }) {
   child.on('close', end);
   child.stdin.on('error', () => {});
   createInterface({ input: child.stdout }).on('line', (line) => {
-    const { id, page } = JSON.parse(line);
-    waiting.get(id)?.done(page);
-    waiting.delete(id);
+    let answer;
+    // What cannot be read ends the page it was for, not the rehearsal.
+    try { answer = JSON.parse(line); } catch { return; }
+    waiting.get(answer.id)?.done(answer.page);
+    waiting.delete(answer.id);
   });
   return {
     read: (url, options) => new Promise((done, failed) => {
