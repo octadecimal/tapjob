@@ -14,6 +14,12 @@ const FROM_POSTMASTER = ['delivery', 'bounce'];
 // Where Gmail, the connected mail app, sends its own notices from.
 const GMAIL_NOTICES = 'googlemail.com';
 
+// How far this machine's clock may be ahead of Gmail's, so that an answer looks older
+// than its attempt. Only for what a site or a mail system sends at once: a person
+// answers later. Never for a code or link to sign in, where an older one is wrong.
+export const CLOCK_AHEAD_SECONDS = 120;
+const AT_ONCE = ['receipt', 'delivery', 'bounce'];
+
 // Without a receipt by then, the person is asked to look for themselves.
 export const CHECK_AFTER_HOURS = 48;
 export const attemptedAt = (row) => Date.parse(row.attemptedAt ?? row.updatedAt);
@@ -77,9 +83,17 @@ export function matchMessage(message, rows, jobs) {
   const second = (time) => Math.floor(Date.parse(time) / 1000);
   const received = second(message.receivedAt);
   const weighed = rows
-    .filter((row) => row.attemptedAt && second(row.attemptedAt) <= received)
+    .filter((row) => row.attemptedAt && second(row.attemptedAt) <= received + (AT_ONCE.includes(message.kind) ? CLOCK_AHEAD_SECONDS : 0))
     .map((row) => ({ row, weight: weigh(message, row, jobs.find((job) => job.jobId === row.jobId)) }))
     .filter(({ weight }) => weight);
+  // An attempt made before the message goes before one that only the clock may explain.
+  const early = weighed.filter(({ row }) => second(row.attemptedAt) > received);
+  const found = choose(weighed.filter((one) => !early.includes(one)), early);
+  return found.match === 'unmatched' ? choose(early) : found;
+}
+
+// early: others it may be about, which are not chosen here.
+function choose(weighed, early = []) {
   // Attempts that may have gone out come first. One known not to have been
   // sent, or refused by the form, is only considered when no other fits.
   const open = weighed.filter(({ row }) => DISPATCHED.includes(row.state) || row.state === 'failed');
@@ -89,8 +103,8 @@ export function matchMessage(message, rows, jobs) {
   const strong = pool.filter(({ weight }) => weight.strong);
   const named = strong.filter(({ weight }) => weight.reference);
   const best = named.length ? named : strong;
-  // It names the posting of one that is not open, so it may be about that one.
-  const other = pool === open && !named.length && closed.some(({ weight }) => weight.strong && weight.reference);
+  // It names the posting of one that is not open, or early, so it may be about that one.
+  const other = !named.length && [...(pool === open ? closed : []), ...early].some(({ weight }) => weight.strong && weight.reference);
   if (best.length === 1 && !other) return { match: 'matched', applicationId: best[0].row.applicationId, candidates: [] };
-  return { match: 'ambiguous', candidates: [...(best.length ? best : pool), ...(pool === open ? closed : [])].map(({ row }) => row.applicationId) };
+  return { match: 'ambiguous', candidates: [...(best.length ? best : pool), ...(pool === open ? closed : []), ...early].map(({ row }) => row.applicationId) };
 }

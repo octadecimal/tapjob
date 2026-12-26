@@ -8,7 +8,9 @@ import { ids, jobRecord, applicationRecord } from '../skills/shared/fixtures/rec
 import { acknowledged, applyOnce, createWorld, startRun, stopRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import { TABS } from '../skills/shared/lib/schema.mjs';
 import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
+import { matches } from '../practice/agent/mail.mjs';
 import * as track from '../skills/tapjob-track/lib/reconcile.mjs';
+import { matchMessage } from '../skills/tapjob-track/lib/receipts.mjs';
 import { searches } from '../skills/tapjob-track/lib/searches.mjs';
 
 const manifest = JSON.parse(readFileSync(new URL('../skills/shared/fixtures/manifest.valid.json', import.meta.url), 'utf8'));
@@ -233,8 +235,7 @@ test('their word that it is about an attempt settles it for both', async () => {
   });
 });
 
-test('mail that names an attempt that was not sent is never taken for another one alone', async () => {
-  const { matchMessage } = await import('../skills/tapjob-track/lib/receipts.mjs');
+test('mail that names an attempt that was not sent is never taken for another one alone', () => {
   const jobs = ['a', 'b'].map((id) => ({ jobId: id, employer: 'Example', title: 'Engineer', url: `https://jobs.example.test/${id}`, aliases: [], postingId: '' }));
   const row = (id, state) => ({ applicationId: id, jobId: id, state, channel: 'web', destination: `https://jobs.example.test/${id}`, attemptedAt: '2026-12-23T20:00:00.000Z' });
   const rows = [row('a', 'rejected'), row('b', 'submitted')];
@@ -242,10 +243,43 @@ test('mail that names an attempt that was not sent is never taken for another on
   assert.deepEqual(about('Example got your application for Engineer: https://jobs.example.test/a'), { match: 'ambiguous', candidates: ['b', 'a'] });
   assert.equal(about('Example got your application for Engineer: https://jobs.example.test/b').applicationId, 'b');
   assert.equal(about('Example got your application for Engineer').applicationId, 'b');
-  // Gmail gives whole seconds, so an answer at once has a time before the attempt's.
-  const at = (receivedAt) => matchMessage({ ...receipt, receivedAt, subject: 'Received', text: 'Example got your application for Engineer: https://jobs.example.test/b' }, [{ ...row('b', 'submitted'), attemptedAt: '2026-12-23T20:00:00.900Z' }], jobs).match;
-  assert.deepEqual([at('2026-12-23T20:00:00Z'), at('2026-12-23T19:59:59Z')], ['matched', 'unmatched']);
 });
+
+test('an answer that looks older than its attempt still counts for two minutes, and never for a wrong one', () => {
+  const jobs = ['a', 'b'].map((id) => ({ jobId: id, employer: 'Example', title: 'Engineer', url: `https://jobs.example.test/${id}`, aliases: [], postingId: '' }));
+  const at = (seconds) => new Date(Date.parse('2026-12-23T20:00:00Z') + seconds * 1000).toISOString();
+  const row = (id, seconds, over) => ({ applicationId: id, jobId: id, state: 'submitted', channel: 'web', destination: `https://jobs.example.test/${id}`, attemptedAt: at(seconds), ...over });
+  const named = 'Example got your application for Engineer: https://jobs.example.test/b';
+  const match = (rows, over) => matchMessage({ ...receipt, receivedAt: at(0), subject: 'Received', text: 'Example got your application for Engineer', ...over }, rows, jobs);
+  const b = { match: 'matched', applicationId: 'b', candidates: [] };
+  // Gmail gives whole seconds, so even with the right clock an answer at once looks older.
+  for (const seconds of [0.9, 1, 90, 120]) assert.deepEqual(match([row('b', seconds)]), b, `${seconds} s`);
+  for (const seconds of [121, 180]) assert.equal(match([row('b', seconds)], { text: named }).match, 'unmatched', `${seconds} s`);
+  // Two that fit equally well, and one of them that the message names.
+  assert.deepEqual(match([row('a', 30), row('b', 90)]), { match: 'ambiguous', candidates: ['a', 'b'] });
+  assert.deepEqual(match([row('a', 30), row('b', 90)], { text: named }), b);
+  // One that was made before it goes first, unless it names the other.
+  assert.equal(match([row('a', -30), row('b', 90)]).applicationId, 'a');
+  assert.deepEqual(match([row('a', -30), row('b', 90)], { text: named }), { match: 'ambiguous', candidates: ['a', 'b'] });
+  assert.deepEqual(match([row('a', -40), row('a', -30, { applicationId: 'a2' }), row('b', 90)]), { match: 'ambiguous', candidates: ['a', 'a2', 'b'] });
+  // Nobody at the employer answers before the application is there.
+  for (const kind of ['other', 'interview', 'rejection']) assert.equal(match([row('b', 90)], { kind, text: named }).match, 'unmatched', kind);
+  const sent = row('b', 90, { state: 'emailed', channel: 'email', destination: 'hiring@example.test' });
+  assert.equal(match([sent], { kind: 'bounce', from: 'postmaster@example.test', text: 'Not delivered: hiring@example.test' }).applicationId, 'b');
+});
+
+test('with the clock of this machine ahead, the receipt is searched for and confirms the application', () => afterRejection((r) => {
+  const row = r.Applications[0];
+  r.Jobs.push({ ...r.Jobs[0], jobId: ids.job.B, employer: 'Beta', employerKey: 'beta', title: 'Analyst', url: 'https://jobs.beta.example/1', aliases: [], postingId: 'REQ-77' });
+  r.Applications.push({ ...row, applicationId: ids.app.B, jobId: ids.job.B, state: 'submitted', destination: 'https://jobs.beta.example/1', attemptedAt: '2026-12-23T21:00:00.500Z', evidence: [{ at: '2026-12-23T21:00:05Z', kind: 'nativeSuccess', detail: 'x' }], nextAction: '' });
+}, async ({ world, look }) => {
+  const mail = { messageId: 'early-1', account: 'person@example.test', from: 'Jobs <no-reply@beta.example>', subject: 'Received', text: 'Beta got your application for Analyst, REQ-77.', receivedAt: '2026-12-23T20:58:31Z', kind: 'receipt' };
+  const { queries } = await world.step('searches');
+  assert.ok(queries.some((query) => matches(query, mail)), queries.join(' '));
+  const { found } = await look({ messages: [mail] });
+  assert.equal(found.ok, true, found.reason);
+  assert.equal((await world.row(ids.app.B)).state, 'confirmed');
+}));
 
 test('no word is taken before they were asked, nor in place of that question', () => afterRejection(two, async ({ look, retry }) => {
   const say = (finding, more) => ({ applicationId: app, finding, statement: 'Not that I know.', ...more });
