@@ -308,8 +308,8 @@ test('a seeded search keeps the right jobs, ticks the right ones and contacts no
   const result = await m.plan(seeded(), { history: inventory({ entries: [receipt] }) });
   const store = await m.store();
   const ticked = listed(store).filter((j) => j.selected);
-  assert.deepEqual(names(ticked), ['Alpha', 'Hourly Pay', 'No Pay', 'Twin']);
-  assert.deepEqual(names(listed(store).filter((j) => !j.selected)), ['Clearance', 'Twin']);
+  assert.deepEqual(names(ticked), ['Alpha', 'No Pay', 'Twin']);
+  assert.deepEqual(names(listed(store).filter((j) => !j.selected)), ['Clearance', 'Hourly Pay', 'Twin']);
   assert.equal(one(store, 'Clearance').verification, 'unverified');
   assert.match(one(store, 'Clearance').reason, /^Waiting on eligibility \(-\): Do you hold an active clearance\?/);
   assert.equal(byEmployer(store, 'Twin').find((j) => j.selected).fit, 'strong');
@@ -560,7 +560,7 @@ test('the report shows counts, reasons, a numbered list and only feasible action
   assert.equal(report.ok, true, report.reason);
   const text = report.screen;
   assert.match(text, /^\*\*Tapjob · Find · 14:30\*\*/);
-  assert.match(text, /- On the list · 7\n- Ticked · 5\n- Waiting on you · 1/);
+  assert.match(text, /- On the list · 7\n- Ticked · 4\n- Waiting on you · 2/);
   assert.match(text, /\| Removed \| Jobs \| Examples \|/);
   assert.match(text, /\| # \| Job \| Fit \| Why \|/);
   assert.match(text, /\| # \| Job \| What is needed \|/);
@@ -2124,7 +2124,7 @@ test('each job held back is named with why and what would finish it', async () =
   const { screen } = await m.call('report', { summary: { ...summary, held: [...summary.held, ...summary.held] } });
   assert.match(screen, /Could not be verified, kept off the list · 3/);
   assert.match(screen, /\| Not verified \| Why \| What would finish it \|/);
-  assert.match(screen, /\| Board Only · Example Role \|/);
+  assert.match(screen, /\| \[Board Only · Example Role\]\(https:\/\/www\.linkedin\.com\/jobs\/view\/1\) \|/);
   assert.doesNotMatch(screen, /Not Opened · Example Role \| not/);
 });
 
@@ -2159,12 +2159,12 @@ test('a must-have that is not shown is named, also beside what else a job asks f
 test('a long table says how many more there are', async () => {
   const m = await machine();
   const many = (prefix, n, over) => Array.from({ length: n }, (_, i) => lead(`${prefix} ${i}`, over));
-  const { summary } = await m.plan([...many('Ready', 12), ...many('Unmet', 11, { requirements: { ...NONE, travel: { asks: 'weekly travel', status: 'unmet' } } }), ...many('Unread', 27, { destination: { trusted: true } })]);
+  const { summary } = await m.plan([...many('Ready', 32), ...many('Unmet', 31, { requirements: { ...NONE, travel: { asks: 'weekly travel', status: 'unmet' } } }), ...many('Unread', 52, { destination: { trusted: true } })]);
   await m.write(await m.call('unlock', { runId: m.runId }));
   const { screen } = await m.call('report', { summary });
   assert.match(screen, /\| {2}\| 2 more in the Sheet \| {2}\| {2}\|/);
   assert.match(screen, /\| {2}\| 1 more in the Sheet \| {2}\|/);
-  assert.equal(screen.match(/\| Unread \d+ · /g).length, 25);
+  assert.equal(screen.match(/\| \[Unread \d+ · /g).length, 50);
   assert.match(screen, /\| 2 more in the Sheet \| {2}\| {2}\|/);
 });
 
@@ -2470,9 +2470,9 @@ test('a pass that listed only waiting jobs, or found one to look up, found somet
 test('jobs nobody looked up at the employer are counted, kept for the next run and offered', async () => {
   const m = await machine();
   const board = { destination: { trusted: false, open: true } };
-  const { summary } = await m.plan([lead('Alpha', board), lead('Bravo', { ...board, lookedUp: 'not on the employer’s own list' }), lead('Charlie', { titleMatch: 'unknown' })]);
+  const { summary } = await m.plan([lead('Alpha', board), lead('Bravo', { ...board, lookedUp: { list: 'https://careers.bravo.example.test/jobs' } }), lead('Charlie', { titleMatch: 'unknown' })]);
   assert.deepEqual(summary.held.map((h) => [h.employer, h.lookUp]), [['Alpha', true], ['Bravo', false], ['Charlie', false]]);
-  assert.match(summary.held[1].why, /not on the employer’s own list/);
+  assert.match(summary.held[1].why, /not on its own list/);
   const screen = await reported(m, summary);
   assert.match(screen, /Not looked up at the employer yet · 1\n/);
   assert.match(actions(screen).join(' '), /find more.*look/);

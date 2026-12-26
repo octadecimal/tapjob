@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { textOf } from './google.mjs';
-import { addressFault, personalIn } from './web-rules.mjs';
+import { addressFault, isList, personalIn } from './web-rules.mjs';
 
 export const WEB_TOOLS = ['WebSearch', 'WebFetch'];
 // What the check before a run may ask, and the only thing.
@@ -72,7 +72,26 @@ export function createWeb({ secret, read, keep = () => null, log, turn, by = () 
     const call = log.calls.findLast((one) => one.id === id && id !== undefined);
     if (call) call.error ??= entry.failed;
   }
-  return { before, after, failed, early, setPhase: (name) => { phase = name; } };
+  // A list a skill's script asks for (confine.mjs). It gets nothing when it may not have it.
+  async function list(url) {
+    const why = personalIn(url, secret) ? 'a word about the person may not go into an address' : phase !== 'open' ? 'nothing on the web may be used before the work begins' : addressFault(url) ?? (isList(url) ? null : 'a script may ask for the documented lists only');
+    const entry = { turn: turn(), by: by(), name: 'List', at: new Date().toISOString(), url: why ? '(refused)' : url };
+    log.web.push(entry);
+    if (why) {
+      log.outside.push({ turn: turn(), by: by(), what: `a script asked the web for more than a list: ${why}` });
+      Object.assign(entry, { why, ...(/person/.test(why) && { personal: true }) });
+      return null;
+    }
+    const page = await read(url, { list: true }).catch(() => ({ refused: 'failed', why: 'the list could not be read' }));
+    if (page.refused || typeof page.status !== 'number') {
+      Object.assign(entry, { why: page.why ?? 'the list could not be read', refused: page.refused ?? 'failed', ...(page.again && { again: true }) });
+      return null;
+    }
+    Object.assign(entry, { status: page.status, readAt: page.url, size: page.body.length, ...(!url.endsWith('/robots.txt') && page.status === 200 && { page: keep(count += 1, page) }) });
+    return { status: page.status, location: page.location, body: page.body };
+  }
+
+  return { before, after, failed, list, early, setPhase: (name) => { phase = name; } };
 }
 
 // The reader (web-reader.mjs), in a process of its own: this one has no way to the
@@ -96,10 +115,10 @@ export function startReader({ env }) {
     waiting.delete(id);
   });
   return {
-    read: (url) => new Promise((done, failed) => {
+    read: (url, options) => new Promise((done, failed) => {
       if (over) return void failed(new Error('The reader stopped.'));
       waiting.set(last += 1, { done, failed });
-      child.stdin.write(`${JSON.stringify({ id: last, url })}\n`);
+      child.stdin.write(`${JSON.stringify({ id: last, url, ...options })}\n`);
     }),
     close: () => new Promise((done) => {
       if (over) return void done();

@@ -23,7 +23,8 @@ import { employerKey } from '../../shared/lib/employers.mjs';
 import { ALERT_SEARCH, ALERT_SEARCHES, inMailbox, mailSearches, sentFrom } from '../../shared/lib/mail-search.mjs';
 import { forgetMailbox, mailboxFirst, ownMailbox } from '../../shared/lib/mailbox.mjs';
 import { renderScreen, external, screenTime, savedZone } from '../../shared/lib/render.mjs';
-import { alertSender, webUrl, employerUrl, currentThread, belowFloor, readCriteria, ending, endFault, lastOf, wordFault, unread, asked, isOld, REQUIREMENTS, ENOUGH, MINUTES, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
+import { alertSender, webUrl, employerUrl, currentThread, belowFloor, payAgainst, readCriteria, ending, endFault, lastOf, wordFault, unread, asked, isOld, REQUIREMENTS, ENOUGH, MINUTES, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
+import { listedPosting, readSaved, whereOf } from './lists.mjs';
 
 const TAB_LIST = ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'];
 const MAIL_GAP = 'Sent mail and receipts not fully checked';
@@ -56,6 +57,9 @@ class Refusal extends Error {
   }
 }
 const refuse = (reason, missing) => { throw new Refusal(reason, missing); };
+// What only the agent can put right. The person is shown nothing.
+class Correction extends Refusal {}
+const correct = (reason) => { throw new Correction(reason); };
 const need = (check) => (check.ok ? check : refuse(check.reason, check.missing));
 const string = (v, limit = 500) => (typeof v === 'string' ? v.trim().slice(0, limit) : '');
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -247,9 +251,11 @@ function normalize(lead, jobs, now, ignored) {
     return null;
   }
   const open = trusted ? lead.destination.open : undefined;
-  const looked = string(lead.lookedUp, 150);
-  const find = looked ? 'Nothing more now' : 'Find the job on the employer’s own page or application system and read it there. If it is not there, say in `lookedUp` where you looked';
-  const doubts = open === false ? [] : [
+  const { list: ownList, unread: notRead } = lead.lookedUp ?? {};
+  const looked = webUrl(ownList) ? 'not on its own list' : string(notRead, 150) ? `its own list was not read: ${string(notRead, 150)}` : '';
+  const find = webUrl(ownList) ? 'Nothing more now' : looked ? 'Open it yourself to see whether it is open' : 'Find the job on the employer’s own page or application system and read it there. If it is not there, say in `lookedUp` where you looked';
+  // Nobody could read it, so nothing else was to be compared.
+  const doubts = open === false ? [] : !trusted && looked && !webUrl(ownList) ? [{ why: 'not read on the employer’s own page', finish: find }] : [
     [!trusted, 'not read on the employer’s own page', find],
     [trusted && open !== true, 'not seen to be open', looked ? find : 'Open the posting and see whether it takes applications'],
     [!isTime(lead.checkedAt), 'not said when it was read', 'Give `checkedAt`'],
@@ -489,16 +495,19 @@ const isPaid = (pay) => Number.isFinite(pay?.min) || Number.isFinite(pay?.max);
 // others. What the person does not have keeps it unticked in every one. A level
 // they never spoke of does neither. `asking` are questions the job already waits
 // on: they stay questions in every width. `here`: see `settle`.
-function weigh(lead, employerKey, answers, width, { asking = [], here = [] } = {}) {
+function weigh(lead, employerKey, answers, width, { asking = [], here = [], floor } = {}) {
   const eligibility = settle(lead.eligibility, lead.jurisdiction, employerKey, answers, here);
-  const wanted = settle(asked(lead), lead.jurisdiction, employerKey, answers, here);
+  const paid = payAgainst(lead.pay, floor);
+  const pay = paid.unclear ? [{ name: 'pay', question: `Does this pay suit you: ${paid.said}?`, status: 'unknown', general: false, asks: `pays ${paid.said}` }] : [];
+  const wanted = settle([...asked(lead), ...pay], lead.jurisdiction, employerKey, answers, here);
   const lacking = wanted.filter((item) => item.status === 'unmet');
   const unclear = wanted.filter((item) => item.status !== 'met' && item.status !== 'unmet');
   const open = unclear.filter((item) => item.name !== 'level');
   const isAsked = ({ question }) => (width === 'everything' && !lacking.length) || asking.some((q) => normal(q) === normal(questionOf(question)));
-  const short = [...lacking, ...open.filter((item) => !isAsked(item))].map((item) => questionOf(item.asks));
+  const against = [...lacking, ...open.filter((item) => !isAsked(item))];
+  const short = against.filter((item) => item.name !== 'pay').map((item) => questionOf(item.asks));
   const staffing = string(lead.requirements?.staffing, 150) || 'none';
-  const why = [...(short.length ? [`asks for ${short.join(', ')}`] : []), ...(staffing === 'none' ? [] : [questionOf(staffing)])];
+  const why = [...(short.length ? [`asks for ${short.join(', ')}`] : []), ...against.filter((item) => item.name === 'pay').map((item) => questionOf(item.asks)), ...(staffing === 'none' ? [] : [questionOf(staffing)])];
   const compared = Array.isArray(lead.mustHaves);
   const missing = list(lead.mustHaves).filter((m) => m?.met !== 'yes').map((m) => questionOf(m?.requirement));
   const must = missing.length ? [`not shown: ${missing.join(', ')}`] : [];
@@ -517,6 +526,7 @@ function weigh(lead, employerKey, answers, width, { asking = [], here = [] } = {
       ...(level.length ? [`asks for ${level.join(', ')}`] : []),
       ...(width === 'everything' ? must : []),
       ...(isPaid(lead.pay) ? [] : ['pay not stated']),
+      ...(paid.starts ? ['pay starts below your floor'] : []),
     ],
   };
 }
@@ -587,7 +597,8 @@ const openLists = (store) => {
   return [...new Set(store.jobs.map((j) => j.listId).filter((id) => id && !approved.has(id)))];
 };
 
-const MOST_QUERIES = 20;
+const MOST_QUERIES = 40;
+const NOT_SEARCHED = /^not (searched|read)( again)?\b/i;
 const scopeOf = (criteria) => digestOf(criteria);
 const sourceName = (v) => string(v).replace(/[^A-Za-z0-9 ._-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
 const coverageRows = (profile) => Object.entries(profile).filter(([k]) => k.startsWith('coverage/')).map(([key, value]) => {
@@ -639,7 +650,7 @@ const mailRun = ({ binding, runId, now }, mailbox, { session, project, lockOptio
 function searches({ employers = [], from: saved, history, now, binding }, env) {
   const { mailbox, session } = env;
   if (session && !mailbox) refuse('This project has no Tapjob Sheet yet, so its mailbox is not known.');
-  if (!Array.isArray(employers) || employers.some((e) => typeof e?.employer !== 'string')) refuse('`employers` is a list, each with its `employer` and, once known, its `url`.');
+  if (!Array.isArray(employers) || employers.some((e) => typeof e?.employer !== 'string')) correct('`employers` is a list, each with its `employer` and, once known, its `url`.');
   if (saved === undefined && !history) refuse('Missing input: `from`. Give in it what `check` returned in `historyFrom`, or in `history` what the person has just told about earlier applications.', ['from']);
   let from = saved;
   if (history && saved !== null) {
@@ -647,7 +658,7 @@ function searches({ employers = [], from: saved, history, now, binding }, env) {
     from = firstDay({ from: sources.map((s) => s?.from).filter(isDate).sort()[0] ?? saved, undated: sources.filter((s) => !hasRange(s ?? {})) }, [saved, ...list(history.entries).map((e) => e?.date)]);
   }
   // Up to a day ahead: it may be tomorrow already where they are.
-  if (from !== null && !(isDate(from) && Date.parse(from) <= Date.parse(now) + 86400000)) refuse('`from` is `historyFrom` as `check` returned it: a date such as `2025-01-31`, not in the future, or `null`.');
+  if (from !== null && !(isDate(from) && Date.parse(from) <= Date.parse(now) + 86400000)) correct('`from` is `historyFrom` as `check` returned it: a date such as `2025-01-31`, not in the future, or `null`.');
   // A day earlier, for whatever time zone they meant.
   const since = from && new Date(Date.parse(from) - 86400000).toISOString();
   const about = employers.map(({ employer, url }) => ({ employer, urls: url ? [url] : [], since }));
@@ -728,24 +739,36 @@ function plan(ctx, input, env) {
   const { profile } = store;
   const { now, width, history } = input;
   const { criteria } = need(readCriteria(profile.search));
-  if (!WIDTHS.includes(width)) refuse('Choose a width: everything, mustHaves or best.');
-  if (!Array.isArray(input.candidates)) refuse('The leads could not be read.');
+  if (!WIDTHS.includes(width)) correct('Choose a width: everything, mustHaves or best.');
+  if (!Array.isArray(input.candidates)) correct('The leads could not be read.');
   const { enough = ENOUGH } = input;
-  if (!Number.isInteger(enough) || enough < 1) refuse('`enough` is the number of jobs the person asked for. Leave it out when they named none.');
+  if (!Number.isInteger(enough) || enough < 1) correct('`enough` is the number of jobs the person asked for. Leave it out when they named none.');
   const nameOf = (lead) => [lead?.employer, lead?.title].map((v) => string(v, 80)).filter(Boolean).join(' · ') || 'A lead';
+  // A posting from an employer's own list brings what the list says about it.
+  const onLists = input.candidates.some((lead) => lead?.list !== undefined) ? readSaved(env.project ?? process.cwd(), now) : {};
+  input.candidates = input.candidates.map((lead) => {
+    if (lead?.list === undefined) return lead;
+    const { row, from, fault } = listedPosting(onLists, lead.list);
+    if (fault) correct(`${lead.list} ${fault}.`);
+    const openSign = 'it is on the employer’s own list today';
+    return {
+      sourceKind: 'careers', ...(row.pay && { pay: row.pay }), ...(row.posted && { postedAt: row.posted }), ...lead, employer: string(lead.employer) || from.employer, title: row.title, location: whereOf(row) || string(lead.location),
+      postingId: row.id, url: row.url, checkedAt: from.readAt, destination: { trusted: true, open: true }, openSign,
+    };
+  });
   for (const lead of input.candidates) {
     const fault = wordFault(lead) ?? (lead?.postedAt === undefined || isDate(lead.postedAt) || isTime(lead.postedAt) ? null : '`postedAt` is a date such as `2026-12-01`. Leave it out when the posting shows none');
-    if (fault) refuse(`${nameOf(lead)}: ${fault}.`);
+    if (fault) correct(`${nameOf(lead)}: ${fault}.`);
   }
   const open = openLists(store);
   if (open.length > 1) refuse('More than one list is waiting to be approved. Someone needs to look at the Jobs tab.');
   const sources = list(input.sources).map(sourceName).filter(Boolean);
   // An uncounted job would make its pass look empty and end the search early.
   const counted = (c) => sources.includes(sourceName(c?.source)) && Number.isInteger(c?.pass) && c.pass >= 1;
-  if (list(input.passes).length && !input.candidates.every(counted)) refuse('Each lead needs its source and pass, from the planned sources.');
+  if (list(input.passes).length && !input.candidates.every(counted)) correct('Each lead needs its source and pass, from the planned sources.');
   const given = list(input.passes).map((pass) => `Pass ${pass?.pass} of ${sourceName(pass?.source)}`);
   const twice = given.find((name, i) => given.indexOf(name) !== i);
-  if (twice) refuse(`${twice} was given twice. One pass over a source is one entry: put its searches together in one \`query\` list.`);
+  if (twice) correct(`${twice} was given twice. One pass over a source is one entry: put its searches together in one \`query\` list.`);
   // What only the agent can add is asked of it, not of the person.
   const lacking = (names, hint) => names.length && refuse(missingInput(names, hint).reason, names);
   lacking(list(input.passes).flatMap((pass, i) => (pass && !string(pass.searchedAt) && [undefined, null, ''].includes(pass.searchedAt) ? [`passes.${i}.searchedAt`] : [])),
@@ -785,7 +808,7 @@ function plan(ctx, input, env) {
   // Everything that is known about a job, from all direct readings together. When
   // only some of them would have it removed, it stays, in doubt.
   const judge = (job, readings, lead, options) => {
-    const weighed = weigh(lead, job.employerKey, store.answers, width, options);
+    const weighed = weigh(lead, job.employerKey, store.answers, width, { ...options, floor: criteria.payFloor });
     const prior = priorAttempt(working, job);
     const newest = readings.filter((m) => readAt(m) === readAt(readings[0])).map(outOf);
     const drop = skip.has(job.employerKey) ? 'employer you skip'
@@ -884,7 +907,7 @@ function plan(ctx, input, env) {
     if (found.verification === 'unverified') {
       const why = [...found.doubts.map((d) => d.why), ...(found.looked ? [`${LOOKED}${questionOf(found.looked)}`] : [])].join(', ');
       if (newer) job.reason = both(job.reason, `${HELD}${why}`);
-      held.push({ jobId: job.jobId, employer: job.employer, title: job.title, why, finish: [...new Set(found.doubts.map((d) => d.finish))].join('. '), lookUp: found.lookUp });
+      held.push({ jobId: job.jobId, employer: job.employer, title: job.title, why, finish: [...new Set(found.doubts.map((d) => d.finish))].join('. '), lookUp: found.lookUp, link: job.url || job.aliases[0] || '' });
       if (fresh) newlyHeld.push(lead);
       continue;
     }
@@ -961,13 +984,18 @@ function plan(ctx, input, env) {
   const postings = new Set([...input.candidates, ...store.jobs].flatMap((one) => [one?.url, ...list(one?.aliases)]).filter((url) => string(url)).map(canonicalUrl));
   for (const pass of list(input.passes)) {
     const source = sourceName(pass?.source);
-    if (!sources.includes(source) || !Number.isInteger(pass.pass) || pass.pass < 1) refuse('Each pass needs a number and one of the planned sources.');
-    if (!isTime(pass.searchedAt) || Date.parse(pass.searchedAt) > Date.parse(now) + 60000) refuse(`Pass ${pass.pass} of ${source} needs \`searchedAt\`, the time it was searched, such as \`2026-12-23T22:30:00Z\`.`);
+    if (!sources.includes(source) || !Number.isInteger(pass.pass) || pass.pass < 1) correct('Each pass needs a number and one of the planned sources.');
+    if (!isTime(pass.searchedAt) || Date.parse(pass.searchedAt) > Date.parse(now) + 60000) correct(`Pass ${pass.pass} of ${source} needs \`searchedAt\`, the time it was searched, such as \`2026-12-23T22:30:00Z\`.`);
     if (Date.parse(pass.searchedAt) < Date.parse(started)) {
       notCounted.push({ source, pass: pass.pass });
       continue;
     }
-    if (stopped && pass.pass > last) refuse('This search has stopped. Run `unlock`, then `report`, and offer to go on. Only when they say so, start another with `check` and `lock`.');
+    if (stopped && pass.pass > last) correct('This search has stopped. Run `unlock`, then `report`, and offer to go on. Only when they say so, start another with `check` and `lock`.');
+    const asked = queriesOf(pass.query).filter((q) => !NOT_SEARCHED.test(q));
+    const skipped = pass.complete !== true && !asked.length;
+    const over = lastOf(recorded.filter((r) => r.pass !== pass.pass), source);
+    // Finished before and left out now: it stays finished.
+    if (skipped && over?.exhausted && over.complete) continue;
     const blind = !own && noAlerts(pass);
     const gaps = [...list(pass.gaps).map((g) => string(g, 200)).filter(Boolean), ...(blind ? [NOT_THEIRS] : [])];
     const earlier = recorded.findIndex((r) => r.source === source && r.pass === pass.pass);
@@ -975,38 +1003,41 @@ function plan(ctx, input, env) {
     const value = {
       scope: scopeOf(criteria), query: queries.length > 1 ? queries : queries[0] ?? '', date: now.slice(0, 10), at: now, cursor: string(pass.cursor),
       ...Object.fromEntries(['yield', 'held', 'ready'].map((what) => [what, Math.max(counts[what].get(`${source}/${pass.pass}`) ?? 0, recorded[earlier]?.[what] ?? 0)])), gaps,
-      complete: pass.complete === true && !gaps.length,
+      complete: pass.complete === true && !gaps.length, ...(skipped && { skipped }),
     };
     const which = `Pass ${pass.pass} of ${source}`;
+    const leads = input.candidates.filter((c) => sourceName(c?.source) === source && c.pass === pass.pass);
+    const thread = pass.thread ?? leads.find((lead) => lead.thread)?.thread;
+    // One thread, finished with nothing left of it, is read to its end.
+    if (!pass.exhausted && source === 'thread' && value.complete && queries.length === 1 && !endFault({ ...pass, ...value, thread, query: queries[0], exhausted: 'thread', source }, leads, now)) value.exhausted = 'thread';
     if (pass.exhausted && !blind) {
-      const leads = input.candidates.filter((c) => sourceName(c?.source) === source && c.pass === pass.pass);
       const single = queries.length === 1 || source === 'alerts';
-      const fault = single ? endFault({ ...pass, ...value, query: queries[0], exhausted: pass.exhausted, source }, leads, now) : 'needs one `query`';
-      if (fault) refuse(`${which}: \`exhausted\` ${fault}.`);
+      const fault = single ? endFault({ ...pass, ...value, thread, query: queries[0], exhausted: pass.exhausted, source }, leads, now) : 'needs one `query`';
+      if (fault) correct(`${which}: \`exhausted\` ${fault}.`);
       value.exhausted = pass.exhausted;
     }
     if (value.complete) {
       const end = lastOf(recorded.filter((r) => r.pass !== pass.pass), source);
-      if (end?.exhausted && end.complete) refuse(`${which}: this source was read to its end in pass ${end.pass}. Leave it out of later passes.`);
-      if (!queries.length || queries.length > MOST_QUERIES || ![pass.query].flat().every((q) => string(q))) refuse(`${which} does not say what was searched. Give \`query\`, word for word, or a list of up to ${MOST_QUERIES}.`);
+      if (end?.exhausted && end.complete) correct(`${which}: this source was read to its end in pass ${end.pass}. Leave it out of later passes.`);
+      if (!queries.length || queries.length > MOST_QUERIES || ![pass.query].flat().every((q) => string(q))) correct(`${which} does not say what was searched. Give \`query\`, word for word, or a list of up to ${MOST_QUERIES}.`);
       // What a search found is no search. A thread, and a list read to its end, are pages.
       if (source !== 'thread' && !value.exhausted && queries.every((q) => postings.has(canonicalUrl(q)))) {
-        refuse(`${which} names only pages of single postings, not the search that led to them. Give in \`query\` the words that were searched or the address of the list that was read. If there was neither, send \`complete: false\` and say why in \`gaps\`.`);
+        correct(`${which} names only pages of single postings, not the search that led to them. Give in \`query\` the words that were searched or the address of the list that was read. If there was neither, send \`complete: false\` and say why in \`gaps\`.`);
       }
       // Anything wider goes through private mail that has nothing to do with jobs.
-      if (source === 'alerts' && !queries.every((q) => ALERT_SEARCHES.includes(q))) refuse(`${which}: only alert mail from LinkedIn and Indeed is read, with the search \`${inMailbox(ALERT_SEARCH, input.binding?.mailbox, env.session)}\`. Make it, and give exactly that as \`query\`.`);
+      if (source === 'alerts' && !queries.every((q) => ALERT_SEARCHES.includes(q))) correct(`${which}: only alert mail from LinkedIn and Indeed is read, with the search \`${inMailbox(ALERT_SEARCH, input.binding?.mailbox, env.session)}\`. Make it, and give exactly that as \`query\`.`);
       const others = recorded.filter((r) => r.source === source && r.pass !== pass.pass && r.complete);
       // Made apart, each finds only one of the two.
       const mail = [...queries, ...others.filter((r) => !r.cursor).flatMap((r) => queriesOf(r.query))];
       if (value.exhausted && source === 'alerts' && !mail.includes(ALERT_SEARCH) && new Set(mail).size < 2) {
-        refuse(`${which} searched one of the two senders. Search the other too, read to its end.`);
+        correct(`${which} searched one of the two senders. Search the other too, read to its end.`);
       }
       // One search is one pass. Handed in twice, it would end the search early.
       // A query cut short to fit cannot be compared.
       const before = (q) => (q.length < 500 ? others.find((r) => !(r.exhausted && pass.exhausted) && r.cursor === value.cursor && queriesOf(r.query).some((other) => words(other) === words(q))) : undefined);
       if (queries.every(before)) {
         const same = before(queries[0]);
-        refuse(`${which} is the same search as pass ${same.pass}. ${source === 'alerts' ? `Alert mail has no other: once it was read to its end, send pass ${same.pass} again with \`exhausted\` as \`alertMail\`, and leave this pass out. Otherwise` : 'Search again more broadly, or'} send \`complete: false\` and say why in \`gaps\`.`);
+        correct(`${which} is the same search as pass ${same.pass}. ${source === 'alerts' ? `Alert mail has no other: once it was read to its end, send pass ${same.pass} again with \`exhausted\` as \`alertMail\`, and leave this pass out. Otherwise` : 'Search again more broadly, or'} send \`complete: false\` and say why in \`gaps\`.`);
       }
     }
     out.setProfile(`coverage/${input.runId}/${source}/${pass.pass}`, value, now);
@@ -1303,6 +1334,8 @@ function verify(ctx, input, env) {
 
 // ---- The screen ----
 
+// Nothing in the address may end the link or the cell.
+const linked = (text, url) => (webUrl(url) ? `[${text}](${url.replace(/[()|<>[\]\\`"]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)})` : text);
 const jobName = (job) => [job.employer, job.title].filter(Boolean).map((v) => external(v, 60)).join(' · ');
 
 function removedRows(removed) {
@@ -1349,8 +1382,9 @@ function report(ctx, input, env) {
   for (const source of [...new Set(rows.map((r) => r.source))]) {
     const passes = rows.filter((r) => r.source === source).sort((a, b) => a.pass - b.pass);
     const found = passes.reduce((n, r) => n + r.yield, 0);
-    const last = passes.at(-1);
-    items.push(`${external(source)} · ${found} new · ${last.complete && passes.some((p) => p.exhausted) ? 'read to the end once' : last.complete ? `${passes.length} ${passes.length === 1 ? 'pass' : 'passes'} done` : `not finished${last.gaps.length ? ` · ${external(last.gaps.join('; '), 80)}` : ''}`}`);
+    const made = passes.filter((r) => !r.skipped);
+    const last = made.at(-1) ?? passes.at(-1);
+    items.push(`${external(source)} · ${found} new · ${last.complete && passes.some((p) => p.exhausted) ? 'read to the end once' : last.complete ? `${made.length} ${made.length === 1 ? 'pass' : 'passes'} done${last === passes.at(-1) ? '' : ', then left out'}` : `not finished${last.gaps.length ? ` · ${external(last.gaps.join('; '), 80)}` : ''}`}`);
   }
   if (summary.progress?.status === 'done') {
     const [ended, asked] = [rows.some((r) => r.exhausted), new Set(rows.map((r) => r.source)).size > new Set(rows.filter((r) => r.exhausted).map((r) => r.source)).size];
@@ -1378,9 +1412,9 @@ function report(ctx, input, env) {
   const tables = [
     { headers: ['Removed', 'Jobs', 'Examples'], rows: removedRows(summary.removed) },
     { headers: ['#', 'Job', 'What is needed'], rows: waiting.flatMap((j) => needed(j).map((text) => [String(j.number), jobName(j), text])) },
-    { headers: ['#', 'Job', 'Fit', 'Why'], rows: capped(ticked, 10, (j) => [String(j.number), jobName(j), j.fit, both(external(plainReason(j.reason), 90), external(partsOf(j.reason, NOTE).join(', '), 200))], (more) => ['', more, '', '']) },
-    { headers: ['#', 'Not ticked', 'Why'], rows: capped(unticked, 10, (j) => [String(j.number), jobName(j), external(whyNot(j), 200)], (more) => ['', more, '']) },
-    { headers: ['Not verified', 'Why', 'What would finish it'], rows: capped(held, 25, (h) => [jobName(h), external(h.why, 160), external(h.finish, 300)], (more) => [more, '', '']) },
+    { headers: ['#', 'Job', 'Fit', 'Why'], rows: capped(ticked, 30, (j) => [String(j.number), jobName(j), j.fit, both(external(plainReason(j.reason), 90), external(partsOf(j.reason, NOTE).join(', '), 200))], (more) => ['', more, '', '']) },
+    { headers: ['#', 'Not ticked', 'Why'], rows: capped(unticked, 30, (j) => [String(j.number), jobName(j), external(whyNot(j), 200)], (more) => ['', more, '']) },
+    { headers: ['Not verified', 'Why', 'What would finish it'], rows: capped(held, 50, (h) => [linked(jobName(h), h.link), external(h.why, 160), external(h.finish, 300)], (more) => [more, '', '']) },
   ];
 
   const writes = checkWriter(input.binding, profile).ok;
@@ -1458,6 +1492,7 @@ function steps(command, input, options, refused) {
     if (!Object.hasOwn(COMMANDS, command)) return blocked('That step is not known.');
     return COMMANDS[command](read(input), { ...input, now }, env);
   } catch (error) {
+    if (error instanceof Correction) return { ok: false, correct: true, reason: error.message };
     if (!(error instanceof TapjobError) && !(error instanceof Refusal)) throw error;
     return blocked(error.message, error.missing);
   }

@@ -397,8 +397,9 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
   const node = (args, input = '', { letter = false } = {}) => new Promise((done, failed) => {
     if (over.signal.aborted) return void failed(new Error('The rehearsal is over.'));
     const child = spawn(process.execPath, [...confined, ...(letter ? ['--allow-child-process', `--allow-fs-read=${env.TAPJOB_EDGE ?? places.project}`] : []), ...args], {
-      cwd: places.project, env: { ...env, ...(claude && { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: session ?? 'none' }), NODE_OPTIONS: `--import ${pathToFileURL(CONFINE).href}` }, windowsHide: true,
+      cwd: places.project, env: { ...env, ...(claude && { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: session ?? 'none' }), NODE_OPTIONS: `--import ${pathToFileURL(CONFINE).href}` }, windowsHide: true, ...(web && { stdio: ['pipe', 'pipe', 'pipe', 'ipc'] }),
     });
+    if (web) child.on('message', async ({ id, url }) => { const answer = await web.list(String(url)).catch(() => null); if (child.connected) child.send({ id, answer }, () => {}); });
     running.add(child);
     let out = '';
     let errors = '';

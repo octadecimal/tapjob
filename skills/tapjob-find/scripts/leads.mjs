@@ -44,16 +44,39 @@ export function currentThread(thread, now) {
 
 const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a !== '' && a.toLowerCase() === b.toLowerCase();
 
-// Only comparable pay can rule a job out: same currency and period, and a
-// posted top figure under the floor on the same basis. A posted total also
-// counts against any basis, since base pay is no higher, and so does pay on an
-// unsaid basis against a floor for base pay: it is base pay, or a total that is
-// under the floor too. Unknown pay is kept.
-export function belowFloor(pay, floor) {
-  if (!floor || !Number.isFinite(pay?.max)) return false;
-  return same(pay.currency, floor.currency) && same(pay.period, floor.period)
-    && (same(pay.basis, 'total') || same(pay.basis, floor.basis) || (!pay.basis && (!floor.basis || same(floor.basis, 'base')))) && pay.max < floor.amount;
+// Pay by another period than the floor is compared as this many of it in a year: 40 hours
+// and five days a week, for 52 weeks.
+const A_YEAR = { year: 1, month: 12, week: 52, day: 260, hour: 2080 };
+const FULL_WEEK = 40;
+const amount = (n) => Math.round(n).toLocaleString('en-US');
+const aPeriod = (period) => (period === 'hour' ? 'an hour' : `a ${period}`);
+export const HOURS = ['full', 'part'];
+
+// What the posted pay means for the floor. Only comparable pay can rule a job out: the
+// same currency, and a posted top figure under the floor on the same basis. A posted
+// total also counts against any basis, since base pay is no higher, and so does pay on
+// an unsaid basis against a floor for base pay: it is base pay, or a total that is under
+// the floor too. Unknown pay is kept. Pay by the hour or day rules out only when the
+// posting says how many hours: `hours` is `full`, `part` or a number a week. Otherwise it
+// is `unclear`, for the person to say.
+export function payAgainst(pay, floor) {
+  if (!floor || !Number.isFinite(pay?.max) || !same(pay.currency, floor.currency)) return {};
+  if (!(same(pay.basis, 'total') || same(pay.basis, floor.basis) || (!pay.basis && (!floor.basis || same(floor.basis, 'base'))))) return {};
+  const [per, by] = [pay.period, floor.period].map((v) => String(v ?? '').toLowerCase());
+  const from = Number.isFinite(pay.min) ? pay.min : pay.max;
+  if (per === by) return pay.max < floor.amount ? { below: true } : { starts: from < floor.amount };
+  if (!Object.hasOwn(A_YEAR, per) || !Object.hasOwn(A_YEAR, by)) return {};
+  const loose = per === 'hour' || per === 'day';
+  const week = loose && Number.isFinite(pay.hours) ? pay.hours : FULL_WEEK;
+  const inYear = (n) => n * A_YEAR[per] * (week / FULL_WEEK);
+  const least = floor.amount * A_YEAR[by];
+  const figures = (min, max) => (min === max ? amount(max) : `${amount(min)}-${amount(max)}`);
+  const said = `${from === pay.max ? pay.max : `${from}-${pay.max}`} ${pay.currency} ${aPeriod(per)}, about ${figures(inYear(from), inYear(pay.max))} a year${loose ? ` at ${week} hours for 52 weeks` : ''}`;
+  if (inYear(pay.max) < least) return !loose || pay.hours === 'full' || Number.isFinite(pay.hours) ? { below: true, said } : { unclear: true, said };
+  if (loose && pay.hours === 'part') return { unclear: true, said: `${said}, and it is part-time` };
+  return { starts: inYear(from) < least, said };
 }
+export const belowFloor = (pay, floor) => payAgainst(pay, floor).below === true;
 
 const texts = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string' && /[\p{L}\p{N}]/u.test(x));
 
@@ -150,9 +173,10 @@ export function ending(entries, sources, { enough = ENOUGH, started, now }) {
   const ready = entries.reduce((n, e) => n + (e.ready ?? 0), 0);
   const long = Date.parse(now) - Date.parse(started) >= MINUTES * 60000;
   const status = base.status !== 'continue' ? base.status : ready >= enough ? 'enough' : long ? 'time' : 'continue';
-  const early = status === 'enough' || status === 'time';
   const left = sources.flatMap((source) => {
-    const last = lastOf(entries, source);
+    // A pass that left the source out says nothing about it.
+    const last = lastOf(entries.filter((e) => !e.skipped), source);
+    const early = ['enough', 'time'].includes(status) || lastOf(entries, source)?.skipped;
     const why = !last ? 'not searched yet' : !last.complete ? (last.gaps ?? []).join('; ') || 'not finished'
       : last.exhausted || !early ? '' : last.cursor ? 'has more pages' : 'can be searched more broadly';
     return why ? [{ source, why }] : [];
@@ -189,6 +213,7 @@ export function wordFault(lead) {
   }
   for (const [name, value] of Object.entries(lead?.requirements ?? {})) {
     if (value === undefined || value === 'none') continue;
+    if (name === 'rest') return '`requirements`: `rest` takes only `none`: the posting asks for nothing of the kind besides what is given';
     if (name === 'staffing') {
       if (!has(value)) return '`requirements`: `staffing` takes `none` or what kind of copy it is';
       continue;
@@ -202,12 +227,16 @@ export function wordFault(lead) {
       if (item.topic !== undefined) return `\`requirements\`: \`${name}\` takes no \`topic\`. It belongs to \`eligibility\``;
     }
   }
+  const { hours } = lead?.pay ?? {};
+  if (hours !== undefined && !HOURS.includes(hours) && !(Number.isFinite(hours) && hours > 0 && hours <= 80)) return `\`pay\`: \`hours\` takes ${words(HOURS)} or the number of hours a week. Leave it out when the posting does not say`;
+  const looked = lead?.lookedUp;
+  if (looked !== undefined && !has(looked?.unread) && !webUrl(looked?.list)) return '`lookedUp` is `{"list": "<the address of the employer’s own list that was read>"}` when the job is not on it, or `{"unread": "<why>"}` when that list could not be found or read';
   return null;
 }
 
-// Which of them a reading left out.
+// Which of them a reading left out. `"rest": "none"` says that all others were looked for.
 export const unread = (lead) => [...Object.keys(REQUIREMENTS), 'staffing'].filter((name) => {
-  const value = lead.requirements?.[name];
+  const value = lead.requirements?.[name] ?? (lead.requirements?.rest === 'none' ? 'none' : undefined);
   return value === undefined || (Array.isArray(value) && !value.length);
 });
 

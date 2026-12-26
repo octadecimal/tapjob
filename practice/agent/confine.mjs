@@ -41,4 +41,27 @@ fs.fsyncSync = (file) => {
     if (error.code !== 'ERR_ACCESS_DENIED') throw error;
   }
 };
+// In a live search a script's one way out is to ask the launcher for an address. Its guard
+// (web.mjs) decides, and its reader makes the request.
+if (process.send) {
+  const waiting = new Map();
+  process.channel.unref();
+  process.on('message', ({ id, answer }) => {
+    waiting.get(id)?.(answer);
+    waiting.delete(id);
+    if (!waiting.size) process.channel.unref();
+  });
+  process.channel.unref();
+  let last = 0;
+  globalThis.fetch = async (url, options = {}) => {
+    if (options.method && options.method !== 'GET') refuse();
+    const answer = await new Promise((done) => {
+      waiting.set(last += 1, done);
+      process.channel.ref();
+      process.send({ id: last, url: String(url) });
+    });
+    if (typeof answer?.status !== 'number') refuse();
+    return { status: answer.status, headers: new Headers(answer.location ? { location: answer.location } : {}), text: async () => answer.body };
+  };
+}
 syncBuiltinESMExports();
