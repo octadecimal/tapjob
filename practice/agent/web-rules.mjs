@@ -2,6 +2,8 @@
 // be tested without it. Whatever is not plainly allowed is refused.
 import { isIP } from 'node:net';
 
+export { robotsOf, robotsSay } from '../../skills/tapjob-find/scripts/robots.mjs';
+
 // ---- Words about the person ----
 
 const plain = (text) => text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
@@ -80,42 +82,21 @@ export function siteOf(host) {
   return parts.slice(parts.length > 2 && parts.at(-1).length === 2 && parts.at(-2).length <= 3 ? -3 : -2).join('.');
 }
 
-// ---- A site's robots rules ----
+// The lists of open jobs that a skill's script may ask for (systems.mjs), and their sites'
+// robots rules. Written down here once more, so that a change there is seen.
+const NAME = '[^/?#]+';
+const LISTS = new RegExp(`^https://(${[
+  `boards-api\\.greenhouse\\.io/v1/boards/${NAME}/jobs\\?content=true`, `api(\\.eu)?\\.lever\\.co/v0/postings/${NAME}\\?mode=json`, `api\\.ashbyhq\\.com/posting-api/job-board/${NAME}\\?includeCompensation=true`,
+  `www\\.workable\\.com/api/accounts/${NAME}\\?details=true`, `apply\\.workable\\.com/api/v1/(widget/)?accounts/${NAME}(\\?details=true)?`, '[a-z0-9-]+\\.recruitee\\.com/api/offers/',
+  '(boards-api\\.greenhouse\\.io|api(\\.eu)?\\.lever\\.co|api\\.ashbyhq\\.com|(www|apply)\\.workable\\.com|[a-z0-9-]+\\.recruitee\\.com)/robots\\.txt',
+].join('|')})$`);
+export const isList = (url) => LISTS.test(String(url));
 
-export function robotsOf(text) {
-  const groups = [];
-  let open = false;
-  for (const line of String(text).replace(/^\uFEFF/, '').split(/\r\n|\r|\n/)) {
-    const [, key, value] = /^\s*([A-Za-z-]+)\s*:\s*(.*?)\s*(?:#.*)?$/.exec(line.replace(/(^|\s)#.*$/, '')) ?? [];
-    if (!key) continue;
-    const name = key.toLowerCase();
-    if (name === 'user-agent') {
-      if (!open) groups.push({ agents: [], rules: [], delay: 0 });
-      groups.at(-1).agents.push(value.toLowerCase());
-      open = true;
-    } else if (groups.length && ['allow', 'disallow', 'crawl-delay'].includes(name)) {
-      open = false;
-      if (name === 'crawl-delay') groups.at(-1).delay = Math.max(Number(value) || 0, groups.at(-1).delay);
-      else if (value) groups.at(-1).rules.push({ allow: name === 'allow', path: value });
-    }
-  }
-  return groups;
-}
-const matching = (pattern) => new RegExp(`^${pattern.replace(/\$$/, '').split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}${pattern.endsWith('$') ? '$' : ''}`);
-// Whether a reader of this name may have the path, and how long to wait between pages.
-// The longest rule counts, and of two as long the one that allows.
-export function robotsSay(groups, agent, path) {
-  const named = groups.filter(({ agents }) => agents.some((one) => one !== '*' && agent.toLowerCase() === one));
-  const own = named.length ? named : groups.filter(({ agents }) => agents.includes('*'));
-  const rule = own.flatMap(({ rules }) => rules).filter(({ path: pattern }) => matching(pattern).test(path))
-    .toSorted((a, b) => b.path.length - a.path.length || Number(b.allow) - Number(a.allow))[0];
-  return { allowed: rule?.allow ?? true, delay: Math.max(0, ...own.map(({ delay }) => delay)) };
-}
-
-// A page that only asks whether a person is there, or turns the reader away.
+// A page that only asks whether a person is there, or turns the reader away. A form that
+// has a CAPTCHA in it does neither.
 export const turnedAway = (status, body = '') => {
   if ([401, 403, 407, 429, 451].includes(status)) return `it answered ${status}`;
   const asks = /<title>\s*(just a moment|attention required|access denied|verify(ing)? (that )?you are human|are you a robot|security check|pardon our interruption|robot check)/i.test(body)
-    || (body.length < 20000 && /cf-chl-|challenge-platform|captcha-delivery\.com|px-captcha|_incapsula_resource|g-recaptcha|h-captcha/i.test(body) && !/<(h1|main|article)\b/i.test(body));
+    || (body.length < 20000 && /cf-chl-|challenge-platform|captcha-delivery\.com|px-captcha|_incapsula_resource/i.test(body) && !/<(h1|main|article)\b/i.test(body));
   return asks ? 'it asks whether a person is there' : null;
 };

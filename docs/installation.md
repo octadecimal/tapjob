@@ -126,6 +126,11 @@ tools in [this list](../skills/shared/connected-tools-claude.md) and `node` for 
 project. Never allow the tools that share, copy, move or delete files, or that send,
 draft, label or delete mail: Tapjob uses none of them there.
 
+**Finding jobs.** One script, `tapjob-find\scripts\lists.mjs`, reads public lists of open
+jobs from Greenhouse, Lever, Ashby, Workable and Recruitee, without a key or anything
+about the person. Where the app keeps scripts off the web, the agent reads the same
+addresses with its own page reader.
+
 What differs from Codex: application emails are off, because Claude cannot show which
 account would send them, and a mail search that finds nothing is never taken as proof.
 

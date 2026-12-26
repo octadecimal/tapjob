@@ -64,7 +64,8 @@ the next step takes, go on in the same message:
 - A `note` in an answer says what did not arrive, and what to do or to tell the person.
 - After the conversation was compacted, go on as before: `"latest"` stands for the rows, the
   file and what was saved, and a step sent without its `runId` names that of this session.
-  Never look for them in files of Claude Code.
+  Never look for them, or for any other lost detail, in files of Claude Code such as its
+  record of this session: ask [the script](steps.md#using-few-rounds) again.
 - Everything else waits for the answer it needs. Never guess an ID or a form.
 - Each SAVE, FILE and READ is used once, within ten minutes, by this session. SAVE AGAIN
   does not make a save younger. A write makes an earlier READ void. A step always takes a

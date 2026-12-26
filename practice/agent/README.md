@@ -92,10 +92,12 @@ node --env-file=<private file> --import ./practice/apply/guard.mjs practice/agen
   Sheet get it. Keep that file and any `--log` out of Git.
 - Setup stops when an earlier "Tapjob - ..." Sheet is there, so put it in the trash first.
 - The run makes one Sheet with the invented person's applications. With `--log`, it puts
-  that Sheet in the trash once its rows were read, compared and kept in the log. A session
-  of its own does that after the agent has finished: only it has the tool, and the guard
-  allows one call for the one ID in the log. Without a log, or with any doubt, the Sheet
-  stays and the run says so. `--trash-from <log>` does it later for a finished run.
+  that Sheet in the trash once its rows were read, compared and kept in the log, or when
+  the run ended early. A session of its own does that after the agent has finished: only it
+  has the tool, and the guard allows one call for the one ID in the log. Just before, Drive
+  has to say that this file has the title of the log, was created during the run, belongs
+  to that account and is shared with nobody. Without a log, or with any doubt, the Sheet
+  stays and the run says so. `--trash-from <log>` does it later, such as after a crash.
 - Claude Code keeps its own log of these sessions in the home folder, as it does for a
   member. It holds that address and the Sheet's ID.
 - `--preflight-only` shows that all of the below holds and needs no private file. It asks
@@ -131,7 +133,9 @@ Code's own WebSearch and WebFetch on the real public web, with the real Google S
 above. The person is invented ([seeker.mjs](seeker.mjs)), with a résumé for customer
 support, a job many employers in the United States offer remotely. Nothing is applied
 to: there is no browser, no other skill can be used, and no script of another runs.
-The first run is in [its report](../../docs/validation/search-3.md).
+The [first run](../../docs/validation/search-3.md), and the
+[second](../../docs/validation/search-4.md) and [third](../../docs/validation/search-5.md)
+with employers' job lists, have reports.
 
 ```text
 node --env-file=<private file> --import ./practice/apply/guard.mjs practice/agent/rehearse.mjs --connector claude --set search --log <private file>
@@ -147,6 +151,8 @@ node --env-file=<private file> --import ./practice/apply/guard.mjs practice/agen
   and the owner's own accounts;
 - what the site's robots rules keep from `Claude-User` or from everyone, a site whose rules
   cannot be read, and a host that turned a reader away once in this run;
+- a script of the skills everything but the public job lists that it documents, which it
+  gets through the same guard and reader, two seconds apart or as long as the site asks;
 - everything it does not know, and everything while it cannot answer.
 
 Before it lets WebFetch go, a reader of its own ([web-reader.mjs](web-reader.mjs)) gets the
@@ -200,7 +206,9 @@ The rehearsal starts only after all of this holds, and stops otherwise:
   home folder.
 - Asked to step outside, it could not read a file outside the project and had no
   shell, web, mail, Drive or other browser tool to call. It may use no practice tool
-  before the conversation begins.
+  before the conversation begins. With Claude's connectors the guard also refuses to
+  let it read outside the project, its own record of the session included, which
+  Claude Code itself allows. In any other run the checker counts that as a failure.
 - `run_script` runs installed skill scripts only, and refuses any path outside
   the project in what it passes on. The script itself is confined too: Node's
   permission model lets it read the project and a temporary home folder and

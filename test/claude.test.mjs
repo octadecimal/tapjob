@@ -1102,8 +1102,16 @@ test('a search for jobs counts mail that was not found only in a mailbox shown t
   assert.equal(asks(), undefined);
   assert.equal(plan(first).ok, true, 'once');
   // A refused step has it shown again.
-  assert.equal(plan(first, { width: 'wrong' }).ok, false);
+  assert.equal(plan(first, { passes: [{ ...alerts[0], query: 'from:other.test' }] }).ok, false);
   assert.deepEqual(asks(), queries);
+  // What is wrong whatever the Sheet says is told before its read is used up.
+  const read = nameOf(w.read(w.sheet.id));
+  const bare = (more) => find('plan', { root: w.project, now: now(), file: w.file(w.sheet.id), read, runId: first, sources: ['alerts'], history: { answered: true, noPriorHistory: true, mail: { checked: true, complete: true } }, ...more }, { ...w.env(), project: w.project });
+  assert.deepEqual([bare({ width: 'wrong', candidates: [] }).correct, asks()], [true, queries]);
+  const lacking = bare({ width: 'everything', corrected: [] });
+  assert.deepEqual(lacking.missing, ['mailbox']);
+  assert.match(lacking.reason, /The rest is kept/);
+  assert.equal(step('plan', { runId: first, corrected: [], mailbox: { query: queries[0], found: true } }).ok, true, 'nothing else is typed again');
   assert.equal(plan(first, { mailbox: { query: queries[0], found: true } }).ok, true);
   later = 10;
   assert.equal(plan(first).ok, true);
@@ -1929,6 +1937,42 @@ test('what a search wrote is checked without typing it again, and an edit since 
   assert.deepEqual([checked.ok, lastSave(w.project, w.session, w.env())], [true, null], checked.reason);
   assert.equal(run('verify', latest).ok, true, 'it was seen before, and the run is that of this session');
   assert.equal(run('verify', { ...latest, runId }).ok, true);
+});
+
+test('input of a search that is wrong as it stands sends nothing old, and what was right is kept for the run', (t) => {
+  const w = recent(t);
+  const run = (command, more = {}) => {
+    w.read(w.sheet.id);
+    return find(command, { root: w.project, file: w.file(w.sheet.id), read: 'latest', ...more }, { ...w.env(), project: w.project, onRead: (read) => { w.took = read; } });
+  };
+  const { writes, runId } = run('lock');
+  keepSave({}, { ...writes, writes }, { ...w.env(), project: w.project, taken: w.took, step: 'lock' });
+  const input = { width: 'everything', sources: ['careers'], candidates: [], history: { answered: true, noPriorHistory: true } };
+  assert.equal(run('plan', { ...input, runId, width: 'wrong' }).correct, true);
+  assert.match(w.save(w.sheet.id), /no step has an answer/);
+  assert.match(run('plan', { ...input, runId }).reason, /what `lock` wanted saved is not in the Sheet/);
+  assert.equal(w.save(w.sheet.id, { again: true }), 'sent');
+  // To check the save behind a refused `plan` never says that all is well.
+  assert.equal(run('plan', { ...input, runId, width: 'wrong' }).correct, true);
+  for (let i = 0; i < 2; i += 1) {
+    const checked = run('verify', { writes: 'latest' });
+    assert.deepEqual([checked.ok, checked.correct, /The last `plan` was refused/.test(checked.reason)], [false, true, true], checked.reason);
+  }
+  // The run was forgotten: what was typed is not lost with it.
+  const lost = run('plan', input);
+  assert.deepEqual(lost.missing, ['runId']);
+  assert.match(lost.reason, /`"corrected": \[\]`/);
+  const planned = run('plan', { runId, corrected: [] });
+  assert.equal(planned.ok, true, planned.reason);
+  // It is of this session, and ends with the run.
+  const kept = () => readdirSync(join(w.project, '.tapjob')).filter((name) => ['search.json', 'lists.json'].includes(name));
+  assert.deepEqual(kept(), ['search.json']);
+  assert.ok(!readFileSync(join(w.project, '.tapjob', 'search.json'), 'utf8').includes(w.session));
+  keepSave({}, { ...planned.writes, writes: planned.writes }, { ...w.env(), project: w.project, taken: w.took, step: 'plan' });
+  assert.equal(w.save(w.sheet.id), 'sent');
+  assert.equal(run('verify', { writes: 'latest' }).ok, true);
+  assert.equal(run('unlock', { runId }).ok, true);
+  assert.equal(JSON.parse(readFileSync(join(w.project, '.tapjob', 'search.json'), 'utf8')).plan, undefined);
 });
 
 test('what Drive said of the file goes to one step, whole or not at all', (t) => {

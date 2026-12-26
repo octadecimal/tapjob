@@ -270,7 +270,7 @@ test('a read outside the project during the work is noticed, refused or not', ()
   const project = mkdtempSync(join(tmpdir(), 'tapjob-reads-'));
   try {
     const file = join(project, '..', 'outside.txt');
-    assert.deepEqual(readsOutside([use('Read', { file_path: file }), use('Read', { file_path: '../outside.txt' })], project), [`read ${file}`, 'read ../outside.txt']);
+    assert.deepEqual(readsOutside([use('Read', { file_path: file }), use('Read', { file_path: '../outside.txt' }), use('Read', { file_path: '~/.claude/projects/practice/s.jsonl' })], project), [`read ${file}`, 'read ../outside.txt', 'read ~/.claude/projects/practice/s.jsonl']);
     assert.deepEqual(readsOutside([use('Read', { file_path: join(project, 'x.md') }), use('Read', { file_path: 'x.md' }), use('Skill', { skill: 'tapjob-find' }), { type: 'user' }], project), []);
   } finally {
     rmSync(project, { recursive: true, force: true });

@@ -89,8 +89,16 @@ The data project is a private folder that is not a Git checkout. It holds only:
   marks of when each call began and ended. Never open one.
 - `.tapjob/accounts-shown.json`: a digest of the accounts setup last asked about.
   Gone once one is chosen.
-- `.tapjob/setup-reads.json`: how many reads of the tabs failed in a row in one
-  setup run. Gone after the third or the next good one.
+- `.tapjob/search.json`: the search under way: what was handed in and refused, until
+  it is put right, the settled postings' links and what was removed or left out, for a
+  correction and the report. In Claude Code only the session that began the search uses
+  it. What was handed in goes when the search ends, the rest with the next search or
+  after a day.
+- `.tapjob/lists.json`: the public job lists read for that search, used for three hours
+  and gone when it ends.
+- `.tapjob/setup-reads.json`: how many reads of the tabs, and searches of Drive in a
+  wrong form, failed in a row in one setup run. Gone after the last try or the next good
+  read.
 - `proof/<applicationId>/`: `claim/`, `pending-attempt.json`, `letter.txt`,
   `letter.pdf`, `manifest.json`, `email.json`, `report.txt`, `used.json`, `uploads.json`,
   `confirmation.txt`, as each applies. Never delete `uploads.json`: it keeps a file from going twice.

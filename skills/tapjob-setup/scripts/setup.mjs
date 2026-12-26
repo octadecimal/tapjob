@@ -22,7 +22,7 @@ import { LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
 import { isUuid, isTime, isDate, isObject } from '../../shared/lib/values.mjs';
 import { sha256, digestOf } from '../../shared/lib/digest.mjs';
 import { LOCK_ROOT, acquireLocalLock, holdsLocalLock, localLockState, releaseLocalLock, renewLocalLock, standingLock, takeOverLocalLock } from '../../shared/lib/local-lock.mjs';
-import { access, readSearches, trashStatus } from '../../shared/lib/sheet-file.mjs';
+import { access, readSearches, searchesFault, trashStatus } from '../../shared/lib/sheet-file.mjs';
 import { checkWriter, claimLock, holdsLock, describeLock, checkAccount, checkSheet, STALE_AFTER_MINUTES } from '../../shared/lib/writer.mjs';
 import { renderScreen, external, screenTime, savedZone } from '../../shared/lib/render.mjs';
 
@@ -507,6 +507,8 @@ function readTabs(c) {
 
 const profileOf = (rows) => (hasData(rows) ? Object.fromEntries(parseTable('Profile', rows).records.map((r) => [r.key, r.value])) : {});
 
+// The first answer was right. Without this it looks as if it had been refused.
+const SEARCH_AGAIN = 'What you sent was read and is in the right shape. Setup has only now taken its lock on this computer, so make both searches once more and send `found` again in that shape.';
 const searchDrive = (c) => need('found', { titlePrefix: TITLE_PREFIX, owner: c.mailbox, queries: queriesFor(c) });
 
 // What the two searches for the account's Tapjob Sheets found, or what to read
@@ -515,9 +517,12 @@ function foundSheets(c) {
   const { found } = c.input;
   const text = (v) => typeof v === 'string' && v !== '';
   if (!isObject(found)) return searchDrive(c);
-  const results = readSearches(found.searches);
-  const asked = Object.entries(queriesFor(c)).every(([name, query]) => found.searches?.[name]?.query === query);
-  if (!results || !asked) stop('The two Drive searches were not the ones asked for, or were not read to the end, so no Sheet can safely be made or chosen', 'Ask for setup to search Drive again.');
+  // The agent's to put right. The run goes on with its lock, so nothing begins anew.
+  const fault = searchesFault(found.searches, queriesFor(c));
+  if (fault && failed(c, 'searches') < SEARCH_TRIES) return { ...searchDrive(c), reason: `In \`found\`, ${fault}. Correct that and send \`found\` again in this run. Search again only for what is missing.` };
+  const results = fault ? null : readSearches(found.searches);
+  if (!results) stop('The two Drive searches were not the ones asked for, or were not read to the end, so no Sheet can safely be made or chosen', 'Ask for setup to search Drive again.');
+  succeeded(c, 'searches');
   const hits = new Map([...results.active, ...results.trashed].filter((f) => !text(f.title) || f.title.startsWith(TITLE_PREFIX)).map((f) => [f.id, f]));
   // Claude's search says of each file what its metadata would.
   const told = c.session ? [...results.active, ...results.trashed].filter((f) => text(f.owner)) : [];
@@ -781,7 +786,7 @@ function createOrAdopt(c) {
   }
 
   if (!mine.length) askedElsewhere(c);
-  const paused = localLock(c, lockKey, pending.deviceId, { reread: searchDrive(c) });
+  const paused = localLock(c, lockKey, pending.deviceId, { reread: { ...searchDrive(c), reason: SEARCH_AGAIN } });
   if (paused) return paused;
 
   if (!mine.length) {
@@ -1208,16 +1213,25 @@ function letGo(c, result) {
   return result.screen ? { ...result, screen: c.showWith([held]) } : { ...result, reason: `${result.reason} ${held}.` };
 }
 
-// Reads of tabs that failed one after the other in this run. Counted here, so
-// that no run repeats them forever.
+// Reads of tabs, and searches of Drive, that failed one after the other in this run.
+// Counted here, so that no run repeats them forever.
 const READ_TRIES = 3;
-function failedReads(c) {
-  const file = c.project.at('setup-reads.json');
-  const saved = tryJson(file);
-  const tries = 1 + (saved?.runId === c.runId && Number.isInteger(saved.tries) && saved.tries > 0 ? saved.tries : 0);
-  if (tries < READ_TRIES) writeJson(file, { runId: c.runId, tries });
-  else rmSync(file, { force: true });
-  return tries;
+const SEARCH_TRIES = 6;
+const failures = (c) => {
+  const saved = tryJson(c.project.at('setup-reads.json'));
+  return saved?.runId === c.runId ? saved : { runId: c.runId };
+};
+function failed(c, what) {
+  const saved = failures(c);
+  const times = 1 + (Number.isInteger(saved[what]) && saved[what] > 0 ? saved[what] : 0);
+  if (times < (what === 'tries' ? READ_TRIES : SEARCH_TRIES)) writeJson(c.project.at('setup-reads.json'), { ...saved, [what]: times });
+  else rmSync(c.project.at('setup-reads.json'), { force: true });
+  return times;
+}
+function succeeded(c, what) {
+  const { [what]: times, ...rest } = failures(c);
+  if (rest.tries) writeJson(c.project.at('setup-reads.json'), rest);
+  else if (times) rmSync(c.project.at('setup-reads.json'), { force: true });
 }
 
 // onRead: told which Sheet and tabs a read in Claude Code was of, and what Drive said of it.
@@ -1256,7 +1270,7 @@ export function planSetup(given, { lockRoot, session, now = new Date().toISOStri
     // Nothing is wrong with the Sheet, and the run goes on with its locks: the
     // agent reads again, as the reason says, before the person hears of it.
     const told = session && error.missing ? forClaude({ reason: error.message, missing: error.missing }, c.input).reason : error.message;
-    if (unread && failedReads(c) < READ_TRIES) return { ...need(unread, { reason: told }), account: c.mailbox, runId: c.runId };
+    if (unread && failed(c, 'tries') < READ_TRIES) return { ...need(unread, { reason: told }), account: c.mailbox, runId: c.runId };
     if (error.misused) return letGo(c, { step: 'blocked', runId: c.runId, reason: `${error.message}.` });
     if (error instanceof Stop) [reason, actions] = [error.message, error.fix];
     else if (error instanceof TapjobError) {

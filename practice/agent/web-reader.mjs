@@ -10,29 +10,37 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
-import { addressFault, robotsOf, robotsSay, siteOf, turnedAway } from './web-rules.mjs';
+import { addressFault, isList, robotsOf, robotsSay, siteOf, turnedAway } from './web-rules.mjs';
 
 // Claude Code's own reader, whose rules hold as well, and this one.
 export const AGENTS = ['Claude-User', 'TapjobPractice'];
 const NAME = 'Mozilla/5.0 (compatible; TapjobPractice/1.0; reads public pages one at a time)';
 const GAP = 5000;
+// A list made for programs.
+const LIST_GAP = 2000;
 const LONGEST = 60000;
 const KEPT = 15 * 60000;
 const HOPS = 5;
+// So many lists of a site in a row that cannot be read, and the site itself is closed.
+const MOST_FAILED = 3;
 
 // get(url) → { status, headers, body }. Everything else is decided here.
 export function createReader({ get, gap = GAP, now = Date.now, sleep = (ms) => new Promise((done) => setTimeout(done, ms)) }) {
   const robots = new Map();
   const closed = new Map();
+  const failing = new Map();
   const kept = new Map();
   const queues = new Map();
   const last = new Map();
   const no = (refused, why) => ({ refused, why });
 
-  // A site without the file has no rules. One that will not say is left alone.
-  function rulesOf(origin) {
-    if (!robots.has(origin)) {
-      robots.set(origin, (async () => {
+  // A site without the file has no rules. One that will not say is left alone. For a list
+  // that its maker's documentation offers without a key (`isList`), any answer in the 400s
+  // but 429 means that there is no file, as RFC 9309 has it.
+  function rulesOf(origin, list = false) {
+    const key = `${origin}${list ? ' list' : ''}`;
+    if (!robots.has(key)) {
+      robots.set(key, (async () => {
         let url = `${origin}/robots.txt`;
         for (let i = 0; i < HOPS; i += 1) {
           const { status, headers, body } = await get(url);
@@ -41,12 +49,12 @@ export function createReader({ get, gap = GAP, now = Date.now, sleep = (ms) => n
             // A redirect to a page is no such file.
             if (addressFault(url)) return [];
           } else if (status === 200) return /^\s*<(!doctype|html)/i.test(body) ? [] : robotsOf(body);
-          else return status >= 500 || [401, 403, 429].includes(status) ? null : [];
+          else return status >= 500 || (list ? [429] : [401, 403, 429]).includes(status) ? null : [];
         }
         return null;
       })().catch(() => null));
     }
-    return robots.get(origin);
+    return robots.get(key);
   }
 
   async function take(address) {
@@ -82,19 +90,53 @@ export function createReader({ get, gap = GAP, now = Date.now, sleep = (ms) => n
     return no('address', 'the page leads on without end');
   }
 
+  // One list, or a site's robots rules, for a script of the skills. It gets what the site
+  // said, a redirect too, and asks again for where that leads.
+  async function takeList(address) {
+    if (!isList(address)) return no('address', 'that is not one of the documented lists');
+    const url = new URL(address);
+    if (closed.has(url.host)) return { ...no('site', `the site turned a reader away: ${closed.get(url.host)}`), again: true };
+    const robotsFile = url.pathname === '/robots.txt';
+    let wait = LIST_GAP;
+    if (!robotsFile) {
+      const rules = await rulesOf(url.origin, true);
+      if (!rules) return no('robots', 'the site does not say what a reader may have');
+      const { allowed, delay } = robotsSay(rules, AGENTS[1], url.pathname + url.search);
+      if (!allowed) return no('robots', 'the site’s robots rules keep readers out of that address');
+      wait = Math.max(wait, delay * 1000);
+      if (wait > LONGEST) return no('robots', 'the site asks for longer waits than this search can make');
+    }
+    const site = siteOf(url.host);
+    await sleep(Math.max(0, (last.get(site) ?? -Infinity) + wait - now()));
+    // One employer whose list is shut or slow says nothing of the others there. A site that
+    // asks for a rest, or that failed for several in a row, is left alone.
+    const failed = (why, atOnce) => {
+      failing.set(url.host, (failing.get(url.host) ?? 0) + 1);
+      if (atOnce || failing.get(url.host) >= MOST_FAILED) closed.set(url.host, why);
+    };
+    const answer = await get(url.href).catch((error) => {
+      failed('it could not be reached');
+      throw error;
+    }).finally(() => last.set(site, now()));
+    const { status, headers, body } = answer;
+    if (!robotsFile && ([401, 403, 407, 429, 451].includes(status) || status >= 500)) failed(`it answered ${status}`, status === 429);
+    else if (!robotsFile) failing.delete(url.host);
+    return { status, url: url.href, type: String(headers['content-type'] ?? ''), body, ...(headers.location && { location: headers.location }) };
+  }
+
   // One page of a site at a time, in the order they were asked for.
-  return function read(address) {
+  return function read(address, { list = false } = {}) {
     const key = address.replace(/#.*$/, '');
-    const before = kept.get(key);
+    const before = !list && kept.get(key);
     if (before && now() - before.at < KEPT) return before.page;
     let site;
     try { site = siteOf(new URL(address).host); } catch { return Promise.resolve(no('address', 'that is not an address')); }
-    const page = (queues.get(site) ?? Promise.resolve()).then(() => take(address)).catch((error) => {
-      kept.delete(key);
+    const page = (queues.get(site) ?? Promise.resolve()).then(() => (list ? takeList(address) : take(address))).catch((error) => {
+      if (!list) kept.delete(key);
       return no('failed', `the page could not be read (${error.code ?? error.message})`);
     });
     queues.set(site, page);
-    kept.set(key, { at: now(), page });
+    if (!list) kept.set(key, { at: now(), page });
     return page;
   };
 }
@@ -143,10 +185,14 @@ const get = (address) => new Promise((done, failed) => {
   request.on('error', failed);
 });
 
+// One message on one line. A page may hold a character that ends a line for whoever reads
+// line by line, though not in JSON.
+export const oneLine = (message) => JSON.stringify(message).replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const read = createReader({ get });
   createInterface({ input: process.stdin }).on('line', async (line) => {
-    const { id, url } = JSON.parse(line);
-    process.stdout.write(`${JSON.stringify({ id, page: await read(url) })}\n`);
+    const { id, url, list } = JSON.parse(line);
+    process.stdout.write(`${oneLine({ id, page: await read(url, { list }) })}\n`);
   }).on('close', () => process.exit());
 }

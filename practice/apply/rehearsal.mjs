@@ -204,7 +204,7 @@ async function search(world) {
   const trimmed = listed.find((j) => j.employer === world.sites.jobs.get('trimmed').employer);
   const { listId } = planned.summary;
   await find(world, 'trim', { runId, listId, remove: [Number(trimmed.number)] });
-  await find(world, 'unlock', { runId });
+  await find(world, 'unlock', { runId, stop: 'every practice job is listed' });
   return { listId };
 }
 

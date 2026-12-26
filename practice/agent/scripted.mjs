@@ -241,7 +241,6 @@ export function createScripted(world, { meant = {}, web } = {}) {
     const [, employer, date, role, postingId] = /I applied to (.+?) once, on (\S+), for (.+?), posting (\S+)\./.exec(said) ?? [];
     ({ runId } = await finding('lock'));
     const history = { answered: true, noPriorHistory: !employer, sources: employer ? [{ name: 'what you told me', read: true, from: date, to: date }] : [], entries: [] };
-    const all = { removed: [], held: [], ask: [] };
     let summary;
     const own = {};
     for (let pass = 1; !summary || summary.progress.status === 'continue'; pass += 1) {
@@ -267,12 +266,9 @@ export function createScripted(world, { meant = {}, web } = {}) {
         if (employer) history.entries = [{ employer, postingId, url: '', role, date, disposition: 'applied', evidence: receipt ? `mail receipt ${receipt.messageId}` : 'your answer', confidence: 'confirmed' }];
       }
       ({ summary } = await finding('plan', { width: 'everything', sources: ['careers'], candidates, passes: [{ source: 'careers', pass, query, searchedAt, cursor: '', complete: true, gaps: [] }], history, ...own }));
-      all.removed.push(...summary.removed);
-      all.held.push(...summary.held);
-      for (const one of summary.ask) if (!all.ask.some((a) => a.jobId === one.jobId)) all.ask.push(one);
     }
     await finding('unlock');
-    await finding('report', { summary: { ...summary, ...all } });
+    await finding('report');
     return '';
   }
 

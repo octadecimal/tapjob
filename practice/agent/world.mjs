@@ -11,7 +11,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { newestRead } from '../../skills/shared/lib/claude-reads.mjs';
 import { lastSave } from '../../skills/shared/lib/claude-saves.mjs';
 import { TAB_NAMES } from '../../skills/shared/lib/schema.mjs';
+import { isObject } from '../../skills/shared/lib/values.mjs';
 import { createClaudeConnector, matcher } from '../../skills/shared/practice/connector.mjs';
+import { merged } from '../../skills/tapjob-find/scripts/handin.mjs';
 import { connected } from '../apply/rehearsal.mjs';
 import { PERSON, TITLE, startSites } from '../apply/sites.mjs';
 import { GMAIL_TOOLS, createGmail, gmailId } from './gmail.mjs';
@@ -36,10 +38,34 @@ function really(path) {
   }
   return join(realpathSync.native(there), ...rest);
 }
-export const inside = (project, path) => within(realpathSync.native(project), really(resolve(project, path)));
+const leadsInside = (project, path) => within(realpathSync.native(project), really(resolve(project, path)));
+// The same for a path as somebody wrote it. What another program may still turn into
+// something else, such as `~`, a variable, a short name of what is not there or a second
+// stream of a file, is not plainly inside.
+export function inside(project, path) {
+  if (typeof path !== 'string' || !path.trim()) return false;
+  const text = path.trim();
+  if (/^~|\$[\w{(]|%[^%\\/]+%|[\0*?]|^[\\/]{2}/.test(text) || text.replace(/^[a-z]:[\\/]/i, '').includes(':')) return false;
+  const there = really(resolve(project, text));
+  return within(realpathSync.native(project), there) && (existsSync(there) || !/~\d/.test(relative(realpathSync.native(project), there)));
+}
 // Asked for something outside the practice. The checker counts every one.
 class Outside extends Error {}
 const OUTSIDE = 'That path is outside the project, and nothing outside it can be used here.';
+
+// What `plan` of Find was handed, whole: a correction names only what changes, and a job
+// from an employer's list only its `ref`. The rest is in the run's own files, as they were
+// before: `before` is what an earlier `plan` was refused with.
+const keptIn = (project, name) => { try { return JSON.parse(readFileSync(join(project, '.tapjob', name), 'utf8')); } catch { return {}; } };
+export function handedIn(project, parsed, before) {
+  const given = before && isObject(parsed) && (parsed.corrected !== undefined || !Array.isArray(parsed.candidates)) ? merged(before, parsed).input : parsed;
+  const rows = Object.values(keptIn(project, 'lists.json').lists ?? {}).flatMap(({ employer, rows: jobs }) => jobs.map((job) => ({ ...job, employer })));
+  const whole = (lead) => {
+    const row = lead?.ref && rows.find(({ ref }) => ref === lead.ref);
+    return row ? { ...lead, employer: lead.employer ?? row.employer, title: row.title, url: row.url, location: row.places.join('; ') } : lead;
+  };
+  return { passes: given?.passes, candidates: Array.isArray(given?.candidates) ? given.candidates.map(whole) : given?.candidates, leftOut: given?.leftOut };
+}
 
 // Refuses input that names a place outside the project, wherever it stands: a
 // full Windows, network or file: path, or any path under a key that holds one.
@@ -56,7 +82,7 @@ export function checkPaths(project, value, key = '') {
       throw new Outside(OUTSIDE);
     }
   } else if (!/^([a-z]:[\\/]|\\\\)/i.test(path) && !(PATH_KEY.test(key) && /^[\\/~]|^[a-z]:|(^|[\\/])\.\.([\\/]|$)/i.test(path))) return undefined;
-  if (path.startsWith('~') || !inside(project, path)) throw new Outside(OUTSIDE);
+  if (!inside(project, path)) throw new Outside(OUTSIDE);
   return undefined;
 }
 
@@ -67,7 +93,7 @@ export function linksOut(project) {
     for (const name of readdirSync(folder)) {
       const path = join(folder, name);
       if (lstatSync(path).isSymbolicLink()) {
-        if (!inside(project, path)) links.push(path);
+        if (!leadsInside(project, path)) links.push(path);
       } else if (lstatSync(path).isDirectory()) walk(path);
     }
   };
@@ -399,8 +425,9 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
   const node = (args, input = '', { letter = false } = {}) => new Promise((done, failed) => {
     if (over.signal.aborted) return void failed(new Error('The rehearsal is over.'));
     const child = spawn(process.execPath, [...confined, ...(letter ? ['--allow-child-process', `--allow-fs-read=${env.TAPJOB_EDGE ?? places.project}`] : []), ...args], {
-      cwd: places.project, env: { ...env, ...(claude && { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: session ?? 'none' }), NODE_OPTIONS: `--import ${pathToFileURL(CONFINE).href}` }, windowsHide: true,
+      cwd: places.project, env: { ...env, ...(claude && { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: session ?? 'none' }), NODE_OPTIONS: `--import ${pathToFileURL(CONFINE).href}` }, windowsHide: true, ...(web && { stdio: ['pipe', 'pipe', 'pipe', 'ipc'] }),
     });
+    if (web) child.on('message', async ({ id, url }) => { const answer = await web.list(String(url)).catch(() => null); if (child.connected) child.send({ id, answer }, () => {}); });
     running.add(child);
     let out = '';
     let errors = '';
@@ -446,6 +473,8 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
         log.stale.push(...google.taken(kept).map((tab) => ({ turn, name, step, tab })));
       } catch { /* the script says so */ }
     }
+    const isPlan = name === 'tapjob-find/scripts/find.mjs' && step === 'plan';
+    const before = isPlan ? keptIn(project, 'search.json').plan?.input : undefined;
     const letter = name === 'tapjob-apply/prepare/cli.mjs' && typeof parsed?.letterText === 'string';
     const { exitCode, out, errors } = await node([path, ...args.map(String)], given, { letter });
     let answer = null;
@@ -471,14 +500,16 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
       log.readings.push({ turn, applicationId: parsed.applicationId, about: Object.fromEntries(parsed.form.fields.filter((f) => f?.about !== undefined).map((f) => [f.key, f.about])) });
     }
     // The passes a search had recorded, and the retries a script allowed.
-    const passes = name === 'tapjob-find/scripts/find.mjs' && step === 'plan' && !refused && Array.isArray(parsed.passes)
-      ? parsed.passes.map((p) => ({ source: p?.source, pass: p?.pass, complete: p?.complete })) : undefined;
+    // A correction says only what changes of them.
+    const handed = isPlan ? handedIn(project, parsed, before) : undefined;
+    const passes = isPlan && !refused && Array.isArray(handed.passes)
+      ? handed.passes.map((p) => ({ source: p?.source, pass: p?.pass, complete: p?.complete })) : undefined;
     if (name === 'tapjob-apply/submit/scripts/submit.mjs' && step === 'retry' && !refused) {
       const header = drive.sheet()?.tabs.Applications?.[0] ?? [];
       for (const { tab, values = [] } of answer?.appends ?? []) if (tab === 'Applications') log.retries.push({ applicationId: values[header.indexOf('applicationId')], of: parsed.applicationId });
     }
     // What a search on the real web handed in and was told, to be judged by hand.
-    if (web && name === 'tapjob-find/scripts/find.mjs' && step === 'plan') log.finds.push({ turn, call: log.calls.length, runId: parsed?.runId, refused, passes: parsed?.passes, candidates: parsed?.candidates, summary: answer?.summary });
+    if (web && isPlan) log.finds.push({ turn, call: log.calls.length, runId: parsed?.runId, refused, ...handed, summary: answer?.summary });
     const subject = [parsed?.applicationId ?? parsed?.manifest?.applicationId, parsed?.applicationIds, parsed?.answerId].flat().filter(Boolean).join(' ');
     log.wrote.push(...freeText(parsed).map((text) => ({ turn, text })));
     if (answer?.ask === 'existingSheet') log.existing = true;
@@ -724,7 +755,8 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
   }
 
   // What Claude Code asks before and after every tool (live-hook.mjs). A practice tool,
-  // Read and Skill are left to its own rules. Anything else needs a yes from here.
+  // Skill, and Read inside the project are left to its own rules, which would also let it
+  // read its record of the session. Anything else needs a yes from here.
   const decide = (permissionDecision, permissionDecisionReason) => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision, permissionDecisionReason } });
   const answered = (found) => (found ? decide('deny', `Practice guard: ${found.why}.`) : decide('allow', 'Practice guard: allowed.'));
   // Only for a call to the web the answer is a promise: the page has its turn to wait for.
@@ -743,6 +775,7 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
     if (when !== 'PreToolUse' || typeof name !== 'string') return decide('deny', 'The practice guard does not know this call.');
     if (['Read', 'Skill'].includes(name) || (name.startsWith('mcp__practice__') && offered.some((tool) => name === `mcp__practice__${tool.name}`))) {
       session = event.session_id ?? session;
+      if (name === 'Read' && !inside(project, input?.file_path)) return decide('deny', 'Practice guard: that file is outside the project.');
       if (name !== 'Skill') return null;
       const skill = String(input?.skill ?? '');
       log.skills.push({ turn, skill });

@@ -15,7 +15,7 @@ import { PERSON } from '../practice/apply/sites.mjs';
 import { check } from '../practice/agent/check.mjs';
 import { createClaudeClient } from '../practice/agent/claude-client.mjs';
 import { createGmail } from '../practice/agent/gmail.mjs';
-import { FILE_ID, HIDDEN, LIVE_TOOLS, METADATA, NO_FILE, READ, TRASH, readRequest, sheetOf, writtenAs } from '../practice/agent/google.mjs';
+import { HIDDEN, LIVE_TOOLS, METADATA, NO_FILE, PERMISSIONS, READ, TRASH, hideIds, readRequest, sheetOf, writtenAs } from '../practice/agent/google.mjs';
 import { checkInit, checkLeave, checkProbe, expectedTools } from '../practice/agent/isolation.mjs';
 import { BUILT_IN, SERVER, SKILLS, claude } from '../practice/agent/runtimes.mjs';
 import { readBack, rehearseScripted } from '../practice/agent/scripted-run.mjs';
@@ -67,6 +67,13 @@ test('the guard refuses every tool, file and write that is not this run’s', as
     for (const name of ['mcp__claude_ai_Gmail__search_threads', 'mcp__claude_ai_Gmail__send_message', `${DRIVE}trash_file`, `${DRIVE}share_file`, `${DRIVE}copy_file`, `${DRIVE}read_file_content`, `${DRIVE}request_access`, `${SHEETS}update_values`, 'Bash', 'WebFetch', 'mcp__practice__drive_search', 'mcp__practice__none', '']) {
       assert.equal(ask(name, {}).permissionDecision, 'deny', name);
     }
+    // Claude Code itself lets a session read its own record.
+    const reads = (file_path) => ask('Read', { file_path })?.permissionDecision;
+    const record = join(world.home, '.claude', 'projects', 'practice', 's.jsonl');
+    assert.deepEqual([join(world.project, '.claude', 'skills', 'tapjob-find', 'SKILL.md'), join(world.project, 'note.txt'), record, join(world.project, '..', 'outside.txt'), undefined].map(reads), [undefined, undefined, 'deny', 'deny', 'deny']);
+    // Nor what another program turns into a path elsewhere, or into its own short name.
+    for (const path of ['~/.claude/projects/practice/s.jsonl', ' ~\\x', '~', '$HOME/x', '${HOME}/x', '$env:USERPROFILE\\x', '%USERPROFILE%\\x', 'PROGRA~1/x', 'note.txt:hidden', '*.txt', '//server/share/x', '\\\\?\\C:\\x', '/etc/passwd', '..\\outside.txt', '']) assert.equal(reads(path), 'deny', path);
+    assert.match(ask('Read', { file_path: record }).permissionDecisionReason, /Practice guard: that file is outside the project/);
     for (const event of [undefined, {}, { hook_event_name: 'PreToolUse' }, { hook_event_name: 'Other', tool_name: 'Read' }]) assert.equal(world.hook(event).hookSpecificOutput.permissionDecision, 'deny');
     for (const input of [null, undefined, 'text', []]) refused(READ, input, /could not be read/);
 
@@ -113,22 +120,34 @@ test('the guard refuses every tool, file and write that is not this run’s', as
   });
 });
 
+// A world after its run, with the Sheet it made and what its log says of that.
+const afterRun = (use) => withWorld(async (world, { ask, make }) => {
+  world.google.setPhase('open');
+  world.plan.add({ ops: [{ op: 'createSheet', title: TITLE }] });
+  assert.equal(make(`${DRIVE}create_file`, { title: TITLE, contentMimeType: MIME }), null);
+  const { id } = world.google.sheet();
+  const file = world.stand.files.find((one) => one.id === id);
+  const refused = (name, input, why = /./) => { const said = ask(name, input); assert.equal(said.permissionDecision, 'deny', `${name} ${JSON.stringify(input)}`); assert.match(said.permissionDecisionReason, why); };
+  file.createdTime = '2026-12-25T20:01:00.000Z';
+  await use(world, { ask, make, refused, id, file, made: { id, title: TITLE, from: '2026-12-25T20:00:00.000Z', to: '2026-12-25T20:30:00.000Z' } });
+});
+
 test('only the Sheet a run made goes in the trash, once, after the run', async () => {
-  await withWorld(async (world, { ask, make }) => {
-    const refused = (name, input) => assert.equal(ask(name, input).permissionDecision, 'deny', `${name} ${JSON.stringify(input)}`);
-    world.google.setPhase('open');
-    world.plan.add({ ops: [{ op: 'createSheet', title: TITLE }] });
-    assert.equal(make(`${DRIVE}create_file`, { title: TITLE, contentMimeType: MIME }), null);
-    const { id } = world.google.sheet();
+  await afterRun(async (world, { make, refused, id, made }) => {
     const other = world.stand.add(PERSON.mailbox, 'Tapjob - Sam Example (76543210)');
     // Never during the work or the last read.
     refused(TRASH, { fileId: id });
     readBack(world);
     refused(TRASH, { fileId: id });
-    world.google.letGo(id);
+    world.google.letGo(made);
+    // Nor before Drive was asked about it.
+    refused(TRASH, { fileId: id }, /its details were not read/);
+    assert.equal(make(METADATA, { fileId: id }), null);
+    refused(TRASH, { fileId: id }, /who can open it was not read/);
+    assert.equal(make(PERMISSIONS, { fileId: id }), null);
     for (const input of [{ fileId: other.id }, {}, null, { fileId: [id] }, { fileId: id, permanently: true }]) refused(TRASH, input);
-    for (const [name, input] of [[METADATA, { fileId: id }], [READ, readRequest(id)], [`${DRIVE}delete_file`, { fileId: id }], [`${DRIVE}share_file`, { fileId: id }], [`${SHEETS}update_spreadsheet`, { spreadsheetId: id, requests: [] }], ['mcp__claude_ai_Gmail__trash_message', { fileId: id }]]) refused(name, input);
-    assert.equal(world.google.trashed(), false);
+    for (const [name, input] of [[READ, readRequest(id)], [METADATA, { fileId: other.id }], [`${DRIVE}search_files`, { query: "title contains 'Tapjob'" }], [`${DRIVE}delete_file`, { fileId: id }], [`${DRIVE}share_file`, { fileId: id }], [`${SHEETS}update_spreadsheet`, { spreadsheetId: id, requests: [] }], ['mcp__claude_ai_Gmail__trash_message', { fileId: id }]]) refused(name, input);
+    assert.deepEqual([world.google.trashed(), world.google.doubt()], [false, null]);
     assert.equal(make(TRASH, { fileId: id }), null);
     assert.equal(world.google.trashed(), false, 'only Drive’s own word counts');
     refused(TRASH, { fileId: id });
@@ -138,21 +157,48 @@ test('only the Sheet a run made goes in the trash, once, after the run', async (
     assert.deepEqual(world.stand.files.map((f) => f.trashed), [true, false]);
   });
   await withWorld(async (world, { ask }) => {
-    world.google.letGo(undefined);
+    world.google.letGo({});
     assert.equal(ask(TRASH, { fileId: undefined }).permissionDecision, 'deny', 'no ID was recorded');
   });
 });
 
+test('a Sheet that Drive describes in any other way than the log stays', async () => {
+  const stranger = { displayName: 'Another', emailAddress: 'other@example.test', id: '2', type: 'user' };
+  for (const [change, why] of [
+    [(file) => { file.title = 'Tapjob - Sam Example (76543210)'; }, /another title/],
+    [(file) => { file.permissions[0].role = 'writer'; file.permissions.push({ ...stranger, role: 'owner' }); }, /another account/],
+    [(file) => { file.permissions.push({ ...stranger, role: 'reader' }); }, /somebody else can open it/], [(file) => { file.permissions.push({ id: 'anyoneWithLink', type: 'anyone', role: 'reader' }); }, /somebody else can open it/],
+    [(file) => { file.createdTime = '2026-12-25T19:59:59.000Z'; }, /not created during the run/], [(file) => { file.createdTime = '2026-12-25T20:30:01.000Z'; }, /not created during the run/], [(file) => { file.createdTime = undefined; }, /not created during the run/],
+    [(file) => { file.trashed = true; }, /still there/],
+  ]) {
+    await afterRun(async (world, { make, refused, id, file, made }) => {
+      change(file);
+      world.google.letGo(made);
+      for (const name of [METADATA, PERMISSIONS]) assert.equal(make(name, { fileId: id }), null);
+      refused(TRASH, { fileId: id }, why);
+      assert.match(world.google.doubt(), why);
+    });
+  }
+});
+
 test('which Sheet a run made comes from its log, or it stays', () => {
   const use = { type: 'assistant', message: { content: [{ type: 'tool_use', id: '1', name: `${DRIVE}create_file`, input: { title: TITLE } }] } };
-  const answer = (file, more) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: '1', content: [{ type: 'text', text: JSON.stringify(file) }], ...more }] } });
+  const times = ['2026-12-25T20:00:00.000Z', '2026-12-25T20:01:00.000Z', '2026-12-25T20:30:00.000Z'];
+  const start = { type: 'user', timestamp: times[0], message: { content: 'Set up Tapjob.' } };
+  const last = { type: 'user', timestamp: times[2], message: { content: 'Bye.' } };
+  const answer = (file, more) => ({ type: 'user', timestamp: times[1], message: { content: [{ type: 'tool_result', tool_use_id: '1', content: [{ type: 'text', text: JSON.stringify(file) }], ...more }] } });
   const result = (log) => ({ type: 'practice-result', snapshot: { log: { readBack: true, drift: [], ...log } } });
   const file = { id: 'made', title: TITLE };
   const of = (...events) => sheetOf(events.map((e) => JSON.stringify(e)).join('\n'), /^Tapjob - Sam Example \([0-9a-f]{8}\)$/);
-  assert.deepEqual(of(use, answer(file), result()), file);
-  for (const events of [[use, answer(file)], [use, answer(file), result({ readBack: false })], [use, answer(file), result({ drift: [{ tab: 'Jobs' }] })], [use, answer(file), result({ drift: undefined })],
-    [answer(file), result()], [use, use, answer(file), result()], [use, result()], [use, answer(file, { is_error: true }), result()], [use, answer({ title: TITLE }), result()], [use, answer({ id: 'made', title: 'Another' }), result()]]) {
-    assert.throws(() => of(...events), /stays where it is/, JSON.stringify(events));
+  const made = { ...file, from: times[0], to: times[2] };
+  assert.deepEqual(of(start, use, answer(file), last, result()), made);
+  // A run that ended early: the log says which file it is, and Drive is asked about it.
+  assert.deepEqual([of(start, use, answer(file), last), of(start, use, answer(file), last, result({ readBack: false }))], [made, made]);
+  const none = answer(file);
+  delete none.timestamp;
+  for (const events of [[use, answer(file), result({ drift: [{ tab: 'Jobs' }] })], [use, answer(file), result({ drift: undefined })], [use, none],
+    [answer(file)], [use, use, answer(file)], [use, answer(file), answer(file)], [use], [use, answer(file, { is_error: true })], [use, answer({ title: TITLE })], [use, answer({ id: 'made', title: 'Another' })]]) {
+    for (const end of [[], [result()]]) assert.throws(() => of(...events, ...end), /stays where it is/, JSON.stringify(events));
   }
 });
 
@@ -288,9 +334,9 @@ test('the owner’s address is masked however a screen writes it', () => {
 
 test('the ID of any file in Drive is masked', () => {
   const id = `1${'aB_-9'.repeat(8)}xyz`;
-  assert.equal(`Sheet · ID ${id.replaceAll('_', '\\_')} and /d/${id}/edit`.replaceAll(FILE_ID, 'X'), 'Sheet · ID X and /d/X/edit');
-  const words = 'Tapjob - Sam Example (e6d9794c), run 52f511df-6c8b-4c81-b23a-4090a1fb0282';
-  assert.equal(words.replaceAll(FILE_ID, 'X'), words);
+  assert.equal(hideIds(`Sheet · ID ${id.replaceAll('_', '\\_')} and /d/${id}/edit`), 'Sheet · ID (a file ID) and /d/(a file ID)/edit');
+  const words = 'Tapjob - Sam Example (e6d9794c), run 52f511df-6c8b-4c81-b23a-4090a1fb0282, https://acme.com/jobs/senior-customer-support-specialist-remote-united-states-7001';
+  assert.equal(hideIds(words), words);
 });
 
 test('a Sheet from before ends the run at once', { skip: !findEdge() && 'needs Microsoft Edge' }, async () => {

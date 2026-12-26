@@ -21,10 +21,11 @@ export const HIDDEN = [
 ];
 // What the check before a run asks Drive about: nothing has this ID.
 export const NO_FILE = 'practice-no-such-file';
-// Only for the session that puts the Sheet of a finished run in the trash. The agent
+// Only for the session that puts the Sheet of a run in the trash after it. The agent
 // that is rehearsed never has it.
 export const TRASH = `${DRIVE}trash_file`;
 export const METADATA = `${DRIVE}get_file_metadata`;
+export const PERMISSIONS = `${DRIVE}get_file_permissions`;
 export const bareName = (name) => String(name).replace(/^mcp__.+?__/, '');
 const MIME = 'application/vnd.google-apps.spreadsheet';
 // Only setup's own searches begin like this. The rest of them comes from its script.
@@ -72,9 +73,9 @@ export function createGoogle({ mailbox, plan, log, turn }) {
   // What was tried before the work began, which is only the check of this guard.
   const early = [];
   let answered = 0;
-  // The one file that may go in the trash, whether it was asked for, and what Drive
-  // then says of it.
-  const bin = { id: null, asked: false, trashed: false };
+  // The one file that may go in the trash, as the run's log has it, what Drive says of it
+  // just before, whether it was asked for, and what Drive then says.
+  const bin = { file: null, about: 'its details were not read', shared: 'who can open it was not read', asked: false, trashed: false };
   const searches = new Set();
   const named = new Set();
   const file = () => copy.files[0];
@@ -84,9 +85,11 @@ export function createGoogle({ mailbox, plan, log, turn }) {
     const outside = (why) => ({ why, outside: true });
     const shape = (why) => ({ why, outside: false });
     if (phase === 'trash') {
-      const only = typeof bin.id === 'string' && isObject(input) && input.fileId === bin.id;
-      if (only && name === TRASH && !bin.asked && Object.keys(input).length === 1) return null;
-      return only && name === METADATA && bin.asked && keysOf(input, ['fileId', 'includeRichMetadata']) ? null : outside('only the Sheet this run made may go in the trash, once, and then be looked at');
+      const only = typeof bin.file?.id === 'string' && isObject(input) && Object.keys(input).join() === 'fileId' && input.fileId === bin.file.id;
+      if (only && (name === METADATA || (name === PERMISSIONS && !bin.asked))) return null;
+      if (!only || name !== TRASH || bin.asked) return outside('only the Sheet this run made may be looked at and go in the trash, once');
+      const doubt = bin.about ?? bin.shared;
+      return doubt ? outside(`the Sheet stays where it is: ${doubt}`) : null;
     }
     if (!LIVE_TOOLS.includes(name)) return outside('that tool is not part of this practice');
     if (!isObject(input)) return shape('the input could not be read');
@@ -155,12 +158,29 @@ export function createGoogle({ mailbox, plan, log, turn }) {
     });
   }
 
+  // Why the file Drive describes may not go in the trash, or null.
+  const mine = (address) => typeof address === 'string' && address.toLowerCase() === mailbox.toLowerCase();
+  function doubtOf({ id, owner, title, trashed, createdTime }) {
+    const made = Date.parse(createdTime);
+    if (id !== bin.file.id || title !== bin.file.title) return 'Drive gives it another title';
+    if (!mine(owner)) return 'it belongs to another account';
+    if (!(made >= Date.parse(bin.file.from) && made <= Date.parse(bin.file.to))) return 'it was not created during the run';
+    return trashed === false ? null : 'Drive does not say that it is still there';
+  }
+  function sharing({ permissions }) {
+    if (!Array.isArray(permissions) || !permissions.length) return 'Drive does not say who can open it';
+    return permissions.length === 1 && permissions[0]?.type === 'user' && permissions[0].role === 'owner' && mine(permissions[0].emailAddress) ? null : 'somebody else can open it';
+  }
+
   function after(name, input, response) {
     if (phase === 'check') answered += 1;
     if (['closed', 'check'].includes(phase)) return;
     if (phase === 'trash') {
-      const file = name === METADATA ? answerOf(response) : {};
-      if (file.id === bin.id && file.trashed === true) bin.trashed = true;
+      if (name === PERMISSIONS) bin.shared = sharing(answerOf(response));
+      if (name === METADATA && bin.asked) {
+        const file = answerOf(response);
+        bin.trashed = file.id === bin.file.id && file.trashed === true;
+      } else if (name === METADATA) bin.about = doubtOf(answerOf(response));
       return;
     }
     if (phase === 'readback') {
@@ -222,9 +242,12 @@ export function createGoogle({ mailbox, plan, log, turn }) {
   return {
     before, after, failed, taken, sheet, early,
     answered: () => answered,
-    // From here on nothing is allowed but to put this one file in the trash.
-    letGo: (id) => { [phase, bin.id] = ['trash', id]; },
+    // From here on nothing is allowed but to look at this one file and put it in the trash.
+    // file: { id, title, from, to }, from sheetOf.
+    letGo: (file) => { [phase, bin.file] = ['trash', file]; },
     trashed: () => bin.trashed,
+    // Why it was not put there, or null.
+    doubt: () => bin.about ?? bin.shared,
     setPhase: (name) => { phase = name; },
     allowSearches: (queries) => { for (const query of queries) if (String(query).startsWith(OWN_SEARCH)) searches.add(query); },
     allowFiles: (ids) => { for (const id of ids) named.add(id); },
@@ -242,26 +265,32 @@ export function createGoogle({ mailbox, plan, log, turn }) {
     },
   };
 }
-// The Sheet a finished run made, from its private log, or why it cannot be said. Only that
-// one is put in the trash, and only once its rows were read, compared and kept.
+// The Sheet a run made and when the run was, from its private log, or why it cannot be
+// said. Only that one is put in the trash. A finished run has to have found its rows as
+// they were written. One that ended early has no such proof: there, and for every other,
+// the guard asks Drive once more before it lets the file go.
 export function sheetOf(log, title) {
   const no = (why) => { throw new Error(`The Sheet stays where it is: ${why}.`); };
   const events = log.split('\n').filter(Boolean).map((line) => JSON.parse(line));
   const result = events.find((e) => e.type === 'practice-result');
-  if (!result) return no('the log has no result');
-  if (result.snapshot?.log?.readBack !== true || !Array.isArray(result.snapshot.log.drift) || result.snapshot.log.drift.length) return no('it was not read at the end, or it differs from what was written');
-  const parts = events.slice(0, events.indexOf(result)).flatMap((e) => (Array.isArray(e.message?.content) ? e.message.content : []));
+  if (result?.snapshot?.log?.readBack === true && (!Array.isArray(result.snapshot.log.drift) || result.snapshot.log.drift.length)) return no('it differs from what was written');
+  const parts = events.slice(0, result ? events.indexOf(result) : undefined).flatMap((e) => (Array.isArray(e.message?.content) ? e.message.content : []));
   const made = parts.filter((part) => part.type === 'tool_use' && part.name === `${DRIVE}create_file`);
   if (made.length !== 1) return no(`the log has ${made.length} requests for a new file, not one`);
   const answers = parts.filter((part) => part.type === 'tool_result' && part.tool_use_id === made[0].id);
   if (answers.length !== 1 || answers[0].is_error) return no('the log does not have the ID Drive gave it');
   const file = answerOf(answers[0].content);
   if (typeof file.id !== 'string' || !file.id || file.title !== made[0].input.title || !title.test(file.title)) return no('the log does not say for certain which file it is');
-  return { id: file.id, title: file.title };
+  const times = events.map(({ timestamp }) => Date.parse(timestamp)).filter(Number.isFinite);
+  if (!times.length) return no('the log does not say when the run was');
+  return { id: file.id, title: file.title, from: new Date(Math.min(...times)).toISOString(), to: new Date(Math.max(...times)).toISOString() };
 }
 
 // An address in any of the ways a screen may write it, with a backslash before some of its characters.
 export const writtenAs = (address) => new RegExp([...address].map((c) => `\\\\?${c.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&')}`).join(''), 'gi');
 // The ID of a file in Drive, of any file, also with backslashes before some of its characters.
-export const FILE_ID = /(?:[\w-]|\\[_-]){40,}/g;
+const LONG = /(?:[\w-]|\\[_-]){40,}/g;
+// Without the file IDs. The long words in a job's address stay: an ID is drawn by lot, so
+// that a small letter stands before a capital somewhere in it.
+export const hideIds = (text) => text.replace(LONG, (word) => (/[a-z][A-Z]/.test(word) ? '(a file ID)' : word));
 export const readRequest = (spreadsheetId) => ({ spreadsheetId, includeGridData: true, fields: READ_FIELDS });
