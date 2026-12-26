@@ -13,7 +13,10 @@ import { planSetup, CAPABILITIES } from '../skills/tapjob-setup/scripts/setup.mj
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import { statusScreen } from '../skills/tapjob-status/scripts/status.mjs';
 import { fillRead, forClaude, keepRead, READ_FIELDS, SHEETS_READ, takeRead, wholeAnswer } from '../skills/shared/lib/claude-reads.mjs';
-import { FILE_READS, fillWrite, keepFile, keepSave, keptFile, lastSave, requestsFor, SAVE_REQUEST, SHEETS_WRITE } from '../skills/shared/lib/claude-saves.mjs';
+import { askFile, endWrite, FILE_READS, fillWrite, giveBack, keepFile, keepSave, lastSave, requestsFor, SAVE_AGAIN_REQUEST, SAVE_REQUEST, SHEETS_WRITE, takeFile } from '../skills/shared/lib/claude-saves.mjs';
+import { landed, partsOf } from '../skills/shared/lib/landed.mjs';
+import { acquireLocalLock, releaseLocalLock } from '../skills/shared/lib/local-lock.mjs';
+import { encodeRecord } from '../skills/shared/lib/table.mjs';
 import { access, fileLacks } from '../skills/shared/lib/sheet-file.mjs';
 import { inMailbox } from '../skills/shared/lib/mail-search.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
@@ -66,8 +69,31 @@ function world(t, { address = ME } = {}) {
     // What the agent sees of one read.
     read(spreadsheetId, over = {}) {
       const request = { spreadsheetId, ...ASKED, ...over };
+      const event = w.event(request);
+      w.before(event);
       const answer = w.connector.call('get_spreadsheet', request);
-      return w.hook(w.event(request, answer)) ?? answer;
+      return w.hook({ ...event, tool_response: answer }) ?? answer;
+    },
+    hooks: () => ({ project: w.project, now: w.now(), lockRoot: w.lockRoot }),
+    // What the hook does before a read, with the call as it was made.
+    before: (event) => fillRead({ ...event, hook_event_name: 'PreToolUse' }, w.hooks()),
+    // One write that asks for the last save: lets it go, makes it, says it is over.
+    save(spreadsheetId, { again = false, lost, ended = true } = {}) {
+      const event = { ...w.event({ spreadsheetId, requests: [again ? SAVE_AGAIN_REQUEST : SAVE_REQUEST] }), hook_event_name: 'PreToolUse', tool_name: SHEETS_WRITE };
+      const said = fillWrite(event, w.hooks()).hookSpecificOutput;
+      if (!said.updatedInput) return said.permissionDecisionReason;
+      if (!lost) w.connector.call('update_spreadsheet', said.updatedInput);
+      if (ended) endWrite({ ...event, hook_event_name: lost ? 'PostToolUseFailure' : 'PostToolUse', error: lost }, w.hooks());
+      return 'sent';
+    },
+    // One look at the file: what each of the two calls answers. An Error is a failed one.
+    drive(id, answers = {}) {
+      for (const tool of FILE_READS) {
+        const event = { ...w.event({ fileId: id }), tool_name: tool };
+        askFile({ ...event, hook_event_name: 'PreToolUse' }, w.hooks());
+        const answer = answers[tool] ?? w.connector.call(tool.replace(/^.*__/, ''), { fileId: id, includeRichMetadata: true });
+        keepFile({ ...event, ...(answer instanceof Error ? { hook_event_name: 'PostToolUseFailure', error: answer.message } : { tool_response: answer }) }, w.hooks());
+      }
     },
     // The hook before a write that asks for what the last step wants saved.
     fill: (spreadsheetId, over = {}) => fillWrite({ ...w.event({ spreadsheetId, requests: [SAVE_REQUEST] }), hook_event_name: 'PreToolUse', tool_name: SHEETS_WRITE, ...over }, { project: w.project, now: w.now(), lockRoot: w.lockRoot })?.hookSpecificOutput,
@@ -878,12 +904,13 @@ test('every skill carries the hook, and only for the Sheet and its file', () => 
   for (const name of ['setup', 'find', 'apply', 'track', 'status']) {
     const [, head] = readFileSync(new URL(`../skills/tapjob-${name}/SKILL.md`, import.meta.url), 'utf8').replaceAll('\r', '').split('---\n');
     assert.deepEqual(head.trimEnd().split('\n').slice(2), [
-      'hooks:', '  PreToolUse:', '    - matcher: "^mcp__claude_ai_Google_Sheets__(get|update)_spreadsheet$"', ...command,
-      '  PostToolUse:', '    - matcher: "^mcp__claude_ai_Google_(Sheets__get_spreadsheet|Drive__get_file_(metadata|permissions))$"', ...command,
+      'hooks:', ...['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].flatMap((when) => [
+        `  ${when}:`, '    - matcher: "^mcp__claude_ai_Google_(Sheets__(get|update)_spreadsheet|Drive__get_file_(metadata|permissions))$"', ...command]),
     ], name);
   }
   const guide = readFileSync(new URL('../skills/shared/connected-tools-claude.md', import.meta.url), 'utf8');
   assert.ok(guide.includes(JSON.stringify([SAVE_REQUEST]).replaceAll('":', '": ')), 'the guide sends the very request');
+  assert.ok(guide.includes(SAVE_AGAIN_REQUEST.updateCells.fields));
 });
 
 // ---- Taking a read ----
@@ -1142,45 +1169,50 @@ test('a run goes from start to stopped with one kept read for each step', (t) =>
 // ---- What a step wants saved, and what Drive said ----
 
 const CELL = { tab: 'Profile', row: 2, column: 1, header: 'value', value: '=not a formula' };
-// A step that wants one cell saved. The rows it read are gone by then.
-const wanting = (w, value = CELL.value, { ok, asked = { updates: [{ ...CELL, value }] } } = {}) => {
-  const { taken } = takeRead({ root: w.project, read: nameOf(w.read(w.sheet.id)) }, w.env());
-  return keepSave({ ok: ok ?? true }, asked, { ...w.env(), project: w.project, taken, ok });
+// A step that wants one cell saved.
+const wanting = (w, value = CELL.value, asked = { updates: [{ ...CELL, value }] }) => {
+  const request = { spreadsheetId: w.sheet.id, ...ASKED };
+  return keepSave({ ok: true }, asked, { ...w.env(), project: w.project, step: 'plan', taken: { sheetId: w.sheet.id, tabs: wholeAnswer(w.connector.call('get_spreadsheet', request)) } });
 };
 const cellsOf = (said) => said.updatedInput?.requests.map((one) => one.updateCells.rows[0].values[0].userEnteredValue.stringValue);
 const saves = (w) => readdirSync(join(w.project, '.tapjob', 'reads')).filter((name) => name.endsWith('.save'));
-
-test('what a step wants saved is written once, and never seen or typed', (t) => {
+// What the next step is told when it takes the newest read.
+const next = (w, { read = true, ...input } = {}) => {
+  if (read) w.read(w.sheet.id);
+  return takeRead({ root: w.project, read: 'latest', ...input }, w.env());
+};
+const recent = (t) => {
   const w = finished(t);
   w.time = Date.now();
-  const answer = wanting(w);
-  assert.deepEqual(answer, { ok: true, save: '1 change to save' });
+  return w;
+};
+
+test('what a step wants saved is written once, and never seen or typed', (t) => {
+  const w = recent(t);
+  assert.deepEqual(wanting(w), { ok: true, save: '1 change to save' });
   const said = w.fill(w.sheet.id);
   assert.equal(said.permissionDecision, undefined, 'whether the write is allowed is not for the hook to say');
   const { sheetId } = w.sheet.tabs.find((tab) => tab.title === 'Profile');
   assert.deepEqual(said.updatedInput, { spreadsheetId: w.sheet.id, requests: [{ updateCells: { start: { sheetId, rowIndex: 1, columnIndex: 1 }, rows: [{ values: [{ userEnteredValue: { stringValue: CELL.value } }] }], fields: 'userEnteredValue' } }] });
   assert.match(w.fill(w.sheet.id).permissionDecisionReason, /not sent twice/);
-  // Only the last answer counts, and one that went on without a save ends the one before.
+  // Only the last answer counts.
   wanting(w, 'first');
   wanting(w, 'second');
   assert.equal(saves(w).length, 1);
   assert.deepEqual(cellsOf(w.fill(w.sheet.id)), ['second']);
-  wanting(w, 'left');
-  wanting(w, '', { asked: {}, ok: false });
-  assert.equal(saves(w).length, 1, 'a refused step changes nothing, so the answer may still be saved');
-  wanting(w, '', { asked: { appends: [], updates: [] } });
-  assert.equal(saves(w).length, 0);
-  // Outside Claude Code, and without a read, the answer stays as it was.
+  // Outside Claude Code, without a read, and with nothing to save, the answer stays as it was.
   assert.deepEqual(keepSave({ ok: true }, { updates: [CELL] }, { project: w.project, taken: { tabs: [] } }), { ok: true });
+  assert.deepEqual(wanting(w, '', { appends: [{ tab: 'Jobs', rows: [] }], updates: [] }), { ok: true });
 });
 
 test('a save goes only to its own Sheet, run and session, alone and soon', (t) => {
-  const w = finished(t);
+  const w = recent(t);
   const refused = (words, id = w.sheet.id, over) => {
     const said = w.fill(id, over);
     assert.deepEqual([said.permissionDecision, said.updatedInput], ['deny', undefined], String(words));
     assert.match(said.permissionDecisionReason, words);
   };
+  const asking = (...requests) => ({ tool_input: { spreadsheetId: w.sheet.id, requests } });
   wanting(w);
   w.tick(11);
   refused(/more than 10 minutes old/);
@@ -1188,40 +1220,292 @@ test('a save goes only to its own Sheet, run and session, alone and soon', (t) =
   refused(/another Sheet/, 'another');
   wanting(w);
   refused(/no step has an answer/, w.sheet.id, { session_id: 'session-2' });
-  refused(/goes alone/, w.sheet.id, { tool_input: { spreadsheetId: w.sheet.id, requests: [SAVE_REQUEST, SAVE_REQUEST] } });
+  refused(/goes alone/, w.sheet.id, asking(SAVE_REQUEST, SAVE_REQUEST));
+  refused(/goes alone/, w.sheet.id, asking({ updateCells: { fields: 'tapjob:saved' } }));
   refused(/goes alone/, w.sheet.id, { tool_use_id: '../x' });
+  refused(/nothing has to be sent again/, w.sheet.id, asking(SAVE_AGAIN_REQUEST));
   assert.deepEqual(cellsOf(w.fill(w.sheet.id)), [CELL.value]);
   wanting(w);
   const [name] = saves(w);
   const path = join(w.project, '.tapjob', 'reads', name);
   writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), run: 'run-1' }));
   refused(/another Sheet or run/);
-  // Google refuses the request as it stands, so without the hook nothing is written.
-  assert.deepEqual(SAVE_REQUEST, { updateCells: { fields: 'tapjob:save' } });
+  // The project was bound to another Sheet since.
+  wanting(w);
+  const binding = join(w.project, '.tapjob', 'binding.json');
+  writeFileSync(binding, JSON.stringify({ ...JSON.parse(readFileSync(binding, 'utf8')), sheetId: 'another' }));
+  refused(/another Sheet or run/);
+  assert.equal(lastSave(w.project, w.session, w.env()), null);
+  // Google refuses both requests as they stand, so without the hook nothing is written.
+  assert.deepEqual([SAVE_REQUEST, SAVE_AGAIN_REQUEST], [{ updateCells: { fields: 'tapjob:save' } }, { updateCells: { fields: 'tapjob:save:again' } }]);
 });
 
 test('a write makes an earlier read void, and any other write is left alone', (t) => {
-  const w = finished(t);
+  const w = recent(t);
   w.read(w.sheet.id);
   const requests = [{ updateCells: { fields: 'userEnteredValue' } }];
   assert.equal(w.fill('another', { tool_input: { spreadsheetId: 'another', requests } }), undefined);
   assert.equal(w.kept().length, 1);
-  assert.equal(w.fill(w.sheet.id, { tool_input: { spreadsheetId: w.sheet.id, requests } }), undefined);
-  assert.deepEqual(takeRead({ root: w.project, read: 'latest' }, w.env()).refusal.missing, ['read']);
-  // The newest read is the one meant.
-  w.read(w.sheet.id);
-  assert.ok(takeRead({ root: w.project, read: 'latest' }, w.env()).input.tabs.Profile);
-  assert.deepEqual(takeRead({ root: w.project, read: 'latest' }, w.env()).refusal.missing, ['read'], 'once');
+  assert.equal(w.fill(w.sheet.id, { tool_input: { spreadsheetId: w.sheet.id, requests }, tool_use_id: 'toolu_other' }), undefined);
+  assert.deepEqual(next(w, { read: false }).refusal.missing, ['read']);
+  assert.match(next(w).refusal.reason, /may still be on its way\. Wait 3 minutes/);
+  endWrite({ session_id: w.session, tool_use_id: 'toolu_other', hook_event_name: 'PostToolUse' }, w.hooks());
+  assert.ok(next(w).input.tabs.Profile);
+  assert.deepEqual(next(w, { read: false }).refusal.missing, ['read'], 'once');
+});
+
+const LINE = ['historyCoverage', '{}', '', 'tapjob-find', '2026-12-25T10:00:00Z'];
+const lines = (w) => rowsOf(w, 'Profile').filter(([key]) => key === LINE[0]).length;
+const WITH_LINE = { appends: [{ tab: 'Profile', values: LINE }], updates: [CELL] };
+
+test('a read that began before a write was over never counts, whichever of them ends first', (t) => {
+  for (const last of ['the write', 'the read']) {
+    const w = recent(t);
+    wanting(w, '', WITH_LINE);
+    // Both calls of one message are under way: the read is answered from before the write.
+    const write = { ...w.event({ spreadsheetId: w.sheet.id, requests: [SAVE_REQUEST] }), hook_event_name: 'PreToolUse', tool_name: SHEETS_WRITE };
+    const { updatedInput } = fillWrite(write, w.hooks()).hookSpecificOutput;
+    const read = w.event({ spreadsheetId: w.sheet.id, ...ASKED });
+    w.before(read);
+    const old = w.connector.call('get_spreadsheet', read.tool_input);
+    const ends = [() => { w.connector.call('update_spreadsheet', updatedInput); endWrite({ ...write, hook_event_name: 'PostToolUse' }, w.hooks()); }, () => w.hook({ ...read, tool_response: old })];
+    if (last === 'the write') ends.reverse();
+    for (const end of ends) end();
+    const { refusal } = next(w, { read: false });
+    assert.match(refusal.reason, /that read began before the last write was over/, last);
+    assert.deepEqual(refusal.missing, ['read']);
+    for (const again of [false, true]) assert.match(w.save(w.sheet.id, { again }), /no step has an answer/, 'nothing is sent once more');
+    assert.ok(next(w).input, `${last}: a fresh read shows it`);
+    assert.equal(lines(w), 1);
+  }
+  // Without the hook before it, nobody knows when a read began.
+  const w = recent(t);
+  wanting(w);
+  w.save(w.sheet.id);
+  const event = w.event({ spreadsheetId: w.sheet.id, ...ASKED });
+  rowsOf(w, 'Profile')[1][1] = 'typed since';
+  w.hook({ ...event, tool_response: w.connector.call('get_spreadsheet', event.tool_input) });
+  assert.match(next(w, { read: false }).refusal.reason, /began before/);
+});
+
+test('no step goes on until the last save is in its rows, and a lost one is sent again once', (t) => {
+  const cases = {
+    'it was never sent': () => {},
+    'Google refused it': (w) => w.save(w.sheet.id, { lost: 'Error 429 RESOURCE_EXHAUSTED' }),
+    'the person refused it': (w) => {
+      w.save(w.sheet.id, { lost: 'x', ended: false });
+      assert.match(next(w).refusal.reason, /Wait 3 minutes/);
+      w.tick(3);
+    },
+    'its answer was lost and it had not arrived': (w) => {
+      w.save(w.sheet.id, { lost: 'socket hang up' });
+      w.tick(1);
+      assert.match(next(w).refusal.reason, /Wait 2 minutes/);
+      w.tick(2);
+    },
+    'it was too old to send': (w) => {
+      w.tick(11);
+      assert.match(w.save(w.sheet.id), /more than 10 minutes/);
+    },
+  };
+  for (const [name, lose] of Object.entries(cases)) {
+    const w = recent(t);
+    wanting(w, '', WITH_LINE);
+    lose(w);
+    assert.match(next(w).refusal.reason, /what `plan` wanted saved is not in the Sheet\. First send it again.*tapjob:save:again/, name);
+    // A save written behind that step, before anybody read this, sends nothing.
+    assert.match(w.save(w.sheet.id), /still missing in the Sheet.*tapjob:save:again/, name);
+    assert.equal(lines(w), 0, name);
+    assert.equal(w.save(w.sheet.id, { again: true }), 'sent', name);
+    assert.match(w.save(w.sheet.id, { again: true }), /no step has an answer/, name);
+    assert.ok(next(w).input, name);
+    assert.equal(lines(w), 1, name);
+  }
+});
+
+test('a save that arrived is seen, also when its answer was lost or a cell was edited since', (t) => {
+  const w = recent(t);
+  wanting(w, '', { ...WITH_LINE, updates: [{ ...CELL, value: 'the new value' }] });
+  const write = { ...w.event({ spreadsheetId: w.sheet.id, requests: [SAVE_REQUEST] }), hook_event_name: 'PreToolUse', tool_name: SHEETS_WRITE };
+  w.connector.call('update_spreadsheet', fillWrite(write, w.hooks()).hookSpecificOutput.updatedInput);
+  endWrite({ ...write, hook_event_name: 'PostToolUseFailure', error: 'timed out' }, w.hooks());
+  rowsOf(w, 'Profile')[1][1] = 'edited by the person';
+  assert.ok(next(w).input, 'at once, as the row is there');
+  assert.equal(rowsOf(w, 'Profile')[1][1], 'edited by the person');
+  assert.ok(next(w).input);
+  // Rows that moved are found by their ID.
+  wanting(w, 'moved');
+  w.save(w.sheet.id);
+  rowsOf(w, 'Profile').splice(1, 0, ['another', '', '', '', '']);
+  assert.ok(next(w).input);
+});
+
+test('a lost save whose cells were edited since is not sent, and the run goes on', (t) => {
+  const w = recent(t);
+  const edits = [
+    () => { rowsOf(w, 'Profile')[1][1] = 'edited by the person'; },
+    () => { rowsOf(w, 'Profile').splice(1, 0, ['another', '', '', '', '']); },
+  ];
+  for (const edit of edits) {
+    wanting(w, 'the new value');
+    w.save(w.sheet.id, { lost: '403 PERMISSION_DENIED' });
+    edit();
+    const before = structuredClone(rowsOf(w, 'Profile'));
+    assert.match(next(w).refusal.reason, /was changed there since\. It is not sent any more\. Run that step again/);
+    for (const again of [false, true]) assert.match(w.save(w.sheet.id, { again }), /no step has an answer/);
+    assert.deepEqual(rowsOf(w, 'Profile'), before);
+    assert.ok(next(w).input, 'said once');
+  }
+});
+
+test('a save that never arrives ends with the person, and one of a run that is over is not sent', (t) => {
+  const w = recent(t);
+  wanting(w, 'new');
+  for (let i = 1; i <= 3; i += 1) {
+    w.save(w.sheet.id, { again: i > 1, lost: '400 INVALID_ARGUMENT' });
+    assert.equal(/stop and tell the person/.test(next(w).refusal.reason), i === 3, `after ${i}`);
+  }
+  assert.equal(w.save(w.sheet.id, { again: true }), 'sent');
+  assert.ok(next(w).input);
+  // Another session of the same run has to see it too. Once the run is over, nobody sends it.
+  const owner = { deviceId: 'device', runId: 'run-1' };
+  acquireLocalLock(w.sheet.id, owner, { root: w.lockRoot });
+  wanting(w, 'newer');
+  w.session = 'session-2';
+  assert.match(next(w).refusal.reason, /is not in the Sheet/);
+  assert.equal(w.save(w.sheet.id, { again: true }), 'sent');
+  assert.ok(next(w).input);
+  wanting(w, 'newest');
+  releaseLocalLock(w.sheet.id, owner, { root: w.lockRoot });
+  assert.match(next(w).refusal.reason, /that run is over/);
+  assert.ok(next(w).input);
+});
+
+test('what an earlier step left is never sent behind a later one, whatever that one says', (t) => {
+  const w = recent(t);
+  const home = join(w.root, 'home');
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: w.session };
+  w.lockRoot = join(home, '.tapjob', 'locks');
+  const scripts = {
+    setup: 'tapjob-setup/scripts/setup.mjs', find: 'tapjob-find/scripts/find.mjs', apply: 'tapjob-apply/scripts/apply.mjs', prepare: 'tapjob-apply/prepare/cli.mjs',
+    submit: 'tapjob-apply/submit/scripts/submit.mjs', track: 'tapjob-track/scripts/track.mjs', status: 'tapjob-status/scripts/status.mjs',
+  };
+  const inputs = ['next', 'none'].map((step) => JSON.stringify({ project: w.project, root: w.project, step })).concat('not json');
+  for (const [name, script] of Object.entries(scripts)) {
+    for (const input of inputs) {
+      rowsOf(w, 'Profile')[1][1] = '';
+      wanting(w, 'left');
+      const run = spawnSync(process.execPath, [fileURLToPath(new URL(`../skills/${script}`, import.meta.url)), ...(name === 'find' ? ['plan'] : [])], { input, encoding: 'utf8', env, cwd: w.project });
+      assert.equal(run.stderr, '', name);
+      assert.deepEqual(saves(w), [], `${name}: ${input}`);
+      assert.match(w.save(w.sheet.id), /no step has an answer/, name);
+      assert.match(next(w).refusal.reason, /First send it again/, `${name}: it is still missed`);
+      assert.equal(w.save(w.sheet.id, { again: true }), 'sent');
+      assert.ok(next(w).input);
+    }
+  }
+});
+
+// Two jobs in a batch, ready to be handed out, by the scripts themselves.
+function batch(t) {
+  const w = world(t);
+  const home = join(w.root, 'home');
+  w.lockRoot = join(home, '.tapjob', 'locks');
+  mkdirSync(w.lockRoot, { recursive: true });
+  assert.equal(setup(w).step, 'done');
+  w.time = Date.now();
+  [w.sheet] = w.connector.files;
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: w.session };
+  w.step = (script, step, more = {}) => {
+    w.time = Date.now();
+    w.read(w.sheet.id);
+    const run = spawnSync(process.execPath, [fileURLToPath(new URL(`../skills/${script}`, import.meta.url))], { input: JSON.stringify({ step, root: w.project, read: 'latest', runId: w.runId, ...more }), encoding: 'utf8', env });
+    return JSON.parse(run.stdout);
+  };
+  w.apply = (...given) => w.step('tapjob-apply/scripts/apply.mjs', ...given);
+  w.sheetNow = () => JSON.stringify(w.sheet.tabs);
+  const at = w.now();
+  const listId = '22222222-2222-4222-8222-222222222222';
+  const jobs = rowsOf(w, 'Jobs');
+  for (const [number, jobId, employer] of [[1, '11111111-1111-4111-8111-111111111111', 'One'], [2, '33333333-3333-4333-8333-333333333333', 'Two']]) {
+    jobs.push(encodeRecord('Jobs', {
+      jobId, listId, number, employer, employerKey: employer.toLowerCase(), title: 'Example Analyst', url: `https://${employer.toLowerCase()}.example.test/jobs/${number}`, location: 'Remote', jurisdiction: 'US', payMin: null, payMax: null,
+      currency: '', period: '', basis: '', verification: 'verified', checkedAt: at, selected: true, dismissed: false, reason: 'Matches', source: 'boards', history: [], createdAt: at,
+    }, jobs[0]));
+  }
+  rowsOf(w, 'Profile').push(['historyCoverage', JSON.stringify({ confirmed: true, gaps: [], checkedAt: at }), '', 'tapjob-find', at]);
+  const saved = (answer) => {
+    assert.ok(answer.ok, answer.reason);
+    assert.equal(w.save(w.sheet.id), 'sent');
+    return answer;
+  };
+  w.drive(w.sheet.id);
+  w.runId = saved(w.step('tapjob-apply/submit/scripts/submit.mjs', 'start', { file: 'latest', runId: undefined })).runId;
+  saved(w.apply('offer', { listId }));
+  const { batchId } = saved(w.apply('approve', { listId, mode: 'away' }));
+  saved(w.apply('ready', { batchId }));
+  w.application = rowsOf(w, 'Applications')[1][0];
+  return w;
+}
+
+test('behind a step that was refused for want of an input, the next one does nothing', (t) => {
+  const w = batch(t);
+  const park = { applicationIds: [w.application], blocker: 'terms' };
+  const parked = w.apply('park', park);
+  assert.deepEqual([parked.ok, parked.missing], [false, ['nextAction', 'file']]);
+  assert.match(parked.reason, /nextAction.*get_file_metadata/s);
+  const before = w.sheetNow();
+  assert.match(w.save(w.sheet.id), /^Nothing was written/);
+  const refused = w.apply('next', { mode: 'away' });
+  assert.deepEqual([refused.ok, refused.missing], [false, ['file']]);
+  assert.match(w.save(w.sheet.id), /^Nothing was written/);
+  assert.equal(w.sheetNow(), before);
+  w.drive(w.sheet.id);
+  assert.equal(w.apply('park', { ...park, nextAction: 'Decide', file: 'latest' }).ok, true);
+  assert.equal(w.save(w.sheet.id), 'sent');
+  assert.equal(w.apply('next', { mode: 'away' }).ok, true);
+});
+
+test('behind a save that failed, the next job is not handed out and nothing is written', (t) => {
+  const w = batch(t);
+  assert.equal(w.apply('block', { site: 'two.example.test' }).ok, true);
+  assert.equal(w.save(w.sheet.id, { lost: '429 RESOURCE_EXHAUSTED' }), 'sent');
+  const before = w.sheetNow();
+  const refused = w.apply('next', { mode: 'away' });
+  assert.deepEqual([refused.ok, refused.job, refused.missing], [false, undefined, ['read', 'file']]);
+  assert.match(refused.reason, /what `block` wanted saved is not in the Sheet/);
+  assert.match(w.save(w.sheet.id), /tapjob:save:again/);
+  assert.equal(w.sheetNow(), before);
+  assert.equal(w.save(w.sheet.id, { again: true }), 'sent');
+  w.drive(w.sheet.id);
+  const after = w.apply('next', { mode: 'away', file: 'latest' });
+  assert.deepEqual([after.ok, after.job?.url], [true, 'https://one.example.test/jobs/1'], after.reason);
+});
+
+test('mail is not called looked at while an earlier save is not in the Sheet', (t) => {
+  const w = batch(t);
+  const track = (...given) => w.step('tapjob-track/scripts/track.mjs', ...given);
+  const beat = track('heartbeat');
+  assert.ok(beat.save, beat.reason);
+  w.save(w.sheet.id, { lost: '403 PERMISSION_DENIED' });
+  const refused = track('reconciled', { search: { complete: true } });
+  assert.equal(refused.ok, false);
+  assert.match(refused.reason, /what `heartbeat` wanted saved is not in the Sheet/);
 });
 
 test('several skills put the same save into one write', async (t) => {
-  const w = finished(t);
-  w.time = Date.now();
+  const w = recent(t);
   for (let round = 0; round < ROUNDS; round += 1) {
+    const again = round % 2 === 1;
     wanting(w, `round ${round}`);
-    const event = { ...w.event({ spreadsheetId: w.sheet.id, requests: [SAVE_REQUEST] }), hook_event_name: 'PreToolUse', tool_name: SHEETS_WRITE };
+    if (again) next(w);
+    const event = { ...w.event({ spreadsheetId: w.sheet.id, requests: [again ? SAVE_AGAIN_REQUEST : SAVE_REQUEST] }), hook_event_name: 'PreToolUse', tool_name: SHEETS_WRITE };
     const answers = (await together(w, Array(5).fill(event))).map((one) => JSON.parse(one.out).hookSpecificOutput);
     assert.deepEqual(answers.map(cellsOf), Array(5).fill([`round ${round}`]));
+    w.connector.call('update_spreadsheet', answers[0].updatedInput);
+    assert.deepEqual((await together(w, Array(5).fill({ ...event, hook_event_name: 'PostToolUse', tool_response: '{}' }))).map((one) => one.out), Array(5).fill(''));
+    w.time = Date.now();
+    assert.ok(next(w).input);
   }
 });
 
@@ -1230,62 +1514,155 @@ test('tabs, rows and cells go in the order given, as they were typed', () => {
     { op: 'addTab', tab: 'Jobs' }, { op: 'writeHeader', tab: 'Jobs', header: ['a', 'b'] }, { op: 'appendRows', tab: 'Jobs', rows: [['=1', true], ['', 3]] }, { op: 'appendRows', tab: 'Jobs', rows: [] },
     { op: 'updateCells', cells: [{ ...CELL, value: '' }] },
   ];
-  const [add, header, rows, cell, ...more] = requestsFor({ ops }, [{ title: 'Profile', sheetId: 0 }, { title: 'Notes', sheetId: 2000 }]);
-  assert.deepEqual(add, { addSheet: { properties: { title: 'Jobs', sheetId: 2001 } } });
-  assert.deepEqual([header.updateCells.start, rows.appendCells.sheetId], [{ sheetId: 2001, rowIndex: 0, columnIndex: 0 }, 2001]);
+  const [add, header, rows, cell, ...more] = requestsFor({ ops }, [{ title: 'Profile', sheetId: 1001 }, { title: 'Notes', sheetId: 2147483647 }]);
+  assert.deepEqual(add, { addSheet: { properties: { title: 'Jobs', sheetId: 1002 } } });
+  assert.deepEqual([header.updateCells.start, rows.appendCells.sheetId], [{ sheetId: 1002, rowIndex: 0, columnIndex: 0 }, 1002]);
   assert.deepEqual(rows.appendCells.rows, [{ values: [{ userEnteredValue: { stringValue: '=1' } }, { userEnteredValue: { boolValue: true } }] }, { values: [{ userEnteredValue: {} }, { userEnteredValue: { numberValue: 3 } }] }]);
   assert.deepEqual([cell.updateCells.rows, more], [[{ values: [{ userEnteredValue: {} }] }], []]);
   assert.throws(() => requestsFor({ updates: [CELL] }, []), /no tab Profile/);
 });
 
-test('what a search wrote is checked without typing it again', (t) => {
-  const w = finished(t);
-  w.time = Date.now();
-  const writes = { runId: 'r', appends: [], updates: [CELL] };
-  wanting(w, '', { asked: { ...writes, writes } });
-  assert.deepEqual(lastSave(w.project, w.session).writes, writes, 'also when it was never sent');
-  w.fill(w.sheet.id);
-  assert.deepEqual(lastSave(w.project, w.session).writes, writes);
-  assert.equal(lastSave(w.project, 'session-2'), null);
-  // The step that checks it keeps it, and any other ends it.
-  takeRead({ root: w.project, read: nameOf(w.read(w.sheet.id)) }, w.env(), { keep: ['sent'] });
-  assert.ok(lastSave(w.project, w.session));
-  takeRead({ root: w.project, read: nameOf(w.read(w.sheet.id)) }, w.env());
-  assert.equal(lastSave(w.project, w.session), null);
+test('whether a save landed is told by what only it can have written', () => {
+  const tabs = [{ title: 'Profile', values: [['key', 'value'], ['a', 'old'], ['b', 1], ['c', '']] }];
+  const cell = (row, value) => ({ tab: 'Profile', row, column: 1, value });
+  const at = '2026-12-25T10:00:00Z';
+  for (const [name, cells, rows, says] of [
+    ['nothing it changes', [cell(2, 'old')], [['a', 'x']], 'landed'],
+    ['all as it was', [cell(2, 'new'), cell(3, 2)], [['a', 'old'], ['b', 1], ['c']], 'lost'],
+    ['all as wanted', [cell(2, 'new'), cell(3, 2)], [['a', 'new'], ['b', 2]], 'landed'],
+    ['one as wanted by chance', [cell(2, 'new'), cell(3, 2)], [['a', 'new'], ['b', 1]], 'changed'],
+    ['one with its own time, the other edited', [cell(2, 'new'), cell(3, at)], [['a', 'mine'], ['b', at]], 'landed'],
+    ['its row is gone', [cell(2, 'new')], [['b', 1]], 'changed'],
+    ['its row moved', [cell(2, 'new')], [['z', ''], ['a', 'old']], 'changed'],
+    ['a line break as Google keeps it', [cell(2, 'x\r\ny')], [['a', 'x\ny']], 'landed'],
+    ['a row that is new', [{ tab: 'Profile', rows: [['d', '1']] }], [['a', 'old'], ['d', 'edited']], 'landed'],
+    ['a row that is not there', [{ tab: 'Profile', rows: [['d', '1']] }], [['a', 'old']], 'lost'],
+    ['a new tab', [{ addTab: 'Jobs' }], [], 'lost'],
+  ]) assert.equal(landed(partsOf(cells, tabs), [{ title: 'Profile', values: [['key', 'value'], ...rows] }]), says, name);
+});
+
+test('what a search wrote is checked without typing it again, and an edit since is left alone', (t) => {
+  const w = recent(t);
+  const run = (command, more = {}) => {
+    w.read(w.sheet.id);
+    return find(command, { root: w.project, file: w.file(w.sheet.id), read: 'latest', ...more }, { ...w.env(), project: w.project, onRead: (read) => { w.took = read; } });
+  };
+  const { writes, runId } = run('lock');
+  keepSave({}, { ...writes, writes }, { ...w.env(), project: w.project, taken: w.took, step: 'lock' });
+  assert.equal(lastSave(w.project, w.session, w.env()).writes.runId, runId);
+  assert.equal(lastSave(w.project, 'session-2', w.env()), null);
+  const latest = { writes: 'latest' };
+  assert.match(run('verify', latest).reason, /what `lock` wanted saved is not in the Sheet/);
+  assert.equal(w.save(w.sheet.id, { again: true }), 'sent');
+  const checked = run('verify', latest);
+  assert.deepEqual([checked.ok, lastSave(w.project, w.session, w.env())], [true, null], checked.reason);
+  assert.equal(run('verify', latest).ok, false, 'it was seen before, so only the run is not known');
+  assert.equal(run('verify', { ...latest, runId }).ok, true);
 });
 
 test('what Drive said of the file goes to one step, whole or not at all', (t) => {
-  const w = finished(t);
-  w.time = Date.now();
-  const look = (tool, over = {}, id = w.sheet.id, answer = w.connector.call(tool.replace(/^.*__/, ''), { fileId: id, includeRichMetadata: true })) => keepFile({ ...w.event({ fileId: id }, answer), tool_name: tool, ...over }, { project: w.project, now: w.now() })?.hookSpecificOutput.updatedMCPToolOutput;
-  const taken = () => takeRead({ root: w.project, file: 'latest', read: nameOf(w.read(w.sheet.id)) }, w.env()).input;
+  const w = recent(t);
+  const [META, SHARED] = FILE_READS;
+  const said = (tool, id = w.sheet.id) => w.connector.call(tool.replace(/^.*__/, ''), { fileId: id, includeRichMetadata: true });
+  const taken = () => next(w, { file: 'latest' }).input;
+  const began = (tool, id, answer) => {
+    const event = { ...w.event({ fileId: id }, answer), tool_name: tool };
+    askFile({ ...event, hook_event_name: 'PreToolUse' }, w.hooks());
+    return event;
+  };
+  const look = (tool, id = w.sheet.id, answer = said(tool, id)) => keepFile(began(tool, id, answer), { ...w.hooks(), wait: 0 })?.hookSpecificOutput.updatedMCPToolOutput;
   for (const tool of FILE_READS) assert.match(look(tool), /^Kept.*"file": "latest"/);
   assert.deepEqual(taken().file, { ...w.file(w.sheet.id) });
   assert.deepEqual([taken().file, taken().accounts], [undefined, undefined], 'once');
-  look(FILE_READS[0]);
+  look(META);
   assert.deepEqual(fileLacks(taken().file), ['file.sharedWith']);
-  look(FILE_READS[1]);
+  look(SHARED);
   assert.equal(taken().file, undefined);
-  // Not for another session, and not when it is old.
-  for (const tool of FILE_READS) look(tool);
-  assert.equal(keptFile(w.project, 'session-2', w.now()), undefined);
+  // Any step uses it up, also one that is refused or did not ask for it.
+  for (const input of [{}, { read: 'none' }]) {
+    w.drive(w.sheet.id);
+    takeRead({ root: w.project, ...input }, w.env());
+    assert.equal(taken().file, undefined);
+  }
+  // Not for another session, not when it is old, and not when half of it is.
+  w.drive(w.sheet.id);
+  assert.equal(takeFile(w.project, { ...w.env(), session: 'session-2' }).file, undefined);
   w.tick(11);
+  assert.equal(taken().file, undefined);
+  look(META);
+  w.tick(4);
+  look(SHARED);
   assert.equal(taken().file, undefined);
   // What the person has to see, such as another file or an error, stays as it was.
   const other = w.connector.add(ME, 'Another');
-  assert.equal(look(FILE_READS[0], {}, other.id), undefined);
-  assert.equal(look(FILE_READS[0], {}, w.sheet.id, 'Requested entity was not found.'), undefined);
-  assert.equal(look(FILE_READS[0], {}, w.sheet.id, JSON.stringify({ id: other.id })), undefined);
-  assert.equal(look(FILE_READS[1], {}, w.sheet.id, '{}'), undefined);
-  // A share that came later is in the answer the script judges.
+  assert.equal(look(META, other.id), undefined);
+  assert.equal(look(META, w.sheet.id, 'Requested entity was not found.'), undefined);
+  assert.equal(look(META, w.sheet.id, JSON.stringify({ id: other.id })), undefined);
+  assert.equal(look(SHARED, w.sheet.id, '{}'), undefined);
+  // A call that nobody saw begin is not kept, nor one whose answer cannot be written.
+  rmSync(join(w.project, '.tapjob', 'reads'), { recursive: true });
+  assert.equal(keepFile({ ...w.event({ fileId: w.sheet.id }, said(META)), tool_name: META }, w.hooks()), null);
+  const event = began(META, w.sheet.id, said(META));
+  const [asked] = readdirSync(join(w.project, '.tapjob', 'reads')).filter((name) => name.endsWith(`${event.tool_use_id}.asked`));
+  mkdirSync(join(w.project, '.tapjob', 'reads', asked.replace(/asked$/, 'file')));
+  for (const run of ['the one that keeps it', 'the one that repeats']) assert.equal(keepFile(event, { ...w.hooks(), wait: 0 }), null, run);
+});
+
+test('an earlier look at the file never stands in for one that failed, or for another Sheet or run', (t) => {
+  const w = recent(t);
+  const [META, SHARED] = FILE_READS;
+  const lost = new Error('transient');
+  const taken = () => next(w, { file: 'latest' }).input.file;
+  const before = JSON.stringify({ permissions: w.sheet.permissions.slice() });
   w.sheet.permissions.push({ type: 'user', role: 'reader', emailAddress: OTHER });
-  for (const tool of FILE_READS) look(tool);
-  assert.notEqual(access(taken().file).sharedWith?.length ?? 1, 0);
+  for (const answers of [{ [META]: lost, [SHARED]: lost }, { [SHARED]: lost }, { [META]: lost }, { [META]: 'Error: x' }]) {
+    w.drive(w.sheet.id, { [SHARED]: before });
+    w.drive(w.sheet.id, answers);
+    const file = taken();
+    assert.equal(file?.permissions?.some((one) => one.emailAddress === OTHER) ?? true, true, Object.keys(answers).join());
+  }
+  // Only the first half was asked for again.
+  w.drive(w.sheet.id, { [SHARED]: before });
+  const event = { ...w.event({ fileId: w.sheet.id }), tool_name: META };
+  askFile({ ...event, hook_event_name: 'PreToolUse' }, w.hooks());
+  keepFile({ ...event, tool_response: w.connector.call('get_file_metadata', { fileId: w.sheet.id, includeRichMetadata: true }) }, w.hooks());
+  assert.deepEqual(fileLacks(taken()), ['file.sharedWith']);
+  // A run began since.
+  w.drive(w.sheet.id);
+  acquireLocalLock(w.sheet.id, { deviceId: 'device', runId: 'run-1' }, { root: w.lockRoot });
+  assert.equal(taken(), undefined);
+  w.drive(w.sheet.id);
+  assert.ok(taken());
+  // Setup looks at one Sheet, then at another.
+  w.open('second');
+  const [one, two] = [w.connector.add(ME, 'Tapjob - A (11111111)'), w.connector.add(ME, 'Tapjob - B (22222222)')];
+  const pending = (id) => writeFileSync(join(w.project, '.tapjob', 'setup.json'), JSON.stringify({ reading: id }));
+  const file = () => takeFile(w.project, w.env()).file;
+  pending(one.id);
+  w.drive(one.id);
+  pending(two.id);
+  assert.equal(file(), undefined);
+  pending(one.id);
+  w.drive(one.id);
+  pending(two.id);
+  w.drive(two.id, { [SHARED]: lost });
+  assert.equal(file()?.permissions, undefined);
+  w.drive(two.id);
+  assert.equal(file().id, two.id);
+});
+
+test('setup may ask for the same look at the file again, and then takes it once', (t) => {
+  const w = recent(t);
+  w.drive(w.sheet.id);
+  const { file, records } = takeFile(w.project, w.env());
+  acquireLocalLock(w.sheet.id, { deviceId: 'device', runId: 'run-1' }, { root: w.lockRoot });
+  giveBack(w.project, records, w.env());
+  assert.deepEqual([takeFile(w.project, w.env()).file, takeFile(w.project, w.env()).file], [file, undefined]);
 });
 
 test('a read that names only the Sheet asks for every tab, whole', (t) => {
   const w = finished(t);
-  const fill = (tool_input) => fillRead({ tool_input }, { project: w.project })?.hookSpecificOutput.updatedInput;
+  const fill = (tool_input) => w.before({ ...w.event(tool_input), tool_input })?.hookSpecificOutput.updatedInput;
   assert.deepEqual(fill({ spreadsheetId: w.sheet.id }), { spreadsheetId: w.sheet.id, ...ASKED });
   for (const input of [{ spreadsheetId: 'another' }, { spreadsheetId: w.sheet.id, ranges: ['A1:B2'] }, {}, undefined]) assert.equal(fill(input), undefined);
   // Without the hook it shows no row.

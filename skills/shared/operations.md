@@ -85,7 +85,8 @@ The data project is a private folder that is not a Git checkout. It holds only:
   Sheet yet. The account is saved before Drive is first searched.
 - `.tapjob/reads/`: only in Claude Code, one read of the Sheet and what Drive said of it
   on their way to a script, and what the last step wants saved on its way to the Sheet.
-  Each is used once and deleted. Never open one.
+  Each is used once and deleted, a save once a step saw it in the Sheet. Beside them are
+  marks of when each call began and ended. Never open one.
 - `.tapjob/accounts-shown.json`: a digest of the accounts setup last asked about.
   Gone once one is chosen.
 - `.tapjob/setup-reads.json`: how many reads of the tabs failed in a row in one

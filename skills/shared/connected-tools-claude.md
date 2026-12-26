@@ -31,7 +31,7 @@ see first:
 
 | Name | Call |
 | --- | --- |
-| SAVE | `update_spreadsheet` with the `spreadsheetId` and `"requests": [{"updateCells": {"fields": "tapjob:save"}}]`. The hook puts there what the last script wants saved |
+| SAVE | `update_spreadsheet` with the `spreadsheetId` and `"requests": [{"updateCells": {"fields": "tapjob:save"}}]`. The hook puts there what the last script wants saved. SAVE AGAIN is the same with `tapjob:save:again`, only when a script asks for it |
 | FILE | `get_file_metadata` with `includeRichMetadata` true, and `get_file_permissions`. Then the script takes `"file": "latest"` |
 | READ | `get_spreadsheet` with the `spreadsheetId` alone: every tab, whole. Then the script takes `"read": "latest"` |
 
@@ -42,7 +42,7 @@ the next step takes, go on in the same message:
 | When | One message |
 | --- | --- |
 | A setup reply | FILE, READ, `setup.mjs`, SAVE, and the same once more with the same input and the `runId` |
-| Find | FILE, READ, `lock` or `plan`, SAVE, FILE, READ, `verify` with `"writes": "latest"`, SAVE |
+| Find | FILE, READ, `lock` or `plan`, SAVE, FILE, READ, `verify` with `"writes": "latest"` and the `runId` |
 | The end of a search | FILE, READ, `unlock`, SAVE, FILE, READ, `report` |
 | Starting | FILE, READ, `start`, SAVE |
 | The next job | The page, `inspect.js`, and `guard`, `lists` and `inspect`. Later rounds: all `actions`, then `inspect` |
@@ -53,9 +53,12 @@ the next step takes, go on in the same message:
 | Mail was searched | READ, `reconcile`, SAVE, READ, `reconciled` |
 | Ending a run | READ, `stop`, SAVE, READ, `stopped` |
 
-- Read the answers in order. After a refusal the calls behind it change nothing: SAVE
-  says that nothing was written, and the steps refuse too. Do what the **first** refusal
-  says, and never act on a page then.
+- Read the answers in order. After a refusal, or a SAVE that failed, the calls behind it
+  change nothing: SAVE says that nothing was written, and the steps refuse too. Do what
+  the **first** refusal says, and never act on a page then.
+- No step goes on until the Sheet shows the last SAVE. One that did not arrive is still
+  kept, and the step says what to do: SAVE AGAIN, wait, or run the earlier step again.
+  Then FILE, READ and the step. After any refusal a step takes the file too.
 - Everything else waits for the answer it needs. Never guess an ID or a form.
 - Each SAVE, FILE and READ is used once, within ten minutes, by this session. A write
   makes an earlier READ void. A step always takes a new one, also where a guide lets one
@@ -85,9 +88,9 @@ Use none of it. Tell the person to open a new Claude Code session in this projec
 stop. Never type rows or cells, in an input or a write.
 
 `save` in an answer stands for `appends`, `updates`, `rows`, `update`, `writes` or
-`ops` in the guides. If SAVE fails, never send it again: READ and run that step again,
-or the one after it where the guide says so. Setup's `createSheet` is the one operation
-you make yourself. `interpretsInput` is `false`.
+`ops` in the guides. If SAVE fails, or you cannot tell, READ and run the next step: it
+looks for the save in the Sheet and says what to do. Setup's `createSheet` is the one
+operation you make yourself. `interpretsInput` is `false`.
 
 ## Mail
 

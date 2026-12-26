@@ -1381,10 +1381,10 @@ const WAYS_ON = [
 export function find(command, given, options = {}) {
   const { session, project = process.cwd() } = options;
   const root = given?.root ?? project;
-  // There the writes to check are the ones the last step kept, and stay until they landed.
-  const checking = Boolean(session) && command === 'verify';
-  const writes = checking && given?.writes === 'latest' ? lastSave(root, session)?.writes : given?.writes;
-  const taken = takeRead(given, { session, lockRoot: options.lockRoot }, { project: root, bound: true, keep: checking ? ['sent'] : [] });
+  // There no step gets rows that miss the last save, so what is left to check is the rest.
+  const checking = Boolean(session) && command === 'verify' && given?.writes === 'latest';
+  const writes = checking ? { runId: lastSave(root, session, options)?.writes?.runId ?? given.runId, appends: [], updates: [] } : undefined;
+  const taken = takeRead(given, { session, lockRoot: options.lockRoot }, { project: root, bound: true });
   if (taken.refusal?.missing) return taken.refusal;
   let { input } = taken;
   options.onRead?.(taken.taken);
@@ -1398,7 +1398,7 @@ export function find(command, given, options = {}) {
   }
   const result = steps(command, taken.refusal ? {} : input, { ...options, mailbox, project: root }, taken.refusal?.reason);
   if (session && !result.ok && !result.missing && input?.binding?.sheetId) forgetMailbox({ binding: input.binding, runId: input.runId, lockRoot: options.lockRoot });
-  return session ? forClaude(result, input) : result;
+  return session ? forClaude(result, input ?? {}) : result;
 }
 
 function steps(command, input, options, refused) {
@@ -1442,7 +1442,7 @@ function main() {
   let taken;
   const result = find(process.argv[2], input, { session, onRead: (read) => { taken = read; } });
   const { writes, ...answer } = result;
-  const shown = taken ? keepSave(answer, { ...writes, writes }, { session, project: input?.root ?? process.cwd(), taken, ok: result.ok }) : result;
+  const shown = taken ? keepSave(answer, { ...writes, writes }, { session, project: input?.root ?? process.cwd(), taken, step: process.argv[2] }) : result;
   process.stdout.write(`${JSON.stringify(shown)}\n`);
   process.exitCode = result.ok ? 0 : 2;
 }

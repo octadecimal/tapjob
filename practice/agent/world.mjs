@@ -443,7 +443,7 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
     try { answer = JSON.parse(out); } catch { /* plain text */ }
     plan.add(answer ?? {});
     // What it kept for the hook to write, before that makes requests of it.
-    if (google && answer?.save) plan.add(lastSave(project, session) ?? {});
+    if (google && answer?.save) plan.add(lastSave(project, session, { lockRoot: join(home, '.tapjob', 'locks') }) ?? {});
     google?.allowSearches(name.startsWith('tapjob-setup/') ? Object.values(answer?.queries ?? {}) : []);
     google?.allowFiles(name.startsWith('tapjob-setup/') ? answer?.sheetIds ?? [] : []);
     const screen = answer ? answer.screen : name.endsWith('status.mjs') && out;

@@ -4,9 +4,9 @@
 import { readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
+import { alsoFile, claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { keepSave } from '../../shared/lib/claude-saves.mjs';
-import { checkIdentity, forget, holdLocks, lacks, proven, readsFor, remember } from '../../shared/lib/context.mjs';
+import { checkIdentity, forget, holdLocks, lacks, needsFull, proven, readsFor, remember } from '../../shared/lib/context.mjs';
 import { sha256 } from '../../shared/lib/digest.mjs';
 import { TapjobError, WORK_TABS } from '../../shared/lib/schema.mjs';
 import { contained, LINKED, readProof } from '../../shared/lib/proof.mjs';
@@ -63,15 +63,22 @@ function problem(input) {
 }
 
 export async function step(given, { session, onRead = () => {} } = {}) {
+  const at = { root: given.project, runId: given.runId };
+  const env = { now: new Date().toISOString() };
+  const between = Boolean(session) && !needsFull({ ...given, ...at }, env);
+  const ended = (told) => {
+    if (session) forget(at, {}, { mailbox: false });
+    return between ? alsoFile(told) : told;
+  };
   const { input, refusal: unread, taken } = takeRead(given, { session }, { project: given.project });
-  if (unread) return refusal(unread);
+  if (unread) return refusal(ended(unread));
   onRead(taken);
   const result = await run(input, session);
   const found = result.missing && problem(input);
   if (result.status === 'refused' && (found || !result.missing)) forget({ ...input, root: input.project }, {});
   if (found) return refusal(found.refusal);
   if (!session || !result.missing) return result;
-  const told = forClaude({ reason: result.reasons[0], missing: result.missing }, input);
+  const told = ended(forClaude({ reason: result.reasons[0], missing: result.missing }, input));
   return { ...result, reasons: [told.reason], missing: told.missing };
 }
 
@@ -183,7 +190,7 @@ async function main() {
   const { append, manifest, ...result } = await step(input ?? {}, { session, onRead: (read) => { taken = read; } });
   const { rows, update, ...answer } = result;
   const asked = { appends: rows.length ? [{ tab: 'Answers', rows }] : [], updates: update };
-  process.stdout.write(JSON.stringify(taken ? keepSave(answer, asked, { session, project: input.project, taken, ok: result.status !== 'refused' }) : result));
+  process.stdout.write(JSON.stringify(taken ? keepSave(answer, asked, { session, project: input.project, taken, step: 'prepare' }) : result));
   process.exitCode = result.status === 'refused' ? 2 : 0;
 }
 

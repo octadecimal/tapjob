@@ -19,8 +19,9 @@
 // this: see ../connected-tools.md.
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import { claim, discard, folderOf, isPlain, isWithin, LINKED, local, mark, pause, plain, sheetsOf, staysInside, text, whileHeld } from './claude-files.mjs';
-import { keptFile } from './claude-saves.mjs';
+import { awaitWords, claim, discard, folderOf, isPlain, isWithin, LINKED, local, mark, pause, plain, sheetsOf, staysInside, text, whileHeld } from './claude-files.mjs';
+import { callName, readBegins } from './claude-order.mjs';
+import { stepBegins, takeFile, unsaved } from './claude-saves.mjs';
 import { localLockHolder } from './local-lock.mjs';
 import { missingInput, TAB_NAMES } from './schema.mjs';
 import { access, fileLacks } from './sheet-file.mjs';
@@ -47,29 +48,15 @@ const NO_HOOK = 'If that tool answered with tabs or rows and not with “Kept”
 
 export const claudeSession = (variables = process.env) => (variables.CLAUDECODE === '1' ? variables.CLAUDE_CODE_SESSION_ID || 'unknown' : undefined);
 
-// What the agent was told of a call, or null while that is not written, or half.
-function wordsOf(path) {
-  try {
-    const { said } = isPlain(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
-    return text(said) ? said : null;
-  } catch {
-    return null;
-  }
-}
-function awaitWords(path, wait) {
-  for (const end = Date.now() + wait; ; pause(25)) {
-    const said = wordsOf(path);
-    if (said || Date.now() >= end) return said;
-  }
-}
-
-// What nobody will take any more: the kinds named of this session, and all that are old,
+// What nobody will take any more: the reads of this session, and all that is old,
 // but no read that may still be in the middle of being written. Only plain files with a
-// name the hook or a script gives. Whatever else is there stays.
+// name the hook or a script gives. Whatever else is there stays. A save is looked for as
+// long as anybody may go on with it.
 const NAME = /^[0-9a-f]{12}-[\w-]{1,100}$/;
-const OURS = /\.(json|call|used|save|sent|file)$/;
-const isBeingWritten = (call) => Date.now() - (plain(call)?.mtimeMs ?? 0) < WRITING_MS && !wordsOf(call);
-function sweep(project, { session, now, kinds = ['json'] }) {
+const OURS = /\.(json|call|used|asked|file|save|sent|began|writing|wrote)$/;
+const SHORT = ['json', 'asked', 'file'];
+const isBeingWritten = (call) => Date.now() - (plain(call)?.mtimeMs ?? 0) < WRITING_MS && !awaitWords(call);
+function sweep(project, { session, now }) {
   const folder = folderOf(project);
   if (!existsSync(folder)) return;
   for (const file of readdirSync(folder)) {
@@ -78,18 +65,19 @@ function sweep(project, { session, now, kinds = ['json'] }) {
     const found = ending && NAME.test(file.slice(0, -ending.length)) ? plain(path) : null;
     if (!found) continue;
     const minutes = Math.abs(Date.parse(now) - found.mtimeMs) / 60000;
-    if (['call', 'used'].includes(kind)) {
+    if (!SHORT.includes(kind)) {
       if (minutes > MARK_MINUTES) discard(path);
-    } else if (((session && kinds.includes(kind) && file.startsWith(mark(session))) || minutes > READ_MINUTES) && !(kind === 'json' && isBeingWritten(path.replace(OURS, '.call')))) discard(path);
+    } else if (((session && kind === 'json' && file.startsWith(mark(session))) || minutes > READ_MINUTES) && !(kind === 'json' && isBeingWritten(path.replace(OURS, '.call')))) discard(path);
   }
 }
 
-// The name of the newest read kept for this session.
+// The name of the newest read kept for this session. Two of the same moment are both from
+// after the last write, or neither counts.
 export function newestRead(project, session) {
   const folder = folderOf(project);
   if (!existsSync(folder)) return null;
   const [newest] = readdirSync(folder).filter((file) => file.startsWith(`${mark(session)}-`) && file.endsWith('.json'))
-    .map((file) => ({ name: file.slice(0, -5), at: plain(join(folder, file))?.mtimeMs ?? 0 })).sort((a, b) => b.at - a.at);
+    .map((file) => ({ name: file.slice(0, -5), at: plain(join(folder, file))?.mtimeMs ?? 0 })).sort((a, b) => b.at - a.at || (a.name < b.name ? 1 : -1));
   return newest?.name ?? null;
 }
 
@@ -145,9 +133,13 @@ export function wholeAnswer(answer) {
 // ---- The hook ----------------------------------------------------------------
 
 // Before a read of this project's Sheet that says nothing but which one: the rest of
-// the request, always the same. Without the hook such a read shows no rows.
-export function fillRead(event, { project }) {
+// the request, always the same. Without the hook such a read shows no rows. Before any
+// read of it: which writes were over by then.
+export function fillRead(event, { project, now = new Date().toISOString() }) {
   const { tool_input: input } = event;
+  if (!staysInside(project)) return null;
+  const name = callName(event.session_id, event.tool_use_id);
+  if (name && sheetsOf(project)?.includes(input?.spreadsheetId)) readBegins(project, name, { sheetId: input.spreadsheetId, now });
   if (Object.keys(input ?? {}).join() !== 'spreadsheetId' || !sheetsOf(project)?.includes(input.spreadsheetId)) return null;
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { spreadsheetId: input.spreadsheetId, includeGridData: true, fields: READ_FIELDS } } };
 }
@@ -204,7 +196,7 @@ export function keepRead(event, { project, now = new Date().toISOString(), lockR
   if (!sheets.includes(request?.spreadsheetId)) return null;
   if (request.includeGridData !== true && Array.isArray(request.fields) && request.fields.every((field) => /^sheets\.properties(\.|$)/.test(field))) return null;
   const { session_id: session, tool_use_id: id } = event;
-  const name = text(session) && /^[\w-]{1,100}$/.test(id ?? '') ? `${mark(session)}-${id}` : null;
+  const name = callName(session, id);
   const call = name && join(folderOf(project), `${name}.call`);
   try {
     if (call) {
@@ -273,35 +265,38 @@ function keep(event, { project, name, now, lockRoot }) {
 
 const again = (why) => ({ ok: false, reason: `${why} ${HOW}`, missing: ['read'] });
 
-// The input of a step with the rows its `read` names, as { input, taken }, or { refusal }.
-// taken: { sheetId, tabs }, the Sheet and the numbers of its tabs, for claude-saves.mjs.
+// The input of a step with the rows its `read` names, as { input, taken, drive }, or { refusal }.
+// taken: { sheetId, tabs }, the Sheet with its rows, and drive, what was kept of Drive, are
+// for claude-saves.mjs. No step gets rows that miss the last save.
 // env: { session, now?, lockRoot? }; without a session, nothing is done. project:
 // the data project. partial: tabs may still be missing, as during setup. bound: the
-// step takes the `binding` itself. keep: the kinds of what was kept that this step still
-// needs. `"latest"` as `read` or `file` is the newest that was kept for this session.
+// step takes the `binding` itself. `"latest"` as `read` or `file` is the newest that was kept for this session.
 //
 // Neither an account, a tab’s name nor rows count when the agent gives them. The
 // account is the one person who can open the file: a tool that reads it works for
 // them. The binding is the one in the project.
-export function takeRead(input, { session, now = new Date().toISOString(), lockRoot } = {}, { project = input?.root, partial = false, bound = false, keep = [] } = {}) {
-  if (!session || !isObject(input)) return { input };
+export function takeRead(input, { session, now = new Date().toISOString(), lockRoot } = {}, { project = input?.root, partial = false, bound = false } = {}) {
+  if (!session) return { input };
+  const where = text(project) && isAbsolute(project) ? project : process.cwd();
+  stepBegins(where, session);
+  if (!isObject(input)) return { input };
   // Checked before anything there is touched.
   if (text(project) && isAbsolute(project) && !staysInside(project)) return { refusal: { ok: false, reason: `Nothing was changed: ${LINKED}.` } };
   const { read: asked, accounts, sheetId, tabNames, ...rest } = input;
   const inProject = text(project) && isAbsolute(project);
   const read = asked === 'latest' && inProject ? newestRead(project, session) ?? asked : asked;
-  if (rest.file === 'latest') rest.file = inProject ? keptFile(project, session, now) : undefined;
-  const kinds = ['json', 'file', 'sent'].filter((kind) => !keep.includes(kind));
+  const { file, records: drive = [] } = inProject ? takeFile(project, { session, now, lockRoot }) : {};
+  if (rest.file === 'latest') rest.file = file;
   if (rest.binding !== undefined || bound) rest.binding = (text(project) && local(project, 'binding.json')) || undefined;
   if (isObject(rest.tabs) && Object.keys(rest.tabs).length) {
     return { refusal: { ok: false, reason: 'The rows of the Sheet did not come from the Tapjob hook, so nothing was used or changed. Open a new Claude Code session in this project and try again. If it repeats, ask whoever set up Tapjob to check the installation.' } };
   }
   const { owner } = isObject(rest.file) ? access(rest.file) : {};
   const given = { ...rest, ...(owner && { accounts: [owner] }) };
-  if (!inProject) return { input: given };
+  if (!inProject) return { input: given, drive };
   if (read === undefined || read === null) {
     sweep(project, { now });
-    return { input: given };
+    return { input: given, drive };
   }
   const path = typeof read === 'string' && NAME.test(read) ? join(folderOf(project), `${read}.json`) : null;
   let kept;
@@ -311,7 +306,7 @@ export function takeRead(input, { session, now = new Date().toISOString(), lockR
     kept = null;
   }
   if (kept === null) {
-    sweep(project, { session, now, kinds });
+    sweep(project, { session, now });
     return { refusal: again('That read was used before, or was never kept.') };
   }
   // First of all, whatever is wrong with it. Of two scripts at once, one gets it.
@@ -321,7 +316,7 @@ export function takeRead(input, { session, now = new Date().toISOString(), lockR
   } catch {
     return { refusal: again('That read could not be marked as used, so it was not used.') };
   }
-  sweep(project, { session, now, kinds });
+  sweep(project, { session, now });
   if (!first) return { refusal: again('That read was used before, or was never kept.') };
   if (!discard(path)) return { refusal: again('That read could not be deleted, so it was not used.') };
   try {
@@ -339,8 +334,11 @@ export function takeRead(input, { session, now = new Date().toISOString(), lockR
   if (!tabs) return { refusal: again('A tab was not read to its last row.') };
   const gone = TAB_NAMES.filter((name) => !tabs.some((tab) => tab.title === name));
   if (gone.length && !partial) return { refusal: { ok: false, reason: `The Sheet has no tab named ${gone.join(' or ')}, so nothing was changed. Restore it from the Sheet’s version history.` } };
+  const why = unsaved(project, { session, sheetId: kept.sheetId, tabs, read, now, lockRoot });
+  if (why) return { refusal: again(why) };
   return {
-    taken: { sheetId: kept.sheetId, tabs: tabs.map(({ title, sheetId: number }) => ({ title, sheetId: number })) },
+    drive,
+    taken: { sheetId: kept.sheetId, tabs },
     input: {
       ...given, sheetId: kept.sheetId, tabNames: tabs.map((tab) => tab.title),
       tabs: Object.fromEntries(tabs.filter((tab) => TABS_KEPT.includes(tab.title)).map(({ title, rows, values }) => (
@@ -350,6 +348,7 @@ export function takeRead(input, { session, now = new Date().toISOString(), lockR
   };
 }
 
+const FILE = 'Call get_file_metadata with `includeRichMetadata`, and get_file_permissions, both for this step, and send `"file": "latest"`.';
 // A result that names what is missing, in the names Claude Code has for it.
 const NAMES = { 'file.shared': 'file.visibility', 'file.sharedWith': 'file.permissions', 'file.owner': 'file.permissions' };
 export function forClaude(result, { file } = {}) {
@@ -363,8 +362,14 @@ export function forClaude(result, { file } = {}) {
   return {
     ...result,
     ...missingInput(names, [
-      names.some((name) => name.startsWith('file')) && 'Call get_file_metadata with `includeRichMetadata`, and get_file_permissions, both for this step, and send `"file": "latest"`.',
+      names.some((name) => name.startsWith('file')) && FILE,
       names.includes('read') && `${HOW} ${NO_HOOK}`,
     ].filter(Boolean).join(' ')),
   };
+}
+// The same for a step between two full checks, after a refusal: the next one is a full
+// check, so it takes the file too.
+export function alsoFile(result) {
+  if (!result.missing || result.missing.some((name) => name.startsWith('file'))) return result;
+  return { ...result, reason: `${result.reason} After a refusal the file is looked at again too: ${FILE}`, missing: [...result.missing, 'file'] };
 }

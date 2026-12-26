@@ -1,6 +1,6 @@
 // Where the hook of the Tapjob skills and the scripts leave things for each other in
 // Claude Code: plain files in .tapjob/reads/ of the data project, never through a link.
-// See claude-reads.mjs and claude-saves.mjs.
+// See claude-reads.mjs, claude-saves.mjs and claude-order.mjs.
 import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256 } from './digest.mjs';
@@ -75,10 +75,10 @@ export const sheetsOf = (project) => {
   return text(pending.reading) ? [pending.reading] : null;
 };
 
-// Makes an empty file that only one process can make. Whether it was this one.
-export function claim(path) {
+// Makes a file that only one process can make. Whether it was this one.
+export function claim(path, words = '') {
   try {
-    whileHeld(() => writeFileSync(path, '', { flag: 'wx', mode: 0o600 }));
+    whileHeld(() => writeFileSync(path, words, { flag: 'wx', mode: 0o600 }));
     return true;
   } catch (error) {
     if (error.code === 'EEXIST') return false;
@@ -92,5 +92,21 @@ export function discard(path) {
     return true;
   } catch {
     return false;
+  }
+}
+
+// What the agent was told of a call, or null while that is not written, or half.
+function wordsOf(path) {
+  try {
+    const { said } = isPlain(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
+    return text(said) ? said : null;
+  } catch {
+    return null;
+  }
+}
+export function awaitWords(path, wait = 0) {
+  for (const end = Date.now() + wait; ; pause(25)) {
+    const said = wordsOf(path);
+    if (said || Date.now() >= end) return said;
   }
 }

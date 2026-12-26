@@ -7,7 +7,7 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { FILE_READS, SAVE_REQUEST, SHEETS_WRITE } from '../../skills/shared/lib/claude-saves.mjs';
+import { FILE_READS, SAVE_AGAIN_REQUEST, SAVE_REQUEST, SHEETS_WRITE } from '../../skills/shared/lib/claude-saves.mjs';
 import { LIVE_TOOLS, READ, bareName } from './google.mjs';
 
 const full = (name) => LIVE_TOOLS.find((tool) => bareName(tool) === name) ?? name;
@@ -16,13 +16,13 @@ const full = (name) => LIVE_TOOLS.find((tool) => bareName(tool) === name) ?? nam
 // (when, tool) => its file, or null.
 export function hookOf(project, skill) {
   const [, front] = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(join(project, '.claude', 'skills', skill, 'SKILL.md'), 'utf8')) ?? [];
-  const registered = Object.fromEntries(['PreToolUse', 'PostToolUse'].map((when) => {
-    const [, matcher, file] = new RegExp(`${when}:\\s+- matcher: "(.+)"\\s+hooks:\\s+- type: command\\s+command: node "\\$\\{CLAUDE_PROJECT_DIR\\}/(.+)"`).exec(front) ?? [];
+  const registered = Object.fromEntries(['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].map((when) => {
+    const [, matcher, file] = new RegExp(`\\b${when}:\\s+- matcher: "(.+)"\\s+hooks:\\s+- type: command\\s+command: node "\\$\\{CLAUDE_PROJECT_DIR\\}/(.+)"`).exec(front) ?? [];
     return [when, file && { matcher: new RegExp(matcher), file: join(project, file) }];
   }));
   const of = (when, tool) => (registered[when]?.matcher.test(tool) ? registered[when].file : null);
-  for (const [when, tools] of Object.entries({ PreToolUse: [READ, SHEETS_WRITE], PostToolUse: [READ, ...FILE_READS] })) {
-    if (!tools.every((tool) => of(when, tool))) throw new Error(`${skill} has no hook for the Sheet that this client knows how to start.`);
+  for (const when of ['PreToolUse', 'PostToolUse', 'PostToolUseFailure']) {
+    if (![READ, SHEETS_WRITE, ...FILE_READS].every((tool) => of(when, tool))) throw new Error(`${skill} has no hook for the Sheet that this client knows how to start.`);
   }
   return of;
 }
@@ -73,7 +73,9 @@ export function createClaudeClient(world, { session = 'scripted-session', long =
     try {
       response = world.stand.call(bareName(tool), input);
     } catch (error) {
-      world.hook({ ...event, hook_event_name: 'PostToolUseFailure', error: error.message });
+      const failed = { ...event, hook_event_name: 'PostToolUseFailure', error: error.message };
+      world.hook(failed);
+      await hooks(failed);
       throw error;
     }
     const after = { ...event, hook_event_name: 'PostToolUse', transcript_path: join(log, `${session}.jsonl`), tool_response: response };
@@ -98,6 +100,6 @@ export function createClaudeClient(world, { session = 'scripted-session', long =
       if (!said.startsWith('Kept')) throw new Error(said.slice(0, 300));
       return 'latest';
     },
-    write: (sheetId) => use('update_spreadsheet', { spreadsheetId: sheetId, requests: [SAVE_REQUEST] }),
+    write: (sheetId, { again = false } = {}) => use('update_spreadsheet', { spreadsheetId: sheetId, requests: [again ? SAVE_AGAIN_REQUEST : SAVE_REQUEST] }),
   };
 }
