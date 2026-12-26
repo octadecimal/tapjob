@@ -86,12 +86,20 @@ function figuresIn(words) {
 // The line of a posting that says what it pays, when its list does not. Sums for something
 // else, such as an allowance or what the employer raised, are none.
 const PAID = /salary|\bpay\b|\bpays\b|compensation|\bwages?\b|\brate\b|\bearn|\bOTE\b|hourly|annual|(?:per|an?|\/)\s?(?:hour|hr|year|yr|month|week|day)\b/i;
-const NO_PAY = /stipend|bonus|insurance|raised|funding|million|billion|revenue|401|reimburs|allowance|budget|referral|valuation|equity|benefit|discount|customers|savings|[$€£]\s?\d[\d.,]*\s?(?:m|b|mm|bn)\b/i;
+const NO_PAY = /stipend|raised|funding|allowance|reimburs|budget|valuation|revenue|book of business/i;
+// Beside one sum alone, these say that it is that sum. Beside a range they only come with it.
+const NO_SUM = /bonus|insurance|million|billion|401|referral|equity|benefit|discount|customers|savings|[$€£]\s?\d[\d.,]*\s?(?:m|b|mm|bn)\b/i;
+const SUM = '(?:[$€£]|\\b(?:USD|CAD|AUD|EUR|GBP)\\s?)\\s?(\\d[\\d,]*(?:\\.\\d+)?)\\s?(k\\b)?';
+const RANGE = new RegExp(`${SUM}(?:\\s?(?:/|per |an? )\\w+| ?(?:USD|CAD|AUD))?\\s*(?:-|–|—|to|and)\\s*(?:up to )?(?:${SUM}|(\\d[\\d,]*(?:\\.\\d+)?)\\s?(k\\b)?)`, 'i');
+// A line that is a range and nothing else, or that ends in a range with its currency named.
+const ONLY = new RegExp(`^\\W*${RANGE.source}\\s*(?:USD|CAD|AUD|EUR|GBP)?\\W*$|: ?${RANGE.source}\\s*(?:USD|CAD|AUD|EUR|GBP)\\W*$`, 'i');
+const likely = (sum) => (sum >= 2 && sum <= 250) || (sum >= 1000 && sum <= 1_000_000);
 function payLine(words) {
   for (const line of words.split(/\n|(?<=[a-z)][.!])\s/)) {
-    if (!PAID.test(line) || NO_PAY.test(line)) continue;
-    const sums = [...line.matchAll(/([$€£]|\b(?:USD|CAD|EUR|GBP)\s?)\s?(\d[\d,]*(?:\.\d+)?)\s?(k\b)?/gi)].map(([, , digits, k]) => Number(digits.replace(/,/g, '')) * (k ? 1000 : 1));
-    if (sums.some((sum) => (sum >= 8 && sum <= 250 && /hour|\bhr\b/i.test(line)) || (sum >= 1000 && sum <= 1_000_000))) return line.trim().slice(0, 160);
+    const sums = [...line.matchAll(new RegExp(SUM, 'gi'))].map(([, digits, k]) => Number(digits.replace(/,/g, '')) * (k ? 1000 : 1));
+    if (!sums.some(likely) || NO_PAY.test(line)) continue;
+    const isRange = RANGE.test(line);
+    if (ONLY.test(line) || (PAID.test(line) && (isRange || (!NO_SUM.test(line) && (sums.some((sum) => sum >= 1000) || /hour|\bhr\b|^\W*(pay|rate|wage|compensation)/i.test(line)))))) return line.trim().slice(0, 160);
   }
   return '';
 }

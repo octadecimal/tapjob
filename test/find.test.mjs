@@ -3125,7 +3125,8 @@ test('what the text of a posting says of pay and hours is not passed over', asyn
   assert.match(await says('Great team.\nThe pay range is $18.00 - $20.00 per hour.'), /the posting says “The pay range is \$18\.00 - \$20\.00 per hour\.”/);
   assert.match(await says('The base salary is $62,000 to $70,000.'), /the posting says/);
   assert.equal(await says('The base salary is $62,000 to $70,000.', { pay: 'none' }), 'fine');
-  for (const text of ['We raised $40 million last year.', 'You get a $1,000 home office stipend a year.', 'A sign-on bonus of $2,000, on top of your salary.', 'Our customers pay $50 a month.', 'You handle budgets of $90,000 a year.']) assert.equal(await says(text), 'fine', text);
+  for (const text of ['$48,100—$58,400 USD', '$65k - $85k', 'The salary range is $95,000 to $110,000 annually, as part of a package with health insurance, 401k and bonus.', 'Compensation: $23–$30/hr + quarterly bonuses.', 'Pay range: $19.14', 'Pay: $4 per hour plus incentives.', '- Seattle and Boston metro: $75,000 - $85,000 USD']) assert.match(await says(text), /the posting says/, text);
+  for (const text of ['We raised $40 million last year.', 'You get a $1,000 home office stipend a year.', 'A sign-on bonus of $2,000, on top of your salary.', 'Our customers pay $50 a month.', 'You handle budgets of $90,000 a year.', 'Life insurance of $50,000 or your salary, whichever is higher.', 'You manage a book of business of $1M to $6M a year.']) assert.equal(await says(text), 'fine', text);
   assert.match(await says('Pay: $18 to $20 an hour. You work 12:00 PM to 6:00 PM.', { pay: hourly }), /says “12:00 PM to 6:00 PM”\. Give `hours`/);
   assert.equal(await says('Pay: $18 to $20 an hour. You work 12:00 PM to 6:00 PM.', { pay: { ...hourly, hours: 30 } }), 'fine');
   assert.equal(await says('Pay: $18 to $20 an hour. You work 9 am to 5:30 pm.', { pay: hourly }), 'fine');
