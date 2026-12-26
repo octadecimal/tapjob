@@ -18,6 +18,9 @@ import { forgetMailbox } from './mailbox.mjs';
 import { isUuid } from './values.mjs';
 
 export const refuse = (reason, more = {}) => ({ ok: false, reason, ...more });
+// One about how the step was called or in which order. Only the caller can put that
+// right, so no screen for the person goes with it.
+export const misused = (reason, more = {}) => refuse(reason, { misused: true, ...more });
 
 // The refusal that names every input left out, or null. `a.b` is a part of `a`,
 // named only when `a` itself is there. A missing input is never guessed.
@@ -33,7 +36,7 @@ const FULL = ['accounts', 'file', 'tabs'];
 const insideGit = (folder) => existsSync(join(folder, '.git')) || (dirname(folder) !== folder && insideGit(dirname(folder)));
 
 export function readBinding(root) {
-  if (typeof root !== 'string' || !isAbsolute(root)) return refuse('The data project folder is not known.');
+  if (typeof root !== 'string' || !isAbsolute(root)) return misused('The data project folder is not known.');
   if (!existsSync(root)) return refuse('The data project folder is not there.');
   if (insideGit(resolve(root)) || insideGit(realpathSync(root))) return refuse('The data project is inside a Git checkout. Proof must stay out of Git.');
   try {
@@ -225,7 +228,7 @@ export const COME_BACK = 'This run was quiet for too long and first has to show 
 export function openRun(input, env, { after, needs = [], late = false, full, tabs } = {}) {
   const gap = lacks(input, ['root', 'runId', ...readsFor(input, env, { full }), ...needs]);
   if (gap) return provenFirst(input, gap);
-  if (!isUuid(input?.runId)) return refuse('No run has been started.');
+  if (!isUuid(input?.runId)) return misused('No run has been started.');
   const context = openSheet(input, env, { full, tabs });
   if (!context.ok) return context;
   const { profile, owner, binding } = context;
@@ -236,7 +239,7 @@ export function openRun(input, env, { after, needs = [], late = false, full, tab
       again: true, held: true, updates: context.update('Profile', 'lock', { value: JSON.stringify(holds.revival), updatedAt: env.now }),
     });
   }
-  if (after && !(Date.parse(profile.lock.heartbeat) >= Date.parse(after))) return refuse('The last save is not in the Sheet yet. Read it again.', { held: true });
+  if (after && !(Date.parse(profile.lock.heartbeat) >= Date.parse(after))) return misused('The last save is not in the Sheet yet. Read it again.', { held: true });
   if (context.checked) remember(context, owner.runId, env);
   return { ...context, late: profile.lock.ending };
 }

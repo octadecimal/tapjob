@@ -134,6 +134,11 @@ test('`reconciled` knows whether the search was complete from `reconcile` of the
   assert.deepEqual(await known(undefined), ['search']);
   assert.deepEqual(await known({}), ['search.complete']);
   const planned = { search: { from: '2026-12-20T00:00:00Z', through: world.now() } };
+  // Passed on as `searches` gave it, `reconcile` asks at once, and assumes nothing.
+  for (const complete of [undefined, null, 'yes']) {
+    assert.deepEqual((await world.step('reconcile', { search: { ...planned.search, complete }, messages: [] })).missing, ['search.complete']);
+  }
+  assert.deepEqual((await world.step('reconcile', { messages: [message()] })).missing, ['search']);
   for (const complete of [true, false]) {
     const saved = await world.step('reconcile', { search: { ...planned.search, complete }, messages: [] });
     assert.equal(saved.ok, true, saved.reason);
@@ -313,9 +318,17 @@ test('the scripts take steps on standard input, use this machine’s clock and r
   // The step may also be an argument, as it is for `find.mjs`.
   assert.match((await call('tapjob-track/scripts/track.mjs', { step: 'stop' }, 'start')).reason, /named twice/);
   assert.match((await call('tapjob-track/scripts/track.mjs', {})).reason, /^Unknown step\. Give it as `step`/);
+  // About the input alone: nothing that looks like a screen for the person.
+  for (const file of ['tapjob-track/scripts/track.mjs', 'tapjob-apply/scripts/apply.mjs', 'tapjob-apply/submit/scripts/submit.mjs']) {
+    for (const body of [{}, { step: 'start', runId: 'x' }, { step: 'verify', runId: 'x' }, { step: 'reconcile', runId: 'x' }]) {
+      const { ok, screen, misused } = await call(file, body);
+      assert.deepEqual([ok, screen, misused], [false, undefined, undefined], `${file} ${body.step}`);
+    }
+  }
   const started = await call('tapjob-track/scripts/track.mjs', {}, 'start');
   assert.equal(started.status, 0, started.reason ?? started.stderr);
   await world.save(started);
+  assert.match((await call('tapjob-track/scripts/track.mjs', { step: 'searches', runId: started.runId })).then, /"complete"/);
   const { lock } = (await world.store()).profile;
   assert.ok(Date.parse(lock.heartbeat) > Date.parse('2026-01-01T00:00:00Z'), 'a supplied time is ignored');
   assert.ok(existsSync(join(world.base, '.tapjob', 'locks')));

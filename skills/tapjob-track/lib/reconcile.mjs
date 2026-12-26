@@ -5,7 +5,7 @@ import { ACCEPTED, checkTransition, covers, currentAttempt, namedAttempts, NEVER
 import { external } from '../../shared/lib/render.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { isTime } from '../../shared/lib/values.mjs';
-import { openRun, beat, lacks, mailRun, refuse } from '../../shared/lib/context.mjs';
+import { openRun, beat, lacks, mailRun, misused, refuse } from '../../shared/lib/context.mjs';
 import { missingInput } from '../../shared/lib/schema.mjs';
 import { closeClaim, contained, LINKED, readProof, scanProof, writeBothShown, writeShown } from '../../shared/lib/proof.mjs';
 import { answered, attemptOf, conflictDigest, conflicts, disputed, madeAt, notedAt, shownDispute, unexplained, usable } from '../../shared/lib/evidence.mjs';
@@ -17,6 +17,7 @@ import { mailSearches } from '../../shared/lib/mail-search.mjs';
 import { NOT_SHOWN, ownMailbox, withAccount } from '../../shared/lib/mailbox.mjs';
 
 const HOUR = 3600000;
+const HOW_COMPLETE = '`complete` is true or false: true only when every page of every search was read and `unchecked` was empty.';
 const FINDINGS = ['notSubmitted', 'inPortal', 'sentTwice', 'noConfirmation', 'about', 'notAbout'];
 const NO_WORDS = 'It needs the person’s own words that it did or did not go through.';
 const oneLine = (text, limit = 200) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
@@ -241,15 +242,17 @@ export function reconcile(input, env) {
   const context = openRun(input, env);
   if (!context.ok) return context;
   const { store, profile, root, now } = context;
+  // Asked for here, where it is known, and not only once `reconciled` needs it.
+  if ((input.search || input.messages?.length) && typeof input.search?.complete !== 'boolean') return missingInput([input.search ? 'search.complete' : 'search'], HOW_COMPLETE);
   // Mail that was searched to the end has an answer, even an empty one.
   const gap = input.search?.complete === true ? lacks(input, ['messages']) : null;
   if (gap) return gap;
   const { findings = [], search } = input;
-  if (!Array.isArray(input.messages ?? [])) return refuse('A message is incomplete. Read it again.');
+  if (!Array.isArray(input.messages ?? [])) return misused('A message is incomplete. Read it again.');
   const { messages, unnamed } = withAccount(mailRun(context), input.messages ?? []);
-  if (!messages.every(validMessage)) return refuse('A message is incomplete. Read it again.');
+  if (!messages.every(validMessage)) return misused('A message is incomplete. Read it again.');
   if (messages.some((m) => m.account !== profile.mailbox)) return refuse('A message comes from another account.');
-  if (!Array.isArray(findings)) return refuse('The findings could not be read.');
+  if (!Array.isArray(findings)) return misused('The findings could not be read.');
 
   // Finding nothing counts only in a mailbox shown to be theirs.
   const empty = search?.complete === true && !messages.length && waitingForMail(context).length > 0;
@@ -345,12 +348,12 @@ export function reconciled(input, env) {
   const known = lastSearch(context);
   const isSame = known && ['from', 'through'].every((key) => [undefined, known[key]].includes(input.search?.[key]));
   const search = { ...input.search, complete: input.search?.complete === undefined && isSame ? known.complete : input.search?.complete };
-  if (typeof search.complete !== 'boolean') return missingInput([input.search ? 'search.complete' : 'search'], '`complete` is true or false.');
+  if (typeof search.complete !== 'boolean') return missingInput([input.search ? 'search.complete' : 'search'], HOW_COMPLETE);
   const { store, root, now } = context;
   const stuck = [];
   const settled = [];
   const disputes = [];
-  const unsaved = () => refuse('The Sheet does not show the results yet. Save them, then read it again.');
+  const unsaved = () => misused('The Sheet does not show the results yet. Save them, then read it again.');
   for (const proof of scanProof(root)) {
     const row = store.applications.find((a) => a.applicationId === proof.applicationId);
     if (unexplained(row, proof)) stuck.push(proof.applicationId);

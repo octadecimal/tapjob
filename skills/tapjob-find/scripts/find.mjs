@@ -12,7 +12,7 @@ import { parseTable, assemblePages, encodeCell, encodeRecord } from '../../share
 import { cellUpdates, reconcileAppend } from '../../shared/lib/writes.mjs';
 import { parseCell, isTime, isDate } from '../../shared/lib/values.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
-import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, holders, reservable, settleHistory, standing, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
+import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, holders, oneRoleRule, reservable, settleHistory, standing, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
@@ -1426,6 +1426,7 @@ function report(ctx, input, env) {
   const lookUp = held.filter((h) => h.lookUp === true).length;
   if (lookUp) items.push(`Not looked up at the employer yet · ${lookUp}`);
   if (!covered) items.push('Earlier applications not confirmed · new job counts are provisional');
+  if (unticked.some((j) => partsOf(j.reason, NOT_TICKED).includes(ONE_ROLE))) items.push(oneRoleRule(store));
   // Unsettled matches are in the waiting table. These are old or undated ones
   // the person has not answered about.
   const old = store.jobs.filter((j) => list(summary.ask).some((a) => a?.jobId === j.jobId) && !j.history.some((h) => unsettled(h) || h.was));

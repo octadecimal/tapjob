@@ -4,7 +4,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { alsoFile, claudeSession, forClaude, takeRead } from './claude-reads.mjs';
 import { keepSave } from './claude-saves.mjs';
-import { forget, needsFull, problem } from './context.mjs';
+import { forget, misused, needsFull, problem, refuse } from './context.mjs';
 import { forgetSearch } from './late-mail.mjs';
 import { isObject } from './values.mjs';
 
@@ -13,13 +13,12 @@ const LOOKS = ['report', 'searches'];
 
 function answer(steps, decorate) {
   const env = { now: new Date().toISOString(), session: claudeSession() };
-  const refuse = (reason) => ({ ok: false, reason });
   let input;
   try {
     input = JSON.parse(readFileSync(0, 'utf8').replace(/^\uFEFF/, ''));
   } catch {
     takeRead(null, env);
-    return refuse('The input is not JSON.');
+    return misused('The input is not JSON.');
   }
   const [, , named] = process.argv;
   const twice = Boolean(named && input?.step) && input.step !== named;
@@ -27,7 +26,7 @@ function answer(steps, decorate) {
   if (twice || !Object.hasOwn(steps, input?.step)) {
     // No SAVE behind it sends what an earlier step left.
     takeRead({ root: input?.root }, env);
-    return refuse(twice ? `The step is named twice: \`${named}\` as an argument and another in \`step\`. Name one.`
+    return misused(twice ? `The step is named twice: \`${named}\` as an argument and another in \`step\`. Name one.`
       : `Unknown step. Give it as \`step\` in the input. Use one of: ${Object.keys(steps).join(', ')}.`);
   }
   // A run that ends itself without the Sheet waits for no read, nor for its last save.
@@ -67,7 +66,7 @@ function saved({ appends = [], updates = [], ...result }, given) {
 
 export function runCli(url, steps, decorate = (step, result) => result) {
   if (!process.argv[1] || realpathSync(process.argv[1]) !== fileURLToPath(url)) return;
-  const result = answer(steps, decorate);
+  const { misused: own, ...result } = answer(steps, decorate);
   // Only what is to be saved, and without the spaces: whoever reads it pays for both.
   if (result.appends) result.appends = result.appends.map(({ record, ...append }) => append);
   process.stdout.write(`${JSON.stringify(result)}\n`);

@@ -1066,16 +1066,17 @@ test('every way a run ends leaves no lock behind, or says that it kept one and h
       const others = heldBy(lockRoot, other.run).length;
       const result = planSetup(i, { lockRoot, now: w.now() });
       assert.equal(heldBy(lockRoot, other.run).length, others, `another run's lock, ${name}`);
-      const where = `state ${seen.size}, ${name}: ${result.screen}`;
+      const where = `state ${seen.size}, ${name}: ${result.screen ?? result.reason}`;
       const after = heldBy(lockRoot, result.runId).length;
       rmSync(root, { recursive: true, force: true });
       if (['need', 'do'].includes(result.step)) continue;
-      shown.push(result.screen.replaceAll('\\', ''));
+      const words = result.screen ?? result.reason;
+      shown.push(words.replaceAll('\\', ''));
       if (result.ask) asked.add(result.ask);
       const run = lockIn(i.tabs?.Profile ? profileRows(i) : sheet ? rowsOf(w, 'Profile') : []);
       if (!w.local('binding.json')) assert.equal(after, 0, `kept before there is a Sheet: ${where}`);
       if (before && run === result.runId) assert.equal(after, before, `let go beside the Sheet's: ${where}`);
-      assert.equal(KEPT.test(result.screen), after > 0, `${after ? 'not ' : ''}mentioned: ${where}`);
+      assert.equal(KEPT.test(words), after > 0, `${after ? 'not ' : ''}mentioned: ${where}`);
       if (before) ended[after ? 'kept' : 'released'].add(name);
     }
   };
@@ -1090,10 +1091,10 @@ test('every way a run ends leaves no lock behind, or says that it kept one and h
   const questions = [...source.matchAll(/\bask\(c, '(\w+)'/g)].map((m) => m[1]);
   assert.ok(stops.length > 35 && questions.length > 9, `${stops.length}, ${questions.length}`);
   const missed = stops.filter((reason) => !NOT_HERE.some((known) => reason.startsWith(known)) && !shown.some((text) => text.includes(reason)));
-  assert.deepEqual(missed, ['Setup was given no readable input']);
+  assert.deepEqual(missed, []);
   assert.deepEqual(questions.filter((name) => !asked.has(name)), []);
-  // That one names no run, so the way on is all it can say.
-  assert.match(planSetup(null, { lockRoot: w.lockRoot, now: w.now() }).screen, /Go on in this thread, or in a new one after 15 minutes/);
+  const unread = planSetup(null, { lockRoot: w.lockRoot, now: w.now() });
+  assert.deepEqual([unread.step, unread.reason, unread.screen], ['blocked', 'Setup was given no readable input.', undefined]);
 });
 
 test('setup finishes under a tight read limit, whatever the default tab is called', (t) => {

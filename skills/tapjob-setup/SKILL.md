@@ -50,7 +50,7 @@ apps. `need` always means a new read, also of something you read before.
 | `need` | Read what `need` names and add it to the input |
 | `do` | Perform every operation in `ops`, in order, then read again. After a failed or unclear write, read again and rerun; never repeat the write yourself |
 | `ask` | Show `screen` exactly as printed, then wait |
-| `done`, `blocked` | Show `screen` exactly as printed and stop |
+| `done`, `blocked` | Show `screen` exactly as printed and stop. `blocked` without a `screen` is about your input: put right what `reason` says and run it again with the same `runId`. Ask the person only for an answer that is theirs to give |
 
 Never write a cell, create a file or edit `.tapjob/` except as `ops` says, and never
 try a write out first. The replies say all you need: do not open the script
@@ -176,6 +176,7 @@ Other fields, only after the person says so:
 | `useExisting: "<id>"` | They say a listed Sheet is theirs |
 | `noSheetInDrive: true` | They looked, including the trash, and the Sheet is not there. It counts only after the `sheetMissing` question, for that Sheet |
 | `startOver: true` | They say “start setup over”, to use another account before a Sheet exists. After the `startedOver` screen, leave it and `useAccount` out |
+| `onePerEmployer: false` | They say “allow more than one application per employer”. `true` when they want one at each again. Tapjob’s standard is one: never call it their choice unless they made it |
 | `oldRunStopped: true` | They say the earlier run is closed, and its attempts are checked. Never decide this yourself. A lock under 15 minutes old still stops setup |
 
 To change a saved answer later, run the same loop with just that reply.

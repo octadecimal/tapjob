@@ -2,7 +2,7 @@
 // verification mail and the closing screen. All synthetic and offline.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveDemographic } from '../skills/shared/lib/demographics.mjs';
 import { ids, jobRecord, applicationRecord, NOW } from '../skills/shared/fixtures/records.mjs';
@@ -569,7 +569,7 @@ test('two ticked roles at one employer wait for a choice, and an open applicatio
   await inWorld(open((r) => { r.Jobs.push(known('A', { history: [past({ confidence: 'confirmed' })] })); }), async (world, call) => {
     const { left } = await offer(call);
     assert.deepEqual(numbers(left), [1]);
-    assert.match(left[0].why, /Older Role.*one role at each employer.*Say if it has ended/);
+    assert.match(left[0].why, /Older Role.*Tapjob’s standard setting: say “allow more than one application per employer” to change it.*Say if it has ended/);
     const no = await call('history', { resolutions: [{ jobId: left[0].ask[0].jobId, outcome: 'rejected' }] });
     assert.deepEqual(no.jobs.map((job) => job.ready), [true]);
     assert.equal((await offer(call)).count, 3);
@@ -581,13 +581,63 @@ test('two ticked roles at one employer wait for a choice, and an open applicatio
   }), async (world, call) => {
     const { left } = await offer(call);
     assert.deepEqual([numbers(left), left[0].ask], [[1], undefined]);
-    assert.match(left[0].why, /Older Role.*one role at each employer/);
+    assert.match(left[0].why, /Older Role.*Tapjob’s standard setting/);
   });
+  // Their own setting is called theirs, and one that is lifted is no reason at all.
+  for (const [value, reason] of [['true', /You set one application per employer/], ['false', /^((?!per employer).)*$/]]) {
+    await inWorld(open((r) => {
+      r.Jobs.push(known('A', { history: [] }));
+      r.Applications = [applicationRecord('A', 'uncertain', { jobId: ids.make(7700) })];
+      r.Profile.push({ key: `batch/${ids.batch}`, value: JSON.stringify({ listId: ids.make(7800), mode: 'away', approvedAt: NOW, count: 1, ready: true, scope: { jobs: [] } }), scope: '', source: 'tapjob', updatedAt: NOW });
+      Object.assign(r.Profile.find((p) => p.key === 'onePerEmployer'), { value, source: 'person' });
+    }), async (world, call) => {
+      const { left } = await offer(call);
+      assert.match(left[0].why, /^Open at this employer/);
+      assert.match(left[0].why, reason);
+    });
+  }
   await inWorld(open((r) => {
     r.Jobs[1] = twin('B');
     r.Profile.find((p) => p.key === 'onePerEmployer').value = 'false';
   }), async (world, call) => assert.equal((await offer(call)).count, 3));
 });
+
+test('the closing screen lists the saved answers that went on forms, from what this machine keeps', () => inWorld(open(), async (world, call) => {
+  const batchId = await approved(call);
+  const store = await world.store();
+  const rows = ['A', 'B', 'C'].map((letter) => store.applications.find((r) => r.jobId === ids.job[letter]));
+  const column = Object.keys(TABS.Applications.columns).indexOf('state');
+  const be = (row, state) => world.services.sheet.updateCells([{ tab: 'Applications', row: row._row, column, value: state }]);
+  const keep = (row, used, report = 'x') => {
+    const dir = join(world.root, 'proof', row.applicationId);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'used.json'), typeof used === 'string' ? used : JSON.stringify(used));
+    if (report) writeFileSync(join(dir, 'report.txt'), report);
+  };
+  const move = { question: 'Are you willing to relocate?', answer: 'No', same: false };
+  const nasty = { question: `Pick one | [here](https://bad.example.test) ${'long '.repeat(60)}`, answer: '<b>Yes</b>', same: false };
+  keep(rows[0], [{ question: 'Email', answer: 'person@example.test', same: true }, move]);
+  keep(rows[1], [{ ...move, question: 'Are you willing to  relocate? *' }, nasty]);
+  const read = async (extra) => (await call('report', { mode: 'away', ...extra })).screen;
+  assert.doesNotMatch(await read(), /relocate|Every answer/, 'nothing was sent yet');
+  await be(rows[0], 'prepared');
+  await be(rows[1], 'prepared');
+  for (const screen of [await read(), await read({ batchId }), await read({ mode: undefined })]) {
+    assert.match(screen, /\| Are you willing to relocate\? → No \| Employer A, Employer B \|/);
+    assert.match(screen, /very same question · 1\n/);
+    assert.doesNotMatch(screen, /person@example|person\\@example/, 'only counted');
+    assert.equal((screen.match(/\]\(file:\/\/\/[^\s()]+report\.txt\)/g) ?? []).length, 2);
+    const line = screen.split('\n').find((one) => one.includes('Pick one'));
+    assert.ok(line.length < 400 && line.includes('…') && !/[^\\]\[here|[^\\]<b>|:\/\/bad/.test(line), line);
+    assert.equal(line.replace(/\\\|/g, '').split('|').length, 4, 'the cell holds');
+    assert.doesNotMatch(screen, /without a record/);
+  }
+  // Damaged, or of another computer: said, never guessed.
+  for (const bad of ['{', '{"a":1}', '[{"question":1}]']) {
+    keep(rows[1], bad);
+    assert.match(await read(), /without a record of their answers on this machine · 1/);
+  }
+}));
 
 test('only an earlier application on record is answered about', () => inWorld(open((r) => {
   r.Jobs[0].history = [past()];

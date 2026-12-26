@@ -100,7 +100,7 @@ The data project is a private folder that is not a Git checkout. It holds only:
   wrong form, failed in a row in one setup run. Gone after the last try or the next good
   read.
 - `proof/<applicationId>/`: `claim/`, `pending-attempt.json`, `letter.txt`,
-  `letter.pdf`, `manifest.json`, `email.json`, `report.txt`, `uploads.json`,
+  `letter.pdf`, `manifest.json`, `email.json`, `report.txt`, `used.json`, `uploads.json`,
   `confirmation.txt`, as each applies. Never delete `uploads.json`: it keeps a file from going twice.
 
 The per-Sheet lock lives in the user's profile under `.tapjob/locks/`, so every

@@ -15,6 +15,7 @@ import { loadStore } from '../../shared/lib/store.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { giveBack, keepSave } from '../../shared/lib/claude-saves.mjs';
 import { proven } from '../../shared/lib/context.mjs';
+import { MORE_PER_EMPLOYER } from '../../shared/lib/history.mjs';
 import { assemblePages, parseTable, encodeCell, encodeRecord } from '../../shared/lib/table.mjs';
 import { cellUpdates } from '../../shared/lib/writes.mjs';
 import { LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
@@ -99,7 +100,11 @@ const stop = (reason, ...fix) => {
 
 // ---- Replies -----------------------------------------------------------------
 
-const refuse = (what) => stop(`${what} could not be saved as given, so nothing from this reply was saved`, 'Give that answer again.');
+// About the input alone. The agent puts it right, or asks for that one answer again, so no
+// screen goes with it.
+const refuse = (what) => {
+  throw Object.assign(new Stop(`${what} could not be saved as given, so nothing from this reply was saved`), { misused: true });
+};
 const words = (v, what, max = 500) => {
   if (typeof v !== 'string' || !v.trim() || v.length > max) refuse(what);
   if (PRIVATE_VALUE.test(v)) refuse(`${what} (it looks like it holds a private identifier)`);
@@ -606,13 +611,16 @@ function planner(c, rows) {
   const appends = { Answers: [], Profile: [] };
   const cells = [];
   const profile = new Map(table.Profile.records.map((r) => [r.key, r.value]));
+  const sources = new Map(table.Profile.records.map((r) => [r.key, r.source]));
   const set = (key, value, source) => {
     const text = typeof value === 'string' ? value : JSON.stringify(value);
     const current = profile.get(key);
-    if (current === text) return;
+    // What the person says themselves is noted as theirs, also when it changes nothing.
+    if (current === text && (source !== 'person' || sources.get(key) === 'person')) return;
     if (current !== undefined) cells.push(...cellUpdates('Profile', table.Profile, key, { value: text, source, updatedAt: c.now }, options));
     else appends.Profile.push(profileRecord(c, key, text, source));
     profile.set(key, text);
+    sources.set(key, source);
   };
   return {
     set,
@@ -979,7 +987,10 @@ function guided(c, binding, rows, store) {
     plan.set('resumeDigest', resume.digest, 'résumé');
   }
   if (!profile.timeZone) plan.set('timeZone', zone, 'machine');
-  if (profile.onePerEmployer === undefined) plan.set('onePerEmployer', 'true', 'default');
+  if (input.onePerEmployer !== undefined) {
+    if (typeof input.onePerEmployer !== 'boolean') refuse('Whether to apply to one role at each employer');
+    plan.set('onePerEmployer', String(input.onePerEmployer), 'person');
+  } else if (profile.onePerEmployer === undefined) plan.set('onePerEmployer', 'true', 'default');
 
   const search = { ...profile.search, employerExceptions: profile.search?.employerExceptions ?? [] };
   let links;
@@ -1143,10 +1154,11 @@ function settled(c, binding, rows, store, answered, contact) {
   }
   // A run lost after its last write leaves only its local lock, which would stop
   // every other skill. It is cleared here by the same rules as any other.
-  return localLock(c, binding.sheetId, binding.deviceId, { rows }) ?? done(c, binding, profile);
+  return localLock(c, binding.sheetId, binding.deviceId, { rows }) ?? done(c, binding, store);
 }
 
-function done(c, binding, profile) {
+function done(c, binding, { profile, profileRows }) {
+  const own = profileRows.find((row) => row.key === 'onePerEmployer')?.source === 'person' || !profile.onePerEmployer;
   const granted = PERMISSION_KINDS.filter((k) => profile[`permission/${k}`]?.enabled)
     .map((k) => `${PERMISSIONS[k][0]}${offered(c).includes(k) ? '' : ' (no effect in Claude Code)'}`);
   const items = [
@@ -1155,7 +1167,7 @@ function done(c, binding, profile) {
     `Gmail · ${external(profile.mailbox)}`,
     `Résumé · ${external(profile.resumeName, 80)}`,
     `Time zone · ${external(profile.timeZone, 60)}`,
-    `One application per employer · ${profile.onePerEmployer ? 'yes' : 'no'}`,
+    `One application per employer · ${profile.onePerEmployer ? 'yes' : 'no'}${own ? '' : ` (standard, say “${MORE_PER_EMPLOYER}” to change)`}`,
     ...Object.keys(SITES).map((site) => `${SITES[site]} alerts · ${profile.alerts[site]}`),
     `Permissions on · ${granted.join(', ') || 'none'}`,
   ];
@@ -1197,7 +1209,8 @@ function letGo(c, result) {
     if (holder?.runId === c.runId) unlockLocal(c, key, holder.deviceId);
   }
   if (!holdsLocalLock(c.runId, c.locks)) return result;
-  return { ...result, screen: c.showWith([`This run still holds its lock · go on in this thread, or in a new one after ${STALE_AFTER_MINUTES} minutes`]) };
+  const held = `This run still holds its lock · go on in this thread, or in a new one after ${STALE_AFTER_MINUTES} minutes`;
+  return result.screen ? { ...result, screen: c.showWith([held]) } : { ...result, reason: `${result.reason} ${held}.` };
 }
 
 // Reads of tabs, and searches of Drive, that failed one after the other in this run.
@@ -1229,7 +1242,7 @@ export function planSetup(given, { lockRoot, session, now = new Date().toISOStri
   c.locks = { root: lockRoot, now: c.now };
   c.timeZone = savedZone(c.input?.tabs) ?? given?.timeZone;
   try {
-    if (!isObject(given)) stop('Setup was given no readable input', `Go on in this thread, or in a new one after ${STALE_AFTER_MINUTES} minutes.`);
+    if (!isObject(given)) throw Object.assign(new Stop('Setup was given no readable input'), { misused: true });
     c.project = checkProject(c.input);
     if (refusal && !refusal.missing) stop(refusal.reason.replace(/\.$/, ''));
     if (refusal) throw new TapjobError('INCOMPLETE_READ', refusal.reason, { missing: refusal.missing });
@@ -1258,6 +1271,7 @@ export function planSetup(given, { lockRoot, session, now = new Date().toISOStri
     // agent reads again, as the reason says, before the person hears of it.
     const told = session && error.missing ? forClaude({ reason: error.message, missing: error.missing }, c.input).reason : error.message;
     if (unread && failed(c, 'tries') < READ_TRIES) return { ...need(unread, { reason: told }), account: c.mailbox, runId: c.runId };
+    if (error.misused) return letGo(c, { step: 'blocked', runId: c.runId, reason: `${error.message}.` });
     if (error instanceof Stop) [reason, actions] = [error.message, error.fix];
     else if (error instanceof TapjobError) {
       reason = external(told.replace(/\.$/, ''));

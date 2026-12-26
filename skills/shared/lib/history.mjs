@@ -109,6 +109,13 @@ function holds(store, other, now, ignore) {
   return { held, ask, unresolved };
 }
 
+// Why only one role at each employer is applied to, as a reason for the person: it is
+// Tapjob's own setting unless they set it.
+export const MORE_PER_EMPLOYER = 'allow more than one application per employer';
+export const oneRoleRule = ({ profileRows }) => (profileRows.find((row) => row.key === 'onePerEmployer')?.source === 'person'
+  ? 'You set one application per employer at a time'
+  : `One application per employer at a time is Tapjob’s standard setting: say “${MORE_PER_EMPLOYER}” to change it`);
+
 export function employerReservation(store, job, { now, ignore = [] }) {
   const free = { reserved: false, ask: false, by: [] };
   // An exception lifts the one-role limit, never an unresolved attempt.
