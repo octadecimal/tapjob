@@ -1,6 +1,6 @@
 ---
 name: tapjob-find
-description: Use when a Tapjob user asks to "find jobs" or "find more", or to remove, keep or add back jobs on the list they were shown.
+description: Use when a Tapjob user asks to "find jobs", "find more", or "finish my history check", or to remove, keep or add back jobs on the list they were shown.
 hooks:
   PreToolUse:
     - matcher: "^mcp__claude_ai_Google_(Sheets__(get|update)_spreadsheet|Drive__get_file_(metadata|permissions))$"
@@ -98,8 +98,9 @@ the same way.
 
 1. `check`. It returns the saved search settings, what to ask about earlier
    applications, the open list, its jobs that wait on an answer (`waiting`), jobs an
-   earlier search never looked up at the employer (`lookUp`) and where earlier
-   searches of the same settings stopped.
+   earlier search never looked up at the employer (`lookUp`), where earlier
+   searches of the same settings stopped, and `approval` (`{ ok: true, jobs }`, each
+   job with its `listId`, when history is covered, or `{ ok: false, why, first }` when it is not).
 2. Ask how wide to queue. Default to `everything`.
    - `everything`: title, location and pay filters.
    - `mustHaves`: also evidence for every listed hard requirement.
@@ -115,7 +116,9 @@ the same way.
      disposition and evidence. Ask whether that is everything, or whether they
      have never applied before. An empty Sheet or a missing receipt proves
      nothing.
-   - `gaps`: ask only about the listed gaps and `unsettled` matches.
+   - `gaps`: ask only about the listed gaps and `unsettled` matches. The mail gap
+     (`Sent mail and receipts not fully checked`) is never a question for the person:
+     finish it yourself using [Finish the history check](#finish-the-history-check).
    - `unsettled`: these matches are holding listed jobs. Ask about each.
 4. `lock`, make the writes, read back. All later steps take its `runId`. `plan` and
    `trim` also keep the run alive; between them run `heartbeat` at least every ten
@@ -156,6 +159,30 @@ the same way.
    is in the way. The report tells them. `summary.held` names each job that could not be
    verified, `why`, and what would `finish` it. Ask about everything in the waiting table and in
    `summary.ask`, and record each answer as a resolution for its `jobId`.
+
+## Finish the history check
+
+Use this when the person asks to "finish my history check", or when `tapjob-apply`
+or `check.approval` directs you to finish it. Do not run a job search and do not ask
+the width question.
+
+1. Run `check`. Take `historyEmployers` and `historyFrom` (`null` is fine),
+   `historyKnown`, and `historyFirst`.
+2. Run `searches` with `employers: historyEmployers`, `from: historyFrom`,
+   `known: historyKnown`, and `first: historyFirst`. Read every query through every
+   page (following [the common-word stop rule](../shared/operations.md#searching-mail)),
+   and add every match to `history.entries`.
+3. `lock`, read the Sheet again and run `check` with the `runId`. When
+   `historyEmployers`, `historyFrom`, `historyKnown` or `historyFirst` differ from what
+   you searched with, run `searches` again with the new ones and read those too: the
+   plan clears the gap for every listed job. Then `plan` with
+   `width: "everything"`, `sources: []`, `candidates: []`,
+   no `passes`, and `history: { "mail": { "checked": true, "complete": <true only under the existing rule> }, "entries": [...] }`,
+   then `unlock`. Keep a `heartbeat` at least every ten minutes while locked.
+4. `mail.complete` is true only under the existing rule (every search read to the end
+   and `unchecked` named nobody). If a search cannot be finished, say which
+   employers are left; nothing is approved and nothing is guessed.
+5. After `unlock`, run `check` again and use `approval`.
 
 ## Employers' own lists
 
@@ -289,11 +316,13 @@ Before each `plan`, run `searches` with
 `{"root": "<full path of the data project folder>", "employers": [{"employer": "…", "url": "…"}], "from": …, "known": …, "first": …, "history": {…}}`, one entry
 for each employer of this pass and every entry of `historyEmployers` from `check`, always with its `url`. Use the newest `check`: step 5 says when to run it again in the same run. `from` is `historyFrom` exactly
 as `check` returned it, also when it is `null`. Leave it out only when `check` asked for
-the `inventory`. When `historyFrom` is `null`, before the first history search ask once in
-this run on what date, roughly, they made their first application anywhere, naming the
-sources in `historyUndated`: without it all their mail is searched, however old. For a month
-or a year take its first day, and put it in `history.firstApplied` for `searches` and for
-`plan`, passing `historyFirst` from `check` as `first` when present, and `historyKnown` as `known` in `searches`. If they do not know, go on without. Never guess. `history` is the one below, with every source and entry, whenever they
+the `inventory`. Leave the first-application date out by default: `historyFrom: null` is fine because
+every query names its employers. Ask for a rough date only when a search was stopped as
+too broad, or if they mention a date themselves; "I don't know" is a full answer and
+never blocks. When a date is given (for a month or a year take its first day), put it in
+`history.firstApplied` for `searches` and for `plan`, passing `historyFirst` from
+`check` as `first` when present, and `historyKnown` as `known` in `searches`. Never
+guess. `history` is the one below, with every source and entry, whenever they
 have just told you about earlier applications. It needs no other input. Make each search in its `history`, read-only and
 as given, through every page: they are the only [mail searches](../shared/operations.md#searching-mail)
 for this. Read only sent applications and receipts. Add each match to `history.entries`. Use `confidence:

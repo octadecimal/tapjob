@@ -35,8 +35,11 @@ A mailbox is private, and most of it has nothing to do with jobs.
 - Run it word for word. It is a Gmail search. For a tool that takes the sender,
   the words or the time apart, say the same there.
 - Look at the first page of each employer search before the next (not alert
-  searches). If most of it is not about jobs, stop that search and read no
-  further page: a name in it is a common word. Do not open those mails. In
+  searches). Mail about any job application counts as being about jobs, also
+  when it is about another employer (hiring systems such as Greenhouse write for
+  many). Only stop for mail that has nothing to do with applying: if most of it
+  is not about jobs, stop that search and read no further page (a name in it is a
+  common word). Do not open those mails. In
   `tapjob-find` run `searches` again once per employer with `"common": true` for
   that employer; if the new query is the same as the stopped one or its first
   page is again mostly not about jobs, stop there (its mail was not checked;

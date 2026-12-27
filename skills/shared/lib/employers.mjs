@@ -39,6 +39,15 @@ export function isSuffix(domain) {
 
 // Application systems that send mail from another domain than their forms.
 export const SENDS_FOR = { 'greenhouse-mail.io': 'greenhouse.io', 'myworkday.com': 'myworkdayjobs.com' };
+// Shared hiring systems whose sender domain alone says nothing about which employer it is for.
+export const HIRING_SYSTEMS = new Set([
+  'greenhouse.io', 'lever.co', 'ashbyhq.com', 'workable.com', 'smartrecruiters.com',
+  'myworkdayjobs.com', 'myworkdaysite.com', 'icims.com', 'jobvite.com', 'taleo.net',
+  'bamboohr.com', 'breezy.hr', 'recruitee.com', 'teamtailor.com', 'applytojob.com',
+  'personio.com', 'personio.de', 'rippling.com', 'paylocity.com', 'paycomonline.net', 'ultipro.com',
+  'dayforcehcm.com', 'adp.com', 'oraclecloud.com', 'successfactors.com', 'eightfold.ai', 'jazz.co',
+  'jazzhr.com', 'pinpointhq.com', 'comeet.com', 'dover.com', 'gem.com', 'wellfound.com',
+]);
 // Where anybody can have an address, so the domain says nothing about who writes.
 export const SHARED_MAIL = ['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'yahoo.com', 'icloud.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com'];
 
