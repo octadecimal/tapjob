@@ -20,7 +20,7 @@ import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { forgetKept, keepSave, lastSave, ownRun, retirePendingSave, stepBegins } from '../../shared/lib/claude-saves.mjs';
-import { COME_BACK, lacks, LEDGER_PENDING_REASON, proven } from '../../shared/lib/context.mjs';
+import { COME_BACK, hasPendingLedger, lacks, LEDGER_PENDING_REASON, proven } from '../../shared/lib/context.mjs';
 import { acquireLocalLock, isLockBlock, localLockHolder, localLockState, lockErrorReason, NO_ROOT_REASON, releaseLocalLock, renewLocalLock, resolveLockRoot, standingLock } from '../../shared/lib/local-lock.mjs';
 import { scopeApplies } from '../../shared/lib/answers.mjs';
 import { employerKey } from '../../shared/lib/employers.mjs';
@@ -1040,9 +1040,11 @@ function refresh(ctx, input, env) {
   if (ctx.version === 2) {
     const prevLock = ctx.tables.Profile.records.find((r) => r.key === 'lock');
     const nextVal = JSON.stringify(need(heartbeat(ctx.store.profile, owner, input.now)).value);
-    const readable = out.reconcileReadable(ctx.store, ctx.store);
-    out.addReadableBefore(readable.before);
-    out.addReadableAfter(readable.after);
+    if (!hasPendingLedger(env.project, input.runId, env.session)) {
+      const readable = out.reconcileReadable(ctx.store, ctx.store);
+      out.addReadableBefore(readable.before);
+      out.addReadableAfter(readable.after);
+    }
     out.writes.ledger = {
       runId: input.runId,
       appends: [],
@@ -1958,7 +1960,7 @@ function simulateWholeLedger(ctx, input, ledger) {
 // save of its own if needed). Missing rows and unchanged cells are always handed out first;
 // only once those have landed does verify report any changed cell, leave it alone, and close
 // the ledger so the caller can run the step again.
-function emitNextFromLedger(ctx, input, ledger, { owner = null } = {}) {
+function emitNextFromLedger(ctx, input, ledger, { owner = null, skipReadable = false } = {}) {
   const out = writer(ctx, input, ledger.runId);
   const tabs = tabsForVersion(2);
   const encOpts = { interpretsInput: input.interpretsInput === true, version: 2 };
@@ -2022,24 +2024,26 @@ function emitNextFromLedger(ctx, input, ledger, { owner = null } = {}) {
 
   // 3. Check every owed cell update (including release cells): send again only while current === was;
   // done if current === want; otherwise leave alone and record in `changed`.
-  // If an answer's Applications.evidence changed (e.g. a newer site warning arrived), skip its release cells.
+  // If an answer's Applications.evidence or Applications.updatedAt changed (e.g. a newer site warning
+  // arrived, including a legacy warning whose time is updatedAt), skip every denial/release cell on that row.
+  const staleReleaseApps = new Set();
   for (const { tab, id, header, was, want, answerJobId } of list(ledger.cells)) {
-    if (!answerJobId || tab !== 'Applications' || header !== 'evidence') continue;
+    if (!answerJobId || tab !== 'Applications' || !['evidence', 'updatedAt'].includes(header)) continue;
     const record = ctx.tables[tab].records.find((r) => r[tabs[tab].id] === id);
     if (!record) {
-      staleAnswerJobs.add(answerJobId);
+      staleReleaseApps.add(id);
       hasHistoryConflict = true;
       continue;
     }
     const cur = record[header];
     if (JSON.stringify(cur) !== JSON.stringify(want) && JSON.stringify(cur) !== JSON.stringify(was)) {
-      staleAnswerJobs.add(answerJobId);
+      staleReleaseApps.add(id);
       hasHistoryConflict = true;
     }
   }
   for (const { tab, id, header, was, want, answerJobId } of list(ledger.cells)) {
-    if (answerJobId && staleAnswerJobs.has(answerJobId)) {
-      if (tab === 'Applications' && header === 'evidence') {
+    if (answerJobId && (staleAnswerJobs.has(answerJobId) || staleReleaseApps.has(id))) {
+      if (tab === 'Applications' && ['evidence', 'updatedAt'].includes(header)) {
         const record = ctx.tables[tab].records.find((r) => r[tabs[tab].id] === id);
         if (!record || (JSON.stringify(record[header]) !== JSON.stringify(want) && JSON.stringify(record[header]) !== JSON.stringify(was))) {
           changed.push(`${tab} (${id}, ${header})`);
@@ -2061,31 +2065,34 @@ function emitNextFromLedger(ctx, input, ledger, { owner = null } = {}) {
     }
   }
 
-  // 5. Recompute the two readable columns from the real loader (R1, R4).
-  const newJobIds = new Set(out.writes.appends.filter((a) => a.tab === 'Jobs').flatMap((a) => a.records.map((r) => r.jobId)));
-  const appHistRows = out.writes.appends.filter((a) => a.tab === APPLICATION_HISTORY_TAB).flatMap((a) => a.records);
-  const pendingEventJobIds = new Set(appHistRows.map((r) => r.jobId));
-  const pendingAppliedJobIds = new Set(appHistRows.filter((r) => r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT).map((r) => r.jobId));
-  const hasWorkBeforeReadable = Boolean(out.writes.before?.length || out.writes.appends.length || out.writes.updates.length);
-  const simStore = hasWorkBeforeReadable ? ctx.simulate(out.writes, input.interpretsInput === true) : ctx.store;
-  const readable = out.reconcileReadable(ctx.store, simStore, { newJobIds, pendingEventJobIds, pendingAppliedJobIds });
-  const jobsAppend = out.writes.appends.find((a) => a.tab === 'Jobs');
-  if (jobsAppend) {
-    const finalTexts = readableTextsForStore(simStore);
-    jobsAppend.records.forEach((rec, i) => {
-      const texts = readable.newJobTexts.get(rec.jobId);
-      if (!texts) return;
-      rec.applicationStatus = texts.applicationStatus;
-      rec.employerHistory = texts.employerHistory;
-      jobsAppend.rows[i] = encodeRecord('Jobs', rec, ctx.tables.Jobs.header, encOpts);
-      const fin = finalTexts.get(rec.jobId);
-      if (fin && (texts.applicationStatus !== fin.applicationStatus || texts.employerHistory !== fin.employerHistory)) {
-        hasLaterStage = true;
-      }
-    });
+  // 5. Recompute the two readable columns from the real loader (R1, R4),
+  // unless another open ledger owns them right now.
+  if (!skipReadable) {
+    const newJobIds = new Set(out.writes.appends.filter((a) => a.tab === 'Jobs').flatMap((a) => a.records.map((r) => r.jobId)));
+    const appHistRows = out.writes.appends.filter((a) => a.tab === APPLICATION_HISTORY_TAB).flatMap((a) => a.records);
+    const pendingEventJobIds = new Set(appHistRows.map((r) => r.jobId));
+    const pendingAppliedJobIds = new Set(appHistRows.filter((r) => r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT).map((r) => r.jobId));
+    const hasWorkBeforeReadable = Boolean(out.writes.before?.length || out.writes.appends.length || out.writes.updates.length);
+    const simStore = hasWorkBeforeReadable ? ctx.simulate(out.writes, input.interpretsInput === true) : ctx.store;
+    const readable = out.reconcileReadable(ctx.store, simStore, { newJobIds, pendingEventJobIds, pendingAppliedJobIds });
+    const jobsAppend = out.writes.appends.find((a) => a.tab === 'Jobs');
+    if (jobsAppend) {
+      const finalTexts = readableTextsForStore(simStore);
+      jobsAppend.records.forEach((rec, i) => {
+        const texts = readable.newJobTexts.get(rec.jobId);
+        if (!texts) return;
+        rec.applicationStatus = texts.applicationStatus;
+        rec.employerHistory = texts.employerHistory;
+        jobsAppend.rows[i] = encodeRecord('Jobs', rec, ctx.tables.Jobs.header, encOpts);
+        const fin = finalTexts.get(rec.jobId);
+        if (fin && (texts.applicationStatus !== fin.applicationStatus || texts.employerHistory !== fin.employerHistory)) {
+          hasLaterStage = true;
+        }
+      });
+    }
+    if (readable.before.length) out.writes.before = [...readable.before, ...(out.writes.before ?? [])];
+    out.addReadableAfter(readable.after);
   }
-  if (readable.before.length) out.writes.before = [...readable.before, ...(out.writes.before ?? [])];
-  out.addReadableAfter(readable.after);
 
   // 6. Validate Profile.historyCoverage (value + updatedAt) on every check; emit it VERY LAST.
   let coveragePending = false;
@@ -2167,14 +2174,16 @@ function verify(ctx, input, env) {
   if (missingLedger) refuse(missingInput([`writes.${missingLedger}`], 'Give `writes` whole, as it was returned.').reason, [`writes.${missingLedger}`]);
   if (ctx.version === 2) {
     const openLedger = searchOf(env.project, env.session, writes.runId)?.ledger;
-    const isOpen = isLockOnlyLedger(writes.ledger) || sameLedger(openLedger, writes.ledger);
-    const emitted = emitNextFromLedger(ctx, input, writes.ledger);
+    const isSameOpen = sameLedger(openLedger, writes.ledger);
+    const isOpen = isLockOnlyLedger(writes.ledger) || isSameOpen;
+    const skipReadable = !isSameOpen && hasPendingLedger(env.project, writes.runId, env.session);
+    const emitted = emitNextFromLedger(ctx, input, writes.ledger, { skipReadable });
     if (!isOpen) {
       if (emitted.done && !emitted.changed.length) return { ok: true, writes: writer(ctx, input, writes.runId).writes };
       if (openLedger) {
         return { ok: false, reason: 'This save is not the open save for this run; a newer step is still open. Nothing was changed. Run `tapjob-find` `verify` with the open save.' };
       }
-      return { ok: false, reason: 'This save is not open in this run and some of its writes are not in the Sheet. Nothing was changed. Run the step again from a fresh read.' };
+      return { ok: false, reason: 'This save is no longer open and a newer step may have come after it. Nothing was changed, and the person’s latest choice counts: read afresh with `check`, and run a step again only for something that is really missing.' };
     }
     if (emitted.done) return { ok: true, writes: emitted.writes };
     if (emitted.ledgerClosed) return { ok: false, ledgerClosed: true, changed: emitted.changed, reason: emitted.reason };
@@ -2426,13 +2435,20 @@ export function find(command, given, options = {}) {
         isV2Sheet = false;
       }
     }
+    if (isV2Sheet && !useLedger && !(last && isRelease(last))) {
+      if (searchOf(verifiedProject, session)?.plan) {
+        return forClaude({ ok: false, correct: true, reason: 'The last `plan` was refused, so nothing of it is saved. Put right what its answer named and run it again, before you go on.' }, input);
+      }
+      return forClaude({
+        ok: false,
+        reason: 'No open save or ledger is stored for this run, so it cannot be shown that everything landed. Nothing was changed. Run the step again from a fresh read.',
+      }, input);
+    }
     const writes = last && isRelease(last)
       ? last
       : useLedger
         ? { runId: useLedger.runId, appends: [], updates: [], ledger: useLedger }
-        : isV2Sheet
-          ? { runId: activeRun, appends: [], updates: [], ledger: { runId: activeRun, appends: [], evidence: [], cells: [], coverage: null } }
-          : { runId: activeRun, appends: [], updates: [] };
+        : { runId: activeRun, appends: [], updates: [] };
     input = { ...input, writes: { ...writes, runId: writes.runId ?? activeRun } };
   }
   const mailbox = session && input?.binding?.mailbox;

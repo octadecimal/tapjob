@@ -245,7 +245,7 @@ test('P1a (fix6): trim remove 1 -> keep 1 -> remove 1, then verify with 2nd writ
     const vOld = find('verify', { ...(await env.read()), writes: t2.writes }, env.opts);
     assert.equal(vOld.ok, false, 'verifying older superseded trim must not say ok');
     assert.equal(vOld.writes, undefined, 'verifying older superseded trim must return NO writes');
-    assert.match(vOld.reason, /run the step again/i, `expected next-step guidance, got: ${vOld.reason}`);
+    assert.match(vOld.reason, /no longer open.*latest choice.*check.*really missing/i, `expected next-step guidance, got: ${vOld.reason}`);
     const st = await env.store();
     assert.equal(st.jobs[0].dismissed, true, 'job 1 must stay dismissed');
     assert.equal(st.jobs[0].selected, false, 'job 1 must stay unselected');
@@ -285,7 +285,7 @@ test('P1a (fix6): trim remove 1 -> keep 1 -> remove 1, then verify with 2nd writ
     assert.equal(vOld.ok, false);
     assert.equal(vOld.save, undefined, 'must queue no save for older trim writes');
     assert.equal(vOld._rawWrites, undefined, 'must return no writes for older trim writes');
-    assert.match(vOld.reason, /run the step again/i);
+    assert.match(vOld.reason, /no longer open.*latest choice.*check.*really missing/i);
     assert.equal(s.storeNow().jobs[0].dismissed, true);
     assert.equal(s.storeNow().jobs[0].selected, false);
 
@@ -338,7 +338,7 @@ test('P1b (fix6): old plan writes verified after a history row was deleted later
     const vAfterDelete = find('verify', { ...(await env.read()), tabs: tabsWithoutHist, writes: p1.writes }, env.opts);
     assert.equal(vAfterDelete.ok, false, 'old closed plan after row deletion must not say ok');
     assert.equal(vAfterDelete.writes, undefined, 'old closed plan must return NO writes to restore deleted row');
-    assert.match(vAfterDelete.reason, /run the step again/i);
+    assert.match(vAfterDelete.reason, /no longer open.*latest choice.*check.*really missing/i);
   }
 
   // Claude Code connector
@@ -421,7 +421,7 @@ test('P1c (fix6): same writes verified twice still ok; older save while another 
     const vNoStored = find('verify', { ...(await env.read()), writes: t3.writes }, env.opts);
     assert.equal(vNoStored.ok, false);
     assert.equal(vNoStored.writes, undefined);
-    assert.match(vNoStored.reason, /run the step again from a fresh read/i, `got: ${vNoStored.reason}`);
+    assert.match(vNoStored.reason, /no longer open.*latest choice.*check.*really missing/i, `got: ${vNoStored.reason}`);
   }
 
   // Claude: lost heartbeat save -> verify(latest) says SAVE_AGAIN and MUST NOT forget kept saves!

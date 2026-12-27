@@ -451,7 +451,10 @@ export async function runSeededSequence(t, connectorKind, seed, { moves = 26 } =
     const parsed = Object.fromEntries(V2_TABS.map((tb) => [tb, parseTable(tb, raw[tb], { version: 2 }).records]));
     const missingJobs = [];
     for (const [postingId, spec] of promises.jobs) {
-      if (!store.jobs.some((j) => j.postingId === postingId)) missingJobs.push(spec.employer);
+      const j = store.jobs.find((x) => x.postingId === postingId);
+      if (!j || j.employer !== spec.employer || j.url !== spec.url || j.title !== (spec.title ?? 'Support Engineer')) {
+        missingJobs.push(`${spec.employer} (${postingId})`);
+      }
     }
     const missingHistory = [];
     for (const req of promises.history) {
@@ -485,6 +488,9 @@ export async function runSeededSequence(t, connectorKind, seed, { moves = 26 } =
       } else {
         const val = JSON.parse(row.value);
         if (val.complete !== spec.complete) missingPasses.push(`${key}.complete`);
+        if (JSON.stringify(val.query) !== JSON.stringify(spec.query)) missingPasses.push(`${key}.query (want=${JSON.stringify(spec.query)} got=${JSON.stringify(val.query)})`);
+        if ((val.cursor ?? '') !== (spec.cursor ?? '')) missingPasses.push(`${key}.cursor`);
+        if (JSON.stringify(val.gaps ?? []) !== JSON.stringify(spec.gaps ?? [])) missingPasses.push(`${key}.gaps`);
       }
     }
     const hasOwed = missingJobs.length > 0 || missingHistory.length > 0 || missingAnswers.length > 0 || missingCells.length > 0 || missingPasses.length > 0;
@@ -514,16 +520,18 @@ export async function runSeededSequence(t, connectorKind, seed, { moves = 26 } =
       log.push(`${label}: delivered plain late remainder`);
       stepState.lateSaveDelivered = true;
       pendingLateDelivery = null;
-      handEditedSinceTapjob = false;
+      if (!stepState.handEdits.length) handEditedSinceTapjob = false;
     } else if (pendingLateDelivery.kind === 'claude-503') {
       const n = pendingLateDelivery.arriveLate();
       log.push(`${label}: delivered claude 503 late arrival (${n} atoms)`);
+      stepState.lateSaveDelivered = true;
       h.advanceMs(4 * 60_000);
       pendingLateDelivery = null;
       inFlightWaitActive = false;
     } else if (pendingLateDelivery.kind === 'claude-inFlight') {
       const { deliveredAtoms } = pendingLateDelivery.deliver();
       log.push(`${label}: delivered claude in-flight write (${deliveredAtoms} atoms)`);
+      stepState.lateSaveDelivered = true;
       pendingLateDelivery = null;
       inFlightWaitActive = false;
     }
@@ -694,6 +702,7 @@ export async function runSeededSequence(t, connectorKind, seed, { moves = 26 } =
         const earlySnap = h.takeSnapshotForRead();
         const { deliveredAtoms } = pendingLateDelivery.deliver({ atoms: 1 });
         h.finishSnapshotRead(earlySnap);
+        stepState.lateSaveDelivered = true;
         pendingLateDelivery = null;
         inFlightWaitActive = false;
         const vEarly = await h.call('verify', { writes: 'latest' }, { existingRead: true });
@@ -710,6 +719,7 @@ export async function runSeededSequence(t, connectorKind, seed, { moves = 26 } =
         // ALWAYS deliver the late save!
         const delivered = pendingLateDelivery.arriveLate(1);
         log.push(`claude 503 late arrival delivered (${delivered} atom)`);
+        stepState.lateSaveDelivered = true;
         h.advanceMs(4 * 60_000);
         pendingLateDelivery = null;
         inFlightWaitActive = false;
@@ -717,9 +727,21 @@ export async function runSeededSequence(t, connectorKind, seed, { moves = 26 } =
       }
     }
 
-    // Move B: Plain late arrival delivered after an intervening check
-    if (h.connector === 'plain' && pendingLateDelivery && r < 0.45) {
-      await h.call('check', { runId });
+    // Move B: Plain late arrival delivered after an intervening heartbeat (Point 5c / Point 1) or check!
+    if (h.connector === 'plain' && pendingLateDelivery && r < 0.5) {
+      if (rng() < 0.6) {
+        const hb = await h.call('heartbeat', { runId });
+        assert.equal(hb.ok, true, `heartbeat between save and late part failed: ${hb.reason}\n${failCtx()}`);
+        const hbTouchesReadable = [...(hb.writes?.before ?? []), ...(hb.writes?.updates ?? [])].some((u) => u.tab === 'Jobs' && ['applicationStatus', 'employerHistory'].includes(u.header));
+        if (storedSearch(h.project)?.ledger) {
+          assert.equal(hbTouchesReadable, false, `Point 1: heartbeat touched readable columns while ledger was open!\n${failCtx()}`);
+        }
+        heartbeatWrites = hb.writes;
+        await h.applySteps(buildSteps(hb.writes));
+        log.push(`heartbeat between cut save and late part (readable untouched)`);
+      } else {
+        await h.call('check', { runId });
+      }
       await flushLateDelivery(`step-${step}`);
       continue;
     }
@@ -901,7 +923,7 @@ export async function runSeededSequence(t, connectorKind, seed, { moves = 26 } =
         // Every input-promised ApplicationHistory row MUST have landed BEFORE ledger closed!
         const postOwed = inspectPromisesInSheet(postRaw, postStore);
         assert.deepEqual(postOwed.missingHistory, [], `ledgerClosed BEFORE missing ApplicationHistory rows landed!\n${failCtx()}`);
-        if (stepState.askedCoverageConfirm && stepState.handEdits.some((e) => e.isHistoryRescue) && !stepState.confirmedBeforeStep) {
+        if (stepState.askedCoverageConfirm && stepState.handEdits.some((e) => e.isHistoryRescue) && !stepState.confirmedBeforeStep && !stepState.lateSaveDelivered) {
           assert.equal(postStore.profile.historyCoverage?.confirmed === true, false, `coverage confirmed after rescue!\n${failCtx()}`);
         }
         activeWrites = null;
@@ -951,8 +973,12 @@ export async function runSeededSequence(t, connectorKind, seed, { moves = 26 } =
             for (const q of waitingQuestionsOf(j.reason)) {
               promises.answers.set(q, { question: q, value: 'yes' });
             }
+            const hasPriorOrSiblingBar = j.history.length > 0
+              || storeNow.applicationHistory.some((e) => e.jobId === j.jobId)
+              || storeNow.historyIntegrity?.get(j.jobId)?.whole === false
+              || storeNow.jobs.some((o) => o.jobId !== j.jobId && o.employerKey === j.employerKey && ((o.selected && !o.dismissed) || o.history.some((hItem) => hItem.outcome === 'applied')));
             promises.cells.set(`Jobs:${j.jobId}:verification`, { tab: 'Jobs', id: j.jobId, header: 'verification', want: 'verified' });
-            promises.cells.set(`Jobs:${j.jobId}:selected`, { tab: 'Jobs', id: j.jobId, header: 'selected', want: true });
+            promises.cells.set(`Jobs:${j.jobId}:selected`, { tab: 'Jobs', id: j.jobId, header: 'selected', want: !hasPriorOrSiblingBar });
             promises.cells.set(`Jobs:${j.jobId}:dismissed`, { tab: 'Jobs', id: j.jobId, header: 'dismissed', want: false });
           }
           activeWrites = h.connector === 'plain' ? tr.writes : tr._rawWrites;
@@ -1236,8 +1262,8 @@ export async function runSeededSequence(t, connectorKind, seed, { moves = 26 } =
   }
 }
 
-export const PLAIN_SEEDS = [101, 202, 303, 404, 505, 606, 707, 808, 909, 1010, 1111, 1212, 1313, 1414, 1515, 1616];
-export const CLAUDE_SEEDS = [2101, 2202, 2303, 2404, 2505, 2606, 2707, 2808, 2909, 3010, 3111, 3212, 3313, 3414, 3515, 3616];
+export const PLAIN_SEEDS = [70044, 71041, 71069, 101, 202, 303, 404, 505, 606, 707, 808, 909, 1010, 1111, 1212, 1313];
+export const CLAUDE_SEEDS = [81007, 2101, 2202, 2303, 2404, 2505, 2606, 2707, 2808, 2909, 3010, 3111, 3212, 3313, 3414, 3515];
 
 test('seeded random v2 search ledger fuzz: plain connector (16 seeds, input-derived oracle)', async (t) => {
   for (const seed of PLAIN_SEEDS) {

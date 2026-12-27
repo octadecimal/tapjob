@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { acquireLocalLock, localLockState, noteClearing, releaseLocalLock, standingLock, takeOverLocalLock } from './local-lock.mjs';
 import { claimLock, describeLock, releaseLock, STALE_AFTER_MINUTES } from './writer.mjs';
 import { isUuid } from './values.mjs';
-import { openSheet, openRun, beat, lacks, lastActivity, misused, problem, readBinding, readsFor, refuse, remember } from './context.mjs';
+import { openSheet, openRun, beat, hasPendingLedger, lacks, lastActivity, misused, problem, readBinding, readsFor, refuse, remember } from './context.mjs';
 import { unfinished, usable } from './evidence.mjs';
 import { scanProof } from './proof.mjs';
 import { mailFirst } from './late-mail.mjs';
@@ -75,7 +75,9 @@ export function stop(input, env) {
   if (!context.ok) return context;
   const { value } = releaseLock(context.profile, context.owner);
   noteClearing(context.binding.sheetId, context.owner, { root: env.lockRoot });
-  const readable = planReadableUpdates(context.store, context.store, context.update);
+  const readable = context.version === 2 && hasPendingLedger(input.root, context.owner.runId, env.session)
+    ? { before: [], after: [] }
+    : planReadableUpdates(context.store, context.store, context.update);
   return {
     ok: true,
     ...withBefore(readable.before),
