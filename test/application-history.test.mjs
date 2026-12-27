@@ -380,14 +380,40 @@ test('same invented history loaded from JSON (v1) and from rows (v2) matches dee
       { past: st1.past.map((j) => j.jobId), prior: st1.prior, taken: st1.taken },
       `standing ${j1.employer}`,
     );
-    assert.deepEqual(barred(s2, j2, NOW), barred(s1, j1, NOW), `barred ${j1.employer}`);
+    const b1 = barred(s1, j1, NOW);
+    const b2 = barred(s2, j2, NOW);
+    if (!b1) {
+      assert.equal(b2, null, `barred ${j1.employer}`);
+    } else if (b1.ask || b1.kind === 'open') {
+      assert.equal(b2.kind, b1.kind, `barred.kind ${j1.employer}`);
+      assert.equal(b2.open, b1.open, `barred.open ${j1.employer}`);
+      if (b1.ask) {
+        assert.deepEqual(
+          b2.ask,
+          b1.ask.map((item) => ({ ...item, mark: buildHistoryMark(s2, s2.jobs.find((j) => j.jobId === item.jobId), { now: NOW }) })),
+          `barred.ask ${j1.employer}`,
+        );
+        for (const item of b1.ask) {
+          assert.ok(b2.why.includes(item.employer), `barred.why names employer for ${j1.employer}`);
+          if (item.role) assert.ok(b2.why.includes(item.role), `barred.why names role for ${j1.employer}`);
+          if (item.date) assert.ok(b2.why.includes(item.date), `barred.why names date for ${j1.employer}`);
+        }
+      } else {
+        assert.equal(b2.ask, undefined, `barred.ask undefined ${j1.employer}`);
+        assert.ok(b2.why.includes(j1.employer), `barred.why names employer for ${j1.employer}`);
+      }
+    } else {
+      assert.deepEqual(b2, b1, `barred ${j1.employer}`);
+    }
     const js1 = jobState(s1, j1, { now: NOW, here });
     const js2 = jobState(s2, j2, { now: NOW, here });
     assert.deepEqual(
-      { label: js2.label, done: js2.done, needs: js2.needs, minutes: js2.minutes, next: js2.next, held: js2.held, waits: js2.waits },
-      { label: js1.label, done: js1.done, needs: js1.needs, minutes: js1.minutes, next: js1.next, held: js1.held, waits: js1.waits },
+      { label: js2.label, done: js2.done, needs: js2.needs, minutes: js2.minutes, waits: js2.waits },
+      { label: js1.label, done: js1.done, needs: js1.needs, minutes: js1.minutes, waits: js1.waits },
       `jobState ${j1.employer}`,
     );
+    assert.deepEqual(js2.held, js1.held ? b2 : null, `jobState.held ${j1.employer}`);
+    assert.equal(js2.next, js1.held ? b2.why : js1.next, `jobState.next ${j1.employer}`);
   }
   for (const app1 of s1.applications) {
     const app2 = s2.applications.find((a) => a.applicationId === app1.applicationId);

@@ -61,8 +61,9 @@ export const forgetKept = (project, session, kinds) => { for (const path of mine
 
 // ---- What a step wants saved -------------------------------------------------
 
-const cellsIn = ({ appends = [], updates = [], ops = [] }) => [
+const cellsIn = ({ before = [], appends = [], updates = [], ops = [] }) => [
   ...ops.flatMap((op) => ({ appendRows: () => [{ tab: op.tab, rows: op.rows }], updateCells: () => op.cells, addTab: () => [{ addTab: op.tab }], writeHeader: () => [{ tab: op.tab, firstRow: op.header }] }[op.op]())),
+  ...before,
   ...appends.map(({ tab, values, rows = [values] }) => ({ tab, rows })), ...updates,
 ].filter(({ rows }) => !rows || rows.length);
 const typed = (value) => ({ userEnteredValue: value === '' || value === null || value === undefined ? {} : { [{ string: 'stringValue', boolean: 'boolValue', number: 'numberValue' }[typeof value]]: value } });

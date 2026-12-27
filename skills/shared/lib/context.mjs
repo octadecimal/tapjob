@@ -157,9 +157,13 @@ const provenFirst = (input, result, options) => (result.missing ? problem(input,
 
 // Everything except the locks. `full` asks Drive's own word whenever that was,
 // `tabs` are the only ones this step reads.
-export const openSheet = (input, env, options) => provenFirst(input, readSheet(input, env, options), options);
+export const openSheet = (input, env, options) => {
+  const versions = options?.versions ?? env?.versions;
+  const opts = versions ? { ...options, versions } : options;
+  return provenFirst(input, readSheet(input, env, opts), opts);
+};
 
-function readSheet(input, env, { full, released, tabs, versions = [SCHEMA_VERSION] } = {}) {
+function readSheet(input, env, { full, released, tabs, versions = env?.versions ?? [SCHEMA_VERSION] } = {}) {
   const gap = lacks(input, ['root', ...readsFor(input, env, { full })]);
   if (gap) return gap;
   const found = readBinding(input.root);
@@ -192,7 +196,7 @@ function readSheet(input, env, { full, released, tabs, versions = [SCHEMA_VERSIO
   if (!identity.ok) return identity;
   const options = { interpretsInput: input.interpretsInput === true, version };
   return {
-    ok: true, session: env.session, checked: identity.full === true, root: input.root, lockRoot: env.lockRoot, binding, store, profile, now: env.now, owner: { deviceId: binding.deviceId, runId: input.runId },
+    ok: true, version, session: env.session, checked: identity.full === true, root: input.root, lockRoot: env.lockRoot, binding, store, profile, now: env.now, owner: { deviceId: binding.deviceId, runId: input.runId },
     update: (tab, id, changes) => cellUpdates(tab, tables[tab], id, changes, options),
     append: (tab, record) => ({ tab, record, values: encodeRecord(tab, record, values[tab][0], options) }),
   };
@@ -239,11 +243,12 @@ export const COME_BACK = 'This run was quiet for too long and first has to show 
 // `needs` names the inputs this step adds. `late`: see holdLocks. Such a step is
 // refused with `again: true` once: it is run again when its `updates` are saved.
 // `held: true` on a refusal says that both locks are this run's all the same.
-export function openRun(input, env, { after, needs = [], late = false, full, tabs } = {}) {
+export function openRun(input, env, { after, needs = [], late = false, full, tabs, versions = env?.versions } = {}) {
+  const opts = versions ? { versions } : undefined;
   const gap = lacks(input, ['root', 'runId', ...readsFor(input, env, { full }), ...needs]);
-  if (gap) return provenFirst(input, gap);
+  if (gap) return provenFirst(input, gap, opts);
   if (!isUuid(input?.runId)) return misused('No run has been started.');
-  const context = openSheet(input, env, { full, tabs });
+  const context = openSheet(input, env, { full, tabs, ...(versions && { versions }) });
   if (!context.ok) return context;
   const { profile, owner, binding } = context;
   const holds = holdLocks({ profile, owner, sheetId: binding.sheetId }, env, { late });
@@ -266,7 +271,7 @@ export function holdsHere(input, env) {
   if (!binding) return false;
   const owner = { deviceId: binding.deviceId, runId: input.runId };
   try {
-    if (!holdsLock(loadStore({ tabs: input.tabs }, { tabs: ['Profile'] }).profile, owner)) return false;
+    if (!holdsLock(loadStore({ tabs: input.tabs }, { tabs: ['Profile'], ...(env?.versions && { versions: env.versions }) }).profile, owner)) return false;
   } catch (error) {
     if (!(error instanceof TapjobError)) throw error;
   }

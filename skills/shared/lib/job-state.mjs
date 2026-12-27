@@ -1,6 +1,7 @@
 // Where each job stands and what comes next, decided here only: the report, the
 // status and "show what needs me" all show this. It reads the Sheet and nothing else.
 import { historyCovered, oneRoleRule, openHistory, priorAttempt, samePosting, standing, toldApplied, withoutStops } from './history.mjs';
+import { describeHistoryQuestion, lastRealDate } from './history-events.mjs';
 import { judge, needed } from './questions.mjs';
 import { HISTORY_STOPS } from './schema.mjs';
 import { external } from './render.mjs';
@@ -18,8 +19,9 @@ const rowsOf = (store, { jobId }) => store.applications.filter((row) => row.jobI
 const cancelled = (store, row) => Boolean(store.profile[`batch/${row.batchId}`]?.cancelledAt);
 export const picked = (job) => job.selected && !job.dismissed && job.listId !== null;
 
-const lastDate = (job) => job.history.map((h) => h.date).sort().at(-1) ?? '';
+const lastDate = (job) => lastRealDate(job);
 const roleNames = (jobs) => jobs.slice(0, 3).map((job) => [external(job.title, 60) || 'an unnamed role', external(lastDate(job), 10)].filter(Boolean).join(', ')).join('; ') + (jobs.length > 3 ? ` and ${jobs.length - 3} more` : '');
+const v2RoleNames = (jobs) => jobs.slice(0, 3).map((job) => [external(job.employer, 60) || 'an unnamed employer', external(job.title, 60) || 'an unnamed role', external(lastDate(job), 10)].filter(Boolean).join(', ')).join('; ') + (jobs.length > 3 ? ` and ${jobs.length - 3} more` : '');
 
 // Another record of the same posting that goes ahead in place of this one.
 function twinOf(store, job) {
@@ -39,13 +41,32 @@ function twinOf(store, job) {
 // record twice say against a job, or null. `why` says what the person can decide,
 // and `ask` lists the earlier applications that `history` takes their answer about.
 export function barred(store, job, now) {
+  const isV2 = store.profile?.schemaVersion === 2;
   const { past: known, prior, taken } = standing(store, store.jobs, job, { now, ignore: rowsOf(store, job).map((row) => row.applicationId) });
   const past = [...new Set([...toldApplied(store, job), ...known])];
-  const ask = (jobs) => jobs.map((one) => ({ jobId: one.jobId, employer: one.employer, role: one.title, date: lastDate(one) }));
+  const ask = (jobs) => (isV2
+    ? jobs.map((one) => describeHistoryQuestion(store, one, { now }))
+    : jobs.map((one) => ({ jobId: one.jobId, employer: one.employer, role: one.title, date: lastDate(one) })));
+  if (isV2) {
+    // Version 2: ask about every not-whole job on this posting or employer first,
+    // even when another entry (such as a confirmed ending) would otherwise rule it out.
+    const broken = store.jobs.filter((one) => store.historyIntegrity?.get(one.jobId)?.whole === false
+      && (one.jobId === job.jobId || samePosting(one, job) || (job.employerKey && one.employerKey === job.employerKey)));
+    if (broken.length) {
+      const ordered = [...broken, ...past.filter((one) => !broken.includes(one))];
+      const items = ask(ordered);
+      const summary = broken.slice(0, 3).map((one) => {
+        const q = items.find((item) => item.jobId === one.jobId);
+        return `${v2RoleNames([one])} (${q.issue})`;
+      }).join('; ') + (broken.length > 3 ? ` and ${broken.length - 3} more` : '');
+      return { kind: 'history', why: `History records need review: ${summary}. Say what happened.`, ask: items };
+    }
+  }
   if (prior?.reason === 'applied') return { kind: 'applied', why: 'Already applied to this posting.' };
   if (past.length) {
     const same = past.some((one) => one === job || samePosting(one, job));
-    return { kind: 'history', why: `You may have applied ${same ? 'to this' : 'at this employer'} before: ${roleNames(past)}. Say whether you did.`, ask: ask(past) };
+    const names = isV2 ? v2RoleNames(past) : roleNames(past);
+    return { kind: 'history', why: `You may have applied ${same ? 'to this' : 'at this employer'} before: ${names}. Say whether you did.`, ask: ask(past) };
   }
   const twin = twinOf(store, job);
   if (twin) return { kind: 'twin', why: `The same posting as ${twin.listId === job.listId ? `number ${twin.number}` : `${external(twin.employer, 60)}, ${external(twin.title, 60)}`}, so it is applied to once.` };
@@ -56,7 +77,7 @@ export function barred(store, job, now) {
   const others = store.jobs.filter((one) => taken.by.includes(one.jobId));
   const told = others.filter(openHistory);
   const open = others.filter((one) => told.includes(one) || rowsOf(store, one).some((row) => DISPATCHED.includes(row.state)));
-  if (open.length) return { kind: told.length ? 'history' : 'open', open: true, why: `Open at this employer: ${roleNames(open)}. ${rule}Say if it has ended.`, ...(told.length && { ask: ask(told) }) };
+  if (open.length) return { kind: told.length ? 'history' : 'open', open: true, why: `Open at this employer: ${isV2 ? v2RoleNames(open) : roleNames(open)}. ${rule}Say if it has ended.`, ...(told.length && { ask: ask(told) }) };
   const names = others.map((one) => (one.listId === job.listId ? `number ${one.number}` : external(one.title, 60)));
   return { kind: 'choose', why: `Also picked at this employer: ${names.join(', ')}. ${rule}Say which one to keep.` };
 }
@@ -74,7 +95,9 @@ export function jobState(store, job, { now, here }) {
   if (row && !tried && !NEVER_DISPATCHED.includes(row.state)) return is(label);
   if (!row && job.listId === null) return is(null);
   if (job.dismissed) return is(row || job.number !== null ? 'Skipped' : null);
-  if (priorAttempt(store, job)?.reason === 'applied') return is('Skipped', { done: 'applied' });
+  const brokenSamePosting = store.profile?.schemaVersion === 2
+    && store.jobs.some((one) => (one.jobId === job.jobId || samePosting(one, job)) && store.historyIntegrity?.get(one.jobId)?.whole === false);
+  if (!brokenSamePosting && priorAttempt(store, job)?.reason === 'applied') return is('Skipped', { done: 'applied' });
   if (row ? closedUnsent(row, job) : job.verification === 'closed') return is('Skipped', { done: 'closed' });
   if (row && (cancelled(store, row) || !job.selected)) return is('Skipped');
   if (!row && !(job.selected && job.verification === 'verified')) return is(null);

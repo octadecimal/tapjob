@@ -67,9 +67,16 @@ function answer(steps, decorate) {
 }
 
 // In Claude Code the hook writes it: see claude-saves.mjs.
-function saved({ appends = [], updates = [], ...result }, given) {
-  if (!given.session || !given.taken) return { ...result, ...(appends.length && { appends }), ...(updates.length && { updates }) };
-  return keepSave(result, { appends: appends.map(({ record, ...append }) => append), updates }, given);
+function saved({ before = [], appends = [], updates = [], ...result }, given) {
+  if (!given.session || !given.taken) {
+    return {
+      ...result,
+      ...(before.length && { before }),
+      ...(appends.length && { appends }),
+      ...(updates.length && { updates }),
+    };
+  }
+  return keepSave(result, { before, appends: appends.map(({ record, ...append }) => append), updates }, given);
 }
 
 export function runCli(url, steps, decorate = (step, result) => result) {
