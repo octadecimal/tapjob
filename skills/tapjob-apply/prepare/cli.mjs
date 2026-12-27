@@ -9,7 +9,8 @@ import { keepSave, retirePendingSave } from '../../shared/lib/claude-saves.mjs';
 import { checkIdentity, forget, holdLocks, lacks, needsFull, proven, readsFor, remember } from '../../shared/lib/context.mjs';
 import { sha256 } from '../../shared/lib/digest.mjs';
 import { isFullPath, isLockBlock, lockErrorReason, resolveLockRoot } from '../../shared/lib/local-lock.mjs';
-import { TapjobError, WORK_TABS } from '../../shared/lib/schema.mjs';
+import { SCHEMA_VERSION, TapjobError, WORK_TABS } from '../../shared/lib/schema.mjs';
+import { planReadableUpdates } from '../../shared/lib/readable-status.mjs';
 import { contained, LINKED, readProof, USED } from '../../shared/lib/proof.mjs';
 import { knownUploads, saveUploads, uploadSeen, withReading } from '../../shared/lib/resume-upload.mjs';
 import { givenFiles, saveGiven, withGiven, withLines } from '../../shared/lib/uploads.mjs';
@@ -24,7 +25,7 @@ import { groupQuestions, OPEN_STATES, prepare } from './prepare.mjs';
 const answerOf = (status, reasons = [], missing = undefined) => ({ status, reasons, ...(missing && { missing }), actions: [], report: [], append: [], rows: [], update: [] });
 const refusal = ({ reason, missing }) => answerOf('refused', [reason], missing);
 
-const read = (snapshot, tab) => parseTable(tab, assemblePages(tab, snapshot.tabs[tab].pages));
+const read = (snapshot, tab, version = SCHEMA_VERSION) => parseTable(tab, assemblePages(tab, snapshot.tabs[tab].pages), { version });
 const header = (snapshot, tab) => snapshot.tabs[tab].pages[0].values[0];
 
 const write = (path, data) => {
@@ -61,13 +62,13 @@ const bindingOf = (project) => {
 };
 
 // Setup need not be finished here: the lock already says so.
-function problem(input) {
+function problem(input, versions = [SCHEMA_VERSION]) {
   let binding;
   try { binding = bindingOf(input.project); } catch { /* the step says so once nothing is missing */ }
-  return proven(input, binding, { setup: false });
+  return proven(input, binding, { setup: false, versions });
 }
 
-export async function step(given, { session, lockRoot, onRead = () => {} } = {}) {
+export async function step(given, { session, lockRoot, versions = [SCHEMA_VERSION], onRead = () => {} } = {}) {
   const resolved = resolveLockRoot(given?.project, { explicit: lockRoot });
   retirePendingSave(resolved.project, session);
   const hasBinding = () => {
@@ -90,8 +91,8 @@ export async function step(given, { session, lockRoot, onRead = () => {} } = {})
     : { input: given };
   if (unread) return refusal(ended(unread));
   onRead(taken);
-  const result = await run(input, { session, lockRoot: root });
-  const found = result.missing && problem(input);
+  const result = await run(input, { session, lockRoot: root, versions });
+  const found = result.missing && problem(input, versions);
   if (resolved.ok && result.status === 'refused' && (found || !result.missing)) forget({ ...input, root: input.project }, env);
   if (found) return refusal(found.refusal);
   if (!session || !result.missing) return result;
@@ -99,7 +100,7 @@ export async function step(given, { session, lockRoot, onRead = () => {} } = {})
   return { ...result, reasons: [told.reason], missing: told.missing };
 }
 
-async function run(input, { session, lockRoot }) {
+async function run(input, { session, lockRoot, versions = [SCHEMA_VERSION] }) {
   try {
     // How old a full check is goes by this machine's clock alone.
     const env = { now: new Date().toISOString(), lockRoot };
@@ -109,7 +110,8 @@ async function run(input, { session, lockRoot }) {
     if (!lockRoot) return answerOf('refused', [resolveLockRoot(input.project).reason]);
     const { project, applicationId, runId, interpretsInput = false } = input;
     const binding = bindingOf(project);
-    const store = loadStore(input, { tabs: WORK_TABS });
+    const store = loadStore(input, { tabs: WORK_TABS, versions });
+    const version = store.profile.schemaVersion ?? SCHEMA_VERSION;
     const writer = checkWriter(binding, store.profile);
     if (!writer.ok) return answerOf('refused', [writer.reason]);
     const identity = checkIdentity(reading, { binding, profile: store.profile }, env);
@@ -177,8 +179,13 @@ async function run(input, { session, lockRoot }) {
 
     const answers = result.save.answers;
     const append = answers.length ? [{ tab: 'Answers', records: answers }] : [];
-    const rows = answers.map((a) => encodeRecord('Answers', a, header(input, 'Answers'), { interpretsInput }));
-    const update = result.changes ? cellUpdates('Applications', read(input, 'Applications'), applicationId, result.changes, { interpretsInput }) : [];
+    const rows = answers.map((a) => encodeRecord('Answers', a, header(input, 'Answers'), { interpretsInput, version }));
+    const appUpdate = result.changes ? cellUpdates('Applications', read(input, 'Applications', version), applicationId, result.changes, { interpretsInput, version }) : [];
+    const applications = store.applications.map((a) => (a.applicationId === applicationId ? { ...a, ...result.changes } : a));
+    const afterStore = { ...store, answers: [...store.answers, ...answers], applications };
+    const jobsTable = version === 2 ? read(input, 'Jobs', version) : null;
+    const readable = planReadableUpdates(store, afterStore, (tab, id, changes) => cellUpdates(tab, jobsTable, id, changes, { interpretsInput, version }));
+    const update = [...appUpdate, ...readable.after];
     const last = ['prepared', 'parked'].includes(result.status) && !result.actions.length;
     if (last) {
       mkdirSync(join(project, folder), { recursive: true });
@@ -188,9 +195,8 @@ async function run(input, { session, lockRoot }) {
       if (result.email) write(join(project, folder, 'email.json'), JSON.stringify(result.email, null, 2));
       write(join(project, folder, 'manifest.json'), JSON.stringify(result.manifest, null, 2));
     }
-    const applications = store.applications.map((a) => (a.applicationId === applicationId ? { ...a, ...result.changes } : a));
-    const questions = groupQuestions({ ...store, answers: [...store.answers, ...answers], applications });
-    return { ...answerOf(result.status, result.reasons), actions: result.actions, ...told(result.report, { path: join(project, folder, 'report.txt'), last }), append, rows, update, manifest: result.manifest, email: result.email, questions };
+    const questions = groupQuestions(afterStore);
+    return { ...answerOf(result.status, result.reasons), actions: result.actions, ...told(result.report, { path: join(project, folder, 'report.txt'), last }), ...(readable.before.length && { before: readable.before }), append, rows, update, manifest: result.manifest, email: result.email, questions };
   } catch (error) {
     if (error instanceof TapjobError) return refusal({ reason: error.message, missing: error.missing });
     const lockReason = lockErrorReason(error);
@@ -213,8 +219,8 @@ async function main() {
   let taken;
   // `rows` holds the same answers, ready to save, and the manifest is in its file.
   const { append, manifest, ...result } = await step(input ?? {}, { session, lockRoot, onRead: (read) => { taken = read; } });
-  const { rows, update, ...answer } = result;
-  const asked = { appends: rows.length ? [{ tab: 'Answers', rows }] : [], updates: update };
+  const { rows, update, before, ...answer } = result;
+  const asked = { ...(before?.length && { before }), appends: rows.length ? [{ tab: 'Answers', rows }] : [], updates: update };
   let shown = result;
   if (taken) {
     try {

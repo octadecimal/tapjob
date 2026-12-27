@@ -30,6 +30,9 @@ import { givenFiles } from '../../../shared/lib/uploads.mjs';
 import { DAILY_MAIL_LIMIT, checkMailReady, checkMessage, checkSent, isAddress, localDay, mailUsed, nextDay } from './mail.mjs';
 import { checkPage, hostOf } from './page.mjs';
 import { siteBlocks } from '../../lib/sites.mjs';
+import { planReadableUpdates } from '../../../shared/lib/readable-status.mjs';
+
+const withBefore = (before) => (before.length ? { before } : {});
 
 const RECONCILE = 'An earlier attempt is not finished. Check its result first.';
 // What every step up to `dispatch` adds.
@@ -67,7 +70,9 @@ function fileDigests({ root, binding }, manifest) {
 function park(context, row, blocker, reason, nextAction) {
   const changes = { state: 'parked', blockers: [blocker], nextAction, updatedAt: context.now };
   if (!checkTransition(row, 'parked', { blockers: changes.blockers, nextAction }).ok) return refuse(reason);
-  return refuse(reason, { parked: true, updates: [...context.update('Applications', row.applicationId, changes), ...beat(context)] });
+  const afterStore = { ...context.store, applications: context.store.applications.map((a) => (a.applicationId === row.applicationId ? { ...a, ...changes } : a)) };
+  const readable = planReadableUpdates(context.store, afterStore, context.update);
+  return refuse(reason, { parked: true, ...withBefore(readable.before), updates: [...context.update('Applications', row.applicationId, changes), ...readable.after, ...beat(context)] });
 }
 
 // Proof on this machine that the Sheet contradicts, for this posting or employer.
@@ -163,7 +168,8 @@ export function begin(given, env) {
   const { deviceId, runId } = context.owner;
   const begun = { attemptId: randomUUID(), applicationId, runId, deviceId, manifest: digestOf(input.manifest), at: context.now };
   if (!claim(context.root, applicationId, begun)) return refuse(RECONCILE, { reconcile: true });
-  return { ok: true, applicationId, attemptId: begun.attemptId, updates: beat(context) };
+  const readable = planReadableUpdates(context.store, context.store, context.update);
+  return { ok: true, applicationId, attemptId: begun.attemptId, ...withBefore(readable.before), updates: [...readable.after, ...beat(context)] };
 }
 
 // This run's own claim, with nothing decided yet.
@@ -172,7 +178,7 @@ function ownClaim(input, env, applicationId, needs = ['applicationId']) {
   if (gap) {
     // Over a real problem the step stops by itself when it opens the Sheet. What
     // `finish` saw is kept here first.
-    const found = problem(input);
+    const found = problem(input, { versions: env?.versions });
     if (!found) return gap;
     if (lacks(input, ['root', 'runId', ...needs])) return found;
   }
@@ -212,8 +218,17 @@ export function record(given, env) {
   const allowed = checkTransition(row, 'submitting', identity);
   if (!allowed.ok) return allowed;
   if (!writePending(context.root, row.applicationId, pending) || digestOf(readProof(context.root, row.applicationId).pending) !== digestOf(pending)) return refuse('The attempt could not be saved on this machine.');
-  // The state goes last, so a save cut short never looks complete.
-  return { ok: true, updates: [...beat(context), ...context.update('Applications', row.applicationId, { ...identity, nextAction: '', updatedAt: context.now, state: 'submitting' })] };
+  const afterStore = {
+    ...context.store,
+    applications: context.store.applications.map((a) => (a.applicationId === row.applicationId ? { ...a, ...identity, nextAction: '', updatedAt: context.now, state: 'submitting' } : a)),
+  };
+  const readable = planReadableUpdates(context.store, afterStore, context.update);
+  // Before Submit, `submitting` stays last, and rising readable texts go ahead of it.
+  return {
+    ok: true,
+    ...withBefore(readable.before),
+    updates: [...readable.after, ...beat(context), ...context.update('Applications', row.applicationId, { ...identity, nextAction: '', updatedAt: context.now, state: 'submitting' })],
+  };
 }
 
 // A save cut short may have left the entry behind already.
@@ -316,13 +331,18 @@ export function finish(input, env) {
   if (!context.ok) return context;
   const row = find(context, applicationId);
   const { late } = context;
-  if (row?.state === saved.state && row.attemptId === saved.attemptId) return { ok: true, state: saved.state, late, updates: beat(context) };
+  if (row?.state === saved.state && row.attemptId === saved.attemptId) {
+    const readable = planReadableUpdates(context.store, context.store, context.update);
+    return { ok: true, state: saved.state, late, ...withBefore(readable.before), updates: [...readable.after, ...beat(context)] };
+  }
   if (row?.state !== 'submitting' || !matchesPending(row, proof.pending)) return refuse('The Sheet no longer shows this attempt.', { reconcile: true });
   const allowed = checkTransition(row, saved.state, { evidence: [saved.evidence] });
   if (!allowed.ok) return { ...allowed, reconcile: true };
   const nextAction = { rejected: 'Correct the fields the form refused.', uncertain: 'Waiting for a receipt.' }[saved.state] ?? '';
   const changes = { evidence: withEvidence(row, saved.evidence), nextAction, updatedAt: context.now, state: saved.state };
-  return { ok: true, state: saved.state, late, updates: [...context.update('Applications', applicationId, changes), ...beat(context)] };
+  const afterStore = { ...context.store, applications: context.store.applications.map((a) => (a.applicationId === applicationId ? { ...a, ...changes } : a)) };
+  const readable = planReadableUpdates(context.store, afterStore, context.update);
+  return { ok: true, state: saved.state, late, ...withBefore(readable.before), updates: [...context.update('Applications', applicationId, changes), ...readable.after, ...beat(context)] };
 }
 
 export function abort(input, env) {
@@ -342,7 +362,10 @@ export function abort(input, env) {
   const { evidence } = outcome;
   if (!context.ok) return context;
   const row = find(context, applicationId);
-  if (row?.state === 'aborted' && row.attemptId === begun.attemptId) return { ok: true, updates: beat(context) };
+  if (row?.state === 'aborted' && row.attemptId === begun.attemptId) {
+    const readable = planReadableUpdates(context.store, context.store, context.update);
+    return { ok: true, ...withBefore(readable.before), updates: [...readable.after, ...beat(context)] };
+  }
 
   // Nothing was dispatched, so an email's place in the day is free again.
   const changes = { mailDay: null, nextAction: `Prepare again: ${evidence.detail}`, updatedAt: context.now };
@@ -360,7 +383,10 @@ export function abort(input, env) {
   }
   const allowed = checkTransition(claimed, 'aborted', { runId: input.runId, evidence: [evidence] });
   if (!allowed.ok) return { ...allowed, reconcile: true };
-  return { ok: true, updates: [...context.update('Applications', applicationId, { ...changes, evidence: withEvidence(row, evidence), state: 'aborted' }), ...beat(context)] };
+  const finalChanges = { ...changes, evidence: withEvidence(row, evidence), state: 'aborted' };
+  const afterStore = { ...context.store, applications: context.store.applications.map((a) => (a.applicationId === applicationId ? { ...a, ...finalChanges } : a)) };
+  const readable = planReadableUpdates(context.store, afterStore, context.update);
+  return { ok: true, ...withBefore(readable.before), updates: [...context.update('Applications', applicationId, finalChanges), ...readable.after, ...beat(context)] };
 }
 
 export function close(input, env) {

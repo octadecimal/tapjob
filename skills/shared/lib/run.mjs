@@ -7,6 +7,9 @@ import { openSheet, openRun, beat, lacks, lastActivity, misused, problem, readBi
 import { unfinished, usable } from './evidence.mjs';
 import { scanProof } from './proof.mjs';
 import { mailFirst } from './late-mail.mjs';
+import { planReadableUpdates } from './readable-status.mjs';
+
+const withBefore = (before) => (before.length ? { before } : {});
 
 // takeover: { runId, personConfirmedStopped: true } continues after a run that
 // died on this machine. A person has checked that it really stopped. Its
@@ -51,9 +54,11 @@ export function start(input, env) {
   const claimed = claimLock({ binding, profile: { ...profile, lock: undefined }, runId, now: env.now });
   const cells = { value: JSON.stringify(claimed.value), updatedAt: env.now };
   const known = context.store.profileRows.some((row) => row.key === 'lock');
+  const readable = planReadableUpdates(context.store, context.store, context.update);
   return {
     ok: true, runId,
-    updates: known ? context.update('Profile', 'lock', cells) : [],
+    ...withBefore(readable.before),
+    updates: [...readable.after, ...(known ? context.update('Profile', 'lock', cells) : [])],
     appends: known ? [] : [context.append('Profile', { key: 'lock', scope: '', source: 'tapjob', ...cells })],
     unfinished: unfinished(context),
     // Attempts to look for mail about before their job, or their employer, goes on.
@@ -72,7 +77,13 @@ export function stop(input, env) {
   if (!context.ok) return context;
   const { value } = releaseLock(context.profile, context.owner);
   noteClearing(context.binding.sheetId, context.owner, { root: env.lockRoot });
-  return { ok: true, updates: context.update('Profile', 'lock', { value, updatedAt: env.now }), unfinished: unfinished(context) };
+  const readable = planReadableUpdates(context.store, context.store, context.update);
+  return {
+    ok: true,
+    ...withBefore(readable.before),
+    updates: [...readable.after, ...context.update('Profile', 'lock', { value, updatedAt: env.now })],
+    unfinished: unfinished(context),
+  };
 }
 
 // A run that cannot read the Sheet ends itself here alone. It stays blocked by what it
@@ -92,7 +103,7 @@ function stoppedUnread(input, env) {
 export function stopped(input, env) {
   if (input?.unread === true) return stoppedUnread(input, env);
   const gap = lacks(input, ['root', 'runId', ...readsFor(input, env)]);
-  if (gap) return problem(input) ?? gap;
+  if (gap) return problem(input, { versions: env?.versions }) ?? gap;
   const context = openSheet(input, env, { released: true, tabs: ['Profile'] });
   if (!context.ok) return context;
   if (!isUuid(input.runId)) return misused('No run has been started.');

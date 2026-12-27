@@ -15,6 +15,9 @@ import { aboutAttempt, waitingForMail } from './searches.mjs';
 import { NOT_ABOUT, confirmLook, forgetSearch, heldByMail, lastSearch, mailFirst, mayHaveAnswer, noteLook, noteSearch, openMail } from '../../shared/lib/late-mail.mjs';
 import { mailSearches } from '../../shared/lib/mail-search.mjs';
 import { NOT_SHOWN, ownMailbox, withAccount } from '../../shared/lib/mailbox.mjs';
+import { planReadableUpdates } from '../../shared/lib/readable-status.mjs';
+
+const withBefore = (before) => (before.length ? { before } : {});
 
 const HOUR = 3600000;
 const HOW_COMPLETE = '`complete` is true or false: true only when every page of every search was read and `unchecked` was empty.';
@@ -333,9 +336,17 @@ export function reconcile(input, env) {
   for (const [id, entry] of entries) {
     if (mayHaveAnswer(entry.row) && searchedAfter(entry.row, search, now) && searchable(entry) && !blind) looked[id] ??= 'mail';
   }
+  const afterStore = { ...store, applications: [...entries.values()].map((e) => e.row), replies };
+  const readable = planReadableUpdates(store, afterStore, context.update);
   noteSearch(context, search);
   noteLook(context, { ids: looked, failed: search?.complete === false || blind, states: Object.fromEntries(changed.map(({ applicationId, to }) => [applicationId, to])), replies: added.map((one) => one.replyId) });
-  return { ok: true, updates: [...updates, ...beat(context)], appends: added.map((record) => context.append('Replies', record)), changed, refused, needsPerson: stuck };
+  return {
+    ok: true,
+    ...withBefore(readable.before),
+    updates: [...updates, ...readable.after, ...beat(context)],
+    appends: added.map((record) => context.append('Replies', record)),
+    changed, refused, needsPerson: stuck,
+  };
 }
 
 // After saving: reads the Sheet back, closes the claims it settles and reports.

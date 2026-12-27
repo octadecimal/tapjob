@@ -5,8 +5,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPracticeServices, readSnapshot } from '../../../shared/practice/services.mjs';
-import { records, ids, resumeDigest } from '../../../shared/fixtures/records.mjs';
-import { TABS } from '../../../shared/lib/schema.mjs';
+import { records, recordsV2, ids, resumeDigest } from '../../../shared/fixtures/records.mjs';
+import { SCHEMA_VERSION, tabsForVersion } from '../../../shared/lib/schema.mjs';
 import { loadStore } from '../../../shared/lib/store.mjs';
 import { parseTable } from '../../../shared/lib/table.mjs';
 import * as run from '../../../shared/lib/run.mjs';
@@ -30,7 +30,7 @@ const STEPS = { ...run, ...attempt, planRetry };
 
 // Pass `from` to open a second project or device on the same Sheet, and `steps`
 // to add another skill's steps, such as reconciling.
-export function createWorld({ steps, change, start = '2026-12-23T22:30:00.000Z', deviceId = ids.device, writerEpoch = 1, from } = {}) {
+export function createWorld({ steps, change, start = '2026-12-23T22:30:00.000Z', deviceId = ids.device, writerEpoch = 1, from, version = from?.version ?? SCHEMA_VERSION, includeOldHistory = true } = {}) {
   const base = from?.base ?? mkdtempSync(join(tmpdir(), 'tapjob-attempt-'));
   const root = join(base, from ? `data-${deviceId}` : 'data');
   mkdirSync(join(root, '.tapjob'), { recursive: true });
@@ -39,13 +39,15 @@ export function createWorld({ steps, change, start = '2026-12-23T22:30:00.000Z',
   writeFileSync(resumeFile, 'synthetic resume bytes');
   const binding = { bindingVersion: 1, profileId: ids.profile, sheetId: ids.sheet, deviceId, writerEpoch, active: true, mailbox: 'person@example.test', resumeFile, installedRevision: 'practice' };
   writeFileSync(join(root, '.tapjob', 'binding.json'), JSON.stringify(binding));
-  const all = records();
+  const all = version === 2 ? recordsV2({ includeOldHistory }) : records();
   change?.(all);
-  const services = from?.services ?? createPracticeServices(all);
+  const services = from?.services ?? createPracticeServices(all, { version });
   const known = { ...STEPS, ...from?.steps, ...steps };
+  const versions = version === 2 ? [1, 2] : [SCHEMA_VERSION];
+  const tabsSpec = tabsForVersion(version);
 
   const world = {
-    base, root, resumeFile, services, steps: known, lockRoot: join(base, 'locks'), time: from?.time ?? Date.parse(start), runId: undefined,
+    base, root, resumeFile, services, steps: known, version, versions, lockRoot: join(base, 'locks'), time: from?.time ?? Date.parse(start), runId: undefined,
     prepares: true, submits: 0, sends: 0, stopAt: Infinity, boundary: 0,
     transport: { name: 'practice-form', singleAction: true, automaticRetries: false },
     // Preparing leaves its manifest here, and submission wants that same one.
@@ -68,15 +70,19 @@ export function createWorld({ steps, change, start = '2026-12-23T22:30:00.000Z',
       const { tabs } = await readSnapshot(services);
       const input = { root, runId: world.runId, ...(!bare && { accounts: await services.mail.accounts(), file: await services.sheet.fileMetadata() }), tabs, ...JSON.parse(JSON.stringify(extra), inFolder(resumeFile)) };
       world.time += 1000;
-      const result = known[name](input, { now: world.now(), lockRoot: world.lockRoot });
+      const result = known[name](input, { now: world.now(), lockRoot: world.lockRoot, versions });
       world.tick(`${name}: answered`);
       return result;
     },
     // Saves cell by cell, so a run can stop halfway through a save.
-    async save({ updates = [], appends = [] }) {
+    async save({ before = [], updates = [], appends = [] }) {
+      for (const update of before) {
+        await services.sheet.updateCells([update]);
+        world.tick(`saved before ${update.tab}.${update.header}`);
+      }
       for (const { tab, record, values } of appends) {
         // A script prints the cells alone.
-        await services.sheet.appendRecords(tab, record ? [record] : parseTable(tab, [Object.keys(TABS[tab].columns), values]).records);
+        await services.sheet.appendRecords(tab, record ? [record] : parseTable(tab, [Object.keys(tabsSpec[tab].columns), values], { version }).records);
         world.tick(`added to ${tab}`);
       }
       for (const update of updates) {
@@ -84,7 +90,7 @@ export function createWorld({ steps, change, start = '2026-12-23T22:30:00.000Z',
         world.tick(`saved ${update.tab}.${update.header}`);
       }
     },
-    store: async () => loadStore(await readSnapshot(services)),
+    store: async () => loadStore(await readSnapshot(services), { versions }),
     row: async (applicationId) => (await world.store()).applications.find((a) => a.applicationId === applicationId),
   };
   return world;
