@@ -285,11 +285,8 @@ in full with Node 24 on Windows and put the result in the pull request.
 
 - **Status:** authorized on Dec 26, 2026
 - **Merge:** after testing
-- **Gates:** The change that moves the local lock beside the data folder is merged. It edits the search, setup and status scripts, the shared context and many tests.
 - **Risk:** data, shared protocol
 - **Touches:** `skills/shared/**`, `practice/**`, `test/**`
-
-The build coordinator checks that merge, then removes the gate in a reviewed pull request.
 
 **Outcome** The shared code reads a version 2 Sheet into the same history as version 1, and
 the test stand-ins can show a save or a read going wrong (Decisions 1, 3 and 5).
