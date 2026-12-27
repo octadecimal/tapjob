@@ -1047,23 +1047,8 @@ function guided(c, binding, rows, store) {
   if (!source) stop('The chosen résumé file is not there, and no other file will be used instead', `Put ${external(basename(String(chosen)), 80)} back, or give the path of the résumé to use and confirm it.`);
   const resume = input.confirmResume === true ? attachment(c, source) : source;
   if (!resume) return resumeNameAsk(c);
-  const previous = { digest: profile.resumeDigest ?? null, name: profile.resumeName ?? null };
-  const target = { digest: resume.digest, name: resume.name };
-  const pending = binding.resumeConfirmation;
-  const landed = previous.digest === target.digest && previous.name === target.name;
-  const resuming = pending?.writerEpoch === binding.writerEpoch
-    && Object.keys(target).every((key) => pending.target?.[key] === target[key]
-      && [pending.previous?.[key], pending.target[key]].includes(previous[key])) && !landed;
-  if (pending && !resuming) {
-    const paused = localLock(c, binding.sheetId, binding.deviceId, { rows, reread: needSheet(c, 'sheet', binding.sheetId, 'rows') });
-    if (paused) return paused;
-    binding = { ...binding, resumeConfirmation: undefined };
-    writeJson(c.project.at('binding.json'), binding);
-  }
-  const confirmed = input.confirmResume === true || resuming;
-  const beforeDigest = resuming ? pending.previous.digest : previous.digest;
-  const changed = beforeDigest !== null && beforeDigest !== resume.digest;
-  if (changed && !confirmed) {
+  const changed = profile.resumeDigest !== undefined && profile.resumeDigest !== resume.digest;
+  if (changed && input.confirmResume !== true) {
     return ask(c, 'resumeChanged', 'Résumé', [`Your résumé file has changed since it was saved · ${external(profile.resumeName, 80)}`, 'Nothing will be applied with it until you confirm'],
       ['Say “use the new résumé” to save it and read its facts again.', 'Put the earlier file back, then say “set up Tapjob”.']);
   }
@@ -1097,7 +1082,7 @@ function guided(c, binding, rows, store) {
   });
 
   if (profile.setupComplete && changed) plan.set('setupComplete', 'false', 'setup');
-  if (profile.resumeDigest === undefined || !profile.resumeName || (confirmed && !landed)) {
+  if (changed || !profile.resumeName || (input.confirmResume === true && profile.resumeName !== resume.name)) {
     plan.set('resumeName', resume.name, 'résumé');
     plan.set('resumeDigest', resume.digest, 'résumé');
   }
@@ -1131,11 +1116,9 @@ function guided(c, binding, rows, store) {
   const nextFacts = { stated: kept.stated, provisional: kept.provisional, ...(marked.length ? { setupAnswered: marked } : {}), ...(declined.length ? { setupDeclined: declined } : {}) };
   if (!profile.facts || digestOf(nextFacts) !== digestOf(profile.facts)) plan.set('facts', nextFacts, 'résumé');
 
-  // Keep the original confirmation while the corresponding Sheet write is outstanding.
-  const bindingNow = { ...binding, mailbox: c.mailbox, ...(input.confirmResume === true && {
-    resumeFile: resume.file, resumeDigest: undefined,
-    resumeConfirmation: landed ? undefined : resuming ? pending : { writerEpoch: binding.writerEpoch, previous, target },
-  }) };
+  // A stop between this file and the Sheet write is safe: other bytes are asked
+  // about again, and the name in the Sheet is only a label.
+  const bindingNow = { ...binding, mailbox: c.mailbox, resumeFile: input.confirmResume === true ? resume.file : binding.resumeFile };
   const rebind = digestOf(bindingNow) !== digestOf(binding) ? { resume, save() {
     writeJson(c.project.at('binding.json'), bindingNow);
     rmSync(c.project.at('accounts-shown.json'), { force: true });
