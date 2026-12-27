@@ -314,6 +314,22 @@ test('a résumé confirmed on this machine never replaces a later one from anoth
   assert.equal(w.writes.length, writes);
 });
 
+test('attaching the same résumé again puts back a lost copy and refuses a changed one', (t) => {
+  const w = world(t);
+  complete(w);
+  const { resumeFile } = bindingOf(w);
+  const bytes = readFileSync(w.resume);
+  rmSync(resumeFile);
+  assert.equal(drive(w).step, 'blocked');
+  assert.equal(drive(w, { confirmResume: true }).step, 'done');
+  assert.deepEqual(readFileSync(resumeFile), bytes);
+  writeFileSync(resumeFile, 'different bytes');
+  assert.equal(drive(w, { confirmResume: true }).step, 'blocked');
+  assert.equal(readFileSync(resumeFile, 'utf8'), 'different bytes');
+  assert.equal(storeOf(w).profile.lock, undefined);
+  assert.deepEqual(localLocks(w), []);
+});
+
 test('looking up a résumé with a different local name leaves the Sheet alone', (t) => {
   const w = world(t);
   complete(w);

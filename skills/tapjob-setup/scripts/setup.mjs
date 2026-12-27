@@ -1119,7 +1119,11 @@ function guided(c, binding, rows, store) {
   // A stop between this file and the Sheet write is safe: other bytes are asked
   // about again, and the name in the Sheet is only a label.
   const bindingNow = { ...binding, mailbox: c.mailbox, resumeFile: input.confirmResume === true ? resume.file : binding.resumeFile };
-  const rebind = digestOf(bindingNow) !== digestOf(binding) ? { resume, save() {
+  const bound = digestOf(bindingNow) === digestOf(binding);
+  // The same attachment again: its copy here may be lost or changed since.
+  const uncopied = resume.original && readResume(resume.file, c)?.digest !== resume.digest;
+  const rebind = !bound || uncopied ? { resume, save() {
+    if (bound) return;
     writeJson(c.project.at('binding.json'), bindingNow);
     rmSync(c.project.at('accounts-shown.json'), { force: true });
   } } : null;
