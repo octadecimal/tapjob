@@ -24,10 +24,15 @@ const permission = object((v) => typeof v.enabled === 'boolean' && isObject(v.sc
   && reach(v.scope.jurisdictions) && reach(v.scope.recipients) && (isDate(v.date) || isTime(v.date))
   && (v.expiresAt === undefined || isTime(v.expiresAt)));
 
-const schemaVersion = (s) => (s === '2-to-1' ? s : int(1)(s));
+export function parseSchemaVersion(raw) {
+  if (raw === '2-to-1') return '2-to-1';
+  if (typeof raw === 'number') return Number.isInteger(raw) && raw >= 1 ? raw : undefined;
+  if (typeof raw === 'string') return int(1)(raw);
+  return undefined;
+}
 
 const scalars = {
-  schemaVersion, profileId: uuid, mailbox: text, resumeName: text,
+  schemaVersion: parseSchemaVersion, profileId: uuid, mailbox: text, resumeName: text,
   resumeDigest: (s) => (/^[0-9a-f]{64}$/.test(s) ? s : undefined),
   timeZone, onePerEmployer: bool, writerDevice: uuid, writerEpoch: int(1), setupComplete: bool,
   facts: object(), search: object(), links: object(), alerts: object(), historyCoverage: object(),

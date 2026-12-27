@@ -24,6 +24,7 @@ import { callName, readBegins } from './claude-order.mjs';
 import { lookFor, stepBegins, takeFile } from './claude-saves.mjs';
 import { isFullPath, localLockHolder, whileHeld } from './local-lock.mjs';
 import { ALL_TAB_NAMES, missingInput, TAB_NAMES, tabNamesForVersion } from './schema.mjs';
+import { parseSchemaVersion } from './profile.mjs';
 import { access, fileLacks } from './sheet-file.mjs';
 import { isObject } from './values.mjs';
 
@@ -55,7 +56,7 @@ function isVersion2ProfileValues(values) {
   if (keyAt < 0 || valAt < 0) return false;
   const matches = rows.filter((line) => line?.[keyAt] === 'schemaVersion');
   const raw = matches.length === 1 ? matches[0]?.[valAt] : undefined;
-  return raw === 2 || raw === '2';
+  return parseSchemaVersion(raw) === 2;
 }
 
 function requiredTabs(tabs) {

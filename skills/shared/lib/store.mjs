@@ -2,7 +2,7 @@
 // Snapshot: { tabs: { <Tab>: { pages } } }, as assemblePages takes them.
 import { APPLICATION_HISTORY_TAB, SCHEMA_VERSION, tabNamesForVersion, TapjobError } from './schema.mjs';
 import { parseTable, assemblePages } from './table.mjs';
-import { parseProfile } from './profile.mjs';
+import { parseProfile, parseSchemaVersion } from './profile.mjs';
 import { loadApplicationHistory } from './history-events.mjs';
 
 export const retryOf = (application) => application.evidence.find((e) => e.kind === 'retryOf')?.applicationId ?? null;
@@ -18,10 +18,8 @@ const readTab = (snapshot, tab, version) => parseTable(tab, assemblePages(tab, s
 export function peekSchemaVersion(profileRows) {
   const matches = profileRows.filter((row) => row.key === 'schemaVersion');
   if (matches.length !== 1) return SCHEMA_VERSION;
-  const raw = matches[0].value;
-  if (raw === '2-to-1') return '2-to-1';
-  if (raw === 2 || raw === '2') return 2;
-  return SCHEMA_VERSION;
+  const parsed = parseSchemaVersion(matches[0].value);
+  return parsed === '2-to-1' || parsed === 2 ? parsed : SCHEMA_VERSION;
 }
 
 export function loadStore(snapshot, { tabs, versions = [SCHEMA_VERSION] } = {}) {

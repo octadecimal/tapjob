@@ -8,21 +8,23 @@ import { isDate, isObject, isTime } from './values.mjs';
 export const HISTORY_ROWS_MAX_CHARS = 50000;
 export const HISTORY_ROWS_MAX_ENTRIES = 1999;
 export const MAX_CELL_CHARS = 50000;
+export const MAX_HISTORY_POSITION = 5000;
 export const NOT_KEPT = 'notKept';
 export const INTEGRITY_HOLD_SOURCE = 'history check';
 
 // 1,282 36-char UUIDs in a JSON array take 1 + 39 * 1282 = 49,999 chars <= 50,000.
 const MAX_REPLACES_PER_ROW = 1282;
-const MAX_SAFE_POS = Number.MAX_SAFE_INTEGER - HISTORY_ROWS_MAX_ENTRIES - 16;
 const ENDED = ['rejected', 'withdrawn', 'closed'];
 const LIST_RE = /^[0-9a-f]{12}(?: [0-9a-f]{24})*$/;
-const MARK_RE = /^(v1|v2):(\d{4}-\d{2}-\d{2}):(\d+):([01]):([0-9a-f]{16}):([0-9a-f]{16})$/;
+const MARK_RE = /^(v1|v2):(\d{4}-\d{2}-\d{2}):(\d+):([01]):([^:|]*):([0-9a-f]{12}):([0-9a-f]{16})$/;
 
 const counts = (h) => h.outcome !== 'notApplied' || h.confidence === 'ambiguous' || h.confidence === NOT_KEPT;
 const isUnsettled = (h) => unsettled(h) || h.confidence === NOT_KEPT;
 const isCertain = (h) => HISTORY_OUTCOMES.includes(h.outcome) && h.outcome !== 'uncertain' && h.confidence !== 'ambiguous' && h.confidence !== NOT_KEPT;
 const when = (h) => (isDate(h.date) || isTime(h.date) ? Date.parse(h.date) : NaN);
-const isIntegrityHoldEntry = (entry) => Boolean(entry && (entry._integrityHold === true || entry.source === INTEGRITY_HOLD_SOURCE));
+const isIntegrityHoldEntry = (entry) => Boolean(entry && entry._integrityHold === true);
+const sortRows = (rows) => [...rows].sort((a, b) => a.position - b.position || a.eventId.localeCompare(b.eventId));
+const sameStrings = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
 
 // ---- postingMatch, eventId, digests and historyRows -------------------------
 
@@ -94,11 +96,11 @@ function buildEvent(job, fields, now) {
   return { ...base, eventId: eventIdFor(base) };
 }
 
-// Safe next position ignores tampered/bad-ID rows and positions near MAX_SAFE_INTEGER.
+// Safe next position ignores tampered/bad-ID rows and positions outside 1..MAX_HISTORY_POSITION.
 function safeNextPosition(rows) {
   let max = 0;
   for (const r of rows) {
-    if (r.eventId === eventIdFor(r) && Number.isSafeInteger(r.position) && r.position > max && r.position < MAX_SAFE_POS) {
+    if (r.eventId === eventIdFor(r) && Number.isSafeInteger(r.position) && r.position >= 1 && r.position <= MAX_HISTORY_POSITION && r.position > max) {
       max = r.position;
     }
   }
@@ -342,27 +344,25 @@ export function loadApplicationHistory(jobs, rawRows) {
 
 // ---- Site warnings & question marks -----------------------------------------
 
-// Counts open site warnings per application with multiplicity (equal timestamps
-// are counted separately), handles lingering `history` blockers after a denial
-// landed, and recognizes blocker-only partial saves via `blockerRemovedAppIds`.
-export function openSiteWarnings(applications, jobId, { includeDeniedByMark, blockerRemovedAppIds } = {}) {
+const listDigestOf = (historyRows) => sha256(typeof historyRows === 'string' ? historyRows : '').slice(0, 12);
+
+// Reconstructs open site warnings for a job from the pre-answer blocked set and
+// pre-answer evidence (excluding a mark's own denial when reconstructing for retry).
+export function openSiteWarnings(applications, jobId, { blockedIdSet, excludeMark } = {}) {
   const open = [];
   for (const app of (applications ?? []).filter((r) => r.jobId === jobId && r.state !== 'failed')) {
-    const explicit = app.evidence.filter((e) => e.kind === 'historyWarning' && typeof e.at === 'string');
-    const ownDenials = includeDeniedByMark
-      ? app.evidence.filter((e) => e.kind === 'historyDenied' && e.mark === includeDeniedByMark)
-      : [];
-    const otherDenials = app.evidence.filter(
-      (e) => e.kind === 'historyDenied' && (!includeDeniedByMark || e.mark !== includeDeniedByMark),
-    );
-    const hasBlocker = app.blockers.includes('history');
-    const recoverBlockerRemoved = Boolean(blockerRemovedAppIds?.has(app.applicationId));
+    const hadBlocker = blockedIdSet ? blockedIdSet.has(app.applicationId) : app.blockers.includes('history');
+    if (!hadBlocker) continue;
+    const evidenceBefore = excludeMark
+      ? app.evidence.filter((e) => !(e.kind === 'historyDenied' && e.mark === excludeMark))
+      : app.evidence;
+    const explicit = evidenceBefore.filter((e) => e.kind === 'historyWarning' && typeof e.at === 'string');
+    const priorDenials = evidenceBefore.filter((e) => e.kind === 'historyDenied');
 
     if (explicit.length > 0) {
-      if (!hasBlocker && ownDenials.length === 0 && !recoverBlockerRemoved) continue;
       const countsMap = new Map();
       for (const e of explicit) countsMap.set(e.at, (countsMap.get(e.at) ?? 0) + 1);
-      for (const d of otherDenials) {
+      for (const d of priorDenials) {
         if (Array.isArray(d.warnings)) {
           for (const at of d.warnings) {
             const n = countsMap.get(at) ?? 0;
@@ -381,42 +381,11 @@ export function openSiteWarnings(applications, jobId, { includeDeniedByMark, blo
           emitted += 1;
         }
       }
-      // Item 7A: prior denial landed without clearing the `history` blocker; a new question
-      // must still see the lingering blocker so its answer clears it.
-      if (emitted === 0 && hasBlocker && ownDenials.length === 0) {
-        open.push({ applicationId: app.applicationId, at: app.updatedAt, kind: 'blocker' });
+      if (emitted === 0) {
+        open.push({ applicationId: app.applicationId, at: '', kind: 'blocker' });
       }
     } else {
-      // Legacy warning (no explicit `historyWarning` entries in evidence)
-      let emitted = 0;
-      for (const d of ownDenials) {
-        if (Array.isArray(d.warnings) && d.warnings.length) {
-          for (const at of d.warnings) {
-            if (typeof at === 'string') {
-              open.push({ applicationId: app.applicationId, at, kind: 'legacy' });
-              emitted += 1;
-            }
-          }
-        } else {
-          open.push({ applicationId: app.applicationId, at: app.updatedAt, kind: 'blocker' });
-          emitted += 1;
-        }
-      }
-      if (hasBlocker) {
-        const latestOwnDenyAt = ownDenials.reduce((max, d) => (typeof d.at === 'string' && d.at > max ? d.at : max), '');
-        const latestOtherDenyAt = otherDenials.reduce((max, d) => (typeof d.at === 'string' && d.at > max ? d.at : max), '');
-        if (ownDenials.length > 0) {
-          if (typeof app.updatedAt === 'string' && latestOwnDenyAt && app.updatedAt > latestOwnDenyAt) {
-            open.push({ applicationId: app.applicationId, at: app.updatedAt, kind: 'legacy' });
-          }
-        } else if (otherDenials.length > 0 && latestOtherDenyAt && app.updatedAt <= latestOtherDenyAt) {
-          open.push({ applicationId: app.applicationId, at: app.updatedAt, kind: 'blocker' });
-        } else {
-          open.push({ applicationId: app.applicationId, at: app.updatedAt, kind: 'legacy' });
-        }
-      } else if (emitted === 0 && recoverBlockerRemoved) {
-        open.push({ applicationId: app.applicationId, at: app.updatedAt, kind: 'legacy' });
-      }
+      open.push({ applicationId: app.applicationId, at: '', kind: 'legacy' });
     }
   }
   return open.sort((a, b) => a.applicationId.localeCompare(b.applicationId) || a.at.localeCompare(b.at) || a.kind.localeCompare(b.kind));
@@ -428,7 +397,7 @@ function priorDenialsOf(applications, jobId, { excludeMark } = {}) {
     for (const e of app.evidence) {
       if (e.kind !== 'historyDenied') continue;
       if (excludeMark && e.mark === excludeMark) continue;
-      out.push([app.applicationId, e.mark ?? '', e.at ?? '', Array.isArray(e.warnings) ? e.warnings : []]);
+      out.push([app.applicationId, e.mark ?? '', e.at ?? '', e.date ?? '', Array.isArray(e.warnings) ? e.warnings : []]);
     }
   }
   return out.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]) || a[2].localeCompare(b[2]));
@@ -440,15 +409,8 @@ function rowSummaryOf(rows) {
     .sort(([a], [b]) => a.localeCompare(b));
 }
 
-// Item 4: both mark digests commit to jobId, day, nextPosition, the whole flag,
-// open warnings (with multiplicity), and prior denials (so a second same-timestamp warning
-// after an earlier denial gets a distinct mark).
-function baseDigestOf(jobId, day, nextPosition, whole, oldText, rows, warnings, priorDenials = []) {
-  return digestOf(['markBase', jobId, day, nextPosition, whole ? 1 : 0, oldText, rowSummaryOf(rows), warnings, priorDenials]).slice(0, 16);
-}
-
-function stateDigestOf(jobId, day, nextPosition, whole, oldText, rows, historyRows, warnings, priorDenials = []) {
-  return digestOf(['markState', jobId, day, nextPosition, whole ? 1 : 0, oldText, rowSummaryOf(rows), historyRows ?? '', warnings, priorDenials]).slice(0, 16);
+function baseDigestOf(jobId, day, nextPosition, whole, blockedIds, listDigest, oldText, rows, warnings, priorDenials = []) {
+  return digestOf(['markBase', jobId, day, nextPosition, whole ? 1 : 0, blockedIds, listDigest, oldText, rowSummaryOf(rows), warnings, priorDenials]).slice(0, 16);
 }
 
 function evidenceBaseDigestOf(jobId, oldText, rows) {
@@ -463,11 +425,16 @@ export function buildHistoryMark(store, job, { now }) {
   const nextPosition = safeNextPosition(rows);
   const whole = info ? info.whole : true;
   const oldText = info ? info.oldHistoryText : JSON.stringify(job.history ?? []);
-  const warnings = openSiteWarnings(store?.applications ?? [], job.jobId);
-  const priorDenials = priorDenialsOf(store?.applications ?? [], job.jobId);
-  const sd = stateDigestOf(job.jobId, day, nextPosition, whole, oldText, rows, job.historyRows ?? '', warnings, priorDenials);
-  const bd = baseDigestOf(job.jobId, day, nextPosition, whole, oldText, rows, warnings, priorDenials);
-  return `v${version}:${day}:${nextPosition}:${whole ? 1 : 0}:${sd}:${bd}`;
+  const apps = store?.applications ?? [];
+  const blockedIds = apps
+    .filter((r) => r.jobId === job.jobId && r.state !== 'failed' && r.blockers.includes('history'))
+    .map((r) => r.applicationId)
+    .sort();
+  const listDigest = listDigestOf(job.historyRows ?? '');
+  const warnings = openSiteWarnings(apps, job.jobId, { blockedIdSet: new Set(blockedIds) });
+  const priorDenials = priorDenialsOf(apps, job.jobId);
+  const bd = baseDigestOf(job.jobId, day, nextPosition, whole, blockedIds, listDigest, oldText, rows, warnings, priorDenials);
+  return `v${version}:${day}:${nextPosition}:${whole ? 1 : 0}:${blockedIds.join(',')}:${listDigest}:${bd}`;
 }
 
 export function parseHistoryMark(mark) {
@@ -477,15 +444,21 @@ export function parseHistoryMark(mark) {
   if (suffix !== undefined && !isDate(suffix)) return null;
   const m = MARK_RE.exec(core);
   if (!m) return null;
-  const [, prefix, day, posStr, wholeBit, stateDigest, baseDigest] = m;
+  const [, prefix, day, posStr, wholeBit, blockedCsv, listDigest, baseDigest] = m;
   const nextPosition = Number(posStr);
   if (!isDate(day) || !Number.isSafeInteger(nextPosition) || nextPosition < 1) return null;
+  const blockedIds = blockedCsv ? blockedCsv.split(',') : [];
+  if (blockedIds.some((id) => !id || /\s/.test(id))) return null;
+  for (let i = 1; i < blockedIds.length; i += 1) {
+    if (!(blockedIds[i - 1] < blockedIds[i])) return null;
+  }
   return {
     version: prefix === 'v2' ? 2 : 1,
     day,
     nextPosition,
     whole: wholeBit === '1',
-    stateDigest,
+    blockedIds,
+    listDigest,
     baseDigest,
     ...(suffix !== undefined && { answerDate: suffix }),
   };
@@ -529,13 +502,19 @@ function checkAllWrittenCellSizes(job, { rows = [], jobUpdate = null, warningDen
 }
 
 // Foundation II: every planner applies its planned save to an in-memory copy,
-// checks every written cell <= 50,000 chars, runs the real loader on the full
-// post-save state and on partial landings, and refuses (naming only jobId) unless valid.
+// checks every written cell <= 50,000 chars and position <= MAX_HISTORY_POSITION,
+// runs the real loader on the full Sheet for the post-save state and on partial landings,
+// and refuses (naming only jobId) unless valid.
 function verifyPlannedSave(store, job, baseRows, beforeList, save, { expectedWhole }) {
   const sizeErr = checkAllWrittenCellSizes(job, save);
   if (sizeErr) return sizeErr;
 
   const plannedRows = save.rows ?? [];
+  for (const r of plannedRows) {
+    if (!Number.isSafeInteger(r.position) || r.position < 1 || r.position > MAX_HISTORY_POSITION) {
+      return limitRefusal(job);
+    }
+  }
   const nextList = save.jobUpdate?.historyRows !== undefined ? save.jobUpdate.historyRows : beforeList;
   const allSheetRows = store?.applicationHistory ?? baseRows;
   const sheetById = new Map();
@@ -549,22 +528,33 @@ function verifyPlannedSave(store, job, baseRows, beforeList, save, { expectedWho
     sheetById.set(r.eventId, h);
   }
 
-  const runLoader = (listValue, appendedRows) => {
-    const simJob = {
-      ...job,
-      historyRows: listValue,
-      _oldHistory: job._oldHistory ?? '',
-      _hasOldHistory: Boolean(job._hasOldHistory),
-    };
-    const loaded = loadApplicationHistory([simJob], [...baseRows, ...appendedRows]);
+  const otherJobRows = store?.applicationHistory
+    ? store.applicationHistory.filter((r) => r.jobId !== job.jobId)
+    : [];
+  const makeSimJob = (listValue) => ({
+    ...job,
+    historyRows: listValue,
+    _oldHistory: job._oldHistory ?? '',
+    _hasOldHistory: Boolean(job._hasOldHistory),
+  });
+  const runFullLoader = (listValue, appendedRows) => {
+    const simJob = makeSimJob(listValue);
+    const simJobs = store?.jobs
+      ? store.jobs.map((j) => (j.jobId === job.jobId ? simJob : { ...j, _oldHistory: j._oldHistory ?? '', _hasOldHistory: Boolean(j._hasOldHistory) }))
+      : [simJob];
+    const loaded = loadApplicationHistory(simJobs, [...otherJobRows, ...baseRows, ...appendedRows]);
+    return loaded.integrity.get(job.jobId);
+  };
+  const runJobLoader = (listValue, appendedRows) => {
+    const loaded = loadApplicationHistory([makeSimJob(listValue)], [...baseRows, ...appendedRows]);
     return loaded.integrity.get(job.jobId);
   };
 
   let beforeInfo;
   let afterInfo;
   try {
-    beforeInfo = runLoader(beforeList, []);
-    afterInfo = runLoader(nextList, plannedRows);
+    beforeInfo = runJobLoader(beforeList, []);
+    afterInfo = runFullLoader(nextList, plannedRows);
   } catch {
     return planInvalidRefusal(job);
   }
@@ -581,7 +571,7 @@ function verifyPlannedSave(store, job, baseRows, beforeList, save, { expectedWho
   const checkPartial = (listVal, rowsSubset) => {
     if (isExactBefore(listVal, rowsSubset)) return true;
     try {
-      const info = runLoader(listVal, rowsSubset);
+      const info = runJobLoader(listVal, rowsSubset);
       return info.whole === false;
     } catch {
       return false;
@@ -691,14 +681,24 @@ function uncopiedOldEntries(oldText, candidateRows) {
   return { parseable: true, missing };
 }
 
-function refuseBadEntries(job, entries) {
+function refuseBadEntries(job, entries, { allowNotKept = false } = {}) {
   if (entries.some(isIntegrityHoldEntry)) {
     return { ok: false, code: 'MALFORMED', jobId: job.jobId, reason: `Job ${job.jobId} cannot save an in-memory integrity hold entry.` };
   }
-  if (entries.some((e) => e?.confidence === NOT_KEPT)) {
+  if (!allowNotKept && entries.some((e) => e?.confidence === NOT_KEPT)) {
     return { ok: false, code: 'MALFORMED', jobId: job.jobId, reason: `Job ${job.jobId} cannot write reserved confidence value outside migration.` };
   }
   return null;
+}
+
+function otherJobReplacesOf(store, jobId) {
+  const ids = new Set();
+  for (const r of (store?.applicationHistory ?? [])) {
+    if (r.jobId !== jobId) {
+      for (const id of r.replaces) ids.add(id);
+    }
+  }
+  return ids;
 }
 
 // ---- Planning functions -----------------------------------------------------
@@ -772,18 +772,19 @@ function repeatEvidencePlan(store, job, info, repeating, now) {
     .filter((r) => !presentPlanned.has(r.eventId))
     .map((r) => ({ ...r, recordedAt: now }));
   const targetList = currentList === repeating.baseHistoryRows ? repeating.historyRows : currentList;
+  const simBaseWhole = loadApplicationHistory(
+    [{ ...job, historyRows: repeating.baseHistoryRows, _oldHistory: oldText, _hasOldHistory: Boolean(job._hasOldHistory) }],
+    baseRowsNow,
+  ).integrity.get(job.jobId).whole;
+  const expectedWhole = repeating.expectedWhole ?? simBaseWhole;
   const save = {
     rows: missingRows,
     historyRows: targetList,
     jobUpdate: targetList !== currentList ? { historyRows: targetList } : null,
     baseStateDigest: repeating.baseStateDigest,
     baseHistoryRows: repeating.baseHistoryRows,
+    expectedWhole,
   };
-  const simBaseWhole = loadApplicationHistory(
-    [{ ...job, historyRows: repeating.baseHistoryRows, _oldHistory: oldText, _hasOldHistory: Boolean(job._hasOldHistory) }],
-    baseRowsNow,
-  ).integrity.get(job.jobId).whole;
-  const expectedWhole = repeating.expectedWhole ?? simBaseWhole;
   const err = verifyPlannedSave(store, job, existingRows, currentList, save, { expectedWhole });
   if (err) return err;
   return { ok: true, version: 2, saves: [save], ...save };
@@ -809,8 +810,11 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
   if (repeating) return repeatEvidencePlan(store, job, info, repeating, now);
 
   const existingRows = info ? info.rows : [];
-  const soundRows = info ? info.soundRows : [];
+  const isWhole = Boolean(info?.whole);
+  const currentRows = info ? info.currentRows : [];
+  const soundSet = new Set(info ? info.soundRows : []);
   const listedRowSet = info ? info.listedRowSet : new Set();
+  const jobRowById = new Map(existingRows.map((r) => [r.eventId, r]));
   const oldText = info ? info.oldHistoryText : '';
   const currentList = job.historyRows ?? '';
   const parsedList = parseHistoryRows(currentList);
@@ -818,30 +822,45 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
   const allExistingById = new Map();
   for (const r of (store.applicationHistory ?? existingRows)) allExistingById.set(r.eventId, r);
   for (const r of existingRows) allExistingById.set(r.eventId, r);
+  const otherJobReplaces = otherJobReplacesOf(store, job.jobId);
 
   const missingTokenSet = new Set(info ? info.missingTokens : []);
   const missingPrefixSet = new Set([...missingTokenSet].map((t) => t.slice(0, 12)));
   const missingCount = missingTokenSet.size;
   const listedCount = parsedList.ok ? parsedList.tokens.length : 0;
   const baseMaxPos = safeNextPosition(existingRows) - 1;
-  const searchMax = Math.max(baseMaxPos + missingCount + 1, listedCount + missingCount + 1, HISTORY_ROWS_MAX_ENTRIES + 1);
 
-  // Item 2: match version 1 — (source, date, outcome) against EVERY sound row of the job (replaced ones too).
-  const entryKey = (e) => `${e.source ?? ''}\0${e.date ?? ''}\0${e.outcome ?? ''}`;
-  const soundKnownKeys = new Set(soundRows.map(entryKey));
+  // Known evidence: version 1's rule on current history ((source, date, outcome) and (source, date, was)),
+  // plus every ending row of the job (replaced or not; in whole jobs even a repaired edited ending,
+  // while in held jobs wrong-ID / unsound rows cover nothing).
+  const entryKey = (source, date, outcome) => `${source ?? ''}\0${date ?? ''}\0${outcome ?? ''}`;
+  const knownKeys = new Set();
+  for (const r of currentRows) {
+    if (!isWhole && !soundSet.has(r)) continue;
+    knownKeys.add(entryKey(r.source, r.date, r.outcome));
+    if (r.replaces.length && soundSet.has(r)) {
+      const roots = rootAncestorsOf(r, jobRowById, (node) => soundSet.has(node));
+      if (roots.length) knownKeys.add(entryKey(r.source, r.date, roots[0].outcome));
+    }
+  }
+  for (const r of existingRows) {
+    if (!ENDED.includes(r.outcome)) continue;
+    if (!isWhole && !soundSet.has(r)) continue;
+    knownKeys.add(entryKey(r.source, r.date, r.outcome));
+  }
   const batchKeys = new Set();
 
   const gapRows = [];
   const pendingNew = [];
 
   for (const e of entries) {
-    const key = entryKey(e);
+    const key = entryKey(e.source, e.date, e.outcome);
     if (batchKeys.has(key)) continue;
 
-    // 1. Try filling an exact missing token in historyRows (searching sparse positions up to searchMax).
+    // 1. Try filling an exact missing token in historyRows (probing 1..MAX_HISTORY_POSITION).
     let handledByGap = false;
     if (missingTokenSet.size > 0) {
-      for (let p = 1; p <= searchMax; p += 1) {
+      for (let p = 1; p <= MAX_HISTORY_POSITION; p += 1) {
         const candFields = {
           jobId: job.jobId,
           position: p,
@@ -861,7 +880,8 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
         const tok = rowToken(cand);
         if (!missingTokenSet.has(tok)) continue;
 
-        // Item 6: never reuse an eventId already present in the Sheet with different contents!
+        // Never reuse an eventId already present with different contents or named in another job's replaces.
+        if (otherJobReplaces.has(candId)) break;
         const collision = allExistingById.get(candId);
         if (collision) {
           if (digestOf(eventContent(collision)) === digestOf(eventContent(cand))) {
@@ -881,8 +901,8 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
     }
     if (handledByGap) continue;
 
-    // 2. Known against any sound row of the job (current or replaced)?
-    if (soundKnownKeys.has(key)) {
+    // 2. Known against current history (outcome or was) or any job ending?
+    if (knownKeys.has(key)) {
       batchKeys.add(key);
       continue;
     }
@@ -908,6 +928,7 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
   for (const e of pendingNew) {
     let built;
     while (true) {
+      if (nextPos > MAX_HISTORY_POSITION) return limitRefusal(job);
       const pos = nextPos;
       nextPos += 1;
       built = buildEvent(job, {
@@ -920,6 +941,7 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
         replaces: [],
         answerTo: '',
       }, now);
+      if (otherJobReplaces.has(built.eventId)) continue;
       const col = allExistingById.get(built.eventId);
       if (!col || digestOf(eventContent(col)) === digestOf(eventContent(built))) break;
     }
@@ -1003,7 +1025,7 @@ export function planOldCellCopy(store, job, { now, version = store?.profile?.sch
   if (!missing.length) {
     return { ok: true, version: 2, saves: [], rows: [], historyRows: job.historyRows ?? '', jobUpdate: null };
   }
-  const bad = refuseBadEntries(job, missing);
+  const bad = refuseBadEntries(job, missing, { allowNotKept: true });
   if (bad) return bad;
 
   const currentList = job.historyRows ?? '';
@@ -1011,13 +1033,13 @@ export function planOldCellCopy(store, job, { now, version = store?.profile?.sch
   const allExistingById = new Map();
   for (const r of (store.applicationHistory ?? info.rows)) allExistingById.set(r.eventId, r);
   for (const r of info.rows) allExistingById.set(r.eventId, r);
+  const otherJobReplaces = otherJobReplacesOf(store, job.jobId);
 
   const missingTokenSet = new Set(info.missingTokens);
   const missingPrefixSet = new Set([...missingTokenSet].map((t) => t.slice(0, 12)));
   const missingCount = missingTokenSet.size;
   const listedCount = parsedList.ok ? parsedList.tokens.length : 0;
   const baseMaxPos = safeNextPosition(info.rows) - 1;
-  const searchMax = Math.max(baseMaxPos + missingCount + missing.length + 1, listedCount + missingCount + 1, HISTORY_ROWS_MAX_ENTRIES + 1);
 
   const gapRows = [];
   const pendingNew = [];
@@ -1025,7 +1047,7 @@ export function planOldCellCopy(store, job, { now, version = store?.profile?.sch
   for (const e of missing) {
     let matchedGap = false;
     if (missingTokenSet.size > 0) {
-      for (let p = 1; p <= searchMax; p += 1) {
+      for (let p = 1; p <= MAX_HISTORY_POSITION; p += 1) {
         const candFields = {
           jobId: job.jobId,
           position: p,
@@ -1044,7 +1066,7 @@ export function planOldCellCopy(store, job, { now, version = store?.profile?.sch
         const cand = { ...candFields, eventId: candId };
         const tok = rowToken(cand);
         if (!missingTokenSet.has(tok)) continue;
-        // Item 6: never reuse an in-use eventId with different contents!
+        if (otherJobReplaces.has(candId)) break;
         const collision = allExistingById.get(candId);
         if (collision) {
           if (digestOf(eventContent(collision)) === digestOf(eventContent(cand))) matchedGap = true;
@@ -1065,6 +1087,7 @@ export function planOldCellCopy(store, job, { now, version = store?.profile?.sch
   for (const e of pendingNew) {
     let built;
     while (true) {
+      if (nextPos > MAX_HISTORY_POSITION) return limitRefusal(job);
       const pos = nextPos;
       nextPos += 1;
       built = buildEvent(job, {
@@ -1077,6 +1100,7 @@ export function planOldCellCopy(store, job, { now, version = store?.profile?.sch
         replaces: [],
         answerTo: '',
       }, now);
+      if (otherJobReplaces.has(built.eventId)) continue;
       const col = allExistingById.get(built.eventId);
       if (!col || digestOf(eventContent(col)) === digestOf(eventContent(built))) break;
     }
@@ -1101,11 +1125,12 @@ export function planOldCellCopy(store, job, { now, version = store?.profile?.sch
   return { ok: true, version: 2, saves: [save], ...save };
 }
 
+// ---- Answer planning (D1-D4) ------------------------------------------------
+
 // Pick the strongest certain row in a competing group when the person answers "did not apply":
 // a certain application beats anything else (undated wins, else latest-dated);
-// otherwise, among sound certain endings (Item 9: ENDED only, never `uncertain`),
-// the earliest-dated ending wins so it releases as little as possible.
-function strongestCertainInGroup(group, isSoundBefore = () => true) {
+// otherwise, among certain endings (`ENDED` only), the earliest-dated ending wins.
+function strongestCertainInGroup(group) {
   const certainApps = group.filter((r) => isCertain(r) && r.outcome === 'applied');
   if (certainApps.length) {
     return certainApps.sort((a, b) => {
@@ -1116,7 +1141,7 @@ function strongestCertainInGroup(group, isSoundBefore = () => true) {
       return a.eventId.localeCompare(b.eventId);
     })[0];
   }
-  const certainEnds = group.filter((r) => isCertain(r) && ENDED.includes(r.outcome) && isSoundBefore(r));
+  const certainEnds = group.filter((r) => isCertain(r) && ENDED.includes(r.outcome));
   if (certainEnds.length) {
     return certainEnds.sort((a, b) => {
       const ta = when(a);
@@ -1135,305 +1160,130 @@ function chunkList(list, size) {
   return chunks;
 }
 
-// Compute the intended rows of a v2 answer from the base rows (excluding any
-// rows belonging to `mark`) and the parsed mark.
-function computeAnswerRows(job, baseRows, { outcome, answerDate, mark, nextPosition, repair, baseListedSet, now }) {
+// Pure function (stateBefore, answer) -> target { rows, historyRows, denials }.
+// Uses ONLY facts that no save changes (baseRows without this mark's rows, oldText,
+// warningsBefore, and the mark) — NEVER job.historyRows.
+function computeAnswerTarget(job, { baseRows, oldText, warningsBefore }, { outcome, answerDate, mark, parsedMark, now }) {
   const baseById = new Map(baseRows.map((r) => [r.eventId, r]));
   const hasValidId = (r) => r.eventId === eventIdFor(r);
-  const hasValidReplaces = (r) => r.replaces.every((id) => baseById.has(id));
-  // After repair updates historyRows to include every row in baseRows, structurally sound rows
-  // have active `replaces`; rows with bad eventId or dangling replaces NEVER hide/replace anything.
-  const structurallySound = (r) => hasValidId(r) && hasValidReplaces(r);
-  const soundBefore = (r) => structurallySound(r) && baseListedSet.has(r);
-
+  const structurallySound = (r) => hasValidId(r) && r.replaces.every((id) => baseById.has(id));
   const replacedIds = new Set(baseRows.filter(structurallySound).flatMap((r) => r.replaces));
-  const currentRows = baseRows
-    .filter((r) => !replacedIds.has(r.eventId))
-    .sort((a, b) => a.position - b.position || a.eventId.localeCompare(b.eventId));
+  const currentRows = baseRows.filter((r) => !replacedIds.has(r.eventId));
   const ended = ENDED.includes(outcome);
+  const repair = !parsedMark.whole;
   const rowAnswerTo = `${mark}|${answerDate}`;
-  let allocPos = nextPosition;
+  let allocPos = parsedMark.nextPosition;
+  const safePosOf = (r) => (hasValidId(r) && r.position >= 1 && r.position <= MAX_HISTORY_POSITION ? r.position : allocPos++);
 
+  const rows = [];
   if (!repair) {
     const covered = (r) => (ended ? counts(r) : isUnsettled(r));
-    const intended = [];
     let anyCountsAfter = false;
     for (const r of currentRows) {
       if (covered(r)) {
         const repl = buildEvent(job, {
-          position: r.position,
-          date: r.date,
-          outcome,
-          confidence: 'confirmed',
-          source: r.source,
-          role: r.role,
-          replaces: [r.eventId],
-          answerTo: rowAnswerTo,
+          position: r.position, date: r.date, outcome, confidence: 'confirmed',
+          source: r.source, role: r.role, replaces: [r.eventId], answerTo: rowAnswerTo,
         }, now);
-        intended.push(repl);
+        rows.push(repl);
         if (counts(repl)) anyCountsAfter = true;
       } else if (counts(r)) {
         anyCountsAfter = true;
       }
     }
     if (ended || (outcome === 'applied' && !anyCountsAfter)) {
-      intended.push(buildEvent(job, {
-        position: allocPos,
-        date: answerDate,
-        outcome,
-        confidence: 'confirmed',
-        source: 'your answer',
-        role: '',
-        replaces: [],
-        answerTo: rowAnswerTo,
+      rows.push(buildEvent(job, {
+        position: allocPos++, date: answerDate, outcome, confidence: 'confirmed',
+        source: 'your answer', role: '', replaces: [], answerTo: rowAnswerTo,
       }, now));
     }
-    return intended;
-  }
+  } else {
+    const competingGroups = findCompetingGroups(currentRows, baseById, structurallySound);
+    const inCompeting = new Set(competingGroups.flat().map((r) => r.eventId));
+    const ownReplaces = [];
+    const ownTime = Date.parse(answerDate);
 
-  // Repair answer:
-  // 1. Always gets a row of its own with `answerDate`.
-  // 2. Competing rows are replaced by one row naming them all in `replaces` (chunked if > 1,282).
-  // 3. "Still open" (`applied`) also replaces every ending not dated before its own row (chunked if > 1,282).
-  // 4. "Did not apply" (`notApplied`) leaves certain applications alone (including any hidden under an unlisted row)
-  //    and never launders an unsound (unlisted, bad-ID, or dangling-replaces) ending into a confirmed ending.
-  // 5. Any current row with bad eventId or dangling replaces is replaced so every post-repair current row is sound.
-  const competingGroups = findCompetingGroups(currentRows, baseById, structurallySound);
-  const inCompeting = new Set(competingGroups.flat().map((r) => r.eventId));
-  const ancCache = new Map();
-  const safePosOf = (r) => (hasValidId(r) && r.position < MAX_SAFE_POS ? r.position : allocPos++);
-
-  const intended = [];
-  const ownReplaces = [];
-  const ownTime = Date.parse(answerDate);
-
-  for (const group of competingGroups) {
-    const groupIds = group.map((r) => r.eventId).sort();
-    const minPos = Math.min(...group.map((r) => (hasValidId(r) && r.position < MAX_SAFE_POS ? r.position : allocPos)));
-    // On notApplied, also consider any certain application in structurallySound ancestors hidden by unlisted group members.
-    const candidatesForKeep = [...group];
-    if (outcome === 'notApplied') {
-      for (const r of group) {
-        if (!soundBefore(r)) {
-          for (const ancId of ancestorsOf(r, baseById, structurallySound, ancCache)) {
-            const anc = baseById.get(ancId);
-            if (anc && isCertain(anc) && anc.outcome === 'applied') candidatesForKeep.push(anc);
-          }
+    for (const group of competingGroups) {
+      const groupIds = group.map((r) => r.eventId).sort();
+      const minPos = Math.min(...group.map((r) => (hasValidId(r) && r.position >= 1 && r.position <= MAX_HISTORY_POSITION ? r.position : allocPos)));
+      const keep = outcome === 'notApplied' ? strongestCertainInGroup(group) : null;
+      const chosen = keep ?? { date: group[0].date, outcome, source: group[0].source, role: group[0].role };
+      if (groupIds.length <= MAX_REPLACES_PER_ROW) {
+        rows.push(buildEvent(job, {
+          position: minPos, date: chosen.date, outcome: chosen.outcome, confidence: 'confirmed',
+          source: chosen.source, role: chosen.role, replaces: groupIds, answerTo: rowAnswerTo,
+        }, now));
+      } else {
+        const midIds = [];
+        for (const chunk of chunkList(groupIds, MAX_REPLACES_PER_ROW)) {
+          const mid = buildEvent(job, {
+            position: allocPos++, date: chosen.date, outcome: chosen.outcome, confidence: 'confirmed',
+            source: chosen.source, role: chosen.role, replaces: chunk, answerTo: rowAnswerTo,
+          }, now);
+          rows.push(mid);
+          midIds.push(mid.eventId);
         }
+        rows.push(buildEvent(job, {
+          position: minPos, date: chosen.date, outcome: chosen.outcome, confidence: 'confirmed',
+          source: chosen.source, role: chosen.role, replaces: midIds.sort(), answerTo: rowAnswerTo,
+        }, now));
       }
     }
-    const keep = outcome === 'notApplied' ? strongestCertainInGroup(candidatesForKeep, soundBefore) : null;
-    const chosen = keep ?? { date: group[0].date, outcome, source: group[0].source, role: group[0].role };
 
-    if (groupIds.length <= MAX_REPLACES_PER_ROW) {
-      intended.push(buildEvent(job, {
-        position: minPos,
-        date: chosen.date,
-        outcome: chosen.outcome,
-        confidence: 'confirmed',
-        source: chosen.source,
-        role: chosen.role,
-        replaces: groupIds,
-        answerTo: rowAnswerTo,
-      }, now));
-    } else {
-      const intermediateIds = [];
-      for (const chunk of chunkList(groupIds, MAX_REPLACES_PER_ROW)) {
-        const mid = buildEvent(job, {
-          position: allocPos,
-          date: chosen.date,
-          outcome: chosen.outcome,
-          confidence: 'confirmed',
-          source: chosen.source,
-          role: chosen.role,
-          replaces: chunk,
-          answerTo: rowAnswerTo,
-        }, now);
-        allocPos += 1;
-        intended.push(mid);
-        intermediateIds.push(mid.eventId);
-      }
-      intended.push(buildEvent(job, {
-        position: minPos,
-        date: chosen.date,
-        outcome: chosen.outcome,
-        confidence: 'confirmed',
-        source: chosen.source,
-        role: chosen.role,
-        replaces: intermediateIds.sort(),
-        answerTo: rowAnswerTo,
-      }, now));
-    }
-  }
-
-  for (const r of currentRows) {
-    if (inCompeting.has(r.eventId)) continue;
-    const unsound = !soundBefore(r);
-    const structurallyBad = !structurallySound(r);
-
-    if (ended) {
-      if (counts(r) || structurallyBad) {
-        intended.push(buildEvent(job, {
-          position: safePosOf(r),
-          date: r.date,
-          outcome: counts(r) ? outcome : 'notApplied',
-          confidence: 'confirmed',
-          source: r.source,
-          role: r.role,
-          replaces: [r.eventId],
-          answerTo: rowAnswerTo,
-        }, now));
-      }
-    } else if (outcome === 'applied') {
-      if (ENDED.includes(r.outcome) && !(when(r) < ownTime)) {
-        ownReplaces.push(r.eventId);
-      } else if (isUnsettled(r)) {
-        intended.push(buildEvent(job, {
-          position: safePosOf(r),
-          date: r.date,
-          outcome: 'applied',
-          confidence: 'confirmed',
-          source: r.source,
-          role: r.role,
-          replaces: [r.eventId],
-          answerTo: rowAnswerTo,
-        }, now));
-      } else if (structurallyBad || (unsound && ENDED.includes(r.outcome))) {
-        intended.push(buildEvent(job, {
-          position: safePosOf(r),
-          date: r.date,
-          outcome: r.outcome === 'applied' ? 'applied' : 'notApplied',
-          confidence: 'confirmed',
-          source: r.source,
-          role: r.role,
-          replaces: [r.eventId],
-          answerTo: rowAnswerTo,
-        }, now));
-      }
-    } else if (outcome === 'notApplied') {
-      if (isUnsettled(r)) {
-        // If an unlisted unsettled row would hide a certain application after repair lists it, preserve that application!
-        let hiddenApp = null;
-        if (unsound && structurallySound(r)) {
-          const ancApps = [...ancestorsOf(r, baseById, structurallySound, ancCache)]
-            .map((id) => baseById.get(id))
-            .filter((a) => a && isCertain(a) && a.outcome === 'applied');
-          hiddenApp = strongestCertainInGroup(ancApps, () => true);
-        }
-        intended.push(buildEvent(job, {
-          position: safePosOf(r),
-          date: hiddenApp ? hiddenApp.date : r.date,
-          outcome: hiddenApp ? 'applied' : 'notApplied',
-          confidence: 'confirmed',
-          source: hiddenApp ? hiddenApp.source : r.source,
-          role: hiddenApp ? hiddenApp.role : r.role,
-          replaces: [r.eventId],
-          answerTo: rowAnswerTo,
-        }, now));
-      } else if (unsound) {
-        // Unsound row (unlisted, bad ID, or dangling replaces):
-        // - If it is a certain application, keep it (replacing only if structurallyBad).
-        // - Otherwise, check if it would hide a certain application once listed; if so preserve that application;
-        //   otherwise replace any unsound ending or structurallyBad row with 'notApplied' (never launder an unsound ending!).
-        let hiddenApp = null;
-        if (structurallySound(r)) {
-          const ancApps = [...ancestorsOf(r, baseById, structurallySound, ancCache)]
-            .map((id) => baseById.get(id))
-            .filter((a) => a && isCertain(a) && a.outcome === 'applied');
-          hiddenApp = strongestCertainInGroup(ancApps, () => true);
-        }
-        if (r.outcome === 'applied') {
-          if (structurallyBad) {
-            intended.push(buildEvent(job, {
-              position: safePosOf(r),
-              date: r.date,
-              outcome: 'applied',
-              confidence: 'confirmed',
-              source: r.source,
-              role: r.role,
-              replaces: [r.eventId],
-              answerTo: rowAnswerTo,
-            }, now));
-          }
-        } else if (hiddenApp) {
-          intended.push(buildEvent(job, {
-            position: safePosOf(r),
-            date: hiddenApp.date,
-            outcome: 'applied',
-            confidence: 'confirmed',
-            source: hiddenApp.source,
-            role: hiddenApp.role,
-            replaces: [r.eventId],
-            answerTo: rowAnswerTo,
-          }, now));
-        } else if (structurallyBad || ENDED.includes(r.outcome)) {
-          intended.push(buildEvent(job, {
-            position: safePosOf(r),
-            date: r.date,
-            outcome: 'notApplied',
-            confidence: 'confirmed',
-            source: r.source,
-            role: r.role,
-            replaces: [r.eventId],
-            answerTo: rowAnswerTo,
+    for (const r of currentRows) {
+      if (inCompeting.has(r.eventId)) continue;
+      const bad = !structurallySound(r);
+      if (ended) {
+        if (counts(r) || bad) {
+          rows.push(buildEvent(job, {
+            position: safePosOf(r), date: r.date, outcome: counts(r) ? outcome : 'notApplied',
+            confidence: 'confirmed', source: r.source, role: r.role, replaces: [r.eventId], answerTo: rowAnswerTo,
           }, now));
         }
+      } else if (outcome === 'applied') {
+        if (ENDED.includes(r.outcome) && !(when(r) < ownTime)) {
+          ownReplaces.push(r.eventId);
+        } else if (isUnsettled(r) || bad) {
+          rows.push(buildEvent(job, {
+            position: safePosOf(r), date: r.date,
+            outcome: isUnsettled(r) || r.outcome === 'applied' ? 'applied' : 'notApplied',
+            confidence: 'confirmed', source: r.source, role: r.role, replaces: [r.eventId], answerTo: rowAnswerTo,
+          }, now));
+        }
+      } else if (isUnsettled(r) || bad) {
+        rows.push(buildEvent(job, {
+          position: safePosOf(r), date: r.date,
+          outcome: !isUnsettled(r) && r.outcome === 'applied' ? 'applied' : 'notApplied',
+          confidence: 'confirmed', source: r.source, role: r.role, replaces: [r.eventId], answerTo: rowAnswerTo,
+        }, now));
       }
+    }
+
+    const ownChunks = ownReplaces.length ? chunkList(ownReplaces.sort(), MAX_REPLACES_PER_ROW) : [[]];
+    for (const chunk of ownChunks) {
+      rows.push(buildEvent(job, {
+        position: allocPos++, date: answerDate, outcome, confidence: 'confirmed',
+        source: 'your answer', role: '', replaces: chunk, answerTo: rowAnswerTo,
+      }, now));
     }
   }
 
-  // Own row(s): divide replaced endings across multiple rows if > MAX_REPLACES_PER_ROW so no cell > 50,000 chars.
-  const sortedOwnReplaces = ownReplaces.sort();
-  const ownChunks = sortedOwnReplaces.length ? chunkList(sortedOwnReplaces, MAX_REPLACES_PER_ROW) : [[]];
-  for (const chunk of ownChunks) {
-    intended.push(buildEvent(job, {
-      position: allocPos,
-      date: answerDate,
-      outcome,
-      confidence: 'confirmed',
-      source: 'your answer',
-      role: '',
-      replaces: chunk,
-      answerTo: rowAnswerTo,
-    }, now));
-    allocPos += 1;
-  }
-
-  return intended;
-}
-
-function buildWarningDenials(applications, jobId, mark, now, blockerRemovedAppIds) {
-  const open = openSiteWarnings(applications, jobId, { blockerRemovedAppIds });
-  const byApp = Map.groupBy(open, (w) => w.applicationId);
-  const denials = [];
-  for (const app of (applications ?? []).filter((r) => r.jobId === jobId && r.state !== 'failed')) {
-    const list = byApp.get(app.applicationId) ?? [];
-    const ownDeny = app.evidence.find((e) => e.kind === 'historyDenied' && e.mark === mark);
-    if (list.length) {
-      const warningTimes = list.filter((w) => w.kind !== 'blocker').map((w) => w.at);
-      const entry = {
+  const historyRows = repair || rows.length > 0 ? formatHistoryRows(oldText, [...baseRows, ...rows]) : null;
+  const denials = new Map();
+  if (outcome === 'notApplied') {
+    for (const [applicationId, list] of Map.groupBy(warningsBefore, (w) => w.applicationId)) {
+      const warnings = list.filter((w) => w.kind === 'warning').map((w) => w.at);
+      denials.set(applicationId, {
         at: now,
         kind: 'historyDenied',
         detail: 'Person said they did not apply',
         mark,
-        warnings: warningTimes,
-      };
-      denials.push({
-        applicationId: app.applicationId,
-        entry,
-        evidence: [...app.evidence, entry],
-        blockers: app.blockers.filter((b) => b !== 'history'),
-      });
-    } else if (ownDeny && app.blockers.includes('history')) {
-      denials.push({
-        applicationId: app.applicationId,
-        entry: ownDeny,
-        evidence: app.evidence,
-        blockers: app.blockers.filter((b) => b !== 'history'),
+        date: answerDate,
+        warnings,
       });
     }
   }
-  return denials;
+  return { rows, historyRows, denials };
 }
 
 const isRowForMark = (r, mark) => r.answerTo === mark || r.answerTo.startsWith(`${mark}|`);
@@ -1460,157 +1310,93 @@ export function planHistoryAnswer(store, job, { outcome, date = '', mark, confid
   const allRows = info ? info.rows : [];
   const oldText = info ? info.oldHistoryText : '';
   const repair = !parsedMark.whole;
-
   const answerRowsNow = allRows.filter((r) => isRowForMark(r, mark));
-  const baseRows = allRows.filter((r) => !isRowForMark(r, mark));
+  const baseRows = sortRows(allRows.filter((r) => !isRowForMark(r, mark)));
 
   if (repair && oldText !== '') {
     const checkOld = uncopiedOldEntries(oldText, baseRows);
     if (!checkOld.parseable) {
-      return {
-        ok: false,
-        code: 'UNPARSEABLE_OLD_HISTORY',
-        jobId: job.jobId,
-        reason: `Job ${job.jobId} has an unparseable old history cell. Repair the old cell before settling.`,
-      };
+      return { ok: false, code: 'UNPARSEABLE_OLD_HISTORY', jobId: job.jobId, reason: `Job ${job.jobId} has an unparseable old history cell. Repair the old cell before settling.` };
     }
     if (checkOld.missing.length > 0) {
-      return {
-        ok: false,
-        code: 'UNCOPIED_OLD_HISTORY',
-        jobId: job.jobId,
-        reason: `Job ${job.jobId} has uncopied entries in the old history cell. Copy them first and ask the person again.`,
-      };
+      return { ok: false, code: 'UNCOPIED_OLD_HISTORY', jobId: job.jobId, reason: `Job ${job.jobId} has uncopied entries in the old history cell. Copy them first and ask the person again.` };
     }
+  }
+
+  const apps = (store.applications ?? []).filter((r) => r.jobId === job.jobId && r.state !== 'failed');
+  const blockedIdSet = new Set(parsedMark.blockedIds);
+  const warningsBefore = openSiteWarnings(apps, job.jobId, { blockedIdSet, excludeMark: mark });
+  const priorDenialsBefore = priorDenialsOf(apps, job.jobId, { excludeMark: mark });
+  const stale = () => ({ ok: false, code: 'STALE_MARK', jobId: job.jobId, reason: `Job ${job.jobId} changed since the question was shown. Ask the person again.` });
+
+  if (
+    safeNextPosition(baseRows) !== parsedMark.nextPosition
+    || baseDigestOf(job.jobId, parsedMark.day, parsedMark.nextPosition, parsedMark.whole, parsedMark.blockedIds, parsedMark.listDigest, oldText, baseRows, warningsBefore, priorDenialsBefore) !== parsedMark.baseDigest
+  ) {
+    return stale();
   }
 
   const answerDate = isDate(date) ? date : parsedMark.day;
-  const expectedNextPos = safeNextPosition(baseRows);
-  const apps = store.applications ?? [];
+  const target = computeAnswerTarget(job, { baseRows, oldText, warningsBefore }, { outcome, answerDate, mark, parsedMark, now });
+  if (target.rows.some((r) => r.position > MAX_HISTORY_POSITION)) return limitRefusal(job);
 
-  // Reconstruct warnings before this answer; for `notApplied`, also recognize an explicit
-  // or legacy warning whose blocker removal landed before its `historyDenied` evidence (Item 7B).
-  const priorDenialsBase = priorDenialsOf(apps, job.jobId, {
-    excludeMark: outcome === 'notApplied' ? mark : undefined,
-  });
-  let blockerRemovedAppIds = null;
-  let warningsBase = openSiteWarnings(apps, job.jobId, {
-    includeDeniedByMark: outcome === 'notApplied' ? mark : undefined,
-  });
-  let baseMatches = (
-    expectedNextPos === parsedMark.nextPosition
-    && baseDigestOf(job.jobId, parsedMark.day, parsedMark.nextPosition, parsedMark.whole, oldText, baseRows, warningsBase, priorDenialsBase) === parsedMark.baseDigest
-  );
-  if (!baseMatches && outcome === 'notApplied' && expectedNextPos === parsedMark.nextPosition) {
-    const blockerRemovedCandidates = apps.filter(
-      (a) => a.jobId === job.jobId && a.state !== 'failed' && !a.blockers.includes('history')
-        && !a.evidence.some((e) => e.kind === 'historyDenied' && e.mark === mark),
-    );
-    if (blockerRemovedCandidates.length > 0 && blockerRemovedCandidates.length <= 6) {
-      const total = 1 << blockerRemovedCandidates.length;
-      for (let m = 1; m < total; m += 1) {
-        const subsetIds = new Set();
-        for (let i = 0; i < blockerRemovedCandidates.length; i += 1) {
-          if (m & (1 << i)) subsetIds.add(blockerRemovedCandidates[i].applicationId);
-        }
-        const candWarnings = openSiteWarnings(apps, job.jobId, {
-          includeDeniedByMark: mark,
-          blockerRemovedAppIds: subsetIds,
-        });
-        if (baseDigestOf(job.jobId, parsedMark.day, parsedMark.nextPosition, parsedMark.whole, oldText, baseRows, candWarnings, priorDenialsBase) === parsedMark.baseDigest) {
-          warningsBase = candWarnings;
-          blockerRemovedAppIds = subsetIds;
-          baseMatches = true;
-          break;
-        }
-      }
-    }
-  }
-
-  if (!baseMatches) {
-    return { ok: false, code: 'STALE_MARK', jobId: job.jobId, reason: `Job ${job.jobId} changed since the question was shown. Ask the person again.` };
-  }
-
-  const currentList = job.historyRows ?? '';
-  const parsedCurrentList = parseHistoryRows(currentList);
-  const baseListedSet = parsedCurrentList.ok ? matchListTokens(parsedCurrentList, baseRows).listedRowSet : new Set();
-
-  const intendedRows = computeAnswerRows(job, baseRows, {
-    outcome,
-    answerDate,
-    mark,
-    nextPosition: parsedMark.nextPosition,
-    repair,
-    baseListedSet,
-    now,
-  });
-
-  // Verify every already-present row for this mark matches one of `intendedRows`.
-  const intendedById = new Map(intendedRows.map((r) => [r.eventId, r]));
+  // Every row with this mark must be one of the target's rows.
+  const targetById = new Map(target.rows.map((r) => [r.eventId, r]));
   for (const existing of answerRowsNow) {
-    const match = intendedById.get(existing.eventId);
+    const match = targetById.get(existing.eventId);
     if (!match || digestOf(eventContent(existing)) !== digestOf(eventContent(match))) {
       return { ok: false, code: 'STALE_MARK', jobId: job.jobId, reason: `Another answer was saved for job ${job.jobId}. Ask the person about what is there now.` };
     }
   }
 
-  const directStateMatches = stateDigestOf(job.jobId, parsedMark.day, parsedMark.nextPosition, parsedMark.whole, oldText, baseRows, currentList, warningsBase, priorDenialsBase) === parsedMark.stateDigest;
+  // The list cell must match either its digest from before or exactly the target list.
+  const currentList = job.historyRows ?? '';
+  const listIsBefore = listDigestOf(currentList) === parsedMark.listDigest;
+  const listIsTarget = target.historyRows !== null && currentList === target.historyRows;
+  if (!listIsBefore && !listIsTarget) return stale();
 
-  let targetList;
-  let stateValid = false;
-
-  if (repair) {
-    targetList = formatHistoryRows(oldText, [...baseRows, ...intendedRows]);
-    if (directStateMatches) {
-      stateValid = true;
-    } else if (intendedRows.length > 0 && sameHistoryRows(currentList, targetList)) {
-      stateValid = true;
-      targetList = currentList;
+  // Every application's evidence and history blocker must be at its before or target state.
+  const warningDenials = [];
+  for (const app of apps) {
+    const hadBlocker = blockedIdSet.has(app.applicationId);
+    const hasBlockerNow = app.blockers.includes('history');
+    const ownDenialsNow = app.evidence.filter((e) => e.kind === 'historyDenied' && e.mark === mark);
+    const targetEntry = target.denials.get(app.applicationId);
+    if (!targetEntry) {
+      if (ownDenialsNow.length > 0 || hasBlockerNow !== hadBlocker) return stale();
+      continue;
     }
-  } else {
-    if (directStateMatches) {
-      const listRes = appendTokensToList(job, currentList, intendedRows, baseRows.length + intendedRows.length);
-      if (listRes.error) return listRes.error;
-      targetList = listRes.historyRows;
-      stateValid = true;
-    } else if (intendedRows.length > 0) {
-      if (parsedCurrentList.ok) {
-        const remaining = [...parsedCurrentList.tokens];
-        let allPresent = true;
-        for (const r of [...intendedRows].reverse()) {
-          const tok = rowToken(r);
-          const idx = remaining.lastIndexOf(tok);
-          if (idx < 0) {
-            allPresent = false;
-            break;
-          }
-          remaining.splice(idx, 1);
-        }
-        if (allPresent) {
-          const reconstructedBefore = [parsedCurrentList.oldDigest, ...remaining].join(' ');
-          if (stateDigestOf(job.jobId, parsedMark.day, parsedMark.nextPosition, parsedMark.whole, oldText, baseRows, reconstructedBefore, warningsBase, priorDenialsBase) === parsedMark.stateDigest) {
-            targetList = currentList;
-            stateValid = true;
-          }
-        }
+    if (ownDenialsNow.length > 1) return stale();
+    const hasDenialNow = ownDenialsNow.length === 1;
+    if (hasDenialNow) {
+      const d = ownDenialsNow[0];
+      if (d.mark !== mark || d.date !== answerDate || d.detail !== targetEntry.detail || !sameStrings(d.warnings, targetEntry.warnings)) {
+        return stale();
+      }
+      const hasExplicit = app.evidence.some((e) => e.kind === 'historyWarning' && typeof e.at === 'string');
+      if (!hasExplicit && hasBlockerNow && typeof app.updatedAt === 'string' && typeof d.at === 'string' && app.updatedAt > d.at) {
+        return stale();
       }
     }
-  }
-
-  if (!stateValid) {
-    return { ok: false, code: 'STALE_MARK', jobId: job.jobId, reason: `Job ${job.jobId} changed since the question was shown. Ask the person again.` };
+    if (!hasDenialNow || hasBlockerNow) {
+      warningDenials.push({
+        applicationId: app.applicationId,
+        ...(hasDenialNow ? {} : { entry: targetEntry }),
+        evidence: hasDenialNow ? app.evidence : [...app.evidence, targetEntry],
+        blockers: hasBlockerNow ? app.blockers.filter((b) => b !== 'history') : app.blockers,
+        writeEvidence: !hasDenialNow,
+        writeBlocker: hasBlockerNow,
+      });
+    }
   }
 
   const presentIds = new Set(answerRowsNow.map((r) => r.eventId));
-  const missingRows = intendedRows.filter((r) => !presentIds.has(r.eventId));
-  const warningDenials = outcome === 'notApplied'
-    ? buildWarningDenials(apps, job.jobId, mark, now, blockerRemovedAppIds)
-    : [];
-
+  const missingRows = target.rows.filter((r) => !presentIds.has(r.eventId));
+  const needList = target.historyRows !== null && !listIsTarget;
   const save = {
     rows: missingRows,
-    historyRows: targetList,
-    jobUpdate: targetList !== currentList ? { historyRows: targetList } : null,
+    historyRows: target.historyRows ?? currentList,
+    jobUpdate: needList ? { historyRows: target.historyRows } : null,
     warningDenials,
   };
   const err = verifyPlannedSave(store, job, allRows, currentList, save, { expectedWhole: true });
