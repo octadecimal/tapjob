@@ -77,7 +77,11 @@ that may be about such an attempt: only the person can say. In Away, ask when th
 
 `ask` lists earlier applications only the person can explain. Ask about each once,
 then `history` with `"resolutions": [{"jobId", "outcome", "date", "mark?"}]`,
-`jobId` (and `mark`, when present on version 2) from `ask`. `outcome` is
+`jobId` (and `mark`, when present on version 2) from `ask`. On version 2, if the
+person volunteers an answer without a `mark`, or the `mark` is out of date,
+`history` writes nothing and returns that job's current records and `mark` in
+`ask`; show that to the person, then send their answer again with that `mark`.
+`outcome` is
 `notApplied`, `applied`, `rejected`, `withdrawn` or `closed`;
 `date` is when it ended, if they know. Save. In `jobs`, each `ready` one goes ahead
 without another question: with an `applicationId`, `next` with it, or `retry` where

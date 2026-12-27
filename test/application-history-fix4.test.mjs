@@ -213,7 +213,7 @@ test('P2: half-saved denial to a legacy warning (cut after evidence, stopped, ne
     try {
       await startRun(world, ids.run);
       const rep1 = await world.step('report', {});
-      const q1 = (rep1.historyMarks ?? []).find((x) => x.jobId === ids.job.H);
+      const q1 = (rep1.earlier ?? []).flatMap((e) => e.ask ?? []).find((x) => x.jobId === ids.job.H);
       assert.ok(q1?.mark, 'day 1 batch.report must show a mark for the legacy warning');
 
       const ans1 = await world.step('history', { resolutions: [{ jobId: ids.job.H, outcome: 'notApplied', mark: q1.mark }] });
@@ -235,7 +235,7 @@ test('P2: half-saved denial to a legacy warning (cut after evidence, stopped, ne
 
       // Next day: batch.report MUST still ask with a fresh mark, and batch.history removes the blocker!
       const rep2 = await world.step('report', {});
-      const q2 = (rep2.historyMarks ?? []).find((x) => x.jobId === ids.job.H);
+      const q2 = (rep2.earlier ?? []).flatMap((e) => e.ask ?? []).find((x) => x.jobId === ids.job.H);
       assert.ok(q2?.mark, 'next-day batch.report must still give a question with a mark for standing history blocker');
       assert.notEqual(q2.mark, q1.mark, 'next-day mark reflects the new day');
 
@@ -273,9 +273,14 @@ test('P2: half-saved denial to a legacy warning (cut after evidence, stopped, ne
     });
     const lock1 = find('lock', await env.read(), env.opts);
     await env.apply(lock1.writes);
-    const chk1 = find('check', { ...(await env.read()), runId: lock1.runId }, env.opts);
-    const m1 = (chk1.historyMarks ?? []).find((x) => x.jobId === ids.job.H)?.mark;
-    assert.ok(m1, 'day 1 find.check must provide a mark');
+    const ask1 = find('plan', {
+      ...(await env.read()), runId: lock1.runId, width: 'mustHaves', sources: [], candidates: [],
+      history: { resolutions: [{ jobId: ids.job.H, outcome: 'notApplied' }], mail: { checked: true, complete: true } },
+    }, env.opts);
+    assert.equal(ask1.ok, false);
+    assert.equal(ask1.code, 'STALE_MARK');
+    const m1 = (ask1.ask ?? []).find((x) => x.jobId === ids.job.H)?.mark;
+    assert.ok(m1, 'day 1 find.plan ask must provide a mark');
 
     const p1 = find('plan', {
       ...(await env.read()), runId: lock1.runId, width: 'mustHaves', sources: [], candidates: [],
@@ -295,9 +300,14 @@ test('P2: half-saved denial to a legacy warning (cut after evidence, stopped, ne
     const lock2 = find('lock', await env.read(), env.opts);
     await env.apply(lock2.writes);
 
-    const chk2 = find('check', { ...(await env.read()), runId: lock2.runId }, env.opts);
-    const m2 = (chk2.historyMarks ?? []).find((x) => x.jobId === ids.job.H)?.mark;
-    assert.ok(m2, 'next-day find.check must still provide a mark for standing history blocker');
+    const ask2 = find('plan', {
+      ...(await env.read()), runId: lock2.runId, width: 'mustHaves', sources: [], candidates: [],
+      history: { resolutions: [{ jobId: ids.job.H, outcome: 'notApplied' }], mail: { checked: true, complete: true } },
+    }, env.opts);
+    assert.equal(ask2.ok, false);
+    assert.equal(ask2.code, 'STALE_MARK');
+    const m2 = (ask2.ask ?? []).find((x) => x.jobId === ids.job.H)?.mark;
+    assert.ok(m2, 'next-day find.plan ask must still provide a mark for standing history blocker');
 
     const p2 = find('plan', {
       ...(await env.read()), runId: lock2.runId, width: 'mustHaves', sources: [], candidates: [],
@@ -537,8 +547,15 @@ test('P3b: hand edit at each kind of cell -> verify hands out missing/unchanged 
       assert.equal(vSeed.ok, true, vSeed.reason);
     }
 
-    const chk = s.runFind('check', { runId: locked.runId });
-    const mark = (chk.historyMarks ?? []).find((x) => x.jobId === jExist)?.mark;
+    // Obtain the mark for jExist via the Point 6 missing-mark ask flow (no historyMarks).
+    const askRes = s.runFind('plan', {
+      runId: locked.runId, width: 'everything', sources: ['careers'], candidates: [],
+      history: { resolutions: [{ jobId: jExist, outcome: 'notApplied' }] },
+      passes: [],
+    });
+    assert.equal(askRes.ok, false);
+    assert.equal(askRes.code, 'STALE_MARK');
+    const mark = askRes.ask?.find((x) => x.jobId === jExist)?.mark;
     assert.ok(mark, `${kind}: mark must exist`);
 
     const planInput = {
@@ -937,9 +954,9 @@ test('P7: ledger rules catch (a) cell sent whatever its value, (b) appended rows
   }
 });
 
-// ---- Point 8: Marks in doubled scenario files come only from step outputs; historyMarks is v2-only ----
+// ---- Point 8: Marks in doubled scenario files come only from step outputs (historyMarks removed in fix5) ----
 
-test('P8: doubled scenario helpers do not call barred/jobState for marks, and historyMarks is exposed on v2 only', async (t) => {
+test('P8: doubled scenario helpers do not call barred/jobState for marks, and historyMarks is absent', async (t) => {
   const batchTestSrc = readFileSync(new URL('./apply-batch.test.mjs', import.meta.url), 'utf8');
   const findTestSrc = readFileSync(new URL('./find.test.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(batchTestSrc, /\bbarred\b/, 'apply-batch.test.mjs must not call barred');
@@ -947,7 +964,7 @@ test('P8: doubled scenario helpers do not call barred/jobState for marks, and hi
   const batchHelper = batchTestSrc.slice(batchTestSrc.indexOf('async function inWorld'), batchTestSrc.indexOf('const offer ='));
   assert.doesNotMatch(batchHelper, /\bstateOf\b|\bjobState\b/, 'apply-batch helper must not call jobState for marks');
 
-  // Version 1 check & report omit `historyMarks`
+  // Neither v1 nor v2 exposes `historyMarks` on batch.report, find.check, or find.report.
   const v1World = createWorld({ steps: batch });
   try {
     await startRun(v1World, ids.run);
@@ -957,7 +974,6 @@ test('P8: doubled scenario helpers do not call barred/jobState for marks, and hi
     v1World.cleanup();
   }
 
-  // Version 2 check & report include `historyMarks` with non-empty marks
   const env = makePlainV2(t, {
     change(all) {
       all.Jobs = [jobRecord('H', {
@@ -972,7 +988,7 @@ test('P8: doubled scenario helpers do not call barred/jobState for marks, and hi
     },
   });
   const chkV2 = find('check', await env.read(), env.opts);
-  assert.ok(chkV2.historyMarks?.some((m) => m.jobId === ids.job.H && typeof m.mark === 'string' && m.mark.length > 0), 'v2 find.check must include historyMarks');
+  assert.equal(chkV2.historyMarks, undefined, 'v2 find.check must not emit historyMarks');
   const repV2 = find('report', await env.read(), env.opts);
-  assert.ok(repV2.historyMarks?.some((m) => m.jobId === ids.job.H && typeof m.mark === 'string' && m.mark.length > 0), 'v2 find.report must include historyMarks');
+  assert.equal(repV2.historyMarks, undefined, 'v2 find.report must not emit historyMarks');
 });

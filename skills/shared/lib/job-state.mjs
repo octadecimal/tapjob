@@ -122,8 +122,7 @@ export function parkedReleaseChanges(storeAfter, origRow, { now, wasLifted = fal
     ) return null;
     return {
       blockers: currentBlockers,
-      ...(nextAction !== origRow.nextAction && { nextAction }),
-      ...(nextState !== origRow.state && { state: nextState }),
+      ...(!currentBlockers.length && { nextAction: '', state: 'queued' }),
     };
   }
   const is = isBarred !== undefined ? isBarred : (job ? barred(storeAfter, job, now) : null);
@@ -143,8 +142,11 @@ export function parkedReleaseChanges(storeAfter, origRow, { now, wasLifted = fal
   ) return null;
   return {
     blockers: nextBlockers,
-    ...(nextAction !== origRow.nextAction && { nextAction }),
-    ...(nextState !== origRow.state && { state: nextState }),
+    ...(!nextBlockers.length
+      ? { nextAction: '', state: 'queued' }
+      : setOwnNote
+        ? { nextAction }
+        : {}),
   };
 }
 

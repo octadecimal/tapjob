@@ -319,7 +319,10 @@ for this. Read only sent applications and receipts. Add each match to `history.e
 - Outcomes are `applied`, `rejected`, `withdrawn`, `closed`, `uncertain` and
   `notApplied`. `resolutions` records the person's answer about one `jobId`.
   When the question includes a `mark` (version 2), pass that exact `mark` back in
-  the resolution.
+  the resolution. If the person volunteers an answer without a `mark`, or the
+  `mark` is out of date, `plan` writes nothing and returns that job's current
+  records and `mark` in `ask`; show that to the person, then send the resolution
+  again with that `mark`.
 - `mail.complete` is true only if every search (including `historyEmployers`) was read to the end and `unchecked`
   named nobody. Follow [the common-word stop rule](../shared/operations.md#searching-mail)
   for employer searches (not alert searches): when it stops a search, run `searches`

@@ -265,8 +265,12 @@ export function history(input, env) {
     return refuse('Give each earlier application in `ask` once, by its `jobId`.');
   }
   if (!given.every((one) => ANSWERS.includes(one.outcome))) return refuse(`\`outcome\` takes only these: ${ANSWERS.join(', ')}.`);
-  if (isV2 && !given.every((one) => typeof one.mark === 'string' && one.mark.trim())) {
-    return refuse('Each version 2 history answer needs the mark from the question.');
+  if (isV2) {
+    const missingMark = given.filter((one) => typeof one.mark !== 'string' || !one.mark.trim());
+    if (missingMark.length) {
+      const ask = missingMark.map((one) => describeHistoryQuestion(store, byId.get(one.jobId), { now, includeEntries: true }));
+      return refuse('Each version 2 history answer needs the mark from the question. Show the current records in `ask` and send the answer again with its `mark`.', { code: 'STALE_MARK', ask });
+    }
   }
 
   const settledIds = new Set(given.map((one) => one.jobId));
@@ -308,6 +312,10 @@ export function history(input, env) {
           appends: copyAppends,
           updates: [...readable.after, ...beat(context)],
         });
+      }
+      if (!planned.ok && planned.code === 'STALE_MARK') {
+        const ask = [describeHistoryQuestion(store, job, { now, includeEntries: true })];
+        return refuse(planned.reason, { code: 'STALE_MARK', ask });
       }
       if (!planned.ok) return refuse(planned.reason, { ...(planned.code && { code: planned.code }) });
       const { first } = plannedSavesOf(planned);
@@ -865,17 +873,5 @@ export function report(input, env) {
   if (actions.length < 2) actions.push('Say “what’s my status?” at any time.');
 
   const where = { away: ['Away'], here: ['Here'] }[input.mode] ?? [];
-  const historyMarks = profile.schemaVersion === 2
-    ? store.jobs
-      .filter((job) => job.history.length > 0
-        || store.historyIntegrity?.get(job.jobId)?.whole === false
-        || store.applications.some((row) => row.jobId === job.jobId && hasOpenSiteWarning(row, { version: 2 })))
-      .map((job) => describeHistoryQuestion(store, job, { now }))
-    : [];
-  return {
-    ok: true,
-    screen: renderScreen({ skill: 'Apply', context: where, time: screenTime(now, profile.timeZone), items, tables: [needsTable(entries), used.table], actions: actions.slice(0, 4) }),
-    questions, earlier, handoffs,
-    ...(historyMarks.length && { historyMarks }),
-  };
+  return { ok: true, screen: renderScreen({ skill: 'Apply', context: where, time: screenTime(now, profile.timeZone), items, tables: [needsTable(entries), used.table], actions: actions.slice(0, 4) }), questions, earlier, handoffs };
 }

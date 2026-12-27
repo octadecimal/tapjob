@@ -98,12 +98,11 @@ async function machine(change = blank, options = {}) {
     async call(command, extra) {
       const result = find(command, await m.input({ ...(command === 'unlock' && { stop: 'you asked' }), ...extra }), opts);
       if (version === 2) {
-        if (command === 'check') {
-          recordShown(result.historyQuestion?.unsettled);
-          recordShown(result.historyMarks);
+        if (command === 'check') recordShown(result.historyQuestion?.unsettled);
+        if (command === 'plan' && result.ok) {
+          for (const res of extra?.history?.resolutions ?? []) shownMarks.delete(res?.jobId);
+          recordShown(result.summary?.ask);
         }
-        if (command === 'plan' && result.ok) recordShown(result.summary?.ask);
-        if (command === 'report' && result.ok) recordShown(result.historyMarks);
       }
       return result;
     },
@@ -135,25 +134,47 @@ async function machine(change = blank, options = {}) {
     async plan(candidates, extra = {}) {
       if (!m.runId) await m.lock();
       let planExtra = extra;
+      const hadShown = new Set();
       if (version === 2 && Array.isArray(extra?.history?.resolutions)) {
-        const freshMarks = new Map();
-        const checked = await m.call('check', { runId: m.runId, ...(extra.now && { now: extra.now }) });
-        recordShown(checked.historyQuestion?.unsettled, freshMarks);
-        recordShown(checked.historyMarks, freshMarks);
         planExtra = {
           ...extra,
           history: {
             ...extra.history,
             resolutions: extra.history.resolutions.map((res) => {
               if (!res || typeof res !== 'object' || res.mark !== undefined) return res;
-              const mark = freshMarks.get(res.jobId) ?? shownMarks.get(res.jobId);
-              assert.ok(typeof mark === 'string' && mark.length > 0, `program showed no history question mark for job ${res.jobId}`);
-              return { ...res, mark };
+              if (shownMarks.has(res.jobId)) {
+                hadShown.add(res.jobId);
+                return { ...res, mark: shownMarks.get(res.jobId) };
+              }
+              return res;
             }),
           },
         };
       }
-      const result = await m.call('plan', { runId: m.runId, width: 'everything', candidates, sources: SOURCES, history: inventory(), ...planExtra });
+      let result = await m.call('plan', { runId: m.runId, width: 'everything', candidates, sources: SOURCES, history: inventory(), ...planExtra });
+      if (
+        version === 2
+        && !result.ok
+        && result.code === 'STALE_MARK'
+        && Array.isArray(result.ask)
+        && Array.isArray(extra?.history?.resolutions)
+        && extra.history.resolutions.every((r) => r?.mark === undefined && !hadShown.has(r?.jobId))
+      ) {
+        assert.equal(result.writes, undefined);
+        for (const item of result.ask) {
+          assert.ok(typeof item.mark === 'string' && item.mark.length > 0, `STALE_MARK ask for ${item.jobId} is missing its mark`);
+          assert.ok(Array.isArray(item.entries), `STALE_MARK ask for ${item.jobId} is missing its entries`);
+          shownMarks.set(item.jobId, item.mark);
+        }
+        planExtra = {
+          ...extra,
+          history: {
+            ...extra.history,
+            resolutions: extra.history.resolutions.map((res) => (res && typeof res === 'object' && shownMarks.has(res.jobId) ? { ...res, mark: shownMarks.get(res.jobId) } : res)),
+          },
+        };
+        result = await m.call('plan', { runId: m.runId, width: 'everything', candidates, sources: SOURCES, history: inventory(), ...planExtra });
+      }
       assert.equal(result.ok, true, result.reason);
       await m.write(result);
       if (version === 2 && result.writes?.ledger) {
@@ -168,7 +189,17 @@ async function machine(change = blank, options = {}) {
     },
     async trim(extra) {
       const result = await m.call('trim', { runId: m.runId, ...extra });
-      if (result.ok) await m.write(result);
+      if (result.ok) {
+        await m.write(result);
+        if (version === 2 && result.writes?.ledger) {
+          let verified = await m.call('verify', { writes: result.writes, ...(extra.now && { now: extra.now }) });
+          while (!verified.ok) {
+            assert.ok(verified.writes, verified.reason);
+            await m.write(verified);
+            verified = await m.call('verify', { writes: verified.writes, ...(extra.now && { now: extra.now }) });
+          }
+        }
+      }
       return result;
     },
   };
@@ -1839,10 +1870,23 @@ test('a save cut short leaves no ticked job without its answer, and repeating ad
   for (const { tab, records: added } of result.writes.appends) await m.services.sheet.appendRecords(tab, added);
   let store = await m.store();
   assert.deepEqual([one(store, 'Alpha').selected, eligibilityRows(store).length], [false, 1]);
-  // The same call again finishes the job without a second row.
-  const again = await m.trim(ask);
-  assert.equal(again.ok, true, again.reason);
-  assert.deepEqual(again.writes.appends, []);
+  // The same call again finishes the job without a second row (on v2, pending trim ledger refuses
+  // direct repeat with LEDGER_PENDING and verify finishes it without a second row).
+  if (version === 2) {
+    const blocked = await m.trim(ask);
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.code, 'LEDGER_PENDING');
+    const v1 = await m.call('verify', { writes: result.writes });
+    assert.equal(v1.ok, false);
+    assert.deepEqual(v1.writes.appends, []);
+    await m.write(v1);
+    const v2 = await m.call('verify', { writes: v1.writes });
+    assert.equal(v2.ok, true, v2.reason);
+  } else {
+    const again = await m.trim(ask);
+    assert.equal(again.ok, true, again.reason);
+    assert.deepEqual(again.writes.appends, []);
+  }
   store = await m.store();
   assert.deepEqual([one(store, 'Alpha').selected, eligibilityRows(store).length], [true, 1]);
   // After it is all done, a repeat is refused and changes nothing.
@@ -2074,9 +2118,23 @@ test('a save cut short after any single write is safe and finished by repeating 
         if (job.selected && !was[1]) for (const [id, value] of wantedAnswers) assert.equal(state.answers.find((a) => a.answerId === id)?.value, value, `${name} @${k}: ticked without its answer`);
         if (guarded && job.dismissed) assert.match(job.reason, /^Removed: you do not meet a requirement/, `${name} @${k}: the no was lost`);
       }
-      const again = await m.call('trim', { runId: m.runId, ...args });
-      if (again.ok) await m.write(again);
-      else assert.equal(await snapshotOf(m), wanted, `${name} @${k}: refused before it was finished: ${again.reason}`);
+      if (version === 2 && k < all.length) {
+        const again = await m.call('trim', { runId: m.runId, ...args });
+        if (again.ok) await m.write(again);
+        else {
+          assert.equal(again.code, 'LEDGER_PENDING', `${name} @${k}: expected LEDGER_PENDING, got: ${again.reason}`);
+          let v = await m.call('verify', { writes: result.writes });
+          while (!v.ok) {
+            assert.ok(v.writes, `${name} @${k}: verify stalled: ${v.reason}`);
+            await m.write(v);
+            v = await m.call('verify', { writes: v.writes });
+          }
+        }
+      } else {
+        const again = await m.call('trim', { runId: m.runId, ...args });
+        if (again.ok) await m.write(again);
+        else assert.equal(await snapshotOf(m), wanted, `${name} @${k}: refused before it was finished: ${again.reason}`);
+      }
       assert.equal(await snapshotOf(m), wanted, `${name} @${k}: end state differs`);
     }
   }

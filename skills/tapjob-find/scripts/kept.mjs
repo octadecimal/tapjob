@@ -77,6 +77,16 @@ export function searchOf(root, session, run) {
 export function changeSearch(root, session, run, by) {
   if (searchOf(root, session, run)) change(root, SEARCH, (search) => { if (search.run === run) by(search); });
 }
+export function setSearchLedger(root, session, run, ledger) {
+  if (!isProject(root) || !run) return;
+  change(root, SEARCH, (search) => {
+    if (search.run !== run || search.session !== whose(session)) {
+      for (const key of Object.keys(search)) delete search[key];
+      Object.assign(search, { run, session: whose(session) });
+    }
+    search.ledger = ledger;
+  });
+}
 
 // Whoever asks for the lists has the run from `searchOf`, so they are of its session too.
 const own = (kept, run) => (kept.run === run && isObject(kept.lists) ? kept : { run, next: 1, asks: [], lists: {} });

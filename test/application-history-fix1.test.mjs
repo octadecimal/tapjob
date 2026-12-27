@@ -2,7 +2,7 @@
 // Rules R1–R4 plus an independent readable-text checker written from the plan's two tables.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
@@ -205,7 +205,7 @@ test('F2: Claude Code verify with writes:"latest" returns save 2, saves it, and 
   const session = 'sess-f2';
   let callNum = 0;
   let clock = Date.now() - 60_000;
-  const tick = () => new Date(clock += 2000).toISOString();
+  const tick = () => new Date(clock += 500).toISOString();
   const readSheet = () => {
     const req = { spreadsheetId: sheet.id, includeGridData: true, fields: READ_FIELDS };
     const resp = connector.call('get_spreadsheet', req);
@@ -277,13 +277,37 @@ test('F2: Claude Code verify with writes:"latest" returns save 2, saves it, and 
   assert.equal(v1.ok, false, 'verify(latest) must not answer ok while save 2 is pending!');
   assert.ok(v1.save, `verify(latest) must return save 2 to save! got: ${JSON.stringify(v1)}`);
 
-  // Simulate a LOST write on save 2 (429 -> did not land): on v2 verify(latest) works from
-  // the ledger whatever the landing check says and hands save 2 back directly; even if the
-  // next SAVE gets a lost 503 answer AFTER landing in the Sheet, verify(latest) sees it landed and answers ok!
-  sendSave(SAVE_REQUEST, { lost: true, landedAnyway: false });
+  // Simulate a LOST answer on save 2 (503 -> may still arrive): verify(latest) MUST wait
+  // ("a write of the Sheet may still be on its way") and NOT hand back save 2 yet!
+  const send503NotLanded = () => {
+    const id = `write_${callNum += 1}`;
+    const event = {
+      session_id: session, tool_name: SHEETS_WRITE, tool_use_id: id,
+      tool_input: { spreadsheetId: sheet.id, requests: [SAVE_REQUEST] },
+    };
+    const pre = fillWrite({ ...event, hook_event_name: 'PreToolUse' }, { project, now: tick(), lockRoot });
+    assert.ok(pre?.hookSpecificOutput?.updatedInput);
+    endWrite({ ...event, hook_event_name: 'PostToolUseFailure', error: '503 UNAVAILABLE' }, { project });
+  };
+  send503NotLanded();
+  const vWait = runClaudeFind('verify', { writes: 'latest' });
+  assert.equal(vWait.ok, false, 'in-flight 503 save 2 must not answer ok');
+  assert.equal(vWait.save, undefined, 'in-flight 503 save 2 must wait, not hand out save 2 at once');
+  assert.match(vWait.reason, /still be on its way|Wait \d+ minute/i, `expected wait message, got: ${vWait.reason}`);
+
+  // Once the 3-minute wait window has passed without the write landing, verify(latest) hands save 2 back from the ledger;
+  // and if the next SAVE gets a lost 503 answer AFTER landing in the Sheet, verify(latest) sees it landed and answers ok!
+  const readsDir = join(project, '.tapjob', 'reads');
+  for (const f of readdirSync(readsDir)) {
+    if (!f.endsWith('.writing')) continue;
+    const p = join(readsDir, f);
+    const obj = JSON.parse(readFileSync(p, 'utf8'));
+    obj.at = new Date(Date.parse(obj.at) - 4 * 60_000).toISOString();
+    writeFileSync(p, JSON.stringify(obj));
+  }
   const vLost = runClaudeFind('verify', { writes: 'latest' });
   assert.equal(vLost.ok, false, 'lost save 2 must not answer ok');
-  assert.ok(vLost.save, `lost save 2 should hand save 2 back from the ledger: ${JSON.stringify(vLost)}`);
+  assert.ok(vLost.save, `after wait window, lost save 2 should hand save 2 back from the ledger: ${JSON.stringify(vLost)}`);
   sendSave(SAVE_REQUEST, { lost: true, landedAnyway: true }); // landed in Sheet, answer lost (503)!
 
   const v2 = runClaudeFind('verify', { writes: 'latest' });

@@ -167,7 +167,7 @@ export function retirePendingSave(project, session) {
 // Whether these rows, which a step was given, show what was to be saved: { why } when the
 // step may not go on, else { left }, the saves they do not show. read: the name of that
 // read, tabs: all of them, runId: the run the step is for, if it said one, look: it only looks.
-export function lookFor(project, { session, runId, sheetId, tabs, read, now, lockRoot, look }) {
+export function lookFor(project, { session, runId, sheetId, tabs, read, now, lockRoot, look, skipLanding = false }) {
   const own = `${mark(session)}-`;
   let missed = unseen(project, read, { sheetId, now });
   let damaged = false;
@@ -196,6 +196,7 @@ export function lookFor(project, { session, runId, sheetId, tabs, read, now, loc
   const minutes = Math.max(0, ...missed.map((write) => write.left));
   if (minutes) return { why: `Nothing was done: a write of the Sheet may still be on its way. Wait ${minutes} minute${minutes === 1 ? '' : 's'}.` };
   if (missed.length) return { why: 'Nothing was done: that read began before the last write was over, so it may not show it.' };
+  if (skipLanding) return { left: [] };
   if (damaged) return { why: 'Nothing was done: what the last step wanted saved cannot be read, so nobody can tell whether it arrived. Run that step again first.' };
   for (const { path } of held) discard(path);
   return held.length ? { why: missing(project, held[0], { runId, now }) } : { left };

@@ -5,7 +5,7 @@
 // Finding 10 (denied old warning is not open and not re-added after a half-saved denial).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
@@ -135,7 +135,7 @@ function makeClaudeSession(t, { change } = {}) {
     }
     return res;
   };
-  const sendSave = ({ cutAfterRequest = Infinity, cutAfterRowInAppend = Infinity } = {}) => {
+  const sendSave = ({ cutAfterRequest = Infinity, cutAfterRowInAppend = Infinity, error503 = false } = {}) => {
     const id = `w-${callNum += 1}`;
     const ev = { hook_event_name: 'PreToolUse', tool_name: SHEETS_WRITE, tool_use_id: id, session_id: session, tool_input: { spreadsheetId: sheet.id, requests: [SAVE_REQUEST] } };
     const filled = fillWrite(ev, { project: proj, now: nextNow(), lockRoot: locks });
@@ -146,8 +146,22 @@ function makeClaudeSession(t, { change } = {}) {
       reqs = reqs.map((req) => (req.appendCells ? { ...req, appendCells: { ...req.appendCells, rows: req.appendCells.rows.slice(0, cutAfterRowInAppend) } } : req));
     }
     const resp = connector.call('update_spreadsheet', { spreadsheetId: sheet.id, requests: reqs });
-    endWrite({ hook_event_name: 'PostToolUse', tool_name: SHEETS_WRITE, tool_use_id: id, session_id: session, tool_input: { spreadsheetId: sheet.id, requests: reqs }, tool_response: resp }, { project: proj });
+    if (error503) {
+      endWrite({ hook_event_name: 'PostToolUseFailure', tool_name: SHEETS_WRITE, tool_use_id: id, session_id: session, tool_input: { spreadsheetId: sheet.id, requests: reqs }, error: '503 UNAVAILABLE' }, { project: proj });
+    } else {
+      endWrite({ hook_event_name: 'PostToolUse', tool_name: SHEETS_WRITE, tool_use_id: id, session_id: session, tool_input: { spreadsheetId: sheet.id, requests: reqs }, tool_response: resp }, { project: proj });
+    }
     return reqs;
+  };
+  const ageWrites = (ms = 4 * 60_000) => {
+    const dir = join(proj, '.tapjob', 'reads');
+    for (const f of readdirSync(dir)) {
+      if (!f.endsWith('.writing')) continue;
+      const p = join(dir, f);
+      const obj = JSON.parse(readFileSync(p, 'utf8'));
+      obj.at = new Date(Date.parse(obj.at) - ms).toISOString();
+      writeFileSync(p, JSON.stringify(obj));
+    }
   };
   const storeNow = () => {
     const rawTabs = Object.fromEntries(sheet.tabs.map((tObj) => [
@@ -156,7 +170,7 @@ function makeClaudeSession(t, { change } = {}) {
     ]));
     return loadStore({ tabs: rawTabs }, { versions: [1, 2] });
   };
-  return { sheet, connector, runFind, sendSave, storeNow };
+  return { sheet, connector, runFind, sendSave, ageWrites, storeNow };
 }
 
 async function applyWithCuts(services, writes, label) {
@@ -219,17 +233,23 @@ test('D1 (v2): save cut before its first history row is finished from the ledger
   });
   assert.equal(planned.ok, true, planned.reason);
 
-  // Cut right after `before` (readable text + historyRows) BEFORE the first ApplicationHistory row lands!
-  // Request 0 is applicationStatus, request 1 is historyRows, request 2 is appendCells(ApplicationHistory).
-  s.sendSave({ cutAfterRequest: 2 });
+  // Cut right after `before` (readable text + historyRows) BEFORE the first ApplicationHistory row lands,
+  // with an uncertain 503 failure: verify(latest) MUST wait first while the write may still be on its way!
+  s.sendSave({ cutAfterRequest: 2, error503: true });
   const afterCut = s.storeNow();
   assert.equal(afterCut.applicationHistory.length, 0, 'cut before first history row');
   assert.equal(afterCut.historyIntegrity.get(jobId).whole, false);
 
-  // On version 2, verify(latest) works from the ledger whatever the landing check says and finishes the missing row!
+  const vWait = s.runFind('verify', { writes: 'latest' });
+  assert.equal(vWait.ok, false);
+  assert.equal(vWait.save, undefined, 'verify(latest) must wait while uncertain 503 write may still arrive');
+  assert.match(vWait.reason, /still be on its way|Wait \d+ minute/i);
+
+  // Once the wait window passes, verify(latest) works from the ledger whatever the landing check says and finishes the missing row!
+  s.ageWrites();
   const vFinish = s.runFind('verify', { writes: 'latest' });
   assert.equal(vFinish.ok, false);
-  assert.ok(vFinish.save, 'verify(latest) must hand out the missing history row from the ledger');
+  assert.ok(vFinish.save, 'verify(latest) must hand out the missing history row from the ledger after wait');
   s.sendSave();
   const vDone = s.runFind('verify', { writes: 'latest' });
   assert.equal(vDone.ok, true, vDone.reason);

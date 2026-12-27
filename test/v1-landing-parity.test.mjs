@@ -773,9 +773,202 @@ const EXPECTED_WRITES_795A58D = {
       { tab: 'Profile', row: 22, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:05.000Z' },
     ],
   },
+  'batch.approve': {
+    ok: true,
+    before: [],
+    appends: [
+      {
+        tab: 'Profile',
+        rows: [[
+          'batch/b4d22d59-f19d-8198-816d-267aeff58ac1',
+          '{"listId":"00000000-0000-4000-8000-000000000007","mode":"away","approvedAt":"2026-12-23T22:30:03.000Z","scope":{"jobs":[["00000000-0000-4000-8000-000000000100","ca31ab255ebd213d"],["00000000-0000-4000-8000-000000000101","9ad3dcc5c77975db"],["00000000-0000-4000-8000-000000000102","9c4ba1c3ef10a73c"]]},"count":3,"ready":false}',
+          '', 'tapjob', '2026-12-23T22:30:03.000Z',
+        ]],
+      },
+      {
+        tab: 'Applications',
+        rows: [[
+          '28cd05d4-88d5-8bc1-83f9-78a14d2319a6', '00000000-0000-4000-8000-000000000100', 'b4d22d59-f19d-8198-816d-267aeff58ac1',
+          '', '', '', '', 'queued', '[]', '[]', '', '[]', '', '', '', '', '',
+          '[{"at":"2026-12-23T22:30:03.000Z","kind":"approved","detail":"Approved with “apply to all”","title":"Example Role","url":"https://a.example.test/job"}]',
+          '', '2026-12-23T22:30:03.000Z',
+        ]],
+      },
+      {
+        tab: 'Applications',
+        rows: [[
+          '3370b766-0e3d-821f-8d0a-e26cdbd28abe', '00000000-0000-4000-8000-000000000101', 'b4d22d59-f19d-8198-816d-267aeff58ac1',
+          '', '', '', '', 'queued', '[]', '[]', '', '[]', '', '', '', '', '',
+          '[{"at":"2026-12-23T22:30:03.000Z","kind":"approved","detail":"Approved with “apply to all”","title":"Example Role","url":"https://b.example.test/job"}]',
+          '', '2026-12-23T22:30:03.000Z',
+        ]],
+      },
+      {
+        tab: 'Applications',
+        rows: [[
+          '8f2237f5-54cc-894e-8f8e-8ca9f9a5fc62', '00000000-0000-4000-8000-000000000102', 'b4d22d59-f19d-8198-816d-267aeff58ac1',
+          '', '', '', '', 'queued', '[]', '[]', '', '[]', '', '', '', '', '',
+          '[{"at":"2026-12-23T22:30:03.000Z","kind":"approved","detail":"Approved with “apply to all”","title":"Example Role","url":"https://c.example.test/job"}]',
+          '', '2026-12-23T22:30:03.000Z',
+        ]],
+      },
+    ],
+    updates: [
+      { tab: 'Profile', row: 21, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:03.000Z"}' },
+      { tab: 'Profile', row: 21, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:03.000Z' },
+    ],
+  },
+  'batch.ready': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Profile', row: 23, column: 1, header: 'value', value: '{"listId":"00000000-0000-4000-8000-000000000007","mode":"away","approvedAt":"2026-12-23T22:30:03.000Z","scope":{"jobs":[["00000000-0000-4000-8000-000000000100","ca31ab255ebd213d"],["00000000-0000-4000-8000-000000000101","9ad3dcc5c77975db"],["00000000-0000-4000-8000-000000000102","9c4ba1c3ef10a73c"]]},"count":3,"ready":true}' },
+      { tab: 'Profile', row: 23, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:04.000Z' },
+      { tab: 'Profile', row: 21, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:04.000Z"}' },
+      { tab: 'Profile', row: 21, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:04.000Z' },
+    ],
+  },
+  'batch.next': {
+    ok: true,
+    before: [],
+    appends: [{
+      tab: 'Profile',
+      rows: [[
+        'run/00000000-0000-4000-8000-000000000004',
+        '{"startedAt":"2026-12-23T22:30:01.000Z","blockedSites":[],"visited":{},"marks":{},"lastSite":"a.example.test","lastAt":"2026-12-23T22:30:05.000Z"}',
+        '', 'tapjob', '2026-12-23T22:30:05.000Z',
+      ]],
+    }],
+    updates: [
+      { tab: 'Profile', row: 21, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:05.000Z"}' },
+      { tab: 'Profile', row: 21, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:05.000Z' },
+    ],
+  },
+  'batch.block': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Profile', row: 24, column: 1, header: 'value', value: '{"startedAt":"2026-12-23T22:30:01.000Z","blockedSites":["b.example.test"],"visited":{},"marks":{},"lastSite":"a.example.test","lastAt":"2026-12-23T22:30:05.000Z","blockedAt":{"b.example.test":"2026-12-23T22:30:06.000Z"}}' },
+      { tab: 'Profile', row: 24, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:06.000Z' },
+      { tab: 'Profile', row: 21, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:06.000Z"}' },
+      { tab: 'Profile', row: 21, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:06.000Z' },
+    ],
+  },
+  'batch.cancel': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Profile', row: 23, column: 1, header: 'value', value: '{"listId":"00000000-0000-4000-8000-000000000007","mode":"away","approvedAt":"2026-12-23T22:30:03.000Z","scope":{"jobs":[["00000000-0000-4000-8000-000000000100","ca31ab255ebd213d"],["00000000-0000-4000-8000-000000000101","9ad3dcc5c77975db"],["00000000-0000-4000-8000-000000000102","9c4ba1c3ef10a73c"]]},"count":3,"ready":true,"cancelledAt":"2026-12-23T22:30:07.000Z"}' },
+      { tab: 'Profile', row: 23, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:07.000Z' },
+      { tab: 'Profile', row: 21, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:07.000Z"}' },
+      { tab: 'Profile', row: 21, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:07.000Z' },
+    ],
+  },
+  'batch.answer': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Answers', row: 2, column: 5, header: 'source', value: 'person' },
+      { tab: 'Answers', row: 2, column: 6, header: 'ownWording', value: false },
+      { tab: 'Answers', row: 2, column: 7, header: 'answeredAt', value: '2026-12-23T22:30:06.000Z' },
+      { tab: 'Answers', row: 2, column: 4, header: 'value', value: '2 weeks' },
+      { tab: 'Profile', row: 21, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:06.000Z"}' },
+      { tab: 'Profile', row: 21, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:06.000Z' },
+    ],
+  },
+  'batch.verify': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [],
+  },
+  'attempt.abort': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Applications', row: 8, column: 16, header: 'mailDay', value: '' },
+      { tab: 'Applications', row: 8, column: 10, header: 'nextAction', value: 'Prepare again: changed my mind' },
+      { tab: 'Applications', row: 8, column: 19, header: 'updatedAt', value: '2026-12-23T22:30:04.000Z' },
+      { tab: 'Applications', row: 8, column: 17, header: 'evidence', value: '[{"at":"2026-12-22T17:00:00Z","kind":"approved","detail":"synthetic batch approval","title":"Example Role","url":"https://jobs.example.test/H"},{"at":"2026-12-23T22:30:04.000Z","kind":"preDispatchAbort","detail":"changed my mind"}]' },
+      { tab: 'Applications', row: 8, column: 7, header: 'state', value: 'aborted' },
+      { tab: 'Profile', row: 22, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:04.000Z"}' },
+      { tab: 'Profile', row: 22, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:04.000Z' },
+    ],
+  },
+  'batch.history.emptyNote': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Jobs', row: 8, column: 18, header: 'history', value: '[{"source":"mail","date":"2026-12-01","outcome":"notApplied","confidence":"confirmed","was":"uncertain"}]' },
+      { tab: 'Applications', row: 2, column: 8, header: 'blockers', value: '[]' },
+      { tab: 'Applications', row: 2, column: 19, header: 'updatedAt', value: '2026-12-23T22:30:02.000Z' },
+      { tab: 'Applications', row: 2, column: 10, header: 'nextAction', value: '' },
+      { tab: 'Applications', row: 2, column: 7, header: 'state', value: 'queued' },
+      { tab: 'Profile', row: 22, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:02.000Z"}' },
+      { tab: 'Profile', row: 22, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:02.000Z' },
+    ],
+  },
+  'batch.history.alreadyRuledOut': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Jobs', row: 8, column: 18, header: 'history', value: '[{"source":"mail","date":"2026-12-01","outcome":"notApplied","confidence":"confirmed","was":"uncertain"}]' },
+      { tab: 'Applications', row: 2, column: 8, header: 'blockers', value: '["historyRule"]' },
+      { tab: 'Applications', row: 2, column: 19, header: 'updatedAt', value: '2026-12-23T22:30:02.000Z' },
+      { tab: 'Applications', row: 2, column: 10, header: 'nextAction', value: 'Prior history or another application rules this one out.' },
+      { tab: 'Profile', row: 22, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:02.000Z"}' },
+      { tab: 'Profile', row: 22, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:02.000Z' },
+    ],
+  },
+  'batch.history.alreadyUnconfirmed': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Jobs', row: 8, column: 18, header: 'history', value: '[{"source":"mail","date":"2026-12-01","outcome":"notApplied","confidence":"confirmed","was":"uncertain"}]' },
+      { tab: 'Applications', row: 2, column: 8, header: 'blockers', value: '["historyCoverage"]' },
+      { tab: 'Applications', row: 2, column: 19, header: 'updatedAt', value: '2026-12-23T22:30:02.000Z' },
+      { tab: 'Applications', row: 2, column: 10, header: 'nextAction', value: 'Confirm your earlier applications first' },
+      { tab: 'Profile', row: 21, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:02.000Z"}' },
+      { tab: 'Profile', row: 21, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:02.000Z' },
+    ],
+  },
+  'batch.history.nonParkedLift': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Jobs', row: 8, column: 18, header: 'history', value: '[{"source":"mail","date":"2026-12-01","outcome":"notApplied","confidence":"confirmed","was":"uncertain"}]' },
+      { tab: 'Applications', row: 2, column: 8, header: 'blockers', value: '[]' },
+      { tab: 'Applications', row: 2, column: 19, header: 'updatedAt', value: '2026-12-23T22:30:02.000Z' },
+      { tab: 'Profile', row: 22, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:02.000Z"}' },
+      { tab: 'Profile', row: 22, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:02.000Z' },
+    ],
+  },
+  'batch.history.unpickedEmptyNote': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Jobs', row: 8, column: 18, header: 'history', value: '[{"source":"mail","date":"2026-12-01","outcome":"notApplied","confidence":"confirmed","was":"uncertain"}]' },
+      { tab: 'Applications', row: 2, column: 8, header: 'blockers', value: '[]' },
+      { tab: 'Applications', row: 2, column: 19, header: 'updatedAt', value: '2026-12-23T22:30:02.000Z' },
+      { tab: 'Applications', row: 2, column: 10, header: 'nextAction', value: '' },
+      { tab: 'Applications', row: 2, column: 7, header: 'state', value: 'queued' },
+      { tab: 'Profile', row: 22, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:02.000Z"}' },
+      { tab: 'Profile', row: 22, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:02.000Z' },
+    ],
+  },
 };
 
-test('v1 write-order and value parity vs 795a58d across every writing step (run, batch history/park, prepare, attempt, retry, tracking, search)', async () => {
+test('v1 write-order and value parity vs 795a58d across every writing step (run, batch, prepare, attempt/abort, retry, tracking, search)', async () => {
   const actual = {};
 
   // run.start and run.stop
@@ -1000,6 +1193,164 @@ test('v1 write-order and value parity vs 795a58d across every writing step (run,
       actual['search.unlock'] = normStep(find('unlock', { ...(await read()), runId: locked.runId, stop: 'done' }, { lockRoot, newId }));
     } finally {
       rmSync(base, { recursive: true, force: true });
+    }
+  }
+
+  // batch.approve, batch.ready, batch.next, batch.block, batch.cancel (Point 8)
+  const openList = (more) => (r) => {
+    r.Applications = [];
+    r.Answers = [];
+    r.Profile = r.Profile.filter((p) => !p.key.startsWith('batch/'));
+    const site = (l) => ({ url: `https://${l.toLowerCase()}.example.test/job` });
+    r.Jobs = ['A', 'B', 'C'].map((l) => jobRecord(l, site(l))).concat(jobRecord('D', { ...site('D'), selected: false, dismissed: true }));
+    more?.(r);
+  };
+  {
+    const world = createWorld({ steps: batch, change: openList() });
+    try {
+      await startRun(world, ids.run);
+      const off = await world.step('offer', { listId: ids.list });
+      await world.save(off);
+      const app = await world.step('approve', { listId: ids.list, mode: 'away' });
+      actual['batch.approve'] = normStep(app);
+      await world.save(app);
+      const rdy = await world.step('ready', { batchId: app.batchId });
+      actual['batch.ready'] = normStep(rdy);
+      await world.save(rdy);
+      const nxt = await world.step('next', { mode: 'away' });
+      actual['batch.next'] = normStep(nxt);
+      await world.save(nxt);
+      const blk = await world.step('block', { site: 'b.example.test' });
+      actual['batch.block'] = normStep(blk);
+      await world.save(blk);
+      actual['batch.cancel'] = normStep(await world.step('cancel', { batchId: app.batchId }));
+    } finally {
+      world.cleanup();
+    }
+  }
+
+  // batch.answer (Point 8)
+  {
+    const world = createWorld({
+      steps: batch,
+      change: openList((r) => {
+        r.Answers = [{
+          answerId: ids.answerStart, question: 'When can you start?', choices: ['Immediately', '2 weeks'],
+          value: '', scope: { field: 'startDate', jurisdiction: 'US', recipient: 'any', reuse: 'reusable' },
+          source: 'person', ownWording: false, answeredAt: NOW,
+        }];
+      }),
+    });
+    try {
+      await startRun(world, ids.run);
+      const off = await world.step('offer', { listId: ids.list });
+      await world.save(off);
+      const app = await world.step('approve', { listId: ids.list, mode: 'away' });
+      await world.save(app);
+      const rdy = await world.step('ready', { batchId: app.batchId });
+      await world.save(rdy);
+      const appRow = (await world.store()).applications.find((a) => a.jobId === ids.job.A);
+      const prk = await world.step('park', { applicationIds: [appRow.applicationId], blocker: 'question', nextAction: 'Answer start date', answerIds: [ids.answerStart] });
+      await world.save(prk);
+      actual['batch.answer'] = normStep(await world.step('answer', { answerId: ids.answerStart, value: '2 weeks' }));
+    } finally {
+      world.cleanup();
+    }
+  }
+
+  // batch.verify (Point 8)
+  {
+    const world = createWorld({ steps: batch });
+    try {
+      await startRun(world, ids.run);
+      world.later(2 / 60);
+      actual['batch.verify'] = normStep(await world.step('verify', {
+        applicationId: ids.app.F, pageUrl: 'https://jobs.example.test/F', requestedAt: '2026-12-23T22:30:00Z',
+        message: { account: 'person@example.test', from: 'noreply@jobs.example.test', receivedAt: '2026-12-23T22:31:00Z', links: ['https://jobs.example.test/verify?t=abc'] },
+      }));
+    } finally {
+      world.cleanup();
+    }
+  }
+
+  // attempt.abort (Point 8)
+  {
+    const world = createWorld({ steps: batch });
+    try {
+      await startRun(world, ids.run);
+      const common = { manifest: manifestFixture, transport: { name: 'browser', singleAction: true, automaticRetries: false } };
+      await world.save(await world.step('begin', common));
+      await world.save(await world.step('record', common));
+      actual['attempt.abort'] = normStep(await world.step('abort', { applicationId: manifestFixture.applicationId, reason: 'changed my mind' }));
+    } finally {
+      world.cleanup();
+    }
+  }
+
+  // batch.history release cells already at target (Point 4)
+  for (const [name, change] of [
+    ['batch.history.emptyNote', (all) => {
+      const j = all.Jobs.find((x) => x.jobId === ids.job.H);
+      j.history = [{ source: 'mail', date: '2026-12-01', outcome: 'uncertain', confidence: 'ambiguous' }];
+      all.Applications = [applicationRecord('H', 'parked', {
+        applicationId: ids.app.H, jobId: ids.job.H,
+        blockers: ['history'], nextAction: '',
+        updatedAt: '2026-12-22T10:00:00.000Z',
+        evidence: [{ at: '2026-12-22T10:00:00.000Z', kind: 'approved', detail: 'Approved', title: j.title, url: j.url }],
+      })];
+    }],
+    ['batch.history.alreadyRuledOut', (all) => {
+      const jA = all.Jobs.find((x) => x.jobId === ids.job.A);
+      const jH = all.Jobs.find((x) => x.jobId === ids.job.H);
+      jA.employer = 'Employer H'; jA.employerKey = 'employer-h';
+      jA.history = [{ source: 'mail', date: '2026-12-01', outcome: 'applied', confidence: 'confirmed' }];
+      jH.history = [{ source: 'mail', date: '2026-12-01', outcome: 'uncertain', confidence: 'ambiguous' }];
+      all.Applications = [applicationRecord('H', 'parked', {
+        applicationId: ids.app.H, jobId: ids.job.H,
+        blockers: ['history'], nextAction: 'Prior history or another application rules this one out.',
+        updatedAt: '2026-12-22T10:00:00.000Z',
+        evidence: [{ at: '2026-12-22T10:00:00.000Z', kind: 'approved', detail: 'Approved', title: jH.title, url: jH.url }],
+      })];
+    }],
+    ['batch.history.alreadyUnconfirmed', (all) => {
+      all.Profile = all.Profile.filter((p) => p.key !== 'historyCoverage');
+      const jH = all.Jobs.find((x) => x.jobId === ids.job.H);
+      jH.history = [{ source: 'mail', date: '2026-12-01', outcome: 'uncertain', confidence: 'ambiguous' }];
+      all.Applications = [applicationRecord('H', 'parked', {
+        applicationId: ids.app.H, jobId: ids.job.H,
+        blockers: ['history'], nextAction: 'Confirm your earlier applications first',
+        updatedAt: '2026-12-22T10:00:00.000Z',
+        evidence: [{ at: '2026-12-22T10:00:00.000Z', kind: 'approved', detail: 'Approved', title: jH.title, url: jH.url }],
+      })];
+    }],
+    ['batch.history.nonParkedLift', (all) => {
+      const jH = all.Jobs.find((x) => x.jobId === ids.job.H);
+      jH.history = [{ source: 'mail', date: '2026-12-01', outcome: 'uncertain', confidence: 'ambiguous' }];
+      all.Applications = [applicationRecord('H', 'queued', {
+        applicationId: ids.app.H, jobId: ids.job.H,
+        blockers: ['history'], nextAction: '',
+        updatedAt: '2026-12-22T10:00:00.000Z',
+        evidence: [{ at: '2026-12-22T10:00:00.000Z', kind: 'approved', detail: 'Approved', title: jH.title, url: jH.url }],
+      })];
+    }],
+    ['batch.history.unpickedEmptyNote', (all) => {
+      const jH = all.Jobs.find((x) => x.jobId === ids.job.H);
+      jH.selected = false;
+      jH.history = [{ source: 'mail', date: '2026-12-01', outcome: 'uncertain', confidence: 'ambiguous' }];
+      all.Applications = [applicationRecord('H', 'parked', {
+        applicationId: ids.app.H, jobId: ids.job.H,
+        blockers: ['history'], nextAction: '',
+        updatedAt: '2026-12-22T10:00:00.000Z',
+        evidence: [{ at: '2026-12-22T10:00:00.000Z', kind: 'approved', detail: 'Approved', title: jH.title, url: jH.url }],
+      })];
+    }],
+  ]) {
+    const world = createWorld({ steps: batch, change });
+    try {
+      await startRun(world, ids.run);
+      actual[name] = normStep(await world.step('history', { resolutions: [{ jobId: ids.job.H, outcome: 'notApplied' }] }));
+    } finally {
+      world.cleanup();
     }
   }
 

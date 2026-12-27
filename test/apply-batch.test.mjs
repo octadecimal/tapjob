@@ -43,44 +43,56 @@ async function inWorld(change, body, runId = ids.run) {
     };
     const call = async (name, extra) => {
       let args = extra;
+      const hadShown = new Set();
       if (version === 2 && name === 'history' && Array.isArray(extra?.resolutions)) {
-        const st = await world.store();
-        const freshMarks = new Map();
-        const collect = (items) => {
-          for (const item of items ?? []) {
-            if (!item?.jobId) continue;
-            assert.ok(typeof item.mark === 'string' && item.mark.length > 0, `question shown for ${item.jobId} is missing its mark`);
-            freshMarks.set(item.jobId, item.mark);
-            shownMarks.set(item.jobId, item.mark);
-          }
-        };
-        const rep = await world.step('report', {});
-        if (rep.ok) {
-          for (const one of rep.earlier ?? []) collect(one.ask);
-          collect(rep.historyMarks);
-        }
-        const listIds = [...new Set(st.jobs.map((j) => j.listId).filter(Boolean))];
-        for (const listId of listIds) {
-          const off = await world.step('offer', { listId });
-          for (const one of off.left ?? []) collect(one.ask);
-        }
         args = {
           ...extra,
           resolutions: extra.resolutions.map((res) => {
             if (!res || typeof res !== 'object' || res.mark !== undefined) return res;
-            const job = st.jobs.find((j) => j.jobId === res.jobId);
-            if (!job) return res;
-            const hasWarning = st.applications.some((a) => a.jobId === job.jobId && a.state !== 'failed' && (a.blockers.includes('history') || a.evidence.some((e) => e.kind === 'historyWarning')));
-            const eligible = job.history.length > 0 || hasWarning || st.historyIntegrity?.get(job.jobId)?.whole === false;
-            if (!eligible) return res;
-            const mark = freshMarks.get(res.jobId) ?? shownMarks.get(res.jobId);
-            assert.ok(typeof mark === 'string' && mark.length > 0, `program showed no history question mark for job ${res.jobId}`);
-            return { ...res, mark };
+            if (shownMarks.has(res.jobId)) {
+              hadShown.add(res.jobId);
+              return { ...res, mark: shownMarks.get(res.jobId) };
+            }
+            return res;
           }),
         };
       }
-      const result = await world.step(name, args);
+      let result = await world.step(name, args);
+      if (
+        version === 2
+        && name === 'history'
+        && !result.ok
+        && result.code === 'STALE_MARK'
+        && Array.isArray(result.ask)
+        && Array.isArray(extra?.resolutions)
+        && extra.resolutions.every((r) => r?.mark === undefined && !hadShown.has(r?.jobId))
+      ) {
+        // Unasked answer about a settled job: the script wrote nothing and returned current records + mark in `ask`.
+        assert.equal(result.writes, undefined);
+        assert.equal(result.updates, undefined);
+        assert.equal(result.appends, undefined);
+        for (const item of result.ask) {
+          assert.ok(typeof item.mark === 'string' && item.mark.length > 0, `STALE_MARK ask for ${item.jobId} is missing its mark`);
+          assert.ok(Array.isArray(item.entries), `STALE_MARK ask for ${item.jobId} is missing its entries`);
+          shownMarks.set(item.jobId, item.mark);
+        }
+        args = {
+          ...extra,
+          resolutions: extra.resolutions.map((res) => (res && typeof res === 'object' && shownMarks.has(res.jobId) ? { ...res, mark: shownMarks.get(res.jobId) } : res)),
+        };
+        result = await world.step(name, args);
+      }
       if (version === 2) {
+        if (name === 'history' && result.ok) {
+          for (const res of extra?.resolutions ?? []) shownMarks.delete(res?.jobId);
+        }
+        if (name === 'park' && result.ok) {
+          const st = await world.store();
+          for (const appId of extra?.applicationIds ?? []) {
+            const row = st.applications.find((a) => a.applicationId === appId);
+            if (row) shownMarks.delete(row.jobId);
+          }
+        }
         for (const one of result.left ?? []) recordAsk(one.ask);
         for (const one of result.jobs ?? []) recordAsk(one.ask);
         for (const one of result.earlier ?? []) recordAsk(one.ask);

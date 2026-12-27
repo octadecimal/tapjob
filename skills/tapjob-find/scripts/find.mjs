@@ -12,7 +12,7 @@ import { cloneJob, parseTable, assemblePages, encodeCell, encodeRecord } from '.
 import { cellUpdates, reconcileAppend } from '../../shared/lib/writes.mjs';
 import { parseCell, isTime, isDate } from '../../shared/lib/values.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
-import { hasOpenSiteWarning, samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, holders, oneRoleRule, reservable, settleHistory, standing, toldApplied, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
+import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, holders, oneRoleRule, reservable, settleHistory, standing, toldApplied, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
 import { createHistoryIndex, describeHistoryQuestion, describeIntegrityIssue, describeSiteWarnings, loadApplicationHistory, NOT_KEPT, notWholeJobs, planHistoryChange, plannedSavesOf, reconcileEvidenceLedger } from '../../shared/lib/history-events.mjs';
 import { orderedReleaseUpdate, pendingWarningReleases } from '../../shared/lib/job-state.mjs';
 import { planReadableUpdates, readableTextsForStore } from '../../shared/lib/readable-status.mjs';
@@ -29,7 +29,7 @@ import { forgetMailbox, mailboxFirst, ownMailbox } from '../../shared/lib/mailbo
 import { renderScreen, external, screenTime, savedZone } from '../../shared/lib/render.mjs';
 import { alertSender, webUrl, employerUrl, currentThread, belowFloor, payAgainst, readCriteria, ending, endFault, lastOf, unread, isCut, isCurrency, asked, isOld, REQUIREMENTS, PAY_PERIODS, BASES, enoughFor, MINUTES, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
 import { ONLY_MISSING, askedFor, endSearch, leftLines, openAfter, prepare, prove, settle as settleLists, settledIn, sourceName } from './handin.mjs';
-import { changeSearch, searchOf, startSearch } from './kept.mjs';
+import { changeSearch, searchOf, setSearchLedger, startSearch } from './kept.mjs';
 
 const TAB_LIST = ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'];
 const MAIL_GAP = 'Sent mail and receipts not fully checked';
@@ -292,6 +292,7 @@ function intakeV2(ctx, jobs, history, env, now) {
 
   const resolutions = list(history?.resolutions);
   const resolvedIds = new Set();
+  const missingMarkJobs = [];
   for (const res of resolutions) {
     const job = store.jobs.find((j) => j.jobId === res?.jobId);
     if (!job || !ANSWERS.includes(res?.outcome) || resolvedIds.has(job.jobId)) {
@@ -301,9 +302,17 @@ function intakeV2(ctx, jobs, history, env, now) {
       refuse('Cannot add new history entries and answer about the same job in one step.');
     }
     if (typeof res.mark !== 'string' || !res.mark.trim()) {
-      refuse('Each version 2 history answer needs the mark from the question.');
+      missingMarkJobs.push(job);
     }
     resolvedIds.add(job.jobId);
+  }
+  if (missingMarkJobs.length) {
+    return {
+      staleMarks: true,
+      code: 'STALE_MARK',
+      reason: 'Each version 2 history answer needs the mark from the question. Show the current records in `ask` and send the answer again with its `mark`.',
+      ask: missingMarkJobs.map((job) => describeHistoryQuestion(store, job, { now, includeEntries: true })),
+    };
   }
 
   const sheetIndex = createHistoryIndex(store);
@@ -319,7 +328,15 @@ function intakeV2(ctx, jobs, history, env, now) {
     const workingJob = jobs.find((j) => j.jobId === jobId);
     if (newJobIds.has(jobId)) {
       const planned = planHistoryChange(store, workingJob, { kind: 'init', entries }, { now, sheetIndex });
-      if (!planned.ok) refuse(planned.reason);
+      if (!planned.ok && planned.code === 'STALE_MARK') {
+      return {
+        staleMarks: true,
+        code: 'STALE_MARK',
+        reason: planned.reason,
+        ask: [describeHistoryQuestion(store, storeJob, { now, includeEntries: true })],
+      };
+    }
+    if (!planned.ok) refuse(planned.reason);
       const { first } = plannedSavesOf(planned);
       workingJob.historyRows = first?.historyRows ?? planned.historyRows;
       if (first?.rows.length) {
@@ -330,7 +347,15 @@ function intakeV2(ctx, jobs, history, env, now) {
     } else {
       const storeJob = store.jobs.find((j) => j.jobId === jobId);
       const planned = planHistoryChange(store, storeJob, { kind: 'evidence', entries }, { now, sheetIndex });
-      if (!planned.ok) refuse(planned.reason);
+      if (!planned.ok && planned.code === 'STALE_MARK') {
+      return {
+        staleMarks: true,
+        code: 'STALE_MARK',
+        reason: planned.reason,
+        ask: [describeHistoryQuestion(store, storeJob, { now, includeEntries: true })],
+      };
+    }
+    if (!planned.ok) refuse(planned.reason);
       const { saves } = plannedSavesOf(planned);
       if (saves.length) {
         evidenceEntries.push(evidenceLedgerEntry(jobId, saves));
@@ -355,6 +380,14 @@ function intakeV2(ctx, jobs, history, env, now) {
       const copy = planHistoryChange(store, storeJob, { kind: 'oldCell' }, { now, sheetIndex });
       if (!copy.ok) refuse(copy.reason);
       return { uncopied: true, code: planned.code, reason: planned.reason, jobId: res.jobId, copy };
+    }
+    if (!planned.ok && planned.code === 'STALE_MARK') {
+      return {
+        staleMarks: true,
+        code: 'STALE_MARK',
+        reason: planned.reason,
+        ask: [describeHistoryQuestion(store, storeJob, { now, includeEntries: true })],
+      };
     }
     if (!planned.ok) refuse(planned.reason);
     const { first } = plannedSavesOf(planned);
@@ -866,15 +899,6 @@ const coverageRows = (profile) => Object.entries(profile).filter(([k]) => k.star
 
 // ---- Commands ----
 
-function v2HistoryMarks(store, now) {
-  if (store?.profile?.schemaVersion !== 2) return [];
-  return store.jobs
-    .filter((j) => j.history.length > 0
-      || store.historyIntegrity?.get(j.jobId)?.whole === false
-      || store.applications.some((a) => a.jobId === j.jobId && hasOpenSiteWarning(a, { version: 2 })))
-    .map((j) => describeHistoryQuestion(store, j, { now }));
-}
-
 function historyQuestion(store, waiting, now) {
   const { profile, jobs } = store;
   const history = profile.historyCoverage;
@@ -930,7 +954,6 @@ function check(ctx, input, env) {
   for (const row of coverageRows(profile).filter((r) => r.scope === scopeOf(criteria)).sort((a, b) => String(a.at ?? a.date).localeCompare(String(b.at ?? b.date)) || a.pass - b.pass)) {
     latest.set(row.source, { source: row.source, query: row.query, cursor: row.cursor, complete: row.complete, gaps: row.gaps, date: row.date });
   }
-  const historyMarks = v2HistoryMarks(store, input.now);
   return {
     ok: true, criteria, openList: open[0] ?? null, resume: [...latest.values()],
     waiting: store.jobs.filter((j) => open[0] && j.listId === open[0] && !j.dismissed && j.verification !== 'closed' && heldFor(j.reason) && !heldFor(j.reason).refused)
@@ -939,7 +962,6 @@ function check(ctx, input, env) {
     lookUp: store.jobs.filter((j) => !j.listId && !j.dismissed && j.verification === 'unverified' && j.checkedAt && !isOld(j.checkedAt, input.now) && partsOf(j.reason, HELD).some((why) => LOOK_UP.test(why) && !why.includes(LOOKED)))
       .slice(-25).map((j) => ({ employer: j.employer, title: j.title, links: [j.url, ...j.aliases].filter(Boolean) })),
     historyQuestion: historyQuestion(store, [...waiting], input.now),
-    ...(historyMarks.length && { historyMarks }),
     historyFrom: firstDay({ from: profile.historyCoverage?.from, undated: openEnded(profile.historyCoverage), first: profile.historyCoverage?.first }, knownDatesOf(profile, store)),
     historyKnown: earliestDate(knownDatesOf(profile, store)),
     historyFirst: profile.historyCoverage?.first ?? null,
@@ -1133,6 +1155,9 @@ function plan(ctx, input, env) {
   let v2 = null;
   if (ctx.version === 2) {
     v2 = intakeV2(ctx, jobs, history, env, now);
+    if (v2.staleMarks) {
+      return { ok: false, code: v2.code, reason: v2.reason, ask: v2.ask };
+    }
     if (v2.uncopied) {
       const { saves: copySaves } = plannedSavesOf(v2.copy);
       if (!copySaves.length) {
@@ -1835,6 +1860,14 @@ const isRelease = ({ before = [], appends, updates }) => !before.length && !appe
 const isCoverageRecord = (r) => r?.key === 'historyCoverage';
 const isCoverageCell = (u) => u.tab === 'Profile' && u.id === 'historyCoverage';
 const isLockCell = (u) => u.tab === 'Profile' && u.id === 'lock';
+const sameLedger = (a, b) => Boolean(a && b && digestOf(a) === digestOf(b));
+const SAVES_RECORDS = new Set(['plan', 'trim']);
+function keepLedger(project, session, writes) {
+  if (!writes?.ledger || !writes.runId) return;
+  const hasNonLock = Boolean(writes.before?.length || writes.appends?.length || writes.updates?.some((u) => !isLockCell(u)));
+  if (!hasNonLock) return;
+  setSearchLedger(project, session, writes.runId, writes.ledger);
+}
 
 function orderV2Save(writes) {
   if (writes.before?.length) {
@@ -1986,6 +2019,7 @@ function emitNextFromLedger(ctx, input, ledger, { owner = null } = {}) {
       continue;
     }
     if (!rec.done) {
+      if (rec.conflicted) hasHistoryConflict = true;
       if (rec.save.jobUpdate?.historyRows !== undefined) {
         out.beforeUpdate('Jobs', ev.jobId, { historyRows: rec.save.jobUpdate.historyRows });
       }
@@ -2302,10 +2336,8 @@ function report(ctx, input, env) {
   if (!writes) actions.push('Continue on the machine that is set up as the writer.');
   if (!able) actions.push('Say “what’s my status?” to see where things stand.');
 
-  const historyMarks = v2HistoryMarks(store, input.now);
   return {
     ok: true,
-    ...(historyMarks.length && { historyMarks }),
     screen: renderScreen({ skill: 'Find', time: screenTime(input.now, profile.timeZone), items, tables, actions: actions.slice(0, 4) }),
   };
 }
@@ -2372,11 +2404,11 @@ export function find(command, given, options = {}) {
   const checking = Boolean(session) && command === 'verify' && given?.writes === 'latest';
   const last = checking ? lastSave(verifiedProject, session, { lockRoot })?.writes : undefined;
   const activeKeptLedger = (!last || !isRelease(last)) ? searchOf(verifiedProject, session)?.ledger : undefined;
-  const hasV2Ledger = Boolean(
+  const skipLanding = Boolean(
     (checking && (!last || !isRelease(last)) && (activeKeptLedger || last?.ledger))
-    || (['plan', 'trim'].includes(command) && keptLedgerForCmd),
+    || (SAVES_RECORDS.has(command) && keptLedgerForCmd),
   );
-  const taken = takeRead(given, { session, lockRoot }, { project: verifiedProject, bound: true, look: ['check', 'report'].includes(command) || hasV2Ledger });
+  const taken = takeRead(given, { session, lockRoot }, { project: verifiedProject, bound: true, look: ['check', 'report'].includes(command), skipLanding });
   if (taken.refusal?.missing) {
     // The run still lets go of this machine, as `unlock` does with any failed read. Not
     // when only its last save is missing in the Sheet: that one can still be sent again.
@@ -2386,10 +2418,6 @@ export function find(command, given, options = {}) {
     }
     if (prepared?.keeps) taken.refusal.reason += ONLY_MISSING;
     return taken.refusal;
-  }
-  if (hasV2Ledger && taken.taken) {
-    taken.taken.left = [];
-    taken.taken.look = false;
   }
   let { input } = taken;
   options.onRead?.(taken.taken);
@@ -2429,16 +2457,18 @@ export function find(command, given, options = {}) {
       else delete search.plan;
     });
   }
-  if (command === 'plan' && result.writes?.ledger) {
-    const w = result.writes;
-    const hasNonLock = Boolean(w.before?.length || w.appends?.length || w.updates?.some((u) => !isLockCell(u)));
-    if (hasNonLock) {
-      changeSearch(verifiedProject, session, result.writes.runId, (search) => { search.ledger = result.writes.ledger; });
-    }
+  if (SAVES_RECORDS.has(command) && result.writes?.ledger) {
+    keepLedger(verifiedProject, session, result.writes);
   }
-  if (command === 'verify' && (result.ok || result.ledgerClosed) && input?.writes?.runId) {
-    changeSearch(verifiedProject, session, input.writes.runId, (search) => { delete search.ledger; });
-    if (session && (hasV2Ledger || input?.writes?.ledger)) forgetKept(verifiedProject, session, ['save', 'sent']);
+  if (command === 'verify' && (result.ok || result.ledgerClosed) && input?.writes?.runId && input?.writes?.ledger) {
+    let closedStored = false;
+    changeSearch(verifiedProject, session, input.writes.runId, (search) => {
+      if (sameLedger(search.ledger, input.writes.ledger)) {
+        delete search.ledger;
+        closedStored = true;
+      }
+    });
+    if (session && closedStored) forgetKept(verifiedProject, session, ['save', 'sent']);
   }
   if (command === 'plan' && result.ok) {
     const { notSeen, bySystem } = settleLists(verifiedProject, session, given.runId, { done: prepared.done, input: given, saved: result.saved, summary: result.summary, now: at });
@@ -2477,6 +2507,27 @@ function steps(command, input, options, refused) {
       }),
     };
   };
+  let ctxVersion = null;
+  const detectVersion = () => {
+    if (ctxVersion !== null) return ctxVersion;
+    try {
+      const pages = input?.tabs?.Profile?.pages;
+      if (!pages) return SCHEMA_VERSION;
+      const raw = assemblePages('Profile', pages);
+      try {
+        return peekSchemaVersion(parseTable('Profile', raw).records);
+      } catch {
+        const [hdr, ...rows] = raw ?? [];
+        const k = Array.isArray(hdr) ? hdr.indexOf('key') : -1;
+        const v = Array.isArray(hdr) ? hdr.indexOf('value') : -1;
+        if (k >= 0 && v >= 0) {
+          const hit = rows.find((r) => r?.[k] === 'schemaVersion');
+          if (hit && (hit[v] === 2 || String(hit[v]).trim() === '2')) return 2;
+        }
+      }
+    } catch { /* unreadable Profile -> default to version 1 */ }
+    return SCHEMA_VERSION;
+  };
   if (refused) return blocked(refused);
   const gap = lacks(input, NEEDS[command] ?? []);
   try {
@@ -2492,6 +2543,7 @@ function steps(command, input, options, refused) {
       return unlock({ ...input, now }, env);
     }
     const ctx = read(input, versions);
+    ctxVersion = ctx.version;
     if (!env.lockOptions.root) return blocked(NO_ROOT().reason, NO_ROOT().missing);
     prove(env.project, env.session, ctx.store);
     return COMMANDS[command](ctx, { ...input, now }, env);
@@ -2500,7 +2552,8 @@ function steps(command, input, options, refused) {
     const lockReason = lockErrorReason(error);
     if (lockReason) return blocked(lockReason);
     if (!(error instanceof TapjobError) && !(error instanceof Refusal)) throw error;
-    return blocked(error.message, error.missing, error.code);
+    const code = error.code && (detectVersion() === 2 || error instanceof Refusal) ? error.code : undefined;
+    return blocked(error.message, error.missing, code);
   }
 }
 
