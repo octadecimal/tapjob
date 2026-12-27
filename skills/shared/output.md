@@ -11,6 +11,21 @@ Every Tapjob skill shows results in this order:
 5. **What you can do next**, with two to four actions, the most likely first.
    One is enough only when nothing else is possible.
 
+Every message that ends a turn finishes with **What you can do next**. Give
+the exact words to say, most likely first. When Tapjob is waiting, put the one
+thing it needs first. A question asked with the question tool needs no list.
+Its choices are the actions.
+
+For example, a progress message can end this way:
+
+```markdown
+- The LinkedIn alert is listed. Indeed needs you to sign in.
+
+**What you can do next**
+- Sign in on the Indeed tab, then say “I’m signed in”.
+- Say “skip Indeed” to continue without that alert.
+```
+
 ## Showing a `screen`
 
 Paste a script's `screen` unchanged, then add anything else below it. Never

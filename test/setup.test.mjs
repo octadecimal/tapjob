@@ -1,7 +1,7 @@
 import './plain-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync, symlinkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -10,11 +10,14 @@ import { planSetup, CAPABILITIES, CHECK_TAB } from '../skills/tapjob-setup/scrip
 import { acquireLocalLock, localLockHolder, releaseLocalLock, takeOverLocalLock } from '../skills/shared/lib/local-lock.mjs';
 import { TABS, TAB_NAMES } from '../skills/shared/lib/schema.mjs';
 import { encodeRecord } from '../skills/shared/lib/table.mjs';
-import { applicationRecord, jobRecord, records, wholeTab } from '../skills/shared/fixtures/records.mjs';
+import { applicationRecord, jobRecord, records, wholeTab, ids, NOW, snapshot, resumeDigest } from '../skills/shared/fixtures/records.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { searched } from '../skills/shared/practice/connector.mjs';
 import { matchAnswer, checkPermission } from '../skills/shared/lib/answers.mjs';
 import { resolveDemographic } from '../skills/shared/lib/demographics.mjs';
+import { prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
+import { external } from '../skills/shared/lib/render.mjs';
+import { sha256 } from '../skills/shared/lib/digest.mjs';
 
 // Everything here is synthetic: an invented person, a fake Drive and Sheet.
 const MAILBOX = 'person@example.test';
@@ -102,7 +105,7 @@ function drive(w, person = {}, { runId, crash, limit = 60, override = {} } = {})
     const bound = sheetOf(w);
     const input = {
       project: w.project, runId: id, capabilities: [...CAPABILITIES], interpretsInput: false,
-      accounts: { gmail: [MAILBOX], drive: [MAILBOX] }, name: 'Sam Example', resumeFile: w.resume,
+      accounts: { gmail: [MAILBOX], drive: [MAILBOX] }, name: 'Sam Example', resumeFile: w.resume, resumeName: basename(told.resumeFile ?? w.resume),
       facts: FACTS, timeZone: 'America/Los_Angeles', ...told, ...looked, ...known, ...override,
     };
     if (bound) Object.assign(input, { file: meta(bound), tabNames: Object.keys(bound.tabs), tabs: pages(bound) });
@@ -142,6 +145,273 @@ const answerValue = (store, field, jurisdiction) => store.answers.find((a) => a.
 const items = (screen) => screen.split('\n').filter((l) => l.startsWith('- '));
 const actions = (screen) => items(screen.split('**What you can do next**')[1]);
 
+test('setup follow-up questions carry full prompts and show just the next one', (t) => {
+  const w = world(t);
+  const first = drive(w, { resumeName: 'Sam Example.pdf' });
+  assert.equal(first.ask, 'questions');
+  assert.deepEqual(first.asks.map(({ number }) => number), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  assert.match(first.screen, /Question 1 of 11/);
+  assert.doesNotMatch(first.screen, /Question (2|11) of 11/);
+  assert.ok(first.asks.find(({ number }) => number === 10).topics.includes('veteran'));
+  assert.ok(first.asks.at(-1).question.includes(external(MAILBOX)));
+  const next = drive(w, { answers: { 1: REPLIES[1], 2: REPLIES[2] } });
+  assert.match(next.screen, /Question 3 of 11/);
+  assert.deepEqual(next.asks[0].choices, ['No pay floor']);
+  const permission = drive(w, { answers: REPLIES });
+  assert.deepEqual(permission.asks[0].choices, ['Allow all as shown', 'Decide one at a time']);
+  assert.match(permission.asks[0].question, /All countries and employers/);
+  const one = drive(w, { permissionMode: 'oneAtATime' });
+  assert.match(one.asks[0].question, /Standard consents/);
+  assert.doesNotMatch(one.asks[0].question, /Email verification/);
+  assert.equal(storeOf(w).profile['permission/standardConsent'], undefined);
+  const second = drive(w, { permissionMode: 'oneAtATime', permissions: { standardConsent: PERMISSIONS.standardConsent } });
+  assert.match(second.asks[0].question, /Email verification/);
+  assert.equal(storeOf(w).profile['permission/emailVerification'], undefined);
+  const alerts = drive(w, { permissions: PERMISSIONS });
+  assert.deepEqual(alerts.asks[0].choices, ['Create them for me', 'I’ll do it myself', 'Skip alerts']);
+});
+
+test('setup follow-up saves and clears kinds of work without reopening setup', (t) => {
+  const w = world(t);
+  assert.equal(drive(w, { ...answered, resumeName: 'resume.pdf' }).step, 'done');
+  for (const [skipKinds, expected] of [[['Door-to-door sales'], ['Door-to-door sales']], [null, ['Door-to-door sales']], [[], []]]) {
+    assert.equal(drive(w, { answers: { 8: { skipKinds } } }).step, 'done');
+    assert.deepEqual(storeOf(w).profile.search.skipKinds, expected);
+  }
+});
+
+test('setup follow-up demographic words fill a form or ask when its options do not fit', (t) => {
+  const w = world(t);
+  const reply = { choice: 'ask', answers: { gender: 'Woman' } };
+  const done = drive(w, { ...answered, resumeName: 'resume.pdf', answers: { ...REPLIES, 10: reply } });
+  assert.equal(done.step, 'done');
+  assert.doesNotMatch(done.screen, /Woman/);
+  const form = (options) => {
+    const r = records();
+    Object.assign(r.Applications.find((row) => row.applicationId === ids.app.H), { state: 'queued', answerIds: [] });
+    r.Answers.push(...storeOf(w).answers);
+    const url = 'https://jobs.example.test/H';
+    return prepare({
+      store: loadStore(snapshot((rows) => Object.assign(rows, r))), applicationId: ids.app.H, now: NOW, accounts: [MAILBOX], jurisdiction: 'CA',
+      channel: 'web', posting: { url, title: 'Example Role' }, facts: [], files: { resume: { path: 'resume.pdf', digest: resumeDigest } },
+      form: { url, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false,
+        fields: [{ key: 'gender', label: 'Gender', type: 'select', meaning: 'demographics.gender', about: 'applicant', required: true, visible: true, value: '', options }] },
+    });
+  };
+  assert.ok(form(['Male', 'Female']).actions.some(({ op, value }) => op === 'set' && value === 'Female'));
+  assert.match(JSON.stringify(form(['Cis woman', 'Trans woman']).save.answers), /demographics.gender/);
+  assert.equal(drive(w, { answers: { 1: ['Other job'], 10: { choice: 'blank', answers: { unknown: 'Other' } } } }).step, 'blocked');
+  assert.deepEqual(storeOf(w).profile.search.titles, REPLIES[1]);
+  assert.equal(drive(w, { answers: { 10: 'decline' } }).step, 'done');
+  assert.equal(answerValue(storeOf(w), 'demographics.gender', 'any'), 'Woman');
+  const optional = { field: 'demographics.gender', question: 'Gender', choices: ['Cis woman', 'Trans woman', 'Prefer not to say'], jurisdiction: 'GB', employerKey: 'another-employer', required: false };
+  assert.equal(resolveDemographic(storeOf(w).answers, optional).status, 'none');
+  assert.equal(drive(w, { answers: { 10: { choice: 'ask', answers: { gender: null } } } }).step, 'done');
+  assert.equal(answerValue(storeOf(w), 'demographics.gender', 'any'), '');
+});
+
+test('setup follow-up keeps a temporary attachment under its original name', (t) => {
+  const w = world(t);
+  const unnamed = drive(w, { resumeName: undefined });
+  assert.equal(unnamed.ask, 'resumeName');
+  assert.equal(w.files.length, 0);
+  assert.equal(bindingOf(w), null);
+  for (const resumeName of ['../outside.pdf', 'COM1.pdf', 'Sam.pdf ', 'Sam.docx', 'Sam:Example.pdf', 'Résumé 999-99-9999.pdf']) {
+    assert.equal(drive(w, { resumeName }).step, 'blocked', resumeName);
+  }
+  const done = drive(w, { ...answered, resumeName: 'Sam Example.pdf' });
+  assert.equal(done.step, 'done');
+  const saved = bindingOf(w).resumeFile;
+  assert.equal(saved, join(w.project, 'resume', storeOf(w).profile.resumeDigest.slice(0, 8), 'Sam Example.pdf'));
+  assert.deepEqual(readFileSync(saved), readFileSync(w.resume));
+  assert.match(done.screen, /Sam Example\.pdf/);
+  assert.ok(done.screen.includes(external(join(w.project, 'resume'), 300)));
+  const binding = join(w.project, '.tapjob', 'binding.json');
+  writeFileSync(binding, JSON.stringify({ ...bindingOf(w), resumeFile: w.resume }));
+  assert.match(drive(w).screen, /temporary folder/i);
+  assert.equal(drive(w, { confirmResume: true, resumeName: 'Sam Example.pdf' }).step, 'done');
+  assert.equal(bindingOf(w).resumeFile, saved);
+});
+
+test('attachment copy refuses a linked folder and an existing file with different bytes', (t) => {
+  const linked = world(t);
+  const elsewhere = join(linked.root, 'outside');
+  mkdirSync(elsewhere);
+  symlinkSync(elsewhere, join(linked.project, 'resume'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.match(drive(linked, { resumeName: 'Sam.pdf' }).screen, /could not be copied/);
+  assert.deepEqual(readdirSync(elsewhere), []);
+  assert.equal(bindingOf(linked), null);
+
+  const w = world(t);
+  assert.equal(complete(w).step, 'done');
+  const chosen = bindingOf(w).resumeFile;
+  const occupied = join(chosen, '..', 'Sam.pdf');
+  writeFileSync(occupied, 'different synthetic bytes');
+  const result = drive(w, { confirmResume: true, resumeName: 'Sam.pdf', answers: { 1: ['Other job'] } });
+  assert.match(result.screen, /could not be copied/);
+  assert.equal(bindingOf(w).resumeFile, chosen);
+  assert.deepEqual(storeOf(w).profile.search.titles, REPLIES[1]);
+  assert.equal(readFileSync(occupied, 'utf8'), 'different synthetic bytes');
+  assert.deepEqual(readdirSync(join(chosen, '..')).sort(), ['Sam.pdf', 'resume.pdf']);
+});
+
+test('a failed attachment replacement leaves neither lock held', (t) => {
+  const w = world(t);
+  complete(w);
+  writeFileSync(join(bindingOf(w).resumeFile, '..', 'Taken.pdf'), 'different bytes');
+  assert.equal(drive(w, { confirmResume: true, resumeName: 'Taken.pdf' }).step, 'blocked');
+  assert.equal(storeOf(w).profile.lock, undefined);
+  assert.deepEqual(localLocks(w), []);
+  if (process.platform === 'win32') {
+    assert.equal(drive(w, { confirmResume: true, resumeName: 'Resume.pdf' }).step, 'blocked');
+    assert.equal(storeOf(w).profile.lock, undefined);
+    assert.deepEqual(localLocks(w), []);
+  }
+});
+
+test('a résumé replacement stopped before its Sheet write asks again, and only the label waits when the bytes are the same', (t) => {
+  for (const changed of [false, true]) {
+    const w = world(t);
+    complete(w);
+    const replacement = join(w.root, 'replacement.pdf');
+    writeFileSync(replacement, changed ? 'new synthetic résumé bytes' : readFileSync(w.resume));
+    const facts = changed ? { ...FACTS, stated: { ...FACTS.stated, recentRole: 'Example Lead' } } : FACTS;
+    const stopped = drive(w, { confirmResume: true, resumeFile: replacement, facts }, {
+      crash: (op) => op.op === 'updateCells' && op.cells.some((cell) => cell.value === 'replacement.pdf'),
+    });
+    assert.equal(stopped.step, 'crashed');
+    assert.equal(basename(bindingOf(w).resumeFile), 'replacement.pdf');
+    const plain = drive(w, {}, { runId: stopped.runId });
+    if (changed) assert.equal(plain.ask, 'resumeChanged');
+    else {
+      assert.equal(plain.step, 'done');
+      assert.match(plain.screen, /replacement\.pdf/);
+    }
+    assert.equal(storeOf(w).profile.resumeName, 'resume.pdf');
+    assert.equal(drive(w, { confirmResume: true, resumeFile: replacement, facts }, { runId: stopped.runId }).step, 'done');
+    const { profile } = storeOf(w);
+    assert.equal(profile.resumeName, 'replacement.pdf');
+    assert.equal(profile.resumeDigest, sha256(readFileSync(replacement)));
+    assert.deepEqual(profile.facts.stated, facts.stated);
+    assert.equal(profile.lock, undefined);
+    assert.deepEqual(localLocks(w), []);
+  }
+});
+
+test('a résumé confirmed on this machine never replaces a later one from another machine without asking', (t) => {
+  const w = world(t);
+  complete(w);
+  const replacement = join(w.root, 'replacement.pdf');
+  writeFileSync(replacement, 'new synthetic résumé bytes');
+  assert.equal(drive(w, { confirmResume: true, resumeFile: replacement }).step, 'done');
+  const set = (key, value) => { sheetOf(w).tabs.Profile.find((row) => row[0] === key)[1] = value; };
+  set('writerEpoch', '3');
+  set('resumeDigest', 'b'.repeat(64));
+  set('resumeName', 'newer.pdf');
+  writeFileSync(join(w.project, '.tapjob', 'binding.json'), JSON.stringify({ ...bindingOf(w), writerEpoch: 3 }));
+  const writes = w.writes.length;
+  assert.equal(drive(w).ask, 'resumeChanged');
+  assert.equal(w.writes.length, writes);
+});
+
+test('attaching the same résumé again puts back a lost copy and refuses a changed one', (t) => {
+  const w = world(t);
+  complete(w);
+  const { resumeFile } = bindingOf(w);
+  const bytes = readFileSync(w.resume);
+  rmSync(resumeFile);
+  assert.equal(drive(w).step, 'blocked');
+  assert.equal(drive(w, { confirmResume: true }).step, 'done');
+  assert.deepEqual(readFileSync(resumeFile), bytes);
+  writeFileSync(resumeFile, 'different bytes');
+  assert.equal(drive(w, { confirmResume: true }).step, 'blocked');
+  assert.equal(readFileSync(resumeFile, 'utf8'), 'different bytes');
+  assert.equal(storeOf(w).profile.lock, undefined);
+  assert.deepEqual(localLocks(w), []);
+});
+
+test('looking up a résumé with a different local name leaves the Sheet alone', (t) => {
+  const w = world(t);
+  complete(w);
+  const path = join(w.project, '.tapjob', 'binding.json');
+  writeFileSync(path, JSON.stringify({ ...bindingOf(w), resumeFile: w.resume }));
+  sheetOf(w).tabs.Profile.find((row) => row[0] === 'resumeName')[1] = 'older-attachment.pdf';
+  const writes = w.writes.length;
+  assert.equal(drive(w).step, 'done');
+  assert.equal(w.writes.length, writes);
+  assert.equal(storeOf(w).profile.resumeName, 'older-attachment.pdf');
+});
+
+test('a case-only attachment collision through a project junction stops before locking', { skip: process.platform !== 'win32' }, (t) => {
+  const w = world(t);
+  complete(w);
+  const junction = join(w.root, 'alias');
+  symlinkSync(w.project, junction, 'junction');
+  const writes = w.writes.length;
+  const result = drive(w, { confirmResume: true, resumeName: 'Resume.pdf' }, { override: { project: junction }, limit: 12 });
+  assert.equal(result.step, 'blocked');
+  assert.match(result.screen, /could not be copied/);
+  assert.equal(w.writes.length, writes);
+  assert.equal(storeOf(w).profile.lock, undefined);
+  assert.deepEqual(localLocks(w), []);
+});
+
+test('setup leaves form-saved free-text demographic rows byte-identical', (t) => {
+  const w = world(t);
+  complete(w);
+  const field = 'demographics.gender';
+  const need = { field, question: 'Gender', choices: ['Male', 'Female'], jurisdiction: 'CA', employerKey: 'one', required: true };
+  const form = encodeRecord('Answers', {
+    answerId: ids.make(678), question: 'Gender shown in your passport', choices: [], value: 'Man', source: 'person',
+    ownWording: true, answeredAt: NOW, scope: { field, jurisdiction: 'any', recipient: 'any', reuse: 'reusable' },
+  }, Object.keys(TABS.Answers.columns));
+  const original = JSON.stringify(form);
+  sheetOf(w).tabs.Answers.push(form);
+  for (const value of ['Woman', null]) {
+    assert.equal(drive(w, { answers: { 10: { choice: 'ask', answers: { gender: value } } } }).step, 'done');
+    assert.equal(JSON.stringify(form), original);
+    const saved = storeOf(w).answers;
+    assert.equal(saved.find((a) => a.scope.field === field && a.source === 'setup')?.value, value ?? '');
+    if (value) assert.equal(resolveDemographic(saved, need).status, 'disputed');
+    else assert.equal(resolveDemographic(saved, { ...need, question: 'Gender shown in your passport', choices: [] }).value, 'Man');
+  }
+});
+
+test('setup interprets plain requests to leave a demographic topic blank', (t) => {
+  const w = world(t);
+  complete(w);
+  const field = 'demographics.gender';
+  const need = { field, question: 'Gender', choices: [], jurisdiction: 'CA', employerKey: 'one', required: false };
+  for (const value of ['leave blank', 'Leave it blank.', 'blank', 'skip', 'leave it empty', 'blank is part of my answer']) {
+    assert.equal(drive(w, { answers: { 10: { choice: 'ask', answers: { gender: value } } } }).step, 'done');
+    assert.equal(resolveDemographic(storeOf(w).answers, need).value, value.includes('part of') ? value : '');
+  }
+});
+
+test('a nested app attachment is kept and a regular résumé is used in place', (t) => {
+  const attached = world(t);
+  const regular = world(t);
+  const folder = join(attached.root, '.t3', 'thread', 'attachments');
+  mkdirSync(folder, { recursive: true });
+  const upload = join(folder, 'some-id.pdf');
+  writeFileSync(upload, 'synthetic attachment');
+  const sandbox = join(regular.root, 'system-temp');
+  mkdirSync(sandbox);
+  const vars = ['TEMP', 'TMP', 'TMPDIR'];
+  const old = vars.map((key) => process.env[key]);
+  try {
+    vars.forEach((key) => { process.env[key] = sandbox; });
+    assert.equal(drive(attached, { resumeFile: upload, resumeName: undefined }).ask, 'resumeName');
+    assert.equal(drive(attached, { ...answered, resumeFile: upload, resumeName: 'Sam.pdf' }).step, 'done');
+    assert.equal(bindingOf(attached).resumeFile, join(attached.project, 'resume', storeOf(attached).profile.resumeDigest.slice(0, 8), 'Sam.pdf'));
+    assert.equal(drive(regular, { ...answered, resumeName: undefined }).step, 'done');
+    assert.equal(bindingOf(regular).resumeFile, regular.resume);
+    assert.equal(existsSync(join(regular.project, 'resume')), false);
+  } finally {
+    vars.forEach((key, index) => { if (old[index] === undefined) delete process.env[key]; else process.env[key] = old[index]; });
+  }
+});
+
 function assertLayout(screen) {
   assert.match(screen, /^\*\*Tapjob · Setup/);
   assert.match(screen, /\n\n---\n\n\*\*What you can do next\*\*\n\n/);
@@ -159,7 +429,8 @@ test('sets up one Sheet in the approved order and writes completion last', (t) =
   assert.equal(result.step, 'ask');
   assert.equal(result.ask, 'questions');
   assertLayout(result.screen);
-  for (let n = 1; n <= 11; n += 1) assert.match(result.screen, new RegExp(`- Question ${n} ·`));
+  assert.deepEqual(result.asks.map(({ number }) => number), Array.from({ length: 11 }, (_, i) => i + 1));
+  assert.deepEqual(items(result.screen).filter((line) => line.startsWith('- Question ')).length, 1);
   assert.equal(w.files.length, 1);
   assert.match(w.files[0].title, /^Tapjob - Sam Example \([0-9a-f]{8}\)$/);
   assert.deepEqual(Object.keys(w.files[0].tabs).sort(), [...TAB_NAMES, CHECK_TAB].sort());
@@ -203,13 +474,13 @@ test('sets up one Sheet in the approved order and writes completion last', (t) =
 
   // Only the record tabs setup owns received data, and nothing was applied to.
   for (const tab of ['Jobs', 'Applications', 'Replies', 'Outreach', 'Certifications']) assert.equal(sheetOf(w).tabs[tab].length, 1, tab);
-  assert.equal(readdirSync(w.project).join(), '.tapjob');
+  assert.deepEqual(readdirSync(w.project).sort(), ['.tapjob', 'resume']);
   assert.deepEqual(readdirSync(join(w.project, '.tapjob')).sort(), ['binding.json', 'install.json']);
   assert.ok(!existsSync(w.lockRoot) || readdirSync(w.lockRoot).length === 0, 'local locks released');
   const binding = bindingOf(w);
   assert.equal(binding.sheetId, sheetOf(w).id);
   assert.equal(binding.deviceId, profile.writerDevice);
-  assert.equal(binding.resumeFile, w.resume);
+  assert.equal(binding.resumeFile, join(w.project, 'resume', profile.resumeDigest.slice(0, 8), 'resume.pdf'));
   assert.equal(binding.installedRevision, 'a'.repeat(40));
 });
 
@@ -220,11 +491,12 @@ test('the contact details are read from the résumé, shown once and asked for o
   const saved = (w) => Object.fromEntries(storeOf(w).answers.filter((a) => a.value !== '' && ['fullName', 'phone', 'location', 'country', 'state'].includes(a.scope.field)).map((a) => [a.scope.field, a.value]));
   const others = Object.fromEntries(Object.entries(REPLIES).filter(([n]) => n !== '11'));
 
-  // All of it is in the résumé: they see it with the other questions, and say so.
+  // All of it is in the résumé: they see it when they reach question 11.
   const w = world(t);
-  const first = drive(w, { facts: facts() });
+  const first = drive(w, { facts: facts(), answers: others });
   assertLayout(first.screen);
-  assert.match(first.screen, /Question 1 ·[\s\S]*Question 11 ·/);
+  assert.match(first.screen, /Question 11 of 11 ·/);
+  assert.deepEqual(first.asks[0].choices, ['All correct']);
   assert.deepEqual(shown(first.screen), { 'Full name': 'Sam Example', Phone: '+1 555 0100', City: 'Springfield', 'State or province': 'Illinois', Country: 'United States', Email: `${MAILBOX}, where receipts arrive` });
   assert.deepEqual(saved(w), {}, 'nothing is saved before they confirm it');
   // The same reply answers everything, so setup takes no message more.
@@ -235,13 +507,13 @@ test('the contact details are read from the résumé, shown once and asked for o
   // A résumé without a phone number, and that says "Remote".
   const some = facts({ phone: '', city: '', state: '' }, { email: 'old@example.test' });
   const partly = world(t);
-  const asked = shown(drive(partly, { facts: some }).screen);
+  const asked = shown(drive(partly, { facts: some, answers: others }).screen);
   assert.deepEqual([asked.Phone, asked.City, asked['State or province'], asked.Country], ['! Missing', '! Missing', '! Missing', 'United States']);
   assert.match(asked.Email, /not old@example\.test from your résumé/);
   // "That is right" leaves what is missing open, and only that.
   const again = drive(partly, { facts: some, answers: { ...others, 11: { phone: '+1 555 0100' } } });
   assert.equal(again.ask, 'questions');
-  assert.doesNotMatch(again.screen, /Question ([1-9]|10) ·/);
+  assert.deepEqual(again.asks.map(({ number }) => number), [11]);
   assert.deepEqual(shown(again.screen).Phone, '+1 555 0100');
   assert.equal(drive(partly, { answers: { 11: { city: 'Springfield', state: 'Illinois' } } }).ask, 'permissions');
   assert.deepEqual(saved(partly), saved(w));
@@ -336,12 +608,12 @@ test('optional disclosures can be declined and salary left to ask each time', (t
 
 test('the demographic question says what each choice does, and each does it', (t) => {
   const w = world(t);
-  const shown = drive(w).screen;
-  assert.ok(items(shown).includes('- Question 10 · How should I handle optional demographic questions? '
+  const shown = drive(w);
+  assert.equal(shown.asks.find(({ number }) => number === 10).question, 'How should I handle optional demographic questions? '
     + 'If you choose decline or leave blank, I do that for every demographic question you have not answered yourself. '
-    + 'If you choose ask, I ask you even when the question is optional, then reuse your answer for every employer and country, '
-    + 'and ask again only when no option clearly fits.'), shown);
-  assertLayout(shown);
+    + 'If you choose ask, I ask you even when the question is optional. You can also give your own answers by topic now. '
+    + 'They go in your private Sheet for reuse across employers and countries. I ask when no option clearly fits.');
+  assertLayout(shown.screen);
 
   // An optional question, as a form in each country would ask it.
   const asked = (over) => ({ field: 'demographics.gender', question: 'Gender', choices: ['Male', 'Female', 'Prefer not to say'], recipient: 'employer-z', required: false, ...over });
@@ -379,7 +651,7 @@ test('resumes after an interruption at creation with one Sheet', (t) => {
 
 test('asked for the searches a second time, it says that the first ones were right', (t) => {
   const w = world(t);
-  const step = (more, runId) => planSetup({ project: w.project, runId, capabilities: [...CAPABILITIES], interpretsInput: false, accounts: { gmail: [MAILBOX], drive: [MAILBOX] }, name: 'Sam Example', resumeFile: w.resume, ...more }, env(w));
+  const step = (more, runId) => planSetup({ project: w.project, runId, capabilities: [...CAPABILITIES], interpretsInput: false, accounts: { gmail: [MAILBOX], drive: [MAILBOX] }, name: 'Sam Example', resumeFile: w.resume, resumeName: 'resume.pdf', ...more }, env(w));
   const first = step({});
   assert.deepEqual([first.need, first.reason], ['found', undefined]);
   const found = searched(w.files, first.queries);
@@ -392,7 +664,7 @@ test('asked for the searches a second time, it says that the first ones were rig
 test('searches sent in a wrong form are refused by what is wrong, and the run goes on from there', (t) => {
   const begin = () => {
     const w = world(t);
-    const step = (more, runId) => planSetup({ project: w.project, runId, capabilities: [...CAPABILITIES], interpretsInput: false, accounts: { gmail: [MAILBOX], drive: [MAILBOX] }, name: 'Sam Example', resumeFile: w.resume, ...more }, env(w));
+    const step = (more, runId) => planSetup({ project: w.project, runId, capabilities: [...CAPABILITIES], interpretsInput: false, accounts: { gmail: [MAILBOX], drive: [MAILBOX] }, name: 'Sam Example', resumeFile: w.resume, resumeName: 'resume.pdf', ...more }, env(w));
     const { runId, queries } = step({});
     const { searches } = searched(w.files, queries);
     return { w, runId, searches, page: searches.active.pages[0], send: (given) => step({ found: { files: [], searches: given } }, runId), held: () => localLockHolder(`setup:${MAILBOX}`, { root: w.lockRoot }) };
@@ -451,19 +723,19 @@ test('asks a person to look before creating again when a created Sheet is not fo
 test('resumes at a question without repeating saved answers', (t) => {
   const w = world(t);
   const first = drive(w, { answers: { 1: REPLIES[1], 2: REPLIES[2], 5: REPLIES[5] } });
-  assert.doesNotMatch(first.screen, /Question (1|2|5) ·/);
+  assert.ok(first.asks.every(({ number }) => ![1, 2, 5].includes(number)));
   // A new thread knows nothing of the earlier replies.
   const again = drive(w);
   assert.equal(again.ask, 'questions');
-  assert.doesNotMatch(again.screen, /Question (1|2|5) ·/);
-  assert.match(again.screen, /Question 3 ·/);
+  assert.ok(again.asks.every(({ number }) => ![1, 2, 5].includes(number)));
+  assert.match(again.screen, /Question 3 of 11 ·/);
 
   // Dropped between the answer rows and the marker: the rows are not doubled.
   const crashed = drive(w, { answers: { 6: REPLIES[6] } }, { crash: (op) => op.op === 'updateCells' && op.cells.some((c) => c.header === 'value' && String(c.value).includes('"setupAnswered":[1,2,5,6]')) });
   assert.equal(crashed.step, 'crashed');
   w.tick(20);
   const resumed = drive(w, { answers: { 6: REPLIES[6] }, oldRunStopped: true });
-  assert.doesNotMatch(resumed.screen, /Question 6 ·/);
+  assert.ok(resumed.asks.every(({ number }) => number !== 6));
   const store = storeOf(w);
   assert.equal(store.answers.filter((a) => a.scope.field === 'sponsorshipRequired').length, 3);
 });
@@ -506,20 +778,21 @@ test('a changed résumé needs confirmation and keeps saved answers', (t) => {
   const w = world(t);
   complete(w);
   const count = storeOf(w).answers.length;
-  writeFileSync(w.resume, 'a newer synthetic resume');
+  const selected = bindingOf(w).resumeFile;
+  writeFileSync(selected, 'a newer synthetic resume');
   const asked = drive(w);
   assert.equal(asked.ask, 'resumeChanged');
   assertLayout(asked.screen);
   const writes = w.writes.length;
   assert.equal(w.writes.length, writes);
   const facts = { stated: { name: 'Sam Example', recentRole: 'Example Lead' }, provisional: {} };
-  const done = drive(w, { confirmResume: true, facts });
+  const done = drive(w, { confirmResume: true, resumeFile: selected, facts });
   assert.equal(done.step, 'done');
   const store = storeOf(w);
   assert.deepEqual(store.profile.facts, { ...facts, setupAnswered: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] });
   assert.equal(store.profile.setupComplete, true);
   assert.equal(store.answers.length, count);
-  rmSync(w.resume);
+  rmSync(bindingOf(w).resumeFile);
   const gone = drive(w);
   assert.equal(gone.step, 'blocked');
   assert.match(gone.screen, /résumé/);
@@ -633,11 +906,13 @@ test('refuses a second Sheet or binds this machine as a reader', (t) => {
   assertLayout(asked.screen);
   assert.equal(second.files.length, 1);
   assert.equal(bindingOf(second), null);
-  const bound = drive(second, { useExisting: second.files[0].id });
+  const bound = drive(second, { useExisting: second.files[0].id, resumeName: 'second-machine.pdf' });
   assert.equal(bound.step, 'blocked');
   assert.match(bound.screen, /another machine/i);
   assert.equal(second.writes.length, 0);
   assert.equal(bindingOf(second).sheetId, second.files[0].id);
+  assert.equal(basename(bindingOf(second).resumeFile), 'second-machine.pdf');
+  assert.equal(storeOf(second).profile.resumeName, 'resume.pdf');
   assert.doesNotMatch(actions(bound.screen).join(), /apply|find jobs/i);
 });
 
@@ -744,7 +1019,7 @@ test('accepts a link with @ in its path and refuses one that hides a sign-in', (
 
 const baseInput = (w, over = {}) => ({
   project: w.project, capabilities: [...CAPABILITIES], interpretsInput: false,
-  accounts: { gmail: [MAILBOX], drive: [MAILBOX] }, name: 'Sam Example', resumeFile: w.resume,
+  accounts: { gmail: [MAILBOX], drive: [MAILBOX] }, name: 'Sam Example', resumeFile: w.resume, resumeName: 'resume.pdf',
   facts: FACTS, timeZone: 'America/Los_Angeles', ...over,
 });
 const boundInput = (w, over) => baseInput(w, { file: meta(sheetOf(w)), tabNames: Object.keys(sheetOf(w).tabs), tabs: pages(sheetOf(w)), ...over });
@@ -817,7 +1092,7 @@ test('3: a skipped part of question 8 keeps the skipped employers', (t) => {
   const first = world(t);
   const result = drive(first, { ...answered, answers: { ...REPLIES, 8: { startDate: 'Soon', relocate: null, excluded: null } } });
   assert.equal(result.ask, 'questions');
-  assert.match(result.screen, /Question 8 ·/);
+  assert.ok(result.asks.some(({ number }) => number === 8));
   assert.equal('skipEmployers' in storeOf(first).profile.search, false);
 });
 
@@ -827,13 +1102,14 @@ test('4: the binding changes only once this run holds both locks', (t) => {
   const moved = join(w.root, 'moved.pdf');
   writeFileSync(moved, readFileSync(w.resume));
   const { deviceId } = bindingOf(w);
+  const earlier = bindingOf(w).resumeFile;
   sheetLock(w, { device: deviceId, run: OTHER_RUN, epoch: 1, start: w.now(), heartbeat: w.now() });
   const change = { confirmResume: true, resumeFile: moved };
   assert.equal(drive(w, change).step, 'blocked');
-  assert.equal(bindingOf(w).resumeFile, w.resume);
+  assert.equal(bindingOf(w).resumeFile, earlier);
   sheetOf(w).tabs.Profile.find((r) => r[0] === 'lock')[1] = '';
   assert.equal(drive(w, change).step, 'done');
-  assert.equal(bindingOf(w).resumeFile, moved);
+  assert.equal(bindingOf(w).resumeFile, join(w.project, 'resume', storeOf(w).profile.resumeDigest.slice(0, 8), 'moved.pdf'));
   assert.equal(storeOf(w).profile.resumeName, 'moved.pdf');
   assert.equal(storeOf(w).profile.lock, undefined);
 });
@@ -905,8 +1181,8 @@ test('8: answers that landed are not asked again when their marker did not', (t)
   w.tick(20);
   const resumed = drive(w, { oldRunStopped: true });
   assert.equal(resumed.ask, 'questions');
-  assert.doesNotMatch(resumed.screen, /Question (1|2|9) ·/);
-  assert.match(resumed.screen, /Question 5 ·/);
+  assert.ok(resumed.asks.every(({ number }) => ![1, 2, 9].includes(number)));
+  assert.ok(resumed.asks.some(({ number }) => number === 5));
   assert.deepEqual(storeOf(w).profile.facts.setupAnswered, [1, 2, 9]);
 });
 
@@ -929,7 +1205,7 @@ test('10: a run that pauses to ask leaves no local lock behind', (t) => {
 
   const changed = world(t);
   complete(changed);
-  writeFileSync(changed.resume, 'different bytes');
+  writeFileSync(bindingOf(changed).resumeFile, 'different bytes');
   assert.equal(drive(changed).ask, 'resumeChanged');
   assert.deepEqual(localLocks(changed), []);
 });
@@ -998,12 +1274,11 @@ test('a country answer cut off partway is asked again and only the rest added', 
     const resumed = drive(w, { oldRunStopped: true });
     assert.equal(resumed.ask, 'questions');
     assertLayout(resumed.screen);
-    assert.match(resumed.screen, new RegExp(`Question ${number} ·`));
-    assert.match(resumed.screen, new RegExp(`\\| ${number} \\| US \\| ${REPLIES[number].US} \\|`));
+    assert.ok(resumed.asks.find((ask) => ask.number === number).question.includes(`US · ${REPLIES[number].US}`));
 
     const { US, ...rest } = REPLIES[number];
     const added = drive(w, { answers: { [number]: rest } });
-    assert.doesNotMatch(added.screen, new RegExp(`Question ${number} ·`));
+    assert.ok(added.asks.every((ask) => ask.number !== number));
     const saved = storeOf(w).answers.filter((a) => a.scope.field === field);
     assert.deepEqual(Object.fromEntries(saved.map((a) => [a.scope.jurisdiction, a.value])), REPLIES[number]);
     assert.equal(saved.length, 3);
@@ -1015,8 +1290,8 @@ test('saved countries can be confirmed as complete, changed or dropped', (t) => 
   drive(w);
   drive(w, { answers: { 5: REPLIES[5] } }, { crash: (op) => op.op === 'updateCells' && op.cells.some((c) => String(c.value).includes('"setupAnswered"')) });
   w.tick(20);
-  assert.match(drive(w, { oldRunStopped: true }).screen, /Question 5 ·/);
-  assert.doesNotMatch(drive(w, { answers: { 5: {} } }).screen, /Question 5 ·/);
+  assert.ok(drive(w, { oldRunStopped: true }).asks.some(({ number }) => number === 5));
+  assert.ok(drive(w, { answers: { 5: {} } }).asks.every(({ number }) => number !== 5));
   const country = () => Object.fromEntries(storeOf(w).answers.filter((a) => a.scope.field === 'workAuthorization').map((a) => [a.scope.jurisdiction, a.value]));
   assert.deepEqual(country(), REPLIES[5]);
   drive(w, { answers: { 5: { CA: 'Yes', GB: null, FR: null } } });

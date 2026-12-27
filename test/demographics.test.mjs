@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DECLINE, LEAVE_BLANK } from '../skills/shared/lib/answers.mjs';
-import { BROADER, MEANINGS, declines, dependsOnWording, matchDemographic, plain, questionFor, resolveDemographic, sameQuestion } from '../skills/shared/lib/demographics.mjs';
+import { BROADER, MEANINGS, declines, dependsOnWording, matchDemographic, plain, questionFor, resolveDemographic, sameQuestion, topicChoices } from '../skills/shared/lib/demographics.mjs';
 import { ids } from '../skills/shared/fixtures/records.mjs';
 
 let next = 500;
@@ -15,6 +15,12 @@ const on = (topic, question, choices, use = {}) => ({ field: `demographics.${top
 const match = (rows, need) => matchDemographic([rows].flat(), need);
 // The option sent, or how the match ended.
 const sent = (rows, need) => { const found = match(rows, need); return found.status === 'answered' ? found.value : found.status; };
+
+test('a reusable form answer retires a plain decline saved during setup', () => {
+  const saved = row('gender', 'gender', [], 'Prefer not to say');
+  const setup = { ...saved, source: 'setup' };
+  assert.deepEqual(topicChoices([saved, setup], setup.scope.field), [setup]);
+});
 
 const FORMS = {
   gender: {

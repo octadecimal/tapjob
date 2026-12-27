@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { tempFolder } from '../practice/temp.mjs';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import { listedPosting, lists } from '../skills/tapjob-find/scripts/lists.mjs';
-import { alertSender, belowFloor, payAgainst, progress, employerUrl, payFaults, wordFaults, unread, STATUSES, TOPICS, ENOUGH, MINUTES } from '../skills/tapjob-find/scripts/leads.mjs';
+import { alertSender, belowFloor, payAgainst, progress, employerUrl, payFaults, wordFaults, unread, readCriteria, STATUSES, TOPICS, ENOUGH, MINUTES } from '../skills/tapjob-find/scripts/leads.mjs';
+import { digestOf } from '../skills/shared/lib/digest.mjs';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
 import { employerKey } from '../skills/shared/lib/employers.mjs';
 import { ALERT_SEARCH } from '../skills/shared/lib/mail-search.mjs';
@@ -17,6 +18,7 @@ import { acquireLocalLock, localLockHolder, takeOverLocalLock } from '../skills/
 import { priorAttempt } from '../skills/shared/lib/history.mjs';
 import { validateManifest } from '../skills/shared/lib/manifest.mjs';
 import { records, ids, NOW, applicationRecord, jobRecord } from '../skills/shared/fixtures/records.mjs';
+import { matches } from '../practice/agent/mail.mjs';
 
 const binding = { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true };
 const TABS = ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'];
@@ -115,6 +117,81 @@ const one = (store, name) => {
 const listed = (store) => store.jobs.filter((j) => j.listId).sort((a, b) => a.number - b.number);
 const names = (jobs) => jobs.map((j) => j.employer).sort();
 const actions = (text) => text.split('**What you can do next**')[1].split('\n').filter((l) => l.startsWith('- '));
+
+test('work kind holds keep competing dated readings and put undated open readings last', async () => {
+  const m = await machine((r) => { blank(r); setProfile(r, 'search', { ...SEARCH, skipKinds: ['Sales'] }); });
+  const earlier = '2026-12-22T10:30:00Z';
+  const closed = { trusted: true, open: false };
+  const { summary } = await m.plan([
+    lead('Title Conflict', { skipKind: 'none' }), lead('Title Conflict', { titleMatch: 'no' }),
+    lead('Location Conflict', { skipKind: 'none' }), lead('Location Conflict', { locationMatch: 'no' }),
+    lead('New Open', { checkedAt: earlier, destination: closed }), lead('New Open'),
+    lead('Still Closed', { destination: closed, checkedAt: undefined }), lead('Still Closed'),
+    lead('Undated Open', { skipKind: 'none' }), lead('Undated Open', { checkedAt: undefined }),
+    lead('Undated Title', { titleMatch: 'no', checkedAt: undefined }),
+    lead('Equal Closure', { destination: closed }), lead('Equal Closure'),
+    lead('Older Title', { checkedAt: earlier, skipKind: 'none', titleMatch: 'no' }), lead('Older Title'),
+  ]);
+  assert.deepEqual(summary.held.map((h) => h.employer).sort(), ['Location Conflict', 'New Open', 'Older Title', 'Title Conflict', 'Undated Title']);
+  assert.deepEqual(summary.removed.map((h) => h.employer).sort(), ['Equal Closure', 'Still Closed']);
+  assert.equal(one(await m.store(), 'Undated Open').selected, true);
+  await m.plan([lead('Undated Open', { checkedAt: undefined })]);
+  assert.equal(one(await m.store(), 'Undated Open').selected, true);
+});
+
+test('a listed job held for its work kind is handed back and reported only once', async () => {
+  const m = await machine((r) => { blank(r); setProfile(r, 'search', { ...SEARCH, skipKinds: ['Sales'] }); });
+  await m.plan([lead('Listed Kind', { skipKind: 'none' })]);
+  const { summary } = await m.plan([lead('Listed Kind')]);
+  assert.equal(summary.held.length, 1);
+  assert.match(summary.held[0].why, /kind of work was not compared/);
+  assert.match(summary.held[0].finish, /skipKind/);
+  const { screen } = await m.call('report', { summary });
+  assert.equal(screen.match(/Listed Kind/g)?.length, 1);
+  await m.plan([lead('Listed Kind', { skipKind: 'none' })]);
+  assert.equal(one(await m.store(), 'Listed Kind').selected, true);
+});
+
+test('all current unchecked readings count and older unchecked readings cannot decide', async () => {
+  const m = await machine((r) => { blank(r); setProfile(r, 'search', { ...SEARCH, skipKinds: ['Sales'] }); });
+  const earlier = '2026-12-22T10:30:00Z';
+  const { summary } = await m.plan([
+    lead('Title Disagrees', { titleMatch: 'no' }), lead('Title Disagrees'),
+    lead('Location Disagrees', { locationMatch: 'no' }), lead('Location Disagrees'),
+    lead('Older Only', { titleMatch: 'no', checkedAt: earlier }), lead('Older Only', { skipKind: 'none' }),
+  ]);
+  assert.deepEqual(summary.removed, []);
+  assert.deepEqual(summary.held.map((item) => item.employer).sort(), ['Location Disagrees', 'Title Disagrees']);
+  assert.equal(one(await m.store(), 'Older Only').selected, true);
+});
+
+test('find follow-up requires a judgment only when kinds of work are skipped', async () => {
+  const { employerExceptions, ...originalCriteria } = SEARCH;
+  for (const skipKinds of [undefined, [], null]) assert.equal(digestOf(readCriteria({ ...SEARCH, skipKinds }).criteria), digestOf(originalCriteria));
+  const m = await machine((r) => { blank(r); setProfile(r, 'search', { ...SEARCH, skipKinds: ['Door-to-door sales'] }); });
+  const candidates = [
+    lead('Known Kind', { skipKind: 'Door-to-door sales' }),
+    lead('Other Duties', { skipKind: 'none', reason: 'Analyzes data for the door-to-door sales team' }),
+    lead('Missing Kind'), lead('Unknown Kind', { skipKind: 'unknown' }), lead('Unlisted Kind', { skipKind: 'Retail' }),
+  ];
+  const result = await m.plan(candidates);
+  assert.match(result.summary.removed[0]?.reason, /kind of work you skip/);
+  const store = await m.store();
+  assert.deepEqual(names(store.jobs.filter((job) => job.selected)), ['Other Duties']);
+  assert.match(one(store, 'Known Kind').reason, /Door-to-door sales/);
+  for (const name of ['Missing Kind', 'Unknown Kind', 'Unlisted Kind']) assert.match(one(store, name).reason, /kind of work/);
+  await m.plan([lead('Missing Kind', { skipKind: 'none' })]);
+  assert.equal(one(await m.store(), 'Missing Kind').selected, true);
+  await m.plan([lead('Other Duties', { skipKind: 'unknown' })]);
+  assert.equal(one(await m.store(), 'Other Duties').selected, false);
+  await m.plan([lead('Other Duties', { skipKind: 'none' })]);
+  assert.equal(one(await m.store(), 'Other Duties').selected, true);
+  const checkedAt = '2026-12-22T10:30:00Z';
+  await m.plan([lead('Repeated Reading', { skipKind: 'none', checkedAt }), lead('Repeated Reading')]);
+  assert.equal(one(await m.store(), 'Repeated Reading').selected, false);
+  await m.plan([lead('Repeated Reading', { skipKind: 'none', checkedAt }), lead('Repeated Reading', { skipKind: 'Door-to-door sales' })]);
+  assert.match(one(await m.store(), 'Repeated Reading').reason, /kind of work you skip/);
+});
 
 test('employer names, alert senders and pay are compared conservatively', () => {
   assert.equal(employerKey('The Exámple Co., Inc.'), 'example');
@@ -827,6 +904,359 @@ test('mail about earlier applications is searched from the first one that can be
     await m.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true, from: '2022-01-01', to: '2022-02-01' }] }) });
     assert.equal((await m.call('check', { runId: m.runId })).historyFrom, '2022-01-01', `${name}, read after all`);
   }
+});
+
+test('searches passes common per employer (including session mode) and rejects bad common values', async () => {
+  const m = await machine();
+  const employers = [{ employer: 'ZetaCorp', url: 'https://careers.zeta.example/1', common: true }, { employer: 'AlphaCorp', url: 'https://careers.alpha.example/1' }];
+  const direct = find('searches', { now: NOW, employers, from: null });
+  assert.equal(direct.ok, true, direct.reason);
+  assert.deepEqual(direct.history, ['(from:zeta.example OR to:zeta.example OR "AlphaCorp" OR from:alpha.example OR to:alpha.example)']);
+
+  const mailbox = 'person@example.test';
+  writeFileSync(join(m.project, '.tapjob', 'binding.json'), JSON.stringify({ ...binding, mailbox }));
+  const session = find('searches', { now: NOW, employers, from: null, binding: { ...binding, mailbox } }, { ...m.opts, session: 's1' });
+  assert.equal(session.ok, true, session.reason);
+  assert.deepEqual(session.history, [
+    `deliveredto:${mailbox} (from:zeta.example OR "AlphaCorp" OR from:alpha.example)`,
+    `in:sent from:${mailbox} (to:zeta.example OR "AlphaCorp" OR to:alpha.example)`,
+  ]);
+
+  for (const bad of ['yes', 1, null, {}]) {
+    const res = find('searches', { now: NOW, employers: [{ employer: 'ZetaCorp', common: bad }], from: null });
+    assert.equal(res.ok, false, String(bad));
+    assert.equal(res.correct, true, String(bad));
+    assert.match(res.reason, /common/);
+  }
+});
+
+test('check reports historyUndated for sources whose time range is unknown, and firstApplied dates the search', async () => {
+  const m = await machine((r) => { blank(r); dropProfile(r, 'historyCoverage'); });
+  const initCheck = await m.call('check');
+  assert.deepEqual(initCheck.historyUndated, []);
+  assert.equal(initCheck.historyKnown, null);
+  assert.equal(initCheck.historyFirst, null);
+  assert.deepEqual(initCheck.historyEmployers, []);
+  await m.plan([], { history: inventory({ sources: [...SHEETS, { name: 'mail folder', read: true }] }) });
+  const checked = await m.call('check', { runId: m.runId });
+  assert.equal(checked.historyFrom, null);
+  assert.equal(checked.historyKnown, '2024-03-10');
+  assert.deepEqual(checked.historyUndated, ['mail folder']);
+  assert.equal((await m.store()).profile.historyCoverage.first, undefined);
+
+  const employers = [{ employer: 'Alpha', url: 'https://careers.alpha.example/1' }];
+  // Without firstApplied, from: null stays null; with firstApplied, searches uses the earliest date.
+  assert.equal(startOf(find('searches', { now: NOW, employers, from: null, history: inventory({ sources: SHEETS }) })), null);
+  assert.equal(startOf(find('searches', { now: NOW, employers, from: null, known: null, history: inventory({ sources: SHEETS, firstApplied: '2023-05-01' }) })), '2023-05-01');
+  assert.equal(startOf(find('searches', { now: NOW, employers, from: null, known: '2020-02-01', history: inventory({ sources: SHEETS, firstApplied: '2023-05-01' }) })), '2020-02-01');
+  assert.equal(startOf(find('searches', { now: NOW, employers, from: '2024-01-01', history: inventory({ sources: SHEETS, firstApplied: '2024-06-01' }) })), '2024-01-01');
+  // Missing or bad known when from is null and firstApplied is given.
+  assert.deepEqual(find('searches', { now: NOW, employers, from: null, history: inventory({ firstApplied: '2023-05-01' }) }), {
+    ok: false, reason: 'Missing input: `known`. Give in it what `check` returned in `historyKnown`, or `null` when none.', missing: ['known'],
+  });
+  assert.deepEqual(find('searches', { now: NOW, employers, history: inventory({ firstApplied: '2023-05-01' }) }), {
+    ok: false, reason: 'Missing input: `known`. Give in it what `check` returned in `historyKnown`, or `null` when none.', missing: ['known'],
+  });
+  assert.equal(startOf(find('searches', { now: NOW, employers, known: null, history: inventory({ firstApplied: '2023-05-01' }) })), '2023-05-01');
+  assert.equal(startOf(find('searches', { now: NOW, employers, known: '2020-02-01', history: inventory({ firstApplied: '2023-05-01' }) })), '2020-02-01');
+  // Resolution dates count when settled as applied/ended, not when notApplied.
+  assert.equal(startOf(find('searches', { now: NOW, employers, from: null, known: null, history: inventory({ firstApplied: '2024-01-01', resolutions: [{ jobId: 'j1', outcome: 'applied', date: '2020-05-05' }] }) })), '2020-05-05');
+  assert.equal(startOf(find('searches', { now: NOW, employers, from: null, known: null, history: inventory({ firstApplied: '2024-01-01', resolutions: [{ jobId: 'j1', outcome: 'notApplied', date: '2020-05-05' }] }) })), '2024-01-01');
+  for (const bad of ['2023', '2999-01-01']) {
+    const res = find('searches', { now: NOW, employers, from: null, known: bad, history: inventory({ firstApplied: '2023-05-01' }) });
+    assert.equal(res.ok, false, bad);
+    assert.equal(res.correct, true, bad);
+    assert.match(res.reason, /known/);
+  }
+
+  for (const bad of ['2023', '2025-02-31', '2999-01-01', 123]) {
+    const s = find('searches', { now: NOW, employers, from: null, known: null, history: inventory({ firstApplied: bad }) });
+    assert.equal(s.ok, false, String(bad));
+    assert.equal(s.correct, true, String(bad));
+    assert.match(s.reason, /firstApplied/);
+    const p = await m.call('plan', { runId: m.runId, width: 'everything', candidates: [], sources: SOURCES, history: inventory({ firstApplied: bad }) });
+    assert.equal(p.ok, false, String(bad));
+    assert.equal(p.correct, true, String(bad));
+    assert.match(p.reason, /firstApplied/);
+  }
+
+  // Saving firstApplied keeps gaps/undated intact, dates historyFrom, and clears historyUndated.
+  await m.plan([], { history: inventory({ sources: [], firstApplied: '2023-05-01' }) });
+  let cov = (await m.store()).profile.historyCoverage;
+  assert.equal(cov.first, '2023-05-01');
+  assert.deepEqual(cov.undated, ['mail folder']);
+  let afterFirst = await m.call('check', { runId: m.runId });
+  assert.equal(afterFirst.historyFrom, '2023-05-01');
+  assert.equal(afterFirst.historyFirst, '2023-05-01');
+  // A new undated source keeps saved first when `first` is passed, earlier `known` still wins,
+  // and omitting `first` stays unbounded.
+  assert.equal(startOf(find('searches', { now: NOW, employers, from: afterFirst.historyFrom, first: afterFirst.historyFirst, known: '2024-01-01', history: inventory({ sources: [{ name: 'new undated', read: true }] }) })), '2023-05-01');
+  assert.equal(startOf(find('searches', { now: NOW, employers, from: afterFirst.historyFrom, first: afterFirst.historyFirst, known: '2020-02-01', history: inventory({ sources: [{ name: 'new undated', read: true }] }) })), '2020-02-01');
+  assert.equal(startOf(find('searches', { now: NOW, employers, from: afterFirst.historyFrom, history: inventory({ sources: [{ name: 'new undated', read: true }] }) })), null);
+  for (const bad of ['2023', '2999-01-01']) {
+    const res = find('searches', { now: NOW, employers, from: afterFirst.historyFrom, first: bad, history: inventory({ sources: [] }) });
+    assert.equal(res.ok, false, bad);
+    assert.equal(res.correct, true, bad);
+    assert.match(res.reason, /first/);
+  }
+  assert.deepEqual(afterFirst.historyUndated, []);
+
+  // Without a new firstApplied, saved first stays; a later answer replaces it.
+  await m.plan([], { history: inventory({ sources: [] }) });
+  assert.equal((await m.store()).profile.historyCoverage.first, '2023-05-01');
+  await m.plan([], { history: inventory({ sources: [], firstApplied: '2022-08-15' }) });
+  assert.equal((await m.store()).profile.historyCoverage.first, '2022-08-15');
+  assert.equal((await m.call('check', { runId: m.runId })).historyFrom, '2022-08-15');
+
+  // Dating the remaining source clears undated; first still counts as one of the dates.
+  await m.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true, from: '2022-01-01', to: '2022-02-01' }] }) });
+  const dated = await m.call('check', { runId: m.runId });
+  assert.equal(dated.historyFrom, '2022-01-01');
+  assert.equal(dated.historyKnown, '2022-01-01');
+  assert.deepEqual(dated.historyUndated, []);
+
+  // An older application in the Sheet still shows in historyKnown when an undated source makes historyFrom null.
+  const mOld = await machine((r) => {
+    dropProfile(r, 'historyCoverage');
+    setProfile(r, 'search', SEARCH);
+    r.Applications = [applicationRecord('A', 'submitted', { attemptedAt: '2020-04-05T10:00:00Z' })];
+  });
+  await mOld.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }] }) });
+  const oldCheck = await mOld.call('check', { runId: mOld.runId });
+  assert.equal(oldCheck.historyFrom, null);
+  assert.equal(oldCheck.historyKnown, '2020-04-05');
+});
+
+test('check historyEmployers keeps closed open-list jobs and one entry per employer key and URL', async () => {
+  const m = await machine();
+  await m.plan([
+    lead('Privacy', { url: 'https://privacy.example/jobs/1' }),
+    lead('Privacy', { postingId: 'R-priv-2', url: 'https://boards.greenhouse.io/privacy/jobs/2', aliases: ['https://privacy.example/jobs/2'] }),
+    lead('ClosedCo'),
+  ], { history: inventory({ mail: { checked: true, complete: false } }) });
+  await m.plan([lead('ClosedCo', { destination: { trusted: true, open: false }, checkedAt: '2026-12-23T23:00:00Z' })], { history: inventory({ mail: { checked: true, complete: false } }) });
+  const checked = await m.call('check', { runId: m.runId });
+  assert.deepEqual(checked.historyEmployers, [
+    { employer: 'Privacy', url: 'https://privacy.example/jobs/1' },
+    { employer: 'Privacy', url: 'https://boards.greenhouse.io/privacy/jobs/2' },
+    { employer: 'Privacy', url: 'https://privacy.example/jobs/2' },
+    { employer: 'ClosedCo', url: 'https://careers.closedco.example.test/jobs/1' },
+  ]);
+  const given = find('searches', { now: NOW, employers: checked.historyEmployers, from: checked.historyFrom });
+  assert.equal(given.history.length, 1);
+  assert.equal(matches(given.history[0], { from: 'Jobs <no-reply@greenhouse-mail.io>', to: 'person@example.test', subject: 'Receipt', text: 'Applied', receivedAt: NOW }), true);
+
+  // Board-site aliases (e.g. LinkedIn) are excluded from historyEmployers; a job with none left keeps one entry without url.
+  const mBoard = await machine();
+  await mBoard.plan([
+    lead('Privacy', { url: 'https://privacy.example/jobs/1', aliases: ['https://www.linkedin.com/jobs/view/123', 'https://boards.greenhouse.io/privacy/jobs/2'] }),
+  ], { history: inventory({ mail: { checked: true, complete: false } }) });
+  const checkedBoard = await mBoard.call('check', { runId: mBoard.runId });
+  assert.deepEqual(checkedBoard.historyEmployers, [
+    { employer: 'Privacy', url: 'https://privacy.example/jobs/1' },
+    { employer: 'Privacy', url: 'https://boards.greenhouse.io/privacy/jobs/2' },
+  ]);
+  // Full cycle: resolving an undated application as applied with a date updates check and searches.
+  // (a) undated uncertain entry, firstApplied 2024-01-01, applied resolution 2020-05-05 -> 2020-05-05
+  const mRes = await machine((r) => {
+    blank(r);
+    dropProfile(r, 'historyCoverage');
+    r.Jobs = [jobRecord('A', { listId: null, number: null, selected: false, history: [{ source: 'old mail', date: '', outcome: 'uncertain', confidence: 'ambiguous' }] })];
+  });
+  await mRes.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }], firstApplied: '2024-01-01', resolutions: [{ jobId: ids.job.A, outcome: 'applied', date: '2020-05-05' }] }) });
+  const resCheck = await mRes.call('check', { runId: mRes.runId });
+  assert.equal(resCheck.historyKnown, '2020-05-05');
+  assert.equal(resCheck.historyFrom, '2020-05-05');
+  assert.equal(startOf(find('searches', { now: NOW, employers: [{ employer: 'Alpha', url: 'https://alpha.example/1' }], from: resCheck.historyFrom, known: resCheck.historyKnown, first: resCheck.historyFirst })), '2020-05-05');
+
+  // (b) entry already dated 2025-12-01 keeps its date, while told keeps 2020-05-05.
+  // (c) same import and resolution handed in three times leaves one confirmed entry, and re-importing without resolution does not reopen it.
+  const entryB = { employer: 'Employer B', postingId: 'P-b', url: 'https://careers.b.example/1', role: 'Analyst', date: '2025-12-01', disposition: 'uncertain', evidence: 'old mail', confidence: 'ambiguous' };
+  const mResB = await machine((r) => { blank(r); dropProfile(r, 'historyCoverage'); });
+  await mResB.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }], entries: [entryB] }) });
+  const jobBId = (await mResB.store()).jobs.find((j) => j.postingId === 'P-b').jobId;
+  for (let i = 0; i < 3; i += 1) {
+    await mResB.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }], firstApplied: '2024-01-01', entries: [entryB], resolutions: [{ jobId: jobBId, outcome: 'applied', date: '2020-05-05' }] }) });
+  }
+  await mResB.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }], entries: [entryB] }) });
+  const jobB = (await mResB.store()).jobs.find((j) => j.jobId === jobBId);
+  assert.equal(jobB.history.length, 1);
+  assert.deepEqual([jobB.history[0].date, jobB.history[0].outcome, jobB.history[0].confidence], ['2025-12-01', 'applied', 'confirmed']);
+  const checkB = await mResB.call('check', { runId: mResB.runId });
+  assert.deepEqual([checkB.historyKnown, checkB.historyFrom], ['2020-05-05', '2020-05-05']);
+  assert.equal(startOf(find('searches', { now: NOW, employers: [{ employer: 'Alpha', url: 'https://alpha.example/1' }], from: checkB.historyFrom, known: checkB.historyKnown, first: checkB.historyFirst })), '2020-05-05');
+
+  // (d) resolution given before any firstApplied (undated source -> historyFrom null), then firstApplied 2024 in later plan -> still 2020-05-05.
+  const mResD = await machine((r) => {
+    blank(r);
+    dropProfile(r, 'historyCoverage');
+    r.Jobs = [jobRecord('A', { listId: null, number: null, selected: false, history: [{ source: 'old mail', date: '', outcome: 'uncertain', confidence: 'ambiguous' }] })];
+  });
+  await mResD.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }], resolutions: [{ jobId: ids.job.A, outcome: 'applied', date: '2020-05-05' }] }) });
+  const checkD1 = await mResD.call('check', { runId: mResD.runId });
+  assert.deepEqual([checkD1.historyFrom, checkD1.historyKnown], [null, '2020-05-05']);
+  await mResD.plan([], { history: inventory({ sources: [], firstApplied: '2024-01-01' }) });
+  const checkD2 = await mResD.call('check', { runId: mResD.runId });
+  assert.deepEqual([checkD2.historyFrom, checkD2.historyKnown], ['2020-05-05', '2020-05-05']);
+  assert.equal(startOf(find('searches', { now: NOW, employers: [{ employer: 'Alpha', url: 'https://alpha.example/1' }], from: checkD2.historyFrom, known: checkD2.historyKnown, first: checkD2.historyFirst })), '2020-05-05');
+
+  // (e) notApplied resolution's date is not saved.
+  const mResE = await machine((r) => {
+    blank(r);
+    dropProfile(r, 'historyCoverage');
+    r.Jobs = [jobRecord('A', { listId: null, number: null, selected: false, history: [{ source: 'old mail', date: '', outcome: 'uncertain', confidence: 'ambiguous' }] })];
+  });
+  await mResE.plan([], { history: inventory({ sources: [], firstApplied: '2024-01-01', resolutions: [{ jobId: ids.job.A, outcome: 'notApplied', date: '2020-05-05' }] }) });
+  const checkE = await mResE.call('check', { runId: mResE.runId });
+  assert.equal((await mResE.store()).profile.historyCoverage.told, undefined);
+  assert.deepEqual([checkE.historyFrom, checkE.historyKnown], ['2024-01-01', '2024-01-01']);
+  assert.equal(startOf(find('searches', { now: NOW, employers: [{ employer: 'Alpha', url: 'https://alpha.example/1' }], from: checkE.historyFrom, known: checkE.historyKnown, first: checkE.historyFirst })), '2024-01-01');
+});
+
+test('a listed-only degree is only noted in everything, while hard degrees and other widths enforce it', async () => {
+  const degreeLead = (name, degree, extra = {}) => lead(name, {
+    jurisdiction: 'US',
+    requirements: { ...NONE, degree },
+    ...extra,
+  });
+
+  // 1. Listed-only with saved "no" -> ticked with note in everything; hard + no -> unticked.
+  const m1 = await machine();
+  const { summary: s0 } = await m1.plan([degreeLead('SeedNo', { asks: 'a bachelor’s degree', status: 'unknown', hard: true })]);
+  const rSeed = await m1.trim({ listId: s0.listId, eligibility: { [one(await m1.store(), 'SeedNo').number]: 'no' } });
+  assert.equal(rSeed.ok, true, rSeed.reason);
+  await m1.plan([
+    degreeLead('ListedNo', { asks: 'a bachelor’s degree', status: 'unknown' }),
+    degreeLead('ListedUnknown', { asks: 'a master’s degree', status: 'unknown' }),
+    degreeLead('HardNo', { asks: 'a bachelor’s degree', status: 'unknown', hard: true }),
+    degreeLead('HardUnknown', { asks: 'a PhD', status: 'unknown', hard: true }),
+  ]);
+  const s1 = await m1.store();
+  const jListedNo = one(s1, 'ListedNo');
+  assert.equal(jListedNo.selected, true);
+  assert.equal(jListedNo.dismissed, false);
+  assert.match(jListedNo.reason, /not shown: a bachelor’s degree/);
+  assert.equal(/^Waiting on/.test(jListedNo.reason), false);
+
+  const jListedUnknown = one(s1, 'ListedUnknown');
+  assert.equal(jListedUnknown.selected, true);
+  assert.match(jListedUnknown.reason, /not shown: a master’s degree/);
+  assert.equal(/^Waiting on/.test(jListedUnknown.reason), false);
+
+  const jHardNo = one(s1, 'HardNo');
+  assert.equal(jHardNo.selected, false);
+  assert.match(jHardNo.reason, /Not ticked: asks for a bachelor’s degree/);
+
+  const jHardUnknown = one(s1, 'HardUnknown');
+  assert.equal(jHardUnknown.selected, false);
+  assert.match(jHardUnknown.reason, /^Waiting on eligibility \(US\): Do you have a PhD\?/);
+
+  // 2. Other widths unchanged: listed-only unknown stays unticked in mustHaves.
+  const m2 = await machine();
+  await m2.plan([degreeLead('OtherWidth', { asks: 'a bachelor’s degree', status: 'unknown' })], { width: 'mustHaves' });
+  const jOther = one(await m2.store(), 'OtherWidth');
+  assert.equal(jOther.selected, false);
+  assert.match(jOther.reason, /asks for a bachelor’s degree/);
+
+  // 3. Added back after a "no" and handed in again without hard: the degree question goes
+  //    when it is given in the same words, and no answer is changed. In other words it stays.
+  for (const [again, cleared] of [['B.S. or M.S. in a technical field', true], ['a university education', false]]) {
+    const m3 = await machine();
+    const asks = 'B.S. or M.S. in a technical field';
+    const { summary: s3m } = await m3.plan([degreeLead('Reask', { asks, status: 'unknown', hard: true }, {
+      eligibility: [{ question: 'Do you have a Master Plumber card?', status: 'unknown' }],
+    })]);
+    const nReask = one(await m3.store(), 'Reask').number;
+    const rNo = await m3.trim({ listId: s3m.listId, eligibility: { [nReask]: { [`Do you have ${asks}?`]: 'no' } } });
+    assert.equal(rNo.ok, true, rNo.reason);
+    assert.equal(one(await m3.store(), 'Reask').dismissed, true);
+    const rKeep = await m3.trim({ listId: s3m.listId, keep: [nReask] });
+    assert.equal(rKeep.ok, true, rKeep.reason);
+    const said = JSON.stringify((await m3.store()).answers);
+    // The other question is still open, so only the degree one may go.
+    const handIn = (status) => m3.plan([degreeLead('Reask', { asks: again, status: 'unknown' }, {
+      eligibility: [{ question: 'Do you have a Master Plumber card?', status }],
+    })]);
+    await handIn('unknown');
+    let job = one(await m3.store(), 'Reask');
+    assert.equal(job.selected, false);
+    assert.match(job.reason, /^Waiting on .*Master Plumber card/);
+    assert.equal(/^Waiting on [^·]*B\.S\./.test(job.reason), !cleared);
+    await handIn('met');
+    job = one(await m3.store(), 'Reask');
+    assert.deepEqual([job.selected, job.dismissed, /^Waiting on/.test(job.reason)], [cleared, false, !cleared]);
+    assert.ok(job.reason.includes(`not shown: ${again}`), job.reason);
+    assert.equal(JSON.stringify((await m3.store()).answers), said);
+  }
+
+  // 4. Two readings of one posting, one hard -> merged as hard (asked when unknown).
+  const m4 = await machine();
+  await m4.plan([
+    degreeLead('TwoReadings', { asks: 'a bachelor’s degree', status: 'unknown' }, { source: 'alerts', sourceKind: 'alert', sender: 'alert@indeed.com', checkedAt: '2026-12-23T10:00:00Z' }),
+    degreeLead('TwoReadings', { asks: 'a bachelor’s degree', status: 'unknown', hard: true }, { source: 'careers', sourceKind: 'careers', checkedAt: '2026-12-23T11:00:00Z' }),
+    degreeLead('TwoReadingsOlderHard', { asks: 'a bachelor’s degree', status: 'unknown', hard: true }, { source: 'alerts', sourceKind: 'alert', sender: 'alert@indeed.com', checkedAt: '2026-12-23T10:00:00Z' }),
+    degreeLead('TwoReadingsOlderHard', { asks: 'a bachelor’s degree', status: 'unknown' }, { source: 'careers', sourceKind: 'careers', checkedAt: '2026-12-23T11:00:00Z' }),
+  ]);
+  const jTwo = one(await m4.store(), 'TwoReadings');
+  assert.equal(jTwo.selected, false);
+  assert.match(jTwo.reason, /^Waiting on eligibility \(US\): Do you have a bachelor’s degree\?/);
+  const jTwoOlderHard = one(await m4.store(), 'TwoReadingsOlderHard');
+  assert.equal(jTwoOlderHard.selected, false);
+  assert.match(jTwoOlderHard.reason, /^Waiting on eligibility \(US\): Do you have a bachelor’s degree\?/);
+
+  // 4b. Reconsider guards: (a) >200-char placeholder degree never clears >200-char licence;
+  //     (b) hard "a BS (engineering)" + soft "a BS [engineering]" stays asked and unticked;
+  //     (c) eligibility item with name: 'degree' is never treated as a soft degree.
+  const m4b = await machine();
+  const longLicence = `a ${'very '.repeat(45)}long licence`;
+  const longDegree = `a ${'very '.repeat(45)}long degree`;
+  await m4b.plan([
+    lead('LongWait', { jurisdiction: 'US', requirements: { ...NONE, licences: { asks: longLicence, status: 'unknown' } } }),
+    degreeLead('SameNorm', { asks: 'a BS (engineering)', status: 'unknown', hard: true }),
+    lead('EligDegree', { jurisdiction: 'US', eligibility: [{ question: 'Do you have a bachelor’s degree?', status: 'unknown', name: 'degree' }], requirements: NONE }),
+  ]);
+  await m4b.plan([
+    degreeLead('LongWait', { asks: longDegree, status: 'unknown' }),
+    degreeLead('SameNorm', { asks: 'a BS (engineering)', status: 'unknown', hard: true }, { source: 'alerts', sourceKind: 'alert', sender: 'alert@indeed.com', checkedAt: '2026-12-23T10:00:00Z' }),
+    degreeLead('SameNorm', { asks: 'a BS [engineering]', status: 'unknown' }, { source: 'careers', sourceKind: 'careers', checkedAt: '2026-12-23T11:00:00Z' }),
+    lead('EligDegree', { jurisdiction: 'US', eligibility: [{ question: 'Do you have a bachelor’s degree?', status: 'unknown', name: 'degree' }], requirements: NONE }),
+  ]);
+  const s4b = await m4b.store();
+  assert.equal(one(s4b, 'LongWait').selected, false);
+  assert.match(one(s4b, 'LongWait').reason, /^Waiting on eligibility \(US\): A requirement too long to show here/);
+  assert.equal(one(s4b, 'SameNorm').selected, false);
+  assert.match(one(s4b, 'SameNorm').reason, /^Waiting on eligibility \(US\): Do you have a BS/);
+  assert.equal(one(s4b, 'EligDegree').selected, false);
+  assert.match(one(s4b, 'EligDegree').reason, /^Waiting on eligibility \(US\): Do you have a bachelor’s degree\?/);
+
+  // 4c. Answered "no" to hard "a BS (engineering)", added back, then read again with soft + hard
+  //     that normalize to the same text: must stay waiting and unticked in both reading orders.
+  for (const newerSoft of [true, false]) {
+    const m4c = await machine();
+    const { summary: s4c } = await m4c.plan([degreeLead('SameNormNo', { asks: 'a BS (engineering)', status: 'unknown', hard: true })]);
+    const n4c = one(await m4c.store(), 'SameNormNo').number;
+    assert.equal((await m4c.trim({ listId: s4c.listId, eligibility: { [n4c]: 'no' } })).ok, true);
+    assert.equal((await m4c.trim({ listId: s4c.listId, keep: [n4c] })).ok, true);
+    await m4c.plan([
+      degreeLead('SameNormNo', { asks: newerSoft ? 'a BS [engineering]' : 'a BS (engineering)', status: 'unknown', ...(newerSoft ? { hard: true } : {}) }, { source: 'alerts', sourceKind: 'alert', sender: 'alert@indeed.com', checkedAt: '2026-12-23T10:00:00Z' }),
+      degreeLead('SameNormNo', { asks: newerSoft ? 'a BS (engineering)' : 'a BS [engineering]', status: 'unknown', ...(newerSoft ? {} : { hard: true }) }, { source: 'careers', sourceKind: 'careers', checkedAt: '2026-12-23T11:00:00Z' }),
+    ]);
+    const j4c = one(await m4c.store(), 'SameNormNo');
+    assert.equal(j4c.selected, false, `newerSoft=${newerSoft}`);
+    assert.match(j4c.reason, /^Waiting on eligibility \(US\): Do you have a BS/, `newerSoft=${newerSoft}`);
+  }
+
+  // 5. Bad `hard` rejected by wordFaults.
+  const m5 = await machine();
+  await m5.lock();
+  const badType = await m5.call('plan', { runId: m5.runId, width: 'everything', sources: SOURCES, history: inventory(), candidates: [degreeLead('BadType', { asks: 'BS', status: 'unknown', hard: 'yes' })] });
+  assert.equal(badType.ok, false);
+  assert.equal(badType.correct, true);
+  assert.match(badType.reason, /hard/);
+  const badOther = await m5.call('plan', { runId: m5.runId, width: 'everything', sources: SOURCES, history: inventory(), candidates: [lead('BadOther', { requirements: { ...NONE, years: { asks: '3 years', status: 'unknown', hard: true } } })] });
+  assert.equal(badOther.ok, false);
+  assert.equal(badOther.correct, true);
+  assert.match(badOther.reason, /hard/);
 });
 
 test('an application made before every source starts the search too', async () => {
@@ -2309,7 +2739,7 @@ test('what a posting asks for is read by name, and is never ticked unclaimed', a
   const leads = () => [
     asking('Claimed', { languages: { asks: 'Spanish', status: 'met' }, years: { asks: '2 years of support', status: 'met' } }),
     asking('Unsaid', { languages: [{ asks: 'English', status: 'met' }, { asks: 'Spanish', status: 'unknown' }] }),
-    asking('Too Senior', { years: { asks: '10 years of support', status: 'unmet' }, degree: { asks: 'a degree', status: 'unknown' } }),
+    asking('Too Senior', { years: { asks: '10 years of support', status: 'unmet' }, degree: { asks: 'a degree', status: 'unknown', hard: true } }),
     asking('Copied', { staffing: 'the same post for 40 cities' }),
   ];
   const seen = {};
@@ -2343,7 +2773,7 @@ test('what a posting asks for is read by name, and is never ticked unclaimed', a
 
 test('an answer to one question does not tick a job that fails another requirement', async () => {
   const m = await machine();
-  const { summary } = await m.plan([lead('Alpha', { ...needs('Licensed?', 'unknown'), requirements: { ...NONE, degree: { asks: 'a degree', status: 'unmet' } } })]);
+  const { summary } = await m.plan([lead('Alpha', { ...needs('Licensed?', 'unknown'), requirements: { ...NONE, degree: { asks: 'a degree', status: 'unmet', hard: true } } })]);
   const { number } = one(await m.store(), 'Alpha');
   await m.trim({ listId: summary.listId, eligibility: { [number]: 'yes' } });
   assert.deepEqual([one(await m.store(), 'Alpha').selected, one(await m.store(), 'Alpha').verification], [false, 'verified']);

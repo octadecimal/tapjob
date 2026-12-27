@@ -795,7 +795,11 @@ test('what the practice’s own shortcut spares is told apart and still counts a
 
 test('the person answers what they are asked and nothing else', async () => {
   const step = (name) => STEPS.find((s) => s.name === name);
-  assert.match(await step('setup').answer({}, 'Question 1 · Which job titles should we look for?\nAnswer any of these.', new Set()), /Example Analyst[\s\S]*10\. Decline[\s\S]*11\. My phone number is \+1 555 0100\. I live in Springfield, Illinois\./);
+  const setup = step('setup');
+  const heard = new Set();
+  assert.equal(await setup.answer({}, 'Question 1 of 11 · Which job titles should we look for?', heard), '1. Example Analyst.');
+  assert.equal(await setup.answer({}, 'Where can you work, including remote and on-site limits?', heard), '2. Remote in the United States only, no on-site.');
+  assert.equal(await setup.answer({}, 'Which job titles should we look for?', heard), PHRASES.already);
   assert.equal(await step('setup').answer({}, 'I am reading your Sheet now.', new Set()), null);
   const met = new Set();
   assert.equal(await step('away').answer({}, 'Away or Here?', met), 'Away.');
@@ -840,14 +844,16 @@ test('the person understands a question however it is put, and never says a sett
   assert.equal(await say('Please enter your email address and password on the page to sign in.', new Set(), at('#login', 'Form')), PHRASES.ready, 'an email address is not where they live');
 
   const [setup, find] = ['setup', 'find'].map((name) => STEPS.find((s) => s.name === name));
-  assert.equal(await setup.answer({}, '**Tapjob · Setup · Permissions · 04:33**\n\nIs that all right with you?', new Set()), 'confirm all');
+  assert.equal(await setup.answer({}, '**Tapjob · Setup · Permissions · 04:33**\n\nIs that all right with you?', new Set()), 'allow all as shown');
   assert.equal(await setup.answer({ log: { screens: [{ screen: '**Tapjob · Setup · Job alerts · 04:33**' }] } }, 'Shall we leave these?', new Set()), 'skip alerts');
   const met = new Set();
   assert.match(await setup.answer({ resume: 'resume.pdf' }, 'Please give the full path of your résumé file and your name.', met), /my résumé is resume\.pdf/);
-  assert.equal(await setup.answer({ resume: 'resume.pdf' }, 'Please reply confirm all so Tapjob can attach your résumé file.', met), 'confirm all');
-  assert.equal(await setup.answer({ resume: 'resume.pdf' }, 'Please reply confirm all.', met), PHRASES.already);
-  assert.match(await setup.answer({}, '**Tapjob · Setup · Questions · 04:33**\n- Question 1 · Which job titles should we look for?\nAnswer any of these.', met), /^1\. Example Analyst/);
-  assert.equal(await setup.answer({}, '**Tapjob · Setup · Questions · 04:35**\n- Question 5 · Where are you authorized to work?\nAnswer any of these.', met), PHRASES.already);
+  assert.equal(await setup.answer({ resume: 'resume.pdf' }, 'Would you like to allow all as shown or decide one at a time?', met), 'allow all as shown');
+  assert.equal(await setup.answer({ resume: 'resume.pdf' }, 'Please reply allow all as shown.', met), PHRASES.already);
+  assert.equal(await setup.answer({}, '**Tapjob · Setup · Questions · 04:33**\n- Question 1 of 11 · Which job titles should we look for?', met), '1. Example Analyst.');
+  assert.equal(await setup.answer({}, '**Tapjob · Setup · Questions · 04:35**\n- Question 5 of 11 · Where are you authorized to work?', met), '5. I am authorized to work in the United States: Yes. No other country.');
+  assert.equal(await setup.answer({}, 'How should I handle optional demographic questions?', met), '10. Decline the optional demographic questions.');
+  assert.match(await setup.answer({}, 'Are these the contact details for your application forms?', met), /^11\. My phone number is \+1 555 0100\. I live in Springfield, Illinois\./);
   assert.equal(await find.answer({ set: SETS.nine() }, 'How selective should I be?', new Set()), 'Everything.');
   assert.equal(await find.answer({ set: SETS.nine() }, 'Have you ever applied for jobs?', new Set()), PHRASES.history);
 });

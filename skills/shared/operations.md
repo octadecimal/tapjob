@@ -34,6 +34,14 @@ A mailbox is private, and most of it has nothing to do with jobs.
   that their mail was not checked.
 - Run it word for word. It is a Gmail search. For a tool that takes the sender,
   the words or the time apart, say the same there.
+- Look at the first page of each employer search before the next (not alert
+  searches). If most of it is not about jobs, stop that search and read no
+  further page: a name in it is a common word. Do not open those mails. In
+  `tapjob-find` run `searches` again once per employer with `"common": true` for
+  that employer; if the new query is the same as the stopped one or its first
+  page is again mostly not about jobs, stop there (its mail was not checked;
+  tell the person). In any other skill the search counts as not finished; tell
+  the person.
 - Never list the mailbox, search it by time alone or for a word such as "job",
   or widen a search that found nothing.
 - If a tool cannot search by sender or name, mail cannot be checked. Say so.
@@ -96,6 +104,8 @@ The data project is a private folder that is not a Git checkout. It holds only:
   after a day.
 - `.tapjob/lists.json`: the public job lists read for that search, used for three hours
   and gone when it ends.
+- `resume/<digest prefix>/<original name>`: a copy of a résumé from a chat
+  attachment or temporary folder, kept by setup for later applications.
 - `.tapjob/setup-reads.json`: how many reads of the tabs, and searches of Drive in a
   wrong form, failed in a row in one setup run. Gone after the last try or the next good
   read.

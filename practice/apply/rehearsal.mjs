@@ -141,7 +141,7 @@ async function setup(world) {
     const bound = drive.sheet() && known.bound;
     const input = {
       now: now(), project: world.project, runId, capabilities: CAPABILITIES, interpretsInput: false,
-      accounts: { gmail: [PERSON.mailbox], drive: [PERSON.mailbox] }, name: PERSON.name, resumeFile: resume,
+      accounts: { gmail: [PERSON.mailbox], drive: [PERSON.mailbox] }, name: PERSON.name, resumeFile: resume, resumeName: 'resume.pdf',
       facts: { stated: { name: PERSON.name }, provisional: {} }, timeZone: 'America/Los_Angeles', ...person, ...known,
     };
     if (bound) Object.assign(input, { file: drive.meta(drive.sheet()), tabNames: Object.keys(drive.sheet().tabs), tabs: drive.pages() });

@@ -101,7 +101,7 @@ export async function newDesk(base) {
     const sheet = drive.sheet();
     const result = await desk.run('tapjob-setup/scripts/setup.mjs', {
       project: desk.project, runId, capabilities: CAPABILITIES, interpretsInput: false, accounts: { gmail: [PERSON.mailbox], drive: [PERSON.mailbox] },
-      name: PERSON.name, resumeFile, facts: { stated: { name: PERSON.name, location: PERSON.location }, provisional: {} }, timeZone: 'America/New_York', ...REPLIES, ...known,
+      name: PERSON.name, resumeFile, resumeName: 'resume.pdf', facts: { stated: { name: PERSON.name, location: PERSON.location }, provisional: {} }, timeZone: 'America/New_York', ...REPLIES, ...known,
     });
     runId = result.runId;
     if (result.step === 'done') {

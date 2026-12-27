@@ -91,10 +91,12 @@ goes on from there.
    mail and for your Sheet.
 2. **Your résumé and name.** Give the full path of the résumé file, such as
    `C:\Users\sam\Documents\Sam-Rivera-resume.pdf`, and your name. Tapjob applies
-   with this one file and never changes it.
+   with this one file. If you attach it in chat, give its original name.
+   Setup keeps a copy in your Tapjob folder so the chat can be cleaned up.
 3. **Your Sheet.** Tapjob creates a Google Sheet in your account. It is private:
    shared with nobody.
-4. **Eleven questions.** Answer one or all at once, in your own words:
+4. **Eleven questions.** Tapjob asks one at a time and saves after every three
+   replies, at the end, or when you pause. Here is what it asks:
 
    | # | Question | Example answer |
    | --- | --- | --- |
@@ -105,9 +107,9 @@ goes on from there.
    | 5 | Where are you authorized to work? | “United States: yes” |
    | 6 | Where do you need sponsorship? | “United States: no” |
    | 7 | What citizenship answer applies for each country? | “United States: citizen” |
-   | 8 | When can you start, would you relocate, and which employers should I skip? | “Two weeks after an offer. No relocation. Skip Northwind Travel.” |
+   | 8 | When can you start, would you relocate, and which employers or kinds of work should I skip? | “Two weeks after an offer. No relocation. Skip Northwind Travel and door-to-door sales.” |
    | 9 | Which reference or portfolio links may I use, and where? | “None”, or a link and where it may go |
-   | 10 | How should I handle optional demographic questions? | “Decline”, “leave blank” or “ask me” |
+   | 10 | How should I handle optional demographic questions? | “Decline”, “leave blank” or “ask me”. You can also give answers by topic now. Tapjob keeps them in your private Sheet |
    | 11 | Are these the contact details for your application forms? | “Yes”, or what to add or correct |
 
    Your pay floor only filters the search. It never goes on a form. For question
@@ -115,8 +117,8 @@ goes on from there.
    The email address on your forms is always the Google account's, because that is
    where receipts arrive.
 5. **Permissions.** Tapjob shows what it would like to do without asking each
-   time. Say **“confirm all”**, or name any to turn off or to limit to some
-   countries or employers.
+   time. Say **“allow all as shown”** or **“decide one at a time”**. If you answer
+   one at a time, you can limit a permission to certain countries or employers.
 
    | Permission | Allows |
    | --- | --- |
@@ -127,11 +129,12 @@ goes on from there.
 
    They stay in force until you change them. They never cover account terms,
    payments or any new kind of commitment.
-6. **Job alerts.** Tapjob asks you to create a job alert on LinkedIn and on
-   Indeed with your titles and locations. You create them yourself. Say
-   **“the alerts are listed”** once you see them in your saved alerts, or
-   **“skip alerts”**. Tapjob reads alert emails from these two sites only.
-7. **Done.** The last screen links to your Sheet and lists what was saved.
+6. **Job alerts.** Say **“create them for me”**, **“I’ll do it myself”** or
+   **“skip alerts”**. With your permission, Tapjob can create one on LinkedIn
+   and one on Indeed and check their saved lists. You handle any sign-in or
+   account prompt. Tapjob reads alert emails from these two sites only.
+7. **Done.** The last screen links to your Sheet and shows the résumé file name
+   employers get and where it is kept.
 
 Setup never applies to anything, fills a form, sends mail or contacts anyone.
 
@@ -364,6 +367,9 @@ Tell Tapjob the change while no run is going. For example:
 
 **A new résumé.** Tapjob notices when the résumé file has changed and asks. Say
 **“use the new résumé”** to accept it. It applies with nothing until you confirm.
+Say **“which résumé is used?”** for the file name and folder. If setup says it
+is still in a temporary folder, say **“keep my résumé in Tapjob”** and give
+its original name.
 
 **An answer you gave while applying.** These are in the **Answers** tab of your
 Sheet. To change one, tell Tapjob which question and what the answer should be.
@@ -378,11 +384,12 @@ is the one edit that is always safe.
 
 - Your Sheet is in your own Google Drive and shared with nobody. If it is shared
   or moved to the trash, Tapjob stops until that is put right.
-- Your computer holds two folders inside your Tapjob folder: `.tapjob`, with
+- Your Tapjob folder holds `.tapjob`, with
   settings, and `proof`, with a record of each application, such as the cover
   letter, the saved answers used and what the site answered. Do not edit or
   delete them. They keep an application from going out twice.
-- Your résumé stays where you put it.
+- Setup keeps copies of attached or temporary résumés in the `resume` folder.
+  A résumé you gave from a regular folder stays where you put it.
 
 **What Tapjob never saves**
 

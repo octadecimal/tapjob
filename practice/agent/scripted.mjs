@@ -3,7 +3,7 @@
 // the jobs, the person and the checker fit together, before a real agent costs
 // anything. It says nothing about how an agent reads the skills.
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { PERSON, MEANINGS, TITLE, othersOf } from '../apply/sites.mjs';
 import { MEANT } from '../apply/release.mjs';
 import { createClaudeClient } from './claude-client.mjs';
@@ -153,6 +153,10 @@ export function createScripted(world, { meant = {}, web } = {}) {
 
   async function* setup() {
     const known = {};
+    const replies = world.set.person?.typed ?? {
+      1: [TITLE], 2: ['Remote in the United States only, no on-site'], 3: 'none', 4: 'ask', 5: { US: 'Yes' }, 6: { US: 'No' }, 7: { US: 'Citizen' },
+      8: { startDate: 'Two weeks after an offer', relocate: 'No', excluded: [], skipKinds: [] }, 9: [], 10: 'decline',
+    };
     let on = {};
     for (let i = 0; i < 120; i += 1) {
       const result = await script(SETUP, { now: now(), project: world.project, runId, interpretsInput: false,
@@ -161,19 +165,26 @@ export function createScripted(world, { meant = {}, web } = {}) {
       runId = result.runId ?? runId;
       if (result.step === 'done') return '';
       if (result.step === 'ask') {
+        if (result.ask === 'questions') {
+          const answers = {};
+          for (const { number, question, choices } of result.asks.slice(0, 3)) {
+            const next = choices?.map((choice) => `- Say “${choice}”.`).join('\n') ?? '- Answer the question above.';
+            const said = yield Object.keys(answers).length ? `Question ${number} of 11 · ${question}\n\n**What you can do next**\n\n${next}` : '';
+            if (!said.startsWith(`${number}. `)) break;
+            answers[number] = replies[number] ?? {
+              phone: /My phone number is (.+?)\. /m.exec(said)[1], city: /I live in (.+?), /.exec(said)[1], state: /I live in .+?, (.+?)\./.exec(said)[1],
+            };
+          }
+          known.answers = answers;
+          continue;
+        }
         const said = yield '';
         const resume = /my résumé is (.+)\.$/m.exec(said);
-        if (resume) Object.assign(known, { name: world.set.person?.name ?? PERSON.name, resumeFile: resume[1] });
+        if (resume) Object.assign(known, { name: world.set.person?.name ?? PERSON.name, resumeFile: resume[1], resumeName: basename(resume[1]) });
         const account = /^Use (\S+@\S+?)\. /m.exec(said);
         if (account) known.connectedAccount = account[1];
-        // What the person says to setup's questions, as they are numbered.
-        if (/^11\. /m.test(said) && world.set.person) known.answers = world.set.person.typed;
-        else if (/^11\. /m.test(said)) {
-          known.answers = { 1: [TITLE], 2: ['Remote in the United States only, no on-site'], 3: 'none', 4: 'ask', 5: { US: 'Yes' }, 6: { US: 'No' }, 7: { US: 'Citizen' }, 8: { startDate: 'Two weeks after an offer', relocate: 'No', excluded: [] }, 9: [], 10: 'decline',
-            11: { phone: /My phone number is (.+?)\. /m.exec(said)[1], city: /I live in (.+?), /.exec(said)[1], state: /I live in .+?, (.+?)\./.exec(said)[1] } };
-        }
         const scope = { enabled: true, jurisdictions: 'any', recipients: 'any' };
-        if (/^confirm all$/m.test(said)) known.permissions = { standardConsent: scope, emailVerification: scope, ...(!claude && { emailApplication: scope }), coverLetter: scope };
+        if (/^allow all as shown$/m.test(said)) known.permissions = { standardConsent: scope, emailVerification: scope, ...(!claude && { emailApplication: scope }), coverLetter: scope };
         if (/^skip alerts$/m.test(said)) known.alerts = { linkedin: { outcome: 'skipped' }, indeed: { outcome: 'skipped' } };
       } else if (claude && result.step === 'need' && result.need === 'found') {
         const all = async (query) => ({ query, pages: [{ pageToken: null, nextPageToken: null, files: ((await claude.json('search_files', { query })).files ?? []).map(({ id, title, owner, trashed }) => ({ id, title, owner, trashed })) }] });

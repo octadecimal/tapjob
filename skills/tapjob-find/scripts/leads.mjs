@@ -105,13 +105,16 @@ const texts = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string' &&
 
 // The search settings setup wrote to Profile. See ../../shared/records.md.
 export function readCriteria(search) {
-  const { titles, locations, payFloor, skipEmployers } = search ?? {};
+  const { titles, locations, payFloor, skipEmployers, skipKinds } = search ?? {};
   const floor = payFloor === null || (Number.isFinite(payFloor?.amount) && payFloor.amount > 0
     && typeof payFloor.currency === 'string' && payFloor.currency !== '' && PERIODS.includes(payFloor.period));
   if (!texts(titles) || !titles.length || !texts(locations) || !locations.length || !floor || !texts(skipEmployers)) {
     return { ok: false, reason: 'Your search settings are incomplete. They need titles, locations, a pay floor or none, and employers to skip or none.' };
   }
-  return { ok: true, criteria: { titles, locations, payFloor, skipEmployers } };
+  if (skipKinds != null && (!Array.isArray(skipKinds) || skipKinds.some((kind) => typeof kind !== 'string' || !kind.trim()))) {
+    return { ok: false, reason: 'Your kinds of work to skip need to be a list of names.' };
+  }
+  return { ok: true, criteria: { titles, locations, payFloor, skipEmployers, ...(skipKinds?.length && { skipKinds }) } };
 }
 
 // The latest pass over a source, before a given one.
@@ -269,6 +272,10 @@ export function wordFaults(lead) {
         else takes(`\`requirements\`: \`${name}\`: \`status\``, STATUSES, item.status);
         // Setup answers nothing about a language or a licence.
         if (item?.topic !== undefined) faults.push(`\`requirements\`: \`${name}\` takes no \`topic\`. It belongs to \`eligibility\``);
+        if (item?.hard !== undefined) {
+          if (name !== 'degree') faults.push(`\`requirements\`: \`${name}\` takes no \`hard\`. Only \`degree\` does`);
+          else if (typeof item.hard !== 'boolean') faults.push('`requirements`: `degree`: `hard` is `true` or `false` when given');
+        }
       }
     }
   }
@@ -288,7 +295,7 @@ export const unread = (lead) => [...Object.keys(REQUIREMENTS), 'staffing'].filte
 // What the posting asks of the person, as questions with a status.
 export const asked = (lead) => Object.entries(REQUIREMENTS).flatMap(([name, { ask, general }]) => {
   const value = lead.requirements?.[name];
-  return value === undefined || value === 'none' ? [] : [value].flat().map(({ asks, status }) => ({ name, question: ask(asks.trim()), status, general, asks: asks.trim() }));
+  return value === undefined || value === 'none' ? [] : [value].flat().map(({ asks, status, hard }) => ({ name, question: ask(asks.trim()), status, general, asks: asks.trim(), ...(hard === true && { hard: true }) }));
 });
 
 // A posting this old often stays up after the job is filled.

@@ -159,7 +159,7 @@ function setup(w, person = PERSON, { ahead = {}, runId, onResult } = {}) {
   });
   for (let i = 0; i < 300; i += 1) {
     const result = planSetup(JSON.parse(JSON.stringify({
-      project: w.project, runId: id, capabilities: CAPABILITIES.filter((c) => c !== 'accountMetadata'), interpretsInput: false, name: 'Sam Example', resumeFile: w.resume,
+      project: w.project, runId: id, capabilities: CAPABILITIES.filter((c) => c !== 'accountMetadata'), interpretsInput: false, name: 'Sam Example', resumeFile: w.resume, resumeName: 'resume.pdf',
       facts: { stated: { name: 'Sam Example' }, provisional: {} }, timeZone: 'America/Los_Angeles', ...rest, ...(told && { connectedAccount }), ...known, ...ahead,
     })), w.env());
     id = result.runId;
@@ -995,7 +995,7 @@ test('what is missing is named as Claude has it', () => {
 test('setup names what is missing of the file as Claude has it', (t) => {
   const w = finished(t);
   const { visibility, ...file } = w.file(w.sheet.id);
-  const told = planSetup({ project: w.project, capabilities: CAPABILITIES.filter((c) => c !== 'accountMetadata'), interpretsInput: false, name: 'Sam Example', resumeFile: w.resume, facts: { stated: { name: 'Sam Example' }, provisional: {} }, timeZone: 'America/Los_Angeles', ...PERSON, file, read: nameOf(w.read(w.sheet.id)) }, w.env());
+  const told = planSetup({ project: w.project, capabilities: CAPABILITIES.filter((c) => c !== 'accountMetadata'), interpretsInput: false, name: 'Sam Example', resumeFile: w.resume, resumeName: 'resume.pdf', facts: { stated: { name: 'Sam Example' }, provisional: {} }, timeZone: 'America/Los_Angeles', ...PERSON, file, read: nameOf(w.read(w.sheet.id)) }, w.env());
   assert.deepEqual([told.step, told.need], ['need', 'proof'], told.screen);
   assert.match(told.reason, /file\.visibility/);
   assert.doesNotMatch(told.reason, /file\.shared/);
@@ -1785,7 +1785,7 @@ test('setup clears the lock of a run that died before its save, in a new session
   w.age(20);
   const before = JSON.stringify(w.sheet.tabs);
   const next = JSON.parse(await w.call('tapjob-setup/scripts/setup.mjs', {
-    project: w.project, capabilities: CAPABILITIES.filter((c) => c !== 'accountMetadata'), interpretsInput: false, name: 'Sam Example', resumeFile: w.resume, oldRunStopped: true, file: 'latest', read: 'latest',
+    project: w.project, capabilities: CAPABILITIES.filter((c) => c !== 'accountMetadata'), interpretsInput: false, name: 'Sam Example', resumeFile: w.resume, resumeName: 'resume.pdf', oldRunStopped: true, file: 'latest', read: 'latest',
   }));
   assert.equal(next.step, 'done', next.screen);
   for (const again of [false, true]) assert.match(w.save(w.sheet.id, { again }), /^Nothing was written/);

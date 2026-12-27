@@ -31,7 +31,8 @@ site's access restrictions.
 
 Follow [operations and data boundaries](../shared/operations.md),
 [writers and locks](../shared/writers.md),
-[running a step](../shared/steps.md) and [the output layout](../shared/output.md).
+[running a step](../shared/steps.md), [browser handover](../shared/browser.md)
+and [the output layout](../shared/output.md).
 In Claude Code, first read [its tools](../shared/connected-tools-claude.md).
 If a script, the browser or a connected app is unavailable, say which, leave
 the jobs waiting and stop. Never work around it.
