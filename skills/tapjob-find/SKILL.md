@@ -308,7 +308,13 @@ for this. Read only sent applications and receipts. Add each match to `history.e
 - Outcomes are `applied`, `rejected`, `withdrawn`, `closed`, `uncertain` and
   `notApplied`. `resolutions` records the person's answer about one `jobId`.
 - `mail.complete` is true only if every search was read to the end and `unchecked`
-  named nobody. Tell the person which employers it named: their mail was not checked.
+  named nobody. Look at the first page of each search before the next: if most
+  of it is not about jobs, stop that search, read no further page and open none
+  of those mails, then run `searches` again with `"common": true` for that
+  employer. Do not use the results of the stopped search; the new queries
+  replace the old ones, and `mail.complete` is judged on the new ones and their
+  `unchecked`. Tell the person which employers `unchecked` named: their mail was
+  not checked.
 
 ## Plan input
 

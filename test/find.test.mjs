@@ -905,6 +905,43 @@ test('mail about earlier applications is searched from the first one that can be
   }
 });
 
+test('searches passes common per employer (including session mode) and rejects bad common values', async () => {
+  const m = await machine();
+  const employers = [{ employer: 'ZetaCorp', url: 'https://careers.zeta.example/1', common: true }, { employer: 'AlphaCorp', url: 'https://careers.alpha.example/1' }];
+  const direct = find('searches', { now: NOW, employers, from: null });
+  assert.equal(direct.ok, true, direct.reason);
+  assert.deepEqual(direct.history, ['(from:zeta.example OR to:zeta.example OR "AlphaCorp" OR from:alpha.example OR to:alpha.example)']);
+
+  const mailbox = 'person@example.test';
+  writeFileSync(join(m.project, '.tapjob', 'binding.json'), JSON.stringify({ ...binding, mailbox }));
+  const session = find('searches', { now: NOW, employers, from: null, binding: { ...binding, mailbox } }, { ...m.opts, session: 's1' });
+  assert.equal(session.ok, true, session.reason);
+  assert.deepEqual(session.history, [
+    `deliveredto:${mailbox} (from:zeta.example OR "AlphaCorp" OR from:alpha.example)`,
+    `in:sent from:${mailbox} (to:zeta.example OR "AlphaCorp" OR to:alpha.example)`,
+  ]);
+
+  for (const bad of ['yes', 1, null, {}]) {
+    const res = find('searches', { now: NOW, employers: [{ employer: 'ZetaCorp', common: bad }], from: null });
+    assert.equal(res.ok, false, String(bad));
+    assert.equal(res.correct, true, String(bad));
+    assert.match(res.reason, /common/);
+  }
+});
+
+test('check reports historyUndated for sources whose time range is unknown', async () => {
+  const m = await machine((r) => { blank(r); dropProfile(r, 'historyCoverage'); });
+  assert.deepEqual((await m.call('check')).historyUndated, []);
+  await m.plan([], { history: inventory({ sources: [...SHEETS, { name: 'mail folder', read: true }] }) });
+  const checked = await m.call('check', { runId: m.runId });
+  assert.equal(checked.historyFrom, null);
+  assert.deepEqual(checked.historyUndated, ['mail folder']);
+  await m.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true, from: '2022-01-01', to: '2022-02-01' }] }) });
+  const dated = await m.call('check', { runId: m.runId });
+  assert.equal(dated.historyFrom, '2022-01-01');
+  assert.deepEqual(dated.historyUndated, []);
+});
+
 test('an application made before every source starts the search too', async () => {
   const m = await machine((r) => {
     setProfile(r, 'search', SEARCH);

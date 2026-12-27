@@ -661,18 +661,20 @@ function check(ctx, input, env) {
       .slice(-25).map((j) => ({ employer: j.employer, title: j.title, links: [j.url, ...j.aliases].filter(Boolean) })),
     historyQuestion: historyQuestion(profile, store.jobs, [...waiting].map(about)),
     historyFrom: firstDay({ from: profile.historyCoverage?.from, undated: openEnded(profile.historyCoverage) }, [...store.jobs.flatMap((j) => j.history.map((h) => h.date)), ...store.applications.map((a) => a.attemptedAt)]),
+    historyUndated: openEnded(profile.historyCoverage),
   };
 }
 
 const mailRun = ({ binding, runId, now }, mailbox, { session, project, lockOptions }) => ({ session, binding, root: project, runId, mailbox, now, lockRoot: lockOptions.root });
 
-// The searches of the mailbox this skill makes. employers: [{ employer, url? }],
+// The searches of the mailbox this skill makes. employers: [{ employer, url?, common? }],
 // those of the pass whose earlier applications are looked for. from: `historyFrom`
 // from `check`. history: what the person has just told, as for `plan`. Needs no Sheet.
 function searches({ employers = [], from: saved, history, now, binding }, env) {
   const { mailbox, session } = env;
   if (session && !mailbox) refuse('This project has no Tapjob Sheet yet, so its mailbox is not known.');
   if (!Array.isArray(employers) || employers.some((e) => typeof e?.employer !== 'string')) correct('`employers` is a list, each with its `employer` and, once known, its `url`.');
+  if (employers.some((e) => e?.common !== undefined && typeof e.common !== 'boolean')) correct('`common` on an employer is a boolean when given.');
   if (saved === undefined && !history) refuse('Missing input: `from`. Give in it what `check` returned in `historyFrom`, or in `history` what the person has just told about earlier applications.', ['from']);
   let from = saved;
   if (history && saved !== null) {
@@ -683,7 +685,7 @@ function searches({ employers = [], from: saved, history, now, binding }, env) {
   if (from !== null && !(isDate(from) && Date.parse(from) <= Date.parse(now) + 86400000)) correct('`from` is `historyFrom` as `check` returned it: a date such as `2025-01-31`, not in the future, or `null`.');
   // A day earlier, for whatever time zone they meant.
   const since = from && new Date(Date.parse(from) - 86400000).toISOString();
-  const about = employers.map(({ employer, url }) => ({ employer, urls: url ? [url] : [], since }));
+  const about = employers.map(({ employer, url, common }) => ({ employer, urls: url ? [url] : [], since, ...(common !== undefined && { common }) }));
   const { queries, unchecked } = mailSearches(about, { sent: !session });
   // Mail they sent was delivered to somebody else, so there it is a search of its own.
   const sent = session ? mailSearches(about, { sent: 'only' }).queries.map((query) => sentFrom(query, mailbox)) : [];

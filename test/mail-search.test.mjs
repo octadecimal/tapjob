@@ -130,6 +130,31 @@ test('an employer named by a short or everyday word is looked for by its site, o
   for (const employer of ['BMW', 'Alpha', 'Go Daddy', 'Target Health Systems Zeta', '楽天', '小米', 'Яндекс', 'Ōn 電気']) assert.deepEqual(made([{ employer }]), [`("${employer}")`], employer);
 });
 
+test('mail boilerplate words such as Privacy are not searched by name, and common marks any name so', () => {
+  const since = '2026-12-22T17:00:00Z';
+  const [privacy] = made([{ employer: 'Privacy', urls: ['https://boards.greenhouse.io/privacy/1'] }]);
+  assert.equal(privacy, '(from:greenhouse.io OR from:greenhouse-mail.io)');
+  const newsletter = { from: 'News <news@other.example>', to: 'person@example.test', subject: 'Weekly update', text: 'Read our Privacy policy or unsubscribe.', receivedAt: '2026-12-23T12:00:00Z' };
+  const receipt = { from: 'Jobs <no-reply@greenhouse-mail.io>', to: 'person@example.test', subject: 'Application received', text: 'Thank you for applying.', receivedAt: '2026-12-23T12:00:00Z' };
+  assert.equal(matches(privacy, newsletter), false);
+  assert.equal(matches(privacy, receipt), true);
+
+  for (const word of ['Preference', 'Unsubscribe', 'Newsletter', 'Notification', 'Copyright', 'Confidential', 'Disclaimer', 'Password', 'Verification', 'Transaction', 'Shipping', 'Discount', 'Owner', 'Hook']) {
+    assert.deepEqual(mailSearches([{ employer: word }]), { queries: [], unchecked: [word] }, word);
+  }
+
+  // `common: true` on a distinctive name treats it like an everyday word.
+  assert.deepEqual(mailSearches([{ employer: 'ZetaCorp', common: true, urls: ['https://careers.zeta.example/1'] }]), { queries: ['(from:zeta.example)'], unchecked: [] });
+  assert.deepEqual(mailSearches([{ employer: 'ZetaCorp', common: true, since }]), { queries: [`((subject:"ZetaCorp" subject:(application OR applying OR applied OR candidate OR candidacy))) after:${epoch(since)}`], unchecked: [] });
+  assert.deepEqual(mailSearches([{ employer: 'ZetaCorp', common: true }]), { queries: [], unchecked: ['ZetaCorp'] });
+  // Leaves other employers' terms alone.
+  assert.deepEqual(
+    mailSearches([{ employer: 'ZetaCorp', common: true, urls: ['https://careers.zeta.example/1'] }, { employer: 'AlphaCorp', urls: ['https://careers.alpha.example/1'] }]),
+    { queries: ['(from:zeta.example OR "AlphaCorp" OR from:alpha.example)'], unchecked: [] },
+  );
+  assert.deepEqual(mailSearches([{ employer: 'ZetaCorp', urls: ['https://careers.zeta.example/1'] }]), { queries: ['("ZetaCorp" OR from:zeta.example)'], unchecked: [] });
+});
+
 test('an employer’s name loses the same endings in a search as in its key', () => {
   for (const [name, short] of [['Alpha Co.', 'Alpha'], ['Alpha Company', 'Alpha'], ['Alpha, Inc.', 'Alpha'], ['The Exámple Co., Inc.', 'The Exámple'], ['Beta & Sons Ltd', 'Beta & Sons'], ['The Company', 'The Company'], ['Company', 'Company'], ['Cooperative', 'Cooperative'], ['Alpha (Holdings) GmbH', 'Alpha (Holdings)'], ['  Alpha  ', 'Alpha'], ['"', '']]) {
     assert.equal(company(name), short, name);
