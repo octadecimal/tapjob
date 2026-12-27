@@ -264,13 +264,12 @@ export function textSaysLessThanRecords(store, job) {
   const writtenRank = Object.hasOwn(STATUS_RANK, job.applicationStatus) ? STATUS_RANK[job.applicationStatus] : -1;
   if (writtenRank < STATUS_RANK[actual.applicationStatus]) return true;
   const writtenCounts = parseEmployerHistoryCounts(job.employerHistory);
-  if (
-    writtenCounts.notConfirmed < actual.counts.notConfirmed
-    || writtenCounts.needsReview < actual.counts.needsReview
-    || writtenCounts.open < actual.counts.open
-  ) {
-    return true;
-  }
+  const writtenActive = writtenCounts.notConfirmed + writtenCounts.needsReview + writtenCounts.open;
+  const actualActive = actual.counts.notConfirmed + actual.counts.needsReview + actual.counts.open;
+  if (writtenActive < actualActive) return true;
+  const writtenTotal = writtenActive + writtenCounts.ended;
+  const actualTotal = actualActive + actual.counts.ended;
+  if (writtenTotal < actualTotal) return true;
   return false;
 }
 
@@ -278,43 +277,67 @@ export function textSaysLessThanRecords(store, job) {
 // - `before`: status moves UP the table, or summary changes without any of its first three counts falling
 // - `after`: status moves DOWN the table, or one of the summary's first three counts falls
 // - `newJobTexts`: Map<jobId, { applicationStatus, employerHistory }> for newly appended jobs
+// When `pendingEventJobIds` is non-empty, jobs whose `ApplicationHistory` rows have not landed yet
+// are temporarily not whole during the save; if their final status is below `May have applied, needs review`,
+// an intermediate cautious value goes in `before` (or on the appended row) and the final value goes in `after`.
 // Returns empty lists on version 1.
 export function planReadableUpdates(beforeStore, afterStore, updateFn, { newJobIds = new Set(), pendingEventJobIds = new Set() } = {}) {
   if (afterStore?.profile?.schemaVersion !== 2) {
     return { before: [], after: [], newJobTexts: new Map() };
   }
-  const targetMap = readableTextsForStore(afterStore, { pendingEventJobIds });
+  const finalMap = readableTextsForStore(afterStore);
+  const midMap = pendingEventJobIds.size ? readableTextsForStore(afterStore, { pendingEventJobIds }) : finalMap;
   const beforeById = new Map((beforeStore?.jobs ?? []).map((j) => [j.jobId, j]));
   const before = [];
   const after = [];
   const newJobTexts = new Map();
 
   for (const job of (afterStore.jobs ?? [])) {
-    const target = targetMap.get(job.jobId);
-    if (!target) continue;
+    const finalTarget = finalMap.get(job.jobId);
+    const midTarget = midMap.get(job.jobId);
+    if (!finalTarget || !midTarget) continue;
     if (newJobIds.has(job.jobId) || !beforeById.has(job.jobId)) {
       newJobTexts.set(job.jobId, {
-        applicationStatus: target.applicationStatus,
-        employerHistory: target.employerHistory,
+        applicationStatus: midTarget.applicationStatus,
+        employerHistory: midTarget.employerHistory,
       });
       continue;
     }
     const cur = beforeById.get(job.jobId);
-    if (cur.applicationStatus !== target.applicationStatus) {
-      const curRank = Object.hasOwn(STATUS_RANK, cur.applicationStatus) ? STATUS_RANK[cur.applicationStatus] : -1;
-      const nxtRank = STATUS_RANK[target.applicationStatus];
-      const cells = updateFn('Jobs', job.jobId, { applicationStatus: target.applicationStatus });
-      if (nxtRank > curRank) before.push(...cells);
+    // Application status
+    const curRank = Object.hasOwn(STATUS_RANK, cur.applicationStatus) ? STATUS_RANK[cur.applicationStatus] : -1;
+    const midRank = STATUS_RANK[midTarget.applicationStatus];
+    const finalRank = STATUS_RANK[finalTarget.applicationStatus];
+    if (midTarget.applicationStatus !== finalTarget.applicationStatus) {
+      if (cur.applicationStatus !== midTarget.applicationStatus && midRank > curRank) {
+        before.push(...updateFn('Jobs', job.jobId, { applicationStatus: midTarget.applicationStatus }));
+      }
+      if ((midRank > curRank ? midTarget.applicationStatus : cur.applicationStatus) !== finalTarget.applicationStatus) {
+        after.push(...updateFn('Jobs', job.jobId, { applicationStatus: finalTarget.applicationStatus }));
+      }
+    } else if (cur.applicationStatus !== finalTarget.applicationStatus) {
+      const cells = updateFn('Jobs', job.jobId, { applicationStatus: finalTarget.applicationStatus });
+      if (finalRank > curRank) before.push(...cells);
       else after.push(...cells);
     }
-    if (cur.employerHistory !== target.employerHistory) {
-      const curCounts = parseEmployerHistoryCounts(cur.employerHistory);
-      const nxtCounts = target.counts;
-      const firstThreeFell = nxtCounts.notConfirmed < curCounts.notConfirmed
-        || nxtCounts.needsReview < curCounts.needsReview
-        || nxtCounts.open < curCounts.open;
-      const cells = updateFn('Jobs', job.jobId, { employerHistory: target.employerHistory });
-      if (firstThreeFell) after.push(...cells);
+
+    // Employer history summary
+    const firstThreeFell = (fromCounts, toCounts) => toCounts.notConfirmed < fromCounts.notConfirmed
+      || toCounts.needsReview < fromCounts.needsReview
+      || toCounts.open < fromCounts.open;
+    const curCounts = parseEmployerHistoryCounts(cur.employerHistory);
+    if (midTarget.employerHistory !== finalTarget.employerHistory) {
+      let currentShown = cur.employerHistory;
+      if (cur.employerHistory !== midTarget.employerHistory && !firstThreeFell(curCounts, midTarget.counts)) {
+        before.push(...updateFn('Jobs', job.jobId, { employerHistory: midTarget.employerHistory }));
+        currentShown = midTarget.employerHistory;
+      }
+      if (currentShown !== finalTarget.employerHistory) {
+        after.push(...updateFn('Jobs', job.jobId, { employerHistory: finalTarget.employerHistory }));
+      }
+    } else if (cur.employerHistory !== finalTarget.employerHistory) {
+      const cells = updateFn('Jobs', job.jobId, { employerHistory: finalTarget.employerHistory });
+      if (firstThreeFell(curCounts, finalTarget.counts)) after.push(...cells);
       else before.push(...cells);
     }
   }
