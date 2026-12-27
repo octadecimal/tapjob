@@ -1,8 +1,9 @@
 // Loads a snapshot of the Sheet and checks that its records fit together.
 // Snapshot: { tabs: { <Tab>: { pages } } }, as assemblePages takes them.
-import { TAB_NAMES, TapjobError } from './schema.mjs';
+import { APPLICATION_HISTORY_TAB, SCHEMA_VERSION, tabNamesForVersion, TapjobError } from './schema.mjs';
 import { parseTable, assemblePages } from './table.mjs';
-import { parseProfile } from './profile.mjs';
+import { parseProfile, parseSchemaVersion } from './profile.mjs';
+import { loadApplicationHistory } from './history-events.mjs';
 
 export const retryOf = (application) => application.evidence.find((e) => e.kind === 'retryOf')?.applicationId ?? null;
 
@@ -10,15 +11,49 @@ const dangling = (what) => {
   throw new TapjobError('REFERENCE', `A record points to ${what} that is not in the Sheet.`);
 };
 
-const readTab = (snapshot, tab) => parseTable(tab, assemblePages(tab, snapshot?.tabs?.[tab]?.pages)).records;
+const readTab = (snapshot, tab, version) => parseTable(tab, assemblePages(tab, snapshot?.tabs?.[tab]?.pages), { version }).records;
 
-export function loadStore(snapshot, { tabs = TAB_NAMES } = {}) {
-  const read = Object.fromEntries(tabs.map((tab) => [tab, readTab(snapshot, tab)]));
+// Inspect Profile's schemaVersion without running full parseProfile validation so version 1
+// sheets preserve the exact tab-read error ordering (HEADERS / INCOMPLETE_READ before parseProfile).
+export function peekSchemaVersion(profileRows) {
+  const matches = profileRows.filter((row) => row.key === 'schemaVersion');
+  if (matches.length !== 1) return SCHEMA_VERSION;
+  const parsed = parseSchemaVersion(matches[0].value);
+  return parsed === '2-to-1' || parsed === 2 ? parsed : SCHEMA_VERSION;
+}
+
+export function loadStore(snapshot, { tabs, versions = [SCHEMA_VERSION] } = {}) {
+  let version = SCHEMA_VERSION;
+  const read = {};
+  const needProfileFirst = !tabs || tabs.includes('Profile');
+  if (needProfileFirst) {
+    read.Profile = readTab(snapshot, 'Profile', SCHEMA_VERSION);
+    const peeked = peekSchemaVersion(read.Profile);
+    if (peeked === '2-to-1' || (peeked === 2 && !versions.includes(2))) {
+      // Refuse unsupported schema version immediately with SCHEMA_VERSION.
+      parseProfile(read.Profile, { versions });
+    }
+    if (peeked === 2) version = 2;
+  }
+  const requested = tabs ? [...tabs] : tabNamesForVersion(version);
+  if (version === 2 && requested.includes('Jobs') && !requested.includes(APPLICATION_HISTORY_TAB)) {
+    requested.push(APPLICATION_HISTORY_TAB);
+  }
+  for (const tab of requested) {
+    if (tab in read) continue;
+    read[tab] = readTab(snapshot, tab, version);
+  }
+  const profile = parseProfile(read.Profile, { versions });
   const store = {
-    profileRows: read.Profile, profile: parseProfile(read.Profile),
+    profileRows: read.Profile, profile,
     answers: read.Answers ?? [], jobs: read.Jobs ?? [], applications: read.Applications ?? [],
     replies: read.Replies ?? [], outreach: read.Outreach ?? [], certifications: read.Certifications ?? [],
   };
+  if (version === 2 && requested.includes('Jobs')) {
+    const loaded = loadApplicationHistory(store.jobs, read[APPLICATION_HISTORY_TAB] ?? []);
+    store.applicationHistory = loaded.rows;
+    store.historyIntegrity = loaded.integrity;
+  }
   const jobs = new Set(store.jobs.map((j) => j.jobId));
   const answers = new Set(store.answers.map((a) => a.answerId));
   const applications = new Map(store.applications.map((a) => [a.applicationId, a]));

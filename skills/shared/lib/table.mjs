@@ -1,6 +1,7 @@
 // Header-based reading and literal writing. Row numbers are never identities:
 // `_row` is only where a record was last seen.
-import { TABS, TapjobError } from './schema.mjs';
+import { APPLICATION_HISTORY_TAB, eventContent, SCHEMA_VERSION, TABS, tabsForVersion, TapjobError } from './schema.mjs';
+import { digestOf } from './digest.mjs';
 import { parseCell, malformed, isObject } from './values.mjs';
 
 const NO_GRID = 'the last page needs grid, the grid row count from before and after the read';
@@ -14,25 +15,39 @@ const letter = (i) => `${i >= 26 ? String.fromCharCode(64 + Math.floor(i / 26)) 
 // empty cell that is plainly its own, with every other heading where it belongs.
 // Otherwise the cell may be a column of theirs, or row 1 the first record.
 const UNDO = 'Do not type over anything in row 1. Undo the last change to row 1 in the Sheet, or restore that row from its version history';
-export function headerColumns(tab, headerRow = []) {
+const MIGRATED_JOB_HEADERS = [...Object.keys(TABS.Jobs.columns), 'applicationStatus', 'employerHistory', 'historyRows'];
+
+export function headerColumns(tab, headerRow = [], { version = SCHEMA_VERSION } = {}) {
+  const spec = tabsForVersion(version)[tab];
+  if (!spec) throw new TapjobError('HEADERS', `Unknown tab "${tab}" for schema ${version}.`);
   const columns = {};
-  const names = Object.keys(TABS[tab].columns);
-  names.forEach((name, i) => {
+  const names = Object.keys(spec.columns);
+  const optional = Object.keys(spec.optional ?? {});
+  const layout = version === 2 && tab === 'Jobs' && headerRow.includes('history') ? MIGRATED_JOB_HEADERS : names;
+  for (const name of names) {
     const found = headerRow.indexOf(name);
     if (found < 0) {
-      const plain = (headerRow[i] ?? '') === '' && names.every((other, at) => at === i || (headerRow[at] === other && headerRow.indexOf(other) === headerRow.lastIndexOf(other)));
+      const i = layout.indexOf(name);
+      const plain = i >= 0 && (headerRow[i] ?? '') === '' && layout.every((other, at) => at === i || (headerRow[at] === other && headerRow.indexOf(other) === headerRow.lastIndexOf(other)));
       const fix = plain ? `Cell ${letter(i)}1 is empty. Let the person type ${name} there` : UNDO;
       throw new TapjobError('HEADERS', `The ${tab} tab is missing the "${name}" column, so nothing was changed. ${fix}, then run this again.`);
     }
     if (headerRow.indexOf(name, found + 1) >= 0) throw new TapjobError('HEADERS', `The ${tab} tab has two "${name}" columns, so nothing was changed. ${UNDO}, then run this again.`);
     columns[name] = found;
-  });
+  }
+  for (const name of optional) {
+    const found = headerRow.indexOf(name);
+    if (found < 0) continue;
+    if (headerRow.indexOf(name, found + 1) >= 0) throw new TapjobError('HEADERS', `The ${tab} tab has two "${name}" columns, so nothing was changed. ${UNDO}, then run this again.`);
+    columns[name] = found;
+  }
   return columns;
 }
 
-export function parseTable(tab, values) {
-  const { id, columns: types } = TABS[tab];
-  const columns = headerColumns(tab, values[0]);
+export function parseTable(tab, values, { version = SCHEMA_VERSION } = {}) {
+  const spec = tabsForVersion(version)[tab];
+  const { id, columns: types, optional = {} } = spec;
+  const columns = headerColumns(tab, values[0], { version });
   const seen = new Map();
   const records = [];
   values.forEach((row, index) => {
@@ -41,9 +56,26 @@ export function parseTable(tab, values) {
     for (const [name, type] of Object.entries(types)) {
       record[name] = parseCell(type, row[columns[name]], `${tab} row ${index + 1}, ${name}`);
     }
+    if (version === 2 && tab === 'Jobs') {
+      const hasOld = Object.hasOwn(columns, 'history');
+      const raw = hasOld ? row[columns.history] : undefined;
+      const oldText = raw === undefined || raw === null ? '' : String(raw);
+      record.history = [];
+      Object.defineProperty(record, '_hasOldHistory', { value: hasOld });
+      Object.defineProperty(record, '_oldHistory', { value: oldText });
+    } else if (Object.keys(optional).length) {
+      for (const [name, type] of Object.entries(optional)) {
+        if (Object.hasOwn(columns, name)) record[name] = parseCell(type, row[columns[name]], `${tab} row ${index + 1}, ${name}`);
+      }
+    }
     const first = seen.get(record[id]);
-    if (first) throw new TapjobError('DUPLICATE_ID', `The ${tab} tab has the same ${id} twice: ${record[id].slice(0, 120)}, in rows ${first} and ${index + 1}. If both say the same, delete row ${index + 1}, then run this again.`);
-    seen.set(record[id], index + 1);
+    if (first) {
+      // A row that landed twice in ApplicationHistory counts once if its
+      // content matches (ignoring recordedAt, postingMatch, and replaces order).
+      if (tab === APPLICATION_HISTORY_TAB && digestOf(eventContent(first.record)) === digestOf(eventContent(record))) return;
+      throw new TapjobError('DUPLICATE_ID', `The ${tab} tab has the same ${id} twice: ${record[id].slice(0, 120)}, in rows ${first.row} and ${index + 1}. If both say the same, delete row ${index + 1}, then run this again.`);
+    }
+    seen.set(record[id], { row: index + 1, record });
     Object.defineProperty(record, '_row', { value: index + 1 });
     records.push(record);
   });
@@ -93,6 +125,7 @@ export function assemblePages(tab, pages) {
 // read typed text as a formula, number or date; the leading apostrophe keeps it
 // literal.
 export function encodeCell(type, value, { interpretsInput = false } = {}) {
+  if (type === 'int') return Number.isSafeInteger(value) && value >= 0 ? value : malformed('an integer');
   if (value === null || value === undefined) return '';
   if (type === 'bool') return typeof value === 'boolean' ? value : malformed('a checkbox');
   if (type === 'int?' || type === 'number?') return Number.isFinite(value) ? value : malformed('a number');
@@ -104,11 +137,20 @@ export function encodeCell(type, value, { interpretsInput = false } = {}) {
 
 // A row in the order of the Sheet's own header. Columns Tapjob does not own are
 // left empty, for new rows only; use cellUpdates to change an existing row.
-export function encodeRecord(tab, record, headerRow, options) {
-  const types = TABS[tab].columns;
-  headerColumns(tab, headerRow);
-  const row = headerRow.map((h) => (Object.hasOwn(types, h) ? encodeCell(types[h], record[h], options) : ''));
-  const [parsed] = parseTable(tab, [headerRow, row.map((c) => (options?.interpretsInput && typeof c === 'string' ? c.replace(/^'/, '') : c))]).records;
+export function encodeRecord(tab, record, headerRow, options = {}) {
+  const version = options?.version ?? SCHEMA_VERSION;
+  const spec = tabsForVersion(version)[tab];
+  const types = spec.columns;
+  headerColumns(tab, headerRow, { version });
+  const row = headerRow.map((h) => {
+    if (Object.hasOwn(types, h)) return encodeCell(types[h], record[h], options);
+    if (version === 2 && tab === 'Jobs' && h === 'history') {
+      const old = typeof record.oldHistory === 'string' ? record.oldHistory : typeof record._oldHistory === 'string' ? record._oldHistory : '';
+      return encodeCell('text', old, options);
+    }
+    return '';
+  });
+  const [parsed] = parseTable(tab, [headerRow, row.map((c) => (options?.interpretsInput && typeof c === 'string' ? c.replace(/^'/, '') : c))], { version }).records;
   if (!parsed) malformed(`a new ${tab} row`);
   return row;
 }

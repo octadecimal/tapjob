@@ -1,6 +1,8 @@
 // Whether the rows of a Sheet show what was to be saved in it. All of one save lands, or
 // nothing, so one part that only that save can have put there proves the whole.
-import { TABS } from './schema.mjs';
+import { tabsForVersion } from './schema.mjs';
+
+const ALL_TABS = tabsForVersion(2);
 
 const plain = (value) => (typeof value === 'string' ? value.replaceAll('\r\n', '\n') : value ?? '');
 const same = (a, b) => plain(a) === plain(b);
@@ -15,7 +17,7 @@ const withId = (rows = [], at, id) => rows.filter((one) => same(one[at], id)).le
 // claude-saves.mjs gives them. tabs: [{ title, values }].
 export function partsOf(cells, tabs) {
   const parts = new Map();
-  const idAt = (tab) => (TABS[tab]?.id ? (rowsOf(tabs, tab)?.[0] ?? []).indexOf(TABS[tab].id) : -1);
+  const idAt = (tab) => (ALL_TABS[tab]?.id ? (rowsOf(tabs, tab)?.[0] ?? []).indexOf(ALL_TABS[tab].id) : -1);
   for (const { addTab, tab, firstRow, rows, row, column, value } of cells) {
     if (addTab) {
       if (!rowsOf(tabs, addTab)) parts.set(`tab ${addTab}`, { addTab });

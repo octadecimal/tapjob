@@ -22,6 +22,76 @@ function interpret(text) {
 const unquote = (text) => text.replace(/\\(.)/g, '$1');
 const MIME = 'application/vnd.google-apps.spreadsheet';
 
+export class ConnectorFault extends Error {
+  constructor(code, message, tool) {
+    super(message);
+    this.code = code;
+    this.tool = tool;
+  }
+}
+
+function colToIndex(letters) {
+  let n = 0;
+  for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n;
+}
+
+function parseA1Range(range) {
+  const m = /^'?(.+?)'?!([A-Z]+)(\d+):([A-Z]+)(\d+)$/.exec(range);
+  if (!m) throw new Error(`HTTP 400: Invalid range (${range})`);
+  const [, name, sCol, sRow, eCol, eRow] = m;
+  const startCol = colToIndex(sCol);
+  const endCol = colToIndex(eCol);
+  const first = Number(sRow);
+  const last = Number(eRow);
+  if (first < 1 || last < first || startCol < 1 || endCol < startCol) {
+    throw new Error(`HTTP 400: Invalid range (${range})`);
+  }
+  return { name, startCol, endCol, first, last };
+}
+
+function normalizeTabs(tabs) {
+  return tabs.map((tab) => {
+    const rows = tab.rows ?? [];
+    const width = tab.columnCount ?? Math.max(26, ...rows.map((r) => r.length));
+    return { ...tab, rowCount: tab.rowCount ?? 1000, columnCount: width, rows };
+  });
+}
+
+function createFaultRunner() {
+  const queue = [];
+  const matches = (rule, name, input) => {
+    if (typeof rule === 'function') return rule(name, input);
+    const tool = rule?.tool;
+    if (tool === undefined) return true;
+    if (typeof tool === 'string') return tool === name;
+    if (Array.isArray(tool)) return tool.includes(name);
+    if (tool instanceof RegExp) return tool.test(name);
+    return false;
+  };
+  const enqueue = (kind, rule = {}) => {
+    const spec = typeof rule === 'number' ? { at: rule } : typeof rule === 'function' ? { match: rule } : rule;
+    queue.push({ kind, match: spec.match ?? spec, at: spec.at ?? 1, once: spec.once !== false, seen: 0 });
+  };
+  const runWithFault = (name, input, run) => {
+    const idx = queue.findIndex((entry) => matches(entry.match, name, input));
+    if (idx < 0) return run();
+    const entry = queue[idx];
+    entry.seen += 1;
+    if (entry.seen < entry.at) return run();
+    if (entry.once) queue.splice(idx, 1);
+    if (entry.kind === 'CUT') throw new ConnectorFault('CUT', `Connection cut before ${name}`, name);
+    run();
+    throw new ConnectorFault('LOST_ANSWER', `Answer lost after ${name}`, name);
+  };
+  return {
+    cut: (rule) => enqueue('CUT', rule),
+    loseAnswer: (rule) => enqueue('LOST_ANSWER', rule),
+    clearFaults: () => { queue.length = 0; },
+    runWithFault,
+  };
+}
+
 // The few filter terms Tapjob uses. Anything else is an error, as it would be.
 export function matcher(query) {
   const terms = [...query.matchAll(/\s*(?:and\s+)?(?:(name|title|mimeType) (=|contains) '((?:\\.|[^'\\])*)'|(trashed) = (true|false))\s*/gy)];
@@ -57,11 +127,24 @@ function batchUpdate({ interprets = false } = {}) {
     addSheet(file, { properties }) {
       if (file.tabs.some((t) => t.title === properties.title)) throw new Error('A tab with that name already exists');
       const sheetId = properties.sheetId ?? 1000 + file.tabs.length;
-      file.tabs.push({ sheetId, title: properties.title, rowCount: properties.gridProperties?.rowCount ?? 1000, rows: [] });
+      file.tabs.push({
+        sheetId,
+        title: properties.title,
+        rowCount: properties.gridProperties?.rowCount ?? 1000,
+        columnCount: properties.gridProperties?.columnCount ?? 26,
+        rows: [],
+      });
       return { addSheet: { properties: { sheetId, title: properties.title } } };
     },
     appendCells(file, { sheetId, rows }) {
       const tab = file.tabs.find((t) => t.sheetId === sheetId);
+      if (!tab) throw new Error('HTTP 400: Tab not found');
+      const maxCols = tab.columnCount ?? 26;
+      for (const r of rows) {
+        if ((r.values?.length ?? 0) > maxCols) {
+          throw new Error(`HTTP 400: Append exceeds grid limits. Max rows: ${tab.rowCount}, max columns: ${maxCols}`);
+        }
+      }
       tab.rows.push(...rows.map((r) => r.values.map(cell)));
       // The grid grows only as far as the last record.
       tab.rowCount = Math.max(tab.rowCount, tab.rows.length);
@@ -69,12 +152,18 @@ function batchUpdate({ interprets = false } = {}) {
     },
     updateCells(file, { start, rows }) {
       const tab = file.tabs.find((t) => t.sheetId === start.sheetId);
+      if (!tab) throw new Error('HTTP 400: Tab not found');
+      const maxCols = tab.columnCount ?? 26;
       rows.forEach((row, r) => row.values.forEach((value, c) => {
-        const at = start.rowIndex + r;
-        while (tab.rows.length <= at) tab.rows.push([]);
-        const line = tab.rows[at];
-        while (line.length < start.columnIndex + c) line.push('');
-        line[start.columnIndex + c] = cell(value);
+        const atRow = start.rowIndex + r;
+        const atCol = start.columnIndex + c;
+        if (atRow < 0 || atRow >= tab.rowCount || atCol < 0 || atCol >= maxCols) {
+          throw new Error(`HTTP 400: Range exceeds grid limits. Max rows: ${tab.rowCount}, max columns: ${maxCols}`);
+        }
+        while (tab.rows.length <= atRow) tab.rows.push([]);
+        const line = tab.rows[atRow];
+        while (line.length < atCol) line.push('');
+        line[atCol] = cell(value);
       }));
       return {};
     },
@@ -109,11 +198,15 @@ export function createConnector({
     const file = files.find((f) => f.id === fileId && f.permissions.some((p) => p.emailAddress === address));
     return file ?? (() => { throw new Error('File not found'); })();
   };
+  const faults = createFaultRunner();
   const add = (address, title, over = {}) => {
     const file = {
       id: `practice-file-${files.length + 1}`, title, mimeType: MIME, trashed: false, shared: false,
-      permissions: [{ type: 'user', role: 'owner', emailAddress: address }], tabs: [{ sheetId: 0, title: defaultTab, rowCount: 1000, rows: [] }], ...over,
+      permissions: [{ type: 'user', role: 'owner', emailAddress: address }],
+      tabs: normalizeTabs(over.tabs ?? [{ sheetId: 0, title: defaultTab, rowCount: 1000, columnCount: 26, rows: [] }]),
+      ...over,
     };
+    if (over.tabs) file.tabs = normalizeTabs(over.tabs);
     files.push(file);
     return file;
   };
@@ -125,12 +218,19 @@ export function createConnector({
     if (reads.length >= readsPerMinute) throw new Error('HTTP 429: Quota exceeded for read requests per minute per user');
     reads.push(clock());
   };
-  // Blank cells and rows at the end are left out. A row past the grid is an error.
+  // Blank cells and rows at the end are left out. A row or column past the grid is an error.
   const readRange = (file, range, valueRenderOption) => {
-    const [, name, first, last] = range.match(/^'(.+)'!A(\d+):[A-Z]+(\d+)$/);
+    const { name, startCol, endCol, first, last } = parseA1Range(range);
     const tab = file.tabs.find((t) => t.title === name);
-    if (Number(last) > tab.rowCount) throw new Error(`HTTP 400: Range (${range}) exceeds grid limits. Max rows: ${tab.rowCount}`);
-    const rows = tab.rows.slice(first - 1, last).map((r) => r.slice(0, r.findLastIndex((v) => v !== '') + 1));
+    if (!tab) throw new Error(`HTTP 400: Unable to parse range: ${range}`);
+    const maxCols = tab.columnCount ?? 26;
+    if (last > tab.rowCount || endCol > maxCols) {
+      throw new Error(`HTTP 400: Range (${range}) exceeds grid limits. Max rows: ${tab.rowCount}, max columns: ${maxCols}`);
+    }
+    const rows = tab.rows.slice(first - 1, last).map((r) => {
+      const sliced = r.slice(startCol - 1, endCol);
+      return sliced.slice(0, sliced.findLastIndex((v) => v !== '') + 1);
+    });
     const values = rows.slice(0, rows.findLastIndex((r) => r.length) + 1);
     return { range, values: valueRenderOption === 'UNFORMATTED_VALUE' ? structuredClone(values) : values.map((r) => r.map(String)) };
   };
@@ -145,7 +245,7 @@ export function createConnector({
     google_drive_get_spreadsheet_metadata({ link_id, spreadsheetId }) {
       const file = reach(link_id, spreadsheetId);
       countRead();
-      return { sheets: file.tabs.map(({ sheetId, title, rowCount }) => ({ properties: { sheetId, title, gridProperties: { rowCount, columnCount: 26 } } })) };
+      return { sheets: file.tabs.map(({ sheetId, title, rowCount, columnCount }) => ({ properties: { sheetId, title, gridProperties: { rowCount, columnCount: columnCount ?? 26 } } })) };
     },
     // Trash status is never reported, whatever is asked for.
     google_drive_get_file_metadata({ link_id, fileId }) {
@@ -178,9 +278,9 @@ export function createConnector({
 
   const call = (name, input) => {
     log.push({ name, input });
-    return around(name, () => tools[name](input), input);
+    return around(name, () => faults.runWithFault(name, input, () => tools[name](input)), input);
   };
-  return { files, log, add, call, useDrive, driveLink: () => current.link_id };
+  return { files, log, add, call, useDrive, driveLink: () => current.link_id, cut: faults.cut, loseAnswer: faults.loseAnswer, clearFaults: faults.clearFaults };
 }
 
 // The same for Claude's own connectors, as they answered on Dec 25, 2026
@@ -191,6 +291,7 @@ export function createConnector({
 export function createClaudeConnector({ address, pageSize = 50, around = (name, run) => run() }) {
   const files = [];
   const log = [];
+  const faults = createFaultRunner();
   const refuse = (message) => { throw new Error(message); };
   const update = batchUpdate();
   const reach = (id) => files.find((f) => f.id === id && f.permissions.some((p) => p.emailAddress === address)) ?? refuse('Requested entity was not found.');
@@ -200,18 +301,23 @@ export function createClaudeConnector({ address, pageSize = 50, around = (name, 
   const add = (owner, title, over = {}) => {
     const file = {
       id: `claude-file-${files.length + 1}`, title, mimeType: MIME, trashed: false, createdTime: new Date().toISOString(),
-      permissions: [{ displayName: 'Person', emailAddress: owner, id: '1', role: 'owner', type: 'user' }], tabs: [{ sheetId: 0, title: 'Sheet1', rowCount: 1000, rows: [] }], ...over,
+      permissions: [{ displayName: 'Person', emailAddress: owner, id: '1', role: 'owner', type: 'user' }],
+      tabs: normalizeTabs(over.tabs ?? [{ sheetId: 0, title: 'Sheet1', rowCount: 1000, columnCount: 26, rows: [] }]),
+      ...over,
     };
+    if (over.tabs) file.tabs = normalizeTabs(over.tabs);
     files.push(file);
     return file;
   };
   const effective = (v) => (v === '' || v === undefined ? {} : { effectiveValue: { [{ string: 'stringValue', boolean: 'boolValue', number: 'numberValue' }[typeof v]]: v } });
   // Blank rows at the end are left out of `rowData`, never out of `rowMetadata`.
-  const grid = (tab, first, last) => {
-    const rows = tab.rows.slice(first - 1, last);
+  const grid = (tab, first, last, startCol, endCol) => {
+    const rows = tab.rows.slice(first - 1, last).map((row) => row.slice(startCol - 1, endCol));
     const lines = rows.slice(0, rows.findLastIndex((row) => row.some((v) => v !== '')) + 1);
     return {
-      ...(lines.length && { rowData: lines.map((row) => ({ values: row.map(effective) })) }), ...(first > 1 && { startRow: first - 1 }),
+      ...(lines.length && { rowData: lines.map((row) => ({ values: row.map(effective) })) }),
+      ...(first > 1 && { startRow: first - 1 }),
+      ...(startCol > 1 && { startColumn: startCol - 1 }),
       rowMetadata: Array.from({ length: last - first + 1 }, () => ({ pixelSize: 21 })),
     };
   };
@@ -230,22 +336,36 @@ export function createClaudeConnector({ address, pageSize = 50, around = (name, 
       const file = reach(spreadsheetId);
       if (file.trashed) refuse(`Permission denied for document: ${spreadsheetId}`);
       const wanted = ranges.map((range) => {
-        const [, name, first, last] = range.match(/^'?(.+?)'?!A(\d+):[A-Z]+(\d+)$/);
+        const { name, startCol, endCol, first, last } = parseA1Range(range);
         const tab = file.tabs.find((t) => t.title === name);
-        if (Number(first) > tab.rowCount) refuse(`Range (${range}) exceeds grid limits. Max rows: ${tab.rowCount}, max columns: 26`);
-        return { tab, first: Number(first), last: Math.min(Number(last), tab.rowCount) };
+        if (!tab) refuse(`Unable to parse range: ${range}`);
+        const maxCols = tab.columnCount ?? 26;
+        if (first > tab.rowCount || startCol > maxCols) {
+          refuse(`Range (${range}) exceeds grid limits. Max rows: ${tab.rowCount}, max columns: ${maxCols}`);
+        }
+        return { tab, first, last: Math.min(last, tab.rowCount), startCol, endCol: Math.min(endCol, maxCols) };
       });
-      return { content: { sheets: (wanted.length ? wanted : file.tabs.map((tab) => ({ tab, first: 1, last: tab.rowCount }))).map(({ tab, first, last }) => {
-        const block = grid(tab, first, last);
-        if (!fields.some((field) => field.startsWith('sheets.data.rowMetadata'))) delete block.rowMetadata;
-        return { ...(includeGridData && { data: [block] }), properties: { gridProperties: { rowCount: tab.rowCount }, sheetId: tab.sheetId, title: tab.title } };
-      }) } };
+      const selection = wanted.length
+        ? wanted
+        : file.tabs.map((tab) => ({ tab, first: 1, last: tab.rowCount, startCol: 1, endCol: tab.columnCount ?? 26 }));
+      return {
+        content: {
+          sheets: selection.map(({ tab, first, last, startCol, endCol }) => {
+            const block = grid(tab, first, last, startCol, endCol);
+            if (!fields.some((field) => field.startsWith('sheets.data.rowMetadata'))) delete block.rowMetadata;
+            return {
+              ...(includeGridData && { data: [block] }),
+              properties: { gridProperties: { rowCount: tab.rowCount, columnCount: tab.columnCount ?? 26 }, sheetId: tab.sheetId, title: tab.title },
+            };
+          }),
+        },
+      };
     },
     update_spreadsheet: ({ spreadsheetId, requests }) => ({ content: { replies: update(reach(spreadsheetId), requests), spreadsheetId, status: 'success' } }),
   };
   const call = (name, input) => {
     log.push({ name, input });
-    return around(name, () => JSON.stringify(tools[name](input)), input);
+    return around(name, () => faults.runWithFault(name, input, () => JSON.stringify(tools[name](input))), input);
   };
-  return { files, log, add, call };
+  return { files, log, add, call, cut: faults.cut, loseAnswer: faults.loseAnswer, clearFaults: faults.clearFaults };
 }

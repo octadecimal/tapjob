@@ -36,6 +36,11 @@ export function parseCell(type, raw, where) {
     if (cell === false || cell === 'FALSE') return false;
     return malformed(where);
   }
+  if (type === 'int') {
+    if (cell === '') return malformed(where);
+    const n = typeof cell === 'number' ? cell : /^\d+$/.test(cell) ? Number(cell) : NaN;
+    return Number.isSafeInteger(n) && n >= 0 ? n : malformed(where);
+  }
   if (type === 'int?' || type === 'number?') {
     if (cell === '') return null;
     const n = typeof cell === 'number' ? cell : /^-?\d+(\.\d+)?$/.test(cell) ? Number(cell) : NaN;
