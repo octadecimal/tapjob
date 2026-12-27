@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { SCHEMA_VERSION, TABS, TAB_NAMES, tabNamesForVersion, tabsForVersion } from '../lib/schema.mjs';
 import { eventIdFor, formatHistoryRows, oldHistoryDigest, postingMatchFor } from '../lib/history-events.mjs';
+import { APPLICATION_STATUS, NO_EMPLOYER_HISTORY } from '../lib/readable-status.mjs';
 
 const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const digest = (text) => createHash('sha256').update(text).digest('hex');
@@ -109,14 +110,20 @@ export function snapshot(change) {
 }
 
 // Invented version 2 records, matching `records()` with ApplicationHistory and v2 Jobs columns.
+const DEFAULT_V2_STATUS = {
+  [ids.job.A]: APPLICATION_STATUS.APPLIED,
+  [ids.job.B]: APPLICATION_STATUS.APPLIED,
+  [ids.job.E]: APPLICATION_STATUS.NOT_CONFIRMED,
+};
+
 export function recordsV2({ includeOldHistory = true } = {}) {
   const base = records();
   const profile = base.Profile.map((row) => (row.key === 'schemaVersion' ? { ...row, value: '2' } : row));
   const jobs = base.Jobs.map(({ history, ...job }) => ({
     ...job,
     ...(includeOldHistory && { oldHistory: '' }),
-    applicationStatus: '',
-    employerHistory: '',
+    applicationStatus: DEFAULT_V2_STATUS[job.jobId] ?? APPLICATION_STATUS.NONE,
+    employerHistory: NO_EMPLOYER_HISTORY,
     historyRows: oldHistoryDigest(''),
   }));
   return { ...base, Profile: profile, Jobs: jobs, ApplicationHistory: [] };

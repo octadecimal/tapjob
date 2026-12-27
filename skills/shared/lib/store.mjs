@@ -83,3 +83,34 @@ export function loadStore(snapshot, { tabs, versions = [SCHEMA_VERSION] } = {}) 
   for (const reply of store.replies) if (reply.applicationId && !applications.has(reply.applicationId)) dangling('an application');
   return store;
 }
+
+// Apply planned cell updates and row appends to a copy of raw Sheet tab arrays
+// and load the result with the real `loadStore`, preserving every loader rule
+// and non-enumerable job property (`_oldHistory`, `_hasOldHistory`, `_row`).
+export function simulateStore(rawTabs, { before = [], appends = [], updates = [] } = {}, { tabs, versions = [SCHEMA_VERSION], interpretsInput = false } = {}) {
+  const unquote = (v) => (interpretsInput && typeof v === 'string' ? v.replace(/^'/, '') : v);
+  const copied = Object.fromEntries(Object.entries(rawTabs).map(([tab, rows]) => [tab, rows.map((r) => [...r])]));
+  const applyCells = (cells) => {
+    for (const c of cells ?? []) {
+      const rows = copied[c.tab];
+      if (!rows) continue;
+      while (rows.length < c.row) rows.push([]);
+      rows[c.row - 1][c.column] = unquote(c.value);
+    }
+  };
+  applyCells(before);
+  for (const entry of appends ?? []) {
+    const rows = copied[entry.tab];
+    if (!rows) continue;
+    const toAdd = entry.rows ?? (entry.values ? [entry.values] : []);
+    for (const row of toAdd) rows.push(row.map(unquote));
+  }
+  applyCells(updates);
+  const snapshot = {
+    tabs: Object.fromEntries(Object.entries(copied).map(([tab, rows]) => {
+      const size = Math.max(1, rows.length);
+      return [tab, { pages: [{ startRow: 1, count: size, values: rows, more: false, grid: { before: size, after: size } }] }];
+    })),
+  };
+  return loadStore(snapshot, { tabs: tabs ?? Object.keys(copied), versions });
+}

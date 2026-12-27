@@ -7,13 +7,13 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { APPLICATION_HISTORY_TAB, missingInput, SCHEMA_VERSION, TABS, tabsForVersion, TapjobError } from '../../shared/lib/schema.mjs';
-import { loadStore } from '../../shared/lib/store.mjs';
-import { parseTable, assemblePages, encodeCell, encodeRecord } from '../../shared/lib/table.mjs';
+import { loadStore, simulateStore } from '../../shared/lib/store.mjs';
+import { cloneJob, parseTable, assemblePages, encodeCell, encodeRecord } from '../../shared/lib/table.mjs';
 import { cellUpdates, reconcileAppend } from '../../shared/lib/writes.mjs';
 import { parseCell, isTime, isDate } from '../../shared/lib/values.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
-import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, holders, oneRoleRule, reservable, settleHistory, standing, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
-import { createHistoryIndex, describeHistoryQuestion, describeIntegrityIssue, formatHistoryRows, lastRealDate, loadApplicationHistory, NOT_KEPT, notWholeJobs, planHistoryChange, planHistoryEvidence } from '../../shared/lib/history-events.mjs';
+import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, holders, oneRoleRule, reservable, settleHistory, standing, toldApplied, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
+import { createHistoryIndex, describeHistoryQuestion, describeIntegrityIssue, describeSiteWarnings, formatHistoryRows, lastRealDate, loadApplicationHistory, NOT_KEPT, notWholeJobs, planHistoryChange, planHistoryEvidence } from '../../shared/lib/history-events.mjs';
 import { planReadableUpdates } from '../../shared/lib/readable-status.mjs';
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
@@ -80,11 +80,14 @@ function read(input, versions = [SCHEMA_VERSION]) {
   const store = loadStore(input, { tabs: TAB_LIST, versions });
   const version = store.profile.schemaVersion ?? SCHEMA_VERSION;
   const tabList = version === 2 ? [...TAB_LIST, APPLICATION_HISTORY_TAB] : TAB_LIST;
+  const values = {};
   const tables = Object.fromEntries(tabList.map((tab) => {
-    const values = assemblePages(tab, input.tabs[tab].pages);
-    return [tab, { ...parseTable(tab, values, { version }), header: values[0] }];
+    const raw = assemblePages(tab, input.tabs[tab].pages);
+    values[tab] = raw;
+    return [tab, { ...parseTable(tab, raw, { version }), header: raw[0] }];
   }));
-  return { store, tables, version };
+  const simulate = (plan, interpretsInput = false) => simulateStore(values, plan, { tabs: tabList, versions: [version], interpretsInput });
+  return { store, tables, values, version, simulate };
 }
 
 function writer(ctx, input, runId) {
@@ -271,6 +274,7 @@ function intakeV2(store, jobs, history, env, now) {
   const appendsHistory = [];
   const nextSaveRows = [];
   const evidencePlans = {};
+  const answerPlans = [];
   const warningDenials = [];
   const pendingEventJobIds = new Set();
   const allPlannedRows = [];
@@ -338,6 +342,7 @@ function intakeV2(store, jobs, history, env, now) {
       pendingEventJobIds.add(res.jobId);
     }
     if (planned.warningDenials?.length) warningDenials.push(...planned.warningDenials);
+    answerPlans.push({ jobId: res.jobId, outcome: res.outcome, date: res.date ?? '', mark: res.mark });
   }
 
   // Build simulated post-save store for decisions & readable columns.
@@ -365,6 +370,7 @@ function intakeV2(store, jobs, history, env, now) {
     appendsHistory,
     nextSaveRows,
     evidencePlans,
+    answerPlans,
     warningDenials,
     pendingEventJobIds,
     working: { ...store, jobs, applications: simApps, applicationHistory: loaded.rows, historyIntegrity: loaded.integrity },
@@ -935,11 +941,6 @@ function lock(ctx, input, env) {
   const runId = env.newId();
   const { value } = need(claimLock({ binding: input.binding, profile, runId, now: input.now }));
   const out = writer(ctx, input, runId);
-  if (ctx.version === 2) {
-    const readable = out.reconcileReadable(ctx.store, ctx.store);
-    out.addReadableBefore(readable.before);
-    out.addReadableAfter(readable.after);
-  }
   out.setProfile('lock', value, input.now);
   const owner = { deviceId: input.binding.deviceId, runId };
   const local = acquireLocalLock(input.binding.sheetId, owner, env.lockOptions);
@@ -1000,19 +1001,9 @@ function unlock(input, env) {
       if (!isQuiet(profile, input.now)) {
         // Handed out only once no other run can start before it is saved.
         if (!releaseLocalLock(binding.sheetId, owner, env.lockOptions).ok) refuse('This run could not let go of its lock on this machine. Run `unlock` again.');
-        if (ctx.version === 2) {
-          const readable = out.reconcileReadable(ctx.store, ctx.store);
-          out.addReadableBefore(readable.before);
-          out.addReadableAfter(readable.after);
-        }
         out.setProfile('lock', '', input.now);
       } else if (renewLocalLock(binding.sheetId, owner, env.lockOptions).ok) {
         keep = true;
-        if (ctx.version === 2) {
-          const readable = out.reconcileReadable(ctx.store, ctx.store);
-          out.addReadableBefore(readable.before);
-          out.addReadableAfter(readable.after);
-        }
         out.setProfile('lock', need(heartbeat(profile, owner, input.now)).value, input.now);
         return { ok: false, again: true, reason: `${COME_BACK} Make these writes, read the Sheet again and run \`unlock\` again.`, writes: out.writes };
       }
@@ -1046,24 +1037,22 @@ function plan(ctx, input, env) {
   const { own = true, reason, missing: unproven } = matters || (env.session && input.mailbox) ? ownMailbox(mailRun(input, profile.mailbox, env), input.mailbox) : {};
   if (unproven) refuse(reason, unproven);
 
-  const jobs = store.jobs.map((j) => structuredClone(j));
+  const jobs = store.jobs.map(cloneJob);
   let working = { ...store, jobs };
   let v2 = null;
   if (ctx.version === 2) {
     v2 = intakeV2(store, jobs, history, env, now);
     if (v2.uncopied) {
       const copyOut = writer(ctx, input, input.runId);
-      const copyJobs = store.jobs.map((j) => (j.jobId === v2.jobId && v2.copy.historyRows !== undefined ? { ...j, historyRows: v2.copy.historyRows } : structuredClone(j)));
-      const copyLoaded = loadApplicationHistory(copyJobs, [...(store.applicationHistory ?? []), ...v2.copy.rows]);
-      const copyStore = { ...store, jobs: copyJobs, applicationHistory: copyLoaded.rows, historyIntegrity: copyLoaded.integrity };
-      const pendingApplied = new Set(v2.copy.rows.filter((r) => r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT).map((r) => r.jobId));
-      const readable = copyOut.reconcileReadable(store, copyStore, { pendingEventJobIds: new Set(v2.copy.rows.length ? [v2.jobId] : []), pendingAppliedJobIds: pendingApplied });
-      copyOut.addReadableBefore(readable.before);
       const storeJob = store.jobs.find((j) => j.jobId === v2.jobId);
       if (v2.copy.historyRows !== undefined && v2.copy.historyRows !== storeJob?.historyRows) {
         copyOut.beforeUpdate('Jobs', v2.jobId, { historyRows: v2.copy.historyRows });
       }
       for (const row of v2.copy.rows) copyOut.append(APPLICATION_HISTORY_TAB, row);
+      const copyStore = ctx.simulate(copyOut.writes, input.interpretsInput === true);
+      const pendingApplied = new Set(v2.copy.rows.filter((r) => r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT).map((r) => r.jobId));
+      const readable = copyOut.reconcileReadable(store, copyStore, { pendingEventJobIds: new Set(v2.copy.rows.length ? [v2.jobId] : []), pendingAppliedJobIds: pendingApplied });
+      if (readable.before.length) copyOut.writes.before = [...readable.before, ...(copyOut.writes.before ?? [])];
       copyOut.addReadableAfter(readable.after);
       alive(copyOut, profile, owner, now);
       return { ok: false, code: v2.code, reason: v2.reason, writes: copyOut.writes };
@@ -1242,6 +1231,7 @@ function plan(ctx, input, env) {
       continue;
     }
     for (const other of holders(working, jobs, job, now)) ask.set(other.jobId, about(other));
+    if (ctx.version === 2) for (const other of toldApplied(working, job)) ask.set(other.jobId, about(other));
     for (const id of bar(working, jobs.map((j) => (j.listId === open[0] && !applied.has(j.jobId) ? { ...j, selected: false } : j)), job, now)) ask.set(id, about(jobs.find((j) => j.jobId === id)));
   }
   // One that had its tick goes first, so that no new role at its employer takes it.
@@ -1253,18 +1243,15 @@ function plan(ctx, input, env) {
       count('yield', lead);
     }
     for (const other of holders(working, jobs, job, now)) ask.set(other.jobId, about(other));
+    if (ctx.version === 2) for (const other of toldApplied(working, job)) ask.set(other.jobId, about(other));
     if (waiting) continue;
     for (const id of tick(working, jobs, job, now)) ask.set(id, about(jobs.find((j) => j.jobId === id)));
     if (job.selected && !had) count('ready', lead);
   }
 
   const out = writer(ctx, input, input.runId);
-  let readable = { before: [], after: [], newJobTexts: new Map() };
+  const allNewJobIds = new Set(jobs.filter((j) => !store.jobs.some((b) => b.jobId === j.jobId)).map((j) => j.jobId));
   if (ctx.version === 2) {
-    const allNewJobIds = new Set(jobs.filter((j) => !store.jobs.some((b) => b.jobId === j.jobId)).map((j) => j.jobId));
-    const pendingAppliedJobIds = new Set(v2.appendsHistory.filter((r) => r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT).map((r) => r.jobId));
-    readable = out.reconcileReadable(store, working, { newJobIds: allNewJobIds, pendingEventJobIds: v2.pendingEventJobIds, pendingAppliedJobIds });
-    out.addReadableBefore(readable.before);
     for (const { jobId, historyRows } of v2.beforeHistoryRows) {
       out.beforeUpdate('Jobs', jobId, { historyRows });
     }
@@ -1275,14 +1262,13 @@ function plan(ctx, input, env) {
     const before = store.jobs.find((j) => j.jobId === job.jobId);
     if (!before) {
       if (ctx.version === 2) {
-        const texts = readable.newJobTexts.get(job.jobId);
         if (!job.historyRows) {
           const init = planHistoryChange(store, job, { kind: 'init', entries: [] }, { now });
           if (!init.ok) refuse(init.reason);
           job.historyRows = init.historyRows;
         }
-        job.applicationStatus = texts?.applicationStatus ?? '';
-        job.employerHistory = texts?.employerHistory ?? '';
+        job.applicationStatus = '';
+        job.employerHistory = '';
       }
       out.append('Jobs', job);
       continue;
@@ -1306,13 +1292,8 @@ function plan(ctx, input, env) {
         });
       }
     }
-    out.addReadableAfter(readable.after);
-    if (v2.nextSaveRows.length) {
-      const nextOut = writer(ctx, input, input.runId);
-      for (const row of v2.nextSaveRows) nextOut.append(APPLICATION_HISTORY_TAB, row);
-      out.writes.next = nextOut.writes;
-    }
     if (Object.keys(v2.evidencePlans).length) out.writes.evidencePlans = v2.evidencePlans;
+    if (v2.answerPlans.length) out.writes.answerPlans = v2.answerPlans;
   }
 
   let historyNow = profile.historyCoverage;
@@ -1399,14 +1380,47 @@ function plan(ctx, input, env) {
     else recorded[earlier] = entry;
   }
   if (wrong.length) correct(askedFor(wrong, mine), missing.length ? missing : undefined);
-  if (ctx.version === 2 && updateHistoryCoverage) out.setProfile('historyCoverage', historyNow, now);
+  let askStore = working;
+  if (ctx.version === 2) {
+    const hasSecondSave = v2.nextSaveRows.length > 0;
+    if (updateHistoryCoverage && !hasSecondSave) out.setProfile('historyCoverage', historyNow, now);
+    const sim1 = ctx.simulate(out.writes, input.interpretsInput === true);
+    const pendingAppliedJobIds = new Set(v2.appendsHistory.filter((r) => r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT).map((r) => r.jobId));
+    const readable = out.reconcileReadable(store, sim1, { newJobIds: allNewJobIds, pendingEventJobIds: v2.pendingEventJobIds, pendingAppliedJobIds });
+    const jobsAppend = out.writes.appends.find((a) => a.tab === 'Jobs');
+    if (jobsAppend) {
+      const encOpts = { interpretsInput: input.interpretsInput === true, version: 2 };
+      jobsAppend.records.forEach((rec, i) => {
+        const texts = readable.newJobTexts.get(rec.jobId);
+        if (!texts) return;
+        rec.applicationStatus = texts.applicationStatus;
+        rec.employerHistory = texts.employerHistory;
+        jobsAppend.rows[i] = encodeRecord('Jobs', rec, ctx.tables.Jobs.header, encOpts);
+      });
+    }
+    if (readable.before.length) out.writes.before = [...readable.before, ...(out.writes.before ?? [])];
+    out.addReadableAfter(readable.after);
+    if (hasSecondSave) {
+      const nextOut = writer(ctx, input, input.runId);
+      for (const row of v2.nextSaveRows) nextOut.append(APPLICATION_HISTORY_TAB, row);
+      if (updateHistoryCoverage) nextOut.setProfile('historyCoverage', historyNow, now);
+      out.writes.next = nextOut.writes;
+      askStore = ctx.simulate({
+        before: [...(out.writes.before ?? []), ...(nextOut.writes.before ?? [])],
+        appends: [...out.writes.appends, ...nextOut.writes.appends],
+        updates: [...out.writes.updates, ...nextOut.writes.updates],
+      }, input.interpretsInput === true);
+    } else {
+      askStore = sim1;
+    }
+  }
   alive(out, profile, owner, now);
 
   const askList = ctx.version === 2
     ? (() => {
-      const broken = notWholeJobs(working);
-      const rest = [...ask.keys()].filter((id) => !broken.some((b) => b.jobId === id)).map((id) => working.jobs.find((j) => j.jobId === id)).filter(Boolean);
-      return [...broken, ...rest].map((j) => describeHistoryQuestion(working, j, { now }));
+      const broken = notWholeJobs(askStore);
+      const rest = [...ask.keys()].filter((id) => !broken.some((b) => b.jobId === id)).map((id) => askStore.jobs.find((j) => j.jobId === id)).filter(Boolean);
+      return [...broken, ...rest].map((j) => describeHistoryQuestion(askStore, j, { now }));
     })()
     : [...ask.values()];
 
@@ -1478,7 +1492,7 @@ function trim(ctx, input, env) {
   const owner = guard(ctx, input, env);
   const { store } = ctx;
   const { listId, now } = input;
-  const jobs = store.jobs.map((j) => structuredClone(j));
+  const jobs = store.jobs.map(cloneJob);
   const onList = new Map(jobs.filter((j) => listId && j.listId === listId).map((j) => [j.number, j]));
   const keys = Object.keys(input.eligibility ?? {});
   if (!keys.every(plainNumber)) refuse('Some of those numbers are not on that list. Nothing was changed.');
@@ -1641,9 +1655,10 @@ function trim(ctx, input, env) {
     if (Object.keys(changes).length) rows.push({ id: job.jobId, changes, lowers: (before.selected && !job.selected) || (job.dismissed && !before.dismissed) });
   }
   if (ctx.version === 2) {
-    const readable = out.reconcileReadable(store, { ...store, jobs });
-    out.addReadableBefore(readable.before);
     for (const { id, changes } of [...rows.filter((r) => r.lowers), ...rows.filter((r) => !r.lowers)]) out.update('Jobs', id, changes);
+    const simStore = ctx.simulate(out.writes, input.interpretsInput === true);
+    const readable = out.reconcileReadable(store, simStore);
+    if (readable.before.length) out.writes.before = [...readable.before, ...(out.writes.before ?? [])];
     out.addReadableAfter(readable.after);
   } else {
     for (const { id, changes } of [...rows.filter((r) => r.lowers), ...rows.filter((r) => !r.lowers)]) out.update('Jobs', id, changes);
@@ -1682,10 +1697,100 @@ function lostPart({ before, appends, updates }, version = SCHEMA_VERSION) {
 // What `unlock` returned to clear the lock.
 const readableCell = (u) => u.tab === 'Jobs' && ['applicationStatus', 'employerHistory'].includes(u.header);
 const lockReleaseCell = (u) => u.tab === 'Profile' && u.id === 'lock' && (u.header === 'updatedAt' || (u.header === 'value' && u.value === ''));
-const isRelease = ({ before = [], appends, updates }) => !appends.length
+const isRelease = ({ before = [], appends, updates }) => !before.length && !appends.length
   && updates.some((u) => u.tab === 'Profile' && u.id === 'lock' && u.header === 'value' && u.value === '')
-  && before.every(readableCell)
-  && updates.every((u) => lockReleaseCell(u) || readableCell(u));
+  && updates.every(lockReleaseCell);
+
+function finalizeV2Readable(ctx, input, out) {
+  if (ctx.version !== 2) return;
+  const newJobIds = new Set(out.writes.appends.filter((a) => a.tab === 'Jobs').flatMap((a) => a.records.map((r) => r.jobId)));
+  const appHistRows = out.writes.appends.filter((a) => a.tab === APPLICATION_HISTORY_TAB).flatMap((a) => a.records);
+  const pendingEventJobIds = new Set(appHistRows.map((r) => r.jobId));
+  const pendingAppliedJobIds = new Set(appHistRows.filter((r) => r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT).map((r) => r.jobId));
+  const simStore = ctx.simulate(out.writes, input.interpretsInput === true);
+  const readable = out.reconcileReadable(ctx.store, simStore, { newJobIds, pendingEventJobIds, pendingAppliedJobIds });
+  const jobsAppend = out.writes.appends.find((a) => a.tab === 'Jobs');
+  if (jobsAppend) {
+    const encOpts = { interpretsInput: input.interpretsInput === true, version: 2 };
+    jobsAppend.records.forEach((rec, i) => {
+      const texts = readable.newJobTexts.get(rec.jobId);
+      if (!texts) return;
+      rec.applicationStatus = texts.applicationStatus;
+      rec.employerHistory = texts.employerHistory;
+      jobsAppend.rows[i] = encodeRecord('Jobs', rec, ctx.tables.Jobs.header, encOpts);
+    });
+  }
+  if (readable.before.length) out.writes.before = [...readable.before, ...(out.writes.before ?? [])];
+  out.addReadableAfter(readable.after);
+}
+
+function reconcileOrderedWrites(ctx, input, targetWrites, out, { skipEvidenceJobs = new Set(), skipAnswerJobs = new Set(), skipAnswerApps = new Set(), extraAppHistRows = [], extraDenials = [] } = {}) {
+  const tabs = tabsForVersion(ctx.version);
+  const conflicting = [];
+  const rawAppends = list(targetWrites.appends);
+  const orderedAppends = [
+    ...rawAppends.filter((a) => a.tab === 'Jobs'),
+    ...rawAppends.filter((a) => a.tab !== 'Jobs' && a.tab !== APPLICATION_HISTORY_TAB),
+    ...rawAppends.filter((a) => a.tab === APPLICATION_HISTORY_TAB),
+  ];
+  for (const { tab, records } of orderedAppends) {
+    const filtered = tab === APPLICATION_HISTORY_TAB
+      ? records.filter((r) => !skipEvidenceJobs.has(r.jobId) && !skipAnswerJobs.has(r.jobId))
+      : records;
+    if (!filtered.length) continue;
+    const result = reconcileAppend(tab, filtered, ctx.tables[tab].records, { version: ctx.version });
+    conflicting.push(...result.conflicting);
+    for (const record of filtered) if (result.missing.includes(record[tabs[tab].id])) out.append(tab, record);
+  }
+  for (const row of extraAppHistRows) out.append(APPLICATION_HISTORY_TAB, row);
+
+  const hasPendingAppends = out.writes.appends.length > 0;
+  const updatedKeys = new Set(list(targetWrites.updates).map((u) => `${u.tab}\0${u.id}\0${u.header}`));
+  for (const u of list(targetWrites.before)) {
+    const { tab, id, header, value } = u;
+    if (ctx.version === 2 && readableCell(u)) continue;
+    if (tab === 'Jobs' && header === 'historyRows' && (skipEvidenceJobs.has(id) || skipAnswerJobs.has(id))) continue;
+    if (!hasPendingAppends && updatedKeys.has(`${tab}\0${id}\0${header}`)) continue;
+    const record = ctx.tables[tab].records.find((r) => r[tabs[tab].id] === id);
+    if (!record) {
+      conflicting.push(id);
+      continue;
+    }
+    const type = tabs[tab].columns[header];
+    const raw = typeof value === 'string' && input.interpretsInput === true ? value.replace(/^'/, '') : value;
+    const wanted = parseCell(type, raw, `${tab}, ${header}`);
+    if (JSON.stringify(wanted) !== JSON.stringify(record[header])) out.beforeUpdate(tab, id, { [header]: wanted });
+  }
+  for (const u of list(targetWrites.updates)) {
+    const { tab, id, header, value } = u;
+    if (ctx.version === 2 && readableCell(u)) continue;
+    if (tab === 'Applications' && skipAnswerApps.has(id)) continue;
+    const record = ctx.tables[tab].records.find((r) => r[tabs[tab].id] === id);
+    if (!record) {
+      conflicting.push(id);
+      continue;
+    }
+    const type = tabs[tab].columns[header];
+    const raw = typeof value === 'string' && input.interpretsInput === true ? value.replace(/^'/, '') : value;
+    const wanted = parseCell(type, raw, `${tab}, ${header}`);
+    if (JSON.stringify(wanted) !== JSON.stringify(record[header])) out.update(tab, id, { [header]: wanted });
+  }
+  for (const denial of extraDenials) {
+    const app = ctx.store.applications.find((a) => a.applicationId === denial.applicationId);
+    if (!app) continue;
+    if (denial.writeEvidence) out.update('Applications', denial.applicationId, { evidence: denial.evidence });
+    if (denial.writeBlocker) {
+      out.update('Applications', denial.applicationId, {
+        blockers: denial.blockers,
+        updatedAt: input.now,
+        ...(app.state === 'parked' && !denial.blockers.length && { nextAction: '', state: 'queued' }),
+      });
+    } else if (denial.repairParked) {
+      out.update('Applications', denial.applicationId, { blockers: denial.blockers, updatedAt: input.now, nextAction: '', state: 'queued' });
+    }
+  }
+  if (conflicting.length) refuse('A row in the Sheet does not match what was being written. Stop and check the Sheet.');
+}
 
 function verify(ctx, input, env) {
   const { writes } = input;
@@ -1698,91 +1803,87 @@ function verify(ctx, input, env) {
     return { ok: true, writes: writer(ctx, input, writes.runId).writes };
   }
   guard(ctx, input, env, writes.runId);
-  const tabs = tabsForVersion(ctx.version);
   const out = writer(ctx, input, writes.runId);
-  const conflicting = [];
   const handledEvidenceJobs = new Set();
+  const handledAnswerJobs = new Set();
+  const handledAnswerApps = new Set();
   const nextEvidencePlans = {};
+  const extraAppHistRows = [];
+  const extraDenials = [];
   let nextSaveRows = [];
 
-  // Same-run repeat for v2 evidence plans goes through planHistoryEvidence(..., { repeating }).
-  const evidenceSaveRows = [];
-  const evidenceSaveHistoryRows = new Map();
-  if (ctx.version === 2 && writes.evidencePlans && typeof writes.evidencePlans === 'object') {
-    for (const [jobId, info] of Object.entries(writes.evidencePlans)) {
-      const ctxJob = ctx.store.jobs.find((j) => j.jobId === jobId);
-      if (!ctxJob) continue;
-      handledEvidenceJobs.add(jobId);
-      const retryPlan = planHistoryEvidence(ctx.store, ctxJob, info.entries, { now: input.now, repeating: info.plan });
-      if (!retryPlan.ok) refuse(retryPlan.reason);
-      if (retryPlan.saves.length > 0) {
-        const [save1, ...rest] = retryPlan.saves;
-        const needList = save1.historyRows !== undefined && save1.historyRows !== ctxJob.historyRows;
-        if (needList) {
-          out.beforeUpdate('Jobs', jobId, { historyRows: save1.historyRows });
-          evidenceSaveHistoryRows.set(jobId, save1.historyRows);
-        }
-        for (const row of save1.rows) {
-          out.append(APPLICATION_HISTORY_TAB, row);
-          evidenceSaveRows.push(row);
-        }
-        for (const extra of rest) nextSaveRows.push(...extra.rows);
-        if (needList || save1.rows.length > 0) {
-          nextEvidencePlans[jobId] = { plan: retryPlan.saves[0], entries: info.entries };
+  if (ctx.version === 2) {
+    const sheetIndex = createHistoryIndex(ctx.store);
+    // Re-plan every answer through the shared planner (R3): a newer warning or edit refuses with STALE_MARK.
+    for (const ans of list(writes.answerPlans)) {
+      const ctxJob = ctx.store.jobs.find((j) => j.jobId === ans.jobId);
+      if (!ctxJob) refuse('A row in the Sheet does not match what was being written. Stop and check the Sheet.');
+      handledAnswerJobs.add(ans.jobId);
+      for (const app of ctx.store.applications) {
+        if (app.jobId === ans.jobId) handledAnswerApps.add(app.applicationId);
+      }
+      const planned = planHistoryChange(ctx.store, ctxJob, { kind: 'answer', outcome: ans.outcome, date: ans.date, mark: ans.mark }, { now: input.now, sheetIndex });
+      if (!planned.ok) refuse(planned.reason);
+      if (planned.historyRows !== undefined && planned.historyRows !== ctxJob.historyRows) {
+        out.beforeUpdate('Jobs', ans.jobId, { historyRows: planned.historyRows });
+      }
+      if (planned.rows.length) {
+        extraAppHistRows.push(...planned.rows);
+        sheetIndex.register(planned.rows);
+      }
+      const deniedIds = new Set();
+      for (const d of planned.warningDenials ?? []) {
+        extraDenials.push(d);
+        deniedIds.add(d.applicationId);
+      }
+      if (ans.outcome === 'notApplied') {
+        for (const app of ctx.store.applications) {
+          if (app.jobId === ans.jobId && app.state === 'parked' && !deniedIds.has(app.applicationId) && !app.blockers.length
+            && app.evidence.some((e) => e.kind === 'historyDenied' && e.mark === ans.mark)) {
+            extraDenials.push({ applicationId: app.applicationId, blockers: [], repairParked: true });
+          }
         }
       }
     }
-    if (evidenceSaveRows.length || evidenceSaveHistoryRows.size) {
-      const simJobs = ctx.store.jobs.map((j) => (evidenceSaveHistoryRows.has(j.jobId) ? { ...j, historyRows: evidenceSaveHistoryRows.get(j.jobId) } : { ...j }));
-      const simLoaded = loadApplicationHistory(simJobs, [...(ctx.store.applicationHistory ?? []), ...evidenceSaveRows]);
-      const simStore = { ...ctx.store, jobs: simJobs, applicationHistory: simLoaded.rows, historyIntegrity: simLoaded.integrity };
-      const pendingEventJobIds = new Set(evidenceSaveRows.map((r) => r.jobId));
-      const pendingAppliedJobIds = new Set(evidenceSaveRows.filter((r) => r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT).map((r) => r.jobId));
-      const readable = out.reconcileReadable(ctx.store, simStore, { pendingEventJobIds, pendingAppliedJobIds });
-      if (readable.before.length) out.writes.before = [...readable.before, ...(out.writes.before ?? [])];
-      out.addReadableAfter(readable.after);
+
+    // Same-run repeat for v2 evidence plans goes through planHistoryEvidence(..., { repeating }).
+    if (writes.evidencePlans && typeof writes.evidencePlans === 'object') {
+      for (const [jobId, info] of Object.entries(writes.evidencePlans)) {
+        const ctxJob = ctx.store.jobs.find((j) => j.jobId === jobId);
+        if (!ctxJob) continue;
+        handledEvidenceJobs.add(jobId);
+        const retryPlan = planHistoryEvidence(ctx.store, ctxJob, info.entries, { now: input.now, repeating: info.plan, sheetIndex });
+        if (!retryPlan.ok) refuse(retryPlan.reason);
+        if (retryPlan.saves.length > 0) {
+          const [save1, ...rest] = retryPlan.saves;
+          const needList = save1.historyRows !== undefined && save1.historyRows !== ctxJob.historyRows;
+          if (needList) out.beforeUpdate('Jobs', jobId, { historyRows: save1.historyRows });
+          if (save1.rows.length) {
+            extraAppHistRows.push(...save1.rows);
+            sheetIndex.register(save1.rows);
+          }
+          for (const extra of rest) nextSaveRows.push(...extra.rows);
+          if (needList || save1.rows.length > 0) {
+            nextEvidencePlans[jobId] = { plan: retryPlan.saves[0], entries: info.entries };
+          }
+        }
+      }
     }
   }
 
-  for (const { tab, records } of writes.appends) {
-    const filtered = tab === APPLICATION_HISTORY_TAB
-      ? records.filter((r) => !handledEvidenceJobs.has(r.jobId))
-      : records;
-    if (!filtered.length) continue;
-    const result = reconcileAppend(tab, filtered, ctx.tables[tab].records, { version: ctx.version });
-    conflicting.push(...result.conflicting);
-    for (const record of filtered) if (result.missing.includes(record[tabs[tab].id])) out.append(tab, record);
-  }
-  const hasPendingAppends = out.writes.appends.length > 0;
-  const updatedKeys = new Set(writes.updates.map((u) => `${u.tab}\0${u.id}\0${u.header}`));
-  for (const { tab, id, header, value } of list(writes.before)) {
-    if (tab === 'Jobs' && header === 'historyRows' && handledEvidenceJobs.has(id)) continue;
-    if (!hasPendingAppends && updatedKeys.has(`${tab}\0${id}\0${header}`)) continue;
-    const record = ctx.tables[tab].records.find((r) => r[tabs[tab].id] === id);
-    if (!record) {
-      conflicting.push(id);
-      continue;
-    }
-    const type = tabs[tab].columns[header];
-    const raw = typeof value === 'string' && input.interpretsInput === true ? value.replace(/^'/, '') : value;
-    const wanted = parseCell(type, raw, `${tab}, ${header}`);
-    if (JSON.stringify(wanted) !== JSON.stringify(record[header])) out.beforeUpdate(tab, id, { [header]: wanted });
-  }
-  for (const { tab, id, header, value } of writes.updates) {
-    const record = ctx.tables[tab].records.find((r) => r[tabs[tab].id] === id);
-    if (!record) {
-      conflicting.push(id);
-      continue;
-    }
-    const type = tabs[tab].columns[header];
-    const raw = typeof value === 'string' && input.interpretsInput === true ? value.replace(/^'/, '') : value;
-    const wanted = parseCell(type, raw, `${tab}, ${header}`);
-    if (JSON.stringify(wanted) !== JSON.stringify(record[header])) out.update(tab, id, { [header]: wanted });
-  }
-  if (conflicting.length) refuse('A row in the Sheet does not match what was being written. Stop and check the Sheet.');
+  reconcileOrderedWrites(ctx, input, writes, out, {
+    skipEvidenceJobs: handledEvidenceJobs,
+    skipAnswerJobs: handledAnswerJobs,
+    skipAnswerApps: handledAnswerApps,
+    extraAppHistRows,
+    extraDenials,
+  });
+
   const hasPending = Boolean(out.writes.before?.length || out.writes.appends.length || out.writes.updates.length);
   if (hasPending) {
+    finalizeV2Readable(ctx, input, out);
     if (Object.keys(nextEvidencePlans).length) out.writes.evidencePlans = nextEvidencePlans;
+    if (list(writes.answerPlans).length) out.writes.answerPlans = writes.answerPlans;
     if (nextSaveRows.length) {
       const nextOut = writer(ctx, input, writes.runId);
       for (const row of nextSaveRows) nextOut.append(APPLICATION_HISTORY_TAB, row);
@@ -1794,34 +1895,11 @@ function verify(ctx, input, env) {
   }
   if (writes.next) {
     const nextOut = writer(ctx, input, writes.runId);
-    const nextAppHistRows = [];
-    for (const { tab, id, header, value } of list(writes.next.before)) {
-      const type = tabs[tab].columns[header];
-      const raw = typeof value === 'string' && input.interpretsInput === true ? value.replace(/^'/, '') : value;
-      nextOut.beforeUpdate(tab, id, { [header]: parseCell(type, raw, `${tab}, ${header}`) });
+    reconcileOrderedWrites(ctx, input, writes.next, nextOut);
+    if (nextOut.writes.before?.length || nextOut.writes.appends.length || nextOut.writes.updates.length) {
+      finalizeV2Readable(ctx, input, nextOut);
+      return { ok: false, reason: 'Some writes have not landed.', writes: nextOut.writes };
     }
-    for (const { tab, records } of list(writes.next.appends)) {
-      for (const record of records) {
-        nextOut.append(tab, record);
-        if (tab === APPLICATION_HISTORY_TAB) nextAppHistRows.push(record);
-      }
-    }
-    for (const { tab, id, header, value } of list(writes.next.updates)) {
-      const type = tabs[tab].columns[header];
-      const raw = typeof value === 'string' && input.interpretsInput === true ? value.replace(/^'/, '') : value;
-      nextOut.update(tab, id, { [header]: parseCell(type, raw, `${tab}, ${header}`) });
-    }
-    if (ctx.version === 2 && nextAppHistRows.length) {
-      const simJobs = ctx.store.jobs.map((j) => ({ ...j }));
-      const simLoaded = loadApplicationHistory(simJobs, [...(ctx.store.applicationHistory ?? []), ...nextAppHistRows]);
-      const simStore = { ...ctx.store, jobs: simJobs, applicationHistory: simLoaded.rows, historyIntegrity: simLoaded.integrity };
-      const pendingEventJobIds = new Set(nextAppHistRows.map((r) => r.jobId));
-      const pendingAppliedJobIds = new Set(nextAppHistRows.filter((r) => r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT).map((r) => r.jobId));
-      const readable = nextOut.reconcileReadable(ctx.store, simStore, { pendingEventJobIds, pendingAppliedJobIds });
-      if (readable.before.length) nextOut.writes.before = [...readable.before, ...(nextOut.writes.before ?? [])];
-      nextOut.addReadableAfter(readable.after);
-    }
-    return { ok: false, reason: 'Some writes have not landed.', writes: nextOut.writes };
   }
   if (ctx.version === 2) {
     const readable = out.reconcileReadable(ctx.store, ctx.store);
@@ -1872,11 +1950,12 @@ function report(ctx, input, env) {
     if (held) return held.items.map((i) => external(i.question, MAX_QUESTION) + (i.general ? ` (for every employer in ${held.jurisdiction})` : '') + (i.local ? ' (answer is not saved)' : ''));
     const [past] = holders(store, store.jobs, job, input.now);
     if (ctx.version === 2) {
-      const date = lastRealDate(past);
-      const label = [past.employer, past.title, date].filter(Boolean).map((v) => external(v, 60)).join(' · ');
+      const q = describeHistoryQuestion(store, past, { now: input.now });
+      const label = [past.employer, past.title, q.date].filter(Boolean).map((v) => external(v, 60)).join(' · ');
       const info = store.historyIntegrity?.get(past.jobId);
-      return [info && !info.whole
-        ? `Confirm your earlier application at ${label} (${describeIntegrityIssue(info)})`
+      const detail = [info && !info.whole ? describeIntegrityIssue(info) : '', describeSiteWarnings(q.siteWarnings)].filter(Boolean).join('; ');
+      return [detail
+        ? `Confirm your earlier application at ${label} (${detail})`
         : `Confirm your earlier application at ${label}`];
     }
     return [`Confirm your earlier application at ${[past.employer, past.title].filter(Boolean).map((v) => external(v, 60)).join(' · ')}`];
@@ -1925,8 +2004,10 @@ function report(ctx, input, env) {
   for (const employer of new Set(old.map((j) => j.employer))) items.push(`Is your earlier application at ${external(employer, 40)} still open?`);
   if (ctx.version === 2) {
     for (const broken of notWholeJobs(store)) {
-      const label = [broken.employer, broken.title, lastRealDate(broken)].filter(Boolean).map((v) => external(v, 60)).join(' · ');
-      items.push(`History records need review: ${label} (${describeIntegrityIssue(store.historyIntegrity.get(broken.jobId))})`);
+      const q = describeHistoryQuestion(store, broken, { now: input.now });
+      const label = [broken.employer, broken.title, q.date].filter(Boolean).map((v) => external(v, 60)).join(' · ');
+      const detail = [describeIntegrityIssue(store.historyIntegrity.get(broken.jobId)), describeSiteWarnings(q.siteWarnings)].filter(Boolean).join('; ');
+      items.push(`History records need review: ${label} (${detail})`);
     }
   }
   if (/^[A-Za-z0-9_-]+$/.test(input.binding.sheetId)) items.push(`[Open your private Sheet](https://docs.google.com/spreadsheets/d/${input.binding.sheetId}/edit)`);
@@ -2014,7 +2095,9 @@ export function find(command, given, options = {}) {
   // and for the save of `unlock` that the lock is gone.
   const checking = Boolean(session) && command === 'verify' && given?.writes === 'latest';
   const last = checking ? lastSave(verifiedProject, session, { lockRoot })?.writes : undefined;
-  const writes = last && isRelease(last) ? last : { runId: last?.runId ?? given?.runId, appends: [], updates: [] };
+  const writes = last && (isRelease(last) || last.next || last.evidencePlans || last.answerPlans)
+    ? last
+    : { runId: last?.runId ?? given?.runId, appends: [], updates: [] };
   const taken = takeRead(given, { session, lockRoot }, { project: verifiedProject, bound: true, look: ['check', 'report'].includes(command) });
   if (taken.refusal?.missing) {
     // The run still lets go of this machine, as `unlock` does with any failed read. Not

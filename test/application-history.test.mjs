@@ -393,15 +393,26 @@ test('same invented history loaded from JSON (v1) and from rows (v2) matches dee
           b1.ask.map((item) => ({ ...item, mark: buildHistoryMark(s2, s2.jobs.find((j) => j.jobId === item.jobId), { now: NOW }) })),
           `barred.ask ${j1.employer}`,
         );
-        for (const item of b1.ask) {
-          assert.ok(b2.why.includes(item.employer), `barred.why names employer for ${j1.employer}`);
-          if (item.role) assert.ok(b2.why.includes(item.role), `barred.why names role for ${j1.employer}`);
-          if (item.date) assert.ok(b2.why.includes(item.date), `barred.why names date for ${j1.employer}`);
-        }
       } else {
         assert.equal(b2.ask, undefined, `barred.ask undefined ${j1.employer}`);
-        assert.ok(b2.why.includes(j1.employer), `barred.why names employer for ${j1.employer}`);
       }
+      // Build the EXACT expected version 2 text from the version 1 text plus what version 2 adds
+      // (employer name before each role entry) and compare it character-for-character.
+      let expectedV2Why;
+      if (b1.open) {
+        const m = /^Open at this employer: (.*?)\. (.*)$/.exec(b1.why);
+        assert.ok(m, `unexpected v1 open why format: ${b1.why}`);
+        const v2Names = m[1].split('; ').map((entry) => `${j1.employer}, ${entry}`).join('; ');
+        expectedV2Why = `Open at this employer: ${v2Names}. ${m[2]}`;
+      } else {
+        const v1Names = b1.ask.slice(0, 3).map((item) => [item.role || 'an unnamed role', item.date].filter(Boolean).join(', ')).join('; ')
+          + (b1.ask.length > 3 ? ` and ${b1.ask.length - 3} more` : '');
+        const v2Names = b1.ask.slice(0, 3).map((item) => [item.employer || 'an unnamed employer', item.role || 'an unnamed role', item.date].filter(Boolean).join(', ')).join('; ')
+          + (b1.ask.length > 3 ? ` and ${b1.ask.length - 3} more` : '');
+        assert.ok(b1.why.includes(v1Names), `v1 why must contain v1 role names: ${b1.why}`);
+        expectedV2Why = b1.why.replace(v1Names, v2Names);
+      }
+      assert.equal(b2.why, expectedV2Why, `exact v2 barred.why for ${j1.employer}`);
     } else {
       assert.deepEqual(b2, b1, `barred ${j1.employer}`);
     }

@@ -62,7 +62,8 @@ export function createScripted(world, { meant = {}, web } = {}) {
     if (claude) return { root: world.project, ...(full && { file: await claude.file(sheetId) }), read: await claude.read(sheetId) };
     const drive = full ? { accounts: [(await use('drive_account')).address], file: await use('drive_file', { fileId: sheetId }) } : { sheetId };
     const { tabs: before } = await use('sheet_tabs', { sheetId });
-    const names = tabs ?? before.map((tab) => tab.title);
+    const hasHistory = before.some((t) => t.title === 'ApplicationHistory');
+    const names = tabs ? [...tabs, ...(hasHistory && tabs.includes('Jobs') && !tabs.includes('ApplicationHistory') ? ['ApplicationHistory'] : [])] : before.map((tab) => tab.title);
     const rowsOf = (list, tab) => list.find((t) => t.title === tab).rowCount;
     const { ranges } = await use('sheet_read', { sheetId, ranges: names.map((tab) => ({ tab, startRow: 1, rowCount: rowsOf(before, tab) })) });
     const { tabs: after } = await use('sheet_tabs', { sheetId });
@@ -74,8 +75,9 @@ export function createScripted(world, { meant = {}, web } = {}) {
     if (screen && path !== PREPARE) shown.push(screen);
     return output;
   }
-  async function save({ appends = [], updates = [], save: kept_ } = {}) {
+  async function save({ before = [], appends = [], updates = [], save: kept_ } = {}) {
     if (claude) return kept_ ? claude.write(sheetId) : undefined;
+    if (before.length) await use('sheet_update', { sheetId, cells: before.map(({ tab, row, column, value }) => ({ tab, row, column, value })) });
     for (const { tab, values, rows = [values] } of appends) if (rows.length) await use('sheet_append', { sheetId, tab, rows });
     if (updates.length) await use('sheet_update', { sheetId, cells: updates.map(({ tab, row, column, value }) => ({ tab, row, column, value })) });
     return undefined;
@@ -227,7 +229,16 @@ export function createScripted(world, { meant = {}, web } = {}) {
     const result = await script(FIND, { root: world.project, ...(!claude && { binding: binding() }), ...await reads(FOUND.find), ...(runId && { runId }), ...extra }, [name]);
     if (result.ok !== true) throw new Error(`find ${name}: ${result.reason}`);
     await save(claude ? result : result.writes);
-    if (claude && result.save && name !== 'unlock') await finding('verify', { writes: 'latest' });
+    if (name !== 'unlock' && (claude ? result.save : result.writes?.next)) {
+      let current = claude ? 'latest' : result.writes;
+      for (let i = 0; i < 6; i += 1) {
+        const verified = await script(FIND, { root: world.project, ...(!claude && { binding: binding() }), ...await reads(FOUND.find), ...(runId && { runId }), writes: current }, ['verify']);
+        if (verified.ok) break;
+        if (claude ? !verified.save : !verified.writes) throw new Error(`find verify: ${verified.reason}`);
+        await save(claude ? verified : verified.writes);
+        if (!claude) current = verified.writes;
+      }
+    }
     return result;
   }
   async function searchFor(query) {
@@ -322,8 +333,7 @@ export function createScripted(world, { meant = {}, web } = {}) {
       let result = await run(false);
       if (result.missing?.includes('file')) result = await run(true);
       if (result.status === 'refused') throw new Error(`${job.key}: ${result.reasons.join(' ')}`);
-      if (result.rows?.length) await save({ appends: [{ tab: 'Answers', rows: result.rows }] });
-      await save(claude ? result : { updates: result.update });
+      await save(claude ? result : { before: result.before, appends: result.rows?.length ? [{ tab: 'Answers', rows: result.rows }] : [], updates: result.update });
       if (result.status === 'letter') { letterText = `I am applying for the ${TITLE} role. My résumé is attached.`; continue; }
       for (const action of result.actions ?? []) await act(action);
       if (result.status === 'prepared' || (result.status === 'parked' && !result.actions.length)) return result;

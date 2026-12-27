@@ -42,6 +42,24 @@ import { ids, NOW, records, recordsV2, sheetValues, snapshotV2 } from '../skills
 import { check as checkRehearsal } from '../practice/agent/check.mjs';
 import { SETS } from '../practice/agent/sets.mjs';
 import { PERSON, TITLE } from '../practice/apply/sites.mjs';
+import { independentCheckReadableTexts } from './helpers/independent-readable.mjs';
+
+function makeSoundEvent(jobId, fields) {
+  const base = {
+    jobId,
+    position: fields.position,
+    date: fields.date ?? '',
+    outcome: fields.outcome,
+    confidence: fields.confidence,
+    source: fields.source ?? 'mail',
+    postingMatch: fields.postingMatch ?? 'exact',
+    role: fields.role ?? '',
+    recordedAt: fields.recordedAt ?? NOW,
+    replaces: fields.replaces ?? [],
+    answerTo: fields.answerTo ?? '',
+  };
+  return { ...base, eventId: eventIdFor(base) };
+}
 
 const VALID_MANIFEST = JSON.parse(readFileSync(new URL('../skills/shared/fixtures/manifest.valid.json', import.meta.url), 'utf8'));
 const manifestFor = (applicationId) => structuredClone({ ...VALID_MANIFEST, applicationId });
@@ -220,6 +238,7 @@ async function assertCutSafe(services, { root, binding, lockRoot, now, checkHold
       `${label}: readable text says less than records for ${job.employer} (${job.jobId}) — status=${JSON.stringify(job.applicationStatus)} emp=${JSON.stringify(job.employerHistory)} actual=${JSON.stringify(readableTextsForStore(store).get(job.jobId))}`,
     );
   }
+  independentCheckReadableTexts(store, label);
   const st = statusScreen({
     root, binding, now,
     accounts: await services.mail.accounts(),
@@ -688,9 +707,9 @@ test('cut after every part: ending replacing several rows, lost answer on comple
     change: (all) => {
       // Job F gets 3 open/doubtful rows (competing/multi-entry) so a single rejected answer replaces all 3
       const jF = all.Jobs.find((j) => j.jobId === ids.job.F);
-      const r1 = { eventId: eventIdFor({ jobId: jF.jobId, position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'ambiguous', source: 'mail 1', replaces: [], answerTo: '' }), jobId: jF.jobId, position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'ambiguous', source: 'mail 1', postingMatch: 'unclear', role: jF.title, recordedAt: NOW, replaces: [], answerTo: '' };
-      const r2 = { eventId: eventIdFor({ jobId: jF.jobId, position: 2, date: '2026-12-02', outcome: 'uncertain', confidence: 'ambiguous', source: 'mail 2', replaces: [], answerTo: '' }), jobId: jF.jobId, position: 2, date: '2026-12-02', outcome: 'uncertain', confidence: 'ambiguous', source: 'mail 2', postingMatch: 'unclear', role: jF.title, recordedAt: NOW, replaces: [], answerTo: '' };
-      const r3 = { eventId: eventIdFor({ jobId: jF.jobId, position: 3, date: '2026-12-03', outcome: 'applied', confidence: 'ambiguous', source: 'mail 3', replaces: [], answerTo: '' }), jobId: jF.jobId, position: 3, date: '2026-12-03', outcome: 'applied', confidence: 'ambiguous', source: 'mail 3', postingMatch: 'unclear', role: jF.title, recordedAt: NOW, replaces: [], answerTo: '' };
+      const r1 = makeSoundEvent(jF.jobId, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'ambiguous', source: 'mail 1', postingMatch: 'unclear', role: jF.title });
+      const r2 = makeSoundEvent(jF.jobId, { position: 2, date: '2026-12-02', outcome: 'uncertain', confidence: 'ambiguous', source: 'mail 2', postingMatch: 'unclear', role: jF.title });
+      const r3 = makeSoundEvent(jF.jobId, { position: 3, date: '2026-12-03', outcome: 'applied', confidence: 'ambiguous', source: 'mail 3', postingMatch: 'unclear', role: jF.title });
       all.ApplicationHistory.push(r1, r2, r3);
       jF.historyRows = formatHistoryRows('', [r1, r2, r3]);
       jF.applicationStatus = APPLICATION_STATUS.NEEDS_REVIEW;
@@ -713,6 +732,7 @@ test('cut after every part: ending replacing several rows, lost answer on comple
 
   const initialStore = await world.store();
   const jF = initialStore.jobs.find((j) => j.jobId === ids.job.F);
+  assert.equal(initialStore.historyIntegrity.get(jF.jobId).whole, true, 'fixture must start sound');
   const q = describeHistoryQuestion(initialStore, jF, { now: world.now() });
   assert.ok(q.mark);
 
@@ -884,21 +904,9 @@ test('cut after every part: missing row + new evidence (two ordered saves) AND a
     version: 2,
     change: (all) => {
       const jG = all.Jobs.find((j) => j.jobId === ids.job.G);
-      const r1 = {
-        eventId: eventIdFor({ jobId: jG.jobId, position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail 1', replaces: [], answerTo: '' }),
-        jobId: jG.jobId, position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail 1',
-        postingMatch: 'exact', role: jG.title, recordedAt: NOW, replaces: [], answerTo: '',
-      };
-      const r2 = {
-        eventId: eventIdFor({ jobId: jG.jobId, position: 2, date: '2026-12-02', outcome: 'applied', confidence: 'ambiguous', source: 'mail 2', replaces: [], answerTo: '' }),
-        jobId: jG.jobId, position: 2, date: '2026-12-02', outcome: 'applied', confidence: 'ambiguous', source: 'mail 2',
-        postingMatch: 'unclear', role: jG.title, recordedAt: NOW, replaces: [], answerTo: '',
-      };
-      const rep2 = {
-        eventId: eventIdFor({ jobId: jG.jobId, position: 2, date: '2026-12-04', outcome: 'rejected', confidence: 'confirmed', source: 'person', replaces: [r2.eventId], answerTo: 'v2:2026-12-04:3:1::000000000000:0000000000000000|2026-12-04|rejected' }),
-        jobId: jG.jobId, position: 2, date: '2026-12-04', outcome: 'rejected', confidence: 'confirmed', source: 'person',
-        postingMatch: 'exact', role: jG.title, recordedAt: NOW, replaces: [r2.eventId], answerTo: 'v2:2026-12-04:3:1::000000000000:0000000000000000|2026-12-04|rejected',
-      };
+      const r1 = makeSoundEvent(jG.jobId, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail 1', postingMatch: 'exact', role: jG.title });
+      const r2 = makeSoundEvent(jG.jobId, { position: 2, date: '2026-12-02', outcome: 'applied', confidence: 'ambiguous', source: 'mail 2', postingMatch: 'unclear', role: jG.title });
+      const rep2 = makeSoundEvent(jG.jobId, { position: 2, date: '2026-12-04', outcome: 'rejected', confidence: 'confirmed', source: 'person', postingMatch: 'exact', role: jG.title, replaces: [r2.eventId], answerTo: 'v2:2026-12-04:3:1::000000000000:0000000000000000|2026-12-04|rejected' });
       // r1 is LOST (only in historyRows), while r2 + its replacement rep2 landed!
       all.ApplicationHistory.push(r2, rep2);
       jG.historyRows = formatHistoryRows('', [r1, r2, rep2]);
@@ -946,11 +954,7 @@ test('new session asks first and settles: employer-only job on no list, not-whol
     change: (all) => {
       const baseJob = all.Jobs[0];
       // 1) Employer-only job on no list, missing its row
-      const missingRow = {
-        eventId: eventIdFor({ jobId: empOnlyId, position: 1, date: '2026-11-20', outcome: 'applied', confidence: 'ambiguous', source: 'old note', replaces: [], answerTo: '' }),
-        jobId: empOnlyId, position: 1, date: '2026-11-20', outcome: 'applied', confidence: 'ambiguous', source: 'old note',
-        postingMatch: 'employerOnly', role: 'Ops Manager', recordedAt: NOW, replaces: [], answerTo: '',
-      };
+      const missingRow = makeSoundEvent(empOnlyId, { position: 1, date: '2026-11-20', outcome: 'applied', confidence: 'ambiguous', source: 'old note', postingMatch: 'employerOnly', role: 'Ops Manager' });
       all.Jobs.push({
         ...baseJob,
         jobId: empOnlyId, employer: 'Delta Co', employerKey: 'delta co', title: 'Ops Manager',
@@ -961,16 +965,8 @@ test('new session asks first and settles: employer-only job on no list, not-whol
       });
 
       // 2) Job with confirmed ending AND a missing row (not whole!)
-      const endRow = {
-        eventId: eventIdFor({ jobId: confirmedEndId, position: 1, date: '2026-11-22', outcome: 'rejected', confidence: 'confirmed', source: 'mail', replaces: [], answerTo: '' }),
-        jobId: confirmedEndId, position: 1, date: '2026-11-22', outcome: 'rejected', confidence: 'confirmed', source: 'mail',
-        postingMatch: 'exact', role: 'Backend Dev', recordedAt: NOW, replaces: [], answerTo: '',
-      };
-      const lostSecond = {
-        eventId: eventIdFor({ jobId: confirmedEndId, position: 2, date: '2026-11-25', outcome: 'applied', confidence: 'confirmed', source: 'mail 2', replaces: [], answerTo: '' }),
-        jobId: confirmedEndId, position: 2, date: '2026-11-25', outcome: 'applied', confidence: 'confirmed', source: 'mail 2',
-        postingMatch: 'exact', role: 'Backend Dev', recordedAt: NOW, replaces: [], answerTo: '',
-      };
+      const endRow = makeSoundEvent(confirmedEndId, { position: 1, date: '2026-11-22', outcome: 'rejected', confidence: 'confirmed', source: 'mail', postingMatch: 'exact', role: 'Backend Dev' });
+      const lostSecond = makeSoundEvent(confirmedEndId, { position: 2, date: '2026-11-25', outcome: 'applied', confidence: 'confirmed', source: 'mail 2', postingMatch: 'exact', role: 'Backend Dev' });
       all.ApplicationHistory.push(endRow);
       all.Jobs.push({
         ...baseJob,
@@ -987,11 +983,7 @@ test('new session asks first and settles: employer-only job on no list, not-whol
         jobId: damagedJobId, position: 1, date: '2026-11-01', outcome: 'applied', confidence: 'confirmed', source: 'hand edited',
         postingMatch: 'exact', role: 'Data Analyst', recordedAt: NOW, replaces: [], answerTo: '',
       };
-      const repairRow = {
-        eventId: eventIdFor({ jobId: damagedJobId, position: 2, date: '2026-11-02', outcome: 'applied', confidence: 'confirmed', source: 'person', replaces: [wrongIdRow.eventId], answerTo: 'v2:2026-11-02:2:0::e3b0c44298fc:0000000000000000|2026-11-02|applied' }),
-        jobId: damagedJobId, position: 2, date: '2026-11-02', outcome: 'applied', confidence: 'confirmed', source: 'person',
-        postingMatch: 'exact', role: 'Data Analyst', recordedAt: NOW, replaces: [wrongIdRow.eventId], answerTo: 'v2:2026-11-02:2:0::e3b0c44298fc:0000000000000000|2026-11-02|applied',
-      };
+      const repairRow = makeSoundEvent(damagedJobId, { position: 2, date: '2026-11-02', outcome: 'applied', confidence: 'confirmed', source: 'person', postingMatch: 'exact', role: 'Data Analyst', replaces: [wrongIdRow.eventId], answerTo: 'v2:2026-11-02:2:0::e3b0c44298fc:0000000000000000|2026-11-02|applied' });
       all.ApplicationHistory.push(wrongIdRow, repairRow);
       all.Jobs.push({
         ...baseJob,
@@ -1037,16 +1029,17 @@ test('new session asks first and settles: employer-only job on no list, not-whol
   assert.equal(newestRow.outcome, 'rejected');
   assert.equal(newestRow.confidence, 'ambiguous', 'damaged job saves new ending as doubtful');
 
-  // Verify the question plainly names employer, role, and date! (Slice 1 follow-up 6!)
+  // Verify the question on a sibling role at Foxtrot AI plainly names employer, role, and date! (Slice 1 follow-up 6!)
   const qDmg = describeHistoryQuestion(storeAfterDmg, dmgJob, { now: h.now() });
   assert.equal(qDmg.employer, 'Foxtrot AI');
   assert.equal(qDmg.role, 'Data Analyst');
   assert.equal(qDmg.date, '2026-12-18');
   assert.ok(qDmg.mark);
-  const bDmg = barred(storeAfterDmg, dmgJob, h.now());
-  assert.ok(bDmg.why.includes('Foxtrot AI'));
-  assert.ok(bDmg.why.includes('Data Analyst'));
-  assert.ok(bDmg.why.includes('2026-12-18'));
+  const foxSibling = { ...dmgJob, jobId: '00000000-0000-4000-8000-000000000904', title: 'Senior Analyst', postingId: 'FX-2', url: 'https://foxtrot.example.test/2', history: [], historyRows: EMPTY_LIST };
+  const bDmg = barred(storeAfterDmg, foxSibling, h.now());
+  assert.ok(bDmg.why.includes('Foxtrot AI'), bDmg.why);
+  assert.ok(bDmg.why.includes('Data Analyst'), bDmg.why);
+  assert.ok(bDmg.why.includes('2026-12-18'), bDmg.why);
 
   // Settle all three via person's answers!
   const qEmp = chk.historyQuestion.unsettled.find((q) => q.jobId === empOnlyId);
@@ -1122,11 +1115,7 @@ test('old answer after new evidence is refused, same answer to new question is s
     version: 2,
     change: (all) => {
       const jF = all.Jobs.find((j) => j.jobId === ids.job.F);
-      const r1 = {
-        eventId: eventIdFor({ jobId: jF.jobId, position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'ambiguous', source: 'mail 1', replaces: [], answerTo: '' }),
-        jobId: jF.jobId, position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'ambiguous', source: 'mail 1',
-        postingMatch: 'unclear', role: jF.title, recordedAt: NOW, replaces: [], answerTo: '',
-      };
+      const r1 = makeSoundEvent(jF.jobId, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'ambiguous', source: 'mail 1', postingMatch: 'unclear', role: jF.title });
       all.ApplicationHistory.push(r1);
       jF.historyRows = formatHistoryRows('', [r1]);
       jF.applicationStatus = APPLICATION_STATUS.NEEDS_REVIEW;
@@ -1422,9 +1411,11 @@ test('mixed attempts, same posting listed twice, and drifted readable texts fixe
   });
   t.after(() => world.cleanup());
 
-  // Drifted text does NOT block startRun, and startRun fixes every drifted text!
+  // Drifted text does NOT block startRun (and start writes only Profile.lock);
+  // the next saving step while holding the lock (stopRun) fixes every drifted text!
   const started = await startRun(world);
   assert.equal(started.ok, true, started.reason);
+  await stopRun(world);
   const store = await world.store();
   const jA = store.jobs.find((j) => j.jobId === ids.job.A);
   const jADup = store.jobs.find((j) => j.jobId === '00000000-0000-4000-8000-000000000895');
@@ -1435,7 +1426,6 @@ test('mixed attempts, same posting listed twice, and drifted readable texts fixe
   assert.equal(jADup.applicationStatus, APPLICATION_STATUS.APPLIED);
   assert.equal(jAOther.employerHistory, 'Open: 1.');
   assert.equal(jA.employerHistory, NO_EMPLOYER_HISTORY);
-  await stopRun(world);
 });
 
 test('claude-saves round-trips v2 before + appends + updates in exact order and landed() recognizes completion', () => {
@@ -1461,11 +1451,7 @@ test('claude-saves round-trips v2 before + appends + updates in exact order and 
   const jobsHeaders = sheetValues('Jobs', all.Jobs, { version: 2 })[0];
   const histCol = jobsHeaders.indexOf('historyRows');
   const statusCol = jobsHeaders.indexOf('applicationStatus');
-  const ev = {
-    eventId: eventIdFor({ jobId: jobF.jobId, position: 1, date: '2026-12-10', outcome: 'applied', confidence: 'confirmed', source: 'mail', replaces: [], answerTo: '' }),
-    jobId: jobF.jobId, position: 1, date: '2026-12-10', outcome: 'applied', confidence: 'confirmed', source: 'mail',
-    postingMatch: 'exact', role: jobF.title, recordedAt: NOW, replaces: [], answerTo: '',
-  };
+  const ev = makeSoundEvent(jobF.jobId, { position: 1, date: '2026-12-10', outcome: 'applied', confidence: 'confirmed', source: 'mail', postingMatch: 'exact', role: jobF.title });
   const evRow = sheetValues('ApplicationHistory', [ev], { version: 2 })[1];
   const asked = {
     before: [

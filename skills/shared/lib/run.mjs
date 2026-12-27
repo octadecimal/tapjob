@@ -54,11 +54,9 @@ export function start(input, env) {
   const claimed = claimLock({ binding, profile: { ...profile, lock: undefined }, runId, now: env.now });
   const cells = { value: JSON.stringify(claimed.value), updatedAt: env.now };
   const known = context.store.profileRows.some((row) => row.key === 'lock');
-  const readable = planReadableUpdates(context.store, context.store, context.update);
   return {
     ok: true, runId,
-    ...withBefore(readable.before),
-    updates: [...readable.after, ...(known ? context.update('Profile', 'lock', cells) : [])],
+    updates: known ? context.update('Profile', 'lock', cells) : [],
     appends: known ? [] : [context.append('Profile', { key: 'lock', scope: '', source: 'tapjob', ...cells })],
     unfinished: unfinished(context),
     // Attempts to look for mail about before their job, or their employer, goes on.

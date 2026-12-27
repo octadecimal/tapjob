@@ -135,6 +135,16 @@ export function encodeCell(type, value, { interpretsInput = false } = {}) {
   return interpretsInput && text !== '' ? `'${text}` : text;
 }
 
+// Clone a loaded job while preserving non-enumerable loader metadata (`_row`,
+// `_hasOldHistory`, `_oldHistory`). Use `simulateStore` instead whenever possible.
+export function cloneJob(job) {
+  const copy = structuredClone(job);
+  for (const prop of ['_row', '_hasOldHistory', '_oldHistory']) {
+    if (Object.hasOwn(job, prop)) Object.defineProperty(copy, prop, { value: job[prop] });
+  }
+  return copy;
+}
+
 // A row in the order of the Sheet's own header. Columns Tapjob does not own are
 // left empty, for new rows only; use cellUpdates to change an existing row.
 export function encodeRecord(tab, record, headerRow, options = {}) {

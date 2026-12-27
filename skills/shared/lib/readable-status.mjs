@@ -1,7 +1,7 @@
 // Shared version 2 readable columns for Jobs (`applicationStatus` and `employerHistory`)
 // and their cautious write ordering across every saving step.
 // No decision reads these texts; every saving step puts right any text that differs from the records.
-import { HISTORY_OUTCOMES, openHistory, samePosting, toldApplied, unsettled } from './history.mjs';
+import { hasOpenSiteWarning, HISTORY_OUTCOMES, openHistory, samePosting, unsettled } from './history.mjs';
 import { isIntegrityHoldEntry, NOT_KEPT } from './history-events.mjs';
 import { SENT, UNRESOLVED } from './states.mjs';
 
@@ -22,6 +22,14 @@ export const STATUS_RANK = {
   [APPLICATION_STATUS.APPLIED]: 3,
   [APPLICATION_STATUS.NOT_CONFIRMED]: 4,
 };
+
+const RANK_TO_STATUS = [
+  APPLICATION_STATUS.NONE,
+  APPLICATION_STATUS.ENDED,
+  APPLICATION_STATUS.NEEDS_REVIEW,
+  APPLICATION_STATUS.APPLIED,
+  APPLICATION_STATUS.NOT_CONFIRMED,
+];
 
 const ENDED_OUTCOMES = ['rejected', 'withdrawn', 'closed'];
 const counts = (h) => h.outcome !== 'notApplied' || h.confidence === 'ambiguous' || h.confidence === NOT_KEPT;
@@ -93,6 +101,32 @@ export function parseEmployerHistoryCounts(text) {
   out.open = read('Open');
   out.ended = read('Ended');
   return out;
+}
+
+const EMP_TEXT_RE = /^(?:Not confirmed: \d+\.)?(?: ?Needs review: \d+\.)?(?: ?Open: \d+\.)?(?: ?Ended: \d+\.)?$/;
+export function isValidEmployerHistory(text) {
+  if (typeof text !== 'string') return false;
+  if (text === NO_EMPLOYER_HISTORY) return true;
+  if (!text || !EMP_TEXT_RE.test(text)) return false;
+  return formatEmployerHistory(parseEmployerHistoryCounts(text)) === text;
+}
+
+function countsCover(shown, required) {
+  const shownTotal = shown.notConfirmed + shown.needsReview + shown.open + shown.ended;
+  const reqTotal = required.notConfirmed + required.needsReview + required.open + required.ended;
+  return shown.notConfirmed >= required.notConfirmed
+    && shown.needsReview >= required.needsReview
+    && shown.open >= required.open
+    && shownTotal >= reqTotal;
+}
+
+function coveringCounts(...list) {
+  const notConfirmed = Math.max(0, ...list.map((c) => c.notConfirmed));
+  const needsReview = Math.max(0, ...list.map((c) => c.needsReview));
+  const open = Math.max(0, ...list.map((c) => c.open));
+  const maxTotal = Math.max(0, ...list.map((c) => c.notConfirmed + c.needsReview + c.open + c.ended));
+  const ended = Math.max(0, maxTotal - (notConfirmed + needsReview + open));
+  return { notConfirmed, needsReview, open, ended };
 }
 
 // Group jobs into connected components of `samePosting`, in near-linear time.
@@ -173,13 +207,14 @@ function groupByPosting(jobs) {
 // Compute `{ applicationStatus, employerHistory, counts, group }` for every job in `store` in O(N).
 export function readableTextsForStore(store, { pendingEventJobIds = new Set(), pendingAppliedJobIds = new Set() } = {}) {
   const jobs = store?.jobs ?? [];
+  const version = store?.profile?.schemaVersion === 2 ? 2 : 1;
   const appsByJob = new Map();
   const toldJobIds = new Set();
   for (const app of (store?.applications ?? [])) {
     let list = appsByJob.get(app.jobId);
     if (!list) appsByJob.set(app.jobId, (list = []));
     list.push(app);
-    if (app.blockers?.includes('history') && app.state !== 'failed') toldJobIds.add(app.jobId);
+    if (hasOpenSiteWarning(app, { version })) toldJobIds.add(app.jobId);
   }
   const repliesByApp = new Map();
   for (const reply of (store?.replies ?? [])) {
@@ -206,9 +241,12 @@ export function readableTextsForStore(store, { pendingEventJobIds = new Set(), p
     let { status, group } = classified;
     if (hasPendingApplied && STATUS_RANK[status] < STATUS_RANK[APPLICATION_STATUS.APPLIED]) {
       status = APPLICATION_STATUS.APPLIED;
-      if (group !== 'notConfirmed' && group !== 'open') group = 'needsReview';
     } else if (hasPendingEvents && STATUS_RANK[status] < STATUS_RANK[APPLICATION_STATUS.NEEDS_REVIEW]) {
       status = APPLICATION_STATUS.NEEDS_REVIEW;
+    }
+    if (hasPendingEvents && group !== 'notConfirmed') {
+      group = 'needsReview';
+    } else if (hasPendingApplied && group !== 'notConfirmed' && group !== 'open') {
       group = 'needsReview';
     }
     const employers = new Set(comp.map((j) => j.employerKey).filter(Boolean));
@@ -269,28 +307,22 @@ export function textSaysLessThanRecords(store, job) {
   if (!actual) return false;
   const writtenRank = Object.hasOwn(STATUS_RANK, job.applicationStatus) ? STATUS_RANK[job.applicationStatus] : -1;
   if (writtenRank < STATUS_RANK[actual.applicationStatus]) return true;
-  const writtenCounts = parseEmployerHistoryCounts(job.employerHistory);
-  const writtenActive = writtenCounts.notConfirmed + writtenCounts.needsReview + writtenCounts.open;
-  const actualActive = actual.counts.notConfirmed + actual.counts.needsReview + actual.counts.open;
-  if (writtenActive < actualActive) return true;
-  const writtenTotal = writtenActive + writtenCounts.ended;
-  const actualTotal = actualActive + actual.counts.ended;
-  if (writtenTotal < actualTotal) return true;
-  return false;
+  if (!isValidEmployerHistory(job.employerHistory)) return true;
+  return !countsCover(parseEmployerHistoryCounts(job.employerHistory), actual.counts);
 }
 
 // Plan version 2 readable column updates for every job in `afterStore`, split into:
-// - `before`: status moves UP the table, or summary changes without any of its first three counts falling
-// - `after`: status moves DOWN the table, or one of the summary's first three counts falls
+// - `before`: a covering text written ahead of the records whenever the current cell
+//   says less than the records before, during, or after the save (or is invalid)
+// - `after`: the final text written after the records whenever the covering/current
+//   text says more than the final records (e.g. a status or group count falls)
 // - `newJobTexts`: Map<jobId, { applicationStatus, employerHistory }> for newly appended jobs
-// When `pendingEventJobIds` is non-empty, jobs whose `ApplicationHistory` rows have not landed yet
-// are temporarily not whole during the save; if their final status is below `May have applied, needs review`,
-// an intermediate cautious value goes in `before` (or on the appended row) and the final value goes in `after`.
 // Returns empty lists on version 1.
 export function planReadableUpdates(beforeStore, afterStore, updateFn, { newJobIds = new Set(), pendingEventJobIds = new Set(), pendingAppliedJobIds = new Set() } = {}) {
   if (afterStore?.profile?.schemaVersion !== 2) {
     return { before: [], after: [], newJobTexts: new Map() };
   }
+  const beforeMap = readableTextsForStore(beforeStore);
   const finalMap = readableTextsForStore(afterStore);
   const midMap = (pendingEventJobIds.size || pendingAppliedJobIds.size)
     ? readableTextsForStore(afterStore, { pendingEventJobIds, pendingAppliedJobIds })
@@ -305,48 +337,52 @@ export function planReadableUpdates(beforeStore, afterStore, updateFn, { newJobI
     const midTarget = midMap.get(job.jobId);
     if (!finalTarget || !midTarget) continue;
     if (newJobIds.has(job.jobId) || !beforeById.has(job.jobId)) {
+      const statusRank = Math.max(STATUS_RANK[midTarget.applicationStatus], STATUS_RANK[finalTarget.applicationStatus]);
+      const empCounts = coveringCounts(midTarget.counts, finalTarget.counts);
       newJobTexts.set(job.jobId, {
-        applicationStatus: midTarget.applicationStatus,
-        employerHistory: midTarget.employerHistory,
+        applicationStatus: RANK_TO_STATUS[statusRank],
+        employerHistory: formatEmployerHistory(empCounts),
       });
       continue;
     }
     const cur = beforeById.get(job.jobId);
-    // Application status
+    const beforeTarget = beforeMap.get(job.jobId) ?? midTarget;
+
+    // Application status: cover before, mid, and final before records; lower to final after records.
     const curRank = Object.hasOwn(STATUS_RANK, cur.applicationStatus) ? STATUS_RANK[cur.applicationStatus] : -1;
-    const midRank = STATUS_RANK[midTarget.applicationStatus];
-    const finalRank = STATUS_RANK[finalTarget.applicationStatus];
-    if (midTarget.applicationStatus !== finalTarget.applicationStatus) {
-      if (cur.applicationStatus !== midTarget.applicationStatus && midRank > curRank) {
-        before.push(...updateFn('Jobs', job.jobId, { applicationStatus: midTarget.applicationStatus }));
-      }
-      if ((midRank > curRank ? midTarget.applicationStatus : cur.applicationStatus) !== finalTarget.applicationStatus) {
+    const reqRank = Math.max(
+      STATUS_RANK[beforeTarget.applicationStatus],
+      STATUS_RANK[midTarget.applicationStatus],
+      STATUS_RANK[finalTarget.applicationStatus],
+    );
+    const reqStatus = RANK_TO_STATUS[reqRank];
+    if (curRank < reqRank) {
+      before.push(...updateFn('Jobs', job.jobId, { applicationStatus: reqStatus }));
+      if (reqStatus !== finalTarget.applicationStatus) {
         after.push(...updateFn('Jobs', job.jobId, { applicationStatus: finalTarget.applicationStatus }));
       }
     } else if (cur.applicationStatus !== finalTarget.applicationStatus) {
-      const cells = updateFn('Jobs', job.jobId, { applicationStatus: finalTarget.applicationStatus });
-      if (finalRank > curRank) before.push(...cells);
-      else after.push(...cells);
+      after.push(...updateFn('Jobs', job.jobId, { applicationStatus: finalTarget.applicationStatus }));
     }
 
-    // Employer history summary
-    const firstThreeFell = (fromCounts, toCounts) => toCounts.notConfirmed < fromCounts.notConfirmed
-      || toCounts.needsReview < fromCounts.needsReview
-      || toCounts.open < fromCounts.open;
-    const curCounts = parseEmployerHistoryCounts(cur.employerHistory);
-    if (midTarget.employerHistory !== finalTarget.employerHistory) {
-      let currentShown = cur.employerHistory;
-      if (cur.employerHistory !== midTarget.employerHistory && !firstThreeFell(curCounts, midTarget.counts)) {
-        before.push(...updateFn('Jobs', job.jobId, { employerHistory: midTarget.employerHistory }));
-        currentShown = midTarget.employerHistory;
-      }
-      if (currentShown !== finalTarget.employerHistory) {
+    // Employer history summary: cover before, mid, and final counts before records;
+    // lower to final counts after records. When one count falls and another rises in
+    // the same save, `before` writes a covering text with the higher of each group,
+    // and `after` writes the final text.
+    const reqCounts = coveringCounts(beforeTarget.counts, midTarget.counts, finalTarget.counts);
+    const curValid = isValidEmployerHistory(cur.employerHistory);
+    const curCounts = curValid ? parseEmployerHistoryCounts(cur.employerHistory) : null;
+    const curCovers = curValid && countsCover(curCounts, reqCounts);
+    if (!curCovers) {
+      const beforeText = countsCover(finalTarget.counts, reqCounts)
+        ? finalTarget.employerHistory
+        : formatEmployerHistory(reqCounts);
+      before.push(...updateFn('Jobs', job.jobId, { employerHistory: beforeText }));
+      if (beforeText !== finalTarget.employerHistory) {
         after.push(...updateFn('Jobs', job.jobId, { employerHistory: finalTarget.employerHistory }));
       }
     } else if (cur.employerHistory !== finalTarget.employerHistory) {
-      const cells = updateFn('Jobs', job.jobId, { employerHistory: finalTarget.employerHistory });
-      if (firstThreeFell(curCounts, finalTarget.counts)) after.push(...cells);
-      else before.push(...cells);
+      after.push(...updateFn('Jobs', job.jobId, { employerHistory: finalTarget.employerHistory }));
     }
   }
 

@@ -46,7 +46,7 @@ the jobs waiting and stop. Never work around it.
 | `prepare/cli.mjs` | [preparation](prepare/prepare.md) |
 
 `scripts/apply.mjs` takes the step input of [running a step](../shared/steps.md).
-Save its `appends` in order, then its `updates`. Receipts are settled with the
+Save its `before` when present, then its `appends` in order, then its `updates`. Receipts are settled with the
 `tapjob-track` skill inside this run, once, [at its end](#ending-a-run). Do it earlier
 only when `start` lists attempts under `unfinished` or `mailFirst`, or a step answers
 `reconcile`. `mailFirst` names attempts that did not go through as far as is known. A

@@ -183,7 +183,16 @@ test('planReadableUpdates puts rising statuses and non-falling summaries in befo
   assert.equal(up.before.length, 2, 'rising status and rising summary must go before');
   assert.equal(up.after.length, 0);
 
-  // Now move down: submitting -> submitted (status drops from Not confirmed to Applied; summary notConfirmed falls 1 -> 0)
+  // Now move from submitting -> submitted: status drops (Not confirmed -> Applied, goes in after),
+  // while employerHistory moves Not confirmed: 1. -> Open: 1. (one falls, one rises -> covering text in before, final in after!)
+  const sSubmittingNow = loadStore(snapshotV2((all) => {
+    all.Applications = [applicationRecord('A', 'submitting', { applicationId: ids.make(780), jobId: ids.make(730) })];
+    const base = all.Jobs.find((j) => j.jobId === ids.job.F);
+    all.Jobs = [
+      { ...base, jobId: ids.make(730), employer: 'Acme', employerKey: 'acme', postingId: 'A1', url: 'https://acme.example.test/1', applicationStatus: APPLICATION_STATUS.NOT_CONFIRMED, employerHistory: NO_EMPLOYER_HISTORY },
+      { ...base, jobId: ids.make(731), employer: 'Acme', employerKey: 'acme', postingId: 'A2', url: 'https://acme.example.test/2', applicationStatus: APPLICATION_STATUS.NONE, employerHistory: 'Not confirmed: 1.' },
+    ];
+  }), V2);
   const sSubmitted = loadStore(snapshotV2((all) => {
     all.Applications = [applicationRecord('A', 'submitted', { applicationId: ids.make(780), jobId: ids.make(730) })];
     const base = all.Jobs.find((j) => j.jobId === ids.job.F);
@@ -192,10 +201,31 @@ test('planReadableUpdates puts rising statuses and non-falling summaries in befo
       { ...base, jobId: ids.make(731), employer: 'Acme', employerKey: 'acme', postingId: 'A2', url: 'https://acme.example.test/2', applicationStatus: APPLICATION_STATUS.NONE, employerHistory: 'Not confirmed: 1.' },
     ];
   }), V2);
-  const down = planReadableUpdates(sSubmitted, sSubmitted, rec);
-  assert.equal(down.before.length, 0);
-  assert.equal(down.after.length, 2, 'falling status and falling first-three summary must go after');
+  const down = planReadableUpdates(sSubmittingNow, sSubmitted, rec);
+  assert.deepEqual(down.before, [{ tab: 'Jobs', id: ids.make(731), header: 'employerHistory', value: 'Not confirmed: 1. Open: 1.' }]);
+  assert.equal(down.after.length, 2, 'falling status and final summary must go after');
   assert.equal(textSaysLessThanRecords(sSubmitted, sSubmitted.jobs[0]), false);
+
+  // Pure fall: submitted -> rejected (Applied -> Ended, Open: 1. -> Ended: 1.) puts everything in after
+  const sBeforeFall = loadStore(snapshotV2((all) => {
+    all.Applications = [applicationRecord('A', 'submitted', { applicationId: ids.make(780), jobId: ids.make(730) })];
+    const base = all.Jobs.find((j) => j.jobId === ids.job.F);
+    all.Jobs = [
+      { ...base, jobId: ids.make(730), employer: 'Acme', employerKey: 'acme', postingId: 'A1', url: 'https://acme.example.test/1', applicationStatus: APPLICATION_STATUS.APPLIED, employerHistory: NO_EMPLOYER_HISTORY },
+      { ...base, jobId: ids.make(731), employer: 'Acme', employerKey: 'acme', postingId: 'A2', url: 'https://acme.example.test/2', applicationStatus: APPLICATION_STATUS.NONE, employerHistory: 'Open: 1.' },
+    ];
+  }), V2);
+  const sAfterFall = loadStore(snapshotV2((all) => {
+    all.Applications = [applicationRecord('A', 'submitted', { applicationId: ids.make(780), jobId: ids.make(730), replyState: 'rejected' })];
+    const base = all.Jobs.find((j) => j.jobId === ids.job.F);
+    all.Jobs = [
+      { ...base, jobId: ids.make(730), employer: 'Acme', employerKey: 'acme', postingId: 'A1', url: 'https://acme.example.test/1', applicationStatus: APPLICATION_STATUS.APPLIED, employerHistory: NO_EMPLOYER_HISTORY },
+      { ...base, jobId: ids.make(731), employer: 'Acme', employerKey: 'acme', postingId: 'A2', url: 'https://acme.example.test/2', applicationStatus: APPLICATION_STATUS.NONE, employerHistory: 'Open: 1.' },
+    ];
+  }), V2);
+  const pureFall = planReadableUpdates(sBeforeFall, sAfterFall, rec);
+  assert.equal(pureFall.before.length, 0);
+  assert.equal(pureFall.after.length, 2);
 });
 
 test('v2 barred and jobState ask about not-whole jobs first even with a confirmed ending, and include employer, role, date and mark', () => {

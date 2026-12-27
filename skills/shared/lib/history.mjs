@@ -156,10 +156,55 @@ export const UNCONFIRMED = 'Confirm your earlier applications first';
 export const TOLD = 'You may have applied to this before. Say whether you did';
 export const withoutStops = (text) => [RULED_OUT.slice(0, -1), UNCONFIRMED, TOLD].reduce((left, words) => left.replace(new RegExp(`${words}[.\\s]*`), ''), text).trim();
 
+// Open explicit site warnings (`historyWarning`) on one non-failed application row,
+// after subtracting any earlier `historyDenied` entries (optionally excluding one
+// mark's own denial when reconstructing pre-answer state for a retry).
+export function openExplicitWarnings(app, { excludeMark } = {}) {
+  if (!app || app.state === 'failed') return [];
+  const ev = excludeMark
+    ? app.evidence.filter((e) => !(e.kind === 'historyDenied' && e.mark === excludeMark))
+    : app.evidence;
+  const explicit = ev.filter((e) => e.kind === 'historyWarning' && typeof e.at === 'string');
+  if (!explicit.length) return [];
+  const remaining = new Map();
+  for (const e of explicit) {
+    let bucket = remaining.get(e.at);
+    if (!bucket) remaining.set(e.at, (bucket = []));
+    bucket.push(e);
+  }
+  for (const d of ev.filter((e) => e.kind === 'historyDenied')) {
+    if (Array.isArray(d.warnings)) {
+      for (const at of d.warnings) {
+        const bucket = remaining.get(at);
+        if (bucket?.length) bucket.shift();
+      }
+    } else if (typeof d.at === 'string') {
+      for (const [at, bucket] of remaining) {
+        if (at <= d.at) bucket.length = 0;
+      }
+    }
+  }
+  const open = [];
+  for (const bucket of remaining.values()) {
+    for (const e of bucket) open.push(e);
+  }
+  return open.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+}
+
+// Single shared test of whether an application row carries an open site warning.
+// On version 2, an un-denied `historyWarning` in `evidence` holds the job even if
+// parking stopped before writing the `history` blocker.
+export function hasOpenSiteWarning(app, { version = 1, excludeMark } = {}) {
+  if (!app || app.state === 'failed') return false;
+  if (app.blockers.includes('history')) return true;
+  return version === 2 && openExplicitWarnings(app, { excludeMark }).length > 0;
+}
+
 // Records of this posting where the employer's site, or the person, said that they
 // applied. Only their answer about that record lifts it. A `failed` attempt has it.
 export const toldApplied = (store, job) => {
-  const told = new Set(store.applications.filter((row) => row.blockers.includes('history') && row.state !== 'failed').map((row) => row.jobId));
+  const version = store?.profile?.schemaVersion === 2 ? 2 : 1;
+  const told = new Set(store.applications.filter((row) => hasOpenSiteWarning(row, { version })).map((row) => row.jobId));
   return told.size ? store.jobs.filter((one) => told.has(one.jobId) && (one.jobId === job.jobId || samePosting(one, job))) : [];
 };
 

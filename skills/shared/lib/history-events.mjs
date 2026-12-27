@@ -2,7 +2,7 @@
 // question marks, and shared planning for evidence, answers and old-cell copies.
 import { APPLICATION_HISTORY_TAB, eventContent, SCHEMA_VERSION, TapjobError } from './schema.mjs';
 import { digestOf, sha256 } from './digest.mjs';
-import { ANSWERS, HISTORY_OUTCOMES, settleHistory, unsettled } from './history.mjs';
+import { ANSWERS, HISTORY_OUTCOMES, openExplicitWarnings, settleHistory, unsettled } from './history.mjs';
 import { isDate, isObject, isTime } from './values.mjs';
 
 export const HISTORY_ROWS_MAX_CHARS = 50000;
@@ -358,49 +358,33 @@ const listDigestOf = (historyRows) => sha256(typeof historyRows === 'string' ? h
 
 // Reconstructs open site warnings for a job from the pre-answer blocked set and
 // pre-answer evidence (excluding a mark's own denial when reconstructing for retry).
+// On version 2, an un-denied `historyWarning` entry in `evidence` is an open warning
+// even when parking stopped before writing the `history` blocker.
 // A legacy warning (no explicit `historyWarning` entry) carries its `updatedAt` time
 // (or the time recorded in the mark once this answer's denial or blocker removal landed).
 export function openSiteWarnings(applications, jobId, { blockedIdSet, legacyTimes, excludeMark } = {}) {
   const open = [];
   for (const app of (applications ?? []).filter((r) => r.jobId === jobId && r.state !== 'failed')) {
     const hadBlocker = blockedIdSet ? blockedIdSet.has(app.applicationId) : app.blockers.includes('history');
-    if (!hadBlocker) continue;
-    const evidenceBefore = excludeMark
-      ? app.evidence.filter((e) => !(e.kind === 'historyDenied' && e.mark === excludeMark))
-      : app.evidence;
-    const explicit = evidenceBefore.filter((e) => e.kind === 'historyWarning' && typeof e.at === 'string');
-    const priorDenials = evidenceBefore.filter((e) => e.kind === 'historyDenied');
-
-    if (explicit.length > 0) {
-      const countsMap = new Map();
-      for (const e of explicit) countsMap.set(e.at, (countsMap.get(e.at) ?? 0) + 1);
-      for (const d of priorDenials) {
-        if (Array.isArray(d.warnings)) {
-          for (const at of d.warnings) {
-            const n = countsMap.get(at) ?? 0;
-            if (n > 0) countsMap.set(at, n - 1);
-          }
-        } else if (typeof d.at === 'string') {
-          for (const [at] of countsMap) {
-            if (at <= d.at) countsMap.set(at, 0);
-          }
-        }
-      }
-      let emitted = 0;
-      for (const [at, n] of countsMap.entries()) {
-        for (let i = 0; i < n; i += 1) {
-          open.push({ applicationId: app.applicationId, at, kind: 'warning' });
-          emitted += 1;
-        }
-      }
-      if (emitted === 0) {
-        open.push({ applicationId: app.applicationId, at: '', kind: 'blocker' });
+    const explicitOpen = openExplicitWarnings(app, { excludeMark });
+    if (!hadBlocker && explicitOpen.length === 0) continue;
+    if (explicitOpen.length > 0) {
+      for (const e of explicitOpen) {
+        open.push({ applicationId: app.applicationId, at: e.at, kind: 'warning', detail: typeof e.detail === 'string' ? e.detail : '' });
       }
     } else {
-      const legacyAt = legacyTimes && Object.hasOwn(legacyTimes, app.applicationId)
-        ? legacyTimes[app.applicationId]
-        : (typeof app.updatedAt === 'string' ? app.updatedAt : '');
-      open.push({ applicationId: app.applicationId, at: legacyAt, kind: 'legacy' });
+      const evidenceBefore = excludeMark
+        ? app.evidence.filter((e) => !(e.kind === 'historyDenied' && e.mark === excludeMark))
+        : app.evidence;
+      const hasAnyExplicit = evidenceBefore.some((e) => e.kind === 'historyWarning' && typeof e.at === 'string');
+      if (hasAnyExplicit) {
+        open.push({ applicationId: app.applicationId, at: '', kind: 'blocker', detail: '' });
+      } else {
+        const legacyAt = legacyTimes && Object.hasOwn(legacyTimes, app.applicationId)
+          ? legacyTimes[app.applicationId]
+          : (typeof app.updatedAt === 'string' ? app.updatedAt : '');
+        open.push({ applicationId: app.applicationId, at: legacyAt, kind: 'legacy', detail: '' });
+      }
     }
   }
   return open.sort((a, b) => cmpStr(a.applicationId, b.applicationId) || cmpStr(a.at, b.at) || cmpStr(a.kind, b.kind));
@@ -547,8 +531,6 @@ function checkAllWrittenCellSizes(job, { rows = [], jobUpdate = null, warningDen
 
 // ---- Whole-Sheet history index (shared across jobs in a batch) --------------
 
-const sheetIndexCache = new WeakMap();
-
 export function createHistoryIndex(store) {
   const jobs = store?.jobs ?? [];
   const rawRows = store?.applicationHistory ?? [];
@@ -572,7 +554,7 @@ export function createHistoryIndex(store) {
 
   if (valid) {
     for (const { row } of byId.values()) {
-      if (jobs.length && !jobIds.has(row.jobId)) {
+      if (!jobIds.has(row.jobId)) {
         valid = false;
         break;
       }
@@ -654,19 +636,7 @@ export function createHistoryIndex(store) {
 function indexForStore(store, sheetIndex) {
   if (sheetIndex) return sheetIndex;
   if (!store) return null;
-  const cached = sheetIndexCache.get(store);
-  if (
-    cached
-    && cached.jobsRef === store.jobs
-    && cached.rowsRef === store.applicationHistory
-    && cached.jobsLen === (store.jobs?.length ?? 0)
-    && cached.rowsLen === (store.applicationHistory?.length ?? 0)
-  ) {
-    return cached;
-  }
-  const built = createHistoryIndex(store);
-  sheetIndexCache.set(store, built);
-  return built;
+  return createHistoryIndex(store);
 }
 
 // Foundation II: every planner applies its planned save to an in-memory copy,
@@ -1719,12 +1689,26 @@ export function describeIntegrityIssue(info) {
   return parts.join('; ') || 'history records do not match historyRows';
 }
 
+export function describeSiteWarnings(siteWarnings) {
+  if (!siteWarnings?.length) return '';
+  return siteWarnings
+    .map((w) => (w.date ? `site warning on ${w.date}` : 'site warning (undated)'))
+    .join('; ');
+}
+
 // Structured question item for a version 2 history question (doubtful entry, site warning, or repair).
-// Always identifies employer, role, date and mark, and for a not-whole job says what is missing,
-// changed or competing and shows the remaining entries on record.
+// Always identifies employer, role, date, mark, and every open site warning it would lift,
+// and for a not-whole job says what is missing, changed or competing and shows the remaining entries on record.
 export function describeHistoryQuestion(store, job, { now }) {
   const info = store?.historyIntegrity?.get(job.jobId);
-  const date = lastRealDate(job);
+  const openWarnings = openSiteWarnings(store?.applications ?? [], job.jobId);
+  const siteWarnings = openWarnings.map((w) => ({
+    applicationId: w.applicationId,
+    at: w.at,
+    date: typeof w.at === 'string' && w.at.length >= 10 ? w.at.slice(0, 10) : '',
+    ...(w.detail && { detail: w.detail }),
+  }));
+  const date = lastRealDate(job) || siteWarnings.map((w) => w.date).filter(Boolean).sort(cmpStr).at(-1) || '';
   const mark = buildHistoryMark(store, job, { now });
   const base = {
     jobId: job.jobId,
@@ -1732,6 +1716,7 @@ export function describeHistoryQuestion(store, job, { now }) {
     role: job.title,
     date,
     mark,
+    ...(siteWarnings.length && { siteWarnings }),
   };
   if (!info || info.whole) return base;
   const entries = info.currentRows.map((r) => ({

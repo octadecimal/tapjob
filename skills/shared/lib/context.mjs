@@ -10,7 +10,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { APPLICATION_HISTORY_TAB, missingInput, SCHEMA_VERSION, workTabsForVersion, TapjobError } from './schema.mjs';
 import { assemblePages, encodeRecord, parseTable } from './table.mjs';
-import { loadStore, peekSchemaVersion } from './store.mjs';
+import { loadStore, peekSchemaVersion, simulateStore } from './store.mjs';
 import { cellUpdates } from './writes.mjs';
 import { checkWriter, checkAccount, checkSheet, sheetFault, holdsLock, heartbeat, describeLock, STALE_AFTER_MINUTES } from './writer.mjs';
 import { acquireLocalLock, forgetChecked, isFullPath, lastChecked, localLockHolder, noteChecked, renewLocalLock } from './local-lock.mjs';
@@ -197,8 +197,10 @@ function readSheet(input, env, { full, released, tabs, versions = env?.versions 
   const options = { interpretsInput: input.interpretsInput === true, version };
   return {
     ok: true, version, session: env.session, checked: identity.full === true, root: input.root, lockRoot: env.lockRoot, binding, store, profile, now: env.now, owner: { deviceId: binding.deviceId, runId: input.runId },
+    values,
     update: (tab, id, changes) => cellUpdates(tab, tables[tab], id, changes, options),
     append: (tab, record) => ({ tab, record, values: encodeRecord(tab, record, values[tab][0], options) }),
+    simulate: (plan) => simulateStore(values, plan, { tabs: Object.keys(values), versions: [version], interpretsInput: options.interpretsInput }),
   };
 }
 

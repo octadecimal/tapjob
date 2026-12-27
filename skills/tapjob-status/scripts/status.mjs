@@ -14,7 +14,7 @@ import { retirePendingSave } from '../../shared/lib/claude-saves.mjs';
 import { proven } from '../../shared/lib/context.mjs';
 import { askedBy, countItems, doneItems, jobStates, needsTable, nextSteps } from '../../shared/lib/job-state.mjs';
 import { historyCovered } from '../../shared/lib/history.mjs';
-import { describeHistoryQuestion, notWholeJobs } from '../../shared/lib/history-events.mjs';
+import { describeHistoryQuestion, describeSiteWarnings, notWholeJobs } from '../../shared/lib/history-events.mjs';
 import { checkWriter, checkAccount, checkSheet, checkSheetFile, describeLock } from '../../shared/lib/writer.mjs';
 import { isOpen } from '../../shared/lib/questions.mjs';
 import { renderScreen, external, screenTime, savedZone } from '../../shared/lib/render.mjs';
@@ -55,9 +55,8 @@ function screen(store, input, now, lockRoot, isBehind) {
   const needing = entries.filter((e) => e.needs.length);
   const unsure = entries.filter((e) => e.label === 'Uncertain');
   const twice = entries.filter((e) => e.conflict);
-  const offListBroken = profile.schemaVersion === 2
-    ? notWholeJobs(store).filter((j) => !needing.some((e) => e.job.jobId === j.jobId))
-    : [];
+  const allBroken = profile.schemaVersion === 2 ? notWholeJobs(store) : [];
+  const offListBroken = allBroken.filter((j) => !needing.some((e) => e.job.jobId === j.jobId && e.held?.ask?.some((a) => a.jobId === j.jobId && a.repair)));
   const covered = historyCovered(profile);
   // One whose run ended itself here holds nothing up.
   const lock = describeLock(standingLock(profile, input.binding.sheetId, { root: lockRoot }), { now });
@@ -81,16 +80,19 @@ function screen(store, input, now, lockRoot, isBehind) {
   items.push(...doneItems(entries));
   if (!store.jobs.length) items.push('No jobs saved yet');
   else if (!covered) items.push('Earlier applications not confirmed · new job counts are provisional');
-  if (offListBroken.length) items.push(`History records need review · ${offListBroken.length} ${plural(offListBroken.length, 'job')}`);
+  if (allBroken.length) items.push(`History records need review · ${allBroken.length} ${plural(allBroken.length, 'job')}`);
   const linked = askedBy(store, entries);
   const unlinked = store.answers.filter((a) => !linked.has(a.answerId) && isOpen(store.answers, a)).length;
   if (unlinked) items.push(`Other unanswered questions · ${unlinked}`);
-  if (needsView && !needing.length && !unsure.length && !twice.length && !offListBroken.length) items.push('Nothing needs you right now');
+  if (needsView && !needing.length && !unsure.length && !twice.length && !allBroken.length) items.push('Nothing needs you right now');
 
-  const brokenRows = offListBroken.map((job) => {
+  const brokenShown = needsView ? offListBroken : allBroken;
+  const brokenRows = brokenShown.map((job) => {
     const q = describeHistoryQuestion(store, job, { now });
     const name = [external(q.employer, 60), external(q.role, 60), external(q.date, 10)].filter(Boolean).join(' · ') || 'Earlier application';
-    return [name, `History records need review: ${q.issue}. Say what happened.`];
+    const warnings = describeSiteWarnings(q.siteWarnings);
+    const detail = [q.issue, warnings].filter(Boolean).join('; ');
+    return [name, `History records need review: ${detail}. Say what happened.`];
   });
   const tables = [
     {
@@ -111,9 +113,9 @@ function screen(store, input, now, lockRoot, isBehind) {
   const actions = [];
   // able: this machine can write now. free: it may also act on applications.
   const able = writer.ok && lock.state === 'free';
-  const free = able && profile.setupComplete && covered && !twice.length && !offListBroken.length;
+  const free = able && profile.setupComplete && covered && !twice.length && !allBroken.length;
   if (!profile.setupComplete && able) actions.push('Say “set up Tapjob” to finish setup.');
-  if (able && profile.setupComplete && (!covered || offListBroken.length) && store.jobs.length) actions.push('Say “find jobs” to confirm your earlier applications.');
+  if (able && profile.setupComplete && (!covered || allBroken.length) && store.jobs.length) actions.push('Say “find jobs” to confirm your earlier applications.');
   if (twice.length) actions.push('Check your email or the employer’s site for each job with more than one attempt.');
   if (lock.state === 'stale' && writer.ok) actions.push('Make sure the earlier run is closed, then say “set up Tapjob” to clear its lock.');
   if (lock.state === 'active') actions.push(`${AGAIN} when the run has finished.`);
