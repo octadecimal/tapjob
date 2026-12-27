@@ -85,6 +85,8 @@ const APPLICATION = 'subject:(application OR applying OR applied OR candidate OR
 const HISTORY_WORDS = '("your application" OR "application for" OR "application to" OR "application with" OR "application at" OR "application was" OR "application has" OR "you applied" OR "for applying" OR "applying for" OR "applying to" OR "your interest in" OR "your candidacy" OR "your interview" OR "time to apply" OR "writing to apply" OR "received your resume" OR "received your CV" OR "other candidates" OR subject:(application OR applying OR applied OR candidate OR candidacy OR interview))';
 // The job boards that send a receipt for an application made there.
 const BOARD_RECEIPTS = '(from:linkedin.com OR from:indeed.com)';
+// What they say in it. The bare words are in their adverts too, beside a privacy notice.
+const RECEIPT_WORDS = '("your application" OR "application submitted" OR "application was" OR "you applied" OR "applied to" OR "applied for" OR subject:(application OR applied))';
 const EXCLUDE_ALERTS = ' -from:jobalerts-noreply@linkedin.com -from:jobs-listings@linkedin.com -from:alert@indeed.com';
 
 // A posting supplies the name and address, so neither may bring an operator.
@@ -119,7 +121,7 @@ export function mailSearches(about, { sent = false, history = false, reserve = 0
     const parts = [
       ...(names.size ? [`((${[...names].join(' OR ')}) ${HISTORY_WORDS})`] : []),
       ...[...bySystem].map(([senders, pairs]) => `((${senders}) (${pairs.map(([, name]) => name).join(' OR ')}))`),
-      ...(common.size ? [`(${BOARD_RECEIPTS} (${[...common].join(' OR ')}) (application OR applied))`] : []),
+      ...(common.size ? [`(${BOARD_RECEIPTS} (${[...common].join(' OR ')}) ${RECEIPT_WORDS})`] : []),
       ...terms,
     ];
     return `(${parts.join(' OR ')})${history ? EXCLUDE_ALERTS : ''}${after(since)}`;

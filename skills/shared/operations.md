@@ -34,15 +34,19 @@ A mailbox is private, and most of it has nothing to do with jobs.
   that their mail was not checked.
 - Run it word for word. It is a Gmail search. For a tool that takes the sender,
   the words or the time apart, say the same there.
+- A search whose last page you have read is read to its end, whatever it found: a
+  page with no next page token. It counts as checked, even when most
+  or all of its mail is not about jobs. Record the application mail in it and ignore
+  the rest. The next rule is only about whether to read a further page.
 - Look at the first page of each employer search before the next (not alert
   searches). Mail about any job application counts as being about jobs, also
   when it is about another employer (hiring systems such as Greenhouse write for
-  many). Only stop for mail that has nothing to do with applying: if most of it
-  is not about jobs, stop that search and read no further page (a name in it is a
+  many). Only stop for mail that has nothing to do with applying: if there is a next
+  page and most of this one is not about jobs, stop that search and read no further page (a name in it is a
   common word). Do not open those mails. In
   `tapjob-find` run `searches` again once per employer with `"common": true` for
-  that employer; if the new query is the same as the stopped one or its first
-  page is again mostly not about jobs, stop there (its mail was not checked;
+  that employer; if the new query is the same as the stopped one, or it has a next
+  page and its first is again mostly not about jobs, stop there (its mail was not checked;
   tell the person). In any other skill the search counts as not finished; tell
   the person.
 - Never list the mailbox, search it by time alone or for a word such as "job",
