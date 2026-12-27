@@ -4389,7 +4389,8 @@ test('round 5 item 3: position never refuses anything — 3x1666 partial-save se
   assert.equal(copyPast.rows[0].position, 5001);
 });
 
-test('round 5 item 4: overruled edited ending stays known across every single edited column (whole & held) + all-column generator', () => {
+test('round 5 item 4 + round 6 item 1: damaged job never saves a new ending as certain across every edited column (whole & held) + all-column/deletion generator', () => {
+  const keyChangedModes = new Set(['date', 'outcome->closed', 'outcome->applied', 'outcome->uncertain', 'source']);
   const editModes = [
     ['date', (r, h) => { r[h.indexOf('date')] = '2026-12-04'; }],
     ['outcome->closed', (r, h) => { r[h.indexOf('outcome')] = 'closed'; }],
@@ -4427,7 +4428,9 @@ test('round 5 item 4: overruled edited ending stays known across every single ed
 
   let seq = 1340;
   for (const [colLabel, mutateFn] of editModes) {
-    // Whole job: re-finding original Dec 3 rejection mail must add 0 rows and keep employer held!
+    const keyChanged = keyChangedModes.has(colLabel);
+
+    // Whole job: key-preserved edits are skipped; key-changed edits add 1 doubtful row, hold employer, and settle with every answer!
     {
       const { sWhole, targetId, siblingId } = setupForEdit((seq += 2), mutateFn);
       const st = loadStore(sWhole, V2);
@@ -4435,11 +4438,36 @@ test('round 5 item 4: overruled edited ending stays known across every single ed
         { source: 'mail', date: '2026-12-03', outcome: 'rejected', confidence: 'confirmed', role: '' },
       ], { now: '2026-12-04T10:00:00Z' });
       assert.equal(ev.ok, true);
-      assert.equal(ev.rows.length, 0, `${colLabel} (whole): overruled edited rejection must stay known`);
-      assert.equal(employerReservation(st, st.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-05T00:00:00Z' }).reserved, true);
+      if (!keyChanged) {
+        assert.equal(ev.rows.length, 0, `${colLabel} (whole): known by (source,date,outcome)`);
+        assert.equal(employerReservation(st, st.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-05T00:00:00Z' }).reserved, true);
+      } else {
+        assert.equal(ev.rows.length, 1, `${colLabel} (whole): key-changed damaged job adds 1 doubtful row`);
+        assert.equal(ev.rows[0].confidence, 'ambiguous', `${colLabel} (whole): new ending in damaged job must be ambiguous`);
+        const sWithDoubt = applyPlanSave(sWhole, targetId, ev);
+        const stDoubt = loadStore(sWithDoubt, V2);
+        assert.equal(stDoubt.historyIntegrity.get(targetId).whole, true);
+        assert.equal(employerReservation(stDoubt, stDoubt.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-05T00:00:00Z' }).reserved, true, `${colLabel}: employer must stay held`);
+        // Mail found a third time adds nothing!
+        const ev3 = planHistoryEvidence(stDoubt, stDoubt.jobs.find((j) => j.jobId === targetId), [
+          { source: 'mail', date: '2026-12-03', outcome: 'rejected', confidence: 'confirmed', role: 'Another Role' },
+        ], { now: '2026-12-04T11:00:00Z' });
+        assert.equal(ev3.ok, true);
+        assert.equal(ev3.rows.length, 0, `${colLabel}: third search must add nothing`);
+        // Each of the 5 answers settles the job cleanly!
+        const mark = buildHistoryMark(stDoubt, stDoubt.jobs.find((j) => j.jobId === targetId), { now: '2026-12-04T12:00:00Z' });
+        for (const outcome of ['applied', 'notApplied', 'rejected', 'withdrawn', 'closed']) {
+          const ans = planHistoryAnswer(stDoubt, stDoubt.jobs.find((j) => j.jobId === targetId), { outcome, date: '2026-12-04', mark }, { now: '2026-12-04T12:01:00Z' });
+          assert.equal(ans.ok, true, `${colLabel} settle with ${outcome}: ${ans.reason}`);
+          const stSettled = loadStore(applyPlanSave(sWithDoubt, targetId, ans), V2);
+          assert.equal(stSettled.historyIntegrity.get(targetId).whole, true);
+          const reserved = employerReservation(stSettled, stSettled.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-05T00:00:00Z' }).reserved;
+          assert.equal(reserved, outcome === 'applied' || outcome === 'notApplied', `${colLabel} settle with ${outcome}`);
+        }
+      }
     }
 
-    // Held job (Dec 1 app deleted): re-finding both mails restores only Dec 1 app, skips rejection, whole & NOT free!
+    // Held job (Dec 1 app deleted): re-finding both mails never frees employer!
     {
       const { sWhole, targetId, siblingId, eApp } = setupForEdit((seq += 2), mutateFn);
       const sHeld = cloneV2(sWhole);
@@ -4452,15 +4480,16 @@ test('round 5 item 4: overruled edited ending stays known across every single ed
         { source: 'mail', date: '2026-12-03', outcome: 'rejected', confidence: 'confirmed', role: '' },
       ], { now: '2026-12-04T10:00:00Z' });
       assert.equal(ev.ok, true);
-      assert.equal(ev.rows.length, 1, `${colLabel} (held): must restore only Dec 1 app and skip overruled edited rejection`);
-      assert.equal(ev.rows[0].eventId, eApp.eventId);
-      const stAfter = loadStore(applyPlanSave(sHeld, targetId, ev), V2);
+      let sAfter = sHeld;
+      for (const sv of ev.saves) sAfter = applyPlanSave(sAfter, targetId, sv);
+      const stAfter = loadStore(sAfter, V2);
       assert.equal(stAfter.historyIntegrity.get(targetId).whole, true);
-      assert.equal(employerReservation(stAfter, stAfter.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-05T00:00:00Z' }).reserved, true);
+      assert.equal(employerReservation(stAfter, stAfter.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-05T00:00:00Z' }).reserved, true, `${colLabel} (held): employer must stay held`);
     }
   }
 
-  // Extended all-column edited-ending generator (every column x random hold modes -> never whole & free!)
+  // Extended generator: any single edit OR deletion after "still open", then mail found again
+  // with random role and confidence -> NEVER ends free without a new answer!
   let seed = 0x54545454;
   const rand = () => {
     seed = (seed + 0x6d2b79f5) >>> 0;
@@ -4468,28 +4497,46 @@ test('round 5 item 4: overruled edited ending stays known across every single ed
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-  for (let trial = 0; trial < 44; trial += 1) {
+  const roles = ['', 'Staff Engineer', 'Lead', 'Principal'];
+  const confs = ['confirmed', 'ambiguous'];
+  for (let trial = 0; trial < 55; trial += 1) {
     const [, mutateFn] = editModes[trial % editModes.length];
     const { sWhole, targetId, siblingId, eApp } = setupForEdit((seq += 2), mutateFn);
     let cur = sWhole;
-    const holdMode = trial % 4;
+    const holdMode = trial % 5;
     if (holdMode === 1) {
+      // Delete Dec 1 application row
       cur = cloneV2(cur);
       const vals = cur.tabs.ApplicationHistory.pages[0].values;
       vals.splice(vals.findIndex((r, i) => i > 0 && r[vals[0].indexOf('eventId')] === eApp.eventId), 1);
     } else if (holdMode === 2) {
+      // List-only later evidence
       const st = loadStore(cur, V2);
       const p = planHistoryEvidence(st, st.jobs.find((j) => j.jobId === targetId), [
         { source: 'extra', date: '2026-12-04', outcome: 'applied', confidence: 'confirmed' },
       ], { now: '2026-12-04T09:00:00Z' });
       cur = applyV2Parts(cur, targetId, { listValue: p.jobUpdate.historyRows });
     } else if (holdMode === 3) {
+      // Blank list
       cur = editJobCell(cur, targetId, 'historyRows', '');
+    } else if (holdMode === 4) {
+      // Delete the replaced rejection row itself and repair again with still-open!
+      cur = cloneV2(cur);
+      const vals = cur.tabs.ApplicationHistory.pages[0].values;
+      const jCol = vals[0].indexOf('jobId');
+      const idCol = vals[0].indexOf('eventId');
+      const delIdx = vals.findIndex((r, i) => i > 0 && r[jCol] === targetId && r[idCol] !== eApp.eventId);
+      if (delIdx > 0) vals.splice(delIdx, 1);
+      const stDel = loadStore(cur, V2);
+      const m2 = buildHistoryMark(stDel, stDel.jobs.find((j) => j.jobId === targetId), { now: '2026-12-03T10:00:00Z' });
+      const r2 = planHistoryAnswer(stDel, stDel.jobs.find((j) => j.jobId === targetId), { outcome: 'applied', date: '2026-12-02', mark: m2 }, { now: '2026-12-03T10:01:00Z' });
+      assert.equal(r2.ok, true);
+      cur = applyPlanSave(cur, targetId, r2);
     }
     const st = loadStore(cur, V2);
     const search = [
       ...(rand() < 0.8 ? [{ source: 'mail', date: '2026-12-01', outcome: 'applied', confidence: 'confirmed' }] : []),
-      { source: 'mail', date: '2026-12-03', outcome: 'rejected', confidence: 'confirmed', role: '' },
+      { source: 'mail', date: '2026-12-03', outcome: 'rejected', confidence: confs[Math.floor(rand() * confs.length)], role: roles[Math.floor(rand() * roles.length)] },
       ...(holdMode === 2 ? [{ source: 'extra', date: '2026-12-04', outcome: 'applied', confidence: 'confirmed' }] : []),
     ];
     const plan = planHistoryEvidence(st, st.jobs.find((j) => j.jobId === targetId), search, { now: '2026-12-04T12:00:00Z' });
@@ -4497,7 +4544,7 @@ test('round 5 item 4: overruled edited ending stays known across every single ed
     for (const sv of plan.saves) cur = applyPlanSave(cur, targetId, sv);
     const stEnd = loadStore(cur, V2);
     const free = !employerReservation(stEnd, stEnd.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-05T00:00:00Z' }).reserved;
-    assert.equal(stEnd.historyIntegrity.get(targetId).whole && free, false, `all-column edited-ending trial ${trial}: must never end whole and free`);
+    assert.equal(free, false, `all-column/deletion trial ${trial}: must never end free without a new answer`);
   }
 });
 
@@ -4586,5 +4633,252 @@ test('round 5 item 5: five targeted guard/formula tests (replacing-row ID, prese
     assert.equal(good.answerDate, '2026-12-03');
     assert.equal(good.answerOutcome, 'applied');
     assert.equal(parseHistoryMark(`${mark}|2026-12-03|bogusOutcome`), null, 'invalid outcome in mark suffix must be rejected');
+  }
+});
+
+
+// ---- Round 6 review fixes (items 1-3) ---------------------------------------
+
+test('round 6 item 1: damaged job downgrades any new ending to ambiguous (role/confidence change, unlisted->deleted->re-found, new later ending, three hand edits, undamaged control)', () => {
+  // 1a. Edited date/outcome/source -> still open -> mail found again with changed role, changed confidence (ambiguous->confirmed), and BOTH changed at once
+  for (const [label, initConf, nextRole, nextConf, seqNum] of [
+    ['different role', 'confirmed', 'Staff Engineer', 'confirmed', 1600],
+    ['ambiguous->confirmed', 'ambiguous', '', 'confirmed', 1602],
+    ['role AND confidence changed', 'ambiguous', 'Principal Engineer', 'confirmed', 1604],
+  ]) {
+    const { snap, targetId, siblingId } = cleanJobPair(`R6-1A-${seqNum}`, `r6-1a-${seqNum}`, seqNum);
+    const jInit = loadStore(snap, V2).jobs.find((j) => j.jobId === targetId);
+    const eApp = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail' });
+    const eRej = makeEventRow(jInit, { position: 2, date: '2026-12-03', outcome: 'rejected', confidence: initConf, source: 'mail', role: '' });
+    const sPre = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [eApp, eRej]), rows: [eApp, eRej] });
+    // Edit rejection date Dec 3 -> Dec 4
+    const ah = sPre.tabs.ApplicationHistory.pages[0].values;
+    ah.at(-1)[ah[0].indexOf('date')] = '2026-12-04';
+    const stPre = loadStore(sPre, V2);
+    const m = buildHistoryMark(stPre, stPre.jobs.find((j) => j.jobId === targetId), { now: '2026-12-02T10:00:00Z' });
+    const rep = planHistoryAnswer(stPre, stPre.jobs.find((j) => j.jobId === targetId), { outcome: 'applied', date: '2026-12-02', mark: m }, { now: '2026-12-02T10:01:00Z' });
+    const sOpen = applyPlanSave(sPre, targetId, rep);
+    const stOpen = loadStore(sOpen, V2);
+    assert.equal(stOpen.historyIntegrity.get(targetId).whole, true);
+
+    const ev = planHistoryEvidence(stOpen, stOpen.jobs.find((j) => j.jobId === targetId), [
+      { source: 'mail', date: '2026-12-03', outcome: 'rejected', confidence: nextConf, role: nextRole },
+    ], { now: '2026-12-04T10:00:00Z' });
+    assert.equal(ev.ok, true);
+    assert.equal(ev.rows.length, 1, `${label}: must save doubtful row`);
+    assert.equal(ev.rows[0].confidence, 'ambiguous', `${label}: ending in damaged job must be ambiguous`);
+    const sDoubt = applyPlanSave(sOpen, targetId, ev);
+    const stDoubt = loadStore(sDoubt, V2);
+    assert.equal(employerReservation(stDoubt, stDoubt.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-05T00:00:00Z' }).reserved, true, `${label}: employer must stay held`);
+
+    // Found a third time adds nothing
+    const ev3 = planHistoryEvidence(stDoubt, stDoubt.jobs.find((j) => j.jobId === targetId), [
+      { source: 'mail', date: '2026-12-03', outcome: 'rejected', confidence: 'confirmed', role: 'Yet Another' },
+    ], { now: '2026-12-04T11:00:00Z' });
+    assert.equal(ev3.rows.length, 0, `${label}: third find must add nothing`);
+  }
+
+  // 1b. Rejection row saved without list -> still open -> rejection row deleted -> still open again -> mail found again -> doubtful, employer held!
+  {
+    const { snap, targetId, siblingId } = cleanJobPair('R6-1B Corp', 'r6-1b-corp', 1610);
+    const jInit = loadStore(snap, V2).jobs.find((j) => j.jobId === targetId);
+    const eApp = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail' });
+    const eRej = makeEventRow(jInit, { position: 2, date: '2026-12-03', outcome: 'rejected', confidence: 'confirmed', source: 'mail' });
+    // Rejection saved WITHOUT list
+    const sUnlisted = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [eApp]), rows: [eApp, eRej] });
+    // Still open #1
+    const st1 = loadStore(sUnlisted, V2);
+    const m1 = buildHistoryMark(st1, st1.jobs.find((j) => j.jobId === targetId), { now: '2026-12-02T10:00:00Z' });
+    const r1 = planHistoryAnswer(st1, st1.jobs.find((j) => j.jobId === targetId), { outcome: 'applied', date: '2026-12-02', mark: m1 }, { now: '2026-12-02T10:01:00Z' });
+    const sOpen1 = applyPlanSave(sUnlisted, targetId, r1);
+    // Delete eRej row (leaving r1's ownRow with dangling replaces: [eRej.eventId]!)
+    const sDel = cloneV2(sOpen1);
+    const vals = sDel.tabs.ApplicationHistory.pages[0].values;
+    vals.splice(vals.findIndex((r, i) => i > 0 && r[vals[0].indexOf('eventId')] === eRej.eventId), 1);
+    // Still open #2
+    const st2 = loadStore(sDel, V2);
+    const m2 = buildHistoryMark(st2, st2.jobs.find((j) => j.jobId === targetId), { now: '2026-12-03T10:00:00Z' });
+    const r2 = planHistoryAnswer(st2, st2.jobs.find((j) => j.jobId === targetId), { outcome: 'applied', date: '2026-12-02', mark: m2 }, { now: '2026-12-03T10:01:00Z' });
+    const sOpen2 = applyPlanSave(sDel, targetId, r2);
+    const stOpen2 = loadStore(sOpen2, V2);
+    assert.equal(stOpen2.historyIntegrity.get(targetId).whole, true);
+    // Mail found again -> dangling replaces in job makes it damaged -> saved as doubtful, employer stays held!
+    const ev = planHistoryEvidence(stOpen2, stOpen2.jobs.find((j) => j.jobId === targetId), [
+      { source: 'mail', date: '2026-12-03', outcome: 'rejected', confidence: 'confirmed' },
+    ], { now: '2026-12-04T10:00:00Z' });
+    assert.equal(ev.ok, true);
+    assert.equal(ev.rows.length, 1);
+    assert.equal(ev.rows[0].confidence, 'ambiguous', 'dangling replaces in job must downgrade new ending to ambiguous');
+    const stAfter = loadStore(applyPlanSave(sOpen2, targetId, ev), V2);
+    assert.equal(employerReservation(stAfter, stAfter.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-05T00:00:00Z' }).reserved, true);
+  }
+
+  // 1c. Really new, later ending in a damaged job is saved as doubtful, and "rejected" answer frees the employer!
+  {
+    const { snap, targetId, siblingId } = cleanJobPair('R6-1C Corp', 'r6-1c-corp', 1612);
+    const jInit = loadStore(snap, V2).jobs.find((j) => j.jobId === targetId);
+    const eApp = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail' });
+    const eRej = makeEventRow(jInit, { position: 2, date: '2026-12-03', outcome: 'rejected', confidence: 'confirmed', source: 'mail' });
+    const sPre = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [eApp, eRej]), rows: [eApp, eRej] });
+    sPre.tabs.ApplicationHistory.pages[0].values.at(-1)[sPre.tabs.ApplicationHistory.pages[0].values[0].indexOf('role')] = 'Edited';
+    const stPre = loadStore(sPre, V2);
+    const m = buildHistoryMark(stPre, stPre.jobs.find((j) => j.jobId === targetId), { now: '2026-12-02T10:00:00Z' });
+    const sOpen = applyPlanSave(sPre, targetId, planHistoryAnswer(stPre, stPre.jobs.find((j) => j.jobId === targetId), { outcome: 'applied', date: '2026-12-02', mark: m }, { now: '2026-12-02T10:01:00Z' }));
+    const stOpen = loadStore(sOpen, V2);
+    // Brand-new Dec 5 rejection arrives
+    const ev = planHistoryEvidence(stOpen, stOpen.jobs.find((j) => j.jobId === targetId), [
+      { source: 'mail', date: '2026-12-05', outcome: 'rejected', confidence: 'confirmed' },
+    ], { now: '2026-12-05T10:00:00Z' });
+    assert.equal(ev.ok, true);
+    assert.equal(ev.rows.length, 1);
+    assert.equal(ev.rows[0].confidence, 'ambiguous');
+    const sDoubt = applyPlanSave(sOpen, targetId, ev);
+    const stDoubt = loadStore(sDoubt, V2);
+    assert.equal(employerReservation(stDoubt, stDoubt.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-06T00:00:00Z' }).reserved, true);
+    // Person answers "rejected" -> frees employer!
+    const m2 = buildHistoryMark(stDoubt, stDoubt.jobs.find((j) => j.jobId === targetId), { now: '2026-12-05T11:00:00Z' });
+    const settle = planHistoryAnswer(stDoubt, stDoubt.jobs.find((j) => j.jobId === targetId), { outcome: 'rejected', date: '2026-12-05', mark: m2 }, { now: '2026-12-05T11:01:00Z' });
+    const stFreed = loadStore(applyPlanSave(sDoubt, targetId, settle), V2);
+    assert.equal(stFreed.historyIntegrity.get(targetId).whole, true);
+    assert.equal(employerReservation(stFreed, stFreed.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-06T00:00:00Z' }).reserved, false, '"rejected" answer must settle doubtful ending and free employer');
+  }
+
+  // 1d. Three hand edits: edit rejection -> save "still open" -> edit "still open" row -> find mail -> undo edit to "still open" -> stays held!
+  {
+    const { snap, targetId, siblingId } = cleanJobPair('R6-1D Corp', 'r6-1d-corp', 1614);
+    const jInit = loadStore(snap, V2).jobs.find((j) => j.jobId === targetId);
+    const eApp = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail' });
+    const eRej = makeEventRow(jInit, { position: 2, date: '2026-12-03', outcome: 'rejected', confidence: 'confirmed', source: 'mail' });
+    const sPre = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [eApp, eRej]), rows: [eApp, eRej] });
+    // Hand edit 1: edit rejection's role
+    const ah1 = sPre.tabs.ApplicationHistory.pages[0].values;
+    ah1.at(-1)[ah1[0].indexOf('role')] = 'Edit1';
+    const stPre = loadStore(sPre, V2);
+    const m = buildHistoryMark(stPre, stPre.jobs.find((j) => j.jobId === targetId), { now: '2026-12-02T10:00:00Z' });
+    const rep = planHistoryAnswer(stPre, stPre.jobs.find((j) => j.jobId === targetId), { outcome: 'applied', date: '2026-12-02', mark: m }, { now: '2026-12-02T10:01:00Z' });
+    const sOpen = applyPlanSave(sPre, targetId, rep);
+    // Hand edit 2: edit "still open" row's role (making its ID wrong too!)
+    const sEdit2 = cloneV2(sOpen);
+    const ah2 = sEdit2.tabs.ApplicationHistory.pages[0].values;
+    const roleCol = ah2[0].indexOf('role');
+    const openRowIdx = ah2.length - 1;
+    const origRole = ah2[openRowIdx][roleCol];
+    ah2[openRowIdx][roleCol] = 'Edit2';
+    // Find mail while "still open" is edited -> job is damaged -> mail saved as doubtful!
+    const stEdit2 = loadStore(sEdit2, V2);
+    const ev = planHistoryEvidence(stEdit2, stEdit2.jobs.find((j) => j.jobId === targetId), [
+      { source: 'mail', date: '2026-12-03', outcome: 'rejected', confidence: 'confirmed' },
+    ], { now: '2026-12-04T10:00:00Z' });
+    assert.equal(ev.ok, true);
+    assert.equal(ev.rows.length, 1);
+    assert.equal(ev.rows[0].confidence, 'ambiguous');
+    const sFound = applyPlanSave(sEdit2, targetId, ev);
+    // Hand edit 3: undo edit 2 on "still open" row -> doubtful ending STILL holds employer!
+    const sUndone = cloneV2(sFound);
+    sUndone.tabs.ApplicationHistory.pages[0].values[openRowIdx][roleCol] = origRole;
+    const stUndone = loadStore(sUndone, V2);
+    assert.equal(employerReservation(stUndone, stUndone.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-05T00:00:00Z' }).reserved, true, 'undoing edit to still-open row must leave employer held by doubtful ending');
+  }
+
+  // 1e. Control: missing token only (no bad eventId and no dangling replaces) is NOT damaged -> new ending keeps confidence 'confirmed'
+  {
+    const { snap, targetId } = cleanJobPair('R6-1E Corp', 'r6-1e-corp', 1616);
+    const jInit = loadStore(snap, V2).jobs.find((j) => j.jobId === targetId);
+    const eApp = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail' });
+    const sMissingOnly = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [eApp]), rows: [] });
+    const st = loadStore(sMissingOnly, V2);
+    const ev = planHistoryEvidence(st, st.jobs.find((j) => j.jobId === targetId), [
+      { source: 'mail', date: '2026-12-03', outcome: 'rejected', confidence: 'confirmed' },
+    ], { now: '2026-12-04T10:00:00Z' });
+    assert.equal(ev.ok, true);
+    assert.equal(ev.rows[0].confidence, 'confirmed', 'missing-token-only job is not damaged');
+  }
+});
+
+test('round 6 item 2: deeply nested old history cell (10,000 levels) never overflows stack during load, copy, or answer, and healthy job is unaffected', () => {
+  const { snap, targetId, siblingId } = cleanJobPair('R6-2 Corp', 'r6-2-corp', 1620);
+  const jSibInit = loadStore(snap, V2).jobs.find((j) => j.jobId === siblingId);
+  const sibEv = makeEventRow(jSibInit, { position: 1, date: '2026-11-20', outcome: 'rejected', confidence: 'confirmed', source: 'mail' });
+  let s = applyV2Parts(snap, siblingId, { listValue: formatHistoryRows('', [sibEv]), rows: [sibEv] });
+
+  // 10,000-level nested array inside old history cell (triggers RangeError in JSON.parse or JSON.stringify)
+  const deepCell = `[{"source":{"x":${'['.repeat(10000)}0${']'.repeat(10000)}},"outcome":"applied"}]`;
+  s = editJobCell(s, targetId, 'history', deepCell);
+
+  let st;
+  assert.doesNotThrow(() => {
+    st = loadStore(s, V2);
+  }, 'loadStore must never throw RangeError on deeply nested old history cell');
+  assert.equal(st.historyIntegrity.get(siblingId).whole, true, 'healthy sibling job loads unaffected');
+  assert.equal(st.jobs.find((j) => j.jobId === siblingId).history.length, 1);
+  assert.equal(st.historyIntegrity.get(targetId).whole, false, 'target job with deeply nested old cell must be held');
+
+  const job = st.jobs.find((j) => j.jobId === targetId);
+  let copy;
+  assert.doesNotThrow(() => {
+    copy = planOldCellCopy(st, job, { now: '2026-12-03T10:00:00Z' });
+  });
+  assert.equal(copy.ok, false);
+  assert.equal(copy.code, 'UNPARSEABLE_OLD_HISTORY');
+  assert.equal(copy.jobId, targetId);
+
+  const mark = buildHistoryMark(st, job, { now: '2026-12-03T10:05:00Z' });
+  let ans;
+  assert.doesNotThrow(() => {
+    ans = planHistoryAnswer(st, job, { outcome: 'notApplied', date: '', mark }, { now: '2026-12-03T10:06:00Z' });
+  });
+  assert.equal(ans.ok, false);
+  assert.equal(ans.code, 'UNPARSEABLE_OLD_HISTORY');
+  assert.equal(ans.jobId, targetId);
+});
+
+test('round 6 item 3: rows above 5,000 count for next position, and answers keep the position of a row above 5,000', () => {
+  // 3a. Valid row at position 5005 counts for next position (next new row gets 5006, not 2)
+  {
+    const { snap, targetId } = cleanJobPair('R6-3A Corp', 'r6-3a-corp', 1622);
+    const jInit = loadStore(snap, V2).jobs.find((j) => j.jobId === targetId);
+    const row5005 = makeEventRow(jInit, { position: 5005, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail' });
+    const s = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [row5005]), rows: [row5005] });
+    const st = loadStore(s, V2);
+    const ev = planHistoryEvidence(st, st.jobs.find((j) => j.jobId === targetId), [
+      { source: 'portal', date: '2026-12-02', outcome: 'applied', confidence: 'confirmed' },
+    ], { now: '2026-12-03T10:00:00Z' });
+    assert.equal(ev.ok, true, ev.reason);
+    assert.equal(ev.rows[0].position, 5006, 'valid row at position 5005 must count so next position is 5006');
+  }
+
+  // 3b. Repair answer keeps the position of a valid row above 5,000 (both single row and competing group at 5005!)
+  {
+    const { snap, targetId } = cleanJobPair('R6-3B Corp', 'r6-3b-corp', 1624);
+    const jInit = loadStore(snap, V2).jobs.find((j) => j.jobId === targetId);
+    const unc5005 = makeEventRow(jInit, { position: 5005, date: '2026-12-01', outcome: 'uncertain', confidence: 'ambiguous', source: 'mail' });
+    const sBlank = applyV2Parts(snap, targetId, { listValue: '', rows: [unc5005] });
+    const st = loadStore(sBlank, V2);
+    const job = st.jobs.find((j) => j.jobId === targetId);
+    const mark = buildHistoryMark(st, job, { now: '2026-12-03T10:00:00Z' });
+    assert.equal(parseHistoryMark(mark).nextPosition, 5006);
+    const ans = planHistoryAnswer(st, job, { outcome: 'applied', date: '2026-12-03', mark }, { now: '2026-12-03T10:01:00Z' });
+    assert.equal(ans.ok, true, ans.reason);
+    const replRow = ans.rows.find((r) => r.replaces.includes(unc5005.eventId));
+    const ownRow = ans.rows.find((r) => r.source === 'your answer');
+    assert.equal(replRow.position, 5005, 'repair answer must keep position 5005 of valid row above 5000');
+    assert.equal(ownRow.position, 5006, 'answer own row must sit at nextPosition 5006');
+  }
+
+  // Competing group at position 5005 also keeps minPos = 5005
+  {
+    const { snap, targetId } = cleanJobPair('R6-3C Corp', 'r6-3c-corp', 1626);
+    const jInit = loadStore(snap, V2).jobs.find((j) => j.jobId === targetId);
+    const base = makeEventRow(jInit, { position: 5005, date: '2026-12-01', outcome: 'uncertain', confidence: 'ambiguous', source: 'mail' });
+    const c1 = makeEventRow(jInit, { position: 5005, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail', replaces: [base.eventId] });
+    const c2 = makeEventRow(jInit, { position: 5005, date: '2026-12-02', outcome: 'rejected', confidence: 'confirmed', source: 'mail', replaces: [base.eventId] });
+    const s = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [base, c1, c2]), rows: [base, c1, c2] });
+    const st = loadStore(s, V2);
+    const job = st.jobs.find((j) => j.jobId === targetId);
+    const mark = buildHistoryMark(st, job, { now: '2026-12-03T10:00:00Z' });
+    const ans = planHistoryAnswer(st, job, { outcome: 'rejected', date: '2026-12-03', mark }, { now: '2026-12-03T10:01:00Z' });
+    assert.equal(ans.ok, true, ans.reason);
+    const replRow = ans.rows.find((r) => r.replaces.length === 2);
+    assert.equal(replRow.position, 5005, 'competing group repair must keep position 5005');
   }
 });

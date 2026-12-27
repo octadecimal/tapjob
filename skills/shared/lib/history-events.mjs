@@ -688,27 +688,26 @@ function appendTokensToList(job, currentList, newRows, totalRowCount) {
 // text and any reserved `notKept` confidence value (no version 1 step writes `notKept`).
 function parseOldCellEntries(rawText) {
   if (!rawText) return { ok: true, entries: [] };
-  let parsed;
   try {
-    parsed = JSON.parse(rawText);
+    const parsed = JSON.parse(rawText);
+    if (!Array.isArray(parsed) || !parsed.every(isObject)) return { ok: false, entries: [] };
+    const entries = [];
+    for (const item of parsed) {
+      const fields = {};
+      for (const key of ['source', 'date', 'outcome', 'confidence']) {
+        const v = item[key];
+        if (v === undefined || v === null) fields[key] = '';
+        else if (typeof v === 'string') fields[key] = v;
+        else if (typeof v === 'object') fields[key] = JSON.stringify(v);
+        else fields[key] = String(v);
+      }
+      if (fields.confidence === NOT_KEPT) return { ok: false, entries: [] };
+      entries.push(fields);
+    }
+    return { ok: true, entries };
   } catch {
     return { ok: false, entries: [] };
   }
-  if (!Array.isArray(parsed) || !parsed.every(isObject)) return { ok: false, entries: [] };
-  const entries = [];
-  for (const item of parsed) {
-    const fields = {};
-    for (const key of ['source', 'date', 'outcome', 'confidence']) {
-      const v = item[key];
-      if (v === undefined || v === null) fields[key] = '';
-      else if (typeof v === 'string') fields[key] = v;
-      else if (typeof v === 'object') fields[key] = JSON.stringify(v);
-      else fields[key] = String(v);
-    }
-    if (fields.confidence === NOT_KEPT) return { ok: false, entries: [] };
-    entries.push(fields);
-  }
-  return { ok: true, entries };
 }
 
 const exactEntryKey = (e) => JSON.stringify([e.source ?? '', e.date ?? '', e.outcome ?? '', e.confidence ?? '']);
@@ -941,23 +940,14 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
       for (const id of r.replaces) replacedByValidRow.add(id);
     }
   }
-  const replacedRowsByValid = existingRows.filter((r) => replacedByValidRow.has(r.eventId));
   for (const r of existingRows) {
     if (!ENDED.includes(r.outcome)) continue;
     if (!isWhole && !soundSet.has(r) && !replacedByValidRow.has(r.eventId)) continue;
     knownKeys.add(entryKey(r.source, r.date, r.outcome));
   }
-  const isKnownOverruledEnding = (e) => ENDED.includes(e.outcome) && replacedRowsByValid.some((r) => eventIdFor({
-    jobId: job.jobId,
-    position: r.position,
-    date: e.date ?? '',
-    outcome: e.outcome ?? '',
-    confidence: e.confidence ?? '',
-    source: e.source ?? '',
-    role: e.role ?? '',
-    replaces: [],
-    answerTo: '',
-  }) === r.eventId);
+  const jobHasDamage = existingRows.some(
+    (r) => r.eventId !== eventIdFor(r) || r.replaces.some((id) => !jobRowById.has(id)),
+  );
   const batchKeys = new Set();
 
   const gapRows = [];
@@ -1011,8 +1001,12 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
     }
     if (handledByGap) continue;
 
-    // 2. Known against current history (outcome or was), any job ending, or an overruled row whose eventId matches this ending?
-    if (knownKeys.has(key) || isKnownOverruledEnding(e)) {
+    // In a job with a damaged row (wrong eventId or dangling replaces),
+    // a new ending is never saved as certain.
+    const entry = jobHasDamage && ENDED.includes(e.outcome) ? { ...e, confidence: 'ambiguous' } : e;
+
+    // 2. Known against current history (outcome or was) or any job ending?
+    if (knownKeys.has(key)) {
       batchKeys.add(key);
       continue;
     }
@@ -1020,15 +1014,15 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
     // 3. Unlisted identical valid-ID row from a prior partial save: leave alone in a later session!
     const identicalUnlisted = existingRows.some(
       (r) => !listedRowSet.has(r) && r.eventId === eventIdFor(r) && r.replaces.length === 0 && r.answerTo === ''
-        && r.source === (e.source ?? '') && r.date === (e.date ?? '') && r.outcome === (e.outcome ?? '')
-        && r.confidence === (e.confidence ?? '') && r.role === (e.role ?? ''),
+        && r.source === (entry.source ?? '') && r.date === (entry.date ?? '') && r.outcome === (entry.outcome ?? '')
+        && r.confidence === (entry.confidence ?? '') && r.role === (entry.role ?? ''),
     );
     if (identicalUnlisted) {
       batchKeys.add(key);
       continue;
     }
 
-    pendingNew.push(e);
+    pendingNew.push(entry);
     batchKeys.add(key);
   }
 
