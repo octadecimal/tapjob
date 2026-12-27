@@ -953,57 +953,61 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
   const gapRows = [];
   const pendingNew = [];
 
+  const tryFillGap = (candidateEntry, key) => {
+    for (let p = 1; p <= MISSING_ROW_SEARCH_LIMIT; p += 1) {
+      const candFields = {
+        jobId: job.jobId,
+        position: p,
+        date: candidateEntry.date ?? '',
+        outcome: candidateEntry.outcome ?? '',
+        confidence: candidateEntry.confidence ?? '',
+        source: candidateEntry.source ?? '',
+        postingMatch: postingMatchFor(job, candidateEntry),
+        role: candidateEntry.role ?? '',
+        recordedAt: now,
+        replaces: [],
+        answerTo: '',
+      };
+      const candId = eventIdFor(candFields);
+      if (!missingPrefixSet.has(eventIdPrefix(candId))) continue;
+      const cand = { ...candFields, eventId: candId };
+      const tok = rowToken(cand);
+      if (!missingTokenSet.has(tok)) continue;
+
+      // Never reuse an eventId already present with different contents or named in another job's replaces.
+      if (otherJobReplaces.has(candId)) break;
+      const collision = allExistingById.get(candId);
+      if (collision) {
+        if (digestOf(eventContent(collision)) === digestOf(eventContent(cand))) {
+          batchKeys.add(key);
+          return true;
+        }
+        break;
+      }
+
+      gapRows.push(cand);
+      allExistingById.set(candId, cand);
+      missingTokenSet.delete(tok);
+      batchKeys.add(key);
+      return true;
+    }
+    return false;
+  };
+
   for (const e of entries) {
     const key = entryKey(e.source, e.date, e.outcome);
     if (batchKeys.has(key)) continue;
 
-    // 1. Try filling an exact missing token in historyRows (probing 1..MISSING_ROW_SEARCH_LIMIT).
-    let handledByGap = false;
-    if (missingTokenSet.size > 0) {
-      for (let p = 1; p <= MISSING_ROW_SEARCH_LIMIT; p += 1) {
-        const candFields = {
-          jobId: job.jobId,
-          position: p,
-          date: e.date ?? '',
-          outcome: e.outcome ?? '',
-          confidence: e.confidence ?? '',
-          source: e.source ?? '',
-          postingMatch: postingMatchFor(job, e),
-          role: e.role ?? '',
-          recordedAt: now,
-          replaces: [],
-          answerTo: '',
-        };
-        const candId = eventIdFor(candFields);
-        if (!missingPrefixSet.has(eventIdPrefix(candId))) continue;
-        const cand = { ...candFields, eventId: candId };
-        const tok = rowToken(cand);
-        if (!missingTokenSet.has(tok)) continue;
-
-        // Never reuse an eventId already present with different contents or named in another job's replaces.
-        if (otherJobReplaces.has(candId)) break;
-        const collision = allExistingById.get(candId);
-        if (collision) {
-          if (digestOf(eventContent(collision)) === digestOf(eventContent(cand))) {
-            handledByGap = true;
-            batchKeys.add(key);
-          }
-          break;
-        }
-
-        gapRows.push(cand);
-        allExistingById.set(candId, cand);
-        missingTokenSet.delete(tok);
-        batchKeys.add(key);
-        handledByGap = true;
-        break;
-      }
-    }
-    if (handledByGap) continue;
-
     // In a job with a damaged row (wrong eventId or dangling replaces),
     // a new ending is never saved as certain.
     const entry = jobHasDamage && ENDED.includes(e.outcome) ? { ...e, confidence: 'ambiguous' } : e;
+
+    // 1. Try filling an exact missing token in historyRows (probing 1..MISSING_ROW_SEARCH_LIMIT).
+    // In a damaged job for an ending, try the incoming entry first, then its doubtful form.
+    if (missingTokenSet.size > 0) {
+      if (tryFillGap(e, key)) continue;
+      if (entry !== e && (e.confidence ?? '') !== 'ambiguous' && tryFillGap(entry, key)) continue;
+    }
 
     // 2. Known against current history (outcome or was) or any job ending?
     if (knownKeys.has(key)) {

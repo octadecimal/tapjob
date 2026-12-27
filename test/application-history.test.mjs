@@ -1747,8 +1747,12 @@ function verifySubsetMatrix({
         rows: later.rows,
       });
       const laterStore = loadStore(laterSnap, V2);
-      if (!hasListPart || hasList || !hasRow) assert.equal(laterStore.historyIntegrity.get(targetId).whole, true, `${name} mask=${mask} later-session completes`);
-      else assert.equal(laterStore.historyIntegrity.get(targetId).whole, false, `${name} mask=${mask} later-session keeps unlisted held`);
+      if (!hasListPart || hasList || !hasRow) {
+        assert.equal(laterStore.historyIntegrity.get(targetId).whole, true, `${name} mask=${mask} later-session completes`);
+        assertTargetCellsEqual(laterStore, afterStore, targetId, `${name} mask=${mask} later-session`);
+      } else {
+        assert.equal(laterStore.historyIntegrity.get(targetId).whole, false, `${name} mask=${mask} later-session keeps unlisted held`);
+      }
     }
 
     // Follow-up B: Delete EACH row belonging to targetId -> held unless exact before (or deleting the lone unlisted extra row restores the clean prior listed state), base-row repeat refused!
@@ -4881,4 +4885,122 @@ test('round 6 item 3: rows above 5,000 count for next position, and answers keep
     const replRow = ans.rows.find((r) => r.replaces.length === 2);
     assert.equal(replRow.position, 5005, 'competing group repair must keep position 5005');
   }
+});
+
+
+// ---- Round 7 review fixes (items 1-2) ---------------------------------------
+
+test('round 7 item 1: gap fill in damaged job tries incoming form first then doubtful form (verifySubsetMatrix across edited date/outcome/source and deleted row, plus certain-token restoration)', () => {
+  const buildDamagedWhole = (seqNum, mode) => {
+    const { snap, targetId, siblingId } = cleanJobPair(`R7-1-${seqNum}`, `r7-1-${seqNum}`, seqNum);
+    const jInit = loadStore(snap, V2).jobs.find((j) => j.jobId === targetId);
+    const eApp = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail' });
+    const eRej = makeEventRow(jInit, { position: 2, date: '2026-12-03', outcome: 'rejected', confidence: 'confirmed', source: 'mail', role: '' });
+    if (mode === 'deleted') {
+      // Rejection saved without list -> still open -> rejection deleted -> still open again (dangling replaces)
+      const sUnlisted = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [eApp]), rows: [eApp, eRej] });
+      const st1 = loadStore(sUnlisted, V2);
+      const m1 = buildHistoryMark(st1, st1.jobs.find((j) => j.jobId === targetId), { now: '2026-12-02T10:00:00Z' });
+      const sOpen1 = applyPlanSave(sUnlisted, targetId, planHistoryAnswer(st1, st1.jobs.find((j) => j.jobId === targetId), { outcome: 'applied', date: '2026-12-02', mark: m1 }, { now: '2026-12-02T10:01:00Z' }));
+      const sDel = cloneV2(sOpen1);
+      const vals = sDel.tabs.ApplicationHistory.pages[0].values;
+      vals.splice(vals.findIndex((r, i) => i > 0 && r[vals[0].indexOf('eventId')] === eRej.eventId), 1);
+      const st2 = loadStore(sDel, V2);
+      const m2 = buildHistoryMark(st2, st2.jobs.find((j) => j.jobId === targetId), { now: '2026-12-03T10:00:00Z' });
+      const sWhole = applyPlanSave(sDel, targetId, planHistoryAnswer(st2, st2.jobs.find((j) => j.jobId === targetId), { outcome: 'applied', date: '2026-12-02', mark: m2 }, { now: '2026-12-03T10:01:00Z' }));
+      return { baseSnap: sWhole, targetId, siblingId };
+    }
+    const sPre = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [eApp, eRej]), rows: [eApp, eRej] });
+    const ah = sPre.tabs.ApplicationHistory.pages[0].values;
+    if (mode === 'date') ah.at(-1)[ah[0].indexOf('date')] = '2026-12-04';
+    else if (mode === 'outcome') ah.at(-1)[ah[0].indexOf('outcome')] = 'closed';
+    else if (mode === 'source') ah.at(-1)[ah[0].indexOf('source')] = 'edited-source';
+    const stPre = loadStore(sPre, V2);
+    const m = buildHistoryMark(stPre, stPre.jobs.find((j) => j.jobId === targetId), { now: '2026-12-02T10:00:00Z' });
+    const sWhole = applyPlanSave(sPre, targetId, planHistoryAnswer(stPre, stPre.jobs.find((j) => j.jobId === targetId), { outcome: 'applied', date: '2026-12-02', mark: m }, { now: '2026-12-02T10:01:00Z' }));
+    return { baseSnap: sWhole, targetId, siblingId };
+  };
+
+  let seq = 1700;
+  for (const mode of ['date', 'outcome', 'source', 'deleted']) {
+    const { baseSnap, targetId, siblingId } = buildDamagedWhole((seq += 2), mode);
+    const s0 = loadStore(baseSnap, V2);
+    assert.equal(s0.historyIntegrity.get(targetId).whole, true);
+    const entries = [
+      { source: 'mail', date: '2026-12-03', outcome: 'rejected', confidence: 'confirmed', role: 'Staff Engineer' },
+    ];
+    const plan = planHistoryEvidence(s0, s0.jobs.find((j) => j.jobId === targetId), entries, { now: '2026-12-04T10:00:00Z' });
+    assert.equal(plan.ok, true, `${mode}: ${plan.reason}`);
+    assert.equal(plan.rows.length, 1);
+    assert.equal(plan.rows[0].confidence, 'ambiguous');
+    assert.equal(plan.rows[0].postingMatch, 'unclear');
+    const c = verifySubsetMatrix({
+      name: `r7-1:damaged-${mode}`,
+      baseSnap,
+      targetId,
+      siblingId,
+      isEvidence: true,
+      plan,
+      entries,
+      earlierList: oldHistoryDigest(''),
+      parts: [
+        { kind: 'list', value: plan.historyRows },
+        { kind: 'row', row: plan.rows[0] },
+      ],
+    });
+    assert.equal(c.subsets, 4);
+    assert.equal(c.repeatCellChecks, 4);
+  }
+
+  // A damaged job whose missing token belongs to the CERTAIN (`confirmed`) form still gets that exact row back!
+  {
+    const { snap, targetId } = cleanJobPair('R7-1-certain', 'r7-1-certain', 1720);
+    const jInit = loadStore(snap, V2).jobs.find((j) => j.jobId === targetId);
+    const eApp = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail' });
+    const eRej = makeEventRow(jInit, { position: 2, date: '2026-12-03', outcome: 'rejected', confidence: 'confirmed', source: 'mail', role: 'Staff Engineer' });
+    // Damage eApp (wrong eventId via edited role), and delete eRej (so eRej's `confirmed` token is missing!)
+    const sPre = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [eApp, eRej]), rows: [eApp] });
+    const ah = sPre.tabs.ApplicationHistory.pages[0].values;
+    ah.at(-1)[ah[0].indexOf('role')] = 'Damaged';
+    const st = loadStore(sPre, V2);
+    const plan = planHistoryEvidence(st, st.jobs.find((j) => j.jobId === targetId), [
+      { source: 'mail', date: '2026-12-03', outcome: 'rejected', confidence: 'confirmed', role: 'Staff Engineer' },
+    ], { now: '2026-12-04T10:00:00Z' });
+    assert.equal(plan.ok, true, plan.reason);
+    assert.equal(plan.rows.length, 1);
+    assert.equal(plan.rows[0].eventId, eRej.eventId, 'missing certain-form token must be restored with its exact original eventId');
+    assert.equal(plan.rows[0].confidence, 'confirmed');
+    assert.equal(plan.rows[0].postingMatch, 'exact');
+    assert.equal(plan.jobUpdate, null);
+  }
+});
+
+test('round 7 item 2: unlisted doubtful row in damaged job is not added twice when mail is found again as confirmed', () => {
+  const { snap, targetId } = cleanJobPair('R7-2 Corp', 'r7-2-corp', 1722);
+  const jInit = loadStore(snap, V2).jobs.find((j) => j.jobId === targetId);
+  const eApp = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail' });
+  const eRej = makeEventRow(jInit, { position: 2, date: '2026-12-03', outcome: 'rejected', confidence: 'confirmed', source: 'mail', role: '' });
+  const sPre = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [eApp, eRej]), rows: [eApp, eRej] });
+  sPre.tabs.ApplicationHistory.pages[0].values.at(-1)[sPre.tabs.ApplicationHistory.pages[0].values[0].indexOf('date')] = '2026-12-04';
+  const stPre = loadStore(sPre, V2);
+  const m = buildHistoryMark(stPre, stPre.jobs.find((j) => j.jobId === targetId), { now: '2026-12-02T10:00:00Z' });
+  const sWhole = applyPlanSave(sPre, targetId, planHistoryAnswer(stPre, stPre.jobs.find((j) => j.jobId === targetId), { outcome: 'applied', date: '2026-12-02', mark: m }, { now: '2026-12-02T10:01:00Z' }));
+
+  const st0 = loadStore(sWhole, V2);
+  const entries = [{ source: 'mail', date: '2026-12-03', outcome: 'rejected', confidence: 'confirmed', role: 'Staff Engineer' }];
+  const plan1 = planHistoryEvidence(st0, st0.jobs.find((j) => j.jobId === targetId), entries, { now: '2026-12-04T10:00:00Z' });
+  assert.equal(plan1.ok, true);
+  assert.equal(plan1.rows.length, 1);
+  assert.equal(plan1.rows[0].confidence, 'ambiguous');
+
+  // Land ONLY the doubtful row (without its list)!
+  const sRowOnly = applyV2Parts(sWhole, targetId, { rows: plan1.rows });
+  const stRowOnly = loadStore(sRowOnly, V2);
+  assert.equal(stRowOnly.historyIntegrity.get(targetId).whole, false);
+
+  // Later session finds the same mail again as `confirmed`: MUST leave unlisted doubtful row alone (0 rows, null jobUpdate)!
+  const later = planHistoryEvidence(stRowOnly, stRowOnly.jobs.find((j) => j.jobId === targetId), entries, { now: '2026-12-04T11:00:00Z' });
+  assert.equal(later.ok, true, later.reason);
+  assert.equal(later.rows.length, 0, 'unlisted doubtful row must not be added twice when mail is re-found as confirmed');
+  assert.equal(later.jobUpdate, null);
 });
