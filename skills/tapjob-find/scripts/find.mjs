@@ -45,6 +45,7 @@ const LOCAL = ' [this job only]';
 const NOT_TICKED = 'Not ticked: ';
 const HELD = 'Not verified: ';
 const KIND_UNCHECKED = 'the kind of work was not compared';
+const FINISH_KIND = 'Give `skipKind` as one of the kinds you skip, or `none`';
 const NOTE = 'Note: ';
 // No question can settle this one: somebody has to read it.
 const CUT = 'could not be read to its end';
@@ -271,7 +272,7 @@ function normalize(lead, jobs, now, ignored, skipKinds) {
     [Boolean(lead.postedAt) && isOld(lead.postedAt, now) && !string(lead.openSign), `posted ${string(lead.postedAt).slice(0, 10)}`, 'See it on the employer’s job list today or open its form, and say so in `openSign`'],
   ].filter(([doubt]) => doubt).map(([, why, finish]) => ({ why, finish }));
   const kindUnchecked = trusted && open === true && skipKinds && lead.skipKind !== 'none' && !skipKinds.includes(lead.skipKind);
-  if (kindUnchecked) doubts.push({ why: KIND_UNCHECKED, finish: 'Give `skipKind` as one of the kinds you skip, or `none`' });
+  if (kindUnchecked) doubts.push({ why: KIND_UNCHECKED, finish: FINISH_KIND });
   return {
     lead, employer, employerKey: keyFor(jobs, employer), postingId, url, aliases, doubts, looked,
     kindUnchecked,
@@ -298,11 +299,12 @@ function group(leads, jobs) {
       .sort(([a, x], [b, y]) => (readAt(a) === readAt(b) ? 0 : readAt(b) - readAt(a)) || shut(b) - shut(a) || (x < y ? -1 : x > y ? 1 : 0)).map(([m]) => m);
     const direct = sorted.filter((m) => m.verification !== 'unverified');
     const pending = sorted.find((m) => m.kindUnchecked && (!direct.length || readAt(m) >= readAt(direct[0])));
-    const readings = pending && direct[0]?.verification !== 'closed' ? [pending] : direct.length ? direct : sorted.slice(0, 1);
+    const closed = direct[0]?.verification === 'closed' && pending && readAt(direct[0]) >= readAt(pending);
+    const readings = pending && !closed ? [pending, ...direct] : direct.length ? direct : sorted.slice(0, 1);
     return { ...readings[0], members, readings };
   });
 }
-const readAt = ({ lead }) => (isTime(lead.checkedAt) ? Date.parse(lead.checkedAt) : Infinity);
+const readAt = ({ lead, verification }) => (isTime(lead.checkedAt) ? Date.parse(lead.checkedAt) : verification === 'closed' ? Infinity : -Infinity);
 
 // What several readings of one posting say together, as if one had said it all:
 // each thing it asks for once, with the strictest answer, and everything else as
@@ -816,11 +818,12 @@ function plan(ctx, input, env) {
   const judge = (job, readings, lead, options) => {
     const weighed = weigh(lead, job.employerKey, store.answers, width, { ...options, floor: criteria.payFloor });
     const prior = priorAttempt(working, job);
-    const newest = readings.filter((m) => readAt(m) === readAt(readings[0])).map(outOf);
+    const latest = readAt(readings[0]);
+    const newest = latest === -Infinity ? [] : readings.filter((m) => readAt(m) === latest).map(outOf);
     const drop = skip.has(job.employerKey) ? 'employer you skip'
       : prior?.reason === 'applied' ? 'already applied'
         : prior?.reason === 'unresolved' ? 'an earlier attempt is unresolved'
-          : newest.every(Boolean) || newest[0] === 'posting closed' ? newest[0]
+          : (newest.length && newest.every(Boolean)) || newest[0] === 'posting closed' ? newest[0]
             : readings[0].verification === 'unverified' ? ''
               : weighed.unmet ? UNMET
                 // Pay that only its row still knows.
@@ -842,6 +845,7 @@ function plan(ctx, input, env) {
     if (wait?.legacy || wait?.refused) return;
     const chosen = job.selected ? isUnticked(job.reason) || partsOf(job.reason, NOTE).some((note) => note.endsWith(BY_PERSON)) : !isUnticked(job.reason) && !job.reason.startsWith(WAIT_HISTORY);
     if (!wait && chosen) return;
+    if (found.kindUnchecked && (!isTime(found.lead.checkedAt) || readAt(found) < Date.parse(job.checkedAt))) return;
     const is = (question) => (item) => normal(questionOf(item?.question)) === normal(question);
     const waitsOn = (question) => Boolean(wait?.items.some(is(question)));
     // Whether the place works was settled before, or is still asked. A new no to
@@ -860,9 +864,10 @@ function plan(ctx, input, env) {
       dismiss(job, drop, wait && ['location', UNMET].includes(drop) ? `${REFUSED}${job.reason}` : undefined);
       return;
     }
-    if (found.kindUnchecked && !(readAt(found) < Date.parse(job.checkedAt))) {
+    if (found.kindUnchecked) {
       const reason = partsOf(job.reason, NOT_TICKED).includes(KIND_UNCHECKED) ? job.reason : both(job.reason, NOT_TICKED + KIND_UNCHECKED);
       Object.assign(job, { selected: false, verification: 'unverified', reason });
+      held.push({ jobId: job.jobId, employer: job.employer, title: job.title, why: KIND_UNCHECKED, finish: FINISH_KIND, lookUp: false, link: job.url || job.aliases[0] || '' });
       return;
     }
     if (found.verification !== 'verified' || !isRead(found)) return;

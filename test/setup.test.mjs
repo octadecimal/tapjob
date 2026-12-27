@@ -254,6 +254,74 @@ test('attachment copy refuses a linked folder and an existing file with differen
   assert.deepEqual(readdirSync(join(chosen, '..')).sort(), ['Sam.pdf', 'resume.pdf']);
 });
 
+test('a failed attachment replacement leaves neither lock held', (t) => {
+  const w = world(t);
+  complete(w);
+  writeFileSync(join(bindingOf(w).resumeFile, '..', 'Taken.pdf'), 'different bytes');
+  assert.equal(drive(w, { confirmResume: true, resumeName: 'Taken.pdf' }).step, 'blocked');
+  assert.equal(storeOf(w).profile.lock, undefined);
+  assert.deepEqual(localLocks(w), []);
+  if (process.platform === 'win32') {
+    assert.equal(drive(w, { confirmResume: true, resumeName: 'Resume.pdf' }).step, 'blocked');
+    assert.equal(storeOf(w).profile.lock, undefined);
+    assert.deepEqual(localLocks(w), []);
+  }
+});
+
+test('setup resumes a binding replacement when the Sheet write never landed', (t) => {
+  for (const changed of [false, true]) {
+    const w = world(t);
+    complete(w);
+    const replacement = join(w.root, 'replacement.pdf');
+    writeFileSync(replacement, changed ? 'new synthetic résumé bytes' : readFileSync(w.resume));
+    const stopped = drive(w, { confirmResume: true, resumeFile: replacement }, {
+      crash: (op) => op.op === 'updateCells' && op.cells.some((cell) => cell.value === 'replacement.pdf'),
+    });
+    assert.equal(stopped.step, 'crashed');
+    assert.equal(basename(bindingOf(w).resumeFile), 'replacement.pdf');
+    assert.equal(storeOf(w).profile.resumeName, 'resume.pdf');
+    if (changed) w.tick(20);
+    const resumed = changed ? drive(w, { oldRunStopped: true }) : drive(w, {}, { runId: stopped.runId });
+    assert.equal(resumed.step, 'done');
+    assert.equal(storeOf(w).profile.resumeName, 'replacement.pdf');
+    const writes = w.writes.length;
+    assert.equal(drive(w).step, 'done');
+    assert.equal(w.writes.length, writes);
+  }
+});
+
+test('setup leaves form-saved free-text demographic rows byte-identical', (t) => {
+  const w = world(t);
+  complete(w);
+  const field = 'demographics.gender';
+  const need = { field, question: 'Gender', choices: ['Male', 'Female'], jurisdiction: 'CA', employerKey: 'one', required: true };
+  const form = encodeRecord('Answers', {
+    answerId: ids.make(678), question: 'Gender shown in your passport', choices: [], value: 'Man', source: 'person',
+    ownWording: true, answeredAt: NOW, scope: { field, jurisdiction: 'any', recipient: 'any', reuse: 'reusable' },
+  }, Object.keys(TABS.Answers.columns));
+  const original = JSON.stringify(form);
+  sheetOf(w).tabs.Answers.push(form);
+  for (const value of ['Woman', null]) {
+    assert.equal(drive(w, { answers: { 10: { choice: 'ask', answers: { gender: value } } } }).step, 'done');
+    assert.equal(JSON.stringify(form), original);
+    const saved = storeOf(w).answers;
+    assert.equal(saved.find((a) => a.scope.field === field && a.source === 'setup')?.value, value ?? '');
+    if (value) assert.equal(resolveDemographic(saved, need).status, 'disputed');
+    else assert.equal(resolveDemographic(saved, { ...need, question: 'Gender shown in your passport', choices: [] }).value, 'Man');
+  }
+});
+
+test('setup interprets plain requests to leave a demographic topic blank', (t) => {
+  const w = world(t);
+  complete(w);
+  const field = 'demographics.gender';
+  const need = { field, question: 'Gender', choices: [], jurisdiction: 'CA', employerKey: 'one', required: false };
+  for (const value of ['leave blank', 'Leave it blank.', 'blank', 'skip', 'leave it empty', 'blank is part of my answer']) {
+    assert.equal(drive(w, { answers: { 10: { choice: 'ask', answers: { gender: value } } } }).step, 'done');
+    assert.equal(resolveDemographic(storeOf(w).answers, need).value, value.includes('part of') ? value : '');
+  }
+});
+
 test('a nested app attachment is kept and a regular résumé is used in place', (t) => {
   const attached = world(t);
   const regular = world(t);
@@ -772,11 +840,13 @@ test('refuses a second Sheet or binds this machine as a reader', (t) => {
   assertLayout(asked.screen);
   assert.equal(second.files.length, 1);
   assert.equal(bindingOf(second), null);
-  const bound = drive(second, { useExisting: second.files[0].id });
+  const bound = drive(second, { useExisting: second.files[0].id, resumeName: 'second-machine.pdf' });
   assert.equal(bound.step, 'blocked');
   assert.match(bound.screen, /another machine/i);
   assert.equal(second.writes.length, 0);
   assert.equal(bindingOf(second).sheetId, second.files[0].id);
+  assert.equal(basename(bindingOf(second).resumeFile), 'second-machine.pdf');
+  assert.equal(storeOf(second).profile.resumeName, 'resume.pdf');
   assert.doesNotMatch(actions(bound.screen).join(), /apply|find jobs/i);
 });
 

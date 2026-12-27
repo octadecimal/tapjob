@@ -205,7 +205,9 @@ function reply(number, value, saved, declined = []) {
       if (!isObject(given.answers)) refuse(what);
       for (const [topic, answer] of Object.entries(given.answers)) {
         if (!TOPICS.includes(topic)) refuse(`${what} (an unknown demographic topic)`);
-        row(`demographics.${topic}`, topic.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`), answer === null ? '' : words(answer, what));
+        const value = answer === null ? '' : words(answer, what);
+        const blank = /^(?:blank|skip|leave (?:it )?(?:blank|empty))[.!]?$/i.test(value);
+        row(`demographics.${topic}`, topic.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`), blank ? LEAVE_BLANK : value);
       }
     }
   }
@@ -454,7 +456,7 @@ function copyAttachment(c, resume) {
       try {
         linkSync(staged, dest);
       } catch (error) {
-        if (error.code !== 'EEXIST' || !lstatSync(dest).isFile() || sha256(readFileSync(dest)) !== resume.digest) throw error;
+        if (error.code !== 'EEXIST' || readResume(dest, c)?.digest !== resume.digest || !lstatSync(dest).isFile()) throw error;
       }
     } finally {
       rmSync(staged, { force: true });
@@ -732,8 +734,9 @@ function answerId(profileId, field, jurisdiction) {
 
 function planAnswers(c, plan, profileId, change) {
   const options = { interpretsInput: c.input.interpretsInput };
-  // A row limited to a form's choices belongs to that form, not to setup.
-  const reusable = plan.answers.records.filter(ofSetup);
+  // A form's demographic answer can have no choices and still belong to that form.
+  const reusable = plan.answers.records.filter((a) => ofSetup(a) && (!a.scope.field.startsWith('demographics.')
+    || a.source === 'setup' || a.answerId === answerId(profileId, a.scope.field, a.scope.jurisdiction)));
   const touched = new Set();
   const update = (answer, value) => {
     touched.add(answer.answerId);
@@ -1045,7 +1048,7 @@ function guided(c, binding, rows, store) {
   const resume = input.confirmResume === true ? attachment(c, source) : source;
   if (!resume) return resumeNameAsk(c);
   const changed = profile.resumeDigest !== undefined && profile.resumeDigest !== resume.digest;
-  if (changed && input.confirmResume !== true) {
+  if (changed && input.confirmResume !== true && binding.resumeDigest !== resume.digest) {
     return ask(c, 'resumeChanged', 'Résumé', [`Your résumé file has changed since it was saved · ${external(profile.resumeName, 80)}`, 'Nothing will be applied with it until you confirm'],
       ['Say “use the new résumé” to save it and read its facts again.', 'Put the earlier file back, then say “set up Tapjob”.']);
   }
@@ -1079,7 +1082,7 @@ function guided(c, binding, rows, store) {
   });
 
   if (profile.setupComplete && changed) plan.set('setupComplete', 'false', 'setup');
-  if (changed || !profile.resumeName || (input.confirmResume === true && profile.resumeName !== resume.name)) {
+  if (changed || profile.resumeName !== resume.name) {
     plan.set('resumeName', resume.name, 'résumé');
     plan.set('resumeDigest', resume.digest, 'résumé');
   }
@@ -1113,12 +1116,12 @@ function guided(c, binding, rows, store) {
   const nextFacts = { stated: kept.stated, provisional: kept.provisional, ...(marked.length ? { setupAnswered: marked } : {}), ...(declined.length ? { setupDeclined: declined } : {}) };
   if (!profile.facts || digestOf(nextFacts) !== digestOf(profile.facts)) plan.set('facts', nextFacts, 'résumé');
 
-  const bindingNow = { ...binding, mailbox: c.mailbox, resumeFile: input.confirmResume === true ? resume.file : binding.resumeFile };
-  const rebind = digestOf(bindingNow) !== digestOf(binding) ? () => {
-    copyAttachment(c, resume);
+  // The bound digest records confirmation even if the following Sheet write is lost.
+  const bindingNow = { ...binding, mailbox: c.mailbox, ...(input.confirmResume === true && { resumeFile: resume.file, resumeDigest: resume.digest }) };
+  const rebind = digestOf(bindingNow) !== digestOf(binding) ? { resume, save() {
     writeJson(c.project.at('binding.json'), bindingNow);
     rmSync(c.project.at('accounts-shown.json'), { force: true });
-  } : null;
+  } } : null;
 
   const ops = plan.ops(binding.sheetId);
   if (ops.length || rebind) return locked(c, binding, rows, store, ops, rebind);
@@ -1165,7 +1168,7 @@ function heldStill(c, binding, rows, { lock }) {
 }
 
 // One batch of writes: claim the Sheet lock, write, release it in the same batch.
-function locked(c, binding, rows, store, ops, local) {
+function locked(c, binding, rows, store, ops, rebind) {
   const { profile } = store;
   const owner = { deviceId: binding.deviceId, runId: c.runId };
   // The Sheet lock is judged first: a fresh one is never worked around.
@@ -1175,13 +1178,17 @@ function locked(c, binding, rows, store, ops, local) {
   const paused = localLock(c, binding.sheetId, binding.deviceId, { rows, reread: first ? needSheet(c, 'sheet', binding.sheetId, 'rows') : null });
   if (paused) return paused;
   if (!holdsLock(profile, owner)) {
+    if (rebind) copyAttachment(c, rebind.resume);
     const claim = claimLock({ binding, profile, runId: c.runId, now: c.now });
     if (!claim.ok) stop(claim.reason.replace(/\.$/, ''), 'Wait for the other run to finish.');
     return perform(lockCell(c, binding, rows, claim.value).ops(binding.sheetId));
   }
   const back = heldStill(c, binding, rows, profile);
   if (back) return back;
-  local?.();
+  // If the copy vanished or the choice changed, release the Sheet before trying to copy again.
+  const resume = rebind?.resume;
+  if (resume?.original && readResume(resume.file, c)?.digest !== resume.digest) return perform(lockCell(c, binding, rows, '').ops(binding.sheetId));
+  rebind?.save();
   const release = lockCell(c, binding, rows, '').cells;
   const last = ops.at(-1)?.op === 'updateCells' ? ops.pop() : { op: 'updateCells', sheetId: binding.sheetId, cells: [] };
   return perform([...ops, { ...last, cells: [...last.cells, ...release] }]);

@@ -117,6 +117,40 @@ const listed = (store) => store.jobs.filter((j) => j.listId).sort((a, b) => a.nu
 const names = (jobs) => jobs.map((j) => j.employer).sort();
 const actions = (text) => text.split('**What you can do next**')[1].split('\n').filter((l) => l.startsWith('- '));
 
+test('work kind holds keep competing dated readings and put undated open readings last', async () => {
+  const m = await machine((r) => { blank(r); setProfile(r, 'search', { ...SEARCH, skipKinds: ['Sales'] }); });
+  const earlier = '2026-12-22T10:30:00Z';
+  const closed = { trusted: true, open: false };
+  const { summary } = await m.plan([
+    lead('Title Conflict', { skipKind: 'none' }), lead('Title Conflict', { titleMatch: 'no' }),
+    lead('Location Conflict', { skipKind: 'none' }), lead('Location Conflict', { locationMatch: 'no' }),
+    lead('New Open', { checkedAt: earlier, destination: closed }), lead('New Open'),
+    lead('Still Closed', { destination: closed, checkedAt: undefined }), lead('Still Closed'),
+    lead('Undated Open', { skipKind: 'none' }), lead('Undated Open', { checkedAt: undefined }),
+    lead('Undated Title', { titleMatch: 'no', checkedAt: undefined }),
+    lead('Equal Closure', { destination: closed }), lead('Equal Closure'),
+    lead('Older Title', { checkedAt: earlier, skipKind: 'none', titleMatch: 'no' }), lead('Older Title'),
+  ]);
+  assert.deepEqual(summary.held.map((h) => h.employer).sort(), ['Location Conflict', 'New Open', 'Older Title', 'Title Conflict', 'Undated Title']);
+  assert.deepEqual(summary.removed.map((h) => h.employer).sort(), ['Equal Closure', 'Still Closed']);
+  assert.equal(one(await m.store(), 'Undated Open').selected, true);
+  await m.plan([lead('Undated Open', { checkedAt: undefined })]);
+  assert.equal(one(await m.store(), 'Undated Open').selected, true);
+});
+
+test('a listed job held for its work kind is handed back and reported only once', async () => {
+  const m = await machine((r) => { blank(r); setProfile(r, 'search', { ...SEARCH, skipKinds: ['Sales'] }); });
+  await m.plan([lead('Listed Kind', { skipKind: 'none' })]);
+  const { summary } = await m.plan([lead('Listed Kind')]);
+  assert.equal(summary.held.length, 1);
+  assert.match(summary.held[0].why, /kind of work was not compared/);
+  assert.match(summary.held[0].finish, /skipKind/);
+  const { screen } = await m.call('report', { summary });
+  assert.equal(screen.match(/Listed Kind/g)?.length, 1);
+  await m.plan([lead('Listed Kind', { skipKind: 'none' })]);
+  assert.equal(one(await m.store(), 'Listed Kind').selected, true);
+});
+
 test('find follow-up requires a judgment only when kinds of work are skipped', async () => {
   const { employerExceptions, ...originalCriteria } = SEARCH;
   for (const skipKinds of [undefined, [], null]) assert.equal(digestOf(readCriteria({ ...SEARCH, skipKinds }).criteria), digestOf(originalCriteria));

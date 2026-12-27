@@ -346,14 +346,19 @@ export function dependsOnWording(field, asks, choices) {
   return !offers.clear || offers.bare || variants(choices);
 }
 
+// The choice to leave blank or decline that a saved answer makes, if it makes one.
+const choiceOf = ({ value, choices, source }) => {
+  if (value === LEAVE_BLANK || value === DECLINE) return value;
+  if ((choices.length || source === 'setup') && declines(value)) return DECLINE;
+};
+
 // One saved answer: what it says (`said`), rules out (`denies`) or chooses not to
 // say (`choice`), and what its form offered.
 function understand(topic, answer) {
   const { value, choices } = answer;
   const row = { answer, offers: read(topic, answer.question, choices), bare: bare(value) };
-  if (value === LEAVE_BLANK || value === DECLINE) row.choice = value;
-  else if ((choices.length || answer.source === 'setup') && declines(value)) row.choice = DECLINE;
-  else row.said = meaningOf(topic, value, row.offers.asked);
+  row.choice = choiceOf(answer);
+  if (!row.choice) row.said = meaningOf(topic, value, row.offers.asked);
   if (row.bare && !row.offers.asked) {
     // A tick or a bare "Yes" speaks of its own label only.
     row.tick = YES.test(plain(value)) ? 'yes' : 'no';
@@ -545,6 +550,6 @@ export function questionFor(need, found) {
 // person gives for every form takes the place of. The standing choice for all
 // topics is none of them, nor is one for a single application.
 export const topicChoices = (answers, field) => answers.filter((a) => a.scope.field === field && a.scope.reuse !== 'application' && counts(a)
-  && ([LEAVE_BLANK, DECLINE].includes(a.value) || (a.choices.length > 0 && declines(a.value))));
+  && choiceOf(a));
 // The topic of a saved question, also of one asked over a disagreement.
 export const topicField = (field) => field.replace(DISPUTED, '');
