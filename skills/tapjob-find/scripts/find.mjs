@@ -298,9 +298,9 @@ function group(leads, jobs) {
     const sorted = members.map((m) => [m, JSON.stringify(m.lead)])
       .sort(([a, x], [b, y]) => (readAt(a) === readAt(b) ? 0 : readAt(b) - readAt(a)) || shut(b) - shut(a) || (x < y ? -1 : x > y ? 1 : 0)).map(([m]) => m);
     const direct = sorted.filter((m) => m.verification !== 'unverified');
-    const pending = sorted.find((m) => m.kindUnchecked && (!direct.length || readAt(m) >= readAt(direct[0])));
-    const closed = direct[0]?.verification === 'closed' && pending && readAt(direct[0]) >= readAt(pending);
-    const readings = pending && !closed ? [pending, ...direct] : direct.length ? direct : sorted.slice(0, 1);
+    const pending = sorted.filter((m) => m.kindUnchecked && (!direct.length || readAt(m) >= readAt(direct[0])));
+    const closed = direct[0]?.verification === 'closed' && pending.length && readAt(direct[0]) >= readAt(pending[0]);
+    const readings = pending.length && !closed ? [...pending, ...direct] : direct.length ? direct : sorted.slice(0, 1);
     return { ...readings[0], members, readings };
   });
 }

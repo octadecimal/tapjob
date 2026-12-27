@@ -151,6 +151,19 @@ test('a listed job held for its work kind is handed back and reported only once'
   assert.equal(one(await m.store(), 'Listed Kind').selected, true);
 });
 
+test('all current unchecked readings count and older unchecked readings cannot decide', async () => {
+  const m = await machine((r) => { blank(r); setProfile(r, 'search', { ...SEARCH, skipKinds: ['Sales'] }); });
+  const earlier = '2026-12-22T10:30:00Z';
+  const { summary } = await m.plan([
+    lead('Title Disagrees', { titleMatch: 'no' }), lead('Title Disagrees'),
+    lead('Location Disagrees', { locationMatch: 'no' }), lead('Location Disagrees'),
+    lead('Older Only', { titleMatch: 'no', checkedAt: earlier }), lead('Older Only', { skipKind: 'none' }),
+  ]);
+  assert.deepEqual(summary.removed, []);
+  assert.deepEqual(summary.held.map((item) => item.employer).sort(), ['Location Disagrees', 'Title Disagrees']);
+  assert.equal(one(await m.store(), 'Older Only').selected, true);
+});
+
 test('find follow-up requires a judgment only when kinds of work are skipped', async () => {
   const { employerExceptions, ...originalCriteria } = SEARCH;
   for (const skipKinds of [undefined, [], null]) assert.equal(digestOf(readCriteria({ ...SEARCH, skipKinds }).criteria), digestOf(originalCriteria));

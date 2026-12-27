@@ -17,6 +17,7 @@ import { matchAnswer, checkPermission } from '../skills/shared/lib/answers.mjs';
 import { resolveDemographic } from '../skills/shared/lib/demographics.mjs';
 import { prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
 import { external } from '../skills/shared/lib/render.mjs';
+import { sha256 } from '../skills/shared/lib/digest.mjs';
 
 // Everything here is synthetic: an invented person, a fake Drive and Sheet.
 const MAILBOX = 'person@example.test';
@@ -269,25 +270,89 @@ test('a failed attachment replacement leaves neither lock held', (t) => {
 });
 
 test('setup resumes a binding replacement when the Sheet write never landed', (t) => {
-  for (const changed of [false, true]) {
+  for (const [changed, landed] of [[false, null], [true, null], [true, 'resumeDigest'], [true, 'resumeName']]) {
     const w = world(t);
     complete(w);
     const replacement = join(w.root, 'replacement.pdf');
     writeFileSync(replacement, changed ? 'new synthetic résumé bytes' : readFileSync(w.resume));
-    const stopped = drive(w, { confirmResume: true, resumeFile: replacement }, {
+    const facts = changed ? { ...FACTS, stated: { ...FACTS.stated, recentRole: 'Example Lead' } } : FACTS;
+    const stopped = drive(w, { confirmResume: true, resumeFile: replacement, facts }, {
       crash: (op) => op.op === 'updateCells' && op.cells.some((cell) => cell.value === 'replacement.pdf'),
     });
     assert.equal(stopped.step, 'crashed');
     assert.equal(basename(bindingOf(w).resumeFile), 'replacement.pdf');
     assert.equal(storeOf(w).profile.resumeName, 'resume.pdf');
+    if (landed) sheetOf(w).tabs.Profile.find((row) => row[0] === landed)[1] =
+      landed === 'resumeName' ? 'replacement.pdf' : sha256(readFileSync(replacement));
     if (changed) w.tick(20);
-    const resumed = changed ? drive(w, { oldRunStopped: true }) : drive(w, {}, { runId: stopped.runId });
+    const resumed = changed ? drive(w, { oldRunStopped: true, facts }) : drive(w, {}, { runId: stopped.runId });
     assert.equal(resumed.step, 'done');
     assert.equal(storeOf(w).profile.resumeName, 'replacement.pdf');
+    assert.equal(storeOf(w).profile.resumeDigest, sha256(readFileSync(replacement)));
+    assert.deepEqual(storeOf(w).profile.facts.stated, facts.stated, landed ?? 'no write landed');
+    assert.equal(bindingOf(w).resumeConfirmation, undefined);
     const writes = w.writes.length;
     assert.equal(drive(w).step, 'done');
     assert.equal(w.writes.length, writes);
   }
+});
+
+test('a résumé confirmation never revives after landing or after a writer move', (t) => {
+  for (const state of ['landed', 'epoch', 'other name', 'other digest', 'legacy']) {
+    const w = world(t);
+    complete(w);
+    const prior = storeOf(w).profile;
+    const replacement = join(w.root, 'replacement.pdf');
+    writeFileSync(replacement, 'new synthetic résumé bytes');
+    const stops = state !== 'landed';
+    const confirmed = drive(w, { confirmResume: true, resumeFile: replacement }, {
+      crash: (op) => stops && op.op === 'updateCells' && op.cells.some((cell) => cell.value === 'replacement.pdf'),
+    });
+    assert.equal(confirmed.step, stops ? 'crashed' : 'done', state);
+    const profile = sheetOf(w).tabs.Profile;
+    const set = (key, value) => { profile.find((row) => row[0] === key)[1] = value; };
+    const path = join(w.project, '.tapjob', 'binding.json');
+    if (state === 'epoch') {
+      set('writerEpoch', '3');
+      set('lock', '');
+      writeFileSync(path, JSON.stringify({ ...bindingOf(w), writerEpoch: 3 }));
+    }
+    if (state === 'legacy') {
+      const { resumeConfirmation, ...binding } = bindingOf(w);
+      writeFileSync(path, JSON.stringify({ ...binding, resumeDigest: sha256(readFileSync(binding.resumeFile)) }));
+    }
+    set('resumeDigest', state === 'other digest' ? 'b'.repeat(64) : prior.resumeDigest);
+    set('resumeName', state === 'other name' ? 'other.pdf' : prior.resumeName);
+    const writes = w.writes.length;
+    assert.equal(drive(w, {}, { runId: confirmed.runId }).ask, 'resumeChanged', state);
+    assert.equal(w.writes.length, writes, state);
+  }
+});
+
+test('looking up a résumé with a different local name leaves the Sheet alone', (t) => {
+  const w = world(t);
+  complete(w);
+  const path = join(w.project, '.tapjob', 'binding.json');
+  writeFileSync(path, JSON.stringify({ ...bindingOf(w), resumeFile: w.resume }));
+  sheetOf(w).tabs.Profile.find((row) => row[0] === 'resumeName')[1] = 'older-attachment.pdf';
+  const writes = w.writes.length;
+  assert.equal(drive(w).step, 'done');
+  assert.equal(w.writes.length, writes);
+  assert.equal(storeOf(w).profile.resumeName, 'older-attachment.pdf');
+});
+
+test('a case-only attachment collision through a project junction stops before locking', { skip: process.platform !== 'win32' }, (t) => {
+  const w = world(t);
+  complete(w);
+  const junction = join(w.root, 'alias');
+  symlinkSync(w.project, junction, 'junction');
+  const writes = w.writes.length;
+  const result = drive(w, { confirmResume: true, resumeName: 'Resume.pdf' }, { override: { project: junction }, limit: 12 });
+  assert.equal(result.step, 'blocked');
+  assert.match(result.screen, /could not be copied/);
+  assert.equal(w.writes.length, writes);
+  assert.equal(storeOf(w).profile.lock, undefined);
+  assert.deepEqual(localLocks(w), []);
 });
 
 test('setup leaves form-saved free-text demographic rows byte-identical', (t) => {
