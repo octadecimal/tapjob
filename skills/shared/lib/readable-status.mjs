@@ -171,7 +171,7 @@ function groupByPosting(jobs) {
 }
 
 // Compute `{ applicationStatus, employerHistory, counts, group }` for every job in `store` in O(N).
-export function readableTextsForStore(store, { pendingEventJobIds = new Set() } = {}) {
+export function readableTextsForStore(store, { pendingEventJobIds = new Set(), pendingAppliedJobIds = new Set() } = {}) {
   const jobs = store?.jobs ?? [];
   const appsByJob = new Map();
   const toldJobIds = new Set();
@@ -197,11 +197,17 @@ export function readableTextsForStore(store, { pendingEventJobIds = new Set() } 
   for (const comp of components) {
     const apps = comp.flatMap((j) => appsByJob.get(j.jobId) ?? []);
     const classified = classifyPosting(comp, apps, repliesByApp, store?.historyIntegrity, toldJobIds);
-    // A brand-new job appended with ApplicationHistory rows is temporarily not whole
-    // until those rows land; never write an initial status below `May have applied, needs review`.
+    // A job with pending `ApplicationHistory` rows is temporarily not whole until all its
+    // rows land — and if one of those rows is a certain `applied` row paired with a later
+    // ending row, mid-save (after `applied` lands and before the ending row lands) its
+    // record-derived status temporarily rises to `Applied` (Rank 3)!
+    const hasPendingApplied = comp.some((j) => pendingAppliedJobIds.has(j.jobId));
     const hasPendingEvents = comp.some((j) => pendingEventJobIds.has(j.jobId));
     let { status, group } = classified;
-    if (hasPendingEvents && STATUS_RANK[status] < STATUS_RANK[APPLICATION_STATUS.NEEDS_REVIEW]) {
+    if (hasPendingApplied && STATUS_RANK[status] < STATUS_RANK[APPLICATION_STATUS.APPLIED]) {
+      status = APPLICATION_STATUS.APPLIED;
+      if (group !== 'notConfirmed' && group !== 'open') group = 'needsReview';
+    } else if (hasPendingEvents && STATUS_RANK[status] < STATUS_RANK[APPLICATION_STATUS.NEEDS_REVIEW]) {
       status = APPLICATION_STATUS.NEEDS_REVIEW;
       group = 'needsReview';
     }
@@ -281,12 +287,14 @@ export function textSaysLessThanRecords(store, job) {
 // are temporarily not whole during the save; if their final status is below `May have applied, needs review`,
 // an intermediate cautious value goes in `before` (or on the appended row) and the final value goes in `after`.
 // Returns empty lists on version 1.
-export function planReadableUpdates(beforeStore, afterStore, updateFn, { newJobIds = new Set(), pendingEventJobIds = new Set() } = {}) {
+export function planReadableUpdates(beforeStore, afterStore, updateFn, { newJobIds = new Set(), pendingEventJobIds = new Set(), pendingAppliedJobIds = new Set() } = {}) {
   if (afterStore?.profile?.schemaVersion !== 2) {
     return { before: [], after: [], newJobTexts: new Map() };
   }
   const finalMap = readableTextsForStore(afterStore);
-  const midMap = pendingEventJobIds.size ? readableTextsForStore(afterStore, { pendingEventJobIds }) : finalMap;
+  const midMap = (pendingEventJobIds.size || pendingAppliedJobIds.size)
+    ? readableTextsForStore(afterStore, { pendingEventJobIds, pendingAppliedJobIds })
+    : finalMap;
   const beforeById = new Map((beforeStore?.jobs ?? []).map((j) => [j.jobId, j]));
   const before = [];
   const after = [];

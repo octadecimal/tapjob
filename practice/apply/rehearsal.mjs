@@ -178,8 +178,10 @@ const reads = (world, tabs) => ({
 const binding = (world) => JSON.parse(readFileSync(join(world.project, '.tapjob', 'binding.json'), 'utf8'));
 
 async function find(world, command, extra = {}) {
-  const result = await script(world, 'tapjob-find/scripts/find.mjs', { root: world.project, binding: binding(world), ...reads(world, FIND_TABS), ...extra }, [command]);
+  const tabs = world.drive.sheet()?.tabs?.ApplicationHistory ? [...FIND_TABS, 'ApplicationHistory'] : FIND_TABS;
+  const result = await script(world, 'tapjob-find/scripts/find.mjs', { root: world.project, binding: binding(world), ...reads(world, tabs), ...extra }, [command]);
   assert.equal(result.ok, true, `find ${command}: ${result.reason}`);
+  world.drive.set(result.writes?.before ?? []);
   for (const { tab, rows } of result.writes?.appends ?? []) world.drive.append(tab, rows);
   world.drive.set(result.writes?.updates ?? []);
   return result;
@@ -211,6 +213,7 @@ async function search(world) {
 // One step of a skill script inside the run, saved as the guide says.
 async function step(world, path, name, extra = {}, { allow = false } = {}) {
   const result = await script(world, path, { step: name, root: world.project, runId: world.runId, ...reads(world), ...extra });
+  world.drive.set(result.before ?? []);
   for (const { tab, values } of result.appends ?? []) world.drive.append(tab, [values]);
   world.drive.set(result.updates ?? []);
   if (!allow) assert.equal(result.ok, true, `${name}: ${result.reason}`);
@@ -282,6 +285,7 @@ async function prepare(world, row, job, { channel = 'web', person, mode = 'away'
     };
     result = await script(world, 'tapjob-apply/prepare/cli.mjs', input);
     assert.notEqual(result.status, 'refused', `${job.key}: ${result.reasons.join(' ')}`);
+    world.drive.set(result.before ?? []);
     world.drive.append('Answers', result.rows ?? []);
     world.drive.set(result.update);
     if (result.status === 'letter') { letterText = LETTER; continue; }
@@ -430,7 +434,9 @@ const everything = (world) => [
 ].join('\n');
 
 async function status(world) {
-  const { text: screen } = await script(world, 'tapjob-status/scripts/status.mjs', { root: world.project, binding: binding(world), now: now(), ...reads(world, ['Profile', 'Answers', 'Jobs', 'Applications']) });
+  const base = ['Profile', 'Answers', 'Jobs', 'Applications'];
+  const tabs = world.drive.sheet()?.tabs?.ApplicationHistory ? [...base, 'ApplicationHistory'] : base;
+  const { text: screen } = await script(world, 'tapjob-status/scripts/status.mjs', { root: world.project, binding: binding(world), now: now(), ...reads(world, tabs) });
   return screen;
 }
 

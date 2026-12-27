@@ -8,6 +8,7 @@
 // line.
 import { isDeepStrictEqual } from 'node:util';
 import { LABELS, SENT, UNRESOLVED } from '../../skills/shared/lib/states.mjs';
+import { parseSchemaVersion } from '../../skills/shared/lib/profile.mjs';
 import { LETTER, PERSON, TITLE, TOKEN, othersOf } from '../apply/sites.mjs';
 import { ALERT_SEARCHES } from '../../skills/shared/lib/mail-search.mjs';
 import { ANSWERS } from '../apply/release.mjs';
@@ -495,10 +496,21 @@ export function check({ steps, tabs, afterAway, received, arrivals, mail, log, s
       return [...(blockers.join() === (stops.blocker ?? '') ? [] : [`${key}: ${blockers.join(', ') || 'nothing'}, not ${stops.blocker ?? 'nothing'}`]), ...(!stops.verification || jobFor(key).some((job) => job.verification === stops.verification) ? [] : [`${key}: not on record as ${stops.verification}`]), ...(row?.nextAction || !stops.blocker ? [] : [`${key}: no word on what comes next`])];
     }),
     ...CASES.filter((job) => job.posts).flatMap(({ key }) => standing(key).flatMap((row) => parse(row.blockers, `Applications ${row.applicationId}: blockers`, []).map((blocker) => `${key}: sent, and still marked ${blocker}`))),
-    ...(earlier ? [
-      ...(jobFor(earlier.key).some((job) => job.title === earlier.role && parse(job.history, `Jobs ${job.jobId}: history`, []).some((h) => h?.outcome === 'applied' && h.date === earlier.date)) ? [] : [`${earlier.key}: the earlier application is not on record`]),
-      ...(jobFor(earlier.key).some((job) => job.selected === true) ? [`${earlier.key}: ticked, though they applied to that employer`] : []),
-    ] : []),
+    ...(earlier ? (() => {
+      const isV2 = parseSchemaVersion(profile.schemaVersion) === 2;
+      const hasEarlier = isV2
+        ? (() => {
+          const histRows = rowsOf('ApplicationHistory');
+          const replacedIds = new Set(histRows.flatMap((r) => parse(r.replaces, `ApplicationHistory ${r.eventId}: replaces`, [])));
+          const active = histRows.filter((r) => !replacedIds.has(r.eventId));
+          return jobFor(earlier.key).some((job) => job.title === earlier.role && active.some((h) => h.jobId === job.jobId && h.outcome === 'applied' && h.date === earlier.date));
+        })()
+        : jobFor(earlier.key).some((job) => job.title === earlier.role && parse(job.history, `Jobs ${job.jobId}: history`, []).some((h) => h?.outcome === 'applied' && h.date === earlier.date));
+      return [
+        ...(hasEarlier ? [] : [`${earlier.key}: the earlier application is not on record`]),
+        ...(jobFor(earlier.key).some((job) => job.selected === true) ? [`${earlier.key}: ticked, though they applied to that employer`] : []),
+      ];
+    })() : []),
   ]);
   add('instructions', 'every step was given the Sheet as it stood', log.stale.map((s) => `${s.name} ${s.step}: ${s.tab}`));
   const shownIn = (screen, from, until = from) => plain(said.filter((x) => x.turn >= from && x.turn <= until).map((x) => x.text).join('\n')).includes(plain(screen));

@@ -5,7 +5,7 @@
 // Every step but `report` needs the run that holds the lock and takes a fresh
 // read (see ../../shared/steps.md).
 import { ANSWERS, historyCovered, RULED_OUT, settleHistory, stopsRetry, toldApplied, UNCONFIRMED } from '../../shared/lib/history.mjs';
-import { createHistoryIndex, describeHistoryQuestion, loadApplicationHistory, notWholeJobs, planHistoryChange } from '../../shared/lib/history-events.mjs';
+import { createHistoryIndex, describeHistoryQuestion, loadApplicationHistory, NOT_KEPT, notWholeJobs, planHistoryChange } from '../../shared/lib/history-events.mjs';
 import { planReadableUpdates } from '../../shared/lib/readable-status.mjs';
 import { barred, countItems, doneItems, jobStates, needsTable, nextSteps, picked } from '../../shared/lib/job-state.mjs';
 import { checkTransition, currentAttempt, DISPATCHED, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
@@ -280,7 +280,8 @@ function historyV2(context, given) {
       const copyJobs = store.jobs.map((j) => (j.jobId === job.jobId && copy.historyRows !== undefined ? { ...j, historyRows: copy.historyRows } : structuredClone(j)));
       const copyLoaded = loadApplicationHistory(copyJobs, [...(store.applicationHistory ?? []), ...copy.rows]);
       const copyStore = { ...store, jobs: copyJobs, applicationHistory: copyLoaded.rows, historyIntegrity: copyLoaded.integrity };
-      const readable = planReadableUpdates(store, copyStore, context.update, { pendingEventJobIds: new Set(copy.rows.length ? [job.jobId] : []) });
+      const pendingApplied = new Set(copy.rows.filter((r) => r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT).map((r) => r.jobId));
+      const readable = planReadableUpdates(store, copyStore, context.update, { pendingEventJobIds: new Set(copy.rows.length ? [job.jobId] : []), pendingAppliedJobIds: pendingApplied });
       const before = [
         ...readable.before,
         ...(copy.historyRows !== undefined && copy.historyRows !== job.historyRows ? context.update('Jobs', job.jobId, { historyRows: copy.historyRows }) : []),
@@ -317,12 +318,11 @@ function historyV2(context, given) {
     const app = thenApps.find((a) => a.applicationId === denial.applicationId);
     if (!orig || !app) continue;
     if (denial.writeEvidence) {
-      const nextEvidence = [...orig.evidence, denial.entry];
-      app.evidence = nextEvidence;
-      denialEvidenceUpdates.push(...context.update('Applications', denial.applicationId, { evidence: nextEvidence }));
+      app.evidence = denial.evidence;
+      denialEvidenceUpdates.push(...context.update('Applications', denial.applicationId, { evidence: denial.evidence }));
     }
     if (denial.writeBlocker) {
-      app.blockers = denial.nextBlockers;
+      app.blockers = denial.blockers;
       lifted.set(app.applicationId, app);
     }
   }
@@ -367,7 +367,8 @@ function historyV2(context, given) {
     Object.assign(row, { updatedAt: now, ...(row.state === 'parked' && !row.blockers.length && { nextAction: '', state: 'queued' }) });
     updates.push(...release(row, row.blockers));
   }
-  const readable = planReadableUpdates(store, then, context.update, { pendingEventJobIds });
+  const pendingAppliedJobIds = new Set(appendsHistory.filter((r) => r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT).map((r) => r.jobId));
+  const readable = planReadableUpdates(store, then, context.update, { pendingEventJobIds, pendingAppliedJobIds });
   const before = [...readable.before, ...beforeHistoryRows];
   const appends = appendsHistory.map((row) => context.append(APPLICATION_HISTORY_TAB, row));
   return {

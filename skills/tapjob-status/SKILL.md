@@ -37,8 +37,9 @@ In Claude Code, first read [its tools](../shared/connected-tools-claude.md).
 2. Using [the shared operations](../shared/operations.md), read account
    metadata, then file metadata of the bound Sheet. With several accounts
    linked, use only the link whose address is the binding's `mailbox`.
-3. Read every row of the Profile, Answers, Jobs and Applications tabs in one
-   call, with the grid row counts before and after
+3. Read every row of the Profile, Answers, Jobs and Applications tabs (plus
+   ApplicationHistory when present on a version 2 Sheet) in one call, with the
+   grid row counts before and after
    ([reading](../shared/records.md#reading)). If a read fails,
    [wait and read everything again](../shared/steps.md#when-a-read-fails). Copy
    cells exactly, header row included. Do not summarize, filter or repair them.

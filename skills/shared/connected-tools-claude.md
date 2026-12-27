@@ -94,7 +94,7 @@ then asks. Never read the tab another way for it, and never open `.tapjob/reads/
 Use none of it. Tell the person to open a new Claude Code session in this project, and
 stop. Never type rows or cells, in an input or a write.
 
-`save` in an answer stands for `appends`, `updates`, `rows`, `update`, `writes` or
+`save` in an answer stands for `before`, `appends`, `updates`, `rows`, `update`, `writes` or
 `ops` in the guides. If SAVE fails, or you cannot tell, READ and run the next step: it
 looks for the save in the Sheet and says what to do. Setup's `createSheet` is the one
 operation you make yourself. `interpretsInput` is `false`.
