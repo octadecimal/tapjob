@@ -664,7 +664,7 @@ function uncheckedEmployers(profile, jobs, openListId) {
     if (job.listId !== openListId) continue;
     const key = job.employerKey || employerKey(job.employer);
     if (!key) continue;
-    const urls = [job.url, ...list(job.aliases)].filter(Boolean);
+    const urls = [job.url, ...list(job.aliases)].filter((u) => u && employerUrl(u));
     for (const url of urls.length ? urls : ['']) {
       const tag = `${key}\u0000${url}`;
       if (seen.has(tag)) continue;

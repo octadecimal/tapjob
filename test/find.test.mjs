@@ -1045,6 +1045,28 @@ test('check historyEmployers keeps closed open-list jobs and one entry per emplo
   const given = find('searches', { now: NOW, employers: checked.historyEmployers, from: checked.historyFrom });
   assert.equal(given.history.length, 1);
   assert.equal(matches(given.history[0], { from: 'Jobs <no-reply@greenhouse-mail.io>', to: 'person@example.test', subject: 'Receipt', text: 'Applied', receivedAt: NOW }), true);
+
+  // Board-site aliases (e.g. LinkedIn) are excluded from historyEmployers; a job with none left keeps one entry without url.
+  const mBoard = await machine();
+  await mBoard.plan([
+    lead('Privacy', { url: 'https://privacy.example/jobs/1', aliases: ['https://www.linkedin.com/jobs/view/123', 'https://boards.greenhouse.io/privacy/jobs/2'] }),
+  ], { history: inventory({ mail: { checked: true, complete: false } }) });
+  const checkedBoard = await mBoard.call('check', { runId: mBoard.runId });
+  assert.deepEqual(checkedBoard.historyEmployers, [
+    { employer: 'Privacy', url: 'https://privacy.example/jobs/1' },
+    { employer: 'Privacy', url: 'https://boards.greenhouse.io/privacy/jobs/2' },
+  ]);
+  // Full cycle: resolving an undated application as applied with a date updates check and searches.
+  const mRes = await machine((r) => {
+    blank(r);
+    dropProfile(r, 'historyCoverage');
+    r.Jobs = [jobRecord('A', { listId: null, number: null, selected: false, history: [{ source: 'old mail', date: '', outcome: 'uncertain', confidence: 'ambiguous' }] })];
+  });
+  await mRes.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }], firstApplied: '2024-01-01', resolutions: [{ jobId: ids.job.A, outcome: 'applied', date: '2020-05-05' }] }) });
+  const resCheck = await mRes.call('check', { runId: mRes.runId });
+  assert.equal(resCheck.historyKnown, '2020-05-05');
+  assert.equal(resCheck.historyFrom, '2020-05-05');
+  assert.equal(startOf(find('searches', { now: NOW, employers: [{ employer: 'Alpha', url: 'https://alpha.example/1' }], from: resCheck.historyFrom, known: resCheck.historyKnown, first: resCheck.historyFirst })), '2020-05-05');
 });
 
 test('a listed-only degree is only noted in everything, while hard degrees and other widths enforce it', async () => {
