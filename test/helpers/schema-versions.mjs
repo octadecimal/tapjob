@@ -24,14 +24,8 @@ export const V1_ONLY_TESTS = {
       'Spawns the CLI script directly, where schema version 2 is intentionally refused outside opt-in tests until migration ships.',
   },
   find: {
-    'a seeded search keeps the right jobs, ticks the right ones and contacts nobody':
-      'Asserts writes touch only Jobs and Profile tabs (v1); v2 also writes seeded history entries to ApplicationHistory.',
     'the command reads standard input, writes no record files and runs when installed beside shared':
       'Spawns the find.mjs CLI subprocess directly, where schema version 2 is intentionally refused outside opt-in tests until migration ships.',
-    'check historyEmployers keeps closed open-list jobs and one entry per employer key and URL':
-      'Sends new history entries and a resolution for the same job in one plan() call, which v2 intentionally refuses (an answer must match a question mark shown after the entry is on record).',
-    'recent ambiguous history is shown as waiting on the person and asked about':
-      'Asserts exact deepStrictEqual on the v1 ask shape { jobId, employer, role }; v2 adds date and mark (verified in v2 history tests).',
   },
   'history-unblocks': {},
 };
@@ -125,30 +119,53 @@ export function adaptV2Records(all, now = NOW) {
   return all;
 }
 
-// Wraps a v2 services.sheet.appendRecords so mid-test v1-style `appendRecords('Jobs', [jobRecord(...)])`
-// calls automatically populate historyRows, ApplicationHistory, and readable columns.
-export function wrapV2Sheet(services, version, now = NOW) {
+// Strict version 2 guard on `services.sheet.appendRecords`: fails immediately if Tapjob
+// leaves out `historyRows`, `applicationStatus`, or `employerHistory` on any appended Job row.
+export function wrapV2Sheet(services, version) {
   if (version !== 2) return services;
   const origAppend = services.sheet.appendRecords.bind(services.sheet);
   services.sheet.appendRecords = async (tab, added) => {
-    if (tab !== 'Jobs') return origAppend(tab, added);
-    const extraHist = [];
-    const prepared = added.map((rec) => {
-      if (rec.historyRows !== undefined) return rec;
-      const rows = makeSoundRows(rec, rec.history, now);
-      extraHist.push(...rows);
-      return {
-        ...rec,
-        historyRows: formatHistoryRows('', rows),
-        oldHistory: '',
-        applicationStatus: rec.applicationStatus ?? 'No application recorded',
-        employerHistory: rec.employerHistory ?? 'None recorded under this employer name',
-      };
-    });
-    await origAppend(tab, prepared);
-    if (extraHist.length) await origAppend(APPLICATION_HISTORY_TAB, extraHist);
+    if (tab === 'Jobs') {
+      for (const rec of added) {
+        if (typeof rec?.historyRows !== 'string' || !rec.historyRows.trim()) {
+          throw new Error(`v2 Jobs append for ${rec?.jobId ?? 'unknown'} left out historyRows`);
+        }
+        if (typeof rec?.applicationStatus !== 'string' || !rec.applicationStatus.trim()) {
+          throw new Error(`v2 Jobs append for ${rec?.jobId ?? 'unknown'} left out applicationStatus`);
+        }
+        if (typeof rec?.employerHistory !== 'string' || !rec.employerHistory.trim()) {
+          throw new Error(`v2 Jobs append for ${rec?.jobId ?? 'unknown'} left out employerHistory`);
+        }
+      }
+    }
+    return origAppend(tab, added);
   };
   return services;
+}
+
+// Explicit fixture helper for mid-test synthetic Jobs setup (not Tapjob output):
+// on version 1 appends as-is; on version 2 populates historyRows, ApplicationHistory,
+// and readable columns before appending through the sheet.
+export async function appendFixtureJobs(world, added) {
+  if (world.version !== 2) {
+    await world.services.sheet.appendRecords('Jobs', added);
+    return;
+  }
+  const now = world.now ? world.now() : NOW;
+  const extraHist = [];
+  const prepared = added.map((rec) => {
+    const rows = makeSoundRows(rec, rec.history, now);
+    extraHist.push(...rows);
+    return {
+      ...rec,
+      historyRows: rec.historyRows ?? formatHistoryRows('', rows),
+      oldHistory: typeof rec.oldHistory === 'string' ? rec.oldHistory : '',
+      applicationStatus: rec.applicationStatus ?? 'No application recorded',
+      employerHistory: rec.employerHistory ?? 'None recorded under this employer name',
+    };
+  });
+  await world.services.sheet.appendRecords('Jobs', prepared);
+  if (extraHist.length) await world.services.sheet.appendRecords(APPLICATION_HISTORY_TAB, extraHist);
 }
 
 // Helper for dual-version scenario tests that write `Jobs.history` directly via a sheet helper:

@@ -859,7 +859,7 @@ test('cut after every part: missing row + new evidence (two ordered saves) AND a
     },
   });
   assert.equal(planned.ok, true, planned.reason);
-  assert.ok(planned.writes.next, 'expected two ordered saves (save1 + next save2)');
+  assert.equal(planned.writes.ledger?.evidence?.[0]?.stages?.length, 2, 'expected two ordered stages in ledger');
 
   // Cut after every part of save1: verify save2 is NEVER emitted while save1 is incomplete, and job stays held!
   const ops1 = flattenOps(planned.writes, 2);
@@ -894,7 +894,7 @@ test('cut after every part: missing row + new evidence (two ordered saves) AND a
   assert.equal(vMid.ok, false);
   assert.equal(vMid.writes.appends.length, 1);
   assert.equal(vMid.writes.appends[0].records[0].outcome, 'rejected', 'mid-save1 repeat must emit only save1 new row, not save2 gap row');
-  assert.ok(vMid.writes.next, 'save2 must stay queued in next until save1 lands');
+  assert.equal(vMid.writes.ledger?.evidence?.[0]?.stages?.length, 2, 'ledger must stay unchanged until save2 lands');
 
   // Apply save1 completely -> verify returns save2 (the gap row)!
   await h.applyWrites(planned.writes);

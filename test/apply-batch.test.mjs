@@ -9,10 +9,9 @@ import { ids, jobRecord, applicationRecord, NOW } from '../skills/shared/fixture
 import { createWorld, startRun, stopRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
 import { prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
-import { jobState as stateOf } from '../skills/shared/lib/job-state.mjs';
+import { barred, jobState as stateOf } from '../skills/shared/lib/job-state.mjs';
 import { claim } from '../skills/shared/lib/proof.mjs';
 import { TABS, TAB_NAMES } from '../skills/shared/lib/schema.mjs';
-import { buildHistoryMark } from '../skills/shared/lib/history-events.mjs';
 import { statusScreen } from '../skills/tapjob-status/scripts/status.mjs';
 import { readSnapshot } from '../skills/shared/practice/services.mjs';
 import { adaptV2Records, applyV2HistoryCell, forEachSchemaVersion, wrapV2Sheet } from './helpers/schema-versions.mjs';
@@ -34,21 +33,48 @@ async function inWorld(change, body, runId = ids.run) {
   wrapV2Sheet(world.services, version);
   try {
     await startRun(world, runId);
+    const shownMarks = new Map();
+    const recordAsk = (items) => {
+      for (const item of items ?? []) {
+        if (!item?.jobId) continue;
+        assert.ok(typeof item.mark === 'string' && item.mark.length > 0, `question shown for ${item.jobId} is missing its mark`);
+        shownMarks.set(item.jobId, item.mark);
+      }
+    };
     const call = async (name, extra) => {
       let args = extra;
       if (version === 2 && name === 'history' && Array.isArray(extra?.resolutions)) {
         const st = await world.store();
         const at = new Date(world.time + 1000).toISOString();
+        const freshMarks = new Map();
+        for (const job of st.jobs) {
+          for (const item of [...(barred(st, job, at)?.ask ?? []), ...(stateOf(st, job, { now: at, here: () => true }).held?.ask ?? [])]) {
+            if (!item?.jobId) continue;
+            assert.ok(typeof item.mark === 'string' && item.mark.length > 0, `question shown for ${item.jobId} is missing its mark`);
+            freshMarks.set(item.jobId, item.mark);
+            shownMarks.set(item.jobId, item.mark);
+          }
+        }
         args = {
           ...extra,
           resolutions: extra.resolutions.map((res) => {
             if (!res || typeof res !== 'object' || res.mark !== undefined) return res;
             const job = st.jobs.find((j) => j.jobId === res.jobId);
-            return job ? { ...res, mark: buildHistoryMark(st, job, { now: at }) } : res;
+            if (!job) return res;
+            const hasWarning = st.applications.some((a) => a.jobId === job.jobId && a.state !== 'failed' && (a.blockers.includes('history') || a.evidence.some((e) => e.kind === 'historyWarning')));
+            const eligible = job.history.length > 0 || hasWarning || st.historyIntegrity?.get(job.jobId)?.whole === false;
+            if (!eligible) return res;
+            const mark = freshMarks.get(res.jobId) ?? shownMarks.get(res.jobId);
+            assert.ok(typeof mark === 'string' && mark.length > 0, `program showed no history question mark for job ${res.jobId}`);
+            return { ...res, mark };
           }),
         };
       }
       const result = await world.step(name, args);
+      if (version === 2) {
+        for (const one of result.left ?? []) recordAsk(one.ask);
+        for (const one of result.jobs ?? []) recordAsk(one.ask);
+      }
       await world.save(result);
       return result;
     };

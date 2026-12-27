@@ -1,8 +1,8 @@
 // Version 2 application history events, integrity list (`historyRows`),
 // question marks, and shared planning for evidence, answers and old-cell copies.
-import { APPLICATION_HISTORY_TAB, eventContent, HISTORY_STOPS, SCHEMA_VERSION, TapjobError } from './schema.mjs';
+import { APPLICATION_HISTORY_TAB, eventContent, SCHEMA_VERSION, tabsForVersion, TapjobError } from './schema.mjs';
 import { digestOf, sha256 } from './digest.mjs';
-import { ANSWERS, HISTORY_OUTCOMES, openExplicitWarnings, settleHistory, unsettled } from './history.mjs';
+import { ANSWERS, HISTORY_OUTCOMES, isLegacyWarningDenied, openExplicitWarnings, settleHistory, unsettled } from './history.mjs';
 import { isDate, isObject, isTime } from './values.mjs';
 
 export const HISTORY_ROWS_MAX_CHARS = 50000;
@@ -383,7 +383,9 @@ export function openSiteWarnings(applications, jobId, { blockedIdSet, legacyTime
         const legacyAt = legacyTimes && Object.hasOwn(legacyTimes, app.applicationId)
           ? legacyTimes[app.applicationId]
           : (typeof app.updatedAt === 'string' ? app.updatedAt : '');
-        open.push({ applicationId: app.applicationId, at: legacyAt, kind: 'legacy', detail: '' });
+        if (!isLegacyWarningDenied(app, legacyAt, { excludeMark })) {
+          open.push({ applicationId: app.applicationId, at: legacyAt, kind: 'legacy', detail: '' });
+        }
       }
     }
   }
@@ -1668,6 +1670,74 @@ export function planHistoryChange(store, job, request, options = {}) {
   }
 }
 
+// Check one whole multi-stage evidence / old-cell ledger entry against the current read.
+// Returns `{ ok: true, done: true }` when every stage has landed, `{ ok: true, done: false,
+// hasLaterStage, save }` for the first incomplete stage, or `{ ok: false, code, reason }`
+// if anything outside this plan changed in the Sheet.
+export function reconcileEvidenceLedger(store, job, entry, { now, sheetIndex } = {}) {
+  const info = store.historyIntegrity?.get(job.jobId);
+  const existingRows = info ? info.rows : [];
+  const oldText = info ? info.oldHistoryText : '';
+  const currentList = job.historyRows ?? '';
+  const stages = entry.stages ?? [];
+  const allPlannedById = new Map();
+  for (const stage of stages) {
+    for (const r of stage.rows ?? []) allPlannedById.set(r.eventId, r);
+  }
+  const presentPlanned = new Map();
+  const baseRowsNow = [];
+  for (const r of existingRows) {
+    if (allPlannedById.has(r.eventId)) {
+      const target = allPlannedById.get(r.eventId);
+      if (digestOf(eventContent(r)) !== digestOf(eventContent(target))) {
+        return { ok: false, code: 'STALE_REPEAT', jobId: job.jobId, reason: `Job ${job.jobId} history changed since the save was planned.` };
+      }
+      presentPlanned.set(r.eventId, r);
+    } else {
+      baseRowsNow.push(r);
+    }
+  }
+  if (evidenceBaseDigestOf(job.jobId, oldText, baseRowsNow) !== entry.baseStateDigest) {
+    return { ok: false, code: 'STALE_REPEAT', jobId: job.jobId, reason: `Job ${job.jobId} history changed since the save was planned.` };
+  }
+  const validLists = [entry.baseHistoryRows, ...stages.map((s) => s.historyRows).filter((v) => v !== undefined)];
+  if (!validLists.some((v) => currentList === v || sameHistoryRows(currentList, v))) {
+    return { ok: false, code: 'STALE_REPEAT', jobId: job.jobId, reason: `Job ${job.jobId} historyRows changed since the save was planned.` };
+  }
+
+  for (let i = 0; i < stages.length; i += 1) {
+    const stage = stages[i];
+    const missingRows = (stage.rows ?? [])
+      .filter((r) => !presentPlanned.has(r.eventId))
+      .map((r) => ({ ...r, recordedAt: now }));
+    const needList = stage.historyRows !== undefined
+      && currentList !== stage.historyRows
+      && !sameHistoryRows(currentList, stage.historyRows);
+    if (!missingRows.length && !needList) continue;
+
+    const prevList = i === 0 ? entry.baseHistoryRows : (stages[i - 1].historyRows ?? entry.baseHistoryRows);
+    if (needList && currentList !== prevList && !sameHistoryRows(currentList, prevList)) {
+      return { ok: false, code: 'STALE_REPEAT', jobId: job.jobId, reason: `Job ${job.jobId} historyRows changed since the save was planned.` };
+    }
+    const listAfter = needList ? stage.historyRows : currentList;
+    const hasLaterStage = stages.slice(i + 1).some((later) => (
+      (later.rows ?? []).some((r) => !presentPlanned.has(r.eventId))
+      || (later.historyRows !== undefined && listAfter !== later.historyRows && !sameHistoryRows(listAfter, later.historyRows))
+    ));
+    const expectedWhole = hasLaterStage ? stage.expectedWhole : stages.at(-1).expectedWhole;
+    const save = {
+      rows: missingRows,
+      historyRows: listAfter,
+      jobUpdate: needList ? { historyRows: stage.historyRows } : null,
+    };
+    const err = verifyPlannedSave(store, job, existingRows, currentList, save, { expectedWhole, sheetIndex });
+    if (err) return err;
+    return { ok: true, done: false, hasLaterStage, save };
+  }
+
+  return { ok: true, done: true, hasLaterStage: false, save: null };
+}
+
 // Shared helper for every caller of a history planner: returns all ordered saves
 // (`saves`, plus `first` and `rest`) so no caller drops a second or later save.
 export function plannedSavesOf(planned) {
@@ -1676,46 +1746,6 @@ export function plannedSavesOf(planned) {
     ? planned.saves
     : (planned.rows?.length || planned.jobUpdate || planned.warningDenials?.length ? [planned] : []);
   return { saves, first: saves[0] ?? null, rest: saves.slice(1) };
-}
-
-// Shared release helper for `notApplied` answers across `batch.history`, `find.plan`,
-// and `find.verify`: combines planner `warningDenials` with half-done parked rows
-// where `historyDenied` (for this mark) and blocker removal already landed while
-// `state: 'parked'` (or own-stop blockers) remained on the row.
-export function pendingWarningReleases(applications, { jobId, outcome, mark, warningDenials = [] }) {
-  const releases = [];
-  const handledIds = new Set();
-  for (const d of warningDenials) {
-    const app = (applications ?? []).find((a) => a.applicationId === d.applicationId);
-    if (!app) continue;
-    handledIds.add(app.applicationId);
-    const releaseParked = Boolean(d.writeBlocker) || (Boolean(d.writeEvidence) && app.state === 'parked' && !app.blockers.length);
-    releases.push({
-      applicationId: app.applicationId,
-      writeEvidence: Boolean(d.writeEvidence),
-      evidence: d.evidence,
-      writeBlocker: Boolean(d.writeBlocker),
-      releaseParked,
-      blockers: d.blockers,
-    });
-  }
-  if (outcome === 'notApplied') {
-    for (const app of (applications ?? [])) {
-      if (app.jobId !== jobId || app.state !== 'parked' || handledIds.has(app.applicationId)) continue;
-      if (app.blockers.length && !app.blockers.some((b) => HISTORY_STOPS.includes(b))) continue;
-      if (app.evidence.some((e) => e.kind === 'historyDenied' && e.mark === mark)) {
-        releases.push({
-          applicationId: app.applicationId,
-          writeEvidence: false,
-          evidence: app.evidence,
-          writeBlocker: false,
-          releaseParked: true,
-          blockers: app.blockers.filter((b) => b !== 'history'),
-        });
-      }
-    }
-  }
-  return releases;
 }
 
 // ---- Version 2 history question helpers -------------------------------------

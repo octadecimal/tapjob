@@ -183,10 +183,21 @@ export function openExplicitWarnings(app, { excludeMark } = {}) {
   return open.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 }
 
+// Whether a legacy site warning (a `history` blocker with no explicit `historyWarning`
+// entry, dated by `updatedAt`) has already been named by a `historyDenied` entry.
+export function isLegacyWarningDenied(app, legacyAt, { excludeMark } = {}) {
+  const ev = excludeMark
+    ? (app?.evidence ?? []).filter((e) => !(e.kind === 'historyDenied' && e.mark === excludeMark))
+    : (app?.evidence ?? []);
+  if (ev.some((e) => e.kind === 'historyWarning' && typeof e.at === 'string')) return false;
+  return ev.some((e) => e.kind === 'historyDenied' && (legacyAt ? Array.isArray(e.warnings) && e.warnings.includes(legacyAt) : true));
+}
+
 // Append a new version 2 `historyWarning` entry to an application's evidence cell.
-// When the row carries a legacy `history` blocker with no open explicit warning entry,
-// first records the legacy warning using the row's pre-save `updatedAt` so it is not lost.
-// Repeating the exact same save (same `at` and `detail` already at the tail) adds neither again.
+// When the row carries an open legacy `history` blocker (with no explicit warning entry
+// and not already named by a denial), first records that legacy warning using the row's
+// pre-save `updatedAt` so it is not lost. Repeating the exact same save (same `at` and
+// `detail` already at the tail) adds neither again.
 export function appendSiteWarning(row, { at, detail }) {
   const existing = row.evidence ?? [];
   const last = existing.at(-1);
@@ -194,8 +205,9 @@ export function appendSiteWarning(row, { at, detail }) {
     return existing;
   }
   const added = [];
-  if (row.blockers?.includes('history') && openExplicitWarnings(row).length === 0) {
-    const oldAt = typeof row.updatedAt === 'string' ? row.updatedAt : '';
+  const hasAnyExplicit = existing.some((e) => e.kind === 'historyWarning' && typeof e.at === 'string');
+  const oldAt = typeof row.updatedAt === 'string' ? row.updatedAt : '';
+  if (row.blockers?.includes('history') && !hasAnyExplicit && !isLegacyWarningDenied(row, oldAt)) {
     const oldDetail = typeof row.nextAction === 'string' && row.nextAction.trim() ? row.nextAction.trim() : 'Earlier site warning';
     added.push({ at: oldAt, kind: 'historyWarning', detail: oldDetail });
   }
@@ -205,11 +217,15 @@ export function appendSiteWarning(row, { at, detail }) {
 
 // Single shared test of whether an application row carries an open site warning.
 // On version 2, an un-denied `historyWarning` in `evidence` holds the job even if
-// parking stopped before writing the `history` blocker.
+// parking stopped before writing the `history` blocker, while a legacy `history`
+// blocker whose `updatedAt` a denial already names is not open.
 export function hasOpenSiteWarning(app, { version = 1, excludeMark } = {}) {
   if (!app || app.state === 'failed') return false;
-  if (app.blockers.includes('history')) return true;
-  return version === 2 && openExplicitWarnings(app, { excludeMark }).length > 0;
+  if (version !== 2) return app.blockers.includes('history');
+  if (openExplicitWarnings(app, { excludeMark }).length > 0) return true;
+  if (!app.blockers.includes('history')) return false;
+  const oldAt = typeof app.updatedAt === 'string' ? app.updatedAt : '';
+  return !isLegacyWarningDenied(app, oldAt, { excludeMark });
 }
 
 // Records of this posting where the employer's site, or the person, said that they

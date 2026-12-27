@@ -303,7 +303,7 @@ const again = (why) => ({ ok: false, reason: `${why} ${HOW}`, missing: ['read'] 
 // Neither an account, a tab’s name nor rows count when the agent gives them. The
 // account is the one person who can open the file: a tool that reads it works for
 // them. The binding is the one in the project.
-export function takeRead(input, { session, now = new Date().toISOString(), lockRoot } = {}, { project, partial = false, bound = false, look = false, verifying = false } = {}) {
+export function takeRead(input, { session, now = new Date().toISOString(), lockRoot } = {}, { project, partial = false, bound = false, look = false } = {}) {
   if (!session) return { input };
   if (!isFullPath(project)) return { input };
   // Checked before anything there is touched.
@@ -361,12 +361,12 @@ export function takeRead(input, { session, now = new Date().toISOString(), lockR
   const required = requiredTabs(tabs);
   const gone = required.filter((name) => !tabs.some((tab) => tab.title === name));
   if (gone.length && !partial) return { refusal: { ok: false, reason: `The Sheet has no tab named ${gone.join(' or ')}, so nothing was changed. Restore it from the Sheet’s version history.` } };
-  const { why, left, partial: partialSave } = lookFor(project, { session, runId: input.runId, sheetId: kept.sheetId, tabs, read, now, lockRoot, look, verifying });
+  const { why, left } = lookFor(project, { session, runId: input.runId, sheetId: kept.sheetId, tabs, read, now, lockRoot, look });
   if (why) return { refusal: again(why), unsaved: true };
   const keptTabs = [...required, 'Setup check'];
   return {
     drive,
-    taken: { sheetId: kept.sheetId, tabs, runId: input.runId, left, look, ...(partialSave && { partial: true }) },
+    taken: { sheetId: kept.sheetId, tabs, runId: input.runId, left, look },
     input: {
       ...given, sheetId: kept.sheetId, tabNames: tabs.map((tab) => tab.title),
       tabs: Object.fromEntries(tabs.filter((tab) => keptTabs.includes(tab.title)).map(({ title, rows, values }) => (

@@ -376,7 +376,13 @@ test('F2: Claude Code verify with writes:"latest" returns save 2, saves it, and 
   });
   assert.equal(pl2.ok, true, pl2.reason);
   send2('sess-B');
-  assert.equal(run2('sess-B', 'verify', { writes: 'latest' }).ok, true);
+  let vB = run2('sess-B', 'verify', { writes: 'latest' });
+  while (!vB.ok) {
+    assert.ok(vB.save, `unexpected verify failure in sess-B: ${vB.reason}`);
+    send2('sess-B');
+    vB = run2('sess-B', 'verify', { writes: 'latest' });
+  }
+  assert.equal(vB.ok, true);
   const snapBRaw = conn2.call('get_spreadsheet', { spreadsheetId: sheet2.id, includeGridData: true, fields: READ_FIELDS });
   const snapB = typeof snapBRaw === 'string' ? JSON.parse(snapBRaw) : snapBRaw;
   const histB = (snapB.content ?? snapB).sheets.find((s) => s.properties.title === 'ApplicationHistory');
@@ -753,7 +759,7 @@ test('F11: first of two saves does not confirm historyCoverage or ask a question
     },
   }, { lockRoot: h.lockRoot, newId: h.newId, versions: h.versions });
   assert.equal(planned.ok, true, planned.reason);
-  assert.ok(planned.writes.next, 'must split into two saves');
+  assert.ok(planned.writes.ledger?.evidence?.[0]?.stages?.length === 2, 'must split into two stages in the ledger');
 
   // save1 must NOT write Profile.historyCoverage!
   const covInSave1 = [
@@ -765,11 +771,15 @@ test('F11: first of two saves does not confirm historyCoverage or ask a question
   // summary.ask must NOT contain a repair question for jG that save2 immediately heals!
   assert.equal(planned.summary.ask.some((a) => a.jobId === ids.job.G && a.repair), false, 'plan must not ask a repair question made stale by save2');
 
-  // After save1 + save2, historyCoverage IS confirmed and jG is whole!
+  // After save1 + remaining ledger saves, historyCoverage IS confirmed (very last) and jG is whole!
   await h.apply(planned.writes);
-  const v1 = find('verify', { ...(await h.read()), writes: planned.writes }, { lockRoot: h.lockRoot, versions: h.versions });
-  assert.equal(v1.ok, false);
-  await h.apply(v1.writes);
+  let v = find('verify', { ...(await h.read()), writes: planned.writes }, { lockRoot: h.lockRoot, versions: h.versions });
+  assert.equal(v.ok, false);
+  while (!v.ok) {
+    assert.ok(v.writes, v.reason);
+    await h.apply(v.writes);
+    v = find('verify', { ...(await h.read()), writes: v.writes }, { lockRoot: h.lockRoot, versions: h.versions });
+  }
   const sFinal = loadStore(await readSnapshot(h.services), V2);
   assert.equal(sFinal.profile.historyCoverage?.confirmed, true);
   assert.equal(sFinal.historyIntegrity.get(ids.job.G).whole, true);

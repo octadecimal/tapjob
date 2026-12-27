@@ -353,7 +353,7 @@ test('F1d: one posting with two attempts changing in the same save covers every 
       ];
       all.Applications = [
         applicationRecord('H', 'emailed', {
-          applicationId: a1, attemptId: ids.make(9145), jobId: j1, channel: 'email', destination: 'jobs@op.example.test',
+          applicationId: a1, attemptId: ids.make(9145), jobId: j1, channel: 'email', destination: 'jobs@op-mail.example.test',
           attemptedAt: '2026-12-23T22:00:00.000Z',
         }),
         applicationRecord('H', 'uncertain', {
@@ -370,7 +370,7 @@ test('F1d: one posting with two attempts changing in the same save covers every 
     const bounce = {
       messageId: 'op-bounce-1', account: ME, from: 'mailer-daemon@googlemail.com',
       subject: 'Delivery Status Notification (Failure) - Same Role',
-      text: 'Address not found: jobs@op.example.test. Your message to One Post Co for Same Role bounced.',
+      text: 'Address not found: jobs@op-mail.example.test. Your message to One Post Co for Same Role bounced.',
       receivedAt: '2026-12-23T22:35:00.000Z', kind: 'bounce',
     };
     const receipt = {
@@ -385,6 +385,8 @@ test('F1d: one posting with two attempts changing in the same save covers every 
     });
     assert.equal(plan.ok, true, plan.reason);
     const finalStore = await applyWithCuts(world.services, plan, 'F1d two attempts one posting');
+    assert.equal(finalStore.applications.find((a) => a.applicationId === a1).state, 'uncertain', 'bounce must move emailed -> uncertain');
+    assert.equal(finalStore.applications.find((a) => a.applicationId === a2).state, 'confirmed', 'receipt must move uncertain -> confirmed');
     assert.equal(finalStore.jobs.find((j) => j.jobId === j2).employerHistory, 'Not confirmed: 1.');
   } finally {
     world.cleanup();
@@ -823,7 +825,7 @@ test('F7: copying old cell with gap + new entry runs all plan.saves in both find
   }, { lockRoot: env.lockRoot, newId: env.newId, versions: env.versions });
   assert.equal(copyRes.ok, false);
   assert.equal(copyRes.code, 'UNCOPIED_OLD_HISTORY');
-  assert.ok(copyRes.writes.next, 'find.plan old-cell copy must chain save 2 in writes.next');
+  assert.equal(copyRes.writes.ledger?.evidence?.[0]?.stages?.length, 2, 'find.plan old-cell copy must record both stages in the ledger');
   await env.apply(copyRes.writes);
   const v2 = find('verify', { ...(await env.read()), writes: copyRes.writes }, { lockRoot: env.lockRoot, newId: env.newId, versions: env.versions });
   assert.equal(v2.ok, false, 'verify must hand out save 2 of old-cell copy');
@@ -833,7 +835,7 @@ test('F7: copying old cell with gap + new entry runs all plan.saves in both find
   const afterFindCopy = await env.store();
   assert.equal(afterFindCopy.applicationHistory.length, 2, 'both old-cell entries must now be copied');
 
-  // Test through batch.history too!
+  // Test through batch.history too (D3: one save without `next`; repeating from a fresh read gives save 2)!
   const world = createWorld({
     version: 2,
     start: '2026-12-24T13:59:00.000Z',
@@ -857,14 +859,19 @@ test('F7: copying old cell with gap + new entry runs all plan.saves in both find
     await startRun(world, ids.run);
     const bs = await world.store();
     const bMark = buildHistoryMark(bs, bs.jobs[0], { now: world.now() });
-    const bCopy = await world.step('history', { resolutions: [{ jobId, outcome: 'rejected', date: '2026-12-05', mark: bMark }] });
-    assert.equal(bCopy.ok, false);
-    assert.equal(bCopy.code, 'UNCOPIED_OLD_HISTORY');
-    assert.ok(bCopy.next, 'batch.history old-cell copy must chain save 2 in next');
-    await world.save(bCopy);
-    await world.save(bCopy.next);
+    const bCopy1 = await world.step('history', { resolutions: [{ jobId, outcome: 'rejected', date: '2026-12-05', mark: bMark }] });
+    assert.equal(bCopy1.ok, false);
+    assert.equal(bCopy1.code, 'UNCOPIED_OLD_HISTORY');
+    assert.equal(bCopy1.next, undefined, 'D3: batch old-cell copy is one save without next');
+    assert.match(bCopy1.reason, /repeat/i);
+    await world.save(bCopy1);
+    const bCopy2 = await world.step('history', { resolutions: [{ jobId, outcome: 'rejected', date: '2026-12-05', mark: bMark }] });
+    assert.equal(bCopy2.ok, false);
+    assert.equal(bCopy2.code, 'UNCOPIED_OLD_HISTORY');
+    assert.equal(bCopy2.next, undefined);
+    await world.save(bCopy2);
     const afterBatchCopy = await world.store();
-    assert.equal(afterBatchCopy.applicationHistory.length, 2, 'both old-cell entries copied via batch.history');
+    assert.equal(afterBatchCopy.applicationHistory.length, 2, 'both old-cell entries copied via repeated batch.history');
   } finally {
     world.cleanup();
   }
@@ -903,7 +910,7 @@ test('F8: repeating notApplied in find.plan repairs a half-done save where denia
   const planned = find('plan', {
     ...(await env.read()),
     runId: locked.runId, width: 'mustHaves', sources: [], candidates: [],
-    history: { resolutions: [{ jobId, outcome: 'notApplied', mark }] },
+    history: { resolutions: [{ jobId, outcome: 'notApplied', mark }], mail: { checked: true, complete: true } },
   }, { lockRoot: env.lockRoot, newId: env.newId, versions: env.versions });
   assert.equal(planned.ok, true, planned.reason);
 
@@ -919,7 +926,7 @@ test('F8: repeating notApplied in find.plan repairs a half-done save where denia
   const repeated = find('plan', {
     ...(await env.read()),
     runId: locked.runId, width: 'mustHaves', sources: [], candidates: [],
-    history: { resolutions: [{ jobId, outcome: 'notApplied', mark }] },
+    history: { resolutions: [{ jobId, outcome: 'notApplied', mark }], mail: { checked: true, complete: true } },
   }, { lockRoot: env.lockRoot, newId: env.newId, versions: env.versions });
   assert.equal(repeated.ok, true, repeated.reason);
   await env.apply(repeated.writes);

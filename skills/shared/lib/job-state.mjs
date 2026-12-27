@@ -1,9 +1,9 @@
 // Where each job stands and what comes next, decided here only: the report, the
 // status and "show what needs me" all show this. It reads the Sheet and nothing else.
-import { hasOpenSiteWarning, historyCovered, oneRoleRule, openHistory, priorAttempt, samePosting, standing, toldApplied, withoutStops } from './history.mjs';
+import { hasOpenSiteWarning, historyCovered, oneRoleRule, openHistory, priorAttempt, RULED_OUT, samePosting, standing, toldApplied, UNCONFIRMED, withoutStops } from './history.mjs';
 import { describeHistoryQuestion, describeSiteWarnings, lastRealDate } from './history-events.mjs';
 import { judge, needed } from './questions.mjs';
-import { HISTORY_STOPS } from './schema.mjs';
+import { BLOCKERS, HISTORY_STOPS, OWN_STOPS } from './schema.mjs';
 import { external } from './render.mjs';
 import { BLOCKER_NAMES, closedUnsent, currentAttempt, DISPATCHED, displayState, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, RESOLVED_NEGATIVE } from './states.mjs';
 
@@ -93,6 +93,111 @@ export function barred(store, job, now) {
   }
   const names = others.map((one) => (one.listId === job.listId ? `number ${one.number}` : external(one.title, 60)));
   return { kind: 'choose', why: `Also picked at this employer: ${names.join(', ')}. ${rule}Say which one to keep.` };
+}
+
+// Shared release decision for a parked application row when a history stop is lifted
+// or history settles. Returns null when no cell other than `updatedAt` would change;
+// otherwise returns the exact `{ blockers, state?, nextAction? }` fields to write.
+export function parkedReleaseChanges(storeAfter, origRow, { now, wasLifted = false, blockersAfterLift, isBarred, covered, pickedJob } = {}) {
+  if (!origRow) return null;
+  const currentBlockers = blockersAfterLift ?? origRow.blockers;
+  if (origRow.state !== 'parked') {
+    if (!wasLifted) return null;
+    return JSON.stringify(currentBlockers) !== JSON.stringify(origRow.blockers)
+      ? { blockers: currentBlockers }
+      : null;
+  }
+  const hasHistoryStop = origRow.blockers.some((b) => HISTORY_STOPS.includes(b));
+  if (!wasLifted && !hasHistoryStop) return null;
+  const job = storeAfter.jobs.find((j) => j.jobId === origRow.jobId);
+  const isPicked = pickedJob !== undefined ? pickedJob : (!job || picked(job));
+  if (!isPicked) {
+    if (!wasLifted) return null;
+    const nextState = currentBlockers.length ? 'parked' : 'queued';
+    const nextAction = currentBlockers.length ? origRow.nextAction : '';
+    if (
+      JSON.stringify(currentBlockers) === JSON.stringify(origRow.blockers)
+      && nextState === origRow.state
+      && nextAction === origRow.nextAction
+    ) return null;
+    return {
+      blockers: currentBlockers,
+      ...(nextState !== origRow.state && { state: nextState }),
+      ...(nextAction !== origRow.nextAction && { nextAction }),
+    };
+  }
+  const is = isBarred !== undefined ? isBarred : (job ? barred(storeAfter, job, now) : null);
+  const cov = covered !== undefined ? covered : historyCovered(storeAfter.profile);
+  const still = is ? 'historyRule' : cov ? null : 'historyCoverage';
+  const nextBlockers = BLOCKERS.filter((b) => (OWN_STOPS.includes(b)
+    ? Boolean(still) && (currentBlockers.includes(b) || (b === still && wasLifted))
+    : currentBlockers.includes(b)));
+  if (!wasLifted && nextBlockers.length >= origRow.blockers.length) return null;
+  const nextState = nextBlockers.length ? 'parked' : 'queued';
+  const setOwnNote = wasLifted && nextBlockers.length > 0 && nextBlockers.every((b) => OWN_STOPS.includes(b));
+  const nextAction = !nextBlockers.length ? '' : setOwnNote ? (is ? RULED_OUT : UNCONFIRMED) : origRow.nextAction;
+  if (
+    JSON.stringify(nextBlockers) === JSON.stringify(origRow.blockers)
+    && nextState === origRow.state
+    && nextAction === origRow.nextAction
+  ) return null;
+  return {
+    blockers: nextBlockers,
+    ...(nextState !== origRow.state && { state: nextState }),
+    ...(nextAction !== origRow.nextAction && { nextAction }),
+  };
+}
+
+// Shared pending site-warning releases for `notApplied` answers across `batch.history`,
+// `find.plan`, and `find.verify`: combines planner `warningDenials` with half-done
+// parked rows where `historyDenied` (for this mark) already landed, emitting a row
+// only when `evidence` or a cell other than `updatedAt` (from `parkedReleaseChanges`)
+// would actually change.
+export function pendingWarningReleases(storeBefore, storeAfter, { jobId, outcome, mark, now, warningDenials = [], covered } = {}) {
+  const applications = storeBefore?.applications ?? [];
+  const releases = [];
+  const handledIds = new Set();
+  for (const d of warningDenials) {
+    const app = applications.find((a) => a.applicationId === d.applicationId);
+    if (!app) continue;
+    handledIds.add(app.applicationId);
+    const wasLifted = Boolean(d.writeBlocker) || (app.state === 'parked' && !app.blockers.length);
+    const releaseChanges = parkedReleaseChanges(storeAfter, app, {
+      now,
+      wasLifted,
+      blockersAfterLift: d.blockers,
+      covered,
+    });
+    if (!d.writeEvidence && !releaseChanges) continue;
+    releases.push({
+      applicationId: app.applicationId,
+      writeEvidence: Boolean(d.writeEvidence),
+      evidence: d.evidence,
+      releaseChanges,
+      blockers: releaseChanges?.blockers ?? d.blockers,
+    });
+  }
+  if (outcome === 'notApplied') {
+    for (const app of applications) {
+      if (app.jobId !== jobId || app.state !== 'parked' || handledIds.has(app.applicationId)) continue;
+      if (!app.evidence.some((e) => e.kind === 'historyDenied' && e.mark === mark)) continue;
+      const releaseChanges = parkedReleaseChanges(storeAfter, app, {
+        now,
+        wasLifted: true,
+        blockersAfterLift: app.blockers.filter((b) => b !== 'history'),
+        covered,
+      });
+      if (!releaseChanges) continue;
+      releases.push({
+        applicationId: app.applicationId,
+        writeEvidence: false,
+        evidence: app.evidence,
+        releaseChanges,
+        blockers: releaseChanges.blockers,
+      });
+    }
+  }
+  return releases;
 }
 
 // `label` is one of LABELS, or null for a job that is only saved. `done` says why

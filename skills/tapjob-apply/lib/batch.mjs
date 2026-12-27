@@ -5,9 +5,9 @@
 // Every step but `report` needs the run that holds the lock and takes a fresh
 // read (see ../../shared/steps.md).
 import { ANSWERS, appendSiteWarning, hasOpenSiteWarning, historyCovered, RULED_OUT, settleHistory, stopsRetry, TOLD, toldApplied, UNCONFIRMED } from '../../shared/lib/history.mjs';
-import { createHistoryIndex, describeHistoryQuestion, describeSiteWarnings, NOT_KEPT, notWholeJobs, pendingWarningReleases, planHistoryChange, plannedSavesOf } from '../../shared/lib/history-events.mjs';
+import { createHistoryIndex, describeHistoryQuestion, describeSiteWarnings, NOT_KEPT, notWholeJobs, planHistoryChange, plannedSavesOf } from '../../shared/lib/history-events.mjs';
 import { planReadableUpdates } from '../../shared/lib/readable-status.mjs';
-import { barred, countItems, doneItems, jobStates, needsTable, nextSteps, picked } from '../../shared/lib/job-state.mjs';
+import { barred, countItems, doneItems, jobStates, needsTable, nextSteps, parkedReleaseChanges, pendingWarningReleases, picked } from '../../shared/lib/job-state.mjs';
 import { checkTransition, currentAttempt, DISPATCHED, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
 import { retryOf } from '../../shared/lib/store.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
@@ -278,42 +278,36 @@ export function history(input, env) {
 
   if (isV2) {
     const sheetIndex = createHistoryIndex(store);
-    const warningReleases = [];
+    const pendingAnswers = [];
     for (const one of given) {
       const job = byId.get(one.jobId);
       const planned = planHistoryChange(store, job, { kind: 'answer', outcome: one.outcome, date: one.date, mark: one.mark }, { now, sheetIndex });
       if (!planned.ok && planned.code === 'UNCOPIED_OLD_HISTORY') {
         const copy = planHistoryChange(store, job, { kind: 'oldCell' }, { now, sheetIndex });
         if (!copy.ok) return refuse(copy.reason, { ...(copy.code && { code: copy.code }) });
-        const { saves: copySaves } = plannedSavesOf(copy);
-        if (!copySaves.length) {
+        const { first, rest } = plannedSavesOf(copy);
+        if (!first) {
           return refuse(planned.reason, { code: planned.code, appends: [], updates: [...beat(context)] });
         }
-        const built = [];
-        let simCur = store;
-        let curList = job.historyRows;
-        let accumBefore = [];
-        let accumAppends = [];
-        for (const save of copySaves) {
-          const copyList = save.historyRows !== undefined && save.historyRows !== curList
-            ? context.update('Jobs', job.jobId, { historyRows: save.historyRows })
-            : [];
-          const copyAppends = save.rows.map((row) => context.append(APPLICATION_HISTORY_TAB, row));
-          accumBefore = [...accumBefore, ...copyList];
-          accumAppends = [...accumAppends, ...copyAppends];
-          const nextStore = context.simulate({ before: accumBefore, appends: accumAppends });
-          const pendingApplied = new Set(save.rows.filter((r) => r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT).map((r) => r.jobId));
-          const readable = planReadableUpdates(simCur, nextStore, context.update, {
-            pendingEventJobIds: new Set(save.rows.length ? [job.jobId] : []),
-            pendingAppliedJobIds: pendingApplied,
-          });
-          const before = [...readable.before, ...copyList];
-          built.push({ ...withBefore(before), appends: copyAppends, updates: [...readable.after, ...beat(context)] });
-          simCur = nextStore;
-          curList = save.historyRows ?? curList;
-        }
-        for (let i = built.length - 2; i >= 0; i -= 1) built[i].next = built[i + 1];
-        return refuse(planned.reason, { code: planned.code, ...built[0] });
+        const copyList = first.historyRows !== undefined && first.historyRows !== job.historyRows
+          ? context.update('Jobs', job.jobId, { historyRows: first.historyRows })
+          : [];
+        const copyAppends = first.rows.map((row) => context.append(APPLICATION_HISTORY_TAB, row));
+        const nextStore = context.simulate({ before: copyList, appends: copyAppends });
+        const pendingApplied = new Set(first.rows.filter((r) => r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT).map((r) => r.jobId));
+        const readable = planReadableUpdates(store, nextStore, context.update, {
+          pendingEventJobIds: new Set(first.rows.length ? [job.jobId] : []),
+          pendingAppliedJobIds: pendingApplied,
+        });
+        const reason = rest.length
+          ? `${planned.reason} Save these changes, read the Sheet again, and repeat this step to finish copying.`
+          : `${planned.reason} Save these changes, read the Sheet again, and repeat this step.`;
+        return refuse(reason, {
+          code: planned.code,
+          ...withBefore([...readable.before, ...copyList]),
+          appends: copyAppends,
+          updates: [...readable.after, ...beat(context)],
+        });
       }
       if (!planned.ok) return refuse(planned.reason, { ...(planned.code && { code: planned.code }) });
       const { first } = plannedSavesOf(planned);
@@ -326,19 +320,24 @@ export function history(input, env) {
           sheetIndex.register(first.rows);
           pendingEventJobIds.add(job.jobId);
         }
-        warningReleases.push(...pendingWarningReleases(store.applications, {
-          jobId: one.jobId,
-          outcome: one.outcome,
-          mark: one.mark,
-          warningDenials: first.warningDenials,
-        }));
+        pendingAnswers.push({ jobId: one.jobId, outcome: one.outcome, mark: one.mark, warningDenials: first.warningDenials ?? [] });
       }
     }
 
-    for (const rel of warningReleases) {
-      if (rel.writeEvidence) baseUpdates.push(...context.update('Applications', rel.applicationId, { evidence: rel.evidence }));
-      if (rel.releaseParked && !liftedApps.has(rel.applicationId)) {
-        liftedApps.set(rel.applicationId, { blockers: rel.blockers });
+    const evidencePreview = pendingAnswers.flatMap((a) => a.warningDenials.filter((d) => d.writeEvidence).flatMap((d) => context.update('Applications', d.applicationId, { evidence: d.evidence })));
+    const blockerOnlyPreview = pendingAnswers.flatMap((a) => a.warningDenials.filter((d) => d.writeBlocker).flatMap((d) => context.update('Applications', d.applicationId, { blockers: d.blockers })));
+    const afterHistory = context.simulate({
+      before: beforeHistoryRows,
+      appends: appendsHistory.map((row) => context.append(APPLICATION_HISTORY_TAB, row)),
+      updates: [...evidencePreview, ...blockerOnlyPreview],
+    });
+    const coveredBefore = historyCovered(store.profile);
+    for (const ans of pendingAnswers) {
+      for (const rel of pendingWarningReleases(store, afterHistory, { ...ans, now, covered: coveredBefore })) {
+        if (rel.writeEvidence) baseUpdates.push(...context.update('Applications', rel.applicationId, { evidence: rel.evidence }));
+        if (rel.releaseChanges && !liftedApps.has(rel.applicationId)) {
+          liftedApps.set(rel.applicationId, { blockers: rel.blockers });
+        }
       }
     }
   } else {
@@ -361,9 +360,7 @@ export function history(input, env) {
   const origAppById = new Map(store.applications.map((row) => [row.applicationId, row]));
   const origJobById = new Map(store.jobs.map((job) => [job.jobId, job]));
   const covered = historyCovered(store.profile);
-  const release = (origRow, blockers, note) => context.update('Applications', origRow.applicationId, {
-    blockers, updatedAt: now, ...(origRow.state === 'parked' && !blockers.length && { nextAction: '', state: 'queued' }), ...note,
-  });
+  const release = (origRow, changes) => context.update('Applications', origRow.applicationId, { ...changes, updatedAt: now });
   const rowOf = (job) => currentAttempt(then.applications.filter((one) => one.jobId === job.jobId)).row;
   const unsent = then.jobs.filter((job) => !rowOf(job) || [...NEVER_DISPATCHED, ...RESOLVED_NEGATIVE].includes(rowOf(job).state));
   const back = unsent.filter((job) => !job.selected && !job.dismissed && job.verification === 'verified' && job.reason.split(' · ').includes(SAID_OPEN) && [undefined, 'choose'].includes(barred(then, job, now)?.kind));
@@ -380,15 +377,11 @@ export function history(input, env) {
     const asked = was?.ask?.some((one) => settledIds.has(one.jobId));
     if (over && asked) Object.assign(job, { selected: false, reason: [without(job.reason, over), over].filter(Boolean).join(' · ') });
     const wasLifted = Boolean(origRow && liftedApps.has(origRow.applicationId));
-    const currentBlockers = wasLifted ? liftedApps.get(origRow.applicationId).blockers : origRow?.blockers;
-    const stops = origRow?.state === 'parked' && (wasLifted || origRow.blockers.some((b) => HISTORY_STOPS.includes(b)));
-    // What still stops it by our own rules is on record as that.
-    const still = is ? 'historyRule' : covered ? null : 'historyCoverage';
-    const blockers = stops && BLOCKERS.filter((b) => (OWN_STOPS.includes(b) ? still && (currentBlockers.includes(b) || (b === still && wasLifted)) : currentBlockers.includes(b)));
-    if (stops && (wasLifted || blockers.length < origRow.blockers.length)) {
-      // The words were about what is lifted now, unless it waits for more.
-      const note = liftedApps.delete(origRow.applicationId) && blockers.length && blockers.every((b) => OWN_STOPS.includes(b)) && { nextAction: is ? RULED_OUT : UNCONFIRMED };
-      updates.push(...release(origRow, blockers, note));
+    const blockersAfterLift = wasLifted ? liftedApps.get(origRow.applicationId).blockers : origRow?.blockers;
+    const releaseChanges = origRow ? parkedReleaseChanges(then, origRow, { now, wasLifted, blockersAfterLift, isBarred: is, covered, pickedJob: true }) : null;
+    if (origRow?.state === 'parked' && releaseChanges) {
+      liftedApps.delete(origRow.applicationId);
+      updates.push(...release(origRow, releaseChanges));
     } else if (!asked && JSON.stringify(was) === JSON.stringify(is)) continue;
     const { why = '', ask } = is ?? {};
     const told = over && asked ? { why: over === SAID_OPEN ? why.replace('Say if it has ended.', 'It waits until that has ended.') : why } : is ? said({ why, ask }) : !covered && { why: UNCONFIRMED };
@@ -399,7 +392,11 @@ export function history(input, env) {
     if (before.selected !== job.selected) updates.push(...context.update('Jobs', job.jobId, { selected: job.selected, reason: job.reason }));
   }
   // Jobs that nobody goes on with now may be ticked again later.
-  for (const [appId, { blockers }] of liftedApps) updates.push(...release(origAppById.get(appId), blockers));
+  for (const [appId, { blockers }] of liftedApps) {
+    const origRow = origAppById.get(appId);
+    const changes = parkedReleaseChanges(then, origRow, { now, wasLifted: true, blockersAfterLift: blockers, pickedJob: false });
+    if (changes) updates.push(...release(origRow, changes));
+  }
 
   if (!isV2) return { ok: true, jobs, updates: [...updates, ...beat(context)] };
 

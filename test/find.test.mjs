@@ -16,7 +16,7 @@ import { ALERT_SEARCH } from '../skills/shared/lib/mail-search.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { acquireLocalLock, localLockHolder, takeOverLocalLock } from '../skills/shared/lib/local-lock.mjs';
 import { priorAttempt } from '../skills/shared/lib/history.mjs';
-import { buildHistoryMark } from '../skills/shared/lib/history-events.mjs';
+import { barred } from '../skills/shared/lib/job-state.mjs';
 import { validateManifest } from '../skills/shared/lib/manifest.mjs';
 import { records, recordsV2, ids, NOW, applicationRecord, jobRecord } from '../skills/shared/fixtures/records.mjs';
 import { matches } from '../practice/agent/mail.mjs';
@@ -79,6 +79,15 @@ async function machine(change = blank, options = {}) {
   writeFileSync(join(project, '.tapjob', 'binding.json'), JSON.stringify(binding));
   let next = 1000;
   const opts = { lockRoot, project, newId: () => ids.make(next++), canApply: true, versions: VERSIONS, ...options };
+  const shownMarks = new Map();
+  const recordShown = (items, target = shownMarks) => {
+    for (const item of items ?? []) {
+      if (!item?.jobId) continue;
+      assert.ok(typeof item.mark === 'string' && item.mark.length > 0, `question shown for ${item.jobId} is missing its mark`);
+      target.set(item.jobId, item.mark);
+      shownMarks.set(item.jobId, item.mark);
+    }
+  };
   const m = {
     services, lockRoot, project, opts, version,
     async input(extra = {}) {
@@ -87,7 +96,14 @@ async function machine(change = blank, options = {}) {
       return { now: NOW, binding, accounts: await services.mail.accounts(), file: await services.sheet.fileMetadata(), ...snapshot, ...extra, ...passes };
     },
     // Most of these end a search that could go on.
-    async call(command, extra) { return find(command, await m.input({ ...(command === 'unlock' && { stop: 'you asked' }), ...extra }), opts); },
+    async call(command, extra) {
+      const result = find(command, await m.input({ ...(command === 'unlock' && { stop: 'you asked' }), ...extra }), opts);
+      if (version === 2) {
+        if (command === 'check') recordShown(result.historyQuestion?.unsettled);
+        if (command === 'plan' && result.ok) recordShown(result.summary?.ask);
+      }
+      return result;
+    },
     async write(result) {
       if (result.writes.before?.length) await services.sheet.updateCells(result.writes.before);
       for (const { tab, records: added } of result.writes.appends) await services.sheet.appendRecords(tab, added);
@@ -105,16 +121,21 @@ async function machine(change = blank, options = {}) {
       if (!m.runId) await m.lock();
       let planExtra = extra;
       if (version === 2 && Array.isArray(extra?.history?.resolutions)) {
+        const freshMarks = new Map();
+        const checked = await m.call('check', { runId: m.runId, ...(extra.now && { now: extra.now }) });
+        recordShown(checked.historyQuestion?.unsettled, freshMarks);
         const st = await m.store();
         const at = extra.now ?? NOW;
+        for (const job of st.jobs) recordShown(barred(st, job, at)?.ask, freshMarks);
         planExtra = {
           ...extra,
           history: {
             ...extra.history,
             resolutions: extra.history.resolutions.map((res) => {
               if (!res || typeof res !== 'object' || res.mark !== undefined) return res;
-              const job = st.jobs.find((j) => j.jobId === res.jobId);
-              return job ? { ...res, mark: buildHistoryMark(st, job, { now: at }) } : res;
+              const mark = freshMarks.get(res.jobId) ?? shownMarks.get(res.jobId);
+              assert.ok(typeof mark === 'string' && mark.length > 0, `program showed no history question mark for job ${res.jobId}`);
+              return { ...res, mark };
             }),
           },
         };
@@ -122,6 +143,14 @@ async function machine(change = blank, options = {}) {
       const result = await m.call('plan', { runId: m.runId, width: 'everything', candidates, sources: SOURCES, history: inventory(), ...planExtra });
       assert.equal(result.ok, true, result.reason);
       await m.write(result);
+      if (version === 2 && result.writes?.ledger) {
+        let verified = await m.call('verify', { writes: result.writes, ...(extra.now && { now: extra.now }) });
+        while (!verified.ok) {
+          assert.ok(verified.writes, verified.reason);
+          await m.write(verified);
+          verified = await m.call('verify', { writes: verified.writes, ...(extra.now && { now: extra.now }) });
+        }
+      }
       return result;
     },
     async trim(extra) {
@@ -489,7 +518,7 @@ test('a seeded search keeps the right jobs, ticks the right ones and contacts no
   assert.equal(result.summary.ignored.sender, 1);
   assert.deepEqual(store.applications, []);
   assert.deepEqual(m.services.log.sends, []);
-  assert.ok(m.services.log.writes.every((w) => w.tab === 'Jobs' || w.tab === 'Profile'));
+  assert.ok(m.services.log.writes.every((w) => w.tab === 'Jobs' || w.tab === 'Profile' || (version === 2 && w.tab === 'ApplicationHistory')));
 
   // Replaying the same leads adds nothing and changes no choice.
   const before = store.jobs.map((j) => [j.jobId, j.listId, j.number, j.selected, j.dismissed]);
@@ -1100,7 +1129,7 @@ test('check historyEmployers keeps closed open-list jobs and one entry per emplo
   await mResB.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }], entries: [entryB] }) });
   const jobBId = (await mResB.store()).jobs.find((j) => j.postingId === 'P-b').jobId;
   for (let i = 0; i < 3; i += 1) {
-    await mResB.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }], firstApplied: '2024-01-01', entries: [entryB], resolutions: [{ jobId: jobBId, outcome: 'applied', date: '2020-05-05' }] }) });
+    await mResB.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }], firstApplied: '2024-01-01', ...(version === 1 && { entries: [entryB] }), resolutions: [{ jobId: jobBId, outcome: 'applied', date: '2020-05-05' }] }) });
   }
   await mResB.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }], entries: [entryB] }) });
   const jobB = (await mResB.store()).jobs.find((j) => j.jobId === jobBId);
@@ -1345,7 +1374,15 @@ test('recent ambiguous history is shown as waiting on the person and asked about
   const fresh = byEmployer(store, 'Alpha').find((j) => j.listId);
   assert.equal(fresh.selected, false);
   assert.match(fresh.reason, /^Waiting on history/);
-  assert.deepEqual(first.summary.ask, [{ jobId: past.jobId, employer: 'Alpha', role: 'Some role' }]);
+  if (version === 2) {
+    assert.equal(first.summary.ask.length, 1);
+    const { mark, ...restAsk } = first.summary.ask[0];
+    assert.deepEqual(restAsk, { jobId: past.jobId, employer: 'Alpha', role: 'Some role', date: '2026-12-01' });
+    assert.equal(typeof mark, 'string');
+    assert.ok(mark.startsWith('v2:'), `expected v2 mark, got ${mark}`);
+  } else {
+    assert.deepEqual(first.summary.ask, [{ jobId: past.jobId, employer: 'Alpha', role: 'Some role' }]);
+  }
   const asked = (await m.call('check', { runId: m.runId })).historyQuestion;
   assert.deepEqual([asked.ask, asked.unsettled.map((u) => u.jobId)], ['unsettled', [past.jobId]]);
   const report = async () => (await m.call('report')).screen;
