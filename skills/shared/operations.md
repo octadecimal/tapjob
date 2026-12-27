@@ -34,11 +34,14 @@ A mailbox is private, and most of it has nothing to do with jobs.
   that their mail was not checked.
 - Run it word for word. It is a Gmail search. For a tool that takes the sender,
   the words or the time apart, say the same there.
-- Look at the first page of each search before the next. If most of it is not
-  about jobs, stop that search and read no further page: a name in it is a
-  common word. Do not open those mails. In `tapjob-find` run `searches` again
-  with `"common": true` for that employer. In any other skill the search counts
-  as not finished; tell the person.
+- Look at the first page of each employer search before the next (not alert
+  searches). If most of it is not about jobs, stop that search and read no
+  further page: a name in it is a common word. Do not open those mails. In
+  `tapjob-find` run `searches` again once per employer with `"common": true` for
+  that employer; if the new query is the same as the stopped one or its first
+  page is again mostly not about jobs, stop there (its mail was not checked;
+  tell the person). In any other skill the search counts as not finished; tell
+  the person.
 - Never list the mailbox, search it by time alone or for a word such as "job",
   or widen a search that found nothing.
 - If a tool cannot search by sender or name, mail cannot be checked. Say so.

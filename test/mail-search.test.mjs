@@ -139,8 +139,11 @@ test('mail boilerplate words such as Privacy are not searched by name, and commo
   assert.equal(matches(privacy, newsletter), false);
   assert.equal(matches(privacy, receipt), true);
 
-  for (const word of ['Preference', 'Unsubscribe', 'Newsletter', 'Notification', 'Copyright', 'Confidential', 'Disclaimer', 'Password', 'Verification', 'Transaction', 'Shipping', 'Discount', 'Owner', 'Hook']) {
+  for (const word of ['Preference', 'Unsubscribe', 'Newsletter', 'Notification', 'Copyright', 'Confidential', 'Disclaimer', 'Password', 'Verification', 'Transaction', 'Shipping', 'Discount']) {
     assert.deepEqual(mailSearches([{ employer: word }]), { queries: [], unchecked: [word] }, word);
+  }
+  for (const employer of ['United Parcel Service', 'Carrier Global', 'Privacy Dynamics', 'Statement Labs']) {
+    assert.deepEqual(mailSearches([{ employer }]), { queries: [`("${employer}")`], unchecked: [] }, employer);
   }
 
   // `common: true` on a distinctive name treats it like an everyday word.

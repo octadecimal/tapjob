@@ -931,21 +931,35 @@ test('searches passes common per employer (including session mode) and rejects b
 
 test('check reports historyUndated for sources whose time range is unknown, and firstApplied dates the search', async () => {
   const m = await machine((r) => { blank(r); dropProfile(r, 'historyCoverage'); });
-  assert.deepEqual((await m.call('check')).historyUndated, []);
+  const initCheck = await m.call('check');
+  assert.deepEqual(initCheck.historyUndated, []);
+  assert.equal(initCheck.historyKnown, null);
   await m.plan([], { history: inventory({ sources: [...SHEETS, { name: 'mail folder', read: true }] }) });
   const checked = await m.call('check', { runId: m.runId });
   assert.equal(checked.historyFrom, null);
+  assert.equal(checked.historyKnown, '2024-03-10');
   assert.deepEqual(checked.historyUndated, ['mail folder']);
   assert.equal((await m.store()).profile.historyCoverage.first, undefined);
 
   const employers = [{ employer: 'Alpha', url: 'https://careers.alpha.example/1' }];
   // Without firstApplied, from: null stays null; with firstApplied, searches uses the earliest date.
   assert.equal(startOf(find('searches', { now: NOW, employers, from: null, history: inventory({ sources: SHEETS }) })), null);
-  assert.equal(startOf(find('searches', { now: NOW, employers, from: null, history: inventory({ sources: SHEETS, firstApplied: '2023-05-01' }) })), '2023-05-01');
+  assert.equal(startOf(find('searches', { now: NOW, employers, from: null, known: null, history: inventory({ sources: SHEETS, firstApplied: '2023-05-01' }) })), '2023-05-01');
+  assert.equal(startOf(find('searches', { now: NOW, employers, from: null, known: '2020-02-01', history: inventory({ sources: SHEETS, firstApplied: '2023-05-01' }) })), '2020-02-01');
   assert.equal(startOf(find('searches', { now: NOW, employers, from: '2024-01-01', history: inventory({ sources: SHEETS, firstApplied: '2024-06-01' }) })), '2024-01-01');
+  // Missing or bad known when from is null and firstApplied is given.
+  assert.deepEqual(find('searches', { now: NOW, employers, from: null, history: inventory({ firstApplied: '2023-05-01' }) }), {
+    ok: false, reason: 'Missing input: `known`. Give in it what `check` returned in `historyKnown`, or `null` when none.', missing: ['known'],
+  });
+  for (const bad of ['2023', '2999-01-01']) {
+    const res = find('searches', { now: NOW, employers, from: null, known: bad, history: inventory({ firstApplied: '2023-05-01' }) });
+    assert.equal(res.ok, false, bad);
+    assert.equal(res.correct, true, bad);
+    assert.match(res.reason, /known/);
+  }
 
   for (const bad of ['2023', '2025-02-31', '2999-01-01', 123]) {
-    const s = find('searches', { now: NOW, employers, from: null, history: inventory({ firstApplied: bad }) });
+    const s = find('searches', { now: NOW, employers, from: null, known: null, history: inventory({ firstApplied: bad }) });
     assert.equal(s.ok, false, String(bad));
     assert.equal(s.correct, true, String(bad));
     assert.match(s.reason, /firstApplied/);
@@ -975,7 +989,19 @@ test('check reports historyUndated for sources whose time range is unknown, and 
   await m.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true, from: '2022-01-01', to: '2022-02-01' }] }) });
   const dated = await m.call('check', { runId: m.runId });
   assert.equal(dated.historyFrom, '2022-01-01');
+  assert.equal(dated.historyKnown, '2022-01-01');
   assert.deepEqual(dated.historyUndated, []);
+
+  // An older application in the Sheet still shows in historyKnown when an undated source makes historyFrom null.
+  const mOld = await machine((r) => {
+    dropProfile(r, 'historyCoverage');
+    setProfile(r, 'search', SEARCH);
+    r.Applications = [applicationRecord('A', 'submitted', { attemptedAt: '2020-04-05T10:00:00Z' })];
+  });
+  await mOld.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }] }) });
+  const oldCheck = await mOld.call('check', { runId: mOld.runId });
+  assert.equal(oldCheck.historyFrom, null);
+  assert.equal(oldCheck.historyKnown, '2020-04-05');
 });
 
 test('a listed-only degree is only noted in everything, while hard degrees and other widths enforce it', async () => {
@@ -1059,10 +1085,40 @@ test('a listed-only degree is only noted in everything, while hard degrees and o
   await m4.plan([
     degreeLead('TwoReadings', { asks: 'a bachelor’s degree', status: 'unknown' }, { source: 'alerts', sourceKind: 'alert', sender: 'alert@indeed.com', checkedAt: '2026-12-23T10:00:00Z' }),
     degreeLead('TwoReadings', { asks: 'a bachelor’s degree', status: 'unknown', hard: true }, { source: 'careers', sourceKind: 'careers', checkedAt: '2026-12-23T11:00:00Z' }),
+    degreeLead('TwoReadingsOlderHard', { asks: 'a bachelor’s degree', status: 'unknown', hard: true }, { source: 'alerts', sourceKind: 'alert', sender: 'alert@indeed.com', checkedAt: '2026-12-23T10:00:00Z' }),
+    degreeLead('TwoReadingsOlderHard', { asks: 'a bachelor’s degree', status: 'unknown' }, { source: 'careers', sourceKind: 'careers', checkedAt: '2026-12-23T11:00:00Z' }),
   ]);
   const jTwo = one(await m4.store(), 'TwoReadings');
   assert.equal(jTwo.selected, false);
   assert.match(jTwo.reason, /^Waiting on eligibility \(US\): Do you have a bachelor’s degree\?/);
+  const jTwoOlderHard = one(await m4.store(), 'TwoReadingsOlderHard');
+  assert.equal(jTwoOlderHard.selected, false);
+  assert.match(jTwoOlderHard.reason, /^Waiting on eligibility \(US\): Do you have a bachelor’s degree\?/);
+
+  // 4b. Reconsider guards: (a) >200-char placeholder degree never clears >200-char licence;
+  //     (b) hard "a BS (engineering)" + soft "a BS [engineering]" stays asked and unticked;
+  //     (c) eligibility item with name: 'degree' is never treated as a soft degree.
+  const m4b = await machine();
+  const longLicence = `a ${'very '.repeat(45)}long licence`;
+  const longDegree = `a ${'very '.repeat(45)}long degree`;
+  await m4b.plan([
+    lead('LongWait', { jurisdiction: 'US', requirements: { ...NONE, licences: { asks: longLicence, status: 'unknown' } } }),
+    degreeLead('SameNorm', { asks: 'a BS (engineering)', status: 'unknown', hard: true }),
+    lead('EligDegree', { jurisdiction: 'US', eligibility: [{ question: 'Do you have a bachelor’s degree?', status: 'unknown', name: 'degree' }], requirements: NONE }),
+  ]);
+  await m4b.plan([
+    degreeLead('LongWait', { asks: longDegree, status: 'unknown' }),
+    degreeLead('SameNorm', { asks: 'a BS (engineering)', status: 'unknown', hard: true }, { source: 'alerts', sourceKind: 'alert', sender: 'alert@indeed.com', checkedAt: '2026-12-23T10:00:00Z' }),
+    degreeLead('SameNorm', { asks: 'a BS [engineering]', status: 'unknown' }, { source: 'careers', sourceKind: 'careers', checkedAt: '2026-12-23T11:00:00Z' }),
+    lead('EligDegree', { jurisdiction: 'US', eligibility: [{ question: 'Do you have a bachelor’s degree?', status: 'unknown', name: 'degree' }], requirements: NONE }),
+  ]);
+  const s4b = await m4b.store();
+  assert.equal(one(s4b, 'LongWait').selected, false);
+  assert.match(one(s4b, 'LongWait').reason, /^Waiting on eligibility \(US\): A requirement too long to show here/);
+  assert.equal(one(s4b, 'SameNorm').selected, false);
+  assert.match(one(s4b, 'SameNorm').reason, /^Waiting on eligibility \(US\): Do you have a BS/);
+  assert.equal(one(s4b, 'EligDegree').selected, false);
+  assert.match(one(s4b, 'EligDegree').reason, /^Waiting on eligibility \(US\): Do you have a bachelor’s degree\?/);
 
   // 5. Bad `hard` rejected by wordFaults.
   const m5 = await machine();
