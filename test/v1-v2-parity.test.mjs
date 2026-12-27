@@ -369,6 +369,7 @@ test('v1 vs v2 parity: late-mail (held until mail checked, then next hands out j
         aH.evidence.push({ at: '2026-12-22T10:05:00Z', kind: 'validationRejection', detail: 'bad field' });
         const jH = all.Jobs.find((j) => j.jobId === ids.job.H);
         const jH2 = { ...jH, jobId: '00000000-0000-4000-8000-000000000891', title: 'Role H2', postingId: 'P-H2', url: 'https://jobs.example.test/H2', number: 20 };
+        jH.selected = false;
         if (version === 2) {
           jH2.historyRows = oldHistoryDigest('');
           jH2.applicationStatus = APPLICATION_STATUS.NONE;

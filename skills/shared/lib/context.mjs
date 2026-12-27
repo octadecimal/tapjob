@@ -243,9 +243,10 @@ export const COME_BACK = 'This run was quiet for too long and first has to show 
 export const LEDGER_PENDING_REASON = 'An earlier search step in this run still has unfinished writes. Run `tapjob-find` `verify` first before continuing.';
 
 export function hasPendingLedger(root, runId, session) {
+  if (!runId) return false;
   const search = local(root, 'search.json');
   const sessionMatch = (search?.session ?? null) === (session ? mark(session) : null);
-  return Boolean((runId ? search?.run === runId : Boolean(search?.run)) && sessionMatch && search?.ledger);
+  return Boolean(search?.run === runId && sessionMatch && search?.ledger);
 }
 
 // The locks too. `after` is the time an earlier step gave the lock refresh it

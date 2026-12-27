@@ -230,6 +230,22 @@ export function hasOpenSiteWarning(app, { version = 1, excludeMark } = {}) {
   return version === 2 && openExplicitWarnings(app, { excludeMark }).length > 0;
 }
 
+// A version 2 parked application row with no blocker left and no open site warning
+// whose warning denial already landed (e.g., a release save cut before `state: 'queued'`).
+export const isSettledEmptyPark = (app) => Boolean(
+  app && app.state === 'parked' && !app.attemptId && app.blockers.length === 0
+  && !hasOpenSiteWarning(app, { version: 2 })
+  && app.evidence.some((e) => e.kind === 'historyDenied'),
+);
+
+// A version 2 parked application row with no blocker left, no open site warning,
+// and no recorded `historyDenied` (cannot tell from the row whether a warning was settled).
+export const isUnsettledEmptyPark = (app) => Boolean(
+  app && app.state === 'parked' && !app.attemptId && app.blockers.length === 0
+  && !hasOpenSiteWarning(app, { version: 2 })
+  && !app.evidence.some((e) => e.kind === 'historyDenied'),
+);
+
 // Records of this posting where the employer's site, or the person, said that they
 // applied. Only their answer about that record lifts it. A `failed` attempt has it.
 export const toldApplied = (store, job) => {

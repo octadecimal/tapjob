@@ -2,7 +2,7 @@
 // question marks, and shared planning for evidence, answers and old-cell copies.
 import { APPLICATION_HISTORY_TAB, eventContent, SCHEMA_VERSION, tabsForVersion, TapjobError } from './schema.mjs';
 import { digestOf, sha256 } from './digest.mjs';
-import { ANSWERS, hasOpenSiteWarning, HISTORY_OUTCOMES, openExplicitWarnings, settleHistory, unsettled } from './history.mjs';
+import { ANSWERS, hasOpenSiteWarning, HISTORY_OUTCOMES, isUnsettledEmptyPark, openExplicitWarnings, settleHistory, unsettled } from './history.mjs';
 import { isDate, isObject, isTime } from './values.mjs';
 
 export const HISTORY_ROWS_MAX_CHARS = 50000;
@@ -1880,7 +1880,7 @@ export function describeHistoryQuestion(store, job, { now, includeEntries = fals
 export function v2HistoryQuestions(store) {
   if (store?.profile?.schemaVersion !== 2) return [];
   const broken = notWholeJobs(store);
-  const warned = (store.jobs ?? []).filter((j) => (store.applications ?? []).some((app) => app.jobId === j.jobId && hasOpenSiteWarning(app, { version: 2 })));
+  const warned = (store.jobs ?? []).filter((j) => (store.applications ?? []).some((app) => app.jobId === j.jobId && (hasOpenSiteWarning(app, { version: 2 }) || isUnsettledEmptyPark(app))));
   const unsettledJobs = (store.jobs ?? []).filter((j) => j.history.some(unsettled));
   const seen = new Set();
   const out = [];
