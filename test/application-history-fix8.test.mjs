@@ -17,7 +17,7 @@ import { createWorld, startRun, stopRun } from '../skills/tapjob-apply/submit/pr
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { localLockState } from '../skills/shared/lib/local-lock.mjs';
 import { APPLICATION_HISTORY_TAB, tabsForVersion } from '../skills/shared/lib/schema.mjs';
-import { MAIL_GAP, RULED_OUT } from '../skills/shared/lib/history.mjs';
+import { MAIL_GAP, RULED_OUT, TOLD } from '../skills/shared/lib/history.mjs';
 import { buildHistoryMark, describeHistoryQuestion, eventIdFor, formatHistoryRows } from '../skills/shared/lib/history-events.mjs';
 import { APPLICATION_STATUS, NO_EMPLOYER_HISTORY } from '../skills/shared/lib/readable-status.mjs';
 import { applicationRecord, ids, jobRecord, NOW, records, recordsV2, sheetValues } from '../skills/shared/fixtures/records.mjs';
@@ -896,5 +896,421 @@ test('P4 (fix8): with only MAIL_GAP open on v2, any v2 history question stops fi
     assert.equal(off.ok, false);
     assert.equal(off.finish, undefined, `${kind}: batch.offer must omit finish: historyCheck`);
     assert.doesNotMatch(off.reason, /Finish the history check/i, `${kind}: batch.offer reason must not say finish the history check`);
+  }
+});
+
+// ============================================================================
+// Point 6 (fix9): A truthful "applied", "rejected", or "withdrawn" ends the
+// question about an explicit or legacy site warning (via both batch.history
+// and find.plan), while keeping the job held / un-offered / not handed out,
+// asking again on a newer warning, keeping "notApplied" as now, and still
+// asking if the answer save was cut before completing.
+// ============================================================================
+
+test('P6 (fix9): applied, rejected, and withdrawn end site-warning questions (explicit and legacy, batch.history and plan), keep job held, re-ask on newer warning, and ask on cut save', async (t) => {
+  const stopApply = async (env, runId) => {
+    const s1 = await env.read();
+    const r1 = runMod.stop({ ...s1, runId }, env.runEnv(s1.now));
+    assert.equal(r1.ok, true, r1.reason);
+    await env.apply(r1);
+    const s2 = await env.read();
+    const r2 = runMod.stopped({ ...s2, runId }, env.runEnv(s2.now));
+    assert.equal(r2.ok, true, r2.reason);
+  };
+
+  // (6a) Matrix: applied / rejected / withdrawn x explicit (via own steps start->park) / legacy x batch.history / find.plan
+  // tested with only MAIL_GAP open so check, approval, offer, and status all verify "finish my history check" agreement.
+  for (const outcome of ['applied', 'rejected', 'withdrawn']) {
+    for (const warningKind of ['explicit', 'legacy']) {
+      for (const writer of ['batch.history', 'find.plan']) {
+        const label = `outcome=${outcome} warning=${warningKind} writer=${writer}`;
+        const openListId = ids.make(9601);
+        const env = makePlainEnv(t, {
+          version: 2,
+          change(all) {
+            all.Profile.find((p) => p.key === 'historyCoverage').value = JSON.stringify(CONFIRMED_MAIL);
+            all.Profile.push({
+              key: `batch/${ids.batch}`, scope: '', source: 'tapjob', updatedAt: NOW,
+              value: JSON.stringify({ listId: ids.list, mode: 'away', approvedAt: NOW, scope: { jobs: [[ids.job.F, 'r1']] }, count: 1, ready: true }),
+            });
+            const jF = jobRecord('F', {
+              jobId: ids.job.F, employer: 'Warned Co', employerKey: 'warned-co', title: 'Support Engineer',
+              postingId: 'WN-1', url: 'https://wn.example.test/1', listId: ids.list, number: 1, selected: true,
+              history: [], historyRows: EMPTY_LIST,
+              applicationStatus: warningKind === 'legacy' ? APPLICATION_STATUS.NEEDS_REVIEW : APPLICATION_STATUS.NONE,
+              employerHistory: NO_EMPLOYER_HISTORY,
+            });
+            const jClean = jobRecord('A', {
+              jobId: ids.job.A, employer: 'Other Clean Co', employerKey: 'otherclean-co', title: 'Support Engineer',
+              postingId: 'OC-1', url: 'https://oc.example.test/1', listId: openListId, number: 1, selected: true,
+              history: [], historyRows: EMPTY_LIST,
+              applicationStatus: APPLICATION_STATUS.NONE, employerHistory: NO_EMPLOYER_HISTORY,
+            });
+            all.Jobs = [jF, jClean];
+            all.Applications = [applicationRecord('F', warningKind === 'legacy' ? 'parked' : 'queued', {
+              applicationId: ids.app.F, jobId: ids.job.F, batchId: ids.batch,
+              blockers: warningKind === 'legacy' ? ['history'] : [],
+              nextAction: warningKind === 'legacy' ? 'Site says already applied' : '',
+              updatedAt: '2026-12-22T10:00:00.000Z',
+              evidence: [{ at: '2026-12-22T09:00:00.000Z', kind: 'approved', detail: 'Approved', title: jF.title, url: jF.url }],
+            })];
+          },
+        });
+
+        // For explicit warning, use own steps: start -> park(blocker: 'history') -> stop!
+        if (warningKind === 'explicit') {
+          const sInp = await env.read();
+          const st = runMod.start({ ...sInp, runId: ids.run }, env.runEnv(sInp.now));
+          assert.equal(st.ok, true, `${label}: ${st.reason}`);
+          await env.apply(st);
+          const pInp = await env.read();
+          const pk = batch.park({ ...pInp, runId: ids.run, applicationIds: [ids.app.F], blocker: 'history', nextAction: 'Site says already applied' }, env.runEnv(pInp.now));
+          assert.equal(pk.ok, true, `${label}: ${pk.reason}`);
+          await env.apply(pk);
+          await stopApply(env, ids.run);
+        }
+
+        // Before answering, check asks about F and does NOT offer finish history check.
+        const chkBefore = find('check', await env.read(), env.findOpts);
+        assert.equal(chkBefore.ok, true, `${label}: ${chkBefore.reason}`);
+        const qBefore = chkBefore.historyQuestion?.unsettled?.find((x) => x.jobId === ids.job.F);
+        assert.ok(qBefore?.mark, `${label}: check before answer must ask about F with mark`);
+        assert.doesNotMatch(chkBefore.approval.first, /Finish the history check/, `${label}: before answer must not say Finish the history check`);
+
+        // Answer via batch.history or find.plan.
+        if (writer === 'batch.history') {
+          const sInp = await env.read();
+          const st = runMod.start({ ...sInp, runId: ids.run }, env.runEnv(sInp.now));
+          assert.equal(st.ok, true, `${label}: ${st.reason}`);
+          await env.apply(st);
+          const hInp = await env.read();
+          const ans = batch.history({ ...hInp, runId: ids.run, resolutions: [{ jobId: ids.job.F, outcome, date: '2026-12-20', mark: qBefore.mark }] }, env.runEnv(hInp.now));
+          assert.equal(ans.ok, true, `${label}: ${ans.reason}`);
+          await env.apply(ans);
+          await stopApply(env, ids.run);
+        } else {
+          const l1 = find('lock', await env.read(), env.findOpts);
+          assert.equal(l1.ok, true, `${label}: ${l1.reason}`);
+          await env.apply(l1.writes);
+          const pl = find('plan', {
+            ...(await env.read()), runId: l1.runId, width: 'everything', sources: ['careers'], candidates: [],
+            history: { resolutions: [{ jobId: ids.job.F, outcome, date: '2026-12-20', mark: qBefore.mark }] }, passes: [],
+          }, env.findOpts);
+          assert.equal(pl.ok, true, `${label}: ${pl.reason}`);
+          await env.apply(pl.writes);
+          const ul = find('unlock', { ...(await env.read()), runId: l1.runId, stop: 'done' }, env.findOpts);
+          assert.equal(ul.ok, true, `${label}: ${ul.reason}`);
+          await env.apply(ul.writes);
+        }
+
+        // After answering: check asks NOTHING about F, approval says Finish the history check, status offers "finish my history check", and batch.offer sets finish: 'historyCheck'!
+        const chkAfter = find('check', await env.read(), env.findOpts);
+        assert.equal(chkAfter.ok, true, `${label}: ${chkAfter.reason}`);
+        assert.deepEqual(chkAfter.historyQuestion?.unsettled ?? [], [], `${label}: check must not ask about F again`);
+        assert.match(chkAfter.approval.first, /Finish the history check/, `${label}: approval must say Finish the history check`);
+
+        const stInp = await env.read();
+        const stOut = statusScreen({
+          view: 'summary', now: stInp.now, binding: stInp.binding, accounts: stInp.accounts, file: stInp.file, tabs: stInp.tabs,
+        }, { lockRoot: env.lockRoot, versions: [1, 2] });
+        assert.equal(stOut.blocked, false, `${label}: ${stOut.text}`);
+        assert.match(stOut.text, /finish my history check/i, `${label}: status must offer "finish my history check"`);
+
+        const s2Inp = await env.read();
+        const st2 = runMod.start({ ...s2Inp, runId: ids.otherRun }, env.runEnv(s2Inp.now));
+        assert.equal(st2.ok, true, `${label}: ${st2.reason}`);
+        await env.apply(st2);
+        const offInp = await env.read();
+        const off = batch.offer({ ...offInp, runId: ids.otherRun, listId: openListId }, env.runEnv(offInp.now));
+        assert.equal(off.ok, false, label);
+        assert.equal(off.finish, 'historyCheck', `${label}: batch.offer must set finish: historyCheck`);
+
+        // When coverage becomes confirmed, check returns historyQuestion: null, and F is STILL never offered or handed out while it has an open application!
+        await stopApply(env, ids.otherRun);
+        const snap = await readSnapshot(env.services, V2_TABS);
+        const pRows = snap.tabs.Profile.pages[0].values;
+        const pHdr = pRows[0];
+        const hcRowIdx = pRows.findIndex((r, i) => i > 0 && r[pHdr.indexOf('key')] === 'historyCoverage');
+        await env.services.sheet.updateCells([{ tab: 'Profile', row: hcRowIdx + 1, column: pHdr.indexOf('value'), value: JSON.stringify(COVERED) }]);
+
+        const chkCov = find('check', await env.read(), env.findOpts);
+        assert.equal(chkCov.ok, true, `${label}: ${chkCov.reason}`);
+        assert.equal(chkCov.historyQuestion, null, `${label}: covered check must return historyQuestion: null`);
+        assert.equal(chkCov.approval.ok, true, label);
+        assert.equal(chkCov.approval.jobs.some((j) => j.url === 'https://wn.example.test/1'), false, `${label}: F must never appear in approval.jobs`);
+
+        const s3Inp = await env.read();
+        const st3 = runMod.start({ ...s3Inp, runId: ids.run }, env.runEnv(s3Inp.now));
+        assert.equal(st3.ok, true, `${label}: ${st3.reason}`);
+        await env.apply(st3);
+        for (const mode of ['away', 'here']) {
+          const nInp = await env.read();
+          const nxt = batch.next({ ...nInp, runId: ids.run, mode }, env.runEnv(nInp.now));
+          assert.equal(nxt.ok, true, `${label} mode=${mode}: ${nxt.reason}`);
+          assert.notEqual(nxt.job?.jobId, ids.job.F, `${label} mode=${mode}: F must never be handed out`);
+        }
+        await stopApply(env, ids.run);
+      }
+    }
+  }
+
+  // (6b) Second warning afterwards asks again once, and answering ends it again; "notApplied" still works as now.
+  {
+    const env = makePlainEnv(t, {
+      version: 2,
+      change(all) {
+        all.Profile.push({
+          key: `batch/${ids.batch}`, scope: '', source: 'tapjob', updatedAt: NOW,
+          value: JSON.stringify({ listId: ids.list, mode: 'away', approvedAt: NOW, scope: { jobs: [[ids.job.F, 'r1']] }, count: 1, ready: true }),
+        });
+        const jF = jobRecord('F', {
+          jobId: ids.job.F, employer: 'TwiceWarned Co', employerKey: 'twicewarned-co', title: 'Support Engineer',
+          postingId: 'TW-1', url: 'https://tw.example.test/1', listId: ids.list, number: 1, selected: true,
+          history: [], historyRows: EMPTY_LIST,
+          applicationStatus: APPLICATION_STATUS.NONE, employerHistory: NO_EMPLOYER_HISTORY,
+        });
+        all.Jobs = [jF];
+        all.Applications = [applicationRecord('F', 'queued', {
+          applicationId: ids.app.F, jobId: ids.job.F, batchId: ids.batch, blockers: [], nextAction: '',
+          evidence: [{ at: '2026-12-22T09:00:00.000Z', kind: 'approved', detail: 'Approved', title: jF.title, url: jF.url }],
+        })];
+      },
+    });
+    // First warning -> answered 'applied' -> check asks nothing.
+    const s1 = await env.read();
+    await env.apply(runMod.start({ ...s1, runId: ids.run }, env.runEnv(s1.now)));
+    const p1 = await env.read();
+    await env.apply(batch.park({ ...p1, runId: ids.run, applicationIds: [ids.app.F], blocker: 'history', nextAction: 'First warning' }, env.runEnv(p1.now)));
+    const m1 = buildHistoryMark(await env.store(), (await env.store()).jobs[0], { now: env.tick() });
+    const h1 = await env.read();
+    await env.apply(batch.history({ ...h1, runId: ids.run, resolutions: [{ jobId: ids.job.F, outcome: 'applied', date: '2026-12-20', mark: m1 }] }, env.runEnv(h1.now)));
+    await stopApply(env, ids.run);
+    assert.equal(find('check', await env.read(), env.findOpts).historyQuestion, null, 'after first answer check asks nothing');
+
+    // Second warning at a later time -> asks again!
+    const s2 = await env.read();
+    await env.apply(runMod.start({ ...s2, runId: ids.otherRun }, env.runEnv(s2.now)));
+    const p2 = await env.read();
+    await env.apply(batch.park({ ...p2, runId: ids.otherRun, applicationIds: [ids.app.F], blocker: 'history', nextAction: 'Second warning' }, env.runEnv(p2.now)));
+    await stopApply(env, ids.otherRun);
+
+    const chk2 = find('check', await env.read(), env.findOpts);
+    const q2 = chk2.historyQuestion?.unsettled?.find((x) => x.jobId === ids.job.F);
+    assert.ok(q2?.mark, 'second warning after earlier answer must ask again');
+
+    // Answering rejected settles the second warning so check asks nothing again.
+    const l2 = find('lock', await env.read(), env.findOpts);
+    await env.apply(l2.writes);
+    const pl2 = find('plan', {
+      ...(await env.read()), runId: l2.runId, width: 'everything', sources: ['careers'], candidates: [],
+      history: { mail: { checked: true, complete: true }, resolutions: [{ jobId: ids.job.F, outcome: 'rejected', date: '2026-12-21', mark: q2.mark }] }, passes: [],
+    }, env.findOpts);
+    assert.equal(pl2.ok, true, pl2.reason);
+    await env.apply(pl2.writes);
+    await env.apply(find('unlock', { ...(await env.read()), runId: l2.runId, stop: 'done' }, env.findOpts).writes);
+    assert.equal(find('check', await env.read(), env.findOpts).historyQuestion, null, 'answering second warning ends question again');
+  }
+
+  // (6c) "notApplied" still lifts the warning and releases to queued, and a cut inside an answer's save still asks until complete.
+  for (const cutPart of ['beforeOnly', 'appendOnly']) {
+    const env = makePlainEnv(t, {
+      version: 2,
+      change(all) {
+        all.Profile.push({
+          key: `batch/${ids.batch}`, scope: '', source: 'tapjob', updatedAt: NOW,
+          value: JSON.stringify({ listId: ids.list, mode: 'away', approvedAt: NOW, scope: { jobs: [[ids.job.F, 'r1']] }, count: 1, ready: true }),
+        });
+        const jF = jobRecord('F', {
+          jobId: ids.job.F, employer: 'CutAns Co', employerKey: 'cutans-co', title: 'Support Engineer',
+          postingId: `CA-${cutPart}`, url: `https://ca.example.test/${cutPart}`, listId: ids.list, number: 1, selected: true,
+          history: [], historyRows: EMPTY_LIST,
+          applicationStatus: APPLICATION_STATUS.NEEDS_REVIEW, employerHistory: NO_EMPLOYER_HISTORY,
+        });
+        all.Jobs = [jF];
+        all.Applications = [applicationRecord('F', 'parked', {
+          applicationId: ids.app.F, jobId: ids.job.F, batchId: ids.batch, blockers: ['history'], nextAction: 'Site warning',
+          updatedAt: '2026-12-22T10:00:00.000Z',
+          evidence: [
+            { at: '2026-12-22T09:00:00.000Z', kind: 'approved', detail: 'Approved', title: jF.title, url: jF.url },
+            { at: '2026-12-22T10:00:00.000Z', kind: 'historyWarning', detail: 'Site warning' },
+          ],
+        })];
+      },
+    });
+    const s1 = await env.read();
+    await env.apply(runMod.start({ ...s1, runId: ids.run }, env.runEnv(s1.now)));
+    const m1 = buildHistoryMark(await env.store(), (await env.store()).jobs[0], { now: env.tick() });
+    const h1 = await env.read();
+    const ans = batch.history({ ...h1, runId: ids.run, resolutions: [{ jobId: ids.job.F, outcome: 'applied', date: '2026-12-20', mark: m1 }] }, env.runEnv(h1.now));
+    assert.equal(ans.ok, true, `${cutPart}: ${ans.reason}`);
+    // Apply only half of the answer save (before without appends, or appends without before).
+    if (cutPart === 'beforeOnly') {
+      await env.apply({ before: ans.before });
+    } else {
+      await env.apply({ appends: ans.appends });
+    }
+    await stopApply(env, ids.run);
+
+    // Must STILL ask while the answer save is incomplete!
+    const chkCut = find('check', await env.read(), env.findOpts);
+    assert.ok(chkCut.historyQuestion?.unsettled?.some((x) => x.jobId === ids.job.F), `${cutPart}: cut answer save must still ask`);
+
+    // Finish the missing half -> now whole and answered -> check asks nothing!
+    if (cutPart === 'beforeOnly') {
+      await env.apply({ appends: ans.appends });
+    } else {
+      await env.apply({ before: ans.before });
+    }
+    assert.equal(find('check', await env.read(), env.findOpts).historyQuestion, null, `${cutPart}: completed answer save stops asking`);
+  }
+
+  // "notApplied" sanity check: lifts warning and returns to queued.
+  {
+    const env = makePlainEnv(t, {
+      version: 2,
+      change(all) {
+        all.Profile.push({
+          key: `batch/${ids.batch}`, scope: '', source: 'tapjob', updatedAt: NOW,
+          value: JSON.stringify({ listId: ids.list, mode: 'away', approvedAt: NOW, scope: { jobs: [[ids.job.F, 'r1']] }, count: 1, ready: true }),
+        });
+        const jF = jobRecord('F', {
+          jobId: ids.job.F, employer: 'NotApplied Co', employerKey: 'notapplied-co', title: 'Support Engineer',
+          postingId: 'NA-1', url: 'https://na.example.test/1', listId: ids.list, number: 1, selected: true,
+          history: [], historyRows: EMPTY_LIST,
+          applicationStatus: APPLICATION_STATUS.NEEDS_REVIEW, employerHistory: NO_EMPLOYER_HISTORY,
+        });
+        all.Jobs = [jF];
+        all.Applications = [applicationRecord('F', 'parked', {
+          applicationId: ids.app.F, jobId: ids.job.F, batchId: ids.batch, blockers: ['history'], nextAction: 'Site warning',
+          updatedAt: '2026-12-22T10:00:00.000Z',
+          evidence: [
+            { at: '2026-12-22T09:00:00.000Z', kind: 'approved', detail: 'Approved', title: jF.title, url: jF.url },
+            { at: '2026-12-22T10:00:00.000Z', kind: 'historyWarning', detail: 'Site warning' },
+          ],
+        })];
+      },
+    });
+    const s1 = await env.read();
+    await env.apply(runMod.start({ ...s1, runId: ids.run }, env.runEnv(s1.now)));
+    const m1 = buildHistoryMark(await env.store(), (await env.store()).jobs[0], { now: env.tick() });
+    const h1 = await env.read();
+    const ans = batch.history({ ...h1, runId: ids.run, resolutions: [{ jobId: ids.job.F, outcome: 'notApplied', mark: m1 }] }, env.runEnv(h1.now));
+    assert.equal(ans.ok, true, ans.reason);
+    await env.apply(ans);
+    await stopApply(env, ids.run);
+    assert.equal((await env.store()).applications[0].state, 'queued');
+    assert.equal(find('check', await env.read(), env.findOpts).historyQuestion, null);
+  }
+});
+
+// ============================================================================
+// Point 7 (fix9): Removing the `toldApplied` branch of `v2NextHistoryStop`
+// MUST fail this test (blocker `history` and text "You may have applied to this before").
+// ============================================================================
+
+test('P7 (fix9): batch.next parks a v2 queued row stopped by toldApplied with blocker history (own warning) or historyRule (sibling posting warning) and TOLD text', async (t) => {
+  // (7a) Own row has an un-denied explicit site warning in evidence while still queued -> parks with blocker ['history'] and TOLD.
+  {
+    const world = createWorld({
+      version: 2,
+      steps: batch,
+      change(all) {
+        all.Profile = all.Profile.filter((p) => !p.key.startsWith('batch/'));
+        all.Profile.push({
+          key: `batch/${ids.batch}`, scope: '', source: 'tapjob', updatedAt: NOW,
+          value: JSON.stringify({ listId: ids.list, mode: 'away', approvedAt: NOW, scope: { jobs: [[ids.job.F, 'r1']] }, count: 1, ready: true }),
+        });
+        const jF = jobRecord('F', {
+          jobId: ids.job.F, employer: 'ToldOwn Co', employerKey: 'toldown-co', title: 'Support Engineer',
+          postingId: 'TO-1', url: 'https://to.example.test/1', listId: ids.list, number: 1, selected: true,
+          history: [], historyRows: EMPTY_LIST,
+          applicationStatus: APPLICATION_STATUS.NEEDS_REVIEW, employerHistory: NO_EMPLOYER_HISTORY,
+        });
+        all.Jobs = [jF];
+        all.ApplicationHistory = [];
+        all.Applications = [applicationRecord('F', 'queued', {
+          applicationId: ids.app.F, jobId: ids.job.F, batchId: ids.batch, blockers: [], nextAction: '',
+          evidence: [
+            { at: '2026-12-22T09:00:00.000Z', kind: 'approved', detail: 'Approved', title: jF.title, url: jF.url },
+            { at: '2026-12-22T10:00:00.000Z', kind: 'historyWarning', detail: 'Site says already applied' },
+          ],
+        })];
+        all.Answers = [];
+        all.Replies = [];
+      },
+    });
+    t.after(() => world.cleanup());
+    await startRun(world, ids.run);
+
+    const nxt = await world.step('next', { mode: 'away' });
+    assert.equal(nxt.ok, true, nxt.reason);
+    assert.equal(nxt.job, undefined, 'own open site warning must not be handed out');
+    assert.equal(nxt.done, true);
+    await world.save(nxt);
+    const rowF = await world.row(ids.app.F);
+    assert.equal(rowF.state, 'parked');
+    assert.deepEqual(rowF.blockers, ['history']);
+    assert.equal(rowF.nextAction, TOLD);
+    assert.match(rowF.nextAction, /You may have applied to this before/);
+  }
+
+  // (7b) Sibling posting record carries an open site warning while F is queued -> parks F with blocker ['historyRule'] and TOLD.
+  {
+    const world = createWorld({
+      version: 2,
+      steps: batch,
+      change(all) {
+        all.Profile = all.Profile.filter((p) => !p.key.startsWith('batch/'));
+        all.Profile.push(
+          {
+            key: `batch/${ids.batch}`, scope: '', source: 'tapjob', updatedAt: NOW,
+            value: JSON.stringify({ listId: ids.list, mode: 'away', approvedAt: NOW, scope: { jobs: [[ids.job.F, 'r1']] }, count: 1, ready: true }),
+          },
+          {
+            key: `batch/${ids.make(9701)}`, scope: '', source: 'tapjob', updatedAt: NOW,
+            value: JSON.stringify({ listId: ids.make(9702), mode: 'away', approvedAt: NOW, scope: { jobs: [[ids.job.A, 'r1']] }, count: 1, ready: true }),
+          },
+        );
+        const jTwin = jobRecord('A', {
+          jobId: ids.job.A, employer: 'ToldSib Co', employerKey: 'toldsib-co', title: 'Support Engineer',
+          postingId: 'TS-1', url: 'https://ts.example.test/1', listId: null, number: null, selected: false,
+          history: [], historyRows: EMPTY_LIST,
+          applicationStatus: APPLICATION_STATUS.NEEDS_REVIEW, employerHistory: NO_EMPLOYER_HISTORY,
+        });
+        const jF = jobRecord('F', {
+          jobId: ids.job.F, employer: 'ToldSib Co', employerKey: 'toldsib-co', title: 'Support Engineer',
+          postingId: 'TS-1', url: 'https://ts.example.test/1', listId: ids.list, number: 1, selected: true,
+          history: [], historyRows: EMPTY_LIST,
+          applicationStatus: APPLICATION_STATUS.NEEDS_REVIEW, employerHistory: NO_EMPLOYER_HISTORY,
+        });
+        all.Jobs = [jTwin, jF];
+        all.ApplicationHistory = [];
+        all.Applications = [
+          applicationRecord('A', 'parked', {
+            applicationId: ids.app.A, jobId: ids.job.A, batchId: ids.make(9701), blockers: ['history'], nextAction: 'Site warning on sibling',
+            evidence: [
+              { at: '2026-12-22T09:00:00.000Z', kind: 'approved', detail: 'Approved', title: jTwin.title, url: jTwin.url },
+              { at: '2026-12-22T10:00:00.000Z', kind: 'historyWarning', detail: 'Site warning on sibling' },
+            ],
+          }),
+          applicationRecord('F', 'queued', { applicationId: ids.app.F, jobId: ids.job.F, batchId: ids.batch, blockers: [], nextAction: '' }),
+        ];
+        all.Answers = [];
+        all.Replies = [];
+      },
+    });
+    t.after(() => world.cleanup());
+    await startRun(world, ids.run);
+
+    const nxt = await world.step('next', { mode: 'away' });
+    assert.equal(nxt.ok, true, nxt.reason);
+    assert.equal(nxt.job, undefined, 'sibling open site warning must not be handed out');
+    assert.equal(nxt.done, true);
+    await world.save(nxt);
+    const rowF = await world.row(ids.app.F);
+    assert.equal(rowF.state, 'parked');
+    assert.deepEqual(rowF.blockers, ['historyRule']);
+    assert.equal(rowF.nextAction, TOLD);
+    assert.match(rowF.nextAction, /You may have applied to this before/);
   }
 });

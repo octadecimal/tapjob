@@ -12,8 +12,8 @@ import { cloneJob, parseTable, assemblePages, encodeCell, encodeRecord } from '.
 import { cellUpdates, reconcileAppend } from '../../shared/lib/writes.mjs';
 import { parseCell, isTime, isDate } from '../../shared/lib/values.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
-import { samePosting, canonicalUrl, priorAttempt, employerReservation, hasOpenSiteWarning, historyCovered, holders, MAIL_GAP, oneRoleRule, onlyMailGap, reservable, settleHistory, standing, toldApplied, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
-import { createHistoryIndex, describeHistoryQuestion, describeIntegrityIssue, describeSiteWarnings, loadApplicationHistory, NOT_KEPT, notWholeJobs, planHistoryChange, plannedSavesOf, reconcileEvidenceLedger, v2HistoryQuestions } from '../../shared/lib/history-events.mjs';
+import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, holders, MAIL_GAP, oneRoleRule, onlyMailGap, reservable, settleHistory, standing, toldApplied, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
+import { createHistoryIndex, describeHistoryQuestion, describeIntegrityIssue, describeSiteWarnings, loadApplicationHistory, NOT_KEPT, notWholeJobs, planHistoryChange, plannedSavesOf, reconcileEvidenceLedger, v2HistoryQuestions, v2WarnedJobs } from '../../shared/lib/history-events.mjs';
 import { batchesOf, orderedReleaseUpdate, pendingWarningReleases, picked, queue } from '../../shared/lib/job-state.mjs';
 import { planReadableUpdates, readableTextsForStore } from '../../shared/lib/readable-status.mjs';
 import { DISPATCHED } from '../../shared/lib/states.mjs';
@@ -903,7 +903,7 @@ function historyQuestion(store, waiting, now) {
   const history = profile.historyCoverage;
   if (profile.schemaVersion === 2) {
     const broken = notWholeJobs(store);
-    const warned = jobs.filter((j) => store.applications.some((app) => app.jobId === j.jobId && hasOpenSiteWarning(app, { version: 2 })));
+    const warned = v2WarnedJobs(store);
     const describe = (j) => describeHistoryQuestion(store, j, { now });
     const unique = (items) => {
       const seen = new Set();
