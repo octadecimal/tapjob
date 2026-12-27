@@ -132,7 +132,10 @@ the same way.
    `"lookedUp": {"list": "<the address of the list you read>"}`. If that list could not
    be found or read, with `"lookedUp": {"unread": "<why>"}`.
 
-   Saving a round is not the end. While `summary.progress.status` is `continue`, make the
+   Saving a round is not the end. Before the `searches` of each next round,
+   read the Sheet again and run `check` with the current `runId`, even when the last mail
+   check was complete, and use its new `historyFrom`, `historyKnown`, `historyFirst` and
+   `historyEmployers`. While `summary.progress.status` is `continue`, make the
    next round at once, without asking: `next` says what was searched, the minutes left and
    how many lists of each hiring system were read. Take other titles for the work, other
    kinds of employer and the systems least read so far. What it costs or how many jobs
@@ -283,10 +286,14 @@ use `exhausted` for a web search or a source you could still ask for more.
 ## Earlier applications
 
 Before each `plan`, run `searches` with
-`{"root": "<full path of the data project folder>", "employers": [{"employer": "…", "url": "…"}], "from": …, "history": {…}}`, one entry
-for each employer of this pass, always with its `url`. `from` is `historyFrom` exactly
+`{"root": "<full path of the data project folder>", "employers": [{"employer": "…", "url": "…"}], "from": …, "known": …, "first": …, "history": {…}}`, one entry
+for each employer of this pass and every entry of `historyEmployers` from `check`, always with its `url`. Use the newest `check`: step 5 says when to run it again in the same run. `from` is `historyFrom` exactly
 as `check` returned it, also when it is `null`. Leave it out only when `check` asked for
-the `inventory`. `history` is the one below, with every source and entry, whenever they
+the `inventory`. When `historyFrom` is `null`, before the first history search ask once in
+this run on what date, roughly, they made their first application anywhere, naming the
+sources in `historyUndated`: without it all their mail is searched, however old. For a month
+or a year take its first day, and put it in `history.firstApplied` for `searches` and for
+`plan`, passing `historyFirst` from `check` as `first` when present, and `historyKnown` as `known` in `searches`. If they do not know, go on without. Never guess. `history` is the one below, with every source and entry, whenever they
 have just told you about earlier applications. It needs no other input. Make each search in its `history`, read-only and
 as given, through every page: they are the only [mail searches](../shared/operations.md#searching-mail)
 for this. Read only sent applications and receipts. Add each match to `history.entries`. Use `confidence:
@@ -296,6 +303,7 @@ for this. Read only sent applications and receipts. Add each match to `history.e
 "history": {
   "answered": true,
   "noPriorHistory": false,
+  "firstApplied": "2024-01-01",
   "sources": [{ "name": "old spreadsheet", "read": true, "from": "2025-01-01", "to": "2026-12-01" }],
   "mail": { "checked": true, "complete": true },
   "entries": [{ "employer": "…", "postingId": "…", "url": "…", "role": "…", "date": "2026-03-01",
@@ -307,8 +315,20 @@ for this. Read only sent applications and receipts. Add each match to `history.e
 - `answered` and `noPriorHistory` are only what the person said.
 - Outcomes are `applied`, `rejected`, `withdrawn`, `closed`, `uncertain` and
   `notApplied`. `resolutions` records the person's answer about one `jobId`.
-- `mail.complete` is true only if every search was read to the end and `unchecked`
-  named nobody. Tell the person which employers it named: their mail was not checked.
+- `mail.complete` is true only if every search (including `historyEmployers`) was read to the end and `unchecked`
+  named nobody. Follow [the common-word stop rule](../shared/operations.md#searching-mail)
+  for employer searches (not alert searches): when it stops a search, run `searches`
+  again once per employer with `"common": true` for that employer, do not use the
+  results of the stopped search, and let the new queries replace the old ones. If a
+  new query is the same as the stopped one or its first page is again mostly not about
+  jobs, stop there: that employer's mail was not checked, `mail.complete` is false,
+  and tell the person. Otherwise judge `mail.complete` on the new queries and their
+  `unchecked`. Tell the person which employers `unchecked` named: their mail was not
+  checked.
+
+
+
+
 
 ## Plan input
 
@@ -389,7 +409,13 @@ holds it back.
   `level` is a seniority above or below what they do. When the person named a level
   they want or do not want, judge it `met` or `unmet`; `unknown` is only noted.
   `years` is the experience asked for, also in a named field or with a tool, each for
-  itself. Years of remote work are met when the years are. When the posting could not be
+  itself. Years of remote work are met when the years are. A `degree` item may carry
+  `"hard": true` only when the posting itself says it is needed ("required", "must have",
+  or under a heading such as "Required" or "Minimum qualifications" with no mention of
+  equivalent experience); listing a degree alone is not hard, so leave `hard` out. For a job that
+  waits on a degree question, give `asks` in exactly the words of that question: only then is it
+  cleared. Do not
+  repeat a degree in `mustHaves` in a way that would count it twice. When the posting could not be
   read to its end, give what you saw and `"rest": "unread"`: it is never ticked. `staffing` is `none`, or says that an agency posted it or that it copies
   another posting: such a job is never ticked for them.
 - `mustHaves`: only what the posting says is required, judged from the résumé and

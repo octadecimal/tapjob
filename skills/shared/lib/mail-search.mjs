@@ -66,12 +66,18 @@ const EVERYDAY = new Set(`
   yard year yellow yes yesterday yet you young your
   zero zone zoom
   co company corp corporation gmbh inc limited llc ltd plc`.trim().split(/\s+/));
+const BOILERPLATE = new Set(`
+  browser condition confidential copyright disclaimer discount login logout membership newsletter noreply notification notify password preference privacy promotion promotional
+  recipient refund reserved setting shipment shipping statement subscribe subscribed subscriber subscription transaction unauthorized unsubscribe unsubscribed verification
+`.trim().split(/\s+/));
 const everyday = (word) => EVERYDAY.has(word) || (word.endsWith('s') && EVERYDAY.has(word.slice(0, -1)));
+const boilerplate = (word) => BOILERPLATE.has(word) || (word.endsWith('s') && BOILERPLATE.has(word.slice(0, -1)));
 // Two Latin letters or fewer in all, or only single letters and everyday words.
 function findsAnything(name) {
-  const letters = nameWords(name).join('').match(/\p{L}/gu) ?? [];
+  const words = nameWords(name);
+  const letters = words.join('').match(/\p{L}/gu) ?? [];
   if (letters.some((letter) => !/\p{Script=Latin}/u.test(letter))) return false;
-  return letters.length < 3 || nameWords(name).every((word) => word.length === 1 || everyday(word));
+  return letters.length < 3 || (words.length === 1 && boilerplate(words[0])) || words.every((word) => word.length === 1 || everyday(word));
 }
 const APPLICATION = 'subject:(application OR applying OR applied OR candidate OR candidacy)';
 
@@ -96,11 +102,11 @@ export function mailSearches(about, { sent = false } = {}) {
   const groups = [];
   const unchecked = [];
   const dated = about.map((one) => ({ ...one, since: Number.isFinite(Date.parse(one.since)) ? one.since : '' })).sort((a, b) => a.since.localeCompare(b.since));
-  for (const { employer, urls = [], addresses = [], since } of dated) {
+  for (const { employer, urls = [], addresses = [], since, common } of dated) {
     const from = urls.flatMap((url) => domains(siteOfUrl(url)));
     const senders = [...(sent === 'only' ? [] : from.map((d) => `from:${d}`)), ...(sent ? from.map((d) => `to:${d}`) : []), ...addresses.flatMap(ofAddress)];
     let named = phrase(company(employer));
-    if (named.length && findsAnything(company(employer))) named = senders.length || !since ? [] : [`(subject:${named[0]} ${APPLICATION})`];
+    if (named.length && (common || findsAnything(company(employer)))) named = senders.length || !since ? [] : [`(subject:${named[0]} ${APPLICATION})`];
     const terms = [...named, ...senders];
     if (!terms.length) {
       unchecked.push(String(employer ?? ''));
