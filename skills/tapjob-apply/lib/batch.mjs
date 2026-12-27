@@ -7,7 +7,7 @@
 import { ANSWERS, appendSiteWarning, hasOpenSiteWarning, historyCovered, RULED_OUT, settleHistory, stopsRetry, TOLD, toldApplied, UNCONFIRMED } from '../../shared/lib/history.mjs';
 import { createHistoryIndex, describeHistoryQuestion, describeSiteWarnings, NOT_KEPT, notWholeJobs, planHistoryChange, plannedSavesOf } from '../../shared/lib/history-events.mjs';
 import { planReadableUpdates } from '../../shared/lib/readable-status.mjs';
-import { barred, countItems, doneItems, jobStates, needsTable, nextSteps, parkedReleaseChanges, pendingWarningReleases, picked } from '../../shared/lib/job-state.mjs';
+import { barred, countItems, doneItems, jobStates, needsTable, nextSteps, orderedReleaseUpdate, parkedReleaseChanges, pendingWarningReleases, picked } from '../../shared/lib/job-state.mjs';
 import { checkTransition, currentAttempt, DISPATCHED, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
 import { retryOf } from '../../shared/lib/store.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
@@ -360,7 +360,7 @@ export function history(input, env) {
   const origAppById = new Map(store.applications.map((row) => [row.applicationId, row]));
   const origJobById = new Map(store.jobs.map((job) => [job.jobId, job]));
   const covered = historyCovered(store.profile);
-  const release = (origRow, changes) => context.update('Applications', origRow.applicationId, { ...changes, updatedAt: now });
+  const release = (origRow, changes) => context.update('Applications', origRow.applicationId, orderedReleaseUpdate(changes, now));
   const rowOf = (job) => currentAttempt(then.applications.filter((one) => one.jobId === job.jobId)).row;
   const unsent = then.jobs.filter((job) => !rowOf(job) || [...NEVER_DISPATCHED, ...RESOLVED_NEGATIVE].includes(rowOf(job).state));
   const back = unsent.filter((job) => !job.selected && !job.dismissed && job.verification === 'verified' && job.reason.split(' · ').includes(SAID_OPEN) && [undefined, 'choose'].includes(barred(then, job, now)?.kind));
@@ -865,5 +865,17 @@ export function report(input, env) {
   if (actions.length < 2) actions.push('Say “what’s my status?” at any time.');
 
   const where = { away: ['Away'], here: ['Here'] }[input.mode] ?? [];
-  return { ok: true, screen: renderScreen({ skill: 'Apply', context: where, time: screenTime(now, profile.timeZone), items, tables: [needsTable(entries), used.table], actions: actions.slice(0, 4) }), questions, earlier, handoffs };
+  const historyMarks = profile.schemaVersion === 2
+    ? store.jobs
+      .filter((job) => job.history.length > 0
+        || store.historyIntegrity?.get(job.jobId)?.whole === false
+        || store.applications.some((row) => row.jobId === job.jobId && hasOpenSiteWarning(row, { version: 2 })))
+      .map((job) => describeHistoryQuestion(store, job, { now }))
+    : [];
+  return {
+    ok: true,
+    screen: renderScreen({ skill: 'Apply', context: where, time: screenTime(now, profile.timeZone), items, tables: [needsTable(entries), used.table], actions: actions.slice(0, 4) }),
+    questions, earlier, handoffs,
+    ...(historyMarks.length && { historyMarks }),
+  };
 }

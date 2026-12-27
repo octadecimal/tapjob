@@ -6,7 +6,7 @@ import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { alsoFile, claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { keepSave, retirePendingSave } from '../../shared/lib/claude-saves.mjs';
-import { checkIdentity, forget, holdLocks, lacks, needsFull, proven, readsFor, remember } from '../../shared/lib/context.mjs';
+import { checkIdentity, forget, hasPendingLedger, holdLocks, lacks, LEDGER_PENDING_REASON, needsFull, proven, readsFor, remember } from '../../shared/lib/context.mjs';
 import { sha256 } from '../../shared/lib/digest.mjs';
 import { isFullPath, isLockBlock, lockErrorReason, resolveLockRoot } from '../../shared/lib/local-lock.mjs';
 import { SCHEMA_VERSION, TapjobError, WORK_TABS } from '../../shared/lib/schema.mjs';
@@ -119,6 +119,9 @@ async function run(input, { session, lockRoot, versions = [SCHEMA_VERSION] }) {
     const now = input.now ?? env.now;
     const holds = holdLocks({ profile: store.profile, owner: { deviceId: binding.deviceId, runId }, sheetId: binding.sheetId }, { now, lockRoot });
     if (!holds.ok) return answerOf('refused', [holds.reason]);
+    if (version === 2 && hasPendingLedger(project, runId, session)) {
+      return { ...answerOf('refused', [LEDGER_PENDING_REASON]), code: 'LEDGER_PENDING' };
+    }
     if (identity.full) remember({ root: project, binding, profile: store.profile, now: env.now }, runId, { now, lockRoot });
     // The ID names a folder, so it must be one of the Sheet's.
     if (!isUuid(applicationId) || !store.applications.some((a) => a.applicationId === applicationId)) return answerOf('refused', ['No such application.']);

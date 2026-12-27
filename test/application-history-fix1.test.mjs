@@ -277,13 +277,14 @@ test('F2: Claude Code verify with writes:"latest" returns save 2, saves it, and 
   assert.equal(v1.ok, false, 'verify(latest) must not answer ok while save 2 is pending!');
   assert.ok(v1.save, `verify(latest) must return save 2 to save! got: ${JSON.stringify(v1)}`);
 
-  // Simulate a LOST write on save 2 (429 -> did not land), then recover with SAVE_AGAIN where
-  // even SAVE_AGAIN has a lost 503 answer AFTER landing in the Sheet -> verify(latest) sees it landed and answers ok!
+  // Simulate a LOST write on save 2 (429 -> did not land): on v2 verify(latest) works from
+  // the ledger whatever the landing check says and hands save 2 back directly; even if the
+  // next SAVE gets a lost 503 answer AFTER landing in the Sheet, verify(latest) sees it landed and answers ok!
   sendSave(SAVE_REQUEST, { lost: true, landedAnyway: false });
   const vLost = runClaudeFind('verify', { writes: 'latest' });
   assert.equal(vLost.ok, false, 'lost save 2 must not answer ok');
-  assert.match(vLost.reason, /SAVE_AGAIN|tapjob:save:again/i, `lost save 2 should instruct SAVE_AGAIN: ${vLost.reason}`);
-  sendSave(SAVE_AGAIN_REQUEST, { lost: true, landedAnyway: true }); // landed in Sheet, answer lost (503)!
+  assert.ok(vLost.save, `lost save 2 should hand save 2 back from the ledger: ${JSON.stringify(vLost)}`);
+  sendSave(SAVE_REQUEST, { lost: true, landedAnyway: true }); // landed in Sheet, answer lost (503)!
 
   const v2 = runClaudeFind('verify', { writes: 'latest' });
   assert.equal(v2.ok, true, `after save 2 landed with lost answer, verify(latest) should be ok: ${v2.reason}`);

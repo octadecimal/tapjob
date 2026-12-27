@@ -189,7 +189,7 @@ async function applyWithCuts(services, writes, label) {
 
 // ---- D1 (version 2): 'changed' landing cut before first history row is refused, fresh plan settles ----
 
-test('D1 (v2): save cut before its first history row is refused as changed, writes nothing, and a fresh plan settles it', (t) => {
+test('D1 (v2): save cut before its first history row is finished from the ledger by verify(latest)', (t) => {
   const jobId = ids.make(9301);
   const s = makeClaudeSession(t, {
     change(all) {
@@ -225,22 +225,11 @@ test('D1 (v2): save cut before its first history row is refused as changed, writ
   const afterCut = s.storeNow();
   assert.equal(afterCut.applicationHistory.length, 0, 'cut before first history row');
   assert.equal(afterCut.historyIntegrity.get(jobId).whole, false);
-  const rowsSnapshotBeforeVerify = JSON.stringify(s.sheet.tabs.map((tab) => tab.rows));
 
-  // Verify MUST refuse as changed, write nothing, and tell the caller to run `plan` again first.
-  const vRefused = s.runFind('verify', { writes: 'latest' });
-  assert.equal(vRefused.ok, false);
-  assert.equal(vRefused.save, undefined, 'changed landing must not queue a save');
-  assert.match(vRefused.reason, /changed there since.*Run `plan` again first/);
-  assert.equal(JSON.stringify(s.sheet.tabs.map((tab) => tab.rows)), rowsSnapshotBeforeVerify, 'nothing written on refusal');
-
-  // Fresh `plan` settles it cleanly!
-  const fresh = s.runFind('plan', {
-    runId: locked.runId, width: 'mustHaves', sources: [], candidates: [],
-    mailbox: { query: `deliveredto:${ME} newer_than:30d`, found: true },
-    history: { entries, mail: { checked: true, complete: true } },
-  });
-  assert.equal(fresh.ok, true, fresh.reason);
+  // On version 2, verify(latest) works from the ledger whatever the landing check says and finishes the missing row!
+  const vFinish = s.runFind('verify', { writes: 'latest' });
+  assert.equal(vFinish.ok, false);
+  assert.ok(vFinish.save, 'verify(latest) must hand out the missing history row from the ledger');
   s.sendSave();
   const vDone = s.runFind('verify', { writes: 'latest' });
   assert.equal(vDone.ok, true, vDone.reason);
@@ -251,9 +240,9 @@ test('D1 (v2): save cut before its first history row is refused as changed, writ
   independentCheckReadableTexts(settled, 'D1 v2 settled', { exact: true });
 });
 
-// ---- Finding 3 (D2): verify refuses to overwrite newer Profile.historyCoverage dates and gaps ----
+// ---- Finding 3 (D2): verify finishes missing rows first, then reports changed Profile.historyCoverage, leaves it alone, and closes ledger ----
 
-test('F3 (D2): verify refuses when Profile.historyCoverage changed to newer dates and gaps, writes nothing, and names what changed', async (t) => {
+test('F3 (D2): verify finishes missing rows first, then reports changed Profile.historyCoverage, leaves it alone, and closes ledger', async (t) => {
   const jobId = ids.make(9311);
   const env = makeFindEnv(t, {
     change(all) {
@@ -294,12 +283,22 @@ test('F3 (D2): verify refuses when Profile.historyCoverage changed to newer date
   const pRow = pValues.findIndex((r) => r[0] === 'historyCoverage') + 1;
   await env.services.sheet.updateCells([{ tab: 'Profile', row: pRow, column: pValues[0].indexOf('value'), value: newerCov }]);
 
-  const refused = find('verify', { ...(await env.read()), writes: planned.writes }, { lockRoot: env.lockRoot, newId: env.newId, versions: env.versions });
-  assert.equal(refused.ok, false);
-  assert.equal(refused.writes, undefined, 'refused verify must write nothing');
-  assert.match(refused.reason, /historyCoverage/);
+  // First verify hands out the missing evidence row while leaving changed historyCoverage untouched!
+  const v1 = find('verify', { ...(await env.read()), writes: planned.writes }, { lockRoot: env.lockRoot, newId: env.newId, versions: env.versions });
+  assert.equal(v1.ok, false);
+  assert.ok(v1.writes, 'first verify must hand out the missing evidence row');
+  assert.equal(v1.writes.updates.some((u) => u.tab === 'Profile' && u.id === 'historyCoverage'), false, 'must not overwrite changed historyCoverage');
+  await env.apply(v1.writes);
+
+  // Second verify: all missing rows have landed -> reports changed historyCoverage, writes nothing, closes ledger!
+  const v2 = find('verify', { ...(await env.read()), writes: v1.writes }, { lockRoot: env.lockRoot, newId: env.newId, versions: env.versions });
+  assert.equal(v2.ok, false);
+  assert.equal(v2.writes, undefined, 'refused verify must write nothing once all missing rows landed');
+  assert.equal(v2.ledgerClosed, true);
+  assert.match(v2.reason, /historyCoverage/);
   const after = await env.store();
   assert.deepEqual(after.profile.historyCoverage, JSON.parse(newerCov), 'newer historyCoverage must remain untouched');
+  assert.equal(after.applicationHistory.length, 1, 'missing evidence row landed safely');
 });
 
 // ---- Finding 4 (D3): second batch old-cell copy sets Applied (not Needs review), without next ----
@@ -791,8 +790,11 @@ test('F10: an old warning already named by a denial is not open and not added ag
     updatedAt: oldAt,
     evidence: [{ at: denyAt, kind: 'historyDenied', detail: 'Person said they did not apply', mark: 'm-old', date: '2026-12-23', warnings: [oldAt] }],
   });
-  assert.equal(hasOpenSiteWarning(legacyHalfDenied, { version: 2 }), false, 'denied old warning must not be open');
-  assert.deepEqual(openSiteWarnings([legacyHalfDenied], ids.job.H), [], 'openSiteWarnings must not list denied old warning');
+  // Standing `history` blocker always gives a question with a mark even after a half-saved denial,
+  // while appendSiteWarning keeps its check so the denied old warning is still not added twice.
+  assert.equal(hasOpenSiteWarning(legacyHalfDenied, { version: 2 }), true, 'standing history blocker must remain open');
+  assert.equal(openSiteWarnings([legacyHalfDenied], ids.job.H).length, 1, 'openSiteWarnings must still list standing history blocker');
+  assert.equal(openSiteWarnings([legacyHalfDenied], ids.job.H)[0].kind, 'legacy');
   // Retrying the denial itself (excludeMark: 'm-old') still sees oldAt as open before the denial!
   assert.equal(hasOpenSiteWarning(legacyHalfDenied, { version: 2, excludeMark: 'm-old' }), true);
   assert.equal(openSiteWarnings([legacyHalfDenied], ids.job.H, { excludeMark: 'm-old' }).length, 1);

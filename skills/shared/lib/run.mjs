@@ -65,13 +65,13 @@ export function start(input, env) {
 }
 
 export function heartbeat(input, env) {
-  const context = openRun(input, env, { tabs: ['Profile'] });
+  const context = openRun(input, env, { tabs: ['Profile'], allowPendingLedger: true });
   return context.ok ? { ok: true, updates: beat(context) } : context;
 }
 
 // A run may always end itself, also after it was quiet for too long.
 export function stop(input, env) {
-  const context = openRun(input, env, { late: true });
+  const context = openRun(input, env, { late: true, allowPendingLedger: true });
   if (!context.ok) return context;
   const { value } = releaseLock(context.profile, context.owner);
   noteClearing(context.binding.sheetId, context.owner, { root: env.lockRoot });

@@ -14,6 +14,7 @@ import { loadStore, peekSchemaVersion, simulateStore } from './store.mjs';
 import { cellUpdates } from './writes.mjs';
 import { checkWriter, checkAccount, checkSheet, sheetFault, holdsLock, heartbeat, describeLock, STALE_AFTER_MINUTES } from './writer.mjs';
 import { acquireLocalLock, forgetChecked, isFullPath, lastChecked, localLockHolder, noteChecked, renewLocalLock } from './local-lock.mjs';
+import { local, mark } from './claude-files.mjs';
 import { forgetMailbox } from './mailbox.mjs';
 import { isUuid } from './values.mjs';
 
@@ -239,13 +240,20 @@ export function holdLocks({ profile, owner, sheetId }, env, { late = false } = {
 }
 
 export const COME_BACK = 'This run was quiet for too long and first has to show that it is back.';
+export const LEDGER_PENDING_REASON = 'An earlier plan in this run still has unfinished writes. Run `verify` first before continuing.';
+
+export function hasPendingLedger(root, runId, session) {
+  const search = local(root, 'search.json');
+  const sessionMatch = (search?.session ?? null) === (session ? mark(session) : null);
+  return Boolean(search?.run === runId && sessionMatch && search?.ledger);
+}
 
 // The locks too. `after` is the time an earlier step gave the lock refresh it
 // asked for: a Sheet that does not show it was read too early, or not saved.
 // `needs` names the inputs this step adds. `late`: see holdLocks. Such a step is
 // refused with `again: true` once: it is run again when its `updates` are saved.
 // `held: true` on a refusal says that both locks are this run's all the same.
-export function openRun(input, env, { after, needs = [], late = false, full, tabs, versions = env?.versions } = {}) {
+export function openRun(input, env, { after, needs = [], late = false, allowPendingLedger = false, full, tabs, versions = env?.versions } = {}) {
   const opts = versions ? { versions } : undefined;
   const gap = lacks(input, ['root', 'runId', ...readsFor(input, env, { full }), ...needs]);
   if (gap) return provenFirst(input, gap, opts);
@@ -261,6 +269,9 @@ export function openRun(input, env, { after, needs = [], late = false, full, tab
     });
   }
   if (after && !(Date.parse(profile.lock.heartbeat) >= Date.parse(after))) return misused('The last save is not in the Sheet yet. Read it again.', { held: true });
+  if (context.version === 2 && !allowPendingLedger && hasPendingLedger(input.root, owner.runId, env.session)) {
+    return refuse(LEDGER_PENDING_REASON, { code: 'LEDGER_PENDING' });
+  }
   if (context.checked) remember(context, owner.runId, env);
   return { ...context, late: profile.lock.ending };
 }

@@ -16,7 +16,6 @@ import { ALERT_SEARCH } from '../skills/shared/lib/mail-search.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { acquireLocalLock, localLockHolder, takeOverLocalLock } from '../skills/shared/lib/local-lock.mjs';
 import { priorAttempt } from '../skills/shared/lib/history.mjs';
-import { barred } from '../skills/shared/lib/job-state.mjs';
 import { validateManifest } from '../skills/shared/lib/manifest.mjs';
 import { records, recordsV2, ids, NOW, applicationRecord, jobRecord } from '../skills/shared/fixtures/records.mjs';
 import { matches } from '../practice/agent/mail.mjs';
@@ -99,10 +98,26 @@ async function machine(change = blank, options = {}) {
     async call(command, extra) {
       const result = find(command, await m.input({ ...(command === 'unlock' && { stop: 'you asked' }), ...extra }), opts);
       if (version === 2) {
-        if (command === 'check') recordShown(result.historyQuestion?.unsettled);
+        if (command === 'check') {
+          recordShown(result.historyQuestion?.unsettled);
+          recordShown(result.historyMarks);
+        }
         if (command === 'plan' && result.ok) recordShown(result.summary?.ask);
+        if (command === 'report' && result.ok) recordShown(result.historyMarks);
       }
       return result;
+    },
+    async dryPlan(extra) {
+      if (version !== 2) return m.call('plan', extra);
+      const copy = tempFolder('tapjob-find-dry-');
+      cpSync(project, copy, { recursive: true });
+      try {
+        const result = find('plan', await m.input(extra), { ...opts, project: copy });
+        if (!result.ok) cpSync(join(copy, '.tapjob'), join(project, '.tapjob'), { recursive: true });
+        return result;
+      } finally {
+        rmSync(copy, { recursive: true, force: true });
+      }
     },
     async write(result) {
       if (result.writes.before?.length) await services.sheet.updateCells(result.writes.before);
@@ -124,9 +139,7 @@ async function machine(change = blank, options = {}) {
         const freshMarks = new Map();
         const checked = await m.call('check', { runId: m.runId, ...(extra.now && { now: extra.now }) });
         recordShown(checked.historyQuestion?.unsettled, freshMarks);
-        const st = await m.store();
-        const at = extra.now ?? NOW;
-        for (const job of st.jobs) recordShown(barred(st, job, at)?.ask, freshMarks);
+        recordShown(checked.historyMarks, freshMarks);
         planExtra = {
           ...extra,
           history: {
@@ -385,7 +398,7 @@ test('a pass that names only the postings it found names no search', async () =>
   const m = await machine();
   await m.lock();
   const leads = [lead('Alpha'), lead('Beta', { aliases: ['https://jobs.example.test/beta'] })];
-  const plan = (pass, candidates = leads) => m.call('plan', { runId: m.runId, width: 'everything', candidates, sources: SOURCES, history: inventory(), passes: [{ source: 'careers', pass: 1, cursor: '', complete: true, gaps: [], ...pass }] });
+  const plan = (pass, candidates = leads) => m.dryPlan({ runId: m.runId, width: 'everything', candidates, sources: SOURCES, history: inventory(), passes: [{ source: 'careers', pass: 1, cursor: '', complete: true, gaps: [], ...pass }] });
   const pages = leads.map((one) => one.url);
   for (const query of [pages, pages[0], [`${pages[0]}?utm_source=x`, 'https://jobs.example.test/beta']]) {
     const refused = await plan({ query });
@@ -411,7 +424,7 @@ test('postings on the page of a list are no reason to refuse the list', async ()
   for (const [name, [pass, leads]] of Object.entries(cases)) {
     const m = await machine();
     await m.lock();
-    const plan = (over, candidates = leads) => m.call('plan', { runId: m.runId, width: 'everything', sources: ['careers'], history: inventory(), candidates, passes: [{ source: 'careers', pass: 1, complete: true, gaps: [], ...pass, ...over }] });
+    const plan = (over, candidates = leads) => m.dryPlan({ runId: m.runId, width: 'everything', sources: ['careers'], history: inventory(), candidates, passes: [{ source: 'careers', pass: 1, complete: true, gaps: [], ...pass, ...over }] });
     const planned = await plan({});
     assert.equal(planned.ok, true, `${name}: ${planned.reason}`);
     assert.match((await plan({ query: leads.map((one) => one.url) })).reason, /names only pages of single postings/, name);
@@ -2311,9 +2324,9 @@ test('a pass counts only when it says what was searched, and searched again', as
   const honest = await m.plan([], { sources, passes: pass(2, 'example role', { complete: false, gaps: ['not searched again'] }) });
   assert.notEqual(honest.summary.progress.status, 'done');
   // The next page of the same search, a wider one and a repeated call are new or the same pass.
-  assert.equal((await ask(pass(3, 'example role', { cursor: 'page 2' }))).ok, true);
+  assert.equal((await m.dryPlan({ runId: m.runId, width: 'everything', candidates: [], sources, history: inventory(), passes: pass(3, 'example role', { cursor: 'page 2' }) })).ok, true);
   await m.plan([], { sources, passes: pass(3, 'wider role') });
-  assert.equal((await ask(pass(3, 'wider role'))).ok, true);
+  assert.equal((await m.dryPlan({ runId: m.runId, width: 'everything', candidates: [], sources, history: inventory(), passes: pass(3, 'wider role') })).ok, true);
   assert.equal((await m.plan([], { sources, passes: pass(4, 'widest role') })).summary.progress.status, 'done');
 });
 
@@ -2350,7 +2363,7 @@ test('a source read to its end once needs no second pass, so a search can finish
 test('alert mail is searched by who sends it', async () => {
   const m = await machine();
   await m.lock();
-  const ask = async (over) => find('plan', await m.input({ runId: m.runId, width: 'everything', candidates: [], sources: SOURCES, history: inventory(), passes: [{ ...readOnce()[0], ...over }] }), m.opts);
+  const ask = (over) => m.dryPlan({ runId: m.runId, width: 'everything', candidates: [], sources: SOURCES, history: inventory(), passes: [{ ...readOnce()[0], ...over }] });
   for (const query of ['job', 'in:inbox', 'application', 'job alert', 'linkedin', 'in:inbox indeed', 'job -linkedin', 'from:linkedin.com OR job', `${ALERT_SEARCH} OR job`]) {
     for (const exhausted of ['alertMail', undefined]) {
       const refused = await ask({ query, exhausted });
@@ -2362,7 +2375,7 @@ test('alert mail is searched by who sends it', async () => {
   // Made apart, the two are a pass each, and one alone is not the end.
   const half = { ...readOnce()[0], query: 'from:linkedin.com' };
   assert.match((await ask({ query: half.query })).reason, /other/);
-  const both = (over) => m.input({ runId: m.runId, width: 'everything', candidates: [], sources: SOURCES, history: inventory(), passes: [{ ...half, exhausted: undefined, ...over }, { ...half, pass: 2, query: 'from:indeed.com' }] }).then((input) => find('plan', input, m.opts));
+  const both = (over) => m.dryPlan({ runId: m.runId, width: 'everything', candidates: [], sources: SOURCES, history: inventory(), passes: [{ ...half, exhausted: undefined, ...over }, { ...half, pass: 2, query: 'from:indeed.com' }] });
   assert.equal((await both()).ok, true);
   assert.equal((await both({ cursor: 'page 2' })).ok, false, 'the first was not read to its end');
   // There is no wider search to ask for, only the end of this one.
@@ -2394,7 +2407,7 @@ test('a source read once does not hide another that stays blocked', async () => 
 test('only what can be read to its end is taken as such', async () => {
   const m = await machine();
   await m.lock();
-  const ask = async (passes, candidates = []) => find('plan', await m.input({ runId: m.runId, width: 'everything', candidates, sources: SOURCES, history: inventory(), passes }), m.opts);
+  const ask = (passes, candidates = []) => m.dryPlan({ runId: m.runId, width: 'everything', candidates, sources: SOURCES, history: inventory(), passes });
   for (const [name, over] of Object.entries({
     'a web search': { exhausted: 'web' }, 'no word for what it is': { exhausted: true }, 'a query instead of a page': { query: 'who is hiring' },
     'a search engine': { query: 'https://www.google.com/search?q=who+is+hiring' }, 'a cursor for the rest': { cursor: 'page 4' },
@@ -2535,7 +2548,7 @@ test('a search whose lock on this machine was taken over leaves the Sheet alone'
 const minutes = (n) => new Date(Date.parse(NOW) + n * 60000).toISOString().replace(/\.\d+Z$/, 'Z');
 const planned = async (m, extra) => {
   if (!m.runId) await m.lock();
-  return find('plan', await m.input({ runId: m.runId, width: 'everything', candidates: [], sources: SOURCES, history: inventory(), ...extra }), m.opts);
+  return m.dryPlan({ runId: m.runId, width: 'everything', candidates: [], sources: SOURCES, history: inventory(), ...extra });
 };
 const needs = (question, status, over = {}) => ({ jurisdiction: 'US', eligibility: [{ question, status, ...over }] });
 const answerRow = (field, value, n = 900) => ({
@@ -3671,18 +3684,19 @@ test('to leave out what was refused, as the refusal says, is enough', async () =
   const m = await machine();
   await m.lock();
   const plan = (extra) => m.call('plan', { runId: m.runId, corrected: [], ...extra });
+  const finishDry = (extra) => m.dryPlan({ runId: m.runId, corrected: [], ...extra });
   const old = { searchedAt: '2020-01-01T00:00:00Z' };
   assert.match((await handIn(m, { candidates: [], passes: [round(1, old)] })).reason, /before this search began/);
   assert.match((await plan({})).reason, /before this search began/, 'not said again, it is no search of this run');
-  assert.equal((await plan({ passes: [round(1)] })).ok, true);
+  assert.equal((await finishDry({ passes: [round(1)] })).ok, true);
   assert.match((await handIn(m, { candidates: [], passes: [round(1, { exhausted: 'web' })] })).reason, /`exhausted` takes only/);
-  assert.equal((await plan({ passes: [round(1)] })).ok, true);
+  assert.equal((await finishDry({ passes: [round(1)] })).ok, true);
   for (const enough of [undefined, null]) {
     assert.match((await handIn(m, { candidates: [], enough: 0 })).reason, /`enough`/);
-    assert.equal((await plan({ enough })).ok, true);
+    assert.equal((await finishDry({ enough })).ok, true);
   }
   assert.match((await handIn(m, { candidates: [lead('Alpha', { postedAt: 'last week' })] })).reason, /`postedAt`/);
-  assert.equal((await plan({ corrected: [{ candidate: 1, fit: 'fair' }] })).ok, true);
+  assert.equal((await finishDry({ corrected: [{ candidate: 1, fit: 'fair' }] })).ok, true);
 });
 
 test('pay that is not in the fixed words is named, and what cannot be compared is never ticked', async () => {
@@ -3801,9 +3815,14 @@ test('a save that never reached the Sheet leaves its jobs open', async () => {
   assert.equal(lost.ok, true, lost.reason);
   const open = async () => (await m.lists('open', {})).jobs.map(({ ref }) => ref).toSorted();
   assert.deepEqual(await open(), [role, sales].toSorted());
-  // The next step sees that the Sheet has none of it.
+  // The next step sees that the Sheet has none of it (on v2, the pending ledger refuses a second plan until verify).
   const round2 = await handIn(m, { candidates: [], passes: [round(2)], leftOut: [] });
-  assert.match(round2.reason, /2 shown to you and not mentioned/);
+  if (version === 2) {
+    assert.equal(round2.code, 'LEDGER_PENDING');
+    assert.match(round2.reason, /verify/i);
+  } else {
+    assert.match(round2.reason, /2 shown to you and not mentioned/);
+  }
   const { appends, updates } = lost.writes;
   // Half of it is not the save either.
   await m.write({ writes: { appends: appends.filter(({ tab }) => tab === 'Jobs'), updates: [] } });

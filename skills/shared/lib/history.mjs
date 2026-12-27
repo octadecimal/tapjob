@@ -216,16 +216,13 @@ export function appendSiteWarning(row, { at, detail }) {
 }
 
 // Single shared test of whether an application row carries an open site warning.
-// On version 2, an un-denied `historyWarning` in `evidence` holds the job even if
-// parking stopped before writing the `history` blocker, while a legacy `history`
-// blocker whose `updatedAt` a denial already names is not open.
+// A standing `history` blocker always holds the job and gives a question with a mark
+// (also when a denial already names its warning); on version 2 an un-denied
+// `historyWarning` in `evidence` also holds it even if parking stopped before the blocker.
 export function hasOpenSiteWarning(app, { version = 1, excludeMark } = {}) {
   if (!app || app.state === 'failed') return false;
-  if (version !== 2) return app.blockers.includes('history');
-  if (openExplicitWarnings(app, { excludeMark }).length > 0) return true;
-  if (!app.blockers.includes('history')) return false;
-  const oldAt = typeof app.updatedAt === 'string' ? app.updatedAt : '';
-  return !isLegacyWarningDenied(app, oldAt, { excludeMark });
+  if (app.blockers.includes('history')) return true;
+  return version === 2 && openExplicitWarnings(app, { excludeMark }).length > 0;
 }
 
 // Records of this posting where the employer's site, or the person, said that they

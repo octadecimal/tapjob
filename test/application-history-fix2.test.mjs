@@ -922,10 +922,27 @@ test('F8: repeating notApplied in find.plan repairs a half-done save where denia
   assert.deepEqual(mid.applications[0].blockers, []);
   assert.ok(mid.applications[0].evidence.some((e) => e.kind === 'historyDenied' && e.mark === mark));
 
-  // Repeat `find.plan` with the SAME notApplied resolution and mark -> MUST repair parked -> queued!
-  const repeated = find('plan', {
+  // In the same run, a second `plan` refuses with LEDGER_PENDING while `verify` finishes the cut save.
+  const blockedSameRun = find('plan', {
     ...(await env.read()),
     runId: locked.runId, width: 'mustHaves', sources: [], candidates: [],
+    history: { resolutions: [{ jobId, outcome: 'notApplied', mark }], mail: { checked: true, complete: true } },
+  }, { lockRoot: env.lockRoot, newId: env.newId, versions: env.versions });
+  assert.equal(blockedSameRun.ok, false);
+  assert.equal(blockedSameRun.code, 'LEDGER_PENDING');
+  assert.match(blockedSameRun.reason, /verify/i);
+
+  // Stopping the run and starting a new run lets repeating notApplied in `find.plan` repair parked -> queued!
+  const unlocked = find('unlock', { ...(await env.read()), runId: locked.runId, stop: 'stopped' }, { lockRoot: env.lockRoot, newId: env.newId, versions: env.versions });
+  assert.equal(unlocked.ok, true, unlocked.reason);
+  await env.apply(unlocked.writes);
+  const locked2 = find('lock', await env.read(), { lockRoot: env.lockRoot, newId: env.newId, versions: env.versions });
+  assert.equal(locked2.ok, true, locked2.reason);
+  await env.apply(locked2.writes);
+
+  const repeated = find('plan', {
+    ...(await env.read()),
+    runId: locked2.runId, width: 'mustHaves', sources: [], candidates: [],
     history: { resolutions: [{ jobId, outcome: 'notApplied', mark }], mail: { checked: true, complete: true } },
   }, { lockRoot: env.lockRoot, newId: env.newId, versions: env.versions });
   assert.equal(repeated.ok, true, repeated.reason);

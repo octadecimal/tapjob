@@ -122,8 +122,8 @@ export function parkedReleaseChanges(storeAfter, origRow, { now, wasLifted = fal
     ) return null;
     return {
       blockers: currentBlockers,
-      ...(nextState !== origRow.state && { state: nextState }),
       ...(nextAction !== origRow.nextAction && { nextAction }),
+      ...(nextState !== origRow.state && { state: nextState }),
     };
   }
   const is = isBarred !== undefined ? isBarred : (job ? barred(storeAfter, job, now) : null);
@@ -143,8 +143,19 @@ export function parkedReleaseChanges(storeAfter, origRow, { now, wasLifted = fal
   ) return null;
   return {
     blockers: nextBlockers,
-    ...(nextState !== origRow.state && { state: nextState }),
     ...(nextAction !== origRow.nextAction && { nextAction }),
+    ...(nextState !== origRow.state && { state: nextState }),
+  };
+}
+
+// Release cell order matching version 1 master: blockers, updatedAt, nextAction, state.
+export function orderedReleaseUpdate(changes, now) {
+  const { blockers, nextAction, state } = changes;
+  return {
+    ...(blockers !== undefined && { blockers }),
+    updatedAt: now,
+    ...(nextAction !== undefined && { nextAction }),
+    ...(state !== undefined && { state }),
   };
 }
 

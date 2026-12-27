@@ -9,7 +9,7 @@ import { ids, jobRecord, applicationRecord, NOW } from '../skills/shared/fixture
 import { createWorld, startRun, stopRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
 import { prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
-import { barred, jobState as stateOf } from '../skills/shared/lib/job-state.mjs';
+import { jobState as stateOf } from '../skills/shared/lib/job-state.mjs';
 import { claim } from '../skills/shared/lib/proof.mjs';
 import { TABS, TAB_NAMES } from '../skills/shared/lib/schema.mjs';
 import { statusScreen } from '../skills/tapjob-status/scripts/status.mjs';
@@ -45,15 +45,24 @@ async function inWorld(change, body, runId = ids.run) {
       let args = extra;
       if (version === 2 && name === 'history' && Array.isArray(extra?.resolutions)) {
         const st = await world.store();
-        const at = new Date(world.time + 1000).toISOString();
         const freshMarks = new Map();
-        for (const job of st.jobs) {
-          for (const item of [...(barred(st, job, at)?.ask ?? []), ...(stateOf(st, job, { now: at, here: () => true }).held?.ask ?? [])]) {
+        const collect = (items) => {
+          for (const item of items ?? []) {
             if (!item?.jobId) continue;
             assert.ok(typeof item.mark === 'string' && item.mark.length > 0, `question shown for ${item.jobId} is missing its mark`);
             freshMarks.set(item.jobId, item.mark);
             shownMarks.set(item.jobId, item.mark);
           }
+        };
+        const rep = await world.step('report', {});
+        if (rep.ok) {
+          for (const one of rep.earlier ?? []) collect(one.ask);
+          collect(rep.historyMarks);
+        }
+        const listIds = [...new Set(st.jobs.map((j) => j.listId).filter(Boolean))];
+        for (const listId of listIds) {
+          const off = await world.step('offer', { listId });
+          for (const one of off.left ?? []) collect(one.ask);
         }
         args = {
           ...extra,
@@ -74,6 +83,7 @@ async function inWorld(change, body, runId = ids.run) {
       if (version === 2) {
         for (const one of result.left ?? []) recordAsk(one.ask);
         for (const one of result.jobs ?? []) recordAsk(one.ask);
+        for (const one of result.earlier ?? []) recordAsk(one.ask);
       }
       await world.save(result);
       return result;

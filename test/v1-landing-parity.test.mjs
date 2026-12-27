@@ -4,16 +4,23 @@
 // heartbeat, unlock, and plan.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
 import { createClaudeConnector } from '../skills/shared/practice/connector.mjs';
 import { fillRead, keepRead, READ_FIELDS, SHEETS_READ } from '../skills/shared/lib/claude-reads.mjs';
 import { endWrite, fillWrite, keepSave, SAVE_REQUEST, SHEETS_WRITE } from '../skills/shared/lib/claude-saves.mjs';
-import { ids, jobRecord, NOW, records, sheetValues } from '../skills/shared/fixtures/records.mjs';
+import { applicationRecord, ids, jobRecord, NOW, records, sheetValues } from '../skills/shared/fixtures/records.mjs';
 import { TABS } from '../skills/shared/lib/schema.mjs';
+import { sha256 } from '../skills/shared/lib/digest.mjs';
+import { applyOnce, createWorld, reconcileRun, startRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
+import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
+import * as prepareCli from '../skills/tapjob-apply/prepare/cli.mjs';
+import * as track from '../skills/tapjob-track/lib/reconcile.mjs';
+import { buildHistoryMark, formatHistoryRows } from '../skills/shared/lib/history-events.mjs';
+import { APPLICATION_STATUS, NO_EMPLOYER_HISTORY } from '../skills/shared/lib/readable-status.mjs';
 
 const ME = 'person@example.test';
 const SEARCH_SETTING = {
@@ -516,3 +523,628 @@ for (const connector of ['plain', 'claude']) {
     }
   }
 }
+
+// ---- Full ordered saved-cells-with-values parity against commit 795a58d ----
+// Covers every version 1 step that writes: run start/stop, batch history, batch park,
+// prepare, attempt (begin/record/dispatch/finish/close), retry, tracking, and search.
+
+const manifestFixture = JSON.parse(readFileSync(new URL('../skills/shared/fixtures/manifest.valid.json', import.meta.url), 'utf8'));
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const normVal = (header, value) => (header === 'attemptId' && typeof value === 'string' && UUID_RE.test(value) ? '<uuid>' : value);
+const normAppends = (appends = []) => appends.map((a) => ({ tab: a.tab, rows: a.rows ?? (a.values ? [a.values] : []) }));
+const normCells = (cells = []) => cells.map(({ tab, row, column, header, value }) => ({ tab, row, column, header, value: normVal(header, value) }));
+const normStep = (res) => ({
+  ok: res.ok ?? res.status,
+  before: normCells(res.before ?? res.writes?.before ?? []),
+  appends: normAppends(res.appends ?? res.writes?.appends ?? (res.append?.length ? [{ tab: res.append[0].tab, rows: res.rows }] : [])),
+  updates: normCells(res.updates ?? res.update ?? res.writes?.updates ?? []),
+});
+
+const EXPECTED_WRITES_795A58D = {
+  'run.start': {
+    ok: true,
+    before: [],
+    appends: [{
+      tab: 'Profile',
+      rows: [[
+        'lock',
+        '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:01.000Z"}',
+        '', 'tapjob', '2026-12-23T22:30:01.000Z',
+      ]],
+    }],
+    updates: [],
+  },
+  'run.stop': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Profile', row: 22, column: 1, header: 'value', value: '' },
+      { tab: 'Profile', row: 22, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:02.000Z' },
+    ],
+  },
+  'batch.history': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Jobs', row: 8, column: 18, header: 'history', value: '[{"source":"mail","date":"2026-12-01","outcome":"notApplied","confidence":"confirmed","was":"uncertain"}]' },
+      { tab: 'Applications', row: 2, column: 8, header: 'blockers', value: '[]' },
+      { tab: 'Applications', row: 2, column: 19, header: 'updatedAt', value: '2026-12-23T22:30:02.000Z' },
+      { tab: 'Applications', row: 2, column: 10, header: 'nextAction', value: '' },
+      { tab: 'Applications', row: 2, column: 7, header: 'state', value: 'queued' },
+      { tab: 'Profile', row: 22, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:02.000Z"}' },
+      { tab: 'Profile', row: 22, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:02.000Z' },
+    ],
+  },
+  'batch.park.history': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Applications', row: 2, column: 8, header: 'blockers', value: '["history"]' },
+      { tab: 'Applications', row: 2, column: 9, header: 'answerIds', value: '[]' },
+      { tab: 'Applications', row: 2, column: 10, header: 'nextAction', value: 'Site says already applied' },
+      { tab: 'Applications', row: 2, column: 19, header: 'updatedAt', value: '2026-12-23T22:30:02.000Z' },
+      { tab: 'Applications', row: 2, column: 7, header: 'state', value: 'parked' },
+      { tab: 'Profile', row: 22, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:02.000Z"}' },
+      { tab: 'Profile', row: 22, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:02.000Z' },
+    ],
+  },
+  'batch.park.capability': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Applications', row: 3, column: 8, header: 'blockers', value: '["capability"]' },
+      { tab: 'Applications', row: 3, column: 9, header: 'answerIds', value: '[]' },
+      { tab: 'Applications', row: 3, column: 10, header: 'nextAction', value: 'By hand' },
+      { tab: 'Applications', row: 3, column: 19, header: 'updatedAt', value: '2026-12-23T22:30:03.000Z' },
+      { tab: 'Applications', row: 3, column: 7, header: 'state', value: 'parked' },
+      { tab: 'Profile', row: 22, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:03.000Z"}' },
+      { tab: 'Profile', row: 22, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:03.000Z' },
+    ],
+  },
+  prepare: {
+    ok: 'prepared',
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Applications', row: 8, column: 7, header: 'state', value: 'prepared' },
+      { tab: 'Applications', row: 8, column: 5, header: 'channel', value: 'web' },
+      { tab: 'Applications', row: 8, column: 6, header: 'destination', value: 'https://jobs.example.test/H?utm_source=x' },
+      { tab: 'Applications', row: 8, column: 8, header: 'blockers', value: '[]' },
+      { tab: 'Applications', row: 8, column: 9, header: 'answerIds', value: '["aaa19b10-dd52-8c80-ab76-0ebb81c50acd"]' },
+      { tab: 'Applications', row: 8, column: 10, header: 'nextAction', value: '' },
+      { tab: 'Applications', row: 8, column: 11, header: 'referencesUsed', value: '[]' },
+      { tab: 'Applications', row: 8, column: 14, header: 'letterPath', value: '' },
+      { tab: 'Applications', row: 8, column: 17, header: 'evidence', value: '[{"at":"2026-12-22T17:00:00Z","kind":"approved","detail":"synthetic batch approval","title":"Example Role","url":"https://jobs.example.test/H"},{"at":"2026-12-23T22:30:04.000Z","kind":"prepared","detail":"web application prepared, nothing sent"}]' },
+      { tab: 'Applications', row: 8, column: 19, header: 'updatedAt', value: '2026-12-23T22:30:04.000Z' },
+    ],
+  },
+  'attempt.begin': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Profile', row: 22, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:05.000Z"}' },
+      { tab: 'Profile', row: 22, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:05.000Z' },
+    ],
+  },
+  'attempt.record': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Profile', row: 22, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:06.000Z"}' },
+      { tab: 'Profile', row: 22, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:06.000Z' },
+      { tab: 'Applications', row: 8, column: 4, header: 'attemptId', value: '<uuid>' },
+      { tab: 'Applications', row: 8, column: 3, header: 'runId', value: '00000000-0000-4000-8000-000000000004' },
+      { tab: 'Applications', row: 8, column: 12, header: 'proofDevice', value: '00000000-0000-4000-8000-000000000002' },
+      { tab: 'Applications', row: 8, column: 13, header: 'proofPath', value: 'proof/00000000-0000-4000-8000-000000000207/' },
+      { tab: 'Applications', row: 8, column: 15, header: 'attemptedAt', value: '2026-12-23T22:30:06.000Z' },
+      { tab: 'Applications', row: 8, column: 16, header: 'mailDay', value: '' },
+      { tab: 'Applications', row: 8, column: 10, header: 'nextAction', value: '' },
+      { tab: 'Applications', row: 8, column: 19, header: 'updatedAt', value: '2026-12-23T22:30:06.000Z' },
+      { tab: 'Applications', row: 8, column: 7, header: 'state', value: 'submitting' },
+    ],
+  },
+  'attempt.dispatch': { ok: true, before: [], appends: [], updates: [] },
+  'attempt.finish': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Applications', row: 8, column: 17, header: 'evidence', value: '[{"at":"2026-12-22T17:00:00Z","kind":"approved","detail":"synthetic batch approval","title":"Example Role","url":"https://jobs.example.test/H"},{"at":"2026-12-23T22:30:04.000Z","kind":"prepared","detail":"web application prepared, nothing sent"},{"at":"2026-12-23T22:30:08.000Z","kind":"nativeSuccess","detail":"jobs.example.test acknowledged this application"}]' },
+      { tab: 'Applications', row: 8, column: 10, header: 'nextAction', value: '' },
+      { tab: 'Applications', row: 8, column: 19, header: 'updatedAt', value: '2026-12-23T22:30:08.000Z' },
+      { tab: 'Applications', row: 8, column: 7, header: 'state', value: 'submitted' },
+      { tab: 'Profile', row: 22, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:08.000Z"}' },
+      { tab: 'Profile', row: 22, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:08.000Z' },
+    ],
+  },
+  'attempt.close': { ok: true, before: [], appends: [], updates: [] },
+  'retry.planRetry': {
+    ok: true,
+    before: [],
+    appends: [{
+      tab: 'Applications',
+      rows: [[
+        '9ba80444-36c8-8b47-855f-ced405a8907e', '00000000-0000-4000-8000-000000000107', '00000000-0000-4000-8000-000000000006',
+        '', '', 'web', 'https://jobs.example.test/H', 'queued', '[]', '["00000000-0000-4000-8000-000000000021"]',
+        '', '[]', '', '', '', '', '',
+        '[{"at":"2026-12-25T23:30:10.000Z","kind":"retryOf","applicationId":"00000000-0000-4000-8000-000000000207","detail":"Follows an attempt recorded as failed"}]',
+        '', '2026-12-25T23:30:10.000Z',
+      ]],
+    }],
+    updates: [
+      { tab: 'Profile', row: 22, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000005","epoch":1,"start":"2026-12-25T23:30:07.000Z","heartbeat":"2026-12-25T23:30:10.000Z"}' },
+      { tab: 'Profile', row: 22, column: 4, header: 'updatedAt', value: '2026-12-25T23:30:10.000Z' },
+    ],
+  },
+  'track.reconcile': {
+    ok: true,
+    before: [],
+    appends: [{
+      tab: 'Replies',
+      rows: [[
+        '8e9e1390-5bce-834d-881e-abace9c8c82d', '00000000-0000-4000-8000-000000000207',
+        'mail-1', 'receipt', '2026-12-23T22:42:06.000Z', 'matched', '[]',
+      ]],
+    }],
+    updates: [
+      { tab: 'Applications', row: 8, column: 10, header: 'nextAction', value: '' },
+      { tab: 'Applications', row: 8, column: 17, header: 'evidence', value: '[{"at":"2026-12-22T17:00:00Z","kind":"approved","detail":"synthetic batch approval","title":"Example Role","url":"https://jobs.example.test/H"},{"at":"2026-12-23T22:30:05.000Z","kind":"interrupted","detail":"connection lost"},{"at":"2026-12-23T22:42:07.000Z","kind":"receipt","detail":"Receipt from mail.example.test","messageId":"mail-1","receivedAt":"2026-12-23T22:42:06.000Z"}]' },
+      { tab: 'Applications', row: 8, column: 19, header: 'updatedAt', value: '2026-12-23T22:42:07.000Z' },
+      { tab: 'Applications', row: 8, column: 7, header: 'state', value: 'confirmed' },
+      { tab: 'Profile', row: 22, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000000004","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:42:07.000Z"}' },
+      { tab: 'Profile', row: 22, column: 4, header: 'updatedAt', value: '2026-12-23T22:42:07.000Z' },
+    ],
+  },
+  'track.reconciled': { ok: true, before: [], appends: [], updates: [] },
+  'search.lock': {
+    ok: true,
+    before: [],
+    appends: [{
+      tab: 'Profile',
+      rows: [[
+        'lock',
+        '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000008101","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:01.000Z"}',
+        '', 'tapjob-find', '2026-12-23T22:30:01.000Z',
+      ]],
+    }],
+    updates: [],
+  },
+  'search.plan': {
+    ok: true,
+    before: [],
+    appends: [{
+      tab: 'Jobs',
+      rows: [[
+        '00000000-0000-4000-8000-000000008102', 'NewCo', 'newco', 'Support Engineer', 'Remote (US)', 'NC-1',
+        'https://careers.newco.example.test/jobs/1', '[]', 'careers', '2026-12-23T22:30:00Z', 'unverified',
+        120000, 150000, 'USD', 'year', 'base', 'strong', 'Waiting on eligibility (-): Licensed? · Matches duties',
+        '[]', '00000000-0000-4000-8000-000000008103', 1, false, false,
+      ]],
+    }],
+    updates: [
+      { tab: 'Jobs', row: 2, column: 18, header: 'history', value: '[{"source":"mail-a","date":"2026-12-10","outcome":"applied","confidence":"confirmed"}]' },
+      { tab: 'Profile', row: 19, column: 1, header: 'value', value: '{"confirmed":true,"confirmedNoPriorHistory":false,"sources":["synthetic table"],"from":"2026-01-01","to":"2026-12-22","gaps":[],"undated":[]}' },
+      { tab: 'Profile', row: 19, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:02.000Z' },
+      { tab: 'Profile', row: 22, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000008101","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:02.000Z"}' },
+      { tab: 'Profile', row: 22, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:02.000Z' },
+    ],
+  },
+  'search.trim': {
+    ok: true,
+    before: [],
+    appends: [{
+      tab: 'Answers',
+      rows: [[
+        'e7a3d85b-e0bf-8141-8a6e-8433a6483972', 'Licensed?', '[]',
+        '{"field":"eligibility/licensed?","jurisdiction":"","recipient":["newco"],"reuse":"reusable"}',
+        'yes', 'person', false, '2026-12-23T22:30:03.000Z',
+      ]],
+    }],
+    updates: [
+      { tab: 'Jobs', row: 3, column: 10, header: 'verification', value: 'verified' },
+      { tab: 'Jobs', row: 3, column: 21, header: 'selected', value: true },
+      { tab: 'Jobs', row: 3, column: 17, header: 'reason', value: 'Matches duties' },
+      { tab: 'Profile', row: 22, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000008101","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:03.000Z"}' },
+      { tab: 'Profile', row: 22, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:03.000Z' },
+    ],
+  },
+  'search.heartbeat': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Profile', row: 22, column: 1, header: 'value', value: '{"device":"00000000-0000-4000-8000-000000000002","run":"00000000-0000-4000-8000-000000008101","epoch":1,"start":"2026-12-23T22:30:01.000Z","heartbeat":"2026-12-23T22:30:04.000Z"}' },
+      { tab: 'Profile', row: 22, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:04.000Z' },
+    ],
+  },
+  'search.unlock': {
+    ok: true,
+    before: [],
+    appends: [],
+    updates: [
+      { tab: 'Profile', row: 22, column: 1, header: 'value', value: '' },
+      { tab: 'Profile', row: 22, column: 4, header: 'updatedAt', value: '2026-12-23T22:30:05.000Z' },
+    ],
+  },
+};
+
+test('v1 write-order and value parity vs 795a58d across every writing step (run, batch history/park, prepare, attempt, retry, tracking, search)', async () => {
+  const actual = {};
+
+  // run.start and run.stop
+  {
+    const world = createWorld({ steps: batch });
+    try {
+      const started = await world.step('start', { runId: ids.run });
+      actual['run.start'] = normStep(started);
+      await world.save(started);
+      world.runId = started.runId;
+      actual['run.stop'] = normStep(await world.step('stop', {}));
+    } finally {
+      world.cleanup();
+    }
+  }
+
+  // batch.history
+  {
+    const world = createWorld({
+      steps: batch,
+      change(all) {
+        const j = all.Jobs.find((x) => x.jobId === ids.job.H);
+        j.history = [{ source: 'mail', date: '2026-12-01', outcome: 'uncertain', confidence: 'ambiguous' }];
+        all.Applications = [applicationRecord('H', 'parked', {
+          applicationId: ids.app.H, jobId: ids.job.H,
+          blockers: ['history'], nextAction: 'Confirm earlier application',
+          updatedAt: '2026-12-22T10:00:00.000Z',
+          evidence: [{ at: '2026-12-22T10:00:00.000Z', kind: 'approved', detail: 'Approved', title: j.title, url: j.url }],
+        })];
+      },
+    });
+    try {
+      await startRun(world, ids.run);
+      actual['batch.history'] = normStep(await world.step('history', { resolutions: [{ jobId: ids.job.H, outcome: 'notApplied' }] }));
+    } finally {
+      world.cleanup();
+    }
+  }
+
+  // batch.park (history + capability)
+  {
+    const world = createWorld({
+      steps: batch,
+      change(all) {
+        all.Applications = [
+          applicationRecord('H', 'queued', { applicationId: ids.app.H, jobId: ids.job.H, blockers: [], nextAction: '' }),
+          applicationRecord('A', 'queued', { applicationId: ids.app.A, jobId: ids.job.A, blockers: [], nextAction: '' }),
+        ];
+      },
+    });
+    try {
+      await startRun(world, ids.run);
+      const pHist = await world.step('park', { applicationIds: [ids.app.H], blocker: 'history', nextAction: 'Site says already applied' });
+      actual['batch.park.history'] = normStep(pHist);
+      await world.save(pHist);
+      actual['batch.park.capability'] = normStep(await world.step('park', { applicationIds: [ids.app.A], blocker: 'capability', nextAction: 'By hand' }));
+    } finally {
+      world.cleanup();
+    }
+  }
+
+  // prepare + attempt (begin, record, dispatch, finish, close)
+  {
+    const world = createWorld({
+      steps: batch,
+      change(all) {
+        Object.assign(all.Applications.find((a) => a.applicationId === ids.app.H), { state: 'queued', channel: '', destination: '', answerIds: [] });
+      },
+    });
+    try {
+      await startRun(world, ids.run);
+      const field = (key, label, type, more) => ({ key, label, type, required: true, visible: true, submitsForm: false, about: 'applicant', ...more });
+      const fields = [
+        field('name', 'Full name', 'text', { meaning: 'fullName', value: '' }),
+        field('consent', 'I certify that this is accurate', 'checkbox', { meaning: 'standardConsent', checked: false }),
+        field('cv', 'Résumé', 'file', { meaning: 'resume', accept: '.pdf', files: [] }),
+      ];
+      const form = { url: 'https://jobs.example.test/H?utm_source=x', fields, captcha: false, guardTripped: 0, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false };
+      const facts = [{ meaning: 'fullName', value: 'Sam Example', source: 'resume' }];
+      let prep;
+      for (let round = 1; round <= 4 && prep?.status !== 'prepared'; round += 1) {
+        const snap = await readSnapshot(world.services);
+        world.time += 1000;
+        prep = await prepareCli.step({
+          project: world.root, applicationId: ids.app.H, runId: world.runId, now: world.now(),
+          accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), tabs: snap.tabs,
+          jurisdiction: 'US', posting: { url: 'https://jobs.example.test/H', title: 'Example Role' }, facts,
+          channel: 'web', form, round,
+        }, { lockRoot: world.lockRoot });
+        await world.save({ appends: prep.rows.map((values) => ({ tab: 'Answers', values })), updates: prep.update });
+        for (const { op, key, value, path } of prep.actions) {
+          const f = fields.find((x) => x.key === key);
+          if (op === 'set') f.value = value;
+          else if (op === 'clear') f.value = '';
+          else if (op === 'check' || op === 'uncheck') f.checked = op === 'check';
+          else if (op === 'upload') Object.assign(f, { files: [{ name: 'resume.pdf', digest: sha256(readFileSync(resolve(world.root, path))) }], beside: ['resume.pdf'], upload: { state: 'taken', says: 'resume.pdf' } });
+        }
+      }
+      actual.prepare = normStep(prep);
+      const manifest = JSON.parse(readFileSync(join(world.root, 'proof', ids.app.H, 'manifest.json'), 'utf8'));
+      const common = { manifest, transport: { name: 'browser', singleAction: true, automaticRetries: false } };
+      world.prepares = false;
+      for (const [key, stepName, extra] of [
+        ['attempt.begin', 'begin', common],
+        ['attempt.record', 'record', common],
+        ['attempt.dispatch', 'dispatch', { ...common, action: 'submit', page: form }],
+        ['attempt.finish', 'finish', { applicationId: ids.app.H, outcome: { kind: 'nativeSuccess', acknowledgement: 'We received your application.' } }],
+        ['attempt.close', 'close', { applicationId: ids.app.H }],
+      ]) {
+        const res = await world.step(stepName, extra);
+        actual[key] = normStep(res);
+        await world.save(res);
+      }
+    } finally {
+      world.cleanup();
+    }
+  }
+
+  // retry.planRetry
+  {
+    const world = createWorld({ steps: { ...batch, ...track } });
+    try {
+      await startRun(world, ids.run);
+      await applyOnce(world, manifestFixture, { site: (w) => { w.submits += 1; return { kind: 'unknown', detail: 'connection lost' }; } });
+      world.later(49);
+      await startRun(world, ids.otherRun, { takeover: { runId: world.runId, personConfirmedStopped: true } });
+      await reconcileRun(world, {
+        search: { complete: true, from: '2026-12-20T00:00:00Z', through: world.now() },
+        messages: [],
+        findings: [{ applicationId: manifestFixture.applicationId, finding: 'notSubmitted', statement: 'I looked in the portal and it is not there.' }],
+      });
+      actual['retry.planRetry'] = normStep(await world.step('planRetry', { applicationId: manifestFixture.applicationId, manifest: manifestFixture }));
+    } finally {
+      world.cleanup();
+    }
+  }
+
+  // track.reconcile and track.reconciled
+  {
+    const world = createWorld({ steps: { ...batch, ...track } });
+    try {
+      await startRun(world, ids.run);
+      await applyOnce(world, manifestFixture, { site: (w) => { w.submits += 1; return { kind: 'unknown', detail: 'connection lost' }; } });
+      world.later(0.2);
+      const rec = await world.step('reconcile', {
+        search: { complete: true, from: '2026-12-20T00:00:00Z', through: world.now() },
+        messages: [{
+          messageId: 'mail-1', account: 'person@example.test',
+          from: 'Employer H <no-reply@mail.example.test>',
+          subject: 'We received your application',
+          text: 'Thank you for applying to Employer H for the Example Role position.',
+          receivedAt: world.now(), kind: 'receipt',
+        }],
+      });
+      actual['track.reconcile'] = normStep(rec);
+      await world.save(rec);
+      actual['track.reconciled'] = normStep(await world.step('reconciled', { checked: rec.checked }));
+    } finally {
+      world.cleanup();
+    }
+  }
+
+  // search (lock, plan, trim, heartbeat, unlock)
+  {
+    const base = mkdtempSync(join(tmpdir(), 'tapjob-v1w-'));
+    try {
+      const root = join(base, 'project');
+      const lockRoot = join(base, 'locks');
+      mkdirSync(join(root, '.tapjob'), { recursive: true });
+      const resumeFile = join(root, 'resume.pdf');
+      writeFileSync(resumeFile, 'synthetic resume bytes');
+      const binding = { bindingVersion: 1, profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true, mailbox: ME, resumeFile, installedRevision: 'practice' };
+      writeFileSync(join(root, '.tapjob', 'binding.json'), JSON.stringify(binding));
+      const all = baseRecords();
+      all.Answers = [];
+      const services = createPracticeServices(all);
+      let clock = Date.parse(NOW);
+      let seq = 8100;
+      const newId = () => `00000000-0000-4000-8000-${String(seq += 1).padStart(12, '0')}`;
+      const read = async () => ({
+        root, binding, accounts: await services.mail.accounts(), file: await services.sheet.fileMetadata(),
+        tabs: (await readSnapshot(services)).tabs, now: new Date(clock += 1000).toISOString(),
+      });
+      const apply = async (w) => {
+        for (const a of w.appends ?? []) await services.sheet.appendRecords(a.tab, a.records);
+        for (const u of w.updates ?? []) await services.sheet.updateCells([u]);
+      };
+      const locked = find('lock', await read(), { lockRoot, newId });
+      actual['search.lock'] = normStep(locked);
+      await apply(locked.writes);
+
+      const planned = find('plan', {
+        ...(await read()),
+        runId: locked.runId, width: 'everything', sources: ['careers'],
+        candidates: [{
+          employer: 'NewCo', title: 'Support Engineer', location: 'Remote (US)', postingId: 'NC-1',
+          url: 'https://careers.newco.example.test/jobs/1', aliases: [], source: 'careers', sourceKind: 'careers', pass: 1,
+          destination: { trusted: true, open: true }, checkedAt: NOW, titleMatch: 'yes', locationMatch: 'yes',
+          eligibility: [{ question: 'Licensed?', status: 'unknown' }], requirements: NONE, mustHaves: [],
+          pay: { min: 120000, max: 150000, currency: 'USD', period: 'year', basis: 'base' },
+          fit: 'strong', reason: 'Matches duties',
+        }],
+        history: {
+          entries: [{ employer: 'Employer A', role: 'Example Role', postingId: 'P-A', url: 'https://jobs.example.test/A', evidence: 'mail-a', date: '2026-12-10', disposition: 'applied', confidence: 'confirmed' }],
+          mail: { checked: true, complete: true },
+        },
+      }, { lockRoot, newId });
+      actual['search.plan'] = normStep(planned);
+      await apply(planned.writes);
+
+      const trimmed = find('trim', {
+        ...(await read()),
+        runId: locked.runId, listId: planned.summary.listId, eligibility: { 1: 'yes' },
+      }, { lockRoot, newId });
+      actual['search.trim'] = normStep(trimmed);
+      await apply(trimmed.writes);
+
+      const beat = find('heartbeat', { ...(await read()), runId: locked.runId }, { lockRoot, newId });
+      actual['search.heartbeat'] = normStep(beat);
+      await apply(beat.writes);
+
+      actual['search.unlock'] = normStep(find('unlock', { ...(await read()), runId: locked.runId, stop: 'done' }, { lockRoot, newId }));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  }
+
+  for (const [key, expected] of Object.entries(EXPECTED_WRITES_795A58D)) {
+    assert.deepEqual(actual[key], expected, `v1 write parity mismatch for ${key}`);
+  }
+});
+
+test('batch.history releases in exact master order (blockers, updatedAt, nextAction, state) and is safe when cut after every part (v1 and v2)', async () => {
+  // Version 1: exact order + cut after every single update cell
+  const setupV1 = async () => {
+    const world = createWorld({
+      steps: batch,
+      change(all) {
+        const j = all.Jobs.find((x) => x.jobId === ids.job.H);
+        j.history = [{ source: 'mail', date: '2026-12-01', outcome: 'uncertain', confidence: 'ambiguous' }];
+        all.Applications = [applicationRecord('H', 'parked', {
+          applicationId: ids.app.H, jobId: ids.job.H,
+          blockers: ['history'], nextAction: 'Confirm earlier application',
+          updatedAt: '2026-12-22T10:00:00.000Z',
+          evidence: [{ at: '2026-12-22T10:00:00.000Z', kind: 'approved', detail: 'Approved', title: j.title, url: j.url }],
+        })];
+      },
+    });
+    await startRun(world, ids.run);
+    return world;
+  };
+
+  let totalV1 = 0;
+  {
+    const probe = await setupV1();
+    try {
+      const res = await probe.step('history', { resolutions: [{ jobId: ids.job.H, outcome: 'notApplied' }] });
+      assert.equal(res.ok, true, res.reason);
+      const appHeaders = res.updates.filter((u) => u.tab === 'Applications').map((u) => u.header);
+      assert.deepEqual(appHeaders, ['blockers', 'updatedAt', 'nextAction', 'state']);
+      totalV1 = res.updates.length;
+    } finally {
+      probe.cleanup();
+    }
+  }
+
+  for (let cut = 1; cut <= totalV1; cut += 1) {
+    const world = await setupV1();
+    try {
+      const first = await world.step('history', { resolutions: [{ jobId: ids.job.H, outcome: 'notApplied' }] });
+      for (const u of first.updates.slice(0, cut)) await world.services.sheet.updateCells([u]);
+      const mid = await world.store();
+      const midApp = mid.applications.find((a) => a.applicationId === ids.app.H);
+      // Because master order is blockers -> updatedAt -> nextAction -> state,
+      // `state: 'queued'` never lands before `blockers` and `nextAction` are cleared.
+      if (midApp.state === 'queued') {
+        assert.deepEqual(midApp.blockers, [], `v1 cut ${cut}: queued row must have empty blockers`);
+        assert.equal(midApp.nextAction, '', `v1 cut ${cut}: queued row must have cleared nextAction`);
+      } else {
+        // Before `state: 'queued'` lands, `away` never hands out a half-released row.
+        const away = await world.step('next', { mode: 'away' });
+        assert.equal(away.job, undefined, `v1 cut ${cut}: half-released parked row must not be handed out in away mode`);
+      }
+      // Completing the remaining updates (or repeating `batch.history` when `history` blocker still stands) finishes cleanly.
+      if (midApp.blockers.includes('history')) {
+        const repeat = await world.step('history', { resolutions: [{ jobId: ids.job.H, outcome: 'notApplied' }] });
+        assert.equal(repeat.ok, true, `v1 cut ${cut}: ${repeat.reason}`);
+        await world.save(repeat);
+      } else {
+        for (const u of first.updates.slice(cut)) await world.services.sheet.updateCells([u]);
+      }
+      const done = await world.store();
+      const doneApp = done.applications.find((a) => a.applicationId === ids.app.H);
+      assert.equal(doneApp.state, 'queued', `v1 cut ${cut}`);
+      assert.deepEqual(doneApp.blockers, [], `v1 cut ${cut}`);
+      assert.equal(doneApp.nextAction, '', `v1 cut ${cut}`);
+    } finally {
+      world.cleanup();
+    }
+  }
+
+  // Version 2: evidence FIRST, then exact master order (blockers, updatedAt, nextAction, state), cut after every part!
+  const EMPTY_LIST = formatHistoryRows('', []);
+  const setupV2 = async () => {
+    const world = createWorld({
+      version: 2,
+      steps: batch,
+      change(all) {
+        all.Jobs = [all.Jobs.find((x) => x.jobId === ids.job.H)];
+        all.Jobs[0].historyRows = EMPTY_LIST;
+        all.Jobs[0].applicationStatus = APPLICATION_STATUS.NEEDS_REVIEW;
+        all.Jobs[0].employerHistory = NO_EMPLOYER_HISTORY;
+        all.Applications = [applicationRecord('H', 'parked', {
+          applicationId: ids.app.H, jobId: ids.job.H,
+          blockers: ['history'], nextAction: 'Site warning',
+          updatedAt: '2026-12-22T10:00:00.000Z',
+          evidence: [
+            { at: '2026-12-22T09:00:00.000Z', kind: 'approved', detail: 'Approved', title: 'Example Role', url: 'https://jobs.example.test/H' },
+            { at: '2026-12-22T10:00:00.000Z', kind: 'historyWarning', detail: 'Site warning' },
+          ],
+        })];
+        all.ApplicationHistory = [];
+        all.Replies = [];
+      },
+    });
+    await startRun(world, ids.run);
+    return world;
+  };
+
+  let totalV2 = 0;
+  {
+    const probe = await setupV2();
+    try {
+      const st = await probe.store();
+      const mark = buildHistoryMark(st, st.jobs[0], { now: probe.now() });
+      const res = await probe.step('history', { resolutions: [{ jobId: ids.job.H, outcome: 'notApplied', mark }] });
+      assert.equal(res.ok, true, res.reason);
+      const appHeaders = res.updates.filter((u) => u.tab === 'Applications').map((u) => u.header);
+      assert.deepEqual(appHeaders, ['evidence', 'blockers', 'updatedAt', 'nextAction', 'state']);
+      totalV2 = res.updates.length;
+    } finally {
+      probe.cleanup();
+    }
+  }
+
+  for (let cut = 1; cut <= totalV2; cut += 1) {
+    const world = await setupV2();
+    try {
+      const st = await world.store();
+      const mark = buildHistoryMark(st, st.jobs[0], { now: world.now() });
+      const first = await world.step('history', { resolutions: [{ jobId: ids.job.H, outcome: 'notApplied', mark }] });
+      for (const u of first.updates.slice(0, cut)) await world.services.sheet.updateCells([u]);
+      const mid = await world.store();
+      const midApp = mid.applications.find((a) => a.applicationId === ids.app.H);
+      if (midApp.state === 'queued') {
+        assert.ok(midApp.evidence.some((e) => e.kind === 'historyDenied' && e.mark === mark), `v2 cut ${cut}: denial must precede queued`);
+        assert.deepEqual(midApp.blockers, [], `v2 cut ${cut}`);
+        assert.equal(midApp.nextAction, '', `v2 cut ${cut}`);
+      }
+      const finish = await world.step('history', { resolutions: [{ jobId: ids.job.H, outcome: 'notApplied', mark }] });
+      assert.equal(finish.ok, true, `v2 cut ${cut}: ${finish.reason}`);
+      await world.save(finish);
+      const done = await world.store();
+      const doneApp = done.applications.find((a) => a.applicationId === ids.app.H);
+      assert.equal(doneApp.state, 'queued', `v2 cut ${cut}`);
+      assert.deepEqual(doneApp.blockers, [], `v2 cut ${cut}`);
+      assert.equal(doneApp.nextAction, '', `v2 cut ${cut}`);
+    } finally {
+      world.cleanup();
+    }
+  }
+});

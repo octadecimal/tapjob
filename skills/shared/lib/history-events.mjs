@@ -2,7 +2,7 @@
 // question marks, and shared planning for evidence, answers and old-cell copies.
 import { APPLICATION_HISTORY_TAB, eventContent, SCHEMA_VERSION, tabsForVersion, TapjobError } from './schema.mjs';
 import { digestOf, sha256 } from './digest.mjs';
-import { ANSWERS, HISTORY_OUTCOMES, isLegacyWarningDenied, openExplicitWarnings, settleHistory, unsettled } from './history.mjs';
+import { ANSWERS, HISTORY_OUTCOMES, openExplicitWarnings, settleHistory, unsettled } from './history.mjs';
 import { isDate, isObject, isTime } from './values.mjs';
 
 export const HISTORY_ROWS_MAX_CHARS = 50000;
@@ -383,9 +383,7 @@ export function openSiteWarnings(applications, jobId, { blockedIdSet, legacyTime
         const legacyAt = legacyTimes && Object.hasOwn(legacyTimes, app.applicationId)
           ? legacyTimes[app.applicationId]
           : (typeof app.updatedAt === 'string' ? app.updatedAt : '');
-        if (!isLegacyWarningDenied(app, legacyAt, { excludeMark })) {
-          open.push({ applicationId: app.applicationId, at: legacyAt, kind: 'legacy', detail: '' });
-        }
+        open.push({ applicationId: app.applicationId, at: legacyAt, kind: 'legacy', detail: '' });
       }
     }
   }
