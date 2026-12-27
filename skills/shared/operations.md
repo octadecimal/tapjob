@@ -96,6 +96,8 @@ The data project is a private folder that is not a Git checkout. It holds only:
   after a day.
 - `.tapjob/lists.json`: the public job lists read for that search, used for three hours
   and gone when it ends.
+- `resume/<digest prefix>/<original name>`: a copy of a résumé from a chat
+  attachment or temporary folder, kept by setup for later applications.
 - `.tapjob/setup-reads.json`: how many reads of the tabs, and searches of Drive in a
   wrong form, failed in a row in one setup run. Gone after the last try or the next good
   read.

@@ -15,6 +15,7 @@ Commands are PowerShell. Replace names in `<angle brackets>`.
 | `<data>\.agents\skills\` | Links or copies of `skills\tapjob-*` and `skills\shared`. |
 | `<data>\.claude\skills` | Only for Claude Code: one link to `.agents\skills`. |
 | `<data>\.tapjob\install.json` | The installed revision, written by the installer. |
+| `<data>\resume\` | Copies of attached or temporary résumés, written by setup. |
 | `<parent of data>\.tapjob\` | Runtime locks (`locks\`) and setup's pending-Sheet record (`creating\`), written when skills run. For `C:\Users\<account>\Tapjob`, this is `C:\Users\<account>\.tapjob\`. |
 
 The installer writes nothing else in the data folder and nothing in its parent.

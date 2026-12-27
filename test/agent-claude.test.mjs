@@ -342,7 +342,7 @@ test('the ID of any file in Drive is masked', () => {
 test('a Sheet from before ends the run at once', { skip: !findEdge() && 'needs Microsoft Edge' }, async () => {
   const { snapshot, result, stopped } = await rehearseScripted({ connector: 'claude', before: (world) => world.stand.add(PERSON.mailbox, 'Tapjob - Sam Example (01234567)') });
   assert.match(stopped, /a Tapjob Sheet from before/);
-  assert.deepEqual([snapshot.told.length, result.pass, snapshot.log.unplanned], [2, false, []]);
+  assert.deepEqual([snapshot.told.length, result.pass, snapshot.log.unplanned], [3, false, []]);
 });
 
 test('the practice mailbox answers as the Gmail connector does', () => {

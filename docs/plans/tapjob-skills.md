@@ -369,7 +369,9 @@ Rules:
 - Read setup answers from Profile `search` and `links`, and from the Answers
   fields listed in [the setup skill](../../skills/tapjob-setup/SKILL.md#where-answers-are-saved).
 - Treat `setupComplete` other than `true` as not set up.
-- An alert is `verified` only when the person saw it in the site's saved alerts.
+- Setup can create one alert per site when the person asks. Existing alerts
+  stay as they are. An alert is `verified` when the agent or the person saw it
+  in the site's saved alerts.
 
 ### Slice 4: Broad search and list trimming
 

@@ -325,7 +325,7 @@ test('setup creating record sits beside locks and blocks a sibling folder, with 
   const callSetup = (project, extra = {}) => {
     const input = {
       project, capabilities: [...CAPABILITIES], interpretsInput: false,
-      accounts: { gmail: [ACCOUNT], drive: [ACCOUNT] }, name: 'Sam Example', resumeFile: resume,
+      accounts: { gmail: [ACCOUNT], drive: [ACCOUNT] }, name: 'Sam Example', resumeFile: resume, resumeName: 'resume.pdf',
       ...extra,
     };
     const res = spawnSync(process.execPath, [skill('tapjob-setup/scripts/setup.mjs')], { input: JSON.stringify(input), encoding: 'utf8', env });
@@ -617,7 +617,7 @@ test('setup requires explicit project and warns when a prior run lock cannot be 
     cwd: project,
     input: JSON.stringify({
       capabilities: [...CAPABILITIES], interpretsInput: false,
-      accounts: { gmail: [ACCOUNT], drive: [ACCOUNT] }, name: 'Sam Example', resumeFile: resume,
+      accounts: { gmail: [ACCOUNT], drive: [ACCOUNT] }, name: 'Sam Example', resumeFile: resume, resumeName: 'resume.pdf',
     }),
     encoding: 'utf8', env,
   });
@@ -635,7 +635,7 @@ test('setup requires explicit project and warns when a prior run lock cannot be 
   };
   const common = {
     project, capabilities: [...CAPABILITIES], interpretsInput: false,
-    accounts: { gmail: [ACCOUNT], drive: [ACCOUNT] }, name: 'Sam Example', resumeFile: resume,
+    accounts: { gmail: [ACCOUNT], drive: [ACCOUNT] }, name: 'Sam Example', resumeFile: resume, resumeName: 'resume.pdf',
   };
   const s1 = call(common);
   assert.equal(s1.step, 'need');
@@ -695,7 +695,7 @@ test('unwritable parent folder returns a clean blocked result in every entry poi
   // Advance setup to just before acquiring its lock (so we hit mkdirSync on <parent>/.tapjob/locks).
   const setupCommon = {
     project: projectSetup, capabilities: [...CAPABILITIES], interpretsInput: false,
-    accounts: { gmail: [ACCOUNT], drive: [ACCOUNT] }, name: 'Sam Example', resumeFile: resume,
+    accounts: { gmail: [ACCOUNT], drive: [ACCOUNT] }, name: 'Sam Example', resumeFile: resume, resumeName: 'resume.pdf',
   };
   const s1 = JSON.parse(spawnSync(process.execPath, [skill('tapjob-setup/scripts/setup.mjs')], { input: JSON.stringify(setupCommon), encoding: 'utf8', env }).stdout);
   assert.equal(s1.step, 'need');
@@ -875,7 +875,7 @@ test('setup refuses junctioned project .tapjob before touching state, and keeps 
 
   const common = {
     project, capabilities: [...CAPABILITIES], interpretsInput: false,
-    accounts: { gmail: [ACCOUNT], drive: [ACCOUNT] }, name: 'Sam Example', resumeFile: resume,
+    accounts: { gmail: [ACCOUNT], drive: [ACCOUNT] }, name: 'Sam Example', resumeFile: resume, resumeName: 'resume.pdf',
   };
   const res = spawnSync(process.execPath, [skill('tapjob-setup/scripts/setup.mjs')], {
     input: JSON.stringify(common), encoding: 'utf8', env,
@@ -949,7 +949,7 @@ test('prepare and setup reject root-instead-of-project before consuming a pendin
     cwd: base,
     input: JSON.stringify({
       root: project, file: 'latest', capabilities: [...CAPABILITIES], interpretsInput: false,
-      accounts: { gmail: [ACCOUNT], drive: [ACCOUNT] }, name: 'Sam Example', resumeFile: resume,
+      accounts: { gmail: [ACCOUNT], drive: [ACCOUNT] }, name: 'Sam Example', resumeFile: resume, resumeName: 'resume.pdf',
     }),
     encoding: 'utf8', env,
   });

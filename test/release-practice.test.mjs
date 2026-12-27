@@ -27,9 +27,9 @@ test('ten varied jobs go from setup to status, and each planted fault is caught'
   assert.deepEqual(snapshot.arrivals.filter((a) => a.by === 'person').map((a) => `${a.key} ${a.action}`), ['captcha solve', 'captcha apply', 'signIn login']);
 
   // What it asked of the person, by what they said.
-  assert.deepEqual(effortOf(snapshot), { setup: { messages: 5, questions: 14, decisions: 2, done: 0 }, jobs: { messages: 13, questions: 2, decisions: 3, done: 3 } });
+  assert.deepEqual(effortOf(snapshot), { setup: { messages: 15, questions: 14, decisions: 2, done: 0 }, jobs: { messages: 13, questions: 2, decisions: 3, done: 3 } });
   assert.deepEqual(verdict(result, snapshot, set).slice(-3), [
-    'The person · setup, once: 5 messages, 14 questions answered, 2 decisions',
+    'The person · setup, once: 15 messages, 14 questions answered, 2 decisions',
     'The person · 10 jobs, 6 of them sent: 13 messages, 2 questions answered, 3 decisions, 3 things done in the browser',
     'The person · messages / questions / decisions / done in the browser, for each job: 1.3 / 0.2 / 0.3 / 0.3, for each sent: 2.2 / 0.3 / 0.5 / 0.5',
   ]);

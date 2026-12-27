@@ -407,6 +407,13 @@ holds it back.
   base pay, or hours or days that are not said.
 - `titleMatch`: `yes`, `near` or `no` ([titles](pages.md)). A near one becomes a question
   in `everything`, and leaves the job unticked in the others.
+- When `criteria.skipKinds` is present, give `skipKind` for each lead. Use the
+  exact kind from the list if it describes what the work mostly is. Use `none`
+  if none applies. Judge the duties. A word in the title or posting alone is
+  insufficient. Repeat the judgment when handing in another reading. Find
+  leaves out jobs of those kinds and holds jobs with a missing or unclear
+  judgment. Judge held jobs from the posting and hand them in again before
+  reporting.
 - `locationMatch`: `no` only when the place clearly fails. It removes the job, for that
   place alone. When a posting takes only some places and names none, it is `yes`: say so
   in `reason`.

@@ -2,13 +2,15 @@
 // input and prints the next step as JSON: something to read, writes to perform,
 // a question for the person, or a stop. The Sheet is the state, so a later run
 // continues from what was actually saved. In the project it writes only
-// .tapjob/setup.json, accounts-shown.json, setup-reads.json and binding.json, which
+// .tapjob/setup.json, accounts-shown.json, setup-reads.json, binding.json and
+// a copy of a résumé attached in chat. The setup files
 // hold IDs, the account and the résumé path; beside the machine's locks, only
 // which folder is waiting for a new Sheet. It opens no connection and reads no
 // mail. The clock is this machine's.
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TABS, TAB_NAMES, PERMISSION_KINDS, SCHEMA_VERSION, TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
@@ -19,6 +21,7 @@ import { MORE_PER_EMPLOYER } from '../../shared/lib/history.mjs';
 import { assemblePages, parseTable, encodeCell, encodeRecord } from '../../shared/lib/table.mjs';
 import { cellUpdates } from '../../shared/lib/writes.mjs';
 import { LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
+import { TOPICS } from '../../shared/lib/demographics.mjs';
 import { isUuid, isTime, isDate, isObject } from '../../shared/lib/values.mjs';
 import { sha256, digestOf } from '../../shared/lib/digest.mjs';
 import { acquireLocalLock, creatingDir, holdsLocalLock, isFullPath, isLockBlock, LockError, localLockState, lockErrorReason, releaseLocalLock, renewLocalLock, resolveLockRoot, standingLock, takeOverLocalLock } from '../../shared/lib/local-lock.mjs';
@@ -51,12 +54,14 @@ const QUESTIONS = [
   'Where are you authorized to work?',
   'Where do you need sponsorship?',
   'What citizenship answer applies for each country?',
-  'When can you start, would you relocate, and which employers should I skip?',
+  'When can you start, would you relocate, and which employers or kinds of work should I skip?',
   'Which reference or portfolio links may I use, and where?',
   'How should I handle optional demographic questions? If you choose decline or leave blank, I do that for every demographic question you have not answered yourself. '
-    + 'If you choose ask, I ask you even when the question is optional, then reuse your answer for every employer and country, and ask again only when no option clearly fits.',
+    + 'If you choose ask, I ask you even when the question is optional. You can also give your own answers by topic now. '
+    + 'They go in your private Sheet for reuse across employers and countries. I ask when no option clearly fits.',
   'Are these the contact details for your application forms, and what goes where one is missing?',
 ];
+const CHOICES = { 3: ['No pay floor'], 4: ['Ask each time'], 9: ['None'], 10: ['Ask me', 'Decline to answer', 'Leave blank'], 11: ['All correct'] };
 // Question 11: what nearly every form asks for. The email is always the account's.
 const CONTACT = 11;
 const DETAILS = { name: 'Full name', phone: 'Phone', city: 'City', state: 'State or province', country: 'Country' };
@@ -176,6 +181,7 @@ function reply(number, value, saved, declined = []) {
   if (number === 8) {
     if (!isObject(value)) refuse(what);
     if (value.excluded != null) out.search.skipEmployers = list(value.excluded, what);
+    if (value.skipKinds != null) out.search.skipKinds = list(value.skipKinds, what);
     if (value.startDate != null) row('startDate', 'When can you start?', words(value.startDate, what));
     if (value.relocate != null) row('willingToRelocate', 'Would you relocate?', words(value.relocate, what));
   }
@@ -190,9 +196,20 @@ function reply(number, value, saved, declined = []) {
   }
   if (number === 10) {
     out.retire = (f) => f === 'demographics';
-    const choice = { decline: DECLINE, blank: LEAVE_BLANK, ask: null }[value];
-    if (choice === undefined) refuse(what);
+    const given = isObject(value) ? value : { choice: value };
+    const choices = { decline: DECLINE, blank: LEAVE_BLANK, ask: null };
+    if (typeof given.choice !== 'string' || !Object.hasOwn(choices, given.choice)) refuse(what);
+    const choice = choices[given.choice];
     if (choice) row('demographics', 'Optional demographic questions', choice);
+    if (given.answers !== undefined) {
+      if (!isObject(given.answers)) refuse(what);
+      for (const [topic, answer] of Object.entries(given.answers)) {
+        if (!TOPICS.includes(topic)) refuse(`${what} (an unknown demographic topic)`);
+        const value = answer === null ? '' : words(answer, what);
+        const blank = /^(?:blank|skip|leave (?:it )?(?:blank|empty))[.!]?$/i.test(value);
+        row(`demographics.${topic}`, topic.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`), blank ? LEAVE_BLANK : value);
+      }
+    }
   }
   if (number === CONTACT) {
     // What they leave out is right as it was shown. `null` is a detail they keep back,
@@ -294,7 +311,7 @@ function checkProject(input) {
     || !['shared', 'tapjob-setup'].every((name) => install.entries?.[name])) {
     stop('The installed Tapjob skills could not be checked', 'Ask whoever set up Tapjob to run the installer on this machine.');
   }
-  return { at, install, has: (name) => Boolean(install.entries[name]) };
+  return { at, folder, install, has: (name) => Boolean(install.entries[name]) };
 }
 
 function checkTools(c, input) {
@@ -335,7 +352,9 @@ function chooseAccount(c, recorded) {
   const only = (list, app) => list.filter((a) => !both.includes(a)).map((a) => [a, `${app} only`]);
   return ask(c, 'account', 'Account', ['More than one account is connected', 'Tapjob will use only the one you choose, for Gmail and for your Sheet'],
     ['Say which address to use.', 'If yours is not connected to both apps, connect it in the Drive app first.', 'Say “stop” to set up later.'],
-    [{ headers: ['Account', 'Connected to'], rows: [...both.map((a) => [a, 'Gmail and Drive']), ...only(gmail, 'Gmail'), ...only(drive, 'Drive')].map(([a, apps]) => [external(a), apps]) }]);
+    [{ headers: ['Account', 'Connected to'], rows: [...both.map((a) => [a, 'Gmail and Drive']), ...only(gmail, 'Gmail'), ...only(drive, 'Drive')].map(([a, apps]) => [external(a), apps]) }],
+    [{ question: `Which address should Tapjob use for Gmail and your Sheet? These addresses are connected to both apps: ${both.map((address) => external(address)).join(', ')}.`,
+      choices: [...both, 'Stop'] }]);
 }
 
 // The same in Claude, whose tools do not say which account they work for. The
@@ -350,10 +369,8 @@ function namedAccount(c, recorded) {
   const path = c.project.at('accounts-shown.json');
   if (told !== undefined && tryJson(path)?.lists === CLAUDE_ASKED) return isAddress(told) ? told : stop('That is not a whole email address', 'Give the full address, exactly as Google shows it.');
   writeJson(path, { lists: CLAUDE_ASKED });
-  const { resumeFile, name } = c.input;
-  const rest = readResume(resumeFile) && typeof name === 'string' && name.trim() ? [] : ['Also give the full path of the one résumé file to apply with, and your name.'];
   return ask(c, 'account', 'Account', ['Claude does not show Tapjob which Google account it uses', 'Gmail, Google Drive and Google Sheets must all be connected to the same one', 'Nothing has been created yet'],
-    ['Look in Claude’s settings, under Connectors, and connect all three to your own account.', 'Then give its full address, exactly as Google shows it, and say that all three use it.', ...rest, 'Say “stop” to set up later.']);
+    ['Look in Claude’s settings, under Connectors, and connect all three to your own account.', 'Then give its full address, exactly as Google shows it, and say that all three use it.', 'Say “stop” to set up later.']);
 }
 const CLAUDE_ASKED = 'claude-code';
 
@@ -377,12 +394,75 @@ function saveAccount(c) {
   rmSync(c.project.at('accounts-shown.json'), { force: true });
 }
 
-function readResume(path) {
+function readResume(path, c) {
   try {
-    if (!isAbsolute(path) || !statSync(path).isFile()) return null;
+    if (!isFullPath(path)) return null;
+    if (inside(c.project.folder, path)) {
+      const project = realpathSync.native(c.project.folder);
+      const real = realpathSync.native(path);
+      if (!inside(project, real) || (inResumeFolder(c, path) && real !== join(project, relative(c.project.folder, path)))) return null;
+    }
+    if (!statSync(path).isFile()) return null;
     return { file: path, name: basename(path), digest: sha256(readFileSync(path)) };
   } catch {
     return null;
+  }
+}
+
+function inside(folder, file) {
+  const path = relative(folder, file);
+  return path !== '' && path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+}
+
+function temporaryResume(file) {
+  const isTemporary = (path, root) => inside(root, path) || /(?:^|[\\/])\.(?:t3|codex|claude)[\\/](?:[^\\/]+[\\/])*attachments[\\/]/i.test(path);
+  const root = tmpdir();
+  return isTemporary(resolve(file), root) || isTemporary(realpathSync.native(file), existsSync(root) ? realpathSync.native(root) : root);
+}
+
+function inResumeFolder(c, file) {
+  const parts = relative(join(c.project.folder, 'resume'), file).split(sep);
+  return parts.length === 2 && /^[a-f0-9]{8}$/.test(parts[0]);
+}
+
+function attachment(c, resume) {
+  if (inResumeFolder(c, resume.file) || !temporaryResume(resume.file)) return resume;
+  const name = c.input.resumeName;
+  if (name === undefined) return null;
+  if (typeof name !== 'string' || !name || /[<>:"/\\|?*\x00-\x1f]|[. ]$/.test(name) || name.length > 255
+    || PRIVATE_VALUE.test(name)
+    || /^(?:CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³]|CONIN\$|CONOUT\$)(?:\s*\.|$)/i.test(name)
+    || extname(name).toLowerCase() !== extname(resume.name).toLowerCase()) refuse('The résumé file name');
+  const folder = join(c.project.folder, 'resume', resume.digest.slice(0, 8));
+  return { ...resume, name, file: join(folder, name), original: resume.file };
+}
+
+function copyAttachment(c, resume) {
+  if (!resume.original) return;
+  const project = realpathSync.native(c.project.folder);
+  const folder = join(project, 'resume', resume.digest.slice(0, 8));
+  const dest = join(folder, resume.name);
+  const staged = join(folder, `.${randomUUID()}.tmp`);
+  try {
+    for (const dir of [dirname(folder), folder]) {
+      try { mkdirSync(dir); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+      if (realpathSync.native(dir) !== dir || !lstatSync(dir).isDirectory()) throw new Error('Linked résumé folder');
+    }
+    const bytes = readFileSync(resume.original);
+    if (sha256(bytes) !== resume.digest) throw new Error('Résumé changed during setup');
+    const fd = openSync(staged, 'wx', 0o600);
+    try {
+      try { writeFileSync(fd, bytes); } finally { closeSync(fd); }
+      try {
+        linkSync(staged, dest);
+      } catch (error) {
+        if (error.code !== 'EEXIST' || readResume(resume.file, c)?.digest !== resume.digest || !lstatSync(dest).isFile()) throw error;
+      }
+    } finally {
+      rmSync(staged, { force: true });
+    }
+  } catch {
+    stop('The attached résumé could not be copied into your data folder', 'Give the full path to a stable copy of the résumé, then say “set up Tapjob”.');
   }
 }
 
@@ -395,7 +475,16 @@ function screen(c, context, items, actions, tables = []) {
   c.showWith = show;
   return show([]);
 }
-const ask = (c, name, context, items, actions, tables) => ({ step: 'ask', ask: name, screen: screen(c, context, items, actions, tables) });
+const ask = (c, name, context, items, actions, tables, asks) => ({
+  step: 'ask', ask: name,
+  asks: asks ?? [{
+    question: [...items, ...(tables ?? []).flatMap(({ rows }) => rows.map((row) => row.join(' · '))), ...actions].join('\n'),
+    choices: actions,
+  }],
+  screen: screen(c, context, items, actions, tables),
+});
+const resumeNameAsk = (c) => ask(c, 'resumeName', 'Résumé', ['What was the original file name of the résumé you attached, including its extension?'],
+  ['Give its original file name.', 'Say “stop” to set up later.']);
 const need = (name, more = {}) => ({ step: 'need', need: name, ...more });
 // What the agent already sent and sends again as it was is in `resend`. In Claude Code
 // the file and its rows are asked for at once: its search has shown whose the file
@@ -645,8 +734,9 @@ function answerId(profileId, field, jurisdiction) {
 
 function planAnswers(c, plan, profileId, change) {
   const options = { interpretsInput: c.input.interpretsInput };
-  // A row limited to a form's choices belongs to that form, not to setup.
-  const reusable = plan.answers.records.filter(ofSetup);
+  // A form's demographic answer can have no choices and still belong to that form.
+  const reusable = plan.answers.records.filter((a) => ofSetup(a) && (!a.scope.field.startsWith('demographics.')
+    || a.source === 'setup' || a.answerId === answerId(profileId, a.scope.field, a.scope.jurisdiction)));
   const touched = new Set();
   const update = (answer, value) => {
     touched.add(answer.answerId);
@@ -763,11 +853,12 @@ function createOrAdopt(c) {
   const { input, mailbox } = c;
   const pending = c.pendingFile;
   if (input.useExisting === undefined && !pending.createRequestedBy) {
-    const resume = input.resumeFile && readResume(input.resumeFile);
+    const resume = input.resumeFile && readResume(input.resumeFile, c);
     if (!resume || typeof input.name !== 'string' || !input.name.trim()) {
       return ask(c, 'resume', 'Résumé', ['Setup needs the one résumé file to apply with, and your name', 'Nothing has been created yet'],
         ['Give the full path of your résumé file and your name.', 'Say “stop” to set up later.']);
     }
+    if (!attachment(c, resume)) return resumeNameAsk(c);
   }
   const owned = foundSheets(c);
   if (!Array.isArray(owned)) return owned;
@@ -813,10 +904,13 @@ function createOrAdopt(c) {
   });
   const rows = readTabs(c);
   if (!rows) return needCandidate(c, file.id, 'rows');
-  const resume = input.resumeFile && readResume(input.resumeFile);
-  if (!resume) {
+  const source = input.resumeFile && readResume(input.resumeFile, c);
+  if (!source) {
     return ask(c, 'resume', 'Résumé', ['Setup needs the one résumé file to apply with'], ['Give the full path of your résumé file.', 'Say “stop” to set up later.']);
   }
+  const resume = attachment(c, source);
+  if (!resume) return resumeNameAsk(c);
+  copyAttachment(c, resume);
   writeJson(c.project.at('binding.json'), {
     bindingVersion: 1, mailbox, profileId: pending.profileId, sheetId: file.id, deviceId: pending.deviceId, writerEpoch: 1,
     active: true, resumeFile: resume.file, installedRevision: c.project.install.revision,
@@ -840,13 +934,16 @@ function adoptExisting(c, file) {
   });
   const rows = readTabs(c);
   if (!rows?.Profile) return needCandidate(c, file.id, 'rows');
-  const resume = input.resumeFile && readResume(input.resumeFile);
-  if (!resume || resume.digest !== profile.resumeDigest) stop('The résumé given here does not match the one that Sheet records', 'Copy the same résumé file to this machine.');
+  const source = input.resumeFile && readResume(input.resumeFile, c);
+  if (!source || source.digest !== profile.resumeDigest) stop('The résumé given here does not match the one that Sheet records', 'Copy the same résumé file to this machine.');
+  const resume = attachment(c, source);
+  if (!resume) return resumeNameAsk(c);
   // A Sheet this folder asked for is given up with this, and so is its lock.
   const lockKey = `setup:${mailbox}`;
   const { deviceId } = c.pendingFile;
   const paused = localLock(c, lockKey, deviceId);
   if (paused) return paused;
+  copyAttachment(c, resume);
   forgetCreating(c);
   writeJson(c.project.at('binding.json'), {
     bindingVersion: 1, mailbox, profileId: profile.profileId, sheetId: file.id, deviceId,
@@ -946,15 +1043,17 @@ function guided(c, binding, rows, store) {
 
   // Résumé: the chosen file, checked every run, never substituted.
   const chosen = input.confirmResume === true && input.resumeFile ? input.resumeFile : binding.resumeFile;
-  const resume = readResume(chosen);
-  if (!resume) stop('The chosen résumé file is not there, and no other file will be used instead', `Put ${external(basename(String(chosen)), 80)} back, or give the path of the résumé to use and confirm it.`);
+  const source = readResume(chosen, c);
+  if (!source) stop('The chosen résumé file is not there, and no other file will be used instead', `Put ${external(basename(String(chosen)), 80)} back, or give the path of the résumé to use and confirm it.`);
+  const resume = input.confirmResume === true ? attachment(c, source) : source;
+  if (!resume) return resumeNameAsk(c);
   const changed = profile.resumeDigest !== undefined && profile.resumeDigest !== resume.digest;
   if (changed && input.confirmResume !== true) {
     return ask(c, 'resumeChanged', 'Résumé', [`Your résumé file has changed since it was saved · ${external(profile.resumeName, 80)}`, 'Nothing will be applied with it until you confirm'],
       ['Say “use the new résumé” to save it and read its facts again.', 'Put the earlier file back, then say “set up Tapjob”.']);
   }
   const facts = input.facts === undefined ? undefined : checkFacts(input.facts);
-  if ((changed || !profile.facts) && !facts) return need('facts', { resumeFile: resume.file });
+  if ((changed || !profile.facts) && !facts) return need('facts', { resumeFile: source.file });
 
   const kept = !changed && profile.facts ? profile.facts : facts;
   let declined = declinedIn(profile);
@@ -978,7 +1077,7 @@ function guided(c, binding, rows, store) {
     .filter(([kind]) => offered(c).includes(kind) || profile[`permission/${kind}`]);
   const alerts = Object.entries(input.alerts ?? {}).map(([site, value]) => {
     if (!SITES[site] || !OUTCOMES.includes(value?.outcome)) refuse('An alert result');
-    // Verified only when the person saw it listed; otherwise nothing is assumed.
+    // Verified only when the agent or the person saw it listed.
     return [site, value.outcome === 'verified' && value.seenInList !== true ? 'incomplete' : value.outcome];
   });
 
@@ -1017,11 +1116,17 @@ function guided(c, binding, rows, store) {
   const nextFacts = { stated: kept.stated, provisional: kept.provisional, ...(marked.length ? { setupAnswered: marked } : {}), ...(declined.length ? { setupDeclined: declined } : {}) };
   if (!profile.facts || digestOf(nextFacts) !== digestOf(profile.facts)) plan.set('facts', nextFacts, 'résumé');
 
+  // A stop between this file and the Sheet write is safe: other bytes are asked
+  // about again, and the name in the Sheet is only a label.
   const bindingNow = { ...binding, mailbox: c.mailbox, resumeFile: input.confirmResume === true ? resume.file : binding.resumeFile };
-  const rebind = digestOf(bindingNow) !== digestOf(binding) ? () => {
+  const bound = digestOf(bindingNow) === digestOf(binding);
+  // The same attachment again: its copy here may be lost or changed since.
+  const uncopied = resume.original && readResume(resume.file, c)?.digest !== resume.digest;
+  const rebind = !bound || uncopied ? { resume, save() {
+    if (bound) return;
     writeJson(c.project.at('binding.json'), bindingNow);
     rmSync(c.project.at('accounts-shown.json'), { force: true });
-  } : null;
+  } } : null;
 
   const ops = plan.ops(binding.sheetId);
   if (ops.length || rebind) return locked(c, binding, rows, store, ops, rebind);
@@ -1068,7 +1173,7 @@ function heldStill(c, binding, rows, { lock }) {
 }
 
 // One batch of writes: claim the Sheet lock, write, release it in the same batch.
-function locked(c, binding, rows, store, ops, local) {
+function locked(c, binding, rows, store, ops, rebind) {
   const { profile } = store;
   const owner = { deviceId: binding.deviceId, runId: c.runId };
   // The Sheet lock is judged first: a fresh one is never worked around.
@@ -1078,13 +1183,17 @@ function locked(c, binding, rows, store, ops, local) {
   const paused = localLock(c, binding.sheetId, binding.deviceId, { rows, reread: first ? needSheet(c, 'sheet', binding.sheetId, 'rows') : null });
   if (paused) return paused;
   if (!holdsLock(profile, owner)) {
+    if (rebind) copyAttachment(c, rebind.resume);
     const claim = claimLock({ binding, profile, runId: c.runId, now: c.now });
     if (!claim.ok) stop(claim.reason.replace(/\.$/, ''), 'Wait for the other run to finish.');
     return perform(lockCell(c, binding, rows, claim.value).ops(binding.sheetId));
   }
   const back = heldStill(c, binding, rows, profile);
   if (back) return back;
-  local?.();
+  // If the copy vanished or the choice changed, release the Sheet before trying to copy again.
+  const resume = rebind?.resume;
+  if (resume?.original && readResume(resume.file, c)?.digest !== resume.digest) return perform(lockCell(c, binding, rows, '').ops(binding.sheetId));
+  rebind?.save();
   const release = lockCell(c, binding, rows, '').cells;
   const last = ops.at(-1)?.op === 'updateCells' ? ops.pop() : { op: 'updateCells', sheetId: binding.sheetId, cells: [] };
   return perform([...ops, { ...last, cells: [...last.cells, ...release] }]);
@@ -1107,8 +1216,6 @@ function settled(c, binding, rows, store, answered, contact) {
   }
 
   if (open.length) {
-    const partial = open.filter((n) => BY_COUNTRY[n]).flatMap((n) => savedCountries(store.answers, BY_COUNTRY[n][0])
-      .map((a) => [String(n), external(a.scope.jurisdiction, 2), external(a.value, 80)]));
     const gaps = lacking(contact, declinedIn(profile));
     const { stated } = profile.facts;
     const written = stated?.contact?.email ?? stated?.email;
@@ -1116,29 +1223,56 @@ function settled(c, binding, rows, store, answered, contact) {
       ...Object.entries(DETAILS).filter(([key]) => contact[key] || gaps.includes(key)).map(([key, name]) => [name, contact[key] ? external(contact[key], 100) : '! Missing']),
       ['Email', `${external(c.mailbox)}, where receipts arrive${typeof written === 'string' && written && written !== c.mailbox ? `, not ${external(written, 100)} from your résumé` : ''}`],
     ] : [];
+    const savedFor = (number) => (BY_COUNTRY[number] ? savedCountries(store.answers, BY_COUNTRY[number][0])
+      .map((a) => [external(a.scope.jurisdiction, 2), external(a.value, 80)]) : number === CONTACT ? details : []);
+    const asks = open.map((number) => {
+      const saved = savedFor(number);
+      const question = [QUESTIONS[number - 1], ...saved.map(([key, value]) => `${key} · ${value}`),
+        ...(BY_COUNTRY[number] && saved.length ? ['Add what is missing, change an answer, or say that is all.'] : [])].join('\n');
+      const choices = number === CONTACT && gaps.length ? undefined : CHOICES[number];
+      return { number, question, ...(choices && { choices }), ...(number === 10 && { topics: TOPICS }) };
+    });
+    const [first] = asks;
     return ask(c, 'questions', 'Questions', [
       `Saved · ${QUESTIONS.length - open.length} of ${QUESTIONS.length}`,
-      ...open.map((n) => `Question ${n} · ${QUESTIONS[n - 1]}`),
-    ], [
-      'Answer any of these, one or all at once.',
-      ...(partial.length ? ['For countries already listed, add only what is missing, or say that is all.'] : []),
-      'Say “stop” to finish later. Saved answers are kept.',
-    ], [{ headers: ['Contact detail', 'For question 11'], rows: details }, { headers: ['Question', 'Country', 'Already saved'], rows: partial }]);
+      `Question ${first.number} of ${QUESTIONS.length} · ${first.question.split('\n')[0]}`,
+      ...(BY_COUNTRY[first.number] && savedFor(first.number).length ? ['Add what is missing, change an answer, or say that is all.'] : []),
+    ], [...(first.choices?.map((choice) => `Say “${choice}”.`) ?? ['Answer the question above.']), 'Say “stop” to finish later. Saved answers are kept.'], [{
+      headers: first.number === CONTACT ? ['Contact detail', 'For question 11'] : ['Country', 'Already saved'],
+      rows: savedFor(first.number),
+    }], asks);
   }
   if (missing.length) {
-    return ask(c, 'permissions', 'Permissions', ['These stay in force until you change them', 'Account terms, payments and new kinds of commitment are never covered'],
-      ['Say “confirm all” to allow these as shown.', 'Name any to turn off or limit to some countries or employers.'], [{
+    const note = 'These stay in force until you change them. Account terms, payments and new kinds of commitment are never covered.';
+    const reach = 'All countries and employers';
+    const date = dayIn(c.now, profile.timeZone);
+    if (c.input.permissionMode === 'oneAtATime') {
+      const [kind] = missing;
+      const [label, allows] = PERMISSIONS[kind];
+      const question = `Allow ${label}? ${allows}. Scope · ${reach}. Date · ${date}. ${note}`;
+      return ask(c, 'permissions', 'Permissions', [question],
+        ['Say “allow as shown”, “do not allow”, or give the countries or employers to allow.'], [],
+        [{ kind, question, choices: ['Allow as shown', 'Do not allow'] }]);
+    }
+    return ask(c, 'permissions', 'Permissions', [note],
+      ['Say “allow all as shown” to allow these permissions.', 'Say “decide one at a time” to answer for each permission.'], [{
         headers: ['Permission', 'What it allows', 'Scope', 'Date'],
-        rows: missing.map((kind) => [...PERMISSIONS[kind], 'All countries and employers', dayIn(c.now, profile.timeZone)]),
+        rows: missing.map((kind) => [...PERMISSIONS[kind], reach, date]),
+      }], [{
+        question: [note, 'Allow all the permissions below as shown, or decide one at a time?', ...missing.map((kind) => [...PERMISSIONS[kind], reach, date].join(' · '))].join('\n'),
+        choices: ['Allow all as shown', 'Decide one at a time'],
       }]);
   }
   if (unset.length) {
-    return ask(c, 'alerts', 'Job alerts', [
-      ...unset.map((site) => `${SITES[site]} · create a job alert there with your titles and locations, then check it is in your saved alerts`),
+    const question = `How would you like to set up job alerts for ${unset.map((site) => SITES[site]).join(' and ')}?`;
+    const items = [
       'Only LinkedIn and Indeed alerts are read',
       `Titles · ${profile.search.titles.map((t) => external(t, 60)).join(', ')}`,
       `Locations · ${profile.search.locations.map((t) => external(t, 60)).join(', ')}`,
-    ], ['Say “the alerts are listed” once you see them, or which one you could not finish.', 'Say “skip alerts” to go on without them.']);
+    ];
+    const choices = ['Create them for me', 'I’ll do it myself', 'Skip alerts'];
+    return ask(c, 'alerts', 'Job alerts', [question, ...items],
+      choices.map((choice) => `Say “${choice}”.`), [], [{ question: [question, ...items].join('\n'), choices }]);
   }
   if (!profile.setupComplete) {
     // Every check above ran on this run's fresh read. The flag goes last, alone.
@@ -1162,20 +1296,24 @@ function done(c, binding, { profile, profileRows }) {
   const own = profileRows.find((row) => row.key === 'onePerEmployer')?.source === 'person' || !profile.onePerEmployer;
   const granted = PERMISSION_KINDS.filter((k) => profile[`permission/${k}`]?.enabled)
     .map((k) => `${PERMISSIONS[k][0]}${offered(c).includes(k) ? '' : ' (no effect in Claude Code)'}`);
+  const temporary = temporaryResume(binding.resumeFile) && !inResumeFolder(c, binding.resumeFile);
   const items = [
     'Setup is complete',
     `[Your private Tapjob Sheet](https://docs.google.com/spreadsheets/d/${encodeURIComponent(binding.sheetId)})`,
     `Gmail · ${external(profile.mailbox)}`,
-    `Résumé · ${external(profile.resumeName, 80)}`,
+    `Résumé · ${external(basename(binding.resumeFile), 255)}`,
+    `Résumé folder · ${external(dirname(binding.resumeFile), 300)}`,
+    ...(temporary ? ['Your résumé is still in a temporary folder. It may disappear when the app clears it.'] : []),
     `Time zone · ${external(profile.timeZone, 60)}`,
     `One application per employer · ${profile.onePerEmployer ? 'yes' : 'no'}${own ? '' : ` (standard, say “${MORE_PER_EMPLOYER}” to change)`}`,
     ...Object.keys(SITES).map((site) => `${SITES[site]} alerts · ${profile.alerts[site]}`),
     `Permissions on · ${granted.join(', ') || 'none'}`,
   ];
   const actions = [];
+  if (temporary) actions.push('Say “keep my résumé in Tapjob” and give its original file name.');
   if (c.project.has('tapjob-find')) actions.push('Say “find jobs” to look for openings.');
   if (c.project.has('tapjob-status')) actions.push('Say “what’s my status?” to see what is recorded.');
-  actions.push('Tell me any answer or permission to change.');
+  actions.push('Say “change a setup answer” and tell me which answer or permission to change.');
   return { step: 'done', screen: screen(c, 'Done', items, actions.slice(0, 4)) };
 }
 
@@ -1289,7 +1427,7 @@ export function planSetup(given, { lockRoot, session, now = new Date().toISOStri
     // agent reads again, as the reason says, before the person hears of it.
     const told = session && error.missing ? forClaude({ reason: error.message, missing: error.missing }, c.input).reason : error.message;
     if (unread && failed(c, 'tries') < READ_TRIES) return { ...need(unread, { reason: told }), account: c.mailbox, runId: c.runId };
-    if (error.misused) return letGo(c, { step: 'blocked', runId: c.runId, reason: `${error.message}.` });
+    if (error.misused) return letGo(c, { step: 'blocked', runId: c.runId, reason: `${error.message}.`, actions: ['Say “set up Tapjob” and give the corrected answer.'] });
     if (error instanceof Stop) [reason, actions] = [error.message, error.fix];
     else if (lockErrorReason(error)) {
       [reason, actions] = [lockErrorReason(error).replace(/\.$/, ''), error.code === 'PROJECT_LINKED'

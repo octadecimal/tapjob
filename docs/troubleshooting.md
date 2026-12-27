@@ -28,6 +28,8 @@ going out twice.
 | More than one account is connected | Say which address to use. Tapjob then uses only that one. |
 | That is not a whole email address (Claude Code) | Give the full address, exactly as Google shows it. |
 | Setup needs the one résumé file | Give the full path of the file, such as `C:\Users\sam\Documents\Sam-Rivera-resume.pdf`. |
+| Setup asks for the original résumé name | Give the file name you had before attaching it, including the extension, such as `Sam-Rivera-resume.pdf`. |
+| Setup says the résumé is in a temporary folder | Say “keep my résumé in Tapjob” and give its original file name. |
 | The chosen résumé file is not there | Put the file back where it was, or give the path of the résumé to use and confirm it. Tapjob never picks another file by itself. |
 | Your résumé file has changed | Say “use the new résumé”, or put the earlier file back. |
 | You already have a Tapjob Sheet | Say “use my existing Sheet” and which one, if it is yours. Tapjob never makes a second one. |
