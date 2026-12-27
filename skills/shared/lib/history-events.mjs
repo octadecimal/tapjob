@@ -22,7 +22,7 @@ const counts = (h) => h.outcome !== 'notApplied' || h.confidence === 'ambiguous'
 const isUnsettled = (h) => unsettled(h) || h.confidence === NOT_KEPT;
 const isCertain = (h) => HISTORY_OUTCOMES.includes(h.outcome) && h.outcome !== 'uncertain' && h.confidence !== 'ambiguous' && h.confidence !== NOT_KEPT;
 const when = (h) => (isDate(h.date) || isTime(h.date) ? Date.parse(h.date) : NaN);
-const isIntegrityHoldEntry = (entry) => Boolean(entry && entry._integrityHold === true);
+export const isIntegrityHoldEntry = (entry) => Boolean(entry && entry._integrityHold === true);
 const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const sortRows = (rows) => [...rows].sort((a, b) => a.position - b.position || cmpStr(a.eventId, b.eventId));
 const sameStrings = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
@@ -223,9 +223,7 @@ function matchListTokens(parsed, jobRows) {
 }
 
 function makeIntegrityHold() {
-  const hold = { source: INTEGRITY_HOLD_SOURCE, date: '', outcome: 'uncertain', confidence: 'ambiguous' };
-  Object.defineProperty(hold, '_integrityHold', { value: true });
-  return hold;
+  return { source: INTEGRITY_HOLD_SOURCE, date: '', outcome: 'uncertain', confidence: 'ambiguous', _integrityHold: true };
 }
 
 // Loads ApplicationHistory rows onto jobs for schema version 2.
@@ -547,11 +545,135 @@ function checkAllWrittenCellSizes(job, { rows = [], jobUpdate = null, warningDen
   return null;
 }
 
+// ---- Whole-Sheet history index (shared across jobs in a batch) --------------
+
+const sheetIndexCache = new WeakMap();
+
+export function createHistoryIndex(store) {
+  const jobs = store?.jobs ?? [];
+  const rawRows = store?.applicationHistory ?? [];
+  const jobIds = new Set(jobs.map((j) => j.jobId));
+  const byId = new Map();
+  const replacesByTarget = new Map();
+  let valid = true;
+
+  for (const row of rawRows) {
+    const contentHash = digestOf(eventContent(row));
+    const existing = byId.get(row.eventId);
+    if (existing) {
+      if (existing.contentHash !== contentHash) {
+        valid = false;
+        break;
+      }
+      continue;
+    }
+    byId.set(row.eventId, { jobId: row.jobId, contentHash, row });
+  }
+
+  if (valid) {
+    for (const { row } of byId.values()) {
+      if (jobs.length && !jobIds.has(row.jobId)) {
+        valid = false;
+        break;
+      }
+      for (const targetId of row.replaces) {
+        if (targetId === row.eventId) {
+          valid = false;
+          break;
+        }
+        const target = byId.get(targetId);
+        if (target && target.jobId !== row.jobId) {
+          valid = false;
+          break;
+        }
+        let set = replacesByTarget.get(targetId);
+        if (!set) replacesByTarget.set(targetId, (set = new Set()));
+        set.add(row.jobId);
+      }
+      if (!valid) break;
+    }
+  }
+
+  if (valid) {
+    const color = new Map();
+    const dfs = (id) => {
+      const state = color.get(id);
+      if (state === 1) return false;
+      if (state === 2) return true;
+      color.set(id, 1);
+      const entry = byId.get(id);
+      if (entry) {
+        for (const next of entry.row.replaces) {
+          if (!dfs(next)) return false;
+        }
+      }
+      color.set(id, 2);
+      return true;
+    };
+    for (const id of byId.keys()) {
+      if (!dfs(id)) {
+        valid = false;
+        break;
+      }
+    }
+  }
+
+  const index = {
+    jobsRef: store?.jobs,
+    rowsRef: store?.applicationHistory,
+    jobsLen: jobs.length,
+    rowsLen: rawRows.length,
+    valid,
+    jobIds,
+    byId,
+    replacesByTarget,
+    otherJobReplaces(jobId, eventId) {
+      const set = replacesByTarget.get(eventId);
+      if (!set) return false;
+      for (const srcJobId of set) {
+        if (srcJobId !== jobId) return true;
+      }
+      return false;
+    },
+    register(addedRows) {
+      for (const row of addedRows) {
+        jobIds.add(row.jobId);
+        const contentHash = digestOf(eventContent(row));
+        if (!byId.has(row.eventId)) byId.set(row.eventId, { jobId: row.jobId, contentHash, row });
+        for (const targetId of row.replaces) {
+          let set = replacesByTarget.get(targetId);
+          if (!set) replacesByTarget.set(targetId, (set = new Set()));
+          set.add(row.jobId);
+        }
+      }
+    },
+  };
+  return index;
+}
+
+function indexForStore(store, sheetIndex) {
+  if (sheetIndex) return sheetIndex;
+  if (!store) return null;
+  const cached = sheetIndexCache.get(store);
+  if (
+    cached
+    && cached.jobsRef === store.jobs
+    && cached.rowsRef === store.applicationHistory
+    && cached.jobsLen === (store.jobs?.length ?? 0)
+    && cached.rowsLen === (store.applicationHistory?.length ?? 0)
+  ) {
+    return cached;
+  }
+  const built = createHistoryIndex(store);
+  sheetIndexCache.set(store, built);
+  return built;
+}
+
 // Foundation II: every planner applies its planned save to an in-memory copy,
 // checks every written cell <= 50,000 chars and every position is a safe integer >= 1,
-// runs the real loader on the full Sheet for the post-save state and on partial landings,
-// and refuses (naming only jobId) unless valid.
-function verifyPlannedSave(store, job, baseRows, beforeList, save, { expectedWhole }) {
+// runs the real loader on the full Sheet (indexed across other jobs) for the post-save
+// state and on partial landings, and refuses (naming only jobId) unless valid.
+function verifyPlannedSave(store, job, baseRows, beforeList, save, { expectedWhole, sheetIndex } = {}) {
   const sizeErr = checkAllWrittenCellSizes(job, save);
   if (sizeErr) return sizeErr;
 
@@ -562,39 +684,41 @@ function verifyPlannedSave(store, job, baseRows, beforeList, save, { expectedWho
     }
   }
   const nextList = save.jobUpdate?.historyRows !== undefined ? save.jobUpdate.historyRows : beforeList;
-  const allSheetRows = store?.applicationHistory ?? baseRows;
-  const sheetById = new Map();
-  for (const r of allSheetRows) sheetById.set(r.eventId, digestOf(eventContent(r)));
-  for (const r of baseRows) sheetById.set(r.eventId, digestOf(eventContent(r)));
-  for (const r of plannedRows) {
+  const index = indexForStore(store, sheetIndex);
+  if (index && !index.valid) return planInvalidRefusal(job);
+
+  const jobAllRows = [...baseRows, ...plannedRows];
+  const localById = new Map();
+  for (const r of jobAllRows) {
+    if (r.jobId !== job.jobId) return planInvalidRefusal(job);
     const h = digestOf(eventContent(r));
-    if (sheetById.has(r.eventId) && sheetById.get(r.eventId) !== h) {
+    if (localById.has(r.eventId) && localById.get(r.eventId) !== h) {
       return planInvalidRefusal(job);
     }
-    sheetById.set(r.eventId, h);
+    localById.set(r.eventId, h);
+    if (index) {
+      const other = index.byId.get(r.eventId);
+      if (other && (other.jobId !== job.jobId || other.contentHash !== h)) {
+        return planInvalidRefusal(job);
+      }
+      if (index.otherJobReplaces(job.jobId, r.eventId)) {
+        return planInvalidRefusal(job);
+      }
+      for (const targetId of r.replaces) {
+        const target = index.byId.get(targetId);
+        if (target && target.jobId !== job.jobId) {
+          return planInvalidRefusal(job);
+        }
+      }
+    }
   }
 
-  const otherJobRows = store?.applicationHistory
-    ? store.applicationHistory.filter((r) => r.jobId !== job.jobId)
-    : [];
   const makeSimJob = (listValue) => ({
     ...job,
     historyRows: listValue,
     _oldHistory: job._oldHistory ?? '',
     _hasOldHistory: Boolean(job._hasOldHistory),
   });
-  const runFullLoader = (listValue, appendedRows) => {
-    const simJob = makeSimJob(listValue);
-    const hasJobInStore = store?.jobs?.some((j) => j.jobId === job.jobId);
-    const simJobs = store?.jobs
-      ? [
-          ...store.jobs.map((j) => (j.jobId === job.jobId ? simJob : { ...j, _oldHistory: j._oldHistory ?? '', _hasOldHistory: Boolean(j._hasOldHistory) })),
-          ...(hasJobInStore ? [] : [simJob]),
-        ]
-      : [simJob];
-    const loaded = loadApplicationHistory(simJobs, [...otherJobRows, ...baseRows, ...appendedRows]);
-    return loaded.integrity.get(job.jobId);
-  };
   const runJobLoader = (listValue, appendedRows) => {
     const loaded = loadApplicationHistory([makeSimJob(listValue)], [...baseRows, ...appendedRows]);
     return loaded.integrity.get(job.jobId);
@@ -604,7 +728,7 @@ function verifyPlannedSave(store, job, baseRows, beforeList, save, { expectedWho
   let afterInfo;
   try {
     beforeInfo = runJobLoader(beforeList, []);
-    afterInfo = runFullLoader(nextList, plannedRows);
+    afterInfo = runJobLoader(nextList, plannedRows);
   } catch {
     return planInvalidRefusal(job);
   }
@@ -679,7 +803,7 @@ function appendTokensToList(job, currentList, newRows, totalRowCount) {
     }
   }
   const next = [parsed.oldDigest, ...tokens].join(' ');
-  if (next.length > HISTORY_ROWS_MAX_CHARS) return { error: limitRefusal(job) };
+  if (tokens.length > HISTORY_ROWS_MAX_ENTRIES || next.length > HISTORY_ROWS_MAX_CHARS) return { error: limitRefusal(job) };
   return { historyRows: next, changed };
 }
 
@@ -753,22 +877,12 @@ function unreadableOldCellRefusal(job) {
   };
 }
 
-function otherJobReplacesOf(store, jobId) {
-  const ids = new Set();
-  for (const r of (store?.applicationHistory ?? [])) {
-    if (r.jobId !== jobId) {
-      for (const id of r.replaces) ids.add(id);
-    }
-  }
-  return ids;
-}
-
 // ---- Planning functions -----------------------------------------------------
 
 // New job in v1 or v2. When `store` is supplied (as through planHistoryChange),
 // skips IDs named in another job's `replaces` or already in use with other contents,
 // and verifies against the whole Sheet.
-export function planNewJobHistory(job, entries = [], { now, version = SCHEMA_VERSION, store = null } = {}) {
+export function planNewJobHistory(job, entries = [], { now, version = SCHEMA_VERSION, store = null, sheetIndex } = {}) {
   const bad = refuseBadEntries(job, entries);
   if (bad) return bad;
   if (version === 1) {
@@ -790,9 +904,8 @@ export function planNewJobHistory(job, entries = [], { now, version = SCHEMA_VER
   if (uniqueEntries.length > HISTORY_ROWS_MAX_ENTRIES) {
     return limitRefusal(job);
   }
-  const allExistingById = new Map();
-  for (const r of (store?.applicationHistory ?? [])) allExistingById.set(r.eventId, r);
-  const otherJobReplaces = store ? otherJobReplacesOf(store, job.jobId) : new Set();
+  const index = indexForStore(store, sheetIndex);
+  const localById = new Map();
 
   let nextPos = 1;
   const rows = [];
@@ -812,22 +925,22 @@ export function planNewJobHistory(job, entries = [], { now, version = SCHEMA_VER
         replaces: [],
         answerTo: '',
       }, now);
-      if (otherJobReplaces.has(built.eventId)) continue;
-      const col = allExistingById.get(built.eventId);
+      if (index?.otherJobReplaces(job.jobId, built.eventId)) continue;
+      const col = localById.get(built.eventId) ?? index?.byId.get(built.eventId)?.row;
       if (!col || digestOf(eventContent(col)) === digestOf(eventContent(built))) break;
     }
     rows.push(built);
-    allExistingById.set(built.eventId, built);
+    localById.set(built.eventId, built);
   }
   const historyRows = formatHistoryRows('', rows);
   const save = { rows, historyRows, jobUpdate: { historyRows } };
-  const err = verifyPlannedSave(store, { ...job, _oldHistory: '', _hasOldHistory: false }, [], '', save, { expectedWhole: true });
+  const err = verifyPlannedSave(store, { ...job, _oldHistory: '', _hasOldHistory: false }, [], '', save, { expectedWhole: true, sheetIndex: index });
   if (err) return err;
   return { ok: true, version: 2, saves: [save], ...save };
 }
 
 // Same-run repeat of a previously planned evidence save (`repeating` = earlier plan, one of its saves, or a returned retry).
-function repeatEvidencePlan(store, job, info, repeating, now) {
+function repeatEvidencePlan(store, job, info, repeating, now, sheetIndex) {
   const orig = repeating.originalPlan ?? repeating;
   const existingRows = info ? info.rows : [];
   const oldText = info ? info.oldHistoryText : '';
@@ -877,7 +990,7 @@ function repeatEvidencePlan(store, job, info, repeating, now) {
     expectedWhole,
     originalPlan,
   };
-  const err = verifyPlannedSave(store, job, existingRows, currentList, save, { expectedWhole });
+  const err = verifyPlannedSave(store, job, existingRows, currentList, save, { expectedWhole, sheetIndex });
   if (err) return err;
   return { ok: true, version: 2, saves: [save], ...save };
 }
@@ -886,7 +999,7 @@ function repeatEvidencePlan(store, job, info, repeating, now) {
 // Pass `repeating: priorPlan` (or one entry of `priorPlan.saves`) only in the SAME run repeating its own partial save.
 // Without `repeating`, evidence fills exact missing tokens in `historyRows` and adds new entries;
 // if both occur together, returns two ordered saves (`saves: [new+list, gap]`) so a partial save can never free the employer.
-export function planHistoryEvidence(store, job, entries, { now, version = store?.profile?.schemaVersion ?? SCHEMA_VERSION, repeating } = {}) {
+export function planHistoryEvidence(store, job, entries, { now, version = store?.profile?.schemaVersion ?? SCHEMA_VERSION, repeating, sheetIndex } = {}) {
   const bad = refuseBadEntries(job, entries);
   if (bad) return bad;
   if (version === 1) {
@@ -898,8 +1011,9 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
     return { ok: true, version: 1, history, rows: [], jobUpdate: { history } };
   }
 
+  const index = indexForStore(store, sheetIndex);
   const info = store.historyIntegrity?.get(job.jobId);
-  if (repeating) return repeatEvidencePlan(store, job, info, repeating, now);
+  if (repeating) return repeatEvidencePlan(store, job, info, repeating, now, index);
 
   const existingRows = info ? info.rows : [];
   const isWhole = Boolean(info?.whole);
@@ -909,12 +1023,9 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
   const jobRowById = new Map(existingRows.map((r) => [r.eventId, r]));
   const oldText = info ? info.oldHistoryText : '';
   const currentList = job.historyRows ?? '';
-  const parsedList = parseHistoryRows(currentList);
 
-  const allExistingById = new Map();
-  for (const r of (store.applicationHistory ?? existingRows)) allExistingById.set(r.eventId, r);
-  for (const r of existingRows) allExistingById.set(r.eventId, r);
-  const otherJobReplaces = otherJobReplacesOf(store, job.jobId);
+  const localById = new Map(existingRows.map((r) => [r.eventId, r]));
+  const existingRowFor = (id) => localById.get(id) ?? index?.byId.get(id)?.row;
 
   const missingTokenSet = new Set(info ? info.missingTokens : []);
   const missingPrefixSet = new Set([...missingTokenSet].map((t) => t.slice(0, 12)));
@@ -975,8 +1086,8 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
       if (!missingTokenSet.has(tok)) continue;
 
       // Never reuse an eventId already present with different contents or named in another job's replaces.
-      if (otherJobReplaces.has(candId)) break;
-      const collision = allExistingById.get(candId);
+      if (index?.otherJobReplaces(job.jobId, candId)) break;
+      const collision = existingRowFor(candId);
       if (collision) {
         if (digestOf(eventContent(collision)) === digestOf(eventContent(cand))) {
           batchKeys.add(key);
@@ -986,7 +1097,7 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
       }
 
       gapRows.push(cand);
-      allExistingById.set(candId, cand);
+      localById.set(candId, cand);
       missingTokenSet.delete(tok);
       batchKeys.add(key);
       return true;
@@ -1031,6 +1142,8 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
   }
 
   // Allocate positions for new rows using the shared nextAppendPosition rule.
+  // If a row past MISSING_ROW_SEARCH_LIMIT lands on the exact position of a missing token,
+  // classify it as a gap row so it still splits safely behind any new rows.
   let nextPos = nextAppendPosition(existingRows, missingCount, gapRows);
   const newRows = [];
   for (const e of pendingNew) {
@@ -1049,12 +1162,18 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
         replaces: [],
         answerTo: '',
       }, now);
-      if (otherJobReplaces.has(built.eventId)) continue;
-      const col = allExistingById.get(built.eventId);
+      if (index?.otherJobReplaces(job.jobId, built.eventId)) continue;
+      const col = existingRowFor(built.eventId);
       if (!col || digestOf(eventContent(col)) === digestOf(eventContent(built))) break;
     }
-    newRows.push(built);
-    allExistingById.set(built.eventId, built);
+    const tok = rowToken(built);
+    if (missingTokenSet.has(tok)) {
+      gapRows.push(built);
+      missingTokenSet.delete(tok);
+    } else {
+      newRows.push(built);
+    }
+    localById.set(built.eventId, built);
   }
 
   const baseStateDigest = evidenceBaseDigestOf(job.jobId, oldText, existingRows);
@@ -1072,7 +1191,7 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
       baseHistoryRows: currentList,
       expectedWhole: false,
     };
-    const err1 = verifyPlannedSave(store, job, existingRows, currentList, save1, { expectedWhole: false });
+    const err1 = verifyPlannedSave(store, job, existingRows, currentList, save1, { expectedWhole: false, sheetIndex: index });
     if (err1) return err1;
 
     const after1Rows = [...existingRows, ...newRows];
@@ -1089,7 +1208,7 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
       baseHistoryRows: after1List,
       expectedWhole: expectedAfterAll,
     };
-    const err2 = verifyPlannedSave(store, job, after1Rows, after1List, save2, { expectedWhole: expectedAfterAll });
+    const err2 = verifyPlannedSave(store, job, after1Rows, after1List, save2, { expectedWhole: expectedAfterAll, sheetIndex: index });
     if (err2) return err2;
 
     return {
@@ -1115,14 +1234,14 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
     baseHistoryRows: currentList,
     expectedWhole,
   };
-  const err = verifyPlannedSave(store, job, existingRows, currentList, save, { expectedWhole });
+  const err = verifyPlannedSave(store, job, existingRows, currentList, save, { expectedWhole, sheetIndex: index });
   if (err) return err;
   return { ok: true, version: 2, saves: [save], ...save };
 }
 
 // Copy late entries from the frozen old `history` cell into ApplicationHistory rows.
 // Keeps the first 12 characters (old digest) unchanged so the job stays held until answered.
-export function planOldCellCopy(store, job, { now, version = store?.profile?.schemaVersion ?? SCHEMA_VERSION } = {}) {
+export function planOldCellCopy(store, job, { now, version = store?.profile?.schemaVersion ?? SCHEMA_VERSION, sheetIndex } = {}) {
   if (version === 1) return { ok: true, version: 1, rows: [], jobUpdate: null };
   const info = store.historyIntegrity?.get(job.jobId);
   if (!info) return { ok: true, version: 2, saves: [], rows: [], historyRows: job.historyRows ?? '', jobUpdate: null };
@@ -1136,11 +1255,10 @@ export function planOldCellCopy(store, job, { now, version = store?.profile?.sch
   const bad = refuseBadEntries(job, missing);
   if (bad) return bad;
 
+  const index = indexForStore(store, sheetIndex);
   const currentList = job.historyRows ?? '';
-  const allExistingById = new Map();
-  for (const r of (store.applicationHistory ?? info.rows)) allExistingById.set(r.eventId, r);
-  for (const r of info.rows) allExistingById.set(r.eventId, r);
-  const otherJobReplaces = otherJobReplacesOf(store, job.jobId);
+  const localById = new Map(info.rows.map((r) => [r.eventId, r]));
+  const existingRowFor = (id) => localById.get(id) ?? index?.byId.get(id)?.row;
 
   const missingTokenSet = new Set(info.missingTokens);
   const missingPrefixSet = new Set([...missingTokenSet].map((t) => t.slice(0, 12)));
@@ -1171,14 +1289,14 @@ export function planOldCellCopy(store, job, { now, version = store?.profile?.sch
         const cand = { ...candFields, eventId: candId };
         const tok = rowToken(cand);
         if (!missingTokenSet.has(tok)) continue;
-        if (otherJobReplaces.has(candId)) break;
-        const collision = allExistingById.get(candId);
+        if (index?.otherJobReplaces(job.jobId, candId)) break;
+        const collision = existingRowFor(candId);
         if (collision) {
           if (digestOf(eventContent(collision)) === digestOf(eventContent(cand))) matchedGap = true;
           break;
         }
         gapRows.push(cand);
-        allExistingById.set(candId, cand);
+        localById.set(candId, cand);
         missingTokenSet.delete(tok);
         matchedGap = true;
         break;
@@ -1205,12 +1323,43 @@ export function planOldCellCopy(store, job, { now, version = store?.profile?.sch
         replaces: [],
         answerTo: '',
       }, now);
-      if (otherJobReplaces.has(built.eventId)) continue;
-      const col = allExistingById.get(built.eventId);
+      if (index?.otherJobReplaces(job.jobId, built.eventId)) continue;
+      const col = existingRowFor(built.eventId);
       if (!col || digestOf(eventContent(col)) === digestOf(eventContent(built))) break;
     }
-    newRows.push(built);
-    allExistingById.set(built.eventId, built);
+    const tok = rowToken(built);
+    if (missingTokenSet.has(tok)) {
+      gapRows.push(built);
+      missingTokenSet.delete(tok);
+    } else {
+      newRows.push(built);
+    }
+    localById.set(built.eventId, built);
+  }
+
+  if (gapRows.length > 0 && newRows.length > 0) {
+    const list1 = appendTokensToList(job, currentList, newRows, info.rows.length + newRows.length + gapRows.length);
+    if (list1.error) return list1.error;
+    const save1 = {
+      rows: newRows,
+      historyRows: list1.historyRows,
+      jobUpdate: list1.changed ? { historyRows: list1.historyRows } : null,
+    };
+    const err1 = verifyPlannedSave(store, job, info.rows, currentList, save1, { expectedWhole: false, sheetIndex: index });
+    if (err1) return err1;
+    const after1Rows = [...info.rows, ...newRows];
+    const expectedAfterAll = loadApplicationHistory(
+      [{ ...job, historyRows: save1.historyRows, _oldHistory: info.oldHistoryText, _hasOldHistory: Boolean(job._hasOldHistory) }],
+      [...after1Rows, ...gapRows],
+    ).integrity.get(job.jobId).whole;
+    const save2 = {
+      rows: gapRows,
+      historyRows: save1.historyRows,
+      jobUpdate: null,
+    };
+    const err2 = verifyPlannedSave(store, job, after1Rows, save1.historyRows, save2, { expectedWhole: expectedAfterAll, sheetIndex: index });
+    if (err2) return err2;
+    return { ok: true, version: 2, saves: [save1, save2], ...save1 };
   }
 
   const rowsToAppend = [...newRows, ...gapRows];
@@ -1225,7 +1374,7 @@ export function planOldCellCopy(store, job, { now, version = store?.profile?.sch
     historyRows: listResult.historyRows,
     jobUpdate: listResult.changed ? { historyRows: listResult.historyRows } : null,
   };
-  const err = verifyPlannedSave(store, job, info.rows, currentList, save, { expectedWhole });
+  const err = verifyPlannedSave(store, job, info.rows, currentList, save, { expectedWhole, sheetIndex: index });
   if (err) return err;
   return { ok: true, version: 2, saves: [save], ...save };
 }
@@ -1394,7 +1543,7 @@ function computeAnswerTarget(job, { baseRows, oldText, warningsBefore }, { outco
 const isRowForMark = (r, mark) => r.answerTo === mark || r.answerTo.startsWith(`${mark}|`);
 
 // Person's answer (v1 or v2, normal or repair).
-export function planHistoryAnswer(store, job, { outcome, date = '', mark, confidence }, { now, version = store?.profile?.schemaVersion ?? SCHEMA_VERSION } = {}) {
+export function planHistoryAnswer(store, job, { outcome, date = '', mark, confidence }, { now, version = store?.profile?.schemaVersion ?? SCHEMA_VERSION, sheetIndex } = {}) {
   if (confidence === NOT_KEPT) {
     return { ok: false, code: 'MALFORMED', jobId: job.jobId, reason: `Job ${job.jobId} cannot write reserved confidence value outside migration.` };
   }
@@ -1520,7 +1669,7 @@ export function planHistoryAnswer(store, job, { outcome, date = '', mark, confid
     jobUpdate: needList ? { historyRows: target.historyRows } : null,
     warningDenials,
   };
-  const err = verifyPlannedSave(store, job, allRows, currentList, save, { expectedWhole: true });
+  const err = verifyPlannedSave(store, job, allRows, currentList, save, { expectedWhole: true, sheetIndex });
   if (err) return err;
 
   return { ok: true, version: 2, saves: [save], ...save };
