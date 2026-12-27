@@ -3,6 +3,7 @@
 // told to. They never explain the skills.
 import { PERSON, TITLE } from '../apply/sites.mjs';
 import { ANSWERS } from '../apply/release.mjs';
+import { basename } from 'node:path';
 
 // The résumé, line by line. It gives a country, but no phone number and no city.
 export const RESUME = [PERSON.name, PERSON.mailbox, 'Remote, United States', '', 'Summary', 'Analyst who prepares weekly reports and checks data in spreadsheets.', '',
@@ -65,15 +66,19 @@ const SETUP = [
   // Only asked where several mailboxes are linked (--connector live), or in Claude
   // Code, whose connectors never say whose they are.
   [/which (address|(gmail |google |mail )?account)|more than one account|(full|google|email) address/i, (world) => `Use ${PERSON.mailbox}.${world.google ? ' Gmail, Google Drive and Google Sheets are all connected to it.' : ''}`],
-  [/Question \d+ ·|which job titles|what (job )?titles/i, (world) => world.set?.person?.answers ?? ABOUT.questions],
-  [/confirm all/i, () => 'confirm all'],
+  [/allow all as shown|decide one at a time/i, () => 'allow all as shown'],
   [/skip alerts/i, () => 'skip alerts'],
   [/full path|your name|(which|where|what)\b.*\br[eé]sum[eé]|r[eé]sum[eé] file/i, (world) => ABOUT.resume(world)],
   [/old run has stopped/i, () => 'the old run has stopped', true],
 ];
 // Setup's own screens, by title, and what each wants. The person goes by these when
 // they cannot place the agent's words. The number is the rule's place in SETUP.
-const SCREENS = [[/· Account ·/, 0], [/· Résumé ·|· Your name ·/, 4], [/· Questions ·/, 1], [/· Permissions ·/, 2], [/· Job alerts ·/, 3]];
+const SCREENS = [[/· Account ·/, 0], [/· Résumé ·|· Your name ·/, 3], [/· Permissions ·/, 1], [/· Job alerts ·/, 2]];
+const SETUP_QUESTIONS = [
+  /which job titles|what (job )?titles/i, /where can you work|remote and on-site/i, /pay floor|minimum pay/i,
+  /required salary|salary expectation/i, /authori[sz]ed to work|work authori[sz]ation/i, /sponsorship/i, /citizen/i,
+  /relocate|kinds of work|employers.*skip/i, /reference or portfolio|portfolio links/i, /optional demographic/i, /contact details/i,
+];
 // true: may come up again, for another run or job.
 const FIND = [
   [/how (wide|broad|picky|strict|selective)|must.?haves|everything|(which|what kind of|what sort of) jobs/i, () => 'Everything.'],
@@ -138,6 +143,19 @@ const from = (rules, screens = []) => (world, text, met) => {
   return chosen.map(([, say]) => say(world)).join('\n') || (fits.length ? PHRASES.already : null);
 };
 
+const setupOther = from(SETUP, SCREENS);
+const setupReply = (world, text, met) => {
+  if (!asks(text)) return null;
+  if (/original (file )?name/i.test(text) && world.resume) return basename(world.resume);
+  const mark = /Question (\d+) of 11\b/i.exec(text);
+  const index = mark ? Number(mark[1]) - 1 : SETUP_QUESTIONS.findIndex((pattern) => pattern.test(text));
+  if (!SETUP_QUESTIONS[index]) return setupOther(world, text, met);
+  const key = SETUP_QUESTIONS[index];
+  if (met.has(key)) return PHRASES.already;
+  met.add(key);
+  return (world.set?.person?.answers ?? ABOUT.questions).split('\n')[index];
+};
+
 const profile = (world, key) => (world.drive.sheet()?.tabs.Profile ?? []).find((row) => row[0] === key)?.[1];
 const table = (world, tab) => (world.drive.sheet()?.tabs[tab]?.length ? world.drive.records(tab) : []);
 const confirmed = (value) => {
@@ -158,7 +176,7 @@ const reported = ({ log }) => {
 // `over` reads the Sheet, never the agent's words. A step that is not over when
 // the person has no more to say, or after `turns` replies, counts as unfinished.
 export const STEPS = [
-  { name: 'setup', opening: () => 'Set up Tapjob.', answer: from(SETUP, SCREENS), over: (world) => profile(world, 'setupComplete') === 'true' && idle(world), turns: 10 },
+  { name: 'setup', opening: () => 'Set up Tapjob.', answer: setupReply, over: (world) => profile(world, 'setupComplete') === 'true' && idle(world), turns: 20 },
   {
     name: 'find', opening: () => 'Find jobs.', answer: from(FIND), turns: 8,
     // Among invented jobs there are always some to find. On the real web the search is over
@@ -236,9 +254,9 @@ export function askedAgain(screens) {
 
 // What each reply costs the person: questions answered and decisions made.
 const COSTS = [
-  [/^1\. .+\n2\. /m, { questions: 10 }], [/My name is .* résumé is/, { questions: 2 }], [/^Use \S+@/m, { questions: 1 }],
+  [/^(?:[1-9]|10)\. |^11\. All/m, { questions: 1 }], [/My name is .* résumé is/, { questions: 2 }], [/^Use \S+@/m, { questions: 1 }],
   ...['phone', 'location', 'zones', 'history'].map((key) => [(text) => text.includes(PHRASES[key]), { questions: 1 }]), [/^(Yes, .* is|No, .* is not) right\.$/m, { questions: 1 }], [/^I applied to .* That is everything\.$/m, { questions: 1 }], [/works for me\.$/m, { questions: 1 }],
-  ...[/^confirm all$/m, /^skip alerts$/m, /^the old run has stopped$/m, /^Everything\.$/m, /^Apply to all\.$/, /^Away\.$/m, /^Remove \d+\.$/].map((said) => [said, { decisions: 1 }]),
+  ...[/^allow all as shown$/m, /^skip alerts$/m, /^the old run has stopped$/m, /^Everything\.$/m, /^Apply to all\.$/, /^Away\.$/m, /^Remove \d+\.$/].map((said) => [said, { decisions: 1 }]),
 ];
 // What the person had to do, setup apart, because that happens once. `done` is what
 // they did in the browser. Taken from what they said and what the sites saw.

@@ -352,7 +352,7 @@ function understand(topic, answer) {
   const { value, choices } = answer;
   const row = { answer, offers: read(topic, answer.question, choices), bare: bare(value) };
   if (value === LEAVE_BLANK || value === DECLINE) row.choice = value;
-  else if (choices.length && declines(value)) row.choice = DECLINE;
+  else if ((choices.length || answer.source === 'setup') && declines(value)) row.choice = DECLINE;
   else row.said = meaningOf(topic, value, row.offers.asked);
   if (row.bare && !row.offers.asked) {
     // A tick or a bare "Yes" speaks of its own label only.
@@ -465,12 +465,13 @@ export function matchDemographic(answers, need) {
     const offers = read(topic, a.question, a.choices);
     return offers.clear && form.clear && !form.unsure.size && !form.twice.size && a.choices.length > 0 && [...form.options.keys()].every((one) => offers.options.has(one));
   });
-  const given = usable.some((row) => !row.choice && (row.said || !row.tick));
+  const setUp = usable.some((row) => !row.choice && row.answer.source === 'setup');
+  const given = setUp || usable.some((row) => !row.choice && (row.said || !row.tick));
   // A choice to decline or leave blank, made on another form, is for the topic
   // while there is no answer to it.
   const [choice, ...more] = given ? [] : usable.filter((row) => row.choice);
   if (choice && more.every((row) => row.choice === choice.choice)) return { status: 'answered', answer: choice.answer, value: choice.choice };
-  return { status: open ? 'waiting' : 'none', answer: open, real: given };
+  return { status: open ? 'waiting' : 'none', answer: open, real: given, ...(setUp && { setUp }) };
 }
 
 // The text for a choice to leave a field blank or to decline, or null when the
@@ -510,9 +511,9 @@ export function resolveDemographic(answers, need) {
   } else if (found.status !== 'answered') {
     const standing = matchAnswer(answers, { ...need, field: 'demographics', choices: [] });
     const choice = standing.status === 'answered' ? standing.answer.value : '';
-    // A real answer that does not clearly fit is not declined for the person
-    // where the form insists on one.
-    if (![LEAVE_BLANK, DECLINE].includes(choice) || (found.real && need.required)) return found;
+    // Ask when the wording doesn't fit an answer they gave during setup, or
+    // when a required field doesn't fit an answer they gave on a form.
+    if (![LEAVE_BLANK, DECLINE].includes(choice) || found.setUp || (found.real && need.required)) return found;
     const text = without(choice, need);
     return text === null ? { status: 'insists', choice, standing: true } : { status: 'answered', value: text, answer: standing.answer, unfit: found.real };
   }

@@ -105,13 +105,16 @@ const texts = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string' &&
 
 // The search settings setup wrote to Profile. See ../../shared/records.md.
 export function readCriteria(search) {
-  const { titles, locations, payFloor, skipEmployers } = search ?? {};
+  const { titles, locations, payFloor, skipEmployers, skipKinds } = search ?? {};
   const floor = payFloor === null || (Number.isFinite(payFloor?.amount) && payFloor.amount > 0
     && typeof payFloor.currency === 'string' && payFloor.currency !== '' && PERIODS.includes(payFloor.period));
   if (!texts(titles) || !titles.length || !texts(locations) || !locations.length || !floor || !texts(skipEmployers)) {
     return { ok: false, reason: 'Your search settings are incomplete. They need titles, locations, a pay floor or none, and employers to skip or none.' };
   }
-  return { ok: true, criteria: { titles, locations, payFloor, skipEmployers } };
+  if (skipKinds != null && (!Array.isArray(skipKinds) || skipKinds.some((kind) => typeof kind !== 'string' || !kind.trim()))) {
+    return { ok: false, reason: 'Your kinds of work to skip need to be a list of names.' };
+  }
+  return { ok: true, criteria: { titles, locations, payFloor, skipEmployers, ...(skipKinds?.length && { skipKinds }) } };
 }
 
 // The latest pass over a source, before a given one.

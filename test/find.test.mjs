@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { tempFolder } from '../practice/temp.mjs';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import { listedPosting, lists } from '../skills/tapjob-find/scripts/lists.mjs';
-import { alertSender, belowFloor, payAgainst, progress, employerUrl, payFaults, wordFaults, unread, STATUSES, TOPICS, ENOUGH, MINUTES } from '../skills/tapjob-find/scripts/leads.mjs';
+import { alertSender, belowFloor, payAgainst, progress, employerUrl, payFaults, wordFaults, unread, readCriteria, STATUSES, TOPICS, ENOUGH, MINUTES } from '../skills/tapjob-find/scripts/leads.mjs';
+import { digestOf } from '../skills/shared/lib/digest.mjs';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
 import { employerKey } from '../skills/shared/lib/employers.mjs';
 import { ALERT_SEARCH } from '../skills/shared/lib/mail-search.mjs';
@@ -115,6 +116,34 @@ const one = (store, name) => {
 const listed = (store) => store.jobs.filter((j) => j.listId).sort((a, b) => a.number - b.number);
 const names = (jobs) => jobs.map((j) => j.employer).sort();
 const actions = (text) => text.split('**What you can do next**')[1].split('\n').filter((l) => l.startsWith('- '));
+
+test('find follow-up requires a judgment only when kinds of work are skipped', async () => {
+  const { employerExceptions, ...originalCriteria } = SEARCH;
+  for (const skipKinds of [undefined, [], null]) assert.equal(digestOf(readCriteria({ ...SEARCH, skipKinds }).criteria), digestOf(originalCriteria));
+  const m = await machine((r) => { blank(r); setProfile(r, 'search', { ...SEARCH, skipKinds: ['Door-to-door sales'] }); });
+  const candidates = [
+    lead('Known Kind', { skipKind: 'Door-to-door sales' }),
+    lead('Other Duties', { skipKind: 'none', reason: 'Analyzes data for the door-to-door sales team' }),
+    lead('Missing Kind'), lead('Unknown Kind', { skipKind: 'unknown' }), lead('Unlisted Kind', { skipKind: 'Retail' }),
+  ];
+  const result = await m.plan(candidates);
+  assert.match(result.summary.removed[0]?.reason, /kind of work you skip/);
+  const store = await m.store();
+  assert.deepEqual(names(store.jobs.filter((job) => job.selected)), ['Other Duties']);
+  assert.match(one(store, 'Known Kind').reason, /Door-to-door sales/);
+  for (const name of ['Missing Kind', 'Unknown Kind', 'Unlisted Kind']) assert.match(one(store, name).reason, /kind of work/);
+  await m.plan([lead('Missing Kind', { skipKind: 'none' })]);
+  assert.equal(one(await m.store(), 'Missing Kind').selected, true);
+  await m.plan([lead('Other Duties', { skipKind: 'unknown' })]);
+  assert.equal(one(await m.store(), 'Other Duties').selected, false);
+  await m.plan([lead('Other Duties', { skipKind: 'none' })]);
+  assert.equal(one(await m.store(), 'Other Duties').selected, true);
+  const checkedAt = '2026-12-22T10:30:00Z';
+  await m.plan([lead('Repeated Reading', { skipKind: 'none', checkedAt }), lead('Repeated Reading')]);
+  assert.equal(one(await m.store(), 'Repeated Reading').selected, false);
+  await m.plan([lead('Repeated Reading', { skipKind: 'none', checkedAt }), lead('Repeated Reading', { skipKind: 'Door-to-door sales' })]);
+  assert.match(one(await m.store(), 'Repeated Reading').reason, /kind of work you skip/);
+});
 
 test('employer names, alert senders and pay are compared conservatively', () => {
   assert.equal(employerKey('The Exámple Co., Inc.'), 'example');

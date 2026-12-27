@@ -93,6 +93,7 @@ four.
 | `titles`, `locations` | non-empty lists of text; locations include remote and on-site limits |
 | `payFloor` | `null`, or `{amount, currency, period, basis}` with period `year`, `month`, `week`, `day` or `hour` and basis `base`, `total` or `""` |
 | `skipEmployers` | employer names, `[]` for none |
+| `skipKinds` | kinds of work to skip by their main duties, `[]` or absent for none |
 | `employerExceptions` | employerKeys allowed more than one role |
 
 Find saves a job whose material eligibility is unknown as `unverified` and

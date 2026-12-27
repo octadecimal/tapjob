@@ -44,6 +44,7 @@ const GENERAL = ' [general]';
 const LOCAL = ' [this job only]';
 const NOT_TICKED = 'Not ticked: ';
 const HELD = 'Not verified: ';
+const KIND_UNCHECKED = 'the kind of work was not compared';
 const NOTE = 'Note: ';
 // No question can settle this one: somebody has to read it.
 const CUT = 'could not be read to its end';
@@ -236,7 +237,7 @@ function coverage(previous, history, jobs, applications, own) {
 
 // ---- Leads ----
 
-function normalize(lead, jobs, now, ignored) {
+function normalize(lead, jobs, now, ignored, skipKinds) {
   const employer = string(lead?.employer, 200);
   if (!SOURCE_KINDS.includes(lead?.sourceKind)) {
     ignored.kind += 1;
@@ -269,8 +270,11 @@ function normalize(lead, jobs, now, ignored) {
     [lead.sourceKind === 'thread' && !currentThread(lead.thread, now), 'the hiring thread is old or was not checked', 'Find the job in the current thread or on the employer’s own page'],
     [Boolean(lead.postedAt) && isOld(lead.postedAt, now) && !string(lead.openSign), `posted ${string(lead.postedAt).slice(0, 10)}`, 'See it on the employer’s job list today or open its form, and say so in `openSign`'],
   ].filter(([doubt]) => doubt).map(([, why, finish]) => ({ why, finish }));
+  const kindUnchecked = trusted && open === true && skipKinds && lead.skipKind !== 'none' && !skipKinds.includes(lead.skipKind);
+  if (kindUnchecked) doubts.push({ why: KIND_UNCHECKED, finish: 'Give `skipKind` as one of the kinds you skip, or `none`' });
   return {
     lead, employer, employerKey: keyFor(jobs, employer), postingId, url, aliases, doubts, looked,
+    kindUnchecked,
     lookUp: !looked && open !== false && (!trusted || open !== true),
     verification: open === false ? 'closed' : doubts.length ? 'unverified' : 'verified',
   };
@@ -293,7 +297,8 @@ function group(leads, jobs) {
     const sorted = members.map((m) => [m, JSON.stringify(m.lead)])
       .sort(([a, x], [b, y]) => (readAt(a) === readAt(b) ? 0 : readAt(b) - readAt(a)) || shut(b) - shut(a) || (x < y ? -1 : x > y ? 1 : 0)).map(([m]) => m);
     const direct = sorted.filter((m) => m.verification !== 'unverified');
-    const readings = direct.length ? direct : sorted.slice(0, 1);
+    const pending = sorted.find((m) => m.kindUnchecked && (!direct.length || readAt(m) >= readAt(direct[0])));
+    const readings = pending && direct[0]?.verification !== 'closed' ? [pending] : direct.length ? direct : sorted.slice(0, 1);
     return { ...readings[0], members, readings };
   });
 }
@@ -804,7 +809,8 @@ function plan(ctx, input, env) {
   const outOf = ({ lead, verification }) => (verification === 'closed' ? 'posting closed'
     : lead.titleMatch === 'no' ? 'title'
       : lead.locationMatch === 'no' ? 'location'
-        : verification === 'verified' && belowFloor(lead.pay, criteria.payFloor) ? 'below your pay floor' : '');
+        : verification === 'verified' && criteria.skipKinds?.includes(lead.skipKind) && lead.skipKind !== 'none' ? `kind of work you skip · ${string(lead.skipKind, 200)}`
+          : verification === 'verified' && belowFloor(lead.pay, criteria.payFloor) ? 'below your pay floor' : '');
   // Everything that is known about a job, from all direct readings together. When
   // only some of them would have it removed, it stays, in doubt.
   const judge = (job, readings, lead, options) => {
@@ -854,6 +860,11 @@ function plan(ctx, input, env) {
       dismiss(job, drop, wait && ['location', UNMET].includes(drop) ? `${REFUSED}${job.reason}` : undefined);
       return;
     }
+    if (found.kindUnchecked && !(readAt(found) < Date.parse(job.checkedAt))) {
+      const reason = partsOf(job.reason, NOT_TICKED).includes(KIND_UNCHECKED) ? job.reason : both(job.reason, NOT_TICKED + KIND_UNCHECKED);
+      Object.assign(job, { selected: false, verification: 'unverified', reason });
+      return;
+    }
     if (found.verification !== 'verified' || !isRead(found)) return;
     const settled = ({ question }) => (is(LOCATION)({ question }) ? lead.locationMatch === 'yes' : is(UNCHECKED)({ question }) ? checked
       : !placeholder(question) && ['met', 'unmet'].includes(known.find(is(question))?.status));
@@ -866,7 +877,7 @@ function plan(ctx, input, env) {
   };
 
   const newlyHeld = [];
-  for (const found of group(input.candidates.map((c) => normalize(c, jobs, now, ignored)).filter(Boolean), jobs)) {
+  for (const found of group(input.candidates.map((c) => normalize(c, jobs, now, ignored, criteria.skipKinds)).filter(Boolean), jobs)) {
     const matches = jobs.filter((j) => found.members.some((m) => samePosting(j, m)));
     const settled = matches.filter((j) => j.listId || j.dismissed || applied.has(j.jobId));
     if (settled.length) {

@@ -156,7 +156,7 @@ function session(w, person = {}, { runId, override = {}, ahead = {}, onOp, onRes
         gmail: w.gmail.map((l) => call('gmail_get_profile', { link_id: l }).emailAddress),
         drive: [call('google_drive_get_profile', {}).emailAddress],
       },
-      name: 'Sam O\'Example', resumeFile: w.resume, facts: { stated: { name: 'Sam O\'Example' }, provisional: {} }, timeZone: 'America/Los_Angeles',
+      name: 'Sam O\'Example', resumeFile: w.resume, resumeName: 'resume.pdf', facts: { stated: { name: 'Sam O\'Example' }, provisional: {} }, timeZone: 'America/Los_Angeles',
       ...Object.fromEntries(Object.entries(person).filter(([key]) => !WHEN_ASKED[key] || asked.has(WHEN_ASKED[key]))), ...ahead, ...known, ...override,
     };
     spoil?.(input);
@@ -748,7 +748,7 @@ test('the trash is known only from both finished searches', (t) => {
     // Extra files make the searches run over several pages.
     for (const title of ['Tapjob notes', 'Tapjob - Someone', 'Tapjob ideas']) w.connector.add(WORK, title, { permissions: [{ type: 'user', role: 'owner', emailAddress: WORK }, { type: 'user', role: 'reader', emailAddress: ME }], shared: true });
     const single = world(t);
-    const queries = planSetup({ project: single.project, capabilities: CAPABILITIES, interpretsInput: false, accounts: { gmail: [ME], drive: [ME] }, name: 'Sam', resumeFile: w.resume }, { lockRoot: w.lockRoot, now: w.now() }).queries;
+    const queries = planSetup({ project: single.project, capabilities: CAPABILITIES, interpretsInput: false, accounts: { gmail: [ME], drive: [ME] }, name: 'Sam', resumeFile: w.resume, resumeName: 'resume.pdf' }, { lockRoot: w.lockRoot, now: w.now() }).queries;
     const empty = { searches: { active: { query: queries.active, pages: [{ files: [], nextPageToken: null }] }, trashed: { query: queries.trashed, pages: [{ files: [], nextPageToken: null }] } }, files: [] };
     const narrower = structuredClone(empty);
     for (const s of Object.values(narrower.searches)) s.query = s.query.replace("contains 'Tapjob'", "= 'Tapjob - Sam'");
@@ -981,6 +981,13 @@ const EXITS = {
     writeFileSync(join(p.root, 'creating', `${sha256(ME).slice(0, 32)}.json`), JSON.stringify({ folder, profileId }));
   },
   'no résumé given': (i) => { delete i.resumeFile; },
+  'no original résumé name': (i) => { delete i.resumeName; },
+  'résumé copy clashes': (i, p) => {
+    if (!i.resumeFile || !existsSync(i.resumeFile)) return;
+    const folder = join(p.project, 'resume', sha256(readFileSync(i.resumeFile)).slice(0, 8));
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'resume.pdf'), 'different synthetic bytes');
+  },
   'no name given': (i) => { i.name = ''; },
   'no name when creating': (i, p) => { i.name = ' '; edit(p.at('setup.json'), { createRequestedBy: other.run }); i.noSheetInDrive = true; edit(p.at('setup.json'), { lookedFor: [p.local('setup.json')?.profileId] }); },
   'résumé gone': (i, p) => edit(p.at('binding.json'), { resumeFile: join(p.root, 'gone.pdf') }),
