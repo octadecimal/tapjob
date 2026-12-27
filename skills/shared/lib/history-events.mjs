@@ -8,7 +8,7 @@ import { isDate, isObject, isTime } from './values.mjs';
 export const HISTORY_ROWS_MAX_CHARS = 50000;
 export const HISTORY_ROWS_MAX_ENTRIES = 1999;
 export const MAX_CELL_CHARS = 50000;
-export const MAX_HISTORY_POSITION = 5000;
+export const MISSING_ROW_SEARCH_LIMIT = 5000;
 export const NOT_KEPT = 'notKept';
 export const INTEGRITY_HOLD_SOURCE = 'history check';
 
@@ -23,7 +23,8 @@ const isUnsettled = (h) => unsettled(h) || h.confidence === NOT_KEPT;
 const isCertain = (h) => HISTORY_OUTCOMES.includes(h.outcome) && h.outcome !== 'uncertain' && h.confidence !== 'ambiguous' && h.confidence !== NOT_KEPT;
 const when = (h) => (isDate(h.date) || isTime(h.date) ? Date.parse(h.date) : NaN);
 const isIntegrityHoldEntry = (entry) => Boolean(entry && entry._integrityHold === true);
-const sortRows = (rows) => [...rows].sort((a, b) => a.position - b.position || a.eventId.localeCompare(b.eventId));
+const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const sortRows = (rows) => [...rows].sort((a, b) => a.position - b.position || cmpStr(a.eventId, b.eventId));
 const sameStrings = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
 
 // ---- postingMatch, eventId, digests and historyRows -------------------------
@@ -96,11 +97,12 @@ function buildEvent(job, fields, now) {
   return { ...base, eventId: eventIdFor(base) };
 }
 
-// Safe next position ignores tampered/bad-ID rows and positions outside 1..MAX_HISTORY_POSITION.
+// Safe next position ignores tampered/bad-ID rows; any row with a valid eventId
+// keeps and counts its safe-integer position >= 1.
 function safeNextPosition(rows) {
   let max = 0;
   for (const r of rows) {
-    if (r.eventId === eventIdFor(r) && Number.isSafeInteger(r.position) && r.position >= 1 && r.position <= MAX_HISTORY_POSITION && r.position > max) {
+    if (r.eventId === eventIdFor(r) && Number.isSafeInteger(r.position) && r.position >= 1 && r.position > max) {
       max = r.position;
     }
   }
@@ -146,7 +148,7 @@ function rootAncestorsOf(row, rowById, followRow) {
     for (const p of existingParents) walk(p);
   };
   if (followRow(row)) for (const id of row.replaces) walk(id);
-  return [...roots.values()].sort((a, b) => a.position - b.position || a.eventId.localeCompare(b.eventId));
+  return [...roots.values()].sort((a, b) => a.position - b.position || cmpStr(a.eventId, b.eventId));
 }
 
 function findCompetingGroups(currentRows, rowById, followRow) {
@@ -188,7 +190,7 @@ function findCompetingGroups(currentRows, rowById, followRow) {
       }
     }
     if (comp.length > 1) {
-      comp.sort((a, b) => a.position - b.position || a.eventId.localeCompare(b.eventId));
+      comp.sort((a, b) => a.position - b.position || cmpStr(a.eventId, b.eventId));
       groups.push(comp);
     }
   }
@@ -300,7 +302,7 @@ export function loadApplicationHistory(jobs, rawRows) {
     const replacedIds = new Set(soundRows.flatMap((r) => r.replaces));
     const currentRows = jobRows
       .filter((r) => !replacedIds.has(r.eventId))
-      .sort((a, b) => a.position - b.position || a.eventId.localeCompare(b.eventId));
+      .sort((a, b) => a.position - b.position || cmpStr(a.eventId, b.eventId));
     const competingGroups = findCompetingGroups(currentRows, jobRowById, isSound);
     const badIdRows = currentRows.filter((r) => !hasValidId(r));
     const danglingReplacesRows = currentRows.filter((r) => !hasValidReplaces(r));
@@ -403,7 +405,7 @@ export function openSiteWarnings(applications, jobId, { blockedIdSet, legacyTime
       open.push({ applicationId: app.applicationId, at: legacyAt, kind: 'legacy' });
     }
   }
-  return open.sort((a, b) => a.applicationId.localeCompare(b.applicationId) || a.at.localeCompare(b.at) || a.kind.localeCompare(b.kind));
+  return open.sort((a, b) => cmpStr(a.applicationId, b.applicationId) || cmpStr(a.at, b.at) || cmpStr(a.kind, b.kind));
 }
 
 function priorDenialsOf(applications, jobId, { excludeMark } = {}) {
@@ -415,13 +417,13 @@ function priorDenialsOf(applications, jobId, { excludeMark } = {}) {
       out.push([app.applicationId, e.mark ?? '', e.at ?? '', e.date ?? '', Array.isArray(e.warnings) ? e.warnings : []]);
     }
   }
-  return out.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]) || a[2].localeCompare(b[2]));
+  return out.sort((a, b) => cmpStr(a[0], b[0]) || cmpStr(a[1], b[1]) || cmpStr(a[2], b[2]));
 }
 
 function rowSummaryOf(rows) {
   return rows
     .map((r) => [r.eventId, eventContent(r)])
-    .sort(([a], [b]) => a.localeCompare(b));
+    .sort(([a], [b]) => cmpStr(a, b));
 }
 
 function baseDigestOf(jobId, day, nextPosition, whole, blockedSpecs, listDigest, oldText, rows, warnings, priorDenials = []) {
@@ -443,7 +445,7 @@ export function buildHistoryMark(store, job, { now }) {
   const apps = store?.applications ?? [];
   const blockedApps = apps
     .filter((r) => r.jobId === job.jobId && r.state !== 'failed' && r.blockers.includes('history'))
-    .sort((a, b) => a.applicationId.localeCompare(b.applicationId));
+    .sort((a, b) => cmpStr(a.applicationId, b.applicationId));
   const blockedIds = blockedApps.map((r) => r.applicationId);
   const blockedSpecs = blockedApps.map((app) => {
     const hasExplicit = app.evidence.some((e) => e.kind === 'historyWarning' && typeof e.at === 'string');
@@ -546,7 +548,7 @@ function checkAllWrittenCellSizes(job, { rows = [], jobUpdate = null, warningDen
 }
 
 // Foundation II: every planner applies its planned save to an in-memory copy,
-// checks every written cell <= 50,000 chars and position <= MAX_HISTORY_POSITION,
+// checks every written cell <= 50,000 chars and every position is a safe integer >= 1,
 // runs the real loader on the full Sheet for the post-save state and on partial landings,
 // and refuses (naming only jobId) unless valid.
 function verifyPlannedSave(store, job, baseRows, beforeList, save, { expectedWhole }) {
@@ -555,8 +557,8 @@ function verifyPlannedSave(store, job, baseRows, beforeList, save, { expectedWho
 
   const plannedRows = save.rows ?? [];
   for (const r of plannedRows) {
-    if (!Number.isSafeInteger(r.position) || r.position < 1 || r.position > MAX_HISTORY_POSITION) {
-      return limitRefusal(job);
+    if (!Number.isSafeInteger(r.position) || r.position < 1) {
+      return planInvalidRefusal(job);
     }
   }
   const nextList = save.jobUpdate?.historyRows !== undefined ? save.jobUpdate.historyRows : beforeList;
@@ -700,6 +702,7 @@ function parseOldCellEntries(rawText) {
       const v = item[key];
       if (v === undefined || v === null) fields[key] = '';
       else if (typeof v === 'string') fields[key] = v;
+      else if (typeof v === 'object') fields[key] = JSON.stringify(v);
       else fields[key] = String(v);
     }
     if (fields.confidence === NOT_KEPT) return { ok: false, entries: [] };
@@ -797,7 +800,7 @@ export function planNewJobHistory(job, entries = [], { now, version = SCHEMA_VER
   for (const e of uniqueEntries) {
     let built;
     while (true) {
-      if (nextPos > MAX_HISTORY_POSITION) return limitRefusal(job);
+      if (!Number.isSafeInteger(nextPos)) return planInvalidRefusal(job);
       const pos = nextPos;
       nextPos += 1;
       built = buildEvent(job, {
@@ -938,11 +941,23 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
       for (const id of r.replaces) replacedByValidRow.add(id);
     }
   }
+  const replacedRowsByValid = existingRows.filter((r) => replacedByValidRow.has(r.eventId));
   for (const r of existingRows) {
     if (!ENDED.includes(r.outcome)) continue;
     if (!isWhole && !soundSet.has(r) && !replacedByValidRow.has(r.eventId)) continue;
     knownKeys.add(entryKey(r.source, r.date, r.outcome));
   }
+  const isKnownOverruledEnding = (e) => ENDED.includes(e.outcome) && replacedRowsByValid.some((r) => eventIdFor({
+    jobId: job.jobId,
+    position: r.position,
+    date: e.date ?? '',
+    outcome: e.outcome ?? '',
+    confidence: e.confidence ?? '',
+    source: e.source ?? '',
+    role: e.role ?? '',
+    replaces: [],
+    answerTo: '',
+  }) === r.eventId);
   const batchKeys = new Set();
 
   const gapRows = [];
@@ -952,10 +967,10 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
     const key = entryKey(e.source, e.date, e.outcome);
     if (batchKeys.has(key)) continue;
 
-    // 1. Try filling an exact missing token in historyRows (probing 1..MAX_HISTORY_POSITION).
+    // 1. Try filling an exact missing token in historyRows (probing 1..MISSING_ROW_SEARCH_LIMIT).
     let handledByGap = false;
     if (missingTokenSet.size > 0) {
-      for (let p = 1; p <= MAX_HISTORY_POSITION; p += 1) {
+      for (let p = 1; p <= MISSING_ROW_SEARCH_LIMIT; p += 1) {
         const candFields = {
           jobId: job.jobId,
           position: p,
@@ -996,8 +1011,8 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
     }
     if (handledByGap) continue;
 
-    // 2. Known against current history (outcome or was) or any job ending?
-    if (knownKeys.has(key)) {
+    // 2. Known against current history (outcome or was), any job ending, or an overruled row whose eventId matches this ending?
+    if (knownKeys.has(key) || isKnownOverruledEnding(e)) {
       batchKeys.add(key);
       continue;
     }
@@ -1023,7 +1038,7 @@ export function planHistoryEvidence(store, job, entries, { now, version = store?
   for (const e of pendingNew) {
     let built;
     while (true) {
-      if (nextPos > MAX_HISTORY_POSITION) return limitRefusal(job);
+      if (!Number.isSafeInteger(nextPos)) return planInvalidRefusal(job);
       const pos = nextPos;
       nextPos += 1;
       built = buildEvent(job, {
@@ -1139,7 +1154,7 @@ export function planOldCellCopy(store, job, { now, version = store?.profile?.sch
   for (const e of missing) {
     let matchedGap = false;
     if (missingTokenSet.size > 0) {
-      for (let p = 1; p <= MAX_HISTORY_POSITION; p += 1) {
+      for (let p = 1; p <= MISSING_ROW_SEARCH_LIMIT; p += 1) {
         const candFields = {
           jobId: job.jobId,
           position: p,
@@ -1179,7 +1194,7 @@ export function planOldCellCopy(store, job, { now, version = store?.profile?.sch
   for (const e of pendingNew) {
     let built;
     while (true) {
-      if (nextPos > MAX_HISTORY_POSITION) return limitRefusal(job);
+      if (!Number.isSafeInteger(nextPos)) return planInvalidRefusal(job);
       const pos = nextPos;
       nextPos += 1;
       built = buildEvent(job, {
@@ -1230,7 +1245,7 @@ function strongestCertainInGroup(group) {
       const tb = when(b);
       if (Number.isNaN(ta) !== Number.isNaN(tb)) return Number.isNaN(ta) ? -1 : 1;
       if (!Number.isNaN(ta) && ta !== tb) return tb - ta;
-      return a.eventId.localeCompare(b.eventId);
+      return cmpStr(a.eventId, b.eventId);
     })[0];
   }
   const certainEnds = group.filter((r) => isCertain(r) && ENDED.includes(r.outcome));
@@ -1240,7 +1255,7 @@ function strongestCertainInGroup(group) {
       const tb = when(b);
       if (Number.isNaN(ta) !== Number.isNaN(tb)) return Number.isNaN(ta) ? 1 : -1;
       if (!Number.isNaN(ta) && ta !== tb) return ta - tb;
-      return a.eventId.localeCompare(b.eventId);
+      return cmpStr(a.eventId, b.eventId);
     })[0];
   }
   return null;
@@ -1265,7 +1280,7 @@ function computeAnswerTarget(job, { baseRows, oldText, warningsBefore }, { outco
   const repair = !parsedMark.whole;
   const rowAnswerTo = `${mark}|${answerDate}|${outcome}`;
   let allocPos = parsedMark.nextPosition;
-  const safePosOf = (r) => (hasValidId(r) && r.position >= 1 && r.position <= MAX_HISTORY_POSITION ? r.position : allocPos++);
+  const safePosOf = (r) => (hasValidId(r) && Number.isSafeInteger(r.position) && r.position >= 1 ? r.position : allocPos++);
 
   const rows = [];
   if (!repair) {
@@ -1297,7 +1312,7 @@ function computeAnswerTarget(job, { baseRows, oldText, warningsBefore }, { outco
 
     for (const group of competingGroups) {
       const groupIds = group.map((r) => r.eventId).sort();
-      const minPos = Math.min(...group.map((r) => (hasValidId(r) && r.position >= 1 && r.position <= MAX_HISTORY_POSITION ? r.position : allocPos)));
+      const minPos = Math.min(...group.map((r) => (hasValidId(r) && Number.isSafeInteger(r.position) && r.position >= 1 ? r.position : allocPos)));
       const keep = outcome === 'notApplied' ? strongestCertainInGroup(group) : null;
       const chosen = keep ?? { date: group[0].date, outcome, source: group[0].source, role: group[0].role };
       if (groupIds.length <= MAX_REPLACES_PER_ROW) {
@@ -1447,7 +1462,6 @@ export function planHistoryAnswer(store, job, { outcome, date = '', mark, confid
 
   const answerDate = isDate(date) ? date : parsedMark.day;
   const target = computeAnswerTarget(job, { baseRows, oldText, warningsBefore }, { outcome, answerDate, mark, parsedMark, now });
-  if (target.rows.some((r) => r.position > MAX_HISTORY_POSITION)) return limitRefusal(job);
 
   // Every row with this mark must be one of the target's rows.
   const targetById = new Map(target.rows.map((r) => [r.eventId, r]));
