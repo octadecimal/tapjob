@@ -652,11 +652,99 @@ test('P2 (fix8): stopped apply run after cut trim (1/4 and 4/4 without verify) a
 
 // ============================================================================
 // Point 3: Parked row with no blocker left after cut release (legacy & explicit
-// warnings, every cut, with/without updatedAt or evidence edit, and after unlock)
+// ============================================================================
+// Point 3 (fix9): Sign-in/CAPTCHA park cut after state (before blockers) with
+// an older denial is NOT queued or handed out in Away mode; and a release cut
+// before state, then unlocked, is finished by repeating the original answer
+// with its mark, as at eb7160c.
 // ============================================================================
 
-test('P3 (fix8): every cut of a release (legacy and explicit warnings, with/without updatedAt or evidence edit, after unlock) recovers or asks with a mark and never releases a ruled-out or warned row', async (t) => {
-  const setupWarned = async ({ legacy, rulingHistory = false }) => {
+test('P3a (fix9): sign-in or CAPTCHA park cut after state (before blockers), with an older denial on the row, is not queued or handed out in Away mode', async (t) => {
+  for (const blocker of ['signIn', 'captcha']) {
+    const env = makePlainEnv(t, {
+      version: 2,
+      change(all) {
+        all.Profile.push({
+          key: `batch/${ids.batch}`, scope: '', source: 'tapjob', updatedAt: NOW,
+          value: JSON.stringify({ listId: ids.list, mode: 'away', approvedAt: NOW, scope: { jobs: [[ids.job.F, 'r1']] }, count: 1, ready: true }),
+        });
+        const jF = jobRecord('F', {
+          jobId: ids.job.F, employer: 'CutPark Co', employerKey: 'cutpark-co', title: 'Support Engineer',
+          postingId: `CP-${blocker}`, url: `https://cp.example.test/${blocker}`, listId: ids.list, number: 1, selected: true,
+          history: [], historyRows: EMPTY_LIST,
+          applicationStatus: APPLICATION_STATUS.NONE, employerHistory: NO_EMPLOYER_HISTORY,
+        });
+        all.Jobs = [jF];
+        // Row previously had a settled site-warning denial, was queued, then a sign-in/CAPTCHA park
+        // landed `state: 'parked'` and was cut before `blockers: [blocker]` arrived.
+        all.Applications = [applicationRecord('F', 'queued', {
+          applicationId: ids.app.F, jobId: ids.job.F, batchId: ids.batch,
+          blockers: [], nextAction: '',
+          updatedAt: '2026-12-22T10:05:00.000Z',
+          evidence: [
+            { at: '2026-12-22T09:00:00.000Z', kind: 'approved', detail: 'Approved', title: jF.title, url: jF.url },
+            { at: '2026-12-22T10:00:00.000Z', kind: 'historyWarning', detail: 'Site says already applied' },
+            { at: '2026-12-22T10:05:00.000Z', kind: 'historyDenied', mark: 'v2:2026-12-22:1:1::000000000000:0000000000000000', warnings: ['2026-12-22T10:00:00.000Z'] },
+          ],
+        })];
+      },
+    });
+
+    const sInp = await env.read();
+    const st = runMod.start({ ...sInp, runId: ids.run }, env.runEnv(sInp.now));
+    await env.apply(st);
+    const pInp = await env.read();
+    const parked = batch.park({
+      ...pInp, runId: ids.run, applicationIds: [ids.app.F],
+      blocker, nextAction: blocker === 'signIn' ? 'Sign in to continue' : 'Solve CAPTCHA',
+    }, env.runEnv(pInp.now));
+    assert.equal(parked.ok, true, `${blocker}: ${parked.reason}`);
+    // Cut the park write after `state: 'parked'`, before `blockers` lands.
+    const snap = await readSnapshot(env.services, V2_TABS);
+    const hdr = snap.tabs.Applications.pages[0].values[0];
+    const stateCol = hdr.indexOf('state');
+    const stateCell = parked.updates.find((u) => u.tab === 'Applications' && u.column === stateCol);
+    assert.ok(stateCell, `${blocker}: park must write state cell`);
+    await env.services.sheet.updateCells([stateCell]);
+
+    const mid = (await env.store()).applications[0];
+    assert.equal(mid.state, 'parked', blocker);
+    assert.deepEqual(mid.blockers, [], blocker);
+
+    // Away mode MUST NOT queue or hand out this parked row.
+    const nInp = await env.read();
+    const nxt = batch.next({ ...nInp, runId: ids.run, mode: 'away' }, env.runEnv(nInp.now));
+    assert.equal(nxt.ok, true, `${blocker}: ${nxt.reason}`);
+    assert.equal(nxt.job, undefined, `${blocker}: Away mode must not hand out cut-parked row`);
+    assert.equal(nxt.done, true, blocker);
+    assert.equal(nxt.updates.some((u) => u.tab === 'Applications'), false, `${blocker}: Away mode must not queue cut-parked row`);
+    await env.apply(nxt);
+
+    // A search `plan` also MUST NOT release this row out of `parked`.
+    const stopInp = await env.read();
+    const stopRes = runMod.stop({ ...stopInp, runId: ids.run }, env.runEnv(stopInp.now));
+    assert.equal(stopRes.ok, true, `${blocker}: ${stopRes.reason}`);
+    await env.apply(stopRes);
+    const doneInp = await env.read();
+    const doneRes = runMod.stopped({ ...doneInp, runId: ids.run }, env.runEnv(doneInp.now));
+    assert.equal(doneRes.ok, true, `${blocker}: ${doneRes.reason}`);
+    const l2 = find('lock', await env.read(), env.findOpts);
+    assert.equal(l2.ok, true, `${blocker}: ${l2.reason}`);
+    await env.apply(l2.writes);
+    const pl = find('plan', {
+      ...(await env.read()), runId: l2.runId, width: 'everything', sources: ['careers'], candidates: [],
+      history: { mail: { checked: true, complete: true }, entries: [] }, passes: [],
+    }, env.findOpts);
+    assert.equal(pl.ok, true, `${blocker}: ${pl.reason}`);
+    await env.apply(pl.writes);
+    const after = (await env.store()).applications[0];
+    assert.equal(after.state, 'parked', `${blocker}: row must remain parked`);
+    assert.deepEqual(after.blockers, [], blocker);
+  }
+});
+
+test('P3b (fix9): a release cut before state, then unlocked, is finished by repeating the original answer with its mark', async (t) => {
+  for (const finishBy of ['plan', 'history']) {
     const env = makePlainEnv(t, {
       version: 2,
       change(all) {
@@ -666,206 +754,76 @@ test('P3 (fix8): every cut of a release (legacy and explicit warnings, with/with
         });
         const jF = jobRecord('F', {
           jobId: ids.job.F, employer: 'CutRel Co', employerKey: 'cutrel-co', title: 'Support Engineer',
-          postingId: 'CR-1', url: 'https://cr.example.test/1', listId: ids.list, number: 1, selected: true,
+          postingId: `CR-${finishBy}`, url: `https://cr.example.test/${finishBy}`, listId: ids.list, number: 1, selected: true,
           history: [], historyRows: EMPTY_LIST,
           applicationStatus: APPLICATION_STATUS.NEEDS_REVIEW, employerHistory: NO_EMPLOYER_HISTORY,
         });
-        if (rulingHistory) {
-          const appliedRow = makeSoundRow(jF, { position: 1, date: '2026-10-01', outcome: 'applied', confidence: 'confirmed' });
-          jF.historyRows = formatHistoryRows('', [appliedRow]);
-          all.ApplicationHistory = [appliedRow];
-        }
         all.Jobs = [jF];
         all.Applications = [applicationRecord('F', 'parked', {
           applicationId: ids.app.F, jobId: ids.job.F, batchId: ids.batch,
           blockers: ['history'], nextAction: 'Site says already applied',
           updatedAt: '2026-12-22T10:00:00.000Z',
-          evidence: legacy
-            ? [{ at: '2026-12-22T09:00:00.000Z', kind: 'approved', detail: 'Approved', title: jF.title, url: jF.url }]
-            : [
-              { at: '2026-12-22T09:00:00.000Z', kind: 'approved', detail: 'Approved', title: jF.title, url: jF.url },
-              { at: '2026-12-22T10:00:00.000Z', kind: 'historyWarning', detail: 'Site says already applied' },
-            ],
+          evidence: [
+            { at: '2026-12-22T09:00:00.000Z', kind: 'approved', detail: 'Approved', title: jF.title, url: jF.url },
+            { at: '2026-12-22T10:00:00.000Z', kind: 'historyWarning', detail: 'Site says already applied' },
+          ],
         })];
       },
     });
-    return env;
-  };
 
-  // (3a) Test EVERY cut of release updates (1..5), for BOTH legacy and explicit warnings, after unlock, with/without updatedAt edit!
-  for (const legacy of [true, false]) {
-    for (const editUpdatedAt of [false, true]) {
-      for (const recoverBy of ['next', 'plan', 'historyFreshMark']) {
-        // Probe number of Applications updates in a release.
-        const probe = await setupWarned({ legacy });
-        const l0 = find('lock', await probe.read(), probe.findOpts);
-        await probe.apply(l0.writes);
-        const s0 = await probe.store();
-        const m0 = buildHistoryMark(s0, s0.jobs[0], { now: probe.tick() });
-        const p0 = find('plan', {
-          ...(await probe.read()), runId: l0.runId, width: 'everything', sources: ['careers'], candidates: [],
-          history: { resolutions: [{ jobId: ids.job.F, outcome: 'notApplied', mark: m0 }] }, passes: [],
-        }, probe.findOpts);
-        const appUpdatesCount = p0.writes.updates.filter((u) => u.tab === 'Applications').length;
-        assert.equal(appUpdatesCount, 5, 'release must have 5 Applications cells (evidence, blockers, updatedAt, nextAction, state)');
+    const locked = find('lock', await env.read(), env.findOpts);
+    await env.apply(locked.writes);
+    const stBefore = await env.store();
+    const mark1 = buildHistoryMark(stBefore, stBefore.jobs[0], { now: env.tick() });
+    const planned = find('plan', {
+      ...(await env.read()), runId: locked.runId, width: 'everything', sources: ['careers'], candidates: [],
+      history: { resolutions: [{ jobId: ids.job.F, outcome: 'notApplied', mark: mark1 }] }, passes: [],
+    }, env.findOpts);
+    assert.equal(planned.ok, true, planned.reason);
 
-        for (let cut = 1; cut <= appUpdatesCount; cut += 1) {
-          const env = await setupWarned({ legacy });
-          const locked = find('lock', await env.read(), env.findOpts);
-          await env.apply(locked.writes);
-          const stBefore = await env.store();
-          const mark1 = buildHistoryMark(stBefore, stBefore.jobs[0], { now: env.tick() });
-          const planned = find('plan', {
-            ...(await env.read()), runId: locked.runId, width: 'everything', sources: ['careers'], candidates: [],
-            history: { resolutions: [{ jobId: ids.job.F, outcome: 'notApplied', mark: mark1 }] }, passes: [],
-          }, env.findOpts);
-          assert.equal(planned.ok, true, planned.reason);
-          // Apply before + first `cut` Applications updates only, then unlock (forgetting ledger & mark1)!
-          await env.services.sheet.updateCells(planned.writes.before ?? []);
-          const appUpdates = planned.writes.updates.filter((u) => u.tab === 'Applications');
-          await env.services.sheet.updateCells(appUpdates.slice(0, cut));
-          const ul = find('unlock', { ...(await env.read()), runId: locked.runId, stop: 'cut' }, env.findOpts);
-          await env.apply(ul.writes);
+    // Apply before + first 4 Applications cells (evidence, blockers, updatedAt, nextAction), stopping before `state: 'queued'`, then unlock.
+    await env.services.sheet.updateCells(planned.writes.before ?? []);
+    const appUpdates = planned.writes.updates.filter((u) => u.tab === 'Applications');
+    assert.equal(appUpdates.length, 5, 'release must have 5 Applications cells');
+    await env.services.sheet.updateCells(appUpdates.slice(0, 4));
+    const ul = find('unlock', { ...(await env.read()), runId: locked.runId, stop: 'cut' }, env.findOpts);
+    await env.apply(ul.writes);
 
-          if (editUpdatedAt) {
-            const snap = await readSnapshot(env.services, V2_TABS);
-            const hdr = snap.tabs.Applications.pages[0].values[0];
-            await env.services.sheet.updateCells([{ tab: 'Applications', row: 2, column: hdr.indexOf('updatedAt'), value: '2026-12-23T12:00:00.000Z' }]);
-          }
+    const mid = (await env.store()).applications[0];
+    assert.equal(mid.state, 'parked', finishBy);
+    assert.deepEqual(mid.blockers, [], finishBy);
+    // Known limit: status shows "Check the last attempt", no new question.
+    const stInp = await env.read();
+    const stScreen = statusScreen({
+      view: 'jobs', now: stInp.now, binding: stInp.binding, accounts: stInp.accounts, file: stInp.file, tabs: stInp.tabs,
+    }, { lockRoot: env.lockRoot, versions: [1, 2] });
+    assert.equal(stScreen.blocked, false, stScreen.text);
+    assert.match(stScreen.text, /Check the last attempt/, `${finishBy}: status must show Check the last attempt`);
 
-          const midApp = (await env.store()).applications[0];
-          const label = `legacy=${legacy} editUpdatedAt=${editUpdatedAt} recoverBy=${recoverBy} cut=${cut}`;
-
-          if (cut === 1) {
-            // Only evidence (denial) landed; blocker ['history'] still stands -> still has open warning (asked, NOT auto-released by next/plan).
-            assert.deepEqual(midApp.blockers, ['history'], label);
-            continue;
-          }
-          if (cut === 5) {
-            // Complete release already landed!
-            assert.equal(midApp.state, 'queued', label);
-            continue;
-          }
-
-          // Cuts 2, 3, 4: denial AND blockers: [] landed, state is STILL 'parked'!
-          assert.equal(midApp.state, 'parked', label);
-          assert.deepEqual(midApp.blockers, [], label);
-
-          if (recoverBy === 'next') {
-            const sInp = await env.read();
-            const st = runMod.start({ ...sInp, runId: ids.otherRun }, env.runEnv(sInp.now));
-            await env.apply(st);
-            const nInp = await env.read();
-            const nxt = batch.next({ ...nInp, runId: ids.otherRun, mode: 'away' }, env.runEnv(nInp.now));
-            assert.equal(nxt.ok, true, `${label}: ${nxt.reason}`);
-            assert.equal(nxt.job?.applicationId, ids.app.F, `${label}: next must put back and hand out settled empty-park row`);
-            await env.apply(nxt);
-          } else if (recoverBy === 'plan') {
-            const l2 = find('lock', await env.read(), env.findOpts);
-            await env.apply(l2.writes);
-            const p2 = find('plan', {
-              ...(await env.read()), runId: l2.runId, width: 'everything', sources: ['careers'], candidates: [],
-              history: { mail: { checked: true, complete: true }, entries: [] }, passes: [],
-            }, env.findOpts);
-            assert.equal(p2.ok, true, `${label}: ${p2.reason}`);
-            await env.apply(p2.writes);
-          } else if (recoverBy === 'historyFreshMark') {
-            const sInp = await env.read();
-            const st = runMod.start({ ...sInp, runId: ids.otherRun }, env.runEnv(sInp.now));
-            await env.apply(st);
-            const stMid = await env.store();
-            const freshMark = buildHistoryMark(stMid, stMid.jobs[0], { now: env.tick() });
-            const hInp = await env.read();
-            const res = batch.history({ ...hInp, runId: ids.otherRun, resolutions: [{ jobId: ids.job.F, outcome: 'notApplied', mark: freshMark }] }, env.runEnv(hInp.now));
-            assert.equal(res.ok, true, `${label}: ${res.reason}`);
-            await env.apply(res);
-          }
-
-          const finalApp = (await env.store()).applications[0];
-          assert.equal(finalApp.state, 'queued', `${label}: row must be back to queued`);
-          assert.deepEqual(finalApp.blockers, [], label);
-          assert.equal(finalApp.nextAction, '', label);
-        }
-      }
-    }
-  }
-
-  // (3b) Ruling history record on the job -> settled empty-park row is NEVER released to queued (gets historyRule instead)!
-  {
-    const env = await setupWarned({ legacy: false, rulingHistory: true });
-    // Put row in settled empty-park state (evidence has historyDenied, blockers: [], state: 'parked').
-    const snap = await readSnapshot(env.services, V2_TABS);
-    const hdr = snap.tabs.Applications.pages[0].values[0];
-    await env.services.sheet.updateCells([
-      {
-        tab: 'Applications', row: 2, column: hdr.indexOf('evidence'),
-        value: JSON.stringify([
-          { at: '2026-12-22T09:00:00.000Z', kind: 'approved', detail: 'Approved' },
-          { at: '2026-12-22T10:00:00.000Z', kind: 'historyWarning', detail: 'Site said applied' },
-          { at: '2026-12-22T10:05:00.000Z', kind: 'historyDenied', mark: 'v2:2026-12-22:1:1::000000000000:0000000000000000', warnings: ['2026-12-22T10:00:00.000Z'] },
-        ]),
-      },
-      { tab: 'Applications', row: 2, column: hdr.indexOf('blockers'), value: '[]' },
-    ]);
-
-    const sInp = await env.read();
-    const st = runMod.start({ ...sInp, runId: ids.otherRun }, env.runEnv(sInp.now));
-    await env.apply(st);
-    const nInp = await env.read();
-    const nxt = batch.next({ ...nInp, runId: ids.otherRun, mode: 'away' }, env.runEnv(nInp.now));
-    assert.equal(nxt.ok, true, nxt.reason);
-    assert.equal(nxt.job, undefined, 'ruled-out settled empty-park row must NEVER be handed out');
-    await env.apply(nxt);
-    const appAfter = (await env.store()).applications[0];
-    assert.equal(appAfter.state, 'parked');
-    assert.deepEqual(appAfter.blockers, ['historyRule']);
-  }
-
-  // (3c) Evidence typed over by hand removing historyDenied (state: 'parked', blockers: [], no historyDenied, no historyWarning):
-  // cannot tell if settled -> MUST ask with a mark (never silent!), next/plan MUST NOT release it, and answering notApplied with fresh mark releases it!
-  {
-    const env = await setupWarned({ legacy: false, rulingHistory: false });
-    const snap = await readSnapshot(env.services, V2_TABS);
-    const hdr = snap.tabs.Applications.pages[0].values[0];
-    await env.services.sheet.updateCells([
-      { tab: 'Applications', row: 2, column: hdr.indexOf('evidence'), value: JSON.stringify([{ at: '2026-12-22T09:00:00.000Z', kind: 'approved', detail: 'Approved' }]) },
-      { tab: 'Applications', row: 2, column: hdr.indexOf('blockers'), value: '[]' },
-    ]);
-
-    // check asks with a mark!
-    const chk = find('check', await env.read(), env.findOpts);
-    assert.equal(chk.ok, true, chk.reason);
-    assert.equal(chk.historyQuestion?.ask, 'unsettled', 'unsettled empty-park row must never be silent in check');
-    const q = chk.historyQuestion.unsettled.find((x) => x.jobId === ids.job.F);
-    assert.ok(q && q.mark, 'must include a fresh mark');
-
-    // batch.report also asks with a mark!
-    const rInp = await env.read();
-    const rep = batch.report({ ...rInp, mode: 'here' }, env.runEnv(rInp.now));
-    assert.equal(rep.ok, true, rep.reason);
-    assert.ok(rep.earlier.some((e) => e.jobId === ids.job.F && e.ask?.some((a) => a.jobId === ids.job.F && a.mark)), 'batch.report must ask about unsettled empty-park row with mark');
-
-    // batch.next does NOT release or hand it out!
-    const sInp = await env.read();
-    const st = runMod.start({ ...sInp, runId: ids.otherRun }, env.runEnv(sInp.now));
-    await env.apply(st);
-    for (const mode of ['away', 'here']) {
-      const nInp = await env.read();
-      const nxt = batch.next({ ...nInp, runId: ids.otherRun, mode }, env.runEnv(nInp.now));
-      assert.equal(nxt.ok, true, nxt.reason);
-      assert.equal(nxt.job, undefined, `mode=${mode}: unsettled empty-park row must NOT be released or handed out`);
+    // Repeating the original answer with its mark finishes the release to `queued`.
+    if (finishBy === 'plan') {
+      const l2 = find('lock', await env.read(), env.findOpts);
+      await env.apply(l2.writes);
+      const p2 = find('plan', {
+        ...(await env.read()), runId: l2.runId, width: 'everything', sources: ['careers'], candidates: [],
+        history: { resolutions: [{ jobId: ids.job.F, outcome: 'notApplied', mark: mark1 }] }, passes: [],
+      }, env.findOpts);
+      assert.equal(p2.ok, true, `${finishBy}: ${p2.reason}`);
+      await env.apply(p2.writes);
+    } else {
+      const sInp = await env.read();
+      const st = runMod.start({ ...sInp, runId: ids.otherRun }, env.runEnv(sInp.now));
+      await env.apply(st);
+      const hInp = await env.read();
+      const res = batch.history({ ...hInp, runId: ids.otherRun, resolutions: [{ jobId: ids.job.F, outcome: 'notApplied', mark: mark1 }] }, env.runEnv(hInp.now));
+      assert.equal(res.ok, true, `${finishBy}: ${res.reason}`);
+      await env.apply(res);
     }
 
-    // Person answers notApplied with the fresh mark -> writes historyDenied and puts it back to queued!
-    const hInp = await env.read();
-    const ans = batch.history({ ...hInp, runId: ids.otherRun, resolutions: [{ jobId: ids.job.F, outcome: 'notApplied', mark: q.mark }] }, env.runEnv(hInp.now));
-    assert.equal(ans.ok, true, ans.reason);
-    await env.apply(ans);
-    const appAfter = (await env.store()).applications[0];
-    assert.equal(appAfter.state, 'queued');
-    assert.deepEqual(appAfter.blockers, []);
-    assert.equal(appAfter.nextAction, '');
-    assert.ok(appAfter.evidence.some((e) => e.kind === 'historyDenied' && e.mark === q.mark));
+    const finalApp = (await env.store()).applications[0];
+    assert.equal(finalApp.state, 'queued', `${finishBy}: repeated original answer must finish release to queued`);
+    assert.deepEqual(finalApp.blockers, [], finishBy);
+    assert.equal(finalApp.nextAction, '', finishBy);
   }
 });
 

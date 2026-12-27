@@ -4,7 +4,7 @@
 //
 // Every step but `report` needs the run that holds the lock and takes a fresh
 // read (see ../../shared/steps.md).
-import { ANSWERS, appendSiteWarning, hasOpenSiteWarning, historyCovered, isSettledEmptyPark, isUnsettledEmptyPark, onlyMailGap, RULED_OUT, rulesOut, settleHistory, stopsRetry, TOLD, toldApplied, UNCONFIRMED } from '../../shared/lib/history.mjs';
+import { ANSWERS, appendSiteWarning, hasOpenSiteWarning, historyCovered, onlyMailGap, RULED_OUT, rulesOut, settleHistory, stopsRetry, TOLD, toldApplied, UNCONFIRMED } from '../../shared/lib/history.mjs';
 import { createHistoryIndex, describeHistoryQuestion, describeSiteWarnings, NOT_KEPT, notWholeJobs, planHistoryChange, plannedSavesOf, v2HistoryQuestions } from '../../shared/lib/history-events.mjs';
 import { planReadableUpdates } from '../../shared/lib/readable-status.mjs';
 import { barred, batchesOf, countItems, doneItems, jobStates, needsTable, nextSteps, orderedReleaseUpdate, parkedReleaseChanges, pendingWarningReleases, picked, placeOf, queue, said } from '../../shared/lib/job-state.mjs';
@@ -240,7 +240,7 @@ export function history(input, env) {
   const given = Array.isArray(input.resolutions) ? input.resolutions : [];
 
   const hasHistoryRecord = (jobId) => (store.applicationHistory ?? []).some((r) => r.jobId === jobId)
-    || store.applications.some((a) => a.jobId === jobId && (a.evidence.some((e) => e.kind === 'historyDenied' || e.kind === 'historyWarning') || isUnsettledEmptyPark(a)));
+    || store.applications.some((a) => a.jobId === jobId && a.evidence.some((e) => e.kind === 'historyDenied' || e.kind === 'historyWarning'));
   const byId = new Map(store.jobs.map((job) => [job.jobId, job]));
   const eligible = (job) => job.history.length > 0
     || toldApplied(store, job).includes(job)
@@ -372,8 +372,8 @@ export function history(input, env) {
     const was = before.selected ? barred(store, before, now) : undefined;
     const asked = was?.ask?.some((one) => settledIds.has(one.jobId));
     if (over && asked) Object.assign(job, { selected: false, reason: [without(job.reason, over), over].filter(Boolean).join(' · ') });
-    const wasLifted = Boolean(origRow && (liftedApps.has(origRow.applicationId) || (isV2 && isSettledEmptyPark(origRow))));
-    const blockersAfterLift = origRow && liftedApps.has(origRow.applicationId) ? liftedApps.get(origRow.applicationId).blockers : origRow?.blockers;
+    const wasLifted = Boolean(origRow && liftedApps.has(origRow.applicationId));
+    const blockersAfterLift = wasLifted ? liftedApps.get(origRow.applicationId).blockers : origRow?.blockers;
     const releaseChanges = origRow ? parkedReleaseChanges(then, origRow, { now, wasLifted, blockersAfterLift, isBarred: is, covered, pickedJob: true }) : null;
     if (origRow?.state === 'parked' && releaseChanges) {
       liftedApps.delete(origRow.applicationId);
@@ -513,9 +513,6 @@ export function next(input, env) {
     if (!['queued', 'prepared', 'parked'].includes(row.state) || row.attemptId) continue;
     const isV2 = store.profile.schemaVersion === 2;
     const openWarning = isV2 && hasOpenSiteWarning(row, { version: 2 });
-    const unsettledEmpty = isV2 && isUnsettledEmptyPark(row);
-    const settledEmpty = isV2 && isSettledEmptyPark(row);
-    if (unsettledEmpty) continue;
     const historyStop = isV2 ? v2NextHistoryStop(store, row, job, now) : null;
     if (historyStop && row.state !== 'parked') {
       const nextBlockers = BLOCKERS.filter((b) => row.blockers.includes(b) || historyStop.blockers.includes(b));
@@ -538,24 +535,11 @@ export function next(input, env) {
       historyRule: goes, historyCoverage: goes,
     };
     const blockers = row.blockers.filter((b) => !over[b]);
-    if (historyStop) {
-      const nextBlockers = BLOCKERS.filter((b) => blockers.includes(b) || historyStop.blockers.includes(b));
-      if (JSON.stringify(nextBlockers) !== JSON.stringify(row.blockers)) {
-        const nextAction = nextBlockers.every((b) => HISTORY_STOPS.includes(b)) ? historyStop.reason : (row.nextAction || historyStop.reason);
-        park(row, { blockers: nextBlockers, nextAction });
-      }
-      continue;
-    }
-    if (settledEmpty) {
-      const release = orderedReleaseUpdate({ blockers: [], nextAction: '', state: 'queued' }, now);
-      updates.push(...context.update('Applications', row.applicationId, release));
-      row = { ...row, blockers: [], nextAction: '', updatedAt: now, state: 'queued' };
-      afterApps.set(row.applicationId, row);
-      again(row);
-      waiting.push({ row, job, site });
-      continue;
-    }
     if (row.state === 'parked' && blockers.length < row.blockers.length) {
+      if (!blockers.length && historyStop) {
+        park(row, { blockers: historyStop.blockers, nextAction: historyStop.blockers.includes('history') ? (row.nextAction || historyStop.reason) : historyStop.reason });
+        continue;
+      }
       const state = blockers.length ? 'parked' : 'queued';
       updates.push(...context.update('Applications', row.applicationId, { blockers, ...(blockers.length ? {} : { nextAction: '' }), state }));
       row = { ...row, blockers, state };
@@ -573,7 +557,15 @@ export function next(input, env) {
     const asking = stands.open.some(({ answer, unseen }) => !unseen && answer.scope.field.startsWith('demographics.'));
     const changed = stands.due && run.marks[row.applicationId] !== stands.mark;
     const wanted = row.applicationId === input.applicationId || (earlier && !run.visited[row.applicationId]);
-    if (changed || (wanted && !asking)) waiting.push({ row, job, site, mark: stands.mark });
+    if (changed || (wanted && !asking)) {
+      if (historyStop) {
+        const nextBlockers = BLOCKERS.filter((b) => row.blockers.includes(b) || historyStop.blockers.includes(b));
+        const nextAction = nextBlockers.every((b) => HISTORY_STOPS.includes(b)) ? historyStop.reason : (row.nextAction || historyStop.reason);
+        park(row, { blockers: nextBlockers, nextAction });
+        continue;
+      }
+      waiting.push({ row, job, site, mark: stands.mark });
+    }
   }
 
   const first = (w) => w.row.applicationId === input.applicationId || w.row.answerIds.includes(input.answerId);

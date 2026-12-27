@@ -12,9 +12,9 @@ import { cloneJob, parseTable, assemblePages, encodeCell, encodeRecord } from '.
 import { cellUpdates, reconcileAppend } from '../../shared/lib/writes.mjs';
 import { parseCell, isTime, isDate } from '../../shared/lib/values.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
-import { samePosting, canonicalUrl, priorAttempt, employerReservation, hasOpenSiteWarning, historyCovered, holders, isSettledEmptyPark, isUnsettledEmptyPark, MAIL_GAP, oneRoleRule, onlyMailGap, reservable, settleHistory, standing, toldApplied, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
+import { samePosting, canonicalUrl, priorAttempt, employerReservation, hasOpenSiteWarning, historyCovered, holders, MAIL_GAP, oneRoleRule, onlyMailGap, reservable, settleHistory, standing, toldApplied, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
 import { createHistoryIndex, describeHistoryQuestion, describeIntegrityIssue, describeSiteWarnings, loadApplicationHistory, NOT_KEPT, notWholeJobs, planHistoryChange, plannedSavesOf, reconcileEvidenceLedger, v2HistoryQuestions } from '../../shared/lib/history-events.mjs';
-import { batchesOf, orderedReleaseUpdate, parkedReleaseChanges, pendingWarningReleases, picked, queue } from '../../shared/lib/job-state.mjs';
+import { batchesOf, orderedReleaseUpdate, pendingWarningReleases, picked, queue } from '../../shared/lib/job-state.mjs';
 import { planReadableUpdates, readableTextsForStore } from '../../shared/lib/readable-status.mjs';
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
@@ -410,12 +410,10 @@ function intakeV2(ctx, jobs, history, env, now) {
   // the exact ordered release cells (`blockers`, `updatedAt`, `nextAction`, `state`) once in the ledger.
   let simApps = store.applications;
   const releaseCells = [];
-  const handledReleaseApps = new Set();
-  const relUpdates = [];
   if (pendingAnswers.length) {
     const releases = answerReleaseCells(ctx, pendingAnswers, answerBeforeCells, answerRows, { now });
+    const relUpdates = [];
     for (const rel of releases) {
-      handledReleaseApps.add(rel.applicationId);
       const origApp = store.applications.find((a) => a.applicationId === rel.applicationId);
       if (rel.writeEvidence) {
         relUpdates.push(...cellUpdates('Applications', ctx.tables.Applications, rel.applicationId, { evidence: rel.evidence }, { version: 2 }));
@@ -436,30 +434,6 @@ function intakeV2(ctx, jobs, history, env, now) {
     }).applications;
   }
   const loaded = loadApplicationHistory(jobs, [...(store.applicationHistory ?? []), ...allPlannedRows]);
-  const afterSettled = { ...store, jobs, applications: simApps, applicationHistory: loaded.rows, historyIntegrity: loaded.integrity };
-  const extraRelUpdates = [];
-  for (const origApp of store.applications) {
-    if (handledReleaseApps.has(origApp.applicationId) || !isSettledEmptyPark(origApp)) continue;
-    const changes = parkedReleaseChanges(afterSettled, origApp, {
-      now,
-      wasLifted: true,
-      blockersAfterLift: [],
-      covered: historyCovered(store.profile),
-    });
-    if (!changes) continue;
-    const ordered = orderedReleaseUpdate(changes, now);
-    extraRelUpdates.push(...cellUpdates('Applications', ctx.tables.Applications, origApp.applicationId, ordered, { version: 2 }));
-    for (const [header, want] of Object.entries(ordered)) {
-      releaseCells.push({ tab: 'Applications', id: origApp.applicationId, header, was: origApp[header], want });
-    }
-  }
-  if (extraRelUpdates.length) {
-    simApps = ctx.simulate({
-      before: answerBeforeCells,
-      appends: answerRows.length ? [{ tab: APPLICATION_HISTORY_TAB, rows: answerRows.map((r) => encodeRecord(APPLICATION_HISTORY_TAB, r, ctx.tables[APPLICATION_HISTORY_TAB].header, { version: 2 })) }] : [],
-      updates: [...relUpdates, ...extraRelUpdates],
-    }).applications;
-  }
   return {
     uncopied: false,
     newJobHistoryRows,
@@ -929,7 +903,7 @@ function historyQuestion(store, waiting, now) {
   const history = profile.historyCoverage;
   if (profile.schemaVersion === 2) {
     const broken = notWholeJobs(store);
-    const warned = jobs.filter((j) => store.applications.some((app) => app.jobId === j.jobId && (hasOpenSiteWarning(app, { version: 2 }) || isUnsettledEmptyPark(app))));
+    const warned = jobs.filter((j) => store.applications.some((app) => app.jobId === j.jobId && hasOpenSiteWarning(app, { version: 2 })));
     const describe = (j) => describeHistoryQuestion(store, j, { now });
     const unique = (items) => {
       const seen = new Set();

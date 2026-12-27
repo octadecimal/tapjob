@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
+import * as prepareCli from '../skills/tapjob-apply/prepare/cli.mjs';
 import * as track from '../skills/tapjob-track/lib/reconcile.mjs';
 import { createWorld, startRun, stopRun, applyOnce, reconcileRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
@@ -411,6 +412,103 @@ test('v1 vs v2 parity: late-mail (held until mail checked, then next hands out j
   assert.equal(r2.heldBeforeCheck, true);
   assert.equal(r2.handedAfterCheck, '00000000-0000-4000-8000-000000000892');
   assert.deepEqual(r2, r1);
+});
+
+test('late-mail with both H and H2 ticked at one employer: v1 hands H2 out and prepare parks it, v2 parks H2 at next; with several applications allowed both hand H2 out', async (t) => {
+  const appH2 = '00000000-0000-4000-8000-000000000892';
+  const setupBothTicked = (version, { allowSeveral = false } = {}) => {
+    const w = createWorld({
+      version,
+      steps: { ...batch, ...track },
+      change: (all) => {
+        if (allowSeveral) {
+          const setting = all.Profile.find((p) => p.key === 'onePerEmployer');
+          if (setting) setting.value = 'false';
+          else all.Profile.push({ key: 'onePerEmployer', value: 'false', scope: '', source: 'person', updatedAt: NOW });
+        }
+        const aH = all.Applications.find((a) => a.applicationId === ids.app.H);
+        aH.state = 'rejected';
+        aH.attemptedAt = '2026-12-22T10:00:00Z';
+        aH.updatedAt = '2026-12-22T10:05:00Z';
+        aH.evidence.push({ at: '2026-12-22T10:05:00Z', kind: 'validationRejection', detail: 'bad field' });
+        const jH = all.Jobs.find((j) => j.jobId === ids.job.H);
+        const jH2 = { ...jH, jobId: '00000000-0000-4000-8000-000000000891', title: 'Role H2', postingId: 'P-H2', url: 'https://jobs.example.test/H2', number: 20 };
+        // Both jH and jH2 stay selected: true.
+        if (version === 2) {
+          jH2.historyRows = oldHistoryDigest('');
+          jH2.applicationStatus = APPLICATION_STATUS.NONE;
+          jH2.employerHistory = NO_EMPLOYER_HISTORY;
+        }
+        const batchRow = all.Profile.find((p) => p.key === `batch/${ids.batch}`);
+        const batchVal = JSON.parse(batchRow.value);
+        batchVal.count += 1;
+        batchRow.value = JSON.stringify(batchVal);
+        all.Jobs.push(jH2);
+        all.Applications.push({
+          ...all.Applications.find((a) => a.applicationId === ids.app.F),
+          applicationId: appH2,
+          jobId: jH2.jobId,
+          destination: jH2.url,
+          state: 'queued',
+          blockers: [],
+          evidence: [{ at: NOW, kind: 'approved', detail: 'Approved', title: jH2.title, url: jH2.url }],
+        });
+      },
+    });
+    t.after(() => w.cleanup());
+    return w;
+  };
+
+  // Default onePerEmployer: v1 hands H2 out and prepare parks it; v2 parks H2 at next.
+  {
+    const w1 = setupBothTicked(1);
+    await startRun(w1, ids.run);
+    assert.equal((await reconcileRun(w1, { search: { complete: true, from: '2026-12-20T00:00:00Z', through: w1.now() }, messages: [] })).ok, true);
+    const nxt1 = await w1.step('next', { mode: 'away', applicationId: appH2 });
+    assert.equal(nxt1.ok, true, nxt1.reason);
+    assert.equal(nxt1.job?.applicationId, appH2, 'v1 next hands H2 out');
+    await w1.save(nxt1);
+    const snap = await readSnapshot(w1.services);
+    w1.time += 1000;
+    const prep = await prepareCli.step({
+      project: w1.root, applicationId: appH2, runId: w1.runId, now: w1.now(),
+      accounts: await w1.services.mail.accounts(), file: await w1.services.sheet.fileMetadata(), tabs: snap.tabs,
+      jurisdiction: 'US', posting: { url: 'https://jobs.example.test/H2', title: 'Role H2' },
+      facts: [{ meaning: 'fullName', value: 'Sam Example', source: 'resume' }],
+      channel: 'web', form: {
+        url: 'https://jobs.example.test/H2',
+        fields: [{ key: 'name', label: 'Full name', type: 'text', required: true, visible: true, submitsForm: false, about: 'applicant', meaning: 'fullName', value: '' }],
+        captcha: false, guardTripped: 0, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false,
+      }, round: 1,
+    }, { lockRoot: w1.lockRoot });
+    assert.equal(prep.status, 'parked', `v1 prepare parks H2: ${JSON.stringify(prep.reasons)}`);
+    await w1.save({ updates: prep.update });
+    const row1 = await w1.row(appH2);
+    assert.equal(row1.state, 'parked');
+    assert.deepEqual(row1.blockers, ['historyRule']);
+  }
+  {
+    const w2 = setupBothTicked(2);
+    await startRun(w2, ids.run);
+    assert.equal((await reconcileRun(w2, { search: { complete: true, from: '2026-12-20T00:00:00Z', through: w2.now() }, messages: [] })).ok, true);
+    const nxt2 = await w2.step('next', { mode: 'away', applicationId: appH2 });
+    assert.equal(nxt2.ok, true, nxt2.reason);
+    assert.notEqual(nxt2.job?.applicationId, appH2, 'v2 next does not hand H2 out');
+    await w2.save(nxt2);
+    const row2 = await w2.row(appH2);
+    assert.equal(row2.state, 'parked');
+    assert.deepEqual(row2.blockers, ['historyRule']);
+  }
+
+  // With several applications per employer allowed: both v1 and v2 hand H2 out.
+  for (const version of [1, 2]) {
+    const w = setupBothTicked(version, { allowSeveral: true });
+    await startRun(w, ids.run);
+    assert.equal((await reconcileRun(w, { search: { complete: true, from: '2026-12-20T00:00:00Z', through: w.now() }, messages: [] })).ok, true);
+    const nxt = await w.step('next', { mode: 'away', applicationId: appH2 });
+    assert.equal(nxt.ok, true, `v${version}: ${nxt.reason}`);
+    assert.equal(nxt.job?.applicationId, appH2, `v${version}: with several applications allowed, next hands H2 out`);
+  }
 });
 
 // ============================================================================
