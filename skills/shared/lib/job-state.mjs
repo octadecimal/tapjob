@@ -17,6 +17,27 @@ const minutesOf = (blockers) => blockers.reduce((sum, b) => sum + MINUTES[b], 0)
 const rowsOf = (store, { jobId }) => store.applications.filter((row) => row.jobId === jobId);
 const cancelled = (store, row) => Boolean(store.profile[`batch/${row.batchId}`]?.cancelledAt);
 export const picked = (job) => job.selected && !job.dismissed && job.listId !== null;
+export const batchesOf = (profile, listId) => Object.entries(profile).filter(([key, value]) => key.startsWith('batch/') && value.listId === listId).map(([key, value]) => ({ ...value, batchId: key.slice('batch/'.length) }));
+
+export const said = ({ why, ask }) => ({ why, ...(ask && { ask }) });
+export const placeOf = (job) => ({ jobId: job.jobId, number: job.number, employer: job.employer });
+
+// The jobs on a list that can be approved now, and why the others cannot.
+export function queue(store, listId, now) {
+  const chosen = [];
+  const left = [];
+  const own = new Set(batchesOf(store.profile, listId).map((batch) => batch.batchId));
+  const listed = store.jobs.filter((job) => job.listId === listId && picked(job)).sort((a, b) => a.number - b.number);
+  for (const job of listed) {
+    const rows = store.applications.filter((row) => row.jobId === job.jobId);
+    if (rows.some((row) => own.has(row.batchId))) continue;
+    const no = job.verification !== 'verified' ? { why: 'Not verified as open.' }
+      : rows.length ? { why: 'Already in an earlier batch.' } : barred(store, job, now);
+    if (no) left.push({ ...placeOf(job), ...said(no) });
+    else chosen.push(job);
+  }
+  return { chosen, left };
+}
 
 const lastDate = (job) => job.history.map((h) => h.date).sort().at(-1) ?? '';
 const roleNames = (jobs) => jobs.slice(0, 3).map((job) => [external(job.title, 60) || 'an unnamed role', external(lastDate(job), 10)].filter(Boolean).join(', ')).join('; ') + (jobs.length > 3 ? ` and ${jobs.length - 3} more` : '');

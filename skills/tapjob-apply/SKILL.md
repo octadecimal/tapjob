@@ -57,6 +57,13 @@ that may be about such an attempt: only the person can say. In Away, ask when th
 
 ## Apply to all
 
+0. Before naming, recommending or counting any job, asking Away or Here, or
+   trimming: run `tapjob-find`'s `check`. If `approval.ok` is `false`, do what
+   `approval.first` says (such as [Finish the history check](../tapjob-find/SKILL.md#finish-the-history-check)),
+   then run `check` again. If `approval.ok` is still `false`, say plainly what is
+   unfinished and stop, without asking for approval. Name only jobs from
+   `approval.jobs`, never ones picked from the raw Sheet. If they want only some
+   of them ("apply to 5"), pick from `approval.jobs`, and `trim` to those once step 1 has started the run.
 1. `start` a run. Only if it lists `unfinished` or `mailFirst`, settle those with `tapjob-track`
    and show its `screen` in your next message.
 2. `offer` with `listId`. Save, then show `screen` exactly: it lists every job

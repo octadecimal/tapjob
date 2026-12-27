@@ -12,7 +12,8 @@ import { parseTable, assemblePages, encodeCell, encodeRecord } from '../../share
 import { cellUpdates, reconcileAppend } from '../../shared/lib/writes.mjs';
 import { parseCell, isTime, isDate } from '../../shared/lib/values.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
-import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, holders, oneRoleRule, reservable, settleHistory, standing, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
+import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, holders, MAIL_GAP, oneRoleRule, onlyMailGap, reservable, settleHistory, standing, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
+import { queue } from '../../shared/lib/job-state.mjs';
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
@@ -29,7 +30,6 @@ import { ONLY_MISSING, askedFor, endSearch, leftLines, openAfter, prepare, prove
 import { changeSearch, searchOf, startSearch } from './kept.mjs';
 
 const TAB_LIST = ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'];
-const MAIL_GAP = 'Sent mail and receipts not fully checked';
 const NOT_THEIRS = 'No alert mail found, and nothing showed that this is your mailbox';
 const UNEXPECTED_GAP = 'Earlier applications found although none were expected';
 const WAIT_ELIGIBILITY = 'Waiting on eligibility';
@@ -678,6 +678,24 @@ function uncheckedEmployers(profile, jobs, openListId) {
   return out;
 }
 
+function approvalState(store, openListId, now) {
+  const { profile } = store;
+  if (historyCovered(profile)) {
+    const jobs = openListId ? queue(store, openListId, now).chosen : [];
+    return { ok: true, jobs: jobs.map(({ number, employer, title, url }) => ({ number, employer, title, url })) };
+  }
+  const history = profile.historyCoverage;
+  const gaps = list(history?.gaps);
+  const onlyMail = onlyMailGap(profile);
+  const why = !history ? 'Earlier applications have not been checked yet.'
+    : gaps.length ? `Earlier applications are not confirmed yet: ${gaps.join('; ')}.`
+    : 'Earlier applications are not confirmed yet.';
+  const first = onlyMail
+    ? 'Finish the history check using the “Finish the history check” section in SKILL.md before naming any job; the person has nothing to answer.'
+    : 'Ask `historyQuestion` and settle it before approving any job.';
+  return { ok: false, why, first };
+}
+
 function check(ctx, input, env) {
   preflight(ctx, input);
   const { store } = ctx;
@@ -705,6 +723,7 @@ function check(ctx, input, env) {
     historyFirst: profile.historyCoverage?.first ?? null,
     historyUndated: profile.historyCoverage?.first ? [] : openEnded(profile.historyCoverage),
     historyEmployers: uncheckedEmployers(profile, store.jobs, open[0]),
+    approval: approvalState(store, open[0], input.now),
   };
 }
 
@@ -734,9 +753,9 @@ function searches({ employers = [], from: saved, known, first: savedFirst, histo
   // A day earlier, for whatever time zone they meant.
   const since = from && new Date(Date.parse(from) - 86400000).toISOString();
   const about = employers.map(({ employer, url, common }) => ({ employer, urls: url ? [url] : [], since, ...(common !== undefined && { common }) }));
-  const { queries, unchecked } = mailSearches(about, { sent: !session });
+  const { queries, unchecked } = mailSearches(about, { sent: !session, history: true });
   // Mail they sent was delivered to somebody else, so there it is a search of its own.
-  const sent = session ? mailSearches(about, { sent: 'only' }).queries.map((query) => sentFrom(query, mailbox)) : [];
+  const sent = session ? mailSearches(about, { sent: 'only', history: true }).queries.map((query) => sentFrom(query, mailbox)) : [];
   const own = (query) => inMailbox(query, mailbox, session);
   const first = session ? mailboxFirst(mailRun({ binding, now, runId: localLockHolder(binding.sheetId, env.lockOptions)?.runId }, mailbox, env)) : {};
   return { ok: true, ...first, alerts: own(ALERT_SEARCH), history: [...queries.map(own), ...sent], unchecked };
@@ -1519,7 +1538,9 @@ function report(ctx, input, env) {
   const writes = checkWriter(input.binding, profile).ok;
   const able = writes && describeLock(claimable(profile, input.binding?.sheetId, env.lockOptions).lock, { now: input.now }).state === 'free';
   const actions = [];
-  if (able && !covered) actions.push('Answer the questions about your earlier applications, so new jobs can be counted.');
+  if (able && !covered) actions.push(onlyMailGap(profile)
+    ? 'Say “finish my history check”, so these jobs can be approved.'
+    : 'Answer the questions about your earlier applications, so new jobs can be counted.');
   if (able && covered && ticked.length && env.canApply) actions.push(`Say “apply to all” to apply to the ${ticked.length} ticked ${ticked.length === 1 ? 'job' : 'jobs'}.`);
   if (able && waiting.length) actions.push('Answer what is waiting, by number.');
   if (able && listed.length) actions.push('Say “remove 4, 9” to drop jobs by number, or untick them in the Sheet.');

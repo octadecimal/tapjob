@@ -81,17 +81,21 @@ test('finding jobs gives the searches for alerts and for earlier applications', 
   assert.equal(ALERT_SEARCH, 'from:(linkedin.com OR indeed.com)');
   const employers = [{ employer: 'Alpha', url: 'https://careers.alpha.example/1' }, { employer: 'Alpha' }];
   const given = find('searches', { employers, from: null });
-  assert.deepEqual([given.ok, given.alerts, given.history, given.unchecked], [true, ALERT_SEARCH, ['("Alpha" OR from:alpha.example OR to:alpha.example)'], []]);
+  const words = '("your application" OR "application for" OR "application to" OR "application with" OR "application at" OR "application was" OR "application has" OR "you applied" OR "for applying" OR "applying for" OR "applying to" OR "your interest in" OR "your candidacy" OR "your interview" OR subject:(application OR applying OR applied OR candidate OR candidacy OR interview))';
+  const excl = '-from:jobalerts-noreply@linkedin.com -from:jobs-listings@linkedin.com -from:alert@indeed.com';
+  assert.deepEqual([given.ok, given.alerts, given.history, given.unchecked], [true, ALERT_SEARCH, [`((("Alpha") ${words}) OR from:alpha.example OR to:alpha.example) ${excl}`], []]);
   assert.deepEqual(find('searches', { from: null }).history, []);
   assert.equal(find('searches', { employers: 'Alpha', from: null }).ok, false);
   // The dates the person gave bound it, with a day to spare for their time zone.
-  assert.deepEqual(find('searches', { employers, from: '2025-01-02' }).history, [`("Alpha" OR from:alpha.example OR to:alpha.example) after:${epoch('2025-01-01T00:00:00Z')}`]);
+  assert.deepEqual(find('searches', { employers, from: '2025-01-02' }).history, [`((("Alpha") ${words}) OR from:alpha.example OR to:alpha.example) ${excl} after:${epoch('2025-01-01T00:00:00Z')}`]);
   // Already tomorrow for them, east of UTC.
   const now = '2026-12-23T11:00:00Z';
   assert.equal(find('searches', { now, employers, from: '2026-12-24' }).ok, true);
   assert.equal(find('searches', { now, employers, from: '2026-12-25' }).ok, false);
   for (const from of [undefined, '', 'last year', '2025-02-31', '2999-01-01']) assert.match(find('searches', { employers, from }).reason, /`from`/, String(from));
-  assert.deepEqual(find('searches', { employers: [{ employer: 'On' }, { employer: 'Alpha' }], from: null }).unchecked, ['On']);
+  // An everyday name with no site is still looked for, in a subject about an application.
+  const undatedOn = find('searches', { employers: [{ employer: 'On' }, { employer: 'Alpha' }], from: null });
+  assert.deepEqual([undatedOn.unchecked, undatedOn.history], [[], [`((("Alpha") ${words}) OR (subject:"On" subject:(application OR applying OR applied OR candidate OR candidacy))) ${excl}`]]);
 });
 
 test('the mail of a new account is looked for by its site, once that is allowed', () => inWorld(undefined, async (world) => {
@@ -215,4 +219,24 @@ test('every verification mail accepted by its domain is one the given search fin
     }, { verify: batch.verify });
   }
   assert.ok(accepted > HOSTS.length, `${accepted}`);
+});
+
+test('employer history searches require application words for names, avoid bare shared hiring-system senders, and exclude job alerts', () => {
+  const [lanternQ] = made([{ employer: 'Lantern', urls: ['https://jobs.lever.co/lantern'] }], { history: true });
+  assert.equal(matches(lanternQ, { from: 'Auth <no-reply@example.test>', to: 'person@example.test', subject: 'Verify your email', text: 'Please verify that you are the lantern of this address.', receivedAt: '2026-12-23T12:00:00Z' }), false);
+
+  const [hostedQ] = made([{ employer: 'Zeta Labs', urls: ['https://boards.greenhouse.io/zetalabs/jobs/1'] }], { history: true });
+  assert.doesNotMatch(hostedQ, /\bfrom:greenhouse\.io\b/);
+  assert.equal(matches(hostedQ, { from: 'Zeta Labs <no-reply@greenhouse-mail.io>', to: 'person@example.test', subject: 'Thank you for applying to Zeta Labs', text: 'We received your application.', receivedAt: '2026-12-23T12:00:00Z' }), true);
+  assert.equal(matches(hostedQ, { from: 'Other <no-reply@greenhouse-mail.io>', to: 'person@example.test', subject: 'Thank you for applying to OtherCo', text: 'We received your application.', receivedAt: '2026-12-23T12:00:00Z' }), false);
+  assert.equal(matches(hostedQ, { from: 'LinkedIn <jobalerts-noreply@linkedin.com>', to: 'person@example.test', subject: 'New job alert: Zeta Labs', text: 'Apply now for this role at Zeta Labs.', receivedAt: '2026-12-23T12:00:00Z' }), false);
+  assert.equal(matches(hostedQ, { from: 'LinkedIn <jobs-noreply@linkedin.com>', to: 'person@example.test', subject: 'Your application was sent to Zeta Labs', text: 'You applied for Analyst at Zeta Labs.', receivedAt: '2026-12-23T12:00:00Z' }), true);
+
+  const [privacyQ] = made([{ employer: 'Privacy', urls: ['https://boards.greenhouse.io/privacy/1'] }], { history: true });
+  assert.equal(matches(privacyQ, { from: 'Privacy <no-reply@greenhouse-mail.io>', to: 'person@example.test', subject: 'Thank you for applying to Privacy', text: 'We received your application.', receivedAt: '2026-12-23T12:00:00Z' }), true);
+  assert.equal(matches(privacyQ, { from: 'Other <no-reply@greenhouse-mail.io>', to: 'person@example.test', subject: 'Thank you for applying to OtherCo', text: 'We received your application.', receivedAt: '2026-12-23T12:00:00Z' }), false);
+
+  const [ownQ] = made([{ employer: 'Zeta', urls: ['https://careers.zeta.example/jobs/1'] }], { sent: true, history: true });
+  assert.equal(matches(ownQ, { from: 'Recruiting <jobs@zeta.example>', to: 'person@example.test', subject: 'Hello', text: 'Quick note.', receivedAt: '2026-12-23T12:00:00Z' }), true);
+  assert.equal(matches(ownQ, { from: 'person@example.test', to: 'jobs@zeta.example', subject: 'Hello', text: 'Following up.', receivedAt: '2026-12-23T12:00:00Z' }), true);
 });

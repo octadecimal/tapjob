@@ -1200,3 +1200,33 @@ test('report, status and what needs the person agree through every state of a li
   await call('cancel', { batchId: made.batchId });
   await labels('cancelled', { Skipped: 5, 'Needs you': 0, Submitted: 1, Uncertain: 1, Queued: 1 }, []);
 }));
+
+test('openList refusal names gaps and sets finish: historyCheck when only the mail gap is open', () => inWorld(open((r) => {
+  const row = r.Profile.find((p) => p.key === 'historyCoverage');
+  row.value = JSON.stringify({ confirmed: true, confirmedNoPriorHistory: false, sources: [], from: '', to: '', gaps: ['Sent mail and receipts not fully checked'], undated: [] });
+}), async (_world, call) => {
+  const refusedOffer = await offer(call);
+  assert.equal(refusedOffer.ok, false);
+  assert.match(refusedOffer.reason, /Your earlier applications are not confirmed yet/);
+  assert.match(refusedOffer.reason, /Sent mail and receipts not fully checked/);
+  assert.match(refusedOffer.reason, /tapjob-find/);
+  assert.deepEqual(refusedOffer.gaps, ['Sent mail and receipts not fully checked']);
+  assert.equal(refusedOffer.finish, 'historyCheck');
+
+  const refusedApprove = await call('approve', { listId: ids.list, mode: 'away' });
+  assert.equal(refusedApprove.ok, false);
+  assert.deepEqual(refusedApprove.gaps, ['Sent mail and receipts not fully checked']);
+  assert.equal(refusedApprove.finish, 'historyCheck');
+}));
+
+test('openList refusal names non-mail gaps without setting finish: historyCheck', () => inWorld(open((r) => {
+  const row = r.Profile.find((p) => p.key === 'historyCoverage');
+  row.value = JSON.stringify({ confirmed: true, confirmedNoPriorHistory: false, sources: ['old log'], from: '', to: '', gaps: ['Not read: old log'], undated: [] });
+}), async (_world, call) => {
+  const refusedOffer = await offer(call);
+  assert.equal(refusedOffer.ok, false);
+  assert.match(refusedOffer.reason, /Your earlier applications are not confirmed yet/);
+  assert.match(refusedOffer.reason, /Not read: old log/);
+  assert.deepEqual(refusedOffer.gaps, ['Not read: old log']);
+  assert.equal(refusedOffer.finish, undefined);
+}));

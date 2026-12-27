@@ -717,7 +717,7 @@ test('an uncovered history reports provisional counts and offers no applying', a
   const { screen } = await m.call('report');
   assert.match(screen, /provisional/);
   assert.doesNotMatch(screen, /apply to all/);
-  assert.match(actions(screen)[0], /earlier applications/);
+  assert.match(actions(screen)[0], /finish my history check/);
 });
 
 test('the command reads standard input, writes no record files and runs when installed beside shared', async () => {
@@ -911,15 +911,15 @@ test('searches passes common per employer (including session mode) and rejects b
   const employers = [{ employer: 'ZetaCorp', url: 'https://careers.zeta.example/1', common: true }, { employer: 'AlphaCorp', url: 'https://careers.alpha.example/1' }];
   const direct = find('searches', { now: NOW, employers, from: null });
   assert.equal(direct.ok, true, direct.reason);
-  assert.deepEqual(direct.history, ['(from:zeta.example OR to:zeta.example OR "AlphaCorp" OR from:alpha.example OR to:alpha.example)']);
+  assert.deepEqual(direct.history, ['((("AlphaCorp") ("your application" OR "application for" OR "application to" OR "application with" OR "application at" OR "application was" OR "application has" OR "you applied" OR "for applying" OR "applying for" OR "applying to" OR "your interest in" OR "your candidacy" OR "your interview" OR subject:(application OR applying OR applied OR candidate OR candidacy OR interview))) OR from:zeta.example OR to:zeta.example OR from:alpha.example OR to:alpha.example) -from:jobalerts-noreply@linkedin.com -from:jobs-listings@linkedin.com -from:alert@indeed.com']);
 
   const mailbox = 'person@example.test';
   writeFileSync(join(m.project, '.tapjob', 'binding.json'), JSON.stringify({ ...binding, mailbox }));
   const session = find('searches', { now: NOW, employers, from: null, binding: { ...binding, mailbox } }, { ...m.opts, session: 's1' });
   assert.equal(session.ok, true, session.reason);
   assert.deepEqual(session.history, [
-    `deliveredto:${mailbox} (from:zeta.example OR "AlphaCorp" OR from:alpha.example)`,
-    `in:sent from:${mailbox} (to:zeta.example OR "AlphaCorp" OR to:alpha.example)`,
+    `deliveredto:${mailbox} ((("AlphaCorp") ("your application" OR "application for" OR "application to" OR "application with" OR "application at" OR "application was" OR "application has" OR "you applied" OR "for applying" OR "applying for" OR "applying to" OR "your interest in" OR "your candidacy" OR "your interview" OR subject:(application OR applying OR applied OR candidate OR candidacy OR interview))) OR from:zeta.example OR from:alpha.example) -from:jobalerts-noreply@linkedin.com -from:jobs-listings@linkedin.com -from:alert@indeed.com`,
+    `in:sent from:${mailbox} ((("AlphaCorp") ("your application" OR "application for" OR "application to" OR "application with" OR "application at" OR "application was" OR "application has" OR "you applied" OR "for applying" OR "applying for" OR "applying to" OR "your interest in" OR "your candidacy" OR "your interview" OR subject:(application OR applying OR applied OR candidate OR candidacy OR interview))) OR to:zeta.example OR to:alpha.example) -from:jobalerts-noreply@linkedin.com -from:jobs-listings@linkedin.com -from:alert@indeed.com`,
   ]);
 
   for (const bad of ['yes', 1, null, {}]) {
@@ -3766,4 +3766,104 @@ test('what is left out past the end of the table is counted by jobs, and not sai
   await m.lock();
   await m.write(await handIn(m, { candidates: [], leftOut: Array.from({ length: 23 }, (_, i) => ({ jobs: 2, at: 'boards', why: `reason ${i}` })) }));
   assert.match(await reported(m), /\| 3 more reasons, 6 jobs \|/);
+});
+
+test('check.approval reports gaps or matches offer parity, and report action reflects mail-only gap', async () => {
+  const m0 = await machine((r) => { blank(r); dropProfile(r, 'historyCoverage'); });
+  // No history yet.
+  const noHist = await m0.call('check');
+  assert.equal(noHist.ok, true, noHist.reason);
+  assert.equal(noHist.approval.ok, false);
+  assert.match(noHist.approval.first, /historyQuestion/);
+
+  const m = await machine();
+  // Only MAIL_GAP open: report says finish my history check, and approval.first says nothing to answer.
+  await m.lock();
+  await m.plan([lead('Alpha')], { history: { answered: true, noPriorHistory: true, mail: { checked: true, complete: false } } });
+  const mailGapCheck = await m.call('check', { runId: m.runId });
+  assert.equal(mailGapCheck.approval.ok, false);
+  assert.match(mailGapCheck.approval.why, /Sent mail and receipts not fully checked/);
+  assert.match(mailGapCheck.approval.first, /Finish the history check/i);
+  assert.match(mailGapCheck.approval.first, /nothing to answer/i);
+  const mailGapScreen = await reported(m);
+  assert.match(mailGapScreen, /Say “finish my history check”, so these jobs can be approved\./);
+
+  // Other gap open: report keeps the questions action, approval.first points to historyQuestion.
+  const m2 = await machine();
+  await m2.lock();
+  await m2.plan([lead('Alpha')], { history: { answered: true, sources: [{ name: 'old log', read: false }], mail: { checked: true, complete: true } } });
+  const otherGapCheck = await m2.call('check', { runId: m2.runId });
+  assert.equal(otherGapCheck.approval.ok, false);
+  assert.match(otherGapCheck.approval.why, /Not read: old log/);
+  assert.match(otherGapCheck.approval.first, /historyQuestion/);
+  const otherGapScreen = await reported(m2);
+  assert.match(otherGapScreen, /Answer the questions about your earlier applications/);
+});
+
+test('check.approval.jobs matches offer exactly across ticked, unticked, closed, applied, and one-per-employer jobs', async () => {
+  const { offer } = await import('../skills/tapjob-apply/lib/batch.mjs');
+  const { startRun, stopRun } = await import('../skills/tapjob-apply/submit/practice/world.mjs');
+  const m = await machine();
+  const { summary } = await m.plan([
+    lead('PlainCo', { postingId: 'P1', url: 'https://plain.example.test/1' }),
+    lead('UntickedCo', { postingId: 'P2', url: 'https://unticked.example.test/2', fit: 'stretch' }),
+    lead('ClosedCo', { postingId: 'P3', url: 'https://closed.example.test/3' }),
+    lead('AppliedCo', { postingId: 'P4', url: 'https://applied.example.test/4' }),
+    lead('SameEmpCo', { postingId: 'P5', url: 'https://sameemp.example.test/5' }),
+    lead('SameEmpCo', { postingId: 'P6', url: 'https://sameemp.example.test/6' }),
+  ], { width: 'best' });
+  await m.write(await m.call('unlock', { runId: m.runId }));
+  m.runId = undefined;
+
+  const store = await m.store();
+  const byTitle = (pId) => store.jobs.find((j) => j.postingId === pId);
+  const closedJob = byTitle('P3');
+  const appliedJob = byTitle('P4');
+  const openEmpJob = byTitle('P5');
+  const now = (await m.input()).now;
+  const header = (await m.input()).tabs.Jobs.pages[0].values[0];
+  await m.write({
+    writes: {
+      appends: [
+        {
+          tab: 'Profile',
+          records: [{
+            key: `batch/${ids.make(8100)}`, scope: '', source: 'tapjob',
+            value: JSON.stringify({ listId: ids.make(8099), mode: 'away', approvedAt: now, scope: { jobs: [[openEmpJob.jobId, 'r']] }, count: 1, ready: true }),
+            updatedAt: now,
+          }],
+        },
+        {
+          tab: 'Applications',
+          records: [{
+            applicationId: ids.make(8101), jobId: openEmpJob.jobId, batchId: ids.make(8100), runId: null, attemptId: null,
+            channel: 'web', destination: openEmpJob.url, state: 'submitted', blockers: [], answerIds: [], nextAction: '',
+            referencesUsed: [], proofDevice: null, proofPath: '', letterPath: '', attemptedAt: now, mailDay: null,
+            evidence: [{ at: now, kind: 'submitted', detail: 'sent' }], replyState: '', updatedAt: now,
+          }],
+        },
+      ],
+      updates: [
+        { tab: 'Jobs', row: closedJob._row, column: header.indexOf('verification'), value: 'closed' },
+        { tab: 'Jobs', row: appliedJob._row, column: header.indexOf('history'), value: JSON.stringify([{ source: 'your answer', date: '2026-12-01', outcome: 'applied', confidence: 'confirmed' }]) },
+      ],
+    },
+  });
+
+  const checked = await m.call('check');
+  assert.equal(checked.ok, true, checked.reason);
+  assert.equal(checked.approval.ok, true);
+  assert.deepEqual(checked.approval.jobs.map((j) => j.employer), ['PlainCo']);
+
+  // Compare with offer() on the same store.
+  await m.lock();
+  const { tabs } = await (await import('../skills/shared/practice/services.mjs')).readSnapshot(m.services);
+  const offered = offer({
+    root: m.project, now, runId: m.runId, listId: summary.listId,
+    binding: { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true },
+    accounts: await m.services.mail.accounts(), file: await m.services.sheet.fileMetadata(), tabs,
+  }, { lockRoot: m.lockRoot, project: m.project, now });
+  assert.equal(offered.ok, true, offered.reason);
+  assert.equal(checked.approval.jobs.length, offered.count);
+  assert.ok(offered.screen.includes(`${checked.approval.jobs[0].number} | ${checked.approval.jobs[0].employer} · ${checked.approval.jobs[0].title}`));
 });

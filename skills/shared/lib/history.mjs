@@ -55,11 +55,15 @@ export function priorAttempt(store, job, { ignore = [] } = {}) {
   return null;
 }
 
+export const MAIL_GAP = 'Sent mail and receipts not fully checked';
+
 // History is confirmed, with every material gap resolved.
 export function historyCovered(profile) {
   const coverage = profile.historyCoverage;
   return coverage?.confirmed === true && Array.isArray(coverage.gaps) && coverage.gaps.length === 0;
 }
+
+export const onlyMailGap = (profile) => Boolean(profile.historyCoverage) && Array.isArray(profile.historyCoverage.gaps) && profile.historyCoverage.gaps.length === 1 && profile.historyCoverage.gaps[0] === MAIL_GAP;
 
 const counts = (h) => h.outcome !== 'notApplied' || h.confidence === 'ambiguous';
 const sure = (h) => HISTORY_OUTCOMES.includes(h.outcome) && h.confidence !== 'ambiguous';

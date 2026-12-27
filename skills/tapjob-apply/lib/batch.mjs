@@ -4,8 +4,8 @@
 //
 // Every step but `report` needs the run that holds the lock and takes a fresh
 // read (see ../../shared/steps.md).
-import { ANSWERS, historyCovered, RULED_OUT, settleHistory, stopsRetry, toldApplied, UNCONFIRMED } from '../../shared/lib/history.mjs';
-import { barred, countItems, doneItems, jobStates, needsTable, nextSteps, picked } from '../../shared/lib/job-state.mjs';
+import { ANSWERS, historyCovered, onlyMailGap, RULED_OUT, settleHistory, stopsRetry, toldApplied, UNCONFIRMED } from '../../shared/lib/history.mjs';
+import { barred, batchesOf, countItems, doneItems, jobStates, needsTable, nextSteps, picked, placeOf, queue, said } from '../../shared/lib/job-state.mjs';
 import { checkTransition, currentAttempt, DISPATCHED, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
 import { retryOf } from '../../shared/lib/store.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
@@ -81,31 +81,10 @@ const roleOf = (job) => digestOf([job.title, job.url]).slice(0, 16);
 // A Sheet cell holds 50,000 characters, and the offer and the batch are one cell each.
 const RECORD_LIMIT = 45000;
 // A list has one batch, and one more for each time jobs left out of it follow.
-const batchesOf = (profile, listId) => Object.entries(profile).filter(([key, value]) => key.startsWith('batch/') && value.listId === listId).map(([key, value]) => ({ ...value, batchId: key.slice('batch/'.length) }));
 const newBatchId = (profile, listId) => {
   const { length } = batchesOf(profile, listId);
   return uuidFrom(`batch of ${listId}${length ? ` ${length + 1}` : ''}`);
 };
-
-const said = ({ why, ask }) => ({ why, ...(ask && { ask }) });
-const placeOf = (job) => ({ jobId: job.jobId, number: job.number, employer: job.employer });
-
-// The jobs on a list that can be approved now, and why the others cannot.
-function queue(store, listId, now) {
-  const chosen = [];
-  const left = [];
-  const own = new Set(batchesOf(store.profile, listId).map((batch) => batch.batchId));
-  const listed = store.jobs.filter((job) => job.listId === listId && picked(job)).sort((a, b) => a.number - b.number);
-  for (const job of listed) {
-    const rows = store.applications.filter((row) => row.jobId === job.jobId);
-    if (rows.some((row) => own.has(row.batchId))) continue;
-    const no = job.verification !== 'verified' ? { why: 'Not verified as open.' }
-      : rows.length ? { why: 'Already in an earlier batch.' } : barred(store, job, now);
-    if (no) left.push({ ...placeOf(job), ...said(no) });
-    else chosen.push(job);
-  }
-  return { chosen, left };
-}
 
 const nothing = (profile, listId, left) => {
   const batch = batchesOf(profile, listId).at(-1);
@@ -120,7 +99,18 @@ function openList(input, env, needs = ['listId']) {
   if (!isUuid(input.listId)) return refuse('Say which list.');
   const saving = batchesOf(profile, input.listId).find((batch) => !batch.ready && !batch.cancelledAt);
   if (saving) return refuse('That list is already approved.', { batchId: saving.batchId });
-  if (!historyCovered(profile)) return refuse('Your earlier applications are not confirmed yet, so nothing can be approved.');
+  if (!historyCovered(profile)) {
+    const gaps = Array.isArray(profile.historyCoverage?.gaps) ? profile.historyCoverage.gaps : [];
+    const onlyMail = onlyMailGap(profile);
+    const named = gaps.length ? ` (${gaps.join('; ')})` : '';
+    const next = onlyMail
+      ? 'Finish the history check with `tapjob-find` first and do not ask the person to approve anything yet.'
+      : 'Confirm them with `tapjob-find` first, so nothing can be approved yet.';
+    return refuse(`Your earlier applications are not confirmed yet${named}. ${next}`, {
+      gaps,
+      ...(onlyMail && { finish: 'historyCheck' }),
+    });
+  }
   return context;
 }
 
