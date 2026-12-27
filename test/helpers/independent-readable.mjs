@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { samePosting, openHistory, HISTORY_OUTCOMES } from '../../skills/shared/lib/history.mjs';
 import { SENT, UNRESOLVED } from '../../skills/shared/lib/states.mjs';
 
-export function independentCheckReadableTexts(store, label = '') {
+export function independentCheckReadableTexts(store, label = '', { exact = false } = {}) {
   const rankOf = {
     'No application recorded': 0,
     'Earlier application ended': 1,
@@ -14,21 +14,27 @@ export function independentCheckReadableTexts(store, label = '') {
     'May have applied, not confirmed': 4,
   };
   const endedOutcomes = new Set(['rejected', 'withdrawn', 'closed']);
+  // Walk evidence once from first to last: a denial lifts only earlier warnings it names, once each.
   const openWarningOnApp = (app) => {
     if (app.state === 'failed') return false;
-    const warns = (app.evidence ?? []).filter((e) => e.kind === 'historyWarning' && typeof e.at === 'string');
-    if (warns.length) {
-      const counts = new Map();
-      for (const w of warns) counts.set(w.at, (counts.get(w.at) ?? 0) + 1);
-      for (const d of (app.evidence ?? []).filter((e) => e.kind === 'historyDenied')) {
-        if (Array.isArray(d.warnings)) {
-          for (const at of d.warnings) if ((counts.get(at) ?? 0) > 0) counts.set(at, counts.get(at) - 1);
-        } else if (typeof d.at === 'string') {
-          for (const [at] of counts) if (at <= d.at) counts.set(at, 0);
+    const open = [];
+    for (const e of (app.evidence ?? [])) {
+      if (e.kind === 'historyWarning' && typeof e.at === 'string') {
+        open.push(e);
+      } else if (e.kind === 'historyDenied') {
+        if (Array.isArray(e.warnings)) {
+          for (const at of e.warnings) {
+            const idx = open.findIndex((w) => w.at === at);
+            if (idx >= 0) open.splice(idx, 1);
+          }
+        } else if (typeof e.at === 'string') {
+          for (let i = open.length - 1; i >= 0; i -= 1) {
+            if (open[i].at <= e.at) open.splice(i, 1);
+          }
         }
       }
-      if ([...counts.values()].some((n) => n > 0)) return true;
     }
+    if (open.length > 0) return true;
     return app.blockers.includes('history');
   };
   const isClosedAttempt = (app) => endedOutcomes.has(app.replyState)
@@ -83,6 +89,15 @@ export function independentCheckReadableTexts(store, label = '') {
     postings.push({ comp, status, group, employers: new Set(comp.map((j) => j.employerKey).filter(Boolean)) });
   }
 
+  const formatEmp = (c) => {
+    const parts = [];
+    if (c.notConfirmed) parts.push(`Not confirmed: ${c.notConfirmed}.`);
+    if (c.needsReview) parts.push(`Needs review: ${c.needsReview}.`);
+    if (c.open) parts.push(`Open: ${c.open}.`);
+    if (c.ended) parts.push(`Ended: ${c.ended}.`);
+    return parts.length ? parts.join(' ') : 'None recorded under this employer name';
+  };
+
   const parseEmp = (text) => {
     if (text === 'None recorded under this employer name') return { ok: true, notConfirmed: 0, needsReview: 0, open: 0, ended: 0 };
     if (typeof text !== 'string' || !text) return { ok: false };
@@ -97,6 +112,9 @@ export function independentCheckReadableTexts(store, label = '') {
       const wRank = Object.hasOwn(rankOf, job.applicationStatus) ? rankOf[job.applicationStatus] : -1;
       const eRank = rankOf[p.status];
       assert.ok(wRank >= eRank, `${label}: applicationStatus "${job.applicationStatus}" < expected "${p.status}" for ${job.employer} (${job.jobId})`);
+      if (exact) {
+        assert.equal(job.applicationStatus, p.status, `${label}: applicationStatus "${job.applicationStatus}" != exact "${p.status}" for ${job.employer} (${job.jobId})`);
+      }
 
       const expectedCounts = { notConfirmed: 0, needsReview: 0, open: 0, ended: 0 };
       if (job.employerKey) {
@@ -107,12 +125,23 @@ export function independentCheckReadableTexts(store, label = '') {
       }
       const written = parseEmp(job.employerHistory);
       assert.equal(written.ok, true, `${label}: invalid employerHistory "${job.employerHistory}" for ${job.employer}`);
-      assert.ok(written.notConfirmed >= expectedCounts.notConfirmed, `${label}: notConfirmed fell below actual (${written.notConfirmed} < ${expectedCounts.notConfirmed}) for ${job.employer}`);
-      assert.ok(written.needsReview >= expectedCounts.needsReview, `${label}: needsReview fell below actual (${written.needsReview} < ${expectedCounts.needsReview}) for ${job.employer}`);
-      assert.ok(written.open >= expectedCounts.open, `${label}: open fell below actual (${written.open} < ${expectedCounts.open}) for ${job.employer}`);
-      const wTot = written.notConfirmed + written.needsReview + written.open + written.ended;
-      const eTot = expectedCounts.notConfirmed + expectedCounts.needsReview + expectedCounts.open + expectedCounts.ended;
-      assert.ok(wTot >= eTot, `${label}: total fell below actual (${wTot} < ${eTot}) for ${job.employer}`);
+      // Cumulative dominance: a higher group covers a lower one.
+      const w1 = written.notConfirmed;
+      const e1 = expectedCounts.notConfirmed;
+      const w2 = w1 + written.needsReview;
+      const e2 = e1 + expectedCounts.needsReview;
+      const w3 = w2 + written.open;
+      const e3 = e2 + expectedCounts.open;
+      const w4 = w3 + written.ended;
+      const e4 = e3 + expectedCounts.ended;
+      assert.ok(w1 >= e1, `${label}: notConfirmed fell below actual (${w1} < ${e1}) for ${job.employer}`);
+      assert.ok(w2 >= e2, `${label}: notConfirmed+needsReview fell below actual (${w2} < ${e2}) for ${job.employer}`);
+      assert.ok(w3 >= e3, `${label}: notConfirmed+needsReview+open fell below actual (${w3} < ${e3}) for ${job.employer}`);
+      assert.ok(w4 >= e4, `${label}: total fell below actual (${w4} < ${e4}) for ${job.employer}`);
+      if (exact) {
+        const expectedText = formatEmp(expectedCounts);
+        assert.equal(job.employerHistory, expectedText, `${label}: employerHistory "${job.employerHistory}" != exact "${expectedText}" for ${job.employer} (${job.jobId})`);
+      }
     }
   }
 }

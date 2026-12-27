@@ -1,7 +1,9 @@
 // Full v1 vs v2 parity suite running scenarios across all seven core domains
 // (`apply-batch`, `attempt`, `mail-attempt`, `late-mail`, `track`, `find`, and
 // `history-unblocks`) on BOTH a v1 practice world and a v2 practice world,
-// comparing saved state, step answers, AND the next job handed out (`next`).
+// comparing saved state (Jobs, Applications with full evidence, Answers, Replies,
+// Profile records, historyCoverage including first and told), step answers,
+// and the next job handed out (`next`), plus planted-fault tests.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,16 +11,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
-import { planRetry } from '../skills/tapjob-apply/submit/lib/retry.mjs';
 import * as track from '../skills/tapjob-track/lib/reconcile.mjs';
-import { createWorld, startRun, stopRun, applyOnce, reconcileRun, acknowledged, pageOf } from '../skills/tapjob-apply/submit/practice/world.mjs';
+import { createWorld, startRun, stopRun, applyOnce, reconcileRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { SCHEMA_VERSION } from '../skills/shared/lib/schema.mjs';
 import { describeHistoryQuestion, eventIdFor, formatHistoryRows, oldHistoryDigest } from '../skills/shared/lib/history-events.mjs';
 import { APPLICATION_STATUS, NO_EMPLOYER_HISTORY } from '../skills/shared/lib/readable-status.mjs';
 import { sha256 } from '../skills/shared/lib/digest.mjs';
-import { ids, NOW, records, recordsV2 } from '../skills/shared/fixtures/records.mjs';
+import { ids, jobRecord, NOW, records, recordsV2 } from '../skills/shared/fixtures/records.mjs';
 import { independentCheckReadableTexts } from './helpers/independent-readable.mjs';
 
 const VALID_MANIFEST = JSON.parse(readFileSync(new URL('../skills/shared/fixtures/manifest.valid.json', import.meta.url), 'utf8'));
@@ -32,11 +33,17 @@ const SEARCH_SETTING = {
   updatedAt: NOW,
 };
 
-// Normalize saved state for exact v1 vs v2 comparison (stripping only v2-only fields
-// `applicationStatus`, `employerHistory`, `historyRows`, `historyWarning`/`historyDenied`
-// metadata entries, and comparing core `Jobs`, `Applications`, `Answers`, `Replies`).
+// Normalize saved state for exact v1 vs v2 comparison:
+// compares Jobs, Applications (with full non-v2-warning evidence entries), Answers,
+// Replies, historyCoverage (including first & told), and every Profile record except schemaVersion.
 function normalizeState(store) {
+  const profileRecords = (store.profileRows ?? [])
+    .filter((r) => r.key !== 'schemaVersion')
+    .map((r) => ({ key: r.key, value: r.value, scope: r.scope, source: r.source }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   return {
+    historyCoverage: store.profile.historyCoverage ?? null,
+    profileRecords,
     jobs: store.jobs.map((j) => ({
       jobId: j.jobId,
       employer: j.employer,
@@ -57,7 +64,7 @@ function normalizeState(store) {
       channel: a.channel,
       destination: a.destination,
       mailDay: a.mailDay,
-      evidenceKinds: a.evidence.filter((e) => !['historyWarning', 'historyDenied'].includes(e.kind)).map((e) => e.kind),
+      evidence: a.evidence.filter((e) => !['historyWarning', 'historyDenied'].includes(e.kind)),
     })),
     answers: store.answers.map((a) => ({ answerId: a.answerId, value: a.value })),
     replies: store.replies.map((r) => ({ replyId: r.replyId, applicationId: r.applicationId, kind: r.kind, match: r.match })),
@@ -115,16 +122,46 @@ function makeFindParityEnv(t, version, change) {
 
 // ============================================================================
 // 1. apply-batch parity: offer, approve, ready, park (history), history(notApplied),
-//    answer, next, block, report — compares saved state AND next job handed out!
+//    answer, next, block, report — compares saved state, profile, evidence, and next!
 // ============================================================================
 
-test('v1 vs v2 parity: apply-batch (offer, approve, ready, park, history notApplied, answer, next)', async (t) => {
+async function runApplyBatchParity(t, { batchSteps = batch } = {}) {
   const runScenario = async (version) => {
-    const w = createWorld({ version, steps: { ...batch, ...track } });
-    t.after(() => w.cleanup());
-    await startRun(w);
+    // Part A: fresh open list -> offer -> approve -> ready!
+    const wOpen = createWorld({
+      version,
+      steps: { ...batchSteps, ...track },
+      change: (all) => {
+        all.Applications = [];
+        all.Answers = [];
+        all.Profile = all.Profile.filter((p) => !p.key.startsWith('batch/'));
+        all.Jobs = ['A', 'B'].map((l) => jobRecord(l, {
+          url: `https://${l.toLowerCase()}.example.test/job`,
+          ...(version === 2 && { historyRows: oldHistoryDigest(''), applicationStatus: APPLICATION_STATUS.NONE, employerHistory: NO_EMPLOYER_HISTORY }),
+        }));
+        if (version === 2) all.ApplicationHistory = [];
+      },
+    });
+    t.after(() => wOpen.cleanup());
+    await startRun(wOpen, ids.run);
+    const offered = await wOpen.step('offer', { listId: ids.list });
+    assert.equal(offered.ok, true, offered.reason);
+    await wOpen.save(offered);
+    const approved = await wOpen.step('approve', { listId: ids.list, mode: 'away' });
+    assert.equal(approved.ok, true, approved.reason);
+    await wOpen.save(approved);
+    const ready = await wOpen.step('ready', { batchId: approved.batchId });
+    assert.equal(ready.ready, true, ready.reason);
+    await wOpen.save(ready);
+    await stopRun(wOpen);
+    const openStore = await wOpen.store();
+    if (version === 2) independentCheckReadableTexts(openStore, 'apply-batch offer/approve parity', { exact: true });
 
-    // Park F with site warning, then answer notApplied, then check next hands out F!
+    // Part B: park (history), history(notApplied), answer, next, block, report
+    const w = createWorld({ version, steps: { ...batchSteps, ...track } });
+    t.after(() => w.cleanup());
+    await startRun(w, ids.run);
+
     const pF = await w.step('park', { applicationIds: [ids.app.F], blocker: 'history', nextAction: 'Site says you applied before' });
     assert.equal(pF.ok, true);
     await w.save(pF);
@@ -135,7 +172,6 @@ test('v1 vs v2 parity: apply-batch (offer, approve, ready, park, history notAppl
     assert.equal(hRes.ok, true, hRes.reason);
     await w.save(hRes);
 
-    // Answer open question for C, then call next in away mode (hands out F!) and here mode (hands out C!)
     const aRes = await w.step('answer', { answerId: ids.answerStart, value: '2027-01-15' });
     assert.equal(aRes.ok, true, aRes.reason);
     await w.save(aRes);
@@ -148,7 +184,6 @@ test('v1 vs v2 parity: apply-batch (offer, approve, ready, park, history notAppl
     assert.equal(nextHere.ok, true, nextHere.reason);
     await w.save(nextHere);
 
-    // Block site and check report
     const blk = await w.step('block', { site: 'jobs.example.test' });
     assert.equal(blk.ok, true);
     await w.save(blk);
@@ -158,8 +193,11 @@ test('v1 vs v2 parity: apply-batch (offer, approve, ready, park, history notAppl
 
     await stopRun(w);
     const finalStore = await w.store();
-    if (version === 2) independentCheckReadableTexts(finalStore, 'apply-batch parity');
+    if (version === 2) independentCheckReadableTexts(finalStore, 'apply-batch parity', { exact: true });
     return {
+      offerCount: offered.count,
+      approvedCount: approved.count,
+      openState: normalizeState(openStore),
       historyJobs: hRes.jobs.map((j) => ({ jobId: j.jobId, ready: j.ready })),
       nextAwayJob: nextAway.job?.applicationId ?? null,
       nextHereJob: nextHere.job?.applicationId ?? null,
@@ -171,10 +209,12 @@ test('v1 vs v2 parity: apply-batch (offer, approve, ready, park, history notAppl
   const r2 = await runScenario(2);
   assert.equal(r2.nextAwayJob, ids.app.F, 'v2 next(away) must hand out F after notApplied');
   assert.deepEqual(r2, r1);
-});
+}
+
+test('v1 vs v2 parity: apply-batch (offer, approve, ready, park, history notApplied, answer, next)', (t) => runApplyBatchParity(t));
 
 // ============================================================================
-// 2. attempt parity: begin, record, dispatch, finish (nativeSuccess & validationRejection),
+// 2. attempt parity: begin, record, dispatch, finish (validationRejection),
 //    close, planRetry, next hands out retry row!
 // ============================================================================
 
@@ -191,7 +231,7 @@ test('v1 vs v2 parity: attempt (web submit, validationRejection, planRetry, next
       },
     });
     t.after(() => w.cleanup());
-    await startRun(w);
+    await startRun(w, ids.run);
 
     const mH = manifestFor(ids.app.H);
     const rej = await applyOnce(w, mH, {
@@ -213,7 +253,7 @@ test('v1 vs v2 parity: attempt (web submit, validationRejection, planRetry, next
 
     await stopRun(w);
     const finalStore = await w.store();
-    if (version === 2) independentCheckReadableTexts(finalStore, 'attempt parity');
+    if (version === 2) independentCheckReadableTexts(finalStore, 'attempt parity', { exact: true });
     return {
       retryId: retried.applicationId,
       nextJob: nxt.job?.applicationId ?? null,
@@ -228,7 +268,7 @@ test('v1 vs v2 parity: attempt (web submit, validationRejection, planRetry, next
 });
 
 // ============================================================================
-// 3. mail-attempt parity: email channel begin -> record -> dispatch -> finish(sentMessage)
+// 3. mail-attempt parity: email channel send + receipt confirmation + next skips
 // ============================================================================
 
 test('v1 vs v2 parity: mail-attempt (email channel send, receipt, next skips sent job)', async (t) => {
@@ -261,7 +301,7 @@ test('v1 vs v2 parity: mail-attempt (email channel send, receipt, next skips sen
       account: ME, deviceId: ids.device, path: 'practice-mail',
     }));
     t.after(() => w.cleanup());
-    await startRun(w);
+    await startRun(w, ids.run);
 
     const sent = await applyOnce(w, structuredClone(mailManifest), {
       action: 'send',
@@ -275,15 +315,30 @@ test('v1 vs v2 parity: mail-attempt (email channel send, receipt, next skips sen
     assert.equal(sent.ok, true, sent.reason);
     assert.equal(sent.state, 'emailed');
 
+    // Follow up with a receipt email confirming the mailed application!
+    w.later(0.1);
+    const rec = await reconcileRun(w, {
+      search: { complete: true, from: '2026-12-20T00:00:00Z', through: w.now() },
+      messages: [{
+        messageId: 'msg-h-receipt-1', account: ME, from: 'no-reply@employer-h.example.test',
+        subject: 'Application received: Example Role',
+        text: 'Thank you for applying to Employer H for Example Role.',
+        receivedAt: w.now(), kind: 'receipt',
+      }],
+    });
+    assert.equal(rec.ok, true, rec.reason);
+    assert.equal((await w.row(ids.app.H)).state, 'confirmed');
+
     const nxt = await w.step('next', { mode: 'away', applicationId: ids.app.H });
     assert.equal(nxt.ok, true);
     await w.save(nxt);
     await stopRun(w);
 
     const finalStore = await w.store();
-    if (version === 2) independentCheckReadableTexts(finalStore, 'mail-attempt parity');
+    if (version === 2) independentCheckReadableTexts(finalStore, 'mail-attempt parity', { exact: true });
     return {
       sentState: sent.state,
+      afterReceiptState: (await w.row(ids.app.H)).state,
       nextNotDue: nxt.notDue ?? null,
       nextJob: nxt.job?.applicationId ?? null,
       state: normalizeState(finalStore),
@@ -292,6 +347,7 @@ test('v1 vs v2 parity: mail-attempt (email channel send, receipt, next skips sen
 
   const r1 = await runScenario(1);
   const r2 = await runScenario(2);
+  assert.equal(r2.afterReceiptState, 'confirmed');
   assert.deepEqual(r2, r1);
 });
 
@@ -311,7 +367,6 @@ test('v1 vs v2 parity: late-mail (held until mail checked, then next hands out j
         aH.attemptedAt = '2026-12-22T10:00:00Z';
         aH.updatedAt = '2026-12-22T10:05:00Z';
         aH.evidence.push({ at: '2026-12-22T10:05:00Z', kind: 'validationRejection', detail: 'bad field' });
-        // Add a second queued job at the same employer H
         const jH = all.Jobs.find((j) => j.jobId === ids.job.H);
         const jH2 = { ...jH, jobId: '00000000-0000-4000-8000-000000000891', title: 'Role H2', postingId: 'P-H2', url: 'https://jobs.example.test/H2', number: 20 };
         if (version === 2) {
@@ -330,22 +385,19 @@ test('v1 vs v2 parity: late-mail (held until mail checked, then next hands out j
       },
     });
     t.after(() => w.cleanup());
-    await startRun(w);
+    await startRun(w, ids.run);
 
-    // Before mail check: next for H2 is held by late-mail!
     const beforeCheck = await w.step('next', { mode: 'away', applicationId: '00000000-0000-4000-8000-000000000892' });
-    // Run complete mail check with no receipts
     const checked = await reconcileRun(w, { search: { complete: true, from: '2026-12-20T00:00:00Z', through: w.now() }, messages: [] });
     assert.equal(checked.ok, true);
 
-    // After mail check: next hands out H2!
     const afterCheck = await w.step('next', { mode: 'away', applicationId: '00000000-0000-4000-8000-000000000892' });
     assert.equal(afterCheck.ok, true, afterCheck.reason);
     await w.save(afterCheck);
     await stopRun(w);
 
     const finalStore = await w.store();
-    if (version === 2) independentCheckReadableTexts(finalStore, 'late-mail parity');
+    if (version === 2) independentCheckReadableTexts(finalStore, 'late-mail parity', { exact: true });
     return {
       heldBeforeCheck: beforeCheck.job?.applicationId !== '00000000-0000-4000-8000-000000000892',
       handedAfterCheck: afterCheck.job?.applicationId ?? null,
@@ -361,27 +413,32 @@ test('v1 vs v2 parity: late-mail (held until mail checked, then next hands out j
 });
 
 // ============================================================================
-// 5. track parity: reconcile receipt, bounce, person finding (notSubmitted -> failed)
+// 5. track parity: reconcile receipt, bounce, AND rejection reply!
 // ============================================================================
 
 test('v1 vs v2 parity: track (receipt confirms submitted, bounce makes emailed uncertain, rejection marks ended)', async (t) => {
   const runScenario = async (version) => {
     const w = createWorld({ version, steps: { ...batch, ...track } });
     t.after(() => w.cleanup());
-    await startRun(w);
+    await startRun(w, ids.run);
 
     const rec = await reconcileRun(w, {
       search: { complete: true, from: '2026-12-20T00:00:00Z', through: w.now() },
       messages: [
-        { messageId: 'm-receipt-a', account: ME, from: 'no-reply@employer-a.example.test', subject: 'Application received for Example Role', text: 'We received your application for Example Role at Employer A', receivedAt: '2026-12-23T12:00:00Z', kind: 'receipt' },
-        { messageId: 'm-bounce-b', account: ME, from: 'mailer-daemon@employer-b.example.test', subject: 'Undeliverable: Example Role', text: 'Delivery failed to hiring@employer-b.example.test for Example Role', receivedAt: '2026-12-23T13:00:00Z', kind: 'bounce' },
+        { messageId: 'm-receipt-a', account: ME, from: 'no-reply@employer-a.example.test', subject: 'Application received for Example Role', text: 'We received your application for Example Role at Employer A', receivedAt: '2026-12-23T22:25:00Z', kind: 'receipt' },
+        { messageId: 'm-bounce-b', account: ME, from: 'mailer-daemon@employer-b.example.test', subject: 'Undeliverable: Example Role', text: 'Delivery failed to hiring@employer-b.example.test for Example Role', receivedAt: '2026-12-23T22:26:00Z', kind: 'bounce' },
+        { messageId: 'm-reject-a', account: ME, from: 'recruiting@employer-a.example.test', subject: 'Update on Example Role', text: 'Thank you for applying to Employer A for Example Role. Unfortunately we will not be moving forward.', receivedAt: '2026-12-23T22:27:00Z', kind: 'rejection' },
       ],
     });
     assert.equal(rec.ok, true, rec.reason);
     await stopRun(w);
 
     const finalStore = await w.store();
-    if (version === 2) independentCheckReadableTexts(finalStore, 'track parity');
+    assert.ok(finalStore.replies.some((r) => r.applicationId === ids.app.A && r.kind === 'rejection' && r.match === 'matched'), 'rejection reply must match A');
+    if (version === 2) {
+      assert.equal(finalStore.jobs.find((j) => j.jobId === ids.job.A).applicationStatus, APPLICATION_STATUS.ENDED);
+      independentCheckReadableTexts(finalStore, 'track parity', { exact: true });
+    }
     return {
       changed: rec.changed,
       state: normalizeState(finalStore),
@@ -394,22 +451,25 @@ test('v1 vs v2 parity: track (receipt confirms submitted, bounce makes emailed u
 });
 
 // ============================================================================
-// 6. find parity: check, lock, plan (candidates + history entries + resolutions),
-//    trim (remove/keep), verify, unlock, report
+// 6. find parity: check (including historyFirst, historyFrom, historyKnown),
+//    lock, plan (candidates + entries + firstApplied + dated resolution -> told),
+//    trim, verify, unlock — compares coverage, first, told, profile, and evidence!
 // ============================================================================
 
-test('v1 vs v2 parity: find (check, lock, plan, trim, verify, unlock)', async (t) => {
+async function runFindParity(t, { findFn = find } = {}) {
   const runScenario = async (version) => {
-    const h = makeFindParityEnv(t, version);
-    const chk = find('check', await h.read(), { lockRoot: h.lockRoot, versions: h.versions });
-    assert.equal(chk.ok, true);
+    const h = makeFindParityEnv(t, version, (all) => {
+      all.Profile = all.Profile.filter((r) => r.key !== 'historyCoverage');
+    });
+    const chk0 = findFn('check', await h.read(), { lockRoot: h.lockRoot, versions: h.versions });
+    assert.equal(chk0.ok, true);
 
-    const locked = find('lock', await h.read(), { lockRoot: h.lockRoot, newId: h.newId, versions: h.versions });
+    const locked = findFn('lock', await h.read(), { lockRoot: h.lockRoot, newId: h.newId, versions: h.versions });
     assert.equal(locked.ok, true);
     await h.apply(locked.writes);
     const { runId } = locked;
 
-    const planned = find('plan', {
+    const planned = findFn('plan', {
       ...(await h.read()), runId, width: 'everything', sources: ['careers'],
       candidates: [
         {
@@ -429,45 +489,76 @@ test('v1 vs v2 parity: find (check, lock, plan, trim, verify, unlock)', async (t
       ],
       passes: [{ source: 'careers', pass: 1, query: 'support engineer remote', cursor: '', complete: true, gaps: [] }],
       history: {
-        answered: true, mail: { checked: true, complete: true },
+        answered: true, firstApplied: '2025-06-01',
+        sources: [{ name: 'old notes', read: true }],
+        mail: { checked: true, complete: true },
         entries: [{ employer: 'Old Co', role: 'Analyst', postingId: 'OC-1', url: 'https://old.example.test/1', date: '2026-11-15', disposition: 'applied', evidence: 'old mail', confidence: 'ambiguous' }],
       },
     }, { lockRoot: h.lockRoot, newId: h.newId, versions: h.versions });
     assert.equal(planned.ok, true, planned.reason);
     await h.apply(planned.writes);
-    const v1 = find('verify', { ...(await h.read()), writes: planned.writes }, { lockRoot: h.lockRoot, versions: h.versions });
+    const v1 = findFn('verify', { ...(await h.read()), writes: planned.writes }, { lockRoot: h.lockRoot, versions: h.versions });
     assert.equal(v1.ok, true, v1.reason);
+
+    // Resolve the ambiguous entry with an earlier date so `historyCoverage.told` is also set and compared!
+    const sMid0 = await h.store();
+    const oldCo = sMid0.jobs.find((j) => j.postingId === 'OC-1');
+    const oldMark = version === 2 ? describeHistoryQuestion(sMid0, oldCo, { now: NOW }).mark : undefined;
+    const planned2 = findFn('plan', {
+      ...(await h.read()), runId, width: 'everything', sources: ['careers'], candidates: [], passes: [],
+      history: {
+        answered: true, firstApplied: '2025-06-01',
+        sources: [{ name: 'old notes', read: true }],
+        mail: { checked: true, complete: true },
+        resolutions: [{ jobId: oldCo.jobId, outcome: 'applied', date: '2025-02-10', ...(oldMark && { mark: oldMark }) }],
+      },
+    }, { lockRoot: h.lockRoot, newId: h.newId, versions: h.versions });
+    assert.equal(planned2.ok, true, planned2.reason);
+    await h.apply(planned2.writes);
+    const v2 = findFn('verify', { ...(await h.read()), writes: planned2.writes }, { lockRoot: h.lockRoot, versions: h.versions });
+    assert.equal(v2.ok, true, v2.reason);
 
     const { listId } = planned.summary;
     const sMid = await h.store();
     const pc1 = sMid.jobs.find((j) => j.postingId === 'PC-1');
-    const trimmed = find('trim', { ...(await h.read()), runId, listId, remove: [pc1.number] }, { lockRoot: h.lockRoot, newId: h.newId, versions: h.versions });
+    const trimmed = findFn('trim', { ...(await h.read()), runId, listId, remove: [pc1.number] }, { lockRoot: h.lockRoot, newId: h.newId, versions: h.versions });
     assert.equal(trimmed.ok, true, trimmed.reason);
     await h.apply(trimmed.writes);
 
-    const unlocked = find('unlock', { ...(await h.read()), runId, stop: 'done' }, { lockRoot: h.lockRoot, versions: h.versions });
+    const unlocked = findFn('unlock', { ...(await h.read()), runId, stop: 'done' }, { lockRoot: h.lockRoot, versions: h.versions });
     assert.equal(unlocked.ok, true);
     await h.apply(unlocked.writes);
 
+    const chkFinal = findFn('check', await h.read(), { lockRoot: h.lockRoot, versions: h.versions });
+    assert.equal(chkFinal.ok, true);
+
     const finalStore = await h.store();
-    if (version === 2) independentCheckReadableTexts(finalStore, 'find parity');
+    if (version === 2) independentCheckReadableTexts(finalStore, 'find parity', { exact: true });
     return {
       listCount: finalStore.jobs.filter((j) => j.listId === listId).length,
+      checkDates: {
+        historyFirst: chkFinal.historyFirst,
+        historyFrom: chkFinal.historyFrom,
+        historyKnown: chkFinal.historyKnown,
+        historyUndated: chkFinal.historyUndated,
+      },
       state: normalizeState(finalStore),
     };
   };
 
   const r1 = await runScenario(1);
   const r2 = await runScenario(2);
+  assert.equal(r2.checkDates.historyFirst, '2025-06-01');
+  assert.equal(r2.state.historyCoverage.first, '2025-06-01');
+  assert.equal(r2.state.historyCoverage.told, '2025-02-10');
   assert.deepEqual(r2, r1);
-});
+}
+
+test('v1 vs v2 parity: find (check, historyFirst/told/coverage, lock, plan, trim, verify, unlock)', (t) => runFindParity(t));
 
 // ============================================================================
 // 7. history-unblocks parity: ambiguous history entry holds a queued job via
 //    historyRule, person answers rejected -> unblocks job -> next hands it out!
-//    (Note: v1-only fixtures that test malformed JSON directly in Jobs.history
-//    apply only to v1 because v2 stores events in ApplicationHistory and treats
-//    the frozen old Jobs.history cell as unreadable old history instead.)
 // ============================================================================
 
 test('v1 vs v2 parity: history-unblocks (ambiguous history on sibling role holds job, rejected answer unblocks, next hands out)', async (t) => {
@@ -506,28 +597,25 @@ test('v1 vs v2 parity: history-unblocks (ambiguous history on sibling role holds
       },
     });
     t.after(() => w.cleanup());
-    await startRun(w);
+    await startRun(w, ids.run);
 
-    // Before resolution: next must NOT hand out F (still held by ambiguous sibling history)
     const beforeNxt = await w.step('next', { mode: 'away', applicationId: ids.app.F });
     assert.equal(beforeNxt.ok, true);
     const handedBefore = beforeNxt.job?.applicationId === ids.app.F;
 
-    // Resolve ambiguous sibling history as rejected -> unblocks F!
     const sBefore = await w.store();
     const mark = version === 2 ? describeHistoryQuestion(sBefore, sBefore.jobs.find((j) => j.jobId === sibId), { now: w.now() }).mark : undefined;
     const hRes = await w.step('history', { resolutions: [{ jobId: sibId, outcome: 'rejected', date: '2026-12-10', ...(mark && { mark }) }] });
     assert.equal(hRes.ok, true, hRes.reason);
     await w.save(hRes);
 
-    // Now next MUST hand out F!
     const afterNxt = await w.step('next', { mode: 'away', applicationId: ids.app.F });
     assert.equal(afterNxt.ok, true, afterNxt.reason);
     await w.save(afterNxt);
     await stopRun(w);
 
     const finalStore = await w.store();
-    if (version === 2) independentCheckReadableTexts(finalStore, 'history-unblocks parity');
+    if (version === 2) independentCheckReadableTexts(finalStore, 'history-unblocks parity', { exact: true });
     return {
       handedBefore,
       handedAfter: afterNxt.job?.applicationId ?? null,
@@ -540,4 +628,28 @@ test('v1 vs v2 parity: history-unblocks (ambiguous history on sibling role holds
   assert.equal(r2.handedBefore, false);
   assert.equal(r2.handedAfter, ids.app.F);
   assert.deepEqual(r2, r1);
+});
+
+// ============================================================================
+// Planted-fault parity detectors (Point 9):
+// Both faults MUST fail the parity harness above.
+// ============================================================================
+
+test('parity planted faults: always-refused offer and wrong historyFirst date on v2 both fail parity', async (t) => {
+  // Planted fault 1: `offer` is always refused -> apply-batch parity MUST reject!
+  const brokenBatch = {
+    ...batch,
+    offer: () => ({ ok: false, reason: 'planted offer refusal' }),
+  };
+  await assert.rejects(() => runApplyBatchParity(t, { batchSteps: brokenBatch }), /planted offer refusal/);
+
+  // Planted fault 2: wrong `historyFirst` date on version 2 -> find parity MUST reject!
+  const brokenFind = (command, input, options) => {
+    const res = find(command, input, options);
+    if (command === 'check' && options?.versions?.includes(2) && res.historyFirst) {
+      return { ...res, historyFirst: '2020-01-01' };
+    }
+    return res;
+  };
+  await assert.rejects(() => runFindParity(t, { findFn: brokenFind }), /2020-01-01|2025-06-01/);
 });

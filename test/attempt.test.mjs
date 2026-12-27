@@ -1,5 +1,5 @@
 // Acting once: one claim, one dispatch, and no repeat after any interruption.
-import { test } from 'node:test';
+import { test as _unusedTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,14 +10,19 @@ import { headerColumns, parseTable } from '../skills/shared/lib/table.mjs';
 import { readSnapshot } from '../skills/shared/practice/services.mjs';
 import { createWorld, startRun, stopRun, applyOnce, reconcileRun, acknowledged, Interrupted, FORM, pageOf } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import * as track from '../skills/tapjob-track/lib/reconcile.mjs';
+import { adaptV2Records, forEachSchemaVersion, wrapV2Sheet } from './helpers/schema-versions.mjs';
 
 const manifest = JSON.parse(readFileSync(new URL('../skills/shared/fixtures/manifest.valid.json', import.meta.url), 'utf8'));
 const app = manifest.applicationId;
 const proof = (world, ...rest) => join(world.root, 'proof', app, ...rest);
 const page = pageOf(manifest);
 
+forEachSchemaVersion('attempt', ({ version, test }) => {
 async function inWorld(options, body) {
-  const world = createWorld({ steps: track, ...options });
+  const { change, ...rest } = options;
+  const wrappedChange = version === 2 ? (all) => { change?.(all); adaptV2Records(all); } : change;
+  const world = createWorld({ version, steps: track, change: wrappedChange, ...rest });
+  wrapV2Sheet(world.services, version);
   try {
     return await body(world);
   } finally {
@@ -29,8 +34,8 @@ async function inWorld(options, body) {
 async function edit(world, tab, idColumn, id, header, value) {
   const { tabs } = await readSnapshot(world.services, [tab]);
   const values = tabs[tab].pages.flatMap((p) => p.values);
-  const row = parseTable(tab, values).records.find((r) => r[idColumn] === id)._row;
-  await world.services.sheet.updateCells([{ tab, row, column: headerColumns(tab, values[0])[header], value }]);
+  const row = parseTable(tab, values, { version: world.version }).records.find((r) => r[idColumn] === id)._row;
+  await world.services.sheet.updateCells([{ tab, row, column: headerColumns(tab, values[0], { version: world.version })[header], value }]);
 }
 const editRow = (world, header, value, id = app) => edit(world, 'Applications', 'applicationId', id, header, value);
 const editJob = (world, header, value, id = manifest.jobId) => edit(world, 'Jobs', 'jobId', id, header, value);
@@ -944,4 +949,5 @@ test('history that arrives after preparing still stops the attempt', async () =>
       assert.equal(world.submits, 0, name);
     });
   }
+});
 });

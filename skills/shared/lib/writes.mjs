@@ -27,6 +27,10 @@ const comparable = (tab, record, version) => {
   const headers = Object.keys(spec.columns);
   const row = headers.map((h) => encodeCell(spec.columns[h], record[h]));
   const [parsed] = parseTable(tab, [headers, row], { version }).records;
+  if (version === 2 && tab === 'Jobs') {
+    const { applicationStatus: _status, employerHistory: _emp, ...rest } = parsed;
+    return digestOf(rest);
+  }
   return tab === APPLICATION_HISTORY_TAB ? digestOf(eventContent(parsed)) : digestOf(parsed);
 };
 

@@ -1,7 +1,7 @@
 // From a search whose mail check was cut short to an approved application: the next
 // search finishes the check, reads no unrelated mail, and the job goes on the normal way.
 import './plain-env.mjs';
-import { test } from 'node:test';
+import { test as _unusedTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
@@ -9,6 +9,7 @@ import { ids, jobRecord } from '../skills/shared/fixtures/records.mjs';
 import { createWorld, startRun, stopRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import { readSnapshot } from '../skills/shared/practice/services.mjs';
 import { matches } from '../practice/agent/mail.mjs';
+import { adaptV2Records, forEachSchemaVersion, wrapV2Sheet } from './helpers/schema-versions.mjs';
 
 const GAP = 'Sent mail and receipts not fully checked';
 const NONE = { languages: 'none', licences: 'none', degree: 'none', level: 'none', years: 'none', travel: 'none', staffing: 'none' };
@@ -27,9 +28,10 @@ const lead = (employer, url, over = {}) => ({
   pay: { min: 120000, max: 150000, currency: 'USD', period: 'year', basis: 'base' }, fit: 'strong', reason: 'Matches the listed duties', ...over,
 });
 
+forEachSchemaVersion('history-unblocks', ({ version, test }) => {
 async function runUnfinishedMailScenario(body) {
   const applied = [{ source: 'old log', date: '2026-07-15', outcome: 'applied', confidence: 'confirmed' }];
-  const world = createWorld({ steps: batch, change(r) {
+  const world = createWorld({ version, steps: batch, change(r) {
     r.Applications = [];
     r.Answers = [];
     r.Profile = r.Profile.filter((p) => !p.key.startsWith('batch/') && !['onePerEmployer', 'historyCoverage', 'search'].includes(p.key));
@@ -39,14 +41,17 @@ async function runUnfinishedMailScenario(body) {
     set('search', { titles: ['Example Role'], locations: ['Remote, US'], skipEmployers: [], employerExceptions: [], payFloor: { amount: 100000, currency: 'USD', period: 'year', basis: 'base' } });
     set('historyCoverage', { confirmed: true, confirmedNoPriorHistory: false, sources: ['old log'], from: '', to: '', gaps: [], undated: ['old log'] });
     r.Jobs = [{ ...jobRecord('A', { employer: 'Streamhouse', employerKey: 'streamhouse', title: 'Other Role', postingId: 'OLD-7', url: 'https://jobs.streamhouse.example/old-7' }), listId: null, number: null, selected: false, history: applied }];
+    if (version === 2) adaptV2Records(r);
   } });
+  wrapV2Sheet(world.services, version);
   let next = 5000;
   const finding = async (command, extra = {}) => {
     const { tabs } = await readSnapshot(world.services);
     const { deviceId, profileId, sheetId, writerEpoch } = { deviceId: ids.device, profileId: ids.profile, sheetId: ids.sheet, writerEpoch: 1 };
     const result = find(command, { now: world.now(), binding: { profileId, sheetId, deviceId, writerEpoch, active: true }, accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), tabs, ...extra },
-      { lockRoot: world.lockRoot, project: world.root, newId: () => ids.make(next++), canApply: true });
+      { lockRoot: world.lockRoot, project: world.root, newId: () => ids.make(next++), canApply: true, versions: world.versions });
     assert.equal(result.ok, true, `${command}: ${result.reason}`);
+    if (result.writes?.before?.length) await world.services.sheet.updateCells(result.writes.before);
     for (const { tab, records } of result.writes?.appends ?? []) await world.services.sheet.appendRecords(tab, records);
     await world.services.sheet.updateCells(result.writes?.updates ?? []);
     world.time += 1000;
@@ -148,3 +153,4 @@ test('within one run, check with runId after an incomplete round returns history
   const end = await finding('check');
   assert.deepEqual(end.historyEmployers, []);
 }));
+});

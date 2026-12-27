@@ -1,6 +1,6 @@
 // Version 2 application history events, integrity list (`historyRows`),
 // question marks, and shared planning for evidence, answers and old-cell copies.
-import { APPLICATION_HISTORY_TAB, eventContent, SCHEMA_VERSION, TapjobError } from './schema.mjs';
+import { APPLICATION_HISTORY_TAB, eventContent, HISTORY_STOPS, SCHEMA_VERSION, TapjobError } from './schema.mjs';
 import { digestOf, sha256 } from './digest.mjs';
 import { ANSWERS, HISTORY_OUTCOMES, openExplicitWarnings, settleHistory, unsettled } from './history.mjs';
 import { isDate, isObject, isTime } from './values.mjs';
@@ -1307,6 +1307,7 @@ export function planOldCellCopy(store, job, { now, version = store?.profile?.sch
     localById.set(built.eventId, built);
   }
 
+  const baseStateDigest = evidenceBaseDigestOf(job.jobId, info.oldHistoryText, info.rows);
   if (gapRows.length > 0 && newRows.length > 0) {
     const list1 = appendTokensToList(job, currentList, newRows, info.rows.length + newRows.length + gapRows.length);
     if (list1.error) return list1.error;
@@ -1314,6 +1315,9 @@ export function planOldCellCopy(store, job, { now, version = store?.profile?.sch
       rows: newRows,
       historyRows: list1.historyRows,
       jobUpdate: list1.changed ? { historyRows: list1.historyRows } : null,
+      baseStateDigest,
+      baseHistoryRows: currentList,
+      expectedWhole: false,
     };
     const err1 = verifyPlannedSave(store, job, info.rows, currentList, save1, { expectedWhole: false, sheetIndex: index });
     if (err1) return err1;
@@ -1326,6 +1330,9 @@ export function planOldCellCopy(store, job, { now, version = store?.profile?.sch
       rows: gapRows,
       historyRows: save1.historyRows,
       jobUpdate: null,
+      baseStateDigest: evidenceBaseDigestOf(job.jobId, info.oldHistoryText, after1Rows),
+      baseHistoryRows: save1.historyRows,
+      expectedWhole: expectedAfterAll,
     };
     const err2 = verifyPlannedSave(store, job, after1Rows, save1.historyRows, save2, { expectedWhole: expectedAfterAll, sheetIndex: index });
     if (err2) return err2;
@@ -1343,6 +1350,9 @@ export function planOldCellCopy(store, job, { now, version = store?.profile?.sch
     rows: rowsToAppend,
     historyRows: listResult.historyRows,
     jobUpdate: listResult.changed ? { historyRows: listResult.historyRows } : null,
+    baseStateDigest,
+    baseHistoryRows: currentList,
+    expectedWhole,
   };
   const err = verifyPlannedSave(store, job, info.rows, currentList, save, { expectedWhole, sheetIndex: index });
   if (err) return err;
@@ -1656,6 +1666,56 @@ export function planHistoryChange(store, job, request, options = {}) {
     case 'answer': return planHistoryAnswer(store, job, request, opts);
     default: throw new TapjobError('MALFORMED', 'Unknown history change kind.');
   }
+}
+
+// Shared helper for every caller of a history planner: returns all ordered saves
+// (`saves`, plus `first` and `rest`) so no caller drops a second or later save.
+export function plannedSavesOf(planned) {
+  if (!planned?.ok) return { saves: [], first: null, rest: [] };
+  const saves = Array.isArray(planned.saves)
+    ? planned.saves
+    : (planned.rows?.length || planned.jobUpdate || planned.warningDenials?.length ? [planned] : []);
+  return { saves, first: saves[0] ?? null, rest: saves.slice(1) };
+}
+
+// Shared release helper for `notApplied` answers across `batch.history`, `find.plan`,
+// and `find.verify`: combines planner `warningDenials` with half-done parked rows
+// where `historyDenied` (for this mark) and blocker removal already landed while
+// `state: 'parked'` (or own-stop blockers) remained on the row.
+export function pendingWarningReleases(applications, { jobId, outcome, mark, warningDenials = [] }) {
+  const releases = [];
+  const handledIds = new Set();
+  for (const d of warningDenials) {
+    const app = (applications ?? []).find((a) => a.applicationId === d.applicationId);
+    if (!app) continue;
+    handledIds.add(app.applicationId);
+    const releaseParked = Boolean(d.writeBlocker) || (Boolean(d.writeEvidence) && app.state === 'parked' && !app.blockers.length);
+    releases.push({
+      applicationId: app.applicationId,
+      writeEvidence: Boolean(d.writeEvidence),
+      evidence: d.evidence,
+      writeBlocker: Boolean(d.writeBlocker),
+      releaseParked,
+      blockers: d.blockers,
+    });
+  }
+  if (outcome === 'notApplied') {
+    for (const app of (applications ?? [])) {
+      if (app.jobId !== jobId || app.state !== 'parked' || handledIds.has(app.applicationId)) continue;
+      if (app.blockers.length && !app.blockers.some((b) => HISTORY_STOPS.includes(b))) continue;
+      if (app.evidence.some((e) => e.kind === 'historyDenied' && e.mark === mark)) {
+        releases.push({
+          applicationId: app.applicationId,
+          writeEvidence: false,
+          evidence: app.evidence,
+          writeBlocker: false,
+          releaseParked: true,
+          blockers: app.blockers.filter((b) => b !== 'history'),
+        });
+      }
+    }
+  }
+  return releases;
 }
 
 // ---- Version 2 history question helpers -------------------------------------

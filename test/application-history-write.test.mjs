@@ -770,11 +770,37 @@ test('cut after every part: ending replacing several rows, lost answer on comple
         }
       },
     });
-    // Partial repeat: repeating the SAME undated answer the NEXT DAY finishes cleanly!
+    // Partial repeat: repeating the SAME undated answer the NEXT DAY via batch.history, saving it, and verifying full settlement!
     const nextDay = new Date(Date.parse(world.now()) + 26 * 3600000).toISOString();
     const retryStore = cutStore;
     const retryPlan = planHistoryChange(retryStore, retryStore.jobs.find((j) => j.jobId === jF.jobId), { kind: 'answer', outcome: 'rejected', mark: q.mark }, { now: nextDay });
     assert.equal(retryPlan.ok, true, `cut ${k}: next-day repeat failed: ${retryPlan.reason}`);
+    const cutSnap = await readSnapshot(cutSvc);
+    const freshTabs = {};
+    for (const [tab, { pages }] of Object.entries(cutSnap.tabs)) freshTabs[tab] = parseTable(tab, pages[0].values, { version: 2 }).records;
+    freshTabs.Profile = freshTabs.Profile.filter((r) => r.key !== 'lock');
+    const nextDayWorld = createWorld({
+      version: 2,
+      start: nextDay,
+      steps: { ...batch },
+      change: (all) => {
+        for (const key of Object.keys(freshTabs)) all[key] = freshTabs[key];
+      },
+    });
+    t.after(() => nextDayWorld.cleanup());
+    await startRun(nextDayWorld);
+    const nextDayRes = await nextDayWorld.step('history', { resolutions: [{ jobId: jF.jobId, outcome: 'rejected', mark: q.mark }] });
+    assert.equal(nextDayRes.ok, true, `cut ${k}: next-day batch.history failed: ${nextDayRes.reason}`);
+    await nextDayWorld.save(nextDayRes);
+    const settledAfterRetry = await nextDayWorld.store();
+    assert.equal(settledAfterRetry.historyIntegrity.get(jF.jobId).whole, true, `cut ${k}: must be whole after saving next-day repeat`);
+    assert.equal(settledAfterRetry.applicationHistory.filter((r) => r.jobId === jF.jobId).length, 7, `cut ${k}: all 3 replacement rows + answer row must be present`);
+    assert.equal(settledAfterRetry.jobs.find((j) => j.jobId === jF.jobId).history.every((h) => h.outcome === 'rejected' && h.confidence === 'confirmed'), true, `cut ${k}: settled as rejected`);
+    const sibAfterRetry = settledAfterRetry.jobs.find((j) => j.postingId === 'P-F-SIB');
+    assert.equal(settledAfterRetry.jobs.find((j) => j.jobId === jF.jobId).applicationStatus, APPLICATION_STATUS.ENDED, `cut ${k}: applicationStatus must be Ended`);
+    assert.notEqual(barred(settledAfterRetry, sibAfterRetry, nextDayWorld.now())?.kind, 'history', `cut ${k}: history hold cleared after saving next-day repeat`);
+    independentCheckReadableTexts(settledAfterRetry, `cut ${k} next-day settled`, { exact: true });
+    await stopRun(nextDayWorld);
   }
 
   // Apply complete save, then simulate LOST ANSWER by repeating the exact same undated call the NEXT DAY (in a fresh run)!

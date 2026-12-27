@@ -58,9 +58,16 @@ function stands(part, tabs) {
 }
 
 // 'landed', 'lost' (nothing of it is there and all is as it was, so it can be sent once
-// more), or 'changed': it is not there, and somebody changed what it was made for.
+// more), or 'changed': it is not there, and somebody changed what it was made for (or an
+// appended row is missing from the Sheet).
 export function landed(parts, tabs) {
-  const all = parts.map((part) => stands(part, tabs));
+  const checked = parts.map((part) => ({ part, state: stands(part, tabs) }));
+  // Every appended row with an ID must be present: a partial append or a row deleted
+  // by hand is never 'landed'.
+  if (checked.some(({ part, state }) => part.column === undefined && part.id !== undefined && state === 'before')) {
+    return checked.every(({ state }) => state === 'before') ? 'lost' : 'changed';
+  }
+  const all = checked.map(({ state }) => state);
   if (all.includes('own') || all.every((one) => one === 'in')) return 'landed';
   return all.every((one) => one === 'before') ? 'lost' : 'changed';
 }

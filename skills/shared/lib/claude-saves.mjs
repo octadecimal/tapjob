@@ -165,12 +165,15 @@ export function retirePendingSave(project, session) {
 }
 
 // Whether these rows, which a step was given, show what was to be saved: { why } when the
-// step may not go on, else { left }, the saves they do not show. read: the name of that
-// read, tabs: all of them, runId: the run the step is for, if it said one, look: it only looks.
-export function lookFor(project, { session, runId, sheetId, tabs, read, now, lockRoot, look }) {
+// step may not go on, else { left, partial? }, the saves they do not show. read: the name of that
+// read, tabs: all of them, runId: the run the step is for, if it said one, look: it only looks,
+// verifying: `verify` is reconciling the last save against the Sheet (so a partial landing or
+// hand-deleted row proceeds to `verify` instead of blocking and losing `last`).
+export function lookFor(project, { session, runId, sheetId, tabs, read, now, lockRoot, look, verifying = false }) {
   const own = `${mark(session)}-`;
   let missed = unseen(project, read, { sheetId, now });
   let damaged = false;
+  let partial = false;
   const held = [];
   const left = [];
   for (const path of named(project, (name) => /\.(save|sent)$/.test(name))) {
@@ -183,9 +186,17 @@ export function lookFor(project, { session, runId, sheetId, tabs, read, now, loc
     const goesOn = holdsLocalLock(kept.run, { root: lockRoot });
     const isOwn = kept.session === session;
     const state = landed(kept.parts ?? [], tabs);
-    if (state !== 'landed') (!look && isOwn && goesOn && [undefined, null, '', kept.run].includes(runId) ? held : left).push({ path, kept, state });
+    if (state !== 'landed') {
+      if (verifying && !look && isOwn && goesOn && [undefined, null, '', kept.run].includes(runId) && state === 'changed') {
+        partial = true;
+        writeEnds(project, nameOf(path));
+        missed = missed.filter(({ name }) => name !== nameOf(path));
+        discard(path);
+      } else {
+        (!look && isOwn && goesOn && [undefined, null, '', kept.run].includes(runId) ? held : left).push({ path, kept, state });
+      }
     // One that another session has not sent yet is left to it, whatever the rows say.
-    else if (path.endsWith('.sent')) {
+    } else if (path.endsWith('.sent')) {
       // It is there, so that write is over, whatever became of its answer.
       writeEnds(project, nameOf(path));
       missed = missed.filter(({ name }) => name !== nameOf(path));
@@ -198,7 +209,7 @@ export function lookFor(project, { session, runId, sheetId, tabs, read, now, loc
   if (missed.length) return { why: 'Nothing was done: that read began before the last write was over, so it may not show it.' };
   if (damaged) return { why: 'Nothing was done: what the last step wanted saved cannot be read, so nobody can tell whether it arrived. Run that step again first.' };
   for (const { path } of held) discard(path);
-  return held.length ? { why: missing(project, held[0], { runId, now }) } : { left };
+  return held.length ? { why: missing(project, held[0], { runId, now }) } : { left, partial };
 }
 // It is made ready to be sent again, or not, and this is what the agent is told.
 function missing(project, { path, kept, state }, { runId, now }) {

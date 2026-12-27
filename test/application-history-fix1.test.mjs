@@ -34,6 +34,7 @@ import { fillRead, keepRead, READ_FIELDS, SHEETS_READ, takeRead } from '../skill
 import { endWrite, fillWrite, keepSave, SAVE, SAVE_AGAIN_REQUEST, SAVE_REQUEST, SHEETS_WRITE } from '../skills/shared/lib/claude-saves.mjs';
 import { ids, NOW, records, recordsV2, sheetValues, snapshotV2 } from '../skills/shared/fixtures/records.mjs';
 import { openDesk, newDesk } from '../practice/forms/desk.mjs';
+import { createScripted } from '../practice/agent/scripted.mjs';
 import { independentCheckReadableTexts } from './helpers/independent-readable.mjs';
 
 const V2 = { versions: [1, 2] };
@@ -588,9 +589,8 @@ test('F7: employerHistory writes covering text in before when one count rises an
   const sibBefore = res.before.find((u) => u.id === '00000000-0000-4000-8000-000000000898' && u.header === 'employerHistory');
   const sibAfter = res.after.find((u) => u.id === '00000000-0000-4000-8000-000000000898' && u.header === 'employerHistory');
   assert.ok(sibBefore, 'before must write covering employerHistory text');
-  assert.equal(sibBefore.value, 'Not confirmed: 1. Open: 1.');
-  assert.ok(sibAfter, 'after must write final employerHistory text');
-  assert.equal(sibAfter.value, 'Not confirmed: 1.');
+  assert.equal(sibBefore.value, 'Not confirmed: 1.');
+  assert.equal(sibAfter, undefined, 'higher group Not confirmed: 1. already covers Open: 1. and equals final');
 
   // Verify independent checker passes with before applied (on BOTH before-records and after-records)!
   const midBefore = { ...sBefore, jobs: sBefore.jobs.map((j) => (j.jobId === '00000000-0000-4000-8000-000000000898' ? { ...j, employerHistory: sibBefore.value } : j.jobId === ids.job.B ? { ...j, applicationStatus: APPLICATION_STATUS.NOT_CONFIRMED } : j)) };
@@ -627,6 +627,27 @@ test('F8: number or boolean in applicationStatus or employerHistory opens withou
   const loaded = loadStore(s, V2);
   assert.equal(loaded.jobs[0].applicationStatus, '42');
   assert.equal(loaded.jobs[0].employerHistory, 'true');
+
+  // Open a real v2 practice world with number/boolean in both readable columns, run a saving step,
+  // and assert both columns are put right in the Sheet!
+  const world = createWorld({
+    version: 2,
+    steps: { ...batch },
+    change: (all) => {
+      all.Jobs[0].applicationStatus = 42;
+      all.Jobs[0].employerHistory = true;
+    },
+  });
+  t.after(() => world.cleanup());
+  await startRun(world);
+  const saved = await world.step('block', { site: 'slow.example.test' });
+  assert.equal(saved.ok, true, saved.reason);
+  await world.save(saved);
+  await stopRun(world);
+  const fixedStore = await world.store();
+  assert.notEqual(fixedStore.jobs[0].applicationStatus, '42');
+  assert.notEqual(fixedStore.jobs[0].employerHistory, 'true');
+  independentCheckReadableTexts(fixedStore, 'F8 after saving step', { exact: true });
 
   // Other columns (e.g. historyRows) MUST remain strict and throw MALFORMED on number/boolean!
   const bad = structuredClone(s);
@@ -790,11 +811,94 @@ test('F12: createHistoryIndex rejects rows when Jobs is empty and never uses a s
 // Finding 13: practice/forms/desk.mjs and practice/agent/scripted.mjs apply `before`
 // ============================================================================
 
-test('F13: practice/forms/desk.mjs and practice/agent/scripted.mjs handle before writes', () => {
-  const deskSrc = readFileSync(new URL('../practice/forms/desk.mjs', import.meta.url), 'utf8');
-  const scriptedSrc = readFileSync(new URL('../practice/agent/scripted.mjs', import.meta.url), 'utf8');
-  assert.match(deskSrc, /\.before\b/, 'desk.mjs must handle before writes');
-  assert.match(scriptedSrc, /\bbefore\s*=/, 'scripted.mjs save() must accept and apply before writes');
+test('F13: practice/forms/desk.mjs and practice/agent/scripted.mjs execute before writes ahead of appends and updates', async (t) => {
+  // 1. Run practice/forms/desk.mjs openDesk(...).step(...) with a synthetic script returning before + appends + updates!
+  const base = mkdtempSync(join(tmpdir(), 'tapjob-fix2-f13-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const project = join(base, 'project');
+  const home = join(base, 'home');
+  mkdirSync(join(project, '.tapjob'), { recursive: true });
+  mkdirSync(join(project, '.agents', 'skills'), { recursive: true });
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(project, '.tapjob', 'binding.json'), JSON.stringify({
+    bindingVersion: 1, profileId: ids.profile, sheetId: 'sheet-f13', deviceId: ids.device, writerEpoch: 1, active: true, mailbox: ME,
+  }));
+  writeFileSync(join(base, 'sheet.json'), JSON.stringify([{
+    id: 'sheet-f13', title: 'Tapjob - F13', owner: ME, sharedWith: [], trashed: false,
+    tabs: {
+      Profile: [['key', 'value'], ['schemaVersion', '2']],
+      Jobs: [['jobId', 'applicationStatus'], ['j1', 'No application recorded']],
+    },
+  }]));
+  writeFileSync(join(project, '.agents', 'skills', 'fake-before-step.mjs'), `
+    process.stdout.write(JSON.stringify({
+      ok: true,
+      before: [{ tab: 'Jobs', row: 2, column: 1, value: 'BEFORE_COVER' }],
+      appends: [{ tab: 'Jobs', values: ['j2', 'APPEND_ROW'] }],
+      updates: [{ tab: 'Jobs', row: 2, column: 1, value: 'AFTER_FINAL' }],
+    }));
+  `);
+  const desk = openDesk(base);
+  const deskOrder = [];
+  const origSet = desk.drive.set.bind(desk.drive);
+  const origAppend = desk.drive.append.bind(desk.drive);
+  desk.drive.set = (cells) => {
+    if (cells?.length) deskOrder.push(`set:${cells.map((c) => c.value).join(',')}`);
+    return origSet(cells);
+  };
+  desk.drive.append = (tab, rows) => {
+    if (rows?.length) deskOrder.push(`append:${tab}:${rows.map((r) => r[1]).join(',')}`);
+    return origAppend(tab, rows);
+  };
+  const deskRes = await desk.step('fake-before-step.mjs');
+  assert.equal(deskRes.ok, true);
+  assert.deepEqual(deskOrder, ['set:BEFORE_COVER', 'append:Jobs:APPEND_ROW', 'set:AFTER_FINAL']);
+  assert.equal(desk.drive.sheet().tabs.Jobs[1][1], 'AFTER_FINAL');
+  assert.equal(desk.drive.sheet().tabs.Jobs[2][1], 'APPEND_ROW');
+
+  // 2. Run practice/agent/scripted.mjs createScripted(...) with a mocked world returning before + appends + updates!
+  const scriptedOrder = [];
+  const fakeWorld = {
+    project,
+    google: null,
+    async call(name, input) {
+      if (name === 'drive_account') return { result: { address: ME } };
+      if (name === 'drive_file') return { result: { id: 'sheet-f13', owner: ME, sharedWith: [], trashed: false } };
+      if (name === 'sheet_tabs') return { result: { tabs: [{ title: 'Profile', rowCount: 2 }, { title: 'Answers', rowCount: 1 }, { title: 'Jobs', rowCount: 2 }, { title: 'Applications', rowCount: 1 }, { title: 'Replies', rowCount: 1 }] } };
+      if (name === 'sheet_read') {
+        return { result: { ranges: input.ranges.map((r) => ({ tab: r.tab, startRow: 1, rowCount: 1, values: [['key', 'value']] })) } };
+      }
+      if (name === 'sheet_update') {
+        scriptedOrder.push(`update:${input.cells.map((c) => c.value).join(',')}`);
+        return { result: { ok: true } };
+      }
+      if (name === 'sheet_append') {
+        scriptedOrder.push(`append:${input.tab}:${input.rows.map((r) => r[1]).join(',')}`);
+        return { result: { ok: true } };
+      }
+      if (name === 'mail_search') return { result: { messages: [] } };
+      if (name === 'run_script') {
+        if (input.input?.step === 'start') {
+          return {
+            result: {
+              output: {
+                ok: true, runId: 'run-f13', unfinished: [], mailFirst: [],
+                before: [{ tab: 'Jobs', row: 2, column: 1, value: 'BEFORE_COVER' }],
+                appends: [{ tab: 'Jobs', rows: [['j2', 'APPEND_ROW']] }],
+                updates: [{ tab: 'Jobs', row: 2, column: 1, value: 'AFTER_FINAL' }],
+              },
+            },
+          };
+        }
+        if (input.input?.step === 'searches') return { result: { output: { ok: true, search: { query: '', from: NOW, through: NOW }, queries: [] } } };
+        return { result: { output: { ok: true, screen: 'ok' } } };
+      }
+      return { result: {} };
+    },
+  };
+  const scripted = createScripted(fakeWorld);
+  await scripted('check my receipts', 'receipts');
+  assert.deepEqual(scriptedOrder.slice(0, 3), ['update:BEFORE_COVER', 'append:Jobs:APPEND_ROW', 'update:AFTER_FINAL']);
 });
 
 // ============================================================================
@@ -868,7 +972,6 @@ test('missing cases: same-worded warning repeated is never merged, and real plan
   await startRun(world);
   const p1 = await world.step('park', { applicationIds: [ids.app.F], blocker: 'history', nextAction: 'Already applied on site' });
   await world.save(p1);
-  world.time -= 1000;
   const p2 = await world.step('park', { applicationIds: [ids.app.F], blocker: 'history', nextAction: 'Already applied on site' });
   await world.save(p2);
   const appF = await world.row(ids.app.F);
@@ -1026,8 +1129,34 @@ test('missing case: site warning together with ApplicationHistory rows settles b
       if (op.kind === 'update') await cutSvc.sheet.updateCells([op.cell]);
       else await cutSvc.sheet.appendRecords(op.tab, [op.record]);
     }
-    const cutStore = loadStore(await readSnapshot(cutSvc), V2);
+    const cutSnap = await readSnapshot(cutSvc);
+    const cutStore = loadStore(cutSnap, V2);
     independentCheckReadableTexts(cutStore, `warning+rows cut ${k}/${ops.length}`);
+
+    // Settle EVERY cut in a fresh run repeating the same notApplied answer with the same mark!
+    const freshTabs = {};
+    for (const [tab, { pages }] of Object.entries(cutSnap.tabs)) freshTabs[tab] = parseTable(tab, pages[0].values, { version: 2 }).records;
+    freshTabs.Profile = freshTabs.Profile.filter((r) => r.key !== 'lock');
+    const fresh = createWorld({
+      version: 2,
+      steps: { ...batch },
+      change: (all) => {
+        for (const key of Object.keys(freshTabs)) all[key] = freshTabs[key];
+      },
+    });
+    t.after(() => fresh.cleanup());
+    await startRun(fresh);
+    const settleAns = await fresh.step('history', { resolutions: [{ jobId: ids.job.F, outcome: 'notApplied', mark: q.mark }] });
+    assert.equal(settleAns.ok, true, `warning+rows cut ${k}: settle failed: ${settleAns.reason}`);
+    await fresh.save(settleAns);
+    const settled = await fresh.store();
+    assert.equal(settled.historyIntegrity.get(ids.job.F).whole, true, `warning+rows cut ${k}: must be whole after settle`);
+    const sRowF = settled.applications.find((a) => a.applicationId === ids.app.F);
+    assert.equal(sRowF.state, 'queued', `warning+rows cut ${k}: row F must be queued`);
+    assert.deepEqual(sRowF.blockers, [], `warning+rows cut ${k}: blockers must be cleared`);
+    assert.equal(sRowF.evidence.filter((e) => e.kind === 'historyDenied').length, 1, `warning+rows cut ${k}: exactly one denial`);
+    independentCheckReadableTexts(settled, `warning+rows settled cut ${k}/${ops.length}`, { exact: true });
+    await stopRun(fresh);
   }
 
   await world.save(ans);
@@ -1096,9 +1225,68 @@ test('missing case: mixed new and existing jobs in one save with verify after EV
       curW = v.writes;
     }
     const settled = loadStore(await readSnapshot(cutSvc), V2);
-    independentCheckReadableTexts(settled, `mixed settled from cut ${k}/${ops.length}`);
+    independentCheckReadableTexts(settled, `mixed settled from cut ${k}/${ops.length}`, { exact: true });
     assert.equal(settled.jobs.some((j) => j.employer === 'Brand New Inc'), true);
     assert.equal(settled.historyIntegrity.get(ids.job.G).whole, true);
+
+    // ALSO start a genuinely fresh session (new runId, new lock) directly from cut k and settle!
+    const cutOnlySnap = await readSnapshot(createPracticeServices(cloned, { version: 2 }));
+    const cutFreshSvc = createPracticeServices(
+      Object.fromEntries(Object.entries(cutOnlySnap.tabs).map(([tab, { pages }]) => [tab, parseTable(tab, pages[0].values, { version: 2 }).records])),
+      { version: 2 },
+    );
+    for (const op of ops.slice(0, k)) {
+      if (op.kind === 'update') await cutFreshSvc.sheet.updateCells([op.cell]);
+      else await cutFreshSvc.sheet.appendRecords(op.tab, [op.record]);
+    }
+    const fBase = mkdtempSync(join(tmpdir(), `tapjob-fix2-fresh-${k}-`));
+    t.after(() => rmSync(fBase, { recursive: true, force: true }));
+    const fRoot = join(fBase, 'project');
+    const fLock = join(fBase, 'locks');
+    mkdirSync(join(fRoot, '.tapjob'), { recursive: true });
+    writeFileSync(join(fRoot, '.tapjob', 'binding.json'), JSON.stringify(h.binding));
+    // Clear the crashed run's Sheet lock as takeover/setup would, then start a brand new run!
+    const preFreshSnap = await readSnapshot(cutFreshSvc);
+    const profVals = preFreshSnap.tabs.Profile.pages[0].values;
+    const lockIdx = profVals.findIndex((r, i) => i > 0 && r[0] === 'lock');
+    if (lockIdx > 0) await cutFreshSvc.sheet.updateCells([{ tab: 'Profile', row: lockIdx + 1, column: profVals[0].indexOf('value'), value: '' }]);
+    const freshRead = async () => ({
+      root: fRoot, binding: h.binding, accounts: await cutFreshSvc.mail.accounts(),
+      file: await cutFreshSvc.sheet.fileMetadata(), tabs: (await readSnapshot(cutFreshSvc)).tabs, now: h.now(),
+    });
+    let fSeq = 7000 + k * 10;
+    const fNewId = () => `00000000-0000-4000-8000-${String(fSeq += 1).padStart(12, '0')}`;
+    const fLockRes = find('lock', await freshRead(), { lockRoot: fLock, newId: fNewId, versions: h.versions });
+    assert.equal(fLockRes.ok, true, `fresh session cut ${k} lock: ${fLockRes.reason}`);
+    assert.notEqual(fLockRes.runId, runId, 'fresh session must start a genuinely new run');
+    for (const u of fLockRes.writes.updates ?? []) await cutFreshSvc.sheet.updateCells([u]);
+    for (const a of fLockRes.writes.appends ?? []) await cutFreshSvc.sheet.appendRecords(a.tab, a.records);
+    const fPlan = find('plan', {
+      ...(await freshRead()), runId: fLockRes.runId, width: 'everything', sources: ['careers'], candidates: [], passes: [],
+      history: {
+        entries: [
+          { employer: 'Brand New Inc', role: 'Support Lead', postingId: 'BN-1', url: 'https://bn.example.test/1', date: '2026-12-10', disposition: 'applied', evidence: 'mail 1', confidence: 'confirmed' },
+          { employer: 'Employer G', role: 'Example Role', postingId: 'P-G', url: 'https://jobs.example.test/G', date: '2026-12-11', disposition: 'applied', evidence: 'mail 2', confidence: 'ambiguous' },
+        ],
+      },
+    }, { lockRoot: fLock, newId: fNewId, versions: h.versions });
+    assert.equal(fPlan.ok, true, `fresh session cut ${k} plan: ${fPlan.reason}`);
+    let fw = fPlan.writes;
+    for (let step = 0; step < 4; step += 1) {
+      for (const u of fw.before ?? []) await cutFreshSvc.sheet.updateCells([u]);
+      for (const a of fw.appends ?? []) await cutFreshSvc.sheet.appendRecords(a.tab, a.records);
+      for (const u of fw.updates ?? []) await cutFreshSvc.sheet.updateCells([u]);
+      const fv = find('verify', { ...(await freshRead()), writes: fw }, { lockRoot: fLock, versions: h.versions });
+      if (fv.ok) break;
+      assert.ok(fv.writes, `fresh session cut ${k} verify: ${fv.reason}`);
+      fw = fv.writes;
+    }
+    const fStore = loadStore(await readSnapshot(cutFreshSvc), V2);
+    assert.equal(fStore.jobs.some((j) => j.employer === 'Brand New Inc'), true, `fresh session cut ${k}`);
+    assert.equal(fStore.historyIntegrity.get(ids.job.G).whole, true, `fresh session cut ${k}: G whole`);
+    const bnJob = fStore.jobs.find((j) => j.employer === 'Brand New Inc');
+    assert.equal(fStore.historyIntegrity.get(bnJob.jobId).whole, true, `fresh session cut ${k}: Brand New Inc whole`);
+    independentCheckReadableTexts(fStore, `mixed fresh session settled cut ${k}/${ops.length}`, { exact: true });
   }
 });
 
@@ -1121,8 +1309,8 @@ test('missing case: employerHistory counts that rise and fall together across al
         target.applicationStatus = APPLICATION_STATUS.APPLIED;
         sib.employerHistory = 'Open: 1.';
       },
-      expectedBefore: 'Needs review: 1. Open: 1.',
-      expectedAfter: 'Needs review: 1.',
+      expectedBefore: 'Needs review: 1.',
+      expectedAfter: undefined,
     },
     {
       name: 'Needs review -> Open',
@@ -1141,7 +1329,7 @@ test('missing case: employerHistory counts that rise and fall together across al
         target.applicationStatus = APPLICATION_STATUS.NEEDS_REVIEW;
         sib.employerHistory = 'Needs review: 1.';
       },
-      expectedBefore: 'Needs review: 1. Open: 1.',
+      expectedBefore: undefined,
       expectedAfter: 'Open: 1.',
     },
     {
@@ -1156,7 +1344,7 @@ test('missing case: employerHistory counts that rise and fall together across al
         target.applicationStatus = APPLICATION_STATUS.NOT_CONFIRMED;
         sib.employerHistory = 'Not confirmed: 1.';
       },
-      expectedBefore: 'Not confirmed: 1. Open: 1.',
+      expectedBefore: undefined,
       expectedAfter: 'Open: 1.',
     },
     {
@@ -1171,8 +1359,8 @@ test('missing case: employerHistory counts that rise and fall together across al
         target.applicationStatus = APPLICATION_STATUS.APPLIED;
         sib.employerHistory = 'Open: 1.';
       },
-      expectedBefore: 'Not confirmed: 1. Open: 1.',
-      expectedAfter: 'Not confirmed: 1.',
+      expectedBefore: 'Not confirmed: 1.',
+      expectedAfter: undefined,
     },
   ];
   const rec = (tab, id, changes) => Object.entries(changes).map(([header, value]) => ({ tab, id, header, value }));
@@ -1193,13 +1381,18 @@ test('missing case: employerHistory counts that rise and fall together across al
     assert.equal(aUp?.value, c.expectedAfter, `${c.name}: wrong after final text`);
     // Verify with independent checker BOTH before and after records!
     const midBefore = structuredClone(sBefore);
-    midBefore.jobs.find((j) => j.jobId === sibId).employerHistory = bUp.value;
+    if (bUp) midBefore.jobs.find((j) => j.jobId === sibId).employerHistory = bUp.value;
     independentCheckReadableTexts(midBefore, `${c.name} before records`);
     const midAfter = structuredClone(sAfter);
-    midAfter.jobs.find((j) => j.jobId === sibId).employerHistory = bUp.value;
+    if (bUp) midAfter.jobs.find((j) => j.jobId === sibId).employerHistory = bUp.value;
     const statusUp = planned.before.find((u) => u.id === ids.job.G && u.header === 'applicationStatus');
     if (statusUp) midAfter.jobs.find((j) => j.jobId === ids.job.G).applicationStatus = statusUp.value;
     independentCheckReadableTexts(midAfter, `${c.name} after records`);
+    const finalDone = structuredClone(midAfter);
+    if (aUp) finalDone.jobs.find((j) => j.jobId === sibId).employerHistory = aUp.value;
+    const statusAfter = planned.after.find((u) => u.id === ids.job.G && u.header === 'applicationStatus');
+    if (statusAfter) finalDone.jobs.find((j) => j.jobId === ids.job.G).applicationStatus = statusAfter.value;
+    independentCheckReadableTexts(finalDone, `${c.name} exact final`, { exact: true });
   }
 });
 
@@ -1279,7 +1472,6 @@ test('planted faults: (a) batch answer saving rows before historyRows fails cut 
   };
   const p1 = await world.step('park', { applicationIds: [ids.app.F], blocker: 'history', nextAction: 'Same warning text' });
   await world.save(p1);
-  world.time -= 1000;
   const p2 = await world.step('park', { applicationIds: [ids.app.F], blocker: 'history', nextAction: 'Same warning text' });
   await world.save(p2);
   const realRow = await world.row(ids.app.F);

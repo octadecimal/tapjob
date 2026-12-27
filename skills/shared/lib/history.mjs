@@ -157,38 +157,50 @@ export const TOLD = 'You may have applied to this before. Say whether you did';
 export const withoutStops = (text) => [RULED_OUT.slice(0, -1), UNCONFIRMED, TOLD].reduce((left, words) => left.replace(new RegExp(`${words}[.\\s]*`), ''), text).trim();
 
 // Open explicit site warnings (`historyWarning`) on one non-failed application row,
-// after subtracting any earlier `historyDenied` entries (optionally excluding one
-// mark's own denial when reconstructing pre-answer state for a retry).
+// walking `evidence` once from first to last so a denial only lifts warnings that
+// stood before it and that it names (each once). A warning added after a denial stays
+// open even with the same timestamp and words.
 export function openExplicitWarnings(app, { excludeMark } = {}) {
   if (!app || app.state === 'failed') return [];
-  const ev = excludeMark
-    ? app.evidence.filter((e) => !(e.kind === 'historyDenied' && e.mark === excludeMark))
-    : app.evidence;
-  const explicit = ev.filter((e) => e.kind === 'historyWarning' && typeof e.at === 'string');
-  if (!explicit.length) return [];
-  const remaining = new Map();
-  for (const e of explicit) {
-    let bucket = remaining.get(e.at);
-    if (!bucket) remaining.set(e.at, (bucket = []));
-    bucket.push(e);
-  }
-  for (const d of ev.filter((e) => e.kind === 'historyDenied')) {
-    if (Array.isArray(d.warnings)) {
-      for (const at of d.warnings) {
-        const bucket = remaining.get(at);
-        if (bucket?.length) bucket.shift();
-      }
-    } else if (typeof d.at === 'string') {
-      for (const [at, bucket] of remaining) {
-        if (at <= d.at) bucket.length = 0;
+  const open = [];
+  for (const e of app.evidence ?? []) {
+    if (e.kind === 'historyWarning' && typeof e.at === 'string') {
+      open.push(e);
+    } else if (e.kind === 'historyDenied') {
+      if (excludeMark && e.mark === excludeMark) continue;
+      if (Array.isArray(e.warnings)) {
+        for (const at of e.warnings) {
+          const idx = open.findIndex((w) => w.at === at);
+          if (idx >= 0) open.splice(idx, 1);
+        }
+      } else if (typeof e.at === 'string') {
+        for (let i = open.length - 1; i >= 0; i -= 1) {
+          if (open[i].at <= e.at) open.splice(i, 1);
+        }
       }
     }
   }
-  const open = [];
-  for (const bucket of remaining.values()) {
-    for (const e of bucket) open.push(e);
-  }
   return open.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+}
+
+// Append a new version 2 `historyWarning` entry to an application's evidence cell.
+// When the row carries a legacy `history` blocker with no open explicit warning entry,
+// first records the legacy warning using the row's pre-save `updatedAt` so it is not lost.
+// Repeating the exact same save (same `at` and `detail` already at the tail) adds neither again.
+export function appendSiteWarning(row, { at, detail }) {
+  const existing = row.evidence ?? [];
+  const last = existing.at(-1);
+  if (last?.kind === 'historyWarning' && last.at === at && last.detail === detail) {
+    return existing;
+  }
+  const added = [];
+  if (row.blockers?.includes('history') && openExplicitWarnings(row).length === 0) {
+    const oldAt = typeof row.updatedAt === 'string' ? row.updatedAt : '';
+    const oldDetail = typeof row.nextAction === 'string' && row.nextAction.trim() ? row.nextAction.trim() : 'Earlier site warning';
+    added.push({ at: oldAt, kind: 'historyWarning', detail: oldDetail });
+  }
+  added.push({ at, kind: 'historyWarning', detail });
+  return [...existing, ...added];
 }
 
 // Single shared test of whether an application row carries an open site warning.

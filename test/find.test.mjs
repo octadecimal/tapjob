@@ -1,5 +1,5 @@
 import './plain-env.mjs';
-import { test } from 'node:test';
+import { test as _unusedTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -16,9 +16,11 @@ import { ALERT_SEARCH } from '../skills/shared/lib/mail-search.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { acquireLocalLock, localLockHolder, takeOverLocalLock } from '../skills/shared/lib/local-lock.mjs';
 import { priorAttempt } from '../skills/shared/lib/history.mjs';
+import { buildHistoryMark } from '../skills/shared/lib/history-events.mjs';
 import { validateManifest } from '../skills/shared/lib/manifest.mjs';
-import { records, ids, NOW, applicationRecord, jobRecord } from '../skills/shared/fixtures/records.mjs';
+import { records, recordsV2, ids, NOW, applicationRecord, jobRecord } from '../skills/shared/fixtures/records.mjs';
 import { matches } from '../practice/agent/mail.mjs';
+import { adaptV2Records, forEachSchemaVersion, wrapV2Sheet } from './helpers/schema-versions.mjs';
 
 const binding = { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true };
 const TABS = ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'];
@@ -60,32 +62,38 @@ function lead(name, over = {}) {
 }
 const inventory = (over = {}) => ({ answered: true, sources: [{ name: 'spreadsheet', read: true, from: '2026-01-01', to: '2026-12-22' }], mail: { checked: true, complete: true }, entries: [], ...over });
 
+forEachSchemaVersion('find', ({ version, test }) => {
+const TAB_SET = version === 2 ? [...TABS, 'ApplicationHistory'] : TABS;
+const VERSIONS = version === 2 ? [1, 2] : [1];
 // One practice machine: a Sheet, a private lock folder and fixed IDs.
 async function machine(change = blank, options = {}) {
-  const all = records();
+  const all = version === 2 ? recordsV2() : records();
   change(all);
-  const services = createPracticeServices(all, { rowsPerRead: 3 });
+  if (version === 2) adaptV2Records(all);
+  const services = createPracticeServices(all, { rowsPerRead: 3, version });
+  wrapV2Sheet(services, version);
   const lockRoot = tempFolder('tapjob-find-');
   // What the project folder keeps of the run.
   const project = tempFolder('tapjob-find-project-');
   mkdirSync(join(project, '.tapjob'));
   writeFileSync(join(project, '.tapjob', 'binding.json'), JSON.stringify(binding));
   let next = 1000;
-  const opts = { lockRoot, project, newId: () => ids.make(next++), canApply: true, ...options };
+  const opts = { lockRoot, project, newId: () => ids.make(next++), canApply: true, versions: VERSIONS, ...options };
   const m = {
-    services, lockRoot, project, opts,
+    services, lockRoot, project, opts, version,
     async input(extra = {}) {
-      const snapshot = await readSnapshot(services, TABS, 3);
+      const snapshot = await readSnapshot(services, TAB_SET, 3);
       const passes = extra.passes && { passes: extra.passes.map((pass) => ({ searchedAt: extra.now ?? NOW, ...pass })) };
       return { now: NOW, binding, accounts: await services.mail.accounts(), file: await services.sheet.fileMetadata(), ...snapshot, ...extra, ...passes };
     },
     // Most of these end a search that could go on.
     async call(command, extra) { return find(command, await m.input({ ...(command === 'unlock' && { stop: 'you asked' }), ...extra }), opts); },
     async write(result) {
+      if (result.writes.before?.length) await services.sheet.updateCells(result.writes.before);
       for (const { tab, records: added } of result.writes.appends) await services.sheet.appendRecords(tab, added);
       await services.sheet.updateCells(result.writes.updates);
     },
-    async store() { return loadStore(await m.input(), { tabs: TABS }); },
+    async store() { return loadStore(await m.input(), { tabs: TAB_SET, versions: VERSIONS }); },
     async lock() {
       const result = await m.call('lock');
       assert.equal(result.ok, true, result.reason);
@@ -95,7 +103,23 @@ async function machine(change = blank, options = {}) {
     },
     async plan(candidates, extra = {}) {
       if (!m.runId) await m.lock();
-      const result = await m.call('plan', { runId: m.runId, width: 'everything', candidates, sources: SOURCES, history: inventory(), ...extra });
+      let planExtra = extra;
+      if (version === 2 && Array.isArray(extra?.history?.resolutions)) {
+        const st = await m.store();
+        const at = extra.now ?? NOW;
+        planExtra = {
+          ...extra,
+          history: {
+            ...extra.history,
+            resolutions: extra.history.resolutions.map((res) => {
+              if (!res || typeof res !== 'object' || res.mark !== undefined) return res;
+              const job = st.jobs.find((j) => j.jobId === res.jobId);
+              return job ? { ...res, mark: buildHistoryMark(st, job, { now: at }) } : res;
+            }),
+          },
+        };
+      }
+      const result = await m.call('plan', { runId: m.runId, width: 'everything', candidates, sources: SOURCES, history: inventory(), ...planExtra });
       assert.equal(result.ok, true, result.reason);
       await m.write(result);
       return result;
@@ -3766,4 +3790,5 @@ test('what is left out past the end of the table is counted by jobs, and not sai
   await m.lock();
   await m.write(await handIn(m, { candidates: [], leftOut: Array.from({ length: 23 }, (_, i) => ({ jobs: 2, at: 'boards', why: `reason ${i}` })) }));
   assert.match(await reported(m), /\| 3 more reasons, 6 jobs \|/);
+});
 });

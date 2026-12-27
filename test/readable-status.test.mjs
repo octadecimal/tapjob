@@ -184,7 +184,7 @@ test('planReadableUpdates puts rising statuses and non-falling summaries in befo
   assert.equal(up.after.length, 0);
 
   // Now move from submitting -> submitted: status drops (Not confirmed -> Applied, goes in after),
-  // while employerHistory moves Not confirmed: 1. -> Open: 1. (one falls, one rises -> covering text in before, final in after!)
+  // and employerHistory drops Not confirmed: 1. -> Open: 1. (higher group covers lower one -> nothing in before, final in after!)
   const sSubmittingNow = loadStore(snapshotV2((all) => {
     all.Applications = [applicationRecord('A', 'submitting', { applicationId: ids.make(780), jobId: ids.make(730) })];
     const base = all.Jobs.find((j) => j.jobId === ids.job.F);
@@ -202,7 +202,7 @@ test('planReadableUpdates puts rising statuses and non-falling summaries in befo
     ];
   }), V2);
   const down = planReadableUpdates(sSubmittingNow, sSubmitted, rec);
-  assert.deepEqual(down.before, [{ tab: 'Jobs', id: ids.make(731), header: 'employerHistory', value: 'Not confirmed: 1. Open: 1.' }]);
+  assert.deepEqual(down.before, []);
   assert.equal(down.after.length, 2, 'falling status and final summary must go after');
   assert.equal(textSaysLessThanRecords(sSubmitted, sSubmitted.jobs[0]), false);
 

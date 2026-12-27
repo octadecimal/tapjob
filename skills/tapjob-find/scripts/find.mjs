@@ -13,7 +13,7 @@ import { cellUpdates, reconcileAppend } from '../../shared/lib/writes.mjs';
 import { parseCell, isTime, isDate } from '../../shared/lib/values.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, holders, oneRoleRule, reservable, settleHistory, standing, toldApplied, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
-import { createHistoryIndex, describeHistoryQuestion, describeIntegrityIssue, describeSiteWarnings, formatHistoryRows, lastRealDate, loadApplicationHistory, NOT_KEPT, notWholeJobs, planHistoryChange, planHistoryEvidence } from '../../shared/lib/history-events.mjs';
+import { createHistoryIndex, describeHistoryQuestion, describeIntegrityIssue, describeSiteWarnings, formatHistoryRows, lastRealDate, loadApplicationHistory, NOT_KEPT, notWholeJobs, pendingWarningReleases, planHistoryChange, planHistoryEvidence, plannedSavesOf } from '../../shared/lib/history-events.mjs';
 import { planReadableUpdates } from '../../shared/lib/readable-status.mjs';
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
@@ -272,10 +272,10 @@ function intakeV2(store, jobs, history, env, now) {
   const sheetIndex = createHistoryIndex(store);
   const beforeHistoryRows = [];
   const appendsHistory = [];
-  const nextSaveRows = [];
+  const nextSaves = [];
   const evidencePlans = {};
   const answerPlans = [];
-  const warningDenials = [];
+  const warningReleases = [];
   const pendingEventJobIds = new Set();
   const allPlannedRows = [];
 
@@ -285,17 +285,20 @@ function intakeV2(store, jobs, history, env, now) {
     if (newJobIds.has(jobId)) {
       const planned = planHistoryChange(store, workingJob, { kind: 'init', entries }, { now, sheetIndex });
       if (!planned.ok) refuse(planned.reason);
-      workingJob.historyRows = planned.historyRows;
-      appendsHistory.push(...planned.rows);
-      allPlannedRows.push(...planned.rows);
-      sheetIndex.register(planned.rows);
-      if (planned.rows.length) pendingEventJobIds.add(jobId);
+      const { first } = plannedSavesOf(planned);
+      workingJob.historyRows = first?.historyRows ?? planned.historyRows;
+      if (first?.rows.length) {
+        appendsHistory.push(...first.rows);
+        allPlannedRows.push(...first.rows);
+        sheetIndex.register(first.rows);
+        pendingEventJobIds.add(jobId);
+      }
     } else {
       const storeJob = store.jobs.find((j) => j.jobId === jobId);
       const planned = planHistoryChange(store, storeJob, { kind: 'evidence', entries }, { now, sheetIndex });
       if (!planned.ok) refuse(planned.reason);
-      if (planned.saves.length > 0) {
-        const [save1, ...restSaves] = planned.saves;
+      const { first: save1, rest: restSaves } = plannedSavesOf(planned);
+      if (save1) {
         if (save1.historyRows !== undefined && save1.historyRows !== storeJob.historyRows) {
           beforeHistoryRows.push({ jobId, historyRows: save1.historyRows });
         }
@@ -306,14 +309,16 @@ function intakeV2(store, jobs, history, env, now) {
           pendingEventJobIds.add(jobId);
         }
         let finalHistoryRows = save1.historyRows ?? storeJob.historyRows;
-        for (const extra of restSaves) {
+        restSaves.forEach((extra, idx) => {
+          if (!nextSaves[idx]) nextSaves[idx] = { rows: [], evidencePlans: {} };
           if (extra.rows.length) {
-            nextSaveRows.push(...extra.rows);
+            nextSaves[idx].rows.push(...extra.rows);
             allPlannedRows.push(...extra.rows);
             sheetIndex.register(extra.rows);
           }
+          nextSaves[idx].evidencePlans[jobId] = { plan: extra, entries };
           if (extra.historyRows !== undefined) finalHistoryRows = extra.historyRows;
-        }
+        });
         workingJob.historyRows = finalHistoryRows;
         evidencePlans[jobId] = { plan: save1, entries };
       }
@@ -331,28 +336,36 @@ function intakeV2(store, jobs, history, env, now) {
       return { uncopied: true, code: planned.code, reason: planned.reason, jobId: res.jobId, copy };
     }
     if (!planned.ok) refuse(planned.reason);
-    if (planned.historyRows !== undefined && planned.historyRows !== storeJob.historyRows) {
-      beforeHistoryRows.push({ jobId: res.jobId, historyRows: planned.historyRows });
-      workingJob.historyRows = planned.historyRows;
+    const { first } = plannedSavesOf(planned);
+    if (first) {
+      if (first.historyRows !== undefined && first.historyRows !== storeJob.historyRows) {
+        beforeHistoryRows.push({ jobId: res.jobId, historyRows: first.historyRows });
+        workingJob.historyRows = first.historyRows;
+      }
+      if (first.rows.length) {
+        appendsHistory.push(...first.rows);
+        allPlannedRows.push(...first.rows);
+        sheetIndex.register(first.rows);
+        pendingEventJobIds.add(res.jobId);
+      }
+      warningReleases.push(...pendingWarningReleases(store.applications, {
+        jobId: res.jobId,
+        outcome: res.outcome,
+        mark: res.mark,
+        warningDenials: first.warningDenials,
+      }));
     }
-    if (planned.rows.length) {
-      appendsHistory.push(...planned.rows);
-      allPlannedRows.push(...planned.rows);
-      sheetIndex.register(planned.rows);
-      pendingEventJobIds.add(res.jobId);
-    }
-    if (planned.warningDenials?.length) warningDenials.push(...planned.warningDenials);
     answerPlans.push({ jobId: res.jobId, outcome: res.outcome, date: res.date ?? '', mark: res.mark });
   }
 
   // Build simulated post-save store for decisions & readable columns.
   const simApps = store.applications.map((a) => structuredClone(a));
-  for (const d of warningDenials) {
-    const app = simApps.find((a) => a.applicationId === d.applicationId);
+  for (const rel of warningReleases) {
+    const app = simApps.find((a) => a.applicationId === rel.applicationId);
     if (!app) continue;
-    if (d.writeEvidence) app.evidence = d.evidence;
-    if (d.writeBlocker) {
-      app.blockers = d.blockers;
+    if (rel.writeEvidence) app.evidence = rel.evidence;
+    if (rel.writeBlocker || rel.releaseParked) {
+      app.blockers = rel.blockers;
       app.updatedAt = now;
       if (app.state === 'parked' && !app.blockers.length) {
         app.nextAction = '';
@@ -368,10 +381,10 @@ function intakeV2(store, jobs, history, env, now) {
     newJobIds,
     beforeHistoryRows,
     appendsHistory,
-    nextSaveRows,
+    nextSaves,
     evidencePlans,
     answerPlans,
-    warningDenials,
+    warningReleases,
     pendingEventJobIds,
     working: { ...store, jobs, applications: simApps, applicationHistory: loaded.rows, historyIntegrity: loaded.integrity },
   };
@@ -1043,19 +1056,41 @@ function plan(ctx, input, env) {
   if (ctx.version === 2) {
     v2 = intakeV2(store, jobs, history, env, now);
     if (v2.uncopied) {
-      const copyOut = writer(ctx, input, input.runId);
       const storeJob = store.jobs.find((j) => j.jobId === v2.jobId);
-      if (v2.copy.historyRows !== undefined && v2.copy.historyRows !== storeJob?.historyRows) {
-        copyOut.beforeUpdate('Jobs', v2.jobId, { historyRows: v2.copy.historyRows });
+      const { saves: copySaves } = plannedSavesOf(v2.copy);
+      const buildCopyOut = (save, prevList) => {
+        const w = writer(ctx, input, input.runId);
+        if (save.historyRows !== undefined && save.historyRows !== prevList) {
+          w.beforeUpdate('Jobs', v2.jobId, { historyRows: save.historyRows });
+        }
+        for (const row of save.rows) w.append(APPLICATION_HISTORY_TAB, row);
+        w.writes.evidencePlans = { [v2.jobId]: { plan: save, entries: [] } };
+        return w;
+      };
+      if (!copySaves.length) {
+        const emptyOut = writer(ctx, input, input.runId);
+        alive(emptyOut, profile, owner, now);
+        return { ok: false, code: v2.code, reason: v2.reason, writes: emptyOut.writes };
       }
-      for (const row of v2.copy.rows) copyOut.append(APPLICATION_HISTORY_TAB, row);
-      const copyStore = ctx.simulate(copyOut.writes, input.interpretsInput === true);
-      const pendingApplied = new Set(v2.copy.rows.filter((r) => r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT).map((r) => r.jobId));
-      const readable = copyOut.reconcileReadable(store, copyStore, { pendingEventJobIds: new Set(v2.copy.rows.length ? [v2.jobId] : []), pendingAppliedJobIds: pendingApplied });
-      if (readable.before.length) copyOut.writes.before = [...readable.before, ...(copyOut.writes.before ?? [])];
-      copyOut.addReadableAfter(readable.after);
-      alive(copyOut, profile, owner, now);
-      return { ok: false, code: v2.code, reason: v2.reason, writes: copyOut.writes };
+      const outs = [];
+      let curList = storeJob?.historyRows;
+      for (const save of copySaves) {
+        outs.push(buildCopyOut(save, curList));
+        curList = save.historyRows ?? curList;
+      }
+      const firstOut = outs[0];
+      const copyStore = ctx.simulate(firstOut.writes, input.interpretsInput === true);
+      const firstRows = copySaves[0].rows;
+      const pendingApplied = new Set(firstRows.filter((r) => r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT).map((r) => r.jobId));
+      const readable = firstOut.reconcileReadable(store, copyStore, { pendingEventJobIds: new Set(firstRows.length ? [v2.jobId] : []), pendingAppliedJobIds: pendingApplied });
+      if (readable.before.length) firstOut.writes.before = [...readable.before, ...(firstOut.writes.before ?? [])];
+      firstOut.addReadableAfter(readable.after);
+      alive(firstOut, profile, owner, now);
+      for (let i = outs.length - 2; i >= 0; i -= 1) {
+        outs[i].writes.next = outs[i + 1].writes;
+      }
+      orderV2Writes(ctx, input, firstOut);
+      return { ok: false, code: v2.code, reason: v2.reason, writes: firstOut.writes };
     }
     working = v2.working;
   } else {
@@ -1265,7 +1300,7 @@ function plan(ctx, input, env) {
         if (!job.historyRows) {
           const init = planHistoryChange(store, job, { kind: 'init', entries: [] }, { now });
           if (!init.ok) refuse(init.reason);
-          job.historyRows = init.historyRows;
+          job.historyRows = plannedSavesOf(init).first?.historyRows ?? init.historyRows;
         }
         job.applicationStatus = '';
         job.employerHistory = '';
@@ -1280,15 +1315,15 @@ function plan(ctx, input, env) {
   }
   if (ctx.version === 2) {
     for (const row of v2.appendsHistory) out.append(APPLICATION_HISTORY_TAB, row);
-    for (const denial of v2.warningDenials) {
-      const app = store.applications.find((a) => a.applicationId === denial.applicationId);
+    for (const rel of v2.warningReleases) {
+      const app = store.applications.find((a) => a.applicationId === rel.applicationId);
       if (!app) continue;
-      if (denial.writeEvidence) out.update('Applications', denial.applicationId, { evidence: denial.evidence });
-      if (denial.writeBlocker) {
-        out.update('Applications', denial.applicationId, {
-          blockers: denial.blockers,
+      if (rel.writeEvidence) out.update('Applications', rel.applicationId, { evidence: rel.evidence });
+      if (rel.writeBlocker || rel.releaseParked) {
+        out.update('Applications', rel.applicationId, {
+          blockers: rel.blockers,
           updatedAt: now,
-          ...(app.state === 'parked' && !denial.blockers.length && { nextAction: '', state: 'queued' }),
+          ...(app.state === 'parked' && !rel.blockers.length && { nextAction: '', state: 'queued' }),
         });
       }
     }
@@ -1382,7 +1417,7 @@ function plan(ctx, input, env) {
   if (wrong.length) correct(askedFor(wrong, mine), missing.length ? missing : undefined);
   let askStore = working;
   if (ctx.version === 2) {
-    const hasSecondSave = v2.nextSaveRows.length > 0;
+    const hasSecondSave = v2.nextSaves.length > 0;
     if (updateHistoryCoverage && !hasSecondSave) out.setProfile('historyCoverage', historyNow, now);
     const sim1 = ctx.simulate(out.writes, input.interpretsInput === true);
     const pendingAppliedJobIds = new Set(v2.appendsHistory.filter((r) => r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT).map((r) => r.jobId));
@@ -1401,20 +1436,29 @@ function plan(ctx, input, env) {
     if (readable.before.length) out.writes.before = [...readable.before, ...(out.writes.before ?? [])];
     out.addReadableAfter(readable.after);
     if (hasSecondSave) {
-      const nextOut = writer(ctx, input, input.runId);
-      for (const row of v2.nextSaveRows) nextOut.append(APPLICATION_HISTORY_TAB, row);
-      if (updateHistoryCoverage) nextOut.setProfile('historyCoverage', historyNow, now);
-      out.writes.next = nextOut.writes;
+      const nextOuts = v2.nextSaves.map((step, idx) => {
+        const nextOut = writer(ctx, input, input.runId);
+        for (const row of step.rows) nextOut.append(APPLICATION_HISTORY_TAB, row);
+        if (Object.keys(step.evidencePlans).length) nextOut.writes.evidencePlans = step.evidencePlans;
+        if (updateHistoryCoverage && idx === v2.nextSaves.length - 1) nextOut.setProfile('historyCoverage', historyNow, now);
+        orderV2Writes(ctx, input, nextOut);
+        return nextOut;
+      });
+      for (let i = nextOuts.length - 2; i >= 0; i -= 1) {
+        nextOuts[i].writes.next = nextOuts[i + 1].writes;
+      }
+      out.writes.next = nextOuts[0].writes;
       askStore = ctx.simulate({
-        before: [...(out.writes.before ?? []), ...(nextOut.writes.before ?? [])],
-        appends: [...out.writes.appends, ...nextOut.writes.appends],
-        updates: [...out.writes.updates, ...nextOut.writes.updates],
+        before: [...(out.writes.before ?? []), ...nextOuts.flatMap((n) => n.writes.before ?? [])],
+        appends: [...out.writes.appends, ...nextOuts.flatMap((n) => n.writes.appends)],
+        updates: [...out.writes.updates, ...nextOuts.flatMap((n) => n.writes.updates)],
       }, input.interpretsInput === true);
     } else {
       askStore = sim1;
     }
   }
   alive(out, profile, owner, now);
+  if (ctx.version === 2) orderV2Writes(ctx, input, out);
 
   const askList = ctx.version === 2
     ? (() => {
@@ -1701,6 +1745,92 @@ const isRelease = ({ before = [], appends, updates }) => !before.length && !appe
   && updates.some((u) => u.tab === 'Profile' && u.id === 'lock' && u.header === 'value' && u.value === '')
   && updates.every(lockReleaseCell);
 
+const isCoverageRecord = (r) => r?.key === 'historyCoverage';
+const isCoverageCell = (u) => u.tab === 'Profile' && u.id === 'historyCoverage';
+const isLockCell = (u) => u.tab === 'Profile' && u.id === 'lock';
+
+function orderV2Writes(ctx, input, out) {
+  if (ctx.version !== 2) return;
+  const { writes } = out;
+  if (writes.before?.length) {
+    writes.before = [
+      ...writes.before.filter(readableCell),
+      ...writes.before.filter((u) => !readableCell(u) && u.tab === 'Jobs' && u.header === 'historyRows'),
+      ...writes.before.filter((u) => !readableCell(u) && !(u.tab === 'Jobs' && u.header === 'historyRows')),
+    ];
+  }
+  const jobsAppends = [];
+  const histAppends = [];
+  const otherAppends = [];
+  const profileOther = { tab: 'Profile', records: [], rows: [] };
+  const profileCoverage = { tab: 'Profile', records: [], rows: [] };
+  for (const a of writes.appends) {
+    if (a.tab === 'Jobs') jobsAppends.push(a);
+    else if (a.tab === APPLICATION_HISTORY_TAB) histAppends.push(a);
+    else if (a.tab !== 'Profile') otherAppends.push(a);
+    else {
+      a.records.forEach((rec, i) => {
+        const target = isCoverageRecord(rec) ? profileCoverage : profileOther;
+        target.records.push(rec);
+        target.rows.push(a.rows[i]);
+      });
+    }
+  }
+  writes.appends = [
+    ...jobsAppends,
+    ...histAppends,
+    ...otherAppends,
+    ...(profileOther.records.length ? [profileOther] : []),
+  ];
+
+  const covUpdates = writes.updates.filter(isCoverageCell);
+  const nonCovUpdates = writes.updates.filter((u) => !isCoverageCell(u));
+  const hasDependentUpdates = nonCovUpdates.some((u) => !isLockCell(u) && !readableCell(u));
+
+  const attachToTail = (fn) => {
+    let tail = writes;
+    while (tail.next) tail = tail.next;
+    if (tail === writes) {
+      const nextOut = writer(ctx, input, writes.runId);
+      fn(nextOut.writes);
+      writes.next = nextOut.writes;
+    } else {
+      fn(tail);
+    }
+  };
+
+  if (profileCoverage.records.length) {
+    if (writes.next || hasDependentUpdates) {
+      attachToTail((tail) => {
+        if (!tail.appends.some((a) => a.tab === 'Profile' && a.records.some(isCoverageRecord))) {
+          tail.appends.push(profileCoverage);
+        }
+      });
+    } else {
+      writes.appends.push(profileCoverage);
+    }
+  }
+
+  let keptCovUpdates = covUpdates;
+  if (covUpdates.length && writes.next) {
+    attachToTail((tail) => {
+      for (const u of covUpdates) {
+        if (!tail.updates.some((x) => x.tab === u.tab && x.id === u.id && x.header === u.header)) {
+          tail.updates.push(u);
+        }
+      }
+    });
+    keptCovUpdates = [];
+  }
+
+  writes.updates = [
+    ...nonCovUpdates.filter((u) => !readableCell(u) && !isLockCell(u)),
+    ...nonCovUpdates.filter(readableCell),
+    ...nonCovUpdates.filter(isLockCell),
+    ...keptCovUpdates,
+  ];
+}
+
 function finalizeV2Readable(ctx, input, out) {
   if (ctx.version !== 2) return;
   const newJobIds = new Set(out.writes.appends.filter((a) => a.tab === 'Jobs').flatMap((a) => a.records.map((r) => r.jobId)));
@@ -1730,8 +1860,9 @@ function reconcileOrderedWrites(ctx, input, targetWrites, out, { skipEvidenceJob
   const rawAppends = list(targetWrites.appends);
   const orderedAppends = [
     ...rawAppends.filter((a) => a.tab === 'Jobs'),
-    ...rawAppends.filter((a) => a.tab !== 'Jobs' && a.tab !== APPLICATION_HISTORY_TAB),
     ...rawAppends.filter((a) => a.tab === APPLICATION_HISTORY_TAB),
+    ...rawAppends.filter((a) => a.tab !== 'Jobs' && a.tab !== APPLICATION_HISTORY_TAB && a.tab !== 'Profile'),
+    ...rawAppends.filter((a) => a.tab === 'Profile'),
   ];
   for (const { tab, records } of orderedAppends) {
     const filtered = tab === APPLICATION_HISTORY_TAB
@@ -1775,34 +1906,22 @@ function reconcileOrderedWrites(ctx, input, targetWrites, out, { skipEvidenceJob
     const wanted = parseCell(type, raw, `${tab}, ${header}`);
     if (JSON.stringify(wanted) !== JSON.stringify(record[header])) out.update(tab, id, { [header]: wanted });
   }
-  for (const denial of extraDenials) {
-    const app = ctx.store.applications.find((a) => a.applicationId === denial.applicationId);
+  for (const rel of extraDenials) {
+    const app = ctx.store.applications.find((a) => a.applicationId === rel.applicationId);
     if (!app) continue;
-    if (denial.writeEvidence) out.update('Applications', denial.applicationId, { evidence: denial.evidence });
-    if (denial.writeBlocker) {
-      out.update('Applications', denial.applicationId, {
-        blockers: denial.blockers,
+    if (rel.writeEvidence) out.update('Applications', rel.applicationId, { evidence: rel.evidence });
+    if (rel.writeBlocker || rel.releaseParked) {
+      out.update('Applications', rel.applicationId, {
+        blockers: rel.blockers,
         updatedAt: input.now,
-        ...(app.state === 'parked' && !denial.blockers.length && { nextAction: '', state: 'queued' }),
+        ...(app.state === 'parked' && !rel.blockers.length && { nextAction: '', state: 'queued' }),
       });
-    } else if (denial.repairParked) {
-      out.update('Applications', denial.applicationId, { blockers: denial.blockers, updatedAt: input.now, nextAction: '', state: 'queued' });
     }
   }
   if (conflicting.length) refuse('A row in the Sheet does not match what was being written. Stop and check the Sheet.');
 }
 
-function verify(ctx, input, env) {
-  const { writes } = input;
-  const lost = lostPart(writes, ctx.version);
-  if (lost) refuse(missingInput([`writes.${lost}`], 'Give `writes` whole, as it was returned.').reason, [`writes.${lost}`]);
-  if (isRelease(writes)) {
-    // This run holds no lock any more, and has nothing else to write.
-    preflight(ctx, input);
-    if (ctx.store.profile.lock?.run === writes.runId) correct('The Sheet still shows this run. Run `unlock` again, make its writes and read the Sheet again.');
-    return { ok: true, writes: writer(ctx, input, writes.runId).writes };
-  }
-  guard(ctx, input, env, writes.runId);
+function verifyWrites(ctx, input, env, writes) {
   const out = writer(ctx, input, writes.runId);
   const handledEvidenceJobs = new Set();
   const handledAnswerJobs = new Set();
@@ -1810,7 +1929,7 @@ function verify(ctx, input, env) {
   const nextEvidencePlans = {};
   const extraAppHistRows = [];
   const extraDenials = [];
-  let nextSaveRows = [];
+  const chainedSaves = [];
 
   if (ctx.version === 2) {
     const sheetIndex = createHistoryIndex(ctx.store);
@@ -1824,49 +1943,51 @@ function verify(ctx, input, env) {
       }
       const planned = planHistoryChange(ctx.store, ctxJob, { kind: 'answer', outcome: ans.outcome, date: ans.date, mark: ans.mark }, { now: input.now, sheetIndex });
       if (!planned.ok) refuse(planned.reason);
-      if (planned.historyRows !== undefined && planned.historyRows !== ctxJob.historyRows) {
-        out.beforeUpdate('Jobs', ans.jobId, { historyRows: planned.historyRows });
-      }
-      if (planned.rows.length) {
-        extraAppHistRows.push(...planned.rows);
-        sheetIndex.register(planned.rows);
-      }
-      const deniedIds = new Set();
-      for (const d of planned.warningDenials ?? []) {
-        extraDenials.push(d);
-        deniedIds.add(d.applicationId);
-      }
-      if (ans.outcome === 'notApplied') {
-        for (const app of ctx.store.applications) {
-          if (app.jobId === ans.jobId && app.state === 'parked' && !deniedIds.has(app.applicationId) && !app.blockers.length
-            && app.evidence.some((e) => e.kind === 'historyDenied' && e.mark === ans.mark)) {
-            extraDenials.push({ applicationId: app.applicationId, blockers: [], repairParked: true });
-          }
+      const { first, rest } = plannedSavesOf(planned);
+      if (first) {
+        if (first.historyRows !== undefined && first.historyRows !== ctxJob.historyRows) {
+          out.beforeUpdate('Jobs', ans.jobId, { historyRows: first.historyRows });
         }
+        if (first.rows.length) {
+          extraAppHistRows.push(...first.rows);
+          sheetIndex.register(first.rows);
+        }
+        extraDenials.push(...pendingWarningReleases(ctx.store.applications, {
+          jobId: ans.jobId,
+          outcome: ans.outcome,
+          mark: ans.mark,
+          warningDenials: first.warningDenials,
+        }));
       }
+      rest.forEach((save, idx) => {
+        if (!chainedSaves[idx]) chainedSaves[idx] = { rows: [], evidencePlans: {} };
+        chainedSaves[idx].rows.push(...save.rows);
+      });
     }
 
-    // Same-run repeat for v2 evidence plans goes through planHistoryEvidence(..., { repeating }).
+    // Same-run repeat for v2 evidence and old-cell plans goes through planHistoryEvidence(..., { repeating }).
     if (writes.evidencePlans && typeof writes.evidencePlans === 'object') {
       for (const [jobId, info] of Object.entries(writes.evidencePlans)) {
         const ctxJob = ctx.store.jobs.find((j) => j.jobId === jobId);
         if (!ctxJob) continue;
         handledEvidenceJobs.add(jobId);
-        const retryPlan = planHistoryEvidence(ctx.store, ctxJob, info.entries, { now: input.now, repeating: info.plan, sheetIndex });
+        const retryPlan = planHistoryEvidence(ctx.store, ctxJob, info.entries ?? [], { now: input.now, repeating: info.plan, sheetIndex });
         if (!retryPlan.ok) refuse(retryPlan.reason);
-        if (retryPlan.saves.length > 0) {
-          const [save1, ...rest] = retryPlan.saves;
-          const needList = save1.historyRows !== undefined && save1.historyRows !== ctxJob.historyRows;
-          if (needList) out.beforeUpdate('Jobs', jobId, { historyRows: save1.historyRows });
-          if (save1.rows.length) {
-            extraAppHistRows.push(...save1.rows);
-            sheetIndex.register(save1.rows);
+        const { first, rest } = plannedSavesOf(retryPlan);
+        if (first) {
+          const needList = first.historyRows !== undefined && first.historyRows !== ctxJob.historyRows;
+          if (needList) out.beforeUpdate('Jobs', jobId, { historyRows: first.historyRows });
+          if (first.rows.length) {
+            extraAppHistRows.push(...first.rows);
+            sheetIndex.register(first.rows);
           }
-          for (const extra of rest) nextSaveRows.push(...extra.rows);
-          if (needList || save1.rows.length > 0) {
-            nextEvidencePlans[jobId] = { plan: retryPlan.saves[0], entries: info.entries };
-          }
+          nextEvidencePlans[jobId] = { plan: first, entries: info.entries ?? [] };
         }
+        rest.forEach((save, idx) => {
+          if (!chainedSaves[idx]) chainedSaves[idx] = { rows: [], evidencePlans: {} };
+          chainedSaves[idx].rows.push(...save.rows);
+          chainedSaves[idx].evidencePlans[jobId] = { plan: save, entries: info.entries ?? [] };
+        });
       }
     }
   }
@@ -1884,32 +2005,52 @@ function verify(ctx, input, env) {
     finalizeV2Readable(ctx, input, out);
     if (Object.keys(nextEvidencePlans).length) out.writes.evidencePlans = nextEvidencePlans;
     if (list(writes.answerPlans).length) out.writes.answerPlans = writes.answerPlans;
-    if (nextSaveRows.length) {
-      const nextOut = writer(ctx, input, writes.runId);
-      for (const row of nextSaveRows) nextOut.append(APPLICATION_HISTORY_TAB, row);
-      out.writes.next = nextOut.writes;
+    if (chainedSaves.length) {
+      let nextChain = writes.next ?? null;
+      for (let i = chainedSaves.length - 1; i >= 0; i -= 1) {
+        const stepOut = writer(ctx, input, writes.runId);
+        for (const row of chainedSaves[i].rows) stepOut.append(APPLICATION_HISTORY_TAB, row);
+        if (Object.keys(chainedSaves[i].evidencePlans).length) stepOut.writes.evidencePlans = chainedSaves[i].evidencePlans;
+        if (nextChain) stepOut.writes.next = nextChain;
+        orderV2Writes(ctx, input, stepOut);
+        nextChain = stepOut.writes;
+      }
+      out.writes.next = nextChain;
     } else if (writes.next) {
       out.writes.next = writes.next;
     }
+    orderV2Writes(ctx, input, out);
     return { ok: false, reason: 'Some writes have not landed.', writes: out.writes };
   }
   if (writes.next) {
-    const nextOut = writer(ctx, input, writes.runId);
-    reconcileOrderedWrites(ctx, input, writes.next, nextOut);
-    if (nextOut.writes.before?.length || nextOut.writes.appends.length || nextOut.writes.updates.length) {
-      finalizeV2Readable(ctx, input, nextOut);
-      return { ok: false, reason: 'Some writes have not landed.', writes: nextOut.writes };
-    }
+    return verifyWrites(ctx, input, env, writes.next);
   }
   if (ctx.version === 2) {
     const readable = out.reconcileReadable(ctx.store, ctx.store);
     out.addReadableBefore(readable.before);
     out.addReadableAfter(readable.after);
     if (out.writes.before?.length || out.writes.updates.length) {
+      if (Object.keys(nextEvidencePlans).length) out.writes.evidencePlans = nextEvidencePlans;
+      if (list(writes.answerPlans).length) out.writes.answerPlans = writes.answerPlans;
+      orderV2Writes(ctx, input, out);
       return { ok: false, reason: 'Some writes have not landed.', writes: out.writes };
     }
   }
   return { ok: true, writes: out.writes };
+}
+
+function verify(ctx, input, env) {
+  const { writes } = input;
+  const lost = lostPart(writes, ctx.version);
+  if (lost) refuse(missingInput([`writes.${lost}`], 'Give `writes` whole, as it was returned.').reason, [`writes.${lost}`]);
+  if (isRelease(writes)) {
+    // This run holds no lock any more, and has nothing else to write.
+    preflight(ctx, input);
+    if (ctx.store.profile.lock?.run === writes.runId) correct('The Sheet still shows this run. Run `unlock` again, make its writes and read the Sheet again.');
+    return { ok: true, writes: writer(ctx, input, writes.runId).writes };
+  }
+  guard(ctx, input, env, writes.runId);
+  return verifyWrites(ctx, input, env, writes);
 }
 
 // ---- The screen ----
@@ -2095,10 +2236,18 @@ export function find(command, given, options = {}) {
   // and for the save of `unlock` that the lock is gone.
   const checking = Boolean(session) && command === 'verify' && given?.writes === 'latest';
   const last = checking ? lastSave(verifiedProject, session, { lockRoot })?.writes : undefined;
-  const writes = last && (isRelease(last) || last.next || last.evidencePlans || last.answerPlans)
+  const taken = takeRead(given, { session, lockRoot }, { project: verifiedProject, bound: true, look: ['check', 'report'].includes(command), verifying: checking });
+  const keepLast = last && (
+    taken.taken?.partial
+    || isRelease(last)
+    || last.next
+    || last.evidencePlans
+    || last.answerPlans
+    || last.appends?.some((a) => a.tab === APPLICATION_HISTORY_TAB)
+  );
+  const writes = keepLast
     ? last
     : { runId: last?.runId ?? given?.runId, appends: [], updates: [] };
-  const taken = takeRead(given, { session, lockRoot }, { project: verifiedProject, bound: true, look: ['check', 'report'].includes(command) });
   if (taken.refusal?.missing) {
     // The run still lets go of this machine, as `unlock` does with any failed read. Not
     // when only its last save is missing in the Sheet: that one can still be sent again.

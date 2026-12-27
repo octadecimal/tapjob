@@ -111,22 +111,32 @@ export function isValidEmployerHistory(text) {
   return formatEmployerHistory(parseEmployerHistoryCounts(text)) === text;
 }
 
+const GROUP_RANK = { null: 0, ended: 1, open: 2, needsReview: 3, notConfirmed: 4 };
+const RANK_TO_GROUP = [null, 'ended', 'open', 'needsReview', 'notConfirmed'];
+const groupRank = (g) => (g ? (GROUP_RANK[g] ?? 0) : 0);
+
+// A higher group covers a lower one: Not confirmed > Needs review > Open > Ended.
+// `shown` covers `required` iff every cumulative prefix count of `shown` is >= `required`.
 function countsCover(shown, required) {
-  const shownTotal = shown.notConfirmed + shown.needsReview + shown.open + shown.ended;
-  const reqTotal = required.notConfirmed + required.needsReview + required.open + required.ended;
-  return shown.notConfirmed >= required.notConfirmed
-    && shown.needsReview >= required.needsReview
-    && shown.open >= required.open
-    && shownTotal >= reqTotal;
+  const s1 = shown.notConfirmed;
+  const r1 = required.notConfirmed;
+  const s2 = s1 + shown.needsReview;
+  const r2 = r1 + required.needsReview;
+  const s3 = s2 + shown.open;
+  const r3 = r2 + required.open;
+  const s4 = s3 + shown.ended;
+  const r4 = r3 + required.ended;
+  return s1 >= r1 && s2 >= r2 && s3 >= r3 && s4 >= r4;
 }
 
+// Least upper bound (join) under cumulative dominance: covers every histogram in `list`
+// without inflating the total count beyond the maximum total in `list`.
 function coveringCounts(...list) {
-  const notConfirmed = Math.max(0, ...list.map((c) => c.notConfirmed));
-  const needsReview = Math.max(0, ...list.map((c) => c.needsReview));
-  const open = Math.max(0, ...list.map((c) => c.open));
-  const maxTotal = Math.max(0, ...list.map((c) => c.notConfirmed + c.needsReview + c.open + c.ended));
-  const ended = Math.max(0, maxTotal - (notConfirmed + needsReview + open));
-  return { notConfirmed, needsReview, open, ended };
+  const t1 = Math.max(0, ...list.map((c) => c.notConfirmed));
+  const t2 = Math.max(t1, ...list.map((c) => c.notConfirmed + c.needsReview));
+  const t3 = Math.max(t2, ...list.map((c) => c.notConfirmed + c.needsReview + c.open));
+  const t4 = Math.max(t3, ...list.map((c) => c.notConfirmed + c.needsReview + c.open + c.ended));
+  return { notConfirmed: t1, needsReview: t2 - t1, open: t3 - t2, ended: t4 - t3 };
 }
 
 // Group jobs into connected components of `samePosting`, in near-linear time.
@@ -332,13 +342,66 @@ export function planReadableUpdates(beforeStore, afterStore, updateFn, { newJobI
   const after = [];
   const newJobTexts = new Map();
 
+  // Compute each posting's peak status and peak group across before, mid, and final
+  // so that any intermediate cut where one posting has risen before another has fallen
+  // is still covered without over-counting a single posting.
+  const afterComponents = groupByPosting(afterStore.jobs ?? []);
+  const compPeakByJobId = new Map();
+  const employerPeakTotals = new Map();
+  for (const comp of afterComponents) {
+    let peakStatusRank = 0;
+    let peakGroupRank = 0;
+    for (const j of comp) {
+      for (const map of [beforeMap, midMap, finalMap]) {
+        const entry = map.get(j.jobId);
+        if (!entry) continue;
+        const sr = STATUS_RANK[entry.applicationStatus] ?? 0;
+        if (sr > peakStatusRank) peakStatusRank = sr;
+        const gr = groupRank(entry.group);
+        if (gr > peakGroupRank) peakGroupRank = gr;
+      }
+    }
+    const peakGroup = RANK_TO_GROUP[peakGroupRank];
+    const employers = new Set(comp.map((j) => j.employerKey).filter(Boolean));
+    const info = { peakStatusRank, peakGroup, employers };
+    for (const j of comp) compPeakByJobId.set(j.jobId, info);
+    if (peakGroup) {
+      for (const ek of employers) {
+        let tot = employerPeakTotals.get(ek);
+        if (!tot) employerPeakTotals.set(ek, (tot = { notConfirmed: 0, needsReview: 0, open: 0, ended: 0 }));
+        tot[peakGroup] += 1;
+      }
+    }
+  }
+
+  const peakCountsFor = (job) => {
+    const info = compPeakByJobId.get(job.jobId);
+    const out = { notConfirmed: 0, needsReview: 0, open: 0, ended: 0 };
+    if (job.employerKey) {
+      const tot = employerPeakTotals.get(job.employerKey);
+      if (tot) {
+        out.notConfirmed = tot.notConfirmed;
+        out.needsReview = tot.needsReview;
+        out.open = tot.open;
+        out.ended = tot.ended;
+        if (info?.peakGroup && info.employers.has(job.employerKey)) {
+          out[info.peakGroup] -= 1;
+        }
+      }
+    }
+    return out;
+  };
+
   for (const job of (afterStore.jobs ?? [])) {
     const finalTarget = finalMap.get(job.jobId);
     const midTarget = midMap.get(job.jobId);
     if (!finalTarget || !midTarget) continue;
+    const compPeak = compPeakByJobId.get(job.jobId);
+    const peakCounts = peakCountsFor(job);
+
     if (newJobIds.has(job.jobId) || !beforeById.has(job.jobId)) {
-      const statusRank = Math.max(STATUS_RANK[midTarget.applicationStatus], STATUS_RANK[finalTarget.applicationStatus]);
-      const empCounts = coveringCounts(midTarget.counts, finalTarget.counts);
+      const statusRank = Math.max(compPeak?.peakStatusRank ?? 0, STATUS_RANK[midTarget.applicationStatus], STATUS_RANK[finalTarget.applicationStatus]);
+      const empCounts = coveringCounts(peakCounts, midTarget.counts, finalTarget.counts);
       newJobTexts.set(job.jobId, {
         applicationStatus: RANK_TO_STATUS[statusRank],
         employerHistory: formatEmployerHistory(empCounts),
@@ -351,6 +414,7 @@ export function planReadableUpdates(beforeStore, afterStore, updateFn, { newJobI
     // Application status: cover before, mid, and final before records; lower to final after records.
     const curRank = Object.hasOwn(STATUS_RANK, cur.applicationStatus) ? STATUS_RANK[cur.applicationStatus] : -1;
     const reqRank = Math.max(
+      compPeak?.peakStatusRank ?? 0,
       STATUS_RANK[beforeTarget.applicationStatus],
       STATUS_RANK[midTarget.applicationStatus],
       STATUS_RANK[finalTarget.applicationStatus],
@@ -365,11 +429,9 @@ export function planReadableUpdates(beforeStore, afterStore, updateFn, { newJobI
       after.push(...updateFn('Jobs', job.jobId, { applicationStatus: finalTarget.applicationStatus }));
     }
 
-    // Employer history summary: cover before, mid, and final counts before records;
-    // lower to final counts after records. When one count falls and another rises in
-    // the same save, `before` writes a covering text with the higher of each group,
-    // and `after` writes the final text.
-    const reqCounts = coveringCounts(beforeTarget.counts, midTarget.counts, finalTarget.counts);
+    // Employer history summary: cover per-posting peaks (and before/mid/final) before records;
+    // lower to final counts after records.
+    const reqCounts = coveringCounts(peakCounts, beforeTarget.counts, midTarget.counts, finalTarget.counts);
     const curValid = isValidEmployerHistory(cur.employerHistory);
     const curCounts = curValid ? parseEmployerHistoryCounts(cur.employerHistory) : null;
     const curCovers = curValid && countsCover(curCounts, reqCounts);

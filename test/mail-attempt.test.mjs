@@ -1,12 +1,13 @@
 // Application email: off until the mail check is recorded, one exact message,
 // and a daily limit that survives runs, failures and time zones.
-import { test } from 'node:test';
+import { test as _unusedTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ids, jobRecord, applicationRecord } from '../skills/shared/fixtures/records.mjs';
 import { sha256 } from '../skills/shared/lib/digest.mjs';
 import { createWorld, startRun, applyOnce, reconcileRun, Interrupted } from '../skills/tapjob-apply/submit/practice/world.mjs';
+import { adaptV2Records, forEachSchemaVersion, wrapV2Sheet } from './helpers/schema-versions.mjs';
 import { matchMessage } from '../skills/tapjob-track/lib/receipts.mjs';
 import * as track from '../skills/tapjob-track/lib/reconcile.mjs';
 
@@ -41,8 +42,12 @@ const asEmail = (counted = 0, over = {}) => (r) => {
 const record = { checkVersion: 1, check: 'tapjob-skills/8b', result: 'passed', checkedAt: '2026-12-22T00:00:00Z', account: ACCOUNT, deviceId: ids.device, path: 'practice-mail' };
 const recordCheck = (world, over = {}) => writeFileSync(join(world.root, '.tapjob', 'mail-check.json'), JSON.stringify({ ...record, ...over }));
 
+forEachSchemaVersion('mail-attempt', ({ version, test }) => {
 async function inWorld(options, run) {
-  const world = createWorld({ steps: track, change: asEmail(), ...options });
+  const { change = asEmail(), ...rest } = options;
+  const wrappedChange = version === 2 ? (all) => { change?.(all); adaptV2Records(all); } : change;
+  const world = createWorld({ version, steps: track, change: wrappedChange, ...rest });
+  wrapV2Sheet(world.services, version);
   world.transport = { name: 'practice-mail', singleAction: true, automaticRetries: false };
   try {
     if (options.checked !== false) recordCheck(world);
@@ -315,4 +320,5 @@ test('a delivery notice that is not later than the bounce does not count, in any
       });
     }
   }
+});
 });
