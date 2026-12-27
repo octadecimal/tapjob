@@ -10,7 +10,8 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { claudeSession } from '../../shared/lib/claude-reads.mjs';
 import { canonicalUrl } from '../../shared/lib/history.mjs';
-import { changeLists, isProject, listsOf, searchOf } from './kept.mjs';
+import { resolveLockRoot } from '../../shared/lib/local-lock.mjs';
+import { changeLists, listsOf, searchOf } from './kept.mjs';
 import { PAY_PERIODS, aPeriod } from './leads.mjs';
 import { robotsOf, robotsSay } from './robots.mjs';
 import { SYSTEMS, listOf, nameIn, ownWords, rowsOf } from './systems.mjs';
@@ -496,13 +497,19 @@ function open(_, { root, run, known, now }) {
 export const knownOf = (search) => new Map((search?.known ?? []).map(([url, at, whole]) => [url, { at, whole }]));
 
 const STEPS = { read, postings, open };
-export async function lists(step, input, { session, root = input?.root ?? process.cwd(), now = new Date().toISOString(), ...options } = {}) {
+export async function lists(step, input, { session, root = input?.root, now = new Date().toISOString(), ...options } = {}) {
   if (!Object.hasOwn(STEPS, step ?? '')) return refuse(`Unknown step. Use one of: ${Object.keys(STEPS).join(', ')}.`);
   if (!input || typeof input !== 'object') return refuse('The input is not JSON.');
-  if (!isProject(root)) return refuse('This is not a Tapjob project folder. Run it there, or give its path as `root`.');
-  const search = searchOf(root, session);
+  const resolved = resolveLockRoot(root);
+  if (!resolved.ok) {
+    if (['LOCK_LINKED', 'LOCK_UNWRITABLE'].includes(resolved.code)) return refuse(resolved.reason);
+    if (resolved.code === 'PROJECT_LINKED') return refuse('This is not a Tapjob project folder: the folder .tapjob is a link or holds one, so nothing was read or written.');
+    return refuse('This is not a Tapjob project folder. Give its full path as `root`.');
+  }
+  const project = resolved.project;
+  const search = searchOf(project, session);
   if (!search || search.over) return refuse('No search is under way in this folder. Run `find.mjs` `check` and `lock` first: what is read here belongs to that run.');
-  return STEPS[step](input, { root, run: search.run, known: knownOf(search), now, ...options });
+  return STEPS[step](input, { root: project, run: search.run, known: knownOf(search), now, ...options });
 }
 
 async function main() {

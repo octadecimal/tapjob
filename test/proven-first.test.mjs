@@ -79,12 +79,13 @@ const MISSING = {
 const undone = (proof, gone, name) => proof.filter((path) => name !== 'setup' || path !== 'mailbox').map((path) => (path === 'mailbox' ? 'tabs.Profile' : path))
   .some((path) => path === gone || path.startsWith(`${gone}.`));
 
-const root = tempFolder('tapjob-proven-');
-mkdirSync(join(root, '.tapjob'));
+const sandbox = tempFolder('tapjob-proven-');
+const root = join(sandbox, 'project');
+mkdirSync(join(root, '.tapjob'), { recursive: true });
 writeFileSync(join(root, '.tapjob', 'binding.json'), JSON.stringify(binding));
 const run = (script, args, input) => new Promise((resolve, reject) => {
   // Its own home, so that no lock is left among the person's.
-  const child = spawn(process.execPath, [join(skills, script), ...args], { cwd: root, env: { ...process.env, HOME: root, USERPROFILE: root } });
+  const child = spawn(process.execPath, [join(skills, script), ...args], { cwd: root, env: { ...process.env, HOME: sandbox, USERPROFILE: sandbox } });
   let out = '';
   let errors = '';
   child.stdout.setEncoding('utf8').on('data', (text) => { out += text; });
@@ -97,8 +98,8 @@ const run = (script, args, input) => new Promise((resolve, reject) => {
 });
 const step = (script, name, own) => ({ bare, ...reads }) => run(script, [], { ...reads, step: name, root, runId: ids.run, ...(!bare && own) });
 const LINES = {
-  find: ({ bare, ...reads }) => run('tapjob-find/scripts/find.mjs', ['trim'], { ...reads, runId: ids.run, ...(!bare && { listId: ids.make(901) }) }),
-  status: ({ bare, ...reads }) => run('tapjob-status/scripts/status.mjs', [], reads),
+  find: ({ bare, ...reads }) => run('tapjob-find/scripts/find.mjs', ['trim'], { root, ...reads, runId: ids.run, ...(!bare && { listId: ids.make(901) }) }),
+  status: ({ bare, ...reads }) => run('tapjob-status/scripts/status.mjs', [], { root, ...reads }),
   track: step('tapjob-track/scripts/track.mjs', 'reconciled', { search: { complete: false } }),
   batch: step('tapjob-apply/scripts/apply.mjs', 'next', { mode: 'here' }),
   submit: step('tapjob-apply/submit/scripts/submit.mjs', 'begin', { manifest: { applicationId: ids.app.F }, transport: { name: 'x', singleAction: true, automaticRetries: false } }),

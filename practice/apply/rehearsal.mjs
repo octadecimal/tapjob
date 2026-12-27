@@ -178,7 +178,7 @@ const reads = (world, tabs) => ({
 const binding = (world) => JSON.parse(readFileSync(join(world.project, '.tapjob', 'binding.json'), 'utf8'));
 
 async function find(world, command, extra = {}) {
-  const result = await script(world, 'tapjob-find/scripts/find.mjs', { binding: binding(world), ...reads(world, FIND_TABS), ...extra }, [command]);
+  const result = await script(world, 'tapjob-find/scripts/find.mjs', { root: world.project, binding: binding(world), ...reads(world, FIND_TABS), ...extra }, [command]);
   assert.equal(result.ok, true, `find ${command}: ${result.reason}`);
   for (const { tab, rows } of result.writes?.appends ?? []) world.drive.append(tab, rows);
   world.drive.set(result.writes?.updates ?? []);
@@ -430,7 +430,7 @@ const everything = (world) => [
 ].join('\n');
 
 async function status(world) {
-  const { text: screen } = await script(world, 'tapjob-status/scripts/status.mjs', { binding: binding(world), now: now(), ...reads(world, ['Profile', 'Answers', 'Jobs', 'Applications']) });
+  const { text: screen } = await script(world, 'tapjob-status/scripts/status.mjs', { root: world.project, binding: binding(world), now: now(), ...reads(world, ['Profile', 'Answers', 'Jobs', 'Applications']) });
   return screen;
 }
 

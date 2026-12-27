@@ -37,9 +37,9 @@ In Claude Code, first read [its tools](../shared/connected-tools-claude.md).
 ## Running the script
 
 `scripts/find.mjs <step>` needs Node.js. Pass one JSON object on standard
-input, moving rows [by program](../shared/steps.md#passing-the-rows). Run it in the data
-project, or give that folder's full path as `root`: a run keeps there what its next steps
-need. If you
+input, moving rows [by program](../shared/steps.md#passing-the-rows). Always pass
+`root`, the full path of the data project folder: a run keeps its state there and
+its lock beside it. If you
 cannot pass standard input, say Find is unavailable on this machine. Do not open the
 script ([few rounds](../shared/steps.md#using-few-rounds)).
 
@@ -47,6 +47,7 @@ Every step takes the same base:
 
 ```json
 {
+  "root": "full path of the data project folder",
   "binding": { "…": "from .tapjob/binding.json" },
   "accounts": ["address from account metadata"],
   "file": {
@@ -282,7 +283,7 @@ use `exhausted` for a web search or a source you could still ask for more.
 ## Earlier applications
 
 Before each `plan`, run `searches` with
-`{"employers": [{"employer": "…", "url": "…"}], "from": …, "history": {…}}`, one entry
+`{"root": "<full path of the data project folder>", "employers": [{"employer": "…", "url": "…"}], "from": …, "history": {…}}`, one entry
 for each employer of this pass, always with its `url`. `from` is `historyFrom` exactly
 as `check` returned it, also when it is `null`. Leave it out only when `check` asked for
 the `inventory`. `history` is the one below, with every source and entry, whenever they

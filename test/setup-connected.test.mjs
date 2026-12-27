@@ -965,6 +965,7 @@ const EXITS = {
   'another account chosen': (i) => { i.useAccount = WORK; },
   'account not chosen yet': (i, p) => { delete i.useAccount; for (const name of ['binding.json', 'setup.json']) edit(p.at(name), { mailbox: undefined }); },
   'start over': (i) => { i.startOver = true; },
+  'no project': (i) => { delete i.project; },
   'folder gone': (i, p) => { i.project = join(p.root, 'nowhere'); },
   'folder in Git': (i, p) => { mkdirSync(join(p.project, '.git')); },
   'install being changed': (i, p) => { writeFileSync(p.at('switch.json'), '{}'); },

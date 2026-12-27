@@ -460,7 +460,7 @@ test('a Sheet of a thousand rows is taken from its file in both forms Claude Cod
     assert.ok(nameOf(told), `${name}: ${told.slice(0, 90)}`);
     assert.doesNotMatch(told, /Example Role/);
     assert.equal(existsSync(saved), false);
-    const { input } = takeRead({ root: w.project, read: nameOf(told) }, w.env());
+    const { input } = takeRead({ root: w.project, read: nameOf(told) }, w.env(), { project: w.project });
     const { values } = input.tabs.Jobs.pages[0];
     assert.deepEqual([values.length, values[1000][at('title')]], [1001, 'Example Role 1000'], name);
     // The same not saved to a file.
@@ -491,7 +491,7 @@ test('a link in place of the folder for reads is never followed', (t) => {
     assert.match(told, /^Not kept.*link/, part);
     assert.doesNotMatch(told, /not a formula|example\.test/);
     for (const input of [{ read }, {}]) {
-      const { refusal } = takeRead({ root: w.project, ...input }, w.env());
+      const { refusal } = takeRead({ root: w.project, ...input }, w.env(), { project: w.project });
       assert.match(refusal.reason, /link/, part);
       assert.equal(refusal.missing, undefined, 'another read would not help');
     }
@@ -524,7 +524,7 @@ test('only plain files with a name of the hook’s own are cleared away', (t) =>
   assert.equal(readFileSync(join(folder, `${other}-toolu_1.json`, 'x.txt'), 'utf8'), 'keep');
   assert.equal(readFileSync(join(outside, 'precious.txt'), 'utf8'), 'keep');
   // Nor is one of them taken as a read.
-  for (const read of [`${other}-toolu_1`, `${other}-toolu_2`, 'notes']) assert.deepEqual(takeRead({ root: w.project, read }, w.env()).refusal.missing, ['read'], read);
+  for (const read of [`${other}-toolu_1`, `${other}-toolu_2`, 'notes']) assert.deepEqual(takeRead({ root: w.project, read }, w.env(), { project: w.project }).refusal.missing, ['read'], read);
   assert.equal(readFileSync(join(outside, 'precious.txt'), 'utf8'), 'keep');
 });
 
@@ -650,7 +650,7 @@ const secretSheet = (t) => {
   rowsOf(w, 'Profile').push([SECRET, SECRET, SECRET]);
   w.request = { spreadsheetId: w.sheet.id, ...ASKED };
   w.answer = w.connector.call('get_spreadsheet', w.request);
-  w.taken = (name) => takeRead({ root: w.project, read: name }, { ...w.env(), now: new Date().toISOString() }, { partial: true });
+  w.taken = (name) => takeRead({ root: w.project, read: name }, { ...w.env(), now: new Date().toISOString() }, { project: w.project, partial: true });
   // As Claude Code passes on an answer too long for it.
   w.long = () => {
     const folder = join(w.root, 'claude', w.session, 'tool-results');
@@ -709,7 +709,7 @@ test('a read is used once though two scripts take it at the same moment', async 
   for (let round = 0; round < ROUNDS; round += 1) {
     const name = nameOf(w.hook(w.event(w.request, w.answer)));
     // Both wait for the same moment, so that starting them does not order them.
-    const code = `import { takeRead } from ${JSON.stringify(lib)}; while (Date.now() < ${Date.now() + 400}); const { input } = takeRead(${JSON.stringify({ root: w.project, read: name })}, { session: ${JSON.stringify(w.session)}, lockRoot: ${JSON.stringify(w.lockRoot)} }, { partial: true }); process.stdout.write(input ? 'used' : 'refused');`;
+    const code = `import { takeRead } from ${JSON.stringify(lib)}; while (Date.now() < ${Date.now() + 400}); const { input } = takeRead(${JSON.stringify({ root: w.project, read: name })}, { session: ${JSON.stringify(w.session)}, lockRoot: ${JSON.stringify(w.lockRoot)} }, { project: ${JSON.stringify(w.project)}, partial: true }); process.stdout.write(input ? 'used' : 'refused');`;
     const outcomes = await Promise.all([1, 2, 3].map(() => new Promise((done) => {
       const child = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
       let out = '';
@@ -919,7 +919,7 @@ test('every skill carries the hook, and only for the Sheet and its file', () => 
 
 test('a read is used once, by its own session and run, and soon', (t) => {
   const w = finished(t);
-  const take = (over = {}, env = {}) => takeRead({ root: w.project, file: w.file(w.sheet.id), accounts: [OTHER], sheetId: 'typed', tabNames: [], ...over }, { ...w.env(), ...env });
+  const take = (over = {}, env = {}) => takeRead({ root: w.project, file: w.file(w.sheet.id), accounts: [OTHER], sheetId: 'typed', tabNames: [], ...over }, { ...w.env(), ...env }, { project: w.project });
   const refused = (result, words) => {
     assert.match(result.refusal.reason, words);
     assert.deepEqual([result.refusal.ok, result.refusal.missing, w.kept()], [false, ['read'], []]);
@@ -956,7 +956,7 @@ test('a read is used once, by its own session and run, and soon', (t) => {
 
 test('typed rows are refused, and leftovers go with the next step', (t) => {
   const w = finished(t);
-  const typedRows = takeRead({ root: w.project, tabs: { Profile: wholeTab([['key', 'value']]) } }, w.env());
+  const typedRows = takeRead({ root: w.project, tabs: { Profile: wholeTab([['key', 'value']]) } }, w.env(), { project: w.project });
   assert.match(typedRows.refusal.reason, /did not come from the Tapjob hook/);
   assert.equal(typedRows.refusal.missing, undefined);
   // In Codex the same input goes through as it is.
@@ -968,14 +968,14 @@ test('typed rows are refused, and leftovers go with the next step', (t) => {
   const old = new Date(w.time - 20 * 60000);
   utimesSync(join(w.project, '.tapjob', 'reads', left), old, old);
   w.session = 'session-2';
-  takeRead({ root: w.project }, w.env());
+  takeRead({ root: w.project }, w.env(), { project: w.project });
   assert.deepEqual(w.kept(), []);
 });
 
 test('a tab that is gone is for the person, not for another read', (t) => {
   const w = finished(t);
   w.sheet.tabs = w.sheet.tabs.filter((tab) => tab.title !== 'Replies');
-  const { refusal } = takeRead({ root: w.project, read: nameOf(w.read(w.sheet.id)) }, w.env());
+  const { refusal } = takeRead({ root: w.project, read: nameOf(w.read(w.sheet.id)) }, w.env(), { project: w.project });
   assert.match(refusal.reason, /no tab named Replies/);
   assert.equal(refusal.missing, undefined);
 });
@@ -1161,7 +1161,7 @@ test('application email is off, whatever a mail check recorded', (t) => {
 test('a run goes from start to stopped with one kept read for each step', (t) => {
   const w = world(t);
   const home = join(w.root, 'home');
-  w.lockRoot = join(home, '.tapjob', 'locks');
+  w.lockRoot = join(w.root, '.tapjob', 'locks');
   mkdirSync(w.lockRoot, { recursive: true });
   assert.equal(setup(w).step, 'done');
   w.time = Date.now();
@@ -1208,7 +1208,7 @@ const saves = (w) => readdirSync(join(w.project, '.tapjob', 'reads')).filter((na
 // What the next step is told when it takes the newest read.
 const next = (w, { read = true, ...input } = {}) => {
   if (read) w.read(w.sheet.id);
-  return takeRead({ root: w.project, read: 'latest', ...input }, w.env());
+  return takeRead({ root: w.project, read: 'latest', ...input }, w.env(), { project: w.project });
 };
 // `running`: a run goes on, and what is saved is its own.
 const RUN = { deviceId: 'device', runId: '99999999-9999-4999-8999-999999999999' };
@@ -1418,7 +1418,7 @@ test('a save that never arrives ends with the person, and its age is that of the
 });
 
 test('only the run that made a save waits for it, only its session sends it, and a look never waits', (t) => {
-  const taken = (w, more) => { w.read(w.sheet.id); return takeRead({ root: w.project, read: 'latest', ...more }, w.env(), { look: more?.look }); };
+  const taken = (w, more) => { w.read(w.sheet.id); return takeRead({ root: w.project, read: 'latest', ...more }, w.env(), { project: w.project, look: more?.look }); };
   const w = running(t);
   wanting(w, 'new');
   assert.ok(taken(w, { look: true }).taken.left.length, 'a look says that it is not there');
@@ -1441,7 +1441,7 @@ test('what an earlier step left is never sent behind a later one, whatever that 
   const w = recent(t);
   const home = join(w.root, 'home');
   const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: w.session };
-  w.lockRoot = join(home, '.tapjob', 'locks');
+  w.lockRoot = join(w.root, '.tapjob', 'locks');
   mkdirSync(w.lockRoot, { recursive: true });
   acquireLocalLock(w.sheet.id, RUN, { root: w.lockRoot });
   const scripts = {
@@ -1451,15 +1451,17 @@ test('what an earlier step left is never sent behind a later one, whatever that 
   const inputs = ['next', 'none'].map((step) => JSON.stringify({ project: w.project, root: w.project, step })).concat('not json');
   for (const [name, script] of Object.entries(scripts)) {
     for (const input of inputs) {
-      rowsOf(w, 'Profile')[1][1] = '';
-      wanting(w, 'left');
-      const run = spawnSync(process.execPath, [fileURLToPath(new URL(`../skills/${script}`, import.meta.url)), ...(name === 'find' ? ['plan'] : [])], { input, encoding: 'utf8', env, cwd: w.project });
-      assert.equal(run.stderr, '', name);
-      assert.deepEqual(saves(w), [], `${name}: ${input}`);
-      assert.match(w.save(w.sheet.id), /no step has an answer/, name);
-      assert.match(next(w).refusal.reason, /First send it again/, `${name}: it is still missed`);
-      assert.equal(w.save(w.sheet.id, { again: true }), 'sent');
-      assert.ok(next(w).input);
+      for (const cwd of input === 'not json' ? [w.project] : [w.project, w.root]) {
+        rowsOf(w, 'Profile')[1][1] = '';
+        wanting(w, 'left');
+        const run = spawnSync(process.execPath, [fileURLToPath(new URL(`../skills/${script}`, import.meta.url)), ...(name === 'find' ? ['plan'] : [])], { input, encoding: 'utf8', env, cwd });
+        assert.equal(run.stderr, '', name);
+        assert.deepEqual(saves(w), [], `${name}: ${input}`);
+        assert.match(w.save(w.sheet.id), /no step has an answer/, name);
+        assert.match(next(w).refusal.reason, /First send it again/, `${name}: it is still missed`);
+        assert.equal(w.save(w.sheet.id, { again: true }), 'sent');
+        assert.ok(next(w).input);
+      }
     }
   }
 });
@@ -1470,7 +1472,7 @@ const FIND = 'tapjob-find/scripts/find.mjs';
 function batch(t) {
   const w = world(t);
   const home = join(w.root, 'home');
-  w.lockRoot = join(home, '.tapjob', 'locks');
+  w.lockRoot = join(w.root, '.tapjob', 'locks');
   mkdirSync(w.lockRoot, { recursive: true });
   assert.equal(setup(w).step, 'done');
   w.time = Date.now();
@@ -1664,7 +1666,7 @@ function agent(t) {
   assert.equal(setup(w).step, 'done');
   [w.sheet] = w.connector.files;
   const home = join(w.root, 'home');
-  w.lockRoot = join(home, '.tapjob', 'locks');
+  w.lockRoot = join(w.root, '.tapjob', 'locks');
   mkdirSync(w.lockRoot, { recursive: true });
   w.call = (script, input, args = []) => new Promise((ended, failed) => {
     w.time = Date.now();
@@ -1868,7 +1870,7 @@ test('a session that lost its run gets it back from any step, and no other sessi
 test('several skills put the same save into one write', async (t) => {
   const w = recent(t);
   w.home = join(w.root, 'home');
-  w.lockRoot = join(w.home, '.tapjob', 'locks');
+  w.lockRoot = join(w.root, '.tapjob', 'locks');
   mkdirSync(w.lockRoot, { recursive: true });
   acquireLocalLock(w.sheet.id, RUN, { root: w.lockRoot });
   for (let round = 0; round < ROUNDS; round += 1) {
@@ -1996,7 +1998,7 @@ test('what Drive said of the file goes to one step, whole or not at all', (t) =>
   // Any step uses it up, also one that is refused or did not ask for it.
   for (const input of [{}, { read: 'none' }]) {
     w.drive(w.sheet.id);
-    takeRead({ root: w.project, ...input }, w.env());
+    takeRead({ root: w.project, ...input }, w.env(), { project: w.project });
     assert.equal(taken().file, undefined);
   }
   // Not for another session, not when it is old, and not when half of it is.

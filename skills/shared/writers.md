@@ -61,6 +61,9 @@ the one that takes over only one goes on. What this cannot stop:
 - Two machines. A local lock says nothing to the other one. No run takes over a
   lock from another machine, but after a writer was moved or recovered, a save the
   old machine had already begun can still land.
+- Two data folders under different parent folders. The local lock sits beside the
+  data folder, in `<parent>/.tapjob/locks/`, so folders under different parents do
+  not share it. Keep one data folder per person per machine and do not run a copy.
 
 ## A lost run ID
 

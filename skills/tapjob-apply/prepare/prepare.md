@@ -223,7 +223,7 @@ records [by program](../../shared/steps.md#passing-the-rows).
 
 ```json
 {
-  "project": "the data project folder",
+  "project": "full path of the data project folder",
   "tabs": { "…": "Profile, Answers, Jobs, Applications and Replies, as read" },
   "sheetId": "the ID you read them from",
   "applicationId": "…", "runId": "this run's ID", "jurisdiction": "US",

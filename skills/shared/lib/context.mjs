@@ -7,13 +7,13 @@
 // env: { now, lockRoot?, session? }, with the session of Claude Code when that is what
 // runs this (claude-reads.mjs).
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { missingInput, WORK_TABS, TapjobError } from './schema.mjs';
 import { assemblePages, encodeRecord, parseTable } from './table.mjs';
 import { loadStore } from './store.mjs';
 import { cellUpdates } from './writes.mjs';
 import { checkWriter, checkAccount, checkSheet, sheetFault, holdsLock, heartbeat, describeLock, STALE_AFTER_MINUTES } from './writer.mjs';
-import { acquireLocalLock, forgetChecked, lastChecked, localLockHolder, noteChecked, renewLocalLock } from './local-lock.mjs';
+import { acquireLocalLock, forgetChecked, isFullPath, lastChecked, localLockHolder, noteChecked, renewLocalLock } from './local-lock.mjs';
 import { forgetMailbox } from './mailbox.mjs';
 import { isUuid } from './values.mjs';
 
@@ -36,7 +36,7 @@ const FULL = ['accounts', 'file', 'tabs'];
 const insideGit = (folder) => existsSync(join(folder, '.git')) || (dirname(folder) !== folder && insideGit(dirname(folder)));
 
 export function readBinding(root) {
-  if (typeof root !== 'string' || !isAbsolute(root)) return misused('The data project folder is not known.');
+  if (!isFullPath(root)) return misused('The data project folder is not known.');
   if (!existsSync(root)) return refuse('The data project folder is not there.');
   if (insideGit(resolve(root)) || insideGit(realpathSync(root))) return refuse('The data project is inside a Git checkout. Proof must stay out of Git.');
   try {
@@ -50,9 +50,8 @@ export function readBinding(root) {
 // full when it starts, before every application, and whenever this machine's own
 // clock says that the last full check was too long ago. In between, the ID, this
 // run's lock and the writer in the rows just read show that it is the same Sheet.
-// The record of a full check is in this run's lock, never in what the agent says. All
-// folders on this machine share that lock, so it counts only for the folder and the
-// account it was made with.
+// The record of a full check is in this run's lock, never in what the agent says. Sibling
+// folders share that lock, so it counts only for the folder and the account it was made with.
 const recently = (root, binding, runId, env) => {
   const found = lastChecked(binding.sheetId, { deviceId: binding.deviceId, runId }, { root: env.lockRoot });
   const same = found && found.sheetId === binding.sheetId && found.root === realpathSync(root) && Boolean(binding.mailbox) && found.mailbox === binding.mailbox;

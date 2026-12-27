@@ -23,12 +23,12 @@ const GUARD_HOOK = { type: 'command', command: `node "${fileURLToPath(own('live-
 // trash: for the session after a run that puts its Sheet away. web: Claude Code's own two
 // tools for the web, which like the connectors need a yes from the guard. skills: only
 // these may be used.
-const withConnectors = ({ real, url, token, home, trash = false }) => ({
+const withConnectors = ({ real, url, token, trash = false }) => ({
   hooks: Object.fromEntries(['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].map((when) => [when, [{ matcher: when === 'PreToolUse' ? '*' : '^(mcp__claude_ai_.*|WebSearch|WebFetch)$', hooks: [GUARD_HOOK] }]])),
   args: ['--disallowedTools', ...HIDDEN.filter((name) => !trash || name !== TRASH), ...(real ? [] : ['--strict-mcp-config'])],
   env: {
     ENABLE_CLAUDEAI_MCP_SERVERS: String(real), ENABLE_TOOL_SEARCH: 'false', MCP_CONNECTION_NONBLOCKING: 'false',
-    TAPJOB_WORLD_URL: url, TAPJOB_HOOK_TOKEN: token, TAPJOB_HOOK_HOME: home, NODE_OPTIONS: `--import ${own('hook-home.mjs').href}`,
+    TAPJOB_WORLD_URL: url, TAPJOB_HOOK_TOKEN: token,
   },
 });
 
@@ -37,7 +37,7 @@ export const claude = {
   // Where this runtime looks for project skills and project instructions.
   skillsFolder: join('.claude', 'skills'),
   instructions: 'CLAUDE.md',
-  // connectors: { real, url, token, home, web, skills }, in a run with Claude's own Drive and Sheets.
+  // connectors: { real, url, token, web, skills }, in a run with Claude's own Drive and Sheets.
   command: ({ model, effort, mcpConfig, budgetUsd, connectors }) => {
     const more = connectors ? withConnectors(connectors) : { hooks: undefined, args: ['--strict-mcp-config', '--no-session-persistence'], env: { MAX_MCP_OUTPUT_TOKENS: '100000' } };
     return {

@@ -211,8 +211,8 @@ The rehearsal starts only after all of this holds, and stops otherwise:
   Claude Code itself allows. In any other run the checker counts that as a failure.
 - `run_script` runs installed skill scripts only, and refuses any path outside
   the project in what it passes on. The script itself is confined too: Node's
-  permission model lets it read the project and a temporary home folder and
-  write only where skills keep files. It has no network, not even this machine.
+  permission model lets it read the project, the lock folder beside it and a
+  temporary home folder, and write only where skills keep files. It has no network, not even this machine.
   A flush to the disk, which that model refuses, is skipped.
 - The browser loads the exact addresses of the practice sites and nothing else.
   A proxy decides that, so it also holds for redirects, links, frames and page
@@ -286,7 +286,7 @@ Nothing here reads or copies the sign-in.
 | [confine.mjs](confine.mjs) | Takes the network away from a script |
 | [lifetime.mjs](lifetime.mjs) | Closes everything, however the run ends |
 | [session.mjs](session.mjs) | One agent process and its turns |
-| [google.mjs](google.mjs), [live-hook.mjs](live-hook.mjs), [hook-home.mjs](hook-home.mjs) | The guard before the real Drive and Sheets, and its hook |
+| [google.mjs](google.mjs), [live-hook.mjs](live-hook.mjs) | The guard before the real Drive and Sheets, and its hook |
 | [gmail.mjs](gmail.mjs) | The practice mailbox in the shape of the Gmail connector |
 | [claude-client.mjs](claude-client.mjs) | Claude Code's part, for the scripted worker |
 | [world.mjs](world.mjs), [stub-server.mjs](stub-server.mjs) | The stub mail, Drive, browser and script runner, and their MCP server |

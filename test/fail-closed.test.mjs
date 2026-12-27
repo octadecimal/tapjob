@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkAccount, checkWriter, checkSheet, planTransfer, planLostWriterRecovery } from '../skills/shared/lib/writer.mjs';
-import { statusScreen } from '../skills/tapjob-status/scripts/status.mjs';
+import { statusScreen as rawStatusScreen } from '../skills/tapjob-status/scripts/status.mjs';
 import { validateManifest } from '../skills/shared/lib/manifest.mjs';
 import { checkTransition } from '../skills/shared/lib/states.mjs';
 import { priorAttempt, employerReservation } from '../skills/shared/lib/history.mjs';
@@ -17,6 +17,9 @@ import { assemblePages } from '../skills/shared/lib/table.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { snapshot, applicationRecord, jobRecord, resumeDigest, ids, NOW } from '../skills/shared/fixtures/records.mjs';
 
+const lockRoot = mkdtempSync(join(tmpdir(), 'tapjob-fail-locks-'));
+process.on('exit', () => rmSync(lockRoot, { recursive: true, force: true }));
+const statusScreen = (given, options) => rawStatusScreen(given, { lockRoot, ...options });
 const binding = { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true };
 const file = { id: ids.sheet, owner: 'person@example.test', sharedWith: [], trashed: false };
 const data = (change, over = {}) => ({ now: NOW, binding, accounts: ['person@example.test'], file, ...snapshot(change), ...over });

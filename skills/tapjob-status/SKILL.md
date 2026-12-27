@@ -32,7 +32,8 @@ In Claude Code, first read [its tools](../shared/connected-tools-claude.md).
 ## Steps
 
 1. Read `.tapjob/binding.json` in this project. If it is missing, skip to step
-   4 and pass only `{"tabs": {}}`.
+   4 and pass `{"root": "<full path of the data project folder>", "tabs": {}}`
+   (in Claude Code, `{"root": "<full path of the data project folder>"}`).
 2. Using [the shared operations](../shared/operations.md), read account
    metadata, then file metadata of the bound Sheet. With several accounts
    linked, use only the link whose address is the binding's `mailbox`.
@@ -46,6 +47,7 @@ In Claude Code, first read [its tools](../shared/connected-tools-claude.md).
 
    ```json
    {
+     "root": "full path of the data project folder",
      "view": "summary",
      "binding": { "…": "as read" },
      "accounts": ["address of the link these operations use"],
@@ -61,7 +63,7 @@ In Claude Code, first read [its tools](../shared/connected-tools-claude.md).
    }
    ```
 
-   Use `"view": "needs"` for "show what needs me". `file` is
+   Always pass `root`, the full path of the data project folder. Use `"view": "needs"` for "show what needs me". `file` is
    [what Drive said](../shared/connected-tools.md#the-file), with both searches made
    for this report. Leave out a value you could not read, never send it as empty. Pass it on standard input only: never save the records to
    a file ([passing the rows](../shared/steps.md#passing-the-rows)). If that is not possible, say status is unavailable.

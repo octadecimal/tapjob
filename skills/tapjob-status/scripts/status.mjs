@@ -8,8 +8,9 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { missingInput, TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
-import { standingLock } from '../../shared/lib/local-lock.mjs';
+import { isLockBlock, lockErrorReason, NO_ROOT_REASON, resolveLockRoot, standingLock } from '../../shared/lib/local-lock.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
+import { retirePendingSave } from '../../shared/lib/claude-saves.mjs';
 import { proven } from '../../shared/lib/context.mjs';
 import { askedBy, countItems, doneItems, jobStates, needsTable, nextSteps } from '../../shared/lib/job-state.mjs';
 import { historyCovered } from '../../shared/lib/history.mjs';
@@ -130,14 +131,24 @@ function refused(now, { about, refusal }, timeZone) {
   return blocked(now, external(refusal.reason.replace(/\.$/, ''), 400), actions, timeZone);
 }
 
+const NO_ROOT = () => missingInput(['root'], NO_ROOT_REASON);
+
 // project: the data project, from which Claude Code takes the binding and the rows.
-export function statusScreen(given, { session, project = process.cwd(), lockRoot } = {}) {
+export function statusScreen(given, { session, project, lockRoot } = {}) {
   const now = given?.now ?? new Date().toISOString();
-  const { input, refusal, taken } = takeRead(given, { session, now, lockRoot }, { project: given?.root ?? project, partial: true, bound: true, look: true });
+  const where = typeof given?.root === 'string' ? given.root : project;
+  const resolved = resolveLockRoot(where, { explicit: lockRoot });
+  retirePendingSave(resolved.project, session);
+  if (isLockBlock(resolved)) return blocked(now, resolved.reason.replace(/\.$/, ''), FIX_SHEET);
+  const locksRoot = resolved.ok ? resolved.lockRoot : undefined;
+  if (session && !locksRoot) return lacking(given, now, undefined, NO_ROOT());
+  const { input, refusal, taken } = resolved.ok
+    ? takeRead(given, { session, now, lockRoot: locksRoot }, { project: resolved.project ?? where, partial: true, bound: true, look: true })
+    : { input: given };
   if (refusal?.missing) return { blocked: true, missing: refusal.missing, text: `${JSON.stringify(refusal)}\n` };
   if (refusal) return blocked(now, external(refusal.reason.replace(/\.$/, ''), 400), [`${AGAIN} in a new session.`]);
   if (session && !input?.tabs && !input?.binding) return blocked(now, NO_SHEET, FIRST);
-  const result = stateOf(input, now, lockRoot, taken?.left?.length > 0);
+  const result = stateOf(input, now, locksRoot, taken?.left?.length > 0);
   if (!session || !result.missing) return result;
   const told = forClaude({ ok: false, reason: '', missing: result.missing }, input);
   return { blocked: true, missing: told.missing, text: `${JSON.stringify(told)}\n` };
@@ -168,8 +179,11 @@ function stateOf(input, now, lockRoot, isBehind) {
       if (!profile.setupComplete && ['HEADERS', 'INCOMPLETE_READ', 'CHANGED_READ'].includes(error.code)) return setupScreen(now, timeZone);
       throw error;
     }
+    if (!lockRoot) return lacking(input, now, timeZone, NO_ROOT());
     return screen(store, input, now, lockRoot, isBehind);
   } catch (error) {
+    const lockReason = lockErrorReason(error);
+    if (lockReason) return blocked(now, lockReason.replace(/\.$/, ''), FIX_SHEET, timeZone);
     if (!(error instanceof TapjobError)) throw error;
     if (error.missing) return lacking(input, now, timeZone, { ok: false, reason: error.message, missing: error.missing });
     return refused(now, { about: 'tabs', refusal: { reason: error.message, code: error.code } }, timeZone);

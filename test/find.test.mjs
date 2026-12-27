@@ -67,6 +67,7 @@ async function machine(change = blank, options = {}) {
   // What the project folder keeps of the run.
   const project = tempFolder('tapjob-find-project-');
   mkdirSync(join(project, '.tapjob'));
+  writeFileSync(join(project, '.tapjob', 'binding.json'), JSON.stringify(binding));
   let next = 1000;
   const opts = { lockRoot, project, newId: () => ids.make(next++), canApply: true, ...options };
   const m = {
@@ -656,7 +657,7 @@ test('the command reads standard input, writes no record files and runs when ins
       }
       const cwd = mkdtempSync(join(root, 'cwd-'));
       const script = join(installed, 'tapjob-find', 'scripts', 'find.mjs');
-      const good = spawnSync(process.execPath, [script, 'check'], { cwd, input: JSON.stringify(await m.input()), encoding: 'utf8' });
+      const good = spawnSync(process.execPath, [script, 'check'], { cwd, input: JSON.stringify(await m.input({ root: m.project })), encoding: 'utf8' });
       assert.equal(good.status, 0, good.stderr);
       assert.equal(JSON.parse(good.stdout).ok, true);
       const bad = spawnSync(process.execPath, [script, 'check'], { cwd, input: 'not json', encoding: 'utf8' });

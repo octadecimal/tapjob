@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { TABS, TAB_NAMES, PERMISSION_KINDS, SCHEMA_VERSION, TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
-import { giveBack, keepSave } from '../../shared/lib/claude-saves.mjs';
+import { giveBack, keepSave, retirePendingSave } from '../../shared/lib/claude-saves.mjs';
 import { proven } from '../../shared/lib/context.mjs';
 import { MORE_PER_EMPLOYER } from '../../shared/lib/history.mjs';
 import { assemblePages, parseTable, encodeCell, encodeRecord } from '../../shared/lib/table.mjs';
@@ -21,7 +21,7 @@ import { cellUpdates } from '../../shared/lib/writes.mjs';
 import { LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
 import { isUuid, isTime, isDate, isObject } from '../../shared/lib/values.mjs';
 import { sha256, digestOf } from '../../shared/lib/digest.mjs';
-import { LOCK_ROOT, acquireLocalLock, holdsLocalLock, localLockState, releaseLocalLock, renewLocalLock, standingLock, takeOverLocalLock } from '../../shared/lib/local-lock.mjs';
+import { acquireLocalLock, creatingDir, holdsLocalLock, isFullPath, isLockBlock, LockError, localLockState, lockErrorReason, releaseLocalLock, renewLocalLock, resolveLockRoot, standingLock, takeOverLocalLock } from '../../shared/lib/local-lock.mjs';
 import { access, readSearches, searchesFault, trashStatus } from '../../shared/lib/sheet-file.mjs';
 import { checkWriter, claimLock, holdsLock, describeLock, checkAccount, checkSheet, STALE_AFTER_MINUTES } from '../../shared/lib/writer.mjs';
 import { renderScreen, external, screenTime, savedZone } from '../../shared/lib/render.mjs';
@@ -285,8 +285,9 @@ function writeJson(file, value) {
 
 function checkProject(input) {
   if (Number(process.versions.node.split('.')[0]) < 24) stop('Tapjob needs Node.js 24 on this machine', 'Ask whoever set up Tapjob to install it.');
-  const folder = resolve(input.project ?? process.cwd());
-  if (!existsSync(folder) || inGit(folder)) stop('This folder cannot hold personal records: it is missing or inside a Git repository', 'Open your own Tapjob project folder.');
+  if (!isFullPath(input.project)) stop('Setup needs the full path of the data project folder', 'Open your own Tapjob project folder and give its full path as `project`.');
+  const folder = resolve(input.project);
+  if (!existsSync(folder) || inGit(folder) || inGit(realpathSync.native(folder))) stop('This folder cannot hold personal records: it is missing or inside a Git repository', 'Open your own Tapjob project folder.');
   const at = (name) => join(folder, '.tapjob', name);
   const install = tryJson(at('install.json'));
   if (!install || existsSync(at('switch.json')) || typeof install.revision !== 'string' || !install.revision
@@ -698,9 +699,9 @@ function savedQuestions({ profile, answers }) {
 // Which folder on this machine waits for a Sheet it asked for, one file for each
 // account. Without it, another folder that cannot see that Sheet yet would make a
 // second one.
-const creatingFile = (c, mailbox) => join(dirname(c.locks.root ?? LOCK_ROOT), 'creating', `${sha256(mailbox).slice(0, 32)}.json`);
+const creatingFile = (c, mailbox) => join(creatingDir(c.locks.root), `${sha256(mailbox).slice(0, 32)}.json`);
 const readCreating = (c, mailbox) => readJson(creatingFile(c, mailbox), 'The record of a Sheet that setup asked for',
-  (r) => isUuid(r.profileId) && typeof r.folder === 'string' && isAbsolute(r.folder),
+  (r) => isUuid(r.profileId) && isFullPath(r.folder),
   (path) => `Ask whoever set up Tapjob to finish or give up that setup, look in Drive for its Sheet, then delete ${path}.`);
 // Once Drive lists that Sheet, or it is given up.
 const forgetCreating = (c) => {
@@ -1200,15 +1201,24 @@ function sheetMayShowRun({ input, runId }) {
 // damaged, so the lock from before a Sheet exists is looked for under every
 // address this step knows.
 function letGo(c, result) {
-  const { accounts } = c.input ?? {};
-  const known = [c.mailbox, c.pendingFile?.mailbox, c.binding?.mailbox, accounts?.gmail, accounts?.drive].flat().filter(isAddress);
-  const keys = new Set(known.map((address) => `setup:${address}`));
-  if (c.binding && !sheetMayShowRun(c)) keys.add(c.binding.sheetId);
-  for (const key of keys) {
-    const holder = localLockState(key, c.locks)?.holder;
-    if (holder?.runId === c.runId) unlockLocal(c, key, holder.deviceId);
+  const unsure = () => {
+    const note = 'This run’s lock could not be checked or released here · go on from the original data folder';
+    return result.screen ? { ...result, screen: c.showWith([note]) } : { ...result, reason: `${result.reason} ${note}.` };
+  };
+  if (!c.locks.root) return c.hadRunId ? unsure() : result;
+  try {
+    const { accounts } = c.input ?? {};
+    const known = [c.mailbox, c.pendingFile?.mailbox, c.binding?.mailbox, accounts?.gmail, accounts?.drive].flat().filter(isAddress);
+    const keys = new Set(known.map((address) => `setup:${address}`));
+    if (c.binding && !sheetMayShowRun(c)) keys.add(c.binding.sheetId);
+    for (const key of keys) {
+      const holder = localLockState(key, c.locks)?.holder;
+      if (holder?.runId === c.runId) unlockLocal(c, key, holder.deviceId);
+    }
+    if (!holdsLocalLock(c.runId, c.locks)) return result;
+  } catch {
+    return c.hadRunId ? unsure() : result;
   }
-  if (!holdsLocalLock(c.runId, c.locks)) return result;
   const held = `This run still holds its lock · go on in this thread, or in a new one after ${STALE_AFTER_MINUTES} minutes`;
   return result.screen ? { ...result, screen: c.showWith([held]) } : { ...result, reason: `${result.reason} ${held}.` };
 }
@@ -1236,14 +1246,22 @@ function succeeded(c, what) {
 
 // onRead: told which Sheet and tabs a read in Claude Code was of, and what Drive said of it.
 export function planSetup(given, { lockRoot, session, now = new Date().toISOString(), onRead = () => {} } = {}) {
-  const { input, refusal, taken, drive } = takeRead(given, { session, now, lockRoot }, { project: given?.project, partial: true });
-  onRead(taken, drive);
-  const c = { input: input ?? { ...given, tabs: undefined, tabNames: undefined }, session, now: now.replace(/\.\d+Z$/, 'Z'), runId: isUuid(given?.runId) ? given.runId : randomUUID() };
-  c.locks = { root: lockRoot, now: c.now };
-  c.timeZone = savedZone(c.input?.tabs) ?? given?.timeZone;
+  const resolved = resolveLockRoot(given?.project, { explicit: lockRoot });
+  retirePendingSave(resolved.project, session);
+  const locksRoot = resolved.ok ? resolved.lockRoot : undefined;
+  const hadRunId = isUuid(given?.runId);
+  const c = { input: isObject(given) ? { ...given, tabs: undefined, tabNames: undefined } : {}, session, now: now.replace(/\.\d+Z$/, 'Z'), runId: hadRunId ? given.runId : randomUUID(), hadRunId };
+  c.locks = { root: locksRoot, now: c.now };
+  c.timeZone = savedZone(given?.tabs) ?? given?.timeZone;
   try {
     if (!isObject(given)) throw Object.assign(new Stop('Setup was given no readable input'), { misused: true });
-    c.project = checkProject(c.input);
+    if (isLockBlock(resolved)) throw new LockError(resolved.code, resolved.reason);
+    c.project = checkProject(given);
+    if (!resolved.ok) throw new LockError(resolved.code, resolved.reason);
+    const { input, refusal, taken, drive } = takeRead(given, { session, now, lockRoot: locksRoot }, { project: resolved.project ?? given.project, partial: true });
+    onRead(taken, drive);
+    c.input = input ?? c.input;
+    c.timeZone = savedZone(c.input?.tabs) ?? given?.timeZone;
     if (refusal && !refusal.missing) stop(refusal.reason.replace(/\.$/, ''));
     if (refusal) throw new TapjobError('INCOMPLETE_READ', refusal.reason, { missing: refusal.missing });
     const binding = readJson(c.project.at('binding.json'), 'The binding', isBinding);
@@ -1252,8 +1270,8 @@ export function planSetup(given, { lockRoot, session, now = new Date().toISOStri
         (path) => `Ask whoever set up Tapjob to repair ${path}, or to delete it after looking in Drive for a Sheet that setup asked for.`);
     }
     c.binding = binding;
-    checkTools(c, input);
-    let result = input.startOver === true ? startOver(c) : (session ? namedAccount : chooseAccount)(c, (binding ?? c.pendingFile)?.mailbox);
+    checkTools(c, c.input);
+    let result = c.input.startOver === true ? startOver(c) : (session ? namedAccount : chooseAccount)(c, (binding ?? c.pendingFile)?.mailbox);
     if (typeof result === 'string') {
       c.mailbox = result;
       if (!binding) saveAccount(c);
@@ -1273,7 +1291,15 @@ export function planSetup(given, { lockRoot, session, now = new Date().toISOStri
     if (unread && failed(c, 'tries') < READ_TRIES) return { ...need(unread, { reason: told }), account: c.mailbox, runId: c.runId };
     if (error.misused) return letGo(c, { step: 'blocked', runId: c.runId, reason: `${error.message}.` });
     if (error instanceof Stop) [reason, actions] = [error.message, error.fix];
-    else if (error instanceof TapjobError) {
+    else if (lockErrorReason(error)) {
+      [reason, actions] = [lockErrorReason(error).replace(/\.$/, ''), error.code === 'PROJECT_LINKED'
+        ? ['Ask whoever set up Tapjob to put a real .tapjob folder in the data folder, then say “set up Tapjob”.']
+        : error.code === 'LOCK_LINKED'
+          ? ['Ask whoever set up Tapjob to put a real folder beside the data folder, then say “set up Tapjob”.']
+          : ['Check that this account can write to the folder that holds the data folder, then say “set up Tapjob”.']];
+    } else if (error instanceof LockError) {
+      [reason, actions] = [error.message.replace(/\.$/, ''), ['Open your own Tapjob project folder, then say “set up Tapjob”.']];
+    } else if (error instanceof TapjobError) {
       reason = external(told.replace(/\.$/, ''));
       actions = {
         again: ['Stop editing the Sheet for a moment.', `${AGAIN} after that.`],
@@ -1292,12 +1318,15 @@ function main() {
     input = null;
   }
   const session = claudeSession();
+  const resolved = resolveLockRoot(input?.project);
+  const lockRoot = resolved.ok ? resolved.lockRoot : undefined;
+  const project = resolved.project ?? input?.project;
   let taken;
   let drive;
   const result = planSetup(input, { session, onRead: (...read) => { [taken, drive] = read; } });
-  if (drive?.length && result.resend?.includes('file')) giveBack(input.project, drive);
+  if (drive?.length && result.resend?.includes('file')) giveBack(project, drive, { lockRoot });
   const { ops, ...answer } = result;
-  const shown = taken && ops && !ops.some(({ op }) => op === 'createSheet') ? keepSave(answer, { ops }, { session, project: input.project, taken, step: 'setup' }) : result;
+  const shown = taken && ops && !ops.some(({ op }) => op === 'createSheet') ? keepSave(answer, { ops }, { session, project, taken, step: 'setup', lockRoot }) : result;
   process.stdout.write(`${JSON.stringify(shown)}\n`);
   process.exitCode = result.step === 'blocked' ? 2 : 0;
 }

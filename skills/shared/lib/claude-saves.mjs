@@ -28,7 +28,7 @@ import { join } from 'node:path';
 import { awaitWords, claim, discard, folderOf, isPlain, LINKED, mark, sheetsOf, staysInside, text } from './claude-files.mjs';
 import { callName, unseen, WRITE_MINUTES, writeBegins, writeEnds } from './claude-order.mjs';
 import { landed, partsOf } from './landed.mjs';
-import { holdsLocalLock, keepWithLock, keptWithLock, localLockHolder, pause, whileHeld } from './local-lock.mjs';
+import { holdsLocalLock, keepWithLock, keptWithLock, localLockHolder, pause, verifiedProject, whileHeld } from './local-lock.mjs';
 import { isObject, isUuid } from './values.mjs';
 
 export const SHEETS_WRITE = 'mcp__claude_ai_Google_Sheets__update_spreadsheet';
@@ -152,6 +152,15 @@ export function lastSave(project, session, { lockRoot } = {}) {
 export function stepBegins(project, session) {
   if (!text(session) || !staysInside(project)) return;
   for (const path of mine(project, session, 'save')) whileHeld(() => renameSync(path, path.replace(/\.save$/, '.sent')));
+}
+
+// Shared entry retirement for Claude Code: retires this session's unsent `.save` -> `.sent`
+// in the verified data project, or in `cwd` if `cwd` itself passes project verification.
+// Never sends anything, never picks a lock or record location, and preserves `.sent`.
+export function retirePendingSave(project, session) {
+  if (!text(session)) return;
+  const target = verifiedProject(project) ?? verifiedProject(process.cwd());
+  if (target) stepBegins(target, session);
 }
 
 // Whether these rows, which a step was given, show what was to be saved: { why } when the

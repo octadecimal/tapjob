@@ -22,7 +22,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { awaitWords, claim, discard, folderOf, isPlain, isWithin, LINKED, local, mark, plain, sheetsOf, staysInside, text } from './claude-files.mjs';
 import { callName, readBegins } from './claude-order.mjs';
 import { lookFor, stepBegins, takeFile } from './claude-saves.mjs';
-import { localLockHolder, whileHeld } from './local-lock.mjs';
+import { isFullPath, localLockHolder, whileHeld } from './local-lock.mjs';
 import { missingInput, TAB_NAMES } from './schema.mjs';
 import { access, fileLacks } from './sheet-file.mjs';
 import { isObject } from './values.mjs';
@@ -277,25 +277,23 @@ const again = (why) => ({ ok: false, reason: `${why} ${HOW}`, missing: ['read'] 
 // Neither an account, a tab’s name nor rows count when the agent gives them. The
 // account is the one person who can open the file: a tool that reads it works for
 // them. The binding is the one in the project.
-export function takeRead(input, { session, now = new Date().toISOString(), lockRoot } = {}, { project = input?.root, partial = false, bound = false, look = false } = {}) {
+export function takeRead(input, { session, now = new Date().toISOString(), lockRoot } = {}, { project, partial = false, bound = false, look = false } = {}) {
   if (!session) return { input };
-  const where = text(project) && isAbsolute(project) ? project : process.cwd();
-  stepBegins(where, session);
-  if (!isObject(input)) return { input };
+  if (!isFullPath(project)) return { input };
   // Checked before anything there is touched.
-  if (text(project) && isAbsolute(project) && !staysInside(project)) return { refusal: { ok: false, reason: `Nothing was changed: ${LINKED}.` } };
+  if (!staysInside(project)) return { refusal: { ok: false, reason: `Nothing was changed: ${LINKED}.` } };
+  stepBegins(project, session);
+  if (!isObject(input)) return { input };
   const { read: asked, accounts, sheetId, tabNames, ...rest } = input;
-  const inProject = text(project) && isAbsolute(project);
-  const read = asked === 'latest' && inProject ? newestRead(project, session) ?? asked : asked;
-  const { file, records: drive = [] } = inProject ? takeFile(project, { session, now, lockRoot }) : {};
+  const read = asked === 'latest' ? newestRead(project, session) ?? asked : asked;
+  const { file, records: drive = [] } = takeFile(project, { session, now, lockRoot });
   if (rest.file === 'latest') rest.file = file;
-  if (rest.binding !== undefined || bound) rest.binding = (text(project) && local(project, 'binding.json')) || undefined;
+  if (rest.binding !== undefined || bound) rest.binding = local(project, 'binding.json') || undefined;
   if (isObject(rest.tabs) && Object.keys(rest.tabs).length) {
     return { refusal: { ok: false, reason: 'The rows of the Sheet did not come from the Tapjob hook, so nothing was used or changed. Open a new Claude Code session in this project and try again. If it repeats, ask whoever set up Tapjob to check the installation.' } };
   }
   const { owner } = isObject(rest.file) ? access(rest.file) : {};
   const given = { ...rest, ...(owner && { accounts: [owner] }) };
-  if (!inProject) return { input: given, drive };
   if (read === undefined || read === null) {
     sweep(project, { now });
     return { input: given, drive };

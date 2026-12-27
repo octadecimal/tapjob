@@ -16,9 +16,9 @@ import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCo
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
-import { keepSave, lastSave, ownRun, stepBegins } from '../../shared/lib/claude-saves.mjs';
+import { keepSave, lastSave, ownRun, retirePendingSave, stepBegins } from '../../shared/lib/claude-saves.mjs';
 import { COME_BACK, lacks, proven } from '../../shared/lib/context.mjs';
-import { acquireLocalLock, localLockHolder, localLockState, releaseLocalLock, renewLocalLock, standingLock } from '../../shared/lib/local-lock.mjs';
+import { acquireLocalLock, isLockBlock, localLockHolder, localLockState, lockErrorReason, NO_ROOT_REASON, releaseLocalLock, renewLocalLock, resolveLockRoot, standingLock } from '../../shared/lib/local-lock.mjs';
 import { scopeApplies } from '../../shared/lib/answers.mjs';
 import { employerKey } from '../../shared/lib/employers.mjs';
 import { ALERT_SEARCH, ALERT_SEARCHES, inMailbox, mailSearches, sentFrom } from '../../shared/lib/mail-search.mjs';
@@ -1472,27 +1472,41 @@ const WAYS_ON = [
   [/lock/, 'Once the other run has stopped, say “set up Tapjob” to clear its lock. Until then you can untick jobs in the Sheet.'],
 ];
 
+const NO_ROOT = () => missingInput(['root'], NO_ROOT_REASON);
+
 // options: { newId?, lockRoot?, canApply?, session?, project? }. In Claude Code the
 // binding and the rows come from the project, and every mail search names the mailbox.
 export function find(command, given, options = {}) {
-  const { session, project = process.cwd() } = options;
-  const root = given?.root ?? project;
+  const { session, project } = options;
+  const root = typeof given?.root === 'string' ? given.root : project;
+  const resolved = resolveLockRoot(root, { explicit: options.lockRoot });
+  retirePendingSave(resolved.project, session);
+  if (isLockBlock(resolved)) {
+    return steps(command, given, { ...options, project: undefined, lockRoot: undefined }, resolved.reason);
+  }
+  if (!resolved.ok) {
+    if (command === 'searches' && !session) return steps(command, given, { ...options, project: undefined, lockRoot: undefined });
+    if (session && given && typeof given === 'object') return NO_ROOT();
+    return steps(command, given, { ...options, project: undefined, lockRoot: undefined });
+  }
+  const { lockRoot } = resolved;
+  const verifiedProject = resolved.project ?? root;
   const at = given?.now ?? new Date().toISOString();
   // As every step does first: what an earlier one left ready is not for the write behind this one.
   const early = (said) => {
-    stepBegins(root, session);
+    if (verifiedProject) stepBegins(verifiedProject, session);
     return { ok: false, correct: true, ...said };
   };
   // Said before the read of the Sheet is used up, so that it still serves the next try.
   let prepared;
   if (command === 'plan' && given && typeof given === 'object') {
-    prepared = prepare(given, { root, session, now: at });
+    prepared = prepare(given, { root: verifiedProject, session, now: at });
     const { mine, keeps, faults, missing } = prepared;
     if ((mine || given.corrected !== undefined) && faults.length) return early({ reason: askedFor(faults, keeps), ...(missing?.length && { missing }) });
     given = prepared.input;
   }
   if (command === 'unlock') {
-    const search = searchOf(root, session, given?.runId || undefined);
+    const search = searchOf(verifiedProject, session, given?.runId || undefined);
     const minutes = (Date.parse(at) - Date.parse(search?.started)) / 60000;
     if (search && !search.over && !string(given.stop) && (search.sent ?? search).summary?.progress?.status === 'continue' && minutes < MINUTES) {
       return early({ reason: `This search is not over: it still finds jobs, and ${Math.floor(MINUTES - minutes)} minutes are left. Make the next round with other titles, other employers and other hiring systems, then \`plan\` it. What it costs is no reason to stop. If the person asked to stop, or something is in the way, run \`unlock\` again with \`"stop": "<why, in a few words for the person>"\`.` });
@@ -1501,15 +1515,15 @@ export function find(command, given, options = {}) {
   // There no step gets rows that miss the last save, so what is left to check is the rest,
   // and for the save of `unlock` that the lock is gone.
   const checking = Boolean(session) && command === 'verify' && given?.writes === 'latest';
-  const last = checking ? lastSave(root, session, options)?.writes : undefined;
+  const last = checking ? lastSave(verifiedProject, session, { lockRoot })?.writes : undefined;
   const writes = last && isRelease(last) ? last : { runId: last?.runId ?? given?.runId, appends: [], updates: [] };
-  const taken = takeRead(given, { session, lockRoot: options.lockRoot }, { project: root, bound: true, look: ['check', 'report'].includes(command) });
+  const taken = takeRead(given, { session, lockRoot }, { project: verifiedProject, bound: true, look: ['check', 'report'].includes(command) });
   if (taken.refusal?.missing) {
     // The run still lets go of this machine, as `unlock` does with any failed read. Not
     // when only its last save is missing in the Sheet: that one can still be sent again.
     if (command === 'unlock' && !taken.unsaved) {
-      find(command, { ...given, read: undefined }, options);
-      endSearch(root, session, given.runId, string(given.stop, 200));
+      find(command, { ...given, read: undefined }, { ...options, lockRoot });
+      endSearch(verifiedProject, session, given.runId, string(given.stop, 200));
     }
     if (prepared?.keeps) taken.refusal.reason += ONLY_MISSING;
     return taken.refusal;
@@ -1517,7 +1531,7 @@ export function find(command, given, options = {}) {
   let { input } = taken;
   options.onRead?.(taken.taken);
   // The conversation may have been compacted since, so nothing in it is needed.
-  if (checking && input) input = { ...input, writes: { ...writes, runId: writes.runId ?? (taken.taken && ownRun(taken.taken.sheetId, session, options)) } };
+  if (checking && input) input = { ...input, writes: { ...writes, runId: writes.runId ?? (taken.taken && ownRun(taken.taken.sheetId, session, { lockRoot })) } };
   const mailbox = session && input?.binding?.mailbox;
   // Inside, an alert search goes by its plain name. One made without the account is none.
   const plain = (query) => ALERT_SEARCHES.find((search) => inMailbox(search, mailbox, session) === query) ?? (ALERT_SEARCHES.includes(query) ? `${query}, in no known mailbox` : query);
@@ -1525,10 +1539,10 @@ export function find(command, given, options = {}) {
     input = { ...input, passes: input.passes.map((pass) => (sourceName(pass?.source) === 'alerts' && pass.query !== undefined
       ? { ...pass, query: Array.isArray(pass.query) ? pass.query.map(plain) : plain(pass.query) } : pass)) };
   }
-  const result = steps(command, taken.refusal ? {} : input, { ...options, mailbox, project: root, prepared }, taken.refusal?.reason);
+  const result = steps(command, taken.refusal ? {} : input, { ...options, lockRoot, mailbox, project: verifiedProject, prepared }, taken.refusal?.reason);
   if (prepared?.keeps && result.missing && !result.correct) result.reason += ONLY_MISSING;
   if (command === 'plan' && result.ok) {
-    const { notSeen, bySystem } = settleLists(root, session, given.runId, { done: prepared.done, input: given, saved: result.saved, summary: result.summary, now: at });
+    const { notSeen, bySystem } = settleLists(verifiedProject, session, given.runId, { done: prepared.done, input: given, saved: result.saved, summary: result.summary, now: at });
     delete result.saved;
     if (result.next) {
       Object.assign(result.next, {
@@ -1538,9 +1552,9 @@ export function find(command, given, options = {}) {
     }
   }
   // A `plan` that was refused handed out nothing to save. To say that all is saved would hide it.
-  if (checking && result.ok && searchOf(root, session)?.plan) return { ok: false, correct: true, reason: 'The last `plan` was refused, so nothing of it is saved. Put right what its answer named and run it again, before you go on.' };
-  if (command === 'unlock' && result.ok) endSearch(root, session, given.runId, string(given.stop, 200));
-  if (session && !result.ok && !result.missing && input?.binding?.sheetId) forgetMailbox({ binding: input.binding, runId: input.runId, lockRoot: options.lockRoot });
+  if (checking && result.ok && searchOf(verifiedProject, session)?.plan) return { ok: false, correct: true, reason: 'The last `plan` was refused, so nothing of it is saved. Put right what its answer named and run it again, before you go on.' };
+  if (command === 'unlock' && result.ok) endSearch(verifiedProject, session, given.runId, string(given.stop, 200));
+  if (session && !result.ok && !result.missing && input?.binding?.sheetId) forgetMailbox({ binding: input.binding, runId: input.runId, lockRoot });
   return session ? forClaude(result, input ?? {}) : result;
 }
 
@@ -1563,15 +1577,25 @@ function steps(command, input, options, refused) {
   if (refused) return blocked(refused);
   const gap = lacks(input, NEEDS[command] ?? []);
   try {
+    if (command === 'searches') {
+      if (env.session && !env.lockOptions.root) return blocked(NO_ROOT().reason, NO_ROOT().missing);
+      return searches({ ...input, now }, env);
+    }
+    if (command !== 'unlock' && !Object.hasOwn(COMMANDS, command)) correct('That step is not known.');
+    if (!env.lockOptions.root && typeof input?.root === 'string' && input.root.trim()) return blocked(NO_ROOT().reason, NO_ROOT().missing);
     if (gap) return blocked(gap.reason, gap.missing);
-    if (command === 'unlock') return unlock({ ...input, now }, env);
-    if (command === 'searches') return searches({ ...input, now }, env);
-    if (!Object.hasOwn(COMMANDS, command)) correct('That step is not known.');
+    if (command === 'unlock') {
+      if (!env.lockOptions.root) return blocked(NO_ROOT().reason, NO_ROOT().missing);
+      return unlock({ ...input, now }, env);
+    }
     const ctx = read(input);
+    if (!env.lockOptions.root) return blocked(NO_ROOT().reason, NO_ROOT().missing);
     prove(env.project, env.session, ctx.store);
     return COMMANDS[command](ctx, { ...input, now }, env);
   } catch (error) {
     if (error instanceof Correction) return { ok: false, correct: true, reason: error.message, ...(error.missing && { missing: error.missing }) };
+    const lockReason = lockErrorReason(error);
+    if (lockReason) return blocked(lockReason);
     if (!(error instanceof TapjobError) && !(error instanceof Refusal)) throw error;
     return blocked(error.message, error.missing);
   }
@@ -1589,17 +1613,20 @@ function main() {
   let result;
   try {
     const [, , named] = process.argv;
+    const project = typeof input?.root === 'string' ? input.root : undefined;
+    const resolved = resolveLockRoot(project);
+    const lockRoot = resolved.ok ? resolved.lockRoot : undefined;
     const twice = named && input?.step && input.step !== named;
     // No SAVE behind it sends what an earlier step left.
-    if (twice) takeRead({ root: input.root }, { session });
+    if (twice) retirePendingSave(resolved.project, session);
     result = twice ? { ok: false, reason: `The step is named twice: \`${named}\` as an argument and another in \`step\`. Name one.` } : find(named ?? input?.step, input, { session, onRead: (read) => { taken = read; } });
     if (taken) {
       const { writes, ...answer } = result;
-      result = keepSave(answer, { ...writes, writes }, { session, project: input?.root ?? process.cwd(), taken, step: named ?? input?.step });
+      result = keepSave(answer, { ...writes, writes }, { session, project: resolved.project ?? project, taken, step: named ?? input?.step, lockRoot });
     }
   } catch (error) {
     // The message is left out: it may hold private text.
-    result = { ok: false, reason: `The step stopped (${error.code ?? error.name}), and nothing was planned. Check that its input is as the guide says, then run it again.` };
+    result = { ok: false, reason: lockErrorReason(error) ?? `The step stopped (${error.code ?? error.name}), and nothing was planned. Check that its input is as the guide says, then run it again.` };
   }
   process.stdout.write(`${JSON.stringify(result)}\n`);
   process.exitCode = result.ok ? 0 : 2;
