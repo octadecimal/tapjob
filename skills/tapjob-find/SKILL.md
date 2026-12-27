@@ -132,9 +132,9 @@ the same way.
    `"lookedUp": {"list": "<the address of the list you read>"}`. If that list could not
    be found or read, with `"lookedUp": {"unread": "<why>"}`.
 
-   Saving a round is not the end. After any `plan` whose mail check was not complete,
-   read the Sheet again and run `check` with the current `runId` before the next
-   `searches`, and use its new `historyFrom`, `historyKnown`, `historyFirst` and
+   Saving a round is not the end. Before the `searches` of each next round,
+   read the Sheet again and run `check` with the current `runId`, even when the last mail
+   check was complete, and use its new `historyFrom`, `historyKnown`, `historyFirst` and
    `historyEmployers`. While `summary.progress.status` is `continue`, make the
    next round at once, without asking: `next` says what was searched, the minutes left and
    how many lists of each hiring system were read. Take other titles for the work, other
