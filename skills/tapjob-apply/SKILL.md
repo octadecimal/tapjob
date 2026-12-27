@@ -59,7 +59,7 @@ that may be about such an attempt: only the person can say. In Away, ask when th
 
 0. Before naming, recommending or counting any job, asking Away or Here, or
    trimming: run `tapjob-find`'s `check`. If `approval.ok` is `false`, do what
-   `approval.first` says (such as [Finish the history check](../tapjob-find/SKILL.md#finish-the-history-check)),
+   `approval.first` says (“Finish the history check” is a section of the `tapjob-find` skill),
    then run `check` again. If `approval.ok` is still `false`, say plainly what is
    unfinished and stop, without asking for approval. Name only jobs from
    `approval.jobs`, never ones picked from the raw Sheet. If they want only some
