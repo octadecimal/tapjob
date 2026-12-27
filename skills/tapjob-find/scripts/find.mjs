@@ -661,11 +661,16 @@ function uncheckedEmployers(profile, jobs, openListId) {
   const seen = new Set();
   const out = [];
   for (const job of jobs) {
-    if (job.listId !== openListId || job.verification === 'closed') continue;
+    if (job.listId !== openListId) continue;
     const key = job.employerKey || employerKey(job.employer);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    out.push({ employer: job.employer, url: job.url });
+    if (!key) continue;
+    const urls = [job.url, ...list(job.aliases)].filter(Boolean);
+    for (const url of urls.length ? urls : ['']) {
+      const tag = `${key}\u0000${url}`;
+      if (seen.has(tag)) continue;
+      seen.add(tag);
+      out.push({ employer: job.employer, ...(url && { url }) });
+    }
   }
   return out;
 }
@@ -719,7 +724,7 @@ function searches({ employers = [], from: saved, known, first: savedFirst, histo
   let from = saved;
   if (history && (saved !== null || firstApplied)) {
     const sources = list(history.sources);
-    from = firstDay({ from: sources.map((s) => s?.from).filter(isDate).sort()[0] ?? saved, undated: sources.filter((s) => !hasRange(s ?? {})), first: firstApplied }, [saved, known, ...list(history.entries).map((e) => e?.date)]);
+    from = firstDay({ from: sources.map((s) => s?.from).filter(isDate).sort()[0] ?? saved, undated: sources.filter((s) => !hasRange(s ?? {})), first: firstApplied }, [saved, known, ...list(history.entries).map((e) => e?.date), ...list(history.resolutions).filter((r) => r?.outcome !== 'notApplied').map((r) => r?.date)]);
   }
   // Up to a day ahead: it may be tomorrow already where they are.
   if (from !== null && !(isDate(from) && Date.parse(from) <= Date.parse(now) + 86400000)) correct('`from` is `historyFrom` as `check` returned it: a date such as `2025-01-31`, not in the future, or `null`.');

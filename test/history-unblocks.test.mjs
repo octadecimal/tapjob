@@ -128,3 +128,20 @@ test('a receipt found for a listed job in historyEmployers stops it from being q
   const rows = (await world.store()).applications;
   assert.equal(rows.some((row) => row.jobId === job.jobId), false);
 }));
+
+test('within one run, check with runId after an incomplete round returns historyEmployers', () => runUnfinishedMailScenario(async ({ world, finding, history, snaplineUrl }) => {
+  // Within one locked run: round 1 leaves mail incomplete, fresh check with runId returns Streamhouse.
+  const { runId } = await finding('lock');
+  async function round(pass, candidates, hist) {
+    const at = world.now();
+    return finding('plan', { runId, width: 'everything', sources: ['careers'], candidates: candidates.map((c) => ({ ...c, checkedAt: at })), history: hist,
+      passes: [{ source: 'careers', pass, query: `example role ${pass}`, searchedAt: at, cursor: '', complete: true, gaps: [] }] });
+  }
+  await round(1, [lead('Streamhouse', 'https://jobs.streamhouse.example/new-10', { postingId: 'NEW-10' })], { answered: true, mail: { checked: true, complete: false } });
+  const mid = await finding('check', { runId });
+  assert.ok(mid.historyEmployers.some((e) => e.employer === 'Streamhouse'), JSON.stringify(mid.historyEmployers));
+  await round(2, [lead('Snapline', snaplineUrl, { fit: 'fair' })], history);
+  await finding('unlock', { runId, stop: 'you asked' });
+  const end = await finding('check');
+  assert.deepEqual(end.historyEmployers, []);
+}));

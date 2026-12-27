@@ -18,6 +18,7 @@ import { acquireLocalLock, localLockHolder, takeOverLocalLock } from '../skills/
 import { priorAttempt } from '../skills/shared/lib/history.mjs';
 import { validateManifest } from '../skills/shared/lib/manifest.mjs';
 import { records, ids, NOW, applicationRecord, jobRecord } from '../skills/shared/fixtures/records.mjs';
+import { matches } from '../practice/agent/mail.mjs';
 
 const binding = { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true };
 const TABS = ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'];
@@ -958,6 +959,9 @@ test('check reports historyUndated for sources whose time range is unknown, and 
   });
   assert.equal(startOf(find('searches', { now: NOW, employers, known: null, history: inventory({ firstApplied: '2023-05-01' }) })), '2023-05-01');
   assert.equal(startOf(find('searches', { now: NOW, employers, known: '2020-02-01', history: inventory({ firstApplied: '2023-05-01' }) })), '2020-02-01');
+  // Resolution dates count when settled as applied/ended, not when notApplied.
+  assert.equal(startOf(find('searches', { now: NOW, employers, from: null, known: null, history: inventory({ firstApplied: '2024-01-01', resolutions: [{ jobId: 'j1', outcome: 'applied', date: '2020-05-05' }] }) })), '2020-05-05');
+  assert.equal(startOf(find('searches', { now: NOW, employers, from: null, known: null, history: inventory({ firstApplied: '2024-01-01', resolutions: [{ jobId: 'j1', outcome: 'notApplied', date: '2020-05-05' }] }) })), '2024-01-01');
   for (const bad of ['2023', '2999-01-01']) {
     const res = find('searches', { now: NOW, employers, from: null, known: bad, history: inventory({ firstApplied: '2023-05-01' }) });
     assert.equal(res.ok, false, bad);
@@ -1021,6 +1025,26 @@ test('check reports historyUndated for sources whose time range is unknown, and 
   const oldCheck = await mOld.call('check', { runId: mOld.runId });
   assert.equal(oldCheck.historyFrom, null);
   assert.equal(oldCheck.historyKnown, '2020-04-05');
+});
+
+test('check historyEmployers keeps closed open-list jobs and one entry per employer key and URL', async () => {
+  const m = await machine();
+  await m.plan([
+    lead('Privacy', { url: 'https://privacy.example/jobs/1' }),
+    lead('Privacy', { postingId: 'R-priv-2', url: 'https://boards.greenhouse.io/privacy/jobs/2', aliases: ['https://privacy.example/jobs/2'] }),
+    lead('ClosedCo'),
+  ], { history: inventory({ mail: { checked: true, complete: false } }) });
+  await m.plan([lead('ClosedCo', { destination: { trusted: true, open: false }, checkedAt: '2026-12-23T23:00:00Z' })], { history: inventory({ mail: { checked: true, complete: false } }) });
+  const checked = await m.call('check', { runId: m.runId });
+  assert.deepEqual(checked.historyEmployers, [
+    { employer: 'Privacy', url: 'https://privacy.example/jobs/1' },
+    { employer: 'Privacy', url: 'https://boards.greenhouse.io/privacy/jobs/2' },
+    { employer: 'Privacy', url: 'https://privacy.example/jobs/2' },
+    { employer: 'ClosedCo', url: 'https://careers.closedco.example.test/jobs/1' },
+  ]);
+  const given = find('searches', { now: NOW, employers: checked.historyEmployers, from: checked.historyFrom });
+  assert.equal(given.history.length, 1);
+  assert.equal(matches(given.history[0], { from: 'Jobs <no-reply@greenhouse-mail.io>', to: 'person@example.test', subject: 'Receipt', text: 'Applied', receivedAt: NOW }), true);
 });
 
 test('a listed-only degree is only noted in everything, while hard degrees and other widths enforce it', async () => {
@@ -1148,7 +1172,7 @@ test('a listed-only degree is only noted in everything, while hard degrees and o
     assert.equal((await m4c.trim({ listId: s4c.listId, eligibility: { [n4c]: 'no' } })).ok, true);
     assert.equal((await m4c.trim({ listId: s4c.listId, keep: [n4c] })).ok, true);
     await m4c.plan([
-      degreeLead('SameNormNo', { asks: newerSoft ? 'a BS [engineering]' : 'a BS (engineering)', status: 'unknown', hard: true }, { source: 'alerts', sourceKind: 'alert', sender: 'alert@indeed.com', checkedAt: '2026-12-23T10:00:00Z' }),
+      degreeLead('SameNormNo', { asks: newerSoft ? 'a BS [engineering]' : 'a BS (engineering)', status: 'unknown', ...(newerSoft ? { hard: true } : {}) }, { source: 'alerts', sourceKind: 'alert', sender: 'alert@indeed.com', checkedAt: '2026-12-23T10:00:00Z' }),
       degreeLead('SameNormNo', { asks: newerSoft ? 'a BS (engineering)' : 'a BS [engineering]', status: 'unknown', ...(newerSoft ? {} : { hard: true }) }, { source: 'careers', sourceKind: 'careers', checkedAt: '2026-12-23T11:00:00Z' }),
     ]);
     const j4c = one(await m4c.store(), 'SameNormNo');
