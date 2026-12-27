@@ -10,7 +10,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { APPLICATION_HISTORY_TAB, missingInput, SCHEMA_VERSION, workTabsForVersion, TapjobError } from './schema.mjs';
 import { assemblePages, encodeRecord, parseTable } from './table.mjs';
-import { loadStore } from './store.mjs';
+import { loadStore, peekSchemaVersion } from './store.mjs';
 import { cellUpdates } from './writes.mjs';
 import { checkWriter, checkAccount, checkSheet, sheetFault, holdsLock, heartbeat, describeLock, STALE_AFTER_MINUTES } from './writer.mjs';
 import { acquireLocalLock, forgetChecked, isFullPath, lastChecked, localLockHolder, noteChecked, renewLocalLock } from './local-lock.mjs';
@@ -147,9 +147,10 @@ export function proven(input, binding, { writer = true, setup = true, tabs, mail
 
 // The same for a step that finds its binding in the data project.
 export function problem(input, options) {
-  if (typeof input?.root !== 'string' || !input.root.trim()) return proven(input, undefined, options)?.refusal ?? null;
+  const opts = options?.versions ? { versions: options.versions } : undefined;
+  if (typeof input?.root !== 'string' || !input.root.trim()) return proven(input, undefined, opts)?.refusal ?? null;
   const found = readBinding(input.root);
-  return found.ok ? proven(input, found.binding, options)?.refusal ?? null : found;
+  return found.ok ? proven(input, found.binding, opts)?.refusal ?? null : found;
 }
 // A result as it is, unless it names something missing beside a real problem.
 const provenFirst = (input, result, options) => (result.missing ? problem(input, options) ?? result : result);
@@ -169,8 +170,10 @@ function readSheet(input, env, { full, released, tabs, versions = [SCHEMA_VERSIO
   const values = {};
   let version = SCHEMA_VERSION;
   try {
-    const first = loadStore({ tabs: input.tabs }, { tabs: ['Profile'], versions });
-    version = first.profile.schemaVersion ?? SCHEMA_VERSION;
+    const profileValues = assemblePages('Profile', input.tabs?.Profile?.pages);
+    const profileTable = parseTable('Profile', profileValues, { version: SCHEMA_VERSION });
+    const peeked = peekSchemaVersion(profileTable.records);
+    version = peeked === 2 && versions.includes(2) ? 2 : SCHEMA_VERSION;
     const needed = tabsFor(version, tabs);
     store = loadStore({ tabs: input.tabs }, { tabs: needed, versions });
     for (const tab of needed) {

@@ -154,9 +154,21 @@ test('Claude stand-in enforces asked width, real grid size, reports real columnC
   assert.equal(colsByTab.Jobs, 28);
   assert.equal(colsByTab.Replies, 10);
 
-  // 2. Full read loads cleanly
+  // 2. Full read loads cleanly and preserves the exact last column (column 28 = myCol2)
   const fullSnap = readClaudeV2(connector, file.id);
   assert.equal(loadStore(fullSnap, V2).jobs.length, 8);
+  assert.equal(fullSnap.tabs.Jobs.pages[0].values[0].length, 28);
+  assert.equal(fullSnap.tabs.Jobs.pages[0].values[0][27], 'myCol2');
+
+  // 2b. On an exact 26-column v2 Jobs tab (column 26 = Z = historyRows), neither full read nor A1:Z1000 drops the last column
+  const exact26 = connector.add(ME, 'Tapjob - Claude Exact 26', { tabs: seedV2Tabs(recordsV2()) });
+  for (const ranges of [undefined, ["'Jobs'!A1:Z1000"]]) {
+    const snap26 = readClaudeV2(connector, exact26.id, { ranges });
+    const jVals = snap26.tabs.Jobs.pages[0].values;
+    assert.equal(jVals[0].length, 26, `last column must not be dropped (ranges=${JSON.stringify(ranges)})`);
+    assert.equal(jVals[0][25], 'historyRows');
+    assert.ok(jVals[1][25].length >= 12, 'historyRows cell value in last column must be present');
+  }
 
   // 3. Narrow range A1:W1000 drops v2 columns X..Z -> fails HEADERS!
   const narrowSnap = readClaudeV2(connector, file.id, { ranges: ["'Jobs'!A1:W1000"] });

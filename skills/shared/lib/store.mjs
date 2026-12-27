@@ -13,19 +13,39 @@ const dangling = (what) => {
 
 const readTab = (snapshot, tab, version) => parseTable(tab, assemblePages(tab, snapshot?.tabs?.[tab]?.pages), { version }).records;
 
+// Inspect Profile's schemaVersion without running full parseProfile validation so version 1
+// sheets preserve the exact tab-read error ordering (HEADERS / INCOMPLETE_READ before parseProfile).
+export function peekSchemaVersion(profileRows) {
+  const matches = profileRows.filter((row) => row.key === 'schemaVersion');
+  if (matches.length !== 1) return SCHEMA_VERSION;
+  const raw = matches[0].value;
+  if (raw === '2-to-1') return '2-to-1';
+  if (raw === 2 || raw === '2') return 2;
+  return SCHEMA_VERSION;
+}
+
 export function loadStore(snapshot, { tabs, versions = [SCHEMA_VERSION] } = {}) {
-  const profileRows = readTab(snapshot, 'Profile', SCHEMA_VERSION);
-  const profile = parseProfile(profileRows, { versions });
-  const version = profile.schemaVersion ?? SCHEMA_VERSION;
+  let version = SCHEMA_VERSION;
+  const read = {};
+  const needProfileFirst = !tabs || tabs.includes('Profile');
+  if (needProfileFirst) {
+    read.Profile = readTab(snapshot, 'Profile', SCHEMA_VERSION);
+    const peeked = peekSchemaVersion(read.Profile);
+    if (peeked === '2-to-1' || (peeked === 2 && !versions.includes(2))) {
+      // Refuse unsupported schema version immediately with SCHEMA_VERSION.
+      parseProfile(read.Profile, { versions });
+    }
+    if (peeked === 2) version = 2;
+  }
   const requested = tabs ? [...tabs] : tabNamesForVersion(version);
   if (version === 2 && requested.includes('Jobs') && !requested.includes(APPLICATION_HISTORY_TAB)) {
     requested.push(APPLICATION_HISTORY_TAB);
   }
-  const read = { Profile: profileRows };
   for (const tab of requested) {
-    if (tab === 'Profile') continue;
+    if (tab in read) continue;
     read[tab] = readTab(snapshot, tab, version);
   }
+  const profile = parseProfile(read.Profile, { versions });
   const store = {
     profileRows: read.Profile, profile,
     answers: read.Answers ?? [], jobs: read.Jobs ?? [], applications: read.Applications ?? [],
