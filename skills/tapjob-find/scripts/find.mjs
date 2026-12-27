@@ -202,9 +202,17 @@ const NO_RANGE = /^(?:Not read|Time range unknown): (.+)$/;
 const openEnded = (saved) => saved?.undated ?? list(saved?.gaps).flatMap((gap) => NO_RANGE.exec(gap)?.[1] ?? []);
 // The first day an earlier application can have been made, or null when that is
 // not known. A search of mail that starts too late would miss one.
-function firstDay({ from, undated }, dates) {
+function firstDay({ from, undated, first }, dates) {
+  if (first) return [first, from, ...dates].filter((d) => isDate(d) || isTime(d)).map((d) => new Date(d).toISOString().slice(0, 10)).sort()[0];
   if (!isDate(from) || undated.length) return null;
   return [from, ...dates.filter((d) => isDate(d) || isTime(d)).map((d) => new Date(d).toISOString().slice(0, 10))].sort()[0];
+}
+
+function checkFirstApplied(history, now) {
+  const first = history?.firstApplied;
+  if (first !== undefined && !(isDate(first) && Date.parse(first) <= Date.parse(now) + 86400000)) {
+    correct('`history.firstApplied` is a date such as `2025-01-31`, not in the future.');
+  }
 }
 
 const mailComplete = (history) => history?.mail?.checked === true && history.mail.complete === true;
@@ -228,9 +236,10 @@ function coverage(previous, history, jobs, applications, own) {
   const names = [...new Set([...list(previous?.sources), ...sources.map((s) => string(s.name))])];
   const dates = (key) => [previous?.[key], ...sources.map((s) => s[key])].filter((d) => isDate(d)).sort();
   const confirmed = previous?.confirmed === true || (given.answered === true && (names.length > 0 || given.noPriorHistory === true));
+  const first = given.firstApplied ?? previous?.first;
   return {
     confirmed, confirmedNoPriorHistory: !found && (given.noPriorHistory === true || previous?.confirmedNoPriorHistory === true),
-    sources: names, from: dates('from')[0] ?? '', to: dates('to').at(-1) ?? '', gaps: [...gaps],
+    sources: names, from: dates('from')[0] ?? '', to: dates('to').at(-1) ?? '', ...(first && { first }), gaps: [...gaps],
     // Kept apart: the person may let a gap go, and its range is still unknown.
     undated: [...new Set([...openEnded(previous).filter((name) => !read.includes(name)), ...sources.filter((s) => !hasRange(s)).map((s) => string(s.name))])],
   };
@@ -322,6 +331,7 @@ function together(readings) {
       kept.set(keyOf(item), !before ? said : {
         ...before, [field]: order.indexOf(said[field]) < order.indexOf(before[field]) ? said[field] : before[field],
         ...(before.general === undefined && said.general === undefined ? {} : { general: before.general === true && said.general === true }),
+        ...(before.hard === undefined && said.hard === undefined ? {} : { hard: before.hard === true || said.hard === true }),
       });
     }
     return [...kept.values()];
@@ -516,9 +526,10 @@ function weigh(lead, employerKey, answers, width, { asking = [], here = [], floo
   // about them, so it serves every employer.
   const title = lead.titleMatch === 'near' ? [{ name: 'title', question: `Would you also take a job called “${string(lead.title, 120)}”?`, status: 'unknown', general: true, asks: 'only a near title' }] : [];
   const all = settle([...asked(lead), ...title, ...pay], lead.jurisdiction, employerKey, answers, here);
-  // In the widest search what they did before never keeps a job from them, as with a must-have
-  // that the résumé does not show: it is only said. Nothing is claimed for them.
-  const isPast = (item) => item.name === 'years' && item.status !== 'met' && width === 'everything' && !asking.some((q) => normal(q) === normal(questionOf(item.question)));
+  // In the widest search what they did before, and a degree that is only listed, never keep a job from them,
+  // as with a must-have that the résumé does not show: it is only said. Nothing is claimed for them.
+  const softDegree = (item) => item.name === 'degree' && !item.hard && item.status !== 'met' && width === 'everything';
+  const isPast = (item) => softDegree(item) || (item.name === 'years' && item.status !== 'met' && width === 'everything' && !asking.some((q) => normal(q) === normal(questionOf(item.question))));
   const wanted = all.filter((item) => !isPast(item));
   const lacking = wanted.filter((item) => item.status === 'unmet');
   const unclear = wanted.filter((item) => item.status !== 'met' && item.status !== 'unmet');
@@ -660,8 +671,8 @@ function check(ctx, input, env) {
     lookUp: store.jobs.filter((j) => !j.listId && !j.dismissed && j.verification === 'unverified' && j.checkedAt && !isOld(j.checkedAt, input.now) && partsOf(j.reason, HELD).some((why) => LOOK_UP.test(why) && !why.includes(LOOKED)))
       .slice(-25).map((j) => ({ employer: j.employer, title: j.title, links: [j.url, ...j.aliases].filter(Boolean) })),
     historyQuestion: historyQuestion(profile, store.jobs, [...waiting].map(about)),
-    historyFrom: firstDay({ from: profile.historyCoverage?.from, undated: openEnded(profile.historyCoverage) }, [...store.jobs.flatMap((j) => j.history.map((h) => h.date)), ...store.applications.map((a) => a.attemptedAt)]),
-    historyUndated: openEnded(profile.historyCoverage),
+    historyFrom: firstDay({ from: profile.historyCoverage?.from, undated: openEnded(profile.historyCoverage), first: profile.historyCoverage?.first }, [...store.jobs.flatMap((j) => j.history.map((h) => h.date)), ...store.applications.map((a) => a.attemptedAt)]),
+    historyUndated: profile.historyCoverage?.first ? [] : openEnded(profile.historyCoverage),
   };
 }
 
@@ -675,11 +686,12 @@ function searches({ employers = [], from: saved, history, now, binding }, env) {
   if (session && !mailbox) refuse('This project has no Tapjob Sheet yet, so its mailbox is not known.');
   if (!Array.isArray(employers) || employers.some((e) => typeof e?.employer !== 'string')) correct('`employers` is a list, each with its `employer` and, once known, its `url`.');
   if (employers.some((e) => e?.common !== undefined && typeof e.common !== 'boolean')) correct('`common` on an employer is a boolean when given.');
+  checkFirstApplied(history, now);
   if (saved === undefined && !history) refuse('Missing input: `from`. Give in it what `check` returned in `historyFrom`, or in `history` what the person has just told about earlier applications.', ['from']);
   let from = saved;
-  if (history && saved !== null) {
+  if (history && (saved !== null || history.firstApplied)) {
     const sources = list(history.sources);
-    from = firstDay({ from: sources.map((s) => s?.from).filter(isDate).sort()[0] ?? saved, undated: sources.filter((s) => !hasRange(s ?? {})) }, [saved, ...list(history.entries).map((e) => e?.date)]);
+    from = firstDay({ from: sources.map((s) => s?.from).filter(isDate).sort()[0] ?? saved, undated: sources.filter((s) => !hasRange(s ?? {})), first: history.firstApplied }, [saved, ...list(history.entries).map((e) => e?.date)]);
   }
   // Up to a day ahead: it may be tomorrow already where they are.
   if (from !== null && !(isDate(from) && Date.parse(from) <= Date.parse(now) + 86400000)) correct('`from` is `historyFrom` as `check` returned it: a date such as `2025-01-31`, not in the future, or `null`.');
@@ -777,6 +789,7 @@ function plan(ctx, input, env) {
   const { criteria } = need(readCriteria(profile.search));
   const { faults = [], missing: unsaid = [], done, mine } = env.prepared ?? {};
   if (faults.length) correct(askedFor(faults, mine), unsaid.length ? unsaid : undefined);
+  checkFirstApplied(history, now);
   // What only shows beside the Sheet. It is named together too.
   const wrong = openAfter(env.project, env.session, { done, candidates: input.candidates, now });
   const { enough = enoughFor(width) } = input;
@@ -873,8 +886,10 @@ function plan(ctx, input, env) {
       return;
     }
     if (found.verification !== 'verified' || !isRead(found)) return;
+    // The degree question it waits on, in the same words: a posting that only lists one does not ask it.
+    const isSoftDegree = (question) => width === 'everything' && known.find(is(question))?.name === 'degree' && !known.find(is(question)).hard;
     const settled = ({ question }) => (is(LOCATION)({ question }) ? lead.locationMatch === 'yes' : is(UNCHECKED)({ question }) ? checked
-      : !placeholder(question) && ['met', 'unmet'].includes(known.find(is(question))?.status));
+      : isSoftDegree(question) || (!placeholder(question) && ['met', 'unmet'].includes(known.find(is(question))?.status)));
     const rest = [...(wait?.items ?? []).filter((item) => !settled(item)), ...questions.filter(({ question }) => !waitsOn(question))];
     const { selected, source, reason } = job;
     facts(job, { ...found, lead });

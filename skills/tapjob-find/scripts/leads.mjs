@@ -272,6 +272,10 @@ export function wordFaults(lead) {
         else takes(`\`requirements\`: \`${name}\`: \`status\``, STATUSES, item.status);
         // Setup answers nothing about a language or a licence.
         if (item?.topic !== undefined) faults.push(`\`requirements\`: \`${name}\` takes no \`topic\`. It belongs to \`eligibility\``);
+        if (item?.hard !== undefined) {
+          if (name !== 'degree') faults.push(`\`requirements\`: \`${name}\` takes no \`hard\`. Only \`degree\` does`);
+          else if (typeof item.hard !== 'boolean') faults.push('`requirements`: `degree`: `hard` is `true` or `false` when given');
+        }
       }
     }
   }
@@ -291,7 +295,7 @@ export const unread = (lead) => [...Object.keys(REQUIREMENTS), 'staffing'].filte
 // What the posting asks of the person, as questions with a status.
 export const asked = (lead) => Object.entries(REQUIREMENTS).flatMap(([name, { ask, general }]) => {
   const value = lead.requirements?.[name];
-  return value === undefined || value === 'none' ? [] : [value].flat().map(({ asks, status }) => ({ name, question: ask(asks.trim()), status, general, asks: asks.trim() }));
+  return value === undefined || value === 'none' ? [] : [value].flat().map(({ asks, status, hard }) => ({ name, question: ask(asks.trim()), status, general, asks: asks.trim(), ...(hard === true && { hard: true }) }));
 });
 
 // A posting this old often stays up after the job is filled.

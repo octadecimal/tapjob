@@ -929,17 +929,152 @@ test('searches passes common per employer (including session mode) and rejects b
   }
 });
 
-test('check reports historyUndated for sources whose time range is unknown', async () => {
+test('check reports historyUndated for sources whose time range is unknown, and firstApplied dates the search', async () => {
   const m = await machine((r) => { blank(r); dropProfile(r, 'historyCoverage'); });
   assert.deepEqual((await m.call('check')).historyUndated, []);
   await m.plan([], { history: inventory({ sources: [...SHEETS, { name: 'mail folder', read: true }] }) });
   const checked = await m.call('check', { runId: m.runId });
   assert.equal(checked.historyFrom, null);
   assert.deepEqual(checked.historyUndated, ['mail folder']);
+  assert.equal((await m.store()).profile.historyCoverage.first, undefined);
+
+  const employers = [{ employer: 'Alpha', url: 'https://careers.alpha.example/1' }];
+  // Without firstApplied, from: null stays null; with firstApplied, searches uses the earliest date.
+  assert.equal(startOf(find('searches', { now: NOW, employers, from: null, history: inventory({ sources: SHEETS }) })), null);
+  assert.equal(startOf(find('searches', { now: NOW, employers, from: null, history: inventory({ sources: SHEETS, firstApplied: '2023-05-01' }) })), '2023-05-01');
+  assert.equal(startOf(find('searches', { now: NOW, employers, from: '2024-01-01', history: inventory({ sources: SHEETS, firstApplied: '2024-06-01' }) })), '2024-01-01');
+
+  for (const bad of ['2023', '2025-02-31', '2999-01-01', 123]) {
+    const s = find('searches', { now: NOW, employers, from: null, history: inventory({ firstApplied: bad }) });
+    assert.equal(s.ok, false, String(bad));
+    assert.equal(s.correct, true, String(bad));
+    assert.match(s.reason, /firstApplied/);
+    const p = await m.call('plan', { runId: m.runId, width: 'everything', candidates: [], sources: SOURCES, history: inventory({ firstApplied: bad }) });
+    assert.equal(p.ok, false, String(bad));
+    assert.equal(p.correct, true, String(bad));
+    assert.match(p.reason, /firstApplied/);
+  }
+
+  // Saving firstApplied keeps gaps/undated intact, dates historyFrom, and clears historyUndated.
+  await m.plan([], { history: inventory({ sources: [], firstApplied: '2023-05-01' }) });
+  let cov = (await m.store()).profile.historyCoverage;
+  assert.equal(cov.first, '2023-05-01');
+  assert.deepEqual(cov.undated, ['mail folder']);
+  let afterFirst = await m.call('check', { runId: m.runId });
+  assert.equal(afterFirst.historyFrom, '2023-05-01');
+  assert.deepEqual(afterFirst.historyUndated, []);
+
+  // Without a new firstApplied, saved first stays; a later answer replaces it.
+  await m.plan([], { history: inventory({ sources: [] }) });
+  assert.equal((await m.store()).profile.historyCoverage.first, '2023-05-01');
+  await m.plan([], { history: inventory({ sources: [], firstApplied: '2022-08-15' }) });
+  assert.equal((await m.store()).profile.historyCoverage.first, '2022-08-15');
+  assert.equal((await m.call('check', { runId: m.runId })).historyFrom, '2022-08-15');
+
+  // Dating the remaining source clears undated; first still counts as one of the dates.
   await m.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true, from: '2022-01-01', to: '2022-02-01' }] }) });
   const dated = await m.call('check', { runId: m.runId });
   assert.equal(dated.historyFrom, '2022-01-01');
   assert.deepEqual(dated.historyUndated, []);
+});
+
+test('a listed-only degree is only noted in everything, while hard degrees and other widths enforce it', async () => {
+  const degreeLead = (name, degree, extra = {}) => lead(name, {
+    jurisdiction: 'US',
+    requirements: { ...NONE, degree },
+    ...extra,
+  });
+
+  // 1. Listed-only with saved "no" -> ticked with note in everything; hard + no -> unticked.
+  const m1 = await machine();
+  const { summary: s0 } = await m1.plan([degreeLead('SeedNo', { asks: 'a bachelor’s degree', status: 'unknown', hard: true })]);
+  const rSeed = await m1.trim({ listId: s0.listId, eligibility: { [one(await m1.store(), 'SeedNo').number]: 'no' } });
+  assert.equal(rSeed.ok, true, rSeed.reason);
+  await m1.plan([
+    degreeLead('ListedNo', { asks: 'a bachelor’s degree', status: 'unknown' }),
+    degreeLead('ListedUnknown', { asks: 'a master’s degree', status: 'unknown' }),
+    degreeLead('HardNo', { asks: 'a bachelor’s degree', status: 'unknown', hard: true }),
+    degreeLead('HardUnknown', { asks: 'a PhD', status: 'unknown', hard: true }),
+  ]);
+  const s1 = await m1.store();
+  const jListedNo = one(s1, 'ListedNo');
+  assert.equal(jListedNo.selected, true);
+  assert.equal(jListedNo.dismissed, false);
+  assert.match(jListedNo.reason, /not shown: a bachelor’s degree/);
+  assert.equal(/^Waiting on/.test(jListedNo.reason), false);
+
+  const jListedUnknown = one(s1, 'ListedUnknown');
+  assert.equal(jListedUnknown.selected, true);
+  assert.match(jListedUnknown.reason, /not shown: a master’s degree/);
+  assert.equal(/^Waiting on/.test(jListedUnknown.reason), false);
+
+  const jHardNo = one(s1, 'HardNo');
+  assert.equal(jHardNo.selected, false);
+  assert.match(jHardNo.reason, /Not ticked: asks for a bachelor’s degree/);
+
+  const jHardUnknown = one(s1, 'HardUnknown');
+  assert.equal(jHardUnknown.selected, false);
+  assert.match(jHardUnknown.reason, /^Waiting on eligibility \(US\): Do you have a PhD\?/);
+
+  // 2. Other widths unchanged: listed-only unknown stays unticked in mustHaves.
+  const m2 = await machine();
+  await m2.plan([degreeLead('OtherWidth', { asks: 'a bachelor’s degree', status: 'unknown' })], { width: 'mustHaves' });
+  const jOther = one(await m2.store(), 'OtherWidth');
+  assert.equal(jOther.selected, false);
+  assert.match(jOther.reason, /asks for a bachelor’s degree/);
+
+  // 3. Added back after a "no" and handed in again without hard: the degree question goes
+  //    when it is given in the same words, and no answer is changed. In other words it stays.
+  for (const [again, cleared] of [['B.S. or M.S. in a technical field', true], ['a university education', false]]) {
+    const m3 = await machine();
+    const asks = 'B.S. or M.S. in a technical field';
+    const { summary: s3m } = await m3.plan([degreeLead('Reask', { asks, status: 'unknown', hard: true }, {
+      eligibility: [{ question: 'Do you have a Master Plumber card?', status: 'unknown' }],
+    })]);
+    const nReask = one(await m3.store(), 'Reask').number;
+    const rNo = await m3.trim({ listId: s3m.listId, eligibility: { [nReask]: { [`Do you have ${asks}?`]: 'no' } } });
+    assert.equal(rNo.ok, true, rNo.reason);
+    assert.equal(one(await m3.store(), 'Reask').dismissed, true);
+    const rKeep = await m3.trim({ listId: s3m.listId, keep: [nReask] });
+    assert.equal(rKeep.ok, true, rKeep.reason);
+    const said = JSON.stringify((await m3.store()).answers);
+    // The other question is still open, so only the degree one may go.
+    const handIn = (status) => m3.plan([degreeLead('Reask', { asks: again, status: 'unknown' }, {
+      eligibility: [{ question: 'Do you have a Master Plumber card?', status }],
+    })]);
+    await handIn('unknown');
+    let job = one(await m3.store(), 'Reask');
+    assert.equal(job.selected, false);
+    assert.match(job.reason, /^Waiting on .*Master Plumber card/);
+    assert.equal(/^Waiting on [^·]*B\.S\./.test(job.reason), !cleared);
+    await handIn('met');
+    job = one(await m3.store(), 'Reask');
+    assert.deepEqual([job.selected, job.dismissed, /^Waiting on/.test(job.reason)], [cleared, false, !cleared]);
+    assert.ok(job.reason.includes(`not shown: ${again}`), job.reason);
+    assert.equal(JSON.stringify((await m3.store()).answers), said);
+  }
+
+  // 4. Two readings of one posting, one hard -> merged as hard (asked when unknown).
+  const m4 = await machine();
+  await m4.plan([
+    degreeLead('TwoReadings', { asks: 'a bachelor’s degree', status: 'unknown' }, { source: 'alerts', sourceKind: 'alert', sender: 'alert@indeed.com', checkedAt: '2026-12-23T10:00:00Z' }),
+    degreeLead('TwoReadings', { asks: 'a bachelor’s degree', status: 'unknown', hard: true }, { source: 'careers', sourceKind: 'careers', checkedAt: '2026-12-23T11:00:00Z' }),
+  ]);
+  const jTwo = one(await m4.store(), 'TwoReadings');
+  assert.equal(jTwo.selected, false);
+  assert.match(jTwo.reason, /^Waiting on eligibility \(US\): Do you have a bachelor’s degree\?/);
+
+  // 5. Bad `hard` rejected by wordFaults.
+  const m5 = await machine();
+  await m5.lock();
+  const badType = await m5.call('plan', { runId: m5.runId, width: 'everything', sources: SOURCES, history: inventory(), candidates: [degreeLead('BadType', { asks: 'BS', status: 'unknown', hard: 'yes' })] });
+  assert.equal(badType.ok, false);
+  assert.equal(badType.correct, true);
+  assert.match(badType.reason, /hard/);
+  const badOther = await m5.call('plan', { runId: m5.runId, width: 'everything', sources: SOURCES, history: inventory(), candidates: [lead('BadOther', { requirements: { ...NONE, years: { asks: '3 years', status: 'unknown', hard: true } } })] });
+  assert.equal(badOther.ok, false);
+  assert.equal(badOther.correct, true);
+  assert.match(badOther.reason, /hard/);
 });
 
 test('an application made before every source starts the search too', async () => {
@@ -2422,7 +2557,7 @@ test('what a posting asks for is read by name, and is never ticked unclaimed', a
   const leads = () => [
     asking('Claimed', { languages: { asks: 'Spanish', status: 'met' }, years: { asks: '2 years of support', status: 'met' } }),
     asking('Unsaid', { languages: [{ asks: 'English', status: 'met' }, { asks: 'Spanish', status: 'unknown' }] }),
-    asking('Too Senior', { years: { asks: '10 years of support', status: 'unmet' }, degree: { asks: 'a degree', status: 'unknown' } }),
+    asking('Too Senior', { years: { asks: '10 years of support', status: 'unmet' }, degree: { asks: 'a degree', status: 'unknown', hard: true } }),
     asking('Copied', { staffing: 'the same post for 40 cities' }),
   ];
   const seen = {};
@@ -2456,7 +2591,7 @@ test('what a posting asks for is read by name, and is never ticked unclaimed', a
 
 test('an answer to one question does not tick a job that fails another requirement', async () => {
   const m = await machine();
-  const { summary } = await m.plan([lead('Alpha', { ...needs('Licensed?', 'unknown'), requirements: { ...NONE, degree: { asks: 'a degree', status: 'unmet' } } })]);
+  const { summary } = await m.plan([lead('Alpha', { ...needs('Licensed?', 'unknown'), requirements: { ...NONE, degree: { asks: 'a degree', status: 'unmet', hard: true } } })]);
   const { number } = one(await m.store(), 'Alpha');
   await m.trim({ listId: summary.listId, eligibility: { [number]: 'yes' } });
   assert.deepEqual([one(await m.store(), 'Alpha').selected, one(await m.store(), 'Alpha').verification], [false, 'verified']);

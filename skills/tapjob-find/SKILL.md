@@ -286,7 +286,11 @@ Before each `plan`, run `searches` with
 `{"root": "<full path of the data project folder>", "employers": [{"employer": "…", "url": "…"}], "from": …, "history": {…}}`, one entry
 for each employer of this pass, always with its `url`. `from` is `historyFrom` exactly
 as `check` returned it, also when it is `null`. Leave it out only when `check` asked for
-the `inventory`. `history` is the one below, with every source and entry, whenever they
+the `inventory`. When `historyFrom` is `null`, before the first history search ask once in
+this run on what date, roughly, they made their first application anywhere, naming the
+sources in `historyUndated`: without it all their mail is searched, however old. For a month
+or a year take its first day, and put it in `history.firstApplied` for `searches` and for
+`plan`. If they do not know, go on without. Never guess. `history` is the one below, with every source and entry, whenever they
 have just told you about earlier applications. It needs no other input. Make each search in its `history`, read-only and
 as given, through every page: they are the only [mail searches](../shared/operations.md#searching-mail)
 for this. Read only sent applications and receipts. Add each match to `history.entries`. Use `confidence:
@@ -296,6 +300,7 @@ for this. Read only sent applications and receipts. Add each match to `history.e
 "history": {
   "answered": true,
   "noPriorHistory": false,
+  "firstApplied": "2024-01-01",
   "sources": [{ "name": "old spreadsheet", "read": true, "from": "2025-01-01", "to": "2026-12-01" }],
   "mail": { "checked": true, "complete": true },
   "entries": [{ "employer": "…", "postingId": "…", "url": "…", "role": "…", "date": "2026-03-01",
@@ -308,13 +313,11 @@ for this. Read only sent applications and receipts. Add each match to `history.e
 - Outcomes are `applied`, `rejected`, `withdrawn`, `closed`, `uncertain` and
   `notApplied`. `resolutions` records the person's answer about one `jobId`.
 - `mail.complete` is true only if every search was read to the end and `unchecked`
-  named nobody. Look at the first page of each search before the next: if most
-  of it is not about jobs, stop that search, read no further page and open none
-  of those mails, then run `searches` again with `"common": true` for that
-  employer. Do not use the results of the stopped search; the new queries
-  replace the old ones, and `mail.complete` is judged on the new ones and their
-  `unchecked`. Tell the person which employers `unchecked` named: their mail was
-  not checked.
+  named nobody. Follow [the common-word stop rule](../shared/operations.md#searching-mail):
+  when it stops a search, run `searches` again with `"common": true` for that employer,
+  do not use the results of the stopped search, let the new queries replace the old ones,
+  and judge `mail.complete` on the new ones and their `unchecked`. Tell the person which
+  employers `unchecked` named: their mail was not checked.
 
 ## Plan input
 
@@ -395,7 +398,13 @@ holds it back.
   `level` is a seniority above or below what they do. When the person named a level
   they want or do not want, judge it `met` or `unmet`; `unknown` is only noted.
   `years` is the experience asked for, also in a named field or with a tool, each for
-  itself. Years of remote work are met when the years are. When the posting could not be
+  itself. Years of remote work are met when the years are. A `degree` item may carry
+  `"hard": true` only when the posting itself says it is needed ("required", "must have",
+  or under a heading such as "Required" or "Minimum qualifications" with no mention of
+  equivalent experience); listing a degree alone is not hard, so leave `hard` out. For a job that
+  waits on a degree question, give `asks` in exactly the words of that question: only then is it
+  cleared. Do not
+  repeat a degree in `mustHaves` in a way that would count it twice. When the posting could not be
   read to its end, give what you saw and `"rest": "unread"`: it is never ticked. `staffing` is `none`, or says that an agency posted it or that it copies
   another posting: such a job is never ticked for them.
 - `mustHaves`: only what the posting says is required, judged from the résumé and

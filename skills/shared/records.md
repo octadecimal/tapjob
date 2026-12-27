@@ -64,7 +64,7 @@ Keys are unique. A blank value means not set.
 | `permission/<kind>` | `{enabled, scope: {jurisdictions, recipients}, date, expiresAt?}`; each scope is `"any"` or a list |
 | `lock` | `{device, run, epoch, start, heartbeat, ending?}`; `ending` is `true` for a run that came back after a quiet time only to end |
 | `coverage/<runId>/<source>/<pass>`; source and pass use letters, digits, space, `.`, `_`, `-` | `{scope, query, date, at, cursor, yield, held?, ready, gaps, complete, exhausted?}`; `query` is text or a list, `yield` how many jobs the pass put on the list, `held` how many it found first and could not verify, `ready` how many it ticked, `at` the time it was recorded: the latest gives the resume point. `exhausted` is `alertMail`, `thread` or `list`: read to its end |
-| `historyCoverage` | `{confirmed, confirmedNoPriorHistory, sources, from, to, gaps, undated}`; `undated` names the sources whose time range is not known |
+| `historyCoverage` | `{confirmed, confirmedNoPriorHistory, sources, from, to, first?, gaps, undated}`; `undated` names the sources whose time range is not known, and `first` is when they said they first applied anywhere |
 | `offer/<listId>` | `{at, jobs: [[jobId, roleDigest]]}`: the queue last shown for "apply to all" |
 | `batch/<batchId>` | `{listId, mode: "away"\|"here", approvedAt, scope: {jobs: [[jobId, roleDigest]]}, count, ready, cancelledAt?}` |
 | `run/<runId>` | `{startedAt, blockedSites, blockedAt?, retried?, visited?, marks?, lastSite?, lastAt?, continues?}`; `continues` is the run before a short stop, `marks` how the questions of a job stood when it was handed out |
