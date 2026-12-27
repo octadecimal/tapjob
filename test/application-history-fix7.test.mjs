@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import * as runMod from '../skills/shared/lib/run.mjs';
+import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
+import { MAIL_GAP } from '../skills/shared/lib/history.mjs';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
 import { createClaudeConnector } from '../skills/shared/practice/connector.mjs';
 import { fillRead, keepRead, READ_FIELDS, SHEETS_READ } from '../skills/shared/lib/claude-reads.mjs';
@@ -602,5 +604,275 @@ test('P5d (fix7): half-saved heartbeat finishes via verify; rescued answer skips
     const vLockOk = s.runFind('verify', { runId: '00000000-0000-4000-8000-999999999999', writes: locked._rawWrites });
     assert.equal(vLockOk.ok, true, vLockOk.reason);
     assert.ok(lastSave(s.project, s.session, { lockRoot: s.lockRoot }), 'successful non-closing verify must NOT forget kept saves!');
+  }
+});
+
+// ============================================================================
+// Point 7: Version 2 integration with #80 (open ledger -> approval.ok false
+// naming tapjob-find verify; agreement across damaged job, uncopied old cell,
+// open site warning, and unsettled record).
+// ============================================================================
+
+test('P7a (fix7): while a version 2 ledger is open, check.approval is ok: false naming tapjob-find verify and naming no jobs (plain and Claude Code)', async (t) => {
+  const COVERED = { confirmed: true, confirmedNoPriorHistory: true, sources: [], from: '', to: '', gaps: [], undated: [] };
+
+  // Plain connector: history is already covered and a clean job is listed, yet ledger is open.
+  {
+    const env = makePlainV2(t, {
+      change(all) {
+        all.Profile.push({ key: 'historyCoverage', value: JSON.stringify(COVERED), scope: '', source: 'tapjob', updatedAt: NOW });
+        all.Jobs = [
+          jobRecord('A', {
+            jobId: ids.job.A, employer: 'Clean Co', employerKey: 'clean-co', title: 'Support Engineer',
+            postingId: 'CL-1', url: 'https://clean.example.test/1', listId: ids.list, number: 1, selected: true,
+            history: [], historyRows: EMPTY_LIST,
+            applicationStatus: APPLICATION_STATUS.NONE, employerHistory: NO_EMPLOYER_HISTORY,
+          }),
+          jobRecord('B', {
+            jobId: ids.job.B, employer: 'Past Co', employerKey: 'past-co', title: 'Support Engineer',
+            postingId: 'PA-1', url: 'https://past.example.test/1', listId: null, number: null, selected: false,
+            history: [], historyRows: EMPTY_LIST,
+            applicationStatus: APPLICATION_STATUS.NONE, employerHistory: NO_EMPLOYER_HISTORY,
+          }),
+        ];
+      },
+    });
+    const locked = find('lock', await env.read(), env.opts);
+    await env.apply(locked.writes);
+
+    // Before opening a ledger, Clean Co is approvable.
+    const before = find('check', { ...(await env.read()), runId: locked.runId }, env.opts);
+    assert.equal(before.ok, true, before.reason);
+    assert.equal(before.approval.ok, true);
+    assert.deepEqual(before.approval.jobs.map((j) => j.employer), ['Clean Co']);
+
+    // Open a ledger via plan (cut after `before`, so ledger stays open).
+    const planned = find('plan', {
+      ...(await env.read()), runId: locked.runId, width: 'everything', sources: ['careers'], candidates: [],
+      history: {
+        mail: { checked: true, complete: true },
+        entries: [{ employer: 'Past Co', role: 'Support Engineer', postingId: 'PA-1', url: 'https://past.example.test/1', date: '2026-12-01', disposition: 'applied', evidence: 'mail-pa', confidence: 'confirmed' }],
+      },
+      passes: [{ source: 'careers', pass: 1, query: 'pa-q', cursor: '', complete: true, gaps: [] }],
+    }, env.opts);
+    assert.equal(planned.ok, true, planned.reason);
+    await env.services.sheet.updateCells(planned.writes.before);
+
+    // With ledger open, check.approval MUST be ok: false, name tapjob-find verify, and name NO jobs!
+    const during = find('check', { ...(await env.read()), runId: locked.runId }, env.opts);
+    assert.equal(during.ok, true, during.reason);
+    assert.equal(during.approval.ok, false);
+    assert.equal(during.approval.jobs, undefined);
+    assert.match(during.approval.first, /tapjob-find.*verify/i);
+
+    // Finish verify to close the ledger -> approval opens again!
+    const v1 = find('verify', { ...(await env.read()), writes: planned.writes }, env.opts);
+    assert.equal(v1.ok, false);
+    await env.apply(v1.writes);
+    const v2 = find('verify', { ...(await env.read()), writes: v1.writes }, env.opts);
+    assert.equal(v2.ok, true, v2.reason);
+
+    const after = find('check', { ...(await env.read()), runId: locked.runId }, env.opts);
+    assert.equal(after.ok, true, after.reason);
+    assert.equal(after.approval.ok, true);
+    assert.deepEqual(after.approval.jobs.map((j) => j.employer), ['Clean Co']);
+  }
+
+  // Claude Code connector: cut save leaves ledger open -> check.approval ok: false naming verify.
+  {
+    const s = makeClaudeV2(t, {
+      change(all) {
+        all.Profile.push({ key: 'historyCoverage', value: JSON.stringify(COVERED), scope: '', source: 'tapjob', updatedAt: NOW });
+        all.Jobs = [
+          jobRecord('A', {
+            jobId: ids.job.A, employer: 'Clean Co', employerKey: 'clean-co', title: 'Support Engineer',
+            postingId: 'CL-1', url: 'https://clean.example.test/1', listId: ids.list, number: 1, selected: true,
+            history: [], historyRows: EMPTY_LIST,
+            applicationStatus: APPLICATION_STATUS.NONE, employerHistory: NO_EMPLOYER_HISTORY,
+          }),
+          jobRecord('B', {
+            jobId: ids.job.B, employer: 'Past Co', employerKey: 'past-co', title: 'Support Engineer',
+            postingId: 'PA-1', url: 'https://past.example.test/1', listId: null, number: null, selected: false,
+            history: [], historyRows: EMPTY_LIST,
+            applicationStatus: APPLICATION_STATUS.NONE, employerHistory: NO_EMPLOYER_HISTORY,
+          }),
+        ];
+      },
+    });
+    const locked = s.runFind('lock');
+    s.sendSave();
+    const planned = s.runFind('plan', {
+      runId: locked.runId, width: 'everything', sources: ['careers'], candidates: [],
+      mailbox: { query: `deliveredto:${ME} newer_than:30d`, found: true },
+      history: {
+        mail: { checked: true, complete: true },
+        entries: [{ employer: 'Past Co', role: 'Support Engineer', postingId: 'PA-1', url: 'https://past.example.test/1', date: '2026-12-01', disposition: 'applied', evidence: 'mail-pa', confidence: 'confirmed' }],
+      },
+      passes: [{ source: 'careers', pass: 1, query: 'pa-q', cursor: '', complete: true, gaps: [] }],
+    });
+    assert.equal(planned.ok, true, planned.reason);
+    s.sendSave({ cutAfterRequest: 1 });
+
+    const during = s.runFind('check', { runId: locked.runId });
+    assert.equal(during.ok, true, during.reason);
+    assert.equal(during.approval.ok, false);
+    assert.equal(during.approval.jobs, undefined);
+    assert.match(during.approval.first, /tapjob-find.*verify/i);
+  }
+});
+
+test('P7b (fix7): approval.jobs, historyQuestion, and offer refusals agree on v2 for damaged job, uncopied old cell, open site warning (blocker and cut-mid-park), and unsettled record', async (t) => {
+  const COVERED = { confirmed: true, confirmedNoPriorHistory: true, sources: [], from: '', to: '', gaps: [], undated: [] };
+  const UNCONFIRMED_MAIL = { confirmed: false, confirmedNoPriorHistory: false, sources: [], from: '', to: '', gaps: [MAIL_GAP], undated: [] };
+  const CONFIRMED_MAIL = { confirmed: true, confirmedNoPriorHistory: false, sources: [], from: '', to: '', gaps: [MAIL_GAP], undated: [] };
+
+  const makeCase = (kind, coverage, { includeClean = true } = {}) => {
+    const cleanJob = jobRecord('A', {
+      jobId: ids.job.A, employer: 'Clean Co', employerKey: 'clean-co', title: 'Support Engineer',
+      postingId: 'CL-1', url: 'https://clean.example.test/1', listId: ids.list, number: 1, selected: true,
+      history: [], historyRows: EMPTY_LIST,
+      applicationStatus: APPLICATION_STATUS.NONE, employerHistory: NO_EMPLOYER_HISTORY,
+    });
+    const baseTarget = jobRecord('B', {
+      jobId: ids.job.B, employer: 'Held Co', employerKey: 'held-co', title: 'Support Engineer',
+      postingId: 'HD-1', url: 'https://held.example.test/1', listId: ids.list, number: 2, selected: true,
+      history: [], historyRows: EMPTY_LIST,
+      applicationStatus: APPLICATION_STATUS.NEEDS_REVIEW, employerHistory: NO_EMPLOYER_HISTORY,
+    });
+    const base = mkdtempSync(join(tmpdir(), `tapjob-fix7-p7b-${kind}-`));
+    t.after(() => rmSync(base, { recursive: true, force: true }));
+    const project = join(base, 'project');
+    const lockRoot = join(base, 'locks');
+    mkdirSync(join(project, '.tapjob'), { recursive: true });
+    const resumeFile = join(project, 'resume.pdf');
+    writeFileSync(resumeFile, 'synthetic resume');
+    const binding = {
+      bindingVersion: 1, profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device,
+      writerEpoch: 1, active: true, mailbox: ME, resumeFile, installedRevision: 'practice',
+    };
+    writeFileSync(join(project, '.tapjob', 'binding.json'), JSON.stringify(binding));
+    const all = recordsV2({ includeOldHistory: kind === 'uncopiedOldCell' });
+    all.Profile = [
+      ...all.Profile.filter((r) => !['search', 'historyCoverage'].includes(r.key) && !r.key.startsWith('batch/')),
+      { ...SEARCH_SETTING },
+      { key: 'historyCoverage', value: JSON.stringify(coverage), scope: '', source: 'tapjob', updatedAt: NOW },
+    ];
+    all.Answers = [];
+    all.Replies = [];
+    all.Applications = [];
+    all.ApplicationHistory = [];
+    const jobs = includeClean ? [cleanJob] : [];
+    let expectedAskedJobId = ids.job.B;
+
+    if (kind === 'damaged') {
+      const missingRow = makeSoundRow(baseTarget, { position: 1, date: '2026-11-01', outcome: 'applied', confidence: 'confirmed' });
+      baseTarget.historyRows = formatHistoryRows('', [missingRow]);
+      jobs.push(baseTarget);
+    } else if (kind === 'uncopiedOldCell') {
+      baseTarget.oldHistory = JSON.stringify([{ source: 'old log', date: '2026-10-01', outcome: 'applied', confidence: 'confirmed' }]);
+      baseTarget.historyRows = EMPTY_LIST;
+      jobs.push(baseTarget);
+    } else if (kind === 'siteWarningBlocker' || kind === 'siteWarningCutMidPark') {
+      // Earlier record of the same posting has an open site warning; twin on openList is eligible for offer/approval.
+      const priorJob = jobRecord('C', {
+        jobId: ids.job.C, employer: 'Held Co', employerKey: 'held-co', title: 'Support Engineer',
+        postingId: 'HD-1', url: 'https://held.example.test/1', listId: null, number: null, selected: false,
+        history: [], historyRows: EMPTY_LIST,
+        applicationStatus: APPLICATION_STATUS.NEEDS_REVIEW, employerHistory: NO_EMPLOYER_HISTORY,
+      });
+      expectedAskedJobId = ids.job.C;
+      all.Profile.push({
+        key: `batch/${ids.batch}`, scope: '', source: 'tapjob', updatedAt: NOW,
+        value: JSON.stringify({ listId: ids.make(7890), mode: 'away', approvedAt: NOW, scope: { jobs: [[ids.job.C, 'r']] }, count: 1, ready: true }),
+      });
+      all.Applications = [applicationRecord('C', kind === 'siteWarningBlocker' ? 'parked' : 'queued', {
+        applicationId: ids.app.C, jobId: ids.job.C, batchId: ids.batch,
+        blockers: kind === 'siteWarningBlocker' ? ['history'] : [],
+        nextAction: kind === 'siteWarningBlocker' ? 'Site says applied' : '',
+        evidence: [
+          { at: '2026-12-22T09:00:00.000Z', kind: 'approved', detail: 'Approved', title: priorJob.title, url: priorJob.url },
+          { at: '2026-12-22T10:00:00.000Z', kind: 'historyWarning', detail: 'Site says already applied' },
+        ],
+      })];
+      jobs.push(priorJob, baseTarget);
+    } else if (kind === 'unsettled') {
+      const ambigRow = makeSoundRow(baseTarget, { position: 1, date: '2026-11-01', outcome: 'applied', confidence: 'ambiguous' });
+      baseTarget.historyRows = formatHistoryRows('', [ambigRow]);
+      all.ApplicationHistory = [ambigRow];
+      jobs.push(baseTarget);
+    }
+    all.Jobs = jobs;
+    const services = createPracticeServices(all, { version: 2, includeOldHistory: kind === 'uncopiedOldCell' });
+    let clock = Date.parse(NOW);
+    const tick = (ms = 1000) => new Date(clock += ms).toISOString();
+    const read = async () => ({
+      root: project, binding, accounts: await services.mail.accounts(),
+      file: await services.sheet.fileMetadata(), tabs: (await readSnapshot(services, V2_TABS)).tabs,
+      now: tick(),
+    });
+    const opts = { project, lockRoot, versions: [1, 2] };
+    return { project, lockRoot, binding, services, read, opts, expectedAskedJobId };
+  };
+
+  for (const kind of ['damaged', 'uncopiedOldCell', 'siteWarningBlocker', 'siteWarningCutMidPark', 'unsettled']) {
+    // (1) Unconfirmed with only MAIL_GAP: MUST NOT ask 'inventory' again; asks 'gaps' with unsettled naming the job.
+    {
+      const env = makeCase(kind, UNCONFIRMED_MAIL);
+      const chk = find('check', await env.read(), env.opts);
+      assert.equal(chk.ok, true, `${kind} unconfirmed: ${chk.reason}`);
+      assert.equal(chk.historyQuestion.ask, 'gaps', `${kind}: must not fall back to inventory`);
+      assert.ok(chk.historyQuestion.unsettled.some((q) => q.jobId === env.expectedAskedJobId && q.mark), `${kind}: unsettled must name ${env.expectedAskedJobId} with mark`);
+      assert.equal(chk.approval.ok, false);
+      assert.match(chk.approval.first, /historyQuestion/);
+    }
+
+    // (2) Confirmed with only MAIL_GAP: still something to ask -> approval.first points to historyQuestion (NOT "nothing to answer"), offer omits finish: historyCheck.
+    {
+      const env = makeCase(kind, CONFIRMED_MAIL);
+      const locked = find('lock', await env.read(), env.opts);
+      for (const a of locked.writes.appends ?? []) await env.services.sheet.appendRecords(a.tab, a.records);
+      const chk = find('check', { ...(await env.read()), runId: locked.runId }, env.opts);
+      assert.equal(chk.ok, true, `${kind} mail-only: ${chk.reason}`);
+      assert.equal(chk.historyQuestion.ask, 'gaps');
+      assert.ok(chk.historyQuestion.unsettled.some((q) => q.jobId === env.expectedAskedJobId));
+      assert.equal(chk.approval.ok, false);
+      assert.doesNotMatch(chk.approval.first, /nothing to answer/i);
+      const off = batch.offer({ ...(await env.read()), runId: locked.runId, listId: ids.list }, { lockRoot: env.lockRoot, now: env.read.now ?? NOW, versions: [1, 2] });
+      assert.equal(off.ok, false);
+      assert.equal(off.finish, undefined, `${kind}: offer must not claim finish: historyCheck when a v2 question is waiting`);
+    }
+
+    // (3) Covered: approval.jobs excludes the affected job, historyQuestion asks about it, and offer agrees (refusing when alone, excluding when paired with clean job).
+    {
+      const env = makeCase(kind, COVERED, { includeClean: true });
+      const locked = find('lock', await env.read(), env.opts);
+      for (const a of locked.writes.appends ?? []) await env.services.sheet.appendRecords(a.tab, a.records);
+      const chk = find('check', { ...(await env.read()), runId: locked.runId }, env.opts);
+      assert.equal(chk.ok, true, `${kind} covered: ${chk.reason}`);
+      assert.equal(chk.approval.ok, true);
+      assert.deepEqual(chk.approval.jobs.map((j) => j.employer), ['Clean Co'], `${kind}: affected job must not be in approval.jobs`);
+      assert.equal(chk.historyQuestion?.ask, 'unsettled', `${kind}: historyQuestion must ask when covered`);
+      assert.ok(chk.historyQuestion.unsettled.some((q) => q.jobId === env.expectedAskedJobId && q.mark), `${kind}: historyQuestion must name ${env.expectedAskedJobId}`);
+      const offInput = await env.read();
+      const off = batch.offer({ ...offInput, runId: locked.runId, listId: ids.list }, { lockRoot: env.lockRoot, now: offInput.now, versions: [1, 2] });
+      assert.equal(off.ok, true, `${kind} offer: ${off.reason}`);
+      assert.equal(off.count, 1);
+      assert.ok(off.left.some((l) => l.jobId === ids.job.B && l.ask?.some((a) => a.jobId === env.expectedAskedJobId)), `${kind}: offer.left must ask about ${env.expectedAskedJobId}`);
+    }
+
+    // (4) Covered with ONLY the affected job on the list: approval.jobs is [] and offer refuses with left naming it.
+    {
+      const env = makeCase(kind, COVERED, { includeClean: false });
+      const locked = find('lock', await env.read(), env.opts);
+      for (const a of locked.writes.appends ?? []) await env.services.sheet.appendRecords(a.tab, a.records);
+      const chk = find('check', { ...(await env.read()), runId: locked.runId }, env.opts);
+      assert.equal(chk.ok, true, `${kind} alone: ${chk.reason}`);
+      assert.equal(chk.approval.ok, true);
+      assert.deepEqual(chk.approval.jobs, []);
+      const offInput = await env.read();
+      const off = batch.offer({ ...offInput, runId: locked.runId, listId: ids.list }, { lockRoot: env.lockRoot, now: offInput.now, versions: [1, 2] });
+      assert.equal(off.ok, false);
+      assert.ok(off.left.some((l) => l.jobId === ids.job.B && l.ask?.some((a) => a.jobId === env.expectedAskedJobId)), `${kind}: sole-job offer refusal must name ${env.expectedAskedJobId}`);
+    }
   }
 });

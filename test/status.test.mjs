@@ -320,3 +320,17 @@ test('a question that another answer settles is not counted as open', async () =
   assert.doesNotMatch(await shown([given, open]), /Other unanswered/);
   assert.match(await shown([given, open, unclear]), /^- Other unanswered questions · 1$/m);
 });
+
+test('when only the mail gap is open, status suggests finishing the history check instead of finding jobs', async () => {
+  const mailOnly = await screen((r) => {
+    const p = profile(r, 'historyCoverage');
+    p.value = JSON.stringify({ confirmed: true, confirmedNoPriorHistory: false, sources: [], from: '', to: '', gaps: ['Sent mail and receipts not fully checked'], undated: [] });
+  });
+  assert.match(mailOnly.text, /Say “finish my history check”, so these jobs can be approved\./);
+
+  const otherGap = await screen((r) => {
+    const p = profile(r, 'historyCoverage');
+    p.value = JSON.stringify({ confirmed: true, confirmedNoPriorHistory: false, sources: ['old log'], from: '', to: '', gaps: ['Not read: old log'], undated: [] });
+  });
+  assert.match(otherGap.text, /Say “find jobs” to confirm your earlier applications\./);
+});

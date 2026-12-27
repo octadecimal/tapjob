@@ -1,7 +1,7 @@
 // The only searches of a mailbox a skill may make, ready to use. Each one names
 // the employers it is about and the sites their mail comes from, and starts at
 // the first attempt. They are Gmail searches, with the time in the query itself.
-import { company, nameWords, SENDS_FOR, SHARED_MAIL, site, siteOfUrl } from './employers.mjs';
+import { company, HIRING_SYSTEMS, nameWords, SENDS_FOR, SHARED_MAIL, site, siteOfUrl } from './employers.mjs';
 
 const GMAIL_LIMIT = 1200;
 // Claude does not say whose mailbox its Gmail tool searches. There every query is
@@ -80,6 +80,12 @@ function findsAnything(name) {
   return letters.length < 3 || (words.length === 1 && boilerplate(words[0])) || words.every((word) => word.length === 1 || everyday(word));
 }
 const APPLICATION = 'subject:(application OR applying OR applied OR candidate OR candidacy)';
+// What a receipt, a reply or a rejection says. Loose words such as role or position
+// match newsletters, so many that the check could not finish.
+const HISTORY_WORDS = '("your application" OR "application for" OR "application to" OR "application with" OR "application at" OR "application was" OR "application has" OR "you applied" OR "for applying" OR "applying for" OR "applying to" OR "your interest in" OR "your candidacy" OR "your interview" OR "time to apply" OR "writing to apply" OR "received your resume" OR "received your CV" OR "other candidates" OR subject:(application OR applying OR applied OR candidate OR candidacy OR interview))';
+// The job boards that send a receipt for an application made there.
+const BOARD_RECEIPTS = '(from:linkedin.com OR from:indeed.com)';
+const EXCLUDE_ALERTS = ' -from:jobalerts-noreply@linkedin.com -from:jobs-listings@linkedin.com -from:alert@indeed.com';
 
 // A posting supplies the name and address, so neither may bring an operator.
 const phrase = (text) => {
@@ -96,27 +102,56 @@ const ofAddress = (address) => {
 const after = (since) => (since ? ` after:${Math.floor(Date.parse(since) / 1000)}` : '');
 
 // about: [{ employer?, urls?, addresses?, since? }]. sent: also what the person
-// wrote to them, or `only` that. Answers the queries, and in `unchecked` the employers no
-// search would find without reading mail that is about something else.
-export function mailSearches(about, { sent = false } = {}) {
+// wrote to them, or `only` that. history: true looks for any earlier application: a name
+// counts beside what application mail says or from the hiring system of its posting, and
+// job alerts are left out. reserve: the characters the caller puts before each query.
+// Answers the queries, and in `unchecked` the employers no search would find without
+// reading mail that is about something else.
+export function mailSearches(about, { sent = false, history = false, reserve = 0 } = {}) {
   const groups = [];
   const unchecked = [];
   const dated = about.map((one) => ({ ...one, since: Number.isFinite(Date.parse(one.since)) ? one.since : '' })).sort((a, b) => a.since.localeCompare(b.since));
+  // names: found beside application words. common: everyday names, so only in what a job
+  // board says about an application. hosted: pairs of a hiring system and a name, kept as
+  // pairs, since the system of one employer may send private mail that holds another's name.
+  const text = ({ names, common, hosted, terms, since }) => {
+    const bySystem = Map.groupBy([...hosted].map((pair) => pair.split('\n')), ([senders]) => senders);
+    const parts = [
+      ...(names.size ? [`((${[...names].join(' OR ')}) ${HISTORY_WORDS})`] : []),
+      ...[...bySystem].map(([senders, pairs]) => `((${senders}) (${pairs.map(([, name]) => name).join(' OR ')}))`),
+      ...(common.size ? [`(${BOARD_RECEIPTS} (${[...common].join(' OR ')}) (application OR applied))`] : []),
+      ...terms,
+    ];
+    return `(${parts.join(' OR ')})${history ? EXCLUDE_ALERTS : ''}${after(since)}`;
+  };
+  // Mail about attempts keeps its own measure, so its searches stay as they were.
+  const fits = (group) => (history ? text(group).length + reserve <= GMAIL_LIMIT : [...group.terms].join(' OR ').length <= GMAIL_LIMIT - 30);
   for (const { employer, urls = [], addresses = [], since, common } of dated) {
-    const from = urls.flatMap((url) => domains(siteOfUrl(url)));
-    const senders = [...(sent === 'only' ? [] : from.map((d) => `from:${d}`)), ...(sent ? from.map((d) => `to:${d}`) : []), ...addresses.flatMap(ofAddress)];
-    let named = phrase(company(employer));
-    if (named.length && (common || findsAnything(company(employer)))) named = senders.length || !since ? [] : [`(subject:${named[0]} ${APPLICATION})`];
-    const terms = [...named, ...senders];
-    if (!terms.length) {
+    const sites = urls.map((url) => siteOfUrl(url)).filter(Boolean);
+    const own = sites.filter((s) => !history || !HIRING_SYSTEMS.has(s)).flatMap(domains);
+    const systems = history && sent !== 'only' ? sites.filter((s) => HIRING_SYSTEMS.has(s)).map((s) => domains(s).map((d) => `from:${d}`).join(' OR ')) : [];
+    const senders = [...(sent === 'only' ? [] : own.map((d) => `from:${d}`)), ...(sent ? own.map((d) => `to:${d}`) : []), ...addresses.flatMap(ofAddress)];
+    const [name] = phrase(company(employer));
+    const loose = Boolean(name) && (common || findsAnything(company(employer)));
+    const add = { names: [], common: [], hosted: name ? systems.map((from) => `${from}\n${name}`) : [], terms: senders };
+    if (name && history && !loose) add.names = [name];
+    else if (name && !loose) add.terms = [name, ...senders];
+    else if (name && (history || (!senders.length && since))) {
+      if (history && sent !== 'only') add.common = [name];
+      add.terms = [...senders, `(subject:${name} ${APPLICATION})`];
+    }
+    const alone = { ...Object.fromEntries(Object.entries(add).map(([key, values]) => [key, new Set(values)])), since };
+    // One that Gmail would cut short finds nothing it can be trusted for.
+    if ((!add.names.length && !add.terms.length) || (history && !fits(alone))) {
       unchecked.push(String(employer ?? ''));
       continue;
     }
-    let group = groups.at(-1);
-    const all = new Set([...group?.terms ?? [], ...terms]);
+    const last = groups.at(-1);
+    const joined = { since: last?.since ?? since };
+    for (const key of Object.keys(add)) joined[key] = new Set([...last?.[key] ?? [], ...add[key]]);
     // Each group starts at its first attempt, which is its earliest.
-    if (group && Boolean(group.since) === Boolean(since) && [...all].join(' OR ').length <= GMAIL_LIMIT - 30) group.terms = all;
-    else groups.push(group = { terms: new Set(terms), since });
+    if (last && Boolean(last.since) === Boolean(since) && fits(joined)) Object.assign(last, joined);
+    else groups.push(alone);
   }
-  return { queries: groups.map(({ terms, since }) => `(${[...terms].join(' OR ')})${after(since)}`), unchecked };
+  return { queries: groups.map(text), unchecked };
 }

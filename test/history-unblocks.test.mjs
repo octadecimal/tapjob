@@ -153,4 +153,74 @@ test('within one run, check with runId after an incomplete round returns history
   const end = await finding('check');
   assert.deepEqual(end.historyEmployers, []);
 }));
+test('finish-history-check with unknown date and no passes unblocks approval via check.approval', () => runUnfinishedMailScenario(async ({ world, finding, approving, coverage, listId, job }) => {
+  // Make historyFrom null (no known date) with only MAIL_GAP open.
+  const { profileRows } = await world.store();
+  const row = profileRows.find((p) => p.key === 'historyCoverage');
+  await world.services.sheet.updateCells([{ tab: 'Profile', row: row._row, column: 1, value: JSON.stringify({ confirmed: true, confirmedNoPriorHistory: false, sources: ['old log'], from: '', to: '', gaps: [GAP], undated: ['old log'] }) }]);
+
+  const before = await finding('check');
+  assert.equal(before.historyFrom, null);
+  assert.equal(before.approval.ok, false);
+  assert.match(before.approval.why, new RegExp(GAP));
+  assert.match(before.approval.first, /Finish the history check/i);
+  assert.match(before.approval.first, /nothing to answer/i);
+
+  // Run the finish steps with no passes and no firstApplied date.
+  const { runId } = await finding('lock');
+  const given = await finding('searches', { employers: before.historyEmployers, from: before.historyFrom, known: before.historyKnown, first: before.historyFirst });
+  assert.deepEqual(given.unchecked, []);
+  await finding('plan', { runId, width: 'everything', sources: [], candidates: [], history: { mail: { checked: true, complete: true }, entries: [] } });
+  await finding('unlock', { runId, stop: 'history check finished' });
+
+  assert.deepEqual((await coverage()).gaps, []);
+  const after = await finding('check');
+  assert.equal(after.approval.ok, true);
+  assert.deepEqual(after.approval.jobs.map((j) => j.number), [job.number]);
+
+  const made = await approving(ids.make(9010), listId);
+  assert.equal(made.ok, true, made.reason);
+  assert.ok((await world.store()).applications.some((r) => r.jobId === job.jobId && r.state === 'queued'));
+}));
+
+test('finish-history-check with unknown date and a receipt excludes the job from check.approval and queue', () => runUnfinishedMailScenario(async ({ world, finding, approving, coverage, listId, job }) => {
+  const { profileRows } = await world.store();
+  const row = profileRows.find((p) => p.key === 'historyCoverage');
+  await world.services.sheet.updateCells([{ tab: 'Profile', row: row._row, column: 1, value: JSON.stringify({ confirmed: true, confirmedNoPriorHistory: false, sources: ['old log'], from: '', to: '', gaps: [GAP], undated: ['old log'] }) }]);
+
+  const before = await finding('check');
+  const { runId } = await finding('lock');
+  await finding('plan', {
+    runId, width: 'everything', sources: [], candidates: [],
+    history: {
+      mail: { checked: true, complete: true },
+      entries: [{ employer: 'Streamhouse', postingId: 'NEW-9', url: job.url, role: job.title, date: '2026-08-05', disposition: 'applied', evidence: 'mail receipt msg-new-9', confidence: 'confirmed' }],
+    },
+  });
+  await finding('unlock', { runId, stop: 'history check finished' });
+
+  assert.deepEqual((await coverage()).gaps, []);
+  const after = await finding('check');
+  assert.equal(after.approval.ok, true);
+  assert.deepEqual(after.approval.jobs, []);
+
+  const made = await approving(ids.make(9011), listId);
+  assert.equal(made.ok, false);
+  assert.equal((await world.store()).applications.some((r) => r.jobId === job.jobId), false);
+}));
+
+test('unfinished finish-history-check keeps check.approval false and approval refused', () => runUnfinishedMailScenario(async ({ world, finding, approving, listId }) => {
+  const { runId } = await finding('lock');
+  await finding('plan', { runId, width: 'everything', sources: [], candidates: [], history: { mail: { checked: true, complete: false }, entries: [] } });
+  await finding('unlock', { runId, stop: 'mail check incomplete' });
+
+  const after = await finding('check');
+  assert.equal(after.approval.ok, false);
+  assert.match(after.approval.why, new RegExp(GAP));
+
+  const refused = await approving(ids.make(9012), listId);
+  assert.equal(refused.ok, false);
+  assert.match(refused.reason, /Your earlier applications are not confirmed yet/);
+  assert.equal(refused.finish, 'historyCheck');
+}));
 });
