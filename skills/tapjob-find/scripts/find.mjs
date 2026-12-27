@@ -13,7 +13,7 @@ import { cellUpdates, reconcileAppend } from '../../shared/lib/writes.mjs';
 import { parseCell, isTime, isDate } from '../../shared/lib/values.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, holders, MAIL_GAP, oneRoleRule, onlyMailGap, reservable, settleHistory, standing, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
-import { queue } from '../../shared/lib/job-state.mjs';
+import { batchesOf, queue } from '../../shared/lib/job-state.mjs';
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
@@ -653,18 +653,27 @@ const coverageRows = (profile) => Object.entries(profile).filter(([k]) => k.star
 
 function historyQuestion(profile, jobs, waiting) {
   const history = profile.historyCoverage;
-  if (!history) return { ask: 'inventory' };
+  // The mail gap is no question. Without it, history nobody confirmed still needs its answer.
+  if (!history || (history.confirmed !== true && !list(history.gaps).some((gap) => gap !== MAIL_GAP) && !jobs.some((j) => j.history.some(unsettled)))) return { ask: 'inventory' };
   if (!historyCovered(profile)) return { ask: 'gaps', gaps: history.gaps ?? [], unsettled: jobs.filter((j) => j.history.some(unsettled)).map(about) };
   return waiting.length ? { ask: 'unsettled', unsettled: waiting } : null;
 }
 
 const LOOK_UP = /not read on the employer’s own page|not seen to be open/;
-function uncheckedEmployers(profile, jobs, openListId) {
-  if (!openListId || !list(profile.historyCoverage?.gaps).includes(MAIL_GAP)) return [];
+// What `offer` would list now: the open list, and jobs that follow on one approved before.
+function approvable(store, openListId, now) {
+  const lists = [...new Set(store.jobs.map((j) => j.listId).filter(Boolean))]
+    .filter((id) => id === openListId || !batchesOf(store.profile, id).some((batch) => !batch.ready && !batch.cancelledAt));
+  return lists.flatMap((id) => queue(store, id, now).chosen);
+}
+function uncheckedEmployers(store, openListId, now) {
+  const { profile, jobs } = store;
+  if (!list(profile.historyCoverage?.gaps).includes(MAIL_GAP)) return [];
+  const following = new Set(approvable(store, openListId, now));
   const seen = new Set();
   const out = [];
   for (const job of jobs) {
-    if (job.listId !== openListId) continue;
+    if (!(openListId && job.listId === openListId) && !following.has(job)) continue;
     const key = job.employerKey || employerKey(job.employer);
     if (!key) continue;
     const urls = [job.url, ...list(job.aliases)].filter((u) => u && employerUrl(u));
@@ -681,8 +690,7 @@ function uncheckedEmployers(profile, jobs, openListId) {
 function approvalState(store, openListId, now) {
   const { profile } = store;
   if (historyCovered(profile)) {
-    const jobs = openListId ? queue(store, openListId, now).chosen : [];
-    return { ok: true, jobs: jobs.map(({ number, employer, title, url }) => ({ number, employer, title, url })) };
+    return { ok: true, jobs: approvable(store, openListId, now).map(({ listId, number, employer, title, url }) => ({ listId, number, employer, title, url })) };
   }
   const history = profile.historyCoverage;
   const gaps = list(history?.gaps);
@@ -722,7 +730,7 @@ function check(ctx, input, env) {
     historyKnown: earliestDate(knownDatesOf(profile, store)),
     historyFirst: profile.historyCoverage?.first ?? null,
     historyUndated: profile.historyCoverage?.first ? [] : openEnded(profile.historyCoverage),
-    historyEmployers: uncheckedEmployers(profile, store.jobs, open[0]),
+    historyEmployers: uncheckedEmployers(store, open[0], input.now),
     approval: approvalState(store, open[0], input.now),
   };
 }
@@ -752,10 +760,10 @@ function searches({ employers = [], from: saved, known, first: savedFirst, histo
   if (from !== null && !(isDate(from) && Date.parse(from) <= Date.parse(now) + 86400000)) correct('`from` is `historyFrom` as `check` returned it: a date such as `2025-01-31`, not in the future, or `null`.');
   // A day earlier, for whatever time zone they meant.
   const since = from && new Date(Date.parse(from) - 86400000).toISOString();
-  const about = employers.map(({ employer, url, common }) => ({ employer, urls: url ? [url] : [], since, ...(common !== undefined && { common }) }));
-  const { queries, unchecked } = mailSearches(about, { sent: !session, history: true });
+  const about = employers.map(({ employer, url, common }) => ({ employer, urls: url && employerUrl(url) ? [url] : [], since, ...(common !== undefined && { common }) }));
+  const { queries, unchecked } = mailSearches(about, { sent: !session, history: true, reserve: inMailbox('', mailbox, session).length });
   // Mail they sent was delivered to somebody else, so there it is a search of its own.
-  const sent = session ? mailSearches(about, { sent: 'only', history: true }).queries.map((query) => sentFrom(query, mailbox)) : [];
+  const sent = session ? mailSearches(about, { sent: 'only', history: true, reserve: sentFrom('', mailbox).length }).queries.map((query) => sentFrom(query, mailbox)) : [];
   const own = (query) => inMailbox(query, mailbox, session);
   const first = session ? mailboxFirst(mailRun({ binding, now, runId: localLockHolder(binding.sheetId, env.lockOptions)?.runId }, mailbox, env)) : {};
   return { ok: true, ...first, alerts: own(ALERT_SEARCH), history: [...queries.map(own), ...sent], unchecked };

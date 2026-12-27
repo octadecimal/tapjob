@@ -99,8 +99,8 @@ the same way.
 1. `check`. It returns the saved search settings, what to ask about earlier
    applications, the open list, its jobs that wait on an answer (`waiting`), jobs an
    earlier search never looked up at the employer (`lookUp`), where earlier
-   searches of the same settings stopped, and `approval` (`{ ok: true, jobs }` when
-   history is covered, or `{ ok: false, why, first }` when it is not).
+   searches of the same settings stopped, and `approval` (`{ ok: true, jobs }`, each
+   job with its `listId`, when history is covered, or `{ ok: false, why, first }` when it is not).
 2. Ask how wide to queue. Default to `everything`.
    - `everything`: title, location and pay filters.
    - `mustHaves`: also evidence for every listed hard requirement.
@@ -172,7 +172,11 @@ the width question.
    `known: historyKnown`, and `first: historyFirst`. Read every query through every
    page (following [the common-word stop rule](../shared/operations.md#searching-mail)),
    and add every match to `history.entries`.
-3. `lock`, then `plan` with `width: "everything"`, `sources: []`, `candidates: []`,
+3. `lock`, read the Sheet again and run `check` with the `runId`. When
+   `historyEmployers`, `historyFrom`, `historyKnown` or `historyFirst` differ from what
+   you searched with, run `searches` again with the new ones and read those too: the
+   plan clears the gap for every listed job. Then `plan` with
+   `width: "everything"`, `sources: []`, `candidates: []`,
    no `passes`, and `history: { "mail": { "checked": true, "complete": <true only under the existing rule> }, "entries": [...] }`,
    then `unlock`. Keep a `heartbeat` at least every ten minutes while locked.
 4. `mail.complete` is true only under the existing rule (every search read to the end

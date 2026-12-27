@@ -717,7 +717,7 @@ test('an uncovered history reports provisional counts and offers no applying', a
   const { screen } = await m.call('report');
   assert.match(screen, /provisional/);
   assert.doesNotMatch(screen, /apply to all/);
-  assert.match(actions(screen)[0], /finish my history check/);
+  assert.match(actions(screen)[0], /Answer the questions about your earlier applications/);
 });
 
 test('the command reads standard input, writes no record files and runs when installed beside shared', async () => {
@@ -911,15 +911,15 @@ test('searches passes common per employer (including session mode) and rejects b
   const employers = [{ employer: 'ZetaCorp', url: 'https://careers.zeta.example/1', common: true }, { employer: 'AlphaCorp', url: 'https://careers.alpha.example/1' }];
   const direct = find('searches', { now: NOW, employers, from: null });
   assert.equal(direct.ok, true, direct.reason);
-  assert.deepEqual(direct.history, ['((("AlphaCorp") ("your application" OR "application for" OR "application to" OR "application with" OR "application at" OR "application was" OR "application has" OR "you applied" OR "for applying" OR "applying for" OR "applying to" OR "your interest in" OR "your candidacy" OR "your interview" OR subject:(application OR applying OR applied OR candidate OR candidacy OR interview))) OR from:zeta.example OR to:zeta.example OR from:alpha.example OR to:alpha.example) -from:jobalerts-noreply@linkedin.com -from:jobs-listings@linkedin.com -from:alert@indeed.com']);
+  assert.deepEqual(direct.history, ['((("AlphaCorp") ("your application" OR "application for" OR "application to" OR "application with" OR "application at" OR "application was" OR "application has" OR "you applied" OR "for applying" OR "applying for" OR "applying to" OR "your interest in" OR "your candidacy" OR "your interview" OR "time to apply" OR "writing to apply" OR "received your resume" OR "received your CV" OR "other candidates" OR subject:(application OR applying OR applied OR candidate OR candidacy OR interview))) OR from:zeta.example OR to:zeta.example OR (subject:"ZetaCorp" subject:(application OR applying OR applied OR candidate OR candidacy)) OR from:alpha.example OR to:alpha.example) -from:jobalerts-noreply@linkedin.com -from:jobs-listings@linkedin.com -from:alert@indeed.com']);
 
   const mailbox = 'person@example.test';
   writeFileSync(join(m.project, '.tapjob', 'binding.json'), JSON.stringify({ ...binding, mailbox }));
   const session = find('searches', { now: NOW, employers, from: null, binding: { ...binding, mailbox } }, { ...m.opts, session: 's1' });
   assert.equal(session.ok, true, session.reason);
   assert.deepEqual(session.history, [
-    `deliveredto:${mailbox} ((("AlphaCorp") ("your application" OR "application for" OR "application to" OR "application with" OR "application at" OR "application was" OR "application has" OR "you applied" OR "for applying" OR "applying for" OR "applying to" OR "your interest in" OR "your candidacy" OR "your interview" OR subject:(application OR applying OR applied OR candidate OR candidacy OR interview))) OR from:zeta.example OR from:alpha.example) -from:jobalerts-noreply@linkedin.com -from:jobs-listings@linkedin.com -from:alert@indeed.com`,
-    `in:sent from:${mailbox} ((("AlphaCorp") ("your application" OR "application for" OR "application to" OR "application with" OR "application at" OR "application was" OR "application has" OR "you applied" OR "for applying" OR "applying for" OR "applying to" OR "your interest in" OR "your candidacy" OR "your interview" OR subject:(application OR applying OR applied OR candidate OR candidacy OR interview))) OR to:zeta.example OR to:alpha.example) -from:jobalerts-noreply@linkedin.com -from:jobs-listings@linkedin.com -from:alert@indeed.com`,
+    `deliveredto:${mailbox} ((("AlphaCorp") ("your application" OR "application for" OR "application to" OR "application with" OR "application at" OR "application was" OR "application has" OR "you applied" OR "for applying" OR "applying for" OR "applying to" OR "your interest in" OR "your candidacy" OR "your interview" OR "time to apply" OR "writing to apply" OR "received your resume" OR "received your CV" OR "other candidates" OR subject:(application OR applying OR applied OR candidate OR candidacy OR interview))) OR from:zeta.example OR (subject:"ZetaCorp" subject:(application OR applying OR applied OR candidate OR candidacy)) OR from:alpha.example) -from:jobalerts-noreply@linkedin.com -from:jobs-listings@linkedin.com -from:alert@indeed.com`,
+    `in:sent from:${mailbox} ((("AlphaCorp") ("your application" OR "application for" OR "application to" OR "application with" OR "application at" OR "application was" OR "application has" OR "you applied" OR "for applying" OR "applying for" OR "applying to" OR "your interest in" OR "your candidacy" OR "your interview" OR "time to apply" OR "writing to apply" OR "received your resume" OR "received your CV" OR "other candidates" OR subject:(application OR applying OR applied OR candidate OR candidacy OR interview))) OR to:zeta.example OR (subject:"ZetaCorp" subject:(application OR applying OR applied OR candidate OR candidacy)) OR to:alpha.example) -from:jobalerts-noreply@linkedin.com -from:jobs-listings@linkedin.com -from:alert@indeed.com`,
   ]);
 
   for (const bad of ['yes', 1, null, {}]) {
@@ -3800,6 +3800,17 @@ test('check.approval reports gaps or matches offer parity, and report action ref
   assert.match(otherGapScreen, /Answer the questions about your earlier applications/);
 });
 
+test('history nobody confirmed asks for the inventory, even when only the mail is unread', async () => {
+  const m = await machine((r) => {
+    blank(r);
+    r.Profile.find((p) => p.key === 'historyCoverage').value = JSON.stringify({ confirmed: false, confirmedNoPriorHistory: false, sources: [], from: '', to: '', gaps: ['Sent mail and receipts not fully checked'], undated: [] });
+  });
+  const checked = await m.call('check');
+  assert.equal(checked.ok, true, checked.reason);
+  assert.deepEqual(checked.historyQuestion, { ask: 'inventory' });
+  assert.match(checked.approval.first, /historyQuestion/);
+});
+
 test('check.approval.jobs matches offer exactly across ticked, unticked, closed, applied, and one-per-employer jobs', async () => {
   const { offer } = await import('../skills/tapjob-apply/lib/batch.mjs');
   const { startRun, stopRun } = await import('../skills/tapjob-apply/submit/practice/world.mjs');
@@ -3866,4 +3877,13 @@ test('check.approval.jobs matches offer exactly across ticked, unticked, closed,
   assert.equal(offered.ok, true, offered.reason);
   assert.equal(checked.approval.jobs.length, offered.count);
   assert.ok(offered.screen.includes(`${checked.approval.jobs[0].number} | ${checked.approval.jobs[0].employer} · ${checked.approval.jobs[0].title}`));
+
+  // Once that list is approved, a job ticked on it later is offered again, so it is named too.
+  await m.write({ writes: { updates: [], appends: [{ tab: 'Profile', records: [{
+    key: `batch/${ids.make(8200)}`, scope: '', source: 'tapjob', updatedAt: now,
+    value: JSON.stringify({ listId: summary.listId, mode: 'away', approvedAt: now, scope: { jobs: [] }, count: 0, ready: true }),
+  }] }] } });
+  const later = await m.call('check', { runId: m.runId });
+  assert.equal(later.openList, null);
+  assert.deepEqual(later.approval.jobs.map((j) => [j.employer, j.listId]), [['PlainCo', summary.listId]]);
 });

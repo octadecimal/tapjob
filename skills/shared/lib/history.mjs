@@ -63,7 +63,8 @@ export function historyCovered(profile) {
   return coverage?.confirmed === true && Array.isArray(coverage.gaps) && coverage.gaps.length === 0;
 }
 
-export const onlyMailGap = (profile) => Boolean(profile.historyCoverage) && Array.isArray(profile.historyCoverage.gaps) && profile.historyCoverage.gaps.length === 1 && profile.historyCoverage.gaps[0] === MAIL_GAP;
+// Confirmed by the person, with nothing left but the mail, which they need not answer.
+export const onlyMailGap = (profile) => profile.historyCoverage?.confirmed === true && Array.isArray(profile.historyCoverage.gaps) && profile.historyCoverage.gaps.length === 1 && profile.historyCoverage.gaps[0] === MAIL_GAP;
 
 const counts = (h) => h.outcome !== 'notApplied' || h.confidence === 'ambiguous';
 const sure = (h) => HISTORY_OUTCOMES.includes(h.outcome) && h.confidence !== 'ambiguous';

@@ -1038,7 +1038,7 @@ test('every mail search names the mailbox', (t) => {
   const employers = [{ employer: 'Example Widgets', url: 'https://careers.widgets.example/jobs/1' }];
   const asked = { employers, from: '2026-12-01', root: w.project };
   const after = ' after:1795996800';
-  const words = '("your application" OR "application for" OR "application to" OR "application with" OR "application at" OR "application was" OR "application has" OR "you applied" OR "for applying" OR "applying for" OR "applying to" OR "your interest in" OR "your candidacy" OR "your interview" OR subject:(application OR applying OR applied OR candidate OR candidacy OR interview))';
+  const words = '("your application" OR "application for" OR "application to" OR "application with" OR "application at" OR "application was" OR "application has" OR "you applied" OR "for applying" OR "applying for" OR "applying to" OR "your interest in" OR "your candidacy" OR "your interview" OR "time to apply" OR "writing to apply" OR "received your resume" OR "received your CV" OR "other candidates" OR subject:(application OR applying OR applied OR candidate OR candidacy OR interview))';
   const excl = '-from:jobalerts-noreply@linkedin.com -from:jobs-listings@linkedin.com -from:alert@indeed.com';
   assert.deepEqual(find('searches', asked, env).history, [
     `deliveredto:${ME} ((("Example Widgets") ${words}) OR from:widgets.example) ${excl}${after}`,
