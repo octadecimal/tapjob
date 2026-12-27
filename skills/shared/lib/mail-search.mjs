@@ -83,6 +83,8 @@ const APPLICATION = 'subject:(application OR applying OR applied OR candidate OR
 // What a receipt, a reply or a rejection says. Loose words such as role or position
 // match newsletters, so many that the check could not finish.
 const HISTORY_WORDS = '("your application" OR "application for" OR "application to" OR "application with" OR "application at" OR "application was" OR "application has" OR "you applied" OR "for applying" OR "applying for" OR "applying to" OR "your interest in" OR "your candidacy" OR "your interview" OR "time to apply" OR "writing to apply" OR "received your resume" OR "received your CV" OR "other candidates" OR subject:(application OR applying OR applied OR candidate OR candidacy OR interview))';
+// The job boards that send a receipt for an application made there.
+const BOARD_RECEIPTS = '(from:linkedin.com OR from:indeed.com)';
 const EXCLUDE_ALERTS = ' -from:jobalerts-noreply@linkedin.com -from:jobs-listings@linkedin.com -from:alert@indeed.com';
 
 // A posting supplies the name and address, so neither may bring an operator.
@@ -109,11 +111,15 @@ export function mailSearches(about, { sent = false, history = false, reserve = 0
   const groups = [];
   const unchecked = [];
   const dated = about.map((one) => ({ ...one, since: Number.isFinite(Date.parse(one.since)) ? one.since : '' })).sort((a, b) => a.since.localeCompare(b.since));
-  // names: found beside application words. common: everyday names, by hiring system only.
-  const text = ({ names, common, systems, terms, since }) => {
+  // names: found beside application words. common: everyday names, so only in what a job
+  // board says about an application. hosted: pairs of a hiring system and a name, kept as
+  // pairs, since the system of one employer may send private mail that holds another's name.
+  const text = ({ names, common, hosted, terms, since }) => {
+    const bySystem = Map.groupBy([...hosted].map((pair) => pair.split('\n')), ([senders]) => senders);
     const parts = [
-      ...(names.size ? [`((${[...names].join(' OR ')}) ${[HISTORY_WORDS.slice(0, -1), ...systems].join(' OR ')}))`] : []),
-      ...(common.size ? [`((${[...systems].join(' OR ')}) (${[...common].join(' OR ')}))`] : []),
+      ...(names.size ? [`((${[...names].join(' OR ')}) ${HISTORY_WORDS})`] : []),
+      ...[...bySystem].map(([senders, pairs]) => `((${senders}) (${pairs.map(([, name]) => name).join(' OR ')}))`),
+      ...(common.size ? [`(${BOARD_RECEIPTS} (${[...common].join(' OR ')}) (application OR applied))`] : []),
       ...terms,
     ];
     return `(${parts.join(' OR ')})${history ? EXCLUDE_ALERTS : ''}${after(since)}`;
@@ -123,18 +129,20 @@ export function mailSearches(about, { sent = false, history = false, reserve = 0
   for (const { employer, urls = [], addresses = [], since, common } of dated) {
     const sites = urls.map((url) => siteOfUrl(url)).filter(Boolean);
     const own = sites.filter((s) => !history || !HIRING_SYSTEMS.has(s)).flatMap(domains);
-    const systems = history && sent !== 'only' ? sites.filter((s) => HIRING_SYSTEMS.has(s)).flatMap(domains).map((d) => `from:${d}`) : [];
+    const systems = history && sent !== 'only' ? sites.filter((s) => HIRING_SYSTEMS.has(s)).map((s) => domains(s).map((d) => `from:${d}`).join(' OR ')) : [];
     const senders = [...(sent === 'only' ? [] : own.map((d) => `from:${d}`)), ...(sent ? own.map((d) => `to:${d}`) : []), ...addresses.flatMap(ofAddress)];
     const [name] = phrase(company(employer));
     const loose = Boolean(name) && (common || findsAnything(company(employer)));
-    const add = { names: [], common: [], systems, terms: senders };
+    const add = { names: [], common: [], hosted: name ? systems.map((from) => `${from}\n${name}`) : [], terms: senders };
     if (name && history && !loose) add.names = [name];
     else if (name && !loose) add.terms = [name, ...senders];
     else if (name && (history || (!senders.length && since))) {
-      if (systems.length) add.common = [name];
+      if (history && sent !== 'only') add.common = [name];
       add.terms = [...senders, `(subject:${name} ${APPLICATION})`];
     }
-    if (!add.names.length && !add.terms.length) {
+    const alone = { ...Object.fromEntries(Object.entries(add).map(([key, values]) => [key, new Set(values)])), since };
+    // One that Gmail would cut short finds nothing it can be trusted for.
+    if ((!add.names.length && !add.terms.length) || (history && !fits(alone))) {
       unchecked.push(String(employer ?? ''));
       continue;
     }
@@ -143,7 +151,7 @@ export function mailSearches(about, { sent = false, history = false, reserve = 0
     for (const key of Object.keys(add)) joined[key] = new Set([...last?.[key] ?? [], ...add[key]]);
     // Each group starts at its first attempt, which is its earliest.
     if (last && Boolean(last.since) === Boolean(since) && fits(joined)) Object.assign(last, joined);
-    else groups.push({ ...Object.fromEntries(Object.entries(add).map(([key, values]) => [key, new Set(values)])), since });
+    else groups.push(alone);
   }
   return { queries: groups.map(text), unchecked };
 }

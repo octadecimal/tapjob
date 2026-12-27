@@ -95,7 +95,7 @@ test('finding jobs gives the searches for alerts and for earlier applications', 
   for (const from of [undefined, '', 'last year', '2025-02-31', '2999-01-01']) assert.match(find('searches', { employers, from }).reason, /`from`/, String(from));
   // An everyday name with no site is still looked for, in a subject about an application.
   const undatedOn = find('searches', { employers: [{ employer: 'On' }, { employer: 'Alpha' }], from: null });
-  assert.deepEqual([undatedOn.unchecked, undatedOn.history], [[], [`((("Alpha") ${words}) OR (subject:"On" subject:(application OR applying OR applied OR candidate OR candidacy))) ${excl}`]]);
+  assert.deepEqual([undatedOn.unchecked, undatedOn.history], [[], [`((("Alpha") ${words}) OR ((from:linkedin.com OR from:indeed.com) ("On") (application OR applied)) OR (subject:"On" subject:(application OR applying OR applied OR candidate OR candidacy))) ${excl}`]]);
 });
 
 test('the mail of a new account is looked for by its site, once that is allowed', () => inWorld(undefined, async (world) => {
@@ -266,4 +266,22 @@ test('a history search leaves room for the mailbox it is held to', () => {
   assert.deepEqual(unchecked, []);
   assert.ok(queries.length > 1 && queries.every((query) => query.length + reserve <= 1200), queries.map((q) => q.length).join());
   for (const { employer } of many) assert.ok(queries.some((query) => query.includes(`"${employer}"`)), employer);
+});
+
+test('employers searched together find no more than each alone, and a job board receipt counts for an everyday name', () => {
+  const at = { to: 'person@example.test', receivedAt: '2026-12-23T12:00:00Z' };
+  const lantern = { employer: 'Lantern', urls: ['https://jobs.lever.co/lantern'] };
+  const zeta = { employer: 'Zeta Labs', urls: ['https://ats.rippling.com/zetalabs/1'] };
+  const payroll = (text) => ({ ...at, from: 'payroll@rippling.com', subject: 'Payday', text });
+  for (const common of [undefined, true]) {
+    const [both, ...more] = made([{ ...lantern, common }, { ...zeta }, { employer: 'On', urls: ['https://jobs.lever.co/on'] }], { sent: true, history: true });
+    assert.deepEqual(more, []);
+    assert.equal(matches(both, payroll('You will be paid on Friday.')), false);
+    assert.equal(matches(both, payroll('Ask your lantern to update the bank details.')), false);
+    assert.equal(matches(both, payroll('Zeta Labs has read your letter.')), true);
+    const receipt = { ...at, from: 'indeedapply@indeed.com', subject: 'Application submitted: Analyst', text: 'Your application for Analyst at Lantern was submitted successfully.' };
+    assert.equal(matches(both, receipt), true, String(common));
+  }
+  const long = { employer: 'Synthetic '.repeat(120).trim() };
+  assert.deepEqual(mailSearches([long, zeta], { history: true }).unchecked, [long.employer]);
 });
