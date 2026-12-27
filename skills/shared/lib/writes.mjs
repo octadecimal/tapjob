@@ -7,6 +7,9 @@ import { digestOf } from './digest.mjs';
 // table is parseTable's result from a complete, fresh read. Each update names
 // the row where the ID was just seen; write it, then re-read by ID.
 export function cellUpdates(tab, table, id, changes, options = {}) {
+  if (tab === APPLICATION_HISTORY_TAB) {
+    throw new TapjobError('IMMUTABLE', 'ApplicationHistory rows are append-only and cannot be updated in place.');
+  }
   const version = options?.version ?? SCHEMA_VERSION;
   const { id: idColumn, columns: types } = tabsForVersion(version)[tab];
   const record = table.records.find((r) => r[idColumn] === id);

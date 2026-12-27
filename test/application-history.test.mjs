@@ -25,6 +25,7 @@ import {
   rowToken,
   oldHistoryDigest,
   formatHistoryRows,
+  parseHistoryRows,
   buildHistoryMark,
   parseHistoryMark,
   planHistoryChange,
@@ -33,6 +34,7 @@ import {
   planHistoryAnswer,
   planNewJobHistory,
 } from '../skills/shared/lib/history-events.mjs';
+import { wholeAnswer } from '../skills/shared/lib/claude-reads.mjs';
 import { createClaudeConnector } from '../skills/shared/practice/connector.mjs';
 import { createPracticeServices, readSnapshot } from '../skills/shared/practice/services.mjs';
 import {
@@ -273,13 +275,43 @@ test('claude-reads missing-tab refusal never asks version 1 to restore Applicati
   assert.ok(v2Taken.input.tabs.ApplicationHistory);
 });
 
-test('context proven and openSheet respect version and refuse v2 by default', () => {
+test('context proven and openSheet respect version, refuse v2 by default, and work end-to-end when v2 is enabled', (t) => {
   const s = snapshotV2();
+  const root = mkdtempSync(join(tmpdir(), 'tapjob-ctx-v2-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const project = join(root, 'project');
+  const lockRoot = join(root, 'locks');
+  mkdirSync(join(project, '.tapjob'), { recursive: true });
   const binding = { profileId: ids.profile, deviceId: ids.device, mailbox: 'person@example.test', sheetId: ids.sheet, writerEpoch: 1, active: true };
-  const input = { tabs: s.tabs, accounts: ['person@example.test'], file: { id: ids.sheet, owner: 'person@example.test', sharedWith: [], trashed: false } };
+  writeFileSync(join(project, '.tapjob', 'binding.json'), JSON.stringify(binding));
+  const input = { root: project, tabs: s.tabs, accounts: ['person@example.test'], file: { id: ids.sheet, owner: 'person@example.test', sharedWith: [], trashed: false } };
+
+  // Default (outside tests): v2 is refused by both proven and openSheet
   assert.equal(proven(input, binding)?.refusal.code, 'SCHEMA_VERSION');
+  const refused = openSheet(input, { now: NOW, lockRoot });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, 'SCHEMA_VERSION');
+
+  // With versions: [1, 2], openSheet opens v2, loads historyIntegrity, appends ApplicationHistory, updates Jobs, and refuses updating ApplicationHistory
   assert.equal(proven(input, binding, V2), null);
-  assert.equal(typeof openSheet, 'function');
+  const ctx = openSheet(input, { now: NOW, lockRoot }, V2);
+  assert.equal(ctx.ok, true, ctx.reason);
+  assert.equal(ctx.store.profile.schemaVersion, 2);
+  assert.equal(ctx.store.historyIntegrity.get(ids.job.F).whole, true);
+  const jobF = ctx.store.jobs.find((j) => j.jobId === ids.job.F);
+  const ev = makeEventRow(jobF, { position: 1, outcome: 'applied', confidence: 'confirmed' });
+  const appended = ctx.append('ApplicationHistory', ev);
+  assert.equal(appended.tab, 'ApplicationHistory');
+  assert.equal(appended.values[0], ev.eventId);
+  const updated = ctx.update('Jobs', jobF.jobId, { historyRows: formatHistoryRows('', [ev]) });
+  assert.equal(updated[0].header, 'historyRows');
+
+  // Missing ApplicationHistory tab is refused by openSheet
+  const missingTab = cloneV2(s);
+  delete missingTab.tabs.ApplicationHistory;
+  const missRes = openSheet({ ...input, tabs: missingTab.tabs }, { now: NOW, lockRoot }, V2);
+  assert.equal(missRes.ok, false);
+  assert.deepEqual(missRes.missing, ['tabs.ApplicationHistory']);
 });
 
 // ---- Task 2 tests: Loader, parity with v1, postingMatch, faults, subsets, repair, size limit ----
@@ -550,9 +582,9 @@ test('every subset of an evidence save holds unless exact before/after, and repe
       assert.ok(holders(subStore, subStore.jobs, sibJob, NOW).some((j) => j.jobId === subJob.jobId), `mask ${mask} in sibling holders`);
     }
 
-    // Repeat with DIFFERENT recordedAt ends in exact target set
-    const repeat = planHistoryEvidence(subStore, subJob, newEntries, { now: '2026-12-24T18:45:00Z' });
-    assert.equal(repeat.ok, true, `repeat mask ${mask}`);
+    // Same-run repeat with DIFFERENT recordedAt ends in exact target set on EVERY subset
+    const repeat = planHistoryEvidence(subStore, subJob, newEntries, { now: '2026-12-24T18:45:00Z', repeating: plan });
+    assert.equal(repeat.ok, true, `same-run repeat mask ${mask}: ${repeat.reason}`);
     const recoveredSnap = applyV2Parts(subSnap, jobF.jobId, {
       ...(repeat.jobUpdate && { listValue: repeat.jobUpdate.historyRows }),
       rows: repeat.rows,
@@ -560,6 +592,20 @@ test('every subset of an evidence save holds unless exact before/after, and repe
     const recoveredStore = loadStore(recoveredSnap, V2);
     assert.equal(recoveredStore.historyIntegrity.get(jobF.jobId).whole, true, `recovered mask ${mask} whole`);
     assert.deepEqual(recoveredStore.jobs.find((j) => j.jobId === jobF.jobId).history, targetHistory, `recovered mask ${mask} history`);
+
+    // Later-session repeat (without `repeating`): completes when list already named the rows, stays held when unlisted rows landed without list!
+    const laterRepeat = planHistoryEvidence(subStore, subJob, newEntries, { now: '2026-12-24T18:45:00Z' });
+    assert.equal(laterRepeat.ok, true, `later-session mask ${mask}`);
+    const laterSnap = applyV2Parts(subSnap, jobF.jobId, {
+      ...(laterRepeat.jobUpdate && { listValue: laterRepeat.jobUpdate.historyRows }),
+      rows: laterRepeat.rows,
+    });
+    const laterStore = loadStore(laterSnap, V2);
+    if (hasList || mask === 0) {
+      assert.equal(laterStore.historyIntegrity.get(jobF.jobId).whole, true, `later-session recovered mask ${mask}`);
+    } else {
+      assert.equal(laterStore.historyIntegrity.get(jobF.jobId).whole, false, `later-session keeps unlisted mask ${mask} held`);
+    }
 
     // After each subset: deleted row -> held!
     const delSnap = cloneV2(subSnap);
@@ -637,14 +683,12 @@ test('every subset of an answer save holds unless exact before/after, retries re
     assert.equal(recoveredStore.historyIntegrity.get(jobF.jobId).whole, true, `answer recovered mask ${mask}`);
     assert.deepEqual(recoveredStore.jobs.find((j) => j.jobId === jobF.jobId).history, targetHistory, `answer history mask ${mask}`);
 
-    // Second (different) answer to the same question after any non-empty subset is REFUSED!
+    // Second (different) answer to the same question after ANY non-empty subset is REFUSED (both outcome AND date)!
     if (mask > 0) {
       const secondOutcome = planHistoryAnswer(subStore, subJob, { outcome: 'applied', date: '', mark }, { now: '2026-12-03T12:10:00Z' });
       assert.equal(secondOutcome.ok, false, `second outcome refused on mask ${mask}`);
-      if (hasList || Boolean(mask & 8)) {
-        const secondDate = planHistoryAnswer(subStore, subJob, { outcome: 'rejected', date: '2026-12-02', mark }, { now: '2026-12-03T12:10:00Z' });
-        assert.equal(secondDate.ok, false, `second date refused on mask ${mask}`);
-      }
+      const secondDate = planHistoryAnswer(subStore, subJob, { outcome: 'rejected', date: '2026-12-02', mark }, { now: '2026-12-03T12:10:00Z' });
+      assert.equal(secondDate.ok, false, `second date refused on mask ${mask}`);
     }
 
     // After each subset: deleted base row -> held AND retry refused!
@@ -671,51 +715,62 @@ test('every subset of an answer save holds unless exact before/after, retries re
 });
 
 test('still open repair never frees the employer, including Dec 1 applied, Dec 2 ending, answer on Dec 3', () => {
-  // Build a not-whole job with applied Dec 1 and rejected Dec 2 (e.g. a 3rd row was deleted so job is not whole)
-  const makeBroken = () => snapshotV2((all) => {
-    const j = all.Jobs.find((x) => x.jobId === ids.job.F);
-    const e1 = makeEventRow(j, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail' });
-    const e2 = makeEventRow(j, { position: 2, date: '2026-12-02', outcome: 'rejected', confidence: 'confirmed', source: 'mail' });
-    const deleted = makeEventRow(j, { position: 3, date: '2026-12-02', outcome: 'uncertain', confidence: 'ambiguous', source: 'mail' });
-    j.historyRows = formatHistoryRows('', [e1, e2, deleted]);
-    all.ApplicationHistory.push(e1, e2); // `deleted` is missing -> job is not whole!
-    // Add a sibling job at the same employer to check employerReservation directly
-    all.Jobs.push({
-      ...all.Jobs.find((x) => x.jobId === ids.job.F),
-      jobId: ids.make(777), postingId: 'P-F-sibling', url: 'https://jobs.example.test/F-sibling',
-      selected: false, listId: null, number: null, historyRows: oldHistoryDigest(''),
-    });
+  // Use a dedicated job with NO queued application and selected: false so ONLY its history can reserve the employer.
+  const targetId = ids.make(776);
+  const siblingId = ids.make(777);
+  const makePair = (broken = true) => snapshotV2((all) => {
+    const template = all.Jobs.find((x) => x.jobId === ids.job.F);
+    const target = {
+      ...template, jobId: targetId, employer: 'Willow Corp', employerKey: 'willow-corp',
+      postingId: 'W-1', url: 'https://willow.example.test/1', selected: false, listId: null, number: null,
+    };
+    const sibling = {
+      ...template, jobId: siblingId, employer: 'Willow Corp', employerKey: 'willow-corp',
+      postingId: 'W-2', url: 'https://willow.example.test/2', selected: false, listId: null, number: null,
+      historyRows: oldHistoryDigest(''),
+    };
+    const e1 = makeEventRow(target, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail' });
+    const e2 = makeEventRow(target, { position: 2, date: '2026-12-02', outcome: 'rejected', confidence: 'confirmed', source: 'mail' });
+    const deleted = makeEventRow(target, { position: 3, date: '2026-12-02', outcome: 'uncertain', confidence: 'ambiguous', source: 'mail' });
+    target.historyRows = formatHistoryRows('', broken ? [e1, e2, deleted] : [e1, e2]);
+    all.Jobs.push(target, sibling);
+    all.ApplicationHistory.push(e1, e2);
   });
 
-  // Test every date the person might pass on Dec 3 (including blank -> Dec 3, Dec 1, Dec 2, Dec 3, Dec 5)
+  // Control check: when whole and ended (Dec 1 applied, Dec 2 rejected), nothing else reserves Willow Corp!
+  const controlStore = loadStore(makePair(false), V2);
+  assert.equal(controlStore.historyIntegrity.get(targetId).whole, true);
+  assert.equal(employerReservation(controlStore, controlStore.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-04T00:00:00Z' }).reserved, false, 'control: nothing else reserves the employer');
+
+  // Test every date the person might pass on Dec 3 (blank -> Dec 3, Dec 1, Dec 2, Dec 3, Dec 5)
   for (const givenDate of ['', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-05']) {
-    const brokenSnap = makeBroken();
+    const brokenSnap = makePair(true);
     const brokenStore = loadStore(brokenSnap, V2);
-    const jobF = brokenStore.jobs.find((j) => j.jobId === ids.job.F);
-    assert.equal(brokenStore.historyIntegrity.get(jobF.jobId).whole, false);
-    const mark = buildHistoryMark(brokenStore, jobF, { now: '2026-12-03T15:00:00Z' });
+    const jobT = brokenStore.jobs.find((j) => j.jobId === targetId);
+    assert.equal(brokenStore.historyIntegrity.get(targetId).whole, false);
+    const mark = buildHistoryMark(brokenStore, jobT, { now: '2026-12-03T15:00:00Z' });
 
-    const repair = planHistoryAnswer(brokenStore, jobF, { outcome: 'applied', date: givenDate, mark }, { now: '2026-12-03T15:01:00Z' });
+    const repair = planHistoryAnswer(brokenStore, jobT, { outcome: 'applied', date: givenDate, mark }, { now: '2026-12-03T15:01:00Z' });
     assert.equal(repair.ok, true, `still open date=${givenDate}: ${repair.reason}`);
-    const repairedSnap = applyV2Parts(brokenSnap, jobF.jobId, { listValue: repair.historyRows, rows: repair.rows });
+    const repairedSnap = applyV2Parts(brokenSnap, targetId, { listValue: repair.historyRows, rows: repair.rows });
     const repairedStore = loadStore(repairedSnap, V2);
-    const repairedJob = repairedStore.jobs.find((j) => j.jobId === ids.job.F);
-    const sibling = repairedStore.jobs.find((j) => j.jobId === ids.make(777));
+    const repairedJob = repairedStore.jobs.find((j) => j.jobId === targetId);
+    const sibling = repairedStore.jobs.find((j) => j.jobId === siblingId);
 
-    assert.equal(repairedStore.historyIntegrity.get(jobF.jobId).whole, true, `whole date=${givenDate}`);
+    assert.equal(repairedStore.historyIntegrity.get(targetId).whole, true, `whole date=${givenDate}`);
     assert.equal(openHistory(repairedJob), true, `openHistory date=${givenDate}`);
     assert.equal(employerReservation(repairedStore, sibling, { now: '2026-12-04T00:00:00Z' }).reserved, true, `employer held date=${givenDate}`);
 
     // Also test partial save & retry of this repair answer (list only landed, different recordedAt!)
-    const listOnlySnap = applyV2Parts(brokenSnap, jobF.jobId, { listValue: repair.historyRows });
+    const listOnlySnap = applyV2Parts(brokenSnap, targetId, { listValue: repair.historyRows });
     const listOnlyStore = loadStore(listOnlySnap, V2);
-    assert.equal(listOnlyStore.historyIntegrity.get(jobF.jobId).whole, false);
-    const retry = planHistoryAnswer(listOnlyStore, listOnlyStore.jobs.find((j) => j.jobId === jobF.jobId), { outcome: 'applied', date: givenDate, mark }, { now: '2026-12-04T10:00:00Z' });
+    assert.equal(listOnlyStore.historyIntegrity.get(targetId).whole, false);
+    const retry = planHistoryAnswer(listOnlyStore, listOnlyStore.jobs.find((j) => j.jobId === targetId), { outcome: 'applied', date: givenDate, mark }, { now: '2026-12-04T10:00:00Z' });
     assert.equal(retry.ok, true, `repair retry date=${givenDate}: ${retry.reason}`);
-    const retriedSnap = applyV2Parts(listOnlySnap, jobF.jobId, { rows: retry.rows });
+    const retriedSnap = applyV2Parts(listOnlySnap, targetId, { rows: retry.rows });
     const retriedStore = loadStore(retriedSnap, V2);
-    assert.equal(retriedStore.historyIntegrity.get(jobF.jobId).whole, true, `retried whole date=${givenDate}`);
-    assert.equal(openHistory(retriedStore.jobs.find((j) => j.jobId === jobF.jobId)), true);
+    assert.equal(retriedStore.historyIntegrity.get(targetId).whole, true, `retried whole date=${givenDate}`);
+    assert.equal(openHistory(retriedStore.jobs.find((j) => j.jobId === targetId)), true);
   }
 
   // Also undated ending replaced by still open repair
@@ -796,6 +851,21 @@ test('copying late entries from the old cell preserves them, keeps the job held,
 });
 
 test('one answer repairs competing rows, lost notKept replacement, malformed list, and site warnings in mark', () => {
+  // 0. Malformed historyRows (explicitly malformed values!) is held and repaired in one answer
+  for (const badList of ['bad', 'ZZZZZZZZZZZZ', `${oldHistoryDigest('')} short`, `${oldHistoryDigest('')}  ${'a'.repeat(24)}`, `${oldHistoryDigest('').toUpperCase()}`]) {
+    const malSnap = editJobCell(snapshotV2(), ids.job.F, 'historyRows', badList);
+    const sMal = loadStore(malSnap, V2);
+    const jMal = sMal.jobs.find((j) => j.jobId === ids.job.F);
+    assert.equal(sMal.historyIntegrity.get(jMal.jobId).whole, false, badList);
+    assert.equal(sMal.historyIntegrity.get(jMal.jobId).listMalformed, true, badList);
+    assert.equal(openHistory(jMal), true, badList);
+    const malMark = buildHistoryMark(sMal, jMal, { now: '2026-12-03T10:00:00Z' });
+    const malPlan = planHistoryAnswer(sMal, jMal, { outcome: 'notApplied', date: '', mark: malMark }, { now: '2026-12-03T10:01:00Z' });
+    assert.equal(malPlan.ok, true, `${badList}: ${malPlan.reason}`);
+    const sFixed = loadStore(applyV2Parts(malSnap, jMal.jobId, { listValue: malPlan.historyRows, rows: malPlan.rows }), V2);
+    assert.equal(sFixed.historyIntegrity.get(jMal.jobId).whole, true, `repaired ${badList}`);
+  }
+
   // 1. Competing rows: direct fork, including one certain application + did not apply
   const forkSnap = snapshotV2((all) => {
     const j = all.Jobs.find((x) => x.jobId === ids.job.F);
@@ -897,8 +967,8 @@ test('at the 1,999-row / 50,000-char size limit, the next save is refused as a w
   assert.equal(evRefused.jobId, jobF.jobId);
   assert.match(evRefused.reason, new RegExp(jobF.jobId));
 
-  // Held job at 1,999 rows (e.g. old cell changed) -> repair adds 1 row -> exceeds 50,000 -> refused and hold stays!
-  const heldAtMax = editJobCell(maxSnap, jobF.jobId, 'history', 'not-json');
+  // Held job at 1,999 rows (valid empty old JSON array -> digest mismatch) -> repair adds 1 row -> exceeds 50,000 -> refused and hold stays!
+  const heldAtMax = editJobCell(maxSnap, jobF.jobId, 'history', '[]');
   const sHeld = loadStore(heldAtMax, V2);
   const jHeld = sHeld.jobs.find((j) => j.jobId === jobF.jobId);
   assert.equal(sHeld.historyIntegrity.get(jHeld.jobId).whole, false);
@@ -1005,7 +1075,7 @@ test('pressure-tests: still-open repair edge cases, old-cell late settlements & 
   assert.equal(sFinalBlank.historyIntegrity.get(jBlank.jobId).whole, true);
   assert.equal(priorAttempt(sFinalBlank, sFinalBlank.jobs.find((j) => j.jobId === jBlank.jobId)).reason, 'applied');
 
-  // Unparseable old cell holds job, copy returns unparseableOldCell, and one repair answer settles it
+  // Unparseable old cell holds job, copy returns unparseableOldCell, and repair refuses so it never ends up free
   const corruptOldSnap = editJobCell(snapshotV2(), ids.job.F, 'history', '{broken');
   const sCorrupt = loadStore(corruptOldSnap, V2);
   const jCorrupt = sCorrupt.jobs.find((j) => j.jobId === ids.job.F);
@@ -1014,9 +1084,9 @@ test('pressure-tests: still-open repair edge cases, old-cell late settlements & 
   assert.equal(corruptCopy.unparseableOldCell, true);
   const corruptMark = buildHistoryMark(sCorrupt, jCorrupt, { now: NOW });
   const corruptRepair = planHistoryAnswer(sCorrupt, jCorrupt, { outcome: 'notApplied', date: '', mark: corruptMark }, { now: NOW });
-  assert.equal(corruptRepair.ok, true);
-  const sCorruptDone = loadStore(applyV2Parts(corruptOldSnap, jCorrupt.jobId, { listValue: corruptRepair.historyRows, rows: corruptRepair.rows }), V2);
-  assert.equal(sCorruptDone.historyIntegrity.get(jCorrupt.jobId).whole, true);
+  assert.equal(corruptRepair.ok, false);
+  assert.equal(corruptRepair.code, 'UNPARSEABLE_OLD_HISTORY');
+  assert.equal(openHistory(jCorrupt), true);
 
   // C. Mark is invariant to recordedAt and postingMatch changes
   const snapT1 = snapshotV2((all) => {
@@ -1058,4 +1128,1034 @@ test('planHistoryChange dispatches cleanly for both version 1 and version 2, and
   const loaded = loadStore(snap, V2);
   assert.equal(loaded.profile.schemaVersion, 2);
   assert.equal(loaded.jobs.length, 8);
+});
+
+// ---- Review findings 1-13 ----
+
+function cleanJobPair(employer = 'Review Corp', employerKey = 'review-corp', baseId = 850) {
+  const targetId = ids.make(baseId);
+  const siblingId = ids.make(baseId + 1);
+  const snap = snapshotV2((all) => {
+    const template = all.Jobs.find((x) => x.jobId === ids.job.F);
+    all.Jobs.push(
+      {
+        ...template, jobId: targetId, employer, employerKey,
+        postingId: `P-${baseId}`, url: `https://${employerKey}.example.test/1`,
+        selected: false, listId: null, number: null, oldHistory: '', historyRows: oldHistoryDigest(''),
+      },
+      {
+        ...template, jobId: siblingId, employer, employerKey,
+        postingId: `P-${baseId + 1}`, url: `https://${employerKey}.example.test/2`,
+        selected: false, listId: null, number: null, oldHistory: '', historyRows: oldHistoryDigest(''),
+      },
+    );
+  });
+  return { snap, targetId, siblingId };
+}
+
+test('finding 1: malformed historyRows with uncopied old-cell application refuses until copied, and unparseable old cell cannot end up free', () => {
+  // 1a: historyRows="bad" + old JSON with one confirmed application of Dec 1 + no rows + "did not apply"
+  const { snap, targetId, siblingId } = cleanJobPair('Oak Co', 'oak-co', 850);
+  const badSnap = editJobCell(
+    editJobCell(snap, targetId, 'historyRows', 'bad'),
+    targetId,
+    'history',
+    JSON.stringify([{ source: 'mail', date: '2026-12-01', outcome: 'applied', confidence: 'confirmed' }]),
+  );
+  const s0 = loadStore(badSnap, V2);
+  const j0 = s0.jobs.find((j) => j.jobId === targetId);
+  assert.equal(s0.historyIntegrity.get(targetId).listMalformed, true);
+  assert.equal(s0.historyIntegrity.get(targetId).whole, false);
+  const mark0 = buildHistoryMark(s0, j0, { now: '2026-12-03T10:00:00Z' });
+  const premature = planHistoryAnswer(s0, j0, { outcome: 'notApplied', date: '', mark: mark0 }, { now: '2026-12-03T10:01:00Z' });
+  assert.equal(premature.ok, false, 'malformed historyRows with uncopied old entry must refuse until copied');
+  assert.equal(premature.code, 'UNCOPIED_OLD_HISTORY');
+
+  // After copying, did-not-apply repairs malformed list while preserving the Dec 1 confirmed application!
+  const copy = planOldCellCopy(s0, j0, { now: '2026-12-03T10:02:00Z' });
+  assert.equal(copy.ok, true);
+  assert.equal(copy.rows.length, 1);
+  const afterCopy = applyV2Parts(badSnap, targetId, { rows: copy.rows });
+  const s1 = loadStore(afterCopy, V2);
+  const j1 = s1.jobs.find((j) => j.jobId === targetId);
+  const mark1 = buildHistoryMark(s1, j1, { now: '2026-12-03T10:03:00Z' });
+  const rep = planHistoryAnswer(s1, j1, { outcome: 'notApplied', date: '', mark: mark1 }, { now: '2026-12-03T10:04:00Z' });
+  assert.equal(rep.ok, true, rep.reason);
+  const s2 = loadStore(applyV2Parts(afterCopy, targetId, { listValue: rep.historyRows, rows: rep.rows }), V2);
+  assert.equal(s2.historyIntegrity.get(targetId).whole, true);
+  assert.equal(employerReservation(s2, s2.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-04T00:00:00Z' }).reserved, true);
+
+  // 1b: unparseable old cell must NEVER end up free via did-not-apply or an ending
+  const corruptSnap = editJobCell(snap, targetId, 'history', '{not-json');
+  const sc = loadStore(corruptSnap, V2);
+  const jc = sc.jobs.find((j) => j.jobId === targetId);
+  const mc = buildHistoryMark(sc, jc, { now: '2026-12-03T10:00:00Z' });
+  for (const outcome of ['notApplied', 'rejected']) {
+    const res = planHistoryAnswer(sc, jc, { outcome, date: '', mark: mc }, { now: '2026-12-03T10:01:00Z' });
+    assert.equal(res.ok, false, `unparseable old cell must not be freed by ${outcome}`);
+  }
+  assert.equal(employerReservation(sc, sc.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-04T00:00:00Z' }).reserved, true);
+});
+
+test('finding 2: list-only retry of a repair refuses when new evidence arrived after the question mark', () => {
+  const { snap, targetId } = cleanJobPair('Elm Co', 'elm-co', 852);
+  const sInit = loadStore(snap, V2);
+  const jInit = sInit.jobs.find((j) => j.jobId === targetId);
+  const appDec1 = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail' });
+  // Blank list + confirmed Dec 1 application
+  const beforeSnap = editJobCell(applyV2Parts(snap, targetId, { rows: [appDec1] }), targetId, 'historyRows', '');
+  const sBefore = loadStore(beforeSnap, V2);
+  const jBefore = sBefore.jobs.find((j) => j.jobId === targetId);
+  const mark = buildHistoryMark(sBefore, jBefore, { now: '2026-12-03T10:00:00Z' });
+
+  // Save ONLY the list of a Dec 3 "did not apply"
+  const ans = planHistoryAnswer(sBefore, jBefore, { outcome: 'notApplied', date: '', mark }, { now: '2026-12-03T10:01:00Z' });
+  assert.equal(ans.ok, true);
+  const listOnlySnap = applyV2Parts(beforeSnap, targetId, { listValue: ans.historyRows });
+
+  // Now save Dec 2 rejection evidence (updates list + appends rejection row)
+  const sMid = loadStore(listOnlySnap, V2);
+  const jMid = sMid.jobs.find((j) => j.jobId === targetId);
+  const evPlan = planHistoryEvidence(sMid, jMid, [{ source: 'mail', date: '2026-12-02', outcome: 'rejected', confidence: 'confirmed' }], { now: '2026-12-03T10:02:00Z' });
+  assert.equal(evPlan.ok, true);
+  const afterEvSnap = applyV2Parts(listOnlySnap, targetId, { listValue: evPlan.historyRows, rows: evPlan.rows });
+
+  // Retrying the old mark MUST be refused!
+  const sAfterEv = loadStore(afterEvSnap, V2);
+  const jAfterEv = sAfterEv.jobs.find((j) => j.jobId === targetId);
+  const retry = planHistoryAnswer(sAfterEv, jAfterEv, { outcome: 'notApplied', date: '', mark }, { now: '2026-12-03T10:03:00Z' });
+  assert.equal(retry.ok, false, 'stale repair mark must be refused after new evidence arrived');
+  assert.equal(retry.code, 'STALE_MARK');
+});
+
+test('finding 3: loader holds the job if any row eventId does not match eventIdFor or replaces names a missing row', () => {
+  const { snap, targetId, siblingId } = cleanJobPair('Pine Co', 'pine-co', 854);
+  const sInit = loadStore(snap, V2);
+  const jInit = sInit.jobs.find((j) => j.jobId === targetId);
+  const rej = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'rejected', confidence: 'confirmed', source: 'mail' });
+  const app = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail', replaces: [rej.eventId] });
+  const goodSnap = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [rej, app]), rows: [rej, app] });
+  assert.equal(loadStore(goodSnap, V2).historyIntegrity.get(targetId).whole, true);
+
+  // Tamper ONLY the last character of the replaced rejection's eventId!
+  const lastHex = rej.eventId.at(-1);
+  const altHex = lastHex === '0' ? '1' : '0';
+  const tamperedId = `${rej.eventId.slice(0, -1)}${altHex}`;
+  const tamperedSnap = cloneV2(goodSnap);
+  const histVals = tamperedSnap.tabs.ApplicationHistory.pages[0].values;
+  const idCol = histVals[0].indexOf('eventId');
+  const rejRow = histVals.find((r, i) => i > 0 && r[idCol] === rej.eventId);
+  rejRow[idCol] = tamperedId;
+
+  const sTampered = loadStore(tamperedSnap, V2);
+  const info = sTampered.historyIntegrity.get(targetId);
+  assert.equal(info.whole, false, 'tampering last char of eventId must hold job');
+  assert.equal(employerReservation(sTampered, sTampered.jobs.find((j) => j.jobId === siblingId), { now: NOW }).reserved, true);
+
+  // Also: deleting the replaced row AND manually removing its token from historyRows still leaves dangling replaces -> must hold!
+  const dangSnap = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [app]), rows: [app] });
+  const sDang = loadStore(dangSnap, V2);
+  assert.equal(sDang.historyIntegrity.get(targetId).whole, false, 'dangling replaces must hold job even if list was edited');
+  assert.equal(employerReservation(sDang, sDang.jobs.find((j) => j.jobId === siblingId), { now: NOW }).reserved, true);
+
+  // One repair answer repairs BOTH the tampered-ID job and the dangling-replaces job!
+  for (const broken of [tamperedSnap, dangSnap]) {
+    const sb = loadStore(broken, V2);
+    const jb = sb.jobs.find((j) => j.jobId === targetId);
+    const m = buildHistoryMark(sb, jb, { now: '2026-12-03T10:00:00Z' });
+    const rep = planHistoryAnswer(sb, jb, { outcome: 'applied', date: '', mark: m }, { now: '2026-12-03T10:01:00Z' });
+    assert.equal(rep.ok, true, rep.reason);
+    const sFixed = loadStore(applyV2Parts(broken, targetId, { listValue: rep.historyRows, rows: rep.rows }), V2);
+    assert.equal(sFixed.historyIntegrity.get(targetId).whole, true, 'one repair answer fixes tampered/dangling row');
+    assert.equal(openHistory(sFixed.jobs.find((j) => j.jobId === targetId)), true);
+  }
+});
+
+test('finding 4: later session never adds an unlisted row to historyRows; same-run repeat completes its own plan', () => {
+  const { snap, targetId, siblingId } = cleanJobPair('Ash Co', 'ash-co', 856);
+  const s0 = loadStore(snap, V2);
+  const j0 = s0.jobs.find((j) => j.jobId === targetId);
+  const entries = [
+    { source: 'mail', date: '2026-12-01', outcome: 'applied', confidence: 'confirmed' },
+    { source: 'mail', date: '2026-11-30', outcome: 'rejected', confidence: 'confirmed' },
+  ];
+  const plan1 = planHistoryEvidence(s0, j0, entries, { now: '2026-12-23T10:00:00Z' });
+  assert.equal(plan1.ok, true);
+  const [appRow, rejRow] = plan1.rows;
+
+  // Partial failure: ONLY the rejection row landed (no list update, no application row)!
+  const partialSnap = applyV2Parts(snap, targetId, { rows: [rejRow] });
+  const sPartial = loadStore(partialSnap, V2);
+  const jPartial = sPartial.jobs.find((j) => j.jobId === targetId);
+  assert.equal(sPartial.historyIntegrity.get(targetId).whole, false);
+
+  // Later session (no `repeating` plan) finds ONLY the rejection -> MUST NOT add unlisted row to historyRows; job stays HELD!
+  const later = planHistoryEvidence(sPartial, jPartial, [entries[1]], { now: '2026-12-24T10:00:00Z' });
+  assert.equal(later.ok, true);
+  assert.equal(later.jobUpdate, null, 'later session must not add unlisted row to historyRows');
+  assert.equal(later.rows.length, 0);
+  const sAfterLater = loadStore(applyV2Parts(partialSnap, targetId, { rows: later.rows }), V2);
+  assert.equal(sAfterLater.historyIntegrity.get(targetId).whole, false, 'job stays held after later session');
+  assert.equal(employerReservation(sAfterLater, sAfterLater.jobs.find((j) => j.jobId === siblingId), { now: NOW }).reserved, true);
+
+  // Same run repeating `plan1` (different recordedAt) completes the missing application row AND list!
+  const sameRun = planHistoryEvidence(sPartial, jPartial, entries, { now: '2026-12-23T10:05:00Z', repeating: plan1 });
+  assert.equal(sameRun.ok, true, sameRun.reason);
+  assert.equal(sameRun.rows.length, 1);
+  assert.equal(sameRun.rows[0].eventId, appRow.eventId);
+  assert.equal(sameRun.jobUpdate.historyRows, plan1.historyRows);
+  const sComplete = loadStore(applyV2Parts(partialSnap, targetId, { listValue: sameRun.jobUpdate.historyRows, rows: sameRun.rows }), V2);
+  assert.equal(sComplete.historyIntegrity.get(targetId).whole, true);
+  assert.equal(openHistory(sComplete.jobs.find((j) => j.jobId === targetId)), true, 'Dec 1 application stays open over Nov 30 rejection');
+});
+
+test('finding 5: competing group on did-not-apply preserves the latest-dated certain application', () => {
+  const { snap, targetId, siblingId } = cleanJobPair('Larch Co', 'larch-co', 858);
+  const s0 = loadStore(snap, V2);
+  const j0 = s0.jobs.find((j) => j.jobId === targetId);
+  const eEnd = makeEventRow(j0, { position: 1, date: '2026-12-05', outcome: 'rejected', confidence: 'confirmed', source: 'mail' });
+  const cDec1 = makeEventRow(j0, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'your answer', replaces: [eEnd.eventId] });
+  const cDec3 = makeEventRow(j0, { position: 1, date: '2026-12-03', outcome: 'applied', confidence: 'confirmed', source: 'your answer', replaces: [eEnd.eventId] });
+  const rejDec2 = makeEventRow(j0, { position: 2, date: '2026-12-02', outcome: 'rejected', confidence: 'confirmed', source: 'mail' });
+
+  const forkSnap = applyV2Parts(snap, targetId, {
+    listValue: formatHistoryRows('', [eEnd, cDec1, cDec3, rejDec2]),
+    rows: [eEnd, cDec1, cDec3, rejDec2],
+  });
+  const sFork = loadStore(forkSnap, V2);
+  const jFork = sFork.jobs.find((j) => j.jobId === targetId);
+  assert.equal(sFork.historyIntegrity.get(targetId).competingGroups.length, 1);
+
+  const mark = buildHistoryMark(sFork, jFork, { now: '2026-12-06T10:00:00Z' });
+  const rep = planHistoryAnswer(sFork, jFork, { outcome: 'notApplied', date: '', mark }, { now: '2026-12-06T10:01:00Z' });
+  assert.equal(rep.ok, true, rep.reason);
+  const sAfter = loadStore(applyV2Parts(forkSnap, targetId, { listValue: rep.historyRows, rows: rep.rows }), V2);
+  const jAfter = sAfter.jobs.find((j) => j.jobId === targetId);
+  assert.equal(sAfter.historyIntegrity.get(targetId).whole, true);
+  assert.equal(openHistory(jAfter), true, 'Dec 3 confirmed application must beat Dec 1 and stay open over Dec 2 rejection');
+  assert.equal(employerReservation(sAfter, sAfter.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-07T00:00:00Z' }).reserved, true);
+});
+
+test('finding 6: still-open repair over 1,300 endings splits replaces so every cell fits <= 50,000 chars and repairs within list limit', () => {
+  const { snap, targetId, siblingId } = cleanJobPair('Sequoia Co', 'sequoia-co', 860);
+  const s0 = loadStore(snap, V2);
+  const j0 = s0.jobs.find((j) => j.jobId === targetId);
+  const endings = [];
+  for (let i = 1; i <= 1300; i += 1) {
+    endings.push(makeEventRow(j0, { position: i, date: '2026-12-05', outcome: 'rejected', confidence: 'confirmed', source: `s-${i}` }));
+  }
+  // Make job not whole by leaving historyRows blank
+  const bigSnap = editJobCell(applyV2Parts(snap, targetId, { rows: endings }), targetId, 'historyRows', '');
+  const sBig = loadStore(bigSnap, V2);
+  const jBig = sBig.jobs.find((j) => j.jobId === targetId);
+  const mark = buildHistoryMark(sBig, jBig, { now: '2026-12-03T10:00:00Z' });
+
+  const rep = planHistoryAnswer(sBig, jBig, { outcome: 'applied', date: '2026-12-03', mark }, { now: '2026-12-03T10:01:00Z' });
+  assert.equal(rep.ok, true, rep.reason);
+  assert.ok(rep.rows.length >= 2, '1,300 replaced endings divided across >= 2 rows');
+  assert.ok(rep.historyRows.length <= HISTORY_ROWS_MAX_CHARS);
+  for (const r of rep.rows) {
+    assert.ok(JSON.stringify(r.replaces).length <= 50000, `replaces cell length ${JSON.stringify(r.replaces).length} <= 50,000`);
+  }
+  const sAfter = loadStore(applyV2Parts(bigSnap, targetId, { listValue: rep.historyRows, rows: rep.rows }), V2);
+  assert.equal(sAfter.historyIntegrity.get(targetId).whole, true);
+  assert.equal(openHistory(sAfter.jobs.find((j) => j.jobId === targetId)), true);
+  assert.equal(employerReservation(sAfter, sAfter.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-04T00:00:00Z' }).reserved, true);
+
+  // At 1,998 endings (1,998 + 2 split rows = 2,000 > 1,999): truly cannot fit -> refused naming the job!
+  const atLimitEndings = [...endings];
+  for (let i = 1301; i <= 1998; i += 1) {
+    atLimitEndings.push(makeEventRow(j0, { position: i, date: '2026-12-05', outcome: 'rejected', confidence: 'confirmed', source: `s-${i}` }));
+  }
+  const limitSnap = editJobCell(applyV2Parts(snap, targetId, { rows: atLimitEndings }), targetId, 'historyRows', '');
+  const sLimit = loadStore(limitSnap, V2);
+  const jLimit = sLimit.jobs.find((j) => j.jobId === targetId);
+  const limMark = buildHistoryMark(sLimit, jLimit, { now: '2026-12-03T10:00:00Z' });
+  const limRes = planHistoryAnswer(sLimit, jLimit, { outcome: 'applied', date: '2026-12-03', mark: limMark }, { now: '2026-12-03T10:01:00Z' });
+  assert.equal(limRes.ok, false);
+  assert.equal(limRes.code, 'HISTORY_ROWS_LIMIT');
+  assert.equal(limRes.jobId, targetId);
+});
+
+test('finding 7: new evidence never steals the position of a missing listed row so found-again evidence restores the original ID', () => {
+  const { snap, targetId } = cleanJobPair('Rowan Co', 'rowan-co', 862);
+  const s0 = loadStore(snap, V2);
+  const j0 = s0.jobs.find((j) => j.jobId === targetId);
+  const appEntry = { source: 'mail', date: '2026-12-01', outcome: 'applied', confidence: 'confirmed' };
+  const rejEntry = { source: 'mail', date: '2026-12-02', outcome: 'rejected', confidence: 'confirmed' };
+
+  // Step 1: list-only save for application at position 1
+  const appPlan = planHistoryEvidence(s0, j0, [appEntry], { now: '2026-12-23T10:00:00Z' });
+  const origAppRow = appPlan.rows[0];
+  assert.equal(origAppRow.position, 1);
+  const listOnlySnap = applyV2Parts(snap, targetId, { listValue: appPlan.historyRows });
+
+  // Step 2: new rejection arrives -> must take position > 1 (not 1!)
+  const s1 = loadStore(listOnlySnap, V2);
+  const j1 = s1.jobs.find((j) => j.jobId === targetId);
+  const rejPlan = planHistoryEvidence(s1, j1, [rejEntry], { now: '2026-12-23T11:00:00Z' });
+  assert.equal(rejPlan.ok, true);
+  assert.ok(rejPlan.rows[0].position > 1, `rejection took position ${rejPlan.rows[0].position}, expected > 1`);
+  const afterRejSnap = applyV2Parts(listOnlySnap, targetId, { listValue: rejPlan.historyRows, rows: rejPlan.rows });
+  assert.equal(loadStore(afterRejSnap, V2).historyIntegrity.get(targetId).whole, false, 'gap stays a gap');
+
+  // Step 3: the same application is found again in a later session -> fills the gap at position 1 with the exact original ID!
+  const s2 = loadStore(afterRejSnap, V2);
+  const j2 = s2.jobs.find((j) => j.jobId === targetId);
+  const fillPlan = planHistoryEvidence(s2, j2, [appEntry], { now: '2026-12-24T10:00:00Z' });
+  assert.equal(fillPlan.ok, true);
+  assert.equal(fillPlan.rows.length, 1);
+  assert.equal(fillPlan.rows[0].eventId, origAppRow.eventId);
+  assert.equal(fillPlan.rows[0].position, 1);
+  assert.equal(fillPlan.jobUpdate, null);
+  const sFinal = loadStore(applyV2Parts(afterRejSnap, targetId, { rows: fillPlan.rows }), V2);
+  assert.equal(sFinal.historyIntegrity.get(targetId).whole, true);
+});
+
+test('finding 8: duplicate evidence entry twice in one batch makes one row in v2 matching v1', () => {
+  const { snap, targetId } = cleanJobPair('Hazel Co', 'hazel-co', 864);
+  const s2 = loadStore(snap, V2);
+  const j2 = s2.jobs.find((j) => j.jobId === targetId);
+  const dup = { source: 'mail', date: '2026-12-01', outcome: 'applied', confidence: 'confirmed' };
+
+  const s1 = loadStore(snapshot());
+  const j1 = s1.jobs.find((j) => j.jobId === ids.job.F);
+  const v1Res = planHistoryEvidence(s1, j1, [dup, dup], { now: NOW, version: 1 });
+  const v2Res = planHistoryEvidence(s2, j2, [dup, dup], { now: NOW, version: 2 });
+  assert.equal(v1Res.history.length, 1);
+  assert.equal(v2Res.rows.length, 1, 'duplicate entry in one batch must produce one row in v2');
+});
+
+test('finding 9: legacy site warning (no historyWarning evidence) survives identical retry after denial removes blocker and moves updatedAt', () => {
+  const legacySnap = snapshotV2((all) => {
+    const appF = all.Applications.find((a) => a.jobId === ids.job.F);
+    appF.state = 'parked';
+    appF.blockers = ['history'];
+    appF.updatedAt = '2026-12-22T17:00:00Z';
+  });
+  const s0 = loadStore(legacySnap, V2);
+  const j0 = s0.jobs.find((j) => j.jobId === ids.job.F);
+  const mark = buildHistoryMark(s0, j0, { now: '2026-12-23T10:00:00Z' });
+
+  const deny = planHistoryAnswer(s0, j0, { outcome: 'notApplied', date: '', mark }, { now: '2026-12-23T10:01:00Z' });
+  assert.equal(deny.ok, true);
+  assert.equal(deny.warningDenials.length, 1);
+
+  // Apply denial: removes 'history' blocker AND moves updatedAt forward!
+  const afterFull = applyV2Parts(legacySnap, ids.job.F, { warningUpdate: deny.warningDenials });
+  const appVals = afterFull.tabs.Applications.pages[0].values;
+  const h = appVals[0];
+  const appRow = appVals.find((r, i) => i > 0 && r[h.indexOf('jobId')] === ids.job.F);
+  appRow[h.indexOf('updatedAt')] = '2026-12-23T10:01:00Z';
+
+  // Retry after full save must succeed cleanly (NOT STALE_MARK)!
+  const sAfterFull = loadStore(afterFull, V2);
+  const retryFull = planHistoryAnswer(sAfterFull, sAfterFull.jobs.find((j) => j.jobId === ids.job.F), { outcome: 'notApplied', date: '', mark }, { now: '2026-12-23T10:05:00Z' });
+  assert.equal(retryFull.ok, true, `legacy warning full retry failed: ${retryFull.reason}`);
+  assert.equal(retryFull.warningDenials.length, 0);
+
+  // Retry after partial save (evidence updated + updatedAt moved, blocker NOT yet removed) must succeed and finish removing blocker!
+  const afterPartial = cloneV2(afterFull);
+  const pRow = afterPartial.tabs.Applications.pages[0].values.find((r, i) => i > 0 && r[h.indexOf('jobId')] === ids.job.F);
+  pRow[h.indexOf('blockers')] = JSON.stringify(['history']);
+  const sAfterPartial = loadStore(afterPartial, V2);
+  const retryPartial = planHistoryAnswer(sAfterPartial, sAfterPartial.jobs.find((j) => j.jobId === ids.job.F), { outcome: 'notApplied', date: '', mark }, { now: '2026-12-23T10:06:00Z' });
+  assert.equal(retryPartial.ok, true, `legacy warning partial retry failed: ${retryPartial.reason}`);
+  assert.equal(retryPartial.warningDenials.length, 1);
+  assert.deepEqual(retryPartial.warningDenials[0].blockers, []);
+});
+
+test('finding 10: cellUpdates refuses updating ApplicationHistory in place, and evidence/init refuse saving the integrity hold entry', () => {
+  const headers = Object.keys(schema.tabsForVersion(2).ApplicationHistory.columns);
+  const { snap, targetId } = cleanJobPair('Cedar2 Co', 'cedar2-co', 866);
+  const s0 = loadStore(snap, V2);
+  const j0 = s0.jobs.find((j) => j.jobId === targetId);
+  const ev = makeEventRow(j0, { position: 1, outcome: 'applied', confidence: 'confirmed' });
+  const table = parseTable('ApplicationHistory', [headers, encodeRecord('ApplicationHistory', ev, headers, { version: 2 })], { version: 2 });
+  assert.throws(() => cellUpdates('ApplicationHistory', table, ev.eventId, { outcome: 'rejected' }, { version: 2 }), (e) => e.code === 'IMMUTABLE');
+
+  // Integrity hold entry from a not-whole job cannot be saved as evidence (neither direct nor cloned)
+  const broken = loadStore(editJobCell(snap, targetId, 'historyRows', ''), V2);
+  const holdEntry = broken.jobs.find((j) => j.jobId === targetId).history[0];
+  assert.equal(holdEntry._integrityHold, true);
+  for (const candidate of [holdEntry, { ...holdEntry }]) {
+    const resEv = planHistoryEvidence(s0, j0, [candidate], { now: NOW });
+    assert.equal(resEv.ok, false, 'integrity hold entry must be refused by planHistoryEvidence');
+    const resInit = planNewJobHistory(j0, [candidate], { now: NOW, version: 2 });
+    assert.equal(resInit.ok, false, 'integrity hold entry must be refused by planNewJobHistory');
+  }
+});
+
+test('finding 11: planHistoryChange with kind init uses the store schema version', () => {
+  const s2 = loadStore(snapshotV2(), V2);
+  const newJob = { jobId: ids.make(868), postingId: 'N-868', url: 'https://n868.example.test', aliases: [] };
+  const res = planHistoryChange(s2, newJob, { kind: 'init', entries: [{ source: 'mail', date: '2026-12-01', outcome: 'applied', confidence: 'confirmed' }] }, { now: NOW });
+  assert.equal(res.ok, true);
+  assert.equal(res.version, 2, 'planHistoryChange init must inherit store version 2');
+  assert.equal(res.rows.length, 1);
+  assert.ok(typeof res.historyRows === 'string' && res.historyRows.length === 37);
+});
+
+test('finding 12: version 1 Sheet with a chart tab named ApplicationHistory is accepted by wholeAnswer', () => {
+  const me = 'person@example.test';
+  const connector = createClaudeConnector({ address: me });
+  const all = records();
+  const tabs = schema.TAB_NAMES.map((title, i) => ({
+    sheetId: i + 1, title, rowCount: 1000, rows: sheetValues(title, all[title] ?? []),
+  }));
+  const sheet = connector.add(me, 'Tapjob - v1 chart', { tabs });
+  const raw = JSON.parse(connector.call('get_spreadsheet', { spreadsheetId: sheet.id, includeGridData: true, fields: READ_FIELDS }));
+  // Add a chart sheet (no gridProperties.rowCount) named ApplicationHistory on a version 1 Sheet
+  raw.content.sheets.push({ properties: { title: 'ApplicationHistory', sheetId: 99 } });
+  const parsed = wholeAnswer(JSON.stringify(raw));
+  assert.ok(parsed !== null, 'version 1 Sheet with chart named ApplicationHistory must not fail wholeAnswer');
+  assert.equal(parsed.some((t) => t.title === 'ApplicationHistory'), false);
+});
+
+test('finding 13: replacement-only partial save refuses a different answer date', () => {
+  const { snap, targetId } = cleanJobPair('Maple2 Co', 'maple2-co', 870);
+  const sInit = loadStore(snap, V2);
+  const jInit = sInit.jobs.find((j) => j.jobId === targetId);
+  const e1 = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'uncertain', confidence: 'ambiguous', source: 'mail' });
+  const baseSnap = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [e1]), rows: [e1] });
+  const sBase = loadStore(baseSnap, V2);
+  const jBase = sBase.jobs.find((j) => j.jobId === targetId);
+  const mark = buildHistoryMark(sBase, jBase, { now: '2026-12-03T10:00:00Z' });
+  const ans = planHistoryAnswer(sBase, jBase, { outcome: 'rejected', date: '', mark }, { now: '2026-12-03T10:01:00Z' });
+  assert.equal(ans.ok, true);
+  assert.equal(ans.rows.length, 2); // replacement row + standalone row
+
+  // Only the replacement row landed (neither list nor standalone row)
+  const replOnlySnap = applyV2Parts(baseSnap, targetId, { rows: [ans.rows[0]] });
+  const sRepl = loadStore(replOnlySnap, V2);
+  const jRepl = sRepl.jobs.find((j) => j.jobId === targetId);
+  const diffDate = planHistoryAnswer(sRepl, jRepl, { outcome: 'rejected', date: '2026-12-02', mark }, { now: '2026-12-03T10:02:00Z' });
+  assert.equal(diffDate.ok, false, 'replacement-only partial save must refuse a different answer date');
+  assert.equal(diffDate.code, 'STALE_MARK');
+});
+
+// Helper for the full 6-scenario subset + follow-up matrix (Finding 13).
+function verifySubsetMatrix({
+  name, baseSnap, targetId, siblingId, parts, isEvidence = false,
+  plan, entries, mark, outcome, date = '', altOutcome, altDate,
+}) {
+  const beforeStore = loadStore(baseSnap, V2);
+  const beforeFree = !employerReservation(beforeStore, beforeStore.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-06T00:00:00Z' }).reserved;
+  const beforeWhole = beforeStore.historyIntegrity.get(targetId).whole;
+  const beforeRowIds = beforeStore.historyIntegrity.get(targetId).rows.map((r) => r.eventId).sort().join(',');
+
+  const applyMask = (mask) => {
+    let listValue;
+    const rows = [];
+    let warningUpdate;
+    for (let bit = 0; bit < parts.length; bit += 1) {
+      if (!(mask & (1 << bit))) continue;
+      const p = parts[bit];
+      if (p.kind === 'list') listValue = p.value;
+      else if (p.kind === 'row') rows.push(p.row);
+      else if (p.kind === 'warning') warningUpdate = p.denials;
+    }
+    return applyV2Parts(baseSnap, targetId, { listValue, rows, warningUpdate });
+  };
+
+  const fullMask = (1 << parts.length) - 1;
+  const afterSnap = applyMask(fullMask);
+  const afterStore = loadStore(afterSnap, V2);
+  assert.equal(afterStore.historyIntegrity.get(targetId).whole, true, `${name}: full save must be whole`);
+  const afterFree = !employerReservation(afterStore, afterStore.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-06T00:00:00Z' }).reserved;
+  const afterHistory = afterStore.jobs.find((j) => j.jobId === targetId).history;
+  const afterRowIds = afterStore.historyIntegrity.get(targetId).rows.map((r) => r.eventId).sort().join(',');
+  const mayBeFree = beforeFree || afterFree;
+
+  const jobRowIndices = (snap) => {
+    const vals = snap.tabs.ApplicationHistory.pages[0].values;
+    const jCol = vals[0].indexOf('jobId');
+    const out = [];
+    for (let i = 1; i < vals.length; i += 1) if (vals[i][jCol] === targetId) out.push(i);
+    return out;
+  };
+
+  const retryOf = (snap, nowStr, opts = {}) => {
+    const st = loadStore(snap, V2);
+    const jb = st.jobs.find((j) => j.jobId === targetId);
+    if (isEvidence) return planHistoryEvidence(st, jb, entries, { now: nowStr, ...opts });
+    return planHistoryAnswer(st, jb, { outcome, date, mark }, { now: nowStr });
+  };
+
+  for (let mask = 0; mask <= fullMask; mask += 1) {
+    const subSnap = applyMask(mask);
+    const subStore = loadStore(subSnap, V2);
+    const subJob = subStore.jobs.find((j) => j.jobId === targetId);
+    const subWhole = subStore.historyIntegrity.get(targetId).whole;
+    const subRowIds = subStore.historyIntegrity.get(targetId).rows.map((r) => r.eventId).sort().join(',');
+    const subFree = !employerReservation(subStore, subStore.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-06T00:00:00Z' }).reserved;
+
+    // Rule: held unless exact set before (when before was whole) or after; never freer than before/after!
+    const exactBefore = mask === 0 && beforeWhole;
+    const exactAfter = mask === fullMask;
+    const nonWarnBits = parts.map((p, bit) => (p.kind !== 'warning' ? bit : -1)).filter((b) => b >= 0);
+    const nonWarnSet = nonWarnBits.filter((b) => Boolean(mask & (1 << b))).length;
+    const partialHistory = nonWarnSet > 0 && nonWarnSet < nonWarnBits.length;
+    if (!exactBefore && !exactAfter && subRowIds !== beforeRowIds && subRowIds !== afterRowIds) {
+      assert.equal(subWhole, false, `${name} mask=${mask}: intermediate state must be held`);
+    }
+    if (partialHistory) {
+      assert.equal(subWhole, false, `${name} mask=${mask}: partial history/list state must be held`);
+    }
+    if (!mayBeFree) {
+      assert.equal(subFree, false, `${name} mask=${mask}: employer must not become free`);
+    }
+
+    // Follow-up A: Repeat in the same run (different recordedAt, next day) -> ends in exact target set
+    const rep = retryOf(subSnap, '2026-12-04T15:00:00Z', isEvidence ? { repeating: plan } : {});
+    assert.equal(rep.ok, true, `${name} mask=${mask} same-run repeat: ${rep.reason}`);
+    const recSnap = applyV2Parts(subSnap, targetId, {
+      ...(rep.jobUpdate && { listValue: rep.jobUpdate.historyRows }),
+      rows: rep.rows,
+      ...(rep.warningDenials?.length && { warningUpdate: rep.warningDenials }),
+    });
+    const recStore = loadStore(recSnap, V2);
+    assert.equal(recStore.historyIntegrity.get(targetId).whole, true, `${name} mask=${mask} recovered whole`);
+    assert.deepEqual(recStore.jobs.find((j) => j.jobId === targetId).history, afterHistory, `${name} mask=${mask} recovered history`);
+
+    // Follow-up A2 (evidence): later-session repeat (no `repeating`)
+    if (isEvidence) {
+      const later = retryOf(subSnap, '2026-12-04T15:00:00Z');
+      assert.equal(later.ok, true, `${name} mask=${mask} later-session`);
+      const hasList = parts.some((p, bit) => p.kind === 'list' && Boolean(mask & (1 << bit)));
+      const laterSnap = applyV2Parts(subSnap, targetId, {
+        ...(later.jobUpdate && { listValue: later.jobUpdate.historyRows }),
+        rows: later.rows,
+      });
+      const laterStore = loadStore(laterSnap, V2);
+      if (hasList || mask === 0) assert.equal(laterStore.historyIntegrity.get(targetId).whole, true, `${name} mask=${mask} later-session completes`);
+      else assert.equal(laterStore.historyIntegrity.get(targetId).whole, false, `${name} mask=${mask} later-session keeps unlisted held`);
+    }
+
+    // Follow-up B: Delete EACH row belonging to targetId -> held unless exact before, employer held, base-row repeat refused!
+    const beforeListVal = beforeStore.jobs.find((j) => j.jobId === targetId).historyRows;
+    const indices = jobRowIndices(subSnap);
+    for (const rowIdx of indices) {
+      const delSnap = cloneV2(subSnap);
+      delSnap.tabs.ApplicationHistory.pages[0].values.splice(rowIdx, 1);
+      const delStore = loadStore(delSnap, V2);
+      const delJob = delStore.jobs.find((j) => j.jobId === targetId);
+      const delRowIds = delStore.historyIntegrity.get(targetId).rows.map((r) => r.eventId).sort().join(',');
+      const delWhole = delStore.historyIntegrity.get(targetId).whole;
+      const delFree = !employerReservation(delStore, delStore.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-06T00:00:00Z' }).reserved;
+      const restoredExactBefore = beforeWhole && delRowIds === beforeRowIds && delJob.historyRows === beforeListVal;
+      if (!restoredExactBefore) {
+        assert.equal(delWhole, false, `${name} mask=${mask} del row ${rowIdx} held`);
+        assert.equal(delFree, false, `${name} mask=${mask} del row ${rowIdx} employer held`);
+      } else {
+        assert.equal(delFree, beforeFree, `${name} mask=${mask} del row ${rowIdx} matches exact before state`);
+      }
+      // If a base row was deleted (not an answer row that retry is supposed to replace), repeat MUST fail!
+      const vals = subSnap.tabs.ApplicationHistory.pages[0].values;
+      const ansCol = vals[0].indexOf('answerTo');
+      const idCol = vals[0].indexOf('eventId');
+      const isPlannedRow = isEvidence
+        ? plan.rows.some((r) => r.eventId === vals[rowIdx][idCol])
+        : Boolean(mark && (vals[rowIdx][ansCol] === mark || vals[rowIdx][ansCol].startsWith(`${mark}|`)));
+      if (!isPlannedRow) {
+        const delRetry = retryOf(delSnap, '2026-12-04T15:00:00Z', isEvidence ? { repeating: plan } : {});
+        assert.equal(delRetry.ok, false, `${name} mask=${mask} del base row ${rowIdx} must refuse retry`);
+      }
+    }
+
+    // Follow-up C: Change EACH row belonging to targetId -> held, employer held, repeat refused!
+    for (const rowIdx of indices) {
+      const chgSnap = cloneV2(subSnap);
+      const vals = chgSnap.tabs.ApplicationHistory.pages[0].values;
+      const srcCol = vals[0].indexOf('source');
+      vals[rowIdx][srcCol] = `${vals[rowIdx][srcCol]}-edited`;
+      const chgStore = loadStore(chgSnap, V2);
+      assert.equal(chgStore.historyIntegrity.get(targetId).whole, false, `${name} mask=${mask} chg row ${rowIdx} held`);
+      assert.equal(employerReservation(chgStore, chgStore.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-06T00:00:00Z' }).reserved, true, `${name} mask=${mask} chg row ${rowIdx} employer held`);
+      const chgRetry = retryOf(chgSnap, '2026-12-04T15:00:00Z', isEvidence ? { repeating: plan } : {});
+      assert.equal(chgRetry.ok, false, `${name} mask=${mask} chg row ${rowIdx} must refuse retry`);
+    }
+
+    // Follow-up D: Late older saves — (1) JSON old cell, (2) older list, (3) late older event row
+    // D1: JSON old-cell mutation
+    const lateJson = editJobCell(subSnap, targetId, 'history', JSON.stringify([{ source: 'late-v1', date: '2026-11-01', outcome: 'applied', confidence: 'confirmed' }]));
+    const sLateJson = loadStore(lateJson, V2);
+    assert.equal(sLateJson.historyIntegrity.get(targetId).whole, false, `${name} mask=${mask} late JSON held`);
+    assert.equal(employerReservation(sLateJson, sLateJson.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-06T00:00:00Z' }).reserved, true);
+    assert.equal(retryOf(lateJson, '2026-12-04T15:00:00Z', isEvidence ? { repeating: plan } : {}).ok, false, `${name} mask=${mask} late JSON refuses retry`);
+
+    // D2: Late older list overwrite
+    const fakeOlderList = `${oldHistoryDigest('older-list')} ${'a'.repeat(24)}`;
+    const lateList = editJobCell(subSnap, targetId, 'historyRows', fakeOlderList);
+    const sLateList = loadStore(lateList, V2);
+    assert.equal(sLateList.historyIntegrity.get(targetId).whole, false, `${name} mask=${mask} late list held`);
+    assert.equal(employerReservation(sLateList, sLateList.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-06T00:00:00Z' }).reserved, true);
+    assert.equal(retryOf(lateList, '2026-12-04T15:00:00Z', isEvidence ? { repeating: plan } : {}).ok, false, `${name} mask=${mask} late list refuses retry`);
+
+    // D3: Late older event row appended
+    const lateEv = makeEventRow(subJob, { position: 99, date: '2026-11-02', outcome: 'applied', confidence: 'confirmed', source: 'late-v2' });
+    const lateEvSnap = applyV2Parts(subSnap, targetId, { rows: [lateEv] });
+    const sLateEv = loadStore(lateEvSnap, V2);
+    assert.equal(sLateEv.historyIntegrity.get(targetId).whole, false, `${name} mask=${mask} late event held`);
+    assert.equal(employerReservation(sLateEv, sLateEv.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-06T00:00:00Z' }).reserved, true);
+    assert.equal(retryOf(lateEvSnap, '2026-12-04T15:00:00Z', isEvidence ? { repeating: plan } : {}).ok, false, `${name} mask=${mask} late event refuses retry`);
+
+    // Follow-up E (answers): second answer to the same question with another outcome AND another date
+    if (!isEvidence && mask > 0) {
+      const rAltOut = planHistoryAnswer(subStore, subJob, { outcome: altOutcome, date, mark }, { now: '2026-12-03T12:10:00Z' });
+      assert.equal(rAltOut.ok, false, `${name} mask=${mask} alt outcome refused`);
+      // Only test altDate when the answer writes at least one row (notApplied on whole job with 0 unsettled rows writes 0 history rows; only warning denial lands)
+      const writesHistoryRows = plan.rows.length > 0;
+      if (writesHistoryRows && parts.some((p, bit) => p.kind !== 'warning' && Boolean(mask & (1 << bit)))) {
+        const rAltDate = planHistoryAnswer(subStore, subJob, { outcome, date: altDate, mark }, { now: '2026-12-03T12:10:00Z' });
+        assert.equal(rAltDate.ok, false, `${name} mask=${mask} alt date refused`);
+      }
+    }
+  }
+}
+
+test('full Verify subset and follow-up matrix across all 6 save kinds', () => {
+  // 1. Evidence save
+  {
+    const { snap, targetId, siblingId } = cleanJobPair('M1 Corp', 'm1-corp', 910);
+    const sInit = loadStore(snap, V2);
+    const jInit = sInit.jobs.find((j) => j.jobId === targetId);
+    const e0 = makeEventRow(jInit, { position: 1, date: '2026-11-15', outcome: 'rejected', confidence: 'confirmed', source: 'inventory' });
+    const baseSnap = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [e0]), rows: [e0] });
+    const s0 = loadStore(baseSnap, V2);
+    const entries = [
+      { source: 'mail', date: '2026-12-01', outcome: 'applied', confidence: 'confirmed' },
+      { source: 'mail', date: '2026-12-02', outcome: 'rejected', confidence: 'confirmed' },
+    ];
+    const plan = planHistoryEvidence(s0, s0.jobs.find((j) => j.jobId === targetId), entries, { now: '2026-12-03T10:00:00Z' });
+    verifySubsetMatrix({
+      name: '1:evidence', baseSnap, targetId, siblingId, isEvidence: true, plan, entries,
+      parts: [{ kind: 'list', value: plan.historyRows }, { kind: 'row', row: plan.rows[0] }, { kind: 'row', row: plan.rows[1] }],
+    });
+  }
+
+  // 2. Ordinary answer
+  {
+    const { snap, targetId, siblingId } = cleanJobPair('M2 Corp', 'm2-corp', 912);
+    const sInit = loadStore(snap, V2);
+    const jInit = sInit.jobs.find((j) => j.jobId === targetId);
+    const e1 = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'uncertain', confidence: 'ambiguous', source: 'mail' });
+    const e2 = makeEventRow(jInit, { position: 2, date: '2026-12-02', outcome: 'applied', confidence: 'ambiguous', source: 'mail' });
+    const baseSnap = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [e1, e2]), rows: [e1, e2] });
+    const s0 = loadStore(baseSnap, V2);
+    const j0 = s0.jobs.find((j) => j.jobId === targetId);
+    const mark = buildHistoryMark(s0, j0, { now: '2026-12-03T10:00:00Z' });
+    const plan = planHistoryAnswer(s0, j0, { outcome: 'rejected', date: '', mark }, { now: '2026-12-03T10:01:00Z' });
+    verifySubsetMatrix({
+      name: '2:ordinary-answer', baseSnap, targetId, siblingId, plan, mark,
+      outcome: 'rejected', date: '', altOutcome: 'applied', altDate: '2026-12-02',
+      parts: [{ kind: 'list', value: plan.historyRows }, ...plan.rows.map((row) => ({ kind: 'row', row }))],
+    });
+  }
+
+  // 3. Competing "still open" repair
+  {
+    const { snap, targetId, siblingId } = cleanJobPair('M3 Corp', 'm3-corp', 914);
+    const sInit = loadStore(snap, V2);
+    const jInit = sInit.jobs.find((j) => j.jobId === targetId);
+    const e0 = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'uncertain', confidence: 'ambiguous', source: 'mail' });
+    const c1 = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail', replaces: [e0.eventId] });
+    const c2 = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'rejected', confidence: 'confirmed', source: 'mail', replaces: [e0.eventId] });
+    const endLater = makeEventRow(jInit, { position: 2, date: '2026-12-04', outcome: 'closed', confidence: 'confirmed', source: 'mail' });
+    const baseSnap = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [e0, c1, c2, endLater]), rows: [e0, c1, c2, endLater] });
+    const s0 = loadStore(baseSnap, V2);
+    const j0 = s0.jobs.find((j) => j.jobId === targetId);
+    const mark = buildHistoryMark(s0, j0, { now: '2026-12-03T10:00:00Z' });
+    const plan = planHistoryAnswer(s0, j0, { outcome: 'applied', date: '', mark }, { now: '2026-12-03T10:01:00Z' });
+    verifySubsetMatrix({
+      name: '3:competing-still-open', baseSnap, targetId, siblingId, plan, mark,
+      outcome: 'applied', date: '', altOutcome: 'rejected', altDate: '2026-12-02',
+      parts: [{ kind: 'list', value: plan.historyRows }, ...plan.rows.map((row) => ({ kind: 'row', row }))],
+    });
+  }
+
+  // 4. Repair after copying late entries from old cell
+  {
+    const { snap, targetId, siblingId } = cleanJobPair('M4 Corp', 'm4-corp', 916);
+    const sInit = loadStore(snap, V2);
+    const jInit = sInit.jobs.find((j) => j.jobId === targetId);
+    const e1 = makeEventRow(jInit, { position: 1, date: '2026-11-20', outcome: 'uncertain', confidence: 'ambiguous', source: 'mail' });
+    const oldBefore = JSON.stringify([{ source: 'mail', date: '2026-11-20', outcome: 'uncertain', confidence: 'ambiguous' }]);
+    const oldAfter = JSON.stringify([
+      { source: 'mail', date: '2026-11-20', outcome: 'uncertain', confidence: 'ambiguous' },
+      { source: 'late-v1', date: '2026-12-01', outcome: 'applied', confidence: 'confirmed' },
+    ]);
+    let sPre = editJobCell(applyV2Parts(snap, targetId, { listValue: formatHistoryRows(oldBefore, [e1]), rows: [e1] }), targetId, 'history', oldAfter);
+    const copy = planOldCellCopy(loadStore(sPre, V2), loadStore(sPre, V2).jobs.find((j) => j.jobId === targetId), { now: '2026-12-03T09:50:00Z' });
+    assert.equal(copy.ok, true);
+    const baseSnap = applyV2Parts(sPre, targetId, { listValue: copy.historyRows, rows: copy.rows });
+    const s0 = loadStore(baseSnap, V2);
+    const j0 = s0.jobs.find((j) => j.jobId === targetId);
+    const mark = buildHistoryMark(s0, j0, { now: '2026-12-03T10:00:00Z' });
+    const plan = planHistoryAnswer(s0, j0, { outcome: 'notApplied', date: '', mark }, { now: '2026-12-03T10:01:00Z' });
+    verifySubsetMatrix({
+      name: '4:repair-after-old-cell-copy', baseSnap, targetId, siblingId, plan, mark,
+      outcome: 'notApplied', date: '', altOutcome: 'rejected', altDate: '2026-12-02',
+      parts: [{ kind: 'list', value: plan.historyRows }, ...plan.rows.map((row) => ({ kind: 'row', row }))],
+    });
+  }
+
+  // 5. "Did not apply" with a site warning (plus an unsettled history row)
+  {
+    const { snap, targetId, siblingId } = cleanJobPair('M5 Corp', 'm5-corp', 918);
+    const withApp = cloneV2(snap);
+    const sInit = loadStore(withApp, V2);
+    const jInit = sInit.jobs.find((j) => j.jobId === targetId);
+    const e1 = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'uncertain', confidence: 'ambiguous', source: 'mail' });
+    const appRow = encodeRecord('Applications', {
+      applicationId: ids.make(919), jobId: targetId, batchId: ids.batch, runId: null, attemptId: null,
+      channel: 'web', destination: jInit.url, state: 'parked', blockers: ['history'], answerIds: [],
+      nextAction: 'confirm', referencesUsed: [], proofDevice: null, proofPath: '', letterPath: '',
+      attemptedAt: null, mailDay: null, replyState: '', updatedAt: '2026-12-02T10:00:00Z',
+      evidence: [{ at: '2026-12-02T10:00:00Z', kind: 'historyWarning', detail: 'site warning' }],
+    }, withApp.tabs.Applications.pages[0].values[0], { version: 2 });
+    withApp.tabs.Applications.pages[0].values.push(appRow);
+    const baseSnap = applyV2Parts(withApp, targetId, { listValue: formatHistoryRows('', [e1]), rows: [e1] });
+    const s0 = loadStore(baseSnap, V2);
+    const j0 = s0.jobs.find((j) => j.jobId === targetId);
+    const mark = buildHistoryMark(s0, j0, { now: '2026-12-03T10:00:00Z' });
+    const plan = planHistoryAnswer(s0, j0, { outcome: 'notApplied', date: '', mark }, { now: '2026-12-03T10:01:00Z' });
+    assert.equal(plan.warningDenials.length, 1);
+    verifySubsetMatrix({
+      name: '5:did-not-apply-with-warning', baseSnap, targetId, siblingId, plan, mark,
+      outcome: 'notApplied', date: '', altOutcome: 'applied', altDate: '2026-12-02',
+      parts: [
+        { kind: 'list', value: plan.historyRows },
+        ...plan.rows.map((row) => ({ kind: 'row', row })),
+        { kind: 'warning', denials: plan.warningDenials },
+      ],
+    });
+  }
+
+  // 6. `notKept` repair (lost replacement of a migrated `notKept` row)
+  {
+    const { snap, targetId, siblingId } = cleanJobPair('M6 Corp', 'm6-corp', 920);
+    const sInit = loadStore(snap, V2);
+    const jInit = sInit.jobs.find((j) => j.jobId === targetId);
+    const oldNk = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: NOT_KEPT, source: 'mail' });
+    const lostRepl = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'rejected', confidence: 'confirmed', source: 'mail', replaces: [oldNk.eventId] });
+    const baseSnap = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [oldNk, lostRepl]), rows: [oldNk] });
+    const s0 = loadStore(baseSnap, V2);
+    const j0 = s0.jobs.find((j) => j.jobId === targetId);
+    const mark = buildHistoryMark(s0, j0, { now: '2026-12-03T10:00:00Z' });
+    const plan = planHistoryAnswer(s0, j0, { outcome: 'notApplied', date: '', mark }, { now: '2026-12-03T10:01:00Z' });
+    verifySubsetMatrix({
+      name: '6:notKept-repair', baseSnap, targetId, siblingId, plan, mark,
+      outcome: 'notApplied', date: '', altOutcome: 'applied', altDate: '2026-12-02',
+      parts: [{ kind: 'list', value: plan.historyRows }, ...plan.rows.map((row) => ({ kind: 'row', row }))],
+    });
+  }
+});
+
+test('generator sibling fix: did-not-apply repair never launders a tainted (dangling or tampered) rejected row into freeing a confirmed application', () => {
+  // Case A: dangling `replaces` on a rejected row beside a confirmed Dec 1 application
+  {
+    const { snap, targetId, siblingId } = cleanJobPair('Taint Corp', 'taint-corp', 930);
+    const sInit = loadStore(snap, V2);
+    const jInit = sInit.jobs.find((j) => j.jobId === targetId);
+    const e1 = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail' });
+    const rBad = makeEventRow(jInit, { position: 2, date: '2026-12-04', outcome: 'rejected', confidence: 'confirmed', source: 'mail', replaces: [ids.make(999)] });
+    const sPre = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [e1]), rows: [e1, rBad] });
+    const st = loadStore(sPre, V2);
+    assert.equal(st.historyIntegrity.get(targetId).whole, false);
+    const job = st.jobs.find((j) => j.jobId === targetId);
+    const mark = buildHistoryMark(st, job, { now: '2026-12-05T10:00:00Z' });
+    const plan = planHistoryAnswer(st, job, { outcome: 'notApplied', date: '', mark }, { now: '2026-12-05T10:01:00Z' });
+    assert.equal(plan.ok, true);
+    const sAfter = applyV2Parts(sPre, targetId, { listValue: plan.jobUpdate.historyRows, rows: plan.rows });
+    const stAfter = loadStore(sAfter, V2);
+    assert.equal(stAfter.historyIntegrity.get(targetId).whole, true);
+    assert.equal(employerReservation(stAfter, stAfter.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-06T00:00:00Z' }).reserved, true, 'dangling rejected row must not free confirmed applied row');
+  }
+
+  // Case B: tampered eventId on a rejected row beside a confirmed Dec 1 application
+  {
+    const { snap, targetId, siblingId } = cleanJobPair('Tamper Corp', 'tamper-corp', 932);
+    const sInit = loadStore(snap, V2);
+    const jInit = sInit.jobs.find((j) => j.jobId === targetId);
+    const e1 = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail' });
+    const rRej = makeEventRow(jInit, { position: 2, date: '2026-12-04', outcome: 'rejected', confidence: 'confirmed', source: 'mail' });
+    const tamperedId = `${rRej.eventId.slice(0, -1)}${rRej.eventId.at(-1) === '0' ? '1' : '0'}`;
+    const rTampered = { ...rRej, eventId: tamperedId };
+    const sPre = applyV2Parts(snap, targetId, { listValue: formatHistoryRows('', [e1]), rows: [e1, rTampered] });
+    const st = loadStore(sPre, V2);
+    assert.equal(st.historyIntegrity.get(targetId).whole, false);
+    const job = st.jobs.find((j) => j.jobId === targetId);
+    const mark = buildHistoryMark(st, job, { now: '2026-12-05T10:00:00Z' });
+    const plan = planHistoryAnswer(st, job, { outcome: 'notApplied', date: '', mark }, { now: '2026-12-05T10:01:00Z' });
+    assert.equal(plan.ok, true);
+    const sAfter = applyV2Parts(sPre, targetId, { listValue: plan.jobUpdate.historyRows, rows: plan.rows });
+    const stAfter = loadStore(sAfter, V2);
+    assert.equal(stAfter.historyIntegrity.get(targetId).whole, true);
+    assert.equal(employerReservation(stAfter, stAfter.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-06T00:00:00Z' }).reserved, true, 'tampered rejected row must not free confirmed applied row');
+  }
+});
+
+test('seeded generator: no sequence of saves, partial losses, corruptions and answers frees an employer without a valid complete ending', () => {
+  // Mulberry32 deterministic PRNG
+  function rng(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const rand = rng(0x20261226);
+  const pick = (arr) => arr[Math.floor(rand() * arr.length)];
+  const dates = ['2026-11-28', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', ''];
+  const outcomes = ['applied', 'rejected', 'withdrawn', 'closed', 'uncertain', 'notApplied'];
+  const confs = ['confirmed', 'ambiguous', '', 'imported'];
+  const answers = ['applied', 'notApplied', 'rejected', 'withdrawn', 'closed'];
+  const { snap: templateSnap, targetId, siblingId } = cleanJobPair('Gen Corp', 'gen-corp', 940);
+
+  const TRIALS = 200;
+  for (let trial = 0; trial < TRIALS; trial += 1) {
+    let snap = cloneV2(templateSnap);
+    let presentCertainApps = new Map();
+    let missingListedApps = new Set();
+    let pendingEndedByAnswer = new Set();
+    let pendingEndingEvidenceDates = [];
+    let oldCellCertainApps = [];
+    let hasUnparseableOld = false;
+    let savedMark = null;
+    let savedEvPlan = null;
+    let clockMin = 0;
+    const nextNow = () => new Date(Date.parse('2026-12-03T08:00:00Z') + (clockMin += 5) * 60000).toISOString().replace(/\.\d+Z$/, 'Z');
+
+    const releaseByDate = (endDate) => {
+      const tEnd = Date.parse(endDate);
+      if (Number.isNaN(tEnd)) return;
+      for (const [id, d] of presentCertainApps) if (d && Date.parse(d) <= tEnd) presentCertainApps.delete(id);
+      oldCellCertainApps = oldCellCertainApps.filter((d) => !d || Date.parse(d) > tEnd);
+    };
+    const applyPendingEndingsOnComplete = () => {
+      for (const id of pendingEndedByAnswer) presentCertainApps.delete(id);
+      for (const d of pendingEndingEvidenceDates) releaseByDate(d);
+    };
+
+    const checkInvariants = (stepLabel) => {
+      const st = loadStore(snap, V2);
+      const job = st.jobs.find((j) => j.jobId === targetId);
+      const sib = st.jobs.find((j) => j.jobId === siblingId);
+      const info = st.historyIntegrity.get(targetId);
+      const reserved = employerReservation(st, sib, { now: '2026-12-05T00:00:00Z' }).reserved;
+
+      if (!info.whole) {
+        assert.equal(openHistory(job), true, `trial ${trial} ${stepLabel}: not-whole must have openHistory`);
+        assert.equal(reserved, true, `trial ${trial} ${stepLabel}: not-whole must reserve employer`);
+        const exemptStore = { ...st, profile: { ...st.profile, onePerEmployer: false } };
+        assert.equal(employerReservation(exemptStore, sib, { now: '2026-12-05T00:00:00Z' }).reserved, true, `trial ${trial} ${stepLabel}: not-whole must hold even when exempt`);
+      }
+
+      if (hasUnparseableOld) {
+        assert.equal(reserved, true, `trial ${trial} ${stepLabel}: unparseable old cell must not be free`);
+      }
+      if (presentCertainApps.size > 0 || missingListedApps.size > 0 || oldCellCertainApps.length > 0) {
+        assert.equal(reserved, true, `trial ${trial} ${stepLabel}: unended certain application must not be free`);
+      }
+    };
+
+    const STEPS = 15;
+    for (let step = 0; step < STEPS; step += 1) {
+      const op = Math.floor(rand() * 10);
+      const st = loadStore(snap, V2);
+      const job = st.jobs.find((j) => j.jobId === targetId);
+      const info = st.historyIntegrity.get(targetId);
+
+      if (op === 0) {
+        const e1 = { source: `s${step}a`, date: pick(dates), outcome: pick(outcomes), confidence: pick(confs) };
+        const e2 = { source: `s${step}b`, date: pick(dates), outcome: pick(outcomes), confidence: pick(confs) };
+        const batch = rand() < 0.5 ? [e1] : [e1, e2];
+        const plan = planHistoryEvidence(st, job, batch, { now: nextNow() });
+        if (plan.ok) {
+          savedEvPlan = { plan, batch };
+          const listLands = rand() < 0.7;
+          const landedRows = plan.rows.filter(() => rand() < 0.7);
+          const allLanded = listLands && landedRows.length === plan.rows.length;
+          snap = applyV2Parts(snap, targetId, {
+            ...(listLands && plan.jobUpdate && { listValue: plan.jobUpdate.historyRows }),
+            rows: landedRows,
+          });
+          for (const r of plan.rows) {
+            if (r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT) {
+              if (landedRows.includes(r)) presentCertainApps.set(r.eventId, r.date);
+              else if (listLands && plan.jobUpdate) missingListedApps.add(r.eventId);
+            }
+          }
+          for (const r of landedRows) {
+            if (['rejected', 'withdrawn', 'closed'].includes(r.outcome) && r.confidence !== 'ambiguous' && r.date) {
+              pendingEndingEvidenceDates.push(r.date);
+            }
+          }
+          if (allLanded && info.whole) {
+            for (const r of landedRows) {
+              if (['rejected', 'withdrawn', 'closed'].includes(r.outcome) && r.confidence !== 'ambiguous' && r.date) releaseByDate(r.date);
+            }
+          }
+        }
+      } else if (op === 1 && savedEvPlan) {
+        const sameRun = rand() < 0.5;
+        const plan = planHistoryEvidence(st, job, savedEvPlan.batch, { now: nextNow(), ...(sameRun && { repeating: savedEvPlan.plan }) });
+        if (plan.ok) {
+          snap = applyV2Parts(snap, targetId, {
+            ...(plan.jobUpdate && { listValue: plan.jobUpdate.historyRows }),
+            rows: plan.rows,
+          });
+          const afterSt = loadStore(snap, V2);
+          const nowWhole = afterSt.historyIntegrity.get(targetId).whole;
+          for (const r of plan.rows) {
+            if (r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT) {
+              presentCertainApps.set(r.eventId, r.date);
+              missingListedApps.delete(r.eventId);
+            }
+            if (['rejected', 'withdrawn', 'closed'].includes(r.outcome) && r.confidence !== 'ambiguous' && r.date) {
+              pendingEndingEvidenceDates.push(r.date);
+            }
+          }
+          if (nowWhole) {
+            missingListedApps.clear();
+            applyPendingEndingsOnComplete();
+          }
+        }
+      } else if (op === 2) {
+        const mark = buildHistoryMark(st, job, { now: nextNow() });
+        const outcome = pick(answers);
+        const date = pick(['', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04']);
+        savedMark = { mark, outcome, date };
+        const plan = planHistoryAnswer(st, job, { outcome, date, mark }, { now: nextNow() });
+        if (plan.ok) {
+          const listLands = rand() < 0.75;
+          const landedRows = plan.rows.filter(() => rand() < 0.75);
+          const allLanded = listLands && landedRows.length === plan.rows.length;
+          snap = applyV2Parts(snap, targetId, {
+            ...(listLands && plan.jobUpdate && { listValue: plan.jobUpdate.historyRows }),
+            rows: landedRows,
+          });
+          if (['rejected', 'withdrawn', 'closed'].includes(outcome)) {
+            for (const r of landedRows) {
+              for (const repId of r.replaces) pendingEndedByAnswer.add(repId);
+              if (r.date) pendingEndingEvidenceDates.push(r.date);
+            }
+          }
+          if (allLanded) {
+            const afterSt = loadStore(snap, V2);
+            if (afterSt.historyIntegrity.get(targetId).whole) {
+              missingListedApps.clear();
+              if (['rejected', 'withdrawn', 'closed'].includes(outcome)) {
+                presentCertainApps.clear();
+                oldCellCertainApps = [];
+              } else if (outcome === 'applied') {
+                const eff = date || parseHistoryMark(mark).day;
+                const own = plan.rows.at(-1);
+                if (own) presentCertainApps.set(own.eventId, eff);
+              } else if (outcome === 'notApplied') {
+                applyPendingEndingsOnComplete();
+              }
+            }
+          }
+        }
+      } else if (op === 3 && savedMark) {
+        const same = rand() < 0.6;
+        const outcome = same ? savedMark.outcome : pick(answers);
+        const date = same ? savedMark.date : pick(['', '2026-11-29', '2026-12-04']);
+        const plan = planHistoryAnswer(st, job, { outcome, date, mark: savedMark.mark }, { now: nextNow() });
+        if (plan.ok) {
+          snap = applyV2Parts(snap, targetId, {
+            ...(plan.jobUpdate && { listValue: plan.jobUpdate.historyRows }),
+            rows: plan.rows,
+          });
+          const afterSt = loadStore(snap, V2);
+          if (afterSt.historyIntegrity.get(targetId).whole) {
+            missingListedApps.clear();
+            if (['rejected', 'withdrawn', 'closed'].includes(outcome)) {
+              presentCertainApps.clear();
+              oldCellCertainApps = [];
+            } else if (outcome === 'applied') {
+              const eff = date || parseHistoryMark(savedMark.mark).day;
+              const own = afterSt.historyIntegrity.get(targetId).currentRows.find((r) => r.outcome === 'applied' && r.date === eff);
+              if (own) presentCertainApps.set(own.eventId, eff);
+            } else if (outcome === 'notApplied') {
+              applyPendingEndingsOnComplete();
+            }
+          }
+        }
+      } else if (op === 4) {
+        const copy = planOldCellCopy(st, job, { now: nextNow() });
+        if (copy.ok && copy.rows.length) {
+          const listLands = rand() < 0.7;
+          const landedRows = copy.rows.filter(() => rand() < 0.8);
+          snap = applyV2Parts(snap, targetId, {
+            ...(listLands && copy.jobUpdate && { listValue: copy.jobUpdate.historyRows }),
+            rows: landedRows,
+          });
+          for (const r of copy.rows) {
+            if (r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT) {
+              if (landedRows.includes(r)) presentCertainApps.set(r.eventId, r.date);
+              else if (listLands && copy.jobUpdate) missingListedApps.add(r.eventId);
+            }
+          }
+        }
+      } else if (op === 5) {
+        if (rand() < 0.2) {
+          snap = editJobCell(snap, targetId, 'history', '{corrupt');
+          hasUnparseableOld = true;
+          oldCellCertainApps = [];
+        } else {
+          const d = pick(dates);
+          const lateEntry = { source: `v1-${step}`, date: d, outcome: 'applied', confidence: 'confirmed' };
+          snap = editJobCell(snap, targetId, 'history', JSON.stringify([lateEntry]));
+          hasUnparseableOld = false;
+          oldCellCertainApps = [d];
+        }
+      } else if (op === 6) {
+        snap = editJobCell(snap, targetId, 'historyRows', rand() < 0.5 ? '' : 'malformed-list');
+      } else if (op === 7 && info.rows.length > 0) {
+        const vals = snap.tabs.ApplicationHistory.pages[0].values;
+        const jCol = vals[0].indexOf('jobId');
+        const idCol = vals[0].indexOf('eventId');
+        const idxs = [];
+        for (let i = 1; i < vals.length; i += 1) if (vals[i][jCol] === targetId) idxs.push(i);
+        if (idxs.length) {
+          const idx = pick(idxs);
+          const targetEvId = vals[idx][idCol];
+          const parsedL = parseHistoryRows(job.historyRows);
+          const wasListed = parsedL.ok && parsedL.tokens.some((tok) => tok.startsWith(targetEvId.replace(/-/g, '').slice(0, 12)));
+          if (rand() < 0.5) {
+            vals.splice(idx, 1);
+            if (presentCertainApps.has(targetEvId)) {
+              presentCertainApps.delete(targetEvId);
+              if (wasListed) missingListedApps.add(targetEvId);
+            }
+          } else {
+            const alt = targetEvId.at(-1) === '0' ? '1' : '0';
+            const newId = `${targetEvId.slice(0, -1)}${alt}`;
+            vals[idx][idCol] = newId;
+            if (presentCertainApps.has(targetEvId)) {
+              const d = presentCertainApps.get(targetEvId);
+              presentCertainApps.delete(targetEvId);
+              presentCertainApps.set(newId, d);
+            }
+          }
+        }
+      } else if (op === 8 && info.currentRows.length > 0) {
+        const baseRow = pick(info.currentRows);
+        const f1 = makeEventRow(job, { position: baseRow.position, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: `f1-${step}`, replaces: [baseRow.eventId] });
+        const f2 = makeEventRow(job, { position: baseRow.position, date: '2026-12-03', outcome: 'applied', confidence: 'confirmed', source: `f2-${step}`, replaces: [baseRow.eventId] });
+        snap = applyV2Parts(snap, targetId, { rows: [f1, f2] });
+        presentCertainApps.set(f2.eventId, '2026-12-03');
+      } else if (op === 9 && info.rows.length > 0) {
+        const fake = makeEventRow(job, { position: 99 + step, date: '2026-12-04', outcome: 'rejected', confidence: 'confirmed', source: `dang-${step}`, replaces: [ids.make(999)] });
+        snap = applyV2Parts(snap, targetId, { rows: [fake] });
+      }
+
+      checkInvariants(`step=${step} op=${op}`);
+    }
+  }
 });

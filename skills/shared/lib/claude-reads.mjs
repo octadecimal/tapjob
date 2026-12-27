@@ -41,21 +41,26 @@ const WAIT_MS = 20000;
 const WRITING_MS = 60000;
 // `.call` and `.used` stay longer than any late run could take.
 const MARK_MINUTES = 24 * 60;
-// Setup's own tab, read beside the known Tapjob tabs.
-const TABS_KEPT = [...ALL_TAB_NAMES, 'Setup check'];
+// Setup's own tab, read beside the known Tapjob tabs for a Sheet's schema version.
+const V1_KEPT = [...TAB_NAMES, 'Setup check'];
+const V2_KEPT = [...ALL_TAB_NAMES, 'Setup check'];
 
 // Which tabs a Sheet must have depends on its schemaVersion in Profile:
 // version 1 never had ApplicationHistory, so nobody is told to restore it.
-function requiredTabs(tabs) {
-  const profile = tabs.find((tab) => tab.title === 'Profile');
-  const [header, ...rows] = profile?.values ?? [];
-  if (!Array.isArray(header)) return TAB_NAMES;
+function isVersion2ProfileValues(values) {
+  const [header, ...rows] = values ?? [];
+  if (!Array.isArray(header)) return false;
   const keyAt = header.indexOf('key');
   const valAt = header.indexOf('value');
-  if (keyAt < 0 || valAt < 0) return TAB_NAMES;
+  if (keyAt < 0 || valAt < 0) return false;
   const matches = rows.filter((line) => line?.[keyAt] === 'schemaVersion');
   const raw = matches.length === 1 ? matches[0]?.[valAt] : undefined;
-  return raw === 2 || raw === '2' ? tabNamesForVersion(2) : TAB_NAMES;
+  return raw === 2 || raw === '2';
+}
+
+function requiredTabs(tabs) {
+  const profile = tabs.find((tab) => tab.title === 'Profile');
+  return isVersion2ProfileValues(profile?.values) ? tabNamesForVersion(2) : TAB_NAMES;
 }
 const HOW = `Read the Sheet again: ${SHEETS_READ} with the \`spreadsheetId\` alone, then send \`"read": "latest"\`, once.`;
 const NO_HOOK = 'If that tool answered with tabs or rows and not with “Kept”, the Tapjob hook is not running here: send nothing of them, tell the person to open a new Claude Code session in this project, and stop.';
@@ -124,14 +129,20 @@ export function wholeAnswer(answer) {
   }
   const sheets = parsed?.content?.sheets ?? parsed?.sheets;
   if (!Array.isArray(sheets) || !sheets.length) return null;
+  const profileSheet = sheets.find((sheet) => sheet?.properties?.title === 'Profile');
+  const profileLines = profileSheet?.data?.[0]?.rowData;
+  const profileValues = Array.isArray(profileLines)
+    ? profileLines.map((line) => (Array.isArray(line?.values) ? line.values.map(cellOf) : []))
+    : [];
+  const tabsKept = isVersion2ProfileValues(profileValues) ? V2_KEPT : V1_KEPT;
   const tabs = [];
   for (const sheet of sheets) {
     const { properties, data } = sheet ?? {};
     const { title, sheetId = 0, gridProperties } = properties ?? {};
     if (!text(title) || !Number.isInteger(sheetId)) return null;
     const rows = gridProperties?.rowCount;
-    // A chart has a sheet of its own, without rows.
-    if (rows === undefined && !TABS_KEPT.includes(title)) continue;
+    // A chart has a sheet of its own, without rows. Version 1 ignores ApplicationHistory completely.
+    if (rows === undefined && !tabsKept.includes(title)) continue;
     const [block, ...more] = Array.isArray(data) ? data : [];
     const lines = block?.rowData ?? [];
     if (!Number.isInteger(rows) || rows < 1 || !isObject(block) || more.length || (block.startRow ?? 0) !== 0 || (block.startColumn ?? 0) !== 0
@@ -346,16 +357,18 @@ export function takeRead(input, { session, now = new Date().toISOString(), lockR
   if (!sheetsOf(project)?.includes(kept.sheetId) || kept.request?.spreadsheetId !== kept.sheetId || !asAsked(kept.request)) return { refusal: again('That read is not one of the bound Sheet.') };
   const tabs = wholeAnswer(kept.answer);
   if (!tabs) return { refusal: again('A tab was not read to its last row.') };
-  const gone = requiredTabs(tabs).filter((name) => !tabs.some((tab) => tab.title === name));
+  const required = requiredTabs(tabs);
+  const gone = required.filter((name) => !tabs.some((tab) => tab.title === name));
   if (gone.length && !partial) return { refusal: { ok: false, reason: `The Sheet has no tab named ${gone.join(' or ')}, so nothing was changed. Restore it from the Sheet’s version history.` } };
   const { why, left } = lookFor(project, { session, runId: input.runId, sheetId: kept.sheetId, tabs, read, now, lockRoot, look });
   if (why) return { refusal: again(why), unsaved: true };
+  const keptTabs = [...required, 'Setup check'];
   return {
     drive,
     taken: { sheetId: kept.sheetId, tabs, runId: input.runId, left, look },
     input: {
       ...given, sheetId: kept.sheetId, tabNames: tabs.map((tab) => tab.title),
-      tabs: Object.fromEntries(tabs.filter((tab) => TABS_KEPT.includes(tab.title)).map(({ title, rows, values }) => (
+      tabs: Object.fromEntries(tabs.filter((tab) => keptTabs.includes(tab.title)).map(({ title, rows, values }) => (
         [title, { pages: [{ startRow: 1, count: rows, values, more: false, grid: { before: rows, after: rows } }] }]
       ))),
     },
