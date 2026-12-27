@@ -1228,8 +1228,11 @@ test('missing case: mixed new and existing jobs in one save with verify after EV
     ...(planned.writes.updates ?? []).map((cell) => ({ kind: 'update', cell })),
   ];
   const baseSnap = await readSnapshot(h.services);
+  const searchFile = join(h.root, '.tapjob', 'search.json');
+  const baseSearchJson = readFileSync(searchFile, 'utf8');
 
   for (let k = 0; k <= ops.length; k += 1) {
+    writeFileSync(searchFile, baseSearchJson);
     const cloned = {};
     for (const [tab, { pages }] of Object.entries(baseSnap.tabs)) cloned[tab] = parseTable(tab, pages[0].values, { version: 2 }).records;
     const cutSvc = createPracticeServices(cloned, { version: 2 });

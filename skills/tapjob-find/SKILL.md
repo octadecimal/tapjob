@@ -495,7 +495,8 @@ on an eligibility item only for a fact about the person that is the same for
 every employer in that country, such as national work authorization; never for
 anything about this employer, role, state, site or schedule. Then the answer
 serves every employer in that country. A saved answer that disagrees with a
-posting or another row asks again. Repeat a cut-short `trim` unchanged.
+posting or another row asks again. Repeat a cut-short `trim` unchanged (on
+version 2, finish a cut-short `trim` with `verify`).
 
 Only the person decides these. Removing one job never filters its employer.
 Tell the person which numbers came back in `skipped`: those were already sent

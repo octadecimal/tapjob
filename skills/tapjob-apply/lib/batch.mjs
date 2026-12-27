@@ -249,18 +249,16 @@ export function history(input, env) {
   const isV2 = store.profile.schemaVersion === 2;
   const given = Array.isArray(input.resolutions) ? input.resolutions : [];
 
-  const hasMarkOnJob = (jobId, mark) => typeof mark === 'string' && mark.trim() !== '' && (
-    (store.applicationHistory ?? []).some((r) => r.jobId === jobId && typeof r.answerTo === 'string' && r.answerTo.startsWith(`${mark}|`))
-    || store.applications.some((a) => a.jobId === jobId && a.evidence.some((e) => e.kind === 'historyDenied' && e.mark === mark))
-  );
+  const hasHistoryRecord = (jobId) => (store.applicationHistory ?? []).some((r) => r.jobId === jobId)
+    || store.applications.some((a) => a.jobId === jobId && a.evidence.some((e) => e.kind === 'historyDenied' || e.kind === 'historyWarning'));
   const byId = new Map(store.jobs.map((job) => [job.jobId, job]));
-  const eligible = (job, mark) => job.history.length > 0
+  const eligible = (job) => job.history.length > 0
     || toldApplied(store, job).includes(job)
-    || (isV2 && (store.historyIntegrity?.get(job.jobId)?.whole === false || hasMarkOnJob(job.jobId, mark)));
+    || (isV2 && (store.historyIntegrity?.get(job.jobId)?.whole === false || hasHistoryRecord(job.jobId)));
   if (
     !given.length
     || new Set(given.map((one) => one?.jobId)).size !== given.length
-    || !given.every((one) => byId.has(one?.jobId) && eligible(byId.get(one.jobId), one.mark))
+    || !given.every((one) => byId.has(one?.jobId) && eligible(byId.get(one.jobId)))
   ) {
     return refuse('Give each earlier application in `ask` once, by its `jobId`.');
   }

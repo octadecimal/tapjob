@@ -187,10 +187,18 @@ function makeClaudeV2(t, { change, session = 'fix5-claude-sess' } = {}) {
       },
     };
   };
-  const sendSave = ({ cutAfterRequest = Infinity, error503 = false } = {}) => {
+  const sendSave = ({ cutAfterRequest = Infinity, cutAppendRowsAt = null, error503 = false } = {}) => {
     const w = startWrite();
     if (error503) w.fail503(Math.min(cutAfterRequest, w.reqs.length));
-    else if (cutAfterRequest < w.reqs.length) {
+    else if (cutAppendRowsAt && cutAppendRowsAt.reqIndex < w.reqs.length) {
+      const slice = w.reqs.slice(0, cutAppendRowsAt.reqIndex + 1).map((req, idx) => (
+        idx === cutAppendRowsAt.reqIndex && req.appendCells
+          ? { appendCells: { ...req.appendCells, rows: req.appendCells.rows.slice(0, cutAppendRowsAt.rows) } }
+          : req
+      ));
+      if (slice.length) connector.call('update_spreadsheet', { spreadsheetId: sheet.id, requests: slice });
+      endWrite({ hook_event_name: 'PostToolUseFailure', tool_name: SHEETS_WRITE, tool_use_id: w.id, session_id: session, tool_input: { spreadsheetId: sheet.id, requests: w.reqs }, error: '400 INVALID_ARGUMENT' }, { project });
+    } else if (cutAfterRequest < w.reqs.length) {
       const slice = w.reqs.slice(0, cutAfterRequest);
       if (slice.length) connector.call('update_spreadsheet', { spreadsheetId: sheet.id, requests: slice });
       endWrite({ hook_event_name: 'PostToolUseFailure', tool_name: SHEETS_WRITE, tool_use_id: w.id, session_id: session, tool_input: { spreadsheetId: sheet.id, requests: w.reqs }, error: '400 INVALID_ARGUMENT' }, { project });
@@ -405,8 +413,9 @@ test('P3 (fix5): interrupted trim stores its ledger (both plain and Claude, and 
     const listId = planned.summary.listId;
     const trimmed = s.runFind('trim', { runId: locked.runId, listId, eligibility: { 1: 'yes', 2: 'yes' } });
     assert.equal(trimmed.ok, true, trimmed.reason);
-    // Cut trim after ONLY request 0 (1st Answers append lands, 2nd Answers append + both Jobs updates lost)!
-    s.sendSave({ cutAfterRequest: 1 });
+    // Cut trim INSIDE the Answers appendCells request so ONLY the 1st of 2 answers lands (2nd answer + both Jobs updates lost)!
+    s.sendSave({ cutAppendRowsAt: { reqIndex: 0, rows: 1 } });
+    assert.equal(s.storeNow().answers.length, 1, 'cut inside appendCells must leave only 1 of 2 answers in Sheet');
     assert.ok(JSON.parse(readFileSync(join(s.project, '.tapjob', 'search.json'), 'utf8')).ledger, 'trim must store its ledger in search.json');
 
     // Follow-up plan and trim MUST refuse with LEDGER_PENDING!

@@ -240,7 +240,7 @@ export function holdLocks({ profile, owner, sheetId }, env, { late = false } = {
 }
 
 export const COME_BACK = 'This run was quiet for too long and first has to show that it is back.';
-export const LEDGER_PENDING_REASON = 'An earlier plan in this run still has unfinished writes. Run `verify` first before continuing.';
+export const LEDGER_PENDING_REASON = 'An earlier search step in this run still has unfinished writes. Run `tapjob-find` `verify` first before continuing.';
 
 export function hasPendingLedger(root, runId, session) {
   const search = local(root, 'search.json');

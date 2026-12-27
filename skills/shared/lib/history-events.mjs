@@ -1648,6 +1648,9 @@ export function planHistoryAnswer(store, job, { outcome, date = '', mark, confid
     historyRows: target.historyRows ?? currentList,
     jobUpdate: needList ? { historyRows: target.historyRows } : null,
     warningDenials,
+    baseStateDigest: evidenceBaseDigestOf(job.jobId, oldText, allRows),
+    baseHistoryRows: currentList,
+    expectedWhole: true,
   };
   const err = verifyPlannedSave(store, job, allRows, currentList, save, { expectedWhole: true, sheetIndex });
   if (err) return err;
