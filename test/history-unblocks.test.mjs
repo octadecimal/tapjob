@@ -18,6 +18,7 @@ const PRIVATE = [
   mail('Bank <alerts@bank.example>', 'Your statement', 'Privacy and security.', '2026-11-02'),
 ];
 const RECEIPT = mail('Privacy <no-reply@greenhouse-mail.io>', 'Thank you for applying to Privacy', 'We received your application.', '2026-08-03');
+const STREAMHOUSE_RECEIPT = mail('Streamhouse <no-reply@streamhouse.example>', 'Thank you for applying to Streamhouse', 'We received your application for posting NEW-9.', '2026-08-05');
 const OLD = mail('Snapline <no-reply@greenhouse-mail.io>', 'Thank you for applying to Snapline', 'We received your application.', '2019-03-01');
 
 const lead = (employer, url, over = {}) => ({
@@ -26,7 +27,7 @@ const lead = (employer, url, over = {}) => ({
   pay: { min: 120000, max: 150000, currency: 'USD', period: 'year', basis: 'base' }, fit: 'strong', reason: 'Matches the listed duties', ...over,
 });
 
-test('an unfinished mail check about others stops an approval, and the next search lifts it', async () => {
+async function runUnfinishedMailScenario(body) {
   const applied = [{ source: 'old log', date: '2026-07-15', outcome: 'applied', confidence: 'confirmed' }];
   const world = createWorld({ steps: batch, change(r) {
     r.Applications = [];
@@ -80,30 +81,50 @@ test('an unfinished mail check about others stops an approval, and the next sear
     assert.equal(refused.ok, false);
     assert.match(refused.reason, /earlier applications are not confirmed/);
 
-    // The next search asks for the date, and its queries leave private and older mail alone.
+    // The next search asks for the date, and its queries cover historyEmployers plus this pass without reading private or older mail.
     const checked = await finding('check');
     assert.deepEqual([checked.historyFrom, checked.historyUndated, checked.historyKnown, checked.historyQuestion.gaps], [null, ['old log'], '2026-07-15', [GAP]]);
+    assert.ok(checked.historyEmployers.some((e) => e.employer === 'Streamhouse'), JSON.stringify(checked.historyEmployers));
     const history = { answered: true, firstApplied: '2026-08-01', mail: { checked: true, complete: true } };
-    const employers = [{ employer: 'Privacy', url: 'https://job-boards.greenhouse.io/privacy/jobs/1' }, { employer: 'Snapline', url: 'https://jobs.lever.co/snapline' }];
+    const passEmployers = [{ employer: 'Privacy', url: 'https://job-boards.greenhouse.io/privacy/jobs/1' }, { employer: 'Snapline', url: 'https://jobs.lever.co/snapline' }];
+    const employers = [...checked.historyEmployers, ...passEmployers];
     const given = await finding('searches', { employers, from: checked.historyFrom, known: checked.historyKnown, history });
     assert.deepEqual(given.unchecked, []);
     const found = (one) => given.history.some((query) => matches(query, one));
-    assert.deepEqual([...PRIVATE, RECEIPT, OLD].map(found), [false, false, true, false], given.history.join('\n'));
+    assert.deepEqual([...PRIVATE, RECEIPT, STREAMHOUSE_RECEIPT, OLD].map(found), [false, false, true, true, false], given.history.join('\n'));
     // The earliest known application came before the day they remembered.
     assert.ok(given.history.every((query) => query.endsWith(` after:${Date.parse('2026-07-14T00:00:00Z') / 1000}`)), given.history.join('\n'));
 
-    await search([lead('Snapline', employers[1].url, { fit: 'fair' })], history);
-    assert.deepEqual((await coverage()).gaps, []);
-    const later = await finding('check');
-    assert.deepEqual([later.historyFrom, later.historyUndated, later.historyQuestion], ['2026-07-15', [], null]);
-
-    const made = await approving(ids.make(9002), listId);
-    assert.equal(made.ok, true, made.reason);
-    const rows = (await world.store()).applications;
-    assert.ok(rows.some((row) => row.jobId === job.jobId && row.state === 'queued'), JSON.stringify(made.left));
-    // The other role was never touched.
-    assert.deepEqual((await world.store()).jobs.find((j) => j.postingId === 'OLD-7').history, applied);
+    await body({ world, search, approving, finding, coverage, listId, job, history, snaplineUrl: passEmployers[1].url, applied });
   } finally {
     world.cleanup();
   }
-});
+}
+
+test('an unfinished mail check about others stops an approval, and the next search lifts it', () => runUnfinishedMailScenario(async ({ world, search, approving, finding, coverage, listId, job, history, snaplineUrl, applied }) => {
+  await search([lead('Snapline', snaplineUrl, { fit: 'fair' })], history);
+  assert.deepEqual((await coverage()).gaps, []);
+  const later = await finding('check');
+  assert.deepEqual([later.historyFrom, later.historyUndated, later.historyEmployers, later.historyQuestion], ['2026-07-15', [], [], null]);
+
+  const made = await approving(ids.make(9002), listId);
+  assert.equal(made.ok, true, made.reason);
+  const rows = (await world.store()).applications;
+  assert.ok(rows.some((row) => row.jobId === job.jobId && row.state === 'queued'), JSON.stringify(made.left));
+  // The other role was never touched.
+  assert.deepEqual((await world.store()).jobs.find((j) => j.postingId === 'OLD-7').history, applied);
+}));
+
+test('a receipt found for a listed job in historyEmployers stops it from being queued on approval', () => runUnfinishedMailScenario(async ({ world, search, approving, coverage, listId, job, history, snaplineUrl }) => {
+  const withReceipt = {
+    ...history,
+    entries: [{ employer: 'Streamhouse', postingId: 'NEW-9', url: job.url, role: job.title, date: '2026-08-05', disposition: 'applied', evidence: 'mail receipt msg-new-9', confidence: 'confirmed' }],
+  };
+  await search([lead('Snapline', snaplineUrl, { fit: 'fair' })], withReceipt);
+  assert.deepEqual((await coverage()).gaps, []);
+
+  const made = await approving(ids.make(9003), listId);
+  assert.equal(made.ok, true, made.reason);
+  const rows = (await world.store()).applications;
+  assert.equal(rows.some((row) => row.jobId === job.jobId), false);
+}));

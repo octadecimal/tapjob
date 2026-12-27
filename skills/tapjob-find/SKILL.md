@@ -283,14 +283,14 @@ use `exhausted` for a web search or a source you could still ask for more.
 ## Earlier applications
 
 Before each `plan`, run `searches` with
-`{"root": "<full path of the data project folder>", "employers": [{"employer": "…", "url": "…"}], "from": …, "known": …, "history": {…}}`, one entry
-for each employer of this pass, always with its `url`. `from` is `historyFrom` exactly
+`{"root": "<full path of the data project folder>", "employers": [{"employer": "…", "url": "…"}], "from": …, "known": …, "first": …, "history": {…}}`, one entry
+for each employer of this pass and every entry of `historyEmployers` from `check`, always with its `url`. `from` is `historyFrom` exactly
 as `check` returned it, also when it is `null`. Leave it out only when `check` asked for
 the `inventory`. When `historyFrom` is `null`, before the first history search ask once in
 this run on what date, roughly, they made their first application anywhere, naming the
 sources in `historyUndated`: without it all their mail is searched, however old. For a month
 or a year take its first day, and put it in `history.firstApplied` for `searches` and for
-`plan`, passing `historyKnown` from `check` as `known` in `searches`. If they do not know, go on without. Never guess. `history` is the one below, with every source and entry, whenever they
+`plan`, passing `historyFirst` from `check` as `first` when present, and `historyKnown` as `known` in `searches`. If they do not know, go on without. Never guess. `history` is the one below, with every source and entry, whenever they
 have just told you about earlier applications. It needs no other input. Make each search in its `history`, read-only and
 as given, through every page: they are the only [mail searches](../shared/operations.md#searching-mail)
 for this. Read only sent applications and receipts. Add each match to `history.entries`. Use `confidence:
@@ -312,7 +312,7 @@ for this. Read only sent applications and receipts. Add each match to `history.e
 - `answered` and `noPriorHistory` are only what the person said.
 - Outcomes are `applied`, `rejected`, `withdrawn`, `closed`, `uncertain` and
   `notApplied`. `resolutions` records the person's answer about one `jobId`.
-- `mail.complete` is true only if every search was read to the end and `unchecked`
+- `mail.complete` is true only if every search (including `historyEmployers`) was read to the end and `unchecked`
   named nobody. Follow [the common-word stop rule](../shared/operations.md#searching-mail)
   for employer searches (not alert searches): when it stops a search, run `searches`
   again once per employer with `"common": true` for that employer, do not use the

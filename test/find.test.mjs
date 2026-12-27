@@ -934,6 +934,8 @@ test('check reports historyUndated for sources whose time range is unknown, and 
   const initCheck = await m.call('check');
   assert.deepEqual(initCheck.historyUndated, []);
   assert.equal(initCheck.historyKnown, null);
+  assert.equal(initCheck.historyFirst, null);
+  assert.deepEqual(initCheck.historyEmployers, []);
   await m.plan([], { history: inventory({ sources: [...SHEETS, { name: 'mail folder', read: true }] }) });
   const checked = await m.call('check', { runId: m.runId });
   assert.equal(checked.historyFrom, null);
@@ -951,6 +953,11 @@ test('check reports historyUndated for sources whose time range is unknown, and 
   assert.deepEqual(find('searches', { now: NOW, employers, from: null, history: inventory({ firstApplied: '2023-05-01' }) }), {
     ok: false, reason: 'Missing input: `known`. Give in it what `check` returned in `historyKnown`, or `null` when none.', missing: ['known'],
   });
+  assert.deepEqual(find('searches', { now: NOW, employers, history: inventory({ firstApplied: '2023-05-01' }) }), {
+    ok: false, reason: 'Missing input: `known`. Give in it what `check` returned in `historyKnown`, or `null` when none.', missing: ['known'],
+  });
+  assert.equal(startOf(find('searches', { now: NOW, employers, known: null, history: inventory({ firstApplied: '2023-05-01' }) })), '2023-05-01');
+  assert.equal(startOf(find('searches', { now: NOW, employers, known: '2020-02-01', history: inventory({ firstApplied: '2023-05-01' }) })), '2020-02-01');
   for (const bad of ['2023', '2999-01-01']) {
     const res = find('searches', { now: NOW, employers, from: null, known: bad, history: inventory({ firstApplied: '2023-05-01' }) });
     assert.equal(res.ok, false, bad);
@@ -976,6 +983,18 @@ test('check reports historyUndated for sources whose time range is unknown, and 
   assert.deepEqual(cov.undated, ['mail folder']);
   let afterFirst = await m.call('check', { runId: m.runId });
   assert.equal(afterFirst.historyFrom, '2023-05-01');
+  assert.equal(afterFirst.historyFirst, '2023-05-01');
+  // A new undated source keeps saved first when `first` is passed, earlier `known` still wins,
+  // and omitting `first` stays unbounded.
+  assert.equal(startOf(find('searches', { now: NOW, employers, from: afterFirst.historyFrom, first: afterFirst.historyFirst, known: '2024-01-01', history: inventory({ sources: [{ name: 'new undated', read: true }] }) })), '2023-05-01');
+  assert.equal(startOf(find('searches', { now: NOW, employers, from: afterFirst.historyFrom, first: afterFirst.historyFirst, known: '2020-02-01', history: inventory({ sources: [{ name: 'new undated', read: true }] }) })), '2020-02-01');
+  assert.equal(startOf(find('searches', { now: NOW, employers, from: afterFirst.historyFrom, history: inventory({ sources: [{ name: 'new undated', read: true }] }) })), null);
+  for (const bad of ['2023', '2999-01-01']) {
+    const res = find('searches', { now: NOW, employers, from: afterFirst.historyFrom, first: bad, history: inventory({ sources: [] }) });
+    assert.equal(res.ok, false, bad);
+    assert.equal(res.correct, true, bad);
+    assert.match(res.reason, /first/);
+  }
   assert.deepEqual(afterFirst.historyUndated, []);
 
   // Without a new firstApplied, saved first stays; a later answer replaces it.
@@ -1119,6 +1138,23 @@ test('a listed-only degree is only noted in everything, while hard degrees and o
   assert.match(one(s4b, 'SameNorm').reason, /^Waiting on eligibility \(US\): Do you have a BS/);
   assert.equal(one(s4b, 'EligDegree').selected, false);
   assert.match(one(s4b, 'EligDegree').reason, /^Waiting on eligibility \(US\): Do you have a bachelor’s degree\?/);
+
+  // 4c. Answered "no" to hard "a BS (engineering)", added back, then read again with soft + hard
+  //     that normalize to the same text: must stay waiting and unticked in both reading orders.
+  for (const newerSoft of [true, false]) {
+    const m4c = await machine();
+    const { summary: s4c } = await m4c.plan([degreeLead('SameNormNo', { asks: 'a BS (engineering)', status: 'unknown', hard: true })]);
+    const n4c = one(await m4c.store(), 'SameNormNo').number;
+    assert.equal((await m4c.trim({ listId: s4c.listId, eligibility: { [n4c]: 'no' } })).ok, true);
+    assert.equal((await m4c.trim({ listId: s4c.listId, keep: [n4c] })).ok, true);
+    await m4c.plan([
+      degreeLead('SameNormNo', { asks: newerSoft ? 'a BS [engineering]' : 'a BS (engineering)', status: 'unknown', hard: true }, { source: 'alerts', sourceKind: 'alert', sender: 'alert@indeed.com', checkedAt: '2026-12-23T10:00:00Z' }),
+      degreeLead('SameNormNo', { asks: newerSoft ? 'a BS (engineering)' : 'a BS [engineering]', status: 'unknown', ...(newerSoft ? {} : { hard: true }) }, { source: 'careers', sourceKind: 'careers', checkedAt: '2026-12-23T11:00:00Z' }),
+    ]);
+    const j4c = one(await m4c.store(), 'SameNormNo');
+    assert.equal(j4c.selected, false, `newerSoft=${newerSoft}`);
+    assert.match(j4c.reason, /^Waiting on eligibility \(US\): Do you have a BS/, `newerSoft=${newerSoft}`);
+  }
 
   // 5. Bad `hard` rejected by wordFaults.
   const m5 = await machine();
