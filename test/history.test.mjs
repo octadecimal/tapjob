@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadStore } from '../skills/shared/lib/store.mjs';
-import { samePosting, priorAttempt, employerReservation, mayStartAttempt, settleHistory } from '../skills/shared/lib/history.mjs';
+import { samePosting, priorAttempt, employerReservation, mayStartAttempt } from '../skills/shared/lib/history.mjs';
 import { snapshot, jobRecord, applicationRecord, ids, NOW } from '../skills/shared/fixtures/records.mjs';
 
 const sibling = (letter, over = {}) => jobRecord(letter, { jobId: ids.make(700), postingId: 'P-other', url: 'https://jobs.example.test/other', aliases: [], selected: false, listId: null, number: null, ...over });
@@ -93,13 +93,4 @@ test('unticking a job or cancelling its batch releases the employer, but not an 
   assert.equal(reserved(cancel), false);
   const unsure = loadStore(snapshot((r) => { r.Jobs.push(sibling('E')); cancel(r); }));
   assert.equal(employerReservation(unsure, unsure.jobs.at(-1), { now: NOW }).reserved, true);
-});
-
-test('settleHistory gives undated covered entries the supplied date only for applied', () => {
-  const undated = { source: 'old mail', date: '', outcome: 'uncertain', confidence: 'ambiguous' };
-  const dated = { source: 'log', date: '2021-01-01', outcome: 'uncertain', confidence: 'ambiguous' };
-  assert.deepEqual(settleHistory([undated, dated], { outcome: 'applied', date: '2020-05-05' }, NOW).map((h) => h.date), ['2020-05-05', '2021-01-01']);
-  assert.deepEqual(settleHistory([undated], { outcome: 'applied', date: '' }, NOW).map((h) => h.date), ['']);
-  assert.deepEqual(settleHistory([undated], { outcome: 'notApplied', date: '2020-05-05' }, NOW).map((h) => h.date), ['']);
-  assert.deepEqual(settleHistory([undated], { outcome: 'rejected', date: '2020-05-05' }, NOW).map((h) => h.date), ['', '2020-05-05']);
 });

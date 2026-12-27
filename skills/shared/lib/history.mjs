@@ -196,7 +196,6 @@ export const ANSWERS = ['applied', 'notApplied', ...ENDED];
 export function settleHistory(history, { outcome, date }, now) {
   const ended = ENDED.includes(outcome);
   const covered = (h) => (ended ? counts(h) : unsettled(h));
-  const givenDate = isDate(date) ? date : undefined;
-  const settled = history.map((h) => (covered(h) ? { ...h, outcome, confidence: 'confirmed', was: h.was ?? h.outcome, ...(outcome === 'applied' && givenDate && !isDate(h.date) && !isTime(h.date) && { date: givenDate }) } : h));
-  return ended || (outcome === 'applied' && !settled.some(counts)) ? [...settled, { source: 'your answer', date: givenDate ?? now.slice(0, 10), outcome, confidence: 'confirmed' }] : settled;
+  const settled = history.map((h) => (covered(h) ? { ...h, outcome, confidence: 'confirmed', was: h.was ?? h.outcome } : h));
+  return ended || (outcome === 'applied' && !settled.some(counts)) ? [...settled, { source: 'your answer', date: isDate(date) ? date : now.slice(0, 10), outcome, confidence: 'confirmed' }] : settled;
 }

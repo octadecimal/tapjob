@@ -203,6 +203,8 @@ const openEnded = (saved) => saved?.undated ?? list(saved?.gaps).flatMap((gap) =
 // The first day an earlier application can have been made, or null when that is
 // not known. A search of mail that starts too late would miss one.
 const earliestDate = (dates) => dates.filter((d) => isDate(d) || isTime(d)).map((d) => new Date(d).toISOString().slice(0, 10)).sort()[0] ?? null;
+const resolutionDates = (resolutions) => list(resolutions).filter((r) => r?.outcome !== 'notApplied').map((r) => r?.date);
+const knownDatesOf = (profile, store) => [profile.historyCoverage?.from, profile.historyCoverage?.first, profile.historyCoverage?.told, ...store.jobs.flatMap((j) => j.history.map((h) => h.date)), ...store.applications.map((a) => a.attemptedAt)];
 
 function firstDay({ from, undated, first }, dates) {
   if (first) return earliestDate([first, from, ...dates]);
@@ -239,9 +241,10 @@ function coverage(previous, history, jobs, applications, own) {
   const dates = (key) => [previous?.[key], ...sources.map((s) => s[key])].filter((d) => isDate(d)).sort();
   const confirmed = previous?.confirmed === true || (given.answered === true && (names.length > 0 || given.noPriorHistory === true));
   const first = given.firstApplied ?? previous?.first;
+  const told = earliestDate([previous?.told, ...resolutionDates(given.resolutions)]);
   return {
     confirmed, confirmedNoPriorHistory: !found && (given.noPriorHistory === true || previous?.confirmedNoPriorHistory === true),
-    sources: names, from: dates('from')[0] ?? '', to: dates('to').at(-1) ?? '', ...(first && { first }), gaps: [...gaps],
+    sources: names, from: dates('from')[0] ?? '', to: dates('to').at(-1) ?? '', ...(first && { first }), ...(told && { told }), gaps: [...gaps],
     // Kept apart: the person may let a gap go, and its range is still unknown.
     undated: [...new Set([...openEnded(previous).filter((name) => !read.includes(name)), ...sources.filter((s) => !hasRange(s)).map((s) => string(s.name))])],
   };
@@ -697,8 +700,8 @@ function check(ctx, input, env) {
     lookUp: store.jobs.filter((j) => !j.listId && !j.dismissed && j.verification === 'unverified' && j.checkedAt && !isOld(j.checkedAt, input.now) && partsOf(j.reason, HELD).some((why) => LOOK_UP.test(why) && !why.includes(LOOKED)))
       .slice(-25).map((j) => ({ employer: j.employer, title: j.title, links: [j.url, ...j.aliases].filter(Boolean) })),
     historyQuestion: historyQuestion(profile, store.jobs, [...waiting].map(about)),
-    historyFrom: firstDay({ from: profile.historyCoverage?.from, undated: openEnded(profile.historyCoverage), first: profile.historyCoverage?.first }, [...store.jobs.flatMap((j) => j.history.map((h) => h.date)), ...store.applications.map((a) => a.attemptedAt)]),
-    historyKnown: earliestDate([profile.historyCoverage?.from, profile.historyCoverage?.first, ...store.jobs.flatMap((j) => j.history.map((h) => h.date)), ...store.applications.map((a) => a.attemptedAt)]),
+    historyFrom: firstDay({ from: profile.historyCoverage?.from, undated: openEnded(profile.historyCoverage), first: profile.historyCoverage?.first }, knownDatesOf(profile, store)),
+    historyKnown: earliestDate(knownDatesOf(profile, store)),
     historyFirst: profile.historyCoverage?.first ?? null,
     historyUndated: profile.historyCoverage?.first ? [] : openEnded(profile.historyCoverage),
     historyEmployers: uncheckedEmployers(profile, store.jobs, open[0]),
@@ -724,7 +727,7 @@ function searches({ employers = [], from: saved, known, first: savedFirst, histo
   let from = saved;
   if (history && (saved !== null || firstApplied)) {
     const sources = list(history.sources);
-    from = firstDay({ from: sources.map((s) => s?.from).filter(isDate).sort()[0] ?? saved, undated: sources.filter((s) => !hasRange(s ?? {})), first: firstApplied }, [saved, known, ...list(history.entries).map((e) => e?.date), ...list(history.resolutions).filter((r) => r?.outcome !== 'notApplied').map((r) => r?.date)]);
+    from = firstDay({ from: sources.map((s) => s?.from).filter(isDate).sort()[0] ?? saved, undated: sources.filter((s) => !hasRange(s ?? {})), first: firstApplied }, [saved, known, ...list(history.entries).map((e) => e?.date), ...resolutionDates(history.resolutions)]);
   }
   // Up to a day ahead: it may be tomorrow already where they are.
   if (from !== null && !(isDate(from) && Date.parse(from) <= Date.parse(now) + 86400000)) correct('`from` is `historyFrom` as `check` returned it: a date such as `2025-01-31`, not in the future, or `null`.');

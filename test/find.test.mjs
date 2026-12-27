@@ -1057,6 +1057,7 @@ test('check historyEmployers keeps closed open-list jobs and one entry per emplo
     { employer: 'Privacy', url: 'https://boards.greenhouse.io/privacy/jobs/2' },
   ]);
   // Full cycle: resolving an undated application as applied with a date updates check and searches.
+  // (a) undated uncertain entry, firstApplied 2024-01-01, applied resolution 2020-05-05 -> 2020-05-05
   const mRes = await machine((r) => {
     blank(r);
     dropProfile(r, 'historyCoverage');
@@ -1067,6 +1068,49 @@ test('check historyEmployers keeps closed open-list jobs and one entry per emplo
   assert.equal(resCheck.historyKnown, '2020-05-05');
   assert.equal(resCheck.historyFrom, '2020-05-05');
   assert.equal(startOf(find('searches', { now: NOW, employers: [{ employer: 'Alpha', url: 'https://alpha.example/1' }], from: resCheck.historyFrom, known: resCheck.historyKnown, first: resCheck.historyFirst })), '2020-05-05');
+
+  // (b) entry already dated 2025-12-01 keeps its date, while told keeps 2020-05-05.
+  // (c) same import and resolution handed in three times leaves one confirmed entry, and re-importing without resolution does not reopen it.
+  const entryB = { employer: 'Employer B', postingId: 'P-b', url: 'https://careers.b.example/1', role: 'Analyst', date: '2025-12-01', disposition: 'uncertain', evidence: 'old mail', confidence: 'ambiguous' };
+  const mResB = await machine((r) => { blank(r); dropProfile(r, 'historyCoverage'); });
+  await mResB.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }], entries: [entryB] }) });
+  const jobBId = (await mResB.store()).jobs.find((j) => j.postingId === 'P-b').jobId;
+  for (let i = 0; i < 3; i += 1) {
+    await mResB.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }], firstApplied: '2024-01-01', entries: [entryB], resolutions: [{ jobId: jobBId, outcome: 'applied', date: '2020-05-05' }] }) });
+  }
+  await mResB.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }], entries: [entryB] }) });
+  const jobB = (await mResB.store()).jobs.find((j) => j.jobId === jobBId);
+  assert.equal(jobB.history.length, 1);
+  assert.deepEqual([jobB.history[0].date, jobB.history[0].outcome, jobB.history[0].confidence], ['2025-12-01', 'applied', 'confirmed']);
+  const checkB = await mResB.call('check', { runId: mResB.runId });
+  assert.deepEqual([checkB.historyKnown, checkB.historyFrom], ['2020-05-05', '2020-05-05']);
+  assert.equal(startOf(find('searches', { now: NOW, employers: [{ employer: 'Alpha', url: 'https://alpha.example/1' }], from: checkB.historyFrom, known: checkB.historyKnown, first: checkB.historyFirst })), '2020-05-05');
+
+  // (d) resolution given before any firstApplied (undated source -> historyFrom null), then firstApplied 2024 in later plan -> still 2020-05-05.
+  const mResD = await machine((r) => {
+    blank(r);
+    dropProfile(r, 'historyCoverage');
+    r.Jobs = [jobRecord('A', { listId: null, number: null, selected: false, history: [{ source: 'old mail', date: '', outcome: 'uncertain', confidence: 'ambiguous' }] })];
+  });
+  await mResD.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }], resolutions: [{ jobId: ids.job.A, outcome: 'applied', date: '2020-05-05' }] }) });
+  const checkD1 = await mResD.call('check', { runId: mResD.runId });
+  assert.deepEqual([checkD1.historyFrom, checkD1.historyKnown], [null, '2020-05-05']);
+  await mResD.plan([], { history: inventory({ sources: [], firstApplied: '2024-01-01' }) });
+  const checkD2 = await mResD.call('check', { runId: mResD.runId });
+  assert.deepEqual([checkD2.historyFrom, checkD2.historyKnown], ['2020-05-05', '2020-05-05']);
+  assert.equal(startOf(find('searches', { now: NOW, employers: [{ employer: 'Alpha', url: 'https://alpha.example/1' }], from: checkD2.historyFrom, known: checkD2.historyKnown, first: checkD2.historyFirst })), '2020-05-05');
+
+  // (e) notApplied resolution's date is not saved.
+  const mResE = await machine((r) => {
+    blank(r);
+    dropProfile(r, 'historyCoverage');
+    r.Jobs = [jobRecord('A', { listId: null, number: null, selected: false, history: [{ source: 'old mail', date: '', outcome: 'uncertain', confidence: 'ambiguous' }] })];
+  });
+  await mResE.plan([], { history: inventory({ sources: [], firstApplied: '2024-01-01', resolutions: [{ jobId: ids.job.A, outcome: 'notApplied', date: '2020-05-05' }] }) });
+  const checkE = await mResE.call('check', { runId: mResE.runId });
+  assert.equal((await mResE.store()).profile.historyCoverage.told, undefined);
+  assert.deepEqual([checkE.historyFrom, checkE.historyKnown], ['2024-01-01', '2024-01-01']);
+  assert.equal(startOf(find('searches', { now: NOW, employers: [{ employer: 'Alpha', url: 'https://alpha.example/1' }], from: checkE.historyFrom, known: checkE.historyKnown, first: checkE.historyFirst })), '2024-01-01');
 });
 
 test('a listed-only degree is only noted in everything, while hard degrees and other widths enforce it', async () => {
