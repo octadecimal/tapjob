@@ -3,13 +3,14 @@
 // installed skill scripts. All of it lives in the launcher's process, so it
 // outlasts any one agent session, and every call is recorded for check.mjs.
 import { spawn } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { newestRead } from '../../skills/shared/lib/claude-reads.mjs';
 import { lastSave } from '../../skills/shared/lib/claude-saves.mjs';
+import { localLockRoot } from '../../skills/shared/lib/local-lock.mjs';
 import { TAB_NAMES } from '../../skills/shared/lib/schema.mjs';
 import { isObject } from '../../skills/shared/lib/values.mjs';
 import { createClaudeConnector, matcher } from '../../skills/shared/practice/connector.mjs';
@@ -419,8 +420,10 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
   // no network, no link, no other process. Printing a letter needs Edge, so
   // only that may start one.
   const places = { project: realpathSync.native(project), home: realpathSync.native(home) };
-  const confined = ['--permission', `--allow-fs-read=${places.project}`, `--allow-fs-read=${places.home}`, `--allow-fs-read=${CONFINE}`,
-    `--allow-fs-write=${join(places.project, '.tapjob')}*`, `--allow-fs-write=${join(places.project, 'proof')}*`, `--allow-fs-write=${places.home}`,
+  const [lockDir, creatingDir] = ['locks', 'creating'].map((name) => join(dirname(places.project), '.tapjob', name));
+  for (const folder of [lockDir, creatingDir]) mkdirSync(folder, { recursive: true });
+  const confined = ['--permission', `--allow-fs-read=${places.project}`, `--allow-fs-read=${places.home}`, `--allow-fs-read=${lockDir}`, `--allow-fs-read=${creatingDir}`, `--allow-fs-read=${CONFINE}`,
+    `--allow-fs-write=${join(places.project, '.tapjob')}*`, `--allow-fs-write=${join(places.project, 'proof')}*`, `--allow-fs-write=${lockDir}`, `--allow-fs-write=${creatingDir}`, `--allow-fs-write=${places.home}`,
     '--disable-warning=SecurityWarning', '--import', pathToFileURL(CONFINE).href];
   const node = (args, input = '', { letter = false } = {}) => new Promise((done, failed) => {
     if (over.signal.aborted) return void failed(new Error('The rehearsal is over.'));
@@ -481,7 +484,7 @@ export async function createWorld({ project, home, env, set = SETS.nine(), keys 
     try { answer = JSON.parse(out); } catch { /* plain text */ }
     plan.add(answer ?? {});
     // What it kept for the hook to write, before that makes requests of it.
-    if (google && answer?.save) plan.add(lastSave(project, session, { lockRoot: join(home, '.tapjob', 'locks') }) ?? {});
+    if (google && answer?.save) plan.add(lastSave(project, session, { lockRoot: localLockRoot(places.project) }) ?? {});
     google?.allowSearches(name.startsWith('tapjob-setup/') ? Object.values(answer?.queries ?? {}) : []);
     google?.allowFiles(name.startsWith('tapjob-setup/') ? answer?.sheetIds ?? [] : []);
     const screen = answer ? answer.screen : name.endsWith('status.mjs') && out;

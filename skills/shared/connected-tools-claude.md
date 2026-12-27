@@ -104,7 +104,7 @@ operation you make yourself. `interpretsInput` is `false`.
 - Every search a script gives names the person's address, in `deliveredto:` or, for
   mail they sent, in `from:`. Run it word for word, never without that part. For job
   alerts, take `alerts` from what `tapjob-find`'s `searches` returns for
-  `{"employers": [], "from": null}`.
+  `{"root": "<full path of the data project folder>", "employers": [], "from": null}`.
 - The connector never says whose mailbox it searches. When `searches` returns
   `mailbox`, or a step names it as missing, first make its first search with
   `THREAD_VIEW_IDS_ONLY` and a `pageSize` of 1, and the second only if that finds none.

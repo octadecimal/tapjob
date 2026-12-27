@@ -2,7 +2,7 @@ import './plain-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,9 @@ import { records, jobRecord, applicationRecord, ids, NOW, wholeTab } from '../sk
 
 const binding = { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true };
 const tabs = ['Profile', 'Answers', 'Jobs', 'Applications'];
+const defaultLocks = mkdtempSync(join(tmpdir(), 'tapjob-status-locks-'));
+process.on('exit', () => rmSync(defaultLocks, { recursive: true, force: true }));
+const status = (given, options) => statusScreen(given, { lockRoot: defaultLocks, ...options });
 
 async function input(change, options = {}, over = {}) {
   const all = records();
@@ -22,7 +25,7 @@ async function input(change, options = {}, over = {}) {
   const snapshot = await readSnapshot(services, tabs);
   return { services, data: { now: NOW, binding, accounts: await services.mail.accounts(), file: await services.sheet.fileMetadata(), ...snapshot, ...over } };
 }
-const screen = async (...args) => statusScreen((await input(...args)).data);
+const screen = async (...args) => status((await input(...args)).data);
 const items = (text) => text.split('\n').filter((l) => l.startsWith('- '));
 const actions = (text) => items(text.split('**What you can do next**')[1]);
 const row = (r, letter) => r.Applications.find((a) => a.applicationId === ids.app[letter]);
@@ -43,7 +46,7 @@ function assertLayout(text) {
 
 test('shows disjoint counts, grouped needs and next actions without writing or reading mail', async () => {
   const { services, data } = await input();
-  const result = statusScreen(data);
+  const result = status(data);
   assert.equal(result.blocked, false);
   assert.equal(result.text, [
     '**Tapjob · Status · 14:30**', '',
@@ -74,7 +77,7 @@ test('shows disjoint counts, grouped needs and next actions without writing or r
 
 test('“show what needs me” lists each job with its blocker and next step', async () => {
   const { data } = await input();
-  const { text } = statusScreen({ ...data, view: 'needs' });
+  const { text } = status({ ...data, view: 'needs' });
   assert.match(text, /\| Job \| What is needed \|\n\| --- \| --- \|\n\| Employer C · Example Role \| Question: [^|]+ \|\n\| Employer D · Example Role \| Sign in · Open the employer portal \|/);
   assert.doesNotMatch(text, /Confirmed/);
   assertLayout(text);
@@ -183,7 +186,7 @@ test('the lock of a run that ended itself on this machine holds nothing up', asy
 test('another machine, a transferred writer and a stale returning device only read', async () => {
   for (const over of [{ deviceId: ids.otherDevice }, { writerEpoch: 0 }, { active: false }]) {
     const { services, data } = await input(undefined, {}, { binding: { ...binding, ...over } });
-    const { text } = statusScreen(data);
+    const { text } = status(data);
     assert.match(text, /- This machine can only read · .*[^.]\n/);
     assert.doesNotMatch(text, /apply to all|finish the rest/);
     assert.deepEqual(services.log.writes, []);
@@ -244,24 +247,29 @@ test('an interrupted append shows what landed and nothing more', async () => {
   const { services, data } = await input(undefined, { failAfterRows: 1 });
   await assert.rejects(services.sheet.appendRecords('Jobs', [1, 2].map((n) => jobRecord('F', { jobId: ids.make(600 + n), number: 8 + n, employerKey: `new-${n}`, postingId: `NEW-${n}`, url: `https://new-${n}.example.test/job` }))));
   const fresh = await readSnapshot(services, tabs);
-  assert.match(statusScreen({ ...data, ...fresh }).text, /- ○ Queued · 2\n/);
+  assert.match(status({ ...data, ...fresh }).text, /- ○ Queued · 2\n/);
 });
 
 test('the command reads standard input, prints the screen and writes no file', async () => {
   const { data } = await input();
-  const cwd = mkdtempSync(join(tmpdir(), 'tapjob-status-'));
+  const base = mkdtempSync(join(tmpdir(), 'tapjob-status-'));
+  const cwd = join(base, 'project');
+  const project = join(base, 'data');
+  mkdirSync(cwd);
+  mkdirSync(join(project, '.tapjob'), { recursive: true });
+  writeFileSync(join(project, '.tapjob', 'install.json'), JSON.stringify({ revision: 'a'.repeat(40), entries: { shared: true } }));
   try {
     const script = fileURLToPath(new URL('../skills/tapjob-status/scripts/status.mjs', import.meta.url));
     const run = (stdin) => spawnSync(process.execPath, [script], { cwd, input: stdin, encoding: 'utf8' });
-    const good = run(JSON.stringify(data));
+    const good = run(JSON.stringify({ ...data, root: project }));
     assert.equal(good.status, 0, good.stderr);
-    assert.equal(good.stdout, statusScreen(data).text);
+    assert.equal(good.stdout, status(data).text);
     const bad = run('not json');
     assert.equal(bad.status, 2);
     assert.deepEqual(JSON.parse(bad.stdout).missing, ['tabs']);
     assert.deepEqual(readdirSync(cwd), []);
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    rmSync(base, { recursive: true, force: true });
   }
 });
 

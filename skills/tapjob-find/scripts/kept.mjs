@@ -16,14 +16,14 @@
 import { chmodSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { discard, isPlain, local, mark, plain, staysInside } from '../../shared/lib/claude-files.mjs';
-import { pause, whileHeld } from '../../shared/lib/local-lock.mjs';
+import { isFullPath, pause, whileHeld } from '../../shared/lib/local-lock.mjs';
 import { isObject } from '../../shared/lib/values.mjs';
 
 const FOLDER = '.tapjob';
 const [SEARCH, LISTS] = ['search.json', 'lists.json'];
 const DAY = 24 * 60 * 60 * 1000;
 const at = (root, name) => join(root, FOLDER, name);
-export const isProject = (root) => typeof root === 'string' && lstatSync(join(root, FOLDER), { throwIfNoEntry: false })?.isDirectory() === true && staysInside(root);
+export const isProject = (root) => isFullPath(root) && lstatSync(join(root, FOLDER), { throwIfNoEntry: false })?.isDirectory() === true && staysInside(root);
 const whose = (session) => (session ? mark(session) : null);
 
 function readOne(root, name) {

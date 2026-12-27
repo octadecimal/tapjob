@@ -25,13 +25,14 @@ const search = (trashed, files) => ({ query: `name = '${TITLE}' and trashed = ${
 const searches = { active: search(false, [hit]), trashed: search(true, []) };
 const file = { ...hit, shared: false, permissions: [{ type: 'user', role: 'owner', emailAddress: ME }], searches };
 
-const root = tempFolder('tapjob-missing-');
-mkdirSync(join(root, '.tapjob'));
+const base = tempFolder('tapjob-missing-');
+const root = join(base, 'project');
+mkdirSync(join(root, '.tapjob'), { recursive: true });
 writeFileSync(join(root, '.tapjob', 'binding.json'), JSON.stringify(binding));
 
 // Its own home, so that no lock is left among the person's.
 const run = (script, args, input) => {
-  const { stdout, stderr } = spawnSync(process.execPath, [join(skills, script), ...args], { cwd: root, env: { ...process.env, HOME: root, USERPROFILE: root }, input: JSON.stringify(input), encoding: 'utf8' });
+  const { stdout, stderr } = spawnSync(process.execPath, [join(skills, script), ...args], { cwd: root, env: { ...process.env, HOME: base, USERPROFILE: base }, input: JSON.stringify(input), encoding: 'utf8' });
   assert.ok(stdout, stderr);
   try {
     return JSON.parse(stdout);
@@ -41,8 +42,8 @@ const run = (script, args, input) => {
 };
 const steps = { root, runId: ids.run, mode: 'here', search: { complete: false } };
 const SKILLS = {
-  find: (reads) => run('tapjob-find/scripts/find.mjs', ['check'], reads),
-  status: (reads) => run('tapjob-status/scripts/status.mjs', [], reads),
+  find: (reads) => run('tapjob-find/scripts/find.mjs', ['check'], { root, ...reads }),
+  status: (reads) => run('tapjob-status/scripts/status.mjs', [], { root, ...reads }),
   track: (reads) => run('tapjob-track/scripts/track.mjs', [], { ...reads, ...steps, step: 'searches' }),
   batch: (reads) => run('tapjob-apply/scripts/apply.mjs', [], { ...reads, ...steps, step: 'next' }),
   submit: (reads) => run('tapjob-apply/submit/scripts/submit.mjs', [], { ...reads, ...steps, step: 'stop' }),
@@ -155,19 +156,20 @@ test('each example of a tab is a whole read', () => {
 test('each example of an input holds what its script asks for', () => {
   const shown = (guide, key) => examples.find((one) => one.guide === guide && key in one.value).value;
   const own = (guide, key) => {
-    const { binding: _, accounts, sheetId, file: seen, tabs: read, ...rest } = shown(guide, key);
+    const { root: _, binding: __, accounts, sheetId, file: seen, tabs: read, ...rest } = shown(guide, key);
     return rest;
   };
   const find = shown('tapjob-find/SKILL.md', 'accounts');
-  assert.deepEqual(Object.keys(find), ['binding', 'accounts', 'file', 'tabs']);
+  assert.deepEqual(Object.keys(find), ['root', 'binding', 'accounts', 'file', 'tabs']);
+  assert.ok('root' in shown('tapjob-status/SKILL.md', 'accounts'));
   assert.deepEqual(Object.keys(find.tabs), ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies']);
   for (const [guide, key] of [['shared/steps.md', 'sheetId'], ['tapjob-status/SKILL.md', 'accounts'], ['tapjob-find/SKILL.md', 'accounts']]) for (const tab of Object.keys(shown(guide, key).tabs)) assert.ok(Object.hasOwn(TABS, tab), guide);
   // Each is refused for something other than an input it lacks: its values are no real ones.
   const refused = (result, name) => assert.deepEqual([result.missing, /not JSON|Unknown step/.test(result.reason)], [undefined, false], `${name}: ${result.reason}`);
-  refused(run('tapjob-find/scripts/find.mjs', ['plan'], { ...reads, ...own('tapjob-find/SKILL.md', 'candidates') }), 'plan');
-  refused(run('tapjob-find/scripts/find.mjs', ['plan'], { ...reads, ...own('tapjob-find/SKILL.md', 'candidates'), history: shown('tapjob-find/SKILL.md', 'history').history }), 'plan with history');
+  refused(run('tapjob-find/scripts/find.mjs', ['plan'], { ...reads, ...own('tapjob-find/SKILL.md', 'candidates'), root }), 'plan');
+  refused(run('tapjob-find/scripts/find.mjs', ['plan'], { ...reads, ...own('tapjob-find/SKILL.md', 'candidates'), history: shown('tapjob-find/SKILL.md', 'history').history, root }), 'plan with history');
   const beaten = run('tapjob-track/scripts/track.mjs', [], { ...reads, ...own('shared/steps.md', 'step'), root });
   refused(beaten, 'heartbeat');
   refused({ ...run('tapjob-apply/prepare/cli.mjs', [], { ...reads, ...own('tapjob-apply/prepare/prepare.md', 'posting'), project: root }), reason: 'x' }, 'prepare');
-  assert.equal(run('tapjob-status/scripts/status.mjs', [], { ...reads, ...own('tapjob-status/SKILL.md', 'view') }).missing, undefined);
+  assert.equal(run('tapjob-status/scripts/status.mjs', [], { ...reads, ...own('tapjob-status/SKILL.md', 'view'), root }).missing, undefined);
 });

@@ -109,6 +109,7 @@ const job = (id, text, over = {}) => ({ id, text, categories: { location: 'Remot
 const project = (known = []) => {
   const root = tempFolder('tapjob-lists-');
   mkdirSync(join(root, '.tapjob'));
+  writeFileSync(join(root, '.tapjob', 'binding.json'), '{}');
   startSearch(root, undefined, { run: RUN, started: NOW, known });
   return root;
 };
@@ -219,6 +220,7 @@ test('input that cannot be used is said, and nothing is asked for', async () => 
   assert.equal(searchOf(root), null, 'a file with a second name may be anything');
   const idle = tempFolder('tapjob-idle-');
   mkdirSync(join(idle, '.tapjob'));
+  writeFileSync(join(idle, '.tapjob', 'binding.json'), '{}');
   assert.match(await run('read', { links: ['lever/a'], words: ['x'] }, { root: idle }), /No search is under way/);
 });
 

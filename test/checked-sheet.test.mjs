@@ -111,9 +111,9 @@ test('another Sheet’s rows, or another run’s lock in them, are refused at ev
 test('after a refusal the next step checks in full again', async (t) => {
   const { world } = await running(t);
   const script = fileURLToPath(new URL('../skills/tapjob-apply/submit/scripts/submit.mjs', import.meta.url));
-  // The script takes the lock from the home folder and the time from the machine.
+  // The script takes the lock from beside the data project and the time from the machine.
   const home = join(world.base, 'home');
-  const root = join(home, '.tapjob', 'locks');
+  const root = join(world.base, '.tapjob', 'locks');
   const run = async (step, extra) => {
     const { tabs } = await readSnapshot(world.services);
     const { stdout } = spawnSync(process.execPath, [script], { input: JSON.stringify({ step, root: world.root, runId: ids.run, tabs, ...extra, bare: undefined }), encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home } });

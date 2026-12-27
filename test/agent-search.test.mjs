@@ -239,8 +239,9 @@ test('a script of the skills reaches the lists through the guard, and nothing el
   };
   await withSearch({ read, keep: (n) => `00${n}.json` }, async (world) => {
     mkdirSync(join(world.project, '.tapjob'), { recursive: true });
+    writeFileSync(join(world.project, '.tapjob', 'binding.json'), '{}');
     startSearch(world.project, 'none', { run: 'one', started: new Date().toISOString(), known: [] });
-    const lists = async (step, input) => { const answer = await world.call('run_script', { script: 'tapjob-find/scripts/lists.mjs', args: [step], input }); return answer.result?.output ?? assert.fail(JSON.stringify(answer)); };
+    const lists = async (step, input) => { const answer = await world.call('run_script', { script: 'tapjob-find/scripts/lists.mjs', args: [step], input: { root: world.project, ...input } }); return answer.result?.output ?? assert.fail(JSON.stringify(answer)); };
     // Not before the work begins.
     assert.equal((await lists('read', { links: ['lever/acme'], words: ['support'] })).offline, true);
     assert.deepEqual([asked, world.log.outside.length], [[], 1]);
@@ -262,7 +263,7 @@ test('a search has no browser, no practice search and no other skill', async () 
     assert.deepEqual(['tapjob-find', 'tapjob-setup', 'tapjob-apply', 'tapjob-track', ''].map(load), [undefined, undefined, 'deny', 'deny', 'deny']);
   });
   await assert.rejects(createWorld({ set: SETS.search(), connector: 'claude', passing: 'typed' }), /past its guard/);
-  const connectors = { real: true, url: 'http://127.0.0.1:1', token: 't', home: 'h', web: true, skills: SETS.search().skills };
+  const connectors = { real: true, url: 'http://127.0.0.1:1', token: 't', web: true, skills: SETS.search().skills };
   const { args } = claude.command({ model: 'm', effort: 'low', mcpConfig: 'c', budgetUsd: 1, connectors });
   const list = (flag) => args.slice(args.indexOf(flag) + 1, args.findIndex((a, i) => i > args.indexOf(flag) && a.startsWith('--')));
   assert.deepEqual(list('--tools'), ['Read,Skill,WebSearch,WebFetch']);

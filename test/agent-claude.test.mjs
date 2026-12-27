@@ -267,7 +267,7 @@ for (const [size, long] of [['short', Infinity], ['long', 0]]) {
 }
 
 const TOOLS = [{ name: 'run_script' }];
-const connectors = { real: true, url: 'http://127.0.0.1:1', token: 't', home: 'h' };
+const connectors = { real: true, url: 'http://127.0.0.1:1', token: 't' };
 const init = (over = {}) => ({
   type: 'system', subtype: 'init', tools: expectedTools(TOOLS, connectors), model: 'm', permissionMode: 'dontAsk', cwd: process.cwd(), plugins: [], skills: SKILLS, apiKeySource: 'none',
   mcp_servers: [SERVER, 'claude.ai Google Drive', 'claude.ai Google Sheets', 'claude.ai Gmail'].map((name) => ({ name, status: 'connected' })), ...over,

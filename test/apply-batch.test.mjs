@@ -355,7 +355,7 @@ test('a blocker has one name on every screen', async () => {
       await approved(call);
       const { job } = await call('next', { mode: 'away' });
       await call('park', { applicationIds: [job.applicationId], blocker, nextAction: 'Later' });
-      const shown = [(await call('report')).screen, statusScreen({ now: world.now(), binding: JSON.parse(readFileSync(join(world.root, '.tapjob', 'binding.json'), 'utf8')), accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), ...await readSnapshot(world.services, TAB_NAMES) })];
+      const shown = [(await call('report')).screen, statusScreen({ now: world.now(), binding: JSON.parse(readFileSync(join(world.root, '.tapjob', 'binding.json'), 'utf8')), accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), ...await readSnapshot(world.services, TAB_NAMES) }, { lockRoot: world.lockRoot })];
       for (const screen of shown) assert.ok((screen.text ?? screen).includes(`| ${BLOCKER_NAMES[blocker]} · `), `${blocker}: ${screen.text ?? screen}`);
     });
   }
@@ -672,7 +672,7 @@ test('a job stopped for its history waits for an answer, not for another try', (
   assert.deepEqual(stopped.earlier.map((one) => [one.applicationId, one.ask[0].jobId]), [[row.applicationId, ids.make(7700)]]);
   assert.deepEqual((await call('next', { mode: 'here' })).retry, []);
   const { tabs } = await readSnapshot(world.services);
-  assert.match(statusScreen({ now: world.now(), binding: { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true }, accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), tabs }).text, /Confirm earlier applications · Employer A/);
+  assert.match(statusScreen({ now: world.now(), binding: { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true }, accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), tabs }, { lockRoot: world.lockRoot }).text, /Confirm earlier applications · Employer A/);
 
   const said = await call('history', { resolutions: [{ jobId: ids.make(7700), outcome: 'notApplied' }] });
   assert.deepEqual(said.jobs, [{ jobId: ids.job.A, number: 1, employer: 'Employer A', listId: ids.list, applicationId: row.applicationId, ready: true }]);
@@ -704,7 +704,7 @@ test('a closed posting says so on every screen, asks nothing, takes no time and 
   assert.equal(parked.ok, true, parked.reason);
   const statusOf = async (extra) => {
     const { tabs } = await readSnapshot(world.services);
-    return statusScreen({ now: world.now(), binding: { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true }, accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), tabs, ...extra }).text;
+    return statusScreen({ now: world.now(), binding: { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true }, accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), tabs, ...extra }, { lockRoot: world.lockRoot }).text;
   };
   const report = await call('report', { mode: 'here' });
   for (const text of [report.screen, await statusOf(), await statusOf({ view: 'needs' })]) {
@@ -732,7 +732,7 @@ const jobFor = async (world, letter) => (await world.store()).jobs.find((j) => j
 async function statusOf(world, view = 'summary') {
   const { tabs } = await readSnapshot(world.services);
   for (const page of tabs.Profile.pages) page.values = page.values.map((v) => (v[0] === 'lock' ? [v[0], '', ...v.slice(2)] : v));
-  return statusScreen({ view, now: world.now(), binding: { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true }, accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), tabs }).text;
+  return statusScreen({ view, now: world.now(), binding: { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true }, accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), tabs }, { lockRoot: world.lockRoot }).text;
 }
 // What a screen says: its lines of counts, what needs the person, and what to say next.
 const linesOf = (screen) => screen.split('\n').filter((line) => /^- (✓✓|✓|→|✉|!|\?|◇|○|–|Saved, not queued|Posting closed|Already applied|Same posting)/.test(line));

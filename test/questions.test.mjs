@@ -712,7 +712,7 @@ test('reports, the next job and preparing always agree, whatever happens to the 
         const report = await call('report', {});
         assert.deepEqual(report.questions.map((q) => q.answerId), openQuestions(store).map((q) => q.answer.answerId));
         const { tabs } = await readSnapshot(world.services);
-        const screenOf = async (view) => statusScreen({ view, now: world.now(), binding: { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true }, accounts: ['person@example.test'], file: await world.services.sheet.fileMetadata(), tabs });
+        const screenOf = async (view) => statusScreen({ view, now: world.now(), binding: { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true }, accounts: ['person@example.test'], file: await world.services.sheet.fileMetadata(), tabs }, { lockRoot: world.lockRoot });
         const status = await screenOf('summary');
         // So does the list of jobs, for each of them.
         const detail = (await screenOf('needs')).text.split('\n');

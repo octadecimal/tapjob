@@ -155,7 +155,7 @@ test('status, find and every running step accept the same evidence and refuse th
   writeFileSync(join(root, '.tapjob', 'binding.json'), JSON.stringify(binding));
   const searchable = (r) => { r.Profile.find((p) => p.key === 'search').value = JSON.stringify({ titles: ['Example Role'], locations: ['Remote'], payFloor: null, skipEmployers: [], employerExceptions: [] }); };
   const checks = {
-    status: (input) => !statusScreen(input).blocked,
+    status: (input) => !statusScreen(input, { lockRoot: join(root, 'locks') }).blocked,
     find: (input) => find('check', input, { lockRoot: join(root, 'locks') }).ok,
     step: (input) => openSheet({ ...input, root }, { now: NOW }).ok,
   };

@@ -5,9 +5,10 @@ import { readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { alsoFile, claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
-import { keepSave } from '../../shared/lib/claude-saves.mjs';
+import { keepSave, retirePendingSave } from '../../shared/lib/claude-saves.mjs';
 import { checkIdentity, forget, holdLocks, lacks, needsFull, proven, readsFor, remember } from '../../shared/lib/context.mjs';
 import { sha256 } from '../../shared/lib/digest.mjs';
+import { isFullPath, isLockBlock, lockErrorReason, resolveLockRoot } from '../../shared/lib/local-lock.mjs';
 import { TapjobError, WORK_TABS } from '../../shared/lib/schema.mjs';
 import { contained, LINKED, readProof, USED } from '../../shared/lib/proof.mjs';
 import { knownUploads, saveUploads, uploadSeen, withReading } from '../../shared/lib/resume-upload.mjs';
@@ -53,7 +54,11 @@ const READ = {
   email: ['email', 'email.requestedByPosting', 'email.recipients'],
 };
 
-const bindingOf = (project) => JSON.parse(readFileSync(join(project, '.tapjob', 'binding.json'), 'utf8').replace(/^\uFEFF/, ''));
+// Any other path would be looked up from the current folder.
+const bindingOf = (project) => {
+  if (!isFullPath(project)) throw new Error('Not a full path.');
+  return JSON.parse(readFileSync(join(project, '.tapjob', 'binding.json'), 'utf8').replace(/^\uFEFF/, ''));
+};
 
 // Setup need not be finished here: the lock already says so.
 function problem(input) {
@@ -62,33 +67,46 @@ function problem(input) {
   return proven(input, binding, { setup: false });
 }
 
-export async function step(given, { session, onRead = () => {} } = {}) {
-  const at = { root: given.project, runId: given.runId };
-  const env = { now: new Date().toISOString() };
-  const between = Boolean(session) && !needsFull({ ...given, ...at }, env);
+export async function step(given, { session, lockRoot, onRead = () => {} } = {}) {
+  const resolved = resolveLockRoot(given?.project, { explicit: lockRoot });
+  retirePendingSave(resolved.project, session);
+  const hasBinding = () => {
+    try { return Boolean(typeof given?.project === 'string' && bindingOf(given.project)); } catch { return false; }
+  };
+  if (isLockBlock(resolved) || (!resolved.ok && hasBinding())) {
+    return answerOf('refused', [resolved.reason]);
+  }
+  const root = resolved.ok ? resolved.lockRoot : undefined;
+  const project = resolved.project ?? given?.project;
+  const at = { root: given?.project, runId: given?.runId };
+  const env = { now: new Date().toISOString(), lockRoot: root };
+  const between = resolved.ok && Boolean(session) && !needsFull({ ...given, ...at }, env);
   const ended = (told) => {
-    if (session) forget(at, {}, { mailbox: false });
+    if (resolved.ok && session) forget(at, env, { mailbox: false });
     return between ? alsoFile(told) : told;
   };
-  const { input, refusal: unread, taken } = takeRead(given, { session }, { project: given.project });
+  const { input, refusal: unread, taken } = resolved.ok
+    ? takeRead(given, { session, lockRoot: root }, { project })
+    : { input: given };
   if (unread) return refusal(ended(unread));
   onRead(taken);
-  const result = await run(input, session);
+  const result = await run(input, { session, lockRoot: root });
   const found = result.missing && problem(input);
-  if (result.status === 'refused' && (found || !result.missing)) forget({ ...input, root: input.project }, {});
+  if (resolved.ok && result.status === 'refused' && (found || !result.missing)) forget({ ...input, root: input.project }, env);
   if (found) return refusal(found.refusal);
   if (!session || !result.missing) return result;
   const told = ended(forClaude({ reason: result.reasons[0], missing: result.missing }, input));
   return { ...result, reasons: [told.reason], missing: told.missing };
 }
 
-async function run(input, session) {
+async function run(input, { session, lockRoot }) {
   try {
     // How old a full check is goes by this machine's clock alone.
-    const env = { now: new Date().toISOString() };
+    const env = { now: new Date().toISOString(), lockRoot };
     const reading = { ...input, root: input.project };
     const gap = lacks(input, ['project', ...readsFor(reading, env), ...NEEDS]);
     if (gap) return refusal(gap);
+    if (!lockRoot) return answerOf('refused', [resolveLockRoot(input.project).reason]);
     const { project, applicationId, runId, interpretsInput = false } = input;
     const binding = bindingOf(project);
     const store = loadStore(input, { tabs: WORK_TABS });
@@ -97,9 +115,9 @@ async function run(input, session) {
     const identity = checkIdentity(reading, { binding, profile: store.profile }, env);
     if (!identity.ok) return refusal(identity);
     const now = input.now ?? env.now;
-    const holds = holdLocks({ profile: store.profile, owner: { deviceId: binding.deviceId, runId }, sheetId: binding.sheetId }, { now });
+    const holds = holdLocks({ profile: store.profile, owner: { deviceId: binding.deviceId, runId }, sheetId: binding.sheetId }, { now, lockRoot });
     if (!holds.ok) return answerOf('refused', [holds.reason]);
-    if (identity.full) remember({ root: project, binding, profile: store.profile, now: env.now }, runId, { now });
+    if (identity.full) remember({ root: project, binding, profile: store.profile, now: env.now }, runId, { now, lockRoot });
     // The ID names a folder, so it must be one of the Sheet's.
     if (!isUuid(applicationId) || !store.applications.some((a) => a.applicationId === applicationId)) return answerOf('refused', ['No such application.']);
     const { resumeFile } = binding;
@@ -175,6 +193,8 @@ async function run(input, session) {
     return { ...answerOf(result.status, result.reasons), actions: result.actions, ...told(result.report, { path: join(project, folder, 'report.txt'), last }), append, rows, update, manifest: result.manifest, email: result.email, questions };
   } catch (error) {
     if (error instanceof TapjobError) return refusal({ reason: error.message, missing: error.missing });
+    const lockReason = lockErrorReason(error);
+    if (lockReason) return answerOf('refused', [lockReason]);
     // Other messages can quote private values.
     return answerOf('refused', ['A required file or field is missing or unreadable.']);
   }
@@ -188,13 +208,23 @@ async function main() {
     // Reported below.
   }
   const session = claudeSession();
+  const resolved = resolveLockRoot(input?.project);
+  const lockRoot = resolved.ok ? resolved.lockRoot : undefined;
   let taken;
   // `rows` holds the same answers, ready to save, and the manifest is in its file.
-  const { append, manifest, ...result } = await step(input ?? {}, { session, onRead: (read) => { taken = read; } });
+  const { append, manifest, ...result } = await step(input ?? {}, { session, lockRoot, onRead: (read) => { taken = read; } });
   const { rows, update, ...answer } = result;
   const asked = { appends: rows.length ? [{ tab: 'Answers', rows }] : [], updates: update };
-  process.stdout.write(JSON.stringify(taken ? keepSave(answer, asked, { session, project: input.project, taken, step: 'prepare' }) : result));
-  process.exitCode = result.status === 'refused' ? 2 : 0;
+  let shown = result;
+  if (taken) {
+    try {
+      shown = keepSave(answer, asked, { session, project: resolved.project ?? input.project, taken, step: 'prepare', lockRoot });
+    } catch (error) {
+      shown = answerOf('refused', [lockErrorReason(error) ?? 'A required file or field is missing or unreadable.']);
+    }
+  }
+  process.stdout.write(JSON.stringify(shown));
+  process.exitCode = shown.status === 'refused' ? 2 : 0;
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

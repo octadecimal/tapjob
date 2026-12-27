@@ -213,7 +213,7 @@ export function createScripted(world, { meant = {}, web } = {}) {
 
   const binding = () => kept('.tapjob', 'binding.json');
   async function finding(name, extra = {}) {
-    const result = await script(FIND, { ...(!claude && { binding: binding() }), ...await reads(FOUND.find), ...(runId && { runId }), ...extra }, [name]);
+    const result = await script(FIND, { root: world.project, ...(!claude && { binding: binding() }), ...await reads(FOUND.find), ...(runId && { runId }), ...extra }, [name]);
     if (result.ok !== true) throw new Error(`find ${name}: ${result.reason}`);
     await save(claude ? result : result.writes);
     if (claude && result.save && name !== 'unlock') await finding('verify', { writes: 'latest' });
@@ -409,7 +409,7 @@ export function createScripted(world, { meant = {}, web } = {}) {
   }
 
   const standing = (view) => async function* asked() {
-    await script(STATUS, { view, now: now(), ...(!claude && { binding: binding() }), ...await reads(FOUND.status) });
+    await script(STATUS, { root: world.project, view, now: now(), ...(!claude && { binding: binding() }), ...await reads(FOUND.status) });
     return '';
   };
 

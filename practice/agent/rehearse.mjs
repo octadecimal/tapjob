@@ -111,7 +111,7 @@ try {
   checkPlace(project);
   const home = join(base, 'home');
   mkdirSync(home);
-  // Scripts keep their lock files in this home. The agent process itself keeps
+  // Scripts keep temporary files in this home. The agent process itself keeps
   // the real one, or it would not be signed in.
   const own = practiceEnv(process.env, home);
   const env = { ...own, TAPJOB_PRACTICE: '1', TAPJOB_EDGE: edge };
@@ -154,7 +154,7 @@ try {
   });
   const stands = inClaude && !real ? ['claude_ai_Google_Drive', 'claude_ai_Google_Sheets'] : [];
   writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { [SERVER]: server(), ...Object.fromEntries(stands.map((name) => [name, server({ TAPJOB_WORLD_SERVER: name })])) } }));
-  const connectors = inClaude ? { real, url: world.bridge.url, token: world.bridge.hookToken, home, web: Boolean(set.web), skills: set.skills } : undefined;
+  const connectors = inClaude ? { real, url: world.bridge.url, token: world.bridge.hookToken, web: Boolean(set.web), skills: set.skills } : undefined;
   const options = { model: given.model, effort: given.effort, mcpConfig, connectors };
   const open = (budgetUsd, more = {}) => {
     if (lifetime.ended) throw new Error('The rehearsal was interrupted.');

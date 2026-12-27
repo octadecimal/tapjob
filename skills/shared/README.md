@@ -48,7 +48,7 @@ result. Stop on either kind of refusal.
 | `claude-saves.mjs` | `keepSave`, `fillWrite`, `lookFor` (how what a step wants saved reaches the Sheet there, and who waits for it), `keepFile`, `takeFile` (what Drive said of the file) |
 | `claude-order.mjs`, `landed.mjs` | Whether a read came after every write, and whether its rows show a save |
 | `claude-files.mjs` | The files they keep in `.tapjob/reads/` |
-| `local-lock.mjs` | `acquireLocalLock`, `localLockHolder`, `localLockState`, `takeOverLocalLock`, `releaseLocalLock` |
+| `local-lock.mjs` | `localLockRoot`, `resolveLockRoot`, `acquireLocalLock`, `localLockHolder`, `localLockState`, `takeOverLocalLock`, `releaseLocalLock` |
 | `digest.mjs` | `sha256`, `digestOf`, `questionId`, `uuidFrom` |
 | `context.mjs` | `openSheet`, `openRun`, `readsFor` (whether a step needs Drive's own word), `beat`, `lastActivity`, `refuse`, `lacks` (what every step checks first) |
 | `run.mjs` | `start`, `heartbeat`, `stop`, `stopped` |

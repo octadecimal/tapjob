@@ -11,13 +11,16 @@ Commands are PowerShell. Replace names in `<angle brackets>`.
 | Folder | Holds |
 | --- | --- |
 | Code, such as `C:\Users\<account>\tapjob-code` | The read-only clone. Nothing personal. |
-| Data, such as `C:\Users\<account>\Tapjob` | The member's T3 project. Private, never a Git repository. |
+| Data, such as `C:\Users\<account>\Tapjob` | The member's T3 project. Private, never a Git repository. Place it under a parent folder the account can write to. |
 | `<data>\.agents\skills\` | Links or copies of `skills\tapjob-*` and `skills\shared`. |
 | `<data>\.claude\skills` | Only for Claude Code: one link to `.agents\skills`. |
 | `<data>\.tapjob\install.json` | The installed revision, written by the installer. |
+| `<parent of data>\.tapjob\` | Runtime locks (`locks\`) and setup's pending-Sheet record (`creating\`), written when skills run. For `C:\Users\<account>\Tapjob`, this is `C:\Users\<account>\.tapjob\`. |
 
-The installer writes nothing else in the data folder. Updating or rolling back
-code never changes personal records.
+The installer writes nothing else in the data folder and nothing in its parent.
+Updating or rolling back code never changes personal records. Copies of a data
+folder under different parent folders do not share the runtime lock, so keep one
+data folder per person per machine and do not run a copy.
 
 ## Before the first machine
 
