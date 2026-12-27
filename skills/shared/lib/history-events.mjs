@@ -1875,28 +1875,21 @@ export function describeHistoryQuestion(store, job, { now, includeEntries = fals
   };
 }
 
-// A job's site warnings no longer ask a question once the job is whole, has no
-// unsettled entry, and a current certain answer row (`answerTo` set) was recorded
-// at or after the time of every open warning of that job.
-function siteWarningAnswered(store, job) {
+// A job's site warnings need no question once the job is whole, has no unsettled
+// entry, and has a current certain record of an application (open or ended, from
+// any source, outcome other than `notApplied`): that record already rules the
+// posting out by itself, as on version 1.
+function hasCertainApplicationRecord(store, job) {
   const info = store?.historyIntegrity?.get(job.jobId);
   if (!info || !info.whole || job.history.some(unsettled)) return false;
-  const warnings = openSiteWarnings(store.applications ?? [], job.jobId);
-  if (!warnings.length) return false;
-  const warningTimes = warnings.map((w) => (isTime(w.at) ? Date.parse(w.at) : NaN));
-  if (warningTimes.some(Number.isNaN)) return false;
-  const latestWarning = Math.max(...warningTimes);
-  return (info.currentRows ?? []).some((r) => Boolean(r.answerTo)
-    && isCertain(r)
-    && isTime(r.recordedAt)
-    && Date.parse(r.recordedAt) >= latestWarning);
+  return (info.currentRows ?? []).some((r) => isCertain(r) && r.outcome !== 'notApplied');
 }
 
 // Version 2 jobs with an open site warning that still needs a question.
 export function v2WarnedJobs(store) {
   if (store?.profile?.schemaVersion !== 2) return [];
   return (store.jobs ?? []).filter((j) => (store.applications ?? []).some((app) => app.jobId === j.jobId && hasOpenSiteWarning(app, { version: 2 }))
-    && !siteWarningAnswered(store, j));
+    && !hasCertainApplicationRecord(store, j));
 }
 
 // Version 2 jobs that have something to ask the person about their history:

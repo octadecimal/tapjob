@@ -1054,7 +1054,8 @@ test('P6 (fix9): applied, rejected, and withdrawn end site-warning questions (ex
     }
   }
 
-  // (6b) Second warning afterwards asks again once, and answering ends it again; "notApplied" still works as now.
+  // (6b) After notApplied (no certain application record), a second warning asks again,
+  // and answering rejected ends the question again.
   {
     const env = makePlainEnv(t, {
       version: 2,
@@ -1076,18 +1077,18 @@ test('P6 (fix9): applied, rejected, and withdrawn end site-warning questions (ex
         })];
       },
     });
-    // First warning -> answered 'applied' -> check asks nothing.
+    // First warning -> answered 'notApplied' -> check asks nothing.
     const s1 = await env.read();
     await env.apply(runMod.start({ ...s1, runId: ids.run }, env.runEnv(s1.now)));
     const p1 = await env.read();
     await env.apply(batch.park({ ...p1, runId: ids.run, applicationIds: [ids.app.F], blocker: 'history', nextAction: 'First warning' }, env.runEnv(p1.now)));
     const m1 = buildHistoryMark(await env.store(), (await env.store()).jobs[0], { now: env.tick() });
     const h1 = await env.read();
-    await env.apply(batch.history({ ...h1, runId: ids.run, resolutions: [{ jobId: ids.job.F, outcome: 'applied', date: '2026-12-20', mark: m1 }] }, env.runEnv(h1.now)));
+    await env.apply(batch.history({ ...h1, runId: ids.run, resolutions: [{ jobId: ids.job.F, outcome: 'notApplied', mark: m1 }] }, env.runEnv(h1.now)));
     await stopApply(env, ids.run);
-    assert.equal(find('check', await env.read(), env.findOpts).historyQuestion, null, 'after first answer check asks nothing');
+    assert.equal(find('check', await env.read(), env.findOpts).historyQuestion, null, 'after first notApplied answer check asks nothing');
 
-    // Second warning at a later time -> asks again!
+    // Second warning at a later time -> asks again because no certain application is on record!
     const s2 = await env.read();
     await env.apply(runMod.start({ ...s2, runId: ids.otherRun }, env.runEnv(s2.now)));
     const p2 = await env.read();
@@ -1096,7 +1097,7 @@ test('P6 (fix9): applied, rejected, and withdrawn end site-warning questions (ex
 
     const chk2 = find('check', await env.read(), env.findOpts);
     const q2 = chk2.historyQuestion?.unsettled?.find((x) => x.jobId === ids.job.F);
-    assert.ok(q2?.mark, 'second warning after earlier answer must ask again');
+    assert.ok(q2?.mark, 'second warning after notApplied must ask again');
 
     // Answering rejected settles the second warning so check asks nothing again.
     const l2 = find('lock', await env.read(), env.findOpts);
