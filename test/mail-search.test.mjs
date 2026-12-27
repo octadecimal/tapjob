@@ -95,7 +95,7 @@ test('finding jobs gives the searches for alerts and for earlier applications', 
   for (const from of [undefined, '', 'last year', '2025-02-31', '2999-01-01']) assert.match(find('searches', { employers, from }).reason, /`from`/, String(from));
   // An everyday name with no site is still looked for, in a subject about an application.
   const undatedOn = find('searches', { employers: [{ employer: 'On' }, { employer: 'Alpha' }], from: null });
-  assert.deepEqual([undatedOn.unchecked, undatedOn.history], [[], [`((("Alpha") ${words}) OR ((from:linkedin.com OR from:indeed.com) ("On") (application OR applied)) OR (subject:"On" subject:(application OR applying OR applied OR candidate OR candidacy))) ${excl}`]]);
+  assert.deepEqual([undatedOn.unchecked, undatedOn.history], [[], [`((("Alpha") ${words}) OR ((from:linkedin.com OR from:indeed.com) ("On") ("your application" OR "application submitted" OR "application was" OR "you applied" OR "applied to" OR "applied for")) OR (subject:"On" subject:(application OR applying OR applied OR candidate OR candidacy))) ${excl}`]]);
 });
 
 test('the mail of a new account is looked for by its site, once that is allowed', () => inWorld(undefined, async (world) => {
@@ -284,4 +284,15 @@ test('employers searched together find no more than each alone, and a job board 
   }
   const long = { employer: 'Synthetic '.repeat(120).trim() };
   assert.deepEqual(mailSearches([long, zeta], { history: true }).unchecked, [long.employer]);
+});
+
+test('an everyday name finds job board receipts and none of their adverts', () => {
+  const [query] = made([{ employer: 'Privacy', urls: ['https://boards.greenhouse.io/privacy/jobs/1'], common: true }], { sent: true, history: true });
+  const mail = { to: 'person@example.test', receivedAt: '2026-12-23T12:00:00Z' };
+  assert.equal(matches(query, { ...mail, from: 'LinkedIn Premium <linkedin@e.linkedin.com>', subject: 'A free month of Premium', text: 'Offer applied at checkout. See the application of our Privacy Policy.' }), false);
+  for (const [subject, text] of [
+    ['Your application was sent to Privacy', 'Applied on December 1.'],
+    ['Analyst', 'You applied for Analyst at Privacy.'],
+    ['Application submitted: Analyst', 'The following items were sent to Privacy.'],
+  ]) assert.equal(matches(query, { ...mail, from: 'jobs-noreply@linkedin.com', subject, text }), true, subject);
 });

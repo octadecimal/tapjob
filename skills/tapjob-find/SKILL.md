@@ -179,8 +179,8 @@ the width question.
    `width: "everything"`, `sources: []`, `candidates: []`,
    no `passes`, and `history: { "mail": { "checked": true, "complete": <true only under the existing rule> }, "entries": [...] }`,
    then `unlock`. Keep a `heartbeat` at least every ten minutes while locked.
-4. `mail.complete` is true only under the existing rule (every search read to the end
-   and `unchecked` named nobody). If a search cannot be finished, say which
+4. `mail.complete` is true only under the existing rule (every search read to the end,
+   which one without a next page is whatever it found, and `unchecked` named nobody). If a search cannot be finished, say which
    employers are left; nothing is approved and nothing is guessed.
 5. After `unlock`, run `check` again and use `approval`.
 
@@ -345,12 +345,13 @@ for this. Read only sent applications and receipts. Add each match to `history.e
 - Outcomes are `applied`, `rejected`, `withdrawn`, `closed`, `uncertain` and
   `notApplied`. `resolutions` records the person's answer about one `jobId`.
 - `mail.complete` is true only if every search (including `historyEmployers`) was read to the end and `unchecked`
-  named nobody. Follow [the common-word stop rule](../shared/operations.md#searching-mail)
+  named nobody. A search with no next page is read to its end, also when nothing in it
+  is about jobs. Follow [the common-word stop rule](../shared/operations.md#searching-mail)
   for employer searches (not alert searches): when it stops a search, run `searches`
   again once per employer with `"common": true` for that employer, do not use the
   results of the stopped search, and let the new queries replace the old ones. If a
-  new query is the same as the stopped one or its first page is again mostly not about
-  jobs, stop there: that employer's mail was not checked, `mail.complete` is false,
+  new query is the same as the stopped one, or it has a next page and its first is again
+  mostly not about jobs, stop there: that employer's mail was not checked, `mail.complete` is false,
   and tell the person. Otherwise judge `mail.complete` on the new queries and their
   `unchecked`. Tell the person which employers `unchecked` named: their mail was not
   checked.
