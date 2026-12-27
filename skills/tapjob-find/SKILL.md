@@ -179,8 +179,9 @@ the width question.
    `width: "everything"`, `sources: []`, `candidates: []`,
    no `passes`, and `history: { "mail": { "checked": true, "complete": <true only under the existing rule> }, "entries": [...] }`,
    then `unlock`. Keep a `heartbeat` at least every ten minutes while locked.
-4. `mail.complete` is true only under the existing rule (every search read to the end,
-   which one without a next page is whatever it found, and `unchecked` named nobody). If a search cannot be finished, say which
+4. `mail.complete` is true only under the existing rule (every search read to the end
+   and `unchecked` named nobody). A search with no next page is read to its end,
+   whatever it found. If a search cannot be finished, say which
    employers are left; nothing is approved and nothing is guessed.
 5. After `unlock`, run `check` again and use `approval`.
 

@@ -86,7 +86,7 @@ const HISTORY_WORDS = '("your application" OR "application for" OR "application 
 // The job boards that send a receipt for an application made there.
 const BOARD_RECEIPTS = '(from:linkedin.com OR from:indeed.com)';
 // What they say in it. The bare words are in their adverts too, beside a privacy notice.
-const RECEIPT_WORDS = '("your application" OR "application submitted" OR "application was" OR "you applied" OR "applied to" OR "applied for")';
+const RECEIPT_WORDS = '("your application" OR "application submitted" OR "application was" OR "you applied" OR "applied to" OR "applied for" OR subject:(application OR applied))';
 const EXCLUDE_ALERTS = ' -from:jobalerts-noreply@linkedin.com -from:jobs-listings@linkedin.com -from:alert@indeed.com';
 
 // A posting supplies the name and address, so neither may bring an operator.

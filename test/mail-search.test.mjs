@@ -95,7 +95,7 @@ test('finding jobs gives the searches for alerts and for earlier applications', 
   for (const from of [undefined, '', 'last year', '2025-02-31', '2999-01-01']) assert.match(find('searches', { employers, from }).reason, /`from`/, String(from));
   // An everyday name with no site is still looked for, in a subject about an application.
   const undatedOn = find('searches', { employers: [{ employer: 'On' }, { employer: 'Alpha' }], from: null });
-  assert.deepEqual([undatedOn.unchecked, undatedOn.history], [[], [`((("Alpha") ${words}) OR ((from:linkedin.com OR from:indeed.com) ("On") ("your application" OR "application submitted" OR "application was" OR "you applied" OR "applied to" OR "applied for")) OR (subject:"On" subject:(application OR applying OR applied OR candidate OR candidacy))) ${excl}`]]);
+  assert.deepEqual([undatedOn.unchecked, undatedOn.history], [[], [`((("Alpha") ${words}) OR ((from:linkedin.com OR from:indeed.com) ("On") ("your application" OR "application submitted" OR "application was" OR "you applied" OR "applied to" OR "applied for" OR subject:(application OR applied))) OR (subject:"On" subject:(application OR applying OR applied OR candidate OR candidacy))) ${excl}`]]);
 });
 
 test('the mail of a new account is looked for by its site, once that is allowed', () => inWorld(undefined, async (world) => {
@@ -293,6 +293,7 @@ test('an everyday name finds job board receipts and none of their adverts', () =
   for (const [subject, text] of [
     ['Your application was sent to Privacy', 'Applied on December 1.'],
     ['Analyst', 'You applied for Analyst at Privacy.'],
+    ['Application received: Analyst', 'Privacy has it now.'],
     ['Application submitted: Analyst', 'The following items were sent to Privacy.'],
   ]) assert.equal(matches(query, { ...mail, from: 'jobs-noreply@linkedin.com', subject, text }), true, subject);
 });
