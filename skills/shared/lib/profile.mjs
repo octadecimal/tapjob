@@ -24,8 +24,10 @@ const permission = object((v) => typeof v.enabled === 'boolean' && isObject(v.sc
   && reach(v.scope.jurisdictions) && reach(v.scope.recipients) && (isDate(v.date) || isTime(v.date))
   && (v.expiresAt === undefined || isTime(v.expiresAt)));
 
+const schemaVersion = (s) => (s === '2-to-1' ? s : int(1)(s));
+
 const scalars = {
-  schemaVersion: int(1), profileId: uuid, mailbox: text, resumeName: text,
+  schemaVersion, profileId: uuid, mailbox: text, resumeName: text,
   resumeDigest: (s) => (/^[0-9a-f]{64}$/.test(s) ? s : undefined),
   timeZone, onePerEmployer: bool, writerDevice: uuid, writerEpoch: int(1), setupComplete: bool,
   facts: object(), search: object(), links: object(), alerts: object(), historyCoverage: object(),
@@ -48,7 +50,7 @@ export const profileType = (key) => (Object.hasOwn(scalars, key) ? scalars[key] 
 const REQUIRED_WHEN_COMPLETE = ['schemaVersion', 'profileId', 'mailbox', 'resumeName', 'resumeDigest', 'timeZone', 'onePerEmployer', 'writerDevice', 'writerEpoch'];
 
 // A blank value means the key is not set, as for a released lock.
-export function parseProfile(rows) {
+export function parseProfile(rows, { versions = [SCHEMA_VERSION] } = {}) {
   const profile = {};
   for (const { key, value } of rows) {
     const parse = profileType(key);
@@ -59,8 +61,8 @@ export function parseProfile(rows) {
     if (parsed === undefined) malformed(where);
     profile[key] = parsed;
   }
-  if (profile.schemaVersion !== undefined && profile.schemaVersion !== SCHEMA_VERSION) {
-    throw new TapjobError('SCHEMA_VERSION', `The Sheet uses schema ${profile.schemaVersion}; this install reads ${SCHEMA_VERSION}.`);
+  if (profile.schemaVersion !== undefined && !versions.includes(profile.schemaVersion)) {
+    throw new TapjobError('SCHEMA_VERSION', `The Sheet uses schema ${profile.schemaVersion}; this install reads ${versions.join(', ')}.`);
   }
   profile.setupComplete ??= false;
   if (profile.setupComplete) {

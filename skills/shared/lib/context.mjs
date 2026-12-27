@@ -8,7 +8,7 @@
 // runs this (claude-reads.mjs).
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { missingInput, WORK_TABS, TapjobError } from './schema.mjs';
+import { APPLICATION_HISTORY_TAB, missingInput, SCHEMA_VERSION, workTabsForVersion, TapjobError } from './schema.mjs';
 import { assemblePages, encodeRecord, parseTable } from './table.mjs';
 import { loadStore } from './store.mjs';
 import { cellUpdates } from './writes.mjs';
@@ -102,13 +102,19 @@ export function checkIdentity(input, { binding, profile }, env, { full = false, 
 // What needs a tab that is not there, such as which account is the right one, is
 // not proven. mailbox: for a setup that knows it without the Sheet. A skill that
 // does not need this machine to be the writer, or setup to be finished, says so.
-export function proven(input, binding, { writer = true, setup = true, tabs = WORK_TABS, mailbox } = {}) {
+const tabsFor = (version, tabs) => {
+  const list = tabs ? [...tabs] : workTabsForVersion(version);
+  if (version === 2 && list.includes('Jobs') && !list.includes(APPLICATION_HISTORY_TAB)) list.push(APPLICATION_HISTORY_TAB);
+  return list;
+};
+
+export function proven(input, binding, { writer = true, setup = true, tabs, mailbox, versions = [SCHEMA_VERSION] } = {}) {
   const wrong = (about, check) => (check && !check.ok && !check.missing ? { about, refusal: check } : null);
   // Loads these tabs, or says what is wrong in them. Not read whole, or changed
   // meanwhile, is nothing wrong.
   const load = (names) => {
     try {
-      return { store: loadStore(input, { tabs: names }) };
+      return { store: loadStore(input, { tabs: names, versions }) };
     } catch (error) {
       if (!(error instanceof TapjobError)) throw error;
       return error.missing || error.code === 'CHANGED_READ' ? { unread: true } : { fault: wrong('tabs', refuse(error.message, { code: error.code })) };
@@ -124,33 +130,35 @@ export function proven(input, binding, { writer = true, setup = true, tabs = WOR
   if (binding && writer && !checkWriter(binding, profile).ok) return wrong('writer', checkWriter(binding, profile));
   if (binding && profile.profileId && binding.profileId !== profile.profileId) return wrong('sheet', refuse('This machine is bound to another profile.'));
   if (!profile.setupComplete) return setup ? wrong('setup', refuse('Setup is not finished.')) : null;
+  const version = profile.schemaVersion ?? SCHEMA_VERSION;
+  const needed = tabsFor(version, tabs);
   const read = {};
-  for (const tab of tabs) {
+  for (const tab of needed) {
     try {
-      parseTable(tab, assemblePages(tab, input.tabs[tab]?.pages));
+      parseTable(tab, assemblePages(tab, input.tabs[tab]?.pages), { version });
       read[tab] = true;
     } catch (error) {
       if (!(error instanceof TapjobError)) throw error;
       if (!error.missing && error.code !== 'CHANGED_READ') return wrong('tabs', refuse(error.message, { code: error.code }));
     }
   }
-  return tabs.every((tab) => read[tab]) ? load(tabs).fault ?? null : null;
+  return needed.every((tab) => read[tab]) ? load(needed).fault ?? null : null;
 }
 
 // The same for a step that finds its binding in the data project.
-export function problem(input) {
-  if (typeof input?.root !== 'string' || !input.root.trim()) return proven(input)?.refusal ?? null;
+export function problem(input, options) {
+  if (typeof input?.root !== 'string' || !input.root.trim()) return proven(input, undefined, options)?.refusal ?? null;
   const found = readBinding(input.root);
-  return found.ok ? proven(input, found.binding)?.refusal ?? null : found;
+  return found.ok ? proven(input, found.binding, options)?.refusal ?? null : found;
 }
 // A result as it is, unless it names something missing beside a real problem.
-const provenFirst = (input, result) => (result.missing ? problem(input) ?? result : result);
+const provenFirst = (input, result, options) => (result.missing ? problem(input, options) ?? result : result);
 
 // Everything except the locks. `full` asks Drive's own word whenever that was,
 // `tabs` are the only ones this step reads.
-export const openSheet = (input, env, options) => provenFirst(input, readSheet(input, env, options));
+export const openSheet = (input, env, options) => provenFirst(input, readSheet(input, env, options), options);
 
-function readSheet(input, env, { full, released, tabs = WORK_TABS } = {}) {
+function readSheet(input, env, { full, released, tabs, versions = [SCHEMA_VERSION] } = {}) {
   const gap = lacks(input, ['root', ...readsFor(input, env, { full })]);
   if (gap) return gap;
   const found = readBinding(input.root);
@@ -159,11 +167,15 @@ function readSheet(input, env, { full, released, tabs = WORK_TABS } = {}) {
   let store;
   const tables = {};
   const values = {};
+  let version = SCHEMA_VERSION;
   try {
-    store = loadStore({ tabs: input.tabs }, { tabs });
-    for (const tab of tabs) {
+    const first = loadStore({ tabs: input.tabs }, { tabs: ['Profile'], versions });
+    version = first.profile.schemaVersion ?? SCHEMA_VERSION;
+    const needed = tabsFor(version, tabs);
+    store = loadStore({ tabs: input.tabs }, { tabs: needed, versions });
+    for (const tab of needed) {
       values[tab] = assemblePages(tab, input.tabs[tab].pages);
-      tables[tab] = parseTable(tab, values[tab]);
+      tables[tab] = parseTable(tab, values[tab], { version });
     }
   } catch (error) {
     if (!(error instanceof TapjobError)) throw error;
@@ -175,7 +187,7 @@ function readSheet(input, env, { full, released, tabs = WORK_TABS } = {}) {
   if (!writer.ok) return writer;
   const identity = checkIdentity(input, { binding, profile }, env, { full, released });
   if (!identity.ok) return identity;
-  const options = { interpretsInput: input.interpretsInput === true };
+  const options = { interpretsInput: input.interpretsInput === true, version };
   return {
     ok: true, session: env.session, checked: identity.full === true, root: input.root, lockRoot: env.lockRoot, binding, store, profile, now: env.now, owner: { deviceId: binding.deviceId, runId: input.runId },
     update: (tab, id, changes) => cellUpdates(tab, tables[tab], id, changes, options),

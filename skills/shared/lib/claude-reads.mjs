@@ -23,7 +23,7 @@ import { awaitWords, claim, discard, folderOf, isPlain, isWithin, LINKED, local,
 import { callName, readBegins } from './claude-order.mjs';
 import { lookFor, stepBegins, takeFile } from './claude-saves.mjs';
 import { isFullPath, localLockHolder, whileHeld } from './local-lock.mjs';
-import { missingInput, TAB_NAMES } from './schema.mjs';
+import { ALL_TAB_NAMES, missingInput, TAB_NAMES, tabNamesForVersion } from './schema.mjs';
 import { access, fileLacks } from './sheet-file.mjs';
 import { isObject } from './values.mjs';
 
@@ -41,8 +41,22 @@ const WAIT_MS = 20000;
 const WRITING_MS = 60000;
 // `.call` and `.used` stay longer than any late run could take.
 const MARK_MINUTES = 24 * 60;
-// Setup's own tab, read beside the seven.
-const TABS_KEPT = [...TAB_NAMES, 'Setup check'];
+// Setup's own tab, read beside the known Tapjob tabs.
+const TABS_KEPT = [...ALL_TAB_NAMES, 'Setup check'];
+
+// Which tabs a Sheet must have depends on its schemaVersion in Profile:
+// version 1 never had ApplicationHistory, so nobody is told to restore it.
+function requiredTabs(tabs) {
+  const profile = tabs.find((tab) => tab.title === 'Profile');
+  const [header, ...rows] = profile?.values ?? [];
+  if (!Array.isArray(header)) return TAB_NAMES;
+  const keyAt = header.indexOf('key');
+  const valAt = header.indexOf('value');
+  if (keyAt < 0 || valAt < 0) return TAB_NAMES;
+  const matches = rows.filter((line) => line?.[keyAt] === 'schemaVersion');
+  const raw = matches.length === 1 ? matches[0]?.[valAt] : undefined;
+  return raw === 2 || raw === '2' ? tabNamesForVersion(2) : TAB_NAMES;
+}
 const HOW = `Read the Sheet again: ${SHEETS_READ} with the \`spreadsheetId\` alone, then send \`"read": "latest"\`, once.`;
 const NO_HOOK = 'If that tool answered with tabs or rows and not with “Kept”, the Tapjob hook is not running here: send nothing of them, tell the person to open a new Claude Code session in this project, and stop.';
 
@@ -332,7 +346,7 @@ export function takeRead(input, { session, now = new Date().toISOString(), lockR
   if (!sheetsOf(project)?.includes(kept.sheetId) || kept.request?.spreadsheetId !== kept.sheetId || !asAsked(kept.request)) return { refusal: again('That read is not one of the bound Sheet.') };
   const tabs = wholeAnswer(kept.answer);
   if (!tabs) return { refusal: again('A tab was not read to its last row.') };
-  const gone = TAB_NAMES.filter((name) => !tabs.some((tab) => tab.title === name));
+  const gone = requiredTabs(tabs).filter((name) => !tabs.some((tab) => tab.title === name));
   if (gone.length && !partial) return { refusal: { ok: false, reason: `The Sheet has no tab named ${gone.join(' or ')}, so nothing was changed. Restore it from the Sheet’s version history.` } };
   const { why, left } = lookFor(project, { session, runId: input.runId, sheetId: kept.sheetId, tabs, read, now, lockRoot, look });
   if (why) return { refusal: again(why), unsaved: true };

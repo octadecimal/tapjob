@@ -1,13 +1,14 @@
 // Planning updates and checking what really landed.
-import { TABS, TapjobError } from './schema.mjs';
+import { APPLICATION_HISTORY_TAB, eventContent, SCHEMA_VERSION, tabsForVersion, TapjobError } from './schema.mjs';
 import { encodeCell, parseTable } from './table.mjs';
 import { parseCell, malformed } from './values.mjs';
 import { digestOf } from './digest.mjs';
 
 // table is parseTable's result from a complete, fresh read. Each update names
 // the row where the ID was just seen; write it, then re-read by ID.
-export function cellUpdates(tab, table, id, changes, options) {
-  const { id: idColumn, columns: types } = TABS[tab];
+export function cellUpdates(tab, table, id, changes, options = {}) {
+  const version = options?.version ?? SCHEMA_VERSION;
+  const { id: idColumn, columns: types } = tabsForVersion(version)[tab];
   const record = table.records.find((r) => r[idColumn] === id);
   if (!record) throw new TapjobError('NOT_FOUND', `No ${tab} record has that ID.`);
   return Object.entries(changes).map(([header, value]) => {
@@ -18,21 +19,35 @@ export function cellUpdates(tab, table, id, changes, options) {
   });
 }
 
-const comparable = (tab, record) => {
-  const headers = Object.keys(TABS[tab].columns);
-  const row = headers.map((h) => encodeCell(TABS[tab].columns[h], record[h]));
-  return digestOf(parseTable(tab, [headers, row]).records[0]);
+const comparable = (tab, record, version) => {
+  const spec = tabsForVersion(version)[tab];
+  const headers = Object.keys(spec.columns);
+  const row = headers.map((h) => encodeCell(spec.columns[h], record[h]));
+  const [parsed] = parseTable(tab, [headers, row], { version }).records;
+  return tab === APPLICATION_HISTORY_TAB ? digestOf(eventContent(parsed)) : digestOf(parsed);
 };
 
 // After a lost or partial append: retry only `missing`, and stop on `conflicting`.
-export function reconcileAppend(tab, intended, readBack) {
-  const idColumn = TABS[tab].id;
-  const found = new Map(readBack.map((r) => [r[idColumn], r]));
+export function reconcileAppend(tab, intended, readBack, { version = SCHEMA_VERSION } = {}) {
+  const idColumn = tabsForVersion(version)[tab].id;
+  const found = new Map();
+  const ambiguous = new Set();
+  for (const r of readBack) {
+    const id = r[idColumn];
+    if (found.has(id)) {
+      if (tab !== APPLICATION_HISTORY_TAB || comparable(tab, found.get(id), version) !== comparable(tab, r, version)) {
+        ambiguous.add(id);
+      }
+    } else {
+      found.set(id, r);
+    }
+  }
   const result = { landed: [], missing: [], conflicting: [] };
   for (const record of intended) {
     const id = record[idColumn];
     if (!found.has(id)) result.missing.push(id);
-    else result[comparable(tab, record) === comparable(tab, found.get(id)) ? 'landed' : 'conflicting'].push(id);
+    else if (ambiguous.has(id)) result.conflicting.push(id);
+    else result[comparable(tab, record, version) === comparable(tab, found.get(id), version) ? 'landed' : 'conflicting'].push(id);
   }
   return result;
 }
