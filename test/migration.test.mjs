@@ -353,7 +353,7 @@ function makeEnv(t, { app = 'codex', title = 'Tapjob - Test', tabs, bindingExtra
         tick(1);
       } else if (out.result.step === 'need') {
         tick(1);
-      } else if (out.result.step === 'ask' && ['waitRollback', 'waitInFlight'].includes(out.result.ask)) {
+      } else if (out.result.step === 'ask' && ['waitRollback', 'waitQuiet', 'waitInFlight'].includes(out.result.ask)) {
         tick((out.result.waitMinutes ?? 15) + 1);
       } else {
         return { stopped: false, runId, history, last: out.result };
@@ -453,7 +453,7 @@ for (const app of ['codex', 'claude']) {
         env.tick(16);
         const stopped1 = env.runToDone();
         assert.equal(stopped1.last.step, 'blocked', `Codex non-atomic Step 3 cutAt=${cutAt} must stop`);
-        assert.match(stopped1.last.screen, /wait 15 minute/i);
+        assert.match(stopped1.last.screen, /wait 15 (more )?minute/i);
         env.tick(16);
         const stopped2 = env.runToDone();
         assert.equal(stopped2.last.step, 'blocked');
@@ -513,7 +513,7 @@ for (const app of ['codex', 'claude']) {
           } else {
             env.tick(1);
           }
-        } else if (out.result.step === 'ask' && ['waitInFlight', 'waitRollback'].includes(out.result.ask)) {
+        } else if (out.result.step === 'ask' && ['waitInFlight', 'waitQuiet', 'waitRollback'].includes(out.result.ask)) {
           env.tick((out.result.waitMinutes ?? 15) + 1);
         } else if (out.result.step === 'done') {
           done = true;
@@ -596,6 +596,8 @@ test('late v1 change before Step 5 check fails check and rerun copies it; betwee
           ]);
         }
         env.tick(1);
+      } else if (out.result.step === 'ask' && out.result.ask === 'waitQuiet') {
+        env.tick((out.result.waitMinutes ?? 15) + 1);
       } else if (out.result.step === 'blocked') {
         sawCheckFailure = true;
         assert.equal(env.version(), '1', 'must NOT switch to v2 when Step 5 check fails');
@@ -1135,7 +1137,8 @@ for (const app of ['codex', 'claude']) {
       assert.equal(j3After.history.length, 1, 'new v2 event is preserved and never hidden');
       assert.ok(j3After.applicationStatus && j3After.applicationStatus !== '', 'readable column refilled');
 
-      // Trying way back again now refuses immediately because of the new v2 event!
+      // Trying way back again after quiet window now refuses immediately because of the new v2 event!
+      env.tick(16);
       const again = env.step({ action: 'rollback', confirmed: true });
       assert.equal(again.result.step, 'blocked');
     }
@@ -1646,6 +1649,8 @@ test('R1 (A2): failed migration or rollback save never offers SAVE_AGAIN even af
         }
         env.apply(out);
         env.tick(1);
+      } else if (out.result.step === 'ask' && out.result.ask === 'waitQuiet') {
+        env.tick((out.result.waitMinutes ?? 15) + 1);
       }
     }
     assert.equal(failedTwo, true);
@@ -1695,17 +1700,17 @@ test('R2 (O1, A8): version value never overtakes another; delayed 1 blocks new m
     env.tick(2);
     delayed.shift()();
     assert.equal(env.version(), '1');
-    // "update my Sheet" within 15 min MUST wait (earlier '1' is still under way!) and change nothing!
+    // "update my Sheet" within 15 min MUST wait (not quiet yet!) and change nothing!
     env.newSession();
     const tooSoon = env.step({ action: 'migrate', confirmed: false, oldRunStopped: true });
     assert.equal(tooSoon.result.step, 'ask', `${app}: migrate within 15 min of unconfirmed 1 must wait`);
-    assert.equal(tooSoon.result.ask, 'waitInFlight');
+    assert.equal(tooSoon.result.ask, 'waitQuiet');
     assert.match(tooSoon.result.screen, /\d+.*\bminute/i);
     assert.equal(env.version(), '1');
 
-    // Clear rollback lock after 16 min total (> 15 min since delayed `1` was sent), then "update my Sheet" MUST ask for confirmMigrate!
+    // Clear rollback lock after 16 min total (> 15 min since first read after delayed `1`), then "update my Sheet" MUST ask for confirmMigrate!
     env.newSession();
-    env.tick(12);
+    env.tick(16);
     env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1] = '';
     const askConfirm = env.step({ action: 'migrate', confirmed: false, oldRunStopped: true });
     assert.equal(askConfirm.result.step, 'ask', `${app}: new migration after interrupted rollback MUST ask confirmation`);
@@ -1875,6 +1880,8 @@ test('R4, R6, R7, R8, R9, R10, R11, R12 (O5, O6, O8, O9, O10, A4, A5, A6, A7, A9
           ]);
         }
         env.tick(1);
+      } else if (out.result.step === 'ask' && out.result.ask === 'waitQuiet') {
+        env.tick((out.result.waitMinutes ?? 15) + 1);
       } else if (out.result.step === 'blocked') {
         sawBlock = true;
         // Keep the EXACT SAME runId in the same thread!
@@ -2208,10 +2215,10 @@ test('R13 stop-text table: every stop is truthful for its version (never rename 
         delayed.shift()();
         const stop = env.step({ action: 'migrate', confirmed: true });
         assert.equal(stop.result.step, 'ask');
-        assert.equal(stop.result.ask, 'waitInFlight');
+        assert.equal(stop.result.ask, 'waitQuiet');
         assert.match(stop.result.screen, /wait \d+ more minute/i);
         // Way on: wait >= 15 min
-        env.tick(14);
+        env.tick(16);
         assert.equal(env.runToDone({ action: 'rollback', runId: rbRun }).last.step, 'done');
         assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
       },
@@ -2225,7 +2232,7 @@ test('R13 stop-text table: every stop is truthful for its version (never rename 
         const env = makeEnv(t, { app: 'codex', tabs: data.tabs });
         const stop1 = env.step({ action: 'migrate', confirmed: true });
         assert.equal(stop1.result.step, 'blocked');
-        assert.match(stop1.result.screen, /wait 15 minute/i);
+        assert.match(stop1.result.screen, /wait 15 (more )?minute/i);
         assert.doesNotMatch(stop1.result.screen, /\brename\b/i);
         env.tick(16);
         const stop2 = env.step({ action: 'migrate', confirmed: true });
@@ -2245,7 +2252,7 @@ test('R13 stop-text table: every stop is truthful for its version (never rename 
         assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
         env.tick(16);
         assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
-        env.tick(16);
+        // While not quiet yet right after rollback, foreign tab ID must NOT show rename text yet!
         env.tab(APPLICATION_HISTORY_TAB).sheetId = 999999; // foreign tab ID!
         const stop1 = env.step({ action: 'migrate', confirmed: true });
         assert.equal(stop1.result.step, 'blocked');
@@ -2282,6 +2289,8 @@ test('R13 stop-text table: every stop is truthful for its version (never rename 
               jTab.rows[1][jTab.rows[0].indexOf('reason')] = 'Changed before switch';
             }
             env.tick(1);
+          } else if (out.result.step === 'ask' && out.result.ask === 'waitQuiet') {
+            env.tick((out.result.waitMinutes ?? 15) + 1);
           } else if (out.result.step === 'blocked') {
             stopped = out.result;
             break;
@@ -2294,6 +2303,7 @@ test('R13 stop-text table: every stop is truthful for its version (never rename 
         for (let i = 0; i < 30; i += 1) {
           const out = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
           if (out.result.step === 'do') { env.apply(out); env.tick(1); }
+          else if (out.result.step === 'ask' && out.result.ask === 'waitQuiet') { env.tick((out.result.waitMinutes ?? 15) + 1); }
           else if (out.result.step === 'done') { done = true; break; }
           else assert.fail(`same-thread retry failed: ${out.result.screen}`);
         }
@@ -2644,13 +2654,11 @@ test('Verify gaps and planted-fault guards: both apps (takeover, mixed reads, ro
     const j1Row = jTab.rows.find((r, i) => i > 0 && r[0] === j1Id);
     j1Row[jTab.rows[0].indexOf('historyRows')] = formatHistoryRows(j1Row[jTab.rows[0].indexOf('history')], [rowA, rowB, rowC]);
 
-    // Now run Step 5 (after 16 min so any modified historyRows cell isn't flagged as in-flight):
-    // MUST be caught by verifyV1V2Parity (NEVER emit schemaVersion = '2'!)
-    env.tick(16);
+    // First fresh read after Step 4b starts the 15-min quiet window (O7); after 16 min,
+    // Step 5 parity check runs on the fresh read and MUST catch the broken historyRows (NEVER emit schemaVersion = '2'!)
     let step5 = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
-    // After 16 min, lock heartbeat may refresh first; apply any lock heartbeat before checking Step 5!
-    if (step5.result.step === 'do' && step5.result.ops.every((o) => o.op === 'updateCells' && o.cells.every((c) => c.tab === 'Profile' && !env.isVersionCell(c, '2') && c.value !== ''))) {
-      env.apply(step5);
+    if (step5.result.step === 'ask' && step5.result.ask === 'waitQuiet') {
+      env.tick((step5.result.waitMinutes ?? 15) + 1);
       step5 = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
     }
     if (step5.result.step === 'do') {
@@ -2740,7 +2748,7 @@ test('Fix Round 2: Points 1-11 (no denial write, safe rename wait, full mixed di
     const s1 = env.step({ action: 'migrate', confirmed: true });
     assert.equal(s1.result.step, 'blocked');
     assert.doesNotMatch(s1.result.screen, /\brename\b/i, 'Point 2: first stop must NOT show rename text yet');
-    assert.match(s1.result.screen, /wait 15 minute/i);
+    assert.match(s1.result.screen, /wait 15 (more )?minute/i);
     env.tick(5);
     const s2 = env.step({ action: 'migrate', confirmed: true });
     assert.equal(s2.result.step, 'blocked');
@@ -2765,6 +2773,10 @@ test('Fix Round 2: Points 1-11 (no denial write, safe rename wait, full mixed di
     });
     const jh = env2.tab('Jobs').rows[0];
     jh[jh.indexOf('applicationStatus')] = 'BROKEN_HEAD';
+    // Right after returning '2', stop keeps lock until quiet; after 16 min, releases lock with pendingStop!
+    const holdStep = env2.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    assert.equal(holdStep.result.step, 'blocked');
+    env2.tick(16);
     const releaseStep = env2.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
     assert.equal(releaseStep.result.step, 'do');
     env2.apply(releaseStep);
@@ -2807,6 +2819,7 @@ test('Fix Round 2: Points 1-11 (no denial write, safe rename wait, full mixed di
   {
     const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
     assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    env.tick(16);
     const askRb = env.step({ action: 'rollback', confirmed: false });
     assert.equal(askRb.result.step, 'ask');
     assert.equal(askRb.result.ask, 'confirmRollback');
@@ -2888,10 +2901,10 @@ test('Fix Round 2: Points 1-11 (no denial write, safe rename wait, full mixed di
     assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
     const ownPath = join(env.project, '.tapjob', 'migration.json');
     const rec = JSON.parse(readFileSync(ownPath, 'utf8'));
-    delete rec.lastSaveAt;
+    delete rec.tabId;
     writeFileSync(ownPath, JSON.stringify(rec));
     const blocked = env.step({ action: 'migrate', confirmed: true });
-    assert.equal(blocked.result.step, 'blocked', 'Point 6: damaged rolledBack record without lastSaveAt must be treated as lost');
+    assert.equal(blocked.result.step, 'blocked', 'Point 6: damaged rolledBack record without tabId must be treated as lost');
     assert.doesNotMatch(blocked.result.screen, /\brename\b/i, 'Point 6 + Point 2: must wait 15 min first');
   }
 
@@ -2900,7 +2913,8 @@ test('Fix Round 2: Points 1-11 (no denial write, safe rename wait, full mixed di
     const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
     assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
     env.tab('Jobs').rows[1][env.tab('Jobs').rows[0].indexOf('applicationStatus')] = '';
-    // (a) Only missing readable texts on already-done v2: takes NO lock, says Sheet is on v2 & next ordinary step fills them!
+    // (a) Only missing readable texts on already-done v2 (once quiet): takes NO lock, says Sheet is on v2 & next ordinary step fills them!
+    env.tick(16);
     const snapTexts = JSON.stringify(env.sheet.tabs);
     const textsOnly = env.step({ action: 'migrate', confirmed: true });
     assert.equal(textsOnly.result.step, 'done', 'Point 7: already-done v2 with only missing texts must not take a lock');
@@ -2988,8 +3002,14 @@ test('Fix Round 2: Points 1-11 (no denial write, safe rename wait, full mixed di
     jTab.rows[1][jTab.rows[0].indexOf('history')] = JSON.stringify([
       { source: 'mail', date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', bogusField: 'x' },
     ]);
+    // While not quiet yet, mid-migration stop keeps BOTH locks and names the wait; once quiet, releases lock!
+    const sHold = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    assert.equal(sHold.result.step, 'blocked', 'Point 10 + Round 4: while not quiet, stop keeps lock');
+    assert.match(sHold.result.screen, /15 more minute/i);
+    assert.notEqual(env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1], '', 'lock stays held until quiet');
+    env.tick(16);
     const s1 = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
-    assert.equal(s1.result.step, 'do', 'Point 10: mid-migration stop must release Sheet lock first');
+    assert.equal(s1.result.step, 'do', 'Point 10: mid-migration stop releases Sheet lock once quiet');
     env.apply(s1);
     const prof = env.tab('Profile').rows;
     assert.equal(prof.find((r, i) => i > 0 && r[0] === 'lock')[1], '', 'Point 10: Sheet lock must be cleared');
@@ -3021,7 +3041,7 @@ test('Fix Round 2: Points 1-11 (no denial write, safe rename wait, full mixed di
   }
 
   // Extra planted-fault guards from Fix Round 2 Tests:
-  // (a) Wait after another try of `2-to-1` before `1` even if `seenTwoToOneAt` is 20 min old!
+  // (a) Wait after another try of `2-to-1` before `1` (recent quietSince resets the 15-min wait!)
   {
     const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
     assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
@@ -3037,23 +3057,21 @@ test('Fix Round 2: Points 1-11 (no denial write, safe rename wait, full mixed di
     });
     env.step({ action: 'rollback', runId: rbRunId, confirmed: true });
     env.tick(20);
-    // Simulate an unconfirmed extra try of `2-to-1` recorded 5 min ago in migration-saves.json underWay!
-    const savesPath = join(env.project, '.tapjob', 'migration-saves.json');
-    const saves = JSON.parse(readFileSync(savesPath, 'utf8'));
-    saves.underWay.push({
-      id: 'extra-2-to-1',
-      kind: 'version:2-to-1',
-      sentAt: new Date(Date.parse(env.now()) - 5 * 60000).toISOString().replace(/\.\d+Z$/, 'Z'),
-      expected: { type: 'cells', cells: [{ tab: 'Profile', row: 2, column: 1, value: '2-to-1' }] },
-    });
-    writeFileSync(savesPath, JSON.stringify(saves));
+    // Simulate a recent save recorded 5 min ago in migration-quiet.json!
+    const quietPath = join(env.project, '.tapjob', 'migration-quiet.json');
+    writeFileSync(quietPath, JSON.stringify({
+      version: 1,
+      sheetId: env.binding.sheetId,
+      quietSince: new Date(Date.parse(env.now()) - 5 * 60000).toISOString().replace(/\.\d+Z$/, 'Z'),
+      releaseCount: 0,
+    }));
     const waitMore = env.step({ action: 'rollback', runId: rbRunId, confirmed: true });
-    assert.equal(waitMore.result.step, 'ask', 'must still wait for recent 2-to-1 try even when seenTwoToOneAt >= 15 min');
+    assert.equal(waitMore.result.step, 'ask', 'must still wait when quietSince is only 5 min ago');
     assert.equal(waitMore.result.ask, 'waitRollback');
     assert.equal(waitMore.result.waitMinutes, 10);
   }
 
-  // (b) 15-minute wait when starting over (R4): renaming immediately (< 15 min since lastSaveAt) MUST wait!
+  // (b) 15-minute wait when starting over (R4): renaming immediately (< 15 min since last save) MUST wait!
   {
     const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
     env.runToDone({
@@ -3069,11 +3087,12 @@ test('Fix Round 2: Points 1-11 (no denial write, safe rename wait, full mixed di
     env.newSession();
     env.tick(4);
     const waitStartOver = env.step({ action: 'migrate', confirmed: true, oldRunStopped: true });
-    assert.equal(waitStartOver.result.step, 'blocked', 'must wait 15 min after lastSaveAt before voiding old record on start-over');
+    assert.equal(waitStartOver.result.step, 'ask', 'must wait 15 min before starting over');
+    assert.equal(waitStartOver.result.ask, 'waitQuiet');
     assert.match(waitStartOver.result.screen, /wait \d+ more minute/i);
   }
 
-  // (c) rowsDontFit stopWithRenameWait must NOT delete migration-wait.json before checking it (caught by 360-seed fuzz!)
+  // (c) rowsDontFit stopWithRenameWait counts from quiet note and shows rename text after 15 min
   {
     const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
     assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
@@ -3083,10 +3102,15 @@ test('Fix Round 2: Points 1-11 (no denial write, safe rename wait, full mixed di
     // Shrink j1's v1 history to [] so existing ApplicationHistory rows exceed v1 entries (`rowsDontFit`)
     const jTab = env.tab('Jobs');
     jTab.rows[1][jTab.rows[0].indexOf('history')] = '[]';
+    // Force not-quiet (e.g., right after an interrupted attempt or damaged quiet note)
+    writeFileSync(join(env.project, '.tapjob', 'migration-quiet.json'), JSON.stringify({
+      version: 1, sheetId: env.binding.sheetId, quietSince: env.now(), releaseCount: 0,
+    }));
     const first = env.step({ action: 'migrate', confirmed: true });
-    assert.equal(first.result.step, 'blocked');
+    assert.equal(first.result.step, 'ask');
+    assert.equal(first.result.ask, 'waitQuiet');
     assert.doesNotMatch(first.result.screen, /\brename\b/i);
-    assert.match(first.result.screen, /wait 15 minute/i);
+    assert.match(first.result.screen, /wait 15 (more )?minute/i);
     env.tick(16);
     const second = env.step({ action: 'migrate', confirmed: true });
     assert.equal(second.result.step, 'blocked');
@@ -3128,15 +3152,15 @@ test('Fix Round 3: Points 1-8 (nothing under way, normal path zero wait, action-
     assert.ok(retryStep.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => c.header === 'historyRows')));
     env.apply(retryStep);
     env.tick(1); // 5 min since first list save -> 10 min still under way!
-    // Next step MUST NOT write schemaVersion='2', MUST NOT release locks, MUST wait ~10 min!
+    // Next step MUST NOT write schemaVersion='2', MUST NOT release locks, MUST wait 15 min from THIS first fresh read!
     const waitStep = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
-    assert.equal(waitStep.result.step, 'ask', `${app}: Step 5 must wait while earlier list save is under way (got ${JSON.stringify(waitStep.result)})`);
-    assert.equal(waitStep.result.ask, 'waitInFlight');
-    assert.ok(waitStep.result.waitMinutes >= 9 && waitStep.result.waitMinutes <= 11);
-    assert.equal(env.version(), '1', `${app}: version must stay 1 while list save is under way`);
+    assert.equal(waitStep.result.step, 'ask', `${app}: Step 5 must wait for quiet time (got ${JSON.stringify(waitStep.result)})`);
+    assert.equal(waitStep.result.ask, 'waitQuiet');
+    assert.equal(waitStep.result.waitMinutes, 15);
+    assert.equal(env.version(), '1', `${app}: version must stay 1 while waiting`);
     assert.notEqual(env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1], '', `${app}: Sheet lock must stay held while waiting`);
-    // After 11 more min (16 min since first list save), finishes cleanly!
-    env.tick(11);
+    // After 16 more min, finishes cleanly!
+    env.tick(16);
     const fin = env.runToDone({ action: 'migrate', runId });
     assert.equal(fin.last.step, 'done', `${app}: finishes after quiet window: ${fin.last.screen}`);
     assert.equal(env.version(), '2');
@@ -3166,58 +3190,17 @@ test('Fix Round 3: Points 1-8 (nothing under way, normal path zero wait, action-
     if (retryText.result.step === 'need') retryText = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
     assert.equal(retryText.result.step, 'do', `${app}: missing text save may be repeated at once`);
     env.apply(retryText);
-    env.tick(1); // 5 min since first text save -> 10 min left!
+    env.tick(1);
     const waitDone = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
-    assert.equal(waitDone.result.step, 'ask', `${app}: Step 6 must NOT finish or release locks while earlier text save is under way (got ${JSON.stringify(waitDone.result)})`);
-    assert.equal(waitDone.result.ask, 'waitInFlight');
-    assert.notEqual(env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1], '', `${app}: Sheet lock stays held while text save under way`);
-    env.tick(11);
+    assert.equal(waitDone.result.step, 'ask', `${app}: Step 6 must NOT finish or release locks before quiet time (got ${JSON.stringify(waitDone.result)})`);
+    assert.equal(waitDone.result.ask, 'waitQuiet');
+    assert.notEqual(env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1], '', `${app}: Sheet lock stays held while waiting`);
+    env.tick(16);
     const fin = env.runToDone({ action: 'migrate', runId });
     assert.equal(fin.last.step, 'done', `${app}: finishes after quiet window: ${fin.last.screen}`);
   }
 
-  // Point 1 (Normal path has NO wait beyond plan's 2-to-1 wait; lost & repeated lock:release waits 15 min keeping local lock!)
-  {
-    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
-    const startNow = env.now();
-    let waitsOnMigrate = 0;
-    let runId;
-    for (let i = 0; i < 20; i += 1) {
-      const out = env.step({ action: 'migrate', ...(runId && { runId }), confirmed: true });
-      runId = out.result.runId ?? runId;
-      if (out.result.step === 'done') break;
-      if (out.result.step === 'do') env.apply(out);
-      else if (out.result.step === 'ask' && /wait/i.test(out.result.ask ?? '')) { waitsOnMigrate += 1; break; }
-      else assert.fail(`Unexpected step on normal migrate: ${JSON.stringify(out.result)}`);
-    }
-    assert.equal(waitsOnMigrate, 0, 'Point 1: normal migrate path MUST have zero waits');
-    assert.equal(env.version(), '2');
-    assert.equal(env.now(), startNow, 'Point 1: normal migrate completes with zero clock advancement');
-
-    // Immediately start rollback (0 min after normal migrate!) -> MUST ask confirmRollback, NOT wait!
-    const askRb = env.step({ action: 'rollback', confirmed: false });
-    assert.equal(askRb.result.step, 'ask', `Point 1: normal rollback immediately after normal migrate must ask confirmRollback, not wait (got ${JSON.stringify(askRb.result)})`);
-    assert.equal(askRb.result.ask, 'confirmRollback');
-
-    // Finish normal rollback -> ONLY waitRollback (15m on 2-to-1), NO other waits!
-    let waitKinds = [];
-    let rbRun;
-    for (let i = 0; i < 20; i += 1) {
-      const out = env.step({ action: 'rollback', ...(rbRun && { runId: rbRun }), confirmed: true, oldRunStopped: true });
-      rbRun = out.result.runId ?? rbRun;
-      if (out.result.step === 'done') break;
-      if (out.result.step === 'do') env.apply(out);
-      else if (out.result.step === 'ask') {
-        waitKinds.push(out.result.ask);
-        env.tick((out.result.waitMinutes ?? 15) + 1);
-      } else assert.fail(`Unexpected step on normal rollback: ${JSON.stringify(out.result)}`);
-    }
-    assert.deepEqual(waitKinds, ['waitRollback'], 'Point 1: normal rollback has ONLY the plan 2-to-1 wait');
-    assert.equal(env.version(), '1');
-  }
-
-  // Point 1 (Last save: delayed lock:release waits 15 min keeping local lock so even if the late release lands at t=8,
-  // another run on this machine cannot take the lock while it is under way, and finishes cleanly after 15 min!)
+  // Point 1 (Last save: delayed lock:release waits 15 min keeping local lock before retrying release!)
   {
     const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
     const delayedRelease = [];
@@ -3237,24 +3220,18 @@ test('Fix Round 3: Points 1-8 (nothing under way, normal path zero wait, action-
     });
     assert.equal(delayedRelease.length, 1, 'must hit Step 6 lock release');
     env.tick(4);
-    // At t=4: sees lock:release did not land -> moves it to underWay, keeps BOTH locks and waits!
+    // At t=4: sees lock still held -> starts 15m quiet wait from THIS read, keeps BOTH locks!
     const waitRel = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
-    assert.equal(waitRel.result.step, 'ask', `must wait while delayed lock release is under way (got ${JSON.stringify(waitRel.result)})`);
-    assert.equal(waitRel.result.ask, 'waitInFlight');
+    assert.equal(waitRel.result.step, 'ask', `must wait while delayed lock release has not landed (got ${JSON.stringify(waitRel.result)})`);
+    assert.equal(waitRel.result.ask, 'waitQuiet');
     // Late lock:release arrives at t=8 (within 10 min!), clearing Profile.lock on the Sheet!
     env.tick(4);
     delayedRelease.shift()();
     assert.equal(env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1], '');
     // Another run (`run.start`) at t=8 STILL cannot take the lock on this machine because local lock stays held!
     const otherTry = runMod.start({ root: env.project, accounts: [ME], file: env.readCodex().file, tabs: env.readCodex().tabs }, { lockRoot: env.lockRoot, now: env.now() });
-    assert.equal(otherTry.ok, false, 'other run cannot take lock while delayed lock release is under way');
-    // At t=9 (< 15m): migrate STILL waits (does not release local lock or say done yet)!
-    env.tick(1);
-    const stillWait = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
-    assert.equal(stillWait.result.step, 'ask');
-    assert.equal(stillWait.result.ask, 'waitInFlight');
-    // After 16 min total, finishes cleanly!
-    env.tick(7);
+    assert.equal(otherTry.ok, false, 'other run cannot take lock while local lock is held');
+    // Now release was sent ONCE and landed -> next read finishes cleanly at once!
     const fin = env.runToDone({ action: 'migrate', runId });
     assert.equal(fin.last.step, 'done', fin.last.screen);
   }
@@ -3279,9 +3256,10 @@ test('Fix Round 3: Points 1-8 (nothing under way, normal path zero wait, action-
     assert.equal(cross.result.step, 'blocked', 'Point 2 (A3): rollback must refuse migrate runId');
     assert.match(cross.result.screen, /leave out.*runId|belongs to.*update/i);
     assert.equal(env.version(), '2');
-    // Finish migrate -> `done` returns a runId; passing THAT done runId to migrate works, to rollback is refused!
+    // Finish migrate -> once quiet, `done` returns a runId; passing THAT done runId to migrate works, to rollback is refused!
     const fin = env.runToDone({ action: 'migrate', runId: migRunId });
     assert.equal(fin.last.step, 'done');
+    env.tick(16);
     const doneAgain = env.step({ action: 'migrate' });
     assert.equal(doneAgain.result.step, 'done');
     assert.ok(doneAgain.result.runId, 'done returns runId');
@@ -3291,7 +3269,7 @@ test('Fix Round 3: Points 1-8 (nothing under way, normal path zero wait, action-
     assert.equal(otherAct.result.step, 'blocked', 'Point 2 (O3): runId returned by done is refused by other action');
     assert.match(otherAct.result.screen, /leave out.*runId/i);
 
-    // O2: "Take my Sheet back" while an update is unfinished on v1 (both fresh thread and after Step 3)
+    // O2: "Take my Sheet back" while an update is unfinished on v1 (after quiet time, says unfinished and names lock!)
     const env2 = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
     env2.runToDone({
       action: 'migrate',
@@ -3301,6 +3279,11 @@ test('Fix Round 3: Points 1-8 (nothing under way, normal path zero wait, action-
         return undefined;
       },
     });
+    // First read starts quiet time (wait); after 16 min, reports unfinished update truthfully!
+    const rbMidWait = env2.step({ action: 'rollback', confirmed: true });
+    assert.equal(rbMidWait.result.step, 'ask');
+    assert.equal(rbMidWait.result.ask, 'waitQuiet');
+    env2.tick(16);
     const rbMid = env2.step({ action: 'rollback', confirmed: true });
     assert.doesNotMatch(rbMid.result.screen, /nothing was changed/i, 'Point 2 (O2): must NEVER say Nothing was changed during unfinished update');
     assert.match(rbMid.result.screen, /version 1/i);
@@ -3309,7 +3292,7 @@ test('Fix Round 3: Points 1-8 (nothing under way, normal path zero wait, action-
     assert.match(rbMid.result.screen, /lock/i, 'Point 2 (O2): must name the lock that is still held');
   }
 
-  // Point 3 (A4): Damaged nested `rowDigests.Jobs.rows` AND missing `rollback.twoToOneSentAt` count as damaged/lost (never crash with lock held!)
+  // Point 3 (A4): Damaged nested `rowDigests.Jobs.rows` AND missing `rollback.sendingOne` count as damaged/lost (never crash!)
   {
     const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
     let runId;
@@ -3326,15 +3309,18 @@ test('Fix Round 3: Points 1-8 (nothing under way, normal path zero wait, action-
     const rec = JSON.parse(readFileSync(ownPath, 'utf8'));
     delete rec.rowDigests.Jobs.rows;
     writeFileSync(ownPath, JSON.stringify(rec));
+    const sHold = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    assert.equal(sHold.result.step, 'blocked', 'Point 3 (A4) + Round 4: while not quiet, holds lock and does not crash');
+    env.tick(16);
     const s1 = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
-    assert.equal(s1.result.step, 'do', 'Point 3 (A4): damaged nested rowDigests must release lock, never crash');
+    assert.equal(s1.result.step, 'do', 'Point 3 (A4): once quiet, releases lock, never crashes');
     env.apply(s1);
     assert.equal(env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1], '');
     const s2 = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
     assert.equal(s2.result.step, 'blocked');
     assert.doesNotMatch(s2.result.screen, /Cannot convert undefined/i);
 
-    // Missing `rollback.twoToOneSentAt` on 2-to-1 must count as lost/damaged and stop for supervised recovery!
+    // Missing `rollback.sendingOne` on 2-to-1 must count as lost/damaged and stop for supervised recovery!
     const env2 = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
     assert.equal(env2.runToDone({ action: 'migrate' }).last.step, 'done');
     let rbRun;
@@ -3351,10 +3337,10 @@ test('Fix Round 3: Points 1-8 (nothing under way, normal path zero wait, action-
     env2.tick(16);
     const p2 = join(env2.project, '.tapjob', 'migration.json');
     const r2 = JSON.parse(readFileSync(p2, 'utf8'));
-    delete r2.rollback.twoToOneSentAt;
+    delete r2.rollback.sendingOne;
     writeFileSync(p2, JSON.stringify(r2));
     const stop2 = env2.step({ action: 'rollback', runId: rbRun, confirmed: true, oldRunStopped: true });
-    assert.notEqual(env2.version(), '1', 'Point 3 (A4): missing twoToOneSentAt must NEVER permit switching to 1');
+    assert.notEqual(env2.version(), '1', 'Point 3 (A4): damaged rollback record must NEVER permit switching to 1');
     if (stop2.result.step === 'do') {
       assert.ok(!stop2.result.ops.some((o) => o.cells?.some((c) => env2.isVersionCell(c, '1'))));
       env2.apply(stop2);
@@ -3458,6 +3444,7 @@ test('Fix Round 3: Points 1-8 (nothing under way, normal path zero wait, action-
     const askRes = env.step({ action: 'migrate', confirmed: false });
     assert.equal(askRes.result.reopenedWarningJobs, 1, 'Point 8 (O4a): standing-blocker warning must NOT be counted as reopened');
     assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    env.tick(16);
 
     // Rollback blocked ONLY by the reopened warning -> says to answer it first ("did not apply" opens way back; any other answer closes it)!
     const rbStop = env.step({ action: 'rollback', confirmed: true });
@@ -3481,6 +3468,9 @@ test('Fix Round 3: Points 1-8 (nothing under way, normal path zero wait, action-
     });
     const jh = env.tab('Jobs').rows[0];
     jh[jh.indexOf('applicationStatus')] = 'BROKEN_HEAD';
+    const holdStep = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    assert.equal(holdStep.result.step, 'blocked');
+    env.tick(16);
     const releaseStep = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
     assert.equal(releaseStep.result.step, 'do');
     env.apply(releaseStep);
@@ -3489,5 +3479,373 @@ test('Fix Round 3: Points 1-8 (nothing under way, normal path zero wait, action-
     env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'schemaVersion')[1] = '2';
     const afterV2 = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
     assert.notEqual(afterV2.result.step, 'blocked', `Point 8 (O4b): v1 pendingStop must be discarded on v2, never shown (got ${JSON.stringify(afterV2.result)})`);
+  }
+});
+
+
+// ============================================================================
+// 18. Fix Round 4 (Points 1-4: A1-A5, O1-O7 — one quiet time, always)
+// ============================================================================
+
+test('Fix Round 4: one quiet time (two equal retries, old Jobs read, v2 stop keeps lock, interpretsInput:true, quiet from first read, no heartbeat loop, release once vs twice, both files lost, O3 ordinary lock, O6 cwd copy guard)', (t) => {
+  // 1. Quiet time counts from FIRST fresh read after save (O7), NOT from when save was returned;
+  //    every wait ends after ONE round with a stale lock (no heartbeat save during/after wait!);
+  //    normal update has EXACTLY 2 waits (before '2' and before end); normal rollback has EXACTLY 2 waits (on '2-to-1' and before end),
+  //    with '2-to-1' following blanked texts at once!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    const askMig = env.step({ action: 'migrate', confirmed: false });
+    assert.equal(askMig.result.step, 'ask');
+    assert.match(askMig.result.screen, /30 minute/i, 'confirmMigrate must mention ~30 minutes');
+
+    let runId;
+    const waitPoints = [];
+    let heartbeatsAfterWait = 0;
+    let justWaited = false;
+    for (let i = 0; i < 30; i += 1) {
+      const out = env.step({ action: 'migrate', ...(runId && { runId }), confirmed: true, oldRunStopped: true });
+      runId = out.result.runId ?? runId;
+      if (out.result.step === 'done') break;
+      if (out.result.step === 'do') {
+        const isHeartbeat = out.result.ops.every((o) => o.op === 'updateCells' && o.cells.every((c) => c.tab === 'Profile' && c.header === 'value' && c.value !== '' && !env.isVersionCell(c)));
+        if (justWaited && isHeartbeat) heartbeatsAfterWait += 1;
+        justWaited = false;
+        const isLists = out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => c.header === 'historyRows'));
+        env.apply(out);
+        if (isLists) {
+          // O7: Wait 9 minutes BEFORE sending the next fresh read -> quiet time must STILL be 15 min from THIS read!
+          env.tick(9);
+        }
+      } else if (out.result.step === 'ask' && out.result.ask === 'waitQuiet') {
+        waitPoints.push({ ver: env.version(), waitMinutes: out.result.waitMinutes });
+        assert.equal(out.result.waitMinutes, 15, 'O7: quiet time must start at 15m from first fresh read after save, not save return time');
+        assert.match(out.result.screen, /lock.*held|held.*lock/i, 'every wait must say the lock is held until then');
+        // After 9 more minutes -> still 6 minutes left!
+        env.tick(9);
+        const mid = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+        assert.equal(mid.result.step, 'ask');
+        assert.equal(mid.result.ask, 'waitQuiet');
+        assert.equal(mid.result.waitMinutes, 6, 'O7: 9m after first read must leave 6m');
+        // Finish remaining 7 min (16 min total -> Sheet lock is now STALE!) -> next step must proceed in ONE round with NO heartbeat!
+        env.tick(7);
+        justWaited = true;
+      } else {
+        assert.fail(`Unexpected step on normal migrate: ${JSON.stringify(out.result)}`);
+      }
+    }
+    assert.equal(env.version(), '2');
+    assert.equal(heartbeatsAfterWait, 0, 'Point 1: NO heartbeat save may be emitted right after a quiet wait');
+    assert.deepEqual(waitPoints.map((w) => w.ver), ['1', '2'], 'Point 1: normal update has EXACTLY 2 waits (before 2, and before release/end)');
+
+    // Wait 16 min so update's lock:release is quiet, then run normal rollback -> EXACTLY 2 waits (on 2-to-1 and before end on 1),
+    // and 2-to-1 follows blanked texts AT ONCE!
+    env.tick(16);
+    const askRb = env.step({ action: 'rollback', confirmed: false });
+    assert.equal(askRb.result.step, 'ask');
+    assert.match(askRb.result.screen, /30 minute/i, 'confirmRollback must mention ~30 minutes');
+    let rbRun;
+    const rbWaits = [];
+    let prevWasBlank = false;
+    let twoToOneFollowedBlankAtOnce = false;
+    for (let i = 0; i < 30; i += 1) {
+      const out = env.step({ action: 'rollback', ...(rbRun && { runId: rbRun }), confirmed: true, oldRunStopped: true });
+      rbRun = out.result.runId ?? rbRun;
+      if (out.result.step === 'done') break;
+      if (out.result.step === 'do') {
+        const isBlank = out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => c.tab === 'Jobs' && c.value === ''));
+        const isTwoToOne = out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '2-to-1')));
+        if (prevWasBlank && isTwoToOne) twoToOneFollowedBlankAtOnce = true;
+        prevWasBlank = isBlank;
+        env.apply(out);
+      } else if (out.result.step === 'ask' && ['waitRollback', 'waitQuiet'].includes(out.result.ask)) {
+        rbWaits.push({ ver: env.version(), ask: out.result.ask, waitMinutes: out.result.waitMinutes });
+        prevWasBlank = false;
+        env.tick((out.result.waitMinutes ?? 15) + 1);
+      } else {
+        assert.fail(`Unexpected step on normal rollback: ${JSON.stringify(out.result)}`);
+      }
+    }
+    assert.equal(twoToOneFollowedBlankAtOnce, true, 'Point 1: 2-to-1 must follow blanked texts at once without a wait');
+    assert.deepEqual(rbWaits.map((w) => w.ver), ['2-to-1', '1'], 'Point 1: normal rollback has EXACTLY 2 waits (on 2-to-1, and before release/end on 1)');
+    assert.equal(env.version(), '1');
+  }
+
+  // 2. Two equal retries with the second one late (A1): second retry resets quiet time so command waits 15m after retry!
+  for (const app of ['codex', 'claude']) {
+    const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
+    const delayed = [];
+    let runId;
+    env.runToDone({
+      action: 'migrate',
+      onDo: (out) => {
+        runId = out.result.runId ?? runId;
+        if (!delayed.length && out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => c.header === 'historyRows'))) {
+          env.apply(out, { mode: 'delay', delayed });
+          return 'stop';
+        }
+        env.apply(out);
+        return undefined;
+      },
+    });
+    env.tick(9);
+    // Repeat identical list save at minute 9 and delay it too!
+    let retry2 = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    if (retry2.result.step === 'need') retry2 = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    assert.equal(retry2.result.step, 'do');
+    env.apply(retry2, { mode: 'delay', delayed });
+    // Now deliver try #1! Next fresh read at t=13 sees matching historyRows, YET quiet time MUST start at t=13 (15 min left), NOT 6 min!
+    env.tick(4);
+    delayed.shift()();
+    const waitAfterRetry = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    assert.equal(waitAfterRetry.result.step, 'ask', `${app} A1: delivering #1 must NOT settle #2's quiet time`);
+    assert.equal(waitAfterRetry.result.waitMinutes, 15, `${app} A1: full 15 min wait must start from first read after #2`);
+    assert.equal(env.version(), '1');
+  }
+
+  // 3. Old Jobs read matching texts (A2): MUST NOT settle delayed Step 6 text save — still waits 15 min!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    const oldJobsSnapshot = env.tab('Jobs').rows.map((r) => [...r]);
+    env.tick(16);
+    assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
+    env.tick(16);
+    const delayedText = [];
+    let runId;
+    env.runToDone({
+      action: 'migrate',
+      onDo: (out) => {
+        runId = out.result.runId ?? runId;
+        if (!delayedText.length && env.version() === '2' && out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => ['applicationStatus', 'employerHistory'].includes(c.header)))) {
+          env.apply(out, { mode: 'delay', delayed: delayedText });
+          return 'stop';
+        }
+        env.apply(out);
+        return undefined;
+      },
+    });
+    assert.equal(delayedText.length, 1);
+    // Feed the old Jobs rows (which already had the filled texts!) while delayed text save is in flight!
+    env.tab('Jobs').rows = oldJobsSnapshot;
+    const res = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    assert.equal(res.result.step, 'ask', 'A2: old Jobs read with matching texts must STILL wait 15m quiet time');
+    assert.equal(res.result.waitMinutes, 15);
+    assert.notEqual(env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1], '', 'A2: lock must NOT be released early');
+  }
+
+  // 4. Stop on version 2 after deleted row OR stale read while not quiet (A3, O1): MUST NOT release either lock!
+  for (const kind of ['deletedRow', 'staleRead']) {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    let runId;
+    const delayedText = [];
+    let staleJobs = null;
+    env.runToDone({
+      action: 'migrate',
+      onDo: (out) => {
+        runId = out.result.runId ?? runId;
+        if (!staleJobs && out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => c.header === 'historyRows'))) {
+          staleJobs = env.tab('Jobs').rows.map((r) => [...r]);
+        }
+        if (!delayedText.length && env.version() === '2' && out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => ['applicationStatus', 'employerHistory'].includes(c.header)))) {
+          env.apply(out, { mode: 'delay', delayed: delayedText });
+          return 'stop';
+        }
+        env.apply(out);
+        return undefined;
+      },
+    });
+    if (kind === 'deletedRow') env.tab(APPLICATION_HISTORY_TAB).rows.splice(1, 1);
+    else env.tab('Jobs').rows = staleJobs;
+
+    const stopped = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    assert.equal(stopped.result.step, 'blocked', `A3/O1 (${kind}): stop while not quiet must return blocked, NEVER do (lock release)!`);
+    assert.match(stopped.result.screen, /15.*minute|minute.*lock/i, `A3/O1 (${kind}): must tell how many minutes until lock can be released`);
+    assert.notEqual(env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1], '', `A3/O1 (${kind}): Sheet lock MUST remain held!`);
+    // Other run cannot start while lock stays held!
+    const tryFind = runMod.start({ root: env.project, accounts: [ME], file: env.readCodex().file, tabs: env.readCodex().tabs }, { lockRoot: env.lockRoot, now: env.now() });
+    assert.equal(tryFind.ok, false, `A3/O1 (${kind}): ordinary run cannot take lock while stop is waiting for quiet`);
+  }
+
+  // 5. `interpretsInput: true` end-to-end (O2): strip leading apostrophe on written cells -> migrate AND rollback finish cleanly!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    const stripApostrophes = () => {
+      for (const tab of env.sheet.tabs) {
+        for (const r of tab.rows) {
+          for (let c = 0; c < r.length; c += 1) {
+            if (typeof r[c] === 'string' && r[c].startsWith("'")) r[c] = r[c].slice(1);
+          }
+        }
+      }
+    };
+    let runId;
+    let doneMig = false;
+    for (let i = 0; i < 30; i += 1) {
+      const read = env.readCodex();
+      const res = planMigration({
+        project: env.project, ...(runId && { runId }), action: 'migrate', confirmed: true, oldRunStopped: true,
+        capabilities: MIGRATE_CAPABILITIES, interpretsInput: true, accounts: [ME], ...read,
+      }, { lockRoot: env.lockRoot, now: env.now() });
+      runId = res.runId ?? runId;
+      if (res.step === 'done') { doneMig = true; break; }
+      if (res.step === 'do') { env.apply({ result: res }); stripApostrophes(); }
+      else if (res.step === 'ask') env.tick((res.waitMinutes ?? 15) + 1);
+      else assert.fail(`O2 interpretsInput:true migrate failed: ${JSON.stringify(res)}`);
+    }
+    assert.equal(doneMig, true, 'O2: interpretsInput:true must finish migration cleanly');
+    assert.equal(env.version(), '2');
+  }
+
+  // 6. Both files lost on migrated Sheet with our tab (A4, O4) + lost/damaged quiet note (O5): ALWAYS count 15m from now!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    let runId;
+    env.runToDone({
+      action: 'migrate',
+      onDo: (out) => {
+        runId = out.result.runId ?? runId;
+        env.apply(out);
+        if (env.version() === '2' && out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => ['applicationStatus', 'employerHistory'].includes(c.header)))) return 'stop';
+        return undefined;
+      },
+    });
+    // Remove BOTH migration.json AND migration-quiet.json!
+    rmSync(join(env.project, '.tapjob', 'migration.json'), { force: true });
+    rmSync(join(env.project, '.tapjob', 'migration-quiet.json'), { force: true });
+    env.tick(3);
+    const res = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    assert.equal(res.result.step, 'ask', `O4: losing BOTH files must wait 15m, NOT release lock (got ${JSON.stringify(res.result)})`);
+    assert.equal(res.result.waitMinutes, 15);
+    assert.notEqual(env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1], '');
+
+    // Corrupt migration-quiet.json -> MUST also wait 15m from now!
+    writeFileSync(join(env.project, '.tapjob', 'migration-quiet.json'), '{broken');
+    env.tick(20);
+    const resBad = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    assert.equal(resBad.result.step, 'ask', 'O5: damaged quiet note must count 15m from now');
+    assert.equal(resBad.result.waitMinutes, 15);
+  }
+
+  // 7. Release sent twice -> keeps local lock for one more quiet time! (Point 1 bullet 8)
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    let runId;
+    let droppedRel = false;
+    env.runToDone({
+      action: 'migrate',
+      onDo: (out) => {
+        runId = out.result.runId ?? runId;
+        const isRel = env.version() === '2' && out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => c.tab === 'Profile' && c.value === ''));
+        if (!droppedRel && isRel) {
+          droppedRel = true;
+          env.apply(out, { mode: 'drop' });
+          return 'stop';
+        }
+        env.apply(out);
+        return undefined;
+      },
+    });
+    assert.equal(droppedRel, true);
+    // First read sees lock still held -> waits 15m quiet time, then sends release a 2nd time!
+    const w1 = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    assert.equal(w1.result.step, 'ask');
+    env.tick(16);
+    const rel2 = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    assert.equal(rel2.result.step, 'do');
+    env.apply(rel2);
+    assert.equal(env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1], '');
+    // Release was sent TWICE -> next read MUST keep local lock for ONE MORE quiet time (15m)!
+    const w2 = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    assert.equal(w2.result.step, 'ask', 'Point 1: releaseCount > 1 must wait one more quiet time keeping local lock');
+    assert.equal(w2.result.waitMinutes, 15);
+    const blockedOther = runMod.start({ root: env.project, accounts: [ME], file: env.readCodex().file, tabs: env.readCodex().tabs }, { lockRoot: env.lockRoot, now: env.now() });
+    assert.equal(blockedOther.ok, false, 'local lock stays held during extra quiet time');
+    env.tick(16);
+    const fin = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    assert.equal(fin.result.step, 'done');
+  }
+
+  // 8. O5 gaps: way back cannot begin while not quiet; restored v2 waits before releasing lock!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    // Immediately (0 min after update's lock release!) -> way back MUST wait quiet before beginning!
+    const rbTooSoon = env.step({ action: 'rollback', confirmed: true });
+    assert.equal(rbTooSoon.result.step, 'ask', 'O5: way back must not begin while not quiet');
+    assert.equal(rbTooSoon.result.waitMinutes, 15);
+
+    // Wait quiet, start rollback to 2-to-1, corrupt history so 2-to-1 restores v2 -> restored v2 MUST wait quiet before releasing lock!
+    env.tick(16);
+    let rbRun;
+    env.runToDone({
+      action: 'rollback',
+      onDo: (out) => {
+        rbRun = out.result.runId ?? rbRun;
+        env.apply(out);
+        if (out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '2-to-1')))) return 'stop';
+        return undefined;
+      },
+    });
+    const w21 = env.step({ action: 'rollback', runId: rbRun, confirmed: true });
+    assert.equal(w21.result.step, 'ask');
+    env.tick(16);
+    env.tab(APPLICATION_HISTORY_TAB).rows.splice(1, 1);
+    const restore2 = env.step({ action: 'rollback', runId: rbRun, confirmed: true, oldRunStopped: true });
+    assert.equal(restore2.result.step, 'do');
+    env.apply(restore2);
+    assert.equal(env.version(), '2');
+    // Refill readable columns, then next step MUST wait quiet before releasing lock!
+    let stepAfter = env.step({ action: 'rollback', runId: rbRun, confirmed: true, oldRunStopped: true });
+    if (stepAfter.result.step === 'do') {
+      env.apply(stepAfter);
+      stepAfter = env.step({ action: 'rollback', runId: rbRun, confirmed: true, oldRunStopped: true });
+    }
+    assert.equal(stepAfter.result.step, 'ask', 'O5: after restoring v2 and refilling texts, must wait quiet before releasing lock');
+    assert.equal(stepAfter.result.waitMinutes, 15);
+    assert.notEqual(env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1], '');
+  }
+
+  // 9. Point 2 (A5, O3): Ordinary lock on untouched v1 Sheet -> "take my Sheet back" gives ordinary lock text, NEVER "unfinished update"!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    const lockRow = env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock');
+    lockRow[1] = JSON.stringify({ device: env.binding.deviceId, run: ids.make(8888), epoch: 1, start: env.now(), heartbeat: env.now() });
+    const rb = env.step({ action: 'rollback', confirmed: true });
+    assert.equal(rb.result.step, 'blocked', 'A5/O3: ordinary lock on v1 must block with ordinary lock text, not unfinished-update done');
+    assert.doesNotMatch(rb.result.screen, /unfinished/i);
+    assert.match(rb.result.screen, /another run|active|lock/i);
+  }
+
+  // 10. Point 3 (O6): Running ALL 7 non-migration scripts with cwd inside copy-marked folder and {}, empty "", or broken JSON
+  //     refuses copy mark WITHOUT retiring `.tapjob/reads/<sess>-pending.save`!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs, bindingExtra: { copy: true } });
+    const readsDir = join(env.project, '.tapjob', 'reads');
+    mkdirSync(readsDir, { recursive: true });
+    const savePath = join(readsDir, `${mark('cwd-copy-sess')}-pending.save`);
+    const saveContent = JSON.stringify({ session: mark('cwd-copy-sess'), run: ids.run, held: true, step: 'migrate', sheetId: env.binding.sheetId, tabs: [], at: env.now(), asked: {}, parts: [] });
+    writeFileSync(savePath, saveContent);
+    const scripts = [
+      ['skills/tapjob-setup/scripts/setup.mjs', []],
+      ['skills/tapjob-find/scripts/find.mjs', ['report']],
+      ['skills/tapjob-status/scripts/status.mjs', []],
+      ['skills/tapjob-apply/scripts/apply.mjs', ['report']],
+      ['skills/tapjob-apply/submit/scripts/submit.mjs', ['report']],
+      ['skills/tapjob-track/scripts/track.mjs', ['report']],
+      ['skills/tapjob-apply/prepare/cli.mjs', []],
+    ];
+    for (const [rel, args] of scripts) {
+      for (const payload of ['{}', '', '{broken']) {
+        const run = spawnSync(process.execPath, [join(REPO_ROOT, rel), ...args], {
+          cwd: env.project,
+          input: payload,
+          encoding: 'utf8',
+          env: { ...process.env, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'cwd-copy-sess' },
+        });
+        assert.match(`${run.stdout}\n${run.stderr}`, /copy/i, `O6: ${rel} with cwd=copy and payload=${JSON.stringify(payload)} must refuse copy mark`);
+        assert.equal(existsSync(savePath), true, `O6: ${rel} (${JSON.stringify(payload)}) must NOT retire pending .save in cwd copy folder`);
+        assert.equal(readFileSync(savePath, 'utf8'), saveContent);
+      }
+    }
   }
 });

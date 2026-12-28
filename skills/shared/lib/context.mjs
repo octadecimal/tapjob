@@ -13,7 +13,7 @@ import { assemblePages, encodeRecord, parseTable } from './table.mjs';
 import { loadStore, peekSchemaVersion, simulateStore } from './store.mjs';
 import { cellUpdates } from './writes.mjs';
 import { checkWriter, checkAccount, checkSheet, sheetFault, holdsLock, heartbeat, describeLock, STALE_AFTER_MINUTES } from './writer.mjs';
-import { acquireLocalLock, forgetChecked, isFullPath, lastChecked, localLockHolder, noteChecked, renewLocalLock } from './local-lock.mjs';
+import { acquireLocalLock, forgetChecked, isFullPath, lastChecked, localLockHolder, noteChecked, renewLocalLock, verifiedProject } from './local-lock.mjs';
 import { local, mark } from './claude-files.mjs';
 import { forgetMailbox } from './mailbox.mjs';
 import { isUuid } from './values.mjs';
@@ -45,17 +45,25 @@ export function copyBindingFault(binding, { allowCopy = false } = {}) {
   return 'The binding copy mark is malformed.';
 }
 
-// One shared guard for every non-migration entry point: checks the given binding and
-// every folder named in the input (`root` and `project`) before anything is read, taken,
-// retired or written locally. Non-object inputs pass through to standard input validation.
+// One shared guard for every non-migration entry point: checks the given binding,
+// every folder named in the input (`root` and `project`), and the resolved current
+// working directory fallback (`verifiedProject(process.cwd())`, where `retirePendingSave`
+// would otherwise write for `{}`, empty, or broken JSON input). On an unmarked folder
+// this returns null so nothing changes.
 export function copyFolderFault(input, { allowCopy = false } = {}) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
-  const fromInput = copyBindingFault(input.binding, { allowCopy });
-  if (fromInput) return fromInput;
-  for (const folder of [input.root, input.project]) {
-    if (typeof folder !== 'string' || !folder.trim() || !isFullPath(folder)) continue;
-    const fault = copyBindingFault(local(folder, 'binding.json'), { allowCopy });
-    if (fault) return fault;
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    const fromInput = copyBindingFault(input.binding, { allowCopy });
+    if (fromInput) return fromInput;
+    for (const folder of [input.root, input.project]) {
+      if (typeof folder !== 'string' || !folder.trim() || !isFullPath(folder)) continue;
+      const fault = copyBindingFault(local(folder, 'binding.json'), { allowCopy });
+      if (fault) return fault;
+    }
+  }
+  const cwdProject = verifiedProject(process.cwd());
+  if (cwdProject) {
+    const cwdFault = copyBindingFault(local(cwdProject, 'binding.json'), { allowCopy });
+    if (cwdFault) return cwdFault;
   }
   return null;
 }

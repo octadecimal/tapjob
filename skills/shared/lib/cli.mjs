@@ -18,6 +18,8 @@ function answer(steps, decorate) {
   try {
     input = JSON.parse(readFileSync(0, 'utf8').replace(/^\uFEFF/, ''));
   } catch {
+    const copyFault = copyFolderFault(null);
+    if (copyFault) return decorate(undefined, refuse(copyFault), env, {});
     retirePendingSave(undefined, env.session);
     return misused('The input is not JSON.');
   }
@@ -25,7 +27,7 @@ function answer(steps, decorate) {
   const twice = Boolean(named && input?.step) && input.step !== named;
   if (named && !twice && isObject(input)) input.step = named;
   const copyFault = copyFolderFault(input);
-  if (copyFault) return decorate(input?.step, refuse(copyFault), env, input);
+  if (copyFault) return decorate(input?.step, refuse(copyFault), env, isObject(input) ? input : {});
   const resolved = resolveLockRoot(input?.root);
   retirePendingSave(resolved.project, env.session);
   if (resolved.ok) env.lockRoot = resolved.lockRoot;

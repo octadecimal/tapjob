@@ -397,18 +397,22 @@ it to version 2:
 
 The update adds the **ApplicationHistory** tab and the readable columns in
 **Jobs**, copies your existing application history into rows, and keeps your
-old `history` column frozen as a record of before. It never edits existing
-cells in **Applications** or other tabs; if a site warning was saved in an
-application's `evidence` and its `history` blocker was later cleared on version
-1, version 2 treats that warning as open again and asks you about it once
-(the confirmation screen tells you how many jobs that affects). There is no
+old `history` column frozen as a record of before. It takes about **30 minutes**
+with two 15-minute quiet waits (before switching to version 2 and before
+releasing the lock at the end); you may leave during each wait and come back to
+continue, and nothing else may run on the Sheet meanwhile. It never edits
+existing cells in **Applications** or other tabs; if a site warning was saved in
+an application's `evidence` and its `history` blocker was later cleared on
+version 1, version 2 treats that warning as open again and asks you about it
+once (the confirmation screen tells you how many jobs that affects). There is no
 time limit on going back: at any point before the first new version 2 history
-event is recorded, you can say **“take my Sheet back to version 1”** (stopping
-every other run and waiting 15 minutes first if anything else was using the
-Sheet). If only a reopened site warning stands in the way of going back, answer
-it first: answering **“did not apply”** opens the way back again, while any
-other answer records new version 2 history and closes the way back for good.
-Once new history is recorded on version 2, the Sheet stays on version 2.
+event is recorded, you can say **“take my Sheet back to version 1”** (about
+**30 minutes** with two 15-minute quiet waits — on `2-to-1` and before releasing
+the lock at the end — with nothing else running meanwhile). If only a reopened
+site warning stands in the way of going back, answer it first: answering
+**“did not apply”** opens the way back again, while any other answer records new
+version 2 history and closes the way back for good. Once new history is recorded
+on version 2, the Sheet stays on version 2.
 
 ## Privacy and permissions
 

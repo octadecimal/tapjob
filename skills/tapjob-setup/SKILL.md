@@ -249,11 +249,15 @@ loop as `scripts/setup.mjs`.
 
 Both migration and the way back run in a **supervised window**: before saying
 yes, stop every other machine and run that uses this Sheet, close their threads,
-and wait 15 minutes. When `ops` includes `addTab` together with `writeHeader`,
-`insertColumns`, and `updateCells`, send all of them in **one atomic
-`batchUpdate` call starting with `addSheet`** (never send `insertColumns` in a
-separate call). After any failed or unclear write, read the Sheet fresh and
-rerun `scripts/migrate.mjs`; never repeat a write yourself. The version cell
-(`Profile.schemaVersion`) is always written alone and last.
+and wait 15 minutes. Each takes about **30 minutes** with two 15-minute quiet
+waits (before switching to `2` and before releasing the lock on update; on
+`2-to-1` and before releasing the lock on the way back); the person may leave
+during a wait, and nothing else may run on the Sheet meanwhile. When `ops`
+includes `addTab` together with `writeHeader`, `insertColumns`, and
+`updateCells`, send all of them in **one atomic `batchUpdate` call starting with
+`addSheet`** (never send `insertColumns` in a separate call). After any failed
+or unclear write, read the Sheet fresh and rerun `scripts/migrate.mjs`; never
+repeat a write yourself. The version cell (`Profile.schemaVersion`) is always
+written alone and last.
 
 If the script cannot run, say setup is not available on this machine and why.

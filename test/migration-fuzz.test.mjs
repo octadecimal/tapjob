@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { start as runStart } from '../skills/shared/lib/run.mjs';
 import { planMigration, MIGRATE_CAPABILITIES } from '../skills/tapjob-setup/scripts/migrate.mjs';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import { statusScreen } from '../skills/tapjob-status/scripts/status.mjs';
@@ -375,6 +376,7 @@ function createHarness(t, { app, kind, seed }) {
     if (versionCells.length) return `version:${versionCells[0].value}`;
     if (ops.some((op) => op.op === 'updateCells' && op.cells.some((c) => c.tab === 'Jobs' && c.header === 'historyRows'))) return 'list';
     if (ops.some((op) => op.op === 'updateCells' && op.cells.some((c) => c.tab === 'Jobs' && ['applicationStatus', 'employerHistory'].includes(c.header)))) return 'text';
+    if (ops.some((op) => op.op === 'updateCells' && op.cells.some((c) => c.tab === 'Profile' && c.header === 'value' && c.value === ''))) return 'lock:release';
     return ops[0].op;
   };
 
@@ -459,13 +461,16 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
   const counts = {
     fullCycle: 0,
     lateOne: 0,
+    lateTwo: 0,
     lateTextSave: 0,
     lateListSave: 0,
+    lateLockRelease: 0,
     halfSavedWarning: 0,
     v1WarningSettled: 0,
     localAttempt: 0,
     sameThreadRepeat: 0,
     anotherSession: 0,
+    postStopWork: 0,
     postDoneWork: 0,
   };
   const SEEDS = 36;
@@ -515,8 +520,10 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
         try {
           item.run();
           if (item.kind === 'version:1') counts.lateOne += 1;
+          else if (item.kind === 'version:2') counts.lateTwo += 1;
           else if (item.kind === 'text') counts.lateTextSave += 1;
           else if (item.kind === 'list') counts.lateListSave += 1;
+          else if (item.kind === 'lock:release') counts.lateLockRelease += 1;
         } catch { /* atomic rejection */ }
         delivered += 1;
       }
@@ -623,13 +630,14 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
               kind: 'evidence',
               entries: [{ source: 'mail', date: '2026-12-27', outcome: 'applied', confidence: 'confirmed' }],
             }, { now: h.now() });
-            if (planned.rows?.length) {
-              for (const row of planned.rows) {
+            const s0 = planned.ok ? planned.saves?.[0] : null;
+            if (s0?.rows?.length) {
+              for (const row of s0.rows) {
                 hTab.rows.push(encodeRecord(APPLICATION_HISTORY_TAB, row, hTab.rows[0], { version: 2 }));
               }
               const jRow = h.rowById('Jobs', 'jobId', target.jobId);
               const hRowsCol = h.colOf('Jobs', 'historyRows');
-              if (jRow && hRowsCol >= 0) jRow[hRowsCol] = planned.historyRows;
+              if (jRow && hRowsCol >= 0 && s0.jobUpdate?.historyRows) jRow[hRowsCol] = s0.jobUpdate.historyRows;
               oracle.heldJobIds.add(target.jobId);
               oracle.v2NewEvent = true;
               checkedTextJobIds.push(target.jobId);
@@ -771,7 +779,7 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
 
     let runId;
     let action = 'migrate';
-    const maxSteps = cycleFocus ? 32 : 20;
+    const maxSteps = cycleFocus ? 48 : 26;
     for (let step = 0; step < maxSteps; step += 1) {
       assertInvariants(`before-${step}`);
       const roll = rng();
@@ -852,7 +860,11 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
             oracle.heldJobIds.add(h.jobs[1].jobId);
             counts.halfSavedWarning += 1;
             h.tick(16);
-            const rb = h.runStep({ action: 'rollback', confirmed: true });
+            let rb = h.runStep({ action: 'rollback', confirmed: true });
+            if (rb.result.step === 'ask' && rb.result.ask === 'waitQuiet') {
+              h.tick((rb.result.waitMinutes ?? 15) + 1);
+              rb = h.runStep({ action: 'rollback', confirmed: true });
+            }
             assert.equal(rb.result.step, 'blocked', `seed=${seed}: rollback must refuse half-saved v2 warning`);
           } else {
             const target = st.jobs[0];
@@ -869,7 +881,11 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
               oracle.v2NewEvent = true;
               oracle.heldJobIds.add(target.jobId);
               h.tick(16);
-              const rb = h.runStep({ action: 'rollback', confirmed: true });
+              let rb = h.runStep({ action: 'rollback', confirmed: true });
+              if (rb.result.step === 'ask' && rb.result.ask === 'waitQuiet') {
+                h.tick((rb.result.waitMinutes ?? 15) + 1);
+                rb = h.runStep({ action: 'rollback', confirmed: true });
+              }
               assert.equal(rb.result.step, 'blocked', `seed=${seed}: rollback must refuse after new v2 event`);
             }
           }
@@ -900,10 +916,12 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
         const opKind = h.classifyOps(out.result.ops);
         let mode;
         if (cycleFocus) {
-          // Reliably exercise delayed late `1`, late `text`, and late `list` saves while still completing full cycles!
+          // Reliably exercise delayed late `1`, late `2`, late `text`, late `list`, and late `lock:release` saves!
           if ((opKind === 'version:1' && counts.lateOne < 3)
+            || (opKind === 'version:2' && counts.lateTwo < 2)
             || (opKind === 'text' && counts.lateTextSave < 3)
-            || (opKind === 'list' && counts.lateListSave < 3)) {
+            || (opKind === 'list' && counts.lateListSave < 3)
+            || (opKind === 'lock:release' && counts.lateLockRelease < 2)) {
             mode = 'delay';
           } else {
             mode = rng() < 0.08 ? 'lostAnswer' : 'full';
@@ -916,7 +934,7 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
         h.tick(mode === 'lostAnswer' || mode === 'drop' || mode === 'delay' ? (app === 'claude' ? 4 : 1) : 1);
       } else if (out.result.step === 'need') {
         h.tick(1);
-      } else if (out.result.step === 'ask' && ['waitRollback', 'waitInFlight'].includes(out.result.ask)) {
+      } else if (out.result.step === 'ask' && ['waitRollback', 'waitQuiet', 'waitInFlight'].includes(out.result.ask)) {
         h.tick((out.result.waitMinutes ?? 15) + 1);
       } else if (out.result.step === 'done') {
         const vNow = h.currentVersion();
@@ -934,6 +952,23 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
         runId = undefined;
         h.tick(1);
       } else {
+        // After a stop: if no lock is held, ordinary work of the current version can run AND <=10m late saves may land!
+        // If a lock IS held (stop kept locks while not quiet), ordinary `run.start` must be blocked!
+        const pTab = h.tab('Profile');
+        const lockVal = pTab.rows.find((r, i) => i > 0 && r[pTab.rows[0].indexOf('key')] === 'lock')?.[pTab.rows[0].indexOf('value')] ?? '';
+        const vStop = h.currentVersion();
+        if (vStop !== '2-to-1') {
+          if (lockVal) {
+            const file = app === 'codex'
+              ? h.readCodex().file
+              : { id: h.sheet.id, title: h.sheet.title, owner: ME, trashed: false, visibility: 'private', permissions: [{ emailAddress: ME, role: 'owner' }] };
+            const tried = runStart({ root: h.project, accounts: [ME], file, tabs: h.rawSnapshot().tabs }, { lockRoot: h.lockRoot, now: h.now() });
+            assert.equal(tried.ok, false, `seed=${seed} step=${step}: ordinary run must NOT take lock held after stop`);
+          } else if (!cycleFocus) {
+            doPostDoneWorkAndLateDelivery(vStop, `post-stop-step-${step}`);
+            counts.postStopWork += 1;
+          }
+        }
         if (delayed.length && rng() < 0.5) flushValidDelayed(1);
         h.tick(16);
         runId = undefined;
@@ -964,7 +999,7 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
         h.tick(1);
       } else if (out.result.step === 'need') {
         h.tick(1);
-      } else if (out.result.step === 'ask' && ['waitRollback', 'waitInFlight'].includes(out.result.ask)) {
+      } else if (out.result.step === 'ask' && ['waitRollback', 'waitQuiet', 'waitInFlight'].includes(out.result.ask)) {
         h.tick((out.result.waitMinutes ?? 15) + 1);
       } else if (out.result.step === 'done') {
         settled = true;
