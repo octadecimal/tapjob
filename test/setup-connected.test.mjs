@@ -16,7 +16,8 @@ import { encodeRecord } from '../skills/shared/lib/table.mjs';
 import { jobRecord, ids, wholeTab } from '../skills/shared/fixtures/records.mjs';
 import { createConnector } from '../skills/shared/practice/connector.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
-import { TAB_NAMES } from '../skills/shared/lib/schema.mjs';
+import { ALL_TAB_NAMES, TAB_NAMES } from '../skills/shared/lib/schema.mjs';
+import { formatHistoryRows } from '../skills/shared/lib/history-events.mjs';
 
 const ME = 'person@example.test';
 const WORK = 'work@example.test';
@@ -196,7 +197,7 @@ function session(w, person = {}, { runId, override = {}, ahead = {}, onOp, onRes
 }
 
 const rowsOf = (w, name, file = w.connector.files[0]) => file.tabs.find((tab) => tab.title === name)?.rows ?? [];
-const storeOf = (w) => loadStore({ tabs: Object.fromEntries(TAB_NAMES.map((name) => [name, wholeTab(rowsOf(w, name))])) });
+const storeOf = (w) => loadStore({ tabs: Object.fromEntries(ALL_TAB_NAMES.map((name) => [name, wholeTab(rowsOf(w, name))])) });
 const blank = (rows) => rows.every((row) => row.every((cell) => cell === ''));
 
 function assertFinished(w, name = '') {
@@ -207,7 +208,7 @@ function assertFinished(w, name = '') {
   assert.equal(store.profile.lock, undefined, name);
   assert.equal(store.answers.find((a) => a.scope.field === 'citizenship').value, '=not a formula', name);
   assert.ok(blank(rowsOf(w, CHECK_TAB)), `${name}: no check text left`);
-  for (const tab of TAB_NAMES) assert.ok(!JSON.stringify(rowsOf(w, tab)).includes('=1+1'), `${name}: ${tab}`);
+  for (const tab of ALL_TAB_NAMES) assert.ok(!JSON.stringify(rowsOf(w, tab)).includes('=1+1'), `${name}: ${tab}`);
   assert.equal(new Set(rowsOf(w, 'Answers').slice(1).map((r) => r[0])).size, rowsOf(w, 'Answers').length - 1, name);
   assert.ok(blank(w.connector.files[0].tabs[0].rows), `${name}: the default tab is left alone`);
   assert.deepEqual(w.locks(), [], `${name}: locks`);
@@ -1120,11 +1121,13 @@ test('a thousand jobs are read to the last grid row by every reader', (t) => {
   const [file] = w.connector.files;
   const sheet = { link_id: 'd-me', spreadsheetId: file.id };
   const { sheetId } = gridsOf(w, 'd-me', file.id).find((g) => g.title === 'Jobs');
+  const emptyList = formatHistoryRows('', []);
   const jobs = Array.from({ length: 1000 }, (_, i) => jobRecord('A', {
     jobId: ids.make(5000 + i), employer: `Employer ${i}`, employerKey: `employer-${i}`, postingId: `P-${i}`, url: `https://jobs.example.test/n${i}`, number: i + 1,
+    applicationStatus: 'No application recorded', employerHistory: 'None recorded under this employer name', historyRows: emptyList,
   }));
   const add = (list) => w.connector.call('google_drive_batch_update_spreadsheet', {
-    ...sheet, requests: [{ appendCells: { sheetId, rows: list.map((j) => ({ values: encodeRecord('Jobs', j, rowsOf(w, 'Jobs')[0]).map(typed) })), fields: 'userEnteredValue' } }],
+    ...sheet, requests: [{ appendCells: { sheetId, rows: list.map((j) => ({ values: encodeRecord('Jobs', j, rowsOf(w, 'Jobs')[0], { version: 2 }).map(typed) })), fields: 'userEnteredValue' } }],
   });
   for (let i = 0; i < 1000; i += 250) add(jobs.slice(i, i + 250));
   assert.equal(gridsOf(w, 'd-me', file.id).find((g) => g.title === 'Jobs').rows, 1001);
@@ -1151,10 +1154,13 @@ test('a thousand jobs are read to the last grid row by every reader', (t) => {
       return false;
     }
   };
-  const whole = readTabs(w, 'd-me', file.id, TAB_NAMES);
+  const whole = readTabs(w, 'd-me', file.id, ALL_TAB_NAMES);
   // One more job lands after the rows were read.
-  const extra = jobRecord('A', { jobId: ids.make(7000), employerKey: 'late', postingId: 'late', url: 'https://jobs.example.test/late', number: 1001 });
-  const stale = readTabs(w, 'd-me', file.id, TAB_NAMES, () => add([extra]));
+  const extra = jobRecord('A', {
+    jobId: ids.make(7000), employerKey: 'late', postingId: 'late', url: 'https://jobs.example.test/late', number: 1001,
+    applicationStatus: 'No application recorded', employerHistory: 'None recorded under this employer name', historyRows: emptyList,
+  });
+  const stale = readTabs(w, 'd-me', file.id, ALL_TAB_NAMES, () => add([extra]));
   const cut = structuredClone(whole);
   Object.assign(cut.tabs.Jobs.pages[0], { count: 1000, values: cut.tabs.Jobs.pages[0].values.slice(0, 1000) });
   const unproven = structuredClone(whole);
@@ -1167,5 +1173,5 @@ test('a thousand jobs are read to the last grid row by every reader', (t) => {
   assert.equal(told.reason, 'The Jobs tab changed during the read. Read all step inputs again, then retry.');
   assert.match(told.screen, /Say “find jobs” to read everything again/);
   assert.doesNotMatch(told.screen, /Fix what is described/);
-  assert.equal(loadStore(readTabs(w, 'd-me', file.id, TAB_NAMES)).jobs.length, 1001);
+  assert.equal(loadStore(readTabs(w, 'd-me', file.id, ALL_TAB_NAMES)).jobs.length, 1001);
 });

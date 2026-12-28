@@ -154,12 +154,14 @@ test('tabs and headers are defined by schema version while version 1 stays uncha
   assert.throws(() => schema.tabsForVersion(3), code('SCHEMA_VERSION'));
 });
 
-test('parseProfile refuses version 2 and 2-to-1 by default, and accepts version 2 only when opted in', () => {
+test('parseProfile accepts versions 1 and 2 by default, refuses 2-to-1 and 3, and respects versions: [1]', () => {
   const base = records().Profile;
   const setVersion = (v) => base.map((r) => (r.key === 'schemaVersion' ? { ...r, value: String(v) } : r));
   assert.equal(parseProfile(setVersion(1)).schemaVersion, 1);
-  assert.throws(() => parseProfile(setVersion(2)), code('SCHEMA_VERSION'));
+  assert.equal(parseProfile(setVersion(2)).schemaVersion, 2);
   assert.throws(() => parseProfile(setVersion('2-to-1')), code('SCHEMA_VERSION'));
+  assert.throws(() => parseProfile(setVersion(3)), code('SCHEMA_VERSION'));
+  assert.throws(() => parseProfile(setVersion(2), { versions: [1] }), code('SCHEMA_VERSION'));
   assert.equal(parseProfile(setVersion(2), V2).schemaVersion, 2);
   assert.throws(() => parseProfile(setVersion('2-to-1'), V2), code('SCHEMA_VERSION'));
 });
@@ -297,15 +299,15 @@ test('context proven and openSheet respect version, refuse v2 by default, and wo
   writeFileSync(join(project, '.tapjob', 'binding.json'), JSON.stringify(binding));
   const input = { root: project, tabs: s.tabs, accounts: ['person@example.test'], file: { id: ids.sheet, owner: 'person@example.test', sharedWith: [], trashed: false } };
 
-  // Default (outside tests): v2 is refused by both proven and openSheet
-  assert.equal(proven(input, binding)?.refusal.code, 'SCHEMA_VERSION');
-  const refused = openSheet(input, { now: NOW, lockRoot });
+  // With versions: [1], v2 is still refused by both proven and openSheet
+  assert.equal(proven(input, binding, { versions: [1] })?.refusal.code, 'SCHEMA_VERSION');
+  const refused = openSheet(input, { now: NOW, lockRoot }, { versions: [1] });
   assert.equal(refused.ok, false);
   assert.equal(refused.code, 'SCHEMA_VERSION');
 
-  // With versions: [1, 2], openSheet opens v2, loads historyIntegrity, appends ApplicationHistory, updates Jobs, and refuses updating ApplicationHistory
-  assert.equal(proven(input, binding, V2), null);
-  const ctx = openSheet(input, { now: NOW, lockRoot }, V2);
+  // By default (install reads [1, 2]), openSheet opens v2, loads historyIntegrity, appends ApplicationHistory, updates Jobs, and refuses updating ApplicationHistory
+  assert.equal(proven(input, binding), null);
+  const ctx = openSheet(input, { now: NOW, lockRoot });
   assert.equal(ctx.ok, true, ctx.reason);
   assert.equal(ctx.store.profile.schemaVersion, 2);
   assert.equal(ctx.store.historyIntegrity.get(ids.job.F).whole, true);
@@ -346,11 +348,11 @@ test('postingMatch covers exact, employerOnly (including confirmed), and unclear
 
 test('same invented history loaded from JSON (v1) and from rows (v2) matches deeply across every decision', () => {
   const { v1, v2 } = pairedHistorySnapshots();
-  // Outside tests (default versions = [1]), v2 is still refused
-  assert.throws(() => loadStore(v2), code('SCHEMA_VERSION'));
+  // With versions: [1], v2 is still refused; by default both versions load
+  assert.throws(() => loadStore(v2, { versions: [1] }), code('SCHEMA_VERSION'));
 
   const s1 = loadStore(v1);
-  const s2 = loadStore(v2, V2);
+  const s2 = loadStore(v2);
 
   assert.equal(s2.profile.schemaVersion, 2);
   assert.equal(s1.jobs.length, s2.jobs.length);
@@ -3287,15 +3289,15 @@ test('round 3 item 2: schemaVersion "02" is parsed identically by profile, store
   const pRow = sWithApp.tabs.Profile.pages[0].values.find((r, i) => i > 0 && r[0] === 'schemaVersion');
   pRow[1] = '02';
 
-  // Default (v1 only) MUST refuse "02" with SCHEMA_VERSION!
-  assert.throws(() => loadStore(sWithApp), (e) => e.code === 'SCHEMA_VERSION');
-  // Opt-in v2 MUST load ApplicationHistory (NOT empty history / free employer)!
-  const st = loadStore(sWithApp, V2);
+  // With versions: [1], "02" is still refused with SCHEMA_VERSION!
+  assert.throws(() => loadStore(sWithApp, { versions: [1] }), (e) => e.code === 'SCHEMA_VERSION');
+  // Default [1, 2] MUST load ApplicationHistory (NOT empty history / free employer)!
+  const st = loadStore(sWithApp);
   assert.equal(st.profile.schemaVersion, 2);
   assert.equal(st.jobs.find((j) => j.jobId === targetId).history.length, 1, 'schemaVersion "02" must load v2 ApplicationHistory');
   assert.equal(employerReservation(st, st.jobs.find((j) => j.jobId === siblingId), { now: '2026-12-05T00:00:00Z' }).reserved, true);
 
-  // context.openSheet with "02" also refuses by default and loads v2 when opted in
+  // context.openSheet with "02" refuses with versions: [1] and loads v2 by default
   const root = mkdtempSync(join(tmpdir(), 'tapjob-r3-02-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const project = join(root, 'project');
@@ -3305,10 +3307,10 @@ test('round 3 item 2: schemaVersion "02" is parsed identically by profile, store
   const binding = { profileId: ids.profile, deviceId: ids.device, mailbox: me, sheetId: ids.sheet, writerEpoch: 1, active: true };
   writeFileSync(join(project, '.tapjob', 'binding.json'), JSON.stringify(binding));
   const baseInput = { root: project, accounts: [me], file: { id: ids.sheet, owner: me, sharedWith: [], trashed: false }, tabs: sWithApp.tabs };
-  const refused = openSheet(baseInput, { now: NOW, lockRoot });
+  const refused = openSheet(baseInput, { now: NOW, lockRoot }, { versions: [1] });
   assert.equal(refused.ok, false);
   assert.equal(refused.code, 'SCHEMA_VERSION');
-  const opened = openSheet(baseInput, { now: NOW, lockRoot }, V2);
+  const opened = openSheet(baseInput, { now: NOW, lockRoot });
   assert.equal(opened.ok, true, opened.reason);
   assert.equal(opened.store.jobs.find((j) => j.jobId === targetId).history.length, 1, 'openSheet must load v2 ApplicationHistory for "02"');
 

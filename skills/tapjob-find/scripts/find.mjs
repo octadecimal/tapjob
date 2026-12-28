@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { APPLICATION_HISTORY_TAB, missingInput, SCHEMA_VERSION, TABS, tabsForVersion, TapjobError } from '../../shared/lib/schema.mjs';
+import { APPLICATION_HISTORY_TAB, missingInput, SCHEMA_VERSION, SCHEMA_VERSIONS, TABS, tabsForVersion, TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore, peekSchemaVersion, simulateStore } from '../../shared/lib/store.mjs';
 import { cloneJob, parseTable, assemblePages, encodeCell, encodeRecord } from '../../shared/lib/table.mjs';
 import { cellUpdates, reconcileAppend } from '../../shared/lib/writes.mjs';
@@ -20,7 +20,7 @@ import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { forgetKept, keepSave, lastSave, ownRun, retirePendingSave, stepBegins } from '../../shared/lib/claude-saves.mjs';
-import { COME_BACK, hasPendingLedger, lacks, LEDGER_PENDING_REASON, proven } from '../../shared/lib/context.mjs';
+import { COME_BACK, copyBindingFault, hasPendingLedger, lacks, LEDGER_PENDING_REASON, proven, readBinding } from '../../shared/lib/context.mjs';
 import { acquireLocalLock, isLockBlock, localLockHolder, localLockState, lockErrorReason, NO_ROOT_REASON, releaseLocalLock, renewLocalLock, resolveLockRoot, standingLock } from '../../shared/lib/local-lock.mjs';
 import { scopeApplies } from '../../shared/lib/answers.mjs';
 import { employerKey } from '../../shared/lib/employers.mjs';
@@ -76,7 +76,7 @@ const named = (v) => /[\p{L}\p{N}]/u.test(v);
 
 // ---- Reading and writing ----
 
-function read(input, versions = [SCHEMA_VERSION]) {
+function read(input, versions = SCHEMA_VERSIONS) {
   if (!input?.tabs) need(missingInput(['tabs']));
   const store = loadStore(input, { tabs: TAB_LIST, versions });
   const version = store.profile.schemaVersion ?? SCHEMA_VERSION;
@@ -2551,7 +2551,7 @@ export function find(command, given, options = {}) {
 
 function steps(command, input, options, refused) {
   const now = input?.now ?? new Date().toISOString();
-  const versions = options.versions ?? [SCHEMA_VERSION];
+  const versions = options.versions ?? SCHEMA_VERSIONS;
   const env = { prepared: options.prepared, mailbox: options.mailbox, session: options.session, project: options.project, newId: options.newId ?? randomUUID, lockOptions: { root: options.lockRoot }, canApply: options.canApply ?? canApplyHere(), versions };
   const blocked = (reason, missing, code) => {
     // The report needs no writer, and `searches` reads no Sheet.
@@ -2588,6 +2588,11 @@ function steps(command, input, options, refused) {
     return SCHEMA_VERSION;
   };
   if (refused) return blocked(refused);
+  const copyFault = copyBindingFault(input?.binding) ?? (options.project ? (() => {
+    const bound = readBinding(options.project);
+    return bound.ok ? null : (copyBindingFault({ copy: true }) === bound.reason ? bound.reason : null);
+  })() : null);
+  if (copyFault) return blocked(copyFault);
   const gap = lacks(input, NEEDS[command] ?? []);
   try {
     if (command === 'searches') {

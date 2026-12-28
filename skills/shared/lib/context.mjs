@@ -8,7 +8,7 @@
 // runs this (claude-reads.mjs).
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { APPLICATION_HISTORY_TAB, missingInput, SCHEMA_VERSION, workTabsForVersion, TapjobError } from './schema.mjs';
+import { APPLICATION_HISTORY_TAB, missingInput, SCHEMA_VERSION, SCHEMA_VERSIONS, workTabsForVersion, TapjobError } from './schema.mjs';
 import { assemblePages, encodeRecord, parseTable } from './table.mjs';
 import { loadStore, peekSchemaVersion, simulateStore } from './store.mjs';
 import { cellUpdates } from './writes.mjs';
@@ -36,15 +36,28 @@ const FULL = ['accounts', 'file', 'tabs'];
 
 const insideGit = (folder) => existsSync(join(folder, '.git')) || (dirname(folder) !== folder && insideGit(dirname(folder)));
 
-export function readBinding(root) {
+export const COPY_FOLDER_REASON = 'This folder is bound to a copy of a Sheet, so only the Sheet update command may run here.';
+
+export function copyBindingFault(binding, { allowCopy = false } = {}) {
+  if (!binding || typeof binding !== 'object') return null;
+  if (binding.copy === undefined || binding.copy === false) return null;
+  if (binding.copy === true) return allowCopy ? null : COPY_FOLDER_REASON;
+  return 'The binding copy mark is malformed.';
+}
+
+export function readBinding(root, { allowCopy = false } = {}) {
   if (!isFullPath(root)) return misused('The data project folder is not known.');
   if (!existsSync(root)) return refuse('The data project folder is not there.');
   if (insideGit(resolve(root)) || insideGit(realpathSync(root))) return refuse('The data project is inside a Git checkout. Proof must stay out of Git.');
+  let binding;
   try {
-    return { ok: true, binding: JSON.parse(readFileSync(join(root, '.tapjob', 'binding.json'), 'utf8').replace(/^\uFEFF/, '')) };
+    binding = JSON.parse(readFileSync(join(root, '.tapjob', 'binding.json'), 'utf8').replace(/^\uFEFF/, ''));
   } catch {
     return refuse('This machine is not set up as the writer.');
   }
+  const copyFault = copyBindingFault(binding, { allowCopy });
+  if (copyFault) return refuse(copyFault);
+  return { ok: true, binding };
 }
 
 // Whether the Sheet is in the trash or shared, only Drive says, so a run asks it in
@@ -109,7 +122,9 @@ const tabsFor = (version, tabs) => {
   return list;
 };
 
-export function proven(input, binding, { writer = true, setup = true, tabs, mailbox, versions = [SCHEMA_VERSION] } = {}) {
+export function proven(input, binding, { writer = true, setup = true, tabs, mailbox, versions = SCHEMA_VERSIONS, allowCopy = false } = {}) {
+  const copyFault = copyBindingFault(binding, { allowCopy });
+  if (copyFault) return { about: 'sheet', refusal: refuse(copyFault) };
   const wrong = (about, check) => (check && !check.ok && !check.missing ? { about, refusal: check } : null);
   // Loads these tabs, or says what is wrong in them. Not read whole, or changed
   // meanwhile, is nothing wrong.
@@ -164,7 +179,7 @@ export const openSheet = (input, env, options) => {
   return provenFirst(input, readSheet(input, env, opts), opts);
 };
 
-function readSheet(input, env, { full, released, tabs, versions = env?.versions ?? [SCHEMA_VERSION] } = {}) {
+function readSheet(input, env, { full, released, tabs, versions = env?.versions ?? SCHEMA_VERSIONS } = {}) {
   const gap = lacks(input, ['root', ...readsFor(input, env, { full })]);
   if (gap) return gap;
   const found = readBinding(input.root);

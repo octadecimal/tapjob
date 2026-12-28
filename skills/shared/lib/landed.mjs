@@ -18,9 +18,17 @@ const withId = (rows = [], at, id) => rows.filter((one) => same(one[at], id)).le
 export function partsOf(cells, tabs) {
   const parts = new Map();
   const idAt = (tab) => (ALL_TABS[tab]?.id ? (rowsOf(tabs, tab)?.[0] ?? []).indexOf(ALL_TABS[tab].id) : -1);
-  for (const { addTab, tab, firstRow, rows, row, column, value } of cells) {
+  for (const { addTab, tabId, insertColumns, tab, firstRow, rows, row, column, value } of cells) {
     if (addTab) {
-      if (!rowsOf(tabs, addTab)) parts.set(`tab ${addTab}`, { addTab });
+      if (!rowsOf(tabs, addTab)) parts.set(`tab ${addTab}`, { addTab, ...(Number.isInteger(tabId) && { tabId }) });
+    } else if (insertColumns) {
+      const curTab = tabs.find((t) => t.title === insertColumns.tab);
+      parts.set(`insertColumns ${insertColumns.tab} ${insertColumns.index}`, {
+        insertColumns: insertColumns.tab,
+        index: insertColumns.index,
+        count: insertColumns.count,
+        wasWidth: curTab?.columns,
+      });
     } else if (firstRow) {
       const was = rowsOf(tabs, tab)?.[0] ?? [];
       if (!sameRow(was, firstRow)) parts.set(`header ${tab}`, { tab, firstRow, was });
@@ -44,7 +52,18 @@ export function partsOf(cells, tabs) {
 // 'in': it is there, 'own': and only this save can have put it there, 'before': as it was,
 // 'other': neither.
 function stands(part, tabs) {
-  if (part.addTab) return rowsOf(tabs, part.addTab) ? 'own' : 'before';
+  if (part.addTab) {
+    const found = tabs.find((t) => t.title === part.addTab);
+    if (!found) return 'before';
+    return part.tabId === undefined || found.sheetId === part.tabId ? 'own' : 'other';
+  }
+  if (part.insertColumns) {
+    const found = tabs.find((t) => t.title === part.insertColumns);
+    if (!found) return 'other';
+    if (!Number.isInteger(found.columns) || !Number.isInteger(part.wasWidth)) return 'in';
+    if (found.columns >= part.wasWidth + part.count) return 'in';
+    return found.columns === part.wasWidth ? 'before' : 'other';
+  }
   const rows = rowsOf(tabs, part.tab) ?? [];
   if (part.firstRow) return sameRow(rows[0], part.firstRow) ? 'in' : sameRow(rows[0], part.was) ? 'before' : 'other';
   // A row that is new and not this one may be this one, edited since.

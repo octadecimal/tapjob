@@ -20,7 +20,8 @@ import { encodeRecord } from '../skills/shared/lib/table.mjs';
 import { access, fileLacks } from '../skills/shared/lib/sheet-file.mjs';
 import { inMailbox } from '../skills/shared/lib/mail-search.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
-import { TAB_NAMES } from '../skills/shared/lib/schema.mjs';
+import { ALL_TAB_NAMES, TAB_NAMES, TABS } from '../skills/shared/lib/schema.mjs';
+import { formatHistoryRows } from '../skills/shared/lib/history-events.mjs';
 import { createClaudeConnector } from '../skills/shared/practice/connector.mjs';
 import { pageOf } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import { ids, records, sheetValues, wholeTab } from '../skills/shared/fixtures/records.mjs';
@@ -185,7 +186,7 @@ function setup(w, person = PERSON, { ahead = {}, runId, onResult } = {}) {
 }
 
 const rowsOf = (w, name, file = w.connector.files[0]) => file.tabs.find((tab) => tab.title === name)?.rows ?? [];
-const storeOf = (w) => loadStore({ tabs: Object.fromEntries(TAB_NAMES.map((name) => [name, wholeTab(rowsOf(w, name))])) });
+const storeOf = (w) => loadStore({ tabs: Object.fromEntries(ALL_TAB_NAMES.map((name) => [name, wholeTab(rowsOf(w, name))])) });
 function finished(t, options) {
   const w = world(t, options);
   const result = setup(w);
@@ -231,7 +232,7 @@ test('setup asks for the file and its rows at once, and says what to send again'
     if (result.need === 'found') searched.push(w.connector.files.length);
     // Searches made for this very answer are never old ones.
     assert.deepEqual(result.resend, { found: undefined, 'candidate both': ['found'], 'sheet both': [], 'sheet rows': ['file'] }[needs.at(-1)], needs.at(-1));
-    if (result.read) assert.deepEqual([result.tabs.length, typeof result.sheetId], [TAB_NAMES.length + 1, 'string']);
+    if (result.read) assert.deepEqual([result.tabs.length, typeof result.sheetId], [ALL_TAB_NAMES.length + 1, 'string']);
   } });
   assert.equal(done.step, 'done', done.screen);
   assert.ok(!needs.some((one) => /metadata/.test(one)), needs.join());
@@ -1491,11 +1492,13 @@ function batch(t) {
   const at = w.now();
   const listId = '22222222-2222-4222-8222-222222222222';
   const jobs = rowsOf(w, 'Jobs');
+  const emptyList = formatHistoryRows('', []);
   for (const [number, jobId, employer] of [[1, '11111111-1111-4111-8111-111111111111', 'One'], [2, '33333333-3333-4333-8333-333333333333', 'Two']]) {
     jobs.push(encodeRecord('Jobs', {
       jobId, listId, number, employer, employerKey: employer.toLowerCase(), title: 'Example Analyst', url: `https://${employer.toLowerCase()}.example.test/jobs/${number}`, location: 'Remote', jurisdiction: 'US', payMin: null, payMax: null,
       currency: '', period: '', basis: '', verification: 'verified', checkedAt: at, selected: true, dismissed: false, reason: 'Matches', source: 'boards', history: [], createdAt: at,
-    }, jobs[0]));
+      applicationStatus: 'No application recorded', employerHistory: 'None recorded under this employer name', historyRows: emptyList,
+    }, jobs[0], { version: 2 }));
   }
   rowsOf(w, 'Profile').push(['historyCoverage', JSON.stringify({ confirmed: true, gaps: [], checkedAt: at }), '', 'tapjob-find', at]);
   const saved = (answer) => {
@@ -1939,7 +1942,15 @@ test('what a search wrote is checked without typing it again, and an edit since 
   assert.equal(w.save(w.sheet.id, { again: true }), 'sent');
   const checked = run('verify', latest);
   assert.deepEqual([checked.ok, lastSave(w.project, w.session, w.env())], [true, null], checked.reason);
-  assert.equal(run('verify', latest).ok, true, 'it was seen before, and the run is that of this session');
+  // On a new v2 Sheet, verify with writes:'latest' refuses once no open save or ledger remains.
+  assert.match(run('verify', latest).reason, /No open save or ledger is stored/);
+  assert.match(run('verify', { ...latest, runId }).reason, /No open save or ledger is stored/);
+  // On a v1 Sheet, verify with writes:'latest' keeps exact v1 behavior.
+  const prof = rowsOf(w, 'Profile');
+  const verRow = prof.find((r, i) => i > 0 && r[0] === 'schemaVersion');
+  verRow[1] = '1';
+  rowsOf(w, 'Jobs')[0] = Object.keys(TABS.Jobs.columns);
+  assert.equal(run('verify', latest).ok, true, 'v1: it was seen before, and the run is that of this session');
   assert.equal(run('verify', { ...latest, runId }).ok, true);
 });
 

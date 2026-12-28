@@ -62,7 +62,13 @@ export const forgetKept = (project, session, kinds) => { for (const path of mine
 // ---- What a step wants saved -------------------------------------------------
 
 const cellsIn = ({ before = [], appends = [], updates = [], ops = [] }) => [
-  ...ops.flatMap((op) => ({ appendRows: () => [{ tab: op.tab, rows: op.rows }], updateCells: () => op.cells, addTab: () => [{ addTab: op.tab }], writeHeader: () => [{ tab: op.tab, firstRow: op.header }] }[op.op]())),
+  ...ops.flatMap((op) => ({
+    appendRows: () => [{ tab: op.tab, rows: op.rows }],
+    updateCells: () => op.cells,
+    addTab: () => [{ addTab: op.tab, ...(Number.isInteger(op.tabId) && { tabId: op.tabId }) }],
+    writeHeader: () => [{ tab: op.tab, firstRow: op.header }],
+    insertColumns: () => [{ insertColumns: { tab: op.tab, index: op.index, count: op.count } }],
+  }[op.op]())),
   ...before,
   ...appends.map(({ tab, values, rows = [values] }) => ({ tab, rows })), ...updates,
 ].filter(({ rows }) => !rows || rows.length);
@@ -72,17 +78,35 @@ const rowsIn = (rows) => rows.map((row) => ({ values: row.map(typed) }));
 // The requests of Google Sheets for it, in the order given. tabs: of the read the step took.
 export function requestsFor(asked, tabs) {
   const ids = new Map(tabs.map(({ title, sheetId }) => [title, sheetId]));
+  const cols = new Map(tabs.map(({ title, columns }) => [title, columns]));
   const idOf = (tab) => {
     if (!ids.has(tab)) throw new Error(`no tab ${tab}`);
     return ids.get(tab);
   };
   const cells = (tab, rowIndex, columnIndex, rows) => ({ updateCells: { start: { sheetId: idOf(tab), rowIndex, columnIndex }, rows: rowsIn(rows), fields: 'userEnteredValue' } });
-  return cellsIn(asked).map(({ addTab, firstRow, tab, rows, row, column, value }) => {
+  return cellsIn(asked).map(({ addTab, tabId, insertColumns, firstRow, tab, rows, row, column, value }) => {
     if (addTab) {
-      let free = 1001;
-      while ([...ids.values()].includes(free)) free += 1;
-      ids.set(addTab, free);
-      return { addSheet: { properties: { title: addTab, sheetId: ids.get(addTab) } } };
+      let nextId = tabId;
+      if (nextId !== undefined) {
+        if (!Number.isInteger(nextId) || nextId < 0 || [...ids.values()].includes(nextId)) throw new Error(`bad tabId ${nextId}`);
+      } else {
+        nextId = 1001;
+        while ([...ids.values()].includes(nextId)) nextId += 1;
+      }
+      ids.set(addTab, nextId);
+      cols.set(addTab, 26);
+      return { addSheet: { properties: { title: addTab, sheetId: nextId } } };
+    }
+    if (insertColumns) {
+      const { tab: target, index, count } = insertColumns;
+      const sheetId = idOf(target);
+      const width = cols.get(target);
+      if (Number.isInteger(width) && index >= width) {
+        cols.set(target, width + count);
+        return { appendDimension: { sheetId, dimension: 'COLUMNS', length: count } };
+      }
+      if (Number.isInteger(width)) cols.set(target, width + count);
+      return { insertDimension: { range: { sheetId, dimension: 'COLUMNS', startIndex: index, endIndex: index + count }, inheritFromBefore: false } };
     }
     if (firstRow) return cells(tab, 0, 0, [firstRow]);
     if (rows) return { appendCells: { sheetId: idOf(tab), rows: rowsIn(rows), fields: 'userEnteredValue' } };
@@ -104,7 +128,7 @@ export function keepSave(given, asked, { session, project, taken, step, now = ne
   const held = holder(taken.sheetId, lockRoot);
   const run = [answer.runId, taken.runId].find(isUuid) ?? held;
   if (held && run === held) keepWithLock(taken.sheetId, WHOSE, { runId: run, session: mark(session) }, { root: lockRoot });
-  put(project, { session, run, held, step, sheetId: taken.sheetId, tabs: taken.tabs.map(({ title, sheetId }) => ({ title, sheetId })), at: now, asked, parts: partsOf(cellsIn(asked), taken.tabs) });
+  put(project, { session, run, held, step, sheetId: taken.sheetId, tabs: taken.tabs.map(({ title, sheetId, columns }) => ({ title, sheetId, ...(Number.isInteger(columns) && { columns }) })), at: now, asked, parts: partsOf(cellsIn(asked), taken.tabs) });
   return { ...answer, save: `${requests.length} change${requests.length === 1 ? '' : 's'} to save` };
 }
 // The run of this very session, for an agent that lost its ID when the conversation was

@@ -8,7 +8,8 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { planSetup, CAPABILITIES, CHECK_TAB } from '../skills/tapjob-setup/scripts/setup.mjs';
 import { acquireLocalLock, localLockHolder, releaseLocalLock, takeOverLocalLock } from '../skills/shared/lib/local-lock.mjs';
-import { TABS, TAB_NAMES } from '../skills/shared/lib/schema.mjs';
+import { ALL_TAB_NAMES, TABS, TAB_NAMES, tabsForVersion } from '../skills/shared/lib/schema.mjs';
+import { formatHistoryRows } from '../skills/shared/lib/history-events.mjs';
 import { encodeRecord } from '../skills/shared/lib/table.mjs';
 import { applicationRecord, jobRecord, records, wholeTab, ids, NOW, snapshot, resumeDigest } from '../skills/shared/fixtures/records.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
@@ -433,9 +434,11 @@ test('sets up one Sheet in the approved order and writes completion last', (t) =
   assert.deepEqual(items(result.screen).filter((line) => line.startsWith('- Question ')).length, 1);
   assert.equal(w.files.length, 1);
   assert.match(w.files[0].title, /^Tapjob - Sam Example \([0-9a-f]{8}\)$/);
-  assert.deepEqual(Object.keys(w.files[0].tabs).sort(), [...TAB_NAMES, CHECK_TAB].sort());
+  assert.deepEqual(Object.keys(w.files[0].tabs).sort(), [...ALL_TAB_NAMES, CHECK_TAB].sort());
   assert.ok(w.files[0].tabs[CHECK_TAB].flat().every((cell) => cell === ''), 'no check text is left');
-  for (const tab of TAB_NAMES) assert.deepEqual(w.files[0].tabs[tab][0], Object.keys(TABS[tab].columns));
+  for (const tab of ALL_TAB_NAMES) assert.deepEqual(w.files[0].tabs[tab][0], Object.keys(tabsForVersion(2)[tab].columns));
+  assert.equal(w.files[0].tabs.Jobs[0].includes('history'), false);
+  assert.equal(storeOf(w).profile.schemaVersion, 2);
   assert.equal(storeOf(w).profile.setupComplete, false);
 
   result = drive(w, { answers: REPLIES }, { runId: result.runId });
@@ -1312,7 +1315,12 @@ test('runs from the command line on standard input and writes no records', (t) =
 const openAttempt = (w) => {
   const header = Object.keys(TABS.Applications.columns);
   sheetOf(w).tabs.Applications.push(encodeRecord('Applications', applicationRecord('A', 'submitting'), header));
-  sheetOf(w).tabs.Jobs.push(encodeRecord('Jobs', jobRecord('A'), Object.keys(TABS.Jobs.columns)));
+  const jobsHeader = sheetOf(w).tabs.Jobs[0];
+  const isV2 = jobsHeader.includes('historyRows');
+  const job = isV2
+    ? { ...jobRecord('A'), applicationStatus: 'May have applied, not confirmed', employerHistory: 'None recorded under this employer name', historyRows: formatHistoryRows('', []) }
+    : jobRecord('A');
+  sheetOf(w).tabs.Jobs.push(encodeRecord('Jobs', job, jobsHeader, { version: isV2 ? 2 : 1 }));
   const batch = records().Profile.find((r) => r.key.startsWith('batch/'));
   sheetOf(w).tabs.Profile.push(encodeRecord('Profile', batch, Object.keys(TABS.Profile.columns)));
 };

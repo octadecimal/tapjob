@@ -12,11 +12,12 @@ import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFi
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TABS, TAB_NAMES, PERMISSION_KINDS, SCHEMA_VERSION, TapjobError } from '../../shared/lib/schema.mjs';
+import { ALL_TAB_NAMES, NEW_SCHEMA_VERSION, PERMISSION_KINDS, SCHEMA_VERSION, SCHEMA_VERSIONS, TABS, TAB_NAMES, tabNamesForVersion, tabsForVersion, TapjobError } from '../../shared/lib/schema.mjs';
+import { parseSchemaVersion } from '../../shared/lib/profile.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { giveBack, keepSave, retirePendingSave } from '../../shared/lib/claude-saves.mjs';
-import { proven } from '../../shared/lib/context.mjs';
+import { copyBindingFault, proven } from '../../shared/lib/context.mjs';
 import { MORE_PER_EMPLOYER } from '../../shared/lib/history.mjs';
 import { assemblePages, parseTable, encodeCell, encodeRecord } from '../../shared/lib/table.mjs';
 import { cellUpdates } from '../../shared/lib/writes.mjs';
@@ -281,7 +282,8 @@ function tryJson(file) {
 const isAddress = (v) => typeof v === 'string' && /^[^\s@]+@[^\s@]+$/.test(v);
 // Either may be from before the account was recorded.
 const isBinding = (b) => [b.profileId, b.deviceId].every(isUuid) && typeof b.sheetId === 'string' && b.sheetId !== ''
-  && Number.isInteger(b.writerEpoch) && b.writerEpoch > 0 && (b.mailbox === undefined || isAddress(b.mailbox));
+  && Number.isInteger(b.writerEpoch) && b.writerEpoch > 0 && (b.mailbox === undefined || isAddress(b.mailbox))
+  && (b.copy === undefined || typeof b.copy === 'boolean');
 const isPending = (p) => [p.profileId, p.deviceId].every(isUuid) && (p.mailbox === undefined || isAddress(p.mailbox))
   && (p.reading === undefined || typeof p.reading === 'string') && (p.createRequestedBy === undefined || isUuid(p.createRequestedBy)) && (p.lookedFor === undefined || (Array.isArray(p.lookedFor) && p.lookedFor.every(isUuid)));
 
@@ -489,8 +491,8 @@ const need = (name, more = {}) => ({ step: 'need', need: name, ...more });
 // What the agent already sent and sends again as it was is in `resend`. In Claude Code
 // the file and its rows are asked for at once: its search has shown whose the file
 // is, and the hook shows no row before the file is judged here.
-function needSheet(c, name, sheetId, read = 'metadata') {
-  const rows = { sheetId, read: 'rows', tabs: [...TAB_NAMES, CHECK_TAB] };
+function needSheet(c, name, sheetId, read = 'metadata', tabList = ALL_TAB_NAMES) {
+  const rows = { sheetId, read: 'rows', tabs: [...tabList, CHECK_TAB] };
   if (!c.session) return need(name, read === 'rows' ? rows : { sheetId, read });
   const resend = [...(name === 'candidate' ? ['found'] : []), ...(read === 'rows' ? ['file'] : [])];
   return need(name, { ...rows, read: read === 'rows' ? read : 'both', resend });
@@ -582,12 +584,19 @@ function ownedSheet(c, sheetId, whose) {
 }
 
 // Returns each tab's rows, or null when some are still to be read.
+// Reads Profile first so version 1 ignores ApplicationHistory completely.
 function readTabs(c) {
   const { tabNames, tabs } = c.input;
   if (!Array.isArray(tabNames)) return null;
   const rows = {};
-  for (const tab of TAB_NAMES) {
-    if (!tabNames.includes(tab)) continue;
+  if (tabNames.includes('Profile')) {
+    if (!tabs?.Profile?.pages) return null;
+    rows.Profile = assemblePages('Profile', tabs.Profile.pages);
+  }
+  const rawVer = rows.Profile ? parseSchemaVersion(profileOf(rows.Profile).schemaVersion) : undefined;
+  const tabList = rawVer === 1 ? TAB_NAMES : ALL_TAB_NAMES;
+  for (const tab of tabList) {
+    if (tab === 'Profile' || !tabNames.includes(tab)) continue;
     if (!tabs?.[tab]?.pages) return null;
     rows[tab] = assemblePages(tab, tabs[tab].pages);
   }
@@ -646,16 +655,27 @@ function foundSheets(c) {
 
 const blank = (row) => !row || row.every((cell) => cell === '' || cell === null || cell === undefined);
 const hasData = (values) => Boolean(values?.slice(1).some((row) => !blank(row)));
-const headers = (tab) => Object.keys(TABS[tab].columns);
+const headers = (tab, version = SCHEMA_VERSION) => Object.keys(tabsForVersion(version)[tab].columns);
+const trimmedRow = (row = []) => row.slice(0, row.findLastIndex((v) => v !== '' && v !== null && v !== undefined) + 1);
+const sameHeader = (a = [], b = []) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 // New tabs and header rows, only ever before any record exists.
-function structure(sheetId, rows) {
+// For a new setup that stopped before schemaVersion was written, replaces exact
+// version 1 Jobs headers with version 2 headers while no record exists.
+function structure(sheetId, rows, version = NEW_SCHEMA_VERSION, { replaceOldHeaders = false, ignoreProfileData = false } = {}) {
   const ops = [];
-  for (const tab of TAB_NAMES) {
-    if (rows[tab] && !rows[tab].every(blank)) continue;
-    if (Object.values(rows).some(hasData)) stop(`The Sheet’s ${tab} tab was removed or emptied`, 'Ask whoever set up Tapjob to restore it from the Sheet’s version history.');
+  const tabList = tabNamesForVersion(version);
+  const anyData = Object.entries(rows).some(([name, values]) => (!ignoreProfileData || name !== 'Profile') && hasData(values));
+  for (const tab of tabList) {
+    if (rows[tab] && !rows[tab].every(blank)) {
+      if (replaceOldHeaders && version === NEW_SCHEMA_VERSION && !anyData && tab === 'Jobs' && sameHeader(trimmedRow(rows.Jobs[0]), headers('Jobs', 1))) {
+        ops.push({ op: 'writeHeader', sheetId, tab: 'Jobs', header: headers('Jobs', version) });
+      }
+      continue;
+    }
+    if (anyData) stop(`The Sheet’s ${tab} tab was removed or emptied`, 'Ask whoever set up Tapjob to restore it from the Sheet’s version history.');
     if (!rows[tab]) ops.push({ op: 'addTab', sheetId, tab });
-    ops.push({ op: 'writeHeader', sheetId, tab, header: headers(tab) });
+    ops.push({ op: 'writeHeader', sheetId, tab, header: headers(tab, version) });
   }
   return ops;
 }
@@ -928,7 +948,7 @@ function adoptExisting(c, file) {
   let profile;
   ownedSheet(c, file.id, (raw) => {
     profile = raw;
-    if (profile.mailbox !== mailbox || !isUuid(profile.profileId) || !/^[1-9]\d*$/.test(profile.writerEpoch ?? '') || profile.schemaVersion !== String(SCHEMA_VERSION)) {
+    if (profile.mailbox !== mailbox || !isUuid(profile.profileId) || !/^[1-9]\d*$/.test(profile.writerEpoch ?? '') || !SCHEMA_VERSIONS.includes(parseSchemaVersion(profile.schemaVersion))) {
       stop('That Sheet is not a Tapjob Sheet for this account that this version can read', 'Ask whoever set up Tapjob to check it.');
     }
   });
@@ -995,7 +1015,9 @@ function bound(c, binding) {
   const rows = readTabs(c);
   if (!rows) return needSheet(c, 'sheet', binding.sheetId, 'rows');
 
-  const reread = needSheet(c, 'sheet', binding.sheetId, 'rows');
+  const rawVersion = raw.schemaVersion !== undefined ? parseSchemaVersion(raw.schemaVersion) : undefined;
+  const sheetVersion = rawVersion === 1 ? 1 : NEW_SCHEMA_VERSION;
+  const reread = needSheet(c, 'sheet', binding.sheetId, 'rows', tabNamesForVersion(sheetVersion));
 
   // Nothing is recorded yet: build the tabs, then say who the writer is.
   // Before the first record, the app also has to show that it saves text as
@@ -1003,7 +1025,7 @@ function bound(c, binding) {
   let cleared = [];
   if (!hasData(rows.Profile)) {
     if (input.tabNames.includes(CHECK_TAB) && !input.tabs?.[CHECK_TAB]?.pages) return needSheet(c, 'sheet', binding.sheetId, 'rows');
-    const ops = structure(binding.sheetId, rows);
+    const ops = structure(binding.sheetId, rows, NEW_SCHEMA_VERSION, { replaceOldHeaders: true });
     const paused = localLock(c, binding.sheetId, binding.deviceId, { rows, reread });
     if (paused) return paused;
     const check = checkWriting(c, binding.sheetId);
@@ -1012,19 +1034,27 @@ function bound(c, binding) {
   }
   const records = rows.Profile ? parseTable('Profile', rows.Profile).records : [];
   const identity = {
-    schemaVersion: String(SCHEMA_VERSION), profileId: binding.profileId, mailbox, writerDevice: binding.deviceId,
+    schemaVersion: String(sheetVersion), profileId: binding.profileId, mailbox, writerDevice: binding.deviceId,
     writerEpoch: String(binding.writerEpoch), setupComplete: 'false',
   };
   if (Object.keys(identity).some((key) => raw[key] === undefined)) {
-    const others = TAB_NAMES.filter((tab) => tab !== 'Profile').some((tab) => hasData(rows[tab]));
+    const tabList = tabNamesForVersion(sheetVersion);
+    const others = tabList.filter((tab) => tab !== 'Profile').some((tab) => hasData(rows[tab]));
     const agrees = records.every((r) => identity[r.key] === r.value);
     if (others || !agrees) stop('The Sheet’s identity records are incomplete', 'Ask whoever set up Tapjob to look at the Profile tab.');
     const paused = localLock(c, binding.sheetId, binding.deviceId, { rows, reread });
     if (paused) return paused;
+    const prepOps = raw.schemaVersion === undefined
+      ? structure(binding.sheetId, rows, NEW_SCHEMA_VERSION, { replaceOldHeaders: true, ignoreProfileData: true })
+      : [];
+    if (prepOps.length) return perform(prepOps);
     const missing = Object.entries(identity).filter(([key]) => raw[key] === undefined);
     return perform([...cleared, appendOp(c, binding.sheetId, 'Profile', rows, missing.map(([k, v]) => profileRecord(c, k, v, 'setup')))]);
   }
-  const unbuilt = structure(binding.sheetId, rows);
+  if (!SCHEMA_VERSIONS.includes(rawVersion)) {
+    throw new TapjobError('SCHEMA_VERSION', `The Sheet uses schema ${raw.schemaVersion}; this install reads ${SCHEMA_VERSIONS.join(', ')}.`);
+  }
+  const unbuilt = structure(binding.sheetId, rows, rawVersion);
   if (unbuilt.length) stop('The Sheet is missing a tab or its headers', 'Ask whoever set up Tapjob to restore it.');
 
   const store = loadStore(input);
@@ -1403,6 +1433,8 @@ export function planSetup(given, { lockRoot, session, now = new Date().toISOStri
     if (refusal && !refusal.missing) stop(refusal.reason.replace(/\.$/, ''));
     if (refusal) throw new TapjobError('INCOMPLETE_READ', refusal.reason, { missing: refusal.missing });
     const binding = readJson(c.project.at('binding.json'), 'The binding', isBinding);
+    const copyFault = copyBindingFault(binding);
+    if (copyFault) throw new Stop(copyFault.replace(/\.$/, ''), ['Use the Sheet update command in this folder, or open your main Tapjob project folder.']);
     if (!binding) {
       c.pendingFile = readJson(c.project.at('setup.json'), 'The unfinished setup record', isPending,
         (path) => `Ask whoever set up Tapjob to repair ${path}, or to delete it after looking in Drive for a Sheet that setup asked for.`);

@@ -126,7 +126,15 @@ function batchUpdate({ interprets = false } = {}) {
   const requests = {
     addSheet(file, { properties }) {
       if (file.tabs.some((t) => t.title === properties.title)) throw new Error('A tab with that name already exists');
-      const sheetId = properties.sheetId ?? 1000 + file.tabs.length;
+      let sheetId = properties.sheetId;
+      if (sheetId !== undefined) {
+        if (!Number.isInteger(sheetId) || sheetId < 0 || file.tabs.some((t) => t.sheetId === sheetId)) {
+          throw new Error('HTTP 400: A tab with that sheetId already exists');
+        }
+      } else {
+        sheetId = 1000 + file.tabs.length;
+        while (file.tabs.some((t) => t.sheetId === sheetId)) sheetId += 1;
+      }
       file.tabs.push({
         sheetId,
         title: properties.title,
@@ -135,6 +143,50 @@ function batchUpdate({ interprets = false } = {}) {
         rows: [],
       });
       return { addSheet: { properties: { sheetId, title: properties.title } } };
+    },
+    insertDimension(file, { range }) {
+      const tab = file.tabs.find((t) => t.sheetId === range?.sheetId);
+      if (!tab) throw new Error('HTTP 400: Tab not found');
+      const { dimension, startIndex, endIndex } = range ?? {};
+      if (!Number.isInteger(startIndex) || !Number.isInteger(endIndex) || startIndex < 0 || endIndex <= startIndex) {
+        throw new Error('HTTP 400: Invalid insertDimension range');
+      }
+      const count = endIndex - startIndex;
+      if (dimension === 'COLUMNS') {
+        const maxCols = tab.columnCount ?? 26;
+        if (startIndex >= maxCols) {
+          throw new Error(`HTTP 400: Invalid insertDimension: startIndex ${startIndex} must be less than columnCount ${maxCols}`);
+        }
+        tab.columnCount = maxCols + count;
+        const blanks = Array.from({ length: count }, () => '');
+        for (const row of tab.rows) {
+          if (row.length > startIndex) row.splice(startIndex, 0, ...blanks);
+        }
+        return {};
+      }
+      if (dimension === 'ROWS') {
+        if (startIndex >= tab.rowCount) {
+          throw new Error(`HTTP 400: Invalid insertDimension: startIndex ${startIndex} must be less than rowCount ${tab.rowCount}`);
+        }
+        tab.rowCount += count;
+        if (tab.rows.length > startIndex) tab.rows.splice(startIndex, 0, ...Array.from({ length: count }, () => []));
+        return {};
+      }
+      throw new Error(`HTTP 400: Unsupported dimension ${dimension}`);
+    },
+    appendDimension(file, { sheetId, dimension, length }) {
+      const tab = file.tabs.find((t) => t.sheetId === sheetId);
+      if (!tab) throw new Error('HTTP 400: Tab not found');
+      if (!Number.isInteger(length) || length < 1) throw new Error('HTTP 400: Invalid appendDimension length');
+      if (dimension === 'COLUMNS') {
+        tab.columnCount = (tab.columnCount ?? 26) + length;
+        return {};
+      }
+      if (dimension === 'ROWS') {
+        tab.rowCount += length;
+        return {};
+      }
+      throw new Error(`HTTP 400: Unsupported dimension ${dimension}`);
     },
     appendCells(file, { sheetId, rows }) {
       const tab = file.tabs.find((t) => t.sheetId === sheetId);

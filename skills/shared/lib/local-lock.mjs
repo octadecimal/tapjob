@@ -72,7 +72,7 @@ function verifyProjectDir(project) {
   if (stateInfo) {
     const readsInfo = entry(join(state, 'reads'));
     if (readsInfo && !readsInfo.isDirectory()) throw new LockError('PROJECT_LINKED', PROJECT_LINKED);
-    for (const name of PROJECT_FILES) {
+    for (const name of [...PROJECT_FILES, 'migration.json']) {
       const fileInfo = entry(join(state, name));
       if (fileInfo && !fileInfo.isFile()) throw new LockError('PROJECT_LINKED', PROJECT_LINKED);
     }

@@ -6,10 +6,10 @@ import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { alsoFile, claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { keepSave, retirePendingSave } from '../../shared/lib/claude-saves.mjs';
-import { checkIdentity, forget, hasPendingLedger, holdLocks, lacks, LEDGER_PENDING_REASON, needsFull, proven, readsFor, remember } from '../../shared/lib/context.mjs';
+import { checkIdentity, copyBindingFault, forget, hasPendingLedger, holdLocks, lacks, LEDGER_PENDING_REASON, needsFull, proven, readsFor, remember } from '../../shared/lib/context.mjs';
 import { sha256 } from '../../shared/lib/digest.mjs';
 import { isFullPath, isLockBlock, lockErrorReason, resolveLockRoot } from '../../shared/lib/local-lock.mjs';
-import { SCHEMA_VERSION, TapjobError, WORK_TABS } from '../../shared/lib/schema.mjs';
+import { SCHEMA_VERSION, SCHEMA_VERSIONS, TapjobError, WORK_TABS } from '../../shared/lib/schema.mjs';
 import { planReadableUpdates } from '../../shared/lib/readable-status.mjs';
 import { contained, LINKED, readProof, USED } from '../../shared/lib/proof.mjs';
 import { knownUploads, saveUploads, uploadSeen, withReading } from '../../shared/lib/resume-upload.mjs';
@@ -62,13 +62,13 @@ const bindingOf = (project) => {
 };
 
 // Setup need not be finished here: the lock already says so.
-function problem(input, versions = [SCHEMA_VERSION]) {
+function problem(input, versions = SCHEMA_VERSIONS) {
   let binding;
   try { binding = bindingOf(input.project); } catch { /* the step says so once nothing is missing */ }
   return proven(input, binding, { setup: false, versions });
 }
 
-export async function step(given, { session, lockRoot, versions = [SCHEMA_VERSION], onRead = () => {} } = {}) {
+export async function step(given, { session, lockRoot, versions = SCHEMA_VERSIONS, onRead = () => {} } = {}) {
   const resolved = resolveLockRoot(given?.project, { explicit: lockRoot });
   retirePendingSave(resolved.project, session);
   const hasBinding = () => {
@@ -100,7 +100,7 @@ export async function step(given, { session, lockRoot, versions = [SCHEMA_VERSIO
   return { ...result, reasons: [told.reason], missing: told.missing };
 }
 
-async function run(input, { session, lockRoot, versions = [SCHEMA_VERSION] }) {
+async function run(input, { session, lockRoot, versions = SCHEMA_VERSIONS }) {
   try {
     // How old a full check is goes by this machine's clock alone.
     const env = { now: new Date().toISOString(), lockRoot };
@@ -110,6 +110,8 @@ async function run(input, { session, lockRoot, versions = [SCHEMA_VERSION] }) {
     if (!lockRoot) return answerOf('refused', [resolveLockRoot(input.project).reason]);
     const { project, applicationId, runId, interpretsInput = false } = input;
     const binding = bindingOf(project);
+    const copyFault = copyBindingFault(binding);
+    if (copyFault) return answerOf('refused', [copyFault]);
     const store = loadStore(input, { tabs: WORK_TABS, versions });
     const version = store.profile.schemaVersion ?? SCHEMA_VERSION;
     const writer = checkWriter(binding, store.profile);

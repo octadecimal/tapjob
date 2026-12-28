@@ -6,12 +6,12 @@
 //          file: as in ../../shared/lib/sheet-file.mjs, tabs: { <Tab>: ... } }
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { missingInput, SCHEMA_VERSION, TapjobError } from '../../shared/lib/schema.mjs';
+import { missingInput, SCHEMA_VERSIONS, TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
 import { isLockBlock, lockErrorReason, NO_ROOT_REASON, resolveLockRoot, standingLock } from '../../shared/lib/local-lock.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { retirePendingSave } from '../../shared/lib/claude-saves.mjs';
-import { proven } from '../../shared/lib/context.mjs';
+import { copyBindingFault, proven, readBinding } from '../../shared/lib/context.mjs';
 import { askedBy, countItems, doneItems, jobStates, needsTable, nextSteps } from '../../shared/lib/job-state.mjs';
 import { historyCovered, onlyMailGap } from '../../shared/lib/history.mjs';
 import { describeHistoryQuestion, describeSiteWarnings, notWholeJobs, v2HistoryQuestions } from '../../shared/lib/history-events.mjs';
@@ -28,7 +28,7 @@ function blocked(now, reason, actions, timeZone) {
 
 // For the caller to add and run again. The person is not told, unless something
 // is wrong already.
-function lacking(input, now, timeZone, { ok, reason, missing }, versions = [SCHEMA_VERSION]) {
+function lacking(input, now, timeZone, { ok, reason, missing }, versions = SCHEMA_VERSIONS) {
   const found = proven(input, input?.binding, { writer: false, setup: false, tabs: TABS_READ, versions });
   if (found) return refused(now, found, timeZone);
   return { blocked: true, missing, text: `${JSON.stringify({ ok, reason, missing })}\n` };
@@ -149,7 +149,7 @@ function refused(now, { about, refusal }, timeZone) {
 const NO_ROOT = () => missingInput(['root'], NO_ROOT_REASON);
 
 // project: the data project, from which Claude Code takes the binding and the rows.
-export function statusScreen(given, { session, project, lockRoot, versions = [SCHEMA_VERSION] } = {}) {
+export function statusScreen(given, { session, project, lockRoot, versions = SCHEMA_VERSIONS } = {}) {
   const now = given?.now ?? new Date().toISOString();
   const where = typeof given?.root === 'string' ? given.root : project;
   const resolved = resolveLockRoot(where, { explicit: lockRoot });
@@ -163,6 +163,9 @@ export function statusScreen(given, { session, project, lockRoot, versions = [SC
   if (refusal?.missing) return { blocked: true, missing: refusal.missing, text: `${JSON.stringify(refusal)}\n` };
   if (refusal) return blocked(now, external(refusal.reason.replace(/\.$/, ''), 400), [`${AGAIN} in a new session.`]);
   if (session && !input?.tabs && !input?.binding) return blocked(now, NO_SHEET, FIRST);
+  const localBinding = resolved.ok && (resolved.project ?? where) ? readBinding(resolved.project ?? where, { allowCopy: true }).binding : undefined;
+  const copyFault = copyBindingFault(input?.binding) ?? copyBindingFault(localBinding);
+  if (copyFault) return blocked(now, copyFault.replace(/\.$/, ''), ['Use the Sheet update command in this folder, or open your main Tapjob project folder.'], savedZone(input?.tabs));
   const result = stateOf(input, now, locksRoot, taken?.left?.length > 0, versions);
   if (!session || !result.missing) return result;
   const told = forClaude({ ok: false, reason: '', missing: result.missing }, input);
@@ -171,7 +174,7 @@ export function statusScreen(given, { session, project, lockRoot, versions = [SC
 const NO_SHEET = 'Tapjob is not set up on this machine, so no Sheet is bound';
 const FIRST = ['Say “set up Tapjob” to bind your Sheet.', `${AGAIN} after that.`];
 
-function stateOf(input, now, lockRoot, isBehind, versions = [SCHEMA_VERSION]) {
+function stateOf(input, now, lockRoot, isBehind, versions = SCHEMA_VERSIONS) {
   if (!input?.tabs) return lacking(input, now, undefined, missingInput(['tabs']), versions);
   const timeZone = savedZone(input.tabs);
   if (!input.binding) return blocked(now, NO_SHEET, FIRST, timeZone);
