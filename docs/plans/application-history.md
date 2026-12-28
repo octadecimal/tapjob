@@ -4,8 +4,8 @@
 **Follows:** [Tapjob skills](tapjob-skills.md)
 
 Dec 26, 2026. The owner approved this redesign of the Sheet. Slices 1 to 3 are
-authorized to be built with invented data, up to a pull request with passing checks.
-Merging, updating an install and touching a real Sheet each need a separate yes.
+built and merged. Slices 4 and 5 are proposed. Updating an install and touching a real
+Sheet each need a separate yes.
 
 [Planning index](../plans.md) · [Records today](../../skills/shared/records.md)
 
@@ -36,6 +36,27 @@ The owner confirmed these on Dec 26, 2026.
 5. The rows are the record. They replace the JSON cell, and are not a copy made from it. The
    owner chose this knowing that it needs more safety checks and a supervised switch, and
    that the way back ends with the first new entry.
+6. On Dec 27, 2026 the owner approved merging this work once it is green. For slices 1 to 3 this
+   replaces the separate yes in Decision 2. Decision 4 stands.
+
+These were settled while building. Where they differ from the contracts below, these hold.
+
+7. **A damaged job asks before anything ends.** While a job has a damaged row, a new ending is
+   saved as `ambiguous` and the person is asked once ([#76](https://github.com/octadecimal/tapjob/pull/76)).
+8. **An open site warning holds its job on version 2,** also when its `history` blocker is gone.
+   A blocker without a warning gives a question, unless a certain application is on record
+   ([#79](https://github.com/octadecimal/tapjob/pull/79)).
+9. **One save is open at a time.** Until it is verified, nothing is approved. Between its parts
+   the readable texts cover the records both before and after it
+   ([#79](https://github.com/octadecimal/tapjob/pull/79)).
+10. **The Sheet update never repeats a save blindly.** It reads and checks again first. The tab,
+    its headings and the three columns go in one call, which Google applies whole or not at all
+    ([#82](https://github.com/octadecimal/tapjob/pull/82)).
+11. **A quiet time covers late saves.** The command waits 15 minutes after its last save was seen,
+    before it writes version `2` or `1` and again before it releases its lock. So an update or a
+    way back waits about 30 minutes ([#82](https://github.com/octadecimal/tapjob/pull/82)).
+12. **The update leaves `Applications` alone.** A site warning that was settled on version 1 is asked
+    about once more on version 2 ([#82](https://github.com/octadecimal/tapjob/pull/82)).
 
 ## Proposed contracts
 
@@ -283,123 +304,95 @@ in full with Node 24 on Windows and put the result in the pull request.
 
 ### Slice 1: Read events, and tests that can fail
 
-- **Status:** authorized on Dec 26, 2026
+- **Status:** merged in #76
 - **Merge:** after testing
 - **Risk:** data, shared protocol
 - **Touches:** `skills/shared/**`, `practice/**`, `test/**`
 
-**Outcome** The shared code reads a version 2 Sheet into the same history as version 1, and
-the test stand-ins can show a save or a read going wrong (Decisions 1, 3 and 5).
+Added the reader for version 2 history, the list of expected rows, question marks and one shared
+planner for every history change, in `skills/shared/lib/history-events.mjs`. The test stand-ins
+keep to the real grid and can lose or cut saves. Version 1 works as before.
 
-The slice covers:
+Rules:
 
-- Tabs and headers by version, for every shared reader. The missing-tab refusal in
-  `claude-reads.mjs` too: nobody may be told to restore a tab that version 1 never had.
-- The loader, the list rule and `postingMatch`.
-- The shared function that turns evidence, an answer or an old cell into rows or a cell.
-- Both stand-ins. They keep to the asked width and the real grid size, report the real
-  column count, and can cut between calls or lose an answer. One Claude Code call stays all
-  or nothing.
-- Invented fixtures for both versions.
-
-**Verify** Load the same invented history from JSON and from rows, and compare it deeply with
-every decision. Cover each `postingMatch` value, chains of three, same-day
-application and ending, sorted rows, blank and unexpected confidence, and each fault that
-stops the loader. For invented saves of evidence and answers, try every subset of the parts, and
-after each one a deleted row, a changed row, a repeat, a late older save and a second answer to
-the same question. The job is held unless its rows are exactly the set before or after. A repeat
-ends in the set that was meant, also when only the list was saved and `recordedAt` differs. One
-answer repairs every job within the size limit, and “still open” then never frees the employer:
-include an application of Dec 1, an ending of Dec 2 and that answer on Dec 3. At the limit, the
-next save is refused and the hold stays. Cover a blank old cell, a Sheet without that column, a
-new job in version 2, `replaces` in another order, and one row landing twice with two times.
-Plant a missing event, a wrong value and a range that is too narrow, and show that a test fails
-for each. The tests for version 1 pass unchanged, except where a stand-in was too lenient.
+- Send every version 2 history write through `planHistoryChange`. Carry out its `saves` in order,
+  and apply its warning denials.
+- `ApplicationHistory` only grows. `cellUpdates` refuses to change a row.
+- Read the version with `parseSchemaVersion`. Sort by code unit, never by locale.
+- A row that is not on the list, has a wrong ID or replaces a missing row holds its job. So does
+  an old cell that cannot be read. Such a row hides and settles nothing.
+- Never save the doubtful entry that the loader adds, and use `notKept` only in the migration.
+- Pass `repeating` only when the same run repeats its own partial save.
+- A deleted row is only noticed as missing. If its mail is found again, the entry comes back.
+- An old cell that cannot be read keeps its job held, and refuses copying and answering.
 
 ### Slice 2: Write events and the readable columns
 
-- **Status:** authorized on Dec 26, 2026
+- **Status:** merged in #79
 - **Merge:** after testing
 - **Depends on:** Slice 1
 - **Risk:** data, shared protocol
 - **Touches:** `skills/**`, `practice/**`, `test/**`
 
-It needs the loader and the shared function to start.
+Every skill can now write version 2 history, ask about a job that is not whole and keep the two
+readable columns right. Decisions match version 1, whose output and saves did not change.
 
-**Outcome** Every skill works on version 2 in tests, with the same decisions as on version 1
-(Decisions 1, 3 and 5). No real Sheet is version 2 yet.
+Rules:
 
-The slice covers:
+- Work out texts, questions and marks by applying the save to a copy of the raw rows and loading
+  that. Never change loaded jobs in place.
+- Decide on release, queueing and parking from the read before the save, in the shared helpers.
+- Store every planned save of a search through its one shared helper. Only `verify` closes it.
+- `lock`, `start` and `unlock` write only the lock, never Jobs.
+- Never base a decision on a readable text.
 
-- The history writers, the lists, repeats, and the question for a job that is not whole.
-- Cells that are saved before new rows, in a step's answer and the guides. Today new rows always
-  go first. The Claude Code hook already sends setup's operations ahead of them.
-- Site warnings and denials in `evidence`, and in the mark.
-- Both texts, worked out in one shared place for every saving step.
-- The tab lists of the search, the status, preparing and the rehearsals. The agent
-  rehearsal's check reads the JSON cell itself today.
-- The guides. The example range `Jobs!A1:W1001` is now too narrow: read as wide as the grid.
+Known limits:
 
-**Verify** Run the search, batch, attempt and tracking scenarios on both versions and compare
-the decisions. Then cut each kind of save after every part:
-
-- a new job with two events, and new evidence on an existing job, with coverage confirmed before
-- an ending that replaces several rows, and a complete save whose answer was lost
-- new evidence, and the person's answer, on a job that already misses a row
-- one of two rows lost while the replacement of the other lands
-
-No job or employer becomes free, and no text says less than the records. A new session gets it
-settled through the person's answer, also for an employer-only job on no list and a job with a
-confirmed ending. Repeat an answer that was saved in full, saved in part, and given without a
-date the day before. Give an old answer after new evidence: it is refused. Give the same answer
-to a new question: it is saved. Do both for a site that warns twice, through each writer of
-warnings and with an older warning. Read the status in the middle of each save, and on both sides
-of `submitting`. Cover mixed attempts and the same posting listed twice. Run the offline rehearsal.
+- A save of which nothing arrived leaves no trace, as on version 1.
+- If a record arrives after its run stopped and another run saved, a readable text can be behind
+  until the next saving step.
+- `verify` with `latest`, given again after everything landed, says that no save is open.
+- A release that stops after the blocker is gone and before the job is queued, and is then given
+  up or edited by hand, leaves the job parked. Status shows “Check the last attempt”.
 
 ### Slice 3: Update a Sheet
 
-- **Status:** authorized on Dec 26, 2026
+- **Status:** merged in #82
 - **Merge:** after testing
 - **Depends on:** Slice 1, Slice 2
 - **Risk:** migration, data, concurrency
 - **Touches:** `skills/tapjob-setup/**`, `skills/shared/**`, `install/**`, `practice/**`, `test/**`, `docs/installation.md`, `docs/user-guide.md`, `docs/troubleshooting.md`
 
-It needs slice 2 because a migrated Sheet must work at once.
+Added `skills/tapjob-setup/scripts/migrate.mjs`, which updates a Sheet to version 2 when the
+person says “update my Sheet”, and takes it back while no new history is recorded. New Sheets
+start at version 2, and the install accepts both versions.
 
-**Outcome** An invented Sheet moves to version 2, and new setups start there (Decisions 1,
-3 and 5).
+Rules:
 
-**Changes for members** New Sheets have an ApplicationHistory tab and readable columns in
-Jobs. An existing Sheet works as before until the person says “update my Sheet”.
+- Nothing but the person's own request starts or suggests a Sheet update.
+- Outside the new tab and columns, the update writes only the version and the lock.
+- One update or way back is one run, also when another thread goes on with it. Taking over writes
+  no lock.
+- Keep the quiet time in `.tapjob/migration-quiet.json`. Release no lock before it has passed.
+- The check before the switch compares every decision on both versions, not only the history.
+- Each step that works in a person's folder calls `copyFolderFault` first, itself or through the shared
+  `cli.mjs`. So a folder bound to a copy does no ordinary work.
 
-The slice covers:
+Known limits:
 
-- The [migration](#migration), the [way back](#the-way-back) and their screens.
-- Setup. It must not add the empty tab to a version 1 Sheet and call it done. A setup that
-  stopped before its version was written may hold old headers, so it writes the new ones
-  while no record exists. Binding a second machine accepts both versions.
-- The tab's ID in a read from either app. A tool that cannot give or set it makes the command
-  refuse before any change.
-- Version 2 in the compatibility file, and the supervised window in the guide.
-- A mark for a folder that is bound to a copy. Every other step refuses to work there.
+- A lock release that arrives after its quiet time can clear a newer lock, as `stop` and
+  `unlock` can.
+- The waits use this machine's clock. Setting it forward shortens them.
+- A Profile without a `lock` row is refused.
+- If the local list of this command's runs is lost or full while a save is under way, a new thread can
+  release the Sheet lock early. The lock on the machine still keeps ordinary work out.
+- If the save that takes the lock is lost and the person then asks for the opposite action, the
+  command calls its own lock another run's. Asking for the first action again, or “check my
+  receipts” and a wait, clears it. “Find jobs” does not, although the text names it.
+- Changing a new heading by hand during an update can show two wait instructions at once.
 
-**Verify** With invented data and both stand-ins:
-
-- Stop after every save, then finish with a rerun. Repeat with lost answers, and with
-  version 1 work between two tries.
-- Stop at every step and let another session take over, with a late version 1 change before it,
-  between the last check and the switch, and after. No job is freed. A late application is
-  copied with its source and date, and “did not apply” leaves it.
-- Give it a read that mixes both versions with the same grid size, a changed writer or epoch, a
-  job with more than 500 rows, and a lost replacement of a `notKept` row.
-- Give it a tab or column of the person's with a new name, also an empty tab with our exact
-  headings, one from another Sheet, and a lost ownership record. Add a narrow grid, an open
-  attempt and an unfinished setup. Nothing of the person's changes.
-- Compare the whole tab row by row through a migration, a way back, version 1 work that settles an
-  already replaced entry, and a second migration. No row or site warning is lost.
-- Stop the way back at each step, delay either version save, and let another session take over and
-  record history where it can. No history is hidden. After one new event the way back refuses.
-- Code from before this plan works on the half-copied Sheet. It and its installer refuse 2 and `2-to-1`.
+[#85](https://github.com/octadecimal/tapjob/pull/85) then let a new thread go on after every
+single save, and made “done” wait until the lock is seen blank.
 
 ### Slice 4: Rehearse by hand
 
