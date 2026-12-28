@@ -278,39 +278,60 @@ function makeCandidate(overrides = {}) {
 }
 
 // ============================================================================
-// 1. Version 2 refusal outside opt-in tests & install/schema-compat.json = [1]
+// 1. Version 2 accepted by default, 2-to-1 and 3 refused, install/schema-compat.json = [1, 2]
 // ============================================================================
 
-test('outside opt-in tests every skill refuses version 2 and install/schema-compat.json keeps [1]', async (t) => {
+test('every skill opens version 2 by default, refuses 2-to-1 and versions: [1], and install/schema-compat.json lists [1, 2]', async (t) => {
   const compat = JSON.parse(readFileSync(new URL('../install/schema-compat.json', import.meta.url), 'utf8'));
-  assert.deepEqual(compat.schemaVersions, [1]);
+  assert.deepEqual(compat.schemaVersions, [1, 2]);
 
   const h = makeFindHarness(t, { version: 2 });
   const input = await h.read();
 
-  // find.mjs default (no versions option) refuses v2
-  const findRes = find('check', input, { lockRoot: h.lockRoot });
-  assert.equal(findRes.ok, false);
-  assert.match(findRes.reason, /schema 2|version|update/i);
+  // Default (no versions option) accepts v2
+  assert.equal(find('check', input, { lockRoot: h.lockRoot }).ok, true);
+  assert.equal(statusScreen(input, { lockRoot: h.lockRoot }).blocked, false);
+  assert.equal(batch.report({ root: h.root, accounts: input.accounts, file: input.file, tabs: input.tabs }, { now: NOW, lockRoot: h.lockRoot }).ok, true);
 
-  // status.mjs default refuses v2
-  const stRes = statusScreen(input, { lockRoot: h.lockRoot });
-  assert.equal(stRes.blocked, true);
-  assert.match(stRes.text, /update|version/i);
-
-  // batch / run / track / prepare default refuse v2
-  const bRes = batch.report({ root: h.root, accounts: input.accounts, file: input.file, tabs: input.tabs }, { now: NOW, lockRoot: h.lockRoot });
-  assert.equal(bRes.ok, false);
-  assert.equal(bRes.code, 'SCHEMA_VERSION');
-
-  const pRes = await prepareStep({
+  // Explicit versions: [1] still refuses v2 across every skill
+  const findV1 = find('check', input, { lockRoot: h.lockRoot, versions: [1] });
+  assert.equal(findV1.ok, false);
+  assert.match(findV1.reason, /schema 2|version|update/i);
+  const stV1 = statusScreen(input, { lockRoot: h.lockRoot, versions: [1] });
+  assert.equal(stV1.blocked, true);
+  assert.match(stV1.text, /update|version/i);
+  const bV1 = batch.report({ root: h.root, accounts: input.accounts, file: input.file, tabs: input.tabs }, { now: NOW, lockRoot: h.lockRoot, versions: [1] });
+  assert.equal(bV1.ok, false);
+  assert.equal(bV1.code, 'SCHEMA_VERSION');
+  const pV1 = await prepareStep({
     project: h.root, accounts: input.accounts, file: input.file, tabs: input.tabs,
     applicationId: ids.app.A, runId: ids.run, posting: { url: 'https://a.example.test/1', title: 'Role' },
     channel: 'web', form: { url: 'https://a.example.test/1', fields: [], captcha: false, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false },
     round: 1,
+  }, { lockRoot: h.lockRoot, versions: [1] });
+  assert.equal(pV1.status, 'refused');
+  assert.match(pV1.reasons[0], /schema 2|version|update/i);
+
+  // Schema '2-to-1' is refused by default across every ordinary skill
+  const twoToOne = structuredClone(input);
+  twoToOne.tabs.Profile.pages[0].values.find((r) => r[0] === 'schemaVersion')[1] = '2-to-1';
+  const findWayBack = find('check', twoToOne, { lockRoot: h.lockRoot });
+  assert.equal(findWayBack.ok, false);
+  assert.match(findWayBack.reason, /2-to-1/);
+  const stWayBack = statusScreen(twoToOne, { lockRoot: h.lockRoot });
+  assert.equal(stWayBack.blocked, true);
+  assert.match(stWayBack.text, /2-to-1/);
+  const bWayBack = batch.report({ root: h.root, accounts: twoToOne.accounts, file: twoToOne.file, tabs: twoToOne.tabs }, { now: NOW, lockRoot: h.lockRoot });
+  assert.equal(bWayBack.ok, false);
+  assert.equal(bWayBack.code, 'SCHEMA_VERSION');
+  const pWayBack = await prepareStep({
+    project: h.root, accounts: twoToOne.accounts, file: twoToOne.file, tabs: twoToOne.tabs,
+    applicationId: ids.app.A, runId: ids.run, posting: { url: 'https://a.example.test/1', title: 'Role' },
+    channel: 'web', form: { url: 'https://a.example.test/1', fields: [], captcha: false, allSectionsChecked: true, unreadable: [], completeForm: true, mentionsResume: false },
+    round: 1,
   }, { lockRoot: h.lockRoot });
-  assert.equal(pRes.status, 'refused');
-  assert.match(pRes.reasons[0], /schema 2|version|update/i);
+  assert.equal(pWayBack.status, 'refused');
+  assert.match(pWayBack.reasons[0], /2-to-1/);
 });
 
 // ============================================================================

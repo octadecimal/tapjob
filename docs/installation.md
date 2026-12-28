@@ -81,7 +81,10 @@ node C:\Users\<account>\tapjob-code\install\tapjob-install.mjs install --data C:
 ```
 
 Use `--sheet-schema <n>` instead of `--no-sheet` when a Sheet already exists,
-with the `schemaVersion` from its Profile tab. The installer links the folders
+with the `schemaVersion` from its Profile tab (`1` or `2`). Brand-new Sheets
+start at schema version `2`; existing version `1` Sheets stay at `1` until the
+person explicitly asks to update them. The installer refuses `2-to-1` (a way
+back in progress) and unknown versions. It links the folders
 and falls back to copies if linking fails. `--copy` asks for copies. It never
 replaces a skill it did not install.
 
@@ -203,7 +206,35 @@ node C:\Users\<account>\tapjob-code\install\tapjob-install.mjs rollback --data C
 ```
 
 The next `update` moves forward again. Rollback changes code only. It never
-rolls back the Sheet or local proof.
+rolls back the Sheet or local proof. Once a Sheet is at schema version `2` and
+has recorded new history, rollback works only to a revision that supports schema
+version `2` (the first version-2-capable revision is the commit that opened
+`install/schema-compat.json` to `[1, 2]`).
+
+## Updating a Sheet (supervised window)
+
+Existing version `1` Sheets keep working after an install update; nothing starts
+or suggests a Sheet update on its own. When the person is ready to move a
+version `1` Sheet to version `2` (or to take a migrated Sheet back to version
+`1` before any new version `2` event), run it in a **supervised window**:
+
+1. Settle any open application attempts (`check my receipts`).
+2. Update or stop every machine that uses the Sheet, stop every Tapjob run,
+   close every Tapjob thread, and wait **15 minutes** so no earlier save is
+   still in flight.
+3. On the writer machine, have the person say **“update my Sheet”**, read the
+   summary screen, and confirm.
+4. Once done, check **“what's my status?”**. When updating the install later,
+   pass `--sheet-schema 2`.
+
+### Testing on a private copy
+
+To rehearse a Sheet update on a private copy without risking regular Tapjob
+actions against it, put the copy in its own separate data folder and add
+`"copy": true` to that folder's `.tapjob\binding.json`. In a copy-marked
+folder, only the Sheet update / way-back command (`tapjob-setup`'s
+`scripts\migrate.mjs`) runs; every other Tapjob skill refuses to read or write
+there. Delete the copy and its folder when the rehearsal is done.
 
 ## If something stops
 

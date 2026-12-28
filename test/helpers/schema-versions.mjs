@@ -19,14 +19,8 @@ export const V1_ONLY_TESTS = {
   attempt: {},
   'mail-attempt': {},
   'late-mail': {},
-  track: {
-    'the scripts take steps on standard input, use this machine’s clock and refuse in plain words':
-      'Spawns the CLI script directly, where schema version 2 is intentionally refused outside opt-in tests until migration ships.',
-  },
-  find: {
-    'the command reads standard input, writes no record files and runs when installed beside shared':
-      'Spawns the find.mjs CLI subprocess directly, where schema version 2 is intentionally refused outside opt-in tests until migration ships.',
-  },
+  track: {},
+  find: {},
   'history-unblocks': {},
 };
 

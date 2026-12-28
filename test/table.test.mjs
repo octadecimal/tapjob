@@ -177,7 +177,10 @@ test('a complete synthetic store loads and binds its records', () => {
 test('refuses another schema version, unknown Profile keys and dangling references', () => {
   const change = (fn) => { const s = snapshot(); fn(s.tabs); return () => loadStore(s); };
   const setProfile = (key, value) => (tabs) => { tabs.Profile.pages[0].values.find((r) => r[0] === key)[1] = value; };
-  assert.throws(change(setProfile('schemaVersion', '2')), code('SCHEMA_VERSION'));
+  assert.throws(change(setProfile('schemaVersion', '3')), code('SCHEMA_VERSION'));
+  assert.throws(change(setProfile('schemaVersion', '2-to-1')), code('SCHEMA_VERSION'));
+  assert.throws(() => { const s = snapshot(); setProfile('schemaVersion', '2')(s.tabs); loadStore(s, { versions: [1] }); }, code('SCHEMA_VERSION'));
+  assert.throws(change(setProfile('schemaVersion', '2')), code('HEADERS'));
   assert.throws(change((tabs) => tabs.Profile.pages[0].values.push(['mystery', 'x', '', '', ''])), code('MALFORMED'));
   assert.throws(change((tabs) => tabs.Profile.pages[0].values.push([...tabs.Profile.pages[0].values[1]])), code('DUPLICATE_ID'));
   assert.throws(change((tabs) => tabs.Jobs.pages[0].values.splice(1, 1)), code('REFERENCE'));

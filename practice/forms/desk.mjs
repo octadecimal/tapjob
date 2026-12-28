@@ -19,6 +19,8 @@ import { searched } from '../../skills/shared/practice/connector.mjs';
 import { practiceEnv } from '../apply/env.mjs';
 import { connected, install } from '../apply/rehearsal.mjs';
 import { encodeRecord } from '../../skills/shared/lib/table.mjs';
+import { formatHistoryRows } from '../../skills/shared/lib/history-events.mjs';
+import { APPLICATION_STATUS, NO_EMPLOYER_HISTORY } from '../../skills/shared/lib/readable-status.mjs';
 import { PERSON, REPLIES, resumePdf, usualAnswers } from './person.mjs';
 
 const GUARD = pathToFileURL(fileURLToPath(new URL('../apply/guard.mjs', import.meta.url))).href;
@@ -67,19 +69,23 @@ export function openDesk(base) {
   };
 }
 
-const add = (drive, tab, records) => drive.append(tab, records.map((one) => encodeRecord(tab, one, drive.sheet().tabs[tab][0])));
+const sheetVersion = (drive) => (drive.sheet()?.tabs?.ApplicationHistory ? 2 : 1);
+const add = (drive, tab, records) => drive.append(tab, records.map((one) => encodeRecord(tab, one, drive.sheet().tabs[tab][0], { version: sheetVersion(drive) })));
 
 // Jobs of an approved batch, from { employer, title, place, url } each.
 export function queueJobs(desk, jobs, now = new Date().toISOString()) {
   const [batchId, listId] = [randomUUID(), randomUUID()];
   const made = jobs.map((job, i) => ({ ...job, jobId: randomUUID(), applicationId: randomUUID(), number: i + 1 }));
   const profile = (key, value) => ({ key, value: JSON.stringify(value), scope: '', source: 'tapjob', updatedAt: now });
+  const v2 = sheetVersion(desk.drive) === 2;
+  const emptyList = v2 ? formatHistoryRows('', []) : undefined;
   // The invented person never applied anywhere. Find would have asked that.
   if (!desk.drive.records('Profile').some(({ key }) => key === 'historyCoverage')) add(desk.drive, 'Profile', [profile('historyCoverage', { confirmed: true, confirmedNoPriorHistory: true, sources: [], from: '', to: '', gaps: [] })]);
   add(desk.drive, 'Profile', [profile(`batch/${batchId}`, { listId, mode: 'away', approvedAt: now, scope: { jobs: [] }, count: made.length, ready: true })]);
   add(desk.drive, 'Jobs', made.map(({ jobId, employer, title, place, url, number }) => ({
     jobId, employer, employerKey: employer.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), title, location: place ?? '', postingId: '', url, aliases: [], source: 'careers', checkedAt: now,
     verification: 'verified', payMin: null, payMax: null, currency: '', period: '', basis: '', fit: 'strong', reason: '', history: [], listId, number, selected: true, dismissed: false,
+    ...(v2 && { applicationStatus: APPLICATION_STATUS.NONE, employerHistory: NO_EMPLOYER_HISTORY, historyRows: emptyList }),
   })));
   add(desk.drive, 'Applications', made.map(({ jobId, applicationId, title, url }) => ({
     applicationId, jobId, batchId, runId: null, attemptId: null, channel: '', destination: '', state: 'queued', blockers: [], answerIds: [], nextAction: '', referencesUsed: [], proofDevice: null, proofPath: '', letterPath: '',

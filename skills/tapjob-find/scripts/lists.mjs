@@ -10,6 +10,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { claudeSession } from '../../shared/lib/claude-reads.mjs';
 import { canonicalUrl } from '../../shared/lib/history.mjs';
+import { copyFolderFault } from '../../shared/lib/context.mjs';
 import { resolveLockRoot } from '../../shared/lib/local-lock.mjs';
 import { changeLists, listsOf, searchOf } from './kept.mjs';
 import { PAY_PERIODS, aPeriod } from './leads.mjs';
@@ -498,6 +499,8 @@ export const knownOf = (search) => new Map((search?.known ?? []).map(([url, at, 
 
 const STEPS = { read, postings, open };
 export async function lists(step, input, { session, root = input?.root, now = new Date().toISOString(), ...options } = {}) {
+  const copyFault = copyFolderFault({ root, project: input?.project, binding: input?.binding });
+  if (copyFault) return refuse(copyFault);
   if (!Object.hasOwn(STEPS, step ?? '')) return refuse(`Unknown step. Use one of: ${Object.keys(STEPS).join(', ')}.`);
   if (!input || typeof input !== 'object') return refuse('The input is not JSON.');
   const resolved = resolveLockRoot(root);

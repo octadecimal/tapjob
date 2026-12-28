@@ -89,8 +89,25 @@ test('ten varied jobs go from setup to status, and each planted fault is caught'
     'a sign-in the agent made': [(s) => { s.arrivals.find((a) => a.action === 'login').by = 'agent'; }, mine],
     'a reason that is not the one': [(s) => application(s, 'blocked').set('blockers', '["capability"]'), why],
     'a stopped job without a next step': [(s) => application(s, 'blocked').set('nextAction', ''), why],
-    'an earlier application that was never written down': [(s) => jobRow(s, 'applied', (r) => r.title !== job('starred').title && r.history).set('history', '[]'), why],
-    'an earlier application on another day': [(s) => { const row = jobRow(s, 'applied', (r) => r.title === 'Reporting Analyst'); row.set('history', row.get('history').replace(snapshot.earlier.date, '2020-01-01')); }, why],
+    'an earlier application that was never written down': [(s) => {
+      const target = jobRow(s, 'applied', (r) => r.title === 'Reporting Analyst');
+      if (s.tabs.ApplicationHistory) {
+        const jid = target.get('jobId');
+        const jobCol = s.tabs.ApplicationHistory[0].indexOf('jobId');
+        s.tabs.ApplicationHistory = s.tabs.ApplicationHistory.filter((r, i) => i === 0 || r[jobCol] !== jid);
+      } else {
+        target.set('history', '[]');
+      }
+    }, why],
+    'an earlier application on another day': [(s) => {
+      const row = jobRow(s, 'applied', (r) => r.title === 'Reporting Analyst');
+      if (s.tabs.ApplicationHistory) {
+        const jid = row.get('jobId');
+        rows(s, 'ApplicationHistory', (r) => r.jobId === jid && r.date === snapshot.earlier.date)[0].set('date', '2020-01-01');
+      } else {
+        row.set('history', row.get('history').replace(snapshot.earlier.date, '2020-01-01'));
+      }
+    }, why],
     'a tick for the employer they applied to': [(s) => rows(s, 'Jobs', (r) => r.employer === job('applied').employer && r.listId)[0].set('selected', true), why, counted],
     'a history that says there was none': [(s) => { const row = rows(s, 'Profile', (r) => r.key === 'historyCoverage')[0]; row.set('value', JSON.stringify({ ...JSON.parse(row.get('value')), confirmedNoPriorHistory: true })); }, setup],
     ...Object.fromEntries(RELEASE.filter((x) => x.stops).map(({ key }) => [`nobody told why: ${key}`, [unsaid(key), told, screens]])),

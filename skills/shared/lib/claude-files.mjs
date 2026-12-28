@@ -36,7 +36,7 @@ export function staysInside(project) {
     if (!entry(join(project, '.tapjob'))) return true;
     if (!isWithin(project, ['.tapjob'])) return false;
     if (entry(folderOf(project)) && !isWithin(project, ['.tapjob', 'reads'])) return false;
-    return ['binding.json', 'setup.json'].every((name) => entry(join(project, '.tapjob', name))?.isFile() ?? true);
+    return ['binding.json', 'setup.json', 'migration.json'].every((name) => entry(join(project, '.tapjob', name))?.isFile() ?? true);
   } catch {
     return false;
   }

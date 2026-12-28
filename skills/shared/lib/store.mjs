@@ -1,6 +1,6 @@
 // Loads a snapshot of the Sheet and checks that its records fit together.
 // Snapshot: { tabs: { <Tab>: { pages } } }, as assemblePages takes them.
-import { APPLICATION_HISTORY_TAB, SCHEMA_VERSION, tabNamesForVersion, TapjobError } from './schema.mjs';
+import { APPLICATION_HISTORY_TAB, SCHEMA_VERSION, SCHEMA_VERSIONS, tabNamesForVersion, TapjobError } from './schema.mjs';
 import { parseTable, assemblePages } from './table.mjs';
 import { parseProfile, parseSchemaVersion } from './profile.mjs';
 import { loadApplicationHistory } from './history-events.mjs';
@@ -22,7 +22,7 @@ export function peekSchemaVersion(profileRows) {
   return parsed === '2-to-1' || parsed === 2 ? parsed : SCHEMA_VERSION;
 }
 
-export function loadStore(snapshot, { tabs, versions = [SCHEMA_VERSION] } = {}) {
+export function loadStore(snapshot, { tabs, versions = SCHEMA_VERSIONS } = {}) {
   let version = SCHEMA_VERSION;
   const read = {};
   const needProfileFirst = !tabs || tabs.includes('Profile');
@@ -87,7 +87,7 @@ export function loadStore(snapshot, { tabs, versions = [SCHEMA_VERSION] } = {}) 
 // Apply planned cell updates and row appends to a copy of raw Sheet tab arrays
 // and load the result with the real `loadStore`, preserving every loader rule
 // and non-enumerable job property (`_oldHistory`, `_hasOldHistory`, `_row`).
-export function simulateStore(rawTabs, { before = [], appends = [], updates = [] } = {}, { tabs, versions = [SCHEMA_VERSION], interpretsInput = false } = {}) {
+export function simulateStore(rawTabs, { before = [], appends = [], updates = [] } = {}, { tabs, versions = SCHEMA_VERSIONS, interpretsInput = false } = {}) {
   const unquote = (v) => (interpretsInput && typeof v === 'string' ? v.replace(/^'/, '') : v);
   const copied = Object.fromEntries(Object.entries(rawTabs).map(([tab, rows]) => [tab, rows.map((r) => [...r])]));
   const applyCells = (cells) => {
