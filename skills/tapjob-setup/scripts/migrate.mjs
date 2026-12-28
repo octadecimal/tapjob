@@ -4,7 +4,7 @@
 // Works in Codex and in Claude Code through the same hook as every other step.
 // Never touches any real Sheet by itself; runs only when the person asks for it.
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -48,8 +48,8 @@ export const VERSION_WINDOW_MINUTES = 15;
 const NEW_JOB_COLUMNS = ['applicationStatus', 'employerHistory', 'historyRows'];
 const ALLOWED_V1_ENTRY_KEYS = new Set(['source', 'date', 'outcome', 'confidence', 'was']);
 const REQUIRED_V1_ENTRY_KEYS = ['source', 'date', 'outcome', 'confidence'];
-const V1_SETTLED_MARK_PREFIX = 'v1-settled:';
 const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const isIsoTime = (v) => typeof v === 'string' && v.length >= 19 && Number.isFinite(Date.parse(v));
 
 class Stop extends Error {
   constructor(reason, fix = []) {
@@ -126,15 +126,45 @@ const isBinding = (b) => [b.profileId, b.deviceId].every(isUuid) && typeof b.she
   && (b.mailbox === undefined || isAddress(b.mailbox))
   && (b.copy === undefined || typeof b.copy === 'boolean');
 
-const isOwnership = (o) => typeof o.sheetId === 'string' && o.sheetId !== ''
-  && Number.isInteger(o.tabId) && o.tabId >= 1
-  && isObject(o.columns)
-  && Number.isInteger(o.columns.startIndex) && o.columns.startIndex >= 1
-  && o.columns.applicationStatus === o.columns.startIndex
-  && o.columns.employerHistory === o.columns.startIndex + 1
-  && o.columns.historyRows === o.columns.startIndex + 2
-  && Array.isArray(o.jobsHeaderBefore)
-  && isObject(o.rowDigests);
+// Point 6 (A6): Validate the ownership record as a whole for its state.
+// A missing or unreadable field needed by its state means the record counts as lost.
+const isOwnership = (o) => {
+  if (!isObject(o)) return false;
+  if (typeof o.sheetId !== 'string' || !o.sheetId) return false;
+  if (!Number.isInteger(o.tabId) || o.tabId < 1) return false;
+  if (!isObject(o.columns)
+    || !Number.isInteger(o.columns.startIndex) || o.columns.startIndex < 1
+    || o.columns.applicationStatus !== o.columns.startIndex
+    || o.columns.employerHistory !== o.columns.startIndex + 1
+    || o.columns.historyRows !== o.columns.startIndex + 2) return false;
+  if (!Array.isArray(o.jobsHeaderBefore) || !isObject(o.rowDigests)) return false;
+  if (!['migrating', 'done', 'rollingBack', 'rolledBack'].includes(o.state)) return false;
+  if (!isIsoTime(o.lastSaveAt)) return false;
+  if (!isObject(o.versionSends)) return false;
+  for (const v of Object.values(o.versionSends)) {
+    if (v !== undefined && v !== null && !isIsoTime(v)) return false;
+  }
+  if (o.state === 'rolledBack' && !isIsoTime(o.versionSends['1'])) return false;
+  if (o.state === 'done' && (!isIsoTime(o.versionSends['2']) || !isIsoTime(o.lastMigrateSaveAt))) return false;
+  if (o.state === 'migrating') {
+    if (typeof o.migrationConfirmed !== 'boolean' || typeof o.baselineLocked !== 'boolean') return false;
+    if (o.baselineLocked && !isUuid(o.baselineRunId)) return false;
+  }
+  if (o.state === 'rollingBack') {
+    if (!isObject(o.rollback)) return false;
+    if (typeof o.rollback.sendingOne !== 'boolean' || typeof o.rollback.restoringTwo !== 'boolean') return false;
+    if (o.rollback.seenTwoToOneAt !== null && o.rollback.seenTwoToOneAt !== undefined && !isIsoTime(o.rollback.seenTwoToOneAt)) return false;
+    if (o.rollback.sendingOne && !isIsoTime(o.versionSends['1'])) return false;
+  }
+  return true;
+};
+
+function loadOwnership(file) {
+  if (!existsSync(file)) return { ownership: null, damaged: false };
+  const value = tryJson(file);
+  if (!value || !isOwnership(value)) return { ownership: null, damaged: true };
+  return { ownership: value, damaged: false };
+}
 
 function checkProject(input) {
   if (Number(process.versions.node.split('.')[0]) < 24) {
@@ -268,11 +298,17 @@ function checkOpenAttempts(c, rows) {
   }
 }
 
-function checkOpenSearchLedger(c, binding, profile) {
+function hasOpenSearchLedger(c, binding, profile) {
   const search = local(c.project.folder, 'search.json');
-  if (!search?.ledger || !search.run) return;
+  if (!search?.ledger) return false;
+  const searchRun = search.run ?? search.ledger?.runId ?? search.ledger?.run;
+  if (!searchRun) return true;
   const localHolder = localLockState(binding.sheetId, c.locks)?.holder?.runId;
-  if (profile?.lock?.run === search.run || localHolder === search.run || c.runId === search.run) {
+  return !profile?.lock || profile.lock.run === searchRun || localHolder === searchRun || c.runId === searchRun;
+}
+
+function checkOpenSearchLedger(c, binding, profile) {
+  if (hasOpenSearchLedger(c, binding, profile)) {
     stop('An earlier search step still has unfinished writes',
       'Finish or verify that search (`tapjob-find` `verify`) before updating the Sheet.');
   }
@@ -386,36 +422,86 @@ function ensureBothLocks(c, binding, rows, profile) {
   return heldStill(c, binding, rows, profile);
 }
 
-// R6: Every stop that a plain repeat in this run cannot solve releases BOTH locks first.
+// R6 + Point 2 + Point 10: Every stop that a plain repeat in this run cannot solve releases BOTH locks first.
+// Records the version the stop belongs to so a stale v1 pendingStop is never shown on v2.
 function stopReleasing(c, binding, rows, profile, ownerPath, ownership, reason, actions) {
   const owner = { deviceId: binding.deviceId, runId: c.runId };
   const cleanReason = reason.replace(/\.$/, '');
   const fix = actions?.length ? actions : [`${AGAIN_MIGRATE} once that is fixed.`];
   if (holdsLock(profile, owner) && profileHasLockRow(rows.Profile)) {
     if (ownership) {
-      writeJson(ownerPath, {
+      const updated = {
         ...ownership,
         baselineLocked: false,
-        pendingStop: { runId: c.runId, reason: cleanReason, actions: fix },
+        pendingStop: { runId: c.runId, version: String(c.rawVer ?? ''), reason: cleanReason, actions: fix },
         lastSaveAt: c.now,
-      });
+      };
+      writeJson(ownerPath, updated);
+      c.ownership = updated;
     }
     return perform([lockCellOp(c, binding, rows, '')]);
   }
   if (ownership?.baselineLocked) {
-    writeJson(ownerPath, { ...ownership, baselineLocked: false });
+    const updated = { ...ownership, baselineLocked: false };
+    writeJson(ownerPath, updated);
+    c.ownership = updated;
   }
   unlockLocal(c, binding.sheetId, binding.deviceId);
   stop(cleanReason, ...fix);
 }
 
-function finishPendingStop(c, binding, profile, ownerPath, ownership) {
+// Point 2 (A3): Discard any pendingStop or rename-wait note recorded on another version than the one just read!
+function clearWrongVersionNotes(c, ownerPath, ownership, rawVer) {
+  const verStr = String(rawVer);
+  const waitPath = c.project.at('migration-wait.json');
+  const waitNote = tryJson(waitPath);
+  if (waitNote && waitNote.version !== verStr) rmSync(waitPath, { force: true });
+  if (ownership?.pendingStop && ownership.pendingStop.version !== verStr) {
+    const cleaned = { ...ownership, pendingStop: null };
+    writeJson(ownerPath, cleaned);
+    c.ownership = cleaned;
+    return cleaned;
+  }
+  return ownership;
+}
+
+function finishPendingStop(c, binding, profile, ownerPath, ownership, rawVer) {
   const owner = { deviceId: binding.deviceId, runId: c.runId };
   if (!ownership?.pendingStop || ownership.pendingStop.runId !== c.runId || holdsLock(profile, owner)) return;
+  if (ownership.pendingStop.version !== String(rawVer)) {
+    writeJson(ownerPath, { ...ownership, pendingStop: null, baselineLocked: false });
+    return;
+  }
   const { reason, actions } = ownership.pendingStop;
   writeJson(ownerPath, { ...ownership, pendingStop: null, baselineLocked: false });
   unlockLocal(c, binding.sheetId, binding.deviceId);
   stop(reason, ...(actions ?? []));
+}
+
+// Point 2 (A3): On version 1, only show rename text once the SAME stop has been seen
+// >= 15 minutes ago on a fresh read that still says version 1 AND >= 15 minutes after any save of this command!
+function stopWithRenameWait(c, binding, rows, profile, ownerPath, ownership, stopKey, reason) {
+  const waitPath = c.project.at('migration-wait.json');
+  const saved = tryJson(waitPath);
+  const sameStop = saved && saved.version === '1' && saved.key === stopKey && isIsoTime(saved.firstSeenAt);
+  if (!sameStop) {
+    writeJson(waitPath, { version: '1', key: stopKey, firstSeenAt: c.now });
+    return stopReleasing(c, binding, rows, profile, ownerPath, ownership, reason, [
+      `Stop everything that uses the Sheet, wait ${VERSION_WINDOW_MINUTES} minutes, then ${AGAIN_MIGRATE.toLowerCase()}.`,
+    ]);
+  }
+  const elapsedSeen = minutesSince(saved.firstSeenAt, c.now);
+  const elapsedSave = ownership?.lastSaveAt ? minutesSince(ownership.lastSaveAt, c.now) : Infinity;
+  const elapsedOne = ownership?.versionSends?.['1'] ? minutesSince(ownership.versionSends['1'], c.now) : Infinity;
+  const elapsedTwo = ownership?.versionSends?.['2'] ? minutesSince(ownership.versionSends['2'], c.now) : Infinity;
+  const minElapsed = Math.min(elapsedSeen, elapsedSave, elapsedOne, elapsedTwo);
+  if (minElapsed < VERSION_WINDOW_MINUTES) {
+    const left = Math.max(1, Math.ceil(VERSION_WINDOW_MINUTES - minElapsed));
+    return stopReleasing(c, binding, rows, profile, ownerPath, ownership, reason, [
+      `Stop everything that uses the Sheet, wait ${left} more minute${left === 1 ? '' : 's'}, then ${AGAIN_MIGRATE.toLowerCase()}.`,
+    ]);
+  }
+  return stopReleasing(c, binding, rows, profile, ownerPath, ownership, reason, [R4_START_OVER]);
 }
 
 function sheetMayShowRun(input, runId) {
@@ -583,25 +669,8 @@ function normalizeJobsRowForDigest(row, headerRow) {
   return trimmedRow(out);
 }
 
-// R5 + R8: Strip migration's own Step-4 v1-settled denial entries from Applications.evidence
-// before digesting so Step 4's warning settlement is allowed while any other edit still fails.
-function normalizeApplicationsRowForDigest(row, headerRow) {
-  const copy = [...row];
-  const evAt = headerRow.indexOf('evidence');
-  if (evAt >= 0 && typeof copy[evAt] === 'string' && copy[evAt].trim()) {
-    try {
-      const parsed = JSON.parse(copy[evAt]);
-      if (Array.isArray(parsed)) {
-        const filtered = parsed.filter((e) => !(isObject(e) && e.kind === 'historyDenied' && typeof e.mark === 'string' && e.mark.startsWith(V1_SETTLED_MARK_PREFIX)));
-        copy[evAt] = JSON.stringify(filtered);
-      }
-    } catch { /* leave malformed cell verbatim so digest catches it */ }
-  }
-  return trimmedRow(copy);
-}
-
-// Digest every cell of every v1 tab, excluding Profile.lock, the 3 inserted Jobs columns
-// (found by header name), and migration's own Step-4 v1-settled warning denials.
+// Digest every cell of every v1 tab, excluding only Profile.lock and the 3 inserted Jobs columns
+// (found by header name). Update never writes to Applications or any other existing cell (Point 1).
 function computeRowDigests(rawTabs) {
   const result = {};
   for (const tab of TAB_NAMES) {
@@ -616,11 +685,7 @@ function computeRowDigests(rawTabs) {
       if (blank(row)) continue;
       const key = idCol >= 0 ? String(row[idCol] ?? '') : String(i);
       if (tab === 'Profile' && key === 'lock') continue;
-      const norm = tab === 'Jobs'
-        ? normalizeJobsRowForDigest(row, header)
-        : tab === 'Applications'
-          ? normalizeApplicationsRowForDigest(row, header)
-          : trimmedRow(row);
+      const norm = tab === 'Jobs' ? normalizeJobsRowForDigest(row, header) : trimmedRow(row);
       const id = Object.hasOwn(rowsMap, key) ? `${key}#${i}` : key;
       rowsMap[id] = digestOf(norm);
       count += 1;
@@ -967,24 +1032,28 @@ function planMigrationRowsForJob(job, existingRows, oldHistoryText, { now }) {
   const finalRows = [...existingRows, ...toAdd];
   if (finalRows.length > MAX_MIGRATION_ROWS_PER_JOB) {
     stop(`Job ${job.jobId} needs ${finalRows.length} ApplicationHistory rows, which exceeds the migration limit of ${MAX_MIGRATION_ROWS_PER_JOB}`,
-      'Migration takes at most 500 rows per job. Nothing was changed.');
+      'Migration takes at most 500 rows per job.');
   }
 
   const targetHistoryRows = formatHistoryRows(oldHistoryText, finalRows);
   if (targetHistoryRows.length > MAX_CELL_CHARS) {
-    stop(`Job ${job.jobId} exceeds the ${MAX_CELL_CHARS}-character historyRows cell limit`, 'Nothing was changed.');
+    stop(`Job ${job.jobId} exceeds the ${MAX_CELL_CHARS}-character historyRows cell limit`,
+      'Ask whoever set up Tapjob to inspect that job’s history.');
   }
   for (const r of toAdd) {
     for (const val of Object.values(r)) {
       const s = Array.isArray(val) ? JSON.stringify(val) : String(val ?? '');
-      if (s.length > MAX_CELL_CHARS) stop(`Job ${job.jobId} exceeds the ${MAX_CELL_CHARS}-character cell limit`, 'Nothing was changed.');
+      if (s.length > MAX_CELL_CHARS) {
+        stop(`Job ${job.jobId} exceeds the ${MAX_CELL_CHARS}-character cell limit`,
+          'Ask whoever set up Tapjob to inspect that job’s history.');
+      }
     }
   }
 
   return { ok: true, toAdd, finalRows, targetHistoryRows };
 }
 
-// ---- R5: Shared v1/v2 parity comparison (decisions + warnings + queue) ------
+// ---- R5 + Point 1: Shared v1/v2 parity comparison (decisions + warnings + queue) ------
 
 function sameHistoryEntries(a, b) {
   if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
@@ -1000,36 +1069,24 @@ function sameHistoryEntries(a, b) {
   return true;
 }
 
-// Plan Step-4 evidence updates for explicit `historyWarning` entries that were
-// settled on version 1 (i.e. their `history` blocker was removed on v1).
-function planV1SettledWarningDenials(rows, storeV1, c) {
-  const appsTable = parseTable('Applications', rows.Applications);
-  const options = { interpretsInput: c.input.interpretsInput };
-  const cells = [];
+// Count unique jobs whose explicit `historyWarning` in `evidence` has no standing `history`
+// blocker on version 1, so version 2 will ask about it again once.
+function reopenedWarningJobCount(storeV1) {
+  const jobIds = new Set();
   for (const app of storeV1.applications) {
     if (app.state === 'failed') continue;
     if (app.blockers.includes('history')) continue;
-    const openW = openExplicitWarnings(app);
-    if (!openW.length) continue;
-    const warningTimes = openW.map((w) => w.at);
-    const denial = {
-      at: c.now,
-      kind: 'historyDenied',
-      detail: 'Settled on version 1 before Sheet update',
-      mark: `${V1_SETTLED_MARK_PREFIX}${digestOf(warningTimes).slice(0, 12)}`,
-      date: c.now.slice(0, 10),
-      warnings: warningTimes,
-    };
-    const nextEvidence = [...app.evidence, denial];
-    if (JSON.stringify(nextEvidence).length > MAX_CELL_CHARS) {
-      stop(`Application ${app.applicationId} evidence exceeds the ${MAX_CELL_CHARS}-character cell limit`, 'Nothing was changed.');
-    }
-    cells.push(...cellUpdates('Applications', appsTable, app.applicationId, { evidence: nextEvidence }, options));
+    if (openExplicitWarnings(app).length > 0) jobIds.add(app.jobId);
   }
-  return cells;
+  return jobIds.size;
 }
 
-function verifyV1V2Parity(rawTabs, now) {
+// Point 1:
+// - `direction === 'rollback'`: strict equality between v1 and v2 (refuses if v1 would hold anything less).
+// - `direction === 'forward'`: v2 may hold more than v1 ONLY because an explicit `historyWarning` in
+//   `evidence` has no standing `history` blocker on v1 (evaluated via `storeV1` with `schemaVersion: 2`),
+//   and for NO other reason, and NEVER less than raw v1!
+function verifyV1V2Parity(rawTabs, now, { direction = 'forward' } = {}) {
   let storeV1;
   let storeV2;
   try {
@@ -1047,6 +1104,13 @@ function verifyV1V2Parity(rawTabs, now) {
   } catch (error) {
     return { ok: false, reason: `Version 2 read check failed: ${error.message}` };
   }
+
+  // Reference store for warning-sensitive checks: strict raw v1 for rollback;
+  // for forward update, v1 evaluated with v2's explicit-evidence warning rule (exact and only allowed difference).
+  const refStore = direction === 'forward'
+    ? { ...storeV1, profile: { ...storeV1.profile, schemaVersion: 2 } }
+    : storeV1;
+  const refWarnVer = direction === 'forward' ? 2 : 1;
 
   if (storeV1.jobs.length !== storeV2.jobs.length) {
     return { ok: false, reason: 'Job counts differ between version 1 and version 2.' };
@@ -1075,10 +1139,16 @@ function verifyV1V2Parity(rawTabs, now) {
     if (digestOf(employerReservation(storeV2, j2, { now })) !== digestOf(employerReservation(storeV1, j1, { now }))) {
       return { ok: false, reason: `Job ${j2.jobId} employerReservation differs between version 1 and version 2.` };
     }
-    const t1 = toldApplied(storeV1, j1).map((j) => j.jobId);
+    const tRef = toldApplied(refStore, j1).map((j) => j.jobId);
     const t2 = toldApplied(storeV2, j2).map((j) => j.jobId);
-    if (digestOf(t2) !== digestOf(t1)) {
+    if (digestOf(t2) !== digestOf(tRef)) {
       return { ok: false, reason: `Job ${j2.jobId} open site warnings (toldApplied) differ between version 1 and version 2.` };
+    }
+    if (direction === 'forward') {
+      const tRaw1 = toldApplied(storeV1, j1).map((j) => j.jobId);
+      if (tRaw1.some((id) => !t2.includes(id))) {
+        return { ok: false, reason: `Job ${j2.jobId} would hold fewer site warnings on version 2 than on version 1.` };
+      }
     }
   }
 
@@ -1092,14 +1162,20 @@ function verifyV1V2Parity(rawTabs, now) {
     if (a1.applicationId !== a2.applicationId) {
       return { ok: false, reason: 'Application order differs between version 1 and version 2.' };
     }
-    if (hasOpenSiteWarning(a2, { version: 2 }) !== hasOpenSiteWarning(a1, { version: 1 })) {
+    if (hasOpenSiteWarning(a2, { version: 2 }) !== hasOpenSiteWarning(a1, { version: refWarnVer })) {
       return { ok: false, reason: `Application ${a2.applicationId} site warning state differs between version 1 and version 2.` };
+    }
+    if (direction === 'forward' && hasOpenSiteWarning(a1, { version: 1 }) && !hasOpenSiteWarning(a2, { version: 2 })) {
+      return { ok: false, reason: `Application ${a2.applicationId} would lose a version 1 site warning on version 2.` };
     }
     if (digestOf(a2.blockers) !== digestOf(a1.blockers)) {
       return { ok: false, reason: `Application ${a2.applicationId} blockers differ between version 1 and version 2.` };
     }
-    if (rulesOut(storeV2, a2, now) !== rulesOut(storeV1, a1, now)) {
+    if (rulesOut(storeV2, a2, now) !== rulesOut(refStore, a1, now)) {
       return { ok: false, reason: `Application ${a2.applicationId} history hold (rulesOut) differs between version 1 and version 2.` };
+    }
+    if (direction === 'forward' && rulesOut(storeV1, a1, now) && !rulesOut(storeV2, a2, now)) {
+      return { ok: false, reason: `Application ${a2.applicationId} would be freed on version 2.` };
     }
   }
 
@@ -1111,22 +1187,31 @@ function verifyV1V2Parity(rawTabs, now) {
     askIds: (b.ask ?? []).map((a) => a.jobId).sort(),
   } : null);
   for (let i = 0; i < storeV1.jobs.length; i += 1) {
-    const b1 = normBarred(barred(storeV1, storeV1.jobs[i], now));
+    const bRef = normBarred(barred(refStore, storeV1.jobs[i], now));
     const b2 = normBarred(barred(storeV2, storeV2.jobs[i], now));
-    if (digestOf(b2) !== digestOf(b1)) {
+    if (digestOf(b2) !== digestOf(bRef)) {
       return { ok: false, reason: `Job ${storeV2.jobs[i].jobId} approval decision (barred) differs between version 1 and version 2.` };
+    }
+    if (direction === 'forward' && barred(storeV1, storeV1.jobs[i], now) && !b2) {
+      return { ok: false, reason: `Job ${storeV2.jobs[i].jobId} would be unbarred on version 2.` };
     }
   }
   const listIds = [...new Set(storeV1.jobs.map((j) => j.listId).filter(Boolean))];
   for (const listId of listIds) {
-    const q1 = queue(storeV1, listId, now);
+    const qRef = queue(refStore, listId, now);
     const q2 = queue(storeV2, listId, now);
     const normQ = (q) => ({
       chosen: q.chosen.map((j) => j.jobId),
       left: q.left.map((item) => item.jobId),
     });
-    if (digestOf(normQ(q2)) !== digestOf(normQ(q1))) {
+    if (digestOf(normQ(q2)) !== digestOf(normQ(qRef))) {
       return { ok: false, reason: `Approval queue for list ${listId} differs between version 1 and version 2.` };
+    }
+    if (direction === 'forward') {
+      const qRaw1Chosen = new Set(queue(storeV1, listId, now).chosen.map((j) => j.jobId));
+      if (q2.chosen.some((j) => !qRaw1Chosen.has(j.jobId))) {
+        return { ok: false, reason: `Approval queue for list ${listId} would choose a job on version 2 that version 1 held.` };
+      }
     }
   }
 
@@ -1138,7 +1223,7 @@ function canRollBack(rawTabs, now) {
   if (!jobsHeader.includes('history')) {
     return { ok: false, reason: 'This Sheet was created at version 2 without the old history column and has no way back to version 1.' };
   }
-  const parity = verifyV1V2Parity(rawTabs, now);
+  const parity = verifyV1V2Parity(rawTabs, now, { direction: 'rollback' });
   if (!parity.ok) return parity;
   if (parity.storeV2.applicationHistory.some((r) => r.answerTo !== '')) {
     return { ok: false, reason: 'New version 2 answer history has been recorded, so the Sheet can no longer go back to version 1.' };
@@ -1210,6 +1295,7 @@ function inspectOwnership(binding, ownership, allNames, tabIds, rawTabs, rawVer,
     if (hasHistTab || presentNewCols.length) {
       return {
         ok: false,
+        renameKey: 'lostRecord',
         reason: `This Sheet already has ${hasHistTab ? `a tab named ${APPLICATION_HISTORY_TAB}` : `column ${presentNewCols.join(', ')} in Jobs`}, and this folder has no migration ownership record for this Sheet`,
         actions: [R4_START_OVER],
       };
@@ -1231,6 +1317,7 @@ function inspectOwnership(binding, ownership, allNames, tabIds, rawTabs, rawVer,
       if (rawVer === 1) {
         return {
           ok: false,
+          renameKey: 'colsWithoutTab',
           reason: `The Jobs tab already has ${presentNewCols.join(', ')} while no ${APPLICATION_HISTORY_TAB} tab with our ID exists`,
           actions: [R4_START_OVER],
         };
@@ -1276,6 +1363,7 @@ function inspectOwnership(binding, ownership, allNames, tabIds, rawTabs, rawVer,
     if (rawVer === 1) {
       return {
         ok: false,
+        renameKey: 'foreignTabId',
         reason: `The ${APPLICATION_HISTORY_TAB} tab’s ID does not match this folder’s migration ownership record`,
         actions: [R4_START_OVER],
       };
@@ -1289,6 +1377,7 @@ function inspectOwnership(binding, ownership, allNames, tabIds, rawTabs, rawVer,
   if (!rawTabs[APPLICATION_HISTORY_TAB]) {
     return {
       ok: false,
+      ...(rawVer === 1 && { renameKey: 'chartTab' }),
       reason: `The ${APPLICATION_HISTORY_TAB} tab is a chart or unreadable tab`,
       actions: rawVer === 1 ? [R4_START_OVER] : ['Ask whoever set up Tapjob to inspect the Sheet.'],
     };
@@ -1299,6 +1388,7 @@ function inspectOwnership(binding, ownership, allNames, tabIds, rawTabs, rawVer,
   if (!hasAllThreeJobHeadersOnce(jobsHeader)) {
     return {
       ok: false,
+      ...(rawVer === 1 && { renameKey: 'damagedHeaders' }),
       reason: 'The ApplicationHistory tab exists, but Jobs does not have all three version 2 headings exactly once',
       actions: rawVer === 1
         ? [R4_START_OVER]
@@ -1319,6 +1409,7 @@ function inspectOwnership(binding, ownership, allNames, tabIds, rawTabs, rawVer,
   if (!histHeadersValid) {
     return {
       ok: false,
+      ...(rawVer === 1 && { renameKey: 'badHistHeaders' }),
       reason: `Row 1 of ${APPLICATION_HISTORY_TAB} does not have valid version 2 headings`,
       actions: rawVer === 1
         ? [R4_START_OVER]
@@ -1329,13 +1420,39 @@ function inspectOwnership(binding, ownership, allNames, tabIds, rawTabs, rawVer,
   return { ok: true, hasOurStructure: true, voidedOldRecord: false };
 }
 
+// Point 3 (A4): Digests for confirming a suspect mixed read on version 2.
+// `full` covers EVERY cell of Jobs, Applications, ApplicationHistory, and Profile (excluding lock).
+// `nonReadable` omits only applicationStatus and employerHistory so Step 6's own text fills do not
+// invalidate a confirmed real state while any change to Jobs.history or other cells still restarts the check.
+function mixedReadDigests(rows) {
+  const { keyAt } = profileCols(rows.Profile ?? []);
+  const profileNoLock = (rows.Profile ?? []).filter((r, i) => i === 0 || (keyAt >= 0 ? r?.[keyAt] !== 'lock' : true));
+  const full = digestOf({
+    profile: profileNoLock,
+    jobs: rows.Jobs,
+    applications: rows.Applications,
+    applicationHistory: rows[APPLICATION_HISTORY_TAB],
+  });
+  const jobsHeader = rows.Jobs?.[0] ?? [];
+  const skip = new Set(['applicationStatus', 'employerHistory'].map((h) => jobsHeader.indexOf(h)).filter((idx) => idx >= 0));
+  const jobsNonReadable = (rows.Jobs ?? []).map((r) => r.filter((_, idx) => !skip.has(idx)));
+  const nonReadable = digestOf({
+    profile: profileNoLock,
+    jobs: jobsNonReadable,
+    applications: rows.Applications,
+    applicationHistory: rows[APPLICATION_HISTORY_TAB],
+  });
+  return { full, nonReadable };
+}
+
 // ---- Migration flow (v1 -> v2) ----------------------------------------------
 
 function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, tabIds, jobsCols, histCols }) {
   const ownerPath = c.project.at('migration.json');
   const owner = { deviceId: binding.deviceId, runId: c.runId };
 
-  finishPendingStop(c, binding, profile, ownerPath, ownership);
+  ownership = clearWrongVersionNotes(c, ownerPath, ownership, rawVer);
+  finishPendingStop(c, binding, profile, ownerPath, ownership, rawVer);
 
   if (rawVer === '2-to-1') {
     stop('A way back to version 1 is in progress on this Sheet',
@@ -1350,20 +1467,19 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
       if (!ownCheck.ok) {
         return stopReleasing(c, binding, rows, profile, ownerPath, ownership, ownCheck.reason, ownCheck.actions);
       }
-      // R7: Suspect mixed read on v2 (first read refuses "read afresh"; second separate read with same contents finishes!).
+      // R7 + Point 3: Suspect mixed read on v2 (first read refuses "read afresh"; second consecutive read
+      // matching EVERY cell of Jobs, Applications, ApplicationHistory, and Profile without lock finishes!).
       if (ownership.state === 'migrating') {
         const expectedJobIds = Object.keys(ownership.rowDigests?.Jobs?.rows ?? {});
         const blankExisting = storeV2.jobs.find((j) => expectedJobIds.includes(j.jobId) && j.historyRows === '');
         const missingMigratedRows = Number.isInteger(ownership.migratedRowCount) && storeV2.applicationHistory.length < ownership.migratedRowCount;
         if (blankExisting || missingMigratedRows) {
-          const suspectDigest = digestOf({
-            historyRows: storeV2.jobs.map((j) => [j.jobId, j.historyRows]),
-            hist: rows[APPLICATION_HISTORY_TAB],
-          });
-          if (ownership.confirmedMixedDigest !== suspectDigest) {
-            if (ownership.mixedReadDigest !== suspectDigest) {
-              const updatedOwn = { ...ownership, mixedReadDigest: suspectDigest, confirmedMixedDigest: null };
+          const { full, nonReadable } = mixedReadDigests(rows);
+          if (ownership.confirmedMixedDigest !== nonReadable) {
+            if (ownership.mixedReadDigest !== full) {
+              const updatedOwn = { ...ownership, mixedReadDigest: full, confirmedMixedDigest: null };
               writeJson(ownerPath, updatedOwn);
+              c.ownership = updatedOwn;
               const detail = blankExisting
                 ? 'The Sheet read looked like mixed versions: Profile says version 2 while Jobs is missing historyRows'
                 : 'The Sheet read looked like mixed versions: Profile says version 2 while ApplicationHistory has fewer rows than migrated';
@@ -1371,14 +1487,15 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
                 `Read the Sheet afresh and ${AGAIN_MIGRATE.toLowerCase()}.`,
               ]);
             }
-            // Second separate read showed the exact same contents: confirm this as the real state
-            // and keep confirmedMixedDigest across Step 6's remaining lock/readable/release turns.
-            ownership = { ...ownership, mixedReadDigest: null, confirmedMixedDigest: suspectDigest };
+            // Second separate read showed the exact same contents across all tabs: confirm real state!
+            ownership = { ...ownership, mixedReadDigest: null, confirmedMixedDigest: nonReadable };
             writeJson(ownerPath, ownership);
+            c.ownership = ownership;
           }
         } else if (ownership.mixedReadDigest || ownership.confirmedMixedDigest) {
           ownership = { ...ownership, mixedReadDigest: null, confirmedMixedDigest: null };
           writeJson(ownerPath, ownership);
+          c.ownership = ownership;
         }
       }
     }
@@ -1386,10 +1503,29 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
     const readableCells = readableColumnCells(c, rows, storeV2);
     const stillFinishing = Boolean(
       ownership?.state === 'migrating'
-      || readableCells.length > 0
       || holdsLock(profile, owner)
       || (profile.lock && ownership?.state !== 'done'),
     );
+
+    // Point 7 (A7): Start conditions hold on version 2 too — refuse BEFORE taking any lock or writing anything!
+    const appRows = rows.Applications ? parseTable('Applications', rows.Applications).records : [];
+    const hasOpenAttempt = unfinished({ root: c.project.folder, store: { applications: appRows } }).length > 0
+      || conflicts(appRows).length > 0;
+    const hasOpenSearch = hasOpenSearchLedger(c, binding, profile);
+    if (hasOpenAttempt || hasOpenSearch) {
+      if (readableCells.length > 0) {
+        const why = hasOpenAttempt
+          ? 'Your Sheet is already at schema version 2, and an application attempt is still open, so no lock was taken'
+          : 'Your Sheet is already at schema version 2, and a job search save is still open, so no lock was taken';
+        stop(why, 'The next ordinary step will fill the missing readable columns once that finishes.');
+      }
+      if (hasOpenAttempt) {
+        stop('An application attempt is still open, so the Sheet update command will not take a lock or write',
+          'Say “check my receipts” to settle the open attempt first.');
+      }
+      stop('A job search save is still open on this machine, so the Sheet update command will not take a lock or write',
+        'Finish or verify that search (`tapjob-find` `verify`) first.');
+    }
 
     if (!stillFinishing) {
       return {
@@ -1397,6 +1533,9 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
         alreadyVersion2: true,
         screen: screen(c, 'Sheet update', [
           'Your Sheet is already at schema version 2',
+          ...(readableCells.length > 0
+            ? ['The next ordinary step will fill the missing readable columns']
+            : []),
           'Nothing was changed',
         ], ['Say “what’s my status?” to view your records.']),
       };
@@ -1406,7 +1545,11 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
     if (readableCells.length > 0) {
       const locking = ensureBothLocks(c, binding, rows, profile);
       if (locking) return locking;
-      if (ownership) writeJson(ownerPath, { ...ownership, lastSaveAt: c.now });
+      if (ownership) {
+        ownership = { ...ownership, lastSaveAt: c.now, lastMigrateSaveAt: c.now };
+        writeJson(ownerPath, ownership);
+        c.ownership = ownership;
+      }
       return perform([{ op: 'updateCells', sheetId: binding.sheetId, cells: readableCells.slice(0, MIGRATE_BATCH_ROWS * 2) }]);
     }
 
@@ -1414,14 +1557,18 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
       if (!holdsLock(profile, owner)) return staleLock(c, binding, rows, profile);
       const back = heldStill(c, binding, rows, profile);
       if (back) return back;
-      if (ownership) writeJson(ownerPath, { ...ownership, baselineLocked: false, lastSaveAt: c.now });
+      if (ownership) {
+        ownership = { ...ownership, baselineLocked: false, lastSaveAt: c.now, lastMigrateSaveAt: c.now };
+        writeJson(ownerPath, ownership);
+        c.ownership = ownership;
+      }
       return perform([lockCellOp(c, binding, rows, '')]);
     }
 
     const paused = localLock(c, binding.sheetId, binding.deviceId, { rows });
     if (paused) return paused;
     if (ownership) {
-      writeJson(ownerPath, {
+      ownership = {
         ...ownership,
         state: 'done',
         migrationConfirmed: false,
@@ -1429,9 +1576,13 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
         pendingStop: null,
         mixedReadDigest: null,
         confirmedMixedDigest: null,
+        lastMigrateSaveAt: ownership.lastMigrateSaveAt ?? ownership.lastSaveAt ?? c.now,
         migratedRowCount: storeV2.applicationHistory.length,
-      });
+      };
+      writeJson(ownerPath, ownership);
+      c.ownership = ownership;
     }
+    rmSync(c.project.at('migration-wait.json'), { force: true });
     unlockLocal(c, binding.sheetId, binding.deviceId);
     const broken = notWholeJobs(storeV2);
     const heldNames = broken.slice(0, 5).map((j) => `${j.employer} (${j.title})`);
@@ -1477,12 +1628,37 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
 
   const ownCheck = inspectOwnership(binding, ownership, allNames, tabIds, rows, 1, c.now);
   if (!ownCheck.ok) {
+    if (ownCheck.renameKey) {
+      return stopWithRenameWait(c, binding, rows, profile, ownerPath, ownership, ownCheck.renameKey, ownCheck.reason);
+    }
     return stopReleasing(c, binding, rows, profile, ownerPath, ownership, ownCheck.reason, ownCheck.actions);
+  }
+  // Point 6: If migration.json existed on disk and was damaged (even without leftover tab/cols),
+  // treat it as lost and require a 15-minute quiet window before starting a new migration!
+  if (c.damagedOwnership) {
+    const waitPath = c.project.at('migration-wait.json');
+    const saved = tryJson(waitPath);
+    const sameWait = saved && saved.version === '1' && saved.key === 'damagedOwnership' && isIsoTime(saved.firstSeenAt);
+    if (!sameWait) {
+      writeJson(waitPath, { version: '1', key: 'damagedOwnership', firstSeenAt: c.now });
+      return stopReleasing(c, binding, rows, profile, ownerPath, null,
+        'The migration ownership record on this machine is damaged or incomplete, so it counts as lost',
+        [`Stop everything that uses the Sheet, wait ${VERSION_WINDOW_MINUTES} minutes, then ${AGAIN_MIGRATE.toLowerCase()}.`]);
+    }
+    const elapsed = minutesSince(saved.firstSeenAt, c.now);
+    if (elapsed < VERSION_WINDOW_MINUTES) {
+      const left = Math.max(1, Math.ceil(VERSION_WINDOW_MINUTES - elapsed));
+      return stopReleasing(c, binding, rows, profile, ownerPath, null,
+        'The migration ownership record on this machine is damaged or incomplete, so it counts as lost',
+        [`Stop everything that uses the Sheet, wait ${left} more minute${left === 1 ? '' : 's'}, then ${AGAIN_MIGRATE.toLowerCase()}.`]);
+    }
+    rmSync(ownerPath, { force: true });
+    rmSync(waitPath, { force: true });
   }
   const { hasOurStructure, voidedOldRecord } = ownCheck;
   if (hasOurStructure && (!Number.isInteger(histCols) || histCols < Object.keys(tabsForVersion(2).ApplicationHistory.columns).length)) {
-    return stopReleasing(c, binding, rows, profile, ownerPath, ownership,
-      'The ApplicationHistory tab grid is too narrow to hold all 12 columns', [R4_START_OVER]);
+    return stopWithRenameWait(c, binding, rows, profile, ownerPath, ownership, 'narrowHistGrid',
+      'The ApplicationHistory tab grid is too narrow to hold all 12 columns');
   }
   const activeOwnership = voidedOldRecord ? null : ownership;
   const carriedVersionSends = ownership?.versionSends ? { ...ownership.versionSends } : {};
@@ -1499,15 +1675,15 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
     try {
       loadApplicationHistory(simJobs, existingHistRows);
     } catch (error) {
-      return stopReleasing(c, binding, rows, profile, ownerPath, activeOwnership,
-        `ApplicationHistory rows are not valid: ${error.message}`, [R4_START_OVER]);
+      return stopWithRenameWait(c, binding, rows, profile, ownerPath, activeOwnership, 'invalidHistRows',
+        `ApplicationHistory rows are not valid: ${error.message}`);
     }
   }
   const existingByJob = new Map(storeV1.jobs.map((j) => [j.jobId, []]));
   for (const r of existingHistRows) {
     if (!existingByJob.has(r.jobId)) {
-      return stopReleasing(c, binding, rows, profile, ownerPath, activeOwnership,
-        'ApplicationHistory holds a row for a job that is not in Jobs', [R4_START_OVER]);
+      return stopWithRenameWait(c, binding, rows, profile, ownerPath, activeOwnership, 'unknownHistJob',
+        'ApplicationHistory holds a row for a job that is not in Jobs');
     }
     existingByJob.get(r.jobId).push(r);
   }
@@ -1532,7 +1708,7 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
     const curList = histRowsCol >= 0 && rawJob ? String(rawJob.cells[histRowsCol] ?? '') : '';
     const planned = planMigrationRowsForJob(job, existingByJob.get(job.jobId), oldText, { now: c.now });
     if (!planned.ok) {
-      return stopReleasing(c, binding, rows, profile, ownerPath, activeOwnership, planned.reason, [R4_START_OVER]);
+      return stopWithRenameWait(c, binding, rows, profile, ownerPath, activeOwnership, 'rowsDontFit', planned.reason);
     }
     allToAdd.push(...planned.toAdd);
     allFinalRows.push(...planned.finalRows);
@@ -1555,14 +1731,14 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
     const simLoaded = loadApplicationHistory(simJobs, allFinalRows);
     for (const j of simJobs) {
       if (simLoaded.integrity.get(j.jobId)?.whole !== true) {
-        return stopReleasing(c, binding, rows, profile, ownerPath, activeOwnership,
-          `Planned migration for job ${j.jobId} failed integrity verification`, [R4_START_OVER]);
+        return stopWithRenameWait(c, binding, rows, profile, ownerPath, activeOwnership, 'simIntegrity',
+          `Planned migration for job ${j.jobId} failed integrity verification`);
       }
     }
     const sheetIdx = createHistoryIndex({ jobs: simJobs, applicationHistory: allFinalRows });
     if (!sheetIdx.valid) {
-      return stopReleasing(c, binding, rows, profile, ownerPath, activeOwnership,
-        'Planned ApplicationHistory rows failed whole-Sheet verification', [R4_START_OVER]);
+      return stopWithRenameWait(c, binding, rows, profile, ownerPath, activeOwnership, 'simIndex',
+        'Planned ApplicationHistory rows failed whole-Sheet verification');
     }
   }
 
@@ -1570,18 +1746,21 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
   // Only a migration that was confirmed (`migrationConfirmed: true`) and is still going on (`state === 'migrating'`) continues without asking!
   const continuingConfirmed = Boolean(activeOwnership && activeOwnership.state === 'migrating' && activeOwnership.migrationConfirmed === true);
   if (!continuingConfirmed && c.input.confirmed !== true) {
-    // If the Sheet shows v1 after an interrupted rollback, mark rollback finished cleanly if we hold no lock.
     if (ownership && ownership.state === 'rollingBack' && !holdsLock(profile, owner)) {
       writeJson(ownerPath, { ...ownership, state: 'rolledBack', rollback: null, migrationConfirmed: false, baselineLocked: false });
     }
+    const reopenedWarningJobs = reopenedWarningJobCount(storeV1);
     return ask(c, 'confirmMigrate', 'Update Sheet', [
       'Ready to update your Sheet from schema version 1 to version 2',
       `Jobs to update · ${storeV1.jobs.length}`,
       `ApplicationHistory rows to add · ${allToAdd.length}`,
+      ...(reopenedWarningJobs > 0
+        ? [`Site warnings that will be asked about again · ${reopenedWarningJobs} job${reopenedWarningJobs === 1 ? '' : 's'}`]
+        : []),
       'Will add the ApplicationHistory tab and insert applicationStatus, employerHistory and historyRows after the last headed column in Jobs',
       'Your existing history column will stay frozen as a record of before',
       'Before saying yes: stop every other machine and run that uses this Sheet, close their threads and wait 15 minutes',
-    ], ['Say “yes, update my Sheet” to proceed.', 'Say “stop” to leave your Sheet at version 1.']);
+    ], ['Say “yes, update my Sheet” to proceed.', 'Say “stop” to leave your Sheet at version 1.'], undefined, undefined, { reopenedWarningJobs });
   }
 
   // ---- Step 2: Take both locks, then write/refresh ownership & baseline (R6) ----
@@ -1615,15 +1794,17 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
       state: 'migrating',
       pendingStop: null,
       mixedReadDigest: null,
+      confirmedMixedDigest: null,
       lastSaveAt: c.now,
+      lastMigrateSaveAt: c.now,
       versionSends: carriedVersionSends,
       rollback: null,
     };
     writeJson(ownerPath, own);
+    c.ownership = own;
   } else if (!own.baselineLocked || own.baselineRunId !== c.runId || own.state !== 'migrating' || !own.migrationConfirmed) {
     own = {
       ...own,
-      // R3 + O7: Before structure is inserted, always refresh places afresh from current headings!
       ...(!hasOurStructure && { columns: freshColumns, jobsHeaderBefore: trimmedRow(jobsHeader) }),
       rowDigests: computeRowDigests(rows),
       baselineRunId: c.runId,
@@ -1632,10 +1813,12 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
       state: 'migrating',
       pendingStop: null,
       mixedReadDigest: null,
+      confirmedMixedDigest: null,
       migratedRowCount: undefined,
       rollback: null,
     };
     writeJson(ownerPath, own);
+    c.ownership = own;
   }
 
   // ---- Step 3 (R3): ONE atomic call starting with `addTab` + `writeHeader` + `insertColumns` + 3 `Jobs` headers ----
@@ -1646,9 +1829,11 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
         'The Jobs tab grid is narrower than its headings', ['Ask whoever set up Tapjob to check the Jobs tab.']);
     }
     const cols = { startIndex, applicationStatus: startIndex, employerHistory: startIndex + 1, historyRows: startIndex + 2 };
-    own = { ...own, columns: cols, jobsHeaderBefore: trimmedRow(jobsHeader), lastSaveAt: c.now };
+    own = { ...own, columns: cols, jobsHeaderBefore: trimmedRow(jobsHeader), lastSaveAt: c.now, lastMigrateSaveAt: c.now };
     writeJson(ownerPath, own);
+    c.ownership = own;
     const histHeaders = Object.keys(tabsForVersion(2).ApplicationHistory.columns);
+    rmSync(c.project.at('migration-wait.json'), { force: true });
     return perform([
       { op: 'addTab', sheetId: binding.sheetId, tab: APPLICATION_HISTORY_TAB, tabId: own.tabId },
       { op: 'writeHeader', sheetId: binding.sheetId, tab: APPLICATION_HISTORY_TAB, header: histHeaders },
@@ -1678,7 +1863,10 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
       batch.push(encoded);
       bytes += size;
     }
-    writeJson(ownerPath, { ...own, lastSaveAt: c.now });
+    own = { ...own, lastSaveAt: c.now, lastMigrateSaveAt: c.now };
+    writeJson(ownerPath, own);
+    c.ownership = own;
+    rmSync(c.project.at('migration-wait.json'), { force: true });
     return perform([{ op: 'appendRows', sheetId: binding.sheetId, tab: APPLICATION_HISTORY_TAB, header: actualHistHeader, rows: batch }]);
   }
 
@@ -1693,15 +1881,11 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
     }
   }
   if (listUpdates.length > 0) {
-    writeJson(ownerPath, { ...own, lastSaveAt: c.now });
+    own = { ...own, lastSaveAt: c.now, lastMigrateSaveAt: c.now };
+    writeJson(ownerPath, own);
+    c.ownership = own;
+    rmSync(c.project.at('migration-wait.json'), { force: true });
     return perform([{ op: 'updateCells', sheetId: binding.sheetId, cells: listUpdates.slice(0, MIGRATE_BATCH_ROWS) }]);
-  }
-
-  // ---- Step 4c (R5): Settle any explicit `historyWarning` whose `history` blocker was already cleared on v1 ----
-  const settledWarningCells = planV1SettledWarningDenials(rows, storeV1, c);
-  if (settledWarningCells.length > 0) {
-    writeJson(ownerPath, { ...own, lastSaveAt: c.now });
-    return perform([{ op: 'updateCells', sheetId: binding.sheetId, cells: settledWarningCells.slice(0, MIGRATE_BATCH_ROWS) }]);
   }
 
   // ---- Step 5: Check fresh full read against digests & full v1/v2 parity, then set schemaVersion = '2' ALONE ----
@@ -1711,17 +1895,19 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
       `The Sheet changed during migration: ${digestFault}`,
       [`${AGAIN_MIGRATE} to copy the change and check again.`]);
   }
-  const parity = verifyV1V2Parity(rows, c.now);
+  const parity = verifyV1V2Parity(rows, c.now, { direction: 'forward' });
   if (!parity.ok) {
-    return stopReleasing(c, binding, rows, profile, ownerPath, own,
-      `Pre-switch check failed: ${parity.reason}`,
-      [R4_START_OVER]);
+    return stopWithRenameWait(c, binding, rows, profile, ownerPath, own, 'preSwitchParity',
+      `Pre-switch check failed: ${parity.reason}`);
   }
 
   // R2: Record try of '2' in ownership record BEFORE returning the version cell save!
+  rmSync(c.project.at('migration-wait.json'), { force: true });
   noteVersionSend(ownerPath, own, '2', c.now, {
+    lastMigrateSaveAt: c.now,
     migratedRowCount: parity.storeV2.applicationHistory.length,
     mixedReadDigest: null,
+    confirmedMixedDigest: null,
   });
   return versionCellOp(c, binding, rows, '2');
 }
@@ -1732,7 +1918,8 @@ function runRollback(c, binding, rows, rawVer, profile, ownership, { allNames, t
   const ownerPath = c.project.at('migration.json');
   const owner = { deviceId: binding.deviceId, runId: c.runId };
 
-  finishPendingStop(c, binding, profile, ownerPath, ownership);
+  ownership = clearWrongVersionNotes(c, ownerPath, ownership, rawVer);
+  finishPendingStop(c, binding, profile, ownerPath, ownership, rawVer);
 
   // Already back at version 1 (finish releasing locks if interrupted right after '1' landed)
   if (rawVer === 1) {
@@ -1849,7 +2036,15 @@ function runRollback(c, binding, rows, rawVer, profile, ownership, { allNames, t
       return versionCellOp(c, binding, rows, '2');
     }
 
-    // Check holds after wait: note in ownership record that '1' is being sent, THEN set version to '1' ALONE!
+    // Point 4 (O2): Verify both readable columns are blank on this fresh read AFTER the wait;
+    // if a late Step 6 text landed on `2-to-1`, blank it and read back before ever sending '1'!
+    const leftoverTexts = readableColumnCells(c, rows, check.storeV2, { blankAll: true });
+    if (leftoverTexts.length > 0) {
+      writeJson(ownerPath, { ...ownership, lastSaveAt: c.now });
+      return perform([{ op: 'updateCells', sheetId: binding.sheetId, cells: leftoverTexts.slice(0, MIGRATE_BATCH_ROWS * 2) }]);
+    }
+
+    // Check holds and both readable columns are blank: note '1' is being sent, THEN set version to '1' ALONE!
     noteVersionSend(ownerPath, ownership, '1', c.now, {
       rollback: { ...rb, sendingOne: true },
     });
@@ -1892,10 +2087,15 @@ function runRollback(c, binding, rows, rawVer, profile, ownership, { allNames, t
         return perform([lockCellOp(c, binding, rows, '')]);
       }
       const abortReason = ownership.rollback.abortReason ?? 'History changed during the way back';
+      const broken = notWholeJobs(storeV2);
       writeJson(ownerPath, { ...ownership, state: 'done', baselineLocked: false, rollback: null });
       unlockLocal(c, binding.sheetId, binding.deviceId);
+      // Point 11 (O8): Say what the check found; only say records are intact when every job is whole!
+      const statusLine = broken.length === 0
+        ? 'Your version 2 records are intact. Fix forward on version 2.'
+        : `Some version 2 records need review (${broken.length} job${broken.length === 1 ? '' : 's'} held). Fix forward on version 2.`;
       stop(`The way back stopped and the Sheet was returned safely to version 2: ${abortReason.replace(/\.$/, '')}`,
-        'Your version 2 records are intact. Fix forward on version 2.');
+        statusLine);
     }
 
     // R2: Never write '2-to-1' while a try of '1' is < 15 min old!
@@ -1904,6 +2104,19 @@ function runRollback(c, binding, rows, rawVer, profile, ownership, { allNames, t
       return stopReleasing(c, binding, rows, profile, ownerPath, ownership,
         `A save of version 1 was sent ${recentOne.elapsed} minutes ago and may still arrive`,
         [`Wait ${recentOne.left} more minute${recentOne.left === 1 ? '' : 's'}, then ${AGAIN_ROLLBACK.toLowerCase()}.`]);
+    }
+
+    // Point 4 (O2): Before starting a new way back, wait >= 15 min after the update's last save
+    // so no delayed Step 6 readable-column save is still in flight!
+    if (ownership.state !== 'rollingBack' && !holdsLock(profile, owner)) {
+      const lastMig = ownership.lastMigrateSaveAt ?? ownership.lastSaveAt;
+      const elapsedMig = minutesSince(lastMig, c.now);
+      if (elapsedMig < ROLLBACK_WAIT_MINUTES) {
+        const left = Math.max(1, Math.ceil(ROLLBACK_WAIT_MINUTES - elapsedMig));
+        return stopReleasing(c, binding, rows, profile, ownerPath, ownership,
+          `The update’s last save was ${Math.max(0, Math.floor(elapsedMig))} minutes ago and a late save may still arrive`,
+          [`Stop everything that uses the Sheet, wait ${left} more minute${left === 1 ? '' : 's'}, then ${AGAIN_ROLLBACK.toLowerCase()}.`]);
+      }
     }
 
     const check = canRollBack(rows, c.now);
@@ -1917,6 +2130,7 @@ function runRollback(c, binding, rows, rawVer, profile, ownership, { allNames, t
         'Ready to take your Sheet back from version 2 to version 1',
         'Will blank applicationStatus and employerHistory, set schemaVersion to 2-to-1, wait 15 minutes, check again, then set schemaVersion to 1',
         'The ApplicationHistory tab, its rows and the lists will stay',
+        'Before saying yes: stop every other machine and run that uses this Sheet, close their threads and wait 15 minutes',
       ], ['Say “yes, take my Sheet back to version 1” to proceed.', 'Say “stop” to stay on version 2.']);
     }
 
@@ -1998,10 +2212,13 @@ export function planMigration(given, { lockRoot, session, now = new Date().toISO
       stop('This machine has been turned off as a writer', 'Continue on the machine that is set up as the writer.');
     }
 
-    const ownership = readJson(c.project.at('migration.json'), 'The migration ownership record', isOwnership);
+    const { ownership, damaged } = loadOwnership(c.project.at('migration.json'));
+    c.damagedOwnership = damaged;
+    c.ownerPath = c.project.at('migration.json');
+    c.ownership = ownership;
 
     if (!c.input.file) {
-      recordIssuedRun(locksRoot, binding.sheetId, c.runId);
+      if (!hadRunId) recordIssuedRun(locksRoot, binding.sheetId, c.runId);
       return { ...needSheet(c, binding.sheetId, 'metadata'), account: binding.mailbox, runId: c.runId };
     }
     const earlySheet = checkSheet(binding, c.input.file, binding.mailbox);
@@ -2011,14 +2228,14 @@ export function planMigration(given, { lockRoot, session, now = new Date().toISO
     if (earlySheet.missing) throw new TapjobError('INCOMPLETE_READ', earlySheet.reason, { missing: earlySheet.missing });
 
     if (!c.input.tabs || !Array.isArray(c.input.tabNames)) {
-      recordIssuedRun(locksRoot, binding.sheetId, c.runId);
+      if (!hadRunId) recordIssuedRun(locksRoot, binding.sheetId, c.runId);
       return { ...needSheet(c, binding.sheetId, 'rows'), account: binding.mailbox, runId: c.runId };
     }
 
     const meta = checkTabIdsAndColumns(c.input);
     const rows = readAllTabs(c.input);
     if (!rows || !TAB_NAMES.every((t) => rows[t])) {
-      recordIssuedRun(locksRoot, binding.sheetId, c.runId);
+      if (!hadRunId) recordIssuedRun(locksRoot, binding.sheetId, c.runId);
       return { ...needSheet(c, binding.sheetId, 'rows'), account: binding.mailbox, runId: c.runId };
     }
 
@@ -2038,6 +2255,9 @@ export function planMigration(given, { lockRoot, session, now = new Date().toISO
     }
     const { profile: typedProfile } = loadStore(profileCheckSnap, { tabs: ['Profile'], versions: SCHEMA_VERSIONS });
     c.timeZone = typedProfile.timeZone ?? c.timeZone;
+    c.rows = rows;
+    c.rawVer = rawVer;
+    c.profile = typedProfile;
 
     if (!typedProfile.setupComplete) {
       stop('Setup is not finished on this Sheet', 'Finish setup before updating the Sheet.');
@@ -2055,7 +2275,8 @@ export function planMigration(given, { lockRoot, session, now = new Date().toISO
       ? runRollback(c, binding, rows, rawVer, typedProfile, ownership, { ...meta, tabIds: c.input.tabIds })
       : runMigrate(c, binding, rows, rawVer, typedProfile, ownership, { ...meta, tabIds: c.input.tabIds });
 
-    if (['do', 'need', 'ask'].includes(result.step)) {
+    // Point 9 (O3): Only IDs created by this command itself are recorded as issued runs!
+    if (!hadRunId && ['do', 'need', 'ask'].includes(result.step)) {
       recordIssuedRun(locksRoot, binding.sheetId, c.runId);
     }
     const goesOn = ['do', 'need'].includes(result.step);
@@ -2066,7 +2287,7 @@ export function planMigration(given, { lockRoot, session, now = new Date().toISO
     const unread = { CHANGED_READ: 'again', INCOMPLETE_READ: 'proof' }[error.code];
     const told = session && error.missing ? forClaude({ reason: error.message, missing: error.missing }, c.input).reason : error.message;
     if (unread) {
-      if (locksRoot && c.binding?.sheetId) recordIssuedRun(locksRoot, c.binding.sheetId, c.runId);
+      if (!hadRunId && locksRoot && c.binding?.sheetId) recordIssuedRun(locksRoot, c.binding.sheetId, c.runId);
       return { ...need(unread, { reason: told }), account: c.binding?.mailbox, runId: c.runId };
     }
     if (error.misused) {
@@ -2083,7 +2304,26 @@ export function planMigration(given, { lockRoot, session, now = new Date().toISO
     } else {
       throw error;
     }
-    if (locksRoot && c.binding?.sheetId) recordIssuedRun(locksRoot, c.binding.sheetId, c.runId);
+    // Point 10 (O4): One central exit — any stop thrown while this run holds the Sheet lock
+    // releases BOTH locks first instead of stranding them!
+    const owner = c.binding ? { deviceId: c.binding.deviceId, runId: c.runId } : null;
+    if (owner && c.rows && c.profile && holdsLock(c.profile, owner) && profileHasLockRow(c.rows.Profile)) {
+      if (c.ownership && c.ownerPath) {
+        writeJson(c.ownerPath, {
+          ...c.ownership,
+          baselineLocked: false,
+          pendingStop: { runId: c.runId, version: String(c.rawVer ?? ''), reason, actions },
+          lastSaveAt: c.now,
+        });
+      }
+      if (!hadRunId && locksRoot && c.binding?.sheetId) recordIssuedRun(locksRoot, c.binding.sheetId, c.runId);
+      return {
+        ...perform([lockCellOp(c, c.binding, c.rows, '')]),
+        account: c.profile.mailbox,
+        runId: c.runId,
+      };
+    }
+    if (!hadRunId && locksRoot && c.binding?.sheetId) recordIssuedRun(locksRoot, c.binding.sheetId, c.runId);
     return letGo(c, { step: 'blocked', runId: c.runId, screen: screen(c, 'Stopped', ['! Sheet update stopped here', reason], actions) });
   }
 }
@@ -2112,7 +2352,7 @@ function main() {
   } catch (error) {
     result = {
       step: 'blocked',
-      reason: lockErrorReason(error) ?? `Sheet update stopped (${error.code ?? error.name}), and nothing was changed. Check the input and try again.`,
+      reason: lockErrorReason(error) ?? `Sheet update stopped (${error.code ?? error.name}). Check the input and try again.`,
     };
   }
   process.stdout.write(`${JSON.stringify(result)}\n`);

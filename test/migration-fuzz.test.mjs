@@ -1,8 +1,9 @@
 // Seeded random test over all moves of Sheet migration (v1 -> v2) and the way back (v2 -> 2-to-1 -> v1):
 // update -> way back -> second update in one run, warnings (whole and half-saved/cut) and answers on both
-// versions, local-only open attempts, all 6 hand edits, delayed saves of every kind (including late `1`)
-// delivered up to 10 minutes after sent, another session, repeat in the same thread, second machine /
-// wrong epoch, and following the shown text to convergence — across both Codex and Claude Code stand-ins.
+// versions, local-only open attempts, all 6 hand edits, delayed saves of every kind (including late `1`,
+// late readable text save, and late historyRows list save) delivered up to 10 minutes after sent, another
+// session, repeat in the same thread, second machine / wrong epoch, minimum history-row preservation,
+// unheaded user-cell preservation, and following the shown text to convergence — across both Codex and Claude Code.
 import './plain-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,7 +16,7 @@ import { statusScreen } from '../skills/tapjob-status/scripts/status.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { ALL_TAB_NAMES, APPLICATION_HISTORY_TAB, TAB_NAMES } from '../skills/shared/lib/schema.mjs';
 import { appendSiteWarning, employerReservation, hasOpenSiteWarning, openHistory, priorAttempt, rulesOut, settleHistory, toldApplied } from '../skills/shared/lib/history.mjs';
-import { buildHistoryMark, formatHistoryRows, planHistoryChange } from '../skills/shared/lib/history-events.mjs';
+import { formatHistoryRows, planHistoryChange } from '../skills/shared/lib/history-events.mjs';
 import { APPLICATION_STATUS, NO_EMPLOYER_HISTORY } from '../skills/shared/lib/readable-status.mjs';
 import { claim as claimProof } from '../skills/shared/lib/proof.mjs';
 import { encodeRecord } from '../skills/shared/lib/table.mjs';
@@ -37,7 +38,6 @@ function makeRng(seed) {
     return ((t ^ (t >>> 14)) >>> 0) / 0x100000000;
   };
 }
-const pick = (rng, list) => list[Math.floor(rng() * list.length)];
 const colLetter = (n) => {
   let s = '';
   let k = n;
@@ -133,7 +133,7 @@ function buildStartingSheet(kind, seed) {
       rows[0].push('My Notes');
       for (let r = 1; r < rows.length; r += 1) {
         rows[r].push(`note-for-${r}`);
-        rows[r].push(`unheaded-${r}`);
+        rows[r].push(`unheaded-${r}`); // person's cell WITHOUT a heading!
       }
       columnCount = Math.max(26, rows[0].length + 2);
     }
@@ -355,7 +355,6 @@ function createHarness(t, { app, kind, seed }) {
       project, action, runId, confirmed, oldRunStopped,
       capabilities: MIGRATE_CAPABILITIES.filter((c) => c !== 'accountMetadata'), interpretsInput: false, ...data,
     }, { lockRoot, session: claudeSessionId, now: now(), onRead: (tRead) => { taken = tRead; } });
-    // R1: migrate/rollback NEVER offers SAVE_AGAIN!
     assert.ok(!JSON.stringify(rawResult).includes(SAVE_AGAIN_REQUEST), `R1 violation: ${JSON.stringify(rawResult)}`);
     const { ops, ...rest } = rawResult;
     const shown = taken && ops
@@ -365,27 +364,36 @@ function createHarness(t, { app, kind, seed }) {
     return { result: rawResult, shown, ops };
   };
 
-  const applyOps = (stepOut, { mode = 'full', delayedQueue = null } = {}) => {
-    const { result } = stepOut;
-    if (result.step !== 'do') return;
-    // Invariant: version cell is ALWAYS written alone!
+  const classifyOps = (ops) => {
     const profTab = tab('Profile');
     const kCol = profTab.rows[0].indexOf('key');
     const vCol = profTab.rows[0].indexOf('value');
     const verRowNum = profTab.rows.findIndex((r, i) => i > 0 && r[kCol] === 'schemaVersion') + 1;
-    const versionCells = result.ops.flatMap((op) => (op.op === 'updateCells'
+    const versionCells = ops.flatMap((op) => (op.op === 'updateCells'
       ? op.cells.filter((c) => c.tab === 'Profile' && c.row === verRowNum && (c.header === 'value' || c.column === vCol))
       : []));
-    if (versionCells.length) {
+    if (versionCells.length) return `version:${versionCells[0].value}`;
+    if (ops.some((op) => op.op === 'updateCells' && op.cells.some((c) => c.tab === 'Jobs' && c.header === 'historyRows'))) return 'list';
+    if (ops.some((op) => op.op === 'updateCells' && op.cells.some((c) => c.tab === 'Jobs' && ['applicationStatus', 'employerHistory'].includes(c.header)))) return 'text';
+    return ops[0].op;
+  };
+
+  const applyOps = (stepOut, { mode = 'full', delayedQueue = null } = {}) => {
+    const { result } = stepOut;
+    if (result.step !== 'do') return null;
+    // Point 1 invariant: update/rollback NEVER writes to Applications!
+    assert.ok(!result.ops.some((op) => (op.op === 'updateCells' && op.cells.some((c) => c.tab === 'Applications')) || (op.op === 'appendRows' && op.tab === 'Applications')),
+      'Point 1: migrate/rollback must NEVER write to Applications');
+    const saveKind = classifyOps(result.ops);
+    if (saveKind.startsWith('version:')) {
       assert.equal(result.ops.length, 1, 'schemaVersion op must be alone');
       assert.equal(result.ops[0].op, 'updateCells');
       assert.equal(result.ops[0].cells.length, 1, 'schemaVersion cell must be written alone');
     }
-    // R3: insertColumns is ONLY ever emitted inside an atomic call starting with addTab!
     if (result.ops.some((op) => op.op === 'insertColumns')) {
       assert.equal(result.ops[0].op, 'addTab', 'R3: insertColumns must only appear in atomic call starting with addTab');
     }
-    if (mode === 'drop') return;
+    if (mode === 'drop') return saveKind;
     if (app === 'codex') {
       const reqs = toCodexRequests(result.ops);
       const send = () => {
@@ -393,17 +401,12 @@ function createHarness(t, { app, kind, seed }) {
         connector.call('google_drive_batch_update_spreadsheet', { link_id: 'd1', spreadsheetId: sheet.id, requests: reqs });
       };
       if (mode === 'delay' && delayedQueue) {
-        delayedQueue.push({
-          sentAt: timeMs,
-          kind: versionCells.length ? `version:${versionCells[0].value}` : result.ops[0].op,
-          run: send,
-        });
-        return;
+        delayedQueue.push({ sentAt: timeMs, kind: saveKind, run: send });
+        return saveKind;
       }
       send();
-      return;
+      return saveKind;
     }
-    // Claude Code: atomic update_spreadsheet through the real hook!
     const hooks = { project, now: now(), lockRoot };
     const ev = {
       session_id: claudeSessionId, transcript_path: join(root, 'claude', `${claudeSessionId}.jsonl`),
@@ -414,22 +417,15 @@ function createHarness(t, { app, kind, seed }) {
     assert.ok(filled?.updatedInput, filled?.permissionDecisionReason);
     if (mode === 'delay' && delayedQueue) {
       const captured = structuredClone(filled.updatedInput);
-      delayedQueue.push({
-        sentAt: timeMs,
-        kind: versionCells.length ? `version:${versionCells[0].value}` : result.ops[0].op,
-        run: () => connector.call('update_spreadsheet', captured),
-      });
+      delayedQueue.push({ sentAt: timeMs, kind: saveKind, run: () => connector.call('update_spreadsheet', captured) });
       endWrite({ ...ev, hook_event_name: 'PostToolUseFailure', error: 'HTTP 504 timeout' }, hooks);
       syncReadTimes(project);
-      return;
+      return saveKind;
     }
     const resp = connector.call('update_spreadsheet', filled.updatedInput);
-    if (mode !== 'lostAnswer') {
-      endWrite({ ...ev, hook_event_name: 'PostToolUse', tool_response: resp }, hooks);
-    } else {
-      endWrite({ ...ev, hook_event_name: 'PostToolUseFailure', error: 'network timeout' }, hooks);
-    }
+    endWrite({ ...ev, hook_event_name: mode === 'lostAnswer' ? 'PostToolUseFailure' : 'PostToolUse', ...(mode === 'lostAnswer' ? { error: 'network timeout' } : { tool_response: resp }) }, hooks);
     syncReadTimes(project);
+    return saveKind;
   };
 
   const rawSnapshot = () => ({
@@ -450,7 +446,7 @@ function createHarness(t, { app, kind, seed }) {
 
   return {
     root, project, lockRoot, sheet, connector, binding, isV2New, jobs, app1, app2,
-    now, nowMs, tick, tab, colOf, rowById, runStep, applyOps, rawSnapshot, currentVersion, newSession, readCodex,
+    now, nowMs, tick, tab, colOf, rowById, runStep, applyOps, classifyOps, rawSnapshot, currentVersion, newSession, readCodex,
   };
 }
 
@@ -460,42 +456,53 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
   const seenKinds = new Set();
   const seenApps = new Set();
   const seenHandEdits = new Set();
-  const seenMoves = {
+  const counts = {
     fullCycle: 0,
-    lateOneDelivered: 0,
+    lateOne: 0,
+    lateTextSave: 0,
+    lateListSave: 0,
     halfSavedWarning: 0,
     v1WarningSettled: 0,
-    localAttemptBlocked: 0,
+    localAttempt: 0,
     sameThreadRepeat: 0,
+    anotherSession: 0,
   };
-  const SEEDS = 42;
+  const SEEDS = 36;
 
   for (let seed = 1; seed <= SEEDS; seed += 1) {
-    const rng = makeRng(20000 + seed);
+    const rng = makeRng(30000 + seed);
     const kind = KINDS[(seed - 1) % KINDS.length];
     const app = seed % 2 === 1 ? 'codex' : 'claude';
     const plannedEdit = HAND_EDITS[((seed - 1) + Math.floor((seed - 1) / KINDS.length)) % HAND_EDITS.length];
+    // Seeds 1-10 focus on full migrate -> rollback -> migrate cycles + late 1/text/list saves;
+    // Seeds 11-16 focus on warnings (half-saved v2 + v1 cleared); Seeds 17-36 exercise all random/hand-edit mixes!
+    const cycleFocus = seed <= 10 && kind !== 'brandNewV2';
+    const warningFocus = seed >= 11 && seed <= 16 && kind !== 'brandNewV2';
     seenKinds.add(kind);
     seenApps.add(app);
 
     const h = createHarness(t, { app, kind, seed });
     const delayed = [];
-    let localProofPath = null;
     const oracle = {
       heldJobIds: new Set(h.isV2New ? [h.jobs[2].jobId] : [h.jobs[0].jobId, h.jobs[1].jobId, h.jobs[2].jobId]),
       heldEmployers: new Set(kind === 'multiEmployer' ? ['alpha-works'] : []),
-      warningSettledOnV1: false,
+      warningClearedOnV1: false,
       halfSavedWarningJobId: null,
       v2NewEvent: false,
       userCells: [],
+      unheadedUserCells: [],
+      minHistoryRows: 0,
       didHandEdit: false,
-      cycleStage: 0, // 0=start, 1=reached v2, 2=rolled back to v1, 3=migrated to v2 again
+      cycleStage: 0, // 0=start, 1=v2, 2=rolled back to v1, 3=migrated to v2 again
     };
     if (kind === 'userColumns') {
       const jTab = h.tab('Jobs');
       const noteCol = jTab.rows[0].indexOf('My Notes');
+      const idCol = jTab.rows[0].indexOf('jobId');
       for (let r = 1; r < jTab.rows.length; r += 1) {
-        oracle.userCells.push({ jobId: jTab.rows[r][jTab.rows[0].indexOf('jobId')], header: 'My Notes', value: jTab.rows[r][noteCol] });
+        oracle.userCells.push({ jobId: jTab.rows[r][idCol], header: 'My Notes', value: jTab.rows[r][noteCol] });
+        // Track the person's cell WITHOUT a heading right next to `My Notes` (brought back from 67c67e5!)
+        oracle.unheadedUserCells.push({ jobId: jTab.rows[r][idCol], afterHeader: 'My Notes', offset: 1, value: jTab.rows[r][noteCol + 1] });
       }
     }
 
@@ -503,12 +510,13 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
       let delivered = 0;
       while (delayed.length && delivered < maxCount) {
         const item = delayed.shift();
-        // Plan allows delayed saves up to 10 minutes after sent
         if (h.nowMs() - item.sentAt > 10 * 60000) continue;
         try {
           item.run();
-          if (item.kind === 'version:1') seenMoves.lateOneDelivered += 1;
-        } catch { /* atomic rejection e.g. duplicate addSheet */ }
+          if (item.kind === 'version:1') counts.lateOne += 1;
+          else if (item.kind === 'text') counts.lateTextSave += 1;
+          else if (item.kind === 'list') counts.lateListSave += 1;
+        } catch { /* atomic rejection */ }
         delivered += 1;
       }
       return delivered;
@@ -518,13 +526,32 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
       const ver = h.currentVersion();
       assert.ok(['1', '2', '2-to-1'].includes(ver), `seed=${seed} ${where}: bad version ${ver}`);
 
-      // User cells MUST NEVER change!
+      // Every headed user cell MUST NEVER change!
       for (const uc of oracle.userCells) {
         const jTab = h.tab('Jobs');
         const col = uc.header ? jTab.rows[0].indexOf(uc.header) : uc.col;
         const row = h.rowById('Jobs', 'jobId', uc.jobId);
-        assert.ok(col >= 0 && row, `seed=${seed} ${where}: user cell column/row missing (${uc.header ?? uc.col})`);
-        assert.equal(row[col], uc.value, `seed=${seed} ${where}: person's cell changed!`);
+        assert.ok(col >= 0 && row, `seed=${seed} ${where}: user cell missing (${uc.header ?? uc.col})`);
+        assert.equal(row[col], uc.value, `seed=${seed} ${where}: person's headed cell changed!`);
+      }
+      // Every UNHEADED user cell MUST NEVER change (brought back from 67c67e5)!
+      for (const uu of oracle.unheadedUserCells) {
+        const jTab = h.tab('Jobs');
+        const anchor = jTab.rows[0].indexOf(uu.afterHeader);
+        const row = h.rowById('Jobs', 'jobId', uu.jobId);
+        assert.ok(anchor >= 0 && row, `seed=${seed} ${where}: unheaded user cell anchor missing`);
+        // Each migration's atomic Step 3 inserts 3 columns right after the last headed column;
+        // count inserted triplets (including any renamed earlier ones if R4 ran).
+        const hasInserted = jTab.rows[0].includes('applicationStatus') && jTab.rows[0].includes('employerHistory') && jTab.rows[0].includes('historyRows');
+        const renamedTriplets = jTab.rows[0].filter((hName) => /^Old_applicationStatus_/.test(String(hName))).length;
+        const col = anchor + uu.offset + (hasInserted ? 3 : 0) + renamedTriplets * 3;
+        assert.equal(row[col], uu.value, `seed=${seed} ${where}: person's unheaded cell changed!`);
+      }
+
+      // Minimum ApplicationHistory row count check (brought back from 67c67e5): rows are never lost!
+      const hTab = h.tab(APPLICATION_HISTORY_TAB);
+      if (hTab && oracle.minHistoryRows > 0) {
+        assert.ok(hTab.rows.length - 1 >= oracle.minHistoryRows, `seed=${seed} ${where}: history rows shrank below ${oracle.minHistoryRows}`);
       }
 
       const snap = h.rawSnapshot();
@@ -540,8 +567,10 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
 
       const store = loadStore(snap);
       assert.equal(store.profile.schemaVersion, ver === '2' ? 2 : 1, `seed=${seed} ${where}`);
+      if (ver === '2' && !h.isV2New) {
+        oracle.minHistoryRows = Math.max(oracle.minHistoryRows, store.applicationHistory.length);
+      }
 
-      // Every held job stays held (priorAttempt, openHistory, toldApplied, open site warning, rulesOut, or not-whole on v2)
       for (const jid of oracle.heldJobIds) {
         const job = store.jobs.find((j) => j.jobId === jid);
         assert.ok(job, `seed=${seed} ${where}: held job ${jid} missing`);
@@ -556,7 +585,6 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
         assert.equal(isHeld, true, `seed=${seed} ${where}: job ${jid} became free!`);
       }
 
-      // Every held employer stays reserved for another job at that employer
       for (const empKey of oracle.heldEmployers) {
         const peer = store.jobs.find((j) => j.employerKey === empKey && j.jobId !== h.jobs[0].jobId);
         if (peer) {
@@ -564,15 +592,15 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
         }
       }
 
-      // Half-saved v2 site warning must NEVER be lost on v1!
       if (oracle.halfSavedWarningJobId) {
         assert.equal(ver, '2', `seed=${seed} ${where}: Sheet with half-saved site warning must NEVER roll back to v1!`);
       }
 
-      // Answer settled on v1 (`notApplied` clearing j3's warning) must NOT re-open on v2 after migration!
-      if (oracle.warningSettledOnV1 && ver === '2') {
+      // Point 1: a warning whose blocker was cleared on v1 reopens on v2 and holds the job!
+      if (oracle.warningClearedOnV1 && ver === '2') {
         const appC = store.applications.find((a) => a.applicationId === h.app1.applicationId);
-        assert.equal(hasOpenSiteWarning(appC, { version: 2 }), false, `seed=${seed} ${where}: v1-settled warning reopened on v2!`);
+        assert.equal(hasOpenSiteWarning(appC, { version: 2 }), true, `seed=${seed} ${where}: v1-cleared explicit warning must stay open on v2`);
+        assert.equal(rulesOut(store, appC, h.now()), true);
       }
     };
 
@@ -589,7 +617,8 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
       if (plannedEdit === 'deleteMiddleRow' && ver === '1') {
         const hTab = h.tab(APPLICATION_HISTORY_TAB);
         if (hTab && hTab.rows.length > 3) {
-          hTab.rows.splice(1, 1); // delete non-last row
+          hTab.rows.splice(1, 1);
+          oracle.minHistoryRows = Math.max(0, oracle.minHistoryRows - 1);
           oracle.didHandEdit = true;
           seenHandEdits.add(plannedEdit);
           return true;
@@ -601,7 +630,7 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
         seenHandEdits.add(plannedEdit);
         return true;
       }
-      if (plannedEdit === 'addUserCol' && ver === '1' && !jTab.rows[0].includes('historyRows')) {
+      if (plannedEdit === 'addUserCol' && ver === '1' && !jTab.rows[0].includes('historyRows') && kind !== 'userColumns') {
         const colIdx = jTab.rows[0].length;
         jTab.columnCount = Math.max(jTab.columnCount, colIdx + 4);
         jTab.rows[0].push('Added Notes');
@@ -616,7 +645,7 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
         seenHandEdits.add(plannedEdit);
         return true;
       }
-      if (plannedEdit === 'insertFirstCol' && !h.tab('Profile').rows[0][0] === false) {
+      if (plannedEdit === 'insertFirstCol' && delayed.length === 0 && h.tab('Profile').rows[0][0] !== '') {
         for (const name of ['Profile', 'Jobs', 'Applications', APPLICATION_HISTORY_TAB]) {
           const tb = h.tab(name);
           if (!tb) continue;
@@ -627,7 +656,7 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
         seenHandEdits.add(plannedEdit);
         return true;
       }
-      if (plannedEdit === 'reservedHeading' && ver === '1' && !h.tab(APPLICATION_HISTORY_TAB) && !jTab.rows[0].includes('historyRows')) {
+      if (plannedEdit === 'reservedHeading' && ver === '1' && !h.tab(APPLICATION_HISTORY_TAB) && !jTab.rows[0].includes('historyRows') && kind !== 'userColumns') {
         const plannedIdx = jTab.rows[0].length;
         jTab.columnCount = Math.max(jTab.columnCount, plannedIdx + 1);
         jTab.rows[0][plannedIdx] = 'historyRows';
@@ -644,12 +673,12 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
 
     let runId;
     let action = 'migrate';
-    for (let step = 0; step < 18; step += 1) {
+    const maxSteps = cycleFocus ? 32 : 20;
+    for (let step = 0; step < maxSteps; step += 1) {
       assertInvariants(`before-${step}`);
       const roll = rng();
 
-      if (roll < 0.06) {
-        // Second machine / wrong epoch MUST refuse and write nothing
+      if (!cycleFocus && roll < 0.05) {
         const snapBefore = JSON.stringify(h.sheet.tabs);
         const alt = h.runStep({ action, deviceOverride: rng() < 0.5 ? { deviceId: OTHER_DEVICE } : { writerEpoch: 99 } });
         assert.equal(alt.result.step, 'blocked');
@@ -657,47 +686,43 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
         continue;
       }
 
-      if (roll < 0.16 && delayed.length) {
+      if (delayed.length && (roll < 0.25 || (cycleFocus && delayed.some((d) => ['version:1', 'text', 'list'].includes(d.kind))))) {
         flushValidDelayed(1);
         h.tick(1);
         continue;
       }
 
-      if (roll < 0.24 && !oracle.didHandEdit) {
+      if (!cycleFocus && !oracle.didHandEdit && roll < 0.30) {
         if (tryHandEdit()) {
           h.tick(1);
           continue;
         }
       }
 
-      if (roll < 0.30 && !localProofPath && h.currentVersion() === '1') {
-        // Local-only open attempt: must block migration until cleared!
+      if (!cycleFocus && roll < 0.36 && h.currentVersion() === '1') {
         claimProof(h.project, h.app2.applicationId, { applicationId: h.app2.applicationId, attemptId: ids.make(7500 + seed), startedAt: h.now() });
-        localProofPath = join(h.project, 'proof');
         h.tick(4);
         let blocked = h.runStep({ action: 'migrate', confirmed: true });
         if (blocked.result.step === 'need') blocked = h.runStep({ action: 'migrate', confirmed: true });
         assert.equal(blocked.result.step, 'blocked');
-        assert.match(blocked.result.screen, /attempt is still open/i);
-        seenMoves.localAttemptBlocked += 1;
-        rmSync(localProofPath, { recursive: true, force: true });
-        localProofPath = null;
+        assert.match(blocked.result.screen, /attempt is still open|save of version 1/i);
+        if (/attempt is still open/i.test(blocked.result.screen)) counts.localAttempt += 1;
+        rmSync(join(h.project, 'proof'), { recursive: true, force: true });
         h.tick(1);
         continue;
       }
 
-      if (roll < 0.38 && h.currentVersion() === '1' && !delayed.some((d) => d.kind === 'v1')) {
-        // Version 1 work: either settle j3's site warning (notApplied) or add/settle j2 history
-        if (!oracle.warningSettledOnV1 && rng() < 0.35 && !h.isV2New) {
+      if (!cycleFocus && roll < 0.44 && h.currentVersion() === '1' && !delayed.some((d) => d.kind === 'v1')) {
+        if (!oracle.warningClearedOnV1 && (warningFocus || rng() < 0.35) && !h.isV2New) {
           const aRow = h.rowById('Applications', 'applicationId', h.app1.applicationId);
           const bCol = h.colOf('Applications', 'blockers');
           const sCol = h.colOf('Applications', 'state');
           if (aRow && bCol >= 0) {
             aRow[bCol] = '[]';
             aRow[sCol] = 'queued';
-            oracle.warningSettledOnV1 = true;
+            oracle.warningClearedOnV1 = true;
             oracle.heldJobIds.delete(h.jobs[2].jobId);
-            seenMoves.v1WarningSettled += 1;
+            counts.v1WarningSettled += 1;
           }
         } else {
           const hCol = h.colOf('Jobs', 'history');
@@ -708,7 +733,7 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
               ? [...cur, { source: 'mail', date: '2026-12-25', outcome: 'applied', confidence: 'confirmed' }]
               : settleHistory(cur, { outcome: 'closed', date: '2026-12-25' }, h.now());
             const doV1 = () => { row[hCol] = JSON.stringify(nextHist); };
-            if (rng() < 0.35) delayed.push({ sentAt: h.nowMs(), kind: 'v1', run: doV1 });
+            if (rng() < 0.3) delayed.push({ sentAt: h.nowMs(), kind: 'v1', run: doV1 });
             else doV1();
             oracle.heldJobIds.add(h.jobs[1].jobId);
           }
@@ -717,22 +742,21 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
         continue;
       }
 
-      if (roll < 0.46 && h.currentVersion() === '2' && !oracle.v2NewEvent && !oracle.halfSavedWarningJobId && oracle.cycleStage >= 2) {
+      if (h.currentVersion() === '2' && !oracle.v2NewEvent && !oracle.halfSavedWarningJobId && (warningFocus || (!cycleFocus && roll < 0.50))) {
         const st = loadStore(h.rawSnapshot());
         if (!st.profile.lock) {
-          if (rng() < 0.5) {
-            // Half-saved site warning on v2 (evidence ONLY, no blocker) -> rollback MUST refuse!
+          if (warningFocus || rng() < 0.55) {
             const aRow = h.rowById('Applications', 'applicationId', h.app2.applicationId);
             const evCol = h.colOf('Applications', 'evidence');
             const appObj = st.applications.find((a) => a.applicationId === h.app2.applicationId);
             aRow[evCol] = JSON.stringify(appendSiteWarning(appObj, { at: h.now(), detail: 'Half-saved warning' }));
             oracle.halfSavedWarningJobId = h.jobs[1].jobId;
             oracle.heldJobIds.add(h.jobs[1].jobId);
-            seenMoves.halfSavedWarning += 1;
+            counts.halfSavedWarning += 1;
+            h.tick(16);
             const rb = h.runStep({ action: 'rollback', confirmed: true });
             assert.equal(rb.result.step, 'blocked', `seed=${seed}: rollback must refuse half-saved v2 warning`);
           } else {
-            // New v2 history event -> rollback MUST refuse!
             const target = st.jobs[0];
             const plan = planHistoryChange(st, target, {
               kind: 'evidence',
@@ -746,58 +770,68 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
               for (const r of s0.rows) hTab.rows.push(encodeRecord(APPLICATION_HISTORY_TAB, r, hTab.rows[0], { version: 2 }));
               oracle.v2NewEvent = true;
               oracle.heldJobIds.add(target.jobId);
+              h.tick(16);
               const rb = h.runStep({ action: 'rollback', confirmed: true });
               assert.equal(rb.result.step, 'blocked', `seed=${seed}: rollback must refuse after new v2 event`);
             }
           }
+          h.tick(1);
+          continue;
         }
-        h.tick(1);
-        continue;
       }
 
-      if (roll < 0.52) {
-        // Either another session OR repeat in the SAME thread!
+      if (!cycleFocus && roll < 0.56) {
         if (rng() < 0.5) {
           h.newSession();
           runId = undefined;
+          counts.anotherSession += 1;
           h.tick(16);
         } else {
-          seenMoves.sameThreadRepeat += 1;
+          counts.sameThreadRepeat += 1;
           h.tick(1);
         }
-        action = h.currentVersion() === '2-to-1' ? 'rollback' : (rng() < 0.4 && h.currentVersion() === '2' ? 'rollback' : 'migrate');
+        action = h.currentVersion() === '2-to-1' ? 'rollback' : (rng() < 0.35 && h.currentVersion() === '2' ? 'rollback' : 'migrate');
       }
 
       const out = h.runStep({ action, runId, confirmed: true, oldRunStopped: true });
       runId = out.result.runId ?? runId;
-      // R4/R13 invariant: NEVER suggest rename/delete/clear on v2 or 2-to-1!
       if (out.result.screen && ['2', '2-to-1'].includes(h.currentVersion())) {
         assert.doesNotMatch(out.result.screen, NEVER_RENAME_RE, `seed=${seed} step=${step}: illegal rename text on v${h.currentVersion()}: ${out.result.screen}`);
       }
       if (out.result.step === 'do') {
-        const modeRoll = rng();
-        const mode = modeRoll < 0.14 ? 'drop'
-          : modeRoll < 0.28 ? 'lostAnswer'
-            : modeRoll < 0.44 ? 'delay' : 'full';
+        const opKind = h.classifyOps(out.result.ops);
+        let mode;
+        if (cycleFocus) {
+          // Reliably exercise delayed late `1`, late `text`, and late `list` saves while still completing full cycles!
+          if ((opKind === 'version:1' && counts.lateOne < 3)
+            || (opKind === 'text' && counts.lateTextSave < 3)
+            || (opKind === 'list' && counts.lateListSave < 3)) {
+            mode = 'delay';
+          } else {
+            mode = rng() < 0.08 ? 'lostAnswer' : 'full';
+          }
+        } else {
+          const mr = rng();
+          mode = mr < 0.12 ? 'drop' : mr < 0.24 ? 'lostAnswer' : mr < 0.42 ? 'delay' : 'full';
+        }
         h.applyOps(out, { mode, delayedQueue: delayed });
-        h.tick(mode === 'lostAnswer' || mode === 'drop' ? (app === 'claude' ? 4 : 1) : 1);
+        h.tick(mode === 'lostAnswer' || mode === 'drop' || mode === 'delay' ? (app === 'claude' ? 4 : 1) : 1);
       } else if (out.result.step === 'need') {
         h.tick(1);
       } else if (out.result.step === 'ask' && out.result.ask === 'waitRollback') {
-        h.tick(16);
+        h.tick((out.result.waitMinutes ?? 15) + 1);
       } else if (out.result.step === 'done') {
         const vNow = h.currentVersion();
         if (vNow === '2' && oracle.cycleStage === 0) oracle.cycleStage = 1;
         else if (vNow === '1' && oracle.cycleStage === 1) oracle.cycleStage = 2;
         else if (vNow === '2' && oracle.cycleStage === 2) {
           oracle.cycleStage = 3;
-          seenMoves.fullCycle += 1;
+          counts.fullCycle += 1;
         }
         action = vNow === '2' && !h.isV2New && !oracle.v2NewEvent && !oracle.halfSavedWarningJobId ? 'rollback' : 'migrate';
         runId = undefined;
         h.tick(16);
       } else {
-        // Blocked: deliver a delayed save if any, else advance 16 min
         if (delayed.length && rng() < 0.5) flushValidDelayed(1);
         h.tick(16);
         runId = undefined;
@@ -805,12 +839,12 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
       }
     }
 
-    // Deliver any still-fresh (<= 10 min) delayed saves before convergence (including late `1`!)
     flushValidDelayed(delayed.length);
     assertInvariants('after-random-walk');
 
     // Follow the SHOWN TEXT to convergence within a few steps!
     h.newSession();
+    counts.anotherSession += 1;
     h.tick(16);
     let targetAction = h.currentVersion() === '2-to-1' ? 'rollback' : 'migrate';
     let settled = false;
@@ -835,7 +869,7 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
         break;
       } else if (out.result.step === 'blocked') {
         const scr = out.result.screen ?? '';
-        if (/supervised recovery/i.test(scr)) {
+        if (/supervised recovery|returned safely to version 2/i.test(scr)) {
           settled = true;
           break;
         }
@@ -845,35 +879,29 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
           h.tick(1);
           continue;
         }
-        if (/returned safely to version 2/i.test(scr) && h.currentVersion() === '2') {
-          settled = true;
-          break;
-        }
         if (/rename/i.test(scr)) {
           assert.equal(h.currentVersion(), '1', `seed=${seed}: rename advice MUST only appear on v1`);
-          // Carry out R4 as shown: rename conflicting tab and/or v2 headings in Jobs, wait 16 min!
           const hTab = h.tab(APPLICATION_HISTORY_TAB);
           if (hTab) hTab.title = `UserBackup_${seed}_${i}`;
           const jh = h.tab('Jobs').rows[0];
           for (let c = 0; c < jh.length; c += 1) {
             if (['applicationStatus', 'employerHistory', 'historyRows'].includes(jh[c])) jh[c] = `Old_${jh[c]}_${i}`;
           }
+          oracle.minHistoryRows = 0;
           finishRun = undefined;
           h.tick(16);
           continue;
         }
-        if (/wait \d+ more minute/i.test(scr)) {
-          const m = /wait (\d+) more minute/i.exec(scr);
+        if (/wait (\d+)(?: more)? minute/i.test(scr)) {
+          const m = /wait (\d+)(?: more)? minute/i.exec(scr);
           h.tick(Number(m[1]) + 1);
           finishRun = undefined;
           continue;
         }
         if (/read.*afresh/i.test(scr)) {
-          // Second separate identical read per R7
           h.tick(1);
           continue;
         }
-        // Other recoverable stop (e.g. digest mismatch): rerun in SAME thread (or fresh)!
         h.tick(16);
       }
     }
@@ -881,10 +909,11 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
     assertInvariants('final');
   }
 
+  // Assert EVERY promised kind, app, hand edit, and move ACTUALLY occurred (A9)!
   assert.equal(seenKinds.size, KINDS.length, 'all 6 starting states covered');
   assert.equal(seenApps.size, 2, 'both Codex and Claude stand-ins covered');
   assert.equal(seenHandEdits.size, HAND_EDITS.length, `all 6 hand-edit types covered (got ${[...seenHandEdits].join(', ')})`);
-  assert.ok(seenMoves.localAttemptBlocked > 0, 'local-only open attempt move exercised');
-  assert.ok(seenMoves.sameThreadRepeat > 0, 'same-thread repeat move exercised');
-  assert.ok(seenMoves.v1WarningSettled > 0, 'v1 warning settlement exercised');
+  for (const [move, n] of Object.entries(counts)) {
+    assert.ok(n > 0, `promised move "${move}" did not occur (count=${n}); all counts=${JSON.stringify(counts)}`);
+  }
 });

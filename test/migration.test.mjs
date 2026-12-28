@@ -26,6 +26,7 @@ import { APPLICATION_STATUS, NO_EMPLOYER_HISTORY } from '../skills/shared/lib/re
 import { encodeRecord, parseTable } from '../skills/shared/lib/table.mjs';
 import { sha256 } from '../skills/shared/lib/digest.mjs';
 import { createClaudeConnector, createConnector } from '../skills/shared/practice/connector.mjs';
+import { mark } from '../skills/shared/lib/claude-files.mjs';
 import { fillRead, keepRead, READ_FIELDS, SHEETS_READ } from '../skills/shared/lib/claude-reads.mjs';
 import { askFile, endWrite, FILE_READS, fillWrite, keepFile, keepSave, SAVE_AGAIN_REQUEST, SAVE_REQUEST, SHEETS_WRITE } from '../skills/shared/lib/claude-saves.mjs';
 import { applicationRecord, ids, jobRecord, NOW, records, recordsV2, sheetValues, wholeTab } from '../skills/shared/fixtures/records.mjs';
@@ -450,9 +451,13 @@ for (const app of ['codex', 'claude']) {
         assert.equal(didCut, true);
         env.newSession();
         env.tick(16);
-        const stopped = env.runToDone();
-        assert.equal(stopped.last.step, 'blocked', `Codex non-atomic Step 3 cutAt=${cutAt} must stop and name R4`);
-        assert.match(stopped.last.screen, /rename/i);
+        const stopped1 = env.runToDone();
+        assert.equal(stopped1.last.step, 'blocked', `Codex non-atomic Step 3 cutAt=${cutAt} must stop`);
+        assert.match(stopped1.last.screen, /wait 15 minute/i);
+        env.tick(16);
+        const stopped2 = env.runToDone();
+        assert.equal(stopped2.last.step, 'blocked');
+        assert.match(stopped2.last.screen, /rename/i);
         // Carry out R4: rename ApplicationHistory and any partial v2 headings in Jobs, wait 15 min, rerun!
         const histTab = env.tab(APPLICATION_HISTORY_TAB);
         if (histTab) histTab.title = `OldHist-${cutAt}`;
@@ -715,6 +720,7 @@ test('mixed-version reads with same grid size, changed writer/epoch, >500 rows, 
     const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
     env.runToDone();
     assert.equal(env.version(), '2');
+    env.tick(16);
     assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
     env.tick(16);
     const jTab = env.tab('Jobs');
@@ -891,6 +897,7 @@ test('person tabs/columns, chart tab, foreign/lost ownership record, open attemp
       version: 1, sheetId: 'other-sheet-999', tabId: 123456,
       columns: { startIndex: 23, applicationStatus: 23, employerHistory: 24, historyRows: 25 },
       jobsHeaderBefore: [], rowDigests: {}, state: 'migrating',
+      migrationConfirmed: true, baselineLocked: false, lastSaveAt: env.now(), versionSends: {},
     }));
     const before = JSON.stringify(env.sheet.tabs);
     const out = env.step({ action: 'migrate', confirmed: true });
@@ -990,8 +997,8 @@ test('row-by-row ApplicationHistory and site warnings preserved across migrate -
   const appAfterFirst = env.tab('Applications').rows.map((r) => [...r]);
   assert.equal(histAfterFirst.length, 6); // header + 5 rows
 
-  // Way back to v1
-  env.tick(2);
+  // Way back to v1 (after 15-min quiet window per Point 4)
+  env.tick(16);
   assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
   assert.equal(env.version(), '1');
   // Every ApplicationHistory row and every site warning stayed intact!
@@ -1035,6 +1042,7 @@ for (const app of ['codex', 'claude']) {
     // (a) Stop after each rollback save and finish in a new session
     const probe = makeEnv(t, { app, tabs: baseV1Data().tabs });
     assert.equal(probe.runToDone({ action: 'migrate' }).last.step, 'done');
+    probe.tick(16);
     let rbSaves = 0;
     assert.equal(probe.runToDone({
       action: 'rollback',
@@ -1045,6 +1053,7 @@ for (const app of ['codex', 'claude']) {
     for (let stopAfter = 1; stopAfter <= rbSaves; stopAfter += 1) {
       const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
       assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+      env.tick(16);
       let seen = 0;
       env.runToDone({
         action: 'rollback',
@@ -1067,6 +1076,7 @@ for (const app of ['codex', 'claude']) {
     {
       const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
       assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+      env.tick(16);
       const delayed = [];
       env.runToDone({
         action: 'rollback',
@@ -1127,6 +1137,7 @@ for (const app of ['codex', 'claude']) {
     {
       const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
       assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+      env.tick(16);
       const delayed = [];
       env.runToDone({
         action: 'rollback',
@@ -1482,6 +1493,7 @@ test('copy-marked folder works in migrate.mjs (even with non-Tapjob title) and i
   const done = env.runToDone({ action: 'migrate' });
   assert.equal(done.last.step, 'done', done.last.screen);
   assert.equal(env.version(), '2');
+  env.tick(16);
   const rb = env.runToDone({ action: 'rollback' });
   assert.equal(rb.last.step, 'done', rb.last.screen);
   assert.equal(env.version(), '1');
@@ -1581,6 +1593,7 @@ test('R1 (A2): failed migration or rollback save never offers SAVE_AGAIN even af
   {
     const env = makeEnv(t, { app: 'claude', tabs: baseV1Data().tabs });
     assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    env.tick(16);
     let runId;
     let failedOne = false;
     for (let i = 0; i < 30; i += 1) {
@@ -1645,6 +1658,7 @@ test('R2 (O1, A8): version value never overtakes another; delayed 1 blocks new m
   for (const app of ['codex', 'claude']) {
     const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
     assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    env.tick(16);
     const delayed = [];
     // Run rollback up to sending `1`, delay `1`, let a second try land `1`!
     let runId;
@@ -1772,16 +1786,15 @@ test('R3 (O2, A3, O7): structure is one atomic call starting with addSheet; rese
   }
 });
 
-test('R5 (A1, O3, O4): rollback refuses half-saved site warning; migration settles v1-cleared explicit warning in Step 4', (t) => {
+test('R5 + Point 1 (A1, A2, O1, O3): rollback refuses half-saved site warning; update writes NO denial and reopens v1-cleared explicit warning while standing blocker stays open', (t) => {
   // (a) A1 / O3: Half-saved v2 site warning (historyWarning in evidence, history blocker NOT yet added) -> rollback MUST refuse!
   for (const app of ['codex', 'claude']) {
     const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
-    // Clear existing blocker on app1 so app1 starts clean, then migrate to v2
     const apTab = env.tab('Applications');
     apTab.rows[1][apTab.rows[0].indexOf('blockers')] = '[]';
     apTab.rows[1][apTab.rows[0].indexOf('evidence')] = '[]';
     assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
-    // Half-save a v2 site warning: write historyWarning into evidence, WITHOUT adding 'history' to blockers!
+    env.tick(16);
     apTab.rows[1][apTab.rows[0].indexOf('evidence')] = JSON.stringify([
       { at: env.now(), kind: 'historyWarning', detail: 'Site warned you already applied' },
     ]);
@@ -1792,8 +1805,8 @@ test('R5 (A1, O3, O4): rollback refuses half-saved site warning; migration settl
     assert.equal(env.version(), '2');
   }
 
-  // (b) O4: Warning settled on v1 (`notApplied` removed `history` blocker while `historyWarning` stayed in evidence) ->
-  //     second migration writes Slice-2 `historyDenied` in Step 4 so v2 ALSO considers it settled!
+  // (b) Point 1 (withdrawn Step 4c): Warning whose blocker was cleared on v1 stays untouched in Applications,
+  //     reopens on v2 (holding job until answered), and a standing `history` blocker's warning also stays open!
   for (const app of ['codex', 'claude']) {
     const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
     const apTab = env.tab('Applications');
@@ -1801,18 +1814,25 @@ test('R5 (A1, O3, O4): rollback refuses half-saved site warning; migration settl
       { at: '2026-12-26T10:00:00Z', kind: 'historyWarning', detail: 'Site warned of earlier application' },
     ]);
     assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    const stStanding = loadStore(env.snapshot());
+    assert.equal(hasOpenSiteWarning(stStanding.applications[0], { version: 2 }), true, `${app}: standing blocker warning stays open`);
+    assert.equal(rulesOut(stStanding, stStanding.applications[0], env.now()), true);
+    assert.ok(!stStanding.applications[0].evidence.some((e) => e.kind === 'historyDenied'), `${app}: standing blocker must NEVER be treated as settled`);
+
+    env.tick(16);
     assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
     assert.equal(env.version(), '1');
-    // Simulate v1 `notApplied`: clears `history` blocker without writing `historyDenied`!
     apTab.rows[1][apTab.rows[0].indexOf('blockers')] = '[]';
+    const appRowBefore = [...apTab.rows[1]];
     env.tick(16);
     const fin = env.runToDone({ action: 'migrate' });
-    assert.equal(fin.last.step, 'done', `${app}: second migration must settle v1-cleared warning: ${fin.last.screen}`);
+    assert.equal(fin.last.step, 'done', `${app}: second migration must succeed without writing Applications: ${fin.last.screen}`);
     assert.equal(env.version(), '2');
+    assert.deepEqual(apTab.rows[1], appRowBefore, `${app}: Applications row must be 100% untouched`);
     const st2 = loadStore(env.snapshot());
-    assert.equal(hasOpenSiteWarning(st2.applications[0], { version: 2 }), false, `${app}: v1-cleared warning stays settled on v2`);
-    assert.equal(rulesOut(st2, st2.applications[0], env.now()), false, `${app}: job stays free on v2`);
-    assert.ok(st2.applications[0].evidence.some((e) => e.kind === 'historyDenied'), `${app}: Step 4 saved historyDenied`);
+    assert.equal(hasOpenSiteWarning(st2.applications[0], { version: 2 }), true, `${app}: v1-cleared warning reopens on v2`);
+    assert.equal(rulesOut(st2, st2.applications[0], env.now()), true, `${app}: reopened warning holds job on v2`);
+    assert.ok(!st2.applications[0].evidence.some((e) => e.kind === 'historyDenied'), `${app}: update writes NO denial`);
   }
 });
 
@@ -1862,6 +1882,7 @@ test('R4, R6, R7, R8, R9, R10, R11, R12 (O5, O6, O8, O9, O10, A4, A5, A6, A7, A9
   {
     const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
     assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    env.tick(16);
     assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
     env.tick(16);
     // Person types text into applicationStatus while on v1 -> blocks nothing, overwritten in Step 6!
@@ -1896,6 +1917,7 @@ test('R4, R6, R7, R8, R9, R10, R11, R12 (O5, O6, O8, O9, O10, A4, A5, A6, A7, A9
   {
     const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
     assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    env.tick(16);
     assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
     env.tick(16);
     // Delete the FIRST data row (row index 1, not the last!) in ApplicationHistory
@@ -1904,7 +1926,8 @@ test('R4, R6, R7, R8, R9, R10, R11, R12 (O5, O6, O8, O9, O10, A4, A5, A6, A7, A9
     assert.equal(fin.last.step, 'done', `deleting non-last row must re-add cleanly: ${fin.last.screen}`);
     assert.equal(loadStore(env.snapshot()).jobs.every((j) => loadStore(env.snapshot()).historyIntegrity.get(j.jobId).whole), true);
 
-    // Now test R4 start-over: rollback, rename ApplicationHistory + 3 Jobs headings, wait 16 min -> new tabId + confirmation!
+    // Now test R4 start-over: wait 16 min, rollback, rename ApplicationHistory + 3 Jobs headings, wait 16 min -> new tabId + confirmation!
+    env.tick(16);
     assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
     const oldTabId = JSON.parse(readFileSync(join(env.project, '.tapjob', 'migration.json'), 'utf8')).tabId;
     env.tab(APPLICATION_HISTORY_TAB).title = 'OldApplicationHistory';
@@ -1942,6 +1965,7 @@ test('R4, R6, R7, R8, R9, R10, R11, R12 (O5, O6, O8, O9, O10, A4, A5, A6, A7, A9
     const fin = env.runToDone({ action: 'migrate' });
     assert.equal(fin.last.step, 'done', `blank first column in all 4 tabs must migrate cleanly: ${fin.last.screen}`);
     assert.equal(env.version(), '2');
+    env.tick(16);
     const rb = env.runToDone({ action: 'rollback' });
     assert.equal(rb.last.step, 'done', `blank first column in all 4 tabs must roll back cleanly: ${rb.last.screen}`);
     assert.equal(env.version(), '1');
@@ -2064,10 +2088,33 @@ test('R11 dynamic CLI table: every non-migration CLI script under skills/ refuse
   const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs, bindingExtra: { copy: true } });
   const tapjobDir = join(env.project, '.tapjob');
   writeFileSync(join(tapjobDir, 'search.json'), JSON.stringify({ run: ids.run, started: env.now(), known: [] }));
-  const snapshotDir = () => Object.fromEntries(
-    readdirSync(tapjobDir).sort().map((f) => [f, readFileSync(join(tapjobDir, f), 'utf8')]),
-  );
-  const before = snapshotDir();
+  // Plant a pending Claude save in `.tapjob/reads/` so removing ANY script's EARLY copy guard
+  // (before retirePendingSave / takeRead / openSheet) mutates `.tapjob/reads/` and fails immediately!
+  const readsDir = join(tapjobDir, 'reads');
+  mkdirSync(readsDir, { recursive: true });
+  writeFileSync(join(readsDir, `${mark('copy-sess')}-pending.save`), JSON.stringify({
+    session: mark('copy-sess'),
+    run: ids.run,
+    held: true,
+    step: 'migrate',
+    sheetId: env.binding.sheetId,
+    tabs: [],
+    at: env.now(),
+    asked: {},
+    parts: [],
+  }));
+  const snapshotTree = (dir, base = '') => {
+    const out = {};
+    for (const ent of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const full = join(dir, ent.name);
+      const key = base ? `${base}/${ent.name}` : ent.name;
+      if (ent.isDirectory()) Object.assign(out, snapshotTree(full, key));
+      else out[key] = readFileSync(full, 'utf8');
+    }
+    return out;
+  };
+  const before = snapshotTree(tapjobDir);
+  const childEnv = { ...process.env, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'copy-sess' };
 
   for (const entry of CLI_TABLE) {
     if (entry.kind === 'hook' || entry.kind === 'allow') continue;
@@ -2077,10 +2124,11 @@ test('R11 dynamic CLI table: every non-migration CLI script under skills/ refuse
       const run = spawnSync(process.execPath, [cliPath, ...c.args], {
         input: JSON.stringify(c.input(env.project, env.binding)),
         encoding: 'utf8',
+        env: childEnv,
       });
       const outText = `${run.stdout ?? ''}\n${run.stderr ?? ''}`;
       assert.match(outText, /copy/i, `${entry.rel} ${c.args.join(' ')} must refuse copy-marked folder (got: ${outText})`);
-      assert.deepEqual(snapshotDir(), before, `${entry.rel} ${c.args.join(' ')} must NOT write anything to .tapjob/`);
+      assert.deepEqual(snapshotTree(tapjobDir), before, `${entry.rel} ${c.args.join(' ')} must NOT write or retire anything under .tapjob/`);
     }
   }
 });
@@ -2128,6 +2176,7 @@ test('R13 stop-text table: every stop is truthful for its version (never rename 
       run: () => {
         const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
         assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+        env.tick(16);
         assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
         env.tick(3);
         const stop = env.step({ action: 'migrate', confirmed: true });
@@ -2139,15 +2188,20 @@ test('R13 stop-text table: every stop is truthful for its version (never rename 
       },
     },
     {
-      name: 'v1: person owns ApplicationHistory tab -> R4 rename + wait 15 min -> done',
+      name: 'v1: person owns ApplicationHistory tab -> Point 2 wait 15 min -> R4 rename -> done',
       version: '1',
       run: () => {
         const data = baseV1Data();
         data.tabs.push({ sheetId: 777, title: APPLICATION_HISTORY_TAB, rowCount: 20, columnCount: 10, rows: [['myCol'], ['keep']] });
         const env = makeEnv(t, { app: 'codex', tabs: data.tabs });
-        const stop = env.step({ action: 'migrate', confirmed: true });
-        assert.equal(stop.result.step, 'blocked');
-        assert.match(stop.result.screen, /rename/i);
+        const stop1 = env.step({ action: 'migrate', confirmed: true });
+        assert.equal(stop1.result.step, 'blocked');
+        assert.match(stop1.result.screen, /wait 15 minute/i);
+        assert.doesNotMatch(stop1.result.screen, /\brename\b/i);
+        env.tick(16);
+        const stop2 = env.step({ action: 'migrate', confirmed: true });
+        assert.equal(stop2.result.step, 'blocked');
+        assert.match(stop2.result.screen, /rename/i);
         // Way on: rename person's tab, rerun
         env.tab(APPLICATION_HISTORY_TAB).title = 'MyOwnHistory';
         assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
@@ -2155,17 +2209,23 @@ test('R13 stop-text table: every stop is truthful for its version (never rename 
       },
     },
     {
-      name: 'v1: foreign tab ID with existing ownership record -> R4 rename + wait 15 min -> done',
+      name: 'v1: foreign tab ID with existing ownership record -> Point 2 wait 15 min -> R4 rename + wait 15 min -> done',
       version: '1',
       run: () => {
         const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
         assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+        env.tick(16);
         assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
         env.tick(16);
         env.tab(APPLICATION_HISTORY_TAB).sheetId = 999999; // foreign tab ID!
-        const stop = env.step({ action: 'migrate', confirmed: true });
-        assert.equal(stop.result.step, 'blocked');
-        assert.match(stop.result.screen, /ID does not match/i);
+        const stop1 = env.step({ action: 'migrate', confirmed: true });
+        assert.equal(stop1.result.step, 'blocked');
+        assert.match(stop1.result.screen, /ID does not match/i);
+        assert.doesNotMatch(stop1.result.screen, /\brename\b/i);
+        env.tick(16);
+        const stop2 = env.step({ action: 'migrate', confirmed: true });
+        assert.equal(stop2.result.step, 'blocked');
+        assert.match(stop2.result.screen, /rename/i);
         // Way on: rename tab & v2 headings, wait 15 min
         env.tab(APPLICATION_HISTORY_TAB).title = 'ForeignHist';
         const jh = env.tab('Jobs').rows[0];
@@ -2349,11 +2409,12 @@ test('Verify gaps and planted-fault guards: both apps (takeover, mixed reads, ro
       assert.equal(fin.last.notWholeCount, 1);
     }
 
-    // Full round-trip (migrate -> rollback -> v1 settle -> 16 min -> 2nd migrate) in both apps
+    // Full round-trip (migrate -> 16 min -> rollback -> v1 settle -> 16 min -> 2nd migrate) in both apps
     {
       const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
       assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
       const hist1 = env.tab(APPLICATION_HISTORY_TAB).rows.map((r) => [...r]);
+      env.tick(16);
       assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
       const jTab = env.tab('Jobs');
       const j1Row = jTab.rows.find((r, i) => i > 0 && r[0] === '00000000-0000-4000-8000-000000005001');
@@ -2367,7 +2428,10 @@ test('Verify gaps and planted-fault guards: both apps (takeover, mixed reads, ro
     // Changed writerEpoch after failed switch (`2`, `2-to-1`, `1`) in BOTH apps
     for (const targetVer of ['2', '2-to-1', '1']) {
       const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
-      if (targetVer !== '2') assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+      if (targetVer !== '2') {
+        assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+        env.tick(16);
+      }
       let dropped = false;
       env.runToDone({
         action: targetVer === '2' ? 'migrate' : 'rollback',
@@ -2442,6 +2506,7 @@ test('Verify gaps and planted-fault guards: both apps (takeover, mixed reads, ro
     assert.equal(JSON.stringify(env.sheet.tabs), snap0);
 
     assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    env.tick(16);
 
     // Confirmation gate on new rollback: MUST ask `confirmRollback` and write NOTHING when confirmed !== true
     const snap2 = JSON.stringify(env.sheet.tabs);
@@ -2566,5 +2631,425 @@ test('Verify gaps and planted-fault guards: both apps (takeover, mixed reads, ro
       assert.match(step5.result.screen, /Pre-switch check failed/i);
     }
     assert.equal(env.version(), '1');
+  }
+});
+
+// ============================================================================
+// 16. Fix Round 2 (Points 1-11: A1-A9, O1-O8)
+// ============================================================================
+
+test('Fix Round 2: Points 1-11 (no denial write, safe rename wait, full mixed digest, blank texts before 1, setup v1 retry, damaged record, v2 start guards, copy guard null/both folders, refused runId x3, central lock release, true texts)', (t) => {
+  // Point 1 (A1, A2, O1): Update writes NO denial to Applications; every cell outside ApplicationHistory,
+  // 3 new Jobs columns, Profile.schemaVersion and Profile.lock is unchanged; confirmation names reopened warning jobs!
+  {
+    const data = baseV1Data({
+      customize: (b, { j3 }) => {
+        b.Applications = [applicationRecord('C', 'queued', {
+          applicationId: '00000000-0000-4000-8000-000000006020',
+          jobId: j3.jobId,
+          blockers: [],
+          evidence: [
+            { at: AT, kind: 'approved', detail: 'Approved', title: j3.title, url: j3.url },
+            { at: AT, kind: 'historyWarning', detail: 'Site warned before' },
+          ],
+          nextAction: '',
+        })];
+      },
+    });
+    const env = makeEnv(t, { app: 'codex', tabs: data.tabs });
+    const beforeNonNew = Object.fromEntries(
+      TAB_NAMES.map((name) => [name, env.tab(name).rows.map((r) => [...r])]),
+    );
+    const askRes = env.step({ action: 'migrate', confirmed: false });
+    assert.equal(askRes.result.step, 'ask');
+    assert.equal(askRes.result.ask, 'confirmMigrate');
+    assert.equal(askRes.result.reopenedWarningJobs, 1, 'confirmation must report count of reopened warning jobs');
+    assert.match(askRes.result.screen, /1 job.*asked about again|asked about again.*1 job/i);
+
+    const touchedApps = [];
+    const fin = env.runToDone({
+      action: 'migrate',
+      onDo: (out) => {
+        for (const op of out.result.ops) {
+          if (op.op === 'updateCells' && op.cells.some((c) => c.tab === 'Applications')) touchedApps.push(op);
+          if (op.op === 'appendRows' && op.tab === 'Applications') touchedApps.push(op);
+        }
+        env.apply(out);
+      },
+    });
+    assert.equal(fin.last.step, 'done', fin.last.screen);
+    assert.equal(touchedApps.length, 0, 'Point 1: update must NEVER write to Applications');
+    for (const name of TAB_NAMES) {
+      const afterRows = env.tab(name).rows;
+      const beforeRows = beforeNonNew[name];
+      assert.equal(afterRows.length, beforeRows.length, `${name} row count unchanged`);
+      for (let r = 0; r < beforeRows.length; r += 1) {
+        for (let c = 0; c < beforeRows[r].length; c += 1) {
+          if (name === 'Profile' && r > 0 && ['schemaVersion', 'lock'].includes(beforeRows[r][0])) continue;
+          assert.equal(afterRows[r][c], beforeRows[r][c], `Point 1: ${name} row ${r + 1} col ${c} must NOT change`);
+        }
+      }
+    }
+    const st2 = loadStore(env.snapshot());
+    const app2 = st2.applications[0];
+    assert.equal(hasOpenSiteWarning(app2, { version: 2 }), true, 'warning reopens on v2');
+    assert.equal(rulesOut(st2, app2, env.now()), true, 'reopened warning holds job on v2');
+  }
+
+  // Point 2 (A3): Rename text comes ONLY after 15 min wait on v1; v1 pendingStop / wait note discarded on v2!
+  {
+    const data = baseV1Data();
+    data.tabs.push({ sheetId: 777, title: APPLICATION_HISTORY_TAB, rowCount: 20, columnCount: 12, rows: [['myCol'], ['keep']] });
+    const env = makeEnv(t, { app: 'codex', tabs: data.tabs });
+    const s1 = env.step({ action: 'migrate', confirmed: true });
+    assert.equal(s1.result.step, 'blocked');
+    assert.doesNotMatch(s1.result.screen, /\brename\b/i, 'Point 2: first stop must NOT show rename text yet');
+    assert.match(s1.result.screen, /wait 15 minute/i);
+    env.tick(5);
+    const s2 = env.step({ action: 'migrate', confirmed: true });
+    assert.equal(s2.result.step, 'blocked');
+    assert.doesNotMatch(s2.result.screen, /\brename\b/i, 'Point 2: at 5 min still must NOT show rename text');
+    assert.match(s2.result.screen, /wait 10 more minute/i);
+    env.tick(11);
+    const s3 = env.step({ action: 'migrate', confirmed: true });
+    assert.equal(s3.result.step, 'blocked');
+    assert.match(s3.result.screen, /\brename\b/i, 'Point 2: after 15 min still on v1, NOW shows rename text');
+
+    // A v1 pendingStop is NEVER shown if the Sheet switched to v2 before the next read!
+    const env2 = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    let runId;
+    env2.runToDone({
+      action: 'migrate',
+      onDo: (out) => {
+        runId = out.result.runId ?? runId;
+        if (out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env2.isVersionCell(c, '2')))) return 'stop';
+        env2.apply(out);
+        return undefined;
+      },
+    });
+    const jh = env2.tab('Jobs').rows[0];
+    jh[jh.indexOf('applicationStatus')] = 'BROKEN_HEAD';
+    const releaseStep = env2.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    assert.equal(releaseStep.result.step, 'do');
+    env2.apply(releaseStep);
+    jh[jh.indexOf('BROKEN_HEAD')] = 'applicationStatus';
+    env2.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'schemaVersion')[1] = '2';
+    const afterV2 = env2.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    assert.doesNotMatch(afterV2.result.screen ?? '', /\brename\b/i, 'Point 2: v1 pendingStop must NEVER be shown on v2');
+  }
+
+  // Point 3 (A4): Mixed-read digest covers ALL of Jobs (including old `history` cells!), Applications, ApplicationHistory, Profile (sans lock)!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    env.runToDone({
+      onDo: (out) => {
+        env.apply(out);
+        if (out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '2')))) return 'stop';
+        return undefined;
+      },
+    });
+    const jTab = env.tab('Jobs');
+    jTab.rows[1][jTab.rows[0].indexOf('historyRows')] = '';
+    const hCol = jTab.rows[0].indexOf('history');
+    const oldJ3Hist = jTab.rows[3][hCol];
+    jTab.rows[3][hCol] = JSON.stringify([{ source: 'mail', date: '2026-12-27', outcome: 'applied', confidence: 'confirmed' }]);
+    env.newSession();
+    env.tick(16);
+    const r1 = env.step({ action: 'migrate', confirmed: true, oldRunStopped: true });
+    assert.equal(r1.result.step, 'blocked');
+    assert.match(r1.result.screen, /read.*afresh/i);
+    jTab.rows[3][hCol] = oldJ3Hist;
+    const r2 = env.step({ action: 'migrate', confirmed: true, oldRunStopped: true });
+    assert.equal(r2.result.step, 'blocked', 'Point 3: read with different old history cell must restart comparison, not finish');
+    assert.match(r2.result.screen, /read.*afresh/i);
+    const fin = env.runToDone({ action: 'migrate' });
+    assert.equal(fin.last.step, 'done', fin.last.screen);
+  }
+
+  // Point 4 (O2): Rollback refuses < 15 min after last update save; confirmation says to stop everything;
+  //               if a late Step 6 text lands on `2-to-1`, rollback blanks it and reads back before sending `1`!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    const tooSoon = env.step({ action: 'rollback', confirmed: true });
+    assert.equal(tooSoon.result.step, 'blocked', 'Point 4: rollback must wait 15 min after last update save');
+    assert.match(tooSoon.result.screen, /wait \d+ more minute/i);
+    env.tick(16);
+    const askRb = env.step({ action: 'rollback', confirmed: false });
+    assert.equal(askRb.result.step, 'ask');
+    assert.equal(askRb.result.ask, 'confirmRollback');
+    assert.match(askRb.result.screen, /stop.*15 minute|15 minute.*stop/i);
+
+    let rbRunId;
+    env.runToDone({
+      action: 'rollback',
+      onDo: (out) => {
+        rbRunId = out.result.runId ?? rbRunId;
+        env.apply(out);
+        if (out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '2-to-1')))) return 'stop';
+        return undefined;
+      },
+    });
+    assert.equal(env.version(), '2-to-1');
+    const w0 = env.step({ action: 'rollback', runId: rbRunId, confirmed: true });
+    assert.equal(w0.result.ask, 'waitRollback');
+    const jTab = env.tab('Jobs');
+    jTab.rows[3][jTab.rows[0].indexOf('applicationStatus')] = 'No application recorded';
+    env.tick(16);
+    let nextStep = env.step({ action: 'rollback', runId: rbRunId, confirmed: true, oldRunStopped: true });
+    if (nextStep.result.step === 'do' && nextStep.result.ops.every((o) => o.op === 'updateCells' && o.cells.every((c) => c.tab === 'Profile'))) {
+      assert.ok(!nextStep.result.ops.some((o) => o.cells.some((c) => env.isVersionCell(c, '1'))), 'Point 4: must NEVER send 1 while text is present!');
+      env.apply(nextStep);
+      nextStep = env.step({ action: 'rollback', runId: rbRunId, confirmed: true, oldRunStopped: true });
+    }
+    assert.equal(nextStep.result.step, 'do');
+    assert.ok(!nextStep.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '1'))), 'Point 4: must blank leftover text before sending 1');
+    assert.ok(nextStep.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => c.tab === 'Jobs' && c.value === '')), 'Point 4: must emit blanking cells');
+    env.apply(nextStep);
+    env.tick(16);
+    const doneRb = env.runToDone({ action: 'rollback' });
+    assert.equal(doneRb.last.step, 'done', doneRb.last.screen);
+    assert.equal(env.version(), '1');
+    assert.equal(jTab.rows[3][jTab.rows[0].indexOf('applicationStatus')], '');
+  }
+
+  // Point 5 (A5, O7): Version 1 Setup retry with leftover ApplicationHistory tab + CHANGED_READ NEVER requests ApplicationHistory!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    env.tick(16);
+    assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
+    assert.equal(env.version(), '1');
+    const data = env.readCodex();
+    const badTabs = structuredClone(data.tabs);
+    badTabs.Jobs.pages[0].grid.after += 1;
+    const retry = planSetup({
+      project: env.project, capabilities: SETUP_CAPABILITIES, interpretsInput: false,
+      accounts: { drive: [ME], gmail: [ME] }, name: 'Sam Example', resumeFile: env.binding.resumeFile, resumeName: 'resume.pdf',
+      facts: { stated: { name: 'Sam Example' }, provisional: {} }, timeZone: 'America/Los_Angeles',
+      file: data.file, tabNames: data.tabNames, tabs: badTabs,
+    }, { lockRoot: env.lockRoot, now: env.now() });
+    assert.equal(retry.step, 'need');
+    assert.equal(retry.need, 'again');
+    const partial = planSetup({
+      project: env.project, runId: retry.runId, capabilities: SETUP_CAPABILITIES, interpretsInput: false,
+      accounts: { drive: [ME], gmail: [ME] }, name: 'Sam Example', resumeFile: env.binding.resumeFile, resumeName: 'resume.pdf',
+      facts: { stated: { name: 'Sam Example' }, provisional: {} }, timeZone: 'America/Los_Angeles',
+      file: data.file, tabNames: data.tabNames, tabs: { Profile: data.tabs.Profile },
+    }, { lockRoot: env.lockRoot, now: env.now() });
+    assert.equal(partial.step, 'need');
+    assert.ok(!partial.tabs.includes(APPLICATION_HISTORY_TAB), `Point 5 (A5): v1 retry must NOT ask for ApplicationHistory: ${JSON.stringify(partial.tabs)}`);
+    const noProf = planSetup({
+      project: env.project, capabilities: SETUP_CAPABILITIES, interpretsInput: false,
+      accounts: { drive: [ME], gmail: [ME] }, name: 'Sam Example', resumeFile: env.binding.resumeFile, resumeName: 'resume.pdf',
+      facts: { stated: { name: 'Sam Example' }, provisional: {} }, timeZone: 'America/Los_Angeles',
+      file: data.file, tabNames: data.tabNames, tabs: {},
+    }, { lockRoot: env.lockRoot, now: env.now() });
+    assert.equal(noProf.step, 'need');
+    assert.ok(!noProf.tabs.includes(APPLICATION_HISTORY_TAB), `Point 5 (O7): without Profile must NOT ask for ApplicationHistory: ${JSON.stringify(noProf.tabs)}`);
+  }
+
+  // Point 6 (A6): Removing versionSends['1'] from rolledBack ownership record makes it damaged/lost -> refuses immediate remigration!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    env.tick(16);
+    assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
+    const ownPath = join(env.project, '.tapjob', 'migration.json');
+    const rec = JSON.parse(readFileSync(ownPath, 'utf8'));
+    delete rec.versionSends['1'];
+    writeFileSync(ownPath, JSON.stringify(rec));
+    const blocked = env.step({ action: 'migrate', confirmed: true });
+    assert.equal(blocked.result.step, 'blocked', 'Point 6: damaged rolledBack record without versionSends["1"] must be treated as lost');
+    assert.doesNotMatch(blocked.result.screen, /\brename\b/i, 'Point 6 + Point 2: must wait 15 min first');
+  }
+
+  // Point 7 (A7): On version 2 with open attempt, open search ledger, or only missing texts, migrate takes NO lock and writes NOTHING!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    env.tab('Jobs').rows[1][env.tab('Jobs').rows[0].indexOf('applicationStatus')] = '';
+    // (a) Only missing readable texts on already-done v2: takes NO lock, says Sheet is on v2 & next ordinary step fills them!
+    const snapTexts = JSON.stringify(env.sheet.tabs);
+    const textsOnly = env.step({ action: 'migrate', confirmed: true });
+    assert.equal(textsOnly.result.step, 'done', 'Point 7: already-done v2 with only missing texts must not take a lock');
+    assert.equal(textsOnly.result.alreadyVersion2, true);
+    assert.equal(JSON.stringify(env.sheet.tabs), snapTexts);
+    assert.match(textsOnly.result.screen, /version 2/i);
+    assert.match(textsOnly.result.screen, /ordinary step.*fill|fill.*readable/i);
+
+    // (b) Open search.json ledger (real { run, ledger } shape) on v2: refuses without taking a lock!
+    const searchFile = join(env.project, '.tapjob', 'search.json');
+    writeFileSync(searchFile, JSON.stringify({ run: ids.run, ledger: { runId: ids.run, saves: [] } }));
+    const outSearch = env.step({ action: 'migrate', confirmed: true });
+    assert.equal(outSearch.result.step, 'blocked', 'Point 7: v2 migrate must refuse when search.json has an open ledger');
+    assert.equal(JSON.stringify(env.sheet.tabs), snapTexts);
+    assert.match(outSearch.result.screen, /version 2/i);
+    assert.match(outSearch.result.screen, /ordinary step|fills/i);
+    rmSync(searchFile, { force: true });
+
+    // (c) Open attempt (`submitting`) on v2: refuses without taking a lock!
+    env.tab('Applications').rows[1][env.tab('Applications').rows[0].indexOf('state')] = 'submitting';
+    const snapBefore = JSON.stringify(env.sheet.tabs);
+    const out = env.step({ action: 'migrate', confirmed: true });
+    assert.equal(out.result.step, 'blocked', 'Point 7: v2 migrate must refuse when attempt is open');
+    assert.equal(JSON.stringify(env.sheet.tabs), snapBefore);
+    assert.match(out.result.screen, /version 2/i);
+    assert.match(out.result.screen, /ordinary step|fills/i);
+  }
+
+  // Point 8 (A8, O5): Copy guard checks BOTH root and project; non-object inputs (`null`, `[]`, `123`) never crash with TypeError!
+  {
+    const unmarked = mkdtempSync(join(tmpdir(), 'tapjob-unmarked-'));
+    t.after(() => rmSync(unmarked, { recursive: true, force: true }));
+    mkdirSync(join(unmarked, '.tapjob'), { recursive: true });
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs, bindingExtra: { copy: true } });
+    const res = planSetup({
+      root: unmarked, project: env.project, capabilities: SETUP_CAPABILITIES, interpretsInput: false,
+      accounts: { drive: [ME], gmail: [ME] }, name: 'Sam Example', resumeFile: env.binding.resumeFile, resumeName: 'resume.pdf',
+    }, { lockRoot: env.lockRoot, now: env.now() });
+    assert.equal(res.step, 'blocked');
+    assert.match(res.screen, /copy/i);
+
+    for (const cli of [APPLY_CLI, SUBMIT_CLI, TRACK_CLI]) {
+      for (const badJson of ['null', '[]', '123']) {
+        const run = spawnSync(process.execPath, [cli, 'report'], { input: badJson, encoding: 'utf8' });
+        assert.notEqual(run.status, 1, `${cli} with ${badJson} crashed: ${run.stderr}`);
+        assert.doesNotMatch(`${run.stdout}\n${run.stderr}`, /TypeError/i);
+      }
+    }
+  }
+
+  // Point 9 (O3): Refused foreign runId stays refused on 1st, 2nd, AND 3rd try for BOTH migrate and rollback!
+  {
+    const foreignId = '00000000-0000-4000-8000-00000000f00d';
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const r = env.step({ action: 'migrate', runId: foreignId, confirmed: true });
+      assert.equal(r.result.step, 'blocked', `Point 9: migrate foreign runId try ${attempt} must be refused`);
+    }
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    env.tick(16);
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const r = env.step({ action: 'rollback', runId: foreignId, confirmed: true });
+      assert.equal(r.result.step, 'blocked', `Point 9: rollback foreign runId try ${attempt} must be refused`);
+    }
+  }
+
+  // Point 10 (O4): Mid-migration thrown stop (>500 rows or unknown field) releases BOTH locks and does not falsely say "Nothing was changed"!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    let runId;
+    env.runToDone({
+      action: 'migrate',
+      onDo: (out) => {
+        runId = out.result.runId ?? runId;
+        env.apply(out);
+        if (out.result.ops.some((o) => o.op === 'addTab')) return 'stop';
+        return undefined;
+      },
+    });
+    const jTab = env.tab('Jobs');
+    jTab.rows[1][jTab.rows[0].indexOf('history')] = JSON.stringify([
+      { source: 'mail', date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', bogusField: 'x' },
+    ]);
+    const s1 = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    assert.equal(s1.result.step, 'do', 'Point 10: mid-migration stop must release Sheet lock first');
+    env.apply(s1);
+    const prof = env.tab('Profile').rows;
+    assert.equal(prof.find((r, i) => i > 0 && r[0] === 'lock')[1], '', 'Point 10: Sheet lock must be cleared');
+    const s2 = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    assert.equal(s2.result.step, 'blocked');
+    assert.doesNotMatch(s2.result.screen, /nothing was changed/i, 'Point 10: must NOT claim nothing was changed after saves landed');
+  }
+
+  // Point 11 (O8): Failed rollback returning to v2 when a history row was deleted does NOT claim "Your version 2 records are intact"!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    env.tick(16);
+    env.runToDone({
+      action: 'rollback',
+      onDo: (out) => {
+        env.apply(out);
+        if (out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '2-to-1')))) return 'stop';
+        return undefined;
+      },
+    });
+    env.tab(APPLICATION_HISTORY_TAB).rows.splice(1, 1);
+    env.newSession();
+    env.tick(16);
+    const fin = env.runToDone({ action: 'rollback' });
+    assert.equal(fin.last.step, 'blocked');
+    assert.equal(env.version(), '2');
+    assert.doesNotMatch(fin.last.screen, /records are intact/i, 'Point 11: must NOT say records are intact when a row is missing');
+  }
+
+  // Extra planted-fault guards from Fix Round 2 Tests:
+  // (a) Wait after another try of `2-to-1` before `1` even if `seenTwoToOneAt` is 20 min old!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    env.tick(16);
+    let rbRunId;
+    env.runToDone({
+      action: 'rollback',
+      onDo: (out) => {
+        rbRunId = out.result.runId ?? rbRunId;
+        env.apply(out);
+        if (out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '2-to-1')))) return 'stop';
+        return undefined;
+      },
+    });
+    env.step({ action: 'rollback', runId: rbRunId, confirmed: true });
+    env.tick(20);
+    const ownPath = join(env.project, '.tapjob', 'migration.json');
+    const rec = JSON.parse(readFileSync(ownPath, 'utf8'));
+    rec.versionSends['2-to-1'] = new Date(Date.parse(env.now()) - 5 * 60000).toISOString().replace(/\.\d+Z$/, 'Z');
+    writeFileSync(ownPath, JSON.stringify(rec));
+    const waitMore = env.step({ action: 'rollback', runId: rbRunId, confirmed: true });
+    assert.equal(waitMore.result.step, 'ask', 'must still wait for recent 2-to-1 try even when seenTwoToOneAt >= 15 min');
+    assert.equal(waitMore.result.ask, 'waitRollback');
+    assert.equal(waitMore.result.waitMinutes, 10);
+  }
+
+  // (b) 15-minute wait when starting over (R4): renaming immediately (< 15 min since lastSaveAt) MUST wait!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    env.runToDone({
+      onDo: (out) => {
+        env.apply(out);
+        if (out.result.ops.some((o) => o.op === 'addTab')) return 'stop';
+        return undefined;
+      },
+    });
+    env.tab(APPLICATION_HISTORY_TAB).title = 'RenamedEarly';
+    const jh = env.tab('Jobs').rows[0];
+    for (let c = 0; c < jh.length; c += 1) if (['applicationStatus', 'employerHistory', 'historyRows'].includes(jh[c])) jh[c] = `Old_${jh[c]}`;
+    env.newSession();
+    env.tick(4);
+    const waitStartOver = env.step({ action: 'migrate', confirmed: true, oldRunStopped: true });
+    assert.equal(waitStartOver.result.step, 'blocked', 'must wait 15 min after lastSaveAt before voiding old record on start-over');
+    assert.match(waitStartOver.result.screen, /wait \d+ more minute/i);
+  }
+
+  // (c) rowsDontFit stopWithRenameWait must NOT delete migration-wait.json before checking it (caught by 360-seed fuzz!)
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    env.tick(16);
+    assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
+    env.tick(16);
+    // Shrink j1's v1 history to [] so existing ApplicationHistory rows exceed v1 entries (`rowsDontFit`)
+    const jTab = env.tab('Jobs');
+    jTab.rows[1][jTab.rows[0].indexOf('history')] = '[]';
+    const first = env.step({ action: 'migrate', confirmed: true });
+    assert.equal(first.result.step, 'blocked');
+    assert.doesNotMatch(first.result.screen, /\brename\b/i);
+    assert.match(first.result.screen, /wait 15 minute/i);
+    env.tick(16);
+    const second = env.step({ action: 'migrate', confirmed: true });
+    assert.equal(second.result.step, 'blocked');
+    assert.match(second.result.screen, /\brename\b/i, '16 min later rowsDontFit must show rename text, not reset wait');
   }
 });

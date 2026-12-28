@@ -45,15 +45,19 @@ export function copyBindingFault(binding, { allowCopy = false } = {}) {
   return 'The binding copy mark is malformed.';
 }
 
-// One shared guard for every non-migration entry point: checks the given binding and/or
-// `<root>/.tapjob/binding.json` before anything is read, taken, retired or written locally.
-export function copyFolderFault({ root, project, binding } = {}, { allowCopy = false } = {}) {
-  const fromInput = copyBindingFault(binding, { allowCopy });
+// One shared guard for every non-migration entry point: checks the given binding and
+// every folder named in the input (`root` and `project`) before anything is read, taken,
+// retired or written locally. Non-object inputs pass through to standard input validation.
+export function copyFolderFault(input, { allowCopy = false } = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const fromInput = copyBindingFault(input.binding, { allowCopy });
   if (fromInput) return fromInput;
-  const folder = typeof root === 'string' && root.trim() ? root : typeof project === 'string' && project.trim() ? project : null;
-  if (!folder || !isFullPath(folder)) return null;
-  const saved = local(folder, 'binding.json');
-  return copyBindingFault(saved, { allowCopy });
+  for (const folder of [input.root, input.project]) {
+    if (typeof folder !== 'string' || !folder.trim() || !isFullPath(folder)) continue;
+    const fault = copyBindingFault(local(folder, 'binding.json'), { allowCopy });
+    if (fault) return fault;
+  }
+  return null;
 }
 
 export function readBinding(root, { allowCopy = false } = {}) {

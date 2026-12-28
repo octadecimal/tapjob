@@ -9,7 +9,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { planSetup, CAPABILITIES } from '../skills/tapjob-setup/scripts/setup.mjs';
+import { planSetup, CAPABILITIES, CHECK_TAB } from '../skills/tapjob-setup/scripts/setup.mjs';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import { statusScreen } from '../skills/tapjob-status/scripts/status.mjs';
 import { fillRead, forClaude, keepRead, READ_FIELDS, SHEETS_READ, takeRead, wholeAnswer } from '../skills/shared/lib/claude-reads.mjs';
@@ -232,10 +232,11 @@ test('setup asks for the file and its rows at once, and says what to send again'
     if (result.need === 'found') searched.push(w.connector.files.length);
     // Searches made for this very answer are never old ones.
     assert.deepEqual(result.resend, { found: undefined, 'candidate both': ['found'], 'sheet both': [], 'sheet rows': ['file'] }[needs.at(-1)], needs.at(-1));
-    // Before Profile says schemaVersion 2, Setup asks for the v1 tab list (+ Setup check); once Profile says 2, it includes ApplicationHistory.
+    // Before Setup creates the new v2 Sheet's structure (`setup-v2.json` absent), Setup asks for exact TAB_NAMES + CHECK_TAB;
+    // once Setup is creating the new v2 Sheet (`setup-v2.json` present), it asks for exact ALL_TAB_NAMES + CHECK_TAB.
     if (result.read) {
-      const expectedTabs = result.tabs.includes('ApplicationHistory') ? ALL_TAB_NAMES.length + 1 : TAB_NAMES.length + 1;
-      assert.deepEqual([result.tabs.length, typeof result.sheetId], [expectedTabs, 'string']);
+      const expectedTabs = w.local('setup-v2.json') ? [...ALL_TAB_NAMES, CHECK_TAB] : [...TAB_NAMES, CHECK_TAB];
+      assert.deepEqual([result.tabs, typeof result.sheetId], [expectedTabs, 'string']);
     }
   } });
   assert.equal(done.step, 'done', done.screen);

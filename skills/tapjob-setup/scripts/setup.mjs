@@ -585,6 +585,8 @@ function ownedSheet(c, sheetId, whose) {
 
 // Returns each tab's rows, or null when some are still to be read.
 // Reads Profile first so version 1 ignores ApplicationHistory completely.
+const creatingV2 = (c, sheetId) => Boolean(sheetId && c.project && tryJson(c.project.at('setup-v2.json'))?.sheetId === sheetId);
+
 function readTabs(c) {
   const { tabNames, tabs } = c.input;
   if (!Array.isArray(tabNames)) return null;
@@ -599,8 +601,7 @@ function readTabs(c) {
     rows[tab] = assemblePages(tab, tabs[tab].pages);
   }
   const rawVer = rows.Profile ? parseSchemaVersion(profileOf(rows.Profile).schemaVersion) : undefined;
-  const wantHistory = rawVer === 2 || (rawVer === undefined && tabNames.includes(APPLICATION_HISTORY_TAB));
-  if (wantHistory) c.sawV2 = true;
+  const wantHistory = rawVer === 2 || (rawVer === undefined && creatingV2(c, c.binding?.sheetId));
   if (wantHistory && tabNames.includes(APPLICATION_HISTORY_TAB)) {
     if (!tabs?.[APPLICATION_HISTORY_TAB]?.pages) {
       // All v1 tabs were read whole; only ApplicationHistory was not asked for yet.
@@ -944,9 +945,10 @@ function createOrAdopt(c) {
     bindingVersion: 1, mailbox, profileId: pending.profileId, sheetId: file.id, deviceId: pending.deviceId, writerEpoch: 1,
     active: true, resumeFile: resume.file, installedRevision: c.project.install.revision,
   });
+  writeJson(c.project.at('setup-v2.json'), { sheetId: file.id });
   rmSync(pendingPath, { force: true });
   unlockLocal(c, lockKey, pending.deviceId);
-  return needSheet(c, 'sheet', file.id);
+  return needSheet(c, 'sheet', file.id, 'metadata', ALL_TAB_NAMES);
 }
 
 // A second machine reads the Sheet that exists. Moving the writer is separate.
@@ -1010,7 +1012,7 @@ function checkBound(c, binding) {
 
 function bound(c, binding) {
   const { input, mailbox } = c;
-  if (!input.file) return needSheet(c, 'sheet', binding.sheetId);
+  if (!input.file) return needSheet(c, 'sheet', binding.sheetId, 'metadata', creatingV2(c, binding.sheetId) ? ALL_TAB_NAMES : TAB_NAMES);
   if (binding.active !== true) stop('This machine has been turned off as a writer', 'Continue setup on the machine that is set up as the writer.');
   let raw = {};
   ownedSheet(c, binding.sheetId, (seen) => {
@@ -1023,10 +1025,12 @@ function bound(c, binding) {
   });
   const rows = readTabs(c);
   const rawVersion = raw.schemaVersion !== undefined ? parseSchemaVersion(raw.schemaVersion) : undefined;
-  const retryV2 = failures(c).v2 === true;
-  const needTabList = (rawVersion === 2 || retryV2)
-    ? ALL_TAB_NAMES
-    : (rawVersion === undefined && Array.isArray(input.tabNames) && input.tabNames.includes(APPLICATION_HISTORY_TAB) ? ALL_TAB_NAMES : TAB_NAMES);
+  if (rawVersion === 1) rmSync(c.project.at('setup-v2.json'), { force: true });
+  // Only a Profile row saying 2, or Setup's own local record of a new v2 Sheet it is still creating,
+  // asks for ApplicationHistory. A Profile saying 1 always wins; without Profile, ask as master does.
+  const needTabList = rawVersion === 1
+    ? TAB_NAMES
+    : (rawVersion === 2 || creatingV2(c, binding.sheetId)) ? ALL_TAB_NAMES : TAB_NAMES;
   if (!rows) return needSheet(c, 'sheet', binding.sheetId, 'rows', needTabList);
 
   const sheetVersion = rawVersion === 1 ? 1 : NEW_SCHEMA_VERSION;
@@ -1042,7 +1046,10 @@ function bound(c, binding) {
     const paused = localLock(c, binding.sheetId, binding.deviceId, { rows, reread });
     if (paused) return paused;
     const check = checkWriting(c, binding.sheetId);
-    if (ops.length || !check.proven) return perform([...ops, ...(check.proven ? [] : check.ops)]);
+    if (ops.length || !check.proven) {
+      if (!creatingV2(c, binding.sheetId)) writeJson(c.project.at('setup-v2.json'), { sheetId: binding.sheetId });
+      return perform([...ops, ...(check.proven ? [] : check.ops)]);
+    }
     cleared = check.ops;
   }
   const records = rows.Profile ? parseTable('Profile', rows.Profile).records : [];
@@ -1336,6 +1343,7 @@ function settled(c, binding, rows, store, answered, contact) {
 }
 
 function done(c, binding, { profile, profileRows }) {
+  rmSync(c.project.at('setup-v2.json'), { force: true });
   const own = profileRows.find((row) => row.key === 'onePerEmployer')?.source === 'person' || !profile.onePerEmployer;
   const granted = PERMISSION_KINDS.filter((k) => profile[`permission/${k}`]?.enabled)
     .map((k) => `${PERMISSIONS[k][0]}${offered(c).includes(k) ? '' : ' (no effect in Claude Code)'}`);
@@ -1415,8 +1423,7 @@ const failures = (c) => {
 function failed(c, what) {
   const saved = failures(c);
   const times = 1 + (Number.isInteger(saved[what]) && saved[what] > 0 ? saved[what] : 0);
-  const v2 = Boolean(saved.v2 || c.sawV2 || c.input?.tabs?.[APPLICATION_HISTORY_TAB]);
-  if (times < (what === 'tries' ? READ_TRIES : SEARCH_TRIES)) writeJson(c.project.at('setup-reads.json'), { ...saved, [what]: times, ...(v2 ? { v2: true } : {}) });
+  if (times < (what === 'tries' ? READ_TRIES : SEARCH_TRIES)) writeJson(c.project.at('setup-reads.json'), { ...saved, [what]: times });
   else rmSync(c.project.at('setup-reads.json'), { force: true });
   return times;
 }
