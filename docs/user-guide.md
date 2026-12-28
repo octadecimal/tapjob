@@ -46,6 +46,7 @@ These are the sentences Tapjob knows:
 | “what's my status?” | See where everything stands |
 | “check my receipts” | Look for confirmations in your mail |
 | “stop applying” | Pause a run |
+| “update my Sheet” | Update an existing version 1 Sheet to version 2 (only when you ask) |
 
 Tapjob answers with a **screen**. Every screen has the same parts:
 
@@ -377,6 +378,29 @@ Sheet. To change one, tell Tapjob which question and what the answer should be.
 
 Ask Tapjob to make the change instead of typing into the Sheet. Unticking a job
 is the one edit that is always safe.
+
+## Update your Sheet
+
+Brand-new Sheets already start at schema version 2, with an
+**ApplicationHistory** tab and readable application status columns in **Jobs**.
+
+If you already have a version 1 Sheet, it keeps working as before after code
+updates — nothing starts or suggests an update on its own. When you want to move
+it to version 2:
+
+1. Finish or settle any open application attempts (“check my receipts”).
+2. Stop Tapjob on every computer that uses your Sheet, close every Tapjob
+   thread, and wait **15 minutes**.
+3. On your writer computer, open a new thread and say **“update my Sheet”**.
+   Tapjob shows what will change and waits for your confirmation before writing
+   anything.
+
+The update adds the **ApplicationHistory** tab and the readable columns in
+**Jobs**, copies your existing application history into rows, and keeps your
+old `history` column frozen as a record of before. If you change your mind
+before any new version 2 history event is recorded, you can say **“take my Sheet
+back to version 1”** in the same 15-minute window; once new history is recorded
+on version 2, the Sheet stays on version 2.
 
 ## Privacy and permissions
 

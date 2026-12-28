@@ -16,11 +16,14 @@ never by its position or the number of tabs.
 | Outreach | `outreachId, applicationId, contact, channel, state, occurredAt, evidence` |
 | Certifications | `certificationId, jurisdiction, weekEnding, applicationIds, outreachIds, state, evidence` |
 
-Outreach and Certifications stay empty for now. Version 2 Sheets add an
-append-only `ApplicationHistory` tab (`eventId, jobId, position, date, outcome,
-confidence, source, postingMatch, role, recordedAt, replaces, answerTo`) and
-three `Jobs` columns (`historyRows, applicationStatus, employerHistory`), where
-`ApplicationHistory` replaces the JSON `history` cell as the record.
+Outreach and Certifications stay empty for now. New Sheets start at schema
+version 2, which adds an append-only `ApplicationHistory` tab (`eventId, jobId,
+position, date, outcome, confidence, source, postingMatch, role, recordedAt,
+replaces, answerTo`) and three `Jobs` columns (`applicationStatus,
+employerHistory, historyRows`) without the old JSON `history` column. Migrated
+Sheets keep the old `history` column frozen beside `ApplicationHistory`, which
+is the authoritative record in version 2. Existing version 1 Sheets stay on
+version 1 until the person explicitly asks to update them.
 
 ## Cells
 
@@ -58,7 +61,7 @@ Keys are unique. A blank value means not set.
 
 | Key | Value |
 | --- | --- |
-| `schemaVersion` | `1` |
+| `schemaVersion` | `1` or `2` (`2-to-1` only while a Sheet update way back is in progress; normal steps refuse `2-to-1`) |
 | `profileId`, `writerDevice` | UUID |
 | `mailbox`, `resumeName` | text |
 | `resumeDigest` | SHA-256 of the résumé file, lower-case hex |

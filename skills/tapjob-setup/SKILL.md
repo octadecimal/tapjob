@@ -1,6 +1,6 @@
 ---
 name: tapjob-setup
-description: Use when a Tapjob user says "set up Tapjob", wants to finish an interrupted setup, or changes a saved setup answer, permission, résumé or job alert.
+description: Use when a Tapjob user says "set up Tapjob", wants to finish an interrupted setup, changes a saved setup answer, permission, résumé or job alert, or explicitly asks to "update my Sheet" or "take my Sheet back to version 1".
 hooks:
   PreToolUse:
     - matcher: "^mcp__claude_ai_Google_(Sheets__(get|update)_spreadsheet|Drive__get_file_(metadata|permissions))$"
@@ -125,7 +125,8 @@ For `need`:
 | `op` | Do |
 | --- | --- |
 | `createSheet` | Create one spreadsheet with exactly `title`, private to the account |
-| `addTab` | Add a tab named `tab` |
+| `addTab` | Add a tab named `tab` (with `properties.sheetId` set to `tabId` when given) |
+| `insertColumns` | Insert `count` columns in `tab` at 0-based `index`: use `insertDimension` (`inheritFromBefore: false`) when `index < columnCount`, or `appendDimension` when `index >= columnCount` |
 | `writeHeader` | Write `header` as row 1 of `tab` |
 | `appendRows` | Append `rows` to `tab`, in the order given |
 | `updateCells` | Set each `{tab, row, column, value}`; `row` counts from 1, `column` from 0. A blank `value` empties the cell |
@@ -220,7 +221,36 @@ names:
 - `fullName`, `phone`, `country`, `location` (city with its state, or its country
   outside the United States and Canada), and `state` where that is not in `location`
 
-A second machine can bind to the existing Sheet but only read it. Moving the
+A second machine can bind to the existing Sheet (version 1 or version 2) but only read it. Moving the
 writer is [a separate owner step](../shared/writers.md#moving-the-writer).
+
+## Update a Sheet
+
+Only run this when the person explicitly says **“update my Sheet”** (or **“take
+my Sheet back to version 1”**). Never start or suggest it during setup or any
+other step: existing version 1 Sheets continue working as before until the
+person asks. Brand-new Sheets already start at schema version 2.
+
+Run `scripts/migrate.mjs` from this skill's folder with Node.js 24, passing JSON
+on standard input only, using the same `need` / `do` / `ask` / `done` / `blocked`
+loop as `scripts/setup.mjs`.
+
+| Field | Value |
+| --- | --- |
+| `action` | `"migrate"` to update from version 1 to version 2, or `"rollback"` for the way back before any new version 2 history event |
+| `project` | Full path of the person's Tapjob project folder (also works in a copy-marked rehearsal folder where `"copy": true` is set in `.tapjob/binding.json`) |
+| `runId` | From the last reply; leave out on a thread's first run or if lost |
+| `capabilities` | Include `tabIds`, `setTabId` and `insertColumns` alongside `accountMetadata` (Codex only), `fileMetadata`, `addTab`, `readRows`, `appendRows`, `updateCells` |
+| `interpretsInput` | Same as setup |
+| `accounts` | In Codex: `[address]` or `{"drive": [...], "gmail": [...]}`. In Claude Code: leave out |
+| `file`, `tabNames`, `allTabNames`, `tabIds`, `tabColumns`, `tabs` | In Codex: send `file`, every tab's title (`allTabNames`), every grid tab's title (`tabNames`), each tab's numeric `sheetId` (`tabIds`), each grid tab's `columnCount` (`tabColumns`), and full rows (`tabs`) for every Tapjob tab present (including `ApplicationHistory`). In Claude Code: send `"file": "latest"` and `"read": "latest"` from the hook |
+| `confirmed` | `true` only after the person sees the summary screen and explicitly confirms |
+| `oldRunStopped` | `true` only after the person confirms an earlier stale run has stopped |
+
+Both migration and the way back run in a **supervised window**: before saying
+yes, stop every other machine and run that uses this Sheet, close their threads,
+and wait 15 minutes. After any failed or unclear write, read the Sheet fresh and
+rerun `scripts/migrate.mjs`; never repeat a write yourself. The version cell
+(`Profile.schemaVersion`) is always written alone and last.
 
 If the script cannot run, say setup is not available on this machine and why.

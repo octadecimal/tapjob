@@ -18,8 +18,8 @@ takes none: it shows only the account Drive uses now.
 | Read file metadata | `google_drive_get_file_metadata` | Gives `shared` and `permissions`. Never gives trash status, `owners` or `ownedByMe`, even when asked |
 | Search files by title | `google_drive_search` | Takes a Drive filter and a page token. Results have no owner or trash status, and a title search also returns unrelated titles |
 | Create a Sheet | `google_drive_create_file` | One empty spreadsheet, private to the account. It starts with one blank tab |
-| Add a tab, append rows, update cells | `google_drive_batch_update_spreadsheet` | Ordered Sheets requests: `addSheet`, `appendCells`, `updateCells` |
-| List tabs, read grid row counts | `google_drive_get_spreadsheet_metadata` | Each tab's title, numeric ID and grid size |
+| Add a tab, insert columns, append rows, update cells | `google_drive_batch_update_spreadsheet` | Ordered Sheets requests: `addSheet` (with explicit numeric `properties.sheetId` when asked), `insertDimension` / `appendDimension`, `appendCells`, `updateCells` |
+| List tabs, read grid row and column counts | `google_drive_get_spreadsheet_metadata` | Each tab's title, numeric `sheetId` and `gridProperties` (`rowCount` and `columnCount`) |
 | Read ranges of rows | `google_drive_get_spreadsheet_ranges` | Several ordered A1 ranges in one call, and a value rendering option. The tool states a cap of 500,000 cells |
 | Read one range | `google_drive_get_spreadsheet_range` | One A1 range. Only for a single tab: one call per tab soon meets the rate limit |
 
@@ -81,7 +81,9 @@ rows (about 188 KB) in one append, nine requests in one batch.
 - Never send a request to see whether it works. With `fields` set and no value, it
   empties the cell.
 - Requests name a tab by its numeric ID, and count rows and columns from 0. A
-  step's `row` counts from 1 and its `column` from 0.
+  step's `row` counts from 1 and its `column` from 0. When inserting columns at
+  `index`, use `insertDimension` (`inheritFromBefore: false`) if
+  `index < columnCount`, or `appendDimension` if `index >= columnCount`.
 - Keep the order given (`before` cells, then new rows, then `updates`). Several
   operations may go in one call.
 - Read with `UNFORMATTED_VALUE`. The other options can hide that a value was

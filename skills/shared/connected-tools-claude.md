@@ -17,7 +17,7 @@ it, so never send `accounts`.
 | Search files by title | Drive `search_files` | Its title field is `title`. Give each file's `id`, `title`, `owner` and `trashed` as answered. `{}` is an answer without files: write `"files": []` |
 | Create a Sheet | Drive `create_file` | `title` and `contentMimeType` `application/vnd.google-apps.spreadsheet`, nothing else |
 | Read every tab | Sheets `get_spreadsheet` | READ, [below](#one-message-for-each-turn) |
-| Add a tab, append rows, update cells | Sheets `update_spreadsheet` | SAVE. All of one call is saved, or nothing |
+| Add a tab, insert columns, append rows, update cells | Sheets `update_spreadsheet` | SAVE. All of one call is saved, or nothing |
 | Search and read mail | Gmail `search_threads`, `get_thread`, `get_message` | See [mail](#mail) |
 
 Never use `update_values`, `append_values` or `get_values`.
@@ -42,6 +42,7 @@ the next step takes, go on in the same message:
 | When | One message |
 | --- | --- |
 | A setup reply | FILE, READ, `setup.mjs`, SAVE, and the same once more with the same input and the `runId` |
+| Updating a Sheet | FILE, READ, `migrate.mjs`, SAVE, and repeat with the same `runId` until `ask`, `done` or `blocked` |
 | Find | FILE, READ, `lock` or `plan`, SAVE, FILE, READ, `verify` with `"writes": "latest"` |
 | The end of a search | FILE, READ, `unlock`, SAVE, FILE, READ, `report` |
 | Starting | FILE, READ, `start`, SAVE |
