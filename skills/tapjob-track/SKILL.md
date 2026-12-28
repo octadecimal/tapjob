@@ -44,7 +44,8 @@ In Claude Code, first read [its tools](../shared/connected-tools-claude.md).
    skip step 6. See [starting and ending a run](../shared/steps.md#starting-and-ending-a-run).
 2. `searches` lists in `queries` the only [mail searches](../shared/operations.md#searching-mail)
    to make: the employers, their sites and the time since the attempts still
-   open. Run each as given, through every page of results. With none, search
+   open, including original web applications parked for manual completion when
+   they can still be matched unambiguously. Run each as given, through every page of results. With none, search
    nothing. Read only messages that look like an answer to an application.
    `unchecked` names employers without a safe search: tell the person their mail
    was not checked, and send `"complete": false` in step 3.
@@ -59,6 +60,7 @@ In Claude Code, first read [its tools](../shared/connected-tools-claude.md).
    - `"findings"`, only after the person looked: `applicationId`, `finding`
      (`notSubmitted`, `inPortal`, `sentTwice`, `noConfirmation`, `about` or `notAbout`)
      and `statement`, their own words. The last two also need the `messageId`.
+     For a manually completed application, use the original `applicationId`.
 4. Save the answer. Tell the person about each entry in `refused` and why.
 5. `reconciled`, after reading the Sheet again. It knows the `search` of step 3. Show its
    `screen` [unchanged](../shared/output.md#showing-a-screen), also inside another
@@ -84,6 +86,12 @@ sent it.
 
 - **It is there:** `inPortal`. Also when they applied by hand after an attempt
   that failed or was made on another computer, and see it there.
+  A matched employer receipt can confirm an original CAPTCHA or capability park
+  once it names the exact posting, arrived after the park and no other attempt
+  or history blocker leaves a doubt. On a shared hiring system, the receipt needs
+  the employer's name or the exact posting link as well as a trusted sender.
+  If mail lacks that evidence, ask the person to confirm what
+  they see at the employer site and record `inPortal` for the original row.
 - **It is not there and they say it did not go through:** `notSubmitted`. It is
   accepted only two days or more after the attempt, with a complete mail search
   from the last hour. For a job under “Check first”, it is accepted only after

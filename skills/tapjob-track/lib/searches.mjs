@@ -5,7 +5,7 @@ import { inMailbox, mailSearches } from '../../shared/lib/mail-search.mjs';
 import { mailboxFirst } from '../../shared/lib/mailbox.mjs';
 import { readProof } from '../../shared/lib/proof.mjs';
 import { DISPATCHED, RESOLVED_NEGATIVE } from '../../shared/lib/states.mjs';
-import { attemptedAt, CLOCK_AHEAD_SECONDS } from './receipts.mjs';
+import { attemptedAt, CLOCK_AHEAD_SECONDS, canConfirmManual } from './receipts.mjs';
 
 // What to search for about one attempt. An attempt cut short may have its time only
 // on this machine. It starts early enough for an answer that looks older.
@@ -19,7 +19,9 @@ export function aboutAttempt(row, store, proof = null) {
 // The attempts that mail may still say something about.
 export function waitingForMail(context) {
   const open = unfinished(context);
-  return context.store.applications.filter((row) => open.includes(row.applicationId) || (row.state !== 'confirmed' && row.attemptedAt && [...DISPATCHED, ...RESOLVED_NEGATIVE].includes(row.state)));
+  return context.store.applications.filter((row) => open.includes(row.applicationId)
+    || (row.state !== 'confirmed' && row.attemptedAt && [...DISPATCHED, ...RESOLVED_NEGATIVE].includes(row.state))
+    || canConfirmManual(row, context.store, context.now));
 }
 
 // Answers { queries, unchecked, search: { from, through } } for `reconcile`. In Claude

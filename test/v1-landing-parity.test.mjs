@@ -3084,7 +3084,7 @@ const EXPECTED_OUTPUTS_B1A5420 = {
     "ok": true,
     "count": 3,
     "left": [],
-    "screen": "**Tapjob · Apply · 14:30**\n\n- Jobs to apply to · 3\n- Before Submit · Many sites get your details as they are filled in and your résumé as it is attached. Files go as late as the form allows. Some forms ask more only once they have the file, so a job may still wait for you after that.\n\n| # | Job |\n| --- | --- |\n| 1 | Employer A · Example Role |\n| 2 | Employer B · Example Role |\n| 3 | Employer C · Example Role |\n\n---\n\n**What you can do next**\n\n- Answer “Away” or “Here” to apply to all of these.\n- Say “remove 4, 9” to drop jobs by number first.\n"
+    "screen": "**Tapjob · Apply · 14:30**\n\n- Jobs to apply to · 3\n- Saved time zone · America/Los\\_Angeles\n- Before Submit · Many sites get your details as they are filled in and your résumé as it is attached. Files go as late as the form allows. Some forms ask more only once they have the file, so a job may still wait for you after that.\n\n| # | Job | Posted location | Posted pay | Fit |\n| --- | --- | --- | --- | --- |\n| 1 | Employer A · Example Role | Remote | Unstated | strong · synthetic |\n| 2 | Employer B · Example Role | Remote | Unstated | strong · synthetic |\n| 3 | Employer C · Example Role | Remote | Unstated | strong · synthetic |\n\n---\n\n**What you can do next**\n\n- Answer “Away” or “Here” to apply to all of these.\n- Say “remove 4, 9” to drop jobs by number first.\n"
   },
   "offer.mailGapRefusal": {
     "ok": false,

@@ -1,15 +1,15 @@
 // Settling what earlier attempts left open. Nothing here acts on an employer's
 // site or sends mail, and nothing here ever makes an attempt repeatable except
 // the person's own finding that it did not go through.
-import { ACCEPTED, checkTransition, covers, currentAttempt, namedAttempts, NEVER_DISPATCHED, RESOLVED_NEGATIVE } from '../../shared/lib/states.mjs';
+import { ACCEPTED, checkTransition, covers, currentAttempt, manualConfirmation, namedAttempts, NEVER_DISPATCHED, parkedForManualCompletion, RESOLVED_NEGATIVE } from '../../shared/lib/states.mjs';
 import { external } from '../../shared/lib/render.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { isTime } from '../../shared/lib/values.mjs';
 import { openRun, beat, lacks, mailRun, misused, refuse } from '../../shared/lib/context.mjs';
 import { missingInput } from '../../shared/lib/schema.mjs';
 import { closeClaim, contained, LINKED, readProof, scanProof, writeBothShown, writeShown } from '../../shared/lib/proof.mjs';
-import { answered, attemptOf, conflictDigest, conflicts, disputed, madeAt, notedAt, shownDispute, unexplained, usable } from '../../shared/lib/evidence.mjs';
-import { CHECK_AFTER_HOURS, attemptedAt, dueForCheck, matchMessage, validMessage } from './receipts.mjs';
+import { answered, attemptOf, conflictDigest, conflicts, disputed, madeAt, notedAt, pendingManualConfirmations, shownDispute, unexplained, usable } from '../../shared/lib/evidence.mjs';
+import { CHECK_AFTER_HOURS, attemptedAt, canConfirmManual, dueForCheck, matchMessage, validMessage } from './receipts.mjs';
 import { trackScreen } from './screen.mjs';
 import { aboutAttempt, waitingForMail } from './searches.mjs';
 import { NOT_ABOUT, confirmLook, forgetSearch, heldByMail, lastSearch, mailFirst, mayHaveAnswer, noteLook, noteSearch, openMail } from '../../shared/lib/late-mail.mjs';
@@ -60,6 +60,11 @@ function draft(row) {
 function finishSave(entry, now) {
   const { row } = entry;
   const last = row.evidence.at(-1);
+  const manual = row.state === 'parked' && manualConfirmation(row);
+  if (manual) {
+    entry.move('confirmed', { evidence: manual, blockers: [], nextAction: '' });
+    return;
+  }
   if (last?.kind === 'contrary') entry.move('uncertain', { evidence: last });
   if (last?.kind !== 'portalRecord' || row.state === 'confirmed') return;
   const before = row.evidence.at(-2);
@@ -140,7 +145,10 @@ function applyMessage(entry, { kind, messageId, receivedAt, from }, { twice, now
     }
   } else if (['receipt', 'delivery', 'rejection', 'interview'].includes(kind)) {
     if (RESOLVED_NEGATIVE.includes(row.state)) contrary();
-    else if (kind === 'receipt') entry.move('confirmed', { evidence: note('receipt', 'Receipt'), nextAction: '' });
+    else if (kind === 'receipt') {
+      const manual = row.state === 'parked';
+      entry.move('confirmed', { evidence: { ...note('receipt', 'Receipt'), ...(manual && { manual: true }) }, nextAction: '', ...(manual && { blockers: [] }) });
+    }
     else if (kind === 'delivery') entry.move('delivered', { evidence: note('delivery', 'Delivery notice'), nextAction: '' });
   }
 }
@@ -196,14 +204,15 @@ const searchedAfter = (row, search, now) => searchedFor(row, search, now) && Dat
 // statement }, after the person looked, or "about" | "notAbout" with the messageId of
 // mail that may be about it. `noMail` is their word that no confirmation came, for where a
 // search proves nothing. Answers why it was not recorded, or null.
-function applyFinding(entry, { finding, statement, messageId, noMail }, { mail, search, blind, searchable, saysSent, proof, twice, shown, deviceId, now }) {
+function applyFinding(entry, { finding, statement, messageId, noMail }, { mail, search, blind, searchable, saysSent, proof, twice, shown, manual, deviceId, now }) {
   const said = oneLine(statement);
   if (!FINDINGS.includes(finding) || !said) return NO_WORDS;
   if (!entry) return 'There is no such application.';
   const { row } = entry;
   if (finding === 'inPortal') {
+    if (row.state === 'parked' && !manual) return 'The original manual application could not be identified safely.';
     if (RESOLVED_NEGATIVE.includes(row.state)) entry.move('uncertain', { evidence: { at: now, kind: 'contrary', detail: 'The person found it on the employer’s site after all' } });
-    const moved = entry.move('confirmed', { evidence: { at: now, kind: 'portalRecord', detail: `The person saw it on the employer’s site: ${said}` }, nextAction: '' });
+    const moved = entry.move('confirmed', { evidence: { at: now, kind: 'portalRecord', detail: `The person saw it on the employer’s site: ${said}`, ...(manual && { manual: true }) }, nextAction: '', ...(manual && { blockers: [] }) });
     return moved ? null : 'This application is not waiting for a check.';
   }
   // Their word where mail could not be searched. It changes no state.
@@ -275,20 +284,25 @@ export function reconcile(input, env) {
   }
   finishAcceptances(entries);
 
-  const apply = (applicationId, message) => {
+  const currentRows = () => [...entries.values()].map((entry) => entry.row);
+  const canConfirm = (row, applications) => canConfirmManual(row, { ...store, applications }, now);
+  const apply = (applicationId, message, saved = false) => {
     const entry = entries.get(applicationId);
+    if (entry.row.state === 'parked' && !(saved ? parkedForManualCompletion(entry.row) : canConfirm(entry.row, currentRows()))) return;
     applyMessage(entry, message, { twice: attemptsFor(entries, entry.row.jobId).sent.length > 1, now });
   };
   // Replies saved by a run that stopped before it updated the application.
   for (const reply of store.replies) {
-    if (reply.match === 'matched' && reply.applicationId) apply(reply.applicationId, reply);
+    if (reply.match === 'matched' && reply.applicationId) apply(reply.applicationId, reply, true);
   }
   const seen = new Set(store.replies.map((reply) => reply.messageId));
   const added = [];
   for (const message of [...messages].sort((a, b) => Date.parse(a.receivedAt) - Date.parse(b.receivedAt))) {
     if (seen.has(message.messageId)) continue;
     seen.add(message.messageId);
-    const found = matchMessage(message, [...entries.values()].map((entry) => entry.row), store.jobs);
+    const rows = currentRows();
+    const manual = message.kind === 'receipt' ? rows.filter((row) => canConfirm(row, rows)).map((row) => row.applicationId) : [];
+    const found = matchMessage(message, rows, store.jobs, manual);
     if (found.match === 'unmatched') continue;
     const from = external(message.from.split('@').at(-1).replace(/[^a-z0-9.-]/gi, ''), 80);
     added.push({
@@ -316,7 +330,9 @@ export function reconcile(input, env) {
     const pair = entry && attemptsFor(entries, entry.row.jobId);
     const reason = isAcceptance(item) ? acceptBoth(entries, item, { shown: shown.get(entry?.row.jobId), root, now }) : applyFinding(entry, item ?? {}, {
       search, blind, searchable: Boolean(entry) && searchable(entry), saysSent: answered(replies, item?.applicationId) || (Boolean(entry) && saidAbout(entry)), mail: () => mailFor(entry), proof: proofs.find((p) => p.applicationId === item?.applicationId),
-      twice: Boolean(pair) && pair.sent.length > 1 && !pair.conflict, shown: shown.get(entry?.row.jobId), deviceId: context.owner.deviceId, now,
+      twice: Boolean(pair) && pair.sent.length > 1 && !pair.conflict, shown: shown.get(entry?.row.jobId),
+      manual: entry && canConfirm(entry.row, currentRows()),
+      deviceId: context.owner.deviceId, now,
     });
     if (reason) refused.push({ applicationId: item?.applicationId, reason });
     else if (item.finding === 'noConfirmation') looked[item.applicationId] = 'person';
@@ -330,7 +346,9 @@ export function reconcile(input, env) {
     const before = store.applications.find((row) => row.applicationId === id);
     if (state === 'uncertain') rest.nextAction ??= 'Waiting for a receipt.';
     // The state goes last, so a save cut short is found again.
-    updates.push(...context.update('Applications', id, { ...rest, evidence: [...before.evidence, ...evidence], updatedAt: now, state }));
+    const recorded = { evidence: [...before.evidence, ...evidence] };
+    updates.push(...context.update('Applications', id, before.state === 'parked' && state === 'confirmed'
+      ? { ...recorded, ...rest, updatedAt: now, state } : { ...rest, ...recorded, updatedAt: now, state }));
     changed.push({ applicationId: id, from: before.state, to: state });
   }
   for (const [id, entry] of entries) {
@@ -374,7 +392,7 @@ export function reconciled(input, env) {
       disputes.push(row);
     } else if (proof.open) settled.push([proof.applicationId, row.state]);
   }
-  if (store.applications.some((row) => row.state === 'submitting')) return unsaved();
+  if (store.applications.some((row) => row.state === 'submitting') || pendingManualConfirmations(store).length) return unsaved();
   const twice = conflicts(store.applications);
   const pairs = twice.map((jobId) => currentAttempt(store.applications.filter((row) => row.jobId === jobId)).sent);
   if ([...disputes, ...pairs.flat()].some((row) => !contained(root, row.applicationId))) return refuse(LINKED);

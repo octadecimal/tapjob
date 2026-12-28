@@ -125,6 +125,45 @@ test('actions never submit, send or click, whatever the form says', () => {
   assert.deepEqual(result.changes.blockers, ['question']);
 });
 
+test('personally entered screening is kept and AI disclosure is left to the person', () => {
+  const screening = field('screen', 'question.screening', { type: 'select', label: 'Have you used this tool?', options: ['Yes', 'No'], value: 'No', byPerson: true, screening: true });
+  const disclosure = box('disclose', 'otherConsent', { label: 'Disclose AI assistance', manualReview: true });
+  const optional = { ...disclosure, required: false, checked: true };
+  const result = run([screening, optional]);
+  assert.equal(result.status, 'prepared', result.reasons?.join());
+  assert.equal(value(result, 'screen'), 'No');
+  assert.equal(isChecked(result, 'disclose'), false);
+  assert.equal(result.saved.length, 0);
+  assert.deepEqual(result.trace, [{ op: 'uncheck', key: 'disclose' }]);
+  const required = run([screening, disclosure]);
+  assert.equal(required.status, 'parked');
+  assert.deepEqual(required.changes.blockers, ['consent']);
+  assert.equal(required.saved.length, 0);
+  assert.equal(run([screening, { ...disclosure, byPerson: true, checked: true }]).status, 'prepared');
+  const select = field('disclose', 'question.ai', { type: 'select', label: 'Did you use AI?', options: ['Yes', 'No'], value: 'No', required: false, manualReview: true });
+  const cleared = run([screening, select]);
+  assert.equal(cleared.status, 'prepared');
+  assert.equal(value(cleared, 'disclose'), '');
+  assert.deepEqual(cleared.trace, [{ op: 'clear', key: 'disclose' }]);
+  const radio = run([screening, { ...select, type: 'radio', canClear: false }]);
+  assert.equal(radio.status, 'parked');
+  assert.deepEqual(radio.trace, []);
+});
+
+test('one personally checked disclosure option satisfies its required group', () => {
+  const common = { manualReview: true, required: true, group: 'ai', question: 'Which disclosure applies?' };
+  const result = run([
+    box('yes', 'question.ai', { ...common, label: 'Assisted', checked: true, byPerson: true }),
+    box('no', 'question.ai', { ...common, label: 'Unassisted' }),
+  ]);
+  assert.equal(result.status, 'prepared', result.reasons?.join());
+  assert.deepEqual(result.saved, []);
+  assert.deepEqual(result.trace, []);
+  const bad = prepare(input([box('ai', 'question.ai', { manualReview: 'true' })]));
+  assert.equal(bad.status, 'refused');
+  assert.match(bad.reasons.join(), /manualReview/);
+});
+
 test('a control that submits on change is never touched', () => {
   const result = run([field('name', 'fullName', { submitsForm: true })]);
   assert.equal(result.status, 'parked');

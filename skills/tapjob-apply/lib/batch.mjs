@@ -18,7 +18,7 @@ import { SENSITIVE } from '../../shared/lib/manifest.mjs';
 import { APPLICATION_HISTORY_TAB, BLOCKERS, HISTORY_STOPS, OWN_STOPS, PARKED_BY_AGENT } from '../../shared/lib/schema.mjs';
 import { isTime, isUuid } from '../../shared/lib/values.mjs';
 import { openRun, openSheet, beat, lacks, mailRun, problem, refuse } from '../../shared/lib/context.mjs';
-import { conflicts, madeAt, unfinished } from '../../shared/lib/evidence.mjs';
+import { conflicts, madeAt, MANUAL_CONFIRMATION_PENDING, pendingManualConfirmations, unfinished } from '../../shared/lib/evidence.mjs';
 import { readProof, readUsed } from '../../shared/lib/proof.mjs';
 import { heldByMail, mailFirst, onlyTheyKnow, refuseForMail } from '../../shared/lib/late-mail.mjs';
 import { external, fileLink, renderScreen, screenTime } from '../../shared/lib/render.mjs';
@@ -29,6 +29,7 @@ import { mailboxFirst, NOT_SHOWN, ownMailbox, withAccount } from '../../shared/l
 import { close } from '../submit/lib/attempt.mjs';
 import { localDay } from '../submit/lib/mail.mjs';
 import { covers, hostOf, siteBlocks } from './sites.mjs';
+import { readCriteria } from '../../tapjob-find/scripts/leads.mjs';
 
 const MODES = ['away', 'here'];
 // Between two visits to a site when no other site is waiting.
@@ -131,8 +132,22 @@ export function offer(input, env) {
   const saved = setProfile(context, `offer/${input.listId}`, record);
   const readable = planReadableUpdates(store, store, context.update);
 
-  const tables = [{ headers: ['#', 'Job'], rows: chosen.map((job) => [String(job.number), [job.employer, job.title].map((v) => external(v, 60)).join(' · ')]) }];
-  const items = [`Jobs to apply to · ${chosen.length}`, 'Before Submit · Many sites get your details as they are filled in and your résumé as it is attached. Files go as late as the form allows. Some forms ask more only once they have the file, so a job may still wait for you after that.', ...left.map((job) => `Not included · ${job.number} ${external(job.employer, 40)} · ${job.why}`)];
+  const rows = chosen.map((job) => {
+    const { number, employer, title, location, payMin, payMax, currency, period, basis, fit, reason } = job;
+    const fitNote = [fit, external(reason, 150)].filter(Boolean).join(' · ');
+    const range = [...new Set([payMin, payMax].filter(Number.isFinite))].join('–');
+    const pay = [range, currency, period && `per ${period}`, basis].filter(Boolean).join(' ');
+    return [String(number), [employer, title].map((v) => external(v, 60)).join(' · '), external(location, 80) || 'Unstated', range ? external(pay, 80) : 'Unstated', fitNote];
+  });
+  const tables = [{ headers: ['#', 'Job', 'Posted location', 'Posted pay', 'Fit'], rows }];
+  const floor = readCriteria(profile.search).criteria?.payFloor;
+  const items = [
+    `Jobs to apply to · ${chosen.length}`,
+    `Saved time zone · ${external(profile.timeZone, 80)}`,
+    ...(floor ? [`Saved pay floor · ${external([floor.amount, floor.currency, `per ${floor.period}`, floor.basis].filter(Boolean).join(' '), 80)}`] : []),
+    'Before Submit · Many sites get your details as they are filled in and your résumé as it is attached. Files go as late as the form allows. Some forms ask more only once they have the file, so a job may still wait for you after that.',
+    ...left.map((job) => `Not included · ${job.number} ${external(job.employer, 40)} · ${job.why}`),
+  ];
   const screen = renderScreen({
     skill: 'Apply', time: screenTime(now, profile.timeZone), items, tables,
     actions: ['Answer “Away” or “Here” to apply to all of these.', 'Say “remove 4, 9” to drop jobs by number first.'],
@@ -630,6 +645,7 @@ export function park(input, env) {
   const context = openRun(input, env, { needs: ['applicationIds', 'blocker', 'nextAction'] });
   if (!context.ok) return context;
   const { store, root, now } = context;
+  if (pendingManualConfirmations(store).length) return refuse(MANUAL_CONFIRMATION_PENDING, { reconcile: true });
   const blockers = [input.blocker].flat();
   const closed = blockers.includes('closed');
   if (closed && blockers.length > 1) return refuse('`closed` goes alone: a posting that closed waits for nothing.');
@@ -850,6 +866,9 @@ export function report(input, env) {
   const here = (row) => madeAt(row, readProof(context.root, row.applicationId), context.owner.deviceId) === 'here';
   const states = jobStates(store, jobs, { now, here });
   const { entries } = states;
+  const pendingBatches = new Set(entries.filter(({ row, label }) => row && ['Queued', 'Prepared', 'Needs you', 'Uncertain'].includes(label)).map(({ row }) => row.batchId));
+  const activeBatches = batches.filter(([key, batch]) => !batch.cancelledAt && (!batch.ready || pendingBatches.has(key.slice('batch/'.length))))
+    .map(([key, { listId, mode, ready }]) => ({ batchId: key.slice('batch/'.length), listId, mode, ready }));
   const needing = entries.filter((e) => e.needs.length);
   const items = [...countItems(states), ...doneItems(entries)];
 
@@ -888,5 +907,5 @@ export function report(input, env) {
   if (actions.length < 2) actions.push('Say “what’s my status?” at any time.');
 
   const where = { away: ['Away'], here: ['Here'] }[input.mode] ?? [];
-  return { ok: true, screen: renderScreen({ skill: 'Apply', context: where, time: screenTime(now, profile.timeZone), items, tables: [needsTable(entries), used.table], actions: actions.slice(0, 4) }), questions, earlier, handoffs };
+  return { ok: true, screen: renderScreen({ skill: 'Apply', context: where, time: screenTime(now, profile.timeZone), items, tables: [needsTable(entries), used.table], actions: actions.slice(0, 4) }), activeBatches, questions, earlier, handoffs };
 }

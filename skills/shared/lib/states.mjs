@@ -1,6 +1,7 @@
 // Attempt states, the evidence each one needs and how a job is shown.
 import { digestOf } from './digest.mjs';
 import { isTime } from './values.mjs';
+import { HISTORY_STOPS } from './schema.mjs';
 
 export const SENT = ['emailed', 'delivered', 'submitted', 'confirmed'];
 export const UNRESOLVED = ['submitting', 'uncertain'];
@@ -8,6 +9,15 @@ export const DISPATCHED = [...UNRESOLVED, ...SENT];
 export const RESOLVED_NEGATIVE = ['aborted', 'rejected', 'failed'];
 // Nothing was ever dispatched, so removal or cancellation ends these.
 export const NEVER_DISPATCHED = ['queued', 'prepared', 'parked', 'aborted'];
+const unclaimedPark = (row) => row.state === 'parked' && !row.attemptId && !row.attemptedAt && row.channel !== 'email';
+export const parkedForManualCompletion = (row) => unclaimedPark(row) && !row.blockers.some((blocker) => HISTORY_STOPS.includes(blocker))
+  && row.blockers.some((blocker) => ['captcha', 'capability'].includes(blocker));
+const manualEvidence = (e) => e.manual === true && ['receipt', 'portalRecord'].includes(e.kind) && isTime(e.receivedAt ?? e.at);
+export const manualConfirmation = (row) => row.evidence?.findLast(manualEvidence);
+export const manualConfirmationAt = (row) => {
+  const evidence = manualConfirmation(row);
+  return evidence?.receivedAt ?? evidence?.at;
+};
 // The next action of a prepared row whose form has a challenge: it is ready, and
 // the person has to send it.
 export const HANDOFF_WAITS = 'Solve the challenge and send it';
@@ -22,7 +32,7 @@ export const BLOCKER_NAMES = {
 const NEXT = {
   queued: ['prepared', 'parked', 'skipped'],
   prepared: ['queued', 'parked', 'skipped', 'submitting', 'uncertain'],
-  parked: ['queued', 'prepared', 'skipped'],
+  parked: ['queued', 'prepared', 'skipped', 'confirmed'],
   skipped: [],
   submitting: ['emailed', 'submitted', 'confirmed', 'uncertain', 'aborted', 'rejected'],
   uncertain: ['emailed', 'delivered', 'submitted', 'confirmed', 'failed'],
@@ -55,6 +65,10 @@ export function checkTransition(row, to, changes = {}) {
   const contrary = to === 'uncertain' && row.state !== 'submitting' && row.state !== 'prepared';
   const needed = contrary ? ['contrary'] : EVIDENCE[to];
   if (needed && !added.some((e) => needed.includes(e.kind))) return no(`${to} needs ${needed.join(' or ')} evidence.`);
+  if (row.state === 'parked' && to === 'confirmed' && !(unclaimedPark(row)
+    && added.some((e) => manualEvidence(e) && (parkedForManualCompletion(row) || digestOf(manualConfirmation(row) ?? null) === digestOf(e))))) {
+    return no('Only an unclaimed web application parked for manual completion can be confirmed.');
+  }
   if (CHANNEL[to] && next.channel !== CHANNEL[to]) return no(`${to} applies to ${CHANNEL[to]} applications only.`);
   if (to === 'parked' && !next.blockers.length && !next.nextAction) return no('parked needs a blocker or a next action.');
   if (to === 'submitting') {

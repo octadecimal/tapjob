@@ -12,8 +12,12 @@ import { currentAttempt } from '../skills/shared/lib/states.mjs';
 import { conflicts, disputed as disputes } from '../skills/shared/lib/evidence.mjs';
 import { employerReservation, priorAttempt } from '../skills/shared/lib/history.mjs';
 import { readSnapshot } from '../skills/shared/practice/services.mjs';
-import { createWorld, startRun, stopRun, applyOnce, reconcileRun, acknowledged, Interrupted } from '../skills/tapjob-apply/submit/practice/world.mjs';
+import { createWorld, startRun, stopRun, applyOnce, pageOf, reconcileRun, acknowledged, Interrupted } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import * as track from '../skills/tapjob-track/lib/reconcile.mjs';
+import { searches } from '../skills/tapjob-track/lib/searches.mjs';
+import { cancel, next, park } from '../skills/tapjob-apply/lib/batch.mjs';
+import { prepare } from '../skills/tapjob-apply/prepare/prepare.mjs';
+import { step as prepareStep } from '../skills/tapjob-apply/prepare/cli.mjs';
 import { adaptV2Records, forEachSchemaVersion, wrapV2Sheet } from './helpers/schema-versions.mjs';
 
 const manifest = JSON.parse(readFileSync(new URL('../skills/shared/fixtures/manifest.valid.json', import.meta.url), 'utf8'));
@@ -24,7 +28,7 @@ forEachSchemaVersion('track', ({ version, test }) => {
 async function inWorld(options, body) {
   const { change, ...rest } = options;
   const wrappedChange = version === 2 ? (all) => { change?.(all); adaptV2Records(all); } : change;
-  const world = createWorld({ version, steps: track, change: wrappedChange, ...rest });
+  const world = createWorld({ version, steps: { ...track, searches, cancel, next, park }, change: wrappedChange, ...rest });
   wrapV2Sheet(world.services, version);
   try {
     return await body(world);
@@ -58,6 +62,14 @@ const laterRun = async (world, hours, runId) => {
 };
 const saysNotSent = { applicationId: app, finding: 'notSubmitted', statement: 'I looked in the portal and it is not there.' };
 
+const manualPark = (all, changes = {}) => {
+  const job = all.Jobs.find((one) => one.jobId === manifest.jobId);
+  job.postingId = 'REQ-1234';
+  const row = all.Applications.find((one) => one.applicationId === app);
+  Object.assign(row, { state: 'parked', channel: '', destination: '', blockers: ['capability'], nextAction: 'Finish by hand', updatedAt: '2026-12-23T22:30:00Z', ...changes });
+  return job;
+};
+
 test('a delayed receipt confirms a lost response, once', () => inWorld({}, async (world) => {
   await lostResponse(world);
   world.later(0.2);
@@ -73,6 +85,138 @@ test('a delayed receipt confirms a lost response, once', () => inWorld({}, async
   assert.equal(store.replies[0].match, 'matched');
   assert.deepEqual((await world.row(app)).evidence, row.evidence);
   assert.equal(world.submits, 1);
+}));
+
+test('tracking confirms the original manually completed application only with specific receipt evidence', async () => {
+  for (const [kind, text, age, expected] of [
+    ['receipt', 'Application received for REQ-1234', 0, 'confirmed'],
+    ['receipt', 'Thank you for applying to Employer H for the Example Role position.', 0, 'parked'],
+    ['receipt', 'Application received for REQ-1234', -1, 'parked'],
+    ['interview', 'Invitation for REQ-1234', 0, 'parked'],
+  ]) {
+    await inWorld({ change: (all) => {
+      manualPark(all);
+    } }, async (world) => {
+      await startRun(world, ids.run);
+      const searches = await world.step('searches');
+      assert.match(JSON.stringify(searches.queries), /Employer H/i);
+      const receivedAt = new Date(Date.parse(world.now()) + age * 3600000).toISOString();
+      const messages = [message({ text, kind, receivedAt })];
+      await check(world, { messages });
+      const row = await world.row(app);
+      assert.equal(row.state, expected);
+      assert.equal(row.attemptId, null);
+      if (expected === 'confirmed') {
+        await check(world, { messages });
+        assert.equal((await world.store()).replies.filter((reply) => reply.applicationId === app).length, 1);
+        assert.deepEqual(row.blockers, []);
+        assert.equal(row.nextAction, '');
+      }
+    });
+  }
+});
+
+test('manual confirmation does not cross shared hiring tenants or unrelated history stops', async () => {
+  for (const kind of ['shared ID', 'history blocker', 'coverage gap', 'cancelled batch', 'unknown prior application']) {
+    await inWorld({ change: (all) => {
+      const job = manualPark(all, kind === 'history blocker' ? { blockers: ['capability', 'history'] } : {});
+      if (kind === 'shared ID') job.url = 'https://boards.greenhouse.io/employer-h/jobs/REQ-1234';
+      if (kind === 'coverage gap') all.Profile.find(({ key }) => key === 'historyCoverage').value = '{"confirmed":false,"gaps":[]}';
+      if (kind === 'cancelled batch') {
+        const batch = all.Profile.find(({ key }) => key === `batch/${ids.batch}`);
+        batch.value = JSON.stringify({ ...JSON.parse(batch.value), cancelledAt: '2026-12-23T22:30:00Z' });
+      }
+      if (kind === 'unknown prior application') job.history = [{ date: '2026-12-22', outcome: 'uncertain', confidence: 'possible' }];
+    } }, async (world) => {
+      await startRun(world, ids.run);
+      const from = kind === 'shared ID' ? 'no-reply@greenhouse-mail.io' : message().from;
+      await check(world, { messages: [message({ text: 'Application received for REQ-1234', from, receivedAt: world.now() })] });
+      assert.equal((await world.row(app)).state, 'parked', kind);
+    });
+  }
+});
+
+test('partially saved manual confirmation blocks dispatch and is completed in place', async () => {
+  for (const saved of ['reply', 'evidence', 'blockers', 'nextAction', 'updatedAt']) {
+    await inWorld({ change: manualPark }, async (world) => {
+      await startRun(world, ids.run);
+      const extra = { search: search(world), messages: [message({ text: 'Application received for REQ-1234', receivedAt: world.now() })] };
+      const planned = await world.step('reconcile', extra);
+      const row = (await world.row(app))._row;
+      const updates = planned.updates.filter((one) => one.tab === 'Applications' && one.row === row);
+      const count = saved === 'reply' ? 0 : updates.findIndex((one) => one.header === saved) + 1;
+      assert.ok(count > 0 || saved === 'reply');
+      await world.save({ appends: planned.appends, updates: updates.slice(0, count) });
+      assert.equal((await world.step('reconciled', { search: extra.search })).ok, false, saved);
+      const blocked = await world.step('next', { mode: 'here', applicationId: app });
+      assert.equal(blocked.reconcile, true, saved);
+      assert.equal(blocked.job, undefined, saved);
+      const stopping = await world.step('stop');
+      assert.ok(stopping.unfinished.includes(app), saved);
+      await check(world);
+      const rowAfter = await world.row(app);
+      assert.equal(rowAfter.state, 'confirmed', saved);
+      assert.equal(rowAfter.attemptedAt, null);
+      await check(world, { messages: [message({ messageId: 'later-rejection', kind: 'rejection', text: 'Decision for REQ-1234', receivedAt: world.now() })] });
+      assert.equal((await world.store()).replies.find((one) => one.messageId === 'later-rejection')?.applicationId, app);
+    });
+  }
+});
+
+test('a pending manual confirmation blocks prepare, park and all three submission steps', async () => {
+  for (const prefix of ['reply', 'evidence']) for (const action of ['begin', 'record', 'dispatch']) {
+    const manual = ids.app.C;
+    await inWorld({ change: (all) => {
+      Object.assign(all.Jobs.find((job) => job.jobId === ids.job.C), { postingId: 'REQ-1234' });
+      Object.assign(all.Applications.find((row) => row.applicationId === manual), { blockers: ['capability'], nextAction: 'Finish by hand', updatedAt: '2026-12-23T22:30:00Z' });
+    } }, async (world) => {
+      await startRun(world, ids.run);
+      const common = { applicationId: app, transport: world.transport, manifest };
+      if (action !== 'begin') {
+        const begun = await world.step('begin', common);
+        assert.equal(begun.ok, true, begun.reason);
+        await world.save(begun);
+      }
+      if (action === 'dispatch') {
+        const recorded = await world.step('record', common);
+        assert.equal(recorded.ok, true, recorded.reason);
+        await world.save(recorded);
+      }
+      const planned = await world.step('reconcile', { search: search(world), messages: [message({ from: 'Employer C <no-reply@mail.example.test>', text: 'Application received for REQ-1234', receivedAt: world.now() })] });
+      const row = await world.row(manual);
+      const evidence = planned.updates.find((one) => one.tab === 'Applications' && one.row === row._row && one.header === 'evidence');
+      assert.ok(evidence);
+      await world.save({ appends: planned.appends, updates: prefix === 'evidence' ? [evidence] : [] });
+      const store = await world.store();
+      const prepared = prepare({ store, applicationId: manual, accounts: [ACCOUNT], files: {} });
+      assert.equal(prepared.reconcile, true, `${prefix}: prepare`);
+      if (action === 'begin') {
+        const cli = await prepareStep({
+          ...await readSnapshot(world.services), project: world.root, accounts: [ACCOUNT], file: await world.services.sheet.fileMetadata(),
+          applicationId: manual, runId: world.runId, posting: { url: 'https://jobs.example.test/C', title: 'Example Role' }, round: 1, now: world.now(),
+        }, { lockRoot: world.lockRoot, versions: world.versions });
+        assert.equal(cli.reconcile, true, cli.reasons?.join());
+        assert.deepEqual(cli.actions, []);
+      }
+      const parked = await world.step('park', { applicationIds: [manual], blocker: 'history', nextAction: 'Ask again' });
+      assert.equal(parked.reconcile, true, `${prefix}: park`);
+      const submitted = await world.step(action, { ...common, action: 'submit', page: pageOf(manifest) });
+      assert.equal(submitted.reconcile, true, `${prefix}: ${action}: ${submitted.reason}`);
+      assert.equal(submitted.updates, undefined);
+    });
+  }
+});
+
+test('an already matched receipt finishes its interrupted save after a batch is cancelled', () => inWorld({ change: manualPark }, async (world) => {
+  await startRun(world, ids.run);
+  const planned = await world.step('reconcile', { search: search(world), messages: [message({ text: 'Application received for REQ-1234', receivedAt: world.now() })] });
+  assert.equal(planned.appends[0]?.tab, 'Replies');
+  await world.save({ appends: planned.appends });
+  const cancelled = await world.step('cancel', { batchId: ids.batch });
+  assert.equal(cancelled.ok, true, cancelled.reason);
+  await world.save(cancelled);
+  await check(world);
+  assert.equal((await world.row(app)).state, 'confirmed');
 }));
 
 test('stopping while receipts are saved still ends in one reply and one confirmation', async () => {

@@ -32,7 +32,10 @@ Work in one visible tab that you opened.
    `tapjobForm.guard()` and `await tapjobForm.lists()`, which opens and closes each
    list the page draws itself, to learn its options. If one throws, reload once; if
    it throws again, report `allSectionsChecked: false`.
-2. Reach every section. Move between sections only with controls that plainly
+2. Start with the applicant's approved saved identity, location, links and statuses
+   from Profile and Answers. Let `prepare` fill what those records support. Read
+   the form after selecting country, region, eligibility or other fields that open
+   dependent questions. Reach every section. Move between sections only with controls that plainly
    just show another section. If one might send anything, do not use it and
    report `allSectionsChecked: false`.
 3. Run `await tapjobForm.inspect()` in every section and join the readings: all
@@ -114,6 +117,9 @@ Work in one visible tab that you opened.
    employer, job or office, or about a question above it, such as "Are you comfortable
    sitting for long?". Its answer then serves every employer. Without it, an answer is
    kept for this employer. When in doubt, leave it out.
+   Keep employer and application consent with its own form and scope. Group remaining
+   questions through [Finish the rest](../SKILL.md#finish-the-rest) after the saved
+   answers have opened all reachable dependent fields.
 
    Set `placeholder` to a first choice that only stands for "nothing chosen", such as
    "No answer", when the page shows that it is none.
@@ -150,7 +156,12 @@ are one question: give all of them the same `meaning`, or none. `toAdd` names pa
 such as work history whose rows only an Add button makes: they are the person's.
 
 A box that mixes a standard consent with anything else is not standard. Set
-`byPerson: true` only on a box or field the person just completed themselves.
+`byPerson: true` only on a box or field the person just completed themselves. Keep
+that mark on later reads of the same answer. Mark their personal screening
+answers with `screening: true` as well. Use `manualReview: true` on each control of
+an AI screening or disclosure question: leave it blank if optional and ask the
+person to complete it if required or if the site gives a default with no blank.
+Their own answer remains on the form with `byPerson: true`.
 
 Secret fields are the person's, choices and ticks included. A required one parks
 the job until they complete it.
@@ -180,6 +191,9 @@ the question asks, never by its options:
 - No other topic is taken. Use `question.<short-name>` for any other subject or
   combination, and for a question about something else in the same words, such as
   an accommodation for a disability or the gender of a partner.
+- Read general veteran status and protected veteran status by their exact
+  wording. Use a saved answer only where the existing option matching supports
+  it. An answer of “not a protected veteran” alone gives no general veteran status.
 - Never derive one topic from another, or from the résumé, a name or a photo.
 - Pass the full question as `label` and every option as the form words it, signs
   included. The same options in other words are matched against a fixed list in
@@ -212,11 +226,14 @@ more, from what is kept here. That comes after sending, so it does not replace t
   code. Eligibility, pay, start date and demographics come only from saved
   answers. Leave out what setup saved as an answer too: name, phone and where they live.
 - `drafts`: for an employer's open question, `{ value, support }` by field key, with
-  `support` a list, such as `["resume: project list"]`. Write only what the
-  résumé and saved answers support.
-- `letterText`: when asked, write a short letter for this role from supported
-  facts only. Include only links the person approved for this employer, no
-  placeholders, no pay and no private answers. Never change the résumé.
+  `support` a list, such as `["resume: project list"]`. Write in the person's voice
+  with concrete examples from their résumé and saved experience. Preserve their
+  wording and edits. Ask when the answer needs a fact or personal preference they
+  have yet to provide.
+- `letterText`: whenever offered and permitted, write a short letter for this role from supported
+  facts only. When naming a project, include its saved link if the person approved
+  it for that employer and placement. Leave out placeholders, pay and private
+  answers. Keep the approved résumé unchanged.
 
 ## Run a step
 
@@ -275,12 +292,12 @@ Then, in order:
 
 | `status` | Do |
 | --- | --- |
-| `refused` | Change nothing. With `missing`, [add it](../../shared/steps.md#when-a-read-is-not-accepted) and run again, silently. Otherwise tell the person why |
+| `refused` | Change nothing. With `missing`, [add it](../../shared/steps.md#when-a-read-is-not-accepted) and run again, silently. With `reconcile: true`, settle the pending result using `tapjob-track` before preparing any job. Otherwise tell the person why |
 | `letter` | Write `letterText`, fixing what `reasons` says, and run again |
 | `fill` | Do the `actions`, read the form again with what appeared, run again |
 | `wait` | A file is still on its way. Wait half a minute, read the form again, run again |
 | `parked` | If there are `actions`, do them, read again and run again, so every gap is found. When there are none, stop on this job |
-| `prepared` | Check the form still shows what you read, then finish |
+| `prepared` | Check the résumé, the tailored letter when offered and permitted, approved portfolio, GitHub and references where suitable, and the open-ended and personal answers. Confirm the page still shows each value or uploaded file before [submitting](../submit/guide.md). |
 
 Many sites take a file at once, so files go as late as the form allows, and each upload
 gets its file one time: `upload` is recorded before you do it and never given again, on a

@@ -126,6 +126,25 @@ test('the offer says that a file goes as late as the form allows, and that a job
   assert.match(screen.replace(/\s+/g, ' '), /Files go as late as the form allows\. Some forms ask more only once they have the file, so a job may still wait for you after that\./);
 }));
 
+test('the offer shows posted location and pay and the report identifies the active batch', () => inWorld(open((all) => {
+  Object.assign(all.Jobs[0], { location: 'Remote, Eastern hours', payMin: 90000, payMax: 110000, currency: 'USD', period: 'year', basis: 'base', reason: 'Uses the applicant’s support experience' });
+  const search = all.Profile.find(({ key }) => key === 'search');
+  search.value = JSON.stringify({ ...JSON.parse(search.value), titles: ['Support'], locations: ['Remote'], skipEmployers: [], payFloor: { amount: 100000, currency: 'USD', period: 'year', basis: 'base' } });
+}), async (world, call) => {
+  assert.deepEqual((await call('report')).activeBatches, []);
+  const { screen } = await offer(call);
+  assert.match(screen, /Employer A · Example Role \| Remote, Eastern hours \| 90000–110000 USD per year base/);
+  assert.match(screen, /strong · Uses the applicant’s support experience/);
+  assert.match(screen, /America\/Los\\_Angeles/);
+  assert.match(screen, /100000 USD per year base/);
+  const { batchId } = await call('approve', { listId: ids.list, mode: 'away' });
+  assert.deepEqual((await call('report')).activeBatches, [{ batchId, listId: ids.list, mode: 'away', ready: false }]);
+  assert.equal((await call('ready', { batchId })).ready, true);
+  assert.deepEqual((await call('report')).activeBatches, [{ batchId, listId: ids.list, mode: 'away', ready: true }]);
+  assert.equal((await call('cancel', { batchId })).ok, true);
+  assert.deepEqual((await call('report')).activeBatches, []);
+}));
+
 test('“apply to all” approves exactly the trimmed list, with the role each job had', () => inWorld(open(), async (world, call) => {
   const batchId = await approved(call);
   const store = await world.store();
