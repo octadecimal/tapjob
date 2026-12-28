@@ -335,7 +335,9 @@ function createHarness(t, { app, kind, seed }) {
     const { result } = stepOut;
     if (result.step !== 'do') return;
     // Invariant 2: version cell is ALWAYS written alone!
-    const versionCells = result.ops.flatMap((op) => (op.op === 'updateCells' ? op.cells.filter((c) => c.tab === 'Profile' && c.header === 'schemaVersion') : []));
+    const profTab = sheet.tabs.find((x) => x.title === 'Profile');
+    const verRowNum = profTab.rows.findIndex((r, i) => i > 0 && r[0] === 'schemaVersion') + 1;
+    const versionCells = result.ops.flatMap((op) => (op.op === 'updateCells' ? op.cells.filter((c) => c.tab === 'Profile' && c.row === verRowNum && c.header === 'value') : []));
     if (versionCells.length) {
       assert.equal(result.ops.length, 1, 'schemaVersion op must be alone');
       assert.equal(result.ops[0].op, 'updateCells');

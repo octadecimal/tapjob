@@ -33,8 +33,8 @@ import { digestOf, sha256 } from '../../shared/lib/digest.mjs';
 import { isObject, isUuid } from '../../shared/lib/values.mjs';
 import { external, renderScreen, savedZone, screenTime } from '../../shared/lib/render.mjs';
 
-export const MIGRATE_CAPABILITIES = ['accountMetadata', 'fileMetadata', 'addTab', 'setTabId', 'insertColumns', 'readRows', 'appendRows', 'updateCells'];
-export const ROLLBACK_CAPABILITIES = ['accountMetadata', 'fileMetadata', 'readRows', 'updateCells'];
+export const MIGRATE_CAPABILITIES = ['accountMetadata', 'fileMetadata', 'tabIds', 'addTab', 'setTabId', 'insertColumns', 'readRows', 'appendRows', 'updateCells'];
+export const ROLLBACK_CAPABILITIES = ['accountMetadata', 'fileMetadata', 'tabIds', 'readRows', 'updateCells'];
 export const MAX_MIGRATION_ROWS_PER_JOB = 500;
 export const MIGRATE_BATCH_ROWS = 200;
 export const MIGRATE_BATCH_BYTES = 150000;
@@ -431,21 +431,21 @@ function hasOurThreeColumns(headerRow, cols) {
     && headerRow[cols.historyRows] === 'historyRows';
 }
 
-function normalizeJobsRowForDigest(row, headerRow, cols) {
+function normalizeJobsRowForDigest(row, headerRow, cols, { columnsInserted = false } = {}) {
   const copy = [...row];
-  if (cols && hasOurThreeColumns(headerRow, cols)) {
+  if (cols && (columnsInserted || hasOurThreeColumns(headerRow, cols))) {
     copy.splice(cols.startIndex, 3);
   }
   return trimmedRow(copy);
 }
 
 // Digest every cell of every v1 tab, excluding Profile.lock and the 3 inserted Jobs columns.
-function computeRowDigests(rawTabs, cols) {
+function computeRowDigests(rawTabs, cols, { columnsInserted = false } = {}) {
   const result = {};
   for (const tab of TAB_NAMES) {
     const vals = rawTabs[tab] ?? [];
     const header = vals[0] ?? [];
-    const headerNorm = tab === 'Jobs' ? normalizeJobsRowForDigest(header, header, cols) : trimmedRow(header);
+    const headerNorm = tab === 'Jobs' ? normalizeJobsRowForDigest(header, header, cols, { columnsInserted }) : trimmedRow(header);
     const idCol = header.indexOf(tabsForVersion(1)[tab].id);
     const rowsMap = {};
     let count = 0;
@@ -454,7 +454,7 @@ function computeRowDigests(rawTabs, cols) {
       if (blank(row)) continue;
       const key = idCol >= 0 ? String(row[idCol] ?? '') : String(i);
       if (tab === 'Profile' && key === 'lock') continue;
-      const norm = tab === 'Jobs' ? normalizeJobsRowForDigest(row, header, cols) : trimmedRow(row);
+      const norm = tab === 'Jobs' ? normalizeJobsRowForDigest(row, header, cols, { columnsInserted }) : trimmedRow(row);
       const id = Object.hasOwn(rowsMap, key) ? `${key}#${i}` : key;
       rowsMap[id] = digestOf(norm);
       count += 1;
@@ -839,7 +839,7 @@ function readableColumnCells(c, rawTabs, storeV2, { blankAll = false } = {}) {
 
 // ---- Ownership verification helpers -----------------------------------------
 
-function checkOwnershipAgainstSheet(c, binding, ownership, allNames, tabIds, rawTabs, { allowAbsent = false } = {}) {
+function checkOwnershipAgainstSheet(c, binding, ownership, allNames, tabIds, rawTabs, { allowAbsent = false, jobsCols } = {}) {
   const jobsHeader = rawTabs.Jobs?.[0] ?? [];
   const hasHistTab = allNames.includes(APPLICATION_HISTORY_TAB);
   const presentNewCols = NEW_JOB_COLUMNS.filter((col) => jobsHeader.includes(col));
@@ -854,7 +854,7 @@ function checkOwnershipAgainstSheet(c, binding, ownership, allNames, tabIds, raw
     if (!allowAbsent) {
       stop('This folder has no migration ownership record for this Sheet', 'Stop for supervised recovery.');
     }
-    return { hasHistTab: false, hasThreeCols: false, histHeaderBlank: false };
+    return { hasHistTab: false, hasThreeCols: false, columnsInserted: false, missingJobHeaders: NEW_JOB_COLUMNS, histHeaderBlank: false };
   }
 
   if (ownership.sheetId !== binding.sheetId) {
@@ -876,15 +876,31 @@ function checkOwnershipAgainstSheet(c, binding, ownership, allNames, tabIds, raw
   }
 
   let hasThreeCols = false;
+  let columnsInserted = false;
+  let missingJobHeaders = [...NEW_JOB_COLUMNS];
+  const ourThreeAllBlankInData = () => (rawTabs.Jobs ?? []).slice(1).every((r) => [
+    ownership.columns.applicationStatus, ownership.columns.employerHistory, ownership.columns.historyRows,
+  ].every((idx) => (r?.[idx] ?? '') === ''));
+
   if (presentNewCols.length > 0) {
-    const exactMatch = presentNewCols.length === 3
-      && hasOurThreeColumns(jobsHeader, ownership.columns)
-      && NEW_JOB_COLUMNS.every((col) => jobsHeader.indexOf(col) === jobsHeader.lastIndexOf(col));
-    if (!exactMatch) {
+    const allAtExact = presentNewCols.every((col) => jobsHeader[ownership.columns[col]] === col
+      && jobsHeader.indexOf(col) === jobsHeader.lastIndexOf(col));
+    const missingCols = NEW_JOB_COLUMNS.filter((col) => !presentNewCols.includes(col));
+    const missingBlankInHeader = missingCols.every((col) => (jobsHeader[ownership.columns[col]] ?? '') === '');
+    if (!allAtExact || !missingBlankInHeader) {
       stop('The Jobs tab already has one or more version 2 column names in unexpected places',
         'Nothing was changed. Rename your columns or ask whoever set up Tapjob to check row 1 of Jobs.');
     }
-    hasThreeCols = true;
+    columnsInserted = true;
+    missingJobHeaders = missingCols;
+    hasThreeCols = missingCols.length === 0;
+  } else if (Number.isInteger(ownership.jobsColsBefore) && Number.isInteger(jobsCols) && jobsCols === ownership.jobsColsBefore + 3) {
+    // Cut right between `insertColumns` and writing the 3 headers: the 3 inserted slots are blank in row 1 and all data rows.
+    const slotsBlankInHeader = NEW_JOB_COLUMNS.every((col) => (jobsHeader[ownership.columns[col]] ?? '') === '');
+    if (slotsBlankInHeader && ourThreeAllBlankInData()) {
+      columnsInserted = true;
+      missingJobHeaders = [...NEW_JOB_COLUMNS];
+    }
   }
 
   let histHeaderBlank = false;
@@ -898,7 +914,7 @@ function checkOwnershipAgainstSheet(c, binding, ownership, allNames, tabIds, raw
     }
   }
 
-  return { hasHistTab, hasThreeCols, histHeaderBlank };
+  return { hasHistTab, hasThreeCols, columnsInserted, missingJobHeaders, histHeaderBlank };
 }
 
 // ---- Migration flow (v1 -> v2) ----------------------------------------------
@@ -1010,7 +1026,7 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
       'Say “check my receipts” to settle that attempt first, then say “update my Sheet”.');
   }
 
-  const { hasHistTab, hasThreeCols, histHeaderBlank } = checkOwnershipAgainstSheet(c, binding, ownership, allNames, tabIds, rows, { allowAbsent: true });
+  const { hasHistTab, hasThreeCols, columnsInserted, missingJobHeaders, histHeaderBlank } = checkOwnershipAgainstSheet(c, binding, ownership, allNames, tabIds, rows, { allowAbsent: true, jobsCols });
 
   // Mixed-version guard: version 1 with non-blank v2 readable columns in our owned columns
   if (hasThreeCols && ownership) {
@@ -1115,6 +1131,7 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
       sheetId: binding.sheetId,
       tabId,
       columns,
+      jobsColsBefore: jobsCols,
       jobsHeaderBefore: trimmedRow(jobsHeader),
       rowDigests: computeRowDigests(rows, columns),
       baselineRunId: c.runId,
@@ -1126,7 +1143,7 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
   } else if (own.baselineRunId !== c.runId || own.state !== 'migrating') {
     own = {
       ...own,
-      rowDigests: computeRowDigests(rows, own.columns),
+      rowDigests: computeRowDigests(rows, own.columns, { columnsInserted }),
       baselineRunId: c.runId,
       state: 'migrating',
       checkFailed: null,
@@ -1146,29 +1163,28 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
     step3Ops.push({ op: 'writeHeader', sheetId: binding.sheetId, tab: APPLICATION_HISTORY_TAB, header: histHeaders });
   }
   if (!hasThreeCols) {
-    if (digestOf(trimmedRow(jobsHeader)) !== digestOf(own.jobsHeaderBefore)) {
-      stop('Row 1 of Jobs changed before the three columns were inserted', `${AGAIN_MIGRATE} to inspect the Sheet again.`);
+    if (!columnsInserted) {
+      if (digestOf(trimmedRow(jobsHeader)) !== digestOf(own.jobsHeaderBefore)) {
+        stop('Row 1 of Jobs changed before the three columns were inserted', `${AGAIN_MIGRATE} to inspect the Sheet again.`);
+      }
+      if (own.columns.startIndex > jobsCols) {
+        stop('The Jobs tab grid is narrower than its headings', 'Ask whoever set up Tapjob to check the Jobs tab.');
+      }
+      step3Ops.push({
+        op: 'insertColumns',
+        sheetId: binding.sheetId,
+        tab: 'Jobs',
+        index: own.columns.startIndex,
+        count: 3,
+        columnCount: jobsCols,
+      });
     }
-    if (own.columns.startIndex > jobsCols) {
-      stop('The Jobs tab grid is narrower than its headings', 'Ask whoever set up Tapjob to check the Jobs tab.');
+    const headerCells = (columnsInserted ? missingJobHeaders : NEW_JOB_COLUMNS).map((col) => ({
+      tab: 'Jobs', row: 1, column: own.columns[col], value: col,
+    }));
+    if (headerCells.length) {
+      step3Ops.push({ op: 'updateCells', sheetId: binding.sheetId, cells: headerCells });
     }
-    step3Ops.push({
-      op: 'insertColumns',
-      sheetId: binding.sheetId,
-      tab: 'Jobs',
-      index: own.columns.startIndex,
-      count: 3,
-      columnCount: jobsCols,
-    });
-    step3Ops.push({
-      op: 'updateCells',
-      sheetId: binding.sheetId,
-      cells: [
-        { tab: 'Jobs', row: 1, column: own.columns.applicationStatus, value: 'applicationStatus' },
-        { tab: 'Jobs', row: 1, column: own.columns.employerHistory, value: 'employerHistory' },
-        { tab: 'Jobs', row: 1, column: own.columns.historyRows, value: 'historyRows' },
-      ],
-    });
   }
   if (step3Ops.length) return perform(step3Ops);
 
