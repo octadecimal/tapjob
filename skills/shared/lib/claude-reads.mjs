@@ -23,7 +23,7 @@ import { awaitWords, claim, discard, folderOf, isPlain, isWithin, LINKED, local,
 import { callName, readBegins } from './claude-order.mjs';
 import { lookFor, stepBegins, takeFile } from './claude-saves.mjs';
 import { isFullPath, localLockHolder, whileHeld } from './local-lock.mjs';
-import { ALL_TAB_NAMES, missingInput, TAB_NAMES, tabNamesForVersion } from './schema.mjs';
+import { ALL_TAB_NAMES, APPLICATION_HISTORY_TAB, missingInput, TAB_NAMES, tabNamesForVersion } from './schema.mjs';
 import { parseSchemaVersion } from './profile.mjs';
 import { access, fileLacks } from './sheet-file.mjs';
 import { isObject } from './values.mjs';
@@ -32,7 +32,7 @@ export const SHEETS_READ = 'mcp__claude_ai_Google_Sheets__get_spreadsheet';
 // `effectiveValue` is the unformatted value with its type. The row sizes are there
 // to be counted: one for every row that was read, also the blank ones at the end.
 export const READ_FIELDS = [
-  'sheets.properties.sheetId', 'sheets.properties.title', 'sheets.properties.gridProperties.rowCount',
+  'sheets.properties.sheetId', 'sheets.properties.title', 'sheets.properties.gridProperties.rowCount', 'sheets.properties.gridProperties.columnCount',
   'sheets.data.startRow', 'sheets.data.startColumn', 'sheets.data.rowMetadata.pixelSize', 'sheets.data.rowData.values.effectiveValue',
 ];
 export const READ_MINUTES = 10;
@@ -48,15 +48,19 @@ const V2_KEPT = [...ALL_TAB_NAMES, 'Setup check'];
 
 // Which tabs a Sheet must have depends on its schemaVersion in Profile:
 // version 1 never had ApplicationHistory, so nobody is told to restore it.
-function isVersion2ProfileValues(values) {
+function profileSchemaVersion(values) {
   const [header, ...rows] = values ?? [];
-  if (!Array.isArray(header)) return false;
+  if (!Array.isArray(header)) return undefined;
   const keyAt = header.indexOf('key');
   const valAt = header.indexOf('value');
-  if (keyAt < 0 || valAt < 0) return false;
+  if (keyAt < 0 || valAt < 0) return undefined;
   const matches = rows.filter((line) => line?.[keyAt] === 'schemaVersion');
   const raw = matches.length === 1 ? matches[0]?.[valAt] : undefined;
-  return parseSchemaVersion(raw) === 2;
+  return parseSchemaVersion(raw);
+}
+
+function isVersion2ProfileValues(values) {
+  return profileSchemaVersion(values) === 2;
 }
 
 function requiredTabs(tabs) {
@@ -135,13 +139,19 @@ export function wholeAnswer(answer) {
   const profileValues = Array.isArray(profileLines)
     ? profileLines.map((line) => (Array.isArray(line?.values) ? line.values.map(cellOf) : []))
     : [];
-  const tabsKept = isVersion2ProfileValues(profileValues) ? V2_KEPT : V1_KEPT;
+  const profileVer = profileSchemaVersion(profileValues);
+  const tabsKept = profileVer === 2 || profileVer === '2-to-1' ? V2_KEPT : V1_KEPT;
   const tabs = [];
+  const allSheets = [];
   for (const sheet of sheets) {
     const { properties, data } = sheet ?? {};
-    const { title, sheetId = 0, gridProperties } = properties ?? {};
-    if (!text(title) || !Number.isInteger(sheetId)) return null;
+    const { title, sheetId, gridProperties } = properties ?? {};
+    const explicitSheetId = Number.isInteger(sheetId);
+    if (!text(title) || (sheetId !== undefined && !explicitSheetId)) return null;
+    const resolvedSheetId = explicitSheetId ? sheetId : 0;
     const rows = gridProperties?.rowCount;
+    const columns = Number.isInteger(gridProperties?.columnCount) ? gridProperties.columnCount : undefined;
+    allSheets.push({ title, sheetId: resolvedSheetId, explicitSheetId, isChart: rows === undefined, ...(columns !== undefined && { columns }) });
     // A chart has a sheet of its own, without rows. Version 1 ignores ApplicationHistory completely.
     if (rows === undefined && !tabsKept.includes(title)) continue;
     const [block, ...more] = Array.isArray(data) ? data : [];
@@ -151,9 +161,11 @@ export function wholeAnswer(answer) {
       || !lines.every((line) => (line === null || isObject(line)) && (line?.values === undefined || Array.isArray(line.values)))) return null;
     const values = lines.map((line) => (line?.values ?? []).map(cellOf));
     if (values.flat().some((v) => v === undefined)) return null;
-    tabs.push({ title, sheetId, rows, values });
+    tabs.push({ title, sheetId: resolvedSheetId, explicitSheetId, rows, ...(columns !== undefined && { columns }), values });
   }
-  return tabs.length ? tabs : null;
+  if (!tabs.length) return null;
+  Object.defineProperty(tabs, 'allSheets', { value: allSheets });
+  return tabs;
 }
 
 // ---- The hook ----------------------------------------------------------------
@@ -303,7 +315,7 @@ const again = (why) => ({ ok: false, reason: `${why} ${HOW}`, missing: ['read'] 
 // Neither an account, a tab’s name nor rows count when the agent gives them. The
 // account is the one person who can open the file: a tool that reads it works for
 // them. The binding is the one in the project.
-export function takeRead(input, { session, now = new Date().toISOString(), lockRoot } = {}, { project, partial = false, bound = false, look = false, skipLanding = false } = {}) {
+export function takeRead(input, { session, now = new Date().toISOString(), lockRoot } = {}, { project, partial = false, bound = false, look = false, skipLanding = false, includeApplicationHistory = false } = {}) {
   if (!session) return { input };
   if (!isFullPath(project)) return { input };
   // Checked before anything there is touched.
@@ -363,12 +375,32 @@ export function takeRead(input, { session, now = new Date().toISOString(), lockR
   if (gone.length && !partial) return { refusal: { ok: false, reason: `The Sheet has no tab named ${gone.join(' or ')}, so nothing was changed. Restore it from the Sheet’s version history.` } };
   const { why, left } = lookFor(project, { session, runId: input.runId, sheetId: kept.sheetId, tabs, read, now, lockRoot, look, skipLanding });
   if (why) return { refusal: again(why), unsaved: true };
-  const keptTabs = [...required, 'Setup check'];
+  const profile = tabs.find((tab) => tab.title === 'Profile');
+  const profileVer = profileSchemaVersion(profile?.values);
+  const keptTabs = includeApplicationHistory || (partial && profileVer !== 1)
+    ? [...new Set([...required, APPLICATION_HISTORY_TAB, 'Setup check'])]
+    : [...required, 'Setup check'];
+  let extraMeta = {};
+  if (includeApplicationHistory) {
+    const allSheets = tabs.allSheets ?? tabs;
+    const missingExplicit = allSheets.filter((s) => !s.explicitSheetId);
+    const allowSingleZero = missingExplicit.length === 1
+      && allSheets.length > 1
+      && !allSheets.some((s) => s.explicitSheetId && s.sheetId === 0)
+      && missingExplicit[0].title !== APPLICATION_HISTORY_TAB;
+    const tabIds = {};
+    for (const sheet of allSheets) {
+      if (sheet.explicitSheetId) tabIds[sheet.title] = sheet.sheetId;
+      else if (allowSingleZero) tabIds[sheet.title] = 0;
+    }
+    const tabColumns = Object.fromEntries(tabs.filter((t) => Number.isInteger(t.columns)).map((t) => [t.title, t.columns]));
+    extraMeta = { allTabNames: allSheets.map((s) => s.title), tabIds, tabColumns };
+  }
   return {
     drive,
     taken: { sheetId: kept.sheetId, tabs, runId: input.runId, left, look },
     input: {
-      ...given, sheetId: kept.sheetId, tabNames: tabs.map((tab) => tab.title),
+      ...given, sheetId: kept.sheetId, tabNames: tabs.map((tab) => tab.title), ...extraMeta,
       tabs: Object.fromEntries(tabs.filter((tab) => keptTabs.includes(tab.title)).map(({ title, rows, values }) => (
         [title, { pages: [{ startRow: 1, count: rows, values, more: false, grid: { before: rows, after: rows } }] }]
       ))),

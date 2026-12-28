@@ -12,11 +12,12 @@ import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFi
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TABS, TAB_NAMES, PERMISSION_KINDS, SCHEMA_VERSION, TapjobError } from '../../shared/lib/schema.mjs';
+import { ALL_TAB_NAMES, APPLICATION_HISTORY_TAB, NEW_SCHEMA_VERSION, PERMISSION_KINDS, SCHEMA_VERSION, SCHEMA_VERSIONS, TABS, TAB_NAMES, tabNamesForVersion, tabsForVersion, TapjobError } from '../../shared/lib/schema.mjs';
+import { parseSchemaVersion } from '../../shared/lib/profile.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { giveBack, keepSave, retirePendingSave } from '../../shared/lib/claude-saves.mjs';
-import { proven } from '../../shared/lib/context.mjs';
+import { copyFolderFault, proven } from '../../shared/lib/context.mjs';
 import { MORE_PER_EMPLOYER } from '../../shared/lib/history.mjs';
 import { assemblePages, parseTable, encodeCell, encodeRecord } from '../../shared/lib/table.mjs';
 import { cellUpdates } from '../../shared/lib/writes.mjs';
@@ -281,7 +282,8 @@ function tryJson(file) {
 const isAddress = (v) => typeof v === 'string' && /^[^\s@]+@[^\s@]+$/.test(v);
 // Either may be from before the account was recorded.
 const isBinding = (b) => [b.profileId, b.deviceId].every(isUuid) && typeof b.sheetId === 'string' && b.sheetId !== ''
-  && Number.isInteger(b.writerEpoch) && b.writerEpoch > 0 && (b.mailbox === undefined || isAddress(b.mailbox));
+  && Number.isInteger(b.writerEpoch) && b.writerEpoch > 0 && (b.mailbox === undefined || isAddress(b.mailbox))
+  && (b.copy === undefined || typeof b.copy === 'boolean');
 const isPending = (p) => [p.profileId, p.deviceId].every(isUuid) && (p.mailbox === undefined || isAddress(p.mailbox))
   && (p.reading === undefined || typeof p.reading === 'string') && (p.createRequestedBy === undefined || isUuid(p.createRequestedBy)) && (p.lookedFor === undefined || (Array.isArray(p.lookedFor) && p.lookedFor.every(isUuid)));
 
@@ -489,20 +491,20 @@ const need = (name, more = {}) => ({ step: 'need', need: name, ...more });
 // What the agent already sent and sends again as it was is in `resend`. In Claude Code
 // the file and its rows are asked for at once: its search has shown whose the file
 // is, and the hook shows no row before the file is judged here.
-function needSheet(c, name, sheetId, read = 'metadata') {
-  const rows = { sheetId, read: 'rows', tabs: [...TAB_NAMES, CHECK_TAB] };
+function needSheet(c, name, sheetId, read = 'metadata', tabList = TAB_NAMES) {
+  const rows = { sheetId, read: 'rows', tabs: [...tabList, CHECK_TAB] };
   if (!c.session) return need(name, read === 'rows' ? rows : { sheetId, read });
   const resend = [...(name === 'candidate' ? ['found'] : []), ...(read === 'rows' ? ['file'] : [])];
   return need(name, { ...rows, read: read === 'rows' ? read : 'both', resend });
 }
 // A Sheet that is not bound yet. The hook of Claude Code keeps the rows only of the
 // one named here (claude-reads.mjs).
-function needCandidate(c, sheetId, read) {
+function needCandidate(c, sheetId, read, tabList = TAB_NAMES) {
   if (c.session && c.pendingFile.reading !== sheetId) {
     c.pendingFile = { ...c.pendingFile, reading: sheetId };
     writeJson(c.project.at('setup.json'), c.pendingFile);
   }
-  return needSheet(c, 'candidate', sheetId, read);
+  return needSheet(c, 'candidate', sheetId, read, tabList);
 }
 const perform = (ops) => ({ step: 'do', ops });
 
@@ -582,14 +584,31 @@ function ownedSheet(c, sheetId, whose) {
 }
 
 // Returns each tab's rows, or null when some are still to be read.
+// Reads Profile first so version 1 ignores ApplicationHistory completely.
+const creatingV2 = (c, sheetId) => Boolean(sheetId && c.project && tryJson(c.project.at('setup-v2.json'))?.sheetId === sheetId);
+
 function readTabs(c) {
   const { tabNames, tabs } = c.input;
   if (!Array.isArray(tabNames)) return null;
   const rows = {};
+  if (tabNames.includes('Profile')) {
+    if (!tabs?.Profile?.pages) return null;
+    rows.Profile = assemblePages('Profile', tabs.Profile.pages);
+  }
   for (const tab of TAB_NAMES) {
-    if (!tabNames.includes(tab)) continue;
+    if (tab === 'Profile' || !tabNames.includes(tab)) continue;
     if (!tabs?.[tab]?.pages) return null;
     rows[tab] = assemblePages(tab, tabs[tab].pages);
+  }
+  const rawVer = rows.Profile ? parseSchemaVersion(profileOf(rows.Profile).schemaVersion) : undefined;
+  const wantHistory = rawVer === 2 || (rawVer === undefined && creatingV2(c, c.binding?.sheetId));
+  if (wantHistory && tabNames.includes(APPLICATION_HISTORY_TAB)) {
+    if (!tabs?.[APPLICATION_HISTORY_TAB]?.pages) {
+      // All v1 tabs were read whole; only ApplicationHistory was not asked for yet.
+      c.readWhole = true;
+      return null;
+    }
+    rows[APPLICATION_HISTORY_TAB] = assemblePages(APPLICATION_HISTORY_TAB, tabs[APPLICATION_HISTORY_TAB].pages);
   }
   c.readWhole = true;
   return rows;
@@ -646,16 +665,27 @@ function foundSheets(c) {
 
 const blank = (row) => !row || row.every((cell) => cell === '' || cell === null || cell === undefined);
 const hasData = (values) => Boolean(values?.slice(1).some((row) => !blank(row)));
-const headers = (tab) => Object.keys(TABS[tab].columns);
+const headers = (tab, version = SCHEMA_VERSION) => Object.keys(tabsForVersion(version)[tab].columns);
+const trimmedRow = (row = []) => row.slice(0, row.findLastIndex((v) => v !== '' && v !== null && v !== undefined) + 1);
+const sameHeader = (a = [], b = []) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 // New tabs and header rows, only ever before any record exists.
-function structure(sheetId, rows) {
+// For a new setup that stopped before schemaVersion was written, replaces exact
+// version 1 Jobs headers with version 2 headers while no record exists.
+function structure(sheetId, rows, version = NEW_SCHEMA_VERSION, { replaceOldHeaders = false, ignoreProfileData = false } = {}) {
   const ops = [];
-  for (const tab of TAB_NAMES) {
-    if (rows[tab] && !rows[tab].every(blank)) continue;
-    if (Object.values(rows).some(hasData)) stop(`The Sheet’s ${tab} tab was removed or emptied`, 'Ask whoever set up Tapjob to restore it from the Sheet’s version history.');
+  const tabList = tabNamesForVersion(version);
+  const anyData = Object.entries(rows).some(([name, values]) => (!ignoreProfileData || name !== 'Profile') && hasData(values));
+  for (const tab of tabList) {
+    if (rows[tab] && !rows[tab].every(blank)) {
+      if (replaceOldHeaders && version === NEW_SCHEMA_VERSION && !anyData && tab === 'Jobs' && sameHeader(trimmedRow(rows.Jobs[0]), headers('Jobs', 1))) {
+        ops.push({ op: 'writeHeader', sheetId, tab: 'Jobs', header: headers('Jobs', version) });
+      }
+      continue;
+    }
+    if (anyData) stop(`The Sheet’s ${tab} tab was removed or emptied`, 'Ask whoever set up Tapjob to restore it from the Sheet’s version history.');
     if (!rows[tab]) ops.push({ op: 'addTab', sheetId, tab });
-    ops.push({ op: 'writeHeader', sheetId, tab, header: headers(tab) });
+    ops.push({ op: 'writeHeader', sheetId, tab, header: headers(tab, version) });
   }
   return ops;
 }
@@ -915,9 +945,10 @@ function createOrAdopt(c) {
     bindingVersion: 1, mailbox, profileId: pending.profileId, sheetId: file.id, deviceId: pending.deviceId, writerEpoch: 1,
     active: true, resumeFile: resume.file, installedRevision: c.project.install.revision,
   });
+  writeJson(c.project.at('setup-v2.json'), { sheetId: file.id });
   rmSync(pendingPath, { force: true });
   unlockLocal(c, lockKey, pending.deviceId);
-  return needSheet(c, 'sheet', file.id);
+  return needSheet(c, 'sheet', file.id, 'metadata', ALL_TAB_NAMES);
 }
 
 // A second machine reads the Sheet that exists. Moving the writer is separate.
@@ -928,12 +959,12 @@ function adoptExisting(c, file) {
   let profile;
   ownedSheet(c, file.id, (raw) => {
     profile = raw;
-    if (profile.mailbox !== mailbox || !isUuid(profile.profileId) || !/^[1-9]\d*$/.test(profile.writerEpoch ?? '') || profile.schemaVersion !== String(SCHEMA_VERSION)) {
+    if (profile.mailbox !== mailbox || !isUuid(profile.profileId) || !/^[1-9]\d*$/.test(profile.writerEpoch ?? '') || !SCHEMA_VERSIONS.includes(parseSchemaVersion(profile.schemaVersion))) {
       stop('That Sheet is not a Tapjob Sheet for this account that this version can read', 'Ask whoever set up Tapjob to check it.');
     }
   });
   const rows = readTabs(c);
-  if (!rows?.Profile) return needCandidate(c, file.id, 'rows');
+  if (!rows?.Profile) return needCandidate(c, file.id, 'rows', parseSchemaVersion(profile?.schemaVersion) === 2 ? ALL_TAB_NAMES : TAB_NAMES);
   const source = input.resumeFile && readResume(input.resumeFile, c);
   if (!source || source.digest !== profile.resumeDigest) stop('The résumé given here does not match the one that Sheet records', 'Copy the same résumé file to this machine.');
   const resume = attachment(c, source);
@@ -981,7 +1012,7 @@ function checkBound(c, binding) {
 
 function bound(c, binding) {
   const { input, mailbox } = c;
-  if (!input.file) return needSheet(c, 'sheet', binding.sheetId);
+  if (!input.file) return needSheet(c, 'sheet', binding.sheetId, 'metadata', creatingV2(c, binding.sheetId) ? ALL_TAB_NAMES : TAB_NAMES);
   if (binding.active !== true) stop('This machine has been turned off as a writer', 'Continue setup on the machine that is set up as the writer.');
   let raw = {};
   ownedSheet(c, binding.sheetId, (seen) => {
@@ -993,38 +1024,57 @@ function bound(c, binding) {
     if (c.built) mayWrite(binding, { ...raw, writerEpoch: Number(raw.writerEpoch) });
   });
   const rows = readTabs(c);
-  if (!rows) return needSheet(c, 'sheet', binding.sheetId, 'rows');
+  const rawVersion = raw.schemaVersion !== undefined ? parseSchemaVersion(raw.schemaVersion) : undefined;
+  if (rawVersion === 1) rmSync(c.project.at('setup-v2.json'), { force: true });
+  // Only a Profile row saying 2, or Setup's own local record of a new v2 Sheet it is still creating,
+  // asks for ApplicationHistory. A Profile saying 1 always wins; without Profile, ask as master does.
+  const needTabList = rawVersion === 1
+    ? TAB_NAMES
+    : (rawVersion === 2 || creatingV2(c, binding.sheetId)) ? ALL_TAB_NAMES : TAB_NAMES;
+  if (!rows) return needSheet(c, 'sheet', binding.sheetId, 'rows', needTabList);
 
-  const reread = needSheet(c, 'sheet', binding.sheetId, 'rows');
+  const sheetVersion = rawVersion === 1 ? 1 : NEW_SCHEMA_VERSION;
+  const reread = needSheet(c, 'sheet', binding.sheetId, 'rows', tabNamesForVersion(sheetVersion));
 
   // Nothing is recorded yet: build the tabs, then say who the writer is.
   // Before the first record, the app also has to show that it saves text as
   // written. Its proof is cleared in the batch that writes that record.
   let cleared = [];
   if (!hasData(rows.Profile)) {
-    if (input.tabNames.includes(CHECK_TAB) && !input.tabs?.[CHECK_TAB]?.pages) return needSheet(c, 'sheet', binding.sheetId, 'rows');
-    const ops = structure(binding.sheetId, rows);
+    if (input.tabNames.includes(CHECK_TAB) && !input.tabs?.[CHECK_TAB]?.pages) return needSheet(c, 'sheet', binding.sheetId, 'rows', needTabList);
+    const ops = structure(binding.sheetId, rows, NEW_SCHEMA_VERSION, { replaceOldHeaders: true });
     const paused = localLock(c, binding.sheetId, binding.deviceId, { rows, reread });
     if (paused) return paused;
     const check = checkWriting(c, binding.sheetId);
-    if (ops.length || !check.proven) return perform([...ops, ...(check.proven ? [] : check.ops)]);
+    if (ops.length || !check.proven) {
+      if (!creatingV2(c, binding.sheetId)) writeJson(c.project.at('setup-v2.json'), { sheetId: binding.sheetId });
+      return perform([...ops, ...(check.proven ? [] : check.ops)]);
+    }
     cleared = check.ops;
   }
   const records = rows.Profile ? parseTable('Profile', rows.Profile).records : [];
   const identity = {
-    schemaVersion: String(SCHEMA_VERSION), profileId: binding.profileId, mailbox, writerDevice: binding.deviceId,
+    schemaVersion: String(sheetVersion), profileId: binding.profileId, mailbox, writerDevice: binding.deviceId,
     writerEpoch: String(binding.writerEpoch), setupComplete: 'false',
   };
   if (Object.keys(identity).some((key) => raw[key] === undefined)) {
-    const others = TAB_NAMES.filter((tab) => tab !== 'Profile').some((tab) => hasData(rows[tab]));
+    const tabList = tabNamesForVersion(sheetVersion);
+    const others = tabList.filter((tab) => tab !== 'Profile').some((tab) => hasData(rows[tab]));
     const agrees = records.every((r) => identity[r.key] === r.value);
     if (others || !agrees) stop('The Sheet’s identity records are incomplete', 'Ask whoever set up Tapjob to look at the Profile tab.');
     const paused = localLock(c, binding.sheetId, binding.deviceId, { rows, reread });
     if (paused) return paused;
+    const prepOps = raw.schemaVersion === undefined
+      ? structure(binding.sheetId, rows, NEW_SCHEMA_VERSION, { replaceOldHeaders: true, ignoreProfileData: true })
+      : [];
+    if (prepOps.length) return perform(prepOps);
     const missing = Object.entries(identity).filter(([key]) => raw[key] === undefined);
     return perform([...cleared, appendOp(c, binding.sheetId, 'Profile', rows, missing.map(([k, v]) => profileRecord(c, k, v, 'setup')))]);
   }
-  const unbuilt = structure(binding.sheetId, rows);
+  if (!SCHEMA_VERSIONS.includes(rawVersion)) {
+    throw new TapjobError('SCHEMA_VERSION', `The Sheet uses schema ${raw.schemaVersion}; this install reads ${SCHEMA_VERSIONS.join(', ')}.`);
+  }
+  const unbuilt = structure(binding.sheetId, rows, rawVersion);
   if (unbuilt.length) stop('The Sheet is missing a tab or its headers', 'Ask whoever set up Tapjob to restore it.');
 
   const store = loadStore(input);
@@ -1293,6 +1343,7 @@ function settled(c, binding, rows, store, answered, contact) {
 }
 
 function done(c, binding, { profile, profileRows }) {
+  rmSync(c.project.at('setup-v2.json'), { force: true });
   const own = profileRows.find((row) => row.key === 'onePerEmployer')?.source === 'person' || !profile.onePerEmployer;
   const granted = PERMISSION_KINDS.filter((k) => profile[`permission/${k}`]?.enabled)
     .map((k) => `${PERMISSIONS[k][0]}${offered(c).includes(k) ? '' : ' (no effect in Claude Code)'}`);
@@ -1384,6 +1435,16 @@ function succeeded(c, what) {
 
 // onRead: told which Sheet and tabs a read in Claude Code was of, and what Drive said of it.
 export function planSetup(given, { lockRoot, session, now = new Date().toISOString(), onRead = () => {} } = {}) {
+  const earlyCopy = copyFolderFault({ project: given?.project, root: given?.root, binding: given?.binding });
+  if (earlyCopy) {
+    const cleanNow = now.replace(/\.\d+Z$/, 'Z');
+    const cEarly = { now: cleanNow, timeZone: savedZone(given?.tabs) ?? given?.timeZone };
+    return {
+      step: 'blocked',
+      runId: isUuid(given?.runId) ? given.runId : randomUUID(),
+      screen: screen(cEarly, 'Stopped', ['! Setup stopped here', earlyCopy.replace(/\.$/, '')], ['Use the Sheet update command in this folder, or open your main Tapjob project folder.']),
+    };
+  }
   const resolved = resolveLockRoot(given?.project, { explicit: lockRoot });
   retirePendingSave(resolved.project, session);
   const locksRoot = resolved.ok ? resolved.lockRoot : undefined;
@@ -1456,15 +1517,19 @@ function main() {
     input = null;
   }
   const session = claudeSession();
-  const resolved = resolveLockRoot(input?.project);
-  const lockRoot = resolved.ok ? resolved.lockRoot : undefined;
-  const project = resolved.project ?? input?.project;
+  const earlyCopy = copyFolderFault(input);
   let taken;
   let drive;
   const result = planSetup(input, { session, onRead: (...read) => { [taken, drive] = read; } });
-  if (drive?.length && result.resend?.includes('file')) giveBack(project, drive, { lockRoot });
-  const { ops, ...answer } = result;
-  const shown = taken && ops && !ops.some(({ op }) => op === 'createSheet') ? keepSave(answer, { ops }, { session, project, taken, step: 'setup', lockRoot }) : result;
+  let shown = result;
+  if (!earlyCopy) {
+    const resolved = resolveLockRoot(input?.project);
+    const lockRoot = resolved.ok ? resolved.lockRoot : undefined;
+    const project = resolved.project ?? input?.project;
+    if (drive?.length && result.resend?.includes('file')) giveBack(project, drive, { lockRoot });
+    const { ops, ...answer } = result;
+    shown = taken && ops && !ops.some(({ op }) => op === 'createSheet') ? keepSave(answer, { ops }, { session, project, taken, step: 'setup', lockRoot }) : result;
+  }
   process.stdout.write(`${JSON.stringify(shown)}\n`);
   process.exitCode = result.step === 'blocked' ? 2 : 0;
 }

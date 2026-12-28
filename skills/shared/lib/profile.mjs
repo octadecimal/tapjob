@@ -1,5 +1,5 @@
 // Typed Profile values, one per unique key.
-import { SCHEMA_VERSION, TapjobError, PERMISSION_KINDS } from './schema.mjs';
+import { SCHEMA_VERSIONS, TapjobError, PERMISSION_KINDS } from './schema.mjs';
 import { isUuid, isTime, isDate, isObject, parseJson, malformed } from './values.mjs';
 
 const text = (s) => (s.trim() ? s : undefined);
@@ -55,7 +55,7 @@ export const profileType = (key) => (Object.hasOwn(scalars, key) ? scalars[key] 
 const REQUIRED_WHEN_COMPLETE = ['schemaVersion', 'profileId', 'mailbox', 'resumeName', 'resumeDigest', 'timeZone', 'onePerEmployer', 'writerDevice', 'writerEpoch'];
 
 // A blank value means the key is not set, as for a released lock.
-export function parseProfile(rows, { versions = [SCHEMA_VERSION] } = {}) {
+export function parseProfile(rows, { versions = SCHEMA_VERSIONS } = {}) {
   const profile = {};
   for (const { key, value } of rows) {
     const parse = profileType(key);

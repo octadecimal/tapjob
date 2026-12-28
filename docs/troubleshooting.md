@@ -152,6 +152,15 @@ show your status but cannot find, apply or change anything.
   application first tried on the old computer cannot be tried again from the new
   one.
 
+## Updating your Sheet
+
+| What you see | What to do |
+| --- | --- |
+| Sheet uses schema `2-to-1`, or “stop for supervised recovery” | A way back to version 1 stopped in the middle. Do not run normal Tapjob steps or edit the Sheet by hand; ask whoever set up Tapjob to finish or inspect it. |
+| The Sheet already has a tab named `ApplicationHistory` or a version 2 column name, with no ownership record | Stop everything that uses the Sheet and wait 15 minutes first, then say “update my Sheet” again. Only once Tapjob confirms after that wait that your Sheet is still version 1, rename your own tab or columns (or ask whoever set up Tapjob) and say “update my Sheet” again. |
+| An application attempt is still open, or setup is not finished | Say “check my receipts” or finish “set up Tapjob” first, then say “update my Sheet”. |
+| This folder is marked as a copy for Sheet migration checks | Ordinary Tapjob steps never run in a copy-marked rehearsal folder. Open your main Tapjob project folder for regular work. |
+
 ## Ask whoever set up Tapjob
 
 These are not yours to fix:

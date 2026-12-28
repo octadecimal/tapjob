@@ -229,7 +229,7 @@ export function createScripted(world, { meant = {}, web } = {}) {
     const result = await script(FIND, { root: world.project, ...(!claude && { binding: binding() }), ...await reads(FOUND.find), ...(runId && { runId }), ...extra }, [name]);
     if (result.ok !== true) throw new Error(`find ${name}: ${result.reason}`);
     await save(claude ? result : result.writes);
-    if (name !== 'unlock' && (claude ? result.save : result.writes?.next)) {
+    if (name !== 'unlock' && (claude ? result.save : (result.writes?.next || result.writes?.ledger))) {
       let current = claude ? 'latest' : result.writes;
       for (let i = 0; i < 6; i += 1) {
         const verified = await script(FIND, { root: world.project, ...(!claude && { binding: binding() }), ...await reads(FOUND.find), ...(runId && { runId }), writes: current }, ['verify']);

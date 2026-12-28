@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { APPLICATION_HISTORY_TAB, missingInput, SCHEMA_VERSION, TABS, tabsForVersion, TapjobError } from '../../shared/lib/schema.mjs';
+import { APPLICATION_HISTORY_TAB, missingInput, SCHEMA_VERSION, SCHEMA_VERSIONS, TABS, tabsForVersion, TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore, peekSchemaVersion, simulateStore } from '../../shared/lib/store.mjs';
 import { cloneJob, parseTable, assemblePages, encodeCell, encodeRecord } from '../../shared/lib/table.mjs';
 import { cellUpdates, reconcileAppend } from '../../shared/lib/writes.mjs';
@@ -20,7 +20,7 @@ import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { forgetKept, keepSave, lastSave, ownRun, retirePendingSave, stepBegins } from '../../shared/lib/claude-saves.mjs';
-import { COME_BACK, hasPendingLedger, lacks, LEDGER_PENDING_REASON, proven } from '../../shared/lib/context.mjs';
+import { COME_BACK, copyFolderFault, hasPendingLedger, lacks, LEDGER_PENDING_REASON, proven } from '../../shared/lib/context.mjs';
 import { acquireLocalLock, isLockBlock, localLockHolder, localLockState, lockErrorReason, NO_ROOT_REASON, releaseLocalLock, renewLocalLock, resolveLockRoot, standingLock } from '../../shared/lib/local-lock.mjs';
 import { scopeApplies } from '../../shared/lib/answers.mjs';
 import { employerKey } from '../../shared/lib/employers.mjs';
@@ -76,7 +76,7 @@ const named = (v) => /[\p{L}\p{N}]/u.test(v);
 
 // ---- Reading and writing ----
 
-function read(input, versions = [SCHEMA_VERSION]) {
+function read(input, versions = SCHEMA_VERSIONS) {
   if (!input?.tabs) need(missingInput(['tabs']));
   const store = loadStore(input, { tabs: TAB_LIST, versions });
   const version = store.profile.schemaVersion ?? SCHEMA_VERSION;
@@ -2413,6 +2413,18 @@ const NO_ROOT = () => missingInput(['root'], NO_ROOT_REASON);
 export function find(command, given, options = {}) {
   const { session, project } = options;
   const root = typeof given?.root === 'string' ? given.root : project;
+  const copyFault = copyFolderFault({ root, project, binding: given?.binding });
+  if (copyFault) {
+    return {
+      ok: false,
+      reason: copyFault,
+      screen: renderScreen({
+        skill: 'Find', time: screenTime(given?.now ?? new Date().toISOString(), savedZone(given?.tabs)),
+        items: ['! Find cannot run', copyFault, 'Nothing was changed'],
+        actions: ['Use the Sheet update command in this folder, or open your main Tapjob project folder.'],
+      }),
+    };
+  }
   const resolved = resolveLockRoot(root, { explicit: options.lockRoot });
   retirePendingSave(resolved.project, session);
   if (isLockBlock(resolved)) {
@@ -2551,7 +2563,7 @@ export function find(command, given, options = {}) {
 
 function steps(command, input, options, refused) {
   const now = input?.now ?? new Date().toISOString();
-  const versions = options.versions ?? [SCHEMA_VERSION];
+  const versions = options.versions ?? SCHEMA_VERSIONS;
   const env = { prepared: options.prepared, mailbox: options.mailbox, session: options.session, project: options.project, newId: options.newId ?? randomUUID, lockOptions: { root: options.lockRoot }, canApply: options.canApply ?? canApplyHere(), versions };
   const blocked = (reason, missing, code) => {
     // The report needs no writer, and `searches` reads no Sheet.
@@ -2627,17 +2639,22 @@ function main() {
   let taken;
   let result;
   try {
-    const [, , named] = process.argv;
-    const project = typeof input?.root === 'string' ? input.root : undefined;
-    const resolved = resolveLockRoot(project);
-    const lockRoot = resolved.ok ? resolved.lockRoot : undefined;
-    const twice = named && input?.step && input.step !== named;
-    // No SAVE behind it sends what an earlier step left.
-    if (twice) retirePendingSave(resolved.project, session);
-    result = twice ? { ok: false, reason: `The step is named twice: \`${named}\` as an argument and another in \`step\`. Name one.` } : find(named ?? input?.step, input, { session, onRead: (read) => { taken = read; } });
-    if (taken) {
-      const { writes, ...answer } = result;
-      result = keepSave(answer, { ...writes, writes }, { session, project: resolved.project ?? project, taken, step: named ?? input?.step, lockRoot });
+    const copyFault = copyFolderFault(input);
+    if (copyFault) {
+      result = { ok: false, reason: copyFault };
+    } else {
+      const [, , named] = process.argv;
+      const project = typeof input?.root === 'string' ? input.root : undefined;
+      const resolved = resolveLockRoot(project);
+      const lockRoot = resolved.ok ? resolved.lockRoot : undefined;
+      const twice = named && input?.step && input.step !== named;
+      // No SAVE behind it sends what an earlier step left.
+      if (twice) retirePendingSave(resolved.project, session);
+      result = twice ? { ok: false, reason: `The step is named twice: \`${named}\` as an argument and another in \`step\`. Name one.` } : find(named ?? input?.step, input, { session, onRead: (read) => { taken = read; } });
+      if (taken) {
+        const { writes, ...answer } = result;
+        result = keepSave(answer, { ...writes, writes }, { session, project: resolved.project ?? project, taken, step: named ?? input?.step, lockRoot });
+      }
     }
   } catch (error) {
     // The message is left out: it may hold private text.

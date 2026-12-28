@@ -1,6 +1,7 @@
 // The tabs, their exact headers and the type of every cell, by schema version.
 // A type ending in "?" may be blank. An array type lists the allowed values.
 export const SCHEMA_VERSION = 1;
+export const NEW_SCHEMA_VERSION = 2;
 export const SCHEMA_VERSIONS = [1, 2];
 export const APPLICATION_HISTORY_TAB = 'ApplicationHistory';
 export const POSTING_MATCHES = ['exact', 'employerOnly', 'unclear'];
@@ -87,7 +88,7 @@ const TABS_V2 = {
 export function tabsForVersion(version = SCHEMA_VERSION) {
   if (version === 1) return TABS;
   if (version === 2) return TABS_V2;
-  throw new TapjobError('SCHEMA_VERSION', `The Sheet uses schema ${version}; this install reads ${SCHEMA_VERSION}.`);
+  throw new TapjobError('SCHEMA_VERSION', `The Sheet uses schema ${version}; this install reads ${SCHEMA_VERSIONS.join(', ')}.`);
 }
 
 export const tabNamesForVersion = (version = SCHEMA_VERSION) => Object.keys(tabsForVersion(version));
