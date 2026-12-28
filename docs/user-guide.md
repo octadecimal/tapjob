@@ -403,9 +403,12 @@ application's `evidence` and its `history` blocker was later cleared on version
 1, version 2 treats that warning as open again and asks you about it once
 (the confirmation screen tells you how many jobs that affects). There is no
 time limit on going back: at any point before the first new version 2 history
-event is recorded, you can say **“take my Sheet back to version 1”** (using a
-15-minute quiet window with other runs stopped before starting). Once new
-history is recorded on version 2, the Sheet stays on version 2.
+event is recorded, you can say **“take my Sheet back to version 1”** (stopping
+every other run and waiting 15 minutes first if anything else was using the
+Sheet). If only a reopened site warning stands in the way of going back, answer
+it first: answering **“did not apply”** opens the way back again, while any
+other answer records new version 2 history and closes the way back for good.
+Once new history is recorded on version 2, the Sheet stays on version 2.
 
 ## Privacy and permissions
 

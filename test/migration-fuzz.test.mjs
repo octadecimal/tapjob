@@ -17,7 +17,7 @@ import { loadStore } from '../skills/shared/lib/store.mjs';
 import { ALL_TAB_NAMES, APPLICATION_HISTORY_TAB, TAB_NAMES } from '../skills/shared/lib/schema.mjs';
 import { appendSiteWarning, employerReservation, hasOpenSiteWarning, openHistory, priorAttempt, rulesOut, settleHistory, toldApplied } from '../skills/shared/lib/history.mjs';
 import { formatHistoryRows, planHistoryChange } from '../skills/shared/lib/history-events.mjs';
-import { APPLICATION_STATUS, NO_EMPLOYER_HISTORY } from '../skills/shared/lib/readable-status.mjs';
+import { APPLICATION_STATUS, NO_EMPLOYER_HISTORY, readableTextsForStore } from '../skills/shared/lib/readable-status.mjs';
 import { claim as claimProof } from '../skills/shared/lib/proof.mjs';
 import { encodeRecord } from '../skills/shared/lib/table.mjs';
 import { createClaudeConnector, createConnector } from '../skills/shared/practice/connector.mjs';
@@ -466,6 +466,7 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
     localAttempt: 0,
     sameThreadRepeat: 0,
     anotherSession: 0,
+    postDoneWork: 0,
   };
   const SEEDS = 36;
 
@@ -601,6 +602,103 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
         const appC = store.applications.find((a) => a.applicationId === h.app1.applicationId);
         assert.equal(hasOpenSiteWarning(appC, { version: 2 }), true, `seed=${seed} ${where}: v1-cleared explicit warning must stay open on v2`);
         assert.equal(rulesOut(store, appC, h.now()), true);
+      }
+    };
+
+    // Point 8: After `done`, perform ordinary work of the current version (new application, site warning,
+    // or attempt), update readable texts as ordinary v2 steps do, then deliver any delayed save still within
+    // 10 minutes of when it was sent, and assert: NO job is held less AND NO text says less than the records!
+    const doPostDoneWorkAndLateDelivery = (vNow, tag) => {
+      let checkedTextJobIds = [];
+      if (vNow === '2') {
+        const snap = h.rawSnapshot();
+        const st = loadStore(snap);
+        const target = st.jobs.find((j) => j.jobId === h.jobs[1].jobId) ?? st.jobs[0];
+        const jTab = h.tab('Jobs');
+        const hTab = h.tab(APPLICATION_HISTORY_TAB);
+        if (target && jTab && hTab && st.historyIntegrity?.get(target.jobId)?.whole) {
+          const workKind = seed % 3; // 0: new confirmed application, 1: site warning, 2: attempt
+          if (workKind === 0) {
+            const planned = planHistoryChange(st, target, {
+              kind: 'evidence',
+              entries: [{ source: 'mail', date: '2026-12-27', outcome: 'applied', confidence: 'confirmed' }],
+            }, { now: h.now() });
+            if (planned.rows?.length) {
+              for (const row of planned.rows) {
+                hTab.rows.push(encodeRecord(APPLICATION_HISTORY_TAB, row, hTab.rows[0], { version: 2 }));
+              }
+              const jRow = h.rowById('Jobs', 'jobId', target.jobId);
+              const hRowsCol = h.colOf('Jobs', 'historyRows');
+              if (jRow && hRowsCol >= 0) jRow[hRowsCol] = planned.historyRows;
+              oracle.heldJobIds.add(target.jobId);
+              oracle.v2NewEvent = true;
+              checkedTextJobIds.push(target.jobId);
+            }
+          } else if (workKind === 1) {
+            // Complete site warning on app2 (or app1)
+            const aRow = h.rowById('Applications', 'applicationId', h.app2.applicationId) ?? h.rowById('Applications', 'applicationId', h.app1.applicationId);
+            if (aRow) {
+              const eCol = h.colOf('Applications', 'evidence');
+              const bCol = h.colOf('Applications', 'blockers');
+              const ev = aRow[eCol] ? JSON.parse(aRow[eCol]) : [];
+              ev.push({ at: h.now(), kind: 'historyWarning', detail: `Post-done site warning ${seed}` });
+              aRow[eCol] = JSON.stringify(ev);
+              const blk = aRow[bCol] ? JSON.parse(aRow[bCol]) : [];
+              if (!blk.includes('history')) blk.push('history');
+              aRow[bCol] = JSON.stringify(blk);
+              const jid = aRow[h.colOf('Applications', 'jobId')];
+              oracle.heldJobIds.add(jid);
+              checkedTextJobIds.push(jid);
+            }
+          } else {
+            // Recorded submitted attempt on app2
+            const aRow = h.rowById('Applications', 'applicationId', h.app2.applicationId);
+            if (aRow) {
+              aRow[h.colOf('Applications', 'state')] = 'submitted';
+              const jid = aRow[h.colOf('Applications', 'jobId')];
+              oracle.heldJobIds.add(jid);
+              checkedTextJobIds.push(jid);
+            }
+          }
+          const stAfter = loadStore(h.rawSnapshot());
+          const texts = readableTextsForStore(stAfter);
+          const asCol = h.colOf('Jobs', 'applicationStatus');
+          const ehCol = h.colOf('Jobs', 'employerHistory');
+          for (const j of stAfter.jobs) {
+            const rj = h.rowById('Jobs', 'jobId', j.jobId);
+            if (rj && asCol >= 0) rj[asCol] = texts.get(j.jobId).applicationStatus;
+            if (rj && ehCol >= 0) rj[ehCol] = texts.get(j.jobId).employerHistory;
+          }
+          counts.postDoneWork += 1;
+        }
+      } else if (vNow === '1') {
+        const jRow = h.rowById('Jobs', 'jobId', h.jobs[1].jobId);
+        const hCol = h.colOf('Jobs', 'history');
+        if (jRow && hCol >= 0) {
+          const cur = jRow[hCol] ? JSON.parse(jRow[hCol]) : [];
+          jRow[hCol] = JSON.stringify([...cur, { source: 'mail', date: '2026-12-27', outcome: 'applied', confidence: 'confirmed' }]);
+          oracle.heldJobIds.add(h.jobs[1].jobId);
+          counts.postDoneWork += 1;
+        }
+      }
+      // Deliver EVERY delayed save still within 10 minutes of when it was sent!
+      flushValidDelayed(delayed.length);
+      assertInvariants(tag);
+      if (h.currentVersion() === '2' && checkedTextJobIds.length) {
+        const stCheck = loadStore(h.rawSnapshot());
+        const expectedTexts = readableTextsForStore(stCheck);
+        for (const jid of checkedTextJobIds) {
+          const job = stCheck.jobs.find((j) => j.jobId === jid);
+          const want = expectedTexts.get(jid);
+          if (job && want && want.applicationStatus !== APPLICATION_STATUS.NONE) {
+            assert.notEqual(job.applicationStatus, APPLICATION_STATUS.NONE,
+              `seed=${seed} ${tag}: job ${jid} text understated as "${APPLICATION_STATUS.NONE}" after late delivery!`);
+          }
+          if (job && want && want.employerHistory !== NO_EMPLOYER_HISTORY) {
+            assert.notEqual(job.employerHistory, NO_EMPLOYER_HISTORY,
+              `seed=${seed} ${tag}: job ${jid} employerHistory understated as "${NO_EMPLOYER_HISTORY}" after late delivery!`);
+          }
+        }
       }
     };
 
@@ -818,7 +916,7 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
         h.tick(mode === 'lostAnswer' || mode === 'drop' || mode === 'delay' ? (app === 'claude' ? 4 : 1) : 1);
       } else if (out.result.step === 'need') {
         h.tick(1);
-      } else if (out.result.step === 'ask' && out.result.ask === 'waitRollback') {
+      } else if (out.result.step === 'ask' && ['waitRollback', 'waitInFlight'].includes(out.result.ask)) {
         h.tick((out.result.waitMinutes ?? 15) + 1);
       } else if (out.result.step === 'done') {
         const vNow = h.currentVersion();
@@ -828,9 +926,13 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
           oracle.cycleStage = 3;
           counts.fullCycle += 1;
         }
+        // On non-cycle seeds (or after a full cycle finishes), run post-done ordinary work + <=10m late delivery check!
+        if (!cycleFocus || oracle.cycleStage === 3) {
+          doPostDoneWorkAndLateDelivery(vNow, `post-done-step-${step}`);
+        }
         action = vNow === '2' && !h.isV2New && !oracle.v2NewEvent && !oracle.halfSavedWarningJobId ? 'rollback' : 'migrate';
         runId = undefined;
-        h.tick(16);
+        h.tick(1);
       } else {
         if (delayed.length && rng() < 0.5) flushValidDelayed(1);
         h.tick(16);
@@ -862,7 +964,7 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
         h.tick(1);
       } else if (out.result.step === 'need') {
         h.tick(1);
-      } else if (out.result.step === 'ask' && out.result.ask === 'waitRollback') {
+      } else if (out.result.step === 'ask' && ['waitRollback', 'waitInFlight'].includes(out.result.ask)) {
         h.tick((out.result.waitMinutes ?? 15) + 1);
       } else if (out.result.step === 'done') {
         settled = true;
@@ -906,6 +1008,7 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
       }
     }
     assert.equal(settled, true, `seed=${seed} kind=${kind} app=${app} edit=${plannedEdit}: following shown text must converge (ver=${h.currentVersion()}, last=${JSON.stringify({ step: lastRes?.step, ask: lastRes?.ask, screen: lastRes?.screen })})`);
+    if (lastRes?.step === 'done') doPostDoneWorkAndLateDelivery(h.currentVersion(), 'post-done-final');
     assertInvariants('final');
   }
 

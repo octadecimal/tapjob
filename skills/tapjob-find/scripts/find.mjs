@@ -2639,17 +2639,22 @@ function main() {
   let taken;
   let result;
   try {
-    const [, , named] = process.argv;
-    const project = typeof input?.root === 'string' ? input.root : undefined;
-    const resolved = resolveLockRoot(project);
-    const lockRoot = resolved.ok ? resolved.lockRoot : undefined;
-    const twice = named && input?.step && input.step !== named;
-    // No SAVE behind it sends what an earlier step left.
-    if (twice) retirePendingSave(resolved.project, session);
-    result = twice ? { ok: false, reason: `The step is named twice: \`${named}\` as an argument and another in \`step\`. Name one.` } : find(named ?? input?.step, input, { session, onRead: (read) => { taken = read; } });
-    if (taken) {
-      const { writes, ...answer } = result;
-      result = keepSave(answer, { ...writes, writes }, { session, project: resolved.project ?? project, taken, step: named ?? input?.step, lockRoot });
+    const copyFault = copyFolderFault(input);
+    if (copyFault) {
+      result = { ok: false, reason: copyFault };
+    } else {
+      const [, , named] = process.argv;
+      const project = typeof input?.root === 'string' ? input.root : undefined;
+      const resolved = resolveLockRoot(project);
+      const lockRoot = resolved.ok ? resolved.lockRoot : undefined;
+      const twice = named && input?.step && input.step !== named;
+      // No SAVE behind it sends what an earlier step left.
+      if (twice) retirePendingSave(resolved.project, session);
+      result = twice ? { ok: false, reason: `The step is named twice: \`${named}\` as an argument and another in \`step\`. Name one.` } : find(named ?? input?.step, input, { session, onRead: (read) => { taken = read; } });
+      if (taken) {
+        const { writes, ...answer } = result;
+        result = keepSave(answer, { ...writes, writes }, { session, project: resolved.project ?? project, taken, step: named ?? input?.step, lockRoot });
+      }
     }
   } catch (error) {
     // The message is left out: it may hold private text.

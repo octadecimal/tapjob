@@ -1517,15 +1517,19 @@ function main() {
     input = null;
   }
   const session = claudeSession();
-  const resolved = resolveLockRoot(input?.project);
-  const lockRoot = resolved.ok ? resolved.lockRoot : undefined;
-  const project = resolved.project ?? input?.project;
+  const earlyCopy = copyFolderFault(input);
   let taken;
   let drive;
   const result = planSetup(input, { session, onRead: (...read) => { [taken, drive] = read; } });
-  if (drive?.length && result.resend?.includes('file')) giveBack(project, drive, { lockRoot });
-  const { ops, ...answer } = result;
-  const shown = taken && ops && !ops.some(({ op }) => op === 'createSheet') ? keepSave(answer, { ops }, { session, project, taken, step: 'setup', lockRoot }) : result;
+  let shown = result;
+  if (!earlyCopy) {
+    const resolved = resolveLockRoot(input?.project);
+    const lockRoot = resolved.ok ? resolved.lockRoot : undefined;
+    const project = resolved.project ?? input?.project;
+    if (drive?.length && result.resend?.includes('file')) giveBack(project, drive, { lockRoot });
+    const { ops, ...answer } = result;
+    shown = taken && ops && !ops.some(({ op }) => op === 'createSheet') ? keepSave(answer, { ops }, { session, project, taken, step: 'setup', lockRoot }) : result;
+  }
   process.stdout.write(`${JSON.stringify(shown)}\n`);
   process.exitCode = result.step === 'blocked' ? 2 : 0;
 }

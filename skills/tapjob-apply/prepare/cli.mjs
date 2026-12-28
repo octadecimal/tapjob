@@ -219,6 +219,12 @@ async function main() {
     // Reported below.
   }
   const session = claudeSession();
+  const earlyCopy = copyFolderFault(input);
+  if (earlyCopy) {
+    process.stdout.write(JSON.stringify(answerOf('refused', [earlyCopy])));
+    process.exitCode = 2;
+    return;
+  }
   const resolved = resolveLockRoot(input?.project);
   const lockRoot = resolved.ok ? resolved.lockRoot : undefined;
   let taken;
