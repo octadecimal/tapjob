@@ -11,7 +11,7 @@ import { loadStore } from '../../shared/lib/store.mjs';
 import { isLockBlock, lockErrorReason, NO_ROOT_REASON, resolveLockRoot, standingLock } from '../../shared/lib/local-lock.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { retirePendingSave } from '../../shared/lib/claude-saves.mjs';
-import { copyBindingFault, proven, readBinding } from '../../shared/lib/context.mjs';
+import { copyFolderFault, proven } from '../../shared/lib/context.mjs';
 import { askedBy, countItems, doneItems, jobStates, needsTable, nextSteps } from '../../shared/lib/job-state.mjs';
 import { historyCovered, onlyMailGap } from '../../shared/lib/history.mjs';
 import { describeHistoryQuestion, describeSiteWarnings, notWholeJobs, v2HistoryQuestions } from '../../shared/lib/history-events.mjs';
@@ -152,6 +152,8 @@ const NO_ROOT = () => missingInput(['root'], NO_ROOT_REASON);
 export function statusScreen(given, { session, project, lockRoot, versions = SCHEMA_VERSIONS } = {}) {
   const now = given?.now ?? new Date().toISOString();
   const where = typeof given?.root === 'string' ? given.root : project;
+  const copyFault = copyFolderFault({ root: where, project, binding: given?.binding });
+  if (copyFault) return blocked(now, copyFault.replace(/\.$/, ''), ['Use the Sheet update command in this folder, or open your main Tapjob project folder.'], savedZone(given?.tabs));
   const resolved = resolveLockRoot(where, { explicit: lockRoot });
   retirePendingSave(resolved.project, session);
   if (isLockBlock(resolved)) return blocked(now, resolved.reason.replace(/\.$/, ''), FIX_SHEET);
@@ -163,9 +165,6 @@ export function statusScreen(given, { session, project, lockRoot, versions = SCH
   if (refusal?.missing) return { blocked: true, missing: refusal.missing, text: `${JSON.stringify(refusal)}\n` };
   if (refusal) return blocked(now, external(refusal.reason.replace(/\.$/, ''), 400), [`${AGAIN} in a new session.`]);
   if (session && !input?.tabs && !input?.binding) return blocked(now, NO_SHEET, FIRST);
-  const localBinding = resolved.ok && (resolved.project ?? where) ? readBinding(resolved.project ?? where, { allowCopy: true }).binding : undefined;
-  const copyFault = copyBindingFault(input?.binding) ?? copyBindingFault(localBinding);
-  if (copyFault) return blocked(now, copyFault.replace(/\.$/, ''), ['Use the Sheet update command in this folder, or open your main Tapjob project folder.'], savedZone(input?.tabs));
   const result = stateOf(input, now, locksRoot, taken?.left?.length > 0, versions);
   if (!session || !result.missing) return result;
   const told = forClaude({ ok: false, reason: '', missing: result.missing }, input);

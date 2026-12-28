@@ -6,7 +6,7 @@ import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { alsoFile, claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { keepSave, retirePendingSave } from '../../shared/lib/claude-saves.mjs';
-import { checkIdentity, copyBindingFault, forget, hasPendingLedger, holdLocks, lacks, LEDGER_PENDING_REASON, needsFull, proven, readsFor, remember } from '../../shared/lib/context.mjs';
+import { checkIdentity, copyFolderFault, forget, hasPendingLedger, holdLocks, lacks, LEDGER_PENDING_REASON, needsFull, proven, readsFor, remember } from '../../shared/lib/context.mjs';
 import { sha256 } from '../../shared/lib/digest.mjs';
 import { isFullPath, isLockBlock, lockErrorReason, resolveLockRoot } from '../../shared/lib/local-lock.mjs';
 import { SCHEMA_VERSION, SCHEMA_VERSIONS, TapjobError, WORK_TABS } from '../../shared/lib/schema.mjs';
@@ -69,6 +69,8 @@ function problem(input, versions = SCHEMA_VERSIONS) {
 }
 
 export async function step(given, { session, lockRoot, versions = SCHEMA_VERSIONS, onRead = () => {} } = {}) {
+  const copyFault = copyFolderFault({ project: given?.project, root: given?.root, binding: given?.binding });
+  if (copyFault) return answerOf('refused', [copyFault]);
   const resolved = resolveLockRoot(given?.project, { explicit: lockRoot });
   retirePendingSave(resolved.project, session);
   const hasBinding = () => {
@@ -110,8 +112,6 @@ async function run(input, { session, lockRoot, versions = SCHEMA_VERSIONS }) {
     if (!lockRoot) return answerOf('refused', [resolveLockRoot(input.project).reason]);
     const { project, applicationId, runId, interpretsInput = false } = input;
     const binding = bindingOf(project);
-    const copyFault = copyBindingFault(binding);
-    if (copyFault) return answerOf('refused', [copyFault]);
     const store = loadStore(input, { tabs: WORK_TABS, versions });
     const version = store.profile.schemaVersion ?? SCHEMA_VERSION;
     const writer = checkWriter(binding, store.profile);

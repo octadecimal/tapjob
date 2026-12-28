@@ -397,10 +397,11 @@ it to version 2:
 
 The update adds the **ApplicationHistory** tab and the readable columns in
 **Jobs**, copies your existing application history into rows, and keeps your
-old `history` column frozen as a record of before. If you change your mind
-before any new version 2 history event is recorded, you can say **“take my Sheet
-back to version 1”** in the same 15-minute window; once new history is recorded
-on version 2, the Sheet stays on version 2.
+old `history` column frozen as a record of before. There is no time limit on
+going back: at any point before the first new version 2 history event is
+recorded, you can say **“take my Sheet back to version 1”** (using a 15-minute
+quiet window with other runs stopped before starting). Once new history is
+recorded on version 2, the Sheet stays on version 2.
 
 ## Privacy and permissions
 

@@ -232,7 +232,11 @@ test('setup asks for the file and its rows at once, and says what to send again'
     if (result.need === 'found') searched.push(w.connector.files.length);
     // Searches made for this very answer are never old ones.
     assert.deepEqual(result.resend, { found: undefined, 'candidate both': ['found'], 'sheet both': [], 'sheet rows': ['file'] }[needs.at(-1)], needs.at(-1));
-    if (result.read) assert.deepEqual([result.tabs.length, typeof result.sheetId], [ALL_TAB_NAMES.length + 1, 'string']);
+    // Before Profile says schemaVersion 2, Setup asks for the v1 tab list (+ Setup check); once Profile says 2, it includes ApplicationHistory.
+    if (result.read) {
+      const expectedTabs = result.tabs.includes('ApplicationHistory') ? ALL_TAB_NAMES.length + 1 : TAB_NAMES.length + 1;
+      assert.deepEqual([result.tabs.length, typeof result.sheetId], [expectedTabs, 'string']);
+    }
   } });
   assert.equal(done.step, 'done', done.screen);
   assert.ok(!needs.some((one) => /metadata/.test(one)), needs.join());

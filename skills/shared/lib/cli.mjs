@@ -4,7 +4,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { alsoFile, claudeSession, forClaude, takeRead } from './claude-reads.mjs';
 import { keepSave, retirePendingSave } from './claude-saves.mjs';
-import { forget, misused, needsFull, problem, readBinding, refuse } from './context.mjs';
+import { copyFolderFault, forget, misused, needsFull, problem, readBinding, refuse } from './context.mjs';
 import { forgetSearch } from './late-mail.mjs';
 import { isLockBlock, lockErrorReason, resolveLockRoot } from './local-lock.mjs';
 import { isObject } from './values.mjs';
@@ -24,6 +24,8 @@ function answer(steps, decorate) {
   const [, , named] = process.argv;
   const twice = Boolean(named && input?.step) && input.step !== named;
   if (named && !twice && isObject(input)) input.step = named;
+  const copyFault = copyFolderFault(input);
+  if (copyFault) return decorate(input?.step, refuse(copyFault), env, input);
   const resolved = resolveLockRoot(input?.root);
   retirePendingSave(resolved.project, env.session);
   if (resolved.ok) env.lockRoot = resolved.lockRoot;

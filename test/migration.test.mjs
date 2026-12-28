@@ -6,7 +6,7 @@ import './plain-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +18,9 @@ import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
 import * as runMod from '../skills/shared/lib/run.mjs';
 import { loadStore } from '../skills/shared/lib/store.mjs';
 import { ALL_TAB_NAMES, APPLICATION_HISTORY_TAB, SCHEMA_VERSIONS, TAB_NAMES, TABS, tabsForVersion } from '../skills/shared/lib/schema.mjs';
-import { employerReservation, openHistory, priorAttempt, settleHistory } from '../skills/shared/lib/history.mjs';
+import { lists as findLists } from '../skills/tapjob-find/scripts/lists.mjs';
+import { hasOpenSiteWarning, employerReservation, openHistory, priorAttempt, rulesOut, settleHistory, toldApplied } from '../skills/shared/lib/history.mjs';
+import { claim as claimProof } from '../skills/shared/lib/proof.mjs';
 import { buildHistoryMark, eventIdFor, formatHistoryRows, NOT_KEPT, planHistoryChange } from '../skills/shared/lib/history-events.mjs';
 import { APPLICATION_STATUS, NO_EMPLOYER_HISTORY } from '../skills/shared/lib/readable-status.mjs';
 import { encodeRecord, parseTable } from '../skills/shared/lib/table.mjs';
@@ -121,7 +123,7 @@ function makeEnv(t, { app = 'codex', title = 'Tapjob - Test', tabs, bindingExtra
     revision: 'a'.repeat(40), entries: { shared: true, 'tapjob-setup': true, 'tapjob-find': true, 'tapjob-status': true },
   }));
 
-  let timeMs = Date.parse(AT);
+  let timeMs = Date.now();
   const now = () => new Date(timeMs).toISOString().replace(/\.\d+Z$/, 'Z');
   const tick = (mins) => { timeMs += mins * 60000; };
 
@@ -142,14 +144,20 @@ function makeEnv(t, { app = 'codex', title = 'Tapjob - Test', tabs, bindingExtra
   let claudeSessionId = `mig-sess-${sessionNum}`;
   let callSeq = 0;
 
+  const stamped = new Map();
   const syncReadTimes = (proj = project) => {
     const dir = join(proj, '.tapjob', 'reads');
     if (!existsSync(dir)) return;
     const d = new Date(timeMs);
     for (const f of readdirSync(dir)) {
-      if (/\.(json|file|asked)$/.test(f)) {
-        try { utimesSync(join(dir, f), d, d); } catch { /* ignore */ }
-      }
+      const p = join(dir, f);
+      try {
+        const cur = statSync(p).mtimeMs;
+        if (stamped.get(p) !== cur) {
+          utimesSync(p, d, d);
+          stamped.set(p, statSync(p).mtimeMs);
+        }
+      } catch { /* ignore */ }
     }
   };
 
@@ -260,6 +268,7 @@ function makeEnv(t, { app = 'codex', title = 'Tapjob - Test', tabs, bindingExtra
     }, { lockRoot, session: claudeSessionId, now: now(), onRead: (tRead) => { taken = tRead; } });
     const { ops, ...rest } = rawResult;
     const shown = taken && ops ? keepSave(rest, { ops }, { session: claudeSessionId, project, taken, step: action, now: now(), lockRoot }) : rawResult;
+    syncReadTimes();
     return { result: rawResult, shown, ops };
   };
 
@@ -308,10 +317,12 @@ function makeEnv(t, { app = 'codex', title = 'Tapjob - Test', tabs, bindingExtra
       const fn = () => connector.call('update_spreadsheet', captured);
       delayed.push(fn);
       endWrite({ ...ev, hook_event_name: 'PostToolUseFailure', error: '504 timeout' }, hooks);
+      syncReadTimes();
       return fn;
     }
     if (mode === 'lostNotLanded') {
       endWrite({ ...ev, hook_event_name: 'PostToolUseFailure', error: '503 unavailable' }, hooks);
+      syncReadTimes();
       return null;
     }
     const resp = connector.call('update_spreadsheet', filled.updatedInput);
@@ -320,6 +331,7 @@ function makeEnv(t, { app = 'codex', title = 'Tapjob - Test', tabs, bindingExtra
     } else {
       endWrite({ ...ev, hook_event_name: 'PostToolUse', tool_response: resp }, hooks);
     }
+    syncReadTimes();
     return null;
   };
 
@@ -352,7 +364,12 @@ function makeEnv(t, { app = 'codex', title = 'Tapjob - Test', tabs, bindingExtra
   const snapshot = (tabNames = ALL_TAB_NAMES) => ({
     tabs: Object.fromEntries(sheet.tabs.filter((t2) => tabNames.includes(t2.title)).map((t2) => [t2.title, wholeTab(t2.rows.map((r) => [...r]))])),
   });
-  const version = () => tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'schemaVersion')?.[1];
+  const version = () => {
+    const rows = tab('Profile').rows;
+    const k = rows[0].indexOf('key');
+    const v = rows[0].indexOf('value');
+    return rows.find((r, i) => i > 0 && r[k] === 'schemaVersion')?.[v];
+  };
   const newSession = () => { sessionNum += 1; claudeSessionId = `mig-sess-${sessionNum}`; };
   const fileObj = () => (app === 'codex'
     ? readCodex().file
@@ -403,14 +420,14 @@ for (const app of ['codex', 'claude']) {
       assert.equal(st.applicationHistory.length, 5, '2 rows for j1 (1 + 2-row was) + 2 rows for j2 = 5 rows');
     }
 
-    // In Codex, also cut Step 3 (addTab + writeHeader + insertColumns + 3 header cells) at EVERY intermediate request!
+    // In Codex, Step 3 is ONE atomic batchUpdate starting with addTab (R3).
+    // If a non-atomic tool cuts it at ANY intermediate request (cutAt = 1..5), migrate stops and names R4,
+    // and carrying out R4 (rename tab & partial headings, wait 15 min) completes cleanly at version 2!
     if (app === 'codex') {
       for (let cutAt = 1; cutAt <= 5; cutAt += 1) {
         const env = makeEnv(t, {
           app: 'codex',
-          tabs: baseV1Data({
-            customize: (b) => { /* user column added after sheetValues */ },
-          }).tabs.map((tb) => {
+          tabs: baseV1Data().tabs.map((tb) => {
             if (tb.title !== 'Jobs') return tb;
             tb.rows[0].push('My Notes');
             for (let r = 1; r < tb.rows.length; r += 1) tb.rows[r].push(`keep-${r}`);
@@ -421,6 +438,7 @@ for (const app of ['codex', 'claude']) {
         env.runToDone({
           onDo: (out) => {
             if (!didCut && out.result.ops.some((o) => o.op === 'addTab')) {
+              assert.equal(out.result.ops[0].op, 'addTab', 'R3: atomic structure op must start with addTab');
               didCut = true;
               env.apply(out, { mode: 'cut', cutAt });
               return 'stop';
@@ -432,11 +450,22 @@ for (const app of ['codex', 'claude']) {
         assert.equal(didCut, true);
         env.newSession();
         env.tick(16);
+        const stopped = env.runToDone();
+        assert.equal(stopped.last.step, 'blocked', `Codex non-atomic Step 3 cutAt=${cutAt} must stop and name R4`);
+        assert.match(stopped.last.screen, /rename/i);
+        // Carry out R4: rename ApplicationHistory and any partial v2 headings in Jobs, wait 15 min, rerun!
+        const histTab = env.tab(APPLICATION_HISTORY_TAB);
+        if (histTab) histTab.title = `OldHist-${cutAt}`;
+        const jHeader = env.tab('Jobs').rows[0];
+        for (let c = 0; c < jHeader.length; c += 1) {
+          if (['applicationStatus', 'employerHistory', 'historyRows'].includes(jHeader[c])) jHeader[c] = `Old_${jHeader[c]}`;
+        }
+        env.newSession();
+        env.tick(16);
         const finished = env.runToDone();
-        assert.equal(finished.last.step, 'done', `Codex Step 3 cutAt=${cutAt}: ${finished.last.screen}`);
+        assert.equal(finished.last.step, 'done', `Codex R4 recovery after cutAt=${cutAt}: ${finished.last.screen}`);
         assert.equal(env.version(), '2');
         const jobsHeader = env.tab('Jobs').rows[0];
-        assert.equal(jobsHeader.indexOf('My Notes') + 1, jobsHeader.indexOf('applicationStatus'), '3 cols inserted right after My Notes');
         assert.equal(env.tab('Jobs').rows[1][jobsHeader.indexOf('My Notes')], 'keep-1');
       }
     }
@@ -681,22 +710,18 @@ test('late v1 change before Step 5 check fails check and rerun copies it; betwee
 // ============================================================================
 
 test('mixed-version reads with same grid size, changed writer/epoch, >500 rows, invalid v1 entry, and lost notKept replacement', (t) => {
-  // (a) Mixed-version read: Profile=1 with filled v2 readable columns in our owned columns
+  // (a) R7: On v1, text in our two readable columns (applicationStatus/employerHistory) blocks nothing and is overwritten in Step 6
   {
     const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
     env.runToDone();
     assert.equal(env.version(), '2');
-    // Corrupt read to report Profile schemaVersion=1 while Jobs still has filled applicationStatus/employerHistory!
-    const data = env.readCodex();
-    const profVals = data.tabs.Profile.pages[0].values.map((r) => [...r]);
-    profVals.find((r, i) => i > 0 && r[0] === 'schemaVersion')[1] = '1';
-    data.tabs.Profile.pages[0].values = profVals;
-    const res = planMigration({
-      project: env.project, action: 'migrate', confirmed: true,
-      capabilities: MIGRATE_CAPABILITIES, interpretsInput: false, accounts: [ME], ...data,
-    }, { lockRoot: env.lockRoot, now: env.now() });
-    assert.equal(res.step, 'blocked');
-    assert.match(res.screen, /mixed versions/i);
+    assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
+    env.tick(16);
+    const jTab = env.tab('Jobs');
+    jTab.rows[1][jTab.rows[0].indexOf('applicationStatus')] = 'User note while v1';
+    const fin = env.runToDone({ action: 'migrate' });
+    assert.equal(fin.last.step, 'done', `v1 readable text must not block: ${fin.last.screen}`);
+    assert.notEqual(jTab.rows[1][jTab.rows[0].indexOf('applicationStatus')], 'User note while v1');
   }
 
   // (b) Mixed-version read: Profile=2 while Jobs misses historyRows (same grid size)
@@ -765,9 +790,23 @@ test('mixed-version reads with same grid size, changed writer/epoch, >500 rows, 
     assert.equal(JSON.stringify(env.sheet.tabs), before);
   }
 
-  // (f) Lost replacement of a `notKept` row after migration -> job is not whole, notKept counts as doubtful (holds job & employer)
+  // (f) Lost replacement of a `notKept` row after migration -> job is not whole, notKept counts as doubtful (holds job & employer `.reserved === true`)
   {
-    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    const data = baseV1Data({
+      customize: (b) => {
+        // Keep only j1 (with was->notKept row) and a fresh peer at the SAME employer (northwind-systems)
+        b.Jobs = [
+          b.Jobs[0],
+          jobRecord('A2', {
+            jobId: '00000000-0000-4000-8000-000000005099', employer: 'Northwind Systems', employerKey: 'northwind-systems',
+            title: 'Support Analyst II', postingId: 'NW-199', url: 'https://northwind.example.test/jobs/199',
+            listId: ids.list, number: 4, selected: true, dismissed: false, history: [],
+          }),
+        ];
+        b.Applications = [];
+      },
+    });
+    const env = makeEnv(t, { app: 'codex', tabs: data.tabs });
     env.runToDone();
     const hTab = env.tab(APPLICATION_HISTORY_TAB);
     const repCol = hTab.rows[0].indexOf('replaces');
@@ -780,9 +819,12 @@ test('mixed-version reads with same grid size, changed writer/epoch, >500 rows, 
     hTab.rows.splice(replacerIdx, 1);
     const st = loadStore(env.snapshot());
     const j1 = st.jobs.find((j) => j.jobId === '00000000-0000-4000-8000-000000005001');
+    const jPeer = st.jobs.find((j) => j.jobId === '00000000-0000-4000-8000-000000005099');
     assert.equal(st.historyIntegrity.get(j1.jobId).whole, false, 'lost replacement of notKept row makes job not whole');
     assert.equal(openHistory(j1), true, 'lost replacement of notKept row counts as doubtful and holds job');
-    assert.ok(employerReservation(st, j1, { now: env.now() }), 'employer stays held');
+    const res = employerReservation(st, jPeer, { now: env.now() });
+    assert.equal(res.reserved, true, 'employer stays reserved (.reserved === true)');
+    assert.ok(res.by.includes(j1.jobId), 'employer reserved specifically by j1');
   }
 });
 
@@ -964,8 +1006,8 @@ test('row-by-row ApplicationHistory and site warnings preserved across migrate -
   const afterSettle = settleHistory(beforeSettle, { outcome: 'closed', date: '2026-12-27' }, env.now());
   j1Row[hCol] = JSON.stringify(afterSettle);
 
-  // 2nd migration
-  env.tick(2);
+  // 2nd migration (after 15-min version-1 window per R2)
+  env.tick(16);
   assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
   assert.equal(env.version(), '2');
 
@@ -1305,7 +1347,8 @@ test('setup leaves existing v1 Sheet untouched, upgrades interrupted pre-version
       'replaces v1 Jobs headers with v2 headers (no history column)');
   }
 
-  // (c) Binding a second machine (`adoptExisting`) accepts BOTH v1 and v2, refuses `2-to-1`
+  // (c) Binding a REAL second machine (`adoptExisting` with NO pre-written binding.json!)
+  //     accepts BOTH v1 (without ever asking for ApplicationHistory!) and v2, and refuses `2-to-1`!
   for (const ver of [1, 2, '2-to-1']) {
     const root = mkdtempSync(join(tmpdir(), `tapjob-adopt-v${ver}-`));
     t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -1316,10 +1359,14 @@ test('setup leaves existing v1 Sheet untouched, upgrades interrupted pre-version
     writeFileSync(join(project, '.tapjob', 'install.json'), JSON.stringify({ revision: 'a'.repeat(40), entries: { shared: true, 'tapjob-setup': true } }));
     const resume = join(root, 'resume.pdf');
     writeFileSync(resume, 'pdf');
+    const resumeDigest = sha256(readFileSync(resume));
 
     const base = ver === 1 ? records() : recordsV2();
-    base.Profile = base.Profile.filter((p) => p.key !== 'lock' && p.key !== 'schemaVersion');
-    base.Profile.push({ key: 'schemaVersion', value: String(ver), scope: '', source: 'setup', updatedAt: AT });
+    base.Profile = base.Profile.filter((p) => !['lock', 'schemaVersion', 'resumeDigest'].includes(p.key));
+    base.Profile.push(
+      { key: 'schemaVersion', value: String(ver), scope: '', source: 'setup', updatedAt: AT },
+      { key: 'resumeDigest', value: resumeDigest, scope: '', source: 'setup', updatedAt: AT },
+    );
     const tabList = ver === 1 ? TAB_NAMES : ALL_TAB_NAMES;
     const tabs = tabList.map((title, idx) => ({
       sheetId: idx + 10, title, rowCount: 50, columnCount: 26,
@@ -1327,34 +1374,65 @@ test('setup leaves existing v1 Sheet untouched, upgrades interrupted pre-version
     }));
     const connector = createConnector({ gmail: [{ link_id: 'g1', address: ME }], drive: [{ link_id: 'd1', address: ME }] });
     const sheet = connector.add(ME, 'Tapjob - Sam Example', { tabs });
-    writeFileSync(join(project, '.tapjob', 'binding.json'), JSON.stringify({
-      bindingVersion: 1, mailbox: ME, profileId: ids.profile, sheetId: sheet.id,
-      deviceId: ids.device, writerEpoch: 1, active: true, resumeFile: resume, installedRevision: 'a'.repeat(40),
-    }));
-    const meta = connector.call('google_drive_get_file_metadata', { link_id: 'd1', fileId: sheet.id });
-    const search = (trashed) => {
-      const query = `name = 'Tapjob - Sam Example' and trashed = ${trashed}`;
+    // Deliberately NO binding.json written beforehand so adoptExisting really executes!
+    assert.equal(existsSync(join(project, '.tapjob', 'binding.json')), false);
+
+    const search = (query) => {
       const r = connector.call('google_drive_search', { link_id: 'd1', query });
       return { query, pages: [{ pageToken: null, files: r.files, nextPageToken: null }] };
     };
-    const file = { ...meta, searches: { active: search(false), trashed: search(true) } };
-    const snap = Object.fromEntries(sheet.tabs.map((tb) => [tb.title, wholeTab(tb.rows)]));
-    const found = {
-      searches: file.searches,
-      files: [{ ...meta, searches: file.searches }],
+    const meta = connector.call('google_drive_get_file_metadata', { link_id: 'd1', fileId: sheet.id });
+    const file = {
+      ...meta,
+      searches: {
+        active: search(`name = '${sheet.title}' and trashed = false`),
+        trashed: search(`name = '${sheet.title}' and trashed = true`),
+      },
     };
+    const snapFor = (wanted) => Object.fromEntries(sheet.tabs.filter((tb) => wanted.includes(tb.title)).map((tb) => [tb.title, wholeTab(tb.rows)]));
 
-    const res = planSetup({
-      project, capabilities: SETUP_CAPABILITIES, interpretsInput: false, accounts: { drive: [ME], gmail: [ME] },
-      name: 'Sam Example', resumeFile: resume, resumeName: 'resume.pdf',
-      facts: { stated: { name: 'Sam Example' }, provisional: {} }, timeZone: 'America/Los_Angeles',
-      useExisting: sheet.id, found, file, tabNames: sheet.tabs.map((x) => x.title), tabs: snap,
-    }, { lockRoot, now: AT });
+    let runId;
+    let known = {};
+    let useExisting;
+    let last;
+    let askedForAppHist = false;
+    for (let i = 0; i < 15; i += 1) {
+      last = planSetup({
+        project, runId, capabilities: SETUP_CAPABILITIES, interpretsInput: false,
+        accounts: { drive: [ME], gmail: [ME] }, useAccount: ME,
+        name: 'Sam Example', resumeFile: resume, resumeName: 'resume.pdf',
+        facts: { stated: { name: 'Sam Example' }, provisional: {} }, timeZone: 'America/Los_Angeles',
+        ...(useExisting ? { useExisting } : {}),
+        ...known,
+      }, { lockRoot, now: AT });
+      runId = last.runId ?? runId;
+      if (last.step === 'need') {
+        if (last.tabs?.includes(APPLICATION_HISTORY_TAB)) askedForAppHist = true;
+        if (last.need === 'found' && !last.sheetIds) {
+          known.found = { searches: { active: search(last.queries.active), trashed: search(last.queries.trashed) }, files: [] };
+        } else if (last.need === 'found') {
+          known.found.files = last.sheetIds.map((fileId) => connector.call('google_drive_get_file_metadata', { link_id: 'd1', fileId }));
+        } else if (last.read === 'metadata') {
+          known.file = file;
+        } else if (last.read === 'rows') {
+          known.tabNames = sheet.tabs.map((x) => x.title);
+          known.tabs = snapFor(last.tabs);
+        }
+        continue;
+      }
+      if (last.step === 'ask' && last.ask === 'existingSheet') {
+        useExisting = sheet.id;
+        continue;
+      }
+      break;
+    }
     if (ver === '2-to-1') {
-      assert.equal(res.step, 'blocked', 'adoptExisting must refuse 2-to-1');
+      assert.equal(last.step, 'blocked', 'real adoptExisting must refuse 2-to-1');
+      assert.equal(existsSync(join(project, '.tapjob', 'binding.json')), false, 'must not write binding on 2-to-1');
     } else {
-      assert.ok(['ask', 'done'].includes(res.step), `adoptExisting must accept v${ver}: ${res.screen}`);
+      assert.equal(existsSync(join(project, '.tapjob', 'binding.json')), true, `real adoptExisting must write binding.json for v${ver} (last=${JSON.stringify(last)})`);
       assert.equal(JSON.parse(readFileSync(join(project, '.tapjob', 'binding.json'), 'utf8')).sheetId, sheet.id);
+      if (ver === 1) assert.equal(askedForAppHist, false, 'R12: adopting v1 Sheet must NEVER ask for ApplicationHistory');
     }
   }
 });
@@ -1492,4 +1570,1001 @@ test('migrate.mjs CLI asks for confirmation before touching the Sheet and accept
   assert.equal(out.ask, 'confirmMigrate');
   assert.match(out.screen, /15 minutes/);
   assert.ok(!existsSync(join(env.project, '.tapjob', 'migration.json')), 'confirmation gate must write no ownership record yet');
+});
+
+// ============================================================================
+// 12. R1-R13 regression & boundary tests (reproducing every blocking finding)
+// ============================================================================
+
+test('R1 (A2): failed migration or rollback save never offers SAVE_AGAIN even after epoch or history changes', (t) => {
+  // (a) Failed save of `1` -> change old history cell -> wait 4 min -> read again -> MUST NOT offer SAVE_AGAIN!
+  {
+    const env = makeEnv(t, { app: 'claude', tabs: baseV1Data().tabs });
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    let runId;
+    let failedOne = false;
+    for (let i = 0; i < 30; i += 1) {
+      const out = env.step({ action: 'rollback', runId, confirmed: true, oldRunStopped: true });
+      runId = out.result.runId ?? runId;
+      if (out.result.step === 'do') {
+        const isOne = out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '1')));
+        if (isOne) {
+          env.apply(out, { mode: 'lostNotLanded' });
+          failedOne = true;
+          break;
+        }
+        env.apply(out);
+        env.tick(1);
+      } else if (out.result.step === 'ask' && out.result.ask === 'waitRollback') {
+        env.tick(16);
+      }
+    }
+    assert.equal(failedOne, true);
+    // Tamper old history cell, wait 4 minutes past in-flight window, read again in same session!
+    const jTab = env.tab('Jobs');
+    jTab.rows.find((r, i) => i > 0 && r[0] === '00000000-0000-4000-8000-000000005001')[jTab.rows[0].indexOf('history')] = '[]';
+    env.tick(4);
+    const next = env.step({ action: 'rollback', runId, confirmed: true });
+    assert.ok(!/save:again/i.test(JSON.stringify(next.result)), `must NEVER offer SAVE_AGAIN: ${JSON.stringify(next.result)}`);
+    assert.equal(env.version(), '2-to-1');
+  }
+
+  // (b) Failed save of `2` -> change writerEpoch -> wait 4 min -> read again -> MUST refuse, never offer SAVE_AGAIN!
+  {
+    const env = makeEnv(t, { app: 'claude', tabs: baseV1Data().tabs });
+    let runId;
+    let failedTwo = false;
+    for (let i = 0; i < 30; i += 1) {
+      const out = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+      runId = out.result.runId ?? runId;
+      if (out.result.step === 'do') {
+        const isTwo = out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '2')));
+        if (isTwo) {
+          env.apply(out, { mode: 'lostNotLanded' });
+          failedTwo = true;
+          break;
+        }
+        env.apply(out);
+        env.tick(1);
+      }
+    }
+    assert.equal(failedTwo, true);
+    const pTab = env.tab('Profile');
+    pTab.rows.find((r, i) => i > 0 && r[0] === 'writerEpoch')[1] = '2';
+    env.tick(4);
+    const next = env.step({ action: 'migrate', runId, confirmed: true });
+    assert.ok(!/save:again/i.test(JSON.stringify(next.result)), `must NEVER offer SAVE_AGAIN after epoch change: ${JSON.stringify(next.result)}`);
+    // Fresh read next -> must block on writerEpoch!
+    const after = env.step({ action: 'migrate', runId, confirmed: true });
+    assert.equal(after.result.step, 'blocked');
+    assert.equal(env.version(), '1');
+  }
+});
+
+test('R2 (O1, A8): version value never overtakes another; delayed 1 blocks new migration for 15 min; interrupted rollback always asks confirmation', (t) => {
+  for (const app of ['codex', 'claude']) {
+    const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    const delayed = [];
+    // Run rollback up to sending `1`, delay `1`, let a second try land `1`!
+    let runId;
+    for (let i = 0; i < 30; i += 1) {
+      const out = env.step({ action: 'rollback', runId, confirmed: true, oldRunStopped: true });
+      runId = out.result.runId ?? runId;
+      if (out.result.step === 'do') {
+        const isOne = out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '1')));
+        if (isOne) {
+          env.apply(out, { mode: 'delay', delayed });
+          break;
+        }
+        env.apply(out);
+        env.tick(1);
+      } else if (out.result.step === 'ask' && out.result.ask === 'waitRollback') {
+        env.tick(16);
+      }
+    }
+    assert.equal(delayed.length, 1);
+    // Land `1` directly (simulating retry landing while earlier `1` is still in flight), leaving state === 'rollingBack'!
+    env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'schemaVersion')[1] = '1';
+    env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1] = '';
+
+    // 3 minutes later: "update my Sheet" MUST refuse (wait remaining minutes because try of `1` is < 15 min old) and change nothing!
+    env.newSession();
+    env.tick(3);
+    const tooSoon = env.step({ action: 'migrate', confirmed: false, oldRunStopped: true });
+    assert.equal(tooSoon.result.step, 'blocked', `${app}: migrate within 15 min of sending 1 must stop`);
+    assert.match(tooSoon.result.screen, /\d+\s+minute/i);
+    assert.equal(env.version(), '1');
+
+    // Deliver the delayed `1` after 5 min (still version 1; no new v2 history could have been written!)
+    env.tick(2);
+    delayed.shift()();
+    assert.equal(env.version(), '1');
+
+    // After 16 minutes total (> 15 min since `1` was sent): "update my Sheet" with confirmed:false MUST ask for confirmMigrate!
+    env.newSession();
+    env.tick(12);
+    const askConfirm = env.step({ action: 'migrate', confirmed: false, oldRunStopped: true });
+    assert.equal(askConfirm.result.step, 'ask', `${app}: new migration after interrupted rollback MUST ask confirmation`);
+    assert.equal(askConfirm.result.ask, 'confirmMigrate');
+  }
+});
+
+test('R3 (O2, A3, O7): structure is one atomic call starting with addSheet; reserved heading never overwrites user data; added column before step 3 refreshes places', (t) => {
+  // (a) A3: Reserved heading typed at Z1 with KEEP ME in Z2 before Step 3 -> refuses, NEVER overwrites KEEP ME!
+  for (const app of ['codex', 'claude']) {
+    const data = baseV1Data();
+    const jTab = data.tabs.find((x) => x.title === 'Jobs');
+    jTab.columnCount = 26;
+    while (jTab.rows[1].length < 26) jTab.rows[1].push('');
+    jTab.rows[1][25] = 'KEEP ME'; // Z2
+    const env = makeEnv(t, { app, tabs: data.tabs });
+    // Stop right after ownership record is written, BEFORE Step 3 structural save!
+    env.runToDone({
+      onDo: (out) => {
+        if (out.result.ops.some((o) => o.op === 'addTab')) return 'stop';
+        env.apply(out);
+        return undefined;
+      },
+    });
+    // Person types `historyRows` into Z1!
+    const jobs = env.tab('Jobs');
+    while (jobs.rows[0].length < 26) jobs.rows[0].push('');
+    jobs.rows[0][25] = 'historyRows';
+    env.newSession();
+    env.tick(16);
+    const res = env.step({ action: 'migrate', confirmed: true, oldRunStopped: true });
+    assert.equal(res.result.step, 'blocked', `${app}: must refuse when person owns historyRows at Z1`);
+    assert.equal(env.tab('Jobs').rows[1][25], 'KEEP ME', `${app}: KEEP ME must never be overwritten`);
+    assert.equal(env.version(), '1');
+  }
+
+  // (b) O7: Column added before Step 3 -> refreshes column places from current headings and succeeds!
+  for (const app of ['codex', 'claude']) {
+    const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
+    env.runToDone({
+      onDo: (out) => {
+        if (out.result.ops.some((o) => o.op === 'addTab')) return 'stop';
+        env.apply(out);
+        return undefined;
+      },
+    });
+    const jobs = env.tab('Jobs');
+    jobs.rows[0].push('My Notes');
+    jobs.rows[1].push('keep-note');
+    env.newSession();
+    env.tick(16);
+    const fin = env.runToDone({ action: 'migrate' });
+    assert.equal(fin.last.step, 'done', `${app}: adding column before step 3 must succeed: ${fin.last.screen}`);
+    assert.equal(env.version(), '2');
+    const hdr = env.tab('Jobs').rows[0];
+    assert.equal(hdr[23], 'My Notes');
+    assert.deepEqual(hdr.slice(24, 27), ['applicationStatus', 'employerHistory', 'historyRows']);
+    assert.equal(env.tab('Jobs').rows[1][23], 'keep-note');
+  }
+
+  // (c) O2: Duplicate delayed Step 3 atomic batchUpdate fails as a whole because addSheet rejects duplicate tab/ID!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    const delayed = [];
+    env.runToDone({
+      onDo: (out) => {
+        if (out.result.ops.some((o) => o.op === 'addTab')) {
+          assert.equal(out.result.ops[0].op, 'addTab', 'Step 3 MUST start with addTab');
+          assert.ok(out.result.ops.some((o) => o.op === 'insertColumns'), 'Step 3 MUST include insertColumns in the same call');
+          env.apply(out, { mode: 'delay', delayed });
+          return 'stop';
+        }
+        env.apply(out);
+        return undefined;
+      },
+    });
+    assert.equal(delayed.length, 1);
+    env.newSession();
+    env.tick(16);
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    assert.equal(env.version(), '2');
+    // Late duplicate Step 3 arrives: MUST throw and leave Sheet completely intact (atomic rollback)!
+    const before = JSON.stringify(env.sheet.tabs);
+    assert.throws(() => delayed.shift()(), /already exists/i);
+    assert.equal(JSON.stringify(env.sheet.tabs), before);
+    assert.equal(loadStore(env.snapshot()).profile.schemaVersion, 2);
+  }
+});
+
+test('R5 (A1, O3, O4): rollback refuses half-saved site warning; migration settles v1-cleared explicit warning in Step 4', (t) => {
+  // (a) A1 / O3: Half-saved v2 site warning (historyWarning in evidence, history blocker NOT yet added) -> rollback MUST refuse!
+  for (const app of ['codex', 'claude']) {
+    const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
+    // Clear existing blocker on app1 so app1 starts clean, then migrate to v2
+    const apTab = env.tab('Applications');
+    apTab.rows[1][apTab.rows[0].indexOf('blockers')] = '[]';
+    apTab.rows[1][apTab.rows[0].indexOf('evidence')] = '[]';
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    // Half-save a v2 site warning: write historyWarning into evidence, WITHOUT adding 'history' to blockers!
+    apTab.rows[1][apTab.rows[0].indexOf('evidence')] = JSON.stringify([
+      { at: env.now(), kind: 'historyWarning', detail: 'Site warned you already applied' },
+    ]);
+    const st2 = loadStore(env.snapshot());
+    assert.equal(rulesOut(st2, st2.applications[0], env.now()), true, 'v2 must hold job on half-saved warning');
+    const rb = env.step({ action: 'rollback', confirmed: true });
+    assert.equal(rb.result.step, 'blocked', `${app}: rollback MUST refuse half-saved site warning`);
+    assert.equal(env.version(), '2');
+  }
+
+  // (b) O4: Warning settled on v1 (`notApplied` removed `history` blocker while `historyWarning` stayed in evidence) ->
+  //     second migration writes Slice-2 `historyDenied` in Step 4 so v2 ALSO considers it settled!
+  for (const app of ['codex', 'claude']) {
+    const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
+    const apTab = env.tab('Applications');
+    apTab.rows[1][apTab.rows[0].indexOf('evidence')] = JSON.stringify([
+      { at: '2026-12-26T10:00:00Z', kind: 'historyWarning', detail: 'Site warned of earlier application' },
+    ]);
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
+    assert.equal(env.version(), '1');
+    // Simulate v1 `notApplied`: clears `history` blocker without writing `historyDenied`!
+    apTab.rows[1][apTab.rows[0].indexOf('blockers')] = '[]';
+    env.tick(16);
+    const fin = env.runToDone({ action: 'migrate' });
+    assert.equal(fin.last.step, 'done', `${app}: second migration must settle v1-cleared warning: ${fin.last.screen}`);
+    assert.equal(env.version(), '2');
+    const st2 = loadStore(env.snapshot());
+    assert.equal(hasOpenSiteWarning(st2.applications[0], { version: 2 }), false, `${app}: v1-cleared warning stays settled on v2`);
+    assert.equal(rulesOut(st2, st2.applications[0], env.now()), false, `${app}: job stays free on v2`);
+    assert.ok(st2.applications[0].evidence.some((e) => e.kind === 'historyDenied'), `${app}: Step 4 saved historyDenied`);
+  }
+});
+
+test('R4, R6, R7, R8, R9, R10, R11, R12 (O5, O6, O8, O9, O10, A4, A5, A6, A7, A9, A10)', (t) => {
+  // O5 (R4): Way back on v2 without ownership record NEVER suggests renaming!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    rmSync(join(env.project, '.tapjob', 'migration.json'));
+    const rb = env.step({ action: 'rollback', confirmed: true });
+    assert.equal(rb.result.step, 'blocked');
+    assert.ok(!/rename/i.test(rb.result.screen), `v2 refusal must NEVER suggest renaming: ${rb.result.screen}`);
+  }
+
+  // O6 (R6): Same thread with same runId after Step 5 check failure succeeds!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    let runId;
+    let injected = false;
+    let sawBlock = false;
+    for (let i = 0; i < 40; i += 1) {
+      const out = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+      runId = out.result.runId ?? runId;
+      if (out.result.step === 'do') {
+        env.apply(out);
+        if (!injected && out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => c.header === 'historyRows'))) {
+          injected = true;
+          const jTab = env.tab('Jobs');
+          jTab.rows.find((r, idx) => idx > 0 && r[0] === '00000000-0000-4000-8000-000000005003')[jTab.rows[0].indexOf('history')] = JSON.stringify([
+            { source: 'mail', date: '2026-12-25', outcome: 'applied', confidence: 'confirmed' },
+          ]);
+        }
+        env.tick(1);
+      } else if (out.result.step === 'blocked') {
+        sawBlock = true;
+        // Keep the EXACT SAME runId in the same thread!
+        env.tick(1);
+      } else if (out.result.step === 'done') {
+        break;
+      }
+    }
+    assert.equal(sawBlock, true);
+    assert.equal(env.version(), '2', 'same runId in same thread must succeed after Step 5 check failure');
+  }
+
+  // O8 & O9 (R7): Text in applicationStatus on v1 blocks nothing; post-switch hand edit finishes on second identical read!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
+    env.tick(16);
+    // Person types text into applicationStatus while on v1 -> blocks nothing, overwritten in Step 6!
+    const jTab = env.tab('Jobs');
+    jTab.rows[1][jTab.rows[0].indexOf('applicationStatus')] = 'Typed by me';
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    assert.notEqual(jTab.rows[1][jTab.rows[0].indexOf('applicationStatus')], 'Typed by me');
+
+    // Post-switch hand edit: stop right after schemaVersion=2 lands, blank one job's historyRows ->
+    // 1st read refuses ("read afresh"); 2nd separate identical read finishes and names the held job!
+    const env2 = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    env2.runToDone({
+      onDo: (out) => {
+        env2.apply(out);
+        if (out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env2.isVersionCell(c, '2')))) return 'stop';
+        return undefined;
+      },
+    });
+    const j2Tab = env2.tab('Jobs');
+    j2Tab.rows[1][j2Tab.rows[0].indexOf('historyRows')] = '';
+    env2.newSession();
+    env2.tick(16);
+    const r1 = env2.step({ action: 'migrate', confirmed: true, oldRunStopped: true });
+    assert.equal(r1.result.step, 'blocked', '1st read of suspect mixed state must refuse');
+    assert.match(r1.result.screen, /read.*fresh|afresh/i);
+    const fin = env2.runToDone({ action: 'migrate' });
+    assert.equal(fin.last.step, 'done', `2nd identical read must finish: ${fin.last.screen}`);
+    assert.equal(fin.last.notWholeCount, 1);
+  }
+
+  // O10 (R9 + R4): Deleting a non-last ApplicationHistory row on v1 is cleanly re-added; renaming tab + headings voids old record after 15 min!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
+    env.tick(16);
+    // Delete the FIRST data row (row index 1, not the last!) in ApplicationHistory
+    env.tab(APPLICATION_HISTORY_TAB).rows.splice(1, 1);
+    const fin = env.runToDone({ action: 'migrate' });
+    assert.equal(fin.last.step, 'done', `deleting non-last row must re-add cleanly: ${fin.last.screen}`);
+    assert.equal(loadStore(env.snapshot()).jobs.every((j) => loadStore(env.snapshot()).historyIntegrity.get(j.jobId).whole), true);
+
+    // Now test R4 start-over: rollback, rename ApplicationHistory + 3 Jobs headings, wait 16 min -> new tabId + confirmation!
+    assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
+    const oldTabId = JSON.parse(readFileSync(join(env.project, '.tapjob', 'migration.json'), 'utf8')).tabId;
+    env.tab(APPLICATION_HISTORY_TAB).title = 'OldApplicationHistory';
+    const jHdr = env.tab('Jobs').rows[0];
+    for (const col of ['applicationStatus', 'employerHistory', 'historyRows']) {
+      jHdr[jHdr.indexOf(col)] = `old_${col}`;
+    }
+    env.tick(16);
+    const askStartOver = env.step({ action: 'migrate', confirmed: false, oldRunStopped: true });
+    assert.equal(askStartOver.result.step, 'ask', `R4 start-over must ask confirmation: ${askStartOver.result.screen}`);
+    assert.equal(askStartOver.result.ask, 'confirmMigrate');
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    const newTabId = JSON.parse(readFileSync(join(env.project, '.tapjob', 'migration.json'), 'utf8')).tabId;
+    assert.notEqual(newTabId, oldTabId, 'R4 start-over must pick a brand-new tab ID');
+  }
+
+  // A5 & A6 (R8): Blank first column inserted in Profile, Jobs, Applications, ApplicationHistory!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    // Stop after Step 3 structural save, insert a blank first column in ALL four tabs, then finish migration + rollback!
+    env.runToDone({
+      onDo: (out) => {
+        env.apply(out);
+        if (out.result.ops.some((o) => o.op === 'addTab')) return 'stop';
+        return undefined;
+      },
+    });
+    for (const name of ['Profile', 'Jobs', 'Applications', APPLICATION_HISTORY_TAB]) {
+      const tb = env.tab(name);
+      tb.columnCount += 1;
+      for (const r of tb.rows) r.unshift('');
+    }
+    env.newSession();
+    env.tick(16);
+    const fin = env.runToDone({ action: 'migrate' });
+    assert.equal(fin.last.step, 'done', `blank first column in all 4 tabs must migrate cleanly: ${fin.last.screen}`);
+    assert.equal(env.version(), '2');
+    const rb = env.runToDone({ action: 'rollback' });
+    assert.equal(rb.last.step, 'done', `blank first column in all 4 tabs must roll back cleanly: ${rb.last.screen}`);
+    assert.equal(env.version(), '1');
+  }
+
+  // A4 & A7 (R10): Missing Profile lock row refuses without appending; local-only open attempt refuses; foreign runId refuses!
+  {
+    // No lock row in Profile
+    const data = baseV1Data({ customize: (b) => { b.Profile = b.Profile.filter((p) => p.key !== 'lock'); } });
+    const env = makeEnv(t, { app: 'codex', tabs: data.tabs });
+    const out = env.step({ action: 'migrate', confirmed: true });
+    assert.equal(out.result.step, 'blocked');
+    assert.match(out.result.screen, /lock row/i);
+    assert.ok(!env.tab('Profile').rows.some((r) => r.includes('lock')));
+
+    // Local-only open attempt (Sheet row is 'prepared', local proof has open: true)
+    const data2 = baseV1Data({ customize: (b) => { b.Applications[0].state = 'prepared'; } });
+    const env2 = makeEnv(t, { app: 'codex', tabs: data2.tabs });
+    claimProof(env2.project, data2.app1.applicationId, { applicationId: data2.app1.applicationId, attemptId: ids.make(7001), startedAt: env2.now() });
+    const out2 = env2.step({ action: 'migrate', confirmed: true });
+    assert.equal(out2.result.step, 'blocked');
+    assert.match(out2.result.screen, /attempt is still open/i);
+
+    // Foreign runId not issued by migrate.mjs
+    const env3 = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    const out3 = env3.step({ action: 'migrate', runId: '00000000-0000-4000-8000-00000000abcd', confirmed: true });
+    assert.equal(out3.result.step, 'blocked');
+  }
+
+  // A9 (R11): Copy mark refuses `lists.mjs` open AND refuses `find.mjs` plan BEFORE writing `search.json`!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs, bindingExtra: { copy: true } });
+    const searchFile = join(env.project, '.tapjob', 'search.json');
+    const initialSearch = JSON.stringify({ run: ids.run, started: env.now(), known: [] });
+    writeFileSync(searchFile, initialSearch);
+    const listRes = findLists('open', { root: env.project }, { now: env.now() });
+    // Note: findLists is async; also check via CLI below!
+    assert.ok(listRes instanceof Promise);
+    const data = env.readCodex();
+    const planRes = find('plan', { root: env.project, runId: ids.run, binding: env.binding, accounts: [ME], file: data.file, tabs: data.tabs, width: 'everything', sources: ['careers'], candidates: [], passes: [], now: env.now() }, { lockRoot: env.lockRoot, project: env.project });
+    assert.equal(planRes.ok, false);
+    assert.match(planRes.reason, /copy/i);
+    assert.equal(readFileSync(searchFile, 'utf8'), initialSearch, 'find plan must NOT modify search.json in a copy-marked folder');
+  }
+
+  // A10 / O14 (R12): Bound v1 Setup with incomplete read (Profile only, or no rows) requests exact 8 v1 tabs (NO ApplicationHistory)!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    const data = env.readCodex();
+    // Only Profile supplied, other tabs missing
+    const partialRes = planSetup({
+      project: env.project, capabilities: SETUP_CAPABILITIES, interpretsInput: false,
+      accounts: { drive: [ME], gmail: [ME] }, name: 'Sam Example', resumeFile: env.binding.resumeFile, resumeName: 'resume.pdf',
+      facts: { stated: { name: 'Sam Example' }, provisional: {} }, timeZone: 'America/Los_Angeles',
+      file: data.file, tabNames: data.tabNames, tabs: { Profile: data.tabs.Profile },
+    }, { lockRoot: env.lockRoot, now: env.now() });
+    assert.equal(partialRes.step, 'need');
+    assert.ok(!partialRes.tabs.includes(APPLICATION_HISTORY_TAB), `v1 partial setup must NOT ask for ApplicationHistory: ${JSON.stringify(partialRes.tabs)}`);
+    // No rows supplied at all -> asks for metadata / 8 tabs, NOT ApplicationHistory
+    const noRowsRes = planSetup({
+      project: env.project, capabilities: SETUP_CAPABILITIES, interpretsInput: false,
+      accounts: { drive: [ME], gmail: [ME] }, name: 'Sam Example', resumeFile: env.binding.resumeFile, resumeName: 'resume.pdf',
+      facts: { stated: { name: 'Sam Example' }, provisional: {} }, timeZone: 'America/Los_Angeles',
+      file: data.file,
+    }, { lockRoot: env.lockRoot, now: env.now() });
+    assert.equal(noRowsRes.step, 'need');
+    assert.ok(!(noRowsRes.tabs ?? []).includes(APPLICATION_HISTORY_TAB), `v1 no-rows setup must NOT ask for ApplicationHistory: ${JSON.stringify(noRowsRes.tabs)}`);
+  }
+});
+
+// ============================================================================
+// 13. R11 dynamic CLI script copy-guard table (discovers every CLI under skills/)
+// ============================================================================
+
+test('R11 dynamic CLI table: every non-migration CLI script under skills/ refuses copy-marked folders without touching .tapjob/', (t) => {
+  // Dynamically discover every executable CLI entry script under skills/
+  const discover = (dir) => {
+    const found = [];
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, ent.name);
+      if (ent.isDirectory()) found.push(...discover(full));
+      else if (ent.name.endsWith('.mjs')) {
+        const rel = full.slice(REPO_ROOT.length).replace(/\\/g, '/').replace(/^\//, '');
+        if (rel === 'skills/shared/lib/cli.mjs') continue; // shared CLI runner library
+        const src = readFileSync(full, 'utf8');
+        if (src.includes('process.argv[1]') || /\brunCli\(/.test(src)) {
+          found.push(rel);
+        }
+      }
+    }
+    return found;
+  };
+
+  const discovered = discover(join(REPO_ROOT, 'skills')).sort();
+
+  // Explicit table of EVERY CLI script under skills/ (a new script without an entry fails here!)
+  const CLI_TABLE = [
+    { rel: 'skills/tapjob-apply/prepare/cli.mjs', kind: 'refuse', args: [], input: (p) => ({ root: p, project: p }) },
+    { rel: 'skills/tapjob-apply/scripts/apply.mjs', kind: 'refuse', args: ['report'], input: (p) => ({ root: p, project: p }) },
+    { rel: 'skills/tapjob-apply/submit/scripts/submit.mjs', kind: 'refuse', args: ['begin'], input: (p) => ({ root: p, project: p }) },
+    { rel: 'skills/tapjob-find/scripts/find.mjs', kind: 'refuse-many', cases: [
+      { args: ['report'], input: (p, b) => ({ root: p, project: p, binding: b, runId: ids.run, listId: ids.list }) },
+      { args: ['plan'], input: (p, b) => ({ root: p, project: p, binding: b, runId: ids.run, width: 'everything', sources: ['careers'], candidates: [], passes: [] }) },
+      { args: ['lock'], input: (p, b) => ({ root: p, project: p, binding: b }) },
+      { args: ['check'], input: (p, b) => ({ root: p, project: p, binding: b }) },
+    ] },
+    { rel: 'skills/tapjob-find/scripts/lists.mjs', kind: 'refuse', args: ['open'], input: (p) => ({ root: p, project: p }) },
+    { rel: 'skills/tapjob-setup/scripts/migrate.mjs', kind: 'allow' },
+    { rel: 'skills/tapjob-setup/scripts/setup.mjs', kind: 'refuse', args: [], input: (p) => ({ project: p, capabilities: SETUP_CAPABILITIES, interpretsInput: false, accounts: { drive: [ME], gmail: [ME] } }) },
+    { rel: 'skills/tapjob-status/scripts/status.mjs', kind: 'refuse', args: [], input: (p, b) => ({ root: p, project: p, binding: b }) },
+    { rel: 'skills/tapjob-track/scripts/track.mjs', kind: 'refuse', args: ['report'], input: (p) => ({ root: p, project: p }) },
+  ];
+
+  assert.deepEqual(
+    discovered,
+    CLI_TABLE.map((c) => c.rel).sort(),
+    'Every CLI script under skills/ MUST be listed in CLI_TABLE and guarded against copy-marked folders',
+  );
+
+  const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs, bindingExtra: { copy: true } });
+  const tapjobDir = join(env.project, '.tapjob');
+  writeFileSync(join(tapjobDir, 'search.json'), JSON.stringify({ run: ids.run, started: env.now(), known: [] }));
+  const snapshotDir = () => Object.fromEntries(
+    readdirSync(tapjobDir).sort().map((f) => [f, readFileSync(join(tapjobDir, f), 'utf8')]),
+  );
+  const before = snapshotDir();
+
+  for (const entry of CLI_TABLE) {
+    if (entry.kind === 'hook' || entry.kind === 'allow') continue;
+    const cases = entry.kind === 'refuse-many' ? entry.cases : [{ args: entry.args, input: entry.input }];
+    for (const c of cases) {
+      const cliPath = join(REPO_ROOT, entry.rel);
+      const run = spawnSync(process.execPath, [cliPath, ...c.args], {
+        input: JSON.stringify(c.input(env.project, env.binding)),
+        encoding: 'utf8',
+      });
+      const outText = `${run.stdout ?? ''}\n${run.stderr ?? ''}`;
+      assert.match(outText, /copy/i, `${entry.rel} ${c.args.join(' ')} must refuse copy-marked folder (got: ${outText})`);
+      assert.deepEqual(snapshotDir(), before, `${entry.rel} ${c.args.join(' ')} must NOT write anything to .tapjob/`);
+    }
+  }
+});
+
+// ============================================================================
+// 14. R13 stop-text & way-on table (every stop, its version, and way on to end)
+// ============================================================================
+
+test('R13 stop-text table: every stop is truthful for its version (never rename on v2/2-to-1) and its named way on reaches end', (t) => {
+  const NEVER_RENAME_RE = /\brename\b|\bdelete\b|\bclear\b.*\b(tab|column|version)\b/i;
+
+  const cases = [
+    {
+      name: 'v1: missing Profile lock row -> add lock row via ordinary step -> done',
+      version: '1',
+      run: () => {
+        const data = baseV1Data({ customize: (b) => { b.Profile = b.Profile.filter((p) => p.key !== 'lock'); } });
+        const env = makeEnv(t, { app: 'codex', tabs: data.tabs });
+        const stop = env.step({ action: 'migrate', confirmed: true });
+        assert.equal(stop.result.step, 'blocked');
+        assert.match(stop.result.screen, /lock row/i);
+        // Way on: ordinary step adds Profile.lock row
+        env.tab('Profile').rows.push(['lock', '', '', 'tapjob', env.now()]);
+        assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+      },
+    },
+    {
+      name: 'v1: local-only open attempt -> settle attempt -> done',
+      version: '1',
+      run: () => {
+        const data = baseV1Data({ customize: (b) => { b.Applications[0].state = 'prepared'; } });
+        const env = makeEnv(t, { app: 'codex', tabs: data.tabs });
+        claimProof(env.project, data.app1.applicationId, { applicationId: data.app1.applicationId, attemptId: ids.make(7099), startedAt: env.now() });
+        const stop = env.step({ action: 'migrate', confirmed: true });
+        assert.equal(stop.result.step, 'blocked');
+        assert.match(stop.result.screen, /attempt is still open/i);
+        // Way on: settle open attempt
+        rmSync(join(env.project, 'proof'), { recursive: true, force: true });
+        assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+      },
+    },
+    {
+      name: 'v1: recent version 1 send (< 15 min) -> wait remaining minutes -> done',
+      version: '1',
+      run: () => {
+        const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+        assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+        assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
+        env.tick(3);
+        const stop = env.step({ action: 'migrate', confirmed: true });
+        assert.equal(stop.result.step, 'blocked');
+        assert.match(stop.result.screen, /wait \d+ more minute/i);
+        // Way on: wait >= 15 min
+        env.tick(13);
+        assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+      },
+    },
+    {
+      name: 'v1: person owns ApplicationHistory tab -> R4 rename + wait 15 min -> done',
+      version: '1',
+      run: () => {
+        const data = baseV1Data();
+        data.tabs.push({ sheetId: 777, title: APPLICATION_HISTORY_TAB, rowCount: 20, columnCount: 10, rows: [['myCol'], ['keep']] });
+        const env = makeEnv(t, { app: 'codex', tabs: data.tabs });
+        const stop = env.step({ action: 'migrate', confirmed: true });
+        assert.equal(stop.result.step, 'blocked');
+        assert.match(stop.result.screen, /rename/i);
+        // Way on: rename person's tab, rerun
+        env.tab(APPLICATION_HISTORY_TAB).title = 'MyOwnHistory';
+        assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+        assert.equal(env.tab('MyOwnHistory').rows[1][0], 'keep');
+      },
+    },
+    {
+      name: 'v1: foreign tab ID with existing ownership record -> R4 rename + wait 15 min -> done',
+      version: '1',
+      run: () => {
+        const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+        assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+        assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
+        env.tick(16);
+        env.tab(APPLICATION_HISTORY_TAB).sheetId = 999999; // foreign tab ID!
+        const stop = env.step({ action: 'migrate', confirmed: true });
+        assert.equal(stop.result.step, 'blocked');
+        assert.match(stop.result.screen, /ID does not match/i);
+        // Way on: rename tab & v2 headings, wait 15 min
+        env.tab(APPLICATION_HISTORY_TAB).title = 'ForeignHist';
+        const jh = env.tab('Jobs').rows[0];
+        for (let c = 0; c < jh.length; c += 1) if (['applicationStatus', 'employerHistory', 'historyRows'].includes(jh[c])) jh[c] = `Old_${jh[c]}`;
+        env.tick(16);
+        assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+      },
+    },
+    {
+      name: 'v1: Step 5 digest mismatch -> repeat in SAME thread -> done',
+      version: '1',
+      run: () => {
+        const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+        let mutated = false;
+        let runId;
+        let stopped;
+        for (let i = 0; i < 30; i += 1) {
+          const out = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+          runId = out.result.runId ?? runId;
+          if (out.result.step === 'do') {
+            env.apply(out);
+            if (!mutated && out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => c.header === 'historyRows'))) {
+              mutated = true;
+              const jTab = env.tab('Jobs');
+              jTab.rows[1][jTab.rows[0].indexOf('reason')] = 'Changed before switch';
+            }
+            env.tick(1);
+          } else if (out.result.step === 'blocked') {
+            stopped = out.result;
+            break;
+          }
+        }
+        assert.equal(stopped.step, 'blocked');
+        assert.match(stopped.screen, /changed during migration/i);
+        // Way on: say "update my Sheet" again in the SAME thread (keeping runId!)
+        let done = false;
+        for (let i = 0; i < 30; i += 1) {
+          const out = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+          if (out.result.step === 'do') { env.apply(out); env.tick(1); }
+          else if (out.result.step === 'done') { done = true; break; }
+          else assert.fail(`same-thread retry failed: ${out.result.screen}`);
+        }
+        assert.equal(done, true);
+      },
+    },
+    {
+      name: 'v2: missing ownership record on rollback -> NEVER suggests rename/delete/clear',
+      version: '2',
+      run: () => {
+        const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+        assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+        rmSync(join(env.project, '.tapjob', 'migration.json'));
+        const stop = env.step({ action: 'rollback', confirmed: true });
+        assert.equal(stop.result.step, 'blocked');
+        assert.doesNotMatch(stop.result.screen, NEVER_RENAME_RE);
+        assert.equal(env.version(), '2');
+        // Version 2 still works!
+        assert.equal(loadStore(env.snapshot()).profile.schemaVersion, 2);
+      },
+    },
+    {
+      name: 'v2: foreign tab ID on rollback -> NEVER suggests rename/delete/clear',
+      version: '2',
+      run: () => {
+        const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+        assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+        env.tab(APPLICATION_HISTORY_TAB).sheetId = 888888;
+        const stop = env.step({ action: 'rollback', confirmed: true });
+        assert.equal(stop.result.step, 'blocked');
+        assert.doesNotMatch(stop.result.screen, NEVER_RENAME_RE);
+        assert.equal(env.version(), '2');
+      },
+    },
+    {
+      name: 'v2: suspect mixed read on Step 6 -> read afresh -> 2nd read finishes and names held job',
+      version: '2',
+      run: () => {
+        const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+        env.runToDone({
+          onDo: (out) => {
+            env.apply(out);
+            if (out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '2')))) return 'stop';
+            return undefined;
+          },
+        });
+        env.tab('Jobs').rows[1][env.tab('Jobs').rows[0].indexOf('historyRows')] = '';
+        env.newSession();
+        env.tick(16);
+        const stop = env.step({ action: 'migrate', confirmed: true, oldRunStopped: true });
+        assert.equal(stop.result.step, 'blocked');
+        assert.doesNotMatch(stop.result.screen, NEVER_RENAME_RE);
+        assert.match(stop.result.screen, /read.*afresh/i);
+        // Way on: read afresh and rerun -> finishes and names held job!
+        const fin = env.runToDone({ action: 'migrate' });
+        assert.equal(fin.last.step, 'done');
+        assert.equal(fin.last.notWholeCount, 1);
+      },
+    },
+    {
+      name: '2-to-1: no ownership record -> supervised recovery, NEVER suggests rename/delete/clear',
+      version: '2-to-1',
+      run: () => {
+        const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+        assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+        env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'schemaVersion')[1] = '2-to-1';
+        rmSync(join(env.project, '.tapjob', 'migration.json'));
+        const stop = env.step({ action: 'rollback', confirmed: true });
+        assert.equal(stop.result.step, 'blocked');
+        assert.match(stop.result.screen, /supervised recovery/i);
+        assert.doesNotMatch(stop.result.screen, NEVER_RENAME_RE);
+      },
+    },
+    {
+      name: '2-to-1: migrate action tells person to finish rollback, NEVER suggests rename',
+      version: '2-to-1',
+      run: () => {
+        const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+        assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+        env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'schemaVersion')[1] = '2-to-1';
+        const stop = env.step({ action: 'migrate', confirmed: true });
+        assert.equal(stop.result.step, 'blocked');
+        assert.doesNotMatch(stop.result.screen, NEVER_RENAME_RE);
+        assert.match(stop.result.screen, /take my Sheet back/i);
+      },
+    },
+  ];
+
+  for (const c of cases) c.run();
+});
+
+// ============================================================================
+// 15. Verify gaps & planted-fault guards (both apps, >200 rows, wait, post-wait recheck, parity, confirmation)
+// ============================================================================
+
+test('Verify gaps and planted-fault guards: both apps (takeover, mixed reads, round-trip, epoch), >200 rows, 15-min wait, post-wait recheck, confirmation', (t) => {
+  // (a) Both apps: takeover (late v1 change before Step 5), mixed reads (1st refuse, 2nd finish),
+  //     full round-trip, and changed writerEpoch after failed switch (`2`, `2-to-1`, `1`)!
+  for (const app of ['codex', 'claude']) {
+    // Takeover with late v1 change before Step 5 check
+    {
+      const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
+      let didLate = false;
+      env.runToDone({
+        onDo: (out) => {
+          env.apply(out);
+          if (!didLate && out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => c.header === 'historyRows'))) {
+            didLate = true;
+            const jTab = env.tab('Jobs');
+            const j3Row = jTab.rows.find((r, i) => i > 0 && r[0] === '00000000-0000-4000-8000-000000005003');
+            j3Row[jTab.rows[0].indexOf('history')] = JSON.stringify([{ source: 'mail', date: '2026-12-26', outcome: 'applied', confidence: 'confirmed' }]);
+            return 'stop';
+          }
+          return undefined;
+        },
+      });
+      env.newSession();
+      env.tick(16);
+      const fin = env.runToDone({ action: 'migrate' });
+      assert.equal(fin.last.step, 'done', `${app} takeover after late v1 change: ${fin.last.screen}`);
+      const st = loadStore(env.snapshot());
+      assert.equal(st.jobs.find((j) => j.jobId === '00000000-0000-4000-8000-000000005003').history.length, 1);
+    }
+
+    // Mixed read on v2 (1st refuse, 2nd finish naming held job) in both apps
+    {
+      const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
+      env.runToDone({
+        onDo: (out) => {
+          env.apply(out);
+          if (out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '2')))) return 'stop';
+          return undefined;
+        },
+      });
+      env.tab('Jobs').rows[1][env.tab('Jobs').rows[0].indexOf('historyRows')] = '';
+      env.newSession();
+      env.tick(16);
+      const r1 = env.step({ action: 'migrate', confirmed: true, oldRunStopped: true });
+      assert.equal(r1.result.step, 'blocked', `${app} mixed read 1st try must refuse`);
+      const fin = env.runToDone({ action: 'migrate' });
+      assert.equal(fin.last.step, 'done', `${app} mixed read 2nd try must finish`);
+      assert.equal(fin.last.notWholeCount, 1);
+    }
+
+    // Full round-trip (migrate -> rollback -> v1 settle -> 16 min -> 2nd migrate) in both apps
+    {
+      const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
+      assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+      const hist1 = env.tab(APPLICATION_HISTORY_TAB).rows.map((r) => [...r]);
+      assert.equal(env.runToDone({ action: 'rollback' }).last.step, 'done');
+      const jTab = env.tab('Jobs');
+      const j1Row = jTab.rows.find((r, i) => i > 0 && r[0] === '00000000-0000-4000-8000-000000005001');
+      const hCol = jTab.rows[0].indexOf('history');
+      j1Row[hCol] = JSON.stringify(settleHistory(JSON.parse(j1Row[hCol]), { outcome: 'closed', date: '2026-12-27' }, env.now()));
+      env.tick(16);
+      assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+      for (let i = 0; i < hist1.length; i += 1) assert.deepEqual(env.tab(APPLICATION_HISTORY_TAB).rows[i], hist1[i]);
+    }
+
+    // Changed writerEpoch after failed switch (`2`, `2-to-1`, `1`) in BOTH apps
+    for (const targetVer of ['2', '2-to-1', '1']) {
+      const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
+      if (targetVer !== '2') assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+      let dropped = false;
+      env.runToDone({
+        action: targetVer === '2' ? 'migrate' : 'rollback',
+        onDo: (out) => {
+          if (!dropped && out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, targetVer)))) {
+            dropped = true;
+            env.apply(out, { mode: 'lostNotLanded' });
+            return 'stop';
+          }
+          env.apply(out);
+          return undefined;
+        },
+      });
+      assert.equal(dropped, true, `${app} must reach ${targetVer} switch`);
+      // Bump writerEpoch in Profile -> next step MUST refuse without touching schemaVersion (never SAVE_AGAIN)!
+      const pRows = env.tab('Profile').rows;
+      pRows.find((r, i) => i > 0 && r[0] === 'writerEpoch')[1] = '2';
+      const verBefore = env.version();
+      env.tick(4);
+      const after1 = env.step({ action: targetVer === '2' ? 'migrate' : 'rollback', confirmed: true, oldRunStopped: true });
+      assert.ok(!JSON.stringify(after1.result).includes(SAVE_AGAIN_REQUEST), `${app} must never offer SAVE_AGAIN`);
+      const after = after1.result.step === 'need'
+        ? env.step({ action: targetVer === '2' ? 'migrate' : 'rollback', confirmed: true, oldRunStopped: true })
+        : after1;
+      assert.equal(after.result.step, 'blocked', `${app} epoch change after failed ${targetVer} must block (got ${JSON.stringify(after.result)})`);
+      assert.equal(env.version(), verBefore, `${app} version must not change after epoch bump`);
+    }
+  }
+
+  // (b) More than 200 rows in one migration (75 jobs x 3 entries = 225 rows -> multiple Step 4a batches!)
+  {
+    const data = baseV1Data({
+      customize: (b) => {
+        b.Jobs = Array.from({ length: 75 }, (_, i) => jobRecord(`J${i}`, {
+          jobId: ids.make(9000 + i), employer: `Emp ${i}`, employerKey: `emp-${i}`,
+          title: `Role ${i}`, postingId: `P-${i}`, url: `https://emp${i}.example.test/1`,
+          listId: null, number: null, selected: false, dismissed: false,
+          history: [
+            { source: 'mail', date: '2026-10-01', outcome: 'applied', confidence: 'confirmed' },
+            { source: 'mail', date: '2026-10-15', outcome: 'rejected', confidence: 'confirmed' },
+            { source: 'mail', date: '2026-11-01', outcome: 'applied', confidence: 'ambiguous' },
+          ],
+        }));
+        b.Applications = [];
+      },
+    });
+    const env = makeEnv(t, { app: 'codex', tabs: data.tabs });
+    let appendBatches = 0;
+    const fin = env.runToDone({
+      action: 'migrate',
+      onDo: (out) => {
+        if (out.result.ops.some((o) => o.op === 'appendRows' && o.tab === APPLICATION_HISTORY_TAB)) appendBatches += 1;
+        env.apply(out);
+      },
+    });
+    assert.equal(fin.last.step, 'done', fin.last.screen);
+    assert.ok(appendBatches >= 2, `225 rows must span >= 2 Step 4a batches (got ${appendBatches})`);
+    const st = loadStore(env.snapshot());
+    assert.equal(st.applicationHistory.length, 225);
+    assert.equal(st.jobs.every((j) => st.historyIntegrity.get(j.jobId).whole), true);
+  }
+
+  // (c) Planted-fault guards: 15-min wait on 2-to-1 (fails if ROLLBACK_WAIT_MINUTES=0!),
+  //     post-wait recheck (fails if skipped!), and confirmation gate (fails if skipped!)
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    // Confirmation gate on new migration: MUST ask `confirmMigrate` and write NOTHING when confirmed !== true
+    const snap0 = JSON.stringify(env.sheet.tabs);
+    const askMig = env.step({ action: 'migrate', confirmed: false });
+    assert.equal(askMig.result.step, 'ask');
+    assert.equal(askMig.result.ask, 'confirmMigrate');
+    assert.equal(JSON.stringify(env.sheet.tabs), snap0);
+
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+
+    // Confirmation gate on new rollback: MUST ask `confirmRollback` and write NOTHING when confirmed !== true
+    const snap2 = JSON.stringify(env.sheet.tabs);
+    const askRb = env.step({ action: 'rollback', confirmed: false });
+    assert.equal(askRb.result.step, 'ask');
+    assert.equal(askRb.result.ask, 'confirmRollback');
+    assert.equal(JSON.stringify(env.sheet.tabs), snap2);
+
+    // Advance rollback until `2-to-1` lands
+    let rbRunId;
+    env.runToDone({
+      action: 'rollback',
+      onDo: (out) => {
+        rbRunId = out.result.runId ?? rbRunId;
+        env.apply(out);
+        if (out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '2-to-1')))) return 'stop';
+        return undefined;
+      },
+    });
+    assert.equal(env.version(), '2-to-1');
+    // Immediately (0 min elapsed): MUST ask `waitRollback` with 15 min!
+    const w0 = env.step({ action: 'rollback', runId: rbRunId, confirmed: true });
+    assert.equal(w0.result.step, 'ask');
+    assert.equal(w0.result.ask, 'waitRollback');
+    assert.equal(w0.result.waitMinutes, 15);
+    assert.equal(env.version(), '2-to-1');
+    // After 14 minutes: STILL MUST ask `waitRollback` (1 min left) — catches wait=0 fault!
+    env.tick(14);
+    const w14 = env.step({ action: 'rollback', runId: rbRunId, confirmed: true });
+    assert.equal(w14.result.step, 'ask');
+    assert.equal(w14.result.ask, 'waitRollback');
+    assert.equal(w14.result.waitMinutes, 1);
+    assert.equal(env.version(), '2-to-1');
+
+    // Now wait 2 more min (16 min total), BUT mutate v1 history right BEFORE the post-wait recheck!
+    // Catches post-wait recheck skipped!
+    env.tick(2);
+    const jTab = env.tab('Jobs');
+    const j3Row = jTab.rows.find((r, i) => i > 0 && r[0] === '00000000-0000-4000-8000-000000005003');
+    j3Row[jTab.rows[0].indexOf('history')] = JSON.stringify([{ source: 'mail', date: '2026-12-27', outcome: 'applied', confidence: 'confirmed' }]);
+    let postWait = env.step({ action: 'rollback', runId: rbRunId, confirmed: true, oldRunStopped: true });
+    // After 16 min the lock heartbeat may refresh first; apply any lock refresh, then check the version write!
+    if (postWait.result.step === 'do' && !postWait.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c)))) {
+      env.apply(postWait);
+      postWait = env.step({ action: 'rollback', runId: rbRunId, confirmed: true, oldRunStopped: true });
+    }
+    assert.equal(postWait.result.step, 'do', 'post-wait recheck failure must restore version 2 (not write 1)');
+    assert.ok(
+      postWait.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '2'))),
+      'must write version 2, NEVER version 1, when post-wait recheck fails',
+    );
+  }
+
+  // (d) Planted-fault guard for Step 5 final parity check:
+  //     Two valid-ID rows that both replace the same `notKept` ancestor (competing replacements)
+  //     pass Step 1, Step 4 planning, and rowDigests, and are caught ONLY by Step 5 verifyV1V2Parity!
+  {
+    const data = baseV1Data({
+      customize: (b) => {
+        b.Jobs[0].history = [
+          { source: 'mail', date: '2026-12-01', outcome: 'rejected', confidence: 'confirmed', was: 'applied' },
+          { source: 'mail', date: '2026-12-05', outcome: 'closed', confidence: 'confirmed', was: 'applied' },
+        ];
+      },
+    });
+    const env = makeEnv(t, { app: 'codex', tabs: data.tabs });
+    // Run to just BEFORE Step 5 writes `schemaVersion = '2'`
+    let pausedBeforeSwitch = false;
+    let runId;
+    env.runToDone({
+      action: 'migrate',
+      onDo: (out) => {
+        runId = out.result.runId ?? runId;
+        if (!pausedBeforeSwitch && out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '2')))) {
+          pausedBeforeSwitch = true;
+          return 'stop';
+        }
+        env.apply(out);
+        return undefined;
+      },
+    });
+    assert.equal(pausedBeforeSwitch, true);
+    assert.equal(env.version(), '1');
+    // Replace j1's 4 rows with 3 valid-ID rows where BOTH Row B (pos 1) and Row C (pos 2) replace Row A (competing!),
+    // and update j1's historyRows to list those 3 rows, leaving ALL v1 columns (and rowDigests!) untouched!
+    const hTab = env.tab(APPLICATION_HISTORY_TAB);
+    const jTab = env.tab('Jobs');
+    const j1Id = '00000000-0000-4000-8000-000000005001';
+    const makeRow = (fields) => {
+      const base = {
+        jobId: j1Id, position: fields.position, date: fields.date, outcome: fields.outcome,
+        confidence: fields.confidence, source: 'mail', postingMatch: 'exact', role: '',
+        recordedAt: env.now(), replaces: fields.replaces, answerTo: '',
+      };
+      return { ...base, eventId: eventIdFor(base) };
+    };
+    const rowA = makeRow({ position: 1, date: '2026-12-01', outcome: 'applied', confidence: NOT_KEPT, replaces: [] });
+    const rowB = makeRow({ position: 1, date: '2026-12-01', outcome: 'rejected', confidence: 'confirmed', replaces: [rowA.eventId] });
+    const rowC = makeRow({ position: 2, date: '2026-12-05', outcome: 'closed', confidence: 'confirmed', replaces: [rowA.eventId] });
+    const jobIdColH = hTab.rows[0].indexOf('jobId');
+    hTab.rows = [
+      hTab.rows[0],
+      ...hTab.rows.slice(1).filter((r) => r[jobIdColH] !== j1Id),
+      ...[rowA, rowB, rowC].map((r) => encodeRecord(APPLICATION_HISTORY_TAB, r, hTab.rows[0], { version: 2 })),
+    ];
+    const j1Row = jTab.rows.find((r, i) => i > 0 && r[0] === j1Id);
+    j1Row[jTab.rows[0].indexOf('historyRows')] = formatHistoryRows(j1Row[jTab.rows[0].indexOf('history')], [rowA, rowB, rowC]);
+
+    // Now run Step 5: MUST be caught by verifyV1V2Parity (NEVER emit schemaVersion = '2'!)
+    const step5 = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+    if (step5.result.step === 'do') {
+      assert.ok(
+        !step5.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '2'))),
+        'Step 5 parity check must NEVER allow writing schemaVersion = 2 when v2 integrity/parity fails',
+      );
+      env.apply(step5);
+      const afterRelease = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
+      assert.equal(afterRelease.result.step, 'blocked');
+      assert.match(afterRelease.result.screen, /Pre-switch check failed/i);
+    } else {
+      assert.equal(step5.result.step, 'blocked');
+      assert.match(step5.result.screen, /Pre-switch check failed/i);
+    }
+    assert.equal(env.version(), '1');
+  }
 });

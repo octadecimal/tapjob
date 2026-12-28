@@ -1058,7 +1058,7 @@ test('every way a run ends leaves no lock behind, or says that it kept one and h
     const local = readdirSync(join(w.project, '.tapjob')).sort();
     // Once for each different state of this machine, the Sheet and the input.
     const state = JSON.stringify([local, Object.keys(w.local('setup.json') ?? {}), w.locks().length, sheet && [lockIn(rowsOf(w, 'Profile')), rowsOf(w, 'Profile').map((r) => r[0]), sheet.tabs.length],
-      Object.keys(input), input.found?.files.length]);
+      Object.keys(input), Object.keys(input.tabs ?? {}).sort(), input.found?.files.length]);
     if (seen.has(state)) return;
     seen.add(state);
     for (const [name, change] of Object.entries(EXITS)) {

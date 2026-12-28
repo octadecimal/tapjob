@@ -45,6 +45,17 @@ export function copyBindingFault(binding, { allowCopy = false } = {}) {
   return 'The binding copy mark is malformed.';
 }
 
+// One shared guard for every non-migration entry point: checks the given binding and/or
+// `<root>/.tapjob/binding.json` before anything is read, taken, retired or written locally.
+export function copyFolderFault({ root, project, binding } = {}, { allowCopy = false } = {}) {
+  const fromInput = copyBindingFault(binding, { allowCopy });
+  if (fromInput) return fromInput;
+  const folder = typeof root === 'string' && root.trim() ? root : typeof project === 'string' && project.trim() ? project : null;
+  if (!folder || !isFullPath(folder)) return null;
+  const saved = local(folder, 'binding.json');
+  return copyBindingFault(saved, { allowCopy });
+}
+
 export function readBinding(root, { allowCopy = false } = {}) {
   if (!isFullPath(root)) return misused('The data project folder is not known.');
   if (!existsSync(root)) return refuse('The data project folder is not there.');

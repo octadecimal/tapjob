@@ -117,7 +117,7 @@ export function requestsFor(asked, tabs) {
 // A step's answer with `save` in place of the rows and cells, which are kept here, or
 // the answer as it is: outside Claude Code, and for a step that read no Sheet. taken:
 // what `takeRead` said of that read. `asked` may hold more, for `lastSave`. step: its name.
-export function keepSave(given, asked, { session, project, taken, step, now = new Date().toISOString(), lockRoot }) {
+export function keepSave(given, asked, { session, project, taken, step, now = new Date().toISOString(), lockRoot, noRepeat = false }) {
   if (!session || !taken) return given;
   const answer = withNote(given, taken, { session, step, lockRoot });
   if (!cellsIn(asked).length) return answer;
@@ -128,7 +128,8 @@ export function keepSave(given, asked, { session, project, taken, step, now = ne
   const held = holder(taken.sheetId, lockRoot);
   const run = [answer.runId, taken.runId].find(isUuid) ?? held;
   if (held && run === held) keepWithLock(taken.sheetId, WHOSE, { runId: run, session: mark(session) }, { root: lockRoot });
-  put(project, { session, run, held, step, sheetId: taken.sheetId, tabs: taken.tabs.map(({ title, sheetId, columns }) => ({ title, sheetId, ...(Number.isInteger(columns) && { columns }) })), at: now, asked, parts: partsOf(cellsIn(asked), taken.tabs) });
+  const neverRepeat = noRepeat || ['migrate', 'rollback'].includes(step);
+  put(project, { session, run, held, step, ...(neverRepeat && { noRepeat: true }), sheetId: taken.sheetId, tabs: taken.tabs.map(({ title, sheetId, columns }) => ({ title, sheetId, ...(Number.isInteger(columns) && { columns }) })), at: now, asked, parts: partsOf(cellsIn(asked), taken.tabs) });
   return { ...answer, save: `${requests.length} change${requests.length === 1 ? '' : 's'} to save` };
 }
 // The run of this very session, for an agent that lost its ID when the conversation was
@@ -228,6 +229,9 @@ export function lookFor(project, { session, runId, sheetId, tabs, read, now, loc
 // It is made ready to be sent again, or not, and this is what the agent is told.
 function missing(project, { path, kept, state }, { runId, now }) {
   const of = `Nothing was done: what \`${kept.step}\` wanted saved is not in the Sheet`;
+  if (kept.noRepeat || ['migrate', 'rollback'].includes(kept.step)) {
+    return `${of}. It is not sent again automatically. Read the Sheet afresh and run the Sheet update command again.`;
+  }
   const anew = (ANEW[kept.step] ?? (() => `Run \`${kept.step}\` again first`))(kept.run);
   if (state !== 'lost') return `${of}, and what it was made for was changed there since. It is not sent any more. ${anew}, and it goes by what the Sheet says now.`;
   if (!soon(kept.at, now)) return `${of}, and it is more than ${SAVE_MINUTES} minutes old. It is not sent any more. ${anew}.`;

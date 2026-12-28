@@ -12,12 +12,12 @@ import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFi
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ALL_TAB_NAMES, NEW_SCHEMA_VERSION, PERMISSION_KINDS, SCHEMA_VERSION, SCHEMA_VERSIONS, TABS, TAB_NAMES, tabNamesForVersion, tabsForVersion, TapjobError } from '../../shared/lib/schema.mjs';
+import { ALL_TAB_NAMES, APPLICATION_HISTORY_TAB, NEW_SCHEMA_VERSION, PERMISSION_KINDS, SCHEMA_VERSION, SCHEMA_VERSIONS, TABS, TAB_NAMES, tabNamesForVersion, tabsForVersion, TapjobError } from '../../shared/lib/schema.mjs';
 import { parseSchemaVersion } from '../../shared/lib/profile.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { giveBack, keepSave, retirePendingSave } from '../../shared/lib/claude-saves.mjs';
-import { copyBindingFault, proven } from '../../shared/lib/context.mjs';
+import { copyFolderFault, proven } from '../../shared/lib/context.mjs';
 import { MORE_PER_EMPLOYER } from '../../shared/lib/history.mjs';
 import { assemblePages, parseTable, encodeCell, encodeRecord } from '../../shared/lib/table.mjs';
 import { cellUpdates } from '../../shared/lib/writes.mjs';
@@ -491,7 +491,7 @@ const need = (name, more = {}) => ({ step: 'need', need: name, ...more });
 // What the agent already sent and sends again as it was is in `resend`. In Claude Code
 // the file and its rows are asked for at once: its search has shown whose the file
 // is, and the hook shows no row before the file is judged here.
-function needSheet(c, name, sheetId, read = 'metadata', tabList = ALL_TAB_NAMES) {
+function needSheet(c, name, sheetId, read = 'metadata', tabList = TAB_NAMES) {
   const rows = { sheetId, read: 'rows', tabs: [...tabList, CHECK_TAB] };
   if (!c.session) return need(name, read === 'rows' ? rows : { sheetId, read });
   const resend = [...(name === 'candidate' ? ['found'] : []), ...(read === 'rows' ? ['file'] : [])];
@@ -499,12 +499,12 @@ function needSheet(c, name, sheetId, read = 'metadata', tabList = ALL_TAB_NAMES)
 }
 // A Sheet that is not bound yet. The hook of Claude Code keeps the rows only of the
 // one named here (claude-reads.mjs).
-function needCandidate(c, sheetId, read) {
+function needCandidate(c, sheetId, read, tabList = TAB_NAMES) {
   if (c.session && c.pendingFile.reading !== sheetId) {
     c.pendingFile = { ...c.pendingFile, reading: sheetId };
     writeJson(c.project.at('setup.json'), c.pendingFile);
   }
-  return needSheet(c, 'candidate', sheetId, read);
+  return needSheet(c, 'candidate', sheetId, read, tabList);
 }
 const perform = (ops) => ({ step: 'do', ops });
 
@@ -593,12 +593,21 @@ function readTabs(c) {
     if (!tabs?.Profile?.pages) return null;
     rows.Profile = assemblePages('Profile', tabs.Profile.pages);
   }
-  const rawVer = rows.Profile ? parseSchemaVersion(profileOf(rows.Profile).schemaVersion) : undefined;
-  const tabList = rawVer === 1 ? TAB_NAMES : ALL_TAB_NAMES;
-  for (const tab of tabList) {
+  for (const tab of TAB_NAMES) {
     if (tab === 'Profile' || !tabNames.includes(tab)) continue;
     if (!tabs?.[tab]?.pages) return null;
     rows[tab] = assemblePages(tab, tabs[tab].pages);
+  }
+  const rawVer = rows.Profile ? parseSchemaVersion(profileOf(rows.Profile).schemaVersion) : undefined;
+  const wantHistory = rawVer === 2 || (rawVer === undefined && tabNames.includes(APPLICATION_HISTORY_TAB));
+  if (wantHistory) c.sawV2 = true;
+  if (wantHistory && tabNames.includes(APPLICATION_HISTORY_TAB)) {
+    if (!tabs?.[APPLICATION_HISTORY_TAB]?.pages) {
+      // All v1 tabs were read whole; only ApplicationHistory was not asked for yet.
+      c.readWhole = true;
+      return null;
+    }
+    rows[APPLICATION_HISTORY_TAB] = assemblePages(APPLICATION_HISTORY_TAB, tabs[APPLICATION_HISTORY_TAB].pages);
   }
   c.readWhole = true;
   return rows;
@@ -953,7 +962,7 @@ function adoptExisting(c, file) {
     }
   });
   const rows = readTabs(c);
-  if (!rows?.Profile) return needCandidate(c, file.id, 'rows');
+  if (!rows?.Profile) return needCandidate(c, file.id, 'rows', parseSchemaVersion(profile?.schemaVersion) === 2 ? ALL_TAB_NAMES : TAB_NAMES);
   const source = input.resumeFile && readResume(input.resumeFile, c);
   if (!source || source.digest !== profile.resumeDigest) stop('The résumé given here does not match the one that Sheet records', 'Copy the same résumé file to this machine.');
   const resume = attachment(c, source);
@@ -1013,9 +1022,13 @@ function bound(c, binding) {
     if (c.built) mayWrite(binding, { ...raw, writerEpoch: Number(raw.writerEpoch) });
   });
   const rows = readTabs(c);
-  if (!rows) return needSheet(c, 'sheet', binding.sheetId, 'rows');
-
   const rawVersion = raw.schemaVersion !== undefined ? parseSchemaVersion(raw.schemaVersion) : undefined;
+  const retryV2 = failures(c).v2 === true;
+  const needTabList = (rawVersion === 2 || retryV2)
+    ? ALL_TAB_NAMES
+    : (rawVersion === undefined && Array.isArray(input.tabNames) && input.tabNames.includes(APPLICATION_HISTORY_TAB) ? ALL_TAB_NAMES : TAB_NAMES);
+  if (!rows) return needSheet(c, 'sheet', binding.sheetId, 'rows', needTabList);
+
   const sheetVersion = rawVersion === 1 ? 1 : NEW_SCHEMA_VERSION;
   const reread = needSheet(c, 'sheet', binding.sheetId, 'rows', tabNamesForVersion(sheetVersion));
 
@@ -1024,7 +1037,7 @@ function bound(c, binding) {
   // written. Its proof is cleared in the batch that writes that record.
   let cleared = [];
   if (!hasData(rows.Profile)) {
-    if (input.tabNames.includes(CHECK_TAB) && !input.tabs?.[CHECK_TAB]?.pages) return needSheet(c, 'sheet', binding.sheetId, 'rows');
+    if (input.tabNames.includes(CHECK_TAB) && !input.tabs?.[CHECK_TAB]?.pages) return needSheet(c, 'sheet', binding.sheetId, 'rows', needTabList);
     const ops = structure(binding.sheetId, rows, NEW_SCHEMA_VERSION, { replaceOldHeaders: true });
     const paused = localLock(c, binding.sheetId, binding.deviceId, { rows, reread });
     if (paused) return paused;
@@ -1402,7 +1415,8 @@ const failures = (c) => {
 function failed(c, what) {
   const saved = failures(c);
   const times = 1 + (Number.isInteger(saved[what]) && saved[what] > 0 ? saved[what] : 0);
-  if (times < (what === 'tries' ? READ_TRIES : SEARCH_TRIES)) writeJson(c.project.at('setup-reads.json'), { ...saved, [what]: times });
+  const v2 = Boolean(saved.v2 || c.sawV2 || c.input?.tabs?.[APPLICATION_HISTORY_TAB]);
+  if (times < (what === 'tries' ? READ_TRIES : SEARCH_TRIES)) writeJson(c.project.at('setup-reads.json'), { ...saved, [what]: times, ...(v2 ? { v2: true } : {}) });
   else rmSync(c.project.at('setup-reads.json'), { force: true });
   return times;
 }
@@ -1414,6 +1428,16 @@ function succeeded(c, what) {
 
 // onRead: told which Sheet and tabs a read in Claude Code was of, and what Drive said of it.
 export function planSetup(given, { lockRoot, session, now = new Date().toISOString(), onRead = () => {} } = {}) {
+  const earlyCopy = copyFolderFault({ project: given?.project, root: given?.root, binding: given?.binding });
+  if (earlyCopy) {
+    const cleanNow = now.replace(/\.\d+Z$/, 'Z');
+    const cEarly = { now: cleanNow, timeZone: savedZone(given?.tabs) ?? given?.timeZone };
+    return {
+      step: 'blocked',
+      runId: isUuid(given?.runId) ? given.runId : randomUUID(),
+      screen: screen(cEarly, 'Stopped', ['! Setup stopped here', earlyCopy.replace(/\.$/, '')], ['Use the Sheet update command in this folder, or open your main Tapjob project folder.']),
+    };
+  }
   const resolved = resolveLockRoot(given?.project, { explicit: lockRoot });
   retirePendingSave(resolved.project, session);
   const locksRoot = resolved.ok ? resolved.lockRoot : undefined;
@@ -1433,8 +1457,6 @@ export function planSetup(given, { lockRoot, session, now = new Date().toISOStri
     if (refusal && !refusal.missing) stop(refusal.reason.replace(/\.$/, ''));
     if (refusal) throw new TapjobError('INCOMPLETE_READ', refusal.reason, { missing: refusal.missing });
     const binding = readJson(c.project.at('binding.json'), 'The binding', isBinding);
-    const copyFault = copyBindingFault(binding);
-    if (copyFault) throw new Stop(copyFault.replace(/\.$/, ''), ['Use the Sheet update command in this folder, or open your main Tapjob project folder.']);
     if (!binding) {
       c.pendingFile = readJson(c.project.at('setup.json'), 'The unfinished setup record', isPending,
         (path) => `Ask whoever set up Tapjob to repair ${path}, or to delete it after looking in Drive for a Sheet that setup asked for.`);

@@ -20,7 +20,7 @@ import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
 import { forgetKept, keepSave, lastSave, ownRun, retirePendingSave, stepBegins } from '../../shared/lib/claude-saves.mjs';
-import { COME_BACK, copyBindingFault, hasPendingLedger, lacks, LEDGER_PENDING_REASON, proven, readBinding } from '../../shared/lib/context.mjs';
+import { COME_BACK, copyFolderFault, hasPendingLedger, lacks, LEDGER_PENDING_REASON, proven } from '../../shared/lib/context.mjs';
 import { acquireLocalLock, isLockBlock, localLockHolder, localLockState, lockErrorReason, NO_ROOT_REASON, releaseLocalLock, renewLocalLock, resolveLockRoot, standingLock } from '../../shared/lib/local-lock.mjs';
 import { scopeApplies } from '../../shared/lib/answers.mjs';
 import { employerKey } from '../../shared/lib/employers.mjs';
@@ -2413,6 +2413,18 @@ const NO_ROOT = () => missingInput(['root'], NO_ROOT_REASON);
 export function find(command, given, options = {}) {
   const { session, project } = options;
   const root = typeof given?.root === 'string' ? given.root : project;
+  const copyFault = copyFolderFault({ root, project, binding: given?.binding });
+  if (copyFault) {
+    return {
+      ok: false,
+      reason: copyFault,
+      screen: renderScreen({
+        skill: 'Find', time: screenTime(given?.now ?? new Date().toISOString(), savedZone(given?.tabs)),
+        items: ['! Find cannot run', copyFault, 'Nothing was changed'],
+        actions: ['Use the Sheet update command in this folder, or open your main Tapjob project folder.'],
+      }),
+    };
+  }
   const resolved = resolveLockRoot(root, { explicit: options.lockRoot });
   retirePendingSave(resolved.project, session);
   if (isLockBlock(resolved)) {
@@ -2588,11 +2600,6 @@ function steps(command, input, options, refused) {
     return SCHEMA_VERSION;
   };
   if (refused) return blocked(refused);
-  const copyFault = copyBindingFault(input?.binding) ?? (options.project ? (() => {
-    const bound = readBinding(options.project);
-    return bound.ok ? null : (copyBindingFault({ copy: true }) === bound.reason ? bound.reason : null);
-  })() : null);
-  if (copyFault) return blocked(copyFault);
   const gap = lacks(input, NEEDS[command] ?? []);
   try {
     if (command === 'searches') {
