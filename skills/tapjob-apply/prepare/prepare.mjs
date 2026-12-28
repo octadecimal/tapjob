@@ -519,7 +519,7 @@ function askForGood(state, f, question, choices) {
 // Whether a saved answer with the same meaning may say something else in this form.
 function misread(state, answer, meaning, label, choices) {
   if (!answer.question) return false; // a link of the setup
-  if (opposed(answer, label)) return true;
+  if (opposed(answer, label, state.job.employer)) return true;
   if (!answer.choices.length && isLegal(meaning, label) && crowded(answer.value, choices)) return true;
   return ELIGIBILITY.test(meaning) && countriesIn(label).some((one) => one !== state.input.jurisdiction);
 }
