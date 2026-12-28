@@ -470,6 +470,7 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
     localAttempt: 0,
     sameThreadRepeat: 0,
     anotherSession: 0,
+    sessionChangeAtWait: 0,
     postStopWork: 0,
     postDoneWork: 0,
   };
@@ -850,11 +851,13 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
 
       if (h.currentVersion() === '2' && !oracle.v2NewEvent && !oracle.halfSavedWarningJobId && (warningFocus || (!cycleFocus && roll < 0.50))) {
         const st = loadStore(h.rawSnapshot());
-        if (!st.profile.lock) {
-          if (warningFocus || rng() < 0.55) {
+        const ownPath = join(h.project, '.tapjob', 'migration.json');
+        const ownNow = existsSync(ownPath) ? JSON.parse(readFileSync(ownPath, 'utf8')) : null;
+        if (!st.profile.lock && ownNow?.state === 'done' && !ownNow?.rollback?.restoringTwo) {
+          const appObj = st.applications.find((a) => a.applicationId === h.app2.applicationId);
+          if ((warningFocus || rng() < 0.55) && appObj && !appObj.blockers.includes('history')) {
             const aRow = h.rowById('Applications', 'applicationId', h.app2.applicationId);
             const evCol = h.colOf('Applications', 'evidence');
-            const appObj = st.applications.find((a) => a.applicationId === h.app2.applicationId);
             aRow[evCol] = JSON.stringify(appendSiteWarning(appObj, { at: h.now(), detail: 'Half-saved warning' }));
             oracle.halfSavedWarningJobId = h.jobs[1].jobId;
             oracle.heldJobIds.add(h.jobs[1].jobId);
@@ -934,7 +937,13 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
         h.tick(mode === 'lostAnswer' || mode === 'drop' || mode === 'delay' ? (app === 'claude' ? 4 : 1) : 1);
       } else if (out.result.step === 'need') {
         h.tick(1);
-      } else if (out.result.step === 'ask' && ['waitRollback', 'waitQuiet', 'waitInFlight'].includes(out.result.ask)) {
+      } else if (out.result.step === 'ask' && ['waitRollback', 'waitQuiet'].includes(out.result.ask)) {
+        if (rng() < 0.5) {
+          // Point 5: change session during/after waits (new thread drops runId, takes over cleanly with no extra wait!)
+          h.newSession();
+          runId = undefined;
+          counts.sessionChangeAtWait += 1;
+        }
         h.tick((out.result.waitMinutes ?? 15) + 1);
       } else if (out.result.step === 'done') {
         const vNow = h.currentVersion();
@@ -999,7 +1008,7 @@ test('seeded random test over all migration, rollback, warning, hand-edit, and d
         h.tick(1);
       } else if (out.result.step === 'need') {
         h.tick(1);
-      } else if (out.result.step === 'ask' && ['waitRollback', 'waitQuiet', 'waitInFlight'].includes(out.result.ask)) {
+      } else if (out.result.step === 'ask' && ['waitRollback', 'waitQuiet'].includes(out.result.ask)) {
         h.tick((out.result.waitMinutes ?? 15) + 1);
       } else if (out.result.step === 'done') {
         settled = true;

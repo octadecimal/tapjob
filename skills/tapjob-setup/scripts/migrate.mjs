@@ -42,7 +42,6 @@ export const ROLLBACK_CAPABILITIES = ['accountMetadata', 'fileMetadata', 'tabIds
 export const MAX_MIGRATION_ROWS_PER_JOB = 500;
 export const MIGRATE_BATCH_ROWS = 200;
 export const MIGRATE_BATCH_BYTES = 150000;
-export const ROLLBACK_WAIT_MINUTES = 15;
 export const VERSION_WINDOW_MINUTES = 15;
 
 const NEW_JOB_COLUMNS = ['applicationStatus', 'employerHistory', 'historyRows'];
@@ -200,25 +199,31 @@ function loadOwnership(file) {
   return { ownership: value, damaged: false };
 }
 
-// ---- One quiet time, always, inferred from nothing (Point 1) ----------------
-// `.tapjob/migration-quiet.json` holds ONLY: when it has been quiet since (`quietSince`),
-// and how often the lock release was sent (`releaseCount`). Returning any save sets
-// `quietSince = null`; the next fresh verified read sets it to `now`.
+// ---- One quiet time, always, inferred from nothing --------------------------
+// `.tapjob/migration-quiet.json` belongs to its run (`runId`) and holds when it has been
+// quiet since (`quietSince`), how often lock release was sent (`releaseCount`), and whether
+// the run is cleanly at rest (`atRest`). Returning any save sets `quietSince = null` and
+// `atRest = false`; the next fresh verified read sets `quietSince = now`.
 const isQuietNote = (q, sheetId) => isObject(q)
   && q.version === 1
   && q.sheetId === sheetId
+  && isUuid(q.runId)
   && (q.quietSince === null || isIsoTime(q.quietSince))
-  && Number.isInteger(q.releaseCount) && q.releaseCount >= 0;
+  && Number.isInteger(q.releaseCount) && q.releaseCount >= 0
+  && typeof q.atRest === 'boolean';
 
-function reconcileQuiet(file, sheetId, needsNote, now) {
+function reconcileQuiet(file, sheetId, runId, needsNote, now) {
   const exists = existsSync(file);
   const value = exists ? tryJson(file) : null;
-  if ((exists && !isQuietNote(value, sheetId)) || (!exists && needsNote)) {
-    const fresh = { version: 1, sheetId, quietSince: now, releaseCount: 0 };
+  const bad = exists && !isQuietNote(value, sheetId);
+  const wrongRunOrRest = exists && !bad && needsNote && (value.runId !== runId || value.atRest);
+  if (bad || wrongRunOrRest || (!exists && needsNote)) {
+    const fresh = { version: 1, sheetId, runId, quietSince: now, releaseCount: 0, atRest: false };
     writeJson(file, fresh);
     return fresh;
   }
   if (!exists) return null;
+  if (value.atRest) return value;
   if (value.quietSince === null || Date.parse(now) < Date.parse(value.quietSince)) {
     const next = { ...value, quietSince: now };
     writeJson(file, next);
@@ -228,11 +233,18 @@ function reconcileQuiet(file, sheetId, needsNote, now) {
 }
 
 function quietWaitLeft(quiet, now) {
-  if (!quiet) return 0;
+  if (!quiet || quiet.atRest) return 0;
   if (!quiet.quietSince) return VERSION_WINDOW_MINUTES;
   const elapsed = minutesSince(quiet.quietSince, now);
   if (elapsed < 0) return VERSION_WINDOW_MINUTES;
   return elapsed < VERSION_WINDOW_MINUTES ? Math.max(1, Math.ceil(VERSION_WINDOW_MINUTES - elapsed)) : 0;
+}
+
+function setQuietAtRest(c) {
+  if (c.quietPath && c.binding) {
+    c.quiet = { version: 1, sheetId: c.binding.sheetId, runId: c.runId, quietSince: c.now, releaseCount: 0, atRest: true };
+    writeJson(c.quietPath, c.quiet);
+  }
 }
 
 function clearReleaseCount(c) {
@@ -247,8 +259,10 @@ function emitSave(c, ops, { isRelease = false } = {}) {
     const next = {
       version: 1,
       sheetId: c.binding.sheetId,
+      runId: c.runId,
       quietSince: null,
       releaseCount: isRelease ? (c.quiet?.releaseCount ?? 0) + 1 : 0,
+      atRest: false,
     };
     c.quiet = next;
     writeJson(c.quietPath, next);
@@ -256,22 +270,25 @@ function emitSave(c, ops, { isRelease = false } = {}) {
   return perform(ops);
 }
 
-// Single gate for every quiet-time wait: keeps BOTH locks (renewing local lock without a Sheet save)
-// and says how many minutes are left, what to say then, and that the lock is held until then.
+// Single gate for every quiet-time wait: keeps held locks (renewing local lock without a Sheet save),
+// names a held lock ONLY when one is held, and says how many minutes are left and what to say then.
 function waitQuiet(c, action, left, { askName = 'waitQuiet', heading } = {}) {
-  c.keepLocks = true;
-  if (c.binding && c.locks?.root) {
-    const owner = { deviceId: c.binding.deviceId, runId: c.runId };
-    const held = localLockState(c.binding.sheetId, c.locks)?.holder;
-    if (held?.deviceId === owner.deviceId && held?.runId === owner.runId) {
-      renewLocalLock(c.binding.sheetId, owner, c.locks);
-    }
+  const owner = c.binding ? { deviceId: c.binding.deviceId, runId: c.runId } : null;
+  const held = owner && c.locks?.root ? localLockState(c.binding.sheetId, c.locks)?.holder : null;
+  const hasLocal = Boolean(owner && held?.deviceId === owner.deviceId && held?.runId === owner.runId);
+  const hasSheet = Boolean(owner && c.profile && holdsLock(c.profile, owner));
+  if (hasLocal || hasSheet) {
+    c.keepLocks = true;
+    if (hasLocal) renewLocalLock(c.binding.sheetId, owner, c.locks);
   }
   const again = (action === 'rollback' ? AGAIN_ROLLBACK : AGAIN_MIGRATE).toLowerCase();
+  const lockLine = hasLocal || hasSheet
+    ? 'Your lock stays held until then · you may leave and come back, and nothing else may run on the Sheet meanwhile'
+    : 'Nothing else may run on the Sheet meanwhile · you may leave and come back after the wait';
   return ask(c, askName, action === 'rollback' ? 'Way back' : 'Sheet update', [
     heading ?? 'Waiting for a quiet window so no earlier save can still arrive',
     `Wait ${left} more minute${left === 1 ? '' : 's'}, then ${again}`,
-    'Your lock stays held until then · you may leave and come back, and nothing else may run on the Sheet meanwhile',
+    lockLine,
   ], [`Wait ${left} more minute${left === 1 ? '' : 's'}, then ${again}.`],
   undefined, undefined, { waitMinutes: left });
 }
@@ -546,22 +563,22 @@ function ensureBothLocks(c, binding, rows, profile, { allowStale = false } = {})
   return heldStill(c, binding, rows, profile, { allowStale });
 }
 
-// Point 1 (A3, O1) + R6: Every stop checks the ONE quiet time before releasing locks!
-// If NOT quiet yet while this run holds the Sheet lock, keep BOTH locks and tell the person
-// the reason, the way on, and how many minutes until the lock can be released by saying the same again.
+// Every stop checks the ONE quiet time before releasing ANY lock (Sheet lock OR local-only lock)!
+// If not quiet yet while this run holds either lock, keep it and tell the person the reason,
+// the way on, and how many minutes until the lock can be released by saying the same again.
 function stopReleasing(c, binding, rows, profile, ownerPath, ownership, reason, actions) {
   const owner = { deviceId: binding.deviceId, runId: c.runId };
   const cleanReason = reason.replace(/\.$/, '');
   const fix = actions?.length ? actions : [`${AGAIN_MIGRATE} once that is fixed.`];
-  if (holdsLock(profile, owner) && profileHasLockRow(rows.Profile)) {
-    const left = quietWaitLeft(c.quiet, c.now);
+  const held = c.locks?.root ? localLockState(binding.sheetId, c.locks)?.holder : null;
+  const holdingLocal = Boolean(held?.deviceId === owner.deviceId && held?.runId === owner.runId);
+  const holdingSheet = holdsLock(profile, owner) && profileHasLockRow(rows.Profile);
+  const left = quietWaitLeft(c.quiet, c.now);
+  const again = (c.action === 'rollback' ? AGAIN_ROLLBACK : AGAIN_MIGRATE).toLowerCase();
+  if (holdingSheet) {
     if (left > 0) {
       c.keepLocks = true;
-      const held = localLockState(binding.sheetId, c.locks)?.holder;
-      if (held?.deviceId === owner.deviceId && held?.runId === owner.runId) {
-        renewLocalLock(binding.sheetId, owner, c.locks);
-      }
-      const again = (c.action === 'rollback' ? AGAIN_ROLLBACK : AGAIN_MIGRATE).toLowerCase();
+      if (holdingLocal) renewLocalLock(binding.sheetId, owner, c.locks);
       stop(cleanReason,
         ...fix,
         `An earlier save may still be on its way · your lock stays held for ${left} more minute${left === 1 ? '' : 's'} — wait ${left} more minute${left === 1 ? '' : 's'}, then ${again} to release the lock.`);
@@ -576,6 +593,13 @@ function stopReleasing(c, binding, rows, profile, ownerPath, ownership, reason, 
       c.ownership = updated;
     }
     return emitSave(c, [lockCellOp(c, binding, rows, '')], { isRelease: true });
+  }
+  if (holdingLocal && left > 0 && (c.quiet?.releaseCount ?? 0) !== 1) {
+    c.keepLocks = true;
+    renewLocalLock(binding.sheetId, owner, c.locks);
+    stop(cleanReason,
+      ...fix,
+      `An earlier save may still be on its way · your lock stays held for ${left} more minute${left === 1 ? '' : 's'} — wait ${left} more minute${left === 1 ? '' : 's'}, then ${again} to release the lock.`);
   }
   if (ownership?.baselineLocked) {
     const updated = { ...ownership, baselineLocked: false };
@@ -643,7 +667,8 @@ function sheetMayShowRun(input, runId) {
 function letGo(c, result) {
   if (!c.locks.root) return result;
   try {
-    if (!c.keepLocks && c.binding && !sheetMayShowRun(c.input, c.runId)) {
+    const quietReady = !c.quiet || quietWaitLeft(c.quiet, c.now) === 0 || (c.quiet.releaseCount ?? 0) === 1;
+    if (!c.keepLocks && quietReady && c.binding && !sheetMayShowRun(c.input, c.runId)) {
       const holder = localLockState(c.binding.sheetId, c.locks)?.holder;
       if (holder?.runId === c.runId) unlockLocal(c, c.binding.sheetId, holder.deviceId);
     }
@@ -1327,7 +1352,6 @@ function canRollBack(rawTabs, now) {
       if (reopened > 0) {
         return {
           ok: false,
-          onlyReopenedWarnings: true,
           reason: `${reopened} site warning${reopened === 1 ? '' : 's'} that reopened on version 2 ${reopened === 1 ? 'is' : 'are'} still unanswered`,
           actions: [
             'Answer those site warnings first: answering “did not apply” opens the way back to version 1 again; any other answer records new version 2 history and closes the way back.',
@@ -1380,7 +1404,7 @@ function readableColumnCells(c, rawTabs, storeV2, { blankAll = false } = {}) {
 // Returns:
 // - `{ ok: true, hasOurStructure, voidedOldRecord }`
 // - `{ ok: false, reason, actions }` (never suggests renaming on v2 or 2-to-1!)
-function inspectOwnership(binding, ownership, allNames, tabIds, rawTabs, rawVer, now) {
+function inspectOwnership(binding, ownership, allNames, tabIds, rawTabs, rawVer) {
   const jobsHeader = rawTabs.Jobs?.[0] ?? [];
   const hasHistTab = allNames.includes(APPLICATION_HISTORY_TAB);
   const presentNewCols = NEW_JOB_COLUMNS.filter((col) => jobsHeader.includes(col));
@@ -1390,7 +1414,6 @@ function inspectOwnership(binding, ownership, allNames, tabIds, rawTabs, rawVer,
     if (rawVer === 2) {
       return {
         ok: false,
-        missingOwnership: true,
         reason: 'This folder has no migration ownership record for this Sheet, so the way back to version 1 is not available from here',
         actions: ['Your Sheet stays at version 2. Run the way back from the folder that migrated it, or fix forward on version 2.'],
       };
@@ -1398,7 +1421,6 @@ function inspectOwnership(binding, ownership, allNames, tabIds, rawTabs, rawVer,
     if (rawVer === '2-to-1') {
       return {
         ok: false,
-        missingOwnership: true,
         reason: 'This Sheet is at schema 2-to-1 and this folder has no migration ownership record for it',
         actions: ['Stop for supervised recovery. Leave the Sheet untouched and ask whoever set up Tapjob to inspect it.'],
       };
@@ -1565,7 +1587,7 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
   if (rawVer === 2) {
     const storeV2 = loadStore(makeSnapshot(rows, ALL_TAB_NAMES), { tabs: ALL_TAB_NAMES, versions: [2] });
     if (ownership) {
-      const ownCheck = inspectOwnership(binding, ownership, allNames, tabIds, rows, 2, c.now);
+      const ownCheck = inspectOwnership(binding, ownership, allNames, tabIds, rows, 2);
       if (!ownCheck.ok) {
         return stopReleasing(c, binding, rows, profile, ownerPath, ownership, ownCheck.reason, ownCheck.actions);
       }
@@ -1634,7 +1656,7 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
         const waiting = requireQuiet(c, 'migrate');
         if (waiting) return waiting;
       }
-      clearReleaseCount(c);
+      setQuietAtRest(c);
       return {
         step: 'done',
         alreadyVersion2: true,
@@ -1690,7 +1712,7 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
       writeJson(ownerPath, ownership);
       c.ownership = ownership;
     }
-    clearReleaseCount(c);
+    setQuietAtRest(c);
     unlockLocal(c, binding.sheetId, binding.deviceId);
     const broken = notWholeJobs(storeV2);
     const heldNames = broken.slice(0, 5).map((j) => `${j.employer} (${j.title})`);
@@ -1724,7 +1746,7 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
   checkOpenAttempts(c, rows);
   checkOpenSearchLedger(c, binding, profile);
 
-  const ownCheck = inspectOwnership(binding, ownership, allNames, tabIds, rows, 1, c.now);
+  const ownCheck = inspectOwnership(binding, ownership, allNames, tabIds, rows, 1);
   if (!ownCheck.ok) {
     if (ownCheck.renameKey) {
       return stopWithRenameWait(c, binding, rows, profile, ownerPath, ownership, ownCheck.reason);
@@ -1748,7 +1770,7 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
   const activeOwnership = voidedOldRecord ? null : ownership;
   // Point 1: Starting over (or beginning a new migration while not quiet) requires a quiet window!
   const holdsLocalAlready = localLockState(binding.sheetId, c.locks)?.holder?.runId === c.runId;
-  if (!holdsLock(profile, owner) && !holdsLocalAlready && (voidedOldRecord || !activeOwnership || activeOwnership.state !== 'migrating')) {
+  if (voidedOldRecord || (!holdsLock(profile, owner) && !holdsLocalAlready && (!activeOwnership || activeOwnership.state !== 'migrating'))) {
     const waiting = requireQuiet(c, 'migrate');
     if (waiting) return waiting;
   }
@@ -1859,10 +1881,6 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
   if (!wasHoldingSheetLock && activeOwnership?.baselineLocked) {
     writeJson(ownerPath, { ...activeOwnership, baselineLocked: false });
   }
-  const locking = ensureBothLocks(c, binding, rows, profile, { allowStale: !needsWritesBeforeSwitch });
-  if (locking) return locking;
-
-  let own = activeOwnership;
   const freshStartIndex = lastHeadedIndex(jobsHeader) + 1;
   const freshColumns = {
     startIndex: freshStartIndex,
@@ -1870,6 +1888,33 @@ function runMigrate(c, binding, rows, rawVer, profile, ownership, { allNames, ta
     employerHistory: freshStartIndex + 1,
     historyRows: freshStartIndex + 2,
   };
+  const locking = ensureBothLocks(c, binding, rows, profile, { allowStale: !needsWritesBeforeSwitch });
+  if (locking) {
+    if (locking.step === 'do' && voidedOldRecord && (!profile.lock || holdsLock(profile, owner))) {
+      const tabId = pickUnusedTabId(binding.sheetId, excludedTabIds, `\u0000${c.now}`);
+      const started = {
+        version: 1,
+        sheetId: binding.sheetId,
+        tabId,
+        columns: freshColumns,
+        jobsHeaderBefore: trimmedRow(jobsHeader),
+        rowDigests: computeRowDigests(rows),
+        baselineRunId: c.runId,
+        baselineLocked: false,
+        migrationConfirmed: true,
+        state: 'migrating',
+        pendingStop: null,
+        mixedReadDigest: null,
+        confirmedMixedDigest: null,
+        rollback: null,
+      };
+      writeJson(ownerPath, started);
+      c.ownership = started;
+    }
+    return locking;
+  }
+
+  let own = activeOwnership;
   if (!own) {
     const tabId = pickUnusedTabId(binding.sheetId, excludedTabIds, voidedOldRecord ? `\u0000${c.now}` : '');
     own = {
@@ -2031,7 +2076,7 @@ function runRollback(c, binding, rows, rawVer, profile, ownership, { allNames, t
         baselineLocked: false,
         rollback: null,
       });
-      clearReleaseCount(c);
+      setQuietAtRest(c);
       unlockLocal(c, binding.sheetId, binding.deviceId);
       return {
         step: 'done',
@@ -2043,12 +2088,26 @@ function runRollback(c, binding, rows, rawVer, profile, ownership, { allNames, t
       };
     }
 
-    // Point 2 (A5, O3): "Unfinished update" comes from the ownership record ONLY!
+    // "Unfinished update" comes from the ownership record ONLY; name "the unfinished update's lock"
+    // ONLY when the lock belongs to this command, otherwise use ordinary text about another run.
     if (ownership?.state === 'migrating') {
       const waiting = requireQuiet(c, 'migrate', {
         heading: 'An update to version 2 is unfinished and an earlier save may still be on its way',
       });
       if (waiting) return waiting;
+      const lockLine = (() => {
+        if (!profile.lock) return null;
+        if (issuedRunAction(c.locks.root, binding.sheetId, profile.lock.run) !== null) {
+          return 'The unfinished update still holds a lock on this Sheet';
+        }
+        const mins = describeLock(profile.lock, { now: c.now }).minutes;
+        if (profile.lock.device !== binding.deviceId || profile.lock.epoch !== binding.writerEpoch) {
+          return `The lock in the Sheet belongs to another machine or an earlier writer · last active ${mins} minutes ago`;
+        }
+        return mins < STALE_AFTER_MINUTES
+          ? `Another run on this machine was active ${mins} minutes ago and may still be going`
+          : `An earlier run on this machine did not finish · last active ${mins} minutes ago`;
+      })();
       return {
         step: 'done',
         alreadyVersion1: true,
@@ -2056,7 +2115,7 @@ function runRollback(c, binding, rows, rawVer, profile, ownership, { allNames, t
         screen: screen(c, 'Way back', [
           'Your Sheet is still at schema version 1 and works as before',
           'An update to version 2 is unfinished; what was added so far is ignored on version 1',
-          ...(profile.lock ? ['The unfinished update still holds a lock on this Sheet'] : []),
+          ...(lockLine ? [lockLine] : []),
         ], [`${AGAIN_MIGRATE} to continue the update.`]),
       };
     }
@@ -2082,7 +2141,7 @@ function runRollback(c, binding, rows, rawVer, profile, ownership, { allNames, t
       const waiting = requireQuiet(c, 'rollback');
       if (waiting) return waiting;
     }
-    clearReleaseCount(c);
+    setQuietAtRest(c);
     return {
       step: 'done',
       alreadyVersion1: true,
@@ -2095,7 +2154,7 @@ function runRollback(c, binding, rows, rawVer, profile, ownership, { allNames, t
 
   // ---- Currently at '2-to-1': wait the ONE quiet time, recheck on fresh read, then set '1' or restore '2' ----
   if (rawVer === '2-to-1') {
-    const ownCheck = inspectOwnership(binding, ownership, allNames, tabIds, rows, '2-to-1', c.now);
+    const ownCheck = inspectOwnership(binding, ownership, allNames, tabIds, rows, '2-to-1');
     if (!ownCheck.ok) {
       return stopReleasing(c, binding, rows, profile, ownerPath, ownership, ownCheck.reason, ownCheck.actions);
     }
@@ -2173,7 +2232,7 @@ function runRollback(c, binding, rows, rawVer, profile, ownership, { allNames, t
         ['The Sheet stays at version 2. Problems are fixed forward.']);
     }
 
-    const ownCheck = inspectOwnership(binding, ownership, allNames, tabIds, rows, 2, c.now);
+    const ownCheck = inspectOwnership(binding, ownership, allNames, tabIds, rows, 2);
     if (!ownCheck.ok) {
       return stopReleasing(c, binding, rows, profile, ownerPath, ownership, ownCheck.reason, ownCheck.actions);
     }
@@ -2181,6 +2240,18 @@ function runRollback(c, binding, rows, rawVer, profile, ownership, { allNames, t
     checkLockRowPresent(rows, rawVer);
     checkOpenAttempts(c, rows);
     checkOpenSearchLedger(c, binding, profile);
+
+    // "Take my Sheet back" while an update is unfinished on version 2 asks to finish the update
+    // first by "update my Sheet" (once the update finishes or frees its locks after quiet, way back can begin).
+    const localHolder = localLockState(binding.sheetId, c.locks)?.holder?.runId;
+    const migLockHeld = Boolean(
+      (profile.lock && issuedRunAction(c.locks.root, binding.sheetId, profile.lock.run) === 'migrate')
+      || (localHolder && issuedRunAction(c.locks.root, binding.sheetId, localHolder) === 'migrate'),
+    );
+    if (migLockHeld) {
+      stop('An update to version 2 is still unfinished on this Sheet',
+        `${AGAIN_MIGRATE} to finish the update first (or to release its lock after the quiet window if it stops), then ${AGAIN_ROLLBACK.toLowerCase()}.`);
+    }
 
     // Restoring readable columns after a 2-to-1 check failed and version 2 was restored cleanly.
     if (ownership.rollback?.restoringTwo === true) {
@@ -2207,7 +2278,7 @@ function runRollback(c, binding, rows, rawVer, profile, ownership, { allNames, t
       const abortReason = ownership.rollback.abortReason ?? 'History changed during the way back';
       const broken = notWholeJobs(storeV2);
       writeJson(ownerPath, { ...ownership, state: 'done', migrationConfirmed: false, baselineLocked: false, rollback: null });
-      clearReleaseCount(c);
+      setQuietAtRest(c);
       unlockLocal(c, binding.sheetId, binding.deviceId);
       const statusLine = broken.length === 0
         ? 'Your version 2 records are intact. Fix forward on version 2.'
@@ -2353,7 +2424,7 @@ export function planMigration(given, { lockRoot, session, now = new Date().toISO
       stop('This machine has been turned off as a writer', 'Continue on the machine that is set up as the writer.');
     }
 
-    const { ownership, damaged } = loadOwnership(c.project.at('migration.json'));
+    let { ownership, damaged } = loadOwnership(c.project.at('migration.json'));
     c.damagedOwnership = damaged;
     c.ownerPath = c.project.at('migration.json');
     c.ownership = ownership;
@@ -2413,15 +2484,76 @@ export function planMigration(given, { lockRoot, session, now = new Date().toISO
       stop(writer.reason.replace(/\.$/, ''), 'Continue on the machine that is set up as the writer.');
     }
 
-    // Point 5 (A6): Only once account, Sheet, and writer checks ALL pass may any write (including lock release) occur!
+    // Only once account, Sheet, and writer checks ALL pass may any write (including lock release) occur!
     c.checksPassed = true;
 
-    // Point 1: Reconcile the ONE quiet note on this fresh verified full read!
-    const localHolder = localLockState(binding.sheetId, c.locks)?.holder?.runId;
-    const lockIsOurs = Boolean(
-      (typedProfile.lock && (typedProfile.lock.run === c.runId || issuedRunAction(locksRoot, binding.sheetId, typedProfile.lock.run) !== null))
-      || (localHolder && (localHolder === c.runId || issuedRunAction(locksRoot, binding.sheetId, localHolder) !== null)),
+    // One update is one run (and one way back is one run), whichever thread goes on:
+    // if this call holds neither lock itself and finds a Sheet or local lock of an earlier run of
+    // THIS command for this Sheet and the same action, ask `oldRunStopped` under today's staleness
+    // rule, then adopt THAT run ID and renew/claim its local lock without writing any Sheet lock!
+    const localState = localLockState(binding.sheetId, c.locks);
+    const localHolderObj = localState?.holder;
+    const sheetLock = typedProfile.lock;
+    const selfHoldsAny = Boolean(
+      (sheetLock && holdsLock(typedProfile, { deviceId: binding.deviceId, runId: c.runId }))
+      || (localHolderObj && localHolderObj.deviceId === binding.deviceId && localHolderObj.runId === c.runId),
     );
+    const sheetOwnSame = Boolean(
+      sheetLock
+      && sheetLock.device === binding.deviceId
+      && sheetLock.epoch === binding.writerEpoch
+      && issuedRunAction(locksRoot, binding.sheetId, sheetLock.run) === action,
+    );
+    const localOwnSame = Boolean(
+      localHolderObj
+      && localHolderObj.deviceId === binding.deviceId
+      && issuedRunAction(locksRoot, binding.sheetId, localHolderObj.runId) === action,
+    );
+    if (!selfHoldsAny && (sheetOwnSame || localOwnSame)) {
+      const earlierRunId = sheetOwnSame ? sheetLock.run : localHolderObj.runId;
+      const sameLocal = localHolderObj?.deviceId === binding.deviceId && localHolderObj.runId === earlierRunId ? localState : null;
+      const sameSheet = sheetOwnSame && sheetLock.run === earlierRunId ? sheetLock : null;
+      const paused = oldRun(c, { held: sameLocal, lock: sameSheet, rows });
+      if (paused) {
+        if (!c.hadRunId) recordIssuedRun(locksRoot, binding.sheetId, c.runId, action);
+        return letGo(c, { ...paused, runId: c.runId });
+      }
+      c.runId = earlierRunId;
+      c.hadRunId = true;
+      if (ownership && ownership.state === 'migrating' && ownership.baselineLocked) {
+        ownership = { ...ownership, baselineLocked: false };
+        writeJson(c.ownerPath, ownership);
+        c.ownership = ownership;
+      }
+      const adoptedOwner = { deviceId: binding.deviceId, runId: earlierRunId };
+      if (sameLocal) {
+        if (!renewLocalLock(binding.sheetId, adoptedOwner, c.locks).ok) {
+          stop('Another run has just taken the lock on this machine', 'Wait for that run to finish.');
+        }
+      } else if (!localState) {
+        claimLocal(c, binding.sheetId, binding.deviceId, null);
+      }
+    }
+
+    // Reconcile the ONE quiet note (bound to the active locked run, or c.runId) on this fresh verified full read!
+    const curLocalHolder = localLockState(binding.sheetId, c.locks)?.holder;
+    const sheetOwnRun = typedProfile.lock && (typedProfile.lock.run === c.runId || issuedRunAction(locksRoot, binding.sheetId, typedProfile.lock.run) !== null)
+      ? typedProfile.lock.run : null;
+    const localOwnRun = curLocalHolder && (curLocalHolder.runId === c.runId || issuedRunAction(locksRoot, binding.sheetId, curLocalHolder.runId) !== null)
+      ? curLocalHolder.runId : null;
+    const activeLockRunId = sheetOwnRun ?? localOwnRun;
+    const lockIsOurs = Boolean(activeLockRunId);
+    // If no lock is held and a new thread resumes an un-rested quiet wait created by this command
+    // for this same action, continue with that wait's run ID so a new thread after a no-lock wait finishes.
+    if (!lockIsOurs && !c.hadRunId && existsSync(c.quietPath)) {
+      const existingQuiet = tryJson(c.quietPath);
+      if (isQuietNote(existingQuiet, binding.sheetId)
+        && !existingQuiet.atRest
+        && issuedRunAction(locksRoot, binding.sheetId, existingQuiet.runId) === action) {
+        c.runId = existingQuiet.runId;
+        c.hadRunId = true;
+      }
+    }
     const jobsHeader = rows.Jobs?.[0] ?? [];
     const hasOurTab = meta.allNames.includes(APPLICATION_HISTORY_TAB) && (rawVer !== 2 || jobsHeader.includes('history'));
     const hasOurCols = rawVer === 1 && NEW_JOB_COLUMNS.some((col) => jobsHeader.includes(col));
@@ -2432,14 +2564,13 @@ export function planMigration(given, { lockRoot, session, now = new Date().toISO
       || (ownership && !['done', 'rolledBack'].includes(ownership.state))
       || (!ownership && (hasOurTab || hasOurCols)),
     );
-    c.quiet = reconcileQuiet(c.quietPath, binding.sheetId, needsQuietNote, c.now);
+    c.quiet = reconcileQuiet(c.quietPath, binding.sheetId, activeLockRunId ?? c.runId, needsQuietNote, c.now);
 
     const result = action === 'rollback'
       ? runRollback(c, binding, rows, rawVer, typedProfile, ownership, { ...meta, tabIds: c.input.tabIds })
       : runMigrate(c, binding, rows, rawVer, typedProfile, ownership, { ...meta, tabIds: c.input.tabIds });
 
-    // Point 2 (O3): Record every run ID created by this command WITH its action, including `done`!
-    if (!hadRunId) {
+    if (!c.hadRunId) {
       recordIssuedRun(locksRoot, binding.sheetId, c.runId, action);
     }
     const goesOn = ['do', 'need'].includes(result.step);
@@ -2451,7 +2582,7 @@ export function planMigration(given, { lockRoot, session, now = new Date().toISO
     const told = session && error.missing ? forClaude({ reason: error.message, missing: error.missing }, c.input).reason : error.message;
     const act = ['migrate', 'rollback'].includes(c.action) ? c.action : 'migrate';
     if (unread) {
-      if (!hadRunId && locksRoot && c.binding?.sheetId) recordIssuedRun(locksRoot, c.binding.sheetId, c.runId, act);
+      if (!c.hadRunId && locksRoot && c.binding?.sheetId) recordIssuedRun(locksRoot, c.binding.sheetId, c.runId, act);
       return { ...need(unread, { reason: told }), account: c.binding?.mailbox, runId: c.runId };
     }
     if (error.misused) {
@@ -2467,7 +2598,7 @@ export function planMigration(given, { lockRoot, session, now = new Date().toISO
       actions = ['Ask whoever set up Tapjob to look at the Sheet while nothing is running.', `${AGAIN_MIGRATE} once it is fixed.`];
     } else if (c.checksPassed && c.ownership) {
       if (c.quietPath && c.binding?.sheetId) {
-        c.quiet = { version: 1, sheetId: c.binding.sheetId, quietSince: c.now, releaseCount: 0 };
+        c.quiet = { version: 1, sheetId: c.binding.sheetId, runId: c.runId, quietSince: c.now, releaseCount: 0, atRest: false };
         writeJson(c.quietPath, c.quiet);
       }
       reason = 'The migration ownership record on this machine is damaged or unreadable';
@@ -2475,19 +2606,18 @@ export function planMigration(given, { lockRoot, session, now = new Date().toISO
     } else {
       throw error;
     }
-    // Point 1 (A3, O1) + Point 5 (A6): Release Sheet lock ONLY when account, Sheet, and writer checks PASSED
-    // AND the ONE quiet time has passed! Otherwise keep BOTH locks and tell the person how many minutes remain.
+    // Release ANY lock (Sheet lock or local-only lock) ONLY when account, Sheet, and writer checks PASSED
+    // AND the ONE quiet time has passed! Otherwise keep held locks and tell the person how many minutes remain.
     const owner = c.binding ? { deviceId: c.binding.deviceId, runId: c.runId } : null;
     const holdingSheetLock = Boolean(owner && c.rows && c.profile && holdsLock(c.profile, owner));
+    const localHeld = owner && c.locks?.root ? localLockState(c.binding.sheetId, c.locks)?.holder : null;
+    const holdingLocalLock = Boolean(owner && localHeld?.deviceId === owner.deviceId && localHeld?.runId === owner.runId);
+    const left = quietWaitLeft(c.quiet, c.now);
+    const again = (act === 'rollback' ? AGAIN_ROLLBACK : AGAIN_MIGRATE).toLowerCase();
     if (c.checksPassed && holdingSheetLock && profileHasLockRow(c.rows.Profile)) {
-      const left = quietWaitLeft(c.quiet, c.now);
       if (left > 0) {
         c.keepLocks = true;
-        const held = localLockState(c.binding.sheetId, c.locks)?.holder;
-        if (held?.deviceId === owner.deviceId && held?.runId === owner.runId) {
-          renewLocalLock(c.binding.sheetId, owner, c.locks);
-        }
-        const again = (act === 'rollback' ? AGAIN_ROLLBACK : AGAIN_MIGRATE).toLowerCase();
+        if (holdingLocalLock) renewLocalLock(c.binding.sheetId, owner, c.locks);
         actions = [
           ...actions,
           `An earlier save may still be on its way · your lock stays held for ${left} more minute${left === 1 ? '' : 's'} — wait ${left} more minute${left === 1 ? '' : 's'}, then ${again} to release the lock.`,
@@ -2500,23 +2630,30 @@ export function planMigration(given, { lockRoot, session, now = new Date().toISO
             pendingStop: { runId: c.runId, version: String(c.rawVer ?? ''), reason, actions },
           });
         }
-        if (!hadRunId && locksRoot && c.binding?.sheetId) recordIssuedRun(locksRoot, c.binding.sheetId, c.runId, act);
+        if (!c.hadRunId && locksRoot && c.binding?.sheetId) recordIssuedRun(locksRoot, c.binding.sheetId, c.runId, act);
         return {
           ...emitSave(c, [lockCellOp(c, c.binding, c.rows, '')], { isRelease: true }),
           account: c.profile.mailbox,
           runId: c.runId,
         };
       }
+    } else if (c.checksPassed && holdingLocalLock && left > 0 && (c.quiet?.releaseCount ?? 0) !== 1) {
+      c.keepLocks = true;
+      renewLocalLock(c.binding.sheetId, owner, c.locks);
+      actions = [
+        ...actions,
+        `An earlier save may still be on its way · your lock stays held for ${left} more minute${left === 1 ? '' : 's'} — wait ${left} more minute${left === 1 ? '' : 's'}, then ${again} to release the lock.`,
+      ];
     }
-    // When account/Sheet/writer check failed while this run still holds the lock, write NOTHING and explain clearly!
-    if (!c.checksPassed && holdingSheetLock) {
+    // When account/Sheet/writer check failed while this run still holds a lock, write NOTHING and explain clearly!
+    if (!c.checksPassed && (holdingSheetLock || holdingLocalLock)) {
       c.keepLocks = true;
       actions = [
         ...actions,
-        `Your lock is still held on this Sheet · once fixed, ${act === 'rollback' ? AGAIN_ROLLBACK.toLowerCase() : AGAIN_MIGRATE.toLowerCase()} in this thread, or in a new one after ${STALE_AFTER_MINUTES} minutes.`,
+        `Your lock is still held on this Sheet · once fixed, ${again} in this thread, or in a new one after ${STALE_AFTER_MINUTES} minutes.`,
       ];
     }
-    if (!hadRunId && locksRoot && c.binding?.sheetId) recordIssuedRun(locksRoot, c.binding.sheetId, c.runId, act);
+    if (!c.hadRunId && locksRoot && c.binding?.sheetId) recordIssuedRun(locksRoot, c.binding.sheetId, c.runId, act);
     return letGo(c, { step: 'blocked', runId: c.runId, screen: screen(c, 'Stopped', ['! Sheet update stopped here', reason], actions) });
   }
 }
