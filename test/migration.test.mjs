@@ -3139,7 +3139,7 @@ test('Fix Round 2: Points 1-11 (no denial write, safe rename wait, full mixed di
 
 test('Fix Round 3: Points 1-8 (quiet wait on delayed saves, action-scoped runIds, full record validation, abandoned ledger, failed account writes nothing, find copy-guard before step check, O4/O5 texts)', (t) => {
   // Point 1 (A1): Delayed Step 4b `historyRows` save retried -> Step 5 MUST wait 15 min before switching to '2',
-  // never switches while the earlier save is still under way (both Codex and Claude)!
+  // counting from the first fresh read after the save (both Codex and Claude)!
   for (const app of ['codex', 'claude']) {
     const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
     let delayedList = false;
@@ -3165,7 +3165,7 @@ test('Fix Round 3: Points 1-8 (quiet wait on delayed saves, action-scoped runIds
     assert.equal(retryStep.result.step, 'do', `${app}: missing list save may be repeated at once`);
     assert.ok(retryStep.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => c.header === 'historyRows')));
     env.apply(retryStep);
-    env.tick(1); // 5 min since first list save -> 10 min still under way!
+    env.tick(1);
     // Next step MUST NOT write schemaVersion='2', MUST NOT release locks, MUST wait 15 min from THIS first fresh read!
     const waitStep = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
     assert.equal(waitStep.result.step, 'ask', `${app}: Step 5 must wait for quiet time (got ${JSON.stringify(waitStep.result)})`);
@@ -4251,5 +4251,439 @@ test('Fix Round 5: one run across thread changes (A1 stale-read & deleted-row ta
     const sw = env.step({ action: 'migrate', runId, confirmed: true, oldRunStopped: true });
     assert.equal(sw.result.step, 'do', 'O3: 16 min after restarted quietSince must proceed to switch');
     assert.ok(sw.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '2'))));
+  }
+});
+
+
+// ============================================================================
+// 20. Follow-up fixes (Points 1-5: A1-A4, O1-O5)
+// ============================================================================
+
+test('Follow-up fixes: 25 single-save threads & metadata-first threads (A2/A4/O5), no pre-quiet clear on other action/lost notes/2-to-1 (A1), unconfirmed ask writes nothing (A3), atRest only when lock blank (O1), wait said once (O2), localOwnSame & atRest tests (O3)', (t) => {
+  // 1A. Point 1 (A4, O5): 25 threads in a row, each doing at most ONE save (changing session, dropping runId,
+  //     and ticking 16 min after every single save and wait), in BOTH directions and BOTH apps -> ZERO
+  //     heartbeat-only saves and finishes cleanly!
+  for (const app of ['codex', 'claude']) {
+    const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
+    const runSingleSaveThreads = (action) => {
+      let threadCount = 0;
+      let heartbeats = 0;
+      let realSaves = 0;
+      let waits = 0;
+      let origRunId = null;
+      let runId;
+      for (let i = 0; i < 40; i += 1) {
+        const out = env.step({ action, ...(runId && { runId }), confirmed: true, oldRunStopped: true });
+        runId = out.result.runId ?? runId;
+        if (out.result.step === 'done') return { threadCount, heartbeats, realSaves, waits };
+        if (out.result.step === 'do') {
+          const isLockOnly = out.result.ops.every((o) => o.op === 'updateCells' && o.cells.every((c) => c.tab === 'Profile' && !env.isVersionCell(c)));
+          const lockVal = isLockOnly ? (out.result.ops[0].cells.find((c) => c.header === 'value')?.value ?? '') : null;
+          const hadLock = env.tab('Profile').rows.find((r, idx) => idx > 0 && r[0] === 'lock')[1] !== '';
+          if (isLockOnly && lockVal && hadLock) {
+            heartbeats += 1;
+          } else {
+            realSaves += 1;
+          }
+          if (!origRunId) origRunId = runId;
+          assert.equal(runId, origRunId, `${app}/${action}: takeover must keep original runId`);
+          env.apply(out);
+          // Switch to a brand-new thread after EVERY single save (up to 25 threads in a row)!
+          if (threadCount < 25) {
+            env.newSession();
+            runId = undefined;
+            env.tick(16);
+            threadCount += 1;
+          } else {
+            env.tick(1);
+          }
+        } else if (out.result.step === 'ask' && ['waitQuiet', 'waitRollback'].includes(out.result.ask)) {
+          waits += 1;
+          env.newSession();
+          runId = undefined;
+          env.tick((out.result.waitMinutes ?? 15) + 1);
+          threadCount += 1;
+        } else if (out.result.step === 'need') {
+          env.tick(1);
+        } else {
+          assert.fail(`${app}/${action}: unexpected step ${JSON.stringify(out.result)}`);
+        }
+      }
+      assert.fail(`${app}/${action}: did not finish within 40 steps`);
+    };
+
+    // Exercise 25 consecutive single-save threads across repeated migrate -> rollback -> migrate cycles!
+    let totalThreads = 0;
+    let totalHeartbeats = 0;
+    for (const action of ['migrate', 'rollback', 'migrate', 'rollback', 'migrate']) {
+      const stats = runSingleSaveThreads(action);
+      totalThreads += stats.threadCount;
+      totalHeartbeats += stats.heartbeats;
+      assert.equal(stats.heartbeats, 0, `${app}/${action}: takeover must emit ZERO heartbeat-only saves`);
+      assert.equal(stats.waits, 2, `${app}/${action}: must need only the 2 quiet waits`);
+    }
+    assert.ok(totalThreads >= 25, `${app}: must exercise >= 25 single-save threads in a row (got ${totalThreads})`);
+    assert.equal(totalHeartbeats, 0, `${app}: zero heartbeats across all 25+ single-save threads`);
+    assert.equal(env.version(), '2');
+  }
+
+  // 1B. Point 1 (A2): New threads that begin with the normal metadata request (`need` assigns a fresh runId
+  //     that has saved nothing!) still resume an existing no-lock quiet wait in BOTH directions and BOTH apps!
+  for (const app of ['codex', 'claude']) {
+    const startWithMetadataNeed = (env, action, { confirmed = true } = {}) => {
+      const caps = app === 'codex' ? MIGRATE_CAPABILITIES : MIGRATE_CAPABILITIES.filter((c) => c !== 'accountMetadata');
+      const need1 = planMigration({
+        project: env.project, action, confirmed, capabilities: caps, interpretsInput: false,
+        ...(app === 'codex' ? { accounts: [ME] } : {}),
+      }, { lockRoot: env.lockRoot, ...(app === 'claude' ? { session: `meta-sess-${Math.random()}` } : {}), now: env.now() });
+      assert.equal(need1.step, 'need', `${app}/${action}: first call without file must return need`);
+      assert.ok(need1.runId, `${app}/${action}: need must assign a runId`);
+      return need1.runId;
+    };
+
+    // Direction 1: migrate stops after releasing locks (not at rest yet), then a brand-new thread starts with
+    // metadata `need` (gets a fresh runId that saved nothing), waits 15m, another brand-new metadata-first thread returns -> proceeds!
+    {
+      const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
+      let migRun;
+      env.runToDone({
+        action: 'migrate',
+        onDo: (out) => {
+          migRun = out.result.runId ?? migRun;
+          env.apply(out);
+          if (out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '2')))) return 'stop';
+          return undefined;
+        },
+      });
+      // Release both locks via foreign tabId stop after quiet, leaving a no-lock un-rested quiet note (`atRest: false`).
+      const hTab = env.tab(APPLICATION_HISTORY_TAB);
+      const realId = hTab.sheetId;
+      hTab.sheetId = 888777;
+      // First read after schemaVersion='2' starts the quiet window, then +16m releases the Sheet lock.
+      const st0 = env.step({ action: 'migrate', runId: migRun, confirmed: true, oldRunStopped: true });
+      assert.equal(st0.result.step, 'blocked');
+      env.tick(16);
+      const rel = env.step({ action: 'migrate', runId: migRun, confirmed: true, oldRunStopped: true });
+      assert.equal(rel.result.step, 'do');
+      env.apply(rel);
+      const stopped = env.step({ action: 'migrate', runId: migRun, confirmed: true, oldRunStopped: true });
+      assert.equal(stopped.result.step, 'blocked');
+      assert.equal(env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1], '');
+      hTab.sheetId = realId;
+
+      // Write an un-rested no-lock quiet wait note from `migRun` (simulating a wait after lock release)
+      // and have a brand-new metadata-first thread arrive after 16 min!
+      writeFileSync(join(env.project, '.tapjob', 'migration-quiet.json'), JSON.stringify({
+        version: 1, sheetId: env.binding.sheetId, runId: migRun, quietSince: env.now(), releaseCount: 0, atRest: false,
+      }));
+      env.newSession();
+      env.tick(16);
+      const needRunId = startWithMetadataNeed(env, 'migrate');
+      const res = env.step({ action: 'migrate', runId: needRunId, confirmed: true, oldRunStopped: true });
+      assert.notEqual(res.result.ask, 'waitQuiet', `${app}/migrate: metadata-first new thread must NOT restart no-lock quiet wait`);
+      assert.equal(res.result.runId, migRun, `${app}/migrate: must adopt wait's runId`);
+      if (res.result.step === 'do') env.apply(res);
+      const fin = env.runToDone({ action: 'migrate', runId: res.result.runId });
+      assert.equal(fin.last.step, 'done', `${app}/migrate: finishes cleanly: ${fin.last.screen}`);
+    }
+
+    // Direction 2: rollback stops with no lock held (un-rested wait), brand-new metadata-first thread returns after 16m -> confirms & finishes!
+    {
+      const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
+      assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+      // First rollback call while not quiet starts a no-lock quiet wait note!
+      writeFileSync(join(env.project, '.tapjob', 'migration-quiet.json'), JSON.stringify({
+        version: 1, sheetId: env.binding.sheetId, runId: ids.make(9950), quietSince: env.now(), releaseCount: 0, atRest: false,
+      }));
+      env.newSession();
+      const rbNeed1 = startWithMetadataNeed(env, 'rollback', { confirmed: false });
+      const w1 = env.step({ action: 'rollback', runId: rbNeed1, confirmed: false });
+      assert.equal(w1.result.step, 'ask');
+      assert.equal(w1.result.ask, 'waitQuiet');
+      // Now a SECOND brand-new metadata-first thread returns 16 min later!
+      env.newSession();
+      env.tick(16);
+      const rbNeed2 = startWithMetadataNeed(env, 'rollback', { confirmed: false });
+      const askConfirm = env.step({ action: 'rollback', runId: rbNeed2, confirmed: false });
+      assert.equal(askConfirm.result.step, 'ask', `${app}/rollback: metadata-first new thread must reach confirmRollback`);
+      assert.equal(askConfirm.result.ask, 'confirmRollback', `${app}/rollback: must NOT restart no-lock quiet wait`);
+      const fin = env.runToDone({ action: 'rollback', runId: askConfirm.result.runId });
+      assert.equal(fin.last.step, 'done');
+      assert.equal(env.version(), '1');
+    }
+  }
+
+  // 2. Point 2 (A1): No lock of this command is cleared before it is quiet — including for the OTHER action,
+  //    when `migrate-runs.json` is lost on a Sheet with our tab/unsettled ownership, and `migrate` on `2-to-1` writes nothing!
+  for (const app of ['codex', 'claude']) {
+    // (a) Other action: rollback blanks readable columns on v2, 16m later user asks for `migrate` ->
+    //     first read starts quiet time; confirming oldRunStopped at that timestamp MUST wait 15m, NOT clear lock!
+    const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    env.runToDone({
+      action: 'rollback',
+      onDo: (out) => {
+        env.apply(out);
+        const blankedTexts = out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => c.header === 'applicationStatus' && c.value === ''));
+        if (blankedTexts) return 'stop';
+        return undefined;
+      },
+    });
+    assert.equal(env.version(), '2');
+    const lockBefore = env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1];
+    assert.notEqual(lockBefore, '');
+    env.newSession();
+    env.tick(16);
+    const tryMig = env.step({ action: 'migrate', confirmed: true, oldRunStopped: true });
+    assert.equal(tryMig.result.step, 'ask', `${app}: switching from rollback to migrate must NOT clear lock before quiet (got ${JSON.stringify(tryMig.result)})`);
+    assert.equal(tryMig.result.ask, 'waitQuiet');
+    assert.equal(tryMig.result.waitMinutes, 15);
+    assert.equal(env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1], lockBefore, `${app}: rollback Sheet lock must stay untouched before quiet`);
+    // After 16 more min (quiet!), migrate clears the stale rollback lock, refills readable columns, and finishes cleanly!
+    env.tick(16);
+    const fin = env.runToDone({ action: 'migrate', runId: tryMig.result.runId });
+    assert.equal(fin.last.step, 'done', `${app}: migrate recovers cleanly after quiet: ${fin.last.screen}`);
+    assert.equal(env.version(), '2');
+  }
+
+  // (b) Lost run notes (`migrate-runs.json` deleted) during unfinished update -> stale lock counts as ours ->
+  //     first read starts quiet time and waits 15m before clearing!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    env.runToDone({
+      action: 'migrate',
+      onDo: (out) => {
+        env.apply(out);
+        if (out.result.ops.some((o) => o.op === 'appendRows')) return 'stop';
+        return undefined;
+      },
+    });
+    rmSync(join(env.lockRoot, 'migrate-runs.json'), { force: true });
+    env.newSession();
+    env.tick(16);
+    const res = env.step({ action: 'migrate', confirmed: true, oldRunStopped: true });
+    assert.equal(res.result.step, 'ask', `lost run notes: stale lock on Sheet with our tab/unsettled record must wait quiet before clearing (got ${JSON.stringify(res.result)})`);
+    assert.equal(res.result.ask, 'waitQuiet');
+    assert.equal(res.result.waitMinutes, 15);
+    assert.notEqual(env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1], '');
+    env.tick(16);
+    const fin = env.runToDone({ action: 'migrate', runId: res.result.runId });
+    assert.equal(fin.last.step, 'done', fin.last.screen);
+  }
+
+  // (c) Asking for an update (`migrate`) on `2-to-1` writes NOTHING (no Sheet ops, no lock release, no migration.json or quiet-note mutation)!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    let rbRun;
+    env.runToDone({
+      action: 'rollback',
+      onDo: (out) => {
+        rbRun = out.result.runId ?? rbRun;
+        env.apply(out);
+        if (out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '2-to-1')))) return 'stop';
+        return undefined;
+      },
+    });
+    assert.equal(env.version(), '2-to-1');
+    const ownBefore = readFileSync(join(env.project, '.tapjob', 'migration.json'), 'utf8');
+    const quietBefore = readFileSync(join(env.project, '.tapjob', 'migration-quiet.json'), 'utf8');
+    const sheetBefore = JSON.stringify(env.sheet.tabs);
+    const askMig = env.step({ action: 'migrate', confirmed: true, oldRunStopped: true });
+    assert.equal(askMig.result.step, 'blocked');
+    assert.match(askMig.result.screen, /take my Sheet back/i);
+    assert.equal(readFileSync(join(env.project, '.tapjob', 'migration.json'), 'utf8'), ownBefore, 'migrate on 2-to-1 must not touch migration.json');
+    assert.equal(readFileSync(join(env.project, '.tapjob', 'migration-quiet.json'), 'utf8'), quietBefore, 'migrate on 2-to-1 must not touch migration-quiet.json');
+    assert.equal(JSON.stringify(env.sheet.tabs), sheetBefore, 'migrate on 2-to-1 must not touch Sheet');
+    // Rollback still finishes cleanly afterward!
+    const finRb = env.runToDone({ action: 'rollback', runId: rbRun });
+    assert.equal(finRb.last.step, 'done');
+    assert.equal(env.version(), '1');
+  }
+
+  // 3. Point 3 (A3): Asking changes nothing — unconfirmed "update my Sheet" after rollback wrote `1` (before final release)
+  //    must NOT mutate migration.json to `rolledBack`, so returning to rollback releases both locks cleanly!
+  for (const app of ['codex', 'claude']) {
+    const env = makeEnv(t, { app, tabs: baseV1Data().tabs });
+    assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+    let rbRun;
+    env.runToDone({
+      action: 'rollback',
+      onDo: (out) => {
+        rbRun = out.result.runId ?? rbRun;
+        env.apply(out);
+        if (out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => env.isVersionCell(c, '1')))) return 'stop';
+        return undefined;
+      },
+    });
+    assert.equal(env.version(), '1');
+    // Final 15-minute wait finishes on v1 while rollback still holds both locks!
+    const wFinal = env.step({ action: 'rollback', runId: rbRun, confirmed: true });
+    assert.equal(wFinal.result.step, 'ask');
+    env.tick(16);
+    const ownBefore = readFileSync(join(env.project, '.tapjob', 'migration.json'), 'utf8');
+    assert.equal(JSON.parse(ownBefore).state, 'rollingBack');
+
+    // Ask for an UNCONFIRMED update -> must NOT change migration.json!
+    const askMig = env.step({ action: 'migrate', confirmed: false });
+    assert.equal(askMig.result.step, 'ask');
+    assert.equal(askMig.result.ask, 'confirmMigrate');
+    assert.equal(readFileSync(join(env.project, '.tapjob', 'migration.json'), 'utf8'), ownBefore, `${app}: unconfirmed migrate must NOT change migration.json`);
+
+    // Return to rollback -> releases both locks cleanly and reaches `done`!
+    const finRb = env.runToDone({ action: 'rollback', runId: rbRun });
+    assert.equal(finRb.last.step, 'done', `${app}: rollback finishes cleanly after unconfirmed migrate`);
+    assert.equal(env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1], '', `${app}: Sheet lock must be released`);
+    const fileObj = app === 'codex'
+      ? env.readCodex().file
+      : { id: env.sheet.id, title: env.sheet.title, owner: ME, trashed: false, shared: false, permissions: [{ type: 'user', emailAddress: ME, role: 'owner' }] };
+    const tried = runMod.start({ root: env.project, accounts: [ME], file: fileObj, tabs: env.snapshot().tabs }, { lockRoot: env.lockRoot, now: env.now() });
+    assert.equal(tried.ok, true, `${app}: ordinary work must succeed after rollback releases both locks`);
+  }
+
+  // 4. Point 4 (O1): "Done" and `atRest` need a fresh read showing the lock blank, WITH OR WITHOUT an ownership record!
+  {
+    for (const sameThread of [true, false]) {
+      const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+      assert.equal(env.runToDone({ action: 'migrate' }).last.step, 'done');
+      let rbRun;
+      let delayedRel = false;
+      env.runToDone({
+        action: 'rollback',
+        onDo: (out) => {
+          rbRun = out.result.runId ?? rbRun;
+          const isRel = env.version() === '1' && out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => c.tab === 'Profile' && c.value === ''));
+          if (!delayedRel && isRel) {
+            delayedRel = true;
+            env.apply(out, { mode: 'drop' }); // simulate release not yet landed
+            return 'stop';
+          }
+          env.apply(out);
+          return undefined;
+        },
+      });
+      assert.equal(delayedRel, true);
+      assert.notEqual(env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1], '');
+      // Delete migration.json while Sheet lock is still held!
+      rmSync(join(env.project, '.tapjob', 'migration.json'), { force: true });
+      if (!sameThread) {
+        env.newSession();
+        env.tick(16);
+      }
+      const res = env.step({ action: 'rollback', ...(sameThread ? { runId: rbRun } : {}), confirmed: true, oldRunStopped: !sameThread });
+      assert.equal(res.result.step, 'ask', `O1 (sameThread=${sameThread}): must wait quiet before retrying lock release`);
+      assert.equal(res.result.ask, 'waitQuiet', `O1 (sameThread=${sameThread}): same thread must wait quiet, not ask oldRunStopped`);
+      const qAfter = JSON.parse(readFileSync(join(env.project, '.tapjob', 'migration-quiet.json'), 'utf8'));
+      assert.equal(qAfter.atRest, false, `O1 (sameThread=${sameThread}): MUST NOT set atRest:true while Sheet lock is still held!`);
+      // Follow through until lock is seen blank -> finishes cleanly with atRest: true!
+      const fin = env.runToDone({ action: 'rollback', runId: res.result.runId });
+      assert.equal(fin.last.step, 'done');
+      assert.equal(env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1], '');
+      assert.equal(JSON.parse(readFileSync(join(env.project, '.tapjob', 'migration-quiet.json'), 'utf8')).atRest, true);
+    }
+
+    // Also on version 2 (`state: 'done'`): if a Sheet lock is still present, `migrate` must NOT say done or set atRest:true!
+    const env2 = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    assert.equal(env2.runToDone({ action: 'migrate' }).last.step, 'done');
+    env2.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1] = JSON.stringify({
+      device: env2.binding.deviceId, run: ids.make(7788), epoch: 1, start: env2.now(), heartbeat: env2.now(),
+    });
+    writeFileSync(join(env2.project, '.tapjob', 'migration-quiet.json'), JSON.stringify({
+      version: 1, sheetId: env2.binding.sheetId, runId: ids.make(7789), quietSince: env2.now(), releaseCount: 0, atRest: false,
+    }));
+    const v2Locked = env2.step({ action: 'migrate', confirmed: true, oldRunStopped: true });
+    assert.notEqual(v2Locked.result.step, 'done', 'O1: v2 migrate must NOT say done while Profile.lock is non-blank');
+    assert.equal(JSON.parse(readFileSync(join(env2.project, '.tapjob', 'migration-quiet.json'), 'utf8')).atRest, false);
+  }
+
+  // 5A. Point 5 (O2): Wait sentence in a stop before quiet is printed EXACTLY ONCE (both Sheet lock and local-only lock)!
+  {
+    // Sheet lock held
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    let runId;
+    env.runToDone({
+      action: 'migrate',
+      onDo: (out) => {
+        runId = out.result.runId ?? runId;
+        env.apply(out);
+        if (out.result.ops.some((o) => o.op === 'addTab')) return 'stop';
+        return undefined;
+      },
+    });
+    const jh = env.tab('Jobs').rows[0];
+    jh[jh.indexOf('applicationStatus')] = 'BROKEN';
+    const stopSheet = env.step({ action: 'migrate', runId, confirmed: true });
+    assert.equal(stopSheet.result.step, 'blocked');
+    assert.equal((stopSheet.result.screen.match(/An earlier save may still be on its way/gi) ?? []).length, 1,
+      `O2 (Sheet lock): wait sentence must appear exactly once:\n${stopSheet.result.screen}`);
+
+    // Local-only lock held
+    env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1] = '';
+    const stopLocal = env.step({ action: 'migrate', runId, confirmed: true });
+    assert.equal(stopLocal.result.step, 'blocked');
+    assert.equal((stopLocal.result.screen.match(/An earlier save may still be on its way/gi) ?? []).length, 1,
+      `O2 (local-only lock): wait sentence must appear exactly once:\n${stopLocal.result.screen}`);
+  }
+
+  // 5B. Point 5 (O3): Test that FAILS without `localOwnSame` (new thread finds ONLY local lock of this command
+  //     with `pendingStop` recorded for origRunId -> adopts origRunId and finishes pendingStop!)
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    let origRunId;
+    env.runToDone({
+      action: 'migrate',
+      onDo: (out) => {
+        origRunId = out.result.runId ?? origRunId;
+        env.apply(out);
+        if (out.result.ops.some((o) => o.op === 'addTab')) return 'stop';
+        return undefined;
+      },
+    });
+    // Trigger stopReleasing after quiet -> releases Sheet lock while keeping local lock & writing pendingStop(origRunId)!
+    const hTab = env.tab(APPLICATION_HISTORY_TAB);
+    const savedId = hTab.sheetId;
+    hTab.sheetId = 999444;
+    // First read after addTab starts the quiet window, then +16m releases the Sheet lock.
+    const st0 = env.step({ action: 'migrate', runId: origRunId, confirmed: true });
+    assert.equal(st0.result.step, 'blocked');
+    env.tick(16);
+    const rel = env.step({ action: 'migrate', runId: origRunId, confirmed: true });
+    assert.equal(rel.result.step, 'do');
+    env.apply(rel);
+    assert.equal(env.tab('Profile').rows.find((r, i) => i > 0 && r[0] === 'lock')[1], '', 'Sheet lock is blank; ONLY local lock remains');
+    // Restore tabId so ONLY `pendingStop` (matching origRunId!) produces the blocked stop; wait 16m and take over in a NEW thread!
+    hTab.sheetId = savedId;
+    env.newSession();
+    env.tick(16);
+    const took = env.step({ action: 'migrate', confirmed: true, oldRunStopped: true });
+    assert.equal(took.result.runId, origRunId, 'O3: localOwnSame must adopt earlier local lock runId');
+    assert.equal(took.result.step, 'blocked', 'O3: adopting origRunId via localOwnSame must deliver pendingStop');
+    assert.match(took.result.screen, /ID does not match/i);
+  }
+
+  // 5C. Point 5 (O3): Test that FAILS without the `value.atRest` check in `reconcileQuiet`!
+  //     Same `runId` as the active migration + `atRest: true` + old `quietSince` MUST count as damaged and wait 15m!
+  {
+    const env = makeEnv(t, { app: 'codex', tabs: baseV1Data().tabs });
+    let migRunId;
+    env.runToDone({
+      action: 'migrate',
+      onDo: (out) => {
+        migRunId = out.result.runId ?? migRunId;
+        env.apply(out);
+        const isTexts = out.result.ops.some((o) => o.op === 'updateCells' && o.cells.some((c) => ['applicationStatus', 'employerHistory'].includes(c.header)));
+        if (isTexts) return 'stop';
+        return undefined;
+      },
+    });
+    // Overwrite quiet note with the SAME runId (`migRunId`), old quietSince (-30m), and `atRest: true`!
+    const past = new Date(Date.parse(env.now()) - 30 * 60000).toISOString().replace(/\.\d+Z$/, 'Z');
+    writeFileSync(join(env.project, '.tapjob', 'migration-quiet.json'), JSON.stringify({
+      version: 1, sheetId: env.binding.sheetId, runId: migRunId, quietSince: past, releaseCount: 0, atRest: true,
+    }));
+    const mustWait = env.step({ action: 'migrate', runId: migRunId, confirmed: true });
+    assert.equal(mustWait.result.step, 'ask', 'O3: atRest:true with SAME runId during active migration must count as damaged and wait');
+    assert.equal(mustWait.result.ask, 'waitQuiet');
+    assert.equal(mustWait.result.waitMinutes, 15);
   }
 });
