@@ -226,7 +226,7 @@ records [by program](../../shared/steps.md#passing-the-rows).
 ```json
 {
   "project": "full path of the data project folder",
-  "tabs": { "…": "Profile, Answers, Jobs, Applications and Replies, as read" },
+  "tabs": { "…": "Profile, Answers, Jobs, Applications and Replies (plus ApplicationHistory on version 2), as read" },
   "sheetId": "the ID you read them from",
   "applicationId": "…", "runId": "this run's ID", "jurisdiction": "US",
   "channel": "web", "mode": "away",
@@ -265,11 +265,13 @@ Count `round` up from 1 each time you read the form again for this job, but not 
 
 Then, in order:
 
-1. Append `rows` to Answers.
-2. Write the `update` cells in Applications, in the same call where the tool can. The
-   next step's reading shows whether both landed. After a lost or unclear save, read
-   first and [reconcile](../../shared/records.md#writing).
-3. Act on `status`:
+1. Write any `before` cells when present (ahead of new rows).
+2. Append `rows` to Answers.
+3. Write the `update` cells in Applications (and any readable-column updates in
+   Jobs), in the same call where the tool can. The next step's reading shows
+   whether all of them landed. After a lost or unclear save, read first and
+   [reconcile](../../shared/records.md#writing).
+4. Act on `status`:
 
 | `status` | Do |
 | --- | --- |

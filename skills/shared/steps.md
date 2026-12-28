@@ -17,9 +17,9 @@ its script with Node.js 24. Pass one JSON object on standard input
 `start` takes no `runId`: it makes one and returns it. Never send an empty one or
 make one up.
 
-Every step reads the tabs Profile, Answers, Jobs, Applications and Replies again,
-whole and unchanged ([reading](records.md#reading)). `heartbeat` and `stopped` need
-only Profile.
+Every step reads the tabs Profile, Answers, Jobs, Applications and Replies (and
+ApplicationHistory when present on a version 2 Sheet) again, whole and unchanged
+([reading](records.md#reading)). `heartbeat` and `stopped` need only Profile.
 
 `start` and `begin` also ask Drive in full: instead of `sheetId` they take `accounts`,
 a list with the address of the link these operations use, and `file`,
@@ -38,10 +38,10 @@ save and, since the reading, you waited for nothing, asked nobody and used no
 browser, mail or other app. `begin`, `record`, `dispatch` and `finish` always take
 one of their own.
 
-The answer is JSON. When it has `appends`, add each one's `values` as a new row
-of its `tab`. Then save every entry of `updates`: `row` counts from 1, `column`
-from 0. Save them in the order given, all in one call where the tool can. After a lost or unclear save, never save the
-same answer again: read the Sheet again and repeat the step. Save at once. An
+The answer is JSON. Save in this order, all in one call where the tool can: first
+every entry of `before` when present (`row` counts from 1, `column` from 0), then
+each `appends` entry's `values` as a new row of its `tab`, then every entry of
+`updates`. After a lost or unclear save, never save the same answer again: read the Sheet again and repeat the step. Save at once. An
 answer you could not save within ten minutes is out of date: leave it and repeat
 the step.
 

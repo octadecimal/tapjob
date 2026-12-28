@@ -66,8 +66,9 @@ Every step takes the same base:
 ```
 
 Every tab has the same shape as `Profile`. Before every step, read the account
-and file metadata again, and all five tabs in one call with their grid row counts
-from before and after it ([reading](../shared/records.md#reading)). `file` is
+and file metadata again, and all five tabs (plus `ApplicationHistory` when present
+on a version 2 Sheet) in one call with their grid row counts from before and after
+it ([reading](../shared/records.md#reading)). `file` is
 [what Drive said](../shared/connected-tools.md#the-file), with both searches made for
 this step. Copy cells exactly.
 Add `"interpretsInput": true` if the app reads typed text as a formula, number or
@@ -80,9 +81,11 @@ add that and run the step again without telling the person
 person nothing. If the same reason comes back, stop and say it. Read again the same way when
 its `reason` only says that a tab changed during the read. Any other `screen` with
 `ok` false: show it exactly and stop. If it asks for `heartbeat`, run that and repeat the step.
-When it returns `writes`, make only those with the connected app, as returned and
-without trying one out first:
+When it returns `writes`, make only those with the connected app, in this order,
+as returned and without trying one out first:
 
+- `writes.before` (when present): set each `value` at its `row` (from 1) and
+  `column` (from 0) before adding any new rows.
 - `writes.appends`: add each tab's `rows` at the end of that tab.
 - `writes.updates`: set each `value` at its `row` (from 1) and `column`
   (from 0).
@@ -178,7 +181,7 @@ the width question.
    plan clears the gap for every listed job. Then `plan` with
    `width: "everything"`, `sources: []`, `candidates: []`,
    no `passes`, and `history: { "mail": { "checked": true, "complete": <true only under the existing rule> }, "entries": [...] }`,
-   then `unlock`. Keep a `heartbeat` at least every ten minutes while locked.
+   save and verify its writes, then `unlock`. Keep a `heartbeat` at least every ten minutes while locked.
 4. `mail.complete` is true only under the existing rule (every search read to the end
    and `unchecked` named nobody). A search with no next page is read to its end,
    whatever it found. If a search cannot be finished, say which
@@ -345,6 +348,11 @@ for this. Read only sent applications and receipts. Add each match to `history.e
 - `answered` and `noPriorHistory` are only what the person said.
 - Outcomes are `applied`, `rejected`, `withdrawn`, `closed`, `uncertain` and
   `notApplied`. `resolutions` records the person's answer about one `jobId`.
+  When the question includes a `mark` (version 2), pass that exact `mark` back in
+  the resolution. If the person volunteers an answer without a `mark`, or the
+  `mark` is out of date, `plan` writes nothing and returns that job's current
+  records and `mark` in `ask`; show that to the person, then send the resolution
+  again with that `mark`.
 - `mail.complete` is true only if every search (including `historyEmployers`) was read to the end and `unchecked`
   named nobody. A search with no next page is read to its end, also when nothing in it
   is about jobs. Follow [the common-word stop rule](../shared/operations.md#searching-mail)
@@ -356,10 +364,6 @@ for this. Read only sent applications and receipts. Add each match to `history.e
   and tell the person. Otherwise judge `mail.complete` on the new queries and their
   `unchecked`. Tell the person which employers `unchecked` named: their mail was not
   checked.
-
-
-
-
 
 ## Plan input
 
@@ -518,7 +522,8 @@ on an eligibility item only for a fact about the person that is the same for
 every employer in that country, such as national work authorization; never for
 anything about this employer, role, state, site or schedule. Then the answer
 serves every employer in that country. A saved answer that disagrees with a
-posting or another row asks again. Repeat a cut-short `trim` unchanged.
+posting or another row asks again. Repeat a cut-short `trim` unchanged (on
+version 2, finish a cut-short `trim` with `verify`).
 
 Only the person decides these. Removing one job never filters its employer.
 Tell the person which numbers came back in `skipped`: those were already sent

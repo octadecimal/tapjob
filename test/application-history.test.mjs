@@ -380,14 +380,51 @@ test('same invented history loaded from JSON (v1) and from rows (v2) matches dee
       { past: st1.past.map((j) => j.jobId), prior: st1.prior, taken: st1.taken },
       `standing ${j1.employer}`,
     );
-    assert.deepEqual(barred(s2, j2, NOW), barred(s1, j1, NOW), `barred ${j1.employer}`);
+    const b1 = barred(s1, j1, NOW);
+    const b2 = barred(s2, j2, NOW);
+    if (!b1) {
+      assert.equal(b2, null, `barred ${j1.employer}`);
+    } else if (b1.ask || b1.kind === 'open') {
+      assert.equal(b2.kind, b1.kind, `barred.kind ${j1.employer}`);
+      assert.equal(b2.open, b1.open, `barred.open ${j1.employer}`);
+      if (b1.ask) {
+        assert.deepEqual(
+          b2.ask,
+          b1.ask.map((item) => ({ ...item, mark: buildHistoryMark(s2, s2.jobs.find((j) => j.jobId === item.jobId), { now: NOW }) })),
+          `barred.ask ${j1.employer}`,
+        );
+      } else {
+        assert.equal(b2.ask, undefined, `barred.ask undefined ${j1.employer}`);
+      }
+      // Build the EXACT expected version 2 text from the version 1 text plus what version 2 adds
+      // (employer name before each role entry) and compare it character-for-character.
+      let expectedV2Why;
+      if (b1.open) {
+        const m = /^Open at this employer: (.*?)\. (.*)$/.exec(b1.why);
+        assert.ok(m, `unexpected v1 open why format: ${b1.why}`);
+        const v2Names = m[1].split('; ').map((entry) => `${j1.employer}, ${entry}`).join('; ');
+        expectedV2Why = `Open at this employer: ${v2Names}. ${m[2]}`;
+      } else {
+        const v1Names = b1.ask.slice(0, 3).map((item) => [item.role || 'an unnamed role', item.date].filter(Boolean).join(', ')).join('; ')
+          + (b1.ask.length > 3 ? ` and ${b1.ask.length - 3} more` : '');
+        const v2Names = b1.ask.slice(0, 3).map((item) => [item.employer || 'an unnamed employer', item.role || 'an unnamed role', item.date].filter(Boolean).join(', ')).join('; ')
+          + (b1.ask.length > 3 ? ` and ${b1.ask.length - 3} more` : '');
+        assert.ok(b1.why.includes(v1Names), `v1 why must contain v1 role names: ${b1.why}`);
+        expectedV2Why = b1.why.replace(v1Names, v2Names);
+      }
+      assert.equal(b2.why, expectedV2Why, `exact v2 barred.why for ${j1.employer}`);
+    } else {
+      assert.deepEqual(b2, b1, `barred ${j1.employer}`);
+    }
     const js1 = jobState(s1, j1, { now: NOW, here });
     const js2 = jobState(s2, j2, { now: NOW, here });
     assert.deepEqual(
-      { label: js2.label, done: js2.done, needs: js2.needs, minutes: js2.minutes, next: js2.next, held: js2.held, waits: js2.waits },
-      { label: js1.label, done: js1.done, needs: js1.needs, minutes: js1.minutes, next: js1.next, held: js1.held, waits: js1.waits },
+      { label: js2.label, done: js2.done, needs: js2.needs, minutes: js2.minutes, waits: js2.waits },
+      { label: js1.label, done: js1.done, needs: js1.needs, minutes: js1.minutes, waits: js1.waits },
       `jobState ${j1.employer}`,
     );
+    assert.deepEqual(js2.held, js1.held ? b2 : null, `jobState.held ${j1.employer}`);
+    assert.equal(js2.next, js1.held ? b2.why : js1.next, `jobState.next ${j1.employer}`);
   }
   for (const app1 of s1.applications) {
     const app2 = s2.applications.find((a) => a.applicationId === app1.applicationId);
@@ -5003,4 +5040,137 @@ test('round 7 item 2: unlisted doubtful row in damaged job is not added twice wh
   assert.equal(later.ok, true, later.reason);
   assert.equal(later.rows.length, 0, 'unlisted doubtful row must not be added twice when mail is re-found as confirmed');
   assert.equal(later.jobUpdate, null);
+});
+
+// ---- Slice 2 follow-ups from Slice 1 ----
+
+test('slice 2 follow-up: copied integrity-hold entry (spread, JSON, structuredClone) is still refused by writers', () => {
+  const { snap, targetId } = cleanJobPair('S2-Hold Corp', 's2-hold-corp', 1800);
+  const s0 = loadStore(snap, V2);
+  const j0 = s0.jobs.find((j) => j.jobId === targetId);
+  const broken = loadStore(editJobCell(snap, targetId, 'historyRows', ''), V2);
+  const holdEntry = broken.jobs.find((j) => j.jobId === targetId).history[0];
+  const copies = [
+    { name: 'spread', value: { ...holdEntry } },
+    { name: 'json', value: JSON.parse(JSON.stringify(holdEntry)) },
+    { name: 'structuredClone', value: structuredClone(holdEntry) },
+  ];
+  for (const { name, value } of copies) {
+    const resEv = planHistoryEvidence(s0, j0, [value], { now: NOW });
+    assert.equal(resEv.ok, false, `planHistoryEvidence must refuse ${name} copy of integrity hold`);
+    assert.equal(resEv.code, 'MALFORMED');
+    const resInit = planNewJobHistory(j0, [value], { now: NOW, version: 2 });
+    assert.equal(resInit.ok, false, `planNewJobHistory must refuse ${name} copy of integrity hold`);
+    assert.equal(resInit.code, 'MALFORMED');
+  }
+});
+
+test('slice 2 follow-up: missing row above position 5,000 found again together with a new entry avoids PLAN_INVALID and splits saves safely', () => {
+  const { snap, targetId, siblingId } = cleanJobPair('S2-5000 Corp', 's2-5000-corp', 1802);
+  const jInit = loadStore(snap, V2).jobs.find((j) => j.jobId === targetId);
+  const e5004 = makeEventRow(jInit, { position: 5004, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail' });
+  const e5005 = makeEventRow(jInit, { position: 5005, date: '2026-12-02', outcome: 'rejected', confidence: 'confirmed', source: 'mail' });
+  // Only e5004 is present; e5005 (above 5,000) is missing from ApplicationHistory while listed in historyRows.
+  const snapMissing = applyV2Parts(snap, targetId, {
+    listValue: formatHistoryRows('', [e5004, e5005]),
+    rows: [e5004],
+  });
+  const st = loadStore(snapMissing, V2);
+  const job = st.jobs.find((j) => j.jobId === targetId);
+  assert.equal(st.historyIntegrity.get(targetId).whole, false);
+
+  const plan = planHistoryEvidence(st, job, [
+    { source: 'mail', date: '2026-12-02', outcome: 'rejected', confidence: 'confirmed' },
+    { source: 'mail', date: '2026-12-03', outcome: 'applied', confidence: 'confirmed' },
+  ], { now: '2026-12-04T10:00:00Z' });
+  assert.equal(plan.ok, true, `must not fail with PLAN_INVALID: ${plan.code} ${plan.reason}`);
+  assert.equal(plan.saves.length, 2, 'must split into [new+list, gap] saves');
+  assert.equal(plan.saves[0].rows.length, 1);
+  assert.equal(plan.saves[0].rows[0].outcome, 'applied');
+  assert.equal(plan.saves[0].expectedWhole, false);
+  assert.equal(plan.saves[1].rows.length, 1);
+  assert.equal(plan.saves[1].rows[0].eventId, e5005.eventId);
+  assert.equal(plan.saves[1].jobUpdate, null);
+  assert.equal(plan.saves[1].expectedWhole, true);
+
+  // Applying save 1 keeps job held; applying save 2 makes it whole with Dec 3 application open!
+  const after1 = applyPlanSave(snapMissing, targetId, plan.saves[0]);
+  assert.equal(loadStore(after1, V2).historyIntegrity.get(targetId).whole, false);
+  assert.equal(employerReservation(loadStore(after1, V2), loadStore(after1, V2).jobs.find((j) => j.jobId === siblingId), { now: NOW }).reserved, true);
+  const after2 = applyPlanSave(after1, targetId, plan.saves[1]);
+  const st2 = loadStore(after2, V2);
+  assert.equal(st2.historyIntegrity.get(targetId).whole, true);
+  assert.equal(openHistory(st2.jobs.find((j) => j.jobId === targetId)), true);
+});
+
+test('slice 2 follow-up: damaged job with both certain and doubtful forms of an ending missing restores the certain form first', () => {
+  const { snap, targetId } = cleanJobPair('S2-BothForms Corp', 's2-bothforms-corp', 1804);
+  const jInit = loadStore(snap, V2).jobs.find((j) => j.jobId === targetId);
+  const eApp = makeEventRow(jInit, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail' });
+  const eCertain = makeEventRow(jInit, { position: 2, date: '2026-12-03', outcome: 'rejected', confidence: 'confirmed', source: 'mail', role: 'Staff Engineer' });
+  const eDoubtful = makeEventRow(jInit, { position: 3, date: '2026-12-03', outcome: 'rejected', confidence: 'ambiguous', source: 'mail', role: 'Staff Engineer' });
+  // Damage eApp (tampered role so eventId !== eventIdFor), and omit BOTH eCertain and eDoubtful from ApplicationHistory!
+  const sPre = applyV2Parts(snap, targetId, {
+    listValue: formatHistoryRows('', [eApp, eCertain, eDoubtful]),
+    rows: [eApp],
+  });
+  const ah = sPre.tabs.ApplicationHistory.pages[0].values;
+  ah.at(-1)[ah[0].indexOf('role')] = 'Tampered';
+
+  const st = loadStore(sPre, V2);
+  const plan = planHistoryEvidence(st, st.jobs.find((j) => j.jobId === targetId), [
+    { source: 'mail', date: '2026-12-03', outcome: 'rejected', confidence: 'confirmed', role: 'Staff Engineer' },
+  ], { now: '2026-12-04T10:00:00Z' });
+  assert.equal(plan.ok, true, plan.reason);
+  assert.equal(plan.rows.length, 1);
+  assert.equal(plan.rows[0].eventId, eCertain.eventId, 'certain form must be restored first');
+  assert.equal(plan.rows[0].confidence, 'confirmed');
+  assert.equal(plan.rows[0].postingMatch, 'exact');
+  assert.equal(plan.jobUpdate, null);
+});
+
+test('slice 2 follow-up: planning evidence across 600 jobs shares whole-Sheet verification cleanly and catches cross-job faults', () => {
+  const bigSnap = snapshotV2((all) => {
+    const template = all.Jobs.find((x) => x.jobId === ids.job.F);
+    for (let i = 0; i < 600; i += 1) {
+      const jobId = ids.make(5000 + i);
+      const job = {
+        ...template, jobId, employer: `Bulk Co ${i}`, employerKey: `bulk-co-${i}`,
+        postingId: `BULK-${i}`, url: `https://bulk-${i}.example.test/1`,
+        selected: false, listId: null, number: null, oldHistory: '', historyRows: '',
+      };
+      const ev = makeEventRow(job, { position: 1, date: '2026-12-01', outcome: 'applied', confidence: 'confirmed', source: 'mail' });
+      job.historyRows = formatHistoryRows('', [ev]);
+      all.Jobs.push(job);
+      all.ApplicationHistory.push(ev);
+    }
+  });
+  const st = loadStore(bigSnap, V2);
+  const bulkJobs = st.jobs.filter((j) => j.employerKey.startsWith('bulk-co-'));
+  assert.equal(bulkJobs.length, 600);
+
+  const started = Date.now();
+  for (const job of bulkJobs) {
+    const res = planHistoryEvidence(st, job, [
+      { source: 'mail', date: '2026-12-05', outcome: 'rejected', confidence: 'confirmed' },
+    ], { now: '2026-12-06T10:00:00Z' });
+    assert.equal(res.ok, true, `${job.jobId}: ${res.reason}`);
+    assert.equal(res.rows.length, 1);
+  }
+  const elapsedMs = Date.now() - started;
+  assert.ok(elapsedMs < 5000, `600-job evidence planning took ${elapsedMs} ms, expected < 5000 ms`);
+
+  // The whole-Sheet check must STILL catch a cross-job replaces fault in the store!
+  const target = bulkJobs[0];
+  const other = bulkJobs[1];
+  const otherEv = st.applicationHistory.find((r) => r.jobId === other.jobId);
+  const poisoned = {
+    ...st,
+    applicationHistory: [...st.applicationHistory, { ...otherEv, replaces: [st.applicationHistory.find((r) => r.jobId === target.jobId).eventId] }],
+  };
+  const bad = planHistoryEvidence(poisoned, target, [
+    { source: 'mail', date: '2026-12-05', outcome: 'rejected', confidence: 'confirmed' },
+  ], { now: '2026-12-06T10:00:00Z' });
+  assert.equal(bad.ok, false, 'cross-job fault in store must still be refused');
+  assert.equal(bad.code, 'PLAN_INVALID');
 });

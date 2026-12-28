@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { newestRead } from '../../skills/shared/lib/claude-reads.mjs';
 import { lastSave } from '../../skills/shared/lib/claude-saves.mjs';
 import { localLockRoot } from '../../skills/shared/lib/local-lock.mjs';
-import { TAB_NAMES } from '../../skills/shared/lib/schema.mjs';
+import { ALL_TAB_NAMES } from '../../skills/shared/lib/schema.mjs';
 import { isObject } from '../../skills/shared/lib/values.mjs';
 import { createClaudeConnector, matcher } from '../../skills/shared/practice/connector.mjs';
 import { merged } from '../../skills/tapjob-find/scripts/handin.mjs';
@@ -242,9 +242,11 @@ export function createPlan() {
   const plan = {
     // A script's answer, in whichever shape it asks.
     add(answer) {
+      update(answer.before);
       update(answer.updates);
       update(answer.update);
       append(answer.appends);
+      update(answer.writes?.before);
       update(answer.writes?.updates);
       append(answer.writes?.appends);
       if (Array.isArray(answer.rows)) for (const row of answer.rows) ask(rowKey('Answers', row));
@@ -283,7 +285,7 @@ const tabKey = (tab) => JSON.stringify(['a tab', tab]);
 // Whether a refusal is that a tab changed during the read. In JSON it is the code
 // or the whole reason: a name inside another reason may hold the same words. Only
 // status answers in plain text, and prints it as a whole line of its screen.
-const CHANGED = `The (${TAB_NAMES.join('|')}) tab changed during the read\\. Read all step inputs again, then retry\\.?`;
+const CHANGED = `The (${ALL_TAB_NAMES.join('|')}) tab changed during the read\\. Read all step inputs again, then retry\\.?`;
 const WHOLE = new RegExp(`^${CHANGED}$`);
 const LINE = new RegExp(`^- ${CHANGED}$`, 'm');
 export function changedRead({ name, answer, out }) {

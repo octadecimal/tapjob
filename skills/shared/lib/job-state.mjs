@@ -1,8 +1,9 @@
 // Where each job stands and what comes next, decided here only: the report, the
 // status and "show what needs me" all show this. It reads the Sheet and nothing else.
-import { historyCovered, oneRoleRule, openHistory, priorAttempt, samePosting, standing, toldApplied, withoutStops } from './history.mjs';
+import { hasOpenSiteWarning, historyCovered, oneRoleRule, openHistory, priorAttempt, RULED_OUT, samePosting, standing, toldApplied, UNCONFIRMED, withoutStops } from './history.mjs';
+import { describeHistoryQuestion, describeSiteWarnings, lastRealDate } from './history-events.mjs';
 import { judge, needed } from './questions.mjs';
-import { HISTORY_STOPS } from './schema.mjs';
+import { BLOCKERS, HISTORY_STOPS, OWN_STOPS } from './schema.mjs';
 import { external } from './render.mjs';
 import { BLOCKER_NAMES, closedUnsent, currentAttempt, DISPATCHED, displayState, HANDOFF_WAITS, LABELS, NEVER_DISPATCHED, RESOLVED_NEGATIVE } from './states.mjs';
 
@@ -41,6 +42,13 @@ export function queue(store, listId, now) {
 
 const lastDate = (job) => job.history.map((h) => h.date).sort().at(-1) ?? '';
 const roleNames = (jobs) => jobs.slice(0, 3).map((job) => [external(job.title, 60) || 'an unnamed role', external(lastDate(job), 10)].filter(Boolean).join(', ')).join('; ') + (jobs.length > 3 ? ` and ${jobs.length - 3} more` : '');
+const v2JobLabel = (job, q) => {
+  const date = q?.date ?? lastRealDate(job);
+  const base = [external(job.employer, 60) || 'an unnamed employer', external(job.title, 60) || 'an unnamed role', external(date, 10)].filter(Boolean).join(', ');
+  const warnings = describeSiteWarnings(q?.siteWarnings);
+  return warnings ? `${base} (${warnings})` : base;
+};
+const v2RoleNames = (jobs, items = []) => jobs.slice(0, 3).map((job) => v2JobLabel(job, items.find((item) => item.jobId === job.jobId))).join('; ') + (jobs.length > 3 ? ` and ${jobs.length - 3} more` : '');
 
 // Another record of the same posting that goes ahead in place of this one.
 function twinOf(store, job) {
@@ -60,13 +68,36 @@ function twinOf(store, job) {
 // record twice say against a job, or null. `why` says what the person can decide,
 // and `ask` lists the earlier applications that `history` takes their answer about.
 export function barred(store, job, now) {
+  const isV2 = store.profile?.schemaVersion === 2;
   const { past: known, prior, taken } = standing(store, store.jobs, job, { now, ignore: rowsOf(store, job).map((row) => row.applicationId) });
   const past = [...new Set([...toldApplied(store, job), ...known])];
-  const ask = (jobs) => jobs.map((one) => ({ jobId: one.jobId, employer: one.employer, role: one.title, date: lastDate(one) }));
+  const ask = (jobs) => (isV2
+    ? jobs.map((one) => describeHistoryQuestion(store, one, { now }))
+    : jobs.map((one) => ({ jobId: one.jobId, employer: one.employer, role: one.title, date: lastDate(one) })));
+  if (isV2) {
+    // Version 2: ask about every not-whole job on this posting or employer first,
+    // even when another entry (such as a confirmed ending) would otherwise rule it out.
+    const broken = store.jobs.filter((one) => store.historyIntegrity?.get(one.jobId)?.whole === false
+      && (one.jobId === job.jobId || samePosting(one, job) || (job.employerKey && one.employerKey === job.employerKey)));
+    if (broken.length) {
+      const ordered = [...broken, ...past.filter((one) => !broken.includes(one))];
+      const items = ask(ordered);
+      const summary = broken.slice(0, 3).map((one) => {
+        const q = items.find((item) => item.jobId === one.jobId);
+        const date = q?.date ?? lastRealDate(one);
+        const label = [external(one.employer, 60) || 'an unnamed employer', external(one.title, 60) || 'an unnamed role', external(date, 10)].filter(Boolean).join(', ');
+        const warnings = describeSiteWarnings(q?.siteWarnings);
+        return `${label} (${[q.issue, warnings].filter(Boolean).join('; ')})`;
+      }).join('; ') + (broken.length > 3 ? ` and ${broken.length - 3} more` : '');
+      return { kind: 'history', why: `History records need review: ${summary}. Say what happened.`, ask: items };
+    }
+  }
   if (prior?.reason === 'applied') return { kind: 'applied', why: 'Already applied to this posting.' };
   if (past.length) {
     const same = past.some((one) => one === job || samePosting(one, job));
-    return { kind: 'history', why: `You may have applied ${same ? 'to this' : 'at this employer'} before: ${roleNames(past)}. Say whether you did.`, ask: ask(past) };
+    const items = ask(past);
+    const names = isV2 ? v2RoleNames(past, items) : roleNames(past);
+    return { kind: 'history', why: `You may have applied ${same ? 'to this' : 'at this employer'} before: ${names}. Say whether you did.`, ask: items };
   }
   const twin = twinOf(store, job);
   if (twin) return { kind: 'twin', why: `The same posting as ${twin.listId === job.listId ? `number ${twin.number}` : `${external(twin.employer, 60)}, ${external(twin.title, 60)}`}, so it is applied to once.` };
@@ -77,9 +108,130 @@ export function barred(store, job, now) {
   const others = store.jobs.filter((one) => taken.by.includes(one.jobId));
   const told = others.filter(openHistory);
   const open = others.filter((one) => told.includes(one) || rowsOf(store, one).some((row) => DISPATCHED.includes(row.state)));
-  if (open.length) return { kind: told.length ? 'history' : 'open', open: true, why: `Open at this employer: ${roleNames(open)}. ${rule}Say if it has ended.`, ...(told.length && { ask: ask(told) }) };
+  if (open.length) {
+    const items = told.length ? ask(told) : undefined;
+    return { kind: told.length ? 'history' : 'open', open: true, why: `Open at this employer: ${isV2 ? v2RoleNames(open, items ?? []) : roleNames(open)}. ${rule}Say if it has ended.`, ...(items && { ask: items }) };
+  }
   const names = others.map((one) => (one.listId === job.listId ? `number ${one.number}` : external(one.title, 60)));
   return { kind: 'choose', why: `Also picked at this employer: ${names.join(', ')}. ${rule}Say which one to keep.` };
+}
+
+// Shared release decision for a parked application row when a history stop is lifted
+// or history settles. Returns null when no cell other than `updatedAt` would change;
+// otherwise returns the exact `{ blockers, state?, nextAction? }` fields to write.
+export function parkedReleaseChanges(storeAfter, origRow, { now, wasLifted = false, blockersAfterLift, isBarred, covered, pickedJob } = {}) {
+  if (!origRow) return null;
+  const currentBlockers = blockersAfterLift ?? origRow.blockers;
+  if (origRow.state !== 'parked') {
+    if (!wasLifted) return null;
+    return JSON.stringify(currentBlockers) !== JSON.stringify(origRow.blockers)
+      ? { blockers: currentBlockers }
+      : null;
+  }
+  const hasHistoryStop = origRow.blockers.some((b) => HISTORY_STOPS.includes(b));
+  if (!wasLifted && !hasHistoryStop) return null;
+  const job = storeAfter.jobs.find((j) => j.jobId === origRow.jobId);
+  const isPicked = pickedJob !== undefined ? pickedJob : (!job || picked(job));
+  if (!isPicked) {
+    if (!wasLifted) return null;
+    const nextState = currentBlockers.length ? 'parked' : 'queued';
+    const nextAction = currentBlockers.length ? origRow.nextAction : '';
+    if (
+      JSON.stringify(currentBlockers) === JSON.stringify(origRow.blockers)
+      && nextState === origRow.state
+      && nextAction === origRow.nextAction
+    ) return null;
+    return {
+      blockers: currentBlockers,
+      ...(!currentBlockers.length && { nextAction: '', state: 'queued' }),
+    };
+  }
+  const is = isBarred !== undefined ? isBarred : (job ? barred(storeAfter, job, now) : null);
+  const cov = covered !== undefined ? covered : historyCovered(storeAfter.profile);
+  const still = is ? 'historyRule' : cov ? null : 'historyCoverage';
+  const nextBlockers = BLOCKERS.filter((b) => (OWN_STOPS.includes(b)
+    ? Boolean(still) && (currentBlockers.includes(b) || (b === still && wasLifted))
+    : currentBlockers.includes(b)));
+  if (!wasLifted && nextBlockers.length >= origRow.blockers.length) return null;
+  const nextState = nextBlockers.length ? 'parked' : 'queued';
+  const setOwnNote = wasLifted && nextBlockers.length > 0 && nextBlockers.every((b) => OWN_STOPS.includes(b));
+  const nextAction = !nextBlockers.length ? '' : setOwnNote ? (is ? RULED_OUT : UNCONFIRMED) : origRow.nextAction;
+  if (
+    JSON.stringify(nextBlockers) === JSON.stringify(origRow.blockers)
+    && nextState === origRow.state
+    && nextAction === origRow.nextAction
+  ) return null;
+  return {
+    blockers: nextBlockers,
+    ...(!nextBlockers.length
+      ? { nextAction: '', state: 'queued' }
+      : setOwnNote
+        ? { nextAction }
+        : {}),
+  };
+}
+
+// Release cell order matching version 1 master: blockers, updatedAt, nextAction, state.
+export function orderedReleaseUpdate(changes, now) {
+  const { blockers, nextAction, state } = changes;
+  return {
+    ...(blockers !== undefined && { blockers }),
+    updatedAt: now,
+    ...(nextAction !== undefined && { nextAction }),
+    ...(state !== undefined && { state }),
+  };
+}
+
+// Shared pending site-warning releases for `notApplied` answers across `batch.history`,
+// `find.plan`, and `find.verify`: combines planner `warningDenials` with half-done
+// parked rows where `historyDenied` (for this mark) already landed, emitting a row
+// only when `evidence` or a cell other than `updatedAt` (from `parkedReleaseChanges`)
+// would actually change.
+export function pendingWarningReleases(storeBefore, storeAfter, { jobId, outcome, mark, now, warningDenials = [], covered } = {}) {
+  const applications = storeBefore?.applications ?? [];
+  const releases = [];
+  const handledIds = new Set();
+  for (const d of warningDenials) {
+    const app = applications.find((a) => a.applicationId === d.applicationId);
+    if (!app) continue;
+    handledIds.add(app.applicationId);
+    const wasLifted = Boolean(d.writeBlocker) || (app.state === 'parked' && !app.blockers.length);
+    const releaseChanges = parkedReleaseChanges(storeAfter, app, {
+      now,
+      wasLifted,
+      blockersAfterLift: d.blockers,
+      covered,
+    });
+    if (!d.writeEvidence && !releaseChanges) continue;
+    releases.push({
+      applicationId: app.applicationId,
+      writeEvidence: Boolean(d.writeEvidence),
+      evidence: d.evidence,
+      releaseChanges,
+      blockers: releaseChanges?.blockers ?? d.blockers,
+    });
+  }
+  if (outcome === 'notApplied') {
+    for (const app of applications) {
+      if (app.jobId !== jobId || app.state !== 'parked' || handledIds.has(app.applicationId)) continue;
+      if (!app.evidence.some((e) => e.kind === 'historyDenied' && e.mark === mark)) continue;
+      const releaseChanges = parkedReleaseChanges(storeAfter, app, {
+        now,
+        wasLifted: true,
+        blockersAfterLift: app.blockers.filter((b) => b !== 'history'),
+        covered,
+      });
+      if (!releaseChanges) continue;
+      releases.push({
+        applicationId: app.applicationId,
+        writeEvidence: false,
+        evidence: app.evidence,
+        releaseChanges,
+        blockers: releaseChanges.blockers,
+      });
+    }
+  }
+  return releases;
 }
 
 // `label` is one of LABELS, or null for a job that is only saved. `done` says why
@@ -95,13 +247,18 @@ export function jobState(store, job, { now, here }) {
   if (row && !tried && !NEVER_DISPATCHED.includes(row.state)) return is(label);
   if (!row && job.listId === null) return is(null);
   if (job.dismissed) return is(row || job.number !== null ? 'Skipped' : null);
-  if (priorAttempt(store, job)?.reason === 'applied') return is('Skipped', { done: 'applied' });
+  const brokenSamePosting = store.profile?.schemaVersion === 2
+    && store.jobs.some((one) => (one.jobId === job.jobId || samePosting(one, job)) && store.historyIntegrity?.get(one.jobId)?.whole === false);
+  if (!brokenSamePosting && priorAttempt(store, job)?.reason === 'applied') return is('Skipped', { done: 'applied' });
   if (row ? closedUnsent(row, job) : job.verification === 'closed') return is('Skipped', { done: 'closed' });
   if (row && (cancelled(store, row) || !job.selected)) return is('Skipped');
   if (!row && !(job.selected && job.verification === 'verified')) return is(null);
 
+  const isV2 = store.profile?.schemaVersion === 2;
   const isStop = (b) => HISTORY_STOPS.includes(b);
-  const held = !row || tried || row.blockers.some(isStop) ? barred(store, job, now) : null;
+  const hasV2Warning = isV2 && Boolean(row) && hasOpenSiteWarning(row, { version: 2 });
+  const hasV2Broken = isV2 && store.historyIntegrity?.get(job.jobId)?.whole === false;
+  const held = !row || tried || row.blockers.some(isStop) || hasV2Warning || hasV2Broken ? barred(store, job, now) : null;
   if (held?.kind === 'twin') return is('Skipped', { done: 'twin' });
   const [word, time] = HELD[held?.kind ?? 'history'];
   if (!row) return held ? is('Needs you', { needs: [word], minutes: time, next: held.why, held }) : is('Queued');
@@ -116,9 +273,10 @@ export function jobState(store, job, { now, here }) {
     });
   }
   if (row.state === 'parked') {
-    const waits = row.blockers.some(isStop) && Boolean(stopped);
+    const waits = (row.blockers.some(isStop) || hasV2Warning || hasV2Broken) && Boolean(stopped);
     const ready = 'Answered, ready to continue';
-    const needs = [...new Set(needed(store, row, ready).filter((one) => !isStop(one) || waits).map((one) => (isStop(one) ? word : BLOCKER_NAMES[one] ?? one)))];
+    const baseNeeds = needed(store, row, ready).filter((one) => !isStop(one) || waits).map((one) => (isStop(one) ? word : BLOCKER_NAMES[one] ?? one));
+    const needs = [...new Set([...(waits && !row.blockers.some(isStop) ? [word] : []), ...baseNeeds])];
     if (!needs.length && row.blockers.some(isStop)) return is(label, { needs: [ready] });
     // A question says its own next step.
     const note = external(waits && !held ? row.nextAction : withoutStops(row.nextAction));
@@ -126,6 +284,10 @@ export function jobState(store, job, { now, here }) {
     const why = held && row.blockers.join() === 'history' && note ? `${note.replace(/[.\s]*$/, '.')} ${held.why}` : held?.why;
     const next = why ?? (needs.length && row.blockers.join() === 'question' ? '' : note);
     return is(label, { needs: needs.length ? needs : ['Check the last attempt'], minutes: (waits ? time : 0) + minutesOf(others), next, held, waits });
+  }
+  if ((hasV2Warning || hasV2Broken) && held) {
+    const extra = row.state === 'prepared' && row.nextAction === HANDOFF_WAITS ? [BLOCKER_NAMES.captcha] : [];
+    return is('Needs you', { needs: [word, ...extra], minutes: time + (extra.length ? MINUTES.captcha : 0), next: held.why, held, waits: true });
   }
   // Ready, and still theirs to send.
   if (row.state === 'prepared' && row.nextAction === HANDOFF_WAITS) return is(label, { needs: [BLOCKER_NAMES.captcha], minutes: MINUTES.captcha, next: external(row.nextAction) });

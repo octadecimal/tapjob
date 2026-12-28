@@ -11,6 +11,9 @@ import { answered, conflicts, disputed, madeAt, reopened, unfinished } from '../
 import { mailFirst, refuseForMail } from '../../../shared/lib/late-mail.mjs';
 import { readProof, savedManifest, scanProof } from '../../../shared/lib/proof.mjs';
 import { DAILY_MAIL_LIMIT, localDay, mailUsed, nextDay } from './mail.mjs';
+import { planReadableUpdates } from '../../../shared/lib/readable-status.mjs';
+
+const withBefore = (before) => (before.length ? { before } : {});
 
 const BY_HAND = 'Tapjob cannot send this application again. The person can apply by hand on the employer’s site and tell Tapjob, which records it.';
 
@@ -65,5 +68,7 @@ export function planRetry(input, env) {
     evidence: [{ at: now, kind: 'retryOf', applicationId: last.applicationId, detail: `Follows an attempt recorded as ${last.state}` }],
     replyState: '', updatedAt: now,
   };
-  return { ok: true, applicationId: record.applicationId, appends: [context.append('Applications', record)], updates: beat(context) };
+  const afterStore = { ...store, applications: [...store.applications, record] };
+  const readable = planReadableUpdates(store, afterStore, context.update);
+  return { ok: true, applicationId: record.applicationId, ...withBefore(readable.before), appends: [context.append('Applications', record)], updates: [...readable.after, ...beat(context)] };
 }

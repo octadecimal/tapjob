@@ -3,10 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { acquireLocalLock, localLockState, noteClearing, releaseLocalLock, standingLock, takeOverLocalLock } from './local-lock.mjs';
 import { claimLock, describeLock, releaseLock, STALE_AFTER_MINUTES } from './writer.mjs';
 import { isUuid } from './values.mjs';
-import { openSheet, openRun, beat, lacks, lastActivity, misused, problem, readBinding, readsFor, refuse, remember } from './context.mjs';
+import { openSheet, openRun, beat, hasPendingLedger, lacks, lastActivity, misused, problem, readBinding, readsFor, refuse, remember } from './context.mjs';
 import { unfinished, usable } from './evidence.mjs';
 import { scanProof } from './proof.mjs';
 import { mailFirst } from './late-mail.mjs';
+import { planReadableUpdates } from './readable-status.mjs';
+
+const withBefore = (before) => (before.length ? { before } : {});
 
 // takeover: { runId, personConfirmedStopped: true } continues after a run that
 // died on this machine. A person has checked that it really stopped. Its
@@ -62,17 +65,25 @@ export function start(input, env) {
 }
 
 export function heartbeat(input, env) {
-  const context = openRun(input, env, { tabs: ['Profile'] });
+  const context = openRun(input, env, { tabs: ['Profile'], allowPendingLedger: true });
   return context.ok ? { ok: true, updates: beat(context) } : context;
 }
 
 // A run may always end itself, also after it was quiet for too long.
 export function stop(input, env) {
-  const context = openRun(input, env, { late: true });
+  const context = openRun(input, env, { late: true, allowPendingLedger: true });
   if (!context.ok) return context;
   const { value } = releaseLock(context.profile, context.owner);
   noteClearing(context.binding.sheetId, context.owner, { root: env.lockRoot });
-  return { ok: true, updates: context.update('Profile', 'lock', { value, updatedAt: env.now }), unfinished: unfinished(context) };
+  const readable = context.version === 2 && hasPendingLedger(input.root, context.owner.runId, env.session)
+    ? { before: [], after: [] }
+    : planReadableUpdates(context.store, context.store, context.update);
+  return {
+    ok: true,
+    ...withBefore(readable.before),
+    updates: [...readable.after, ...context.update('Profile', 'lock', { value, updatedAt: env.now })],
+    unfinished: unfinished(context),
+  };
 }
 
 // A run that cannot read the Sheet ends itself here alone. It stays blocked by what it
@@ -92,7 +103,7 @@ function stoppedUnread(input, env) {
 export function stopped(input, env) {
   if (input?.unread === true) return stoppedUnread(input, env);
   const gap = lacks(input, ['root', 'runId', ...readsFor(input, env)]);
-  if (gap) return problem(input) ?? gap;
+  if (gap) return problem(input, { versions: env?.versions }) ?? gap;
   const context = openSheet(input, env, { released: true, tabs: ['Profile'] });
   if (!context.ok) return context;
   if (!isUuid(input.runId)) return misused('No run has been started.');

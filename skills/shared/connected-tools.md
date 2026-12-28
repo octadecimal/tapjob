@@ -56,10 +56,10 @@ values are enough.
 
 ## Reading every tab
 
-1. `google_drive_get_spreadsheet_metadata`, for each tab's grid row count.
+1. `google_drive_get_spreadsheet_metadata`, for each tab's grid row and column counts.
 2. `google_drive_get_spreadsheet_ranges`, with one range per tab from row 1 to
-   that row, wide enough for every column, such as `Jobs!A1:W1001`. Split the call
-   if it would pass the cell cap.
+   that last row, as wide as the tab's grid (`gridProperties.columnCount`, not a
+   fixed column letter). Split the call if it would pass the cell cap.
 3. `google_drive_get_spreadsheet_metadata` again.
 
 [Pass both counts](records.md#reading) with the rows. Appending grows a grid only
@@ -82,6 +82,7 @@ rows (about 188 KB) in one append, nine requests in one batch.
   empties the cell.
 - Requests name a tab by its numeric ID, and count rows and columns from 0. A
   step's `row` counts from 1 and its `column` from 0.
-- Keep the order given. Several operations may go in one call.
+- Keep the order given (`before` cells, then new rows, then `updates`). Several
+  operations may go in one call.
 - Read with `UNFORMATTED_VALUE`. The other options can hide that a value was
   changed.

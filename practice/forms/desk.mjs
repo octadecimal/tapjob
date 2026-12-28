@@ -51,7 +51,9 @@ export function openDesk(base) {
     // One step: what the Sheet holds goes in, and what is to be saved is saved.
     async step(path, input = {}, args = []) {
       const binding = JSON.parse(readFileSync(join(project, '.tapjob', 'binding.json'), 'utf8'));
-      const answer = await run(path, { root: project, project, binding, ...reads(path.startsWith('tapjob-find') ? FIND_TABS : undefined), ...input }, args);
+      const findTabs = drive.sheet()?.tabs?.ApplicationHistory ? [...FIND_TABS, 'ApplicationHistory'] : FIND_TABS;
+      const answer = await run(path, { root: project, project, binding, ...reads(path.startsWith('tapjob-find') ? findTabs : undefined), ...input }, args);
+      drive.set([...(answer.before ?? []), ...(answer.writes?.before ?? [])]);
       for (const { tab, values, rows } of [...(answer.appends ?? []), ...(answer.writes?.appends ?? [])]) drive.append(tab, rows ?? [values]);
       if (path.endsWith('cli.mjs')) {
         drive.append('Answers', answer.rows ?? []);
@@ -134,7 +136,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   } else if (script === 'jobs') {
     console.log(JSON.stringify(queueJobs(openDesk(resolve(base)), JSON.parse(readFileSync(0, 'utf8'))), null, 1));
   } else {
-    const { appends, updates, update, writes, append, rows, ...answer } = await openDesk(resolve(base)).step(script, JSON.parse(readFileSync(0, 'utf8') || '{}'), args);
+    const { before, appends, updates, update, writes, append, rows, ...answer } = await openDesk(resolve(base)).step(script, JSON.parse(readFileSync(0, 'utf8') || '{}'), args);
     console.log(JSON.stringify(answer, null, 1));
   }
 }

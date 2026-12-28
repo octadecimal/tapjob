@@ -16,7 +16,11 @@ never by its position or the number of tabs.
 | Outreach | `outreachId, applicationId, contact, channel, state, occurredAt, evidence` |
 | Certifications | `certificationId, jurisdiction, weekEnding, applicationIds, outreachIds, state, evidence` |
 
-Outreach and Certifications stay empty for now.
+Outreach and Certifications stay empty for now. Version 2 Sheets add an
+append-only `ApplicationHistory` tab (`eventId, jobId, position, date, outcome,
+confidence, source, postingMatch, role, recordedAt, replaces, answerTo`) and
+three `Jobs` columns (`historyRows, applicationStatus, employerHistory`), where
+`ApplicationHistory` replaces the JSON `history` cell as the record.
 
 ## Cells
 
@@ -38,7 +42,9 @@ Outreach and Certifications stay empty for now.
   `{kind: "retryOf", applicationId}`, at most one, never looping. Two attempts the
   person accepts each get `{at, kind: "acceptedTwice", detail, attempts}`, naming
   every attempt covered as `{applicationId, attemptId, contrary}`, with `contrary`
-  the number of such entries it had.
+  the number of such entries it had. On version 2, each site history warning adds
+  `{at, kind: "historyWarning", detail}` and a person's `notApplied` denial adds
+  `{at, kind: "historyDenied", detail, mark, date, warnings}`.
 - The first row of each job in a batch records what the person approved:
   `{at, kind: "approved", detail, title, url}`, the job's title and URL then.
 - A job parked for a question or with demographic fields keeps what its form
@@ -167,6 +173,7 @@ these.
 
 ## Writing
 
-Write only owned cells, batching compatible ones, then re-read by ID. After a
-lost or partial append, run `reconcileAppend` on a complete fresh read and add
-only what is `missing`. Stop on `conflicting`.
+Write only owned cells, batching compatible ones in order (`before` cells ahead
+of new rows, then `appends`, then `updates`), then re-read by ID. After a lost
+or partial append, run `reconcileAppend` on a complete fresh read and add only
+what is `missing`. Stop on `conflicting`.

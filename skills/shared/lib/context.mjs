@@ -10,10 +10,11 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { APPLICATION_HISTORY_TAB, missingInput, SCHEMA_VERSION, workTabsForVersion, TapjobError } from './schema.mjs';
 import { assemblePages, encodeRecord, parseTable } from './table.mjs';
-import { loadStore, peekSchemaVersion } from './store.mjs';
+import { loadStore, peekSchemaVersion, simulateStore } from './store.mjs';
 import { cellUpdates } from './writes.mjs';
 import { checkWriter, checkAccount, checkSheet, sheetFault, holdsLock, heartbeat, describeLock, STALE_AFTER_MINUTES } from './writer.mjs';
 import { acquireLocalLock, forgetChecked, isFullPath, lastChecked, localLockHolder, noteChecked, renewLocalLock } from './local-lock.mjs';
+import { local, mark } from './claude-files.mjs';
 import { forgetMailbox } from './mailbox.mjs';
 import { isUuid } from './values.mjs';
 
@@ -157,9 +158,13 @@ const provenFirst = (input, result, options) => (result.missing ? problem(input,
 
 // Everything except the locks. `full` asks Drive's own word whenever that was,
 // `tabs` are the only ones this step reads.
-export const openSheet = (input, env, options) => provenFirst(input, readSheet(input, env, options), options);
+export const openSheet = (input, env, options) => {
+  const versions = options?.versions ?? env?.versions;
+  const opts = versions ? { ...options, versions } : options;
+  return provenFirst(input, readSheet(input, env, opts), opts);
+};
 
-function readSheet(input, env, { full, released, tabs, versions = [SCHEMA_VERSION] } = {}) {
+function readSheet(input, env, { full, released, tabs, versions = env?.versions ?? [SCHEMA_VERSION] } = {}) {
   const gap = lacks(input, ['root', ...readsFor(input, env, { full })]);
   if (gap) return gap;
   const found = readBinding(input.root);
@@ -192,9 +197,11 @@ function readSheet(input, env, { full, released, tabs, versions = [SCHEMA_VERSIO
   if (!identity.ok) return identity;
   const options = { interpretsInput: input.interpretsInput === true, version };
   return {
-    ok: true, session: env.session, checked: identity.full === true, root: input.root, lockRoot: env.lockRoot, binding, store, profile, now: env.now, owner: { deviceId: binding.deviceId, runId: input.runId },
+    ok: true, version, session: env.session, checked: identity.full === true, root: input.root, lockRoot: env.lockRoot, binding, store, profile, now: env.now, owner: { deviceId: binding.deviceId, runId: input.runId },
+    values,
     update: (tab, id, changes) => cellUpdates(tab, tables[tab], id, changes, options),
     append: (tab, record) => ({ tab, record, values: encodeRecord(tab, record, values[tab][0], options) }),
+    simulate: (plan) => simulateStore(values, plan, { tabs: Object.keys(values), versions: [version], interpretsInput: options.interpretsInput }),
   };
 }
 
@@ -233,17 +240,26 @@ export function holdLocks({ profile, owner, sheetId }, env, { late = false } = {
 }
 
 export const COME_BACK = 'This run was quiet for too long and first has to show that it is back.';
+export const LEDGER_PENDING_REASON = 'An earlier search step in this run still has unfinished writes. Run `tapjob-find` `verify` first before continuing.';
+
+export function hasPendingLedger(root, runId, session) {
+  if (!runId) return false;
+  const search = local(root, 'search.json');
+  const sessionMatch = (search?.session ?? null) === (session ? mark(session) : null);
+  return Boolean(search?.run === runId && sessionMatch && search?.ledger);
+}
 
 // The locks too. `after` is the time an earlier step gave the lock refresh it
 // asked for: a Sheet that does not show it was read too early, or not saved.
 // `needs` names the inputs this step adds. `late`: see holdLocks. Such a step is
 // refused with `again: true` once: it is run again when its `updates` are saved.
 // `held: true` on a refusal says that both locks are this run's all the same.
-export function openRun(input, env, { after, needs = [], late = false, full, tabs } = {}) {
+export function openRun(input, env, { after, needs = [], late = false, allowPendingLedger = false, full, tabs, versions = env?.versions } = {}) {
+  const opts = versions ? { versions } : undefined;
   const gap = lacks(input, ['root', 'runId', ...readsFor(input, env, { full }), ...needs]);
-  if (gap) return provenFirst(input, gap);
+  if (gap) return provenFirst(input, gap, opts);
   if (!isUuid(input?.runId)) return misused('No run has been started.');
-  const context = openSheet(input, env, { full, tabs });
+  const context = openSheet(input, env, { full, tabs, ...(versions && { versions }) });
   if (!context.ok) return context;
   const { profile, owner, binding } = context;
   const holds = holdLocks({ profile, owner, sheetId: binding.sheetId }, env, { late });
@@ -254,6 +270,9 @@ export function openRun(input, env, { after, needs = [], late = false, full, tab
     });
   }
   if (after && !(Date.parse(profile.lock.heartbeat) >= Date.parse(after))) return misused('The last save is not in the Sheet yet. Read it again.', { held: true });
+  if (context.version === 2 && !allowPendingLedger && hasPendingLedger(input.root, owner.runId, env.session)) {
+    return refuse(LEDGER_PENDING_REASON, { code: 'LEDGER_PENDING' });
+  }
   if (context.checked) remember(context, owner.runId, env);
   return { ...context, late: profile.lock.ending };
 }
@@ -266,7 +285,7 @@ export function holdsHere(input, env) {
   if (!binding) return false;
   const owner = { deviceId: binding.deviceId, runId: input.runId };
   try {
-    if (!holdsLock(loadStore({ tabs: input.tabs }, { tabs: ['Profile'] }).profile, owner)) return false;
+    if (!holdsLock(loadStore({ tabs: input.tabs }, { tabs: ['Profile'], ...(env?.versions && { versions: env.versions }) }).profile, owner)) return false;
   } catch (error) {
     if (!(error instanceof TapjobError)) throw error;
   }

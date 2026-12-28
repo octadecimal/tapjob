@@ -1,12 +1,14 @@
 // A receipt can come after an attempt was recorded as not sent. Nothing goes out
 // there again before this run has looked for it.
-import { test } from 'node:test';
+import { test as _unusedTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ids, jobRecord, applicationRecord } from '../skills/shared/fixtures/records.mjs';
 import { acknowledged, applyOnce, createWorld, startRun, stopRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import { TABS } from '../skills/shared/lib/schema.mjs';
+import { readSnapshot } from '../skills/shared/practice/services.mjs';
+import { adaptV2Records, forEachSchemaVersion, wrapV2Sheet } from './helpers/schema-versions.mjs';
 import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
 import { matches } from '../practice/agent/mail.mjs';
 import * as track from '../skills/tapjob-track/lib/reconcile.mjs';
@@ -21,6 +23,7 @@ const receipt = {
   text: `Employer H received your application for Example Role (${manifest.destination}).`, receivedAt: '2026-12-23T22:35:00.000Z', kind: 'receipt',
 };
 
+forEachSchemaVersion('late-mail', ({ version, test }) => {
 // Only the job of the manifest is left to do, and its first attempt was refused by
 // the form. `more` adds to the Sheet. Then a new run.
 async function afterRejection(more, body, { session } = {}) {
@@ -30,15 +33,18 @@ async function afterRejection(more, body, { session } = {}) {
     more?.(r);
     const approved = r.Profile.find((row) => row.key === `batch/${ids.batch}`);
     approved.value = JSON.stringify({ ...JSON.parse(approved.value), count: r.Applications.length });
+    if (version === 2) adaptV2Records(r);
   };
-  const world = createWorld({ steps: { ...batch, verify: ({ env: more, ...input }, env) => batch.verify(input, { ...env, ...more }), ...track, reconcile: (input, env) => track.reconcile(input, { ...env, session }), searches: (input, env) => searches(input, { ...env, session }) }, change });
+  const world = createWorld({ version, steps: { ...batch, verify: ({ env: more, ...input }, env) => batch.verify(input, { ...env, ...more }), ...track, reconcile: (input, env) => track.reconcile(input, { ...env, session }), searches: (input, env) => searches(input, { ...env, session }) }, change });
+  wrapV2Sheet(world.services, version);
   const save = async (name, extra) => {
     const result = await world.step(name, extra);
     await world.save(result);
     return result;
   };
   const set = async (tab, find, changes) => {
-    const headers = Object.keys(TABS[tab].columns);
+    const { tabs } = await readSnapshot(world.services, [tab]);
+    const headers = tabs[tab].pages[0].values[0];
     const { _row } = (await world.store())[tab.toLowerCase()].find(find);
     await world.services.sheet.updateCells(Object.entries(changes).map(([header, value]) => ({ tab, row: _row, column: headers.indexOf(header), value })));
   };
@@ -433,3 +439,4 @@ test('without Claude Code nothing of this is asked, told or kept', () => afterRe
   assert.equal((await look({ mailbox: nothing })).confirmed.mailFirst, undefined);
   assert.equal(existsSync(recordOf(world)), false);
 }));
+});

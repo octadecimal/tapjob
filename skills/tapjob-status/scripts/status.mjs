@@ -6,7 +6,7 @@
 //          file: as in ../../shared/lib/sheet-file.mjs, tabs: { <Tab>: ... } }
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { missingInput, TapjobError } from '../../shared/lib/schema.mjs';
+import { missingInput, SCHEMA_VERSION, TapjobError } from '../../shared/lib/schema.mjs';
 import { loadStore } from '../../shared/lib/store.mjs';
 import { isLockBlock, lockErrorReason, NO_ROOT_REASON, resolveLockRoot, standingLock } from '../../shared/lib/local-lock.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
@@ -14,6 +14,7 @@ import { retirePendingSave } from '../../shared/lib/claude-saves.mjs';
 import { proven } from '../../shared/lib/context.mjs';
 import { askedBy, countItems, doneItems, jobStates, needsTable, nextSteps } from '../../shared/lib/job-state.mjs';
 import { historyCovered, onlyMailGap } from '../../shared/lib/history.mjs';
+import { describeHistoryQuestion, describeSiteWarnings, notWholeJobs, v2HistoryQuestions } from '../../shared/lib/history-events.mjs';
 import { checkWriter, checkAccount, checkSheet, checkSheetFile, describeLock } from '../../shared/lib/writer.mjs';
 import { isOpen } from '../../shared/lib/questions.mjs';
 import { renderScreen, external, screenTime, savedZone } from '../../shared/lib/render.mjs';
@@ -27,8 +28,8 @@ function blocked(now, reason, actions, timeZone) {
 
 // For the caller to add and run again. The person is not told, unless something
 // is wrong already.
-function lacking(input, now, timeZone, { ok, reason, missing }) {
-  const found = proven(input, input?.binding, { writer: false, setup: false, tabs: TABS_READ });
+function lacking(input, now, timeZone, { ok, reason, missing }, versions = [SCHEMA_VERSION]) {
+  const found = proven(input, input?.binding, { writer: false, setup: false, tabs: TABS_READ, versions });
   if (found) return refused(now, found, timeZone);
   return { blocked: true, missing, text: `${JSON.stringify({ ok, reason, missing })}\n` };
 }
@@ -54,6 +55,8 @@ function screen(store, input, now, lockRoot, isBehind) {
   const needing = entries.filter((e) => e.needs.length);
   const unsure = entries.filter((e) => e.label === 'Uncertain');
   const twice = entries.filter((e) => e.conflict);
+  const allBroken = profile.schemaVersion === 2 ? notWholeJobs(store) : [];
+  const offListBroken = allBroken.filter((j) => !needing.some((e) => e.job.jobId === j.jobId && e.held?.ask?.some((a) => a.jobId === j.jobId && a.repair)));
   const covered = historyCovered(profile);
   // One whose run ended itself here holds nothing up.
   const lock = describeLock(standingLock(profile, input.binding.sheetId, { root: lockRoot }), { now });
@@ -77,16 +80,26 @@ function screen(store, input, now, lockRoot, isBehind) {
   items.push(...doneItems(entries));
   if (!store.jobs.length) items.push('No jobs saved yet');
   else if (!covered) items.push('Earlier applications not confirmed · new job counts are provisional');
+  if (allBroken.length) items.push(`History records need review · ${allBroken.length} ${plural(allBroken.length, 'job')}`);
   const linked = askedBy(store, entries);
   const unlinked = store.answers.filter((a) => !linked.has(a.answerId) && isOpen(store.answers, a)).length;
   if (unlinked) items.push(`Other unanswered questions · ${unlinked}`);
-  if (needsView && !needing.length && !unsure.length && !twice.length) items.push('Nothing needs you right now');
+  if (needsView && !needing.length && !unsure.length && !twice.length && !allBroken.length) items.push('Nothing needs you right now');
 
+  const brokenShown = needsView ? offListBroken : allBroken;
+  const brokenRows = brokenShown.map((job) => {
+    const q = describeHistoryQuestion(store, job, { now });
+    const name = [external(q.employer, 60), external(q.role, 60), external(q.date, 10)].filter(Boolean).join(' · ') || 'Earlier application';
+    const warnings = describeSiteWarnings(q.siteWarnings);
+    const detail = [q.issue, warnings].filter(Boolean).join('; ');
+    return [name, `History records need review: ${detail}. Say what happened.`];
+  });
   const tables = [
     {
       headers: ['More than one attempt', 'Shown as'],
       rows: twice.filter((e) => e.label !== 'Uncertain').map((e) => [jobName(e), e.label]),
     },
+    ...(brokenRows.length ? [{ headers: ['History needing review', 'What is needed'], rows: brokenRows }] : []),
     needsView
       ? { headers: ['Job', 'What is needed'], rows: needing.map((e) => [jobName(e), [e.needs.join(', '), e.next].filter(Boolean).join(' · ')]) }
       : needsTable(entries),
@@ -100,9 +113,9 @@ function screen(store, input, now, lockRoot, isBehind) {
   const actions = [];
   // able: this machine can write now. free: it may also act on applications.
   const able = writer.ok && lock.state === 'free';
-  const free = able && profile.setupComplete && covered && !twice.length;
+  const free = able && profile.setupComplete && covered && !twice.length && !allBroken.length;
   if (!profile.setupComplete && able) actions.push('Say “set up Tapjob” to finish setup.');
-  if (able && profile.setupComplete && !covered && store.jobs.length) actions.push(onlyMailGap(profile)
+  if (able && profile.setupComplete && (!covered || allBroken.length) && store.jobs.length) actions.push(!covered && onlyMailGap(profile) && v2HistoryQuestions(store).length === 0
     ? 'Say “finish my history check”, so these jobs can be approved.'
     : 'Say “find jobs” to confirm your earlier applications.');
   if (twice.length) actions.push('Check your email or the employer’s site for each job with more than one attempt.');
@@ -136,21 +149,21 @@ function refused(now, { about, refusal }, timeZone) {
 const NO_ROOT = () => missingInput(['root'], NO_ROOT_REASON);
 
 // project: the data project, from which Claude Code takes the binding and the rows.
-export function statusScreen(given, { session, project, lockRoot } = {}) {
+export function statusScreen(given, { session, project, lockRoot, versions = [SCHEMA_VERSION] } = {}) {
   const now = given?.now ?? new Date().toISOString();
   const where = typeof given?.root === 'string' ? given.root : project;
   const resolved = resolveLockRoot(where, { explicit: lockRoot });
   retirePendingSave(resolved.project, session);
   if (isLockBlock(resolved)) return blocked(now, resolved.reason.replace(/\.$/, ''), FIX_SHEET);
   const locksRoot = resolved.ok ? resolved.lockRoot : undefined;
-  if (session && !locksRoot) return lacking(given, now, undefined, NO_ROOT());
+  if (session && !locksRoot) return lacking(given, now, undefined, NO_ROOT(), versions);
   const { input, refusal, taken } = resolved.ok
     ? takeRead(given, { session, now, lockRoot: locksRoot }, { project: resolved.project ?? where, partial: true, bound: true, look: true })
     : { input: given };
   if (refusal?.missing) return { blocked: true, missing: refusal.missing, text: `${JSON.stringify(refusal)}\n` };
   if (refusal) return blocked(now, external(refusal.reason.replace(/\.$/, ''), 400), [`${AGAIN} in a new session.`]);
   if (session && !input?.tabs && !input?.binding) return blocked(now, NO_SHEET, FIRST);
-  const result = stateOf(input, now, locksRoot, taken?.left?.length > 0);
+  const result = stateOf(input, now, locksRoot, taken?.left?.length > 0, versions);
   if (!session || !result.missing) return result;
   const told = forClaude({ ok: false, reason: '', missing: result.missing }, input);
   return { blocked: true, missing: told.missing, text: `${JSON.stringify(told)}\n` };
@@ -158,36 +171,36 @@ export function statusScreen(given, { session, project, lockRoot } = {}) {
 const NO_SHEET = 'Tapjob is not set up on this machine, so no Sheet is bound';
 const FIRST = ['Say “set up Tapjob” to bind your Sheet.', `${AGAIN} after that.`];
 
-function stateOf(input, now, lockRoot, isBehind) {
-  if (!input?.tabs) return lacking(input, now, undefined, missingInput(['tabs']));
+function stateOf(input, now, lockRoot, isBehind, versions = [SCHEMA_VERSION]) {
+  if (!input?.tabs) return lacking(input, now, undefined, missingInput(['tabs']), versions);
   const timeZone = savedZone(input.tabs);
   if (!input.binding) return blocked(now, NO_SHEET, FIRST, timeZone);
   try {
-    const { profile } = loadStore(input, { tabs: ['Profile'] });
+    const { profile } = loadStore(input, { tabs: ['Profile'], versions });
     if (profile.mailbox) {
       const account = checkAccount(profile.mailbox, input.accounts ?? []);
-      if (account.missing) return lacking(input, now, timeZone, account);
+      if (account.missing) return lacking(input, now, timeZone, account, versions);
       if (!account.ok) return refused(now, { about: 'account', refusal: account }, timeZone);
     }
     const sheet = profile.mailbox ? checkSheet(input.binding, input.file, profile.mailbox) : checkSheetFile(input.binding, input.file);
-    if (sheet.missing) return lacking(input, now, timeZone, sheet);
+    if (sheet.missing) return lacking(input, now, timeZone, sheet, versions);
     if (!sheet.ok) return refused(now, { about: 'sheet', refusal: sheet }, timeZone);
     if (profile.profileId && input.binding.profileId !== profile.profileId) return blocked(now, 'This machine is bound to another profile', FIX_SHEET, timeZone);
     if (!profile.mailbox && !profile.setupComplete) return setupScreen(now, timeZone);
     let store;
     try {
-      store = loadStore(input, { tabs: TABS_READ });
+      store = loadStore(input, { tabs: TABS_READ, versions });
     } catch (error) {
       if (!profile.setupComplete && ['HEADERS', 'INCOMPLETE_READ', 'CHANGED_READ'].includes(error.code)) return setupScreen(now, timeZone);
       throw error;
     }
-    if (!lockRoot) return lacking(input, now, timeZone, NO_ROOT());
+    if (!lockRoot) return lacking(input, now, timeZone, NO_ROOT(), versions);
     return screen(store, input, now, lockRoot, isBehind);
   } catch (error) {
     const lockReason = lockErrorReason(error);
     if (lockReason) return blocked(now, lockReason.replace(/\.$/, ''), FIX_SHEET, timeZone);
     if (!(error instanceof TapjobError)) throw error;
-    if (error.missing) return lacking(input, now, timeZone, { ok: false, reason: error.message, missing: error.missing });
+    if (error.missing) return lacking(input, now, timeZone, { ok: false, reason: error.message, missing: error.missing }, versions);
     return refused(now, { about: 'tabs', refusal: { reason: error.message, code: error.code } }, timeZone);
   }
 }

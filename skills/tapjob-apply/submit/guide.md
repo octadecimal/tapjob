@@ -38,7 +38,7 @@ saving rules in [running a step](../../shared/steps.md). Every step up to `dispa
 
 | Step | Add | Then |
 | --- | --- | --- |
-| `begin` | `applicationId`, `transport`, `accounts` and `file` [in full](../../shared/steps.md#running-a-step); for email `posting` | Save. If refused with `parked`, save its `updates` and go to the next job |
+| `begin` | `applicationId`, `transport`, `accounts` and `file` [in full](../../shared/steps.md#running-a-step); for email `posting` | Save. If refused with `parked`, save its answer and go to the next job |
 | `record` | `applicationId`, `transport`; for email `posting` | Save |
 | `dispatch` | `applicationId`, `transport`, `action`, and `page`; for email `posting` and `message` | Act once, immediately |
 | `finish` | `applicationId`, `outcome` | Save. With `late: true`, `close`, then `stop` this run and start another |

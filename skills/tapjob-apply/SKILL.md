@@ -46,7 +46,7 @@ the jobs waiting and stop. Never work around it.
 | `prepare/cli.mjs` | [preparation](prepare/prepare.md) |
 
 `scripts/apply.mjs` takes the step input of [running a step](../shared/steps.md).
-Save its `appends` in order, then its `updates`. Receipts are settled with the
+Save its `before` when present, then its `appends` in order, then its `updates`. Receipts are settled with the
 `tapjob-track` skill inside this run, once, [at its end](#ending-a-run). Do it earlier
 only when `start` lists attempts under `unfinished` or `mailFirst`, or a step answers
 `reconcile`. `mailFirst` names attempts that did not go through as far as is known. A
@@ -83,8 +83,13 @@ that may be about such an attempt: only the person can say. In Away, ask when th
 ### Earlier applications
 
 `ask` lists earlier applications only the person can explain. Ask about each once,
-then `history` with `"resolutions": [{"jobId", "outcome", "date"}]`, `jobId` from
-`ask`. `outcome` is `notApplied`, `applied`, `rejected`, `withdrawn` or `closed`;
+then `history` with `"resolutions": [{"jobId", "outcome", "date", "mark?"}]`,
+`jobId` (and `mark`, when present on version 2) from `ask`. On version 2, if the
+person volunteers an answer without a `mark`, or the `mark` is out of date,
+`history` writes nothing and returns that job's current records and `mark` in
+`ask`; show that to the person, then send their answer again with that `mark`.
+`outcome` is
+`notApplied`, `applied`, `rejected`, `withdrawn` or `closed`;
 `date` is when it ended, if they know. Save. In `jobs`, each `ready` one goes ahead
 without another question: with an `applicationId`, `next` with it, or `retry` where
 `next` lists it there. Without one, steps 2, 4 and 5 again with its `listId`, also

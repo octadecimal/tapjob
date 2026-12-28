@@ -6,19 +6,21 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { missingInput, TABS, TapjobError } from '../../shared/lib/schema.mjs';
-import { loadStore } from '../../shared/lib/store.mjs';
-import { parseTable, assemblePages, encodeCell, encodeRecord } from '../../shared/lib/table.mjs';
+import { APPLICATION_HISTORY_TAB, missingInput, SCHEMA_VERSION, TABS, tabsForVersion, TapjobError } from '../../shared/lib/schema.mjs';
+import { loadStore, peekSchemaVersion, simulateStore } from '../../shared/lib/store.mjs';
+import { cloneJob, parseTable, assemblePages, encodeCell, encodeRecord } from '../../shared/lib/table.mjs';
 import { cellUpdates, reconcileAppend } from '../../shared/lib/writes.mjs';
 import { parseCell, isTime, isDate } from '../../shared/lib/values.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
-import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, holders, MAIL_GAP, oneRoleRule, onlyMailGap, reservable, settleHistory, standing, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
-import { batchesOf, queue } from '../../shared/lib/job-state.mjs';
+import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, holders, MAIL_GAP, oneRoleRule, onlyMailGap, reservable, settleHistory, standing, toldApplied, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
+import { createHistoryIndex, describeHistoryQuestion, describeIntegrityIssue, describeSiteWarnings, loadApplicationHistory, NOT_KEPT, notWholeJobs, planHistoryChange, plannedSavesOf, reconcileEvidenceLedger, v2HistoryQuestions, v2WarnedJobs } from '../../shared/lib/history-events.mjs';
+import { batchesOf, orderedReleaseUpdate, pendingWarningReleases, picked, queue } from '../../shared/lib/job-state.mjs';
+import { planReadableUpdates, readableTextsForStore } from '../../shared/lib/readable-status.mjs';
 import { DISPATCHED } from '../../shared/lib/states.mjs';
 import { checkWriter, checkAccount, checkSheet, claimLock, holdsLock, heartbeat, describeLock } from '../../shared/lib/writer.mjs';
 import { claudeSession, forClaude, takeRead } from '../../shared/lib/claude-reads.mjs';
-import { keepSave, lastSave, ownRun, retirePendingSave, stepBegins } from '../../shared/lib/claude-saves.mjs';
-import { COME_BACK, lacks, proven } from '../../shared/lib/context.mjs';
+import { forgetKept, keepSave, lastSave, ownRun, retirePendingSave, stepBegins } from '../../shared/lib/claude-saves.mjs';
+import { COME_BACK, hasPendingLedger, lacks, LEDGER_PENDING_REASON, proven } from '../../shared/lib/context.mjs';
 import { acquireLocalLock, isLockBlock, localLockHolder, localLockState, lockErrorReason, NO_ROOT_REASON, releaseLocalLock, renewLocalLock, resolveLockRoot, standingLock } from '../../shared/lib/local-lock.mjs';
 import { scopeApplies } from '../../shared/lib/answers.mjs';
 import { employerKey } from '../../shared/lib/employers.mjs';
@@ -27,7 +29,7 @@ import { forgetMailbox, mailboxFirst, ownMailbox } from '../../shared/lib/mailbo
 import { renderScreen, external, screenTime, savedZone } from '../../shared/lib/render.mjs';
 import { alertSender, webUrl, employerUrl, currentThread, belowFloor, payAgainst, readCriteria, ending, endFault, lastOf, unread, isCut, isCurrency, asked, isOld, REQUIREMENTS, PAY_PERIODS, BASES, enoughFor, MINUTES, FITS, WIDTHS, SOURCE_KINDS } from './leads.mjs';
 import { ONLY_MISSING, askedFor, endSearch, leftLines, openAfter, prepare, prove, settle as settleLists, settledIn, sourceName } from './handin.mjs';
-import { changeSearch, searchOf, startSearch } from './kept.mjs';
+import { changeSearch, searchOf, setSearchLedger, startSearch } from './kept.mjs';
 
 const TAB_LIST = ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'];
 const NOT_THEIRS = 'No alert mail found, and nothing showed that this is your mailbox';
@@ -57,12 +59,13 @@ const UNMET = 'you do not meet a requirement';
 const NOT_SAVED = [LOCATION, UNCHECKED, UNCLEAR, UNSHOWN];
 
 class Refusal extends Error {
-  constructor(reason, missing) {
+  constructor(reason, missing, code) {
     super(reason);
     this.missing = missing;
+    this.code = code;
   }
 }
-const refuse = (reason, missing) => { throw new Refusal(reason, missing); };
+const refuse = (reason, missing, code) => { throw new Refusal(reason, missing, code); };
 // What only the agent can put right. The person is shown nothing.
 class Correction extends Refusal {}
 const correct = (reason, missing) => { throw new Correction(reason, missing); };
@@ -73,19 +76,31 @@ const named = (v) => /[\p{L}\p{N}]/u.test(v);
 
 // ---- Reading and writing ----
 
-function read(input) {
+function read(input, versions = [SCHEMA_VERSION]) {
   if (!input?.tabs) need(missingInput(['tabs']));
-  const store = loadStore(input, { tabs: TAB_LIST });
-  const tables = Object.fromEntries(TAB_LIST.map((tab) => {
-    const values = assemblePages(tab, input.tabs[tab].pages);
-    return [tab, { ...parseTable(tab, values), header: values[0] }];
+  const store = loadStore(input, { tabs: TAB_LIST, versions });
+  const version = store.profile.schemaVersion ?? SCHEMA_VERSION;
+  const tabList = version === 2 ? [...TAB_LIST, APPLICATION_HISTORY_TAB] : TAB_LIST;
+  const values = {};
+  const tables = Object.fromEntries(tabList.map((tab) => {
+    const raw = assemblePages(tab, input.tabs[tab].pages);
+    values[tab] = raw;
+    return [tab, { ...parseTable(tab, raw, { version }), header: raw[0] }];
   }));
-  return { store, tables };
+  const simulate = (plan, interpretsInput = false) => simulateStore(values, plan, { tabs: tabList, versions: [version], interpretsInput });
+  return { store, tables, values, version, simulate };
 }
 
 function writer(ctx, input, runId) {
   const writes = { runId, appends: [], updates: [] };
-  const options = { interpretsInput: input.interpretsInput === true };
+  const options = { interpretsInput: input.interpretsInput === true, version: ctx.version };
+  const cellsFor = (tab, id, changes) => cellUpdates(tab, ctx.tables[tab], id, changes, options).map((u) => ({ ...u, id }));
+  const beforeUpdate = (tab, id, changes) => {
+    const cells = cellsFor(tab, id, changes);
+    if (!cells.length) return;
+    writes.before ??= [];
+    writes.before.push(...cells);
+  };
   const append = (tab, record) => {
     let entry = writes.appends.find((a) => a.tab === tab);
     if (!entry) writes.appends.push(entry = { tab, records: [], rows: [] });
@@ -93,7 +108,7 @@ function writer(ctx, input, runId) {
     entry.rows.push(encodeRecord(tab, record, ctx.tables[tab].header, options));
   };
   const update = (tab, id, changes) => {
-    writes.updates.push(...cellUpdates(tab, ctx.tables[tab], id, changes, options).map((u) => ({ ...u, id })));
+    writes.updates.push(...cellsFor(tab, id, changes));
   };
   const setProfile = (key, value, now) => {
     const text = typeof value === 'string' ? value : JSON.stringify(value);
@@ -108,7 +123,16 @@ function writer(ctx, input, runId) {
       update('Profile', key, { value: text, updatedAt: now });
     } else append('Profile', { key, value: text, scope: '', source: 'tapjob-find', updatedAt: now });
   };
-  return { writes, append, update, setProfile };
+  const reconcileReadable = (beforeStore, afterStore, opts) => planReadableUpdates(beforeStore, afterStore, cellsFor, opts);
+  const addReadableBefore = (cells) => {
+    if (!cells.length) return;
+    writes.before ??= [];
+    writes.before.push(...cells);
+  };
+  const addReadableAfter = (cells) => {
+    if (cells.length) writes.updates.push(...cells);
+  };
+  return { writes, beforeUpdate, append, update, setProfile, reconcileReadable, addReadableBefore, addReadableAfter };
 }
 
 // ---- Checks ----
@@ -194,6 +218,229 @@ function intake(jobs, history, env, now) {
     if (!job || !ANSWERS.includes(outcome)) refuse('That answer about an earlier application could not be matched.');
     job.history = settleHistory(job.history, { outcome, date }, now);
   }
+}
+
+// Shared helper for `intakeV2` and `simulateWholeLedger`:
+// computes Application evidence + release updates for a batch of planned v2 answers.
+function answerReleaseCells(ctx, pendingAnswers, ansBefore, ansRows, { now, interpretsInput = false } = {}) {
+  if (!pendingAnswers.length) return [];
+  const encOpts = { interpretsInput, version: 2 };
+  const evPreview = pendingAnswers.flatMap((a) => a.warningDenials.filter((d) => d.writeEvidence).flatMap((d) => cellUpdates('Applications', ctx.tables.Applications, d.applicationId, { evidence: d.evidence }, encOpts)));
+  const blPreview = pendingAnswers.flatMap((a) => a.warningDenials.filter((d) => d.writeBlocker).flatMap((d) => cellUpdates('Applications', ctx.tables.Applications, d.applicationId, { blockers: d.blockers }, encOpts)));
+  const afterHistory = ctx.simulate({
+    before: ansBefore,
+    appends: ansRows.length ? [{ tab: APPLICATION_HISTORY_TAB, rows: ansRows.map((r) => encodeRecord(APPLICATION_HISTORY_TAB, r, ctx.tables[APPLICATION_HISTORY_TAB].header, encOpts)) }] : [],
+    updates: [...evPreview, ...blPreview],
+  }, interpretsInput);
+  const coveredNow = historyCovered(ctx.store.profile);
+  const releases = [];
+  for (const ans of pendingAnswers) {
+    for (const rel of pendingWarningReleases(ctx.store, afterHistory, { ...ans, now, covered: coveredNow })) {
+      releases.push({ ...rel, answerJobId: ans.jobId });
+    }
+  }
+  return releases;
+}
+
+function evidenceLedgerEntry(jobId, saves) {
+  return {
+    jobId,
+    baseStateDigest: saves[0].baseStateDigest,
+    baseHistoryRows: saves[0].baseHistoryRows,
+    stages: saves.map((s) => ({
+      rows: s.rows,
+      historyRows: s.historyRows,
+      expectedWhole: s.expectedWhole,
+    })),
+  };
+}
+
+function intakeV2(ctx, jobs, history, env, now) {
+  const { store } = ctx;
+  const entriesByJob = new Map();
+  const newJobIds = new Set();
+  for (const entry of list(history?.entries)) {
+    const employer = string(entry?.employer, 200);
+    if (!named(employer)) correct('Each earlier application needs an employer name.');
+    const identity = { employerKey: keyFor(jobs, employer), postingId: string(entry.postingId, 200), url: webUrl(entry.url), aliases: [] };
+    const identified = Boolean(identity.postingId || identity.url);
+    const known = HISTORY_OUTCOMES.includes(entry.disposition);
+    const role = string(entry.role, 200);
+    const record = {
+      source: string(entry.evidence, 200) || 'earlier records',
+      date: isDate(entry.date) || isTime(entry.date) ? entry.date : '',
+      outcome: known ? entry.disposition : 'uncertain',
+      confidence: identified && known && entry.confidence === 'confirmed' ? 'confirmed' : 'ambiguous',
+      role,
+    };
+    let job = identified
+      ? jobs.find((j) => samePosting(j, identity))
+      : jobs.find((j) => j.employerKey === identity.employerKey && !j.postingId && !j.url && j.title === role);
+    if (!job) {
+      job = blankJob(env.newId(), {
+        employer, ...identity, title: role, source: 'earlier history',
+        historyRows: '', applicationStatus: '', employerHistory: '',
+      });
+      jobs.push(job);
+      newJobIds.add(job.jobId);
+    }
+    let bucket = entriesByJob.get(job.jobId);
+    if (!bucket) entriesByJob.set(job.jobId, (bucket = []));
+    bucket.push(record);
+  }
+
+  const resolutions = list(history?.resolutions);
+  const resolvedIds = new Set();
+  const missingMarkJobs = [];
+  for (const res of resolutions) {
+    const job = store.jobs.find((j) => j.jobId === res?.jobId);
+    if (!job || !ANSWERS.includes(res?.outcome) || resolvedIds.has(job.jobId)) {
+      refuse('That answer about an earlier application could not be matched.');
+    }
+    if (entriesByJob.has(job.jobId)) {
+      refuse('Cannot add new history entries and answer about the same job in one step.');
+    }
+    if (typeof res.mark !== 'string' || !res.mark.trim()) {
+      missingMarkJobs.push(job);
+    }
+    resolvedIds.add(job.jobId);
+  }
+  if (missingMarkJobs.length) {
+    return {
+      staleMarks: true,
+      code: 'STALE_MARK',
+      reason: 'Each version 2 history answer needs the mark from the question. Show the current records in `ask` and send the answer again with its `mark`.',
+      ask: missingMarkJobs.map((job) => describeHistoryQuestion(store, job, { now, includeEntries: true })),
+    };
+  }
+
+  const sheetIndex = createHistoryIndex(store);
+  const newJobHistoryRows = [];
+  const evidenceEntries = [];
+  const allPlannedRows = [];
+  const pendingAnswers = [];
+  const answerBeforeCells = [];
+  const answerRows = [];
+
+  for (const [jobId, entries] of entriesByJob) {
+    const workingJob = jobs.find((j) => j.jobId === jobId);
+    if (newJobIds.has(jobId)) {
+      const planned = planHistoryChange(store, workingJob, { kind: 'init', entries }, { now, sheetIndex });
+      if (!planned.ok && planned.code === 'STALE_MARK') {
+      return {
+        staleMarks: true,
+        code: 'STALE_MARK',
+        reason: planned.reason,
+        ask: [describeHistoryQuestion(store, storeJob, { now, includeEntries: true })],
+      };
+    }
+    if (!planned.ok) refuse(planned.reason);
+      const { first } = plannedSavesOf(planned);
+      workingJob.historyRows = first?.historyRows ?? planned.historyRows;
+      if (first?.rows.length) {
+        newJobHistoryRows.push(...first.rows);
+        allPlannedRows.push(...first.rows);
+        sheetIndex.register(first.rows);
+      }
+    } else {
+      const storeJob = store.jobs.find((j) => j.jobId === jobId);
+      const planned = planHistoryChange(store, storeJob, { kind: 'evidence', entries }, { now, sheetIndex });
+      if (!planned.ok && planned.code === 'STALE_MARK') {
+      return {
+        staleMarks: true,
+        code: 'STALE_MARK',
+        reason: planned.reason,
+        ask: [describeHistoryQuestion(store, storeJob, { now, includeEntries: true })],
+      };
+    }
+    if (!planned.ok) refuse(planned.reason);
+      const { saves } = plannedSavesOf(planned);
+      if (saves.length) {
+        evidenceEntries.push(evidenceLedgerEntry(jobId, saves));
+        let finalHistoryRows = storeJob.historyRows;
+        for (const s of saves) {
+          if (s.rows.length) {
+            allPlannedRows.push(...s.rows);
+            sheetIndex.register(s.rows);
+          }
+          if (s.historyRows !== undefined) finalHistoryRows = s.historyRows;
+        }
+        workingJob.historyRows = finalHistoryRows;
+      }
+    }
+  }
+
+  for (const res of resolutions) {
+    const storeJob = store.jobs.find((j) => j.jobId === res.jobId);
+    const workingJob = jobs.find((j) => j.jobId === res.jobId);
+    const planned = planHistoryChange(store, storeJob, { kind: 'answer', outcome: res.outcome, date: res.date, mark: res.mark }, { now, sheetIndex });
+    if (!planned.ok && planned.code === 'UNCOPIED_OLD_HISTORY') {
+      const copy = planHistoryChange(store, storeJob, { kind: 'oldCell' }, { now, sheetIndex });
+      if (!copy.ok) refuse(copy.reason);
+      return { uncopied: true, code: planned.code, reason: planned.reason, jobId: res.jobId, copy };
+    }
+    if (!planned.ok && planned.code === 'STALE_MARK') {
+      return {
+        staleMarks: true,
+        code: 'STALE_MARK',
+        reason: planned.reason,
+        ask: [describeHistoryQuestion(store, storeJob, { now, includeEntries: true })],
+      };
+    }
+    if (!planned.ok) refuse(planned.reason);
+    const { saves, first } = plannedSavesOf(planned);
+    if (saves.length) {
+      evidenceEntries.push(evidenceLedgerEntry(res.jobId, saves));
+    }
+    if (first) {
+      if (first.historyRows !== undefined && first.historyRows !== storeJob.historyRows) {
+        workingJob.historyRows = first.historyRows;
+        answerBeforeCells.push(...cellUpdates('Jobs', ctx.tables.Jobs, res.jobId, { historyRows: first.historyRows }, { version: 2 }));
+      }
+      if (first.rows.length) {
+        allPlannedRows.push(...first.rows);
+        answerRows.push(...first.rows);
+        sheetIndex.register(first.rows);
+      }
+      pendingAnswers.push({ jobId: res.jobId, outcome: res.outcome, mark: res.mark, warningDenials: first.warningDenials ?? [] });
+    }
+  }
+
+  // Simulate post-history applications through the real loader for decisions, and fix
+  // the exact ordered release cells (`blockers`, `updatedAt`, `nextAction`, `state`) once in the ledger.
+  let simApps = store.applications;
+  const releaseCells = [];
+  if (pendingAnswers.length) {
+    const releases = answerReleaseCells(ctx, pendingAnswers, answerBeforeCells, answerRows, { now });
+    const relUpdates = [];
+    for (const rel of releases) {
+      const origApp = store.applications.find((a) => a.applicationId === rel.applicationId);
+      if (rel.writeEvidence) {
+        relUpdates.push(...cellUpdates('Applications', ctx.tables.Applications, rel.applicationId, { evidence: rel.evidence }, { version: 2 }));
+        releaseCells.push({ tab: 'Applications', id: rel.applicationId, header: 'evidence', was: origApp.evidence, want: rel.evidence, answerJobId: rel.answerJobId });
+      }
+      if (rel.releaseChanges) {
+        const ordered = orderedReleaseUpdate(rel.releaseChanges, now);
+        relUpdates.push(...cellUpdates('Applications', ctx.tables.Applications, rel.applicationId, ordered, { version: 2 }));
+        for (const [header, want] of Object.entries(ordered)) {
+          releaseCells.push({ tab: 'Applications', id: rel.applicationId, header, was: origApp[header], want, answerJobId: rel.answerJobId });
+        }
+      }
+    }
+    simApps = ctx.simulate({
+      before: answerBeforeCells,
+      appends: answerRows.length ? [{ tab: APPLICATION_HISTORY_TAB, rows: answerRows.map((r) => encodeRecord(APPLICATION_HISTORY_TAB, r, ctx.tables[APPLICATION_HISTORY_TAB].header, { version: 2 })) }] : [],
+      updates: relUpdates,
+    }).applications;
+  }
+  const loaded = loadApplicationHistory(jobs, [...(store.applicationHistory ?? []), ...allPlannedRows]);
+  return {
+    uncopied: false,
+    newJobHistoryRows,
+    evidenceEntries,
+    releaseCells,
+    working: { ...store, jobs, applications: simApps, applicationHistory: loaded.rows, historyIntegrity: loaded.integrity },
+  };
 }
 
 // The sources whose range nobody knows: not read, or without both dates.
@@ -651,12 +898,36 @@ const coverageRows = (profile) => Object.entries(profile).filter(([k]) => k.star
 
 // ---- Commands ----
 
-function historyQuestion(profile, jobs, waiting) {
+function historyQuestion(store, waiting, now) {
+  const { profile, jobs } = store;
   const history = profile.historyCoverage;
+  if (profile.schemaVersion === 2) {
+    const broken = notWholeJobs(store);
+    const warned = v2WarnedJobs(store);
+    const describe = (j) => describeHistoryQuestion(store, j, { now });
+    const unique = (items) => {
+      const seen = new Set();
+      return items.filter((j) => !seen.has(j.jobId) && (seen.add(j.jobId), true)).map(describe);
+    };
+    const allToAsk = v2HistoryQuestions(store);
+    if (!history) {
+      return allToAsk.length ? { ask: 'inventory', unsettled: allToAsk.map(describe) } : { ask: 'inventory' };
+    }
+    // The mail gap is no question. Without it, history nobody confirmed still needs its answer,
+    // unless a damaged job, uncopied old cell, open site warning or unsettled record is already waiting.
+    if (history.confirmed !== true && !list(history.gaps).some((gap) => gap !== MAIL_GAP) && !allToAsk.length) {
+      return { ask: 'inventory' };
+    }
+    if (!historyCovered(profile)) {
+      return { ask: 'gaps', gaps: history.gaps ?? [], unsettled: allToAsk.map(describe) };
+    }
+    const coveredToAsk = unique([...broken, ...warned, ...waiting]);
+    return coveredToAsk.length ? { ask: 'unsettled', unsettled: coveredToAsk } : null;
+  }
   // The mail gap is no question. Without it, history nobody confirmed still needs its answer.
   if (!history || (history.confirmed !== true && !list(history.gaps).some((gap) => gap !== MAIL_GAP) && !jobs.some((j) => j.history.some(unsettled)))) return { ask: 'inventory' };
   if (!historyCovered(profile)) return { ask: 'gaps', gaps: history.gaps ?? [], unsettled: jobs.filter((j) => j.history.some(unsettled)).map(about) };
-  return waiting.length ? { ask: 'unsettled', unsettled: waiting } : null;
+  return waiting.length ? { ask: 'unsettled', unsettled: waiting.map(about) } : null;
 }
 
 const LOOK_UP = /not read on the employer’s own page|not seen to be open/;
@@ -687,14 +958,21 @@ function uncheckedEmployers(store, openListId, now) {
   return out;
 }
 
-function approvalState(store, openListId, now) {
+function approvalState(store, openListId, now, { pendingLedger = false } = {}) {
   const { profile } = store;
+  if (profile.schemaVersion === 2 && pendingLedger) {
+    return {
+      ok: false,
+      why: 'An earlier search step in this run still has unfinished writes.',
+      first: 'Run `tapjob-find` `verify` first before approving or naming any job.',
+    };
+  }
   if (historyCovered(profile)) {
     return { ok: true, jobs: approvable(store, openListId, now).map(({ listId, number, employer, title, url }) => ({ listId, number, employer, title, url })) };
   }
   const history = profile.historyCoverage;
   const gaps = list(history?.gaps);
-  const onlyMail = onlyMailGap(profile);
+  const onlyMail = onlyMailGap(profile) && v2HistoryQuestions(store).length === 0;
   const why = !history ? 'Earlier applications have not been checked yet.'
     : gaps.length ? `Earlier applications are not confirmed yet: ${gaps.join('; ')}.`
     : 'Earlier applications are not confirmed yet.';
@@ -711,13 +989,18 @@ function check(ctx, input, env) {
   const { criteria } = need(readCriteria(profile.search));
   // Another run's lock stops the search before it starts.
   if (profile.lock && !holdsLock(profile, { deviceId: input.binding.deviceId, runId: input.runId })) need(claimLock({ binding: input.binding, profile: claimable(profile, input.binding.sheetId, env.lockOptions), runId: '', now: input.now }));
-  const waiting = new Set(store.jobs.filter((j) => onHold(j) && j.reason.startsWith('Waiting on')).flatMap((j) => holders(store, store.jobs, j, input.now)));
+  const waiting = new Set(store.jobs.filter((j) => (onHold(j) && j.reason.startsWith('Waiting on'))
+    || (profile.schemaVersion === 2 && picked(j))).flatMap((j) => holders(store, store.jobs, j, input.now)));
   const open = openLists(store);
   if (open.length > 1) refuse('More than one list is waiting to be approved. Someone needs to look at the Jobs tab.');
   const latest = new Map();
   for (const row of coverageRows(profile).filter((r) => r.scope === scopeOf(criteria)).sort((a, b) => String(a.at ?? a.date).localeCompare(String(b.at ?? b.date)) || a.pass - b.pass)) {
     latest.set(row.source, { source: row.source, query: row.query, cursor: row.cursor, complete: row.complete, gaps: row.gaps, date: row.date });
   }
+  const pendingLedger = ctx.version === 2
+    && Boolean(input.runId)
+    && holdsLock(profile, { deviceId: input.binding.deviceId, runId: input.runId })
+    && hasPendingLedger(env.project, input.runId, env.session);
   return {
     ok: true, criteria, openList: open[0] ?? null, resume: [...latest.values()],
     waiting: store.jobs.filter((j) => open[0] && j.listId === open[0] && !j.dismissed && j.verification !== 'closed' && heldFor(j.reason) && !heldFor(j.reason).refused)
@@ -725,13 +1008,13 @@ function check(ctx, input, env) {
     // Seen by an earlier search and never looked for at the employer.
     lookUp: store.jobs.filter((j) => !j.listId && !j.dismissed && j.verification === 'unverified' && j.checkedAt && !isOld(j.checkedAt, input.now) && partsOf(j.reason, HELD).some((why) => LOOK_UP.test(why) && !why.includes(LOOKED)))
       .slice(-25).map((j) => ({ employer: j.employer, title: j.title, links: [j.url, ...j.aliases].filter(Boolean) })),
-    historyQuestion: historyQuestion(profile, store.jobs, [...waiting].map(about)),
+    historyQuestion: historyQuestion(store, [...waiting], input.now),
     historyFrom: firstDay({ from: profile.historyCoverage?.from, undated: openEnded(profile.historyCoverage), first: profile.historyCoverage?.first }, knownDatesOf(profile, store)),
     historyKnown: earliestDate(knownDatesOf(profile, store)),
     historyFirst: profile.historyCoverage?.first ?? null,
     historyUndated: profile.historyCoverage?.first ? [] : openEnded(profile.historyCoverage),
     historyEmployers: uncheckedEmployers(store, open[0], input.now),
-    approval: approvalState(store, open[0], input.now),
+    approval: approvalState(store, open[0], input.now, { pendingLedger }),
   };
 }
 
@@ -789,6 +1072,7 @@ function lock(ctx, input, env) {
   }
   // What the Sheet has settled is not shown again from an employer's list.
   startSearch(env.project, env.session, { run: runId, started: input.now, known: settledIn(ctx.store.jobs) });
+  if (ctx.version === 2) out.writes.ledger = { runId, appends: [], evidence: [], cells: [], coverage: null };
   return { ok: true, runId, writes: out.writes };
 }
 
@@ -801,8 +1085,40 @@ function refresh(ctx, input, env) {
   const owner = { deviceId: input.binding.deviceId, runId: input.runId };
   if (!input.runId || !holdsLock(ctx.store.profile, owner) || !renewLocalLock(input.binding.sheetId, owner, env.lockOptions).ok) refuse('This run does not hold the lock.');
   const out = writer(ctx, input, input.runId);
+  if (ctx.version === 2) {
+    const prevLock = ctx.tables.Profile.records.find((r) => r.key === 'lock');
+    const nextVal = JSON.stringify(need(heartbeat(ctx.store.profile, owner, input.now)).value);
+    if (!hasPendingLedger(env.project, input.runId, env.session)) {
+      const readable = out.reconcileReadable(ctx.store, ctx.store);
+      out.addReadableBefore(readable.before);
+      out.addReadableAfter(readable.after);
+    }
+    out.writes.ledger = {
+      runId: input.runId,
+      appends: [],
+      evidence: [],
+      cells: prevLock ? [
+        { tab: 'Profile', id: 'lock', header: 'value', was: prevLock.value, want: nextVal },
+        { tab: 'Profile', id: 'lock', header: 'updatedAt', was: prevLock.updatedAt, want: input.now },
+      ] : [],
+      coverage: null,
+    };
+  }
   alive(out, ctx.store.profile, owner, input.now);
   return { ok: true, writes: out.writes };
+}
+
+function requireLedgerClear(ctx, input, env) {
+  if (ctx.version !== 2) return;
+  const kept = searchOf(env.project, env.session, input.runId);
+  if (!kept?.ledger) return;
+  const status = emitNextFromLedger(ctx, input, kept.ledger);
+  if (status.done && !status.changed.length) {
+    changeSearch(env.project, env.session, input.runId, (search) => { delete search.ledger; });
+    if (env.session) forgetKept(env.project, env.session, ['save', 'sent']);
+    return;
+  }
+  refuse(LEDGER_PENDING_REASON, undefined, 'LEDGER_PENDING');
 }
 
 // Releases only this run's locks. The Sheet is written only after the writer,
@@ -815,7 +1131,7 @@ function unlock(input, env) {
   let keep = false;
   let unread = true;
   try {
-    const ctx = read(input);
+    const ctx = read(input, env.versions);
     const { profile } = ctx.store;
     prove(env.project, env.session, ctx.store);
     const out = writer(ctx, input, runId);
@@ -834,7 +1150,21 @@ function unlock(input, env) {
         out.setProfile('lock', '', input.now);
       } else if (renewLocalLock(binding.sheetId, owner, env.lockOptions).ok) {
         keep = true;
-        out.setProfile('lock', need(heartbeat(profile, owner, input.now)).value, input.now);
+        const nextVal = need(heartbeat(profile, owner, input.now)).value;
+        out.setProfile('lock', nextVal, input.now);
+        if (ctx.version === 2) {
+          const prevLock = ctx.tables.Profile.records.find((r) => r.key === 'lock');
+          out.writes.ledger = {
+            runId,
+            appends: [],
+            evidence: [],
+            cells: prevLock ? [
+              { tab: 'Profile', id: 'lock', header: 'value', was: prevLock.value, want: JSON.stringify(nextVal) },
+              { tab: 'Profile', id: 'lock', header: 'updatedAt', was: prevLock.updatedAt, want: input.now },
+            ] : [],
+            coverage: null,
+          };
+        }
         return { ok: false, again: true, reason: `${COME_BACK} Make these writes, read the Sheet again and run \`unlock\` again.`, writes: out.writes };
       }
     }
@@ -846,6 +1176,7 @@ function unlock(input, env) {
 
 function plan(ctx, input, env) {
   const owner = guard(ctx, input, env);
+  requireLedgerClear(ctx, input, env);
   const { store } = ctx;
   const { profile } = store;
   const { now, width, history } = input;
@@ -867,9 +1198,35 @@ function plan(ctx, input, env) {
   const { own = true, reason, missing: unproven } = matters || (env.session && input.mailbox) ? ownMailbox(mailRun(input, profile.mailbox, env), input.mailbox) : {};
   if (unproven) refuse(reason, unproven);
 
-  const jobs = store.jobs.map((j) => structuredClone(j));
-  const working = { ...store, jobs };
-  intake(jobs, history, env, now);
+  const jobs = store.jobs.map(cloneJob);
+  let working = { ...store, jobs };
+  let v2 = null;
+  if (ctx.version === 2) {
+    v2 = intakeV2(ctx, jobs, history, env, now);
+    if (v2.staleMarks) {
+      return { ok: false, code: v2.code, reason: v2.reason, ask: v2.ask };
+    }
+    if (v2.uncopied) {
+      const { saves: copySaves } = plannedSavesOf(v2.copy);
+      if (!copySaves.length) {
+        const emptyOut = writer(ctx, input, input.runId);
+        alive(emptyOut, profile, owner, now);
+        return { ok: false, code: v2.code, reason: v2.reason, writes: emptyOut.writes };
+      }
+      const ledger = {
+        runId: input.runId,
+        appends: [],
+        evidence: [evidenceLedgerEntry(v2.jobId, copySaves)],
+        cells: [],
+        coverage: null,
+      };
+      const emitted = emitNextFromLedger(ctx, input, ledger, { owner });
+      return { ok: false, code: v2.code, reason: v2.reason, writes: emitted.writes };
+    }
+    working = v2.working;
+  } else {
+    intake(jobs, history, env, now);
+  }
 
   const ignored = { sender: 0, kind: 0, unidentified: 0 };
   const removed = [];
@@ -895,7 +1252,8 @@ function plan(ctx, input, env) {
   // only some of them would have it removed, it stays, in doubt.
   const judge = (job, readings, lead, options) => {
     const weighed = weigh(lead, job.employerKey, store.answers, width, { ...options, floor: criteria.payFloor });
-    const prior = priorAttempt(working, job);
+    const brokenHere = ctx.version === 2 && working.jobs.some((one) => (one.jobId === job.jobId || samePosting(one, job)) && working.historyIntegrity?.get(one.jobId)?.whole === false);
+    const prior = brokenHere ? null : priorAttempt(working, job);
     const latest = readAt(readings[0]);
     const newest = latest === -Infinity ? [] : readings.filter((m) => readAt(m) === latest).map(outOf);
     const drop = skip.has(job.employerKey) ? 'employer you skip'
@@ -1032,13 +1390,15 @@ function plan(ctx, input, env) {
   // Earlier applications may only be told now: a ticked job nobody read again loses
   // its tick to them too, also one the person added.
   for (const job of jobs.filter((j) => j.selected && !j.dismissed && open[0] && j.listId === open[0] && !applied.has(j.jobId))) {
-    const reason = priorAttempt(working, job)?.reason;
+    const brokenHere = ctx.version === 2 && working.jobs.some((one) => (one.jobId === job.jobId || samePosting(one, job)) && working.historyIntegrity?.get(one.jobId)?.whole === false);
+    const reason = brokenHere ? null : priorAttempt(working, job)?.reason;
     if (reason === 'applied' || reason === 'unresolved') {
       dismiss(job, reason === 'applied' ? 'already applied' : 'an earlier attempt is unresolved');
       continue;
     }
-    for (const other of holders(store, jobs, job, now)) ask.set(other.jobId, about(other));
-    for (const id of bar(store, jobs.map((j) => (j.listId === open[0] && !applied.has(j.jobId) ? { ...j, selected: false } : j)), job, now)) ask.set(id, about(jobs.find((j) => j.jobId === id)));
+    for (const other of holders(working, jobs, job, now)) ask.set(other.jobId, about(other));
+    if (ctx.version === 2) for (const other of toldApplied(working, job)) ask.set(other.jobId, about(other));
+    for (const id of bar(working, jobs.map((j) => (j.listId === open[0] && !applied.has(j.jobId) ? { ...j, selected: false } : j)), job, now)) ask.set(id, about(jobs.find((j) => j.jobId === id)));
   }
   // One that had its tick goes first, so that no new role at its employer takes it.
   for (const { job, lead, waiting, again, had } of [...listable.filter((l) => l.had), ...listable.filter((l) => !l.had)]) {
@@ -1048,28 +1408,54 @@ function plan(ctx, input, env) {
       // Waiting or not, the pass found it.
       count('yield', lead);
     }
-    for (const other of holders(store, jobs, job, now)) ask.set(other.jobId, about(other));
+    for (const other of holders(working, jobs, job, now)) ask.set(other.jobId, about(other));
+    if (ctx.version === 2) for (const other of toldApplied(working, job)) ask.set(other.jobId, about(other));
     if (waiting) continue;
-    for (const id of tick(store, jobs, job, now)) ask.set(id, about(jobs.find((j) => j.jobId === id)));
+    for (const id of tick(working, jobs, job, now)) ask.set(id, about(jobs.find((j) => j.jobId === id)));
     if (job.selected && !had) count('ready', lead);
   }
 
   const out = writer(ctx, input, input.runId);
+  const v2SkipCols = new Set(['history', 'historyRows', 'applicationStatus', 'employerHistory']);
+  const jobCols = Object.keys(tabsForVersion(ctx.version).Jobs.columns);
+  const v2NewJobs = [];
+  const v2Cells = [];
   for (const job of jobs) {
     const before = store.jobs.find((j) => j.jobId === job.jobId);
     if (!before) {
-      out.append('Jobs', job);
+      if (ctx.version === 2) {
+        if (!job.historyRows) {
+          const init = planHistoryChange(store, job, { kind: 'init', entries: [] }, { now });
+          if (!init.ok) refuse(init.reason);
+          job.historyRows = plannedSavesOf(init).first?.historyRows ?? init.historyRows;
+        }
+        job.applicationStatus = '';
+        job.employerHistory = '';
+        v2NewJobs.push(job);
+      } else {
+        out.append('Jobs', job);
+      }
       continue;
     }
-    const changes = Object.fromEntries(Object.keys(TABS.Jobs.columns)
-      .filter((key) => JSON.stringify(before[key]) !== JSON.stringify(job[key])).map((key) => [key, job[key]]));
-    if (Object.keys(changes).length) out.update('Jobs', job.jobId, changes);
+    const changes = Object.fromEntries(jobCols
+      .filter((key) => !(ctx.version === 2 && v2SkipCols.has(key)) && JSON.stringify(before[key]) !== JSON.stringify(job[key]))
+      .map((key) => [key, job[key]]));
+    if (Object.keys(changes).length) {
+      if (ctx.version === 2) {
+        for (const [header, want] of Object.entries(changes)) {
+          v2Cells.push({ tab: 'Jobs', id: job.jobId, header, was: before[header], want });
+        }
+      } else {
+        out.update('Jobs', job.jobId, changes);
+      }
+    }
   }
 
   let historyNow = profile.historyCoverage;
-  if (history || input.candidates.length) {
-    historyNow = coverage(profile.historyCoverage, history, jobs, store.applications, own);
-    out.setProfile('historyCoverage', historyNow, now);
+  const updateHistoryCoverage = Boolean(history || input.candidates.length);
+  if (updateHistoryCoverage) {
+    historyNow = coverage(profile.historyCoverage, history, jobs, working.applications, own);
+    if (ctx.version !== 2) out.setProfile('historyCoverage', historyNow, now);
   }
 
   const recorded = coverageRows(profile).filter((r) => r.runId === input.runId);
@@ -1082,6 +1468,8 @@ function plan(ctx, input, env) {
   const stopped = recorded.length > 0 && ['enough', 'time'].includes(ending(recorded, sources, { enough, started, now: lastAt }).status);
   const notCounted = [];
   const saved = [];
+  const v2ProfileAppends = new Map();
+  const v2ProfileUpdates = new Map();
   // With its fragment: a list may show each posting at an anchor of its own page.
   const address = (url) => `${canonicalUrl(url)}${URL.canParse(url) ? new URL(url).hash : ''}`;
   const postings = new Set([...input.candidates, ...store.jobs].flatMap((one) => [one?.url, ...list(one?.aliases)]).filter((url) => string(url)).map(address));
@@ -1142,19 +1530,75 @@ function plan(ctx, input, env) {
         wrong.push(`${which} is the same search as pass ${same.pass}. ${source === 'alerts' ? `Alert mail has no other: once it was read to its end, send pass ${same.pass} again with \`exhausted\` as \`alertMail\`, and \`drop\` this one. Otherwise` : `If that is one page or one employer's list, read to its end, there is nothing broader: send pass ${same.pass} again with \`exhausted\` as \`page\` or \`list\`, and \`drop\` this one. Otherwise search again more broadly, or`} send \`complete: false\` and say why in \`gaps\`.`);
       }
     }
-    out.setProfile(`coverage/${input.runId}/${source}/${pass.pass}`, value, now);
-    saved.push([`coverage/${input.runId}/${source}/${pass.pass}`, now]);
+    const covKey = `coverage/${input.runId}/${source}/${pass.pass}`;
+    if (ctx.version === 2) {
+      const textVal = JSON.stringify(value);
+      const prevRow = ctx.tables.Profile.records.find((r) => r.key === covKey);
+      if (prevRow) {
+        v2ProfileUpdates.set(covKey, [
+          { tab: 'Profile', id: covKey, header: 'value', was: prevRow.value, want: textVal },
+          { tab: 'Profile', id: covKey, header: 'updatedAt', was: prevRow.updatedAt, want: now },
+        ]);
+      } else {
+        v2ProfileAppends.set(covKey, { key: covKey, value: textVal, scope: '', source: 'tapjob-find', updatedAt: now });
+      }
+    } else {
+      out.setProfile(covKey, value, now);
+    }
+    saved.push([covKey, now]);
     const entry = { ...value, runId: input.runId, source, pass: pass.pass };
     if (earlier < 0) recorded.push(entry);
     else recorded[earlier] = entry;
   }
   if (wrong.length) correct(askedFor(wrong, mine), missing.length ? missing : undefined);
-  alive(out, profile, owner, now);
+
+  let finalWrites = out.writes;
+  let askStore = working;
+  if (ctx.version === 2) {
+    let covLedger = null;
+    if (updateHistoryCoverage) {
+      const textVal = JSON.stringify(historyNow);
+      const prevCov = ctx.tables.Profile.records.find((r) => r.key === 'historyCoverage');
+      covLedger = prevCov
+        ? {
+          kind: 'update',
+          cells: [
+            { tab: 'Profile', id: 'historyCoverage', header: 'value', was: prevCov.value, want: textVal },
+            { tab: 'Profile', id: 'historyCoverage', header: 'updatedAt', was: prevCov.updatedAt, want: now },
+          ],
+        }
+        : { kind: 'append', record: { key: 'historyCoverage', value: textVal, scope: '', source: 'tapjob-find', updatedAt: now } };
+    }
+    const ledger = {
+      runId: input.runId,
+      appends: [
+        ...(v2NewJobs.length ? [{ tab: 'Jobs', records: v2NewJobs }] : []),
+        ...(v2.newJobHistoryRows.length ? [{ tab: APPLICATION_HISTORY_TAB, records: v2.newJobHistoryRows }] : []),
+        ...(v2ProfileAppends.size ? [{ tab: 'Profile', records: [...v2ProfileAppends.values()] }] : []),
+      ],
+      evidence: v2.evidenceEntries,
+      cells: [...v2.releaseCells, ...v2Cells, ...[...v2ProfileUpdates.values()].flat()],
+      coverage: covLedger,
+    };
+    const emitted = emitNextFromLedger(ctx, input, ledger, { owner });
+    finalWrites = emitted.writes;
+    askStore = simulateWholeLedger(ctx, input, ledger);
+  } else {
+    alive(out, profile, owner, now);
+  }
+
+  const askList = ctx.version === 2
+    ? (() => {
+      const broken = notWholeJobs(askStore);
+      const rest = [...ask.keys()].filter((id) => !broken.some((b) => b.jobId === id)).map((id) => askStore.jobs.find((j) => j.jobId === id)).filter(Boolean);
+      return [...broken, ...rest].map((j) => describeHistoryQuestion(askStore, j, { now }));
+    })()
+    : [...ask.values()];
 
   const state = recorded.length || notCounted.length ? ending(recorded, sources, { enough, started, now }) : null;
   return {
     ok: true,
-    writes: out.writes,
+    writes: finalWrites,
     saved,
     // Worked out from the record, so that the next round needs nothing remembered.
     ...(state?.status === 'continue' && {
@@ -1165,7 +1609,7 @@ function plan(ctx, input, env) {
       },
     }),
     summary: {
-      runId: input.runId, listId, width, removed, held, known, ignored, notCounted, ask: [...ask.values()],
+      runId: input.runId, listId, width, removed, held, known, ignored, notCounted, ask: askList,
       historyCovered: historyCovered({ historyCoverage: historyNow }),
       progress: state,
     },
@@ -1217,9 +1661,10 @@ function verdict(number, answer, held) {
 // The person's own changes to the list, by the numbers they were last shown.
 function trim(ctx, input, env) {
   const owner = guard(ctx, input, env);
+  requireLedgerClear(ctx, input, env);
   const { store } = ctx;
   const { listId, now } = input;
-  const jobs = store.jobs.map((j) => structuredClone(j));
+  const jobs = store.jobs.map(cloneJob);
   const onList = new Map(jobs.filter((j) => listId && j.listId === listId).map((j) => [j.number, j]));
   const keys = Object.keys(input.eligibility ?? {});
   if (!keys.every(plainNumber)) refuse('Some of those numbers are not on that list. Nothing was changed.');
@@ -1354,17 +1799,29 @@ function trim(ctx, input, env) {
   // same call always finds what it needs.
   const out = writer(ctx, input, input.runId);
   const saved = [];
+  const trimAnswerAppends = [];
+  const trimCells = [];
   for (const { answerId, question, scope, value } of decided.values()) {
     const same = store.answers.filter((a) => !a.choices.length && (a.answerId === answerId
       || (a.scope.field === scope.field && a.scope.jurisdiction === scope.jurisdiction
         && JSON.stringify(a.scope.recipient) === JSON.stringify(scope.recipient) && a.scope.reuse === 'reusable')));
     const change = { value, source: 'person', ownWording: false, answeredAt: now };
     if (!same.length) {
-      out.append('Answers', { answerId, question, choices: [], scope, ...change });
+      const rec = { answerId, question, choices: [], scope, ...change };
+      if (ctx.version === 2) trimAnswerAppends.push(rec);
+      else out.append('Answers', rec);
     } else {
       const stale = same.filter((a) => normal(a.value) !== value);
       if (!stale.length) continue;
-      for (const a of stale) out.update('Answers', a.answerId, change);
+      for (const a of stale) {
+        if (ctx.version === 2) {
+          for (const [header, want] of Object.entries(change)) {
+            trimCells.push({ tab: 'Answers', id: a.answerId, header, was: a[header], want });
+          }
+        } else {
+          out.update('Answers', a.answerId, change);
+        }
+      }
     }
     saved.push({ question, value, jurisdiction: scope.jurisdiction || null });
   }
@@ -1379,10 +1836,27 @@ function trim(ctx, input, env) {
     // Back from a no: the job leaves removal first, so a cut here still reads as unfinished.
     else if (before.dismissed && !job.dismissed && before.reason.startsWith(REFUSED)) order = ['dismissed', 'reason', 'verification', 'selected'];
     const changes = Object.fromEntries(order.filter((key) => before[key] !== job[key]).map((key) => [key, job[key]]));
-    if (Object.keys(changes).length) rows.push({ id: job.jobId, changes, lowers: (before.selected && !job.selected) || (job.dismissed && !before.dismissed) });
+    if (Object.keys(changes).length) rows.push({ id: job.jobId, before, changes, lowers: (before.selected && !job.selected) || (job.dismissed && !before.dismissed) });
   }
-  for (const { id, changes } of [...rows.filter((r) => r.lowers), ...rows.filter((r) => !r.lowers)]) out.update('Jobs', id, changes);
-  alive(out, store.profile, owner, now);
+  let finalWrites = out.writes;
+  if (ctx.version === 2) {
+    for (const { id, before, changes } of [...rows.filter((r) => r.lowers), ...rows.filter((r) => !r.lowers)]) {
+      for (const [header, want] of Object.entries(changes)) {
+        trimCells.push({ tab: 'Jobs', id, header, was: before[header], want });
+      }
+    }
+    const ledger = {
+      runId: input.runId,
+      appends: trimAnswerAppends.length ? [{ tab: 'Answers', records: trimAnswerAppends }] : [],
+      evidence: [],
+      cells: trimCells,
+      coverage: null,
+    };
+    finalWrites = emitNextFromLedger(ctx, input, ledger, { owner }).writes;
+  } else {
+    for (const { id, changes } of [...rows.filter((r) => r.lowers), ...rows.filter((r) => !r.lowers)]) out.update('Jobs', id, changes);
+    alive(out, store.profile, owner, now);
+  }
   changeSearch(env.project, env.session, input.runId, (search) => { search.summary = { ...search.summary, listId }; });
 
   const waiting = [...touched].map((number) => ({ number, job: onList.get(number) }))
@@ -1394,28 +1868,348 @@ function trim(ctx, input, env) {
     ...later.map((number) => `Number ${number} is on a list that was already approved. It waits for the next “apply to all”.`),
     ...unchanged.map((number) => `Number ${number} already shows that answer. Nothing was changed for it.`),
   ].join(' ');
-  return { ok: true, writes: out.writes, skipped, saved, waiting, unsaved, unchanged, ...(message ? { message } : {}) };
+  return { ok: true, writes: finalWrites, skipped, saved, waiting, unsaved, unchanged, ...(message ? { message } : {}) };
 }
 
 // After writing, on a fresh read: what still has to be written.
 // The part of `writes` that is not as a step returned it, or undefined.
-function lostPart({ appends, updates }) {
+function lostPart(writes, version = SCHEMA_VERSION, { checkLedger = true } = {}) {
+  const { before, appends, updates, ledger } = writes ?? {};
+  if (before !== undefined && !Array.isArray(before)) return 'before';
   if (!Array.isArray(appends)) return 'appends';
   if (!Array.isArray(updates)) return 'updates';
+  const tabs = tabsForVersion(version);
+  const tabList = version === 2 ? [...TAB_LIST, APPLICATION_HISTORY_TAB] : TAB_LIST;
   const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
   const faults = [
-    ...appends.map((one, i) => (!TAB_LIST.includes(one?.tab) ? `appends.${i}.tab` : !Array.isArray(one.records) || !one.records.every((r) => isObject(r) && string(r[TABS[one.tab].id])) ? `appends.${i}.records` : null)),
-    ...updates.map((one, i) => (TAB_LIST.includes(one?.tab) && string(one.id) && Object.hasOwn(TABS[one.tab].columns, String(one.header)) ? null : `updates.${i}`)),
+    ...list(before).map((one, i) => (tabList.includes(one?.tab) && string(one.id) && Object.hasOwn(tabs[one.tab].columns, String(one.header)) ? null : `before.${i}`)),
+    ...appends.map((one, i) => (!tabList.includes(one?.tab) ? `appends.${i}.tab` : !Array.isArray(one.records) || !one.records.every((r) => isObject(r) && string(r[tabs[one.tab].id])) ? `appends.${i}.records` : null)),
+    ...updates.map((one, i) => (tabList.includes(one?.tab) && string(one.id) && Object.hasOwn(tabs[one.tab].columns, String(one.header)) ? null : `updates.${i}`)),
   ];
-  return faults.find(Boolean);
+  const firstFault = faults.find(Boolean);
+  if (firstFault) return firstFault;
+  if (checkLedger && version === 2 && !isRelease({ before, appends, updates })) {
+    if (!isObject(ledger) || !Array.isArray(ledger.appends) || !Array.isArray(ledger.evidence) || !Array.isArray(ledger.cells)) {
+      return 'ledger';
+    }
+  }
+  return undefined;
 }
 // What `unlock` returned to clear the lock.
-const isRelease = ({ appends, updates }) => !appends.length && updates.some((u) => u.header === 'value')
-  && updates.every((u) => u.tab === 'Profile' && u.id === 'lock' && (u.header === 'updatedAt' || (u.header === 'value' && u.value === '')));
+const readableCell = (u) => u.tab === 'Jobs' && ['applicationStatus', 'employerHistory'].includes(u.header);
+const lockReleaseCell = (u) => u.tab === 'Profile' && u.id === 'lock' && (u.header === 'updatedAt' || (u.header === 'value' && u.value === ''));
+const isRelease = ({ before = [], appends, updates }) => !before.length && !appends.length
+  && updates.some((u) => u.tab === 'Profile' && u.id === 'lock' && u.header === 'value' && u.value === '')
+  && updates.every(lockReleaseCell);
+
+const isCoverageRecord = (r) => r?.key === 'historyCoverage';
+const isCoverageCell = (u) => u.tab === 'Profile' && u.id === 'historyCoverage';
+const isLockCell = (u) => u.tab === 'Profile' && u.id === 'lock';
+const isLockOnlyLedger = (ledger) => Boolean(ledger)
+  && !list(ledger.appends).length
+  && !list(ledger.evidence).length
+  && !ledger.coverage
+  && list(ledger.cells).every(isLockCell);
+const sameLedger = (a, b) => Boolean(a && b && digestOf(a) === digestOf(b));
+const SAVES_RECORDS = new Set(['plan', 'trim']);
+function keepLedger(project, session, writes) {
+  if (!writes?.ledger || !writes.runId) return;
+  const hasNonLock = Boolean(writes.before?.length || writes.appends?.length || writes.updates?.some((u) => !isLockCell(u)));
+  if (!hasNonLock) return;
+  setSearchLedger(project, session, writes.runId, writes.ledger);
+}
+
+function orderV2Save(writes) {
+  if (writes.before?.length) {
+    writes.before = [
+      ...writes.before.filter(readableCell),
+      ...writes.before.filter((u) => !readableCell(u) && u.tab === 'Jobs' && u.header === 'historyRows'),
+      ...writes.before.filter((u) => !readableCell(u) && !(u.tab === 'Jobs' && u.header === 'historyRows')),
+    ];
+  }
+  const jobsAppends = [];
+  const histAppends = [];
+  const otherAppends = [];
+  const profileOther = { tab: 'Profile', records: [], rows: [] };
+  const profileCoverage = { tab: 'Profile', records: [], rows: [] };
+  for (const a of writes.appends) {
+    if (a.tab === 'Jobs') jobsAppends.push(a);
+    else if (a.tab === APPLICATION_HISTORY_TAB) histAppends.push(a);
+    else if (a.tab !== 'Profile') otherAppends.push(a);
+    else {
+      a.records.forEach((rec, i) => {
+        const target = isCoverageRecord(rec) ? profileCoverage : profileOther;
+        target.records.push(rec);
+        target.rows.push(a.rows[i]);
+      });
+    }
+  }
+  writes.appends = [
+    ...jobsAppends,
+    ...histAppends,
+    ...otherAppends,
+    ...(profileOther.records.length ? [profileOther] : []),
+    ...(profileCoverage.records.length ? [profileCoverage] : []),
+  ];
+  writes.updates = [
+    ...writes.updates.filter((u) => !readableCell(u) && !isLockCell(u) && !isCoverageCell(u)),
+    ...writes.updates.filter(readableCell),
+    ...writes.updates.filter(isLockCell),
+    ...writes.updates.filter(isCoverageCell),
+  ];
+}
+
+// Simulate every stage of a version 2 ledger onto raw Sheet rows through the real loader (R1),
+// so `summary.ask` reflects the complete post-plan state.
+function simulateWholeLedger(ctx, input, ledger) {
+  const encOpts = { interpretsInput: input.interpretsInput === true, version: 2 };
+  const before = [];
+  const appends = [];
+  const updates = [];
+  const sheetIndex = createHistoryIndex(ctx.store);
+  for (const { tab, records } of list(ledger.appends)) {
+    if (!records.length) continue;
+    appends.push({ tab, rows: records.map((r) => encodeRecord(tab, r, ctx.tables[tab].header, encOpts)) });
+    if (tab === 'Jobs') for (const r of records) sheetIndex.jobIds.add(r.jobId);
+    if (tab === APPLICATION_HISTORY_TAB) sheetIndex.register(records);
+  }
+  const extraHist = [];
+  for (const ev of list(ledger.evidence)) {
+    const job = ctx.store.jobs.find((j) => j.jobId === ev.jobId);
+    if (!job) continue;
+    let finalList = job.historyRows;
+    for (const stage of ev.stages ?? []) {
+      for (const r of stage.rows ?? []) extraHist.push(r);
+      if (stage.historyRows !== undefined) finalList = stage.historyRows;
+    }
+    if (finalList !== job.historyRows) {
+      before.push(...cellUpdates('Jobs', ctx.tables.Jobs, ev.jobId, { historyRows: finalList }, encOpts));
+    }
+  }
+  if (extraHist.length) {
+    appends.push({ tab: APPLICATION_HISTORY_TAB, rows: extraHist.map((r) => encodeRecord(APPLICATION_HISTORY_TAB, r, ctx.tables[APPLICATION_HISTORY_TAB].header, encOpts)) });
+  }
+  for (const { tab, id, header, want } of list(ledger.cells)) {
+    updates.push(...cellUpdates(tab, ctx.tables[tab], id, { [header]: want }, encOpts));
+  }
+  if (ledger.coverage?.kind === 'append') {
+    appends.push({ tab: 'Profile', rows: [encodeRecord('Profile', ledger.coverage.record, ctx.tables.Profile.header, encOpts)] });
+  } else if (ledger.coverage?.kind === 'update') {
+    for (const { tab, id, header, want } of list(ledger.coverage.cells)) {
+      updates.push(...cellUpdates(tab, ctx.tables[tab], id, { [header]: want }, encOpts));
+    }
+  }
+  return ctx.simulate({ before, appends, updates }, input.interpretsInput === true);
+}
+
+// Check the whole version 2 ledger against the current Sheet read and emit the next missing
+// save in strict order (covering readable texts -> historyRows -> Jobs -> ApplicationHistory
+// -> other rows/cells -> falling readable texts -> Profile.historyCoverage very last, in a
+// save of its own if needed). Missing rows and unchanged cells are always handed out first;
+// only once those have landed does verify report any changed cell, leave it alone, and close
+// the ledger so the caller can run the step again.
+function emitNextFromLedger(ctx, input, ledger, { owner = null, skipReadable = false } = {}) {
+  const out = writer(ctx, input, ledger.runId);
+  const tabs = tabsForVersion(2);
+  const encOpts = { interpretsInput: input.interpretsInput === true, version: 2 };
+  const sheetIndex = createHistoryIndex(ctx.store);
+  let hasLaterStage = false;
+  let hasHistoryConflict = false;
+  const changed = [];
+  const staleAnswerJobs = new Set();
+
+  // 1. Check all owed appends (Jobs -> ApplicationHistory -> other -> Profile).
+  const rawAppends = list(ledger.appends);
+  const orderedAppends = [
+    ...rawAppends.filter((a) => a.tab === 'Jobs'),
+    ...rawAppends.filter((a) => a.tab === APPLICATION_HISTORY_TAB),
+    ...rawAppends.filter((a) => a.tab !== 'Jobs' && a.tab !== APPLICATION_HISTORY_TAB && a.tab !== 'Profile'),
+    ...rawAppends.filter((a) => a.tab === 'Profile'),
+  ];
+  for (const { tab, records } of orderedAppends) {
+    if (!records?.length) continue;
+    const res = reconcileAppend(tab, records, ctx.tables[tab].records, { version: 2 });
+    for (const id of res.conflicting) changed.push(`${tab} (${id})`);
+    for (const rec of records) {
+      if (!res.missing.includes(rec[tabs[tab].id])) continue;
+      out.append(tab, rec);
+      if (tab === 'Jobs') sheetIndex.jobIds.add(rec.jobId);
+      if (tab === APPLICATION_HISTORY_TAB) sheetIndex.register([rec]);
+    }
+  }
+
+  // 2. Check every existing-job history plan (evidence, old-cell copy, and answers) across all its stages.
+  for (const ev of list(ledger.evidence)) {
+    const ctxJob = ctx.store.jobs.find((j) => j.jobId === ev.jobId);
+    if (!ctxJob) {
+      staleAnswerJobs.add(ev.jobId);
+      changed.push(`Jobs (${ev.jobId})`);
+      hasHistoryConflict = true;
+      continue;
+    }
+    const rec = reconcileEvidenceLedger(ctx.store, ctxJob, ev, { now: input.now, sheetIndex });
+    if (!rec.ok) {
+      staleAnswerJobs.add(ev.jobId);
+      changed.push(`Jobs (${ev.jobId}, history)`);
+      hasHistoryConflict = true;
+      continue;
+    }
+    if (!rec.done) {
+      if (rec.conflicted) {
+        staleAnswerJobs.add(ev.jobId);
+        hasHistoryConflict = true;
+      }
+      if (rec.save.jobUpdate?.historyRows !== undefined) {
+        out.beforeUpdate('Jobs', ev.jobId, { historyRows: rec.save.jobUpdate.historyRows });
+      }
+      for (const r of rec.save.rows) {
+        out.append(APPLICATION_HISTORY_TAB, r);
+        sheetIndex.register([r]);
+      }
+      if (rec.hasLaterStage) hasLaterStage = true;
+    }
+  }
+
+  // 3. Check every owed cell update (including release cells): send again only while current === was;
+  // done if current === want; otherwise leave alone and record in `changed`.
+  // If an answer's Applications.evidence or Applications.updatedAt changed (e.g. a newer site warning
+  // arrived, including a legacy warning whose time is updatedAt), skip every denial/release cell on that row.
+  const staleReleaseApps = new Set();
+  for (const { tab, id, header, was, want, answerJobId } of list(ledger.cells)) {
+    if (!answerJobId || tab !== 'Applications' || !['evidence', 'updatedAt'].includes(header)) continue;
+    const record = ctx.tables[tab].records.find((r) => r[tabs[tab].id] === id);
+    if (!record) {
+      staleReleaseApps.add(id);
+      hasHistoryConflict = true;
+      continue;
+    }
+    const cur = record[header];
+    if (JSON.stringify(cur) !== JSON.stringify(want) && JSON.stringify(cur) !== JSON.stringify(was)) {
+      staleReleaseApps.add(id);
+      hasHistoryConflict = true;
+    }
+  }
+  for (const { tab, id, header, was, want, answerJobId } of list(ledger.cells)) {
+    if (answerJobId && (staleAnswerJobs.has(answerJobId) || staleReleaseApps.has(id))) {
+      if (tab === 'Applications' && ['evidence', 'updatedAt'].includes(header)) {
+        const record = ctx.tables[tab].records.find((r) => r[tabs[tab].id] === id);
+        if (!record || (JSON.stringify(record[header]) !== JSON.stringify(want) && JSON.stringify(record[header]) !== JSON.stringify(was))) {
+          changed.push(`${tab} (${id}, ${header})`);
+        }
+      }
+      continue;
+    }
+    const record = ctx.tables[tab].records.find((r) => r[tabs[tab].id] === id);
+    if (!record) {
+      changed.push(`${tab} (${id}, ${header})`);
+      continue;
+    }
+    const cur = record[header];
+    if (JSON.stringify(cur) === JSON.stringify(want)) continue;
+    if (JSON.stringify(cur) === JSON.stringify(was)) {
+      out.update(tab, id, { [header]: want });
+    } else {
+      changed.push(`${tab} (${id}, ${header})`);
+    }
+  }
+
+  // 5. Recompute the two readable columns from the real loader (R1, R4),
+  // unless another open ledger owns them right now.
+  if (!skipReadable) {
+    const newJobIds = new Set(out.writes.appends.filter((a) => a.tab === 'Jobs').flatMap((a) => a.records.map((r) => r.jobId)));
+    const appHistRows = out.writes.appends.filter((a) => a.tab === APPLICATION_HISTORY_TAB).flatMap((a) => a.records);
+    const pendingEventJobIds = new Set(appHistRows.map((r) => r.jobId));
+    const pendingAppliedJobIds = new Set(appHistRows.filter((r) => r.outcome === 'applied' && r.confidence !== 'ambiguous' && r.confidence !== NOT_KEPT).map((r) => r.jobId));
+    const hasWorkBeforeReadable = Boolean(out.writes.before?.length || out.writes.appends.length || out.writes.updates.length);
+    const simStore = hasWorkBeforeReadable ? ctx.simulate(out.writes, input.interpretsInput === true) : ctx.store;
+    const readable = out.reconcileReadable(ctx.store, simStore, { newJobIds, pendingEventJobIds, pendingAppliedJobIds });
+    const jobsAppend = out.writes.appends.find((a) => a.tab === 'Jobs');
+    if (jobsAppend) {
+      const finalTexts = readableTextsForStore(simStore);
+      jobsAppend.records.forEach((rec, i) => {
+        const texts = readable.newJobTexts.get(rec.jobId);
+        if (!texts) return;
+        rec.applicationStatus = texts.applicationStatus;
+        rec.employerHistory = texts.employerHistory;
+        jobsAppend.rows[i] = encodeRecord('Jobs', rec, ctx.tables.Jobs.header, encOpts);
+        const fin = finalTexts.get(rec.jobId);
+        if (fin && (texts.applicationStatus !== fin.applicationStatus || texts.employerHistory !== fin.employerHistory)) {
+          hasLaterStage = true;
+        }
+      });
+    }
+    if (readable.before.length) out.writes.before = [...readable.before, ...(out.writes.before ?? [])];
+    out.addReadableAfter(readable.after);
+  }
+
+  // 6. Validate Profile.historyCoverage (value + updatedAt) on every check; emit it VERY LAST.
+  let coveragePending = false;
+  let covConflict = false;
+  const pendingCovCells = [];
+  if (ledger.coverage) {
+    if (ledger.coverage.kind === 'append') {
+      const res = reconcileAppend('Profile', [ledger.coverage.record], ctx.tables.Profile.records, { version: 2 });
+      if (res.conflicting.length) {
+        changed.push('Profile (historyCoverage)');
+        covConflict = true;
+      } else {
+        coveragePending = res.missing.length > 0;
+      }
+    } else {
+      const row = ctx.tables.Profile.records.find((r) => r.key === 'historyCoverage');
+      if (!row) {
+        changed.push('Profile (historyCoverage)');
+        covConflict = true;
+      } else {
+        for (const cell of list(ledger.coverage.cells)) {
+          const cur = row[cell.header];
+          if (JSON.stringify(cur) === JSON.stringify(cell.want)) continue;
+          if (JSON.stringify(cur) === JSON.stringify(cell.was)) pendingCovCells.push(cell);
+          else {
+            changed.push(`Profile (historyCoverage, ${cell.header})`);
+            if (cell.header === 'value') covConflict = true;
+          }
+        }
+        coveragePending = !covConflict && pendingCovCells.length > 0;
+      }
+    }
+  }
+
+  let emitCoverageUpdate = false;
+  if (coveragePending && !hasLaterStage && !hasHistoryConflict && !covConflict) {
+    if (ledger.coverage.kind === 'append') {
+      // Appends run before updates in Sheets: defer a new Profile.historyCoverage row to a save
+      // of its own whenever any update (including a falling readable text) still runs in this save.
+      if (!out.writes.updates.length) out.append('Profile', ledger.coverage.record);
+    } else {
+      emitCoverageUpdate = true;
+    }
+  }
+
+  const hasPending = Boolean(out.writes.before?.length || out.writes.appends.length || out.writes.updates.length || emitCoverageUpdate);
+  if (owner) alive(out, ctx.store.profile, owner, input.now);
+  if (emitCoverageUpdate) {
+    for (const cell of pendingCovCells) out.update('Profile', 'historyCoverage', { [cell.header]: cell.want });
+  }
+  orderV2Save(out.writes);
+  if (owner || hasPending) {
+    out.writes.ledger = ledger;
+    return { done: !hasPending, changed, writes: out.writes };
+  }
+  if (changed.length) {
+    return {
+      done: false,
+      ledgerClosed: true,
+      changed,
+      reason: `Changed in the Sheet since the plan was made: ${changed.join('; ')}. Those cells were left alone. Run the step again.`,
+    };
+  }
+  return { done: true, changed: [], writes: out.writes };
+}
 
 function verify(ctx, input, env) {
   const { writes } = input;
-  const lost = lostPart(writes);
+  const lost = lostPart(writes, ctx.version, { checkLedger: false });
   if (lost) refuse(missingInput([`writes.${lost}`], 'Give `writes` whole, as it was returned.').reason, [`writes.${lost}`]);
   if (isRelease(writes)) {
     // This run holds no lock any more, and has nothing else to write.
@@ -1424,27 +2218,48 @@ function verify(ctx, input, env) {
     return { ok: true, writes: writer(ctx, input, writes.runId).writes };
   }
   guard(ctx, input, env, writes.runId);
+  const missingLedger = lostPart(writes, ctx.version, { checkLedger: true });
+  if (missingLedger) refuse(missingInput([`writes.${missingLedger}`], 'Give `writes` whole, as it was returned.').reason, [`writes.${missingLedger}`]);
+  if (ctx.version === 2) {
+    const openLedger = searchOf(env.project, env.session, writes.runId)?.ledger;
+    const isSameOpen = sameLedger(openLedger, writes.ledger);
+    const isOpen = isLockOnlyLedger(writes.ledger) || isSameOpen;
+    const skipReadable = !isSameOpen && hasPendingLedger(env.project, writes.runId, env.session);
+    const emitted = emitNextFromLedger(ctx, input, writes.ledger, { skipReadable });
+    if (!isOpen) {
+      if (emitted.done && !emitted.changed.length) return { ok: true, writes: writer(ctx, input, writes.runId).writes };
+      if (openLedger) {
+        return { ok: false, reason: 'This save is not the open save for this run; a newer step is still open. Nothing was changed. Run `tapjob-find` `verify` with the open save.' };
+      }
+      return { ok: false, reason: 'This save is no longer open and a newer step may have come after it. Nothing was changed, and the person’s latest choice counts: read afresh with `check`, and run a step again only for something that is really missing.' };
+    }
+    if (emitted.done) return { ok: true, writes: emitted.writes };
+    if (emitted.ledgerClosed) return { ok: false, ledgerClosed: true, changed: emitted.changed, reason: emitted.reason };
+    return { ok: false, reason: 'Some writes have not landed.', writes: emitted.writes };
+  }
+  // Version 1: exact 795a58d behaviour.
   const out = writer(ctx, input, writes.runId);
+  const tabs = tabsForVersion(ctx.version);
   const conflicting = [];
   for (const { tab, records } of writes.appends) {
-    const result = reconcileAppend(tab, records, ctx.tables[tab].records);
+    const result = reconcileAppend(tab, records, ctx.tables[tab].records, { version: ctx.version });
     conflicting.push(...result.conflicting);
-    for (const record of records) if (result.missing.includes(record[TABS[tab].id])) out.append(tab, record);
+    for (const record of records) if (result.missing.includes(record[tabs[tab].id])) out.append(tab, record);
   }
   for (const { tab, id, header, value } of writes.updates) {
-    const record = ctx.tables[tab].records.find((r) => r[TABS[tab].id] === id);
+    const record = ctx.tables[tab].records.find((r) => r[tabs[tab].id] === id);
     if (!record) {
       conflicting.push(id);
       continue;
     }
-    const type = TABS[tab].columns[header];
+    const type = tabs[tab].columns[header];
     const raw = typeof value === 'string' && input.interpretsInput === true ? value.replace(/^'/, '') : value;
     const wanted = parseCell(type, raw, `${tab}, ${header}`);
     if (JSON.stringify(wanted) !== JSON.stringify(record[header])) out.update(tab, id, { [header]: wanted });
   }
   if (conflicting.length) refuse('A row in the Sheet does not match what was being written. Stop and check the Sheet.');
-  const done = !out.writes.appends.length && !out.writes.updates.length;
-  return { ok: done, ...(done ? {} : { reason: 'Some writes have not landed.' }), writes: out.writes };
+  const pending = out.writes.appends.length || out.writes.updates.length;
+  return pending ? { ok: false, reason: 'Some writes have not landed.', writes: out.writes } : { ok: true, writes: out.writes };
 }
 
 // ---- The screen ----
@@ -1484,6 +2299,15 @@ function report(ctx, input, env) {
     if (held?.legacy) return [external(held.text, LEGACY_SHOWN)];
     if (held) return held.items.map((i) => external(i.question, MAX_QUESTION) + (i.general ? ` (for every employer in ${held.jurisdiction})` : '') + (i.local ? ' (answer is not saved)' : ''));
     const [past] = holders(store, store.jobs, job, input.now);
+    if (ctx.version === 2) {
+      const q = describeHistoryQuestion(store, past, { now: input.now });
+      const label = [past.employer, past.title, q.date].filter(Boolean).map((v) => external(v, 60)).join(' · ');
+      const info = store.historyIntegrity?.get(past.jobId);
+      const detail = [info && !info.whole ? describeIntegrityIssue(info) : '', describeSiteWarnings(q.siteWarnings)].filter(Boolean).join('; ');
+      return [detail
+        ? `Confirm your earlier application at ${label} (${detail})`
+        : `Confirm your earlier application at ${label}`];
+    }
     return [`Confirm your earlier application at ${[past.employer, past.title].filter(Boolean).map((v) => external(v, 60)).join(' · ')}`];
   };
   // Every other job on the list, so that none goes unseen. Closed ones come last.
@@ -1528,6 +2352,14 @@ function report(ctx, input, env) {
   // the person has not answered about.
   const old = store.jobs.filter((j) => list(summary.ask).some((a) => a?.jobId === j.jobId) && !j.history.some((h) => unsettled(h) || h.was));
   for (const employer of new Set(old.map((j) => j.employer))) items.push(`Is your earlier application at ${external(employer, 40)} still open?`);
+  if (ctx.version === 2) {
+    for (const broken of notWholeJobs(store)) {
+      const q = describeHistoryQuestion(store, broken, { now: input.now });
+      const label = [broken.employer, broken.title, q.date].filter(Boolean).map((v) => external(v, 60)).join(' · ');
+      const detail = [describeIntegrityIssue(store.historyIntegrity.get(broken.jobId)), describeSiteWarnings(q.siteWarnings)].filter(Boolean).join('; ');
+      items.push(`History records need review: ${label} (${detail})`);
+    }
+  }
   if (/^[A-Za-z0-9_-]+$/.test(input.binding.sheetId)) items.push(`[Open your private Sheet](https://docs.google.com/spreadsheets/d/${input.binding.sheetId}/edit)`);
 
   // One that came back since is on the list above.
@@ -1546,7 +2378,7 @@ function report(ctx, input, env) {
   const writes = checkWriter(input.binding, profile).ok;
   const able = writes && describeLock(claimable(profile, input.binding?.sheetId, env.lockOptions).lock, { now: input.now }).state === 'free';
   const actions = [];
-  if (able && !covered) actions.push(onlyMailGap(profile)
+  if (able && !covered) actions.push(onlyMailGap(profile) && v2HistoryQuestions(store).length === 0
     ? 'Say “finish my history check”, so these jobs can be approved.'
     : 'Answer the questions about your earlier applications, so new jobs can be counted.');
   if (able && covered && ticked.length && env.canApply) actions.push(`Say “apply to all” to apply to the ${ticked.length} ticked ${ticked.length === 1 ? 'job' : 'jobs'}.`);
@@ -1556,7 +2388,10 @@ function report(ctx, input, env) {
   if (!writes) actions.push('Continue on the machine that is set up as the writer.');
   if (!able) actions.push('Say “what’s my status?” to see where things stand.');
 
-  return { ok: true, screen: renderScreen({ skill: 'Find', time: screenTime(input.now, profile.timeZone), items, tables, actions: actions.slice(0, 4) }) };
+  return {
+    ok: true,
+    screen: renderScreen({ skill: 'Find', time: screenTime(input.now, profile.timeZone), items, tables, actions: actions.slice(0, 4) }),
+  };
 }
 
 const COMMANDS = { check, lock, heartbeat: refresh, plan, trim, verify, report };
@@ -1596,6 +2431,9 @@ export function find(command, given, options = {}) {
     if (verifiedProject) stepBegins(verifiedProject, session);
     return { ok: false, correct: true, ...said };
   };
+  const keptBefore = searchOf(verifiedProject, session, given?.runId || undefined);
+  const priorPlan = keptBefore?.plan;
+  const keptLedgerForCmd = keptBefore?.ledger;
   // Said before the read of the Sheet is used up, so that it still serves the next try.
   let prepared;
   if (command === 'plan' && given && typeof given === 'object') {
@@ -1612,11 +2450,17 @@ export function find(command, given, options = {}) {
     }
   }
   // There no step gets rows that miss the last save, so what is left to check is the rest,
-  // and for the save of `unlock` that the lock is gone.
+  // and for the save of `unlock` that the lock is gone. On version 2, an unfinished plan's
+  // ledger stays in search.json even if another step (such as heartbeat) runs in between, and
+  // `verify` with `latest` works from the ledger whatever the landing check says.
   const checking = Boolean(session) && command === 'verify' && given?.writes === 'latest';
   const last = checking ? lastSave(verifiedProject, session, { lockRoot })?.writes : undefined;
-  const writes = last && isRelease(last) ? last : { runId: last?.runId ?? given?.runId, appends: [], updates: [] };
-  const taken = takeRead(given, { session, lockRoot }, { project: verifiedProject, bound: true, look: ['check', 'report'].includes(command) });
+  const activeKeptLedger = (!last || !isRelease(last)) ? searchOf(verifiedProject, session)?.ledger : undefined;
+  const skipLanding = Boolean(
+    (checking && (!last || !isRelease(last)) && activeKeptLedger)
+    || (SAVES_RECORDS.has(command) && keptLedgerForCmd),
+  );
+  const taken = takeRead(given, { session, lockRoot }, { project: verifiedProject, bound: true, look: ['check', 'report'].includes(command), skipLanding });
   if (taken.refusal?.missing) {
     // The run still lets go of this machine, as `unlock` does with any failed read. Not
     // when only its last save is missing in the Sheet: that one can still be sent again.
@@ -1630,7 +2474,33 @@ export function find(command, given, options = {}) {
   let { input } = taken;
   options.onRead?.(taken.taken);
   // The conversation may have been compacted since, so nothing in it is needed.
-  if (checking && input) input = { ...input, writes: { ...writes, runId: writes.runId ?? (taken.taken && ownRun(taken.taken.sheetId, session, { lockRoot })) } };
+  if (checking && input) {
+    const activeRun = last?.runId ?? given?.runId ?? (taken.taken && ownRun(taken.taken.sheetId, session, { lockRoot }));
+    const useLedger = activeKeptLedger && (!activeRun || activeKeptLedger.runId === activeRun) ? activeKeptLedger : last?.ledger;
+    let isV2Sheet = Boolean(useLedger);
+    if (!isV2Sheet && input?.tabs?.Profile?.pages) {
+      try {
+        isV2Sheet = peekSchemaVersion(parseTable('Profile', assemblePages('Profile', input.tabs.Profile.pages)).records) === 2;
+      } catch {
+        isV2Sheet = false;
+      }
+    }
+    if (isV2Sheet && !useLedger && !(last && isRelease(last))) {
+      if (searchOf(verifiedProject, session)?.plan) {
+        return forClaude({ ok: false, correct: true, reason: 'The last `plan` was refused, so nothing of it is saved. Put right what its answer named and run it again, before you go on.' }, input);
+      }
+      return forClaude({
+        ok: false,
+        reason: 'No open save or ledger is stored for this run, so it cannot be shown that everything landed. Nothing was changed. Run the step again from a fresh read.',
+      }, input);
+    }
+    const writes = last && isRelease(last)
+      ? last
+      : useLedger
+        ? { runId: useLedger.runId, appends: [], updates: [], ledger: useLedger }
+        : { runId: activeRun, appends: [], updates: [] };
+    input = { ...input, writes: { ...writes, runId: writes.runId ?? activeRun } };
+  }
   const mailbox = session && input?.binding?.mailbox;
   // Inside, an alert search goes by its plain name. One made without the account is none.
   const plain = (query) => ALERT_SEARCHES.find((search) => inMailbox(search, mailbox, session) === query) ?? (ALERT_SEARCHES.includes(query) ? `${query}, in no known mailbox` : query);
@@ -1640,6 +2510,25 @@ export function find(command, given, options = {}) {
   }
   const result = steps(command, taken.refusal ? {} : input, { ...options, lockRoot, mailbox, project: verifiedProject, prepared }, taken.refusal?.reason);
   if (prepared?.keeps && result.missing && !result.correct) result.reason += ONLY_MISSING;
+  if (command === 'plan' && result.code === 'LEDGER_PENDING' && keptBefore?.run) {
+    changeSearch(verifiedProject, session, keptBefore.run, (search) => {
+      if (priorPlan !== undefined) search.plan = priorPlan;
+      else delete search.plan;
+    });
+  }
+  if (SAVES_RECORDS.has(command) && result.writes?.ledger) {
+    keepLedger(verifiedProject, session, result.writes);
+  }
+  if (command === 'verify' && (result.ok || result.ledgerClosed) && input?.writes?.runId && input?.writes?.ledger) {
+    let closedStored = false;
+    changeSearch(verifiedProject, session, input.writes.runId, (search) => {
+      if (sameLedger(search.ledger, input.writes.ledger)) {
+        delete search.ledger;
+        closedStored = true;
+      }
+    });
+    if (session && closedStored) forgetKept(verifiedProject, session, ['save', 'sent']);
+  }
   if (command === 'plan' && result.ok) {
     const { notSeen, bySystem } = settleLists(verifiedProject, session, given.runId, { done: prepared.done, input: given, saved: result.saved, summary: result.summary, now: at });
     delete result.saved;
@@ -1652,26 +2541,51 @@ export function find(command, given, options = {}) {
   }
   // A `plan` that was refused handed out nothing to save. To say that all is saved would hide it.
   if (checking && result.ok && searchOf(verifiedProject, session)?.plan) return { ok: false, correct: true, reason: 'The last `plan` was refused, so nothing of it is saved. Put right what its answer named and run it again, before you go on.' };
-  if (command === 'unlock' && result.ok) endSearch(verifiedProject, session, given.runId, string(given.stop, 200));
+  if (command === 'unlock' && result.ok) {
+    changeSearch(verifiedProject, session, given.runId, (search) => { delete search.ledger; });
+    endSearch(verifiedProject, session, given.runId, string(given.stop, 200));
+  }
   if (session && !result.ok && !result.missing && input?.binding?.sheetId) forgetMailbox({ binding: input.binding, runId: input.runId, lockRoot });
   return session ? forClaude(result, input ?? {}) : result;
 }
 
 function steps(command, input, options, refused) {
   const now = input?.now ?? new Date().toISOString();
-  const env = { prepared: options.prepared, mailbox: options.mailbox, session: options.session, project: options.project, newId: options.newId ?? randomUUID, lockOptions: { root: options.lockRoot }, canApply: options.canApply ?? canApplyHere() };
-  const blocked = (reason, missing) => {
+  const versions = options.versions ?? [SCHEMA_VERSION];
+  const env = { prepared: options.prepared, mailbox: options.mailbox, session: options.session, project: options.project, newId: options.newId ?? randomUUID, lockOptions: { root: options.lockRoot }, canApply: options.canApply ?? canApplyHere(), versions };
+  const blocked = (reason, missing, code) => {
     // The report needs no writer, and `searches` reads no Sheet.
-    const found = missing && command !== 'searches' && proven(input, input?.binding, { writer: command !== 'report', tabs: TAB_LIST });
-    if (missing && !found) return { ok: false, reason, missing };
+    const found = missing && command !== 'searches' && proven(input, input?.binding, { writer: command !== 'report', tabs: TAB_LIST, versions });
+    if (missing && !found) return { ok: false, ...(code && { code }), reason, missing };
     const why = found ? found.refusal.reason : reason;
     return {
-      ok: false, reason: why,
+      ok: false, ...(code && { code }), reason: why,
       screen: renderScreen({
         skill: 'Find', time: screenTime(now, savedZone(input?.tabs)), items: ['! Find cannot run', external(why, 400), 'Nothing was changed'],
         actions: [WAYS_ON.find(([pattern]) => pattern.test(why))?.[1] ?? 'Fix what is described above, then say “find jobs” again.'],
       }),
     };
+  };
+  let ctxVersion = null;
+  const detectVersion = () => {
+    if (ctxVersion !== null) return ctxVersion;
+    try {
+      const pages = input?.tabs?.Profile?.pages;
+      if (!pages) return SCHEMA_VERSION;
+      const raw = assemblePages('Profile', pages);
+      try {
+        return peekSchemaVersion(parseTable('Profile', raw).records);
+      } catch {
+        const [hdr, ...rows] = raw ?? [];
+        const k = Array.isArray(hdr) ? hdr.indexOf('key') : -1;
+        const v = Array.isArray(hdr) ? hdr.indexOf('value') : -1;
+        if (k >= 0 && v >= 0) {
+          const hit = rows.find((r) => r?.[k] === 'schemaVersion');
+          if (hit && (hit[v] === 2 || String(hit[v]).trim() === '2')) return 2;
+        }
+      }
+    } catch { /* unreadable Profile -> default to version 1 */ }
+    return SCHEMA_VERSION;
   };
   if (refused) return blocked(refused);
   const gap = lacks(input, NEEDS[command] ?? []);
@@ -1687,7 +2601,8 @@ function steps(command, input, options, refused) {
       if (!env.lockOptions.root) return blocked(NO_ROOT().reason, NO_ROOT().missing);
       return unlock({ ...input, now }, env);
     }
-    const ctx = read(input);
+    const ctx = read(input, versions);
+    ctxVersion = ctx.version;
     if (!env.lockOptions.root) return blocked(NO_ROOT().reason, NO_ROOT().missing);
     prove(env.project, env.session, ctx.store);
     return COMMANDS[command](ctx, { ...input, now }, env);
@@ -1696,7 +2611,8 @@ function steps(command, input, options, refused) {
     const lockReason = lockErrorReason(error);
     if (lockReason) return blocked(lockReason);
     if (!(error instanceof TapjobError) && !(error instanceof Refusal)) throw error;
-    return blocked(error.message, error.missing);
+    const code = error.code && (detectVersion() === 2 || error instanceof Refusal) ? error.code : undefined;
+    return blocked(error.message, error.missing, code);
   }
 }
 

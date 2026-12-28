@@ -1,6 +1,6 @@
 // "Apply to all": the approved batch, what to do next, answers, blocked sites,
 // verification mail and the closing screen. All synthetic and offline.
-import { test } from 'node:test';
+import { test as _unusedTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -14,6 +14,7 @@ import { claim } from '../skills/shared/lib/proof.mjs';
 import { TABS, TAB_NAMES } from '../skills/shared/lib/schema.mjs';
 import { statusScreen } from '../skills/tapjob-status/scripts/status.mjs';
 import { readSnapshot } from '../skills/shared/practice/services.mjs';
+import { adaptV2Records, applyV2HistoryCell, forEachSchemaVersion, wrapV2Sheet } from './helpers/schema-versions.mjs';
 
 // A trimmed, unapproved list: A, B and C on three sites, D removed.
 const open = (more) => (r) => {
@@ -25,12 +26,77 @@ const open = (more) => (r) => {
   more?.(r);
 };
 
+forEachSchemaVersion('apply-batch', ({ version, test }) => {
 async function inWorld(change, body, runId = ids.run) {
-  const world = createWorld({ steps: batch, change });
+  const wrappedChange = version === 2 ? (all) => { change?.(all); adaptV2Records(all); } : change;
+  const world = createWorld({ version, steps: batch, change: wrappedChange });
+  wrapV2Sheet(world.services, version);
   try {
     await startRun(world, runId);
+    const shownMarks = new Map();
+    const recordAsk = (items) => {
+      for (const item of items ?? []) {
+        if (!item?.jobId) continue;
+        assert.ok(typeof item.mark === 'string' && item.mark.length > 0, `question shown for ${item.jobId} is missing its mark`);
+        shownMarks.set(item.jobId, item.mark);
+      }
+    };
     const call = async (name, extra) => {
-      const result = await world.step(name, extra);
+      let args = extra;
+      const hadShown = new Set();
+      if (version === 2 && name === 'history' && Array.isArray(extra?.resolutions)) {
+        args = {
+          ...extra,
+          resolutions: extra.resolutions.map((res) => {
+            if (!res || typeof res !== 'object' || res.mark !== undefined) return res;
+            if (shownMarks.has(res.jobId)) {
+              hadShown.add(res.jobId);
+              return { ...res, mark: shownMarks.get(res.jobId) };
+            }
+            return res;
+          }),
+        };
+      }
+      let result = await world.step(name, args);
+      if (
+        version === 2
+        && name === 'history'
+        && !result.ok
+        && result.code === 'STALE_MARK'
+        && Array.isArray(result.ask)
+        && Array.isArray(extra?.resolutions)
+        && extra.resolutions.every((r) => r?.mark === undefined && !hadShown.has(r?.jobId))
+      ) {
+        // Unasked answer about a settled job: the script wrote nothing and returned current records + mark in `ask`.
+        assert.equal(result.writes, undefined);
+        assert.equal(result.updates, undefined);
+        assert.equal(result.appends, undefined);
+        for (const item of result.ask) {
+          assert.ok(typeof item.mark === 'string' && item.mark.length > 0, `STALE_MARK ask for ${item.jobId} is missing its mark`);
+          assert.ok(Array.isArray(item.entries), `STALE_MARK ask for ${item.jobId} is missing its entries`);
+          shownMarks.set(item.jobId, item.mark);
+        }
+        args = {
+          ...extra,
+          resolutions: extra.resolutions.map((res) => (res && typeof res === 'object' && shownMarks.has(res.jobId) ? { ...res, mark: shownMarks.get(res.jobId) } : res)),
+        };
+        result = await world.step(name, args);
+      }
+      if (version === 2) {
+        if (name === 'history' && result.ok) {
+          for (const res of extra?.resolutions ?? []) shownMarks.delete(res?.jobId);
+        }
+        if (name === 'park' && result.ok) {
+          const st = await world.store();
+          for (const appId of extra?.applicationIds ?? []) {
+            const row = st.applications.find((a) => a.applicationId === appId);
+            if (row) shownMarks.delete(row.jobId);
+          }
+        }
+        for (const one of result.left ?? []) recordAsk(one.ask);
+        for (const one of result.jobs ?? []) recordAsk(one.ask);
+        for (const one of result.earlier ?? []) recordAsk(one.ask);
+      }
       await world.save(result);
       return result;
     };
@@ -355,7 +421,7 @@ test('a blocker has one name on every screen', async () => {
       await approved(call);
       const { job } = await call('next', { mode: 'away' });
       await call('park', { applicationIds: [job.applicationId], blocker, nextAction: 'Later' });
-      const shown = [(await call('report')).screen, statusScreen({ now: world.now(), binding: JSON.parse(readFileSync(join(world.root, '.tapjob', 'binding.json'), 'utf8')), accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), ...await readSnapshot(world.services, TAB_NAMES) }, { lockRoot: world.lockRoot })];
+      const shown = [(await call('report')).screen, statusScreen({ now: world.now(), binding: JSON.parse(readFileSync(join(world.root, '.tapjob', 'binding.json'), 'utf8')), accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), ...await readSnapshot(world.services, world.services.tabNames) }, { lockRoot: world.lockRoot, versions: world.versions })];
       for (const screen of shown) assert.ok((screen.text ?? screen).includes(`| ${BLOCKER_NAMES[blocker]} · `), `${blocker}: ${screen.text ?? screen}`);
     });
   }
@@ -462,7 +528,7 @@ test('the questions asked cover only live approved jobs in the batch asked about
   const asked = async (extra) => (await world.step('report', { mode: 'here', ...extra })).questions.flatMap((q) => q.jobIds).sort();
   await tick(world, 'B', false);
   const job = (await world.store()).jobs.find((j) => j.jobId === ids.job.C);
-  const dismissed = Object.keys(job).indexOf('dismissed');
+  const dismissed = (await readSnapshot(world.services, ['Jobs'])).tabs.Jobs.pages[0].values[0].indexOf('dismissed');
   await world.services.sheet.updateCells([{ tab: 'Jobs', row: job._row, column: dismissed, value: true }]);
   assert.deepEqual(await asked(), [ids.job.A]);
   assert.deepEqual(await asked({ batchId: ids.make(9) }), []);
@@ -659,8 +725,16 @@ test('a job stopped for its history waits for an answer, not for another try', (
   const cells = async (tab, id, changes) => {
     const store = await world.store();
     const record = store[tab === 'Jobs' ? 'jobs' : 'applications'].find((r) => r[tab === 'Jobs' ? 'jobId' : 'applicationId'] === id);
-    const headers = Object.keys(TABS[tab].columns);
-    await world.services.sheet.updateCells(Object.entries(changes).map(([header, value]) => ({ tab, row: record._row, column: headers.indexOf(header), header, value })));
+    const { tabs: snapTabs } = await readSnapshot(world.services, [tab]);
+    const headers = snapTabs[tab].pages[0].values[0];
+    const rest = { ...changes };
+    if (version === 2 && tab === 'Jobs' && Object.hasOwn(rest, 'history')) {
+      await applyV2HistoryCell(world, record, rest.history);
+      delete rest.history;
+    }
+    if (Object.keys(rest).length) {
+      await world.services.sheet.updateCells(Object.entries(rest).map(([header, value]) => ({ tab, row: record._row, column: headers.indexOf(header), header, value })));
+    }
   };
   await cells('Applications', row.applicationId, { state: 'aborted', evidence: JSON.stringify([...row.evidence, { at: NOW, kind: 'preDispatchAbort', detail: 'Prior history stops this' }]) });
   assert.deepEqual((await call('next', { mode: 'here' })).retry, [row.applicationId]);
@@ -672,7 +746,7 @@ test('a job stopped for its history waits for an answer, not for another try', (
   assert.deepEqual(stopped.earlier.map((one) => [one.applicationId, one.ask[0].jobId]), [[row.applicationId, ids.make(7700)]]);
   assert.deepEqual((await call('next', { mode: 'here' })).retry, []);
   const { tabs } = await readSnapshot(world.services);
-  assert.match(statusScreen({ now: world.now(), binding: { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true }, accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), tabs }, { lockRoot: world.lockRoot }).text, /Confirm earlier applications · Employer A/);
+  assert.match(statusScreen({ now: world.now(), binding: { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true }, accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), tabs }, { lockRoot: world.lockRoot, versions: world.versions }).text, /Confirm earlier applications · Employer A/);
 
   const said = await call('history', { resolutions: [{ jobId: ids.make(7700), outcome: 'notApplied' }] });
   assert.deepEqual(said.jobs, [{ jobId: ids.job.A, number: 1, employer: 'Employer A', listId: ids.list, applicationId: row.applicationId, ready: true }]);
@@ -704,7 +778,7 @@ test('a closed posting says so on every screen, asks nothing, takes no time and 
   assert.equal(parked.ok, true, parked.reason);
   const statusOf = async (extra) => {
     const { tabs } = await readSnapshot(world.services);
-    return statusScreen({ now: world.now(), binding: { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true }, accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), tabs, ...extra }, { lockRoot: world.lockRoot }).text;
+    return statusScreen({ now: world.now(), binding: { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true }, accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), tabs, ...extra }, { lockRoot: world.lockRoot, versions: world.versions }).text;
   };
   const report = await call('report', { mode: 'here' });
   for (const text of [report.screen, await statusOf(), await statusOf({ view: 'needs' })]) {
@@ -724,15 +798,23 @@ test('a closed posting says so on every screen, asks nothing, takes no time and 
 async function cells(world, tab, id, changes) {
   const store = await world.store();
   const record = tab === 'Profile' ? store.profileRows.find((r) => r.key === id) : tab === 'Jobs' ? store.jobs.find((r) => r.jobId === id) : store.applications.find((r) => r.applicationId === id);
-  const headers = Object.keys(TABS[tab].columns);
-  await world.services.sheet.updateCells(Object.entries(changes).map(([header, value]) => ({ tab, row: record._row, column: headers.indexOf(header), header, value })));
+  const { tabs: snapTabs } = await readSnapshot(world.services, [tab]);
+  const headers = snapTabs[tab].pages[0].values[0];
+  const rest = { ...changes };
+  if (version === 2 && tab === 'Jobs' && Object.hasOwn(rest, 'history')) {
+    await applyV2HistoryCell(world, record, rest.history);
+    delete rest.history;
+  }
+  if (Object.keys(rest).length) {
+    await world.services.sheet.updateCells(Object.entries(rest).map(([header, value]) => ({ tab, row: record._row, column: headers.indexOf(header), header, value })));
+  }
 }
 const jobFor = async (world, letter) => (await world.store()).jobs.find((j) => j.jobId === ids.job[letter]);
 // The status screen as it is once no run is going on.
 async function statusOf(world, view = 'summary') {
   const { tabs } = await readSnapshot(world.services);
   for (const page of tabs.Profile.pages) page.values = page.values.map((v) => (v[0] === 'lock' ? [v[0], '', ...v.slice(2)] : v));
-  return statusScreen({ view, now: world.now(), binding: { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true }, accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), tabs }, { lockRoot: world.lockRoot }).text;
+  return statusScreen({ view, now: world.now(), binding: { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true }, accounts: await world.services.mail.accounts(), file: await world.services.sheet.fileMetadata(), tabs }, { lockRoot: world.lockRoot, versions: world.versions }).text;
 }
 // What a screen says: its lines of counts, what needs the person, and what to say next.
 const linesOf = (screen) => screen.split('\n').filter((line) => /^- (✓✓|✓|→|✉|!|\?|◇|○|–|Saved, not queued|Posting closed|Already applied|Same posting)/.test(line));
@@ -1200,7 +1282,6 @@ test('report, status and what needs the person agree through every state of a li
   await call('cancel', { batchId: made.batchId });
   await labels('cancelled', { Skipped: 5, 'Needs you': 0, Submitted: 1, Uncertain: 1, Queued: 1 }, []);
 }));
-
 test('openList refusal names gaps and sets finish: historyCheck when only the mail gap is open', () => inWorld(open((r) => {
   const row = r.Profile.find((p) => p.key === 'historyCoverage');
   row.value = JSON.stringify({ confirmed: true, confirmedNoPriorHistory: false, sources: [], from: '', to: '', gaps: ['Sent mail and receipts not fully checked'], undated: [] });
@@ -1230,3 +1311,4 @@ test('openList refusal names non-mail gaps without setting finish: historyCheck'
   assert.deepEqual(refusedOffer.gaps, ['Not read: old log']);
   assert.equal(refusedOffer.finish, undefined);
 }));
+});

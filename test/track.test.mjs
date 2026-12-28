@@ -1,6 +1,6 @@
 // Receipts, the person's findings, retries and late evidence.
 import './plain-env.mjs';
-import { test } from 'node:test';
+import { test as _unusedTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -14,13 +14,18 @@ import { employerReservation, priorAttempt } from '../skills/shared/lib/history.
 import { readSnapshot } from '../skills/shared/practice/services.mjs';
 import { createWorld, startRun, stopRun, applyOnce, reconcileRun, acknowledged, Interrupted } from '../skills/tapjob-apply/submit/practice/world.mjs';
 import * as track from '../skills/tapjob-track/lib/reconcile.mjs';
+import { adaptV2Records, forEachSchemaVersion, wrapV2Sheet } from './helpers/schema-versions.mjs';
 
 const manifest = JSON.parse(readFileSync(new URL('../skills/shared/fixtures/manifest.valid.json', import.meta.url), 'utf8'));
 const app = manifest.applicationId;
 const ACCOUNT = 'person@example.test';
 
+forEachSchemaVersion('track', ({ version, test }) => {
 async function inWorld(options, body) {
-  const world = createWorld({ steps: track, ...options });
+  const { change, ...rest } = options;
+  const wrappedChange = version === 2 ? (all) => { change?.(all); adaptV2Records(all); } : change;
+  const world = createWorld({ version, steps: track, change: wrappedChange, ...rest });
+  wrapV2Sheet(world.services, version);
   try {
     return await body(world);
   } finally {
@@ -30,8 +35,8 @@ async function inWorld(options, body) {
 async function edit(world, tab, idColumn, id, header, value) {
   const { tabs } = await readSnapshot(world.services, [tab]);
   const values = tabs[tab].pages.flatMap((p) => p.values);
-  const row = parseTable(tab, values).records.find((r) => r[idColumn] === id)._row;
-  await world.services.sheet.updateCells([{ tab, row, column: headerColumns(tab, values[0])[header], value }]);
+  const row = parseTable(tab, values, { version: world.version }).records.find((r) => r[idColumn] === id)._row;
+  await world.services.sheet.updateCells([{ tab, row, column: headerColumns(tab, values[0], { version: world.version })[header], value }]);
 }
 const message = (over = {}) => ({
   messageId: 'mail-1', account: ACCOUNT, from: 'Employer H <no-reply@mail.example.test>', subject: 'We received your application',
@@ -1226,4 +1231,5 @@ test('in Claude Code a search that found nothing is no sign that no receipt came
     assert.deepEqual((await check(world, { findings: [saysNotSent], mailbox: { ...mailbox, found: true } })).refused, []);
     assert.equal((await world.row(app)).state, 'failed');
   });
+});
 });

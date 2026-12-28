@@ -161,10 +161,80 @@ export const UNCONFIRMED = 'Confirm your earlier applications first';
 export const TOLD = 'You may have applied to this before. Say whether you did';
 export const withoutStops = (text) => [RULED_OUT.slice(0, -1), UNCONFIRMED, TOLD].reduce((left, words) => left.replace(new RegExp(`${words}[.\\s]*`), ''), text).trim();
 
+// Open explicit site warnings (`historyWarning`) on one non-failed application row,
+// walking `evidence` once from first to last so a denial only lifts warnings that
+// stood before it and that it names (each once). A warning added after a denial stays
+// open even with the same timestamp and words.
+export function openExplicitWarnings(app, { excludeMark } = {}) {
+  if (!app || app.state === 'failed') return [];
+  const open = [];
+  for (const e of app.evidence ?? []) {
+    if (e.kind === 'historyWarning' && typeof e.at === 'string') {
+      open.push(e);
+    } else if (e.kind === 'historyDenied') {
+      if (excludeMark && e.mark === excludeMark) continue;
+      if (Array.isArray(e.warnings)) {
+        for (const at of e.warnings) {
+          const idx = open.findIndex((w) => w.at === at);
+          if (idx >= 0) open.splice(idx, 1);
+        }
+      } else if (typeof e.at === 'string') {
+        for (let i = open.length - 1; i >= 0; i -= 1) {
+          if (open[i].at <= e.at) open.splice(i, 1);
+        }
+      }
+    }
+  }
+  return open.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+}
+
+// Whether a legacy site warning (a `history` blocker with no explicit `historyWarning`
+// entry, dated by `updatedAt`) has already been named by a `historyDenied` entry.
+export function isLegacyWarningDenied(app, legacyAt, { excludeMark } = {}) {
+  const ev = excludeMark
+    ? (app?.evidence ?? []).filter((e) => !(e.kind === 'historyDenied' && e.mark === excludeMark))
+    : (app?.evidence ?? []);
+  if (ev.some((e) => e.kind === 'historyWarning' && typeof e.at === 'string')) return false;
+  return ev.some((e) => e.kind === 'historyDenied' && (legacyAt ? Array.isArray(e.warnings) && e.warnings.includes(legacyAt) : true));
+}
+
+// Append a new version 2 `historyWarning` entry to an application's evidence cell.
+// When the row carries an open legacy `history` blocker (with no explicit warning entry
+// and not already named by a denial), first records that legacy warning using the row's
+// pre-save `updatedAt` so it is not lost. Repeating the exact same save (same `at` and
+// `detail` already at the tail) adds neither again.
+export function appendSiteWarning(row, { at, detail }) {
+  const existing = row.evidence ?? [];
+  const last = existing.at(-1);
+  if (last?.kind === 'historyWarning' && last.at === at && last.detail === detail) {
+    return existing;
+  }
+  const added = [];
+  const hasAnyExplicit = existing.some((e) => e.kind === 'historyWarning' && typeof e.at === 'string');
+  const oldAt = typeof row.updatedAt === 'string' ? row.updatedAt : '';
+  if (row.blockers?.includes('history') && !hasAnyExplicit && !isLegacyWarningDenied(row, oldAt)) {
+    const oldDetail = typeof row.nextAction === 'string' && row.nextAction.trim() ? row.nextAction.trim() : 'Earlier site warning';
+    added.push({ at: oldAt, kind: 'historyWarning', detail: oldDetail });
+  }
+  added.push({ at, kind: 'historyWarning', detail });
+  return [...existing, ...added];
+}
+
+// Single shared test of whether an application row carries an open site warning.
+// A standing `history` blocker always holds the job and gives a question with a mark
+// (also when a denial already names its warning); on version 2 an un-denied
+// `historyWarning` in `evidence` also holds it even if parking stopped before the blocker.
+export function hasOpenSiteWarning(app, { version = 1, excludeMark } = {}) {
+  if (!app || app.state === 'failed') return false;
+  if (app.blockers.includes('history')) return true;
+  return version === 2 && openExplicitWarnings(app, { excludeMark }).length > 0;
+}
+
 // Records of this posting where the employer's site, or the person, said that they
 // applied. Only their answer about that record lifts it. A `failed` attempt has it.
 export const toldApplied = (store, job) => {
-  const told = new Set(store.applications.filter((row) => row.blockers.includes('history') && row.state !== 'failed').map((row) => row.jobId));
+  const version = store?.profile?.schemaVersion === 2 ? 2 : 1;
+  const told = new Set(store.applications.filter((row) => hasOpenSiteWarning(row, { version })).map((row) => row.jobId));
   return told.size ? store.jobs.filter((one) => told.has(one.jobId) && (one.jobId === job.jobId || samePosting(one, job))) : [];
 };
 

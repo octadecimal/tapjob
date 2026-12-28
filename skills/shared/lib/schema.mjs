@@ -39,7 +39,7 @@ const JOB_COLUMNS_COMMON = {
   period: 'text', basis: 'text', fit: ['', 'strong', 'fair', 'stretch'], reason: 'text',
 };
 const JOB_COLUMNS_TAIL = { listId: 'uuid?', number: 'int?', selected: 'bool', dismissed: 'bool' };
-const JOB_COLUMNS_V2_TAIL = { applicationStatus: 'text', employerHistory: 'text', historyRows: 'text' };
+const JOB_COLUMNS_V2_TAIL = { applicationStatus: 'readable', employerHistory: 'readable', historyRows: 'text' };
 
 export const TABS = {
   Profile: tab('key', { key: 'name', value: 'text', scope: 'text', source: 'text', updatedAt: 'time?' }),

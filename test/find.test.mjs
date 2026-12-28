@@ -1,5 +1,5 @@
 import './plain-env.mjs';
-import { test } from 'node:test';
+import { test as _unusedTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -17,8 +17,9 @@ import { loadStore } from '../skills/shared/lib/store.mjs';
 import { acquireLocalLock, localLockHolder, takeOverLocalLock } from '../skills/shared/lib/local-lock.mjs';
 import { priorAttempt } from '../skills/shared/lib/history.mjs';
 import { validateManifest } from '../skills/shared/lib/manifest.mjs';
-import { records, ids, NOW, applicationRecord, jobRecord } from '../skills/shared/fixtures/records.mjs';
+import { records, recordsV2, ids, NOW, applicationRecord, jobRecord } from '../skills/shared/fixtures/records.mjs';
 import { matches } from '../practice/agent/mail.mjs';
+import { adaptV2Records, applyV2HistoryCell, forEachSchemaVersion, wrapV2Sheet } from './helpers/schema-versions.mjs';
 
 const binding = { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true };
 const TABS = ['Profile', 'Answers', 'Jobs', 'Applications', 'Replies'];
@@ -60,32 +61,69 @@ function lead(name, over = {}) {
 }
 const inventory = (over = {}) => ({ answered: true, sources: [{ name: 'spreadsheet', read: true, from: '2026-01-01', to: '2026-12-22' }], mail: { checked: true, complete: true }, entries: [], ...over });
 
+forEachSchemaVersion('find', ({ version, test }) => {
+const TAB_SET = version === 2 ? [...TABS, 'ApplicationHistory'] : TABS;
+const VERSIONS = version === 2 ? [1, 2] : [1];
 // One practice machine: a Sheet, a private lock folder and fixed IDs.
 async function machine(change = blank, options = {}) {
-  const all = records();
+  const all = version === 2 ? recordsV2() : records();
   change(all);
-  const services = createPracticeServices(all, { rowsPerRead: 3 });
+  if (version === 2) adaptV2Records(all);
+  const services = createPracticeServices(all, { rowsPerRead: 3, version });
+  wrapV2Sheet(services, version);
   const lockRoot = tempFolder('tapjob-find-');
   // What the project folder keeps of the run.
   const project = tempFolder('tapjob-find-project-');
   mkdirSync(join(project, '.tapjob'));
   writeFileSync(join(project, '.tapjob', 'binding.json'), JSON.stringify(binding));
   let next = 1000;
-  const opts = { lockRoot, project, newId: () => ids.make(next++), canApply: true, ...options };
+  const opts = { lockRoot, project, newId: () => ids.make(next++), canApply: true, versions: VERSIONS, ...options };
+  const shownMarks = new Map();
+  const recordShown = (items, target = shownMarks) => {
+    for (const item of items ?? []) {
+      if (!item?.jobId) continue;
+      assert.ok(typeof item.mark === 'string' && item.mark.length > 0, `question shown for ${item.jobId} is missing its mark`);
+      target.set(item.jobId, item.mark);
+      shownMarks.set(item.jobId, item.mark);
+    }
+  };
   const m = {
-    services, lockRoot, project, opts,
+    services, lockRoot, project, opts, version,
     async input(extra = {}) {
-      const snapshot = await readSnapshot(services, TABS, 3);
+      const snapshot = await readSnapshot(services, TAB_SET, 3);
       const passes = extra.passes && { passes: extra.passes.map((pass) => ({ searchedAt: extra.now ?? NOW, ...pass })) };
       return { now: NOW, binding, accounts: await services.mail.accounts(), file: await services.sheet.fileMetadata(), ...snapshot, ...extra, ...passes };
     },
     // Most of these end a search that could go on.
-    async call(command, extra) { return find(command, await m.input({ ...(command === 'unlock' && { stop: 'you asked' }), ...extra }), opts); },
+    async call(command, extra) {
+      const result = find(command, await m.input({ ...(command === 'unlock' && { stop: 'you asked' }), ...extra }), opts);
+      if (version === 2) {
+        if (command === 'check') recordShown(result.historyQuestion?.unsettled);
+        if (command === 'plan' && result.ok) {
+          for (const res of extra?.history?.resolutions ?? []) shownMarks.delete(res?.jobId);
+          recordShown(result.summary?.ask);
+        }
+      }
+      return result;
+    },
+    async dryPlan(extra) {
+      if (version !== 2) return m.call('plan', extra);
+      const copy = tempFolder('tapjob-find-dry-');
+      cpSync(project, copy, { recursive: true });
+      try {
+        const result = find('plan', await m.input(extra), { ...opts, project: copy });
+        if (!result.ok) cpSync(join(copy, '.tapjob'), join(project, '.tapjob'), { recursive: true });
+        return result;
+      } finally {
+        rmSync(copy, { recursive: true, force: true });
+      }
+    },
     async write(result) {
+      if (result.writes.before?.length) await services.sheet.updateCells(result.writes.before);
       for (const { tab, records: added } of result.writes.appends) await services.sheet.appendRecords(tab, added);
       await services.sheet.updateCells(result.writes.updates);
     },
-    async store() { return loadStore(await m.input(), { tabs: TABS }); },
+    async store() { return loadStore(await m.input(), { tabs: TAB_SET, versions: VERSIONS }); },
     async lock() {
       const result = await m.call('lock');
       assert.equal(result.ok, true, result.reason);
@@ -95,14 +133,73 @@ async function machine(change = blank, options = {}) {
     },
     async plan(candidates, extra = {}) {
       if (!m.runId) await m.lock();
-      const result = await m.call('plan', { runId: m.runId, width: 'everything', candidates, sources: SOURCES, history: inventory(), ...extra });
+      let planExtra = extra;
+      const hadShown = new Set();
+      if (version === 2 && Array.isArray(extra?.history?.resolutions)) {
+        planExtra = {
+          ...extra,
+          history: {
+            ...extra.history,
+            resolutions: extra.history.resolutions.map((res) => {
+              if (!res || typeof res !== 'object' || res.mark !== undefined) return res;
+              if (shownMarks.has(res.jobId)) {
+                hadShown.add(res.jobId);
+                return { ...res, mark: shownMarks.get(res.jobId) };
+              }
+              return res;
+            }),
+          },
+        };
+      }
+      let result = await m.call('plan', { runId: m.runId, width: 'everything', candidates, sources: SOURCES, history: inventory(), ...planExtra });
+      if (
+        version === 2
+        && !result.ok
+        && result.code === 'STALE_MARK'
+        && Array.isArray(result.ask)
+        && Array.isArray(extra?.history?.resolutions)
+        && extra.history.resolutions.every((r) => r?.mark === undefined && !hadShown.has(r?.jobId))
+      ) {
+        assert.equal(result.writes, undefined);
+        for (const item of result.ask) {
+          assert.ok(typeof item.mark === 'string' && item.mark.length > 0, `STALE_MARK ask for ${item.jobId} is missing its mark`);
+          assert.ok(Array.isArray(item.entries), `STALE_MARK ask for ${item.jobId} is missing its entries`);
+          shownMarks.set(item.jobId, item.mark);
+        }
+        planExtra = {
+          ...extra,
+          history: {
+            ...extra.history,
+            resolutions: extra.history.resolutions.map((res) => (res && typeof res === 'object' && shownMarks.has(res.jobId) ? { ...res, mark: shownMarks.get(res.jobId) } : res)),
+          },
+        };
+        result = await m.call('plan', { runId: m.runId, width: 'everything', candidates, sources: SOURCES, history: inventory(), ...planExtra });
+      }
       assert.equal(result.ok, true, result.reason);
       await m.write(result);
+      if (version === 2 && result.writes?.ledger) {
+        let verified = await m.call('verify', { writes: result.writes, ...(extra.now && { now: extra.now }) });
+        while (!verified.ok) {
+          assert.ok(verified.writes, verified.reason);
+          await m.write(verified);
+          verified = await m.call('verify', { writes: verified.writes, ...(extra.now && { now: extra.now }) });
+        }
+      }
       return result;
     },
     async trim(extra) {
       const result = await m.call('trim', { runId: m.runId, ...extra });
-      if (result.ok) await m.write(result);
+      if (result.ok) {
+        await m.write(result);
+        if (version === 2 && result.writes?.ledger) {
+          let verified = await m.call('verify', { writes: result.writes, ...(extra.now && { now: extra.now }) });
+          while (!verified.ok) {
+            assert.ok(verified.writes, verified.reason);
+            await m.write(verified);
+            verified = await m.call('verify', { writes: verified.writes, ...(extra.now && { now: extra.now }) });
+          }
+        }
+      }
       return result;
     },
   };
@@ -332,7 +429,7 @@ test('a pass that names only the postings it found names no search', async () =>
   const m = await machine();
   await m.lock();
   const leads = [lead('Alpha'), lead('Beta', { aliases: ['https://jobs.example.test/beta'] })];
-  const plan = (pass, candidates = leads) => m.call('plan', { runId: m.runId, width: 'everything', candidates, sources: SOURCES, history: inventory(), passes: [{ source: 'careers', pass: 1, cursor: '', complete: true, gaps: [], ...pass }] });
+  const plan = (pass, candidates = leads) => m.dryPlan({ runId: m.runId, width: 'everything', candidates, sources: SOURCES, history: inventory(), passes: [{ source: 'careers', pass: 1, cursor: '', complete: true, gaps: [], ...pass }] });
   const pages = leads.map((one) => one.url);
   for (const query of [pages, pages[0], [`${pages[0]}?utm_source=x`, 'https://jobs.example.test/beta']]) {
     const refused = await plan({ query });
@@ -358,7 +455,7 @@ test('postings on the page of a list are no reason to refuse the list', async ()
   for (const [name, [pass, leads]] of Object.entries(cases)) {
     const m = await machine();
     await m.lock();
-    const plan = (over, candidates = leads) => m.call('plan', { runId: m.runId, width: 'everything', sources: ['careers'], history: inventory(), candidates, passes: [{ source: 'careers', pass: 1, complete: true, gaps: [], ...pass, ...over }] });
+    const plan = (over, candidates = leads) => m.dryPlan({ runId: m.runId, width: 'everything', sources: ['careers'], history: inventory(), candidates, passes: [{ source: 'careers', pass: 1, complete: true, gaps: [], ...pass, ...over }] });
     const planned = await plan({});
     assert.equal(planned.ok, true, `${name}: ${planned.reason}`);
     assert.match((await plan({ query: leads.map((one) => one.url) })).reason, /names only pages of single postings/, name);
@@ -465,7 +562,7 @@ test('a seeded search keeps the right jobs, ticks the right ones and contacts no
   assert.equal(result.summary.ignored.sender, 1);
   assert.deepEqual(store.applications, []);
   assert.deepEqual(m.services.log.sends, []);
-  assert.ok(m.services.log.writes.every((w) => w.tab === 'Jobs' || w.tab === 'Profile'));
+  assert.ok(m.services.log.writes.every((w) => w.tab === 'Jobs' || w.tab === 'Profile' || (version === 2 && w.tab === 'ApplicationHistory')));
 
   // Replaying the same leads adds nothing and changes no choice.
   const before = store.jobs.map((j) => [j.jobId, j.listId, j.number, j.selected, j.dismissed]);
@@ -1076,7 +1173,7 @@ test('check historyEmployers keeps closed open-list jobs and one entry per emplo
   await mResB.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }], entries: [entryB] }) });
   const jobBId = (await mResB.store()).jobs.find((j) => j.postingId === 'P-b').jobId;
   for (let i = 0; i < 3; i += 1) {
-    await mResB.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }], firstApplied: '2024-01-01', entries: [entryB], resolutions: [{ jobId: jobBId, outcome: 'applied', date: '2020-05-05' }] }) });
+    await mResB.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }], firstApplied: '2024-01-01', ...(version === 1 && { entries: [entryB] }), resolutions: [{ jobId: jobBId, outcome: 'applied', date: '2020-05-05' }] }) });
   }
   await mResB.plan([], { history: inventory({ sources: [{ name: 'mail folder', read: true }], entries: [entryB] }) });
   const jobB = (await mResB.store()).jobs.find((j) => j.jobId === jobBId);
@@ -1321,7 +1418,15 @@ test('recent ambiguous history is shown as waiting on the person and asked about
   const fresh = byEmployer(store, 'Alpha').find((j) => j.listId);
   assert.equal(fresh.selected, false);
   assert.match(fresh.reason, /^Waiting on history/);
-  assert.deepEqual(first.summary.ask, [{ jobId: past.jobId, employer: 'Alpha', role: 'Some role' }]);
+  if (version === 2) {
+    assert.equal(first.summary.ask.length, 1);
+    const { mark, ...restAsk } = first.summary.ask[0];
+    assert.deepEqual(restAsk, { jobId: past.jobId, employer: 'Alpha', role: 'Some role', date: '2026-12-01' });
+    assert.equal(typeof mark, 'string');
+    assert.ok(mark.startsWith('v2:'), `expected v2 mark, got ${mark}`);
+  } else {
+    assert.deepEqual(first.summary.ask, [{ jobId: past.jobId, employer: 'Alpha', role: 'Some role' }]);
+  }
   const asked = (await m.call('check', { runId: m.runId })).historyQuestion;
   assert.deepEqual([asked.ask, asked.unsettled.map((u) => u.jobId)], ['unsettled', [past.jobId]]);
   const report = async () => (await m.call('report')).screen;
@@ -1765,10 +1870,23 @@ test('a save cut short leaves no ticked job without its answer, and repeating ad
   for (const { tab, records: added } of result.writes.appends) await m.services.sheet.appendRecords(tab, added);
   let store = await m.store();
   assert.deepEqual([one(store, 'Alpha').selected, eligibilityRows(store).length], [false, 1]);
-  // The same call again finishes the job without a second row.
-  const again = await m.trim(ask);
-  assert.equal(again.ok, true, again.reason);
-  assert.deepEqual(again.writes.appends, []);
+  // The same call again finishes the job without a second row (on v2, pending trim ledger refuses
+  // direct repeat with LEDGER_PENDING and verify finishes it without a second row).
+  if (version === 2) {
+    const blocked = await m.trim(ask);
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.code, 'LEDGER_PENDING');
+    const v1 = await m.call('verify', { writes: result.writes });
+    assert.equal(v1.ok, false);
+    assert.deepEqual(v1.writes.appends, []);
+    await m.write(v1);
+    const v2 = await m.call('verify', { writes: v1.writes });
+    assert.equal(v2.ok, true, v2.reason);
+  } else {
+    const again = await m.trim(ask);
+    assert.equal(again.ok, true, again.reason);
+    assert.deepEqual(again.writes.appends, []);
+  }
   store = await m.store();
   assert.deepEqual([one(store, 'Alpha').selected, eligibilityRows(store).length], [true, 1]);
   // After it is all done, a repeat is refused and changes nothing.
@@ -2000,9 +2118,23 @@ test('a save cut short after any single write is safe and finished by repeating 
         if (job.selected && !was[1]) for (const [id, value] of wantedAnswers) assert.equal(state.answers.find((a) => a.answerId === id)?.value, value, `${name} @${k}: ticked without its answer`);
         if (guarded && job.dismissed) assert.match(job.reason, /^Removed: you do not meet a requirement/, `${name} @${k}: the no was lost`);
       }
-      const again = await m.call('trim', { runId: m.runId, ...args });
-      if (again.ok) await m.write(again);
-      else assert.equal(await snapshotOf(m), wanted, `${name} @${k}: refused before it was finished: ${again.reason}`);
+      if (version === 2 && k < all.length) {
+        const again = await m.call('trim', { runId: m.runId, ...args });
+        if (again.ok) await m.write(again);
+        else {
+          assert.equal(again.code, 'LEDGER_PENDING', `${name} @${k}: expected LEDGER_PENDING, got: ${again.reason}`);
+          let v = await m.call('verify', { writes: result.writes });
+          while (!v.ok) {
+            assert.ok(v.writes, `${name} @${k}: verify stalled: ${v.reason}`);
+            await m.write(v);
+            v = await m.call('verify', { writes: v.writes });
+          }
+        }
+      } else {
+        const again = await m.call('trim', { runId: m.runId, ...args });
+        if (again.ok) await m.write(again);
+        else assert.equal(await snapshotOf(m), wanted, `${name} @${k}: refused before it was finished: ${again.reason}`);
+      }
       assert.equal(await snapshotOf(m), wanted, `${name} @${k}: end state differs`);
     }
   }
@@ -2250,9 +2382,9 @@ test('a pass counts only when it says what was searched, and searched again', as
   const honest = await m.plan([], { sources, passes: pass(2, 'example role', { complete: false, gaps: ['not searched again'] }) });
   assert.notEqual(honest.summary.progress.status, 'done');
   // The next page of the same search, a wider one and a repeated call are new or the same pass.
-  assert.equal((await ask(pass(3, 'example role', { cursor: 'page 2' }))).ok, true);
+  assert.equal((await m.dryPlan({ runId: m.runId, width: 'everything', candidates: [], sources, history: inventory(), passes: pass(3, 'example role', { cursor: 'page 2' }) })).ok, true);
   await m.plan([], { sources, passes: pass(3, 'wider role') });
-  assert.equal((await ask(pass(3, 'wider role'))).ok, true);
+  assert.equal((await m.dryPlan({ runId: m.runId, width: 'everything', candidates: [], sources, history: inventory(), passes: pass(3, 'wider role') })).ok, true);
   assert.equal((await m.plan([], { sources, passes: pass(4, 'widest role') })).summary.progress.status, 'done');
 });
 
@@ -2289,7 +2421,7 @@ test('a source read to its end once needs no second pass, so a search can finish
 test('alert mail is searched by who sends it', async () => {
   const m = await machine();
   await m.lock();
-  const ask = async (over) => find('plan', await m.input({ runId: m.runId, width: 'everything', candidates: [], sources: SOURCES, history: inventory(), passes: [{ ...readOnce()[0], ...over }] }), m.opts);
+  const ask = (over) => m.dryPlan({ runId: m.runId, width: 'everything', candidates: [], sources: SOURCES, history: inventory(), passes: [{ ...readOnce()[0], ...over }] });
   for (const query of ['job', 'in:inbox', 'application', 'job alert', 'linkedin', 'in:inbox indeed', 'job -linkedin', 'from:linkedin.com OR job', `${ALERT_SEARCH} OR job`]) {
     for (const exhausted of ['alertMail', undefined]) {
       const refused = await ask({ query, exhausted });
@@ -2301,7 +2433,7 @@ test('alert mail is searched by who sends it', async () => {
   // Made apart, the two are a pass each, and one alone is not the end.
   const half = { ...readOnce()[0], query: 'from:linkedin.com' };
   assert.match((await ask({ query: half.query })).reason, /other/);
-  const both = (over) => m.input({ runId: m.runId, width: 'everything', candidates: [], sources: SOURCES, history: inventory(), passes: [{ ...half, exhausted: undefined, ...over }, { ...half, pass: 2, query: 'from:indeed.com' }] }).then((input) => find('plan', input, m.opts));
+  const both = (over) => m.dryPlan({ runId: m.runId, width: 'everything', candidates: [], sources: SOURCES, history: inventory(), passes: [{ ...half, exhausted: undefined, ...over }, { ...half, pass: 2, query: 'from:indeed.com' }] });
   assert.equal((await both()).ok, true);
   assert.equal((await both({ cursor: 'page 2' })).ok, false, 'the first was not read to its end');
   // There is no wider search to ask for, only the end of this one.
@@ -2333,7 +2465,7 @@ test('a source read once does not hide another that stays blocked', async () => 
 test('only what can be read to its end is taken as such', async () => {
   const m = await machine();
   await m.lock();
-  const ask = async (passes, candidates = []) => find('plan', await m.input({ runId: m.runId, width: 'everything', candidates, sources: SOURCES, history: inventory(), passes }), m.opts);
+  const ask = (passes, candidates = []) => m.dryPlan({ runId: m.runId, width: 'everything', candidates, sources: SOURCES, history: inventory(), passes });
   for (const [name, over] of Object.entries({
     'a web search': { exhausted: 'web' }, 'no word for what it is': { exhausted: true }, 'a query instead of a page': { query: 'who is hiring' },
     'a search engine': { query: 'https://www.google.com/search?q=who+is+hiring' }, 'a cursor for the rest': { cursor: 'page 4' },
@@ -2474,7 +2606,7 @@ test('a search whose lock on this machine was taken over leaves the Sheet alone'
 const minutes = (n) => new Date(Date.parse(NOW) + n * 60000).toISOString().replace(/\.\d+Z$/, 'Z');
 const planned = async (m, extra) => {
   if (!m.runId) await m.lock();
-  return find('plan', await m.input({ runId: m.runId, width: 'everything', candidates: [], sources: SOURCES, history: inventory(), ...extra }), m.opts);
+  return m.dryPlan({ runId: m.runId, width: 'everything', candidates: [], sources: SOURCES, history: inventory(), ...extra });
 };
 const needs = (question, status, over = {}) => ({ jurisdiction: 'US', eligibility: [{ question, status, ...over }] });
 const answerRow = (field, value, n = 900) => ({
@@ -3610,18 +3742,19 @@ test('to leave out what was refused, as the refusal says, is enough', async () =
   const m = await machine();
   await m.lock();
   const plan = (extra) => m.call('plan', { runId: m.runId, corrected: [], ...extra });
+  const finishDry = (extra) => m.dryPlan({ runId: m.runId, corrected: [], ...extra });
   const old = { searchedAt: '2020-01-01T00:00:00Z' };
   assert.match((await handIn(m, { candidates: [], passes: [round(1, old)] })).reason, /before this search began/);
   assert.match((await plan({})).reason, /before this search began/, 'not said again, it is no search of this run');
-  assert.equal((await plan({ passes: [round(1)] })).ok, true);
+  assert.equal((await finishDry({ passes: [round(1)] })).ok, true);
   assert.match((await handIn(m, { candidates: [], passes: [round(1, { exhausted: 'web' })] })).reason, /`exhausted` takes only/);
-  assert.equal((await plan({ passes: [round(1)] })).ok, true);
+  assert.equal((await finishDry({ passes: [round(1)] })).ok, true);
   for (const enough of [undefined, null]) {
     assert.match((await handIn(m, { candidates: [], enough: 0 })).reason, /`enough`/);
-    assert.equal((await plan({ enough })).ok, true);
+    assert.equal((await finishDry({ enough })).ok, true);
   }
   assert.match((await handIn(m, { candidates: [lead('Alpha', { postedAt: 'last week' })] })).reason, /`postedAt`/);
-  assert.equal((await plan({ corrected: [{ candidate: 1, fit: 'fair' }] })).ok, true);
+  assert.equal((await finishDry({ corrected: [{ candidate: 1, fit: 'fair' }] })).ok, true);
 });
 
 test('pay that is not in the fixed words is named, and what cannot be compared is never ticked', async () => {
@@ -3740,9 +3873,14 @@ test('a save that never reached the Sheet leaves its jobs open', async () => {
   assert.equal(lost.ok, true, lost.reason);
   const open = async () => (await m.lists('open', {})).jobs.map(({ ref }) => ref).toSorted();
   assert.deepEqual(await open(), [role, sales].toSorted());
-  // The next step sees that the Sheet has none of it.
+  // The next step sees that the Sheet has none of it (on v2, the pending ledger refuses a second plan until verify).
   const round2 = await handIn(m, { candidates: [], passes: [round(2)], leftOut: [] });
-  assert.match(round2.reason, /2 shown to you and not mentioned/);
+  if (version === 2) {
+    assert.equal(round2.code, 'LEDGER_PENDING');
+    assert.match(round2.reason, /verify/i);
+  } else {
+    assert.match(round2.reason, /2 shown to you and not mentioned/);
+  }
   const { appends, updates } = lost.writes;
   // Half of it is not the save either.
   await m.write({ writes: { appends: appends.filter(({ tab }) => tab === 'Jobs'), updates: [] } });
@@ -3767,7 +3905,6 @@ test('what is left out past the end of the table is counted by jobs, and not sai
   await m.write(await handIn(m, { candidates: [], leftOut: Array.from({ length: 23 }, (_, i) => ({ jobs: 2, at: 'boards', why: `reason ${i}` })) }));
   assert.match(await reported(m), /\| 3 more reasons, 6 jobs \|/);
 });
-
 test('check.approval reports gaps or matches offer parity, and report action reflects mail-only gap', async () => {
   const m0 = await machine((r) => { blank(r); dropProfile(r, 'historyCoverage'); });
   // No history yet.
@@ -3813,7 +3950,6 @@ test('history nobody confirmed asks for the inventory, even when only the mail i
 
 test('check.approval.jobs matches offer exactly across ticked, unticked, closed, applied, and one-per-employer jobs', async () => {
   const { offer } = await import('../skills/tapjob-apply/lib/batch.mjs');
-  const { startRun, stopRun } = await import('../skills/tapjob-apply/submit/practice/world.mjs');
   const m = await machine();
   const { summary } = await m.plan([
     lead('PlainCo', { postingId: 'P1', url: 'https://plain.example.test/1' }),
@@ -3856,10 +3992,13 @@ test('check.approval.jobs matches offer exactly across ticked, unticked, closed,
       ],
       updates: [
         { tab: 'Jobs', row: closedJob._row, column: header.indexOf('verification'), value: 'closed' },
-        { tab: 'Jobs', row: appliedJob._row, column: header.indexOf('history'), value: JSON.stringify([{ source: 'your answer', date: '2026-12-01', outcome: 'applied', confidence: 'confirmed' }]) },
+        ...(version === 1 ? [{ tab: 'Jobs', row: appliedJob._row, column: header.indexOf('history'), value: JSON.stringify([{ source: 'your answer', date: '2026-12-01', outcome: 'applied', confidence: 'confirmed' }]) }] : []),
       ],
     },
   });
+  if (version === 2) {
+    await applyV2HistoryCell({ services: m.services, now: () => now }, appliedJob, [{ source: 'your answer', date: '2026-12-01', outcome: 'applied', confidence: 'confirmed' }]);
+  }
 
   const checked = await m.call('check');
   assert.equal(checked.ok, true, checked.reason);
@@ -3873,7 +4012,7 @@ test('check.approval.jobs matches offer exactly across ticked, unticked, closed,
     root: m.project, now, runId: m.runId, listId: summary.listId,
     binding: { profileId: ids.profile, sheetId: ids.sheet, deviceId: ids.device, writerEpoch: 1, active: true },
     accounts: await m.services.mail.accounts(), file: await m.services.sheet.fileMetadata(), tabs,
-  }, { lockRoot: m.lockRoot, project: m.project, now });
+  }, { lockRoot: m.lockRoot, project: m.project, now, versions: VERSIONS });
   assert.equal(offered.ok, true, offered.reason);
   assert.equal(checked.approval.jobs.length, offered.count);
   assert.ok(offered.screen.includes(`${checked.approval.jobs[0].number} | ${checked.approval.jobs[0].employer} · ${checked.approval.jobs[0].title}`));
@@ -3886,4 +4025,5 @@ test('check.approval.jobs matches offer exactly across ticked, unticked, closed,
   const later = await m.call('check', { runId: m.runId });
   assert.equal(later.openList, null);
   assert.deepEqual(later.approval.jobs.map((j) => [j.employer, j.listId]), [['PlainCo', summary.listId]]);
+});
 });

@@ -30,6 +30,10 @@ const array = (cell, where, ok) => {
 };
 
 export function parseCell(type, raw, where) {
+  if (type === 'readable') {
+    if (raw === undefined || raw === null) return '';
+    return typeof raw === 'string' ? raw : String(raw);
+  }
   const cell = raw ?? '';
   if (type === 'bool') {
     if (cell === true || cell === 'TRUE') return true;
