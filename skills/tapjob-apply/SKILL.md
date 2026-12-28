@@ -68,8 +68,7 @@ that may be about such an attempt: only the person can say. In Away, ask when th
    and show its `screen` in your next message.
 2. `offer` with `listId`. Save, then show `screen` exactly: it lists every job
    "apply to all" would cover, and records that list. Jobs in `left` are not
-   covered. Where one has `ask`, ask that along with step 3, without waiting for it:
-   see [earlier applications](#earlier-applications).
+   covered. Handle `ask` as in [earlier applications](#earlier-applications).
 3. Ask **Away** or **Here**, once, unless they already said. Away saves what
    needs them for later. Here calls for them once the other jobs are done.
    See [waiting](#waiting-for-the-person). If they remove jobs, use
@@ -82,8 +81,12 @@ that may be about such an attempt: only the person can say. In Away, ask when th
 
 ### Earlier applications
 
-`ask` lists earlier applications only the person can explain. Ask about each once,
-then `history` with `"resolutions": [{"jobId", "outcome", "date", "mark?"}]`,
+Jobs in `ask` or `earlier` stay out. Never ask about them as a list. If the person
+wants one, check receipts first as in step 3 of a search in the tapjob-find skill.
+An approved or queued job in this batch, or a job the employer's own site said
+they applied to, already counts as chosen. After the check, ask only about that
+one job if it is still uncertain. "I don't know" leaves it out.
+Record an answer with `history` and `"resolutions": [{"jobId", "outcome", "date", "mark?"}]`,
 `jobId` (and `mark`, when present on version 2) from `ask`. On version 2, if the
 person volunteers an answer without a `mark`, or the `mark` is out of date,
 `history` writes nothing and returns that job's current records and `mark` in
@@ -163,8 +166,8 @@ Do not wait for them. Save every gap you can reach, then close that tab.
 with its choices, the employers and how many jobs it unlocks. If anything else
 needs them, ask there too whether they are at the computer now. When they reply,
 start a run. If it lists `unfinished` or `mailFirst`, settle those with `tapjob-track`, whose
-`screen` belongs in your next message to them. `earlier` lists the jobs that wait for an answer about
-[earlier applications](#earlier-applications): ask those here too. Then `answer`
+`screen` belongs in your next message to them. Handle `earlier` as in
+[earlier applications](#earlier-applications). Then `answer`
 with the `answerId` and their own words, and save. With `answerIds`, do that for each.
 One answer serves every linked job; their other blockers remain.
 Offer what is in `also` beside the choices. With `several`, more than one may be

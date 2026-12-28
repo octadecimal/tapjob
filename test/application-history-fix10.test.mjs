@@ -171,7 +171,8 @@ async function checkAgreement(env, openListId, label, { checkOffer = true } = {}
 
   if (isMailOnly) {
     assert.equal(/Finish the history check/.test(chk.approval.first), !asksSomething, `${label}: check.approval disagrees (asksSomething=${asksSomething}, first=${chk.approval.first})`);
-    assert.equal(/finish my history check/i.test(rep.screen), !asksSomething, `${label}: find.report disagrees (asksSomething=${asksSomething})`);
+    assert.match(rep.screen, /finish my history check/i, `${label}: the report should direct the agent to finish the mail check`);
+    assert.doesNotMatch(rep.screen, /Answer the questions about your earlier applications/, label);
     assert.equal(/finish my history check/i.test(stOut.text), !asksSomething, `${label}: statusScreen disagrees (asksSomething=${asksSomething})`);
 
     if (checkOffer) {

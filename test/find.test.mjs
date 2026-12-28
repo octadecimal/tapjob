@@ -1408,7 +1408,7 @@ test('the person saying an earlier application ended frees the employer, dated o
   }
 });
 
-test('recent ambiguous history is shown as waiting on the person and asked about', async () => {
+test('recent ambiguous history keeps a job unticked until the record is settled', async () => {
   const m = await machine();
   const vague = { employer: 'Alpha', role: 'Some role', date: '2026-12-01', disposition: 'applied', evidence: 'notes' };
   const first = await m.plan([lead('Alpha')], { history: inventory({ entries: [vague] }) });
@@ -1431,12 +1431,13 @@ test('recent ambiguous history is shown as waiting on the person and asked about
   assert.deepEqual([asked.ask, asked.unsettled.map((u) => u.jobId)], ['unsettled', [past.jobId]]);
   const report = async () => (await m.call('report')).screen;
   const before = await report();
-  assert.match(before, /- Waiting on you · 1/);
-  assert.match(before, /Confirm your earlier application at Alpha · Some role/);
+  assert.match(before, /- Kept out by an uncertain earlier application · 1/);
+  assert.match(before, /kept out: an earlier application at Alpha · Some role · 2026-12-01 is not certain/);
+  assert.doesNotMatch(before, /Waiting on you|Confirm your earlier/);
 
   await m.plan([], { history: inventory({ resolutions: [{ jobId: past.jobId, outcome: 'applied' }] }) });
   assert.equal((await m.call('check', { runId: m.runId })).historyQuestion, null);
-  assert.doesNotMatch(await report(), /Waiting on you|Confirm your earlier/);
+  assert.doesNotMatch(await report(), /Waiting on you|Kept out by an uncertain earlier application/);
 });
 
 test('answering eligibility cannot revive a closed or removed job', async () => {

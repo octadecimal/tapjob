@@ -13,7 +13,7 @@ import { cellUpdates, reconcileAppend } from '../../shared/lib/writes.mjs';
 import { parseCell, isTime, isDate } from '../../shared/lib/values.mjs';
 import { digestOf, uuidFrom } from '../../shared/lib/digest.mjs';
 import { samePosting, canonicalUrl, priorAttempt, employerReservation, historyCovered, holders, MAIL_GAP, oneRoleRule, onlyMailGap, reservable, settleHistory, standing, toldApplied, unsettled, ANSWERS, HISTORY_OUTCOMES } from '../../shared/lib/history.mjs';
-import { createHistoryIndex, describeHistoryQuestion, describeIntegrityIssue, describeSiteWarnings, loadApplicationHistory, NOT_KEPT, notWholeJobs, planHistoryChange, plannedSavesOf, reconcileEvidenceLedger, v2HistoryQuestions, v2WarnedJobs } from '../../shared/lib/history-events.mjs';
+import { createHistoryIndex, describeHistoryQuestion, describeIntegrityIssue, describeSiteWarnings, lastRealDate, loadApplicationHistory, NOT_KEPT, notWholeJobs, planHistoryChange, plannedSavesOf, reconcileEvidenceLedger, v2HistoryQuestions, v2WarnedJobs } from '../../shared/lib/history-events.mjs';
 import { batchesOf, orderedReleaseUpdate, pendingWarningReleases, picked, queue } from '../../shared/lib/job-state.mjs';
 import { planReadableUpdates, readableTextsForStore } from '../../shared/lib/readable-status.mjs';
 import { DISPATCHED } from '../../shared/lib/states.mjs';
@@ -898,36 +898,55 @@ const coverageRows = (profile) => Object.entries(profile).filter(([k]) => k.star
 
 // ---- Commands ----
 
-function historyQuestion(store, waiting, now) {
+function historyQuestion(store, now) {
   const { profile, jobs } = store;
   const history = profile.historyCoverage;
+  const holds = new Map();
+  for (const job of jobs.filter((j) => (onHold(j) && j.reason.startsWith('Waiting on'))
+    || (profile.schemaVersion === 2 && picked(j)))) {
+    const { number, employer, title, url } = job;
+    for (const past of holders(store, jobs, job, now)) {
+      if (!holds.has(past)) holds.set(past, []);
+      holds.get(past).push({ number, employer, title, url });
+    }
+  }
+  const waiting = [...holds.keys()];
+  const describe = (job) => ({
+    ...(profile.schemaVersion === 2 ? describeHistoryQuestion(store, job, { now, includeEntries: true }) : {
+      ...about(job),
+      entries: job.history.map(({ source, date, outcome, confidence }) => ({ source, date, outcome, confidence })),
+    }),
+    ...(job.postingId && { postingId: job.postingId }),
+    ...(job.url && { url: job.url }),
+    holds: holds.get(job) ?? [],
+  });
+  const withUnsettled = (question, records) => ({
+    ...question,
+    unsettled: records.map(describe),
+    ...(records.length && { how: 'Check records with jobs in `holds` against saved records and receipts, and ask only about a wanted job that remains uncertain (see step 3).' }),
+  });
   if (profile.schemaVersion === 2) {
     const broken = notWholeJobs(store);
     const warned = v2WarnedJobs(store);
-    const describe = (j) => describeHistoryQuestion(store, j, { now });
-    const unique = (items) => {
-      const seen = new Set();
-      return items.filter((j) => !seen.has(j.jobId) && (seen.add(j.jobId), true)).map(describe);
-    };
     const allToAsk = v2HistoryQuestions(store);
     if (!history) {
-      return allToAsk.length ? { ask: 'inventory', unsettled: allToAsk.map(describe) } : { ask: 'inventory' };
+      return allToAsk.length ? withUnsettled({ ask: 'inventory' }, allToAsk) : { ask: 'inventory' };
     }
-    // The mail gap is no question. Without it, history nobody confirmed still needs its answer,
-    // unless a damaged job, uncopied old cell, open site warning or unsettled record is already waiting.
+    // The mail gap is no question. Unconfirmed history needs an inventory unless
+    // another gap or record already needs review.
     if (history.confirmed !== true && !list(history.gaps).some((gap) => gap !== MAIL_GAP) && !allToAsk.length) {
       return { ask: 'inventory' };
     }
     if (!historyCovered(profile)) {
-      return { ask: 'gaps', gaps: history.gaps ?? [], unsettled: allToAsk.map(describe) };
+      return withUnsettled({ ask: 'gaps', gaps: history.gaps ?? [] }, allToAsk);
     }
-    const coveredToAsk = unique([...broken, ...warned, ...waiting]);
-    return coveredToAsk.length ? { ask: 'unsettled', unsettled: coveredToAsk } : null;
+    const coveredToAsk = [...new Set([...broken, ...warned, ...waiting])];
+    return coveredToAsk.length ? withUnsettled({ ask: 'unsettled' }, coveredToAsk) : null;
   }
   // The mail gap is no question. Without it, history nobody confirmed still needs its answer.
   if (!history || (history.confirmed !== true && !list(history.gaps).some((gap) => gap !== MAIL_GAP) && !jobs.some((j) => j.history.some(unsettled)))) return { ask: 'inventory' };
-  if (!historyCovered(profile)) return { ask: 'gaps', gaps: history.gaps ?? [], unsettled: jobs.filter((j) => j.history.some(unsettled)).map(about) };
-  return waiting.length ? { ask: 'unsettled', unsettled: waiting.map(about) } : null;
+  if (!historyCovered(profile)) return withUnsettled({ ask: 'gaps', gaps: history.gaps ?? [] }, jobs.filter((j) => j.history.some(unsettled)));
+  return waiting.length ? withUnsettled({ ask: 'unsettled' }, waiting) : null;
 }
 
 const LOOK_UP = /not read on the employer’s own page|not seen to be open/;
@@ -978,7 +997,7 @@ function approvalState(store, openListId, now, { pendingLedger = false } = {}) {
     : 'Earlier applications are not confirmed yet.';
   const first = onlyMail
     ? 'Finish the history check using the “Finish the history check” section in SKILL.md before naming any job; the person has nothing to answer.'
-    : 'Ask `historyQuestion` and settle it before approving any job.';
+    : 'Work through `historyQuestion` as step 3 of a search in SKILL.md says, before approving any job.';
   return { ok: false, why, first };
 }
 
@@ -989,8 +1008,6 @@ function check(ctx, input, env) {
   const { criteria } = need(readCriteria(profile.search));
   // Another run's lock stops the search before it starts.
   if (profile.lock && !holdsLock(profile, { deviceId: input.binding.deviceId, runId: input.runId })) need(claimLock({ binding: input.binding, profile: claimable(profile, input.binding.sheetId, env.lockOptions), runId: '', now: input.now }));
-  const waiting = new Set(store.jobs.filter((j) => (onHold(j) && j.reason.startsWith('Waiting on'))
-    || (profile.schemaVersion === 2 && picked(j))).flatMap((j) => holders(store, store.jobs, j, input.now)));
   const open = openLists(store);
   if (open.length > 1) refuse('More than one list is waiting to be approved. Someone needs to look at the Jobs tab.');
   const latest = new Map();
@@ -1008,7 +1025,7 @@ function check(ctx, input, env) {
     // Seen by an earlier search and never looked for at the employer.
     lookUp: store.jobs.filter((j) => !j.listId && !j.dismissed && j.verification === 'unverified' && j.checkedAt && !isOld(j.checkedAt, input.now) && partsOf(j.reason, HELD).some((why) => LOOK_UP.test(why) && !why.includes(LOOKED)))
       .slice(-25).map((j) => ({ employer: j.employer, title: j.title, links: [j.url, ...j.aliases].filter(Boolean) })),
-    historyQuestion: historyQuestion(store, [...waiting], input.now),
+    historyQuestion: historyQuestion(store, input.now),
     historyFrom: firstDay({ from: profile.historyCoverage?.from, undated: openEnded(profile.historyCoverage), first: profile.historyCoverage?.first }, knownDatesOf(profile, store)),
     historyKnown: earliestDate(knownDatesOf(profile, store)),
     historyFirst: profile.historyCoverage?.first ?? null,
@@ -2291,24 +2308,25 @@ function report(ctx, input, env) {
   const closed = listed.filter((j) => j.verification === 'closed');
   const waits = (j) => Boolean(heldFor(j.reason));
   const ticked = listed.filter((j) => j.selected && j.verification !== 'closed' && !waits(j));
-  const waiting = listed.filter((j) => (waits(j) && j.verification !== 'closed')
-    || (onHold(j) && j.reason.startsWith(WAIT_HISTORY) && holders(store, store.jobs, j, input.now).length));
+  const waiting = listed.filter((j) => waits(j) && j.verification !== 'closed');
+  const keptOut = new Map();
+  for (const job of listed) {
+    if (!onHold(job) || waits(job) || !job.reason.startsWith(WAIT_HISTORY)) continue;
+    const [past] = holders(store, store.jobs, job, input.now);
+    if (past) keptOut.set(job, past);
+  }
   // One row for each question, shown whole.
   const needed = (job) => {
     const held = heldFor(job.reason);
     if (held?.legacy) return [external(held.text, LEGACY_SHOWN)];
-    if (held) return held.items.map((i) => external(i.question, MAX_QUESTION) + (i.general ? ` (for every employer in ${held.jurisdiction})` : '') + (i.local ? ' (answer is not saved)' : ''));
-    const [past] = holders(store, store.jobs, job, input.now);
-    if (ctx.version === 2) {
-      const q = describeHistoryQuestion(store, past, { now: input.now });
-      const label = [past.employer, past.title, q.date].filter(Boolean).map((v) => external(v, 60)).join(' · ');
-      const info = store.historyIntegrity?.get(past.jobId);
-      const detail = [info && !info.whole ? describeIntegrityIssue(info) : '', describeSiteWarnings(q.siteWarnings)].filter(Boolean).join('; ');
-      return [detail
-        ? `Confirm your earlier application at ${label} (${detail})`
-        : `Confirm your earlier application at ${label}`];
-    }
-    return [`Confirm your earlier application at ${[past.employer, past.title].filter(Boolean).map((v) => external(v, 60)).join(' · ')}`];
+    return held.items.map((i) => external(i.question, MAX_QUESTION) + (i.general ? ` (for every employer in ${held.jurisdiction})` : '') + (i.local ? ' (answer is not saved)' : ''));
+  };
+  const historyReason = (past) => {
+    const q = ctx.version === 2 ? describeHistoryQuestion(store, past, { now: input.now }) : { date: lastRealDate(past) };
+    const label = [past.employer, past.title, q.date].map((v) => external(v, 60)).filter(Boolean).join(' · ');
+    const info = store.historyIntegrity?.get(past.jobId);
+    const detail = [describeIntegrityIssue(info), describeSiteWarnings(q.siteWarnings)].filter(Boolean).join('; ');
+    return `kept out: an earlier application at ${label} is not certain${detail ? ` (${external(detail, detail.length)})` : ''}`;
   };
   // Every other job on the list, so that none goes unseen. Closed ones come last.
   const unticked = [...listed.filter((j) => j.verification !== 'closed' && !ticked.includes(j) && !waiting.includes(j)), ...closed];
@@ -2343,15 +2361,15 @@ function report(ctx, input, env) {
   items.push(`On the list · ${listed.length}`, `Ticked · ${ticked.length}`);
   if (closed.length) items.push(`Closed since listed · ${closed.length}`);
   if (waiting.length) items.push(`Waiting on you · ${waiting.length}`);
+  if (keptOut.size) items.push(`Kept out by an uncertain earlier application · ${keptOut.size}`);
   if (held.length) items.push(`Could not be verified, kept off the list · ${held.length}`);
   const lookUp = held.filter((h) => h.lookUp === true).length;
   if (lookUp) items.push(`Not looked up at the employer yet · ${lookUp}`);
   if (!covered) items.push('Earlier applications not confirmed · new job counts are provisional');
   if (unticked.some((j) => partsOf(j.reason, NOT_TICKED).includes(ONE_ROLE))) items.push(oneRoleRule(store));
-  // Unsettled matches are in the waiting table. These are old or undated ones
-  // the person has not answered about.
+  // These old or undated applications may still be open.
   const old = store.jobs.filter((j) => list(summary.ask).some((a) => a?.jobId === j.jobId) && !j.history.some((h) => unsettled(h) || h.was));
-  for (const employer of new Set(old.map((j) => j.employer))) items.push(`Is your earlier application at ${external(employer, 40)} still open?`);
+  if (old.length) items.push(`Earlier applications that may still be open · ${[...new Set(old.map((j) => j.employer))].map((name) => external(name, 40)).join(', ')}`);
   if (ctx.version === 2) {
     for (const broken of notWholeJobs(store)) {
       const q = describeHistoryQuestion(store, broken, { now: input.now });
@@ -2371,20 +2389,21 @@ function report(ctx, input, env) {
     { headers: ['Left out', 'Jobs', 'Examples'], rows: capped(kept ? leftLines(env.project, env.session, kept.run) : [], 20, ({ why, jobs, examples }) => [external(why, 120), String(jobs), external(examples.join(', '), 120)], (more) => [more, '', ''], (rest) => `${rest.length} more reasons, ${rest.reduce((n, { jobs }) => n + jobs, 0)} jobs`) },
     { headers: ['#', 'Job', 'What is needed'], rows: waiting.flatMap((j) => needed(j).map((text) => [String(j.number), jobName(j), text])) },
     { headers: ['#', 'Job', 'Fit', 'Why'], rows: capped(ticked, 30, (j) => [String(j.number), jobName(j), j.fit, both(external(plainReason(j.reason), 90), external(partsOf(j.reason, NOTE).join(', '), 200))], (more) => ['', more, '', '']) },
-    { headers: ['#', 'Not ticked', 'Why'], rows: capped(unticked, 30, (j) => [String(j.number), partsOf(j.reason, NOT_TICKED).includes(CUT) ? linked(jobName(j), j.url) : jobName(j), external(whyNot(j), 200)], (more) => ['', more, '']) },
+    { headers: ['#', 'Not ticked', 'Why'], rows: capped(unticked, 30, (j) => [String(j.number), partsOf(j.reason, NOT_TICKED).includes(CUT) ? linked(jobName(j), j.url) : jobName(j), keptOut.has(j) ? historyReason(keptOut.get(j)) : external(whyNot(j), 200)], (more) => ['', more, '']) },
     { headers: ['Not verified', 'Why', 'What would finish it'], rows: capped(held, 50, (h) => [linked(jobName(h), h.link), external(h.why, 160), external(h.finish, 300)], (more) => [more, '', '']) },
   ];
 
   const writes = checkWriter(input.binding, profile).ok;
   const able = writes && describeLock(claimable(profile, input.binding?.sheetId, env.lockOptions).lock, { now: input.now }).state === 'free';
   const actions = [];
-  if (able && !covered) actions.push(onlyMailGap(profile) && v2HistoryQuestions(store).length === 0
+  if (able && !covered) actions.push(onlyMailGap(profile)
     ? 'Say “finish my history check”, so these jobs can be approved.'
     : 'Answer the questions about your earlier applications, so new jobs can be counted.');
   if (able && covered && ticked.length && env.canApply) actions.push(`Say “apply to all” to apply to the ${ticked.length} ticked ${ticked.length === 1 ? 'job' : 'jobs'}.`);
   if (able && waiting.length) actions.push('Answer what is waiting, by number.');
   if (able && listed.length) actions.push('Say “remove 4, 9” to drop jobs by number, or untick them in the Sheet.');
   if (able) actions.push(lookUp ? 'Say “find more” to look those up and keep searching.' : 'Say “find more” to keep searching.');
+  if (able && keptOut.size) actions.push(`Say “check ${keptOut.keys().next().value.number}” to look into the earlier application behind a job that was kept out.`);
   if (!writes) actions.push('Continue on the machine that is set up as the writer.');
   if (!able) actions.push('Say “what’s my status?” to see where things stand.');
 

@@ -113,16 +113,28 @@ the same way.
    `everything`, and leaves the job unticked with the reason in the others. A level
    they never spoke of, unstated pay and, in `everything`, experience, a tool or a
    must-have that the résumé does not show are only notes on the job.
-3. When `historyQuestion` is set, ask it once, then carry on.
+3. Work through `historyQuestion` when it is set.
    - `inventory`: which places hold earlier applications, over what dates?
      Accept a private table of employer, posting ID or URL, role, date,
      disposition and evidence. Ask whether that is everything, or whether they
      have never applied before. An empty Sheet or a missing receipt proves
      nothing.
-   - `gaps`: ask only about the listed gaps and `unsettled` matches. The mail gap
-     (`Sent mail and receipts not fully checked`) is never a question for the person:
-     finish it yourself using [Finish the history check](#finish-the-history-check).
-   - `unsettled`: these matches are holding listed jobs. Ask about each.
+   - `gaps`: ask only about the listed gaps. Finish the mail gap yourself using
+     [Finish the history check](#finish-the-history-check). Handle `unsettled` as below.
+   - `unsettled`: never list these for the person or ask them to remember. Go on with
+     the search, and once its mail `searches` are read, look at the records with jobs in
+     `holds`. Compare `entries`, `postingId`, `url` and role with saved records and
+     receipts. The same posting ID or link means the same job. Another role at the same
+     employer is another application. A blank role stays unknown, and the same title
+     alone may be another posting.
+     Save each receipt in `history.entries` with the message as `evidence`. Settle an old
+     record only when it has a posting ID or link and the receipt is for that posting.
+     If the receipt shows the application ended, saving that outcome as confirmed is
+     enough. Otherwise save, read back and run `check` again, then give the old record an
+     `applied` resolution with its new `mark` when present. A missing receipt never
+     means `notApplied`. Leave everything else uncertain, keep those jobs out and carry on.
+     Ask only about one job the person wants, after checking the evidence. Show the
+     earlier role, date and source when known. "I don't know" changes nothing.
 4. `lock`, make the writes, read back. All later steps take its `runId`. `plan` and
    `trim` also keep the run alive; between them run `heartbeat` at least every ten
    minutes. After 15 quiet minutes a
@@ -160,8 +172,9 @@ the same way.
    `screen` exactly. While the status is still `continue`, `unlock` ends the search only
    with `"stop": "<why, in a few words for the person>"`: they asked for it, or something
    is in the way. The report tells them. `summary.held` names each job that could not be
-   verified, `why`, and what would `finish` it. Ask about everything in the waiting table and in
-   `summary.ask`, and record each answer as a resolution for its `jobId`.
+   verified, `why`, and what would `finish` it. Ask the posting questions in the
+   waiting table. Say how many jobs earlier applications kept out. Treat those jobs
+   and `summary.ask` as in step 3. Look into one when the person wants it.
 
 ## Finish the history check
 
@@ -347,12 +360,13 @@ for this. Read only sent applications and receipts. Add each match to `history.e
 
 - `answered` and `noPriorHistory` are only what the person said.
 - Outcomes are `applied`, `rejected`, `withdrawn`, `closed`, `uncertain` and
-  `notApplied`. `resolutions` records the person's answer about one `jobId`.
+  `notApplied`. `resolutions` records the person's answer about one `jobId`, or
+  `applied` when a receipt settles it as in step 3 of a search.
   When the question includes a `mark` (version 2), pass that exact `mark` back in
   the resolution. If the person volunteers an answer without a `mark`, or the
   `mark` is out of date, `plan` writes nothing and returns that job's current
-  records and `mark` in `ask`; show that to the person, then send the resolution
-  again with that `mark`.
+  records and `mark` in `ask`. Review the current records and send the resolution
+  again with that `mark` if the evidence or their answer still applies.
 - `mail.complete` is true only if every search (including `historyEmployers`) was read to the end and `unchecked`
   named nobody. A search with no next page is read to its end, also when nothing in it
   is about jobs. Follow [the common-word stop rule](../shared/operations.md#searching-mail)

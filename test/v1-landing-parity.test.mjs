@@ -2868,7 +2868,7 @@ const EXPECTED_OUTPUTS_B1A5420 = {
     "approval": {
       "ok": false,
       "why": "Earlier applications have not been checked yet.",
-      "first": "Ask `historyQuestion` and settle it before approving any job."
+      "first": "Work through `historyQuestion` as step 3 of a search in SKILL.md says, before approving any job."
     }
   },
   "check.unconfirmedMailOnly": {
@@ -2907,7 +2907,7 @@ const EXPECTED_OUTPUTS_B1A5420 = {
     "approval": {
       "ok": false,
       "why": "Earlier applications are not confirmed yet: Sent mail and receipts not fully checked.",
-      "first": "Ask `historyQuestion` and settle it before approving any job."
+      "first": "Work through `historyQuestion` as step 3 of a search in SKILL.md says, before approving any job."
     }
   },
   "check.mailGapOnly": {
@@ -2984,7 +2984,7 @@ const EXPECTED_OUTPUTS_B1A5420 = {
     "approval": {
       "ok": false,
       "why": "Earlier applications are not confirmed yet: Not read: old log.",
-      "first": "Ask `historyQuestion` and settle it before approving any job."
+      "first": "Work through `historyQuestion` as step 3 of a search in SKILL.md says, before approving any job."
     }
   },
   "check.coveredOpenList": {
