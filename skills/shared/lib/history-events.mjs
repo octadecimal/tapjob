@@ -1892,6 +1892,8 @@ export function v2WarnedJobs(store) {
     && !hasCertainApplicationRecord(store, j));
 }
 
+export const needsPerson = (store) => notWholeJobs(store).length > 0 || v2WarnedJobs(store).length > 0;
+
 // Version 2 jobs that have something to ask the person about their history:
 // damaged or uncopied old-cell jobs first, then open site warnings, then unsettled records.
 export function v2HistoryQuestions(store) {

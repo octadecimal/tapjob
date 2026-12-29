@@ -826,7 +826,7 @@ test('P7b (fix7): approval.jobs, historyQuestion, and offer refusals agree on v2
       assert.match(chk.approval.first, /historyQuestion/);
     }
 
-    // (2) Confirmed with only MAIL_GAP: still something to ask -> approval.first points to historyQuestion (NOT "nothing to answer"), offer omits finish: historyCheck.
+    // (2) A mail gap plus an ordinary uncertain record needs a mail check. Repairs and warnings still need the person.
     {
       const env = makeCase(kind, CONFIRMED_MAIL);
       const locked = find('lock', await env.read(), env.opts);
@@ -834,12 +834,18 @@ test('P7b (fix7): approval.jobs, historyQuestion, and offer refusals agree on v2
       const chk = find('check', { ...(await env.read()), runId: locked.runId }, env.opts);
       assert.equal(chk.ok, true, `${kind} mail-only: ${chk.reason}`);
       assert.equal(chk.historyQuestion.ask, 'gaps');
-      assert.ok(chk.historyQuestion.unsettled.some((q) => q.jobId === env.expectedAskedJobId));
+      const record = chk.historyQuestion.unsettled.find((q) => q.jobId === env.expectedAskedJobId);
+      assert.ok(record);
+      if (kind === 'damaged' || kind === 'uncopiedOldCell') assert.ok(record.repair && record.issue);
+      if (kind.startsWith('siteWarning')) assert.equal(record.siteWarnings[0].detail, 'Site says already applied');
+      assert.match(chk.historyQuestion.how, /repairs and site warnings/i);
       assert.equal(chk.approval.ok, false);
-      assert.doesNotMatch(chk.approval.first, /nothing to answer/i);
-      const off = batch.offer({ ...(await env.read()), runId: locked.runId, listId: ids.list }, { lockRoot: env.lockRoot, now: env.read.now ?? NOW, versions: [1, 2] });
+      assert.equal(/nothing to answer/i.test(chk.approval.first), kind === 'unsettled', kind);
+      const offInput = await env.read();
+      const off = batch.offer({ ...offInput, runId: locked.runId, listId: ids.list }, { lockRoot: env.lockRoot, now: offInput.now, versions: [1, 2] });
       assert.equal(off.ok, false);
-      assert.equal(off.finish, undefined, `${kind}: offer must not claim finish: historyCheck when a v2 question is waiting`);
+      assert.match(off.reason, /earlier applications are not confirmed yet/i);
+      assert.equal(off.finish, kind === 'unsettled' ? 'historyCheck' : undefined, kind);
     }
 
     // (3) Covered: approval.jobs excludes the affected job, historyQuestion asks about it, and offer agrees (refusing when alone, excluding when paired with clean job).
@@ -858,6 +864,7 @@ test('P7b (fix7): approval.jobs, historyQuestion, and offer refusals agree on v2
       assert.equal(off.ok, true, `${kind} offer: ${off.reason}`);
       assert.equal(off.count, 1);
       assert.ok(off.left.some((l) => l.jobId === ids.job.B && l.ask?.some((a) => a.jobId === env.expectedAskedJobId)), `${kind}: offer.left must ask about ${env.expectedAskedJobId}`);
+      assert.doesNotMatch(off.screen, /Say whether you did\.|Say if it has ended\./, kind);
     }
 
     // (4) Covered with ONLY the affected job on the list: approval.jobs is [] and offer refuses with left naming it.

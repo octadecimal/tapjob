@@ -832,7 +832,7 @@ test('P3b (fix9): a release cut before state, then unlocked, is finished by repe
 // OR in status.mjs MUST each fail a test!
 // ============================================================================
 
-test('P4 (fix8): with only MAIL_GAP open on v2, any v2 history question stops finish: historyCheck in batch.offer and stops "finish my history check" in statusScreen', async (t) => {
+test('P4 (fix8): with only MAIL_GAP open on v2, repairs and site warnings need an answer before the mail check', async (t) => {
   for (const kind of ['damaged', 'uncopiedOldCell', 'siteWarning', 'unsettled']) {
     const env = makePlainEnv(t, {
       version: 2,
@@ -877,16 +877,15 @@ test('P4 (fix8): with only MAIL_GAP open on v2, any v2 history question stops fi
       },
     });
 
-    // (a) statusScreen MUST suggest "find jobs" to confirm, NOT "finish my history check"!
+    const mailOnly = kind === 'unsettled';
     const stInp = await env.read();
     const stOut = statusScreen({
       view: 'summary', now: stInp.now, binding: stInp.binding, accounts: stInp.accounts, file: stInp.file, tabs: stInp.tabs,
     }, { lockRoot: env.lockRoot, versions: [1, 2] });
     assert.equal(stOut.blocked, false, `${kind} status blocked: ${stOut.text}`);
-    assert.match(stOut.text, /Say “find jobs” to confirm your earlier applications\./, `${kind}: status must ask to confirm`);
-    assert.doesNotMatch(stOut.text, /finish my history check/i, `${kind}: status must NOT say finish my history check`);
+    assert.equal(/Say “find jobs” to confirm your earlier applications\./.test(stOut.text), !mailOnly, kind);
+    assert.equal(/finish my history check/i.test(stOut.text), mailOnly, kind);
 
-    // (b) batch.offer (openList) MUST NOT set finish: 'historyCheck'!
     const startInp = await env.read();
     const started = runMod.start({ ...startInp, runId: ids.run }, env.runEnv(startInp.now));
     assert.equal(started.ok, true, started.reason);
@@ -894,8 +893,8 @@ test('P4 (fix8): with only MAIL_GAP open on v2, any v2 history question stops fi
     const offInp = await env.read();
     const off = batch.offer({ ...offInp, runId: ids.run, listId: ids.list }, env.runEnv(offInp.now));
     assert.equal(off.ok, false);
-    assert.equal(off.finish, undefined, `${kind}: batch.offer must omit finish: historyCheck`);
-    assert.doesNotMatch(off.reason, /Finish the history check/i, `${kind}: batch.offer reason must not say finish the history check`);
+    assert.equal(off.finish, mailOnly ? 'historyCheck' : undefined, kind);
+    assert.equal(/Finish the history check/i.test(off.reason), mailOnly, kind);
   }
 });
 

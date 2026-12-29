@@ -170,16 +170,17 @@ async function checkAgreement(env, openListId, label, { checkOffer = true } = {}
   assert.equal(stOut.blocked, false, `${label}: status blocked: ${stOut.text}`);
 
   if (isMailOnly) {
-    assert.equal(/Finish the history check/.test(chk.approval.first), !asksSomething, `${label}: check.approval disagrees (asksSomething=${asksSomething}, first=${chk.approval.first})`);
-    assert.equal(/finish my history check/i.test(rep.screen), !asksSomething, `${label}: find.report disagrees (asksSomething=${asksSomething})`);
-    assert.equal(/finish my history check/i.test(stOut.text), !asksSomething, `${label}: statusScreen disagrees (asksSomething=${asksSomething})`);
+    const needsPerson = asked.some((q) => q.repair || q.siteWarnings?.length);
+    assert.equal(/Finish the history check/.test(chk.approval.first), !needsPerson, `${label}: check.approval disagrees`);
+    assert.equal(/finish my history check/i.test(rep.screen), !needsPerson, `${label}: find.report disagrees`);
+    assert.equal(/finish my history check/i.test(stOut.text), !needsPerson, `${label}: statusScreen disagrees`);
 
     if (checkOffer) {
       const rId = await env.startApply();
       const offInp = await env.read();
       const off = batch.offer({ ...offInp, runId: rId, listId: openListId }, env.runEnv(offInp.now));
       assert.equal(off.ok, false, label);
-      assert.equal(off.finish === 'historyCheck', !asksSomething, `${label}: batch.offer disagrees (asksSomething=${asksSomething}, finish=${off.finish})`);
+      assert.equal(off.finish === 'historyCheck', !needsPerson, `${label}: batch.offer disagrees`);
       await env.stopApply(rId);
     }
   }

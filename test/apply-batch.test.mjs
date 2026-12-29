@@ -584,7 +584,7 @@ const known = (letter, over = {}) => jobRecord(letter, {
 });
 const numbers = (jobs) => jobs.map((job) => job.number);
 
-test('a doubtful match is named with its question, and the rest is approved', async () => {
+test('a doubtful match is named without a prompt, and the rest is approved', async () => {
   for (const [name, change, jobId] of [
     ['this posting', (r) => { r.Jobs[0].history = [past()]; }, ids.job.A],
     ['another role there', (r) => { r.Jobs.push(known('A')); }, ids.make(7700)],
@@ -593,7 +593,8 @@ test('a doubtful match is named with its question, and the rest is approved', as
       const offered = await offer(call);
       assert.deepEqual([offered.count, numbers(offered.left)], [2, [1]], name);
       assert.deepEqual(offered.left[0].ask.map((one) => [one.jobId, one.date]), [[jobId, '2026-12-01']], name);
-      assert.match(offered.screen, /Not included · 1 Employer A · You may have applied .*2026-12-01.* Say whether you did/, name);
+      assert.match(offered.screen, /Not included · 1 Employer A · You may have applied .*2026-12-01/, name);
+      assert.doesNotMatch(offered.screen, /Say whether you did/, name);
       const made = await approve(call);
       assert.deepEqual([made.count, numbers(made.left)], [2, [1]], name);
       assert.equal(await rowFor(world, 'A'), undefined, name);
@@ -654,7 +655,8 @@ test('two ticked roles at one employer wait for a choice, and an open applicatio
   await inWorld(open((r) => { r.Jobs.push(known('A', { history: [past({ confidence: 'confirmed' })] })); }), async (world, call) => {
     const { left } = await offer(call);
     assert.deepEqual(numbers(left), [1]);
-    assert.match(left[0].why, /Older Role.*Tapjob’s standard setting: say “allow more than one application per employer” to change it.*Say if it has ended/);
+    assert.match(left[0].why, /Older Role.*Tapjob’s standard setting: say “allow more than one application per employer” to change it/);
+    assert.doesNotMatch(left[0].why, /Say if it has ended/);
     const no = await call('history', { resolutions: [{ jobId: left[0].ask[0].jobId, outcome: 'rejected' }] });
     assert.deepEqual(no.jobs.map((job) => job.ready), [true]);
     assert.equal((await offer(call)).count, 3);

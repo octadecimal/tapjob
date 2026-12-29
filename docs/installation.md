@@ -208,8 +208,8 @@ node C:\Users\<account>\tapjob-code\install\tapjob-install.mjs rollback --data C
 The next `update` moves forward again. Rollback changes code only. It never
 rolls back the Sheet or local proof. Once a Sheet is at schema version `2` and
 has recorded new history, rollback works only to a revision that supports schema
-version `2` (the first version-2-capable revision is the commit that opened
-`install/schema-compat.json` to `[1, 2]`).
+version `2` (the first revision that supports schema version `2` is
+`5db501ff8a4a4c6275c620f03c28d7ae6309a81b`).
 
 ## Updating a Sheet (supervised window)
 

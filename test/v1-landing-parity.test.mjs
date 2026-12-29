@@ -2868,7 +2868,7 @@ const EXPECTED_OUTPUTS_B1A5420 = {
     "approval": {
       "ok": false,
       "why": "Earlier applications have not been checked yet.",
-      "first": "Ask `historyQuestion` and settle it before approving any job."
+      "first": "Work through `historyQuestion` as step 3 of a search in SKILL.md says, before approving any job."
     }
   },
   "check.unconfirmedMailOnly": {
@@ -2907,7 +2907,7 @@ const EXPECTED_OUTPUTS_B1A5420 = {
     "approval": {
       "ok": false,
       "why": "Earlier applications are not confirmed yet: Sent mail and receipts not fully checked.",
-      "first": "Ask `historyQuestion` and settle it before approving any job."
+      "first": "Work through `historyQuestion` as step 3 of a search in SKILL.md says, before approving any job."
     }
   },
   "check.mailGapOnly": {
@@ -2984,7 +2984,7 @@ const EXPECTED_OUTPUTS_B1A5420 = {
     "approval": {
       "ok": false,
       "why": "Earlier applications are not confirmed yet: Not read: old log.",
-      "first": "Ask `historyQuestion` and settle it before approving any job."
+      "first": "Work through `historyQuestion` as step 3 of a search in SKILL.md says, before approving any job."
     }
   },
   "check.coveredOpenList": {
@@ -3109,7 +3109,7 @@ const EXPECTED_OUTPUTS_B1A5420 = {
         "jobId": "00000000-0000-4000-8000-000000000100",
         "number": 1,
         "employer": "Employer A",
-        "why": "You may have applied to this before: Example Role, 2026-12-01. Say whether you did.",
+        "why": "You may have applied to this before: Example Role, 2026-12-01.",
         "ask": [
           {
             "jobId": "00000000-0000-4000-8000-000000000100",
@@ -3123,7 +3123,7 @@ const EXPECTED_OUTPUTS_B1A5420 = {
         "jobId": "00000000-0000-4000-8000-000000000101",
         "number": 2,
         "employer": "Employer B",
-        "why": "You may have applied to this before: Example Role, 2026-12-01. Say whether you did.",
+        "why": "You may have applied to this before: Example Role, 2026-12-01.",
         "ask": [
           {
             "jobId": "00000000-0000-4000-8000-000000000101",
@@ -3137,7 +3137,7 @@ const EXPECTED_OUTPUTS_B1A5420 = {
         "jobId": "00000000-0000-4000-8000-000000000102",
         "number": 3,
         "employer": "Employer C",
-        "why": "You may have applied to this before: Example Role, 2026-12-01. Say whether you did.",
+        "why": "You may have applied to this before: Example Role, 2026-12-01.",
         "ask": [
           {
             "jobId": "00000000-0000-4000-8000-000000000102",
