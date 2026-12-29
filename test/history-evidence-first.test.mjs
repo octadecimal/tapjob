@@ -2,7 +2,7 @@ import './plain-env.mjs';
 import assert from 'node:assert/strict';
 import { find } from '../skills/tapjob-find/scripts/find.mjs';
 import * as batch from '../skills/tapjob-apply/lib/batch.mjs';
-import { ids } from '../skills/shared/fixtures/records.mjs';
+import { applicationRecord, ids, jobRecord, NOW } from '../skills/shared/fixtures/records.mjs';
 import { priorAttempt } from '../skills/shared/lib/history.mjs';
 import { readSnapshot } from '../skills/shared/practice/services.mjs';
 import { createWorld, startRun, stopRun } from '../skills/tapjob-apply/submit/practice/world.mjs';
@@ -28,7 +28,7 @@ const inventory = (history) => ({
 });
 
 forEachSchemaVersion('history-evidence-first', ({ version, test }) => {
-  function setup(t, employerExceptions = []) {
+  function setup(t, employerExceptions = [], seed) {
     const world = createWorld({ version, steps: batch, change(records) {
       records.Jobs = [];
       records.Applications = [];
@@ -39,6 +39,7 @@ forEachSchemaVersion('history-evidence-first', ({ version, test }) => {
         titles: ['Example Role'], locations: ['Remote, US'], skipEmployers: [], employerExceptions,
         payFloor: { amount: 100000, currency: 'USD', period: 'year', basis: 'base' },
       }) });
+      seed?.(records);
       if (version === 2) adaptV2Records(records);
     } });
     t.after(world.cleanup);
@@ -96,7 +97,7 @@ forEachSchemaVersion('history-evidence-first', ({ version, test }) => {
         ...(version === 2 && item.role && { role: item.role }),
       }]);
       const { number } = jobs.find((job) => job.listId && job.employer === item.employer);
-      assert.deepEqual(item.holds, [{ number, employer: item.employer, title: 'Example Role', url: url(item.employer, 'new') }]);
+      assert.deepEqual(item.holds, [{ listId, number, employer: item.employer, title: 'Example Role', url: url(item.employer, 'new') }]);
     }
     assert.equal((await startRun(world, ids.make(9001))).ok, true);
     const offered = await world.step('offer', { listId });
@@ -113,7 +114,7 @@ forEachSchemaVersion('history-evidence-first', ({ version, test }) => {
     assert.doesNotMatch(before, /Waiting on you|What is needed|Answer what is waiting|Confirm your earlier application/);
     assert.match(before, /Kept out by an uncertain earlier application · 1/);
     assert.match(before, /Not ticked[\s\S]*Alpha · Example Role \| kept out: an earlier application at Alpha · Some role · 2026-12-01 is not certain/);
-    assert.match(before, /Say “check 1” to look into the earlier application/);
+    assert.match(before, /Kept out by an uncertain earlier application · 1 · say “check 1” to look into one/);
 
     await plan([lead('Bravo', { eligibility: [{ question: 'Licensed?', status: 'unknown' }] })], { entries: [earlier('Bravo', '')] });
     const { historyQuestion } = await call('check');
@@ -134,6 +135,22 @@ forEachSchemaVersion('history-evidence-first', ({ version, test }) => {
     const { screen } = await call('report');
     assert.match(screen, /Earlier applications that may still be open · Alpha, Bravo/);
     assert.doesNotMatch(screen, /Is your earlier application/);
+  });
+
+  test('the report keeps a numbered history hint beside ticked jobs and posting questions', async (t) => {
+    const { call, plan } = setup(t);
+    const employer = 'Bravo | Lab';
+    await plan([lead('Alpha'), { ...lead('Bravo'), employer, requirements: { ...NONE, staffing: 'an agency post' } },
+      lead('Charlie', { eligibility: [{ question: 'Licensed?', status: 'unknown' }] })],
+    inventory({ entries: [earlier(employer, '*Some | role*'), earlier(employer, 'Other role'), earlier(employer, 'Third role')] }));
+    const { screen } = await call('report');
+    assert.match(screen, /Ticked · 1/);
+    assert.match(screen, /Waiting on you · 1/);
+    assert.match(screen, /Kept out by an uncertain earlier application · 1 · say “check 2” to look into one/);
+    assert.ok(screen.includes('Bravo \\| Lab · \\*Some \\| role\\* · 2026-12-01 is not certain (and 2 more) · an agency post'));
+    const { runId } = await call('lock');
+    assert.doesNotMatch((await call('report')).screen, /say “check 2”/);
+    await call('unlock', { runId, stop: 'you asked' });
   });
 
   test('an exact receipt and its resolution free a different role but exclude the same posting', async (t) => {
@@ -177,6 +194,45 @@ forEachSchemaVersion('history-evidence-first', ({ version, test }) => {
     assert.deepEqual(afterNoAnswer.historyQuestion, before);
   });
 
+  test('an exact rejection followed by an applied resolution ticks the next role with one-per-employer enabled', async (t) => {
+    const { world, call, plan } = setup(t);
+    const fresh = lead('Alpha');
+    const same = lead('Alpha', { title: oldAlpha.role, postingId: oldAlpha.postingId });
+    const { listId } = await plan([fresh, same], inventory({ entries: [oldAlpha] }));
+    const { runId } = await call('lock');
+    const before = await call('check', { runId });
+    const receipt = 'mail receipt alpha-002';
+    const mail = { checked: true, complete: true };
+    const saved = await call('plan', { runId, width: 'everything', sources: [], candidates: [],
+      history: { mail, entries: [{ ...oldAlpha, evidence: receipt, confidence: 'confirmed', disposition: 'rejected', date: '2026-12-10' }] } });
+    await call('verify', { writes: saved.writes });
+    const checked = await call('check', { runId });
+    assert.deepEqual(checked.approval.jobs, []);
+    const old = checked.historyQuestion.unsettled.find((job) => job.postingId === oldAlpha.postingId);
+    assert.ok(old.entries.some((entry) => entry.source === receipt && entry.outcome === 'rejected'));
+    if (version === 2) assert.notEqual(old.mark, before.historyQuestion.unsettled.find((job) => job.jobId === old.jobId).mark);
+    const at = world.now();
+    const settled = await call('plan', { runId, width: 'everything', sources: ['careers'],
+      candidates: [fresh, same].map((job) => ({ ...job, checkedAt: at })),
+      passes: [{ source: 'careers', pass: 1, query: 'example role', searchedAt: at, cursor: '', complete: true, gaps: [] }],
+      history: { mail, resolutions: [{ jobId: old.jobId, outcome: 'applied', ...(old.mark && { mark: old.mark }) }] } });
+    await call('verify', { writes: settled.writes });
+    await call('unlock', { runId, stop: 'you asked' });
+    const after = await call('check');
+    assert.deepEqual(after.approval.jobs.map((job) => job.url), [fresh.url]);
+    const store = await world.store();
+    assert.equal(store.jobs.find((job) => job.url === fresh.url).selected, true);
+    const applied = store.jobs.find((job) => job.jobId === old.jobId);
+    assert.ok(applied.history.some((entry) => entry.source === receipt && entry.outcome === 'rejected'));
+    assert.ok(applied.history.every((entry) => entry.source !== 'your answer'));
+    assert.equal((await startRun(world, ids.make(9002))).ok, true);
+    const offered = await world.step('offer', { listId });
+    assert.equal(offered.count, 1);
+    assert.match(offered.screen, /\| Alpha · Example Role \|/);
+    assert.doesNotMatch(offered.screen, /\| Alpha · Some role \|/);
+    assert.equal((await stopRun(world)).ok, true);
+  });
+
   test('unsettled history under gaps can hold no jobs', async (t) => {
     const { call, plan } = setup(t);
     await plan([lead('Bravo')], inventory({ sources: [{ name: 'old notes', read: false }], entries: [oldAlpha] }));
@@ -189,5 +245,48 @@ forEachSchemaVersion('history-evidence-first', ({ version, test }) => {
     assert.equal(record.employer, 'Alpha');
     assert.deepEqual(record.holds, []);
     assert.match(checked.historyQuestion.how, /saved records and receipts/);
+  });
+
+  test('a job named by number can be checked at its employer and kept after an answer', async (t) => {
+    const { world, call, plan } = setup(t);
+    await plan([lead('Alpha'), lead('Bravo')], inventory({ entries: [earlier('Bravo', '')] }));
+    const checked = await call('check');
+    assert.deepEqual(checked.historyEmployers, []);
+    const { employer, url, listId, number } = checked.historyQuestion.unsettled[0].holds[0];
+    assert.equal(number, 2);
+    const queries = await call('searches', { employers: [{ employer, url }], from: checked.historyFrom, known: checked.historyKnown, first: checked.historyFirst });
+    assert.ok(queries.history.some((query) => /Bravo/i.test(query)));
+    assert.ok(queries.history.every((query) => !/Alpha/i.test(query)));
+    const { runId } = await call('lock');
+    const { historyQuestion } = await call('check', { runId });
+    const { jobId, mark } = historyQuestion.unsettled[0];
+    const saved = await call('plan', { runId, width: 'everything', sources: [], candidates: [],
+      history: { mail: { checked: true, complete: true }, resolutions: [{ jobId, outcome: 'notApplied', ...(mark && { mark }) }] } });
+    await call('verify', { writes: saved.writes });
+    const trimmed = await call('trim', { runId, listId, keep: [number] });
+    await call('verify', { writes: trimmed.writes });
+    assert.equal((await world.store()).jobs.find((job) => job.url === url).selected, true);
+    await call('unlock', { runId, stop: 'you asked' });
+  });
+
+  test('a closed or dispatched job is absent from holds', async (t) => {
+    const { call } = setup(t, [], (records) => {
+      const alpha = { employer: 'Alpha', employerKey: 'alpha' };
+      records.Jobs = [
+        jobRecord('A', { ...alpha, listId: null, number: null, selected: false,
+          history: [{ source: 'old notes', date: day, outcome: 'applied', confidence: 'ambiguous' }] }),
+        jobRecord('B', { ...alpha, verification: 'closed' }),
+        jobRecord('C', { ...alpha, selected: version === 2, reason: 'Waiting on history: confirm the earlier application' }),
+      ];
+      records.Applications = [applicationRecord('C', 'submitted')];
+      records.Profile.push({ key: `batch/${ids.batch}`, scope: '', source: 'person', updatedAt: null, value: JSON.stringify({
+        listId: ids.list, mode: 'away', approvedAt: NOW, scope: { jobs: [[ids.job.C, 'Example Role']] }, count: 1, ready: true,
+      }) });
+      records.Profile.push({ key: 'historyCoverage', scope: '', source: 'person', updatedAt: null, value: JSON.stringify({
+        confirmed: true, confirmedNoPriorHistory: false, sources: ['old notes'], from: day, to: day, gaps: [], undated: [],
+      }) });
+    });
+    const check = await call('check');
+    assert.equal(check.historyQuestion, null);
   });
 });

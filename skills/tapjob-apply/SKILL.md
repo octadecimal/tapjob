@@ -74,18 +74,20 @@ that may be about such an attempt: only the person can say. In Away, ask when th
    See [waiting](#waiting-for-the-person). If they remove jobs, use
    `tapjob-find`'s `trim` with this run's `runId`, then `offer` and show it again.
 4. `approve` with `listId` and `mode`. It takes only what the last `offer`
-   listed, once: after an approval or a cancel, `offer` and show it again. Tell them what `left` holds and what they can decide.
+   listed, once: after an approval or a cancel, `offer` and show it again. Say how
+   many jobs were left out and that they can name one to look into.
 5. Save, then `ready` with `batchId`. Save again and repeat until `ready` is
    `true`. Nothing is prepared before that. If `offer` or `approve` says the
    list is already approved, run `ready` with the `batchId` it gives and go on.
 
 ### Earlier applications
 
-Jobs in `ask` or `earlier` stay out. Never ask about them as a list. If the person
-wants one, check receipts first as in step 3 of a search in the tapjob-find skill.
-An approved or queued job in this batch, or a job the employer's own site said
-they applied to, already counts as chosen. After the check, ask only about that
-one job if it is still uncertain. "I don't know" leaves it out.
+Jobs in `left` are outside the person's "apply to all" choice. Jobs in `left` or
+`earlier` without approval stay out. Give the count and say they can name one.
+When they do, use “Look into a job that was kept out” in the tapjob-find skill
+when no apply run is active. For an approved or queued job, or a job the employer's
+own site said they applied to, look at the receipts first. Ask about that job one
+at a time. "I don't know" leaves it out.
 Record an answer with `history` and `"resolutions": [{"jobId", "outcome", "date", "mark?"}]`,
 `jobId` (and `mark`, when present on version 2) from `ask`. On version 2, if the
 person volunteers an answer without a `mark`, or the `mark` is out of date,

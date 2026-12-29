@@ -1,6 +1,6 @@
 ---
 name: tapjob-find
-description: Use when a Tapjob user asks to "find jobs", "find more", or "finish my history check", or to remove, keep or add back jobs on the list they were shown.
+description: Use when a Tapjob user asks to "find jobs", "find more", "finish my history check" or "check <number>", or to remove, keep or add back listed jobs.
 hooks:
   PreToolUse:
     - matcher: "^mcp__claude_ai_Google_(Sheets__(get|update)_spreadsheet|Drive__get_file_(metadata|permissions))$"
@@ -121,19 +121,23 @@ the same way.
      nothing.
    - `gaps`: ask only about the listed gaps. Finish the mail gap yourself using
      [Finish the history check](#finish-the-history-check). Handle `unsettled` as below.
-   - `unsettled`: never list these for the person or ask them to remember. Go on with
-     the search, and once its mail `searches` are read, look at the records with jobs in
+   - `unsettled`: for `repair` or `siteWarnings`, show the issue or warning and ask
+     about it one at a time, even with empty `holds`. These need the person's answer.
+     Never settle them from a receipt.
+     For other records, never list them for the person or ask them to remember. Go on
+     with the search, and once its mail `searches` are read, look at records with jobs in
      `holds`. Compare `entries`, `postingId`, `url` and role with saved records and
      receipts. The same posting ID or link means the same job. Another role at the same
      employer is another application. A blank role stays unknown, and the same title
      alone may be another posting.
-     Save each receipt in `history.entries` with the message as `evidence`. Settle an old
-     record only when it has a posting ID or link and the receipt is for that posting.
-     If the receipt shows the application ended, saving that outcome as confirmed is
-     enough. Otherwise save, read back and run `check` again, then give the old record an
-     `applied` resolution with its new `mark` when present. A missing receipt never
-     means `notApplied`. Leave everything else uncertain, keep those jobs out and carry on.
-     Ask only about one job the person wants, after checking the evidence. Show the
+     Save each receipt for the exact posting in `history.entries` as confirmed, with
+     its actual outcome, date and message as `evidence`. Save the `plan` writes and
+     run `verify`. Read back and run `check` with the current `runId`. In the next
+     `plan`, settle the old uncertain entries with an `applied` resolution and its
+     new `mark` when present. Hand in the held job again as a candidate so it can be
+     ticked. A later confirmed ending can then free a different role at the employer.
+     A missing receipt never means `notApplied`. Leave the rest uncertain and carry on.
+     Ask only about one job the person wants after checking the evidence. Show the
      earlier role, date and source when known. "I don't know" changes nothing.
 4. `lock`, make the writes, read back. All later steps take its `runId`. `plan` and
    `trim` also keep the run alive; between them run `heartbeat` at least every ten
@@ -175,6 +179,22 @@ the same way.
    verified, `why`, and what would `finish` it. Ask the posting questions in the
    waiting table. Say how many jobs earlier applications kept out. Treat those jobs
    and `summary.ask` as in step 3. Look into one when the person wants it.
+
+## Look into a job that was kept out
+
+Use this for "check <number>" or when the person wants a job held by earlier history.
+Run `check` and find records whose `holds` match the job's list and number. Run
+`searches` with just that employer and the job's URL, even if `historyEmployers` is
+empty. Pass `historyFrom` as `from` (including `null`), `historyKnown` as `known`,
+and `historyFirst` as `first`. Read those receipt searches. A check of one employer
+does not finish a gap for the whole list.
+
+`lock`, read back and use its `runId`. Save and settle exact receipts as in step 3
+of a search. If evidence leaves this job uncertain, show the earlier role, date
+and source when known, and ask about this job only. Record their answer in
+`history.resolutions` with its current `mark` when present. "I don't know" changes
+nothing. If the job is free and still unticked, use `trim` with its `listId` and
+`keep: [number]`. Save and verify the writes, then `unlock`.
 
 ## Finish the history check
 

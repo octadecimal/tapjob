@@ -90,8 +90,9 @@ it. An ended history entry releases only entries dated no later than it; an ambi
 or unreadable one keeps the employer reserved. Removal, a posting that closed or a
 cancelled batch releases only what is known not to have been sent. A posting that
 closed is recorded on its job alone (`verification`), and its application stays as it
-was, so a posting found open again goes on from there. Ask
-once about undated history or open entries over 90 days old. Age never clears
+was, so a posting found open again goes on from there. For undated history or
+open entries over 90 days old, check the evidence first. Ask about a specific
+job the person chose if it is still uncertain. Age never clears
 uncertainty. An employer exception or `onePerEmployer: false` never overrides
 the same posting or an unresolved attempt. A closed posting does not close an
 application.

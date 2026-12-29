@@ -14,7 +14,7 @@ import { retirePendingSave } from '../../shared/lib/claude-saves.mjs';
 import { copyFolderFault, proven } from '../../shared/lib/context.mjs';
 import { askedBy, countItems, doneItems, jobStates, needsTable, nextSteps } from '../../shared/lib/job-state.mjs';
 import { historyCovered, onlyMailGap } from '../../shared/lib/history.mjs';
-import { describeHistoryQuestion, describeSiteWarnings, notWholeJobs, v2HistoryQuestions } from '../../shared/lib/history-events.mjs';
+import { describeHistoryQuestion, describeSiteWarnings, needsPerson, notWholeJobs } from '../../shared/lib/history-events.mjs';
 import { checkWriter, checkAccount, checkSheet, checkSheetFile, describeLock } from '../../shared/lib/writer.mjs';
 import { isOpen } from '../../shared/lib/questions.mjs';
 import { renderScreen, external, screenTime, savedZone } from '../../shared/lib/render.mjs';
@@ -115,7 +115,7 @@ function screen(store, input, now, lockRoot, isBehind) {
   const able = writer.ok && lock.state === 'free';
   const free = able && profile.setupComplete && covered && !twice.length && !allBroken.length;
   if (!profile.setupComplete && able) actions.push('Say “set up Tapjob” to finish setup.');
-  if (able && profile.setupComplete && (!covered || allBroken.length) && store.jobs.length) actions.push(!covered && onlyMailGap(profile) && v2HistoryQuestions(store).length === 0
+  if (able && profile.setupComplete && (!covered || allBroken.length) && store.jobs.length) actions.push(!covered && onlyMailGap(profile) && !needsPerson(store)
     ? 'Say “finish my history check”, so these jobs can be approved.'
     : 'Say “find jobs” to confirm your earlier applications.');
   if (twice.length) actions.push('Check your email or the employer’s site for each job with more than one attempt.');
