@@ -3,6 +3,7 @@
 // choose for what the page draws itself. Files go as late as the form allows, when nothing
 // else that shows stops the job, and once each: real sites take them at once.
 // See prepare.md.
+import { MANUAL_CONFIRMATION_PENDING, pendingManualConfirmations } from '../../shared/lib/evidence.mjs';
 import { checkPermission, matchAnswer, scopeApplies, severalOf, takesSeveral, usable, LEAVE_BLANK, DECLINE } from '../../shared/lib/answers.mjs';
 import { aboutOf, boxesOf, CONSENT, isApplicants, lacksAbout, oneAbout, setsOf } from '../../shared/lib/about.mjs';
 import { ABOUT_OTHERS, declines, questionFor, resolveDemographic, UNNAMED } from '../../shared/lib/demographics.mjs';
@@ -368,7 +369,7 @@ function aboutOther(state, f, asks, choices) {
 // or null to ask. Next to one the person ticked, the others stay empty.
 function tickGroups(state, fields) {
   const ticks = new Map();
-  for (const group of boxesOf(fields)) {
+  for (const group of boxesOf(fields).filter((one) => one.every((f) => f.manualReview !== true))) {
     const [{ meaning, question }] = group;
     state.at = group.map(({ key }) => key);
     const labels = group.map((f) => oneLine(f.label) || f.key);
@@ -409,7 +410,7 @@ function togetherOf(fields) {
 }
 const oneCountry = (group) => group.every((f) => f.meaning === 'country');
 function tickSeveral(state, fields, ticks) {
-  for (const group of togetherOf(fields)) {
+  for (const group of togetherOf(fields).filter((one) => one.every((f) => f.manualReview !== true))) {
     const told = state.apart.get(group[0]);
     state.at = group.map(({ key }) => key);
     const meaning = told?.meaning ?? (new Set(group.map((f) => f.meaning)).size === 1 ? group[0].meaning : undefined);
@@ -518,7 +519,7 @@ function askForGood(state, f, question, choices) {
 // Whether a saved answer with the same meaning may say something else in this form.
 function misread(state, answer, meaning, label, choices) {
   if (!answer.question) return false; // a link of the setup
-  if (opposed(answer, label)) return true;
+  if (opposed(answer, label, state.job.employer)) return true;
   if (!answer.choices.length && isLegal(meaning, label) && crowded(answer.value, choices)) return true;
   return ELIGIBILITY.test(meaning) && countriesIn(label).some((one) => one !== state.input.jurisdiction);
 }
@@ -1435,6 +1436,10 @@ function webForm(state, destination) {
   state.others = whose(state, form.fields, aboutOthers(form.fields, [state.job.title, input.posting?.title, state.job.employer]));
   state.parts = new Set(setsOf(form.fields).flat().filter((f) => f.meaning === 'startDate').map((f) => f.key));
   state.apart = tellApart(form.fields.filter((f) => !state.others.has(f)));
+  const reviewedBoxes = Map.groupBy(form.fields.filter((f) => f.manualReview === true && f.type === 'checkbox'
+    && f.visible !== false && f.group !== undefined && f.question && !f.itself),
+  (f) => JSON.stringify([f.pageTitle ?? '', f.section ?? '', f.group, f.question]));
+  const clearedByPerson = new Set([...reviewedBoxes.values()].filter((group) => group.some((f) => f.byPerson === true && f.checked === true)).flat());
   const ticks = tickGroups(state, form.fields);
   tickSeveral(state, form.fields, ticks);
   for (const f of form.fields) {
@@ -1516,6 +1521,20 @@ function webForm(state, destination) {
     // Buttons that do not say which of them is chosen, after the person chose.
     if (f.unsure && f.byPerson === true) {
       hold(f, label, '');
+      continue;
+    }
+    // Screening entered by the person and AI disclosure stay local to the form.
+    if ((f.screening === true && f.byPerson === true) || f.manualReview === true) {
+      state.reads(f, [f.question, label], f.options ?? []);
+      const checked = f.type === 'checkbox';
+      if (f.required && !clearedByPerson.has(f) && !(f.byPerson === true && holds(f))) {
+        state.block('consent', `Complete this yourself: ${oneLine(label, 120)}`);
+      }
+      const current = checked ? String(Boolean(f.checked)) : f.value ?? '';
+      const keptValue = f.byPerson === true ? current : checked ? 'false' : textField(state, f, label, '');
+      if (checked && f.byPerson !== true && f.checked) uncheck(state, f, label);
+      Object.assign(state.trail.at(-1), { held: keptValue });
+      if (keptValue !== null) hold(f, label, keptValue);
       continue;
     }
     let held;
@@ -1724,6 +1743,7 @@ export function prepare(input) {
   const { store, applicationId } = input;
   const account = checkAccount(store.profile.mailbox, input.accounts ?? []);
   if (!account.ok) return refused(account.reason);
+  if (pendingManualConfirmations(store).length) return { ...refused(MANUAL_CONFIRMATION_PENDING), reconcile: true };
   const row = store.applications.find((a) => a.applicationId === applicationId);
   if (!row) return refused('No such application.');
   const { letter } = input.files;
@@ -1749,8 +1769,10 @@ export function prepare(input) {
     const near = nearest(f.meaning);
     return refused(`There is no \`meaning\` "${oneLine(f.meaning, 60)}", given for "${oneLine(f.label, 80) || f.key}". Use ${near ? `"${near}"` : 'one from the table in prepare.md'}, or "question.<short-name>"`);
   }
-  const vague = Array.isArray(input.form?.fields) && input.form.fields.find((one) => one.general !== undefined && typeof one.general !== 'boolean');
-  if (vague) return refused(`\`general\` of "${oneLine(vague.label, 80) || vague.key}" is \`true\` or left out`);
+  for (const flag of ['general', 'byPerson', 'screening', 'manualReview']) {
+    const vague = Array.isArray(input.form?.fields) && input.form.fields.find((one) => one[flag] !== undefined && typeof one[flag] !== 'boolean');
+    if (vague) return refused(`\`${flag}\` of "${oneLine(vague.label, 80) || vague.key}" is \`true\` or left out`);
+  }
   for (const f of Array.isArray(input.form?.fields) ? input.form.fields.filter((one) => one.sameAs !== undefined) : []) {
     const { answerId, option, only, ...rest } = f.sameAs ?? {};
     if (typeof f.sameAs !== 'object' || typeof answerId !== 'string' || Object.keys(rest).length || (offered(f) ? typeof option !== 'string' : option !== undefined) || (only !== undefined && typeof only !== 'boolean')) {

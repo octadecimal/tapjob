@@ -1,6 +1,6 @@
 // What the evidence on the Sheet and the proof on this machine say together.
 // Every answer here can only stop or reopen an attempt, never permit one.
-import { ACCEPTED, currentAttempt, RESOLVED_NEGATIVE, SENT } from './states.mjs';
+import { ACCEPTED, currentAttempt, manualConfirmation, RESOLVED_NEGATIVE, SENT } from './states.mjs';
 import { digestOf } from './digest.mjs';
 import { DAMAGED, scanProof } from './proof.mjs';
 
@@ -13,12 +13,19 @@ export const attemptOf = (proof) => usable(proof.pending)?.attemptId ?? usable(p
 export const unexplained = (row, proof) => !row || (row.state === 'skipped' && proof.mayHaveActed);
 
 // Attempts to reconcile before anything else is applied to.
+export const MANUAL_CONFIRMATION_PENDING = 'A manual confirmation is not fully saved. Settle it with tapjob-track first.';
+export const pendingManualConfirmations = (store) => store.applications.filter((row) => ['queued', 'prepared', 'parked'].includes(row.state)
+  && (manualConfirmation(row) || (!row.attemptId && !row.attemptedAt
+    && store.replies?.some((reply) => reply.applicationId === row.applicationId && reply.match === 'matched' && reply.kind === 'receipt'))))
+  .map((row) => row.applicationId);
+
 export const unfinished = ({ root, store }) => [...new Set([
   ...scanProof(root).filter((proof) => {
     const row = store.applications.find((a) => a.applicationId === proof.applicationId);
     return proof.open || unexplained(row, proof) || disputed(row, proof);
   }).map((proof) => proof.applicationId),
   ...store.applications.filter((row) => row.state === 'submitting').map((row) => row.applicationId),
+  ...pendingManualConfirmations(store),
 ])];
 
 // Jobs with two attempts that may both have gone out, and that the person has

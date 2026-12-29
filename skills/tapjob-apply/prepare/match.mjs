@@ -150,7 +150,16 @@ export const dependsOn = (question, employer) => {
 
 // Whether a saved answer may say the opposite of what this question, with other words and
 // the same meaning, would get.
-export const opposed = (saved, question) => (begins(saved.value) !== '' || /^(question\.|willingToRelocate|workAuthorization|sponsorshipRequired|citizenship)/.test(saved.scope.field)) && reversed(saved.question, question);
+const SPONSOR_NOTICE = /^(.+) is unable to provide (?:visa )?sponsorship(?: or transfer (?:a )?visa)?: (will you (?:now or in the future )?require (?:visa )?sponsorship(?: \(e\.g\., [^()]*\))?\?)$/;
+export function opposed(saved, question, employer) {
+  if (!(begins(saved.value) || /^(question\.|willingToRelocate|workAuthorization|sponsorshipRequired|citizenship)/.test(saved.scope.field))) return false;
+  if (saved.scope.field === 'sponsorshipRequired' && employer && !isCut(question) && !sameWords(saved.question, question)) {
+    const notice = SPONSOR_NOTICE.exec(plain(question));
+    // The named employer's policy introduces the question about the applicant.
+    if (notice?.[1] === plain(employer)) return reversed(saved.question, notice[2]);
+  }
+  return reversed(saved.question, question);
+}
 
 // Answers that may serve a question in other words, and what each of them is about. A
 // name, a phone number or a street is nobody's answer to anything else.

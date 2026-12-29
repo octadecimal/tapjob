@@ -5,9 +5,10 @@
 // message: { messageId, account, from, subject, text, receivedAt, kind }
 import { isTime, isObject } from '../../shared/lib/values.mjs';
 import { TABS } from '../../shared/lib/schema.mjs';
-import { canonicalUrl } from '../../shared/lib/history.mjs';
-import { company, SHARED_MAIL, site, siteOfUrl } from '../../shared/lib/employers.mjs';
-import { DISPATCHED } from '../../shared/lib/states.mjs';
+import { canonicalUrl, historyCovered, priorAttempt, samePosting } from '../../shared/lib/history.mjs';
+import { barred } from '../../shared/lib/job-state.mjs';
+import { company, HIRING_SYSTEMS, SHARED_MAIL, site, siteOfUrl } from '../../shared/lib/employers.mjs';
+import { DISPATCHED, manualConfirmationAt, parkedForManualCompletion } from '../../shared/lib/states.mjs';
 
 const KINDS = TABS.Replies.columns.kind;
 const FROM_POSTMASTER = ['delivery', 'bounce'];
@@ -22,7 +23,7 @@ const AT_ONCE = ['receipt', 'delivery', 'bounce'];
 
 // Without a receipt by then, the person is asked to look for themselves.
 export const CHECK_AFTER_HOURS = 48;
-export const attemptedAt = (row) => Date.parse(row.attemptedAt ?? row.updatedAt);
+export const attemptedAt = (row) => Date.parse(row.attemptedAt ?? manualConfirmationAt(row) ?? row.updatedAt);
 export const dueForCheck = (row, now) => row.state === 'uncertain' && Date.parse(now) - attemptedAt(row) >= CHECK_AFTER_HOURS * 3600000;
 
 export function validMessage(message) {
@@ -36,10 +37,14 @@ const domainOf = (from) => /^[^\s@]+@([a-z0-9.-]+)$/.exec(address(from))?.[1] ??
 const words = (text) => ` ${text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
 const mentions = (text, phrase) => words(phrase).trim() !== '' && words(text).includes(words(phrase));
 
-function mentionsPosting(text, job) {
+function linksPosting(text, job) {
   const known = [job.url, ...job.aliases].filter(Boolean).map(canonicalUrl);
   const linked = (text.match(/\bhttps?:\/\/[^\s<>"')\]]+/gi) ?? []).map((url) => canonicalUrl(url.replace(/[.,;:!?]+$/, '')));
-  if (linked.some((url) => known.includes(url))) return true;
+  return linked.some((url) => known.includes(url));
+}
+
+function mentionsPosting(text, job) {
+  if (linksPosting(text, job)) return true;
   // A short number could be anything.
   if (job.postingId.length < 4) return false;
   const id = job.postingId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -77,7 +82,7 @@ function weigh(message, row, job) {
 }
 
 // rows: the attempts as they stand. Answers { match, applicationId?, candidates }.
-export function matchMessage(message, rows, jobs) {
+export function matchMessage(message, rows, jobs, manualRows = []) {
   // Gmail gives the time in whole seconds, so an answer in the second of the attempt
   // looks a little older than it.
   const second = (time) => Math.floor(Date.parse(time) / 1000);
@@ -89,7 +94,27 @@ export function matchMessage(message, rows, jobs) {
   // An attempt made before the message goes before one that only the clock may explain.
   const early = weighed.filter(({ row }) => second(row.attemptedAt) > received);
   const found = choose(weighed.filter((one) => !early.includes(one)), early);
-  return found.match === 'unmatched' ? choose(early) : found;
+  const matched = found.match === 'unmatched' ? choose(early) : found;
+  if (matched.match !== 'unmatched' || FROM_POSTMASTER.includes(message.kind)) return matched;
+  const manual = rows.filter((row) => {
+    const confirmedAt = row.state === 'confirmed' && manualConfirmationAt(row);
+    if (!confirmedAt && (message.kind !== 'receipt' || !manualRows.includes(row.applicationId))) return false;
+    if (second(confirmedAt || row.updatedAt) > received) return false;
+    const job = jobs.find((one) => one.jobId === row.jobId);
+    const weight = weigh(message, row, job);
+    const text = `${message.subject}\n${message.text}`;
+    const identifiesEmployer = !HIRING_SYSTEMS.has(site(domainOf(message.from))) || linksPosting(text, job) || mentions(`${message.from} ${text}`, company(job.employer));
+    return weight?.strong && weight.reference && identifiesEmployer;
+  });
+  return manual.length === 1 ? { match: 'matched', applicationId: manual[0].applicationId, candidates: [] } : matched;
+}
+
+export function canConfirmManual(row, store, now) {
+  if (!parkedForManualCompletion(row) || !historyCovered(store.profile) || store.profile[`batch/${row.batchId}`]?.cancelledAt) return false;
+  const job = store.jobs.find((one) => one.jobId === row.jobId);
+  const sameJobs = new Set(store.jobs.filter((one) => one === job || samePosting(job, one)).map((one) => one.jobId));
+  return !store.applications.some((one) => one.applicationId !== row.applicationId && sameJobs.has(one.jobId))
+    && !priorAttempt({ ...store, applications: [] }, job) && !barred(store, job, now);
 }
 
 // early: others it may be about, which are not chosen here.

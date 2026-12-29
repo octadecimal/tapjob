@@ -22,7 +22,7 @@ import { retryOf } from '../../../shared/lib/store.mjs';
 import { digestOf, sha256 } from '../../../shared/lib/digest.mjs';
 import { isObject, isUuid } from '../../../shared/lib/values.mjs';
 import { openRun, beat, holdsHere, lacks, problem, readsFor, refuse } from '../../../shared/lib/context.mjs';
-import { conflicts, disputed, madeAt, reopened, unexplained } from '../../../shared/lib/evidence.mjs';
+import { conflicts, disputed, madeAt, MANUAL_CONFIRMATION_PENDING, pendingManualConfirmations, reopened, unexplained } from '../../../shared/lib/evidence.mjs';
 import { mailFirst, refuseForMail } from '../../../shared/lib/late-mail.mjs';
 import { DAMAGED, claim, closeClaim, contained, currentManifest, decide, readProof, savedManifest, scanProof, writeConfirmation, writeOutcome, writePending } from '../../../shared/lib/proof.mjs';
 import { knownUploads, saveUploads, uploadSeen, withReading } from '../../../shared/lib/resume-upload.mjs';
@@ -88,6 +88,7 @@ function contradicts(context, proof, job) {
 function eligible(context, input, { claimed = false } = {}) {
   const { manifest, transport } = input;
   const { store, profile, root, now } = context;
+  if (pendingManualConfirmations(store).length) return refuse(MANUAL_CONFIRMATION_PENDING, { reconcile: true });
   const { errors } = validateManifest(manifest, { store, now, fileDigests: fileDigests(context, manifest) });
   const row = find(context, manifest?.applicationId);
   // Once claimed, the row says `submitting`; its identity is checked separately.

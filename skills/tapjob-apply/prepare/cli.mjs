@@ -10,6 +10,7 @@ import { checkIdentity, copyFolderFault, forget, hasPendingLedger, holdLocks, la
 import { sha256 } from '../../shared/lib/digest.mjs';
 import { isFullPath, isLockBlock, lockErrorReason, resolveLockRoot } from '../../shared/lib/local-lock.mjs';
 import { SCHEMA_VERSION, SCHEMA_VERSIONS, TapjobError, WORK_TABS } from '../../shared/lib/schema.mjs';
+import { MANUAL_CONFIRMATION_PENDING, pendingManualConfirmations } from '../../shared/lib/evidence.mjs';
 import { planReadableUpdates } from '../../shared/lib/readable-status.mjs';
 import { contained, LINKED, readProof, USED } from '../../shared/lib/proof.mjs';
 import { knownUploads, saveUploads, uploadSeen, withReading } from '../../shared/lib/resume-upload.mjs';
@@ -124,6 +125,7 @@ async function run(input, { session, lockRoot, versions = SCHEMA_VERSIONS }) {
     if (version === 2 && hasPendingLedger(project, runId, session)) {
       return { ...answerOf('refused', [LEDGER_PENDING_REASON]), code: 'LEDGER_PENDING' };
     }
+    if (pendingManualConfirmations(store).length) return { ...answerOf('refused', [MANUAL_CONFIRMATION_PENDING]), reconcile: true };
     if (identity.full) remember({ root: project, binding, profile: store.profile, now: env.now }, runId, { now, lockRoot });
     // The ID names a folder, so it must be one of the Sheet's.
     if (!isUuid(applicationId) || !store.applications.some((a) => a.applicationId === applicationId)) return answerOf('refused', ['No such application.']);

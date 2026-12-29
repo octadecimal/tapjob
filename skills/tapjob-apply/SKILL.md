@@ -57,8 +57,16 @@ that may be about such an attempt: only the person can say. In Away, ask when th
 
 ## Apply to all
 
-0. Before naming, recommending or counting any job, asking Away or Here, or
-   trimming: run `tapjob-find`'s `check`. If `approval.ok` is `false`, do what
+0. Run `report` first with the shared step input, a fresh full account and file
+   read and all tabs. If `activeBatches` lists an approved batch, acknowledge it
+   and say whether work is queued, paused or waiting for the person. When they
+   mean to continue that batch, reuse its approved mode unless they tell you it
+   changed. Start a run, settle `unfinished` and `mailFirst` with `tapjob-track`,
+   then `ready` if needed and `next`, both with its `batchId`. For questions or
+   human actions, follow [Finish the rest](#finish-the-rest). Use the
+   other steps here for a new batch. Before naming,
+   recommending or counting new jobs, asking Away or Here, or trimming: run
+   `tapjob-find`'s `check`. If `approval.ok` is `false`, do what
    `approval.first` says (“Finish the history check” is a section of the `tapjob-find` skill),
    then run `check` again. If `approval.ok` is still `false`, say plainly what is
    unfinished and stop, without asking for approval. Name only jobs from
@@ -69,6 +77,12 @@ that may be about such an attempt: only the person can say. In Away, ask when th
 2. `offer` with `listId`. Save, then show `screen` exactly: it lists every job
    "apply to all" would cover, and records that list. Jobs in `left` are not
    covered. Handle `ask` as in [earlier applications](#earlier-applications).
+   Before asking for approval,
+   flag any offered job whose posted hours conflict with the person's saved time
+   zone or working hours, whose remote work has location, on-site or travel
+   restrictions, or whose pay is unstated, starts below the saved floor or is hard
+   to compare. Give the job number and the posted restriction. When eligibility for
+   the person's location or hours is unclear, say what the posting leaves unclear.
 3. Ask **Away** or **Here**, once, unless they already said. Away saves what
    needs them for later. Here calls for them once the other jobs are done.
    See [waiting](#waiting-for-the-person). If they remove jobs, use
@@ -149,8 +163,10 @@ employer's site, or the person, says they applied to this job before. Only
 `history` with `notApplied` for that job lifts it. Use `capability` for whatever cannot
 be done here, such as an email application while application email is off.
 
-An attempt that may have gone out is never parked, queued or repeated. Settle it
-with `tapjob-track`.
+An attempt that may have gone out stays uncertain until `tapjob-track` settles it.
+An attempt with no granted action can be parked and resumed under its original
+application ID. If the person will finish it manually while Tapjob is paused,
+mark it with `captcha` or `capability` and give the exact remaining action.
 
 ## Away
 
@@ -166,22 +182,31 @@ Do not wait for them. Save every gap you can reach, then close that tab.
 
 ## Finish the rest
 
-`report` first, which needs no run. Ask its questions in one message, each once,
+`report` first, which needs no run. If another run holds the lock, let it finish
+or stop it through the existing lock rules. A handoff already open in your run
+stays with its original claim. Check what happened before asking the person to do
+anything else there. Use the harness's Ask User prompt, or chat when unavailable,
+for the remaining questions in one message, each once,
 with its choices, the employers and how many jobs it unlocks. If anything else
 needs them, ask there too whether they are at the computer now. When they reply,
 start a run. If it lists `unfinished` or `mailFirst`, settle those with `tapjob-track`, whose
-`screen` belongs in your next message to them. Handle `earlier` as in
+`screen` belongs in your next message to them. If a batch in `activeBatches` is
+not ready, `ready` with its `batchId` and save through `ready: true` before `next`.
+Handle `earlier` as in
 [earlier applications](#earlier-applications). Then `answer`
 with the `answerId` and their own words, and save. With `answerIds`, do that for each.
-One answer serves every linked job; their other blockers remain.
+One answer serves every linked job. Save reusable facts with their intended
+scope. Keep an employer-specific answer with that employer and an individual
+application's screening choices and consent with that application.
 Offer what is in `also` beside the choices. With `several`, more than one may be
 given, separated by ";". Of several
 questions on one demographic topic, ask the one with the most choices first, and
 skip those that `settled` then lists. With `differs`, show those saved answers. If
 one is wrong, change that one: `answer` with its `answerId` and `"replace": true`.
 Pass on a `note`. Its answer is for that application only: add `"reuse": true` if
-they want it on every form. That replaces their choices to leave this topic blank,
-listed in `retired`: tell them. `Decide:` in the screen is for them to do, not a question.
+it is a reusable personal fact they want on every form. That replaces their
+choices to leave this topic blank, listed in `retired`: tell them. A `Decide:`
+entry in the screen is an action for them on the form.
 
 Then call `next` with `"mode": "here"` and handle one site at a time. It also
 takes:
@@ -201,11 +226,15 @@ before they touch the page, or the guard swallows their click, and
 - **New account:** fill what preparation allows. They type passwords, solve
   challenges and read and accept the account terms. Standard application
   consent never covers account terms.
-- **CAPTCHA on a form** (the reading shows `captcha`: a challenge they can see,
-  or one `inspect.js` cannot tell apart): solving it may send the form, so nobody touches it
+- **CAPTCHA on a form:** if `captcha` is `true`, read the visible page and identify
+  the actual challenge or browser control the person needs to use. A script flag,
+  widget badge or invisible frame alone gives them nothing to act on. If the reason
+  is unclear, check the page again or describe what is unclear and defer it. Solving a
+  challenge may send the form, so nobody touches it
   before the claim. Pass `captcha` as `inspect.js` read it, and `"mode": "here"` only
-  once they have said they are there. When `prepared`, `begin`, `record`, save, `tapjobForm.release()`,
-  then `dispatch` with `"action": "handoff"`. They solve it and, if that did not
+  once they have said they are there. When `prepared`, `begin`, `record`, save,
+  then `dispatch` with `"action": "handoff"`. Release the guard and hand the tab
+  over only after that grant. They solve it and, if that did not
   send the form, press Submit once. You only [wait](#waiting-for-the-person), then
   `finish`.
 - **A challenge page with no application form yet:** nothing can be sent. They
@@ -234,13 +263,17 @@ Use the harness's question prompt, or chat if there is none.
     `continues`.
 - **After a hand-off**, or a challenge after Submit in Here, only they can finish it.
   Tell them what to do and to write when it is done. The claim and the run stay
-  open until they reply or the page shows the result, however long that takes.
+  open until they reply, the page shows the result or they ask to move on.
   Never `finish` as `unknown` because time passed.
   - If you can watch the page, do, with a `heartbeat` at least every ten minutes.
     If you cannot, end your message there.
   - Then read the page and `finish` with what it shows, or `unknown` when neither
     it nor they can say. A late reply works too:
     [`late: true`](submit/guide.md#steps) says what to do.
+  - If the person explicitly moves on from this handoff, read the page for a result.
+    If it shows none, `finish` as `unknown`, then save and close the claim through
+    `next` or `close` before stopping. Keep the original attempt for tracking. Tell
+    the person it may have gone through and continue with an unrelated job.
   - If they never reply, or another session took over, it stays uncertain, because
     they may have sent it. `tapjob-track` asks them.
 

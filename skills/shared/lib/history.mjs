@@ -1,6 +1,6 @@
 // Prior applications: the same posting is never applied to twice, and by default
 // each employer has one active role.
-import { currentAttempt, SENT, UNRESOLVED, DISPATCHED, RESOLVED_NEGATIVE, NEVER_DISPATCHED } from './states.mjs';
+import { currentAttempt, manualConfirmationAt, SENT, UNRESOLVED, DISPATCHED, RESOLVED_NEGATIVE, NEVER_DISPATCHED } from './states.mjs';
 import { isDate, isTime } from './values.mjs';
 
 export const HISTORY_OUTCOMES = ['applied', 'rejected', 'withdrawn', 'closed', 'uncertain', 'notApplied'];
@@ -101,7 +101,7 @@ function holds(store, other, now, ignore) {
     const closed = ({ applicationId, replyState }) => ENDED.includes(replyState) || store.replies.some((r) => r.applicationId === applicationId && r.kind === 'rejection' && r.match === 'matched');
     const open = sent.filter((r) => !closed(r));
     held = open.length > 0;
-    ask = open.some((r) => old(Date.parse(r.attemptedAt)));
+    ask = open.some((r) => old(Date.parse(r.attemptedAt ?? manualConfirmationAt(r))));
   }
 
   let unresolved = rows.some((r) => UNRESOLVED.includes(r.state));

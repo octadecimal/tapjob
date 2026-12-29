@@ -64,7 +64,8 @@ settle the attempt with `tapjob-track` before any other job.
 
 `action` is `submit`, `enter`, `upload` or `handoff` on a site and `send` for
 email. Use `handoff` when finishing a CAPTCHA or another challenge may submit the
-form: giving it to the person is the action. Then only watch. While `page`
+form: giving it to the person is the action. Name the visible control, tab and
+one remaining action before the handoff. Then only watch. While `page`
 shows `captcha` (a visible or unrecognized challenge; an invisible or badge one
 reads `false`), `handoff` is the only action granted: nobody solves it before
 `dispatch`, and the person presses Submit once if solving did not send. A
@@ -90,7 +91,12 @@ the manifest:
 - Every field has [the prepared name and text](../../shared/attempts.md#fields-in-the-manifest).
 - The files on the form are exactly the prepared ones, by digest or, once the site took
   them, by `upload`. A form that does not show the résumé as uploaded is refused. The
-  person can finish that one by hand.
+  person can finish that one by hand. Look for the filename or a new upload
+  acknowledgement beside the control or on the page. If the upload is still
+  unverified, describe what the person should check or attach themselves. Use the
+  manual workflow for that job. An unclaimed row stays parked with `capability`.
+  When an action may already have been granted, record the result with `finish`
+  and track that original attempt. A later receipt can confirm it in place.
 - A form prepared without a résumé upload (`resumeUpload: false`) still has none,
   and no earlier reading of it, or of an earlier attempt's form, showed one. The
   reading shows the complete form and no mention of a résumé. If that changed,

@@ -99,6 +99,11 @@ the same way.
 
 ## A search
 
+First run [`tapjob-apply`'s `report`](../tapjob-apply/SKILL.md#scripts) with the
+[shared step input](../shared/steps.md) including `root`, a fresh full account
+and file read and all tabs. Mention any `activeBatches` before working on earlier
+applications. Continue this search if it is what the person asked for.
+
 1. `check`. It returns the saved search settings, what to ask about earlier
    applications, the open list, its jobs that wait on an answer (`waiting`), jobs an
    earlier search never looked up at the employer (`lookUp`), where earlier
@@ -208,8 +213,15 @@ Use this when the person asks to "finish my history check", or when `tapjob-appl
 or `check.approval` directs you to finish it. Do not run a job search and do not ask
 the width question.
 
-1. Run `check`. Take `historyEmployers` and `historyFrom` (`null` is fine),
-   `historyKnown`, and `historyFirst`.
+1. Run `tapjob-apply`'s read-only `report` with the same shared step input as for a
+   search, and tell the person about any
+   `activeBatches` before repeating history work. If they meant to resume that
+   batch, use the apply workflow. Otherwise run `check` and take
+   `historyEmployers`, `historyFrom` (`null` is fine), `historyKnown` and
+   `historyFirst`. If `check` reports another run's lock, stop there. Let an active
+   run finish. For a stale lock, follow the screen's setup repair instructions.
+   When resuming Apply or Track, use its [start takeover](../shared/steps.md#starting-and-ending-a-run)
+   with the person's confirmation, and settle unfinished work there.
 2. Run `searches` with `employers: historyEmployers`, `from: historyFrom`,
    `known: historyKnown`, and `first: historyFirst`. Read every query through every
    page (following [the common-word stop rule](../shared/operations.md#searching-mail)),

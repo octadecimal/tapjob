@@ -407,6 +407,22 @@ test('a question with any word that turns it is never answered by another one', 
   assert.deepEqual(box('I do not need sponsorship', { ...SPONSOR, value: 'Yes' }, true), ['parked', 1]);
 });
 
+test('an employer sponsorship notice does not reverse the applicant question', () => {
+  const preface = 'Healthie is unable to provide sponsorship or transfer VISA';
+  const ask = 'Will you now or in the future require visa sponsorship (e.g., H-1B, OPT extension, or similar)?';
+  const saved = [{ ...SPONSOR, question: 'Do you need sponsorship to work in US?' }];
+  const field = (label) => ({ label, meaning: 'sponsorshipRequired', type: 'textarea' });
+  const more = { job: { employer: 'Healthie' } };
+  assert.deepEqual(stays(field(`${preface}: ${ask}`), saved, more), ['prepared', 'No', 0]);
+  assert.deepEqual(stays(field(`${preface}: ${ask}`), saved, { ...more, jurisdiction: 'CA' }), ['parked', '', 1]);
+  assert.deepEqual(stays(field(`${preface}: ${ask.replace('H-1B', 'Canada')}`), saved, more), ['parked', '', 1]);
+  assert.deepEqual(stays(field(`${preface}: ${ask}`), saved), ['parked', '', 1]);
+  for (const question of ['Can you work without sponsorship?', 'Will you not require visa sponsorship?', 'Will you require visa sponsorship to work in Canada?']) {
+    assert.deepEqual(stays(field(`${preface}: ${question}`), saved, more), ['parked', '', 1], question);
+  }
+  assert.deepEqual(stays(field(`${preface}, and if you cannot start now: ${ask}`), saved, more), ['parked', '', 1]);
+});
+
 test('only a bare yes or no says yes or no', () => {
   const auth = (options, sameAs) => ({ label: 'Are you allowed to work in the US?', meaning: 'workAuthorization', options, ...(sameAs && { sameAs }) });
   for (const options of [['Yes, with sponsorship', 'Yes, without sponsorship', 'No'], ['Yes, I am a US citizen', 'Yes, on a visa', 'No'], ['Yes', 'Yes, on a visa', 'No'], ['Yes, always', 'No']]) {
