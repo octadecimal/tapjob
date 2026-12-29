@@ -132,9 +132,10 @@ the same way.
      alone may be another posting.
      Save each receipt for the exact posting in `history.entries` as confirmed, with
      its actual outcome, date and message as `evidence`. Save the `plan` writes and
-     run `verify`. Read back and run `check` with the current `runId`. In the next
-     `plan`, settle the old uncertain entries with an `applied` resolution and its
-     new `mark` when present. Hand in the held job again as a candidate so it can be
+     run `verify`. Read back and run `check` with the current `runId`. Only when the
+     old record itself has that posting ID or link, settle it in the next `plan` with an
+     `applied` resolution and its new `mark` when present. One without them may be
+     another posting: leave it. Hand in the held job again as a candidate so it can be
      ticked. A later confirmed ending can then free a different role at the employer.
      A missing receipt never means `notApplied`. Leave the rest uncertain and carry on.
      Ask only about one job the person wants after checking the evidence. Show the
@@ -183,18 +184,23 @@ the same way.
 ## Look into a job that was kept out
 
 Use this for "check <number>" or when the person wants a job held by earlier history.
-Run `check` and find records whose `holds` match the job's list and number. Run
-`searches` with just that employer and the job's URL, even if `historyEmployers` is
-empty. Pass `historyFrom` as `from` (including `null`), `historyKnown` as `known`,
-and `historyFirst` as `first`. Read those receipt searches. A check of one employer
-does not finish a gap for the whole list.
 
-`lock`, read back and use its `runId`. Save and settle exact receipts as in step 3
-of a search. If evidence leaves this job uncertain, show the earlier role, date
-and source when known, and ask about this job only. Record their answer in
-`history.resolutions` with its current `mark` when present. "I don't know" changes
-nothing. If the job is free and still unticked, use `trim` with its `listId` and
-`keep: [number]`. Save and verify the writes, then `unlock`.
+1. Run `check` and find the records whose `holds` match the job's list and number. Run
+   `searches` with just that employer and the job's URL, even if `historyEmployers` is
+   empty. Pass `historyFrom` as `from` (including `null`), `historyKnown` as `known`,
+   and `historyFirst` as `first`. Read them all to the end.
+2. If no receipt settles it as in step 3 of a search, show the earlier role, date and
+   source when known, and ask about this job only. Hold no lock while you wait. "I don't
+   know" ends it here: save nothing, and the job stays out.
+3. `lock`, read back and run `check` with the `runId`. Save the receipts or the person's
+   answer with `plan` (`width: "everything"`, `sources: []`, `candidates: []`, no
+   `passes`), and settle as in step 3 of a search. In `history.mail`, `complete` is true
+   only when this `check` gave `approval.ok: true` and you read this employer's searches
+   to the end. While other employers' mail is unchecked it is false: true would clear the
+   gap for all of them. If `approval.ok` is true and these searches could not be
+   finished, save nothing, `unlock` and say so.
+4. If the job is free and still unticked, use `trim` with its `listId` and
+   `keep: [number]`. Save and verify the writes, then `unlock`.
 
 ## Finish the history check
 

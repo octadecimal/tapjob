@@ -85,9 +85,11 @@ that may be about such an attempt: only the person can say. In Away, ask when th
 Jobs in `left` are outside the person's "apply to all" choice. Jobs in `left` or
 `earlier` without approval stay out. Give the count and say they can name one.
 When they do, use “Look into a job that was kept out” in the tapjob-find skill
-when no apply run is active. For an approved or queued job, or a job the employer's
-own site said they applied to, look at the receipts first. Ask about that job one
-at a time. "I don't know" leaves it out.
+when no apply run is active. For an approved or queued job, first read that
+employer's receipts with the `searches` step of tapjob-find, then ask if it is still
+uncertain. Where `ask` has `repair` or `siteWarnings`, always ask, showing the issue
+or warning: no receipt settles those. Ask about one job at a time. "I don't know"
+leaves it out.
 Record an answer with `history` and `"resolutions": [{"jobId", "outcome", "date", "mark?"}]`,
 `jobId` (and `mark`, when present on version 2) from `ask`. On version 2, if the
 person volunteers an answer without a `mark`, or the `mark` is out of date,
