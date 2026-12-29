@@ -5,7 +5,7 @@
 // Every step but `report` needs the run that holds the lock and takes a fresh
 // read (see ../../shared/steps.md).
 import { ANSWERS, appendSiteWarning, hasOpenSiteWarning, historyCovered, onlyMailGap, RULED_OUT, rulesOut, settleHistory, stopsRetry, TOLD, toldApplied, UNCONFIRMED } from '../../shared/lib/history.mjs';
-import { createHistoryIndex, describeHistoryQuestion, describeSiteWarnings, NOT_KEPT, notWholeJobs, planHistoryChange, plannedSavesOf, v2HistoryQuestions } from '../../shared/lib/history-events.mjs';
+import { createHistoryIndex, describeHistoryQuestion, describeSiteWarnings, needsPerson, NOT_KEPT, notWholeJobs, planHistoryChange, plannedSavesOf } from '../../shared/lib/history-events.mjs';
 import { planReadableUpdates } from '../../shared/lib/readable-status.mjs';
 import { barred, batchesOf, countItems, doneItems, jobStates, needsTable, nextSteps, orderedReleaseUpdate, parkedReleaseChanges, pendingWarningReleases, picked, placeOf, queue, said } from '../../shared/lib/job-state.mjs';
 import { checkTransition, currentAttempt, DISPATCHED, NEVER_DISPATCHED, RESOLVED_NEGATIVE, SENT } from '../../shared/lib/states.mjs';
@@ -105,7 +105,7 @@ function openList(input, env, needs = ['listId']) {
   if (saving) return refuse('That list is already approved.', { batchId: saving.batchId });
   if (!historyCovered(profile)) {
     const gaps = Array.isArray(profile.historyCoverage?.gaps) ? profile.historyCoverage.gaps : [];
-    const onlyMail = onlyMailGap(profile) && v2HistoryQuestions(context.store).length === 0;
+    const onlyMail = onlyMailGap(profile) && !needsPerson(context.store);
     const named = gaps.length ? ` (${gaps.join('; ')})` : '';
     const next = onlyMail
       ? 'Finish the history check with `tapjob-find` first and do not ask the person to approve anything yet.'

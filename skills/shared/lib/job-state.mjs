@@ -34,7 +34,10 @@ export function queue(store, listId, now) {
     if (rows.some((row) => own.has(row.batchId))) continue;
     const no = job.verification !== 'verified' ? { why: 'Not verified as open.' }
       : rows.length ? { why: 'Already in an earlier batch.' } : barred(store, job, now);
-    if (no) left.push({ ...placeOf(job), ...said(no) });
+    if (no) {
+      const why = no.why.replace(/ (?:Say whether you did|Say if it has ended|Say what happened)\.$/, '');
+      left.push({ ...placeOf(job), ...said({ ...no, why }) });
+    }
     else chosen.push(job);
   }
   return { chosen, left };

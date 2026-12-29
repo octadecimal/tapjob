@@ -68,22 +68,29 @@ that may be about such an attempt: only the person can say. In Away, ask when th
    and show its `screen` in your next message.
 2. `offer` with `listId`. Save, then show `screen` exactly: it lists every job
    "apply to all" would cover, and records that list. Jobs in `left` are not
-   covered. Where one has `ask`, ask that along with step 3, without waiting for it:
-   see [earlier applications](#earlier-applications).
+   covered. Handle `ask` as in [earlier applications](#earlier-applications).
 3. Ask **Away** or **Here**, once, unless they already said. Away saves what
    needs them for later. Here calls for them once the other jobs are done.
    See [waiting](#waiting-for-the-person). If they remove jobs, use
    `tapjob-find`'s `trim` with this run's `runId`, then `offer` and show it again.
 4. `approve` with `listId` and `mode`. It takes only what the last `offer`
-   listed, once: after an approval or a cancel, `offer` and show it again. Tell them what `left` holds and what they can decide.
+   listed, once: after an approval or a cancel, `offer` and show it again. Say how
+   many jobs were left out and that they can name one to look into.
 5. Save, then `ready` with `batchId`. Save again and repeat until `ready` is
    `true`. Nothing is prepared before that. If `offer` or `approve` says the
    list is already approved, run `ready` with the `batchId` it gives and go on.
 
 ### Earlier applications
 
-`ask` lists earlier applications only the person can explain. Ask about each once,
-then `history` with `"resolutions": [{"jobId", "outcome", "date", "mark?"}]`,
+Jobs in `left` are outside the person's "apply to all" choice. Jobs in `left` or
+`earlier` without approval stay out. Give the count and say they can name one.
+When they do, use “Look into a job that was kept out” in the tapjob-find skill
+when no apply run is active. For an approved or queued job, first read that
+employer's receipts with the `searches` step of tapjob-find, then ask if it is still
+uncertain. Where `ask` has `repair` or `siteWarnings`, always ask, showing the issue
+or warning: no receipt settles those. Ask about one job at a time. "I don't know"
+leaves it out.
+Record an answer with `history` and `"resolutions": [{"jobId", "outcome", "date", "mark?"}]`,
 `jobId` (and `mark`, when present on version 2) from `ask`. On version 2, if the
 person volunteers an answer without a `mark`, or the `mark` is out of date,
 `history` writes nothing and returns that job's current records and `mark` in
@@ -163,8 +170,8 @@ Do not wait for them. Save every gap you can reach, then close that tab.
 with its choices, the employers and how many jobs it unlocks. If anything else
 needs them, ask there too whether they are at the computer now. When they reply,
 start a run. If it lists `unfinished` or `mailFirst`, settle those with `tapjob-track`, whose
-`screen` belongs in your next message to them. `earlier` lists the jobs that wait for an answer about
-[earlier applications](#earlier-applications): ask those here too. Then `answer`
+`screen` belongs in your next message to them. Handle `earlier` as in
+[earlier applications](#earlier-applications). Then `answer`
 with the `answerId` and their own words, and save. With `answerIds`, do that for each.
 One answer serves every linked job; their other blockers remain.
 Offer what is in `also` beside the choices. With `several`, more than one may be
